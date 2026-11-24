@@ -93,6 +93,7 @@ func cmdTop(args []string) error {
 	}()
 	th := tui.ThemeFromEnv(os.Getenv)
 	m := newTopModel(providers, cur, interval, th, time.Now)
+	m.colorDepth = tui.DepthFromEnv(os.Getenv)
 	// A terminal that cannot report the mouse starts in Keyboard Mode, where
 	// the terminal's own text selection works. --no-mouse asks for the same.
 	m.mouseSupported = topTerminalReportsMouse(os.Getenv)

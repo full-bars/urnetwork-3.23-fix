@@ -67,7 +67,7 @@ func (m *topModel) drawProxySonar(b *tui.Buffer) {
 		if m.theme.ASCII || m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 			glyph = proxyCellASCII(c.state)
 		}
-		put(x, y, glyph, m.proxyCellStyle(c.state, c.bucket))
+		put(x, y, glyph, m.proxyCellStyleFor(c, c.bucket))
 	}
 	for r := 0.0; r <= 1; r += 0.025 {
 		x := int(math.Round(cx + math.Cos(phase)*rx*r))

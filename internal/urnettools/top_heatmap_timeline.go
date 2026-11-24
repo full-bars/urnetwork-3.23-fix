@@ -5,12 +5,19 @@ import (
 	"sort"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/internal/tui"
 )
 
+type proxyTimelineCell struct {
+	state  uint8
+	bucket uint8
+	udp    proxyUDPClass
+}
+
 type proxyTimelineSample struct {
 	minute int64
-	cells  []proxyCell
+	cells  []proxyTimelineCell
 }
 
 // drawProxyTimeline records per-index-range activity once per minute while visible.
@@ -28,12 +35,19 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
 	minute := m.now().Unix() / int64(time.Minute/time.Second)
 	if len(m.proxyTimeline) == 0 || m.proxyTimeline[len(m.proxyTimeline)-1].minute != minute {
-		s := proxyTimelineSample{minute: minute, cells: make([]proxyCell, groups)}
+		s := proxyTimelineSample{minute: minute, cells: make([]proxyTimelineCell, groups)}
 		for g := 0; g < groups; g++ {
 			start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 			total := 0
+			hasUp := false
 			for _, c := range cells[start:end] {
 				total += int(c.bucket)
+				if c.state == connect.ProxyCellUp {
+					u := m.proxyUDPClassFor(c.index)
+					if !hasUp || u > s.cells[g].udp {
+						s.cells[g].udp, hasUp = u, true
+					}
+				}
 				if proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
 					s.cells[g].state = c.state
 				}
@@ -65,7 +79,7 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 				glyph = proxyCellASCII(c.state)
 			}
-			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: m.proxyCellStyle(c.state, c.bucket)})
+			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: m.proxyCellStyleWithUDP(c.state, c.bucket, c.udp)})
 		}
 	}
 	b.Put("Timeline", 0, h, m.theme.Dim)

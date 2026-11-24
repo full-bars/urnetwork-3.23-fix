@@ -46,7 +46,7 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		if m.theme.ASCII || m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 			glyph = proxyCellASCII(c.state)
 		}
-		b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyle(c.state, bucket)})
+		b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
 	}
 	b.Put("Locality", 0, h, m.theme.Dim)
 }

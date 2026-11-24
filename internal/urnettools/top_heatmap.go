@@ -253,33 +253,59 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			upperIdx, lowerIdx := layout.indices(x, y)
 			var worst uint8 = connect.ProxyCellUp
 			var worstBucket uint8
+			var worstUDP proxyUDPClass
+			hasWorstUp := false
 			upperState, lowerState := uint8(connect.ProxyCellUp), uint8(connect.ProxyCellUp)
 			var upperBucket, lowerBucket uint8
+			var upperUDP, lowerUDP proxyUDPClass
 			hasUpper, hasLower := false, false
+			hasUpperUp, hasLowerUp := false, false
 			for k := 0; k < group; k++ {
 				if ui := upperIdx + k*capacity; upperIdx >= 0 && ui < len(cells) {
 					hasUpper = true
-					if proxyCellSeverity(cells[ui].state) > proxyCellSeverity(upperState) {
-						upperState = cells[ui].state
+					c := cells[ui]
+					if proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
+						upperState = c.state
 					}
-					upperBucket = max(upperBucket, m.proxyGlowBucket(cells[ui], now))
-					if proxyCellSeverity(cells[ui].state) > proxyCellSeverity(worst) {
-						worst = cells[ui].state
+					if c.state == connect.ProxyCellUp {
+						u := m.proxyUDPClassFor(c.index)
+						if !hasUpperUp || u > upperUDP {
+							upperUDP, hasUpperUp = u, true
+						}
+						if !hasWorstUp || u > worstUDP {
+							worstUDP, hasWorstUp = u, true
+						}
 					}
-					if bucket := m.proxyGlowBucket(cells[ui], now); bucket > worstBucket {
+					bucket := m.proxyGlowBucket(c, now)
+					upperBucket = max(upperBucket, bucket)
+					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					if bucket > worstBucket {
 						worstBucket = bucket
 					}
 				}
 				if li := lowerIdx + k*capacity; lowerIdx >= 0 && li < len(cells) {
 					hasLower = true
-					if proxyCellSeverity(cells[li].state) > proxyCellSeverity(lowerState) {
-						lowerState = cells[li].state
+					c := cells[li]
+					if proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
+						lowerState = c.state
 					}
-					lowerBucket = max(lowerBucket, m.proxyGlowBucket(cells[li], now))
-					if proxyCellSeverity(cells[li].state) > proxyCellSeverity(worst) {
-						worst = cells[li].state
+					if c.state == connect.ProxyCellUp {
+						u := m.proxyUDPClassFor(c.index)
+						if !hasLowerUp || u > lowerUDP {
+							lowerUDP, hasLowerUp = u, true
+						}
+						if !hasWorstUp || u > worstUDP {
+							worstUDP, hasWorstUp = u, true
+						}
 					}
-					if bucket := m.proxyGlowBucket(cells[li], now); bucket > worstBucket {
+					bucket := m.proxyGlowBucket(c, now)
+					lowerBucket = max(lowerBucket, bucket)
+					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					if bucket > worstBucket {
 						worstBucket = bucket
 					}
 				}
@@ -287,7 +313,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			if !hasUpper && !hasLower {
 				continue
 			}
-			st := m.proxyCellStyle(worst, worstBucket)
+			st := m.proxyCellStyleWithUDP(worst, worstBucket, worstUDP)
 			if ascii && (th.Name != "mono" || layout.sparse) {
 				glyph := proxyCellASCII(worst)
 				if worst == connect.ProxyCellUp {
@@ -300,8 +326,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 				b.Set(x, y, tui.Cell{Rune: '∙', Style: st})
 				continue
 			}
-			upperStyle := m.proxyCellStyle(upperState, upperBucket)
-			lowerStyle := m.proxyCellStyle(lowerState, lowerBucket)
+			upperStyle := m.proxyCellStyleWithUDP(upperState, upperBucket, upperUDP)
+			lowerStyle := m.proxyCellStyleWithUDP(lowerState, lowerBucket, lowerUDP)
 			glyph := '▀'
 			if !hasUpper {
 				glyph = '▄'
@@ -341,7 +367,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		}
 	}
 	for i, name := range names {
-		st := m.proxyCellStyle(uint8(i), 4)
+		st := m.proxyLegendStateStyle(uint8(i))
 		if counts[i] == 0 {
 			st = th.Dim
 		}
@@ -353,36 +379,89 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	}
 }
 
+// proxyUDPClass groups per-proxy UDP check verdicts into the three Palette A
+// up shades. Ordering matches worst-case priority for grouped cells: a proxy
+// with no UDP relay surfaces over unchecked, which surfaces over ok.
+type proxyUDPClass uint8
+
+const (
+	proxyUDPClassOK proxyUDPClass = iota
+	proxyUDPClassUnchecked
+	proxyUDPClassNoUDP
+)
+
+func (m *topModel) proxyUDPClassFor(index int) proxyUDPClass {
+	d, ok := m.proxyDetail[index]
+	if !ok {
+		return proxyUDPClassUnchecked
+	}
+	switch d.UDP {
+	case "ok", "direct":
+		return proxyUDPClassOK
+	case "no_relay", "mismatch":
+		return proxyUDPClassNoUDP
+	}
+	return proxyUDPClassUnchecked
+}
+
+func (m *topModel) heatmapDepth() tui.Depth {
+	if m.theme.Name == "neon" {
+		switch m.theme.OK.FG.Kind {
+		case tui.Color256:
+			return tui.Depth256
+		case tui.Color16:
+			return tui.Depth16
+		}
+	}
+	return m.colorDepth
+}
+
+func (m *topModel) usesPaletteA() bool {
+	th := m.theme
+	return th.OK.FG.Kind != tui.ColorDefault && th.Name != "colorblind" && !th.ASCII
+}
+
+// proxyLegendStateStyle picks a readable style for the health legend row.
+// Palette A dead cells sit in dark slate on the grid so live cells pop, so the
+// dead label uses Dim text to stay legible on dark terminals.
+func (m *topModel) proxyLegendStateStyle(state uint8) tui.Style {
+	if m.usesPaletteA() {
+		if state == connect.ProxyCellDead {
+			return m.theme.Dim
+		}
+		if state == connect.ProxyCellUp {
+			return m.proxyCellStyleWithUDP(connect.ProxyCellUp, 0, proxyUDPClassOK)
+		}
+		return m.proxyCellStyleWithUDP(state, 0, proxyUDPClassUnchecked)
+	}
+	return m.proxyCellStyle(state, 4)
+}
+
+// proxyCellStyleFor picks the style for one proxy cell, folding in its cached
+// UDP check status when known.
+func (m *topModel) proxyCellStyleFor(c proxyCell, bucket uint8) tui.Style {
+	return m.proxyCellStyleWithUDP(c.state, bucket, m.proxyUDPClassFor(c.index))
+}
+
 // proxyCellStyle picks the style for a grid cell: state color, with up cells
 // brightened by their throughput bucket.
 func (m *topModel) proxyCellStyle(state, bucket uint8) tui.Style {
+	return m.proxyCellStyleWithUDP(state, bucket, proxyUDPClassUnchecked)
+}
+
+func (m *topModel) proxyCellStyleWithUDP(state, bucket uint8, udp proxyUDPClass) tui.Style {
 	th := m.theme
-	if th.Name == "neon" && !th.ASCII {
-		return neonProxyCellStyle(th, state, bucket)
+	if m.usesPaletteA() {
+		return paletteAHealthStyle(m.heatmapDepth(), state, bucket, udp)
 	}
-	// The default colored theme gives every state a hue of its own, and the
-	// throughput ramp of an up proxy stays in green to aqua, so no state is
-	// ever mistaken for a bright up dot: dropped is orange, connecting is
-	// violet, dead is bright red, parked is dim. Mono, ASCII and colorblind
-	// themes keep their own marks below.
-	colored := th.OK.FG.Kind != tui.ColorDefault && th.Name != "colorblind" && !th.ASCII
 	switch state {
 	case connect.ProxyCellDead:
-		if colored {
-			return tui.Style{FG: tui.Xterm(196), Attrs: tui.AttrBold}
-		}
 		return th.Bad
 	case connect.ProxyCellDegraded:
-		if colored {
-			return tui.Style{FG: tui.Xterm(208)}
-		}
 		return th.Warn
 	case connect.ProxyCellConnecting:
 		if th.ASCII {
 			return tui.Style{}
-		}
-		if colored {
-			return tui.Style{FG: tui.Xterm(141)}
 		}
 		return tui.Style{FG: tui.Ansi(4)} // blue
 	case connect.ProxyCellParked:
@@ -401,15 +480,7 @@ func (m *topModel) proxyCellStyle(state, bucket uint8) tui.Style {
 		}
 		return st
 	}
-	ramp := []tui.Color{
-		th.OK.FG,
-		tui.Xterm(28), tui.Xterm(34), tui.Xterm(40), tui.Xterm(46),
-		tui.Xterm(48), tui.Xterm(49), tui.Xterm(86),
-	}
-	if int(bucket) >= len(ramp) {
-		bucket = uint8(len(ramp) - 1)
-	}
-	return tui.Style{FG: ramp[bucket]}
+	return th.OK
 }
 
 // proxyCellASCII is the ASCII-theme glyph for a state.

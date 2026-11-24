@@ -22,6 +22,8 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	type summary struct {
 		state  uint8
 		bucket uint8
+		udp    proxyUDPClass
+		hasUp  bool
 	}
 	sums := make([]summary, groups)
 	now := m.now()
@@ -31,6 +33,12 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		for _, c := range cells[start:end] {
 			if c.state == connect.ProxyCellDead {
 				dead++
+			}
+			if c.state == connect.ProxyCellUp {
+				u := m.proxyUDPClassFor(c.index)
+				if !sums[g].hasUp || u > sums[g].udp {
+					sums[g].udp, sums[g].hasUp = u, true
+				}
 			}
 			total += int(m.proxyGlowBucket(c, now))
 			if proxyCellSeverity(c.state) > proxyCellSeverity(sums[g].state) {
@@ -56,7 +64,7 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 			} else {
 				glyph = []rune{'░', '▒', '▓', '█'}[level]
 			}
-			b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyle(s.state, uint8(level*2))})
+			b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleWithUDP(s.state, uint8(level*2), s.udp)})
 		}
 	}
 	b.Put("Aurora", 0, h-1, m.theme.Dim)

@@ -155,12 +155,13 @@ type topModel struct {
 	// the banner back.
 	lingerRev int
 
-	theme     tui.Theme
-	providers []Provider
-	cur       int
-	interval  time.Duration
-	retry     time.Duration // pause between attempts on a silent provider
-	now       func() time.Time
+	theme      tui.Theme
+	colorDepth tui.Depth
+	providers  []Provider
+	cur        int
+	interval   time.Duration
+	retry      time.Duration // pause between attempts on a silent provider
+	now        func() time.Time
 
 	conn      topConn
 	snap      *NodeSnapshot // last good snapshot of the current provider

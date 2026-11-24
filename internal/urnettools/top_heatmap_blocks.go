@@ -54,7 +54,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 				glyph = proxyCellASCII(c.state)
 			}
-			b.Set(x0+p%(x1-x0), y0+1+p/(x1-x0), tui.Cell{Rune: glyph, Style: m.proxyCellStyle(c.state, bucket)})
+			b.Set(x0+p%(x1-x0), y0+1+p/(x1-x0), tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
 		}
 	}
 	b.Put("Blocks", 0, h, m.theme.Dim)

@@ -5,34 +5,56 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
-// neonProxyCellStyle gives each proxy state its own neon hue: green for up,
-// coral for dead, pale lime for degraded, blue for connecting and dim for
-// parked. Up cells brighten with their throughput bucket.
+// neonProxyCellStyle maps a proxy state and UDP class onto Palette A at the
+// depth the neon theme was built for.
 func neonProxyCellStyle(th tui.Theme, state, bucket uint8) tui.Style {
+	depth := tui.DepthTrue
+	switch th.OK.FG.Kind {
+	case tui.Color256:
+		depth = tui.Depth256
+	case tui.Color16:
+		depth = tui.Depth16
+	}
+	return paletteAHealthStyle(depth, state, bucket, proxyUDPClassUnchecked)
+}
+
+func paletteAHealthStyle(depth tui.Depth, state, bucket uint8, udp proxyUDPClass) tui.Style {
+	pal := tui.HeatmapPaletteDepth(depth)
 	switch state {
 	case connect.ProxyCellDead:
-		return tui.Style{FG: th.Bad.FG, Attrs: tui.AttrBold}
+		return tui.Style{FG: pal.Dead}
 	case connect.ProxyCellDegraded:
-		return tui.Style{FG: th.Warn.FG}
+		return tui.Style{FG: pal.Degraded}
 	case connect.ProxyCellConnecting:
-		return tui.Style{FG: th.SeriesV6FG}
+		return tui.Style{FG: pal.Connecting}
 	case connect.ProxyCellParked:
-		return th.Dim
-	}
-	// Use the terminal palette for every bucket on 16-color themes.
-	if th.OK.FG.Kind == tui.Color16 {
-		if bucket < 4 {
-			return tui.Style{FG: tui.Ansi(2)}
+		st := tui.Style{FG: pal.Parked}
+		if depth == tui.Depth16 {
+			st.Attrs |= tui.AttrDim
 		}
-		return tui.Style{FG: th.OK.FG}
+		return st
 	}
-	// Up: green ramp from dim to the neon green.
-	ramp := []tui.Color{
-		tui.Xterm(22), tui.Xterm(28), tui.Xterm(34), tui.Xterm(40),
-		tui.Xterm(46), tui.Xterm(48), tui.Xterm(49), th.OK.FG,
+	if int(bucket) >= len(pal.UpUDPOKRamp) {
+		bucket = uint8(len(pal.UpUDPOKRamp) - 1)
 	}
-	if int(bucket) >= len(ramp) {
-		bucket = uint8(len(ramp) - 1)
+	switch udp {
+	case proxyUDPClassOK:
+		st := tui.Style{FG: pal.UpUDPOKRamp[bucket]}
+		if depth == tui.Depth16 && bucket >= 4 {
+			st.Attrs |= tui.AttrBold
+		}
+		return st
+	case proxyUDPClassNoUDP:
+		st := tui.Style{FG: pal.UpNoUDP}
+		if bucket >= 4 {
+			st.Attrs |= tui.AttrBold
+		}
+		return st
+	default:
+		st := tui.Style{FG: pal.UpUncheckedRamp[bucket]}
+		if depth == tui.Depth16 && bucket >= 4 {
+			st.Attrs |= tui.AttrBold
+		}
+		return st
 	}
-	return tui.Style{FG: ramp[bucket]}
 }
