@@ -494,6 +494,14 @@ type proxyUDPCheckStore struct {
 	attempts    map[string]time.Time
 	persistPath string
 	persisted   map[string]udpPersistEntry
+	// scanStart and scanComplete are the resumable generation marker. A scan
+	// keeps its start until every identity known at that start has a fresh
+	// result; the next invocation then continues with unchecked identities.
+	scanStart    time.Time
+	scanComplete bool
+	// direct is the native identity's capability result. It is display-only
+	// and never appears as an ordinary proxy entry.
+	direct *udpPersistEntry
 	// background state writer (proxy_udp_persist.go)
 	persistDirty   bool
 	persistWriting bool

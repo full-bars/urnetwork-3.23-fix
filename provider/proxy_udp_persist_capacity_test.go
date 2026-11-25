@@ -15,7 +15,7 @@ func TestUDPPersistFullProxyTable(t *testing.T) {
 		entries[i] = udpPersistEntry{Key: key, Status: proxyUDPOK, At: now, TCPExit: "192.0.2.1", UDPExit: "192.0.2.1", IPv6: proxyIPv6Result{Status: proxyIPv6Yes, Source: "measured", UDP: "yes", TCPExit: "2001:db8::1", UDPExit: "2001:db8::1", At: now, Interval: 24 * time.Hour}}
 	}
 	path := filepath.Join(t.TempDir(), "udp.json")
-	dropped, err := writeUDPPersistFile(path, entries)
+	dropped, err := writeUDPPersistFile(path, entries, udpPersistExtras{})
 	if err != nil || len(dropped) != 1 {
 		t.Fatalf("write: dropped %d, error %v", len(dropped), err)
 	}
