@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,3 +377,71 @@ func TestSnapshotCarriesScanAndDirect(t *testing.T) {
 		t.Fatalf("snapshot direct=%+v", proxies.Direct)
 	}
 }
+
+func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}
+	})
+	now := time.Now().Round(0)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.55:1080"}
+	key := settings.Key()
+	store.entries[key] = &proxyUDPCheckEntry{
+		result:      proxyUDPResult{Status: proxyUDPOK},
+		at:          now,
+		completedAt: now,
+	}
+
+	activeEntered := make(chan struct{})
+	releaseActive := make(chan struct{})
+	var probeCalls atomic.Int32
+	store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		n := probeCalls.Add(1)
+		if n == 1 {
+			close(activeEntered)
+			<-releaseActive
+			return proxyIPv6Result{Status: proxyIPv6Yes, Source: "measured", UDP: "yes", TCPExit: "2001:db8::1", UDPExit: "2001:db8::1", At: at, Interval: time.Hour}, true
+		}
+		return proxyIPv6Result{Status: proxyIPv6No, Source: "measured", At: at, Interval: time.Hour}, true
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		store.refreshIPv6(context.Background(), settings, key, now)
+	}()
+	<-activeEntered
+
+	forcedDone := make(chan struct{})
+	go func() {
+		defer close(forcedDone)
+		store.refreshIPv6(withForceCheck(context.Background()), settings, key, now)
+	}()
+
+	// Give the forced call a brief window to reach the lock and block on ipv6Done.
+	select {
+	case <-forcedDone:
+		t.Fatal("forced refresh returned before active refresh completed")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if probeCalls.Load() != 1 {
+		t.Fatalf("forced refresh started concurrently: calls=%d, want 1", probeCalls.Load())
+	}
+
+	close(releaseActive)
+	wg.Wait()
+	<-forcedDone
+
+	if probeCalls.Load() != 2 {
+		t.Fatalf("probeCalls=%d, want 2 (active then forced replacement)", probeCalls.Load())
+	}
+	store.mu.Lock()
+	entry := store.entries[key]
+	gotStatus := entry.ipv6.Status
+	running := entry.ipv6Running
+	store.mu.Unlock()
+	if gotStatus != proxyIPv6No || running {
+		t.Fatalf("final ipv6=(%v, running=%v), want (no, false)", gotStatus, running)
+	}
+}
+

@@ -391,6 +391,9 @@ type proxyUDPCheckEntry struct {
 	// still carries its token, so a refresh whose entry was replaced meanwhile
 	// cannot clear the flag of the one that followed it or write into it.
 	ipv6Token uint64
+	// ipv6Done is closed when the active IPv6 refresh finishes so a forced
+	// scan can wait for it instead of replacing its reservation mid-flight.
+	ipv6Done chan struct{}
 	// ipv6RetryAt holds back the next IPv6 measurement after one stopped early
 	// (its own timeout, not a cancelled sweep). Without it the identity stays
 	// due and every sweep tick holds a probe slot for it again. It keeps the
@@ -737,6 +740,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		ipv6Running := false
 		var ipv6RetryAt time.Time
 		var ipv6Token uint64
+		var ipv6Done chan struct{}
 		var tcpExit string
 		var tcpExitAt time.Time
 		if entry != nil {
@@ -748,6 +752,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			ipv6Running = entry.ipv6Running
 			ipv6RetryAt = entry.ipv6RetryAt
 			ipv6Token = entry.ipv6Token
+			ipv6Done = entry.ipv6Done
 			copyOf := entry.result
 			previous = &copyOf
 			tcpExit = entry.tcpExit
@@ -767,7 +772,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			reuseBudget = proxyTCPExitMaxAge - now.Sub(tcpExitAt)
 		}
 		self.prune(now)
-		running := &proxyUDPCheckEntry{done: make(chan struct{}), tcpExit: tcpExit, tcpExitAt: tcpExitAt, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6RetryAt: ipv6RetryAt}
+		running := &proxyUDPCheckEntry{done: make(chan struct{}), tcpExit: tcpExit, tcpExitAt: tcpExitAt, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6Done: ipv6Done, ipv6RetryAt: ipv6RetryAt}
 		if previous != nil {
 			// the last completed result stays readable while the recheck runs:
 			// a dial decision taken now must read it, and its own TTL still
@@ -807,7 +812,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 				// refresh that ran meanwhile updated it and cleared its flag, and a
 				// restore from the snapshot taken before the probe would bring back
 				// the old measurement and a flag nothing will clear
-				restored := &proxyUDPCheckEntry{result: *previous, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: previousAt, completedAt: previousCompletedAt, realStatus: previousRealStatus, ipv6: running.ipv6, ipv6Restored: running.ipv6Restored, ipv6Running: running.ipv6Running, ipv6Token: running.ipv6Token, ipv6RetryAt: running.ipv6RetryAt}
+				restored := &proxyUDPCheckEntry{result: *previous, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: previousAt, completedAt: previousCompletedAt, realStatus: previousRealStatus, ipv6: running.ipv6, ipv6Restored: running.ipv6Restored, ipv6Running: running.ipv6Running, ipv6Token: running.ipv6Token, ipv6Done: running.ipv6Done, ipv6RetryAt: running.ipv6RetryAt}
 				self.entries[key] = restored
 				if err := self.persistLocked(key, restored, now); err != nil {
 					tlog("[proxy][udp] could not persist probe state\n")
@@ -857,18 +862,41 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *connect.ProxySettings, key string, now time.Time) {
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
-	self.mu.Lock()
-	entry := self.cachedEntryLocked(key)
-	due := force || (entry != nil && entry.ipv6DueLocked(now))
-	if entry == nil || (!force && entry.ipv6Running) || !due || self.ipv6Probe == nil || !proxyIPv6ProbeEnabled(globalControlState) {
-		self.mu.Unlock()
-		return
+	var entry *proxyUDPCheckEntry
+	for {
+		self.mu.Lock()
+		entry = self.cachedEntryLocked(key)
+		due := force || (entry != nil && entry.ipv6DueLocked(now))
+		if entry == nil || !due || self.ipv6Probe == nil || !proxyIPv6ProbeEnabled(globalControlState) {
+			self.mu.Unlock()
+			return
+		}
+		if entry.ipv6Running {
+			if !force {
+				self.mu.Unlock()
+				return
+			}
+			done := entry.ipv6Done
+			self.mu.Unlock()
+			if done == nil {
+				return
+			}
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		break
 	}
 	previous := entry.ipv6
 	self.ipv6Seq++
 	token := self.ipv6Seq
+	ipv6Done := make(chan struct{})
 	entry.ipv6Running = true
 	entry.ipv6Token = token
+	entry.ipv6Done = ipv6Done
 	self.mu.Unlock()
 
 	var measured proxyIPv6Result
@@ -904,6 +932,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 
 	self.mu.Lock()
 	defer self.mu.Unlock()
+	close(ipv6Done)
 	current := self.cachedEntryLocked(key)
 	if current == nil || current.ipv6Token != token {
 		// the entry was replaced since this refresh took its reservation: the
@@ -911,6 +940,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		return
 	}
 	current.ipv6Running = false
+	current.ipv6Done = nil
 	if !measuredOK && !skipped && endedErr == nil {
 		// the stage stopped on its own: keep the previous result and wait before
 		// the next tick measures this identity again
@@ -1036,6 +1066,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 	var ipv6Restored bool
 	var ipv6Running bool
 	var ipv6Token uint64
+	var ipv6Done chan struct{}
 	var ipv6RetryAt time.Time
 	if entry != nil {
 		ipv6 = entry.ipv6
@@ -1044,6 +1075,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 		// stage holds its retry deadline: both outlive the entry this replaces
 		ipv6Running = entry.ipv6Running
 		ipv6Token = entry.ipv6Token
+		ipv6Done = entry.ipv6Done
 		ipv6RetryAt = entry.ipv6RetryAt
 		tcpExit = entry.tcpExit
 		tcpExitAt = entry.tcpExitAt
@@ -1053,7 +1085,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 		realStatus = entry.realStatus
 	}
 	self.prune(now)
-	entry = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPUnknown}, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: now, flowReply: true, completedAt: realCompletedAt, realStatus: realStatus, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6RetryAt: ipv6RetryAt}
+	entry = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPUnknown}, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: now, flowReply: true, completedAt: realCompletedAt, realStatus: realStatus, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6Done: ipv6Done, ipv6RetryAt: ipv6RetryAt}
 	self.entries[key] = entry
 	self.prune(now)
 	if err := self.persistLocked(key, entry, now); err != nil {
