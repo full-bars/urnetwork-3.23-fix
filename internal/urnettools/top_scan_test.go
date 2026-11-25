@@ -1,28 +1,174 @@
 package urnettools
 
 import (
+	"bufio"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/gdamore/tcell/v2"
 	"github.com/urnetwork/connect/internal/tui"
-	"github.com/urnetwork/connect/internal/tui/tcellui"
 )
 
+func startScanTestSocket(t *testing.T, handler func(net.Conn, controlRequest)) string {
+	t.Helper()
+	dir := t.TempDir()
+	ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				line, err := bufio.NewReader(c).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var req controlRequest
+				if err := json.Unmarshal(line, &req); err != nil {
+					return
+				}
+				handler(c, req)
+			}(conn)
+		}
+	}()
+	return dir
+}
+
 func TestTopScanKeySendsCommand(t *testing.T) {
-	prev := sendTopScanRequest
-	t.Cleanup(func() { sendTopScanRequest = prev })
-	var got controlRequest
-	sendTopScanRequest = func(sockPath string) (controlResponse, error) {
-		got = controlRequest{Cmd: "proxy_scan"}
-		return controlResponse{OK: true, Value: "started"}, nil
-	}
+	gotCh := make(chan controlRequest, 1)
+	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
+		gotCh <- req
+		_ = json.NewEncoder(c).Encode(controlResponse{OK: true, Value: "started"})
+	})
 	m := topHeatGridModel(t, tui.DefaultTheme(), 3)
-	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
-	if got.Cmd != "proxy_scan" {
-		t.Fatalf("command=%q, want proxy_scan", got.Cmd)
+	m.providers = []Provider{{User: "u", Network: "tornado", StateDir: dir, Running: true}}
+	src, _ := fakeSource(t)
+	rig := startLoop(t, m, src, 100, 30)
+	rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
+
+	rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+	select {
+	case req := <-gotCh:
+		if req.Cmd != "proxy_scan" {
+			t.Fatalf("command=%q, want proxy_scan", req.Cmd)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for proxy_scan request")
 	}
+
+	rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
+	if err := rig.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
+	accepted := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
+
+	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
+		if req.Cmd == "proxy_scan" {
+			close(accepted)
+			<-release
+			_ = json.NewEncoder(c).Encode(controlResponse{OK: true, Value: "started"})
+		}
+	})
+	m := topHeatGridModel(t, tui.DefaultTheme(), 3)
+	m.providers = []Provider{{User: "u", Network: "tornado", StateDir: dir, Running: true}}
+	src, _ := fakeSource(t)
+	rig := startLoop(t, m, src, 100, 30)
+	rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
+
+	rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+	select {
+	case <-accepted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for slow scan request")
+	}
+
+	rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
+	if err := rig.wait(t); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTopScanFailureReportedWithoutRetry(t *testing.T) {
+	t.Run("transport error on key", func(t *testing.T) {
+		var attempts atomic.Int32
+		prev := sendTopScanRequest
+		t.Cleanup(func() { sendTopScanRequest = prev })
+		sendTopScanRequest = func(sockPath string) (controlResponse, error) {
+			attempts.Add(1)
+			return prev(sockPath)
+		}
+
+		m := topHeatGridModel(t, tui.DefaultTheme(), 3)
+		m.providers = []Provider{{User: "u", Network: "tornado", StateDir: t.TempDir(), Running: true}}
+		src, _ := fakeSource(t)
+		rig := startLoop(t, m, src, 120, 40)
+		rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
+
+		rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+		rig.waitFor(t, "scan error event", func(s string) bool { return strings.Contains(s, "proxy scan:") })
+		rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
+		if err := rig.wait(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts=%d, want 1 (no auto-retry)", got)
+		}
+		if len(m.events) == 0 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan:") {
+			t.Fatalf("events=%+v, want proxy scan failure", m.events)
+		}
+	})
+
+	t.Run("rejected response in menu", func(t *testing.T) {
+		var attempts atomic.Int32
+		dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
+			attempts.Add(1)
+			_ = json.NewEncoder(c).Encode(controlResponse{OK: false, Error: "running"})
+		})
+		m := topHeatGridModel(t, tui.DefaultTheme(), 3)
+		m.providers = []Provider{{User: "u", Network: "tornado", StateDir: dir, Running: true}}
+		src, _ := fakeSource(t)
+		rig := startLoop(t, m, src, 120, 40)
+		rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
+
+		rig.sim.InjectKey(tcell.KeyRune, 'm', 0)
+		rig.waitFor(t, "menu", func(s string) bool { return strings.Contains(s, "Capability scan") })
+		for range topMenuScan {
+			rig.sim.InjectKey(tcell.KeyDown, 0, 0)
+		}
+		rig.sim.InjectKey(tcell.KeyEnter, 0, 0)
+		rig.waitFor(t, "menu note", func(s string) bool { return strings.Contains(s, "proxy scan: running") })
+
+		rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
+		if err := rig.wait(t); err != nil {
+			t.Fatal(err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts=%d, want 1 (no auto-retry)", got)
+		}
+		if m.menuNote != "proxy scan: running" {
+			t.Fatalf("menuNote=%q, want %q", m.menuNote, "proxy scan: running")
+		}
+	})
 }
 
 func TestTopScanForcesSonarWithoutSaving(t *testing.T) {
@@ -33,9 +179,7 @@ func TestTopScanForcesSonarWithoutSaving(t *testing.T) {
 
 	got, sonar := tui.New(80, 20), tui.New(80, 20)
 	m.drawProxyHeatmap(got)
-	other := *m
-	other.proxyHeatmapStyle = heatmapSonar
-	other.drawProxyHeatmap(sonar)
+	m.drawProxySonar(sonar)
 	if got.String() != sonar.String() {
 		t.Fatal("a running scan did not force the Sonar renderer")
 	}

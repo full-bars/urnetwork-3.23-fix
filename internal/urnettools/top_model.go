@@ -377,9 +377,16 @@ type topModel struct {
 	about     bool
 	aboutRect tui.Rect
 
-	help  bool
-	quit  bool
-	panel string
+	help        bool
+	quit        bool
+	panel       string
+	scanPending *topScanPending
+}
+
+type topScanPending struct {
+	gen      int
+	sockPath string
+	fromMenu bool
 }
 
 func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.Theme, now func() time.Time) *topModel {
@@ -414,17 +421,59 @@ var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
 }
 
 func (m *topModel) triggerProxyScan() {
-	sockPath := filepath.Join(m.provider().StateDir, "provider.sock")
-	resp, err := sendTopScanRequest(sockPath)
+	p := m.provider()
+	if p.StateDir == "" {
+		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.menu)
+		return
+	}
+	m.scanPending = &topScanPending{
+		gen:      m.gen,
+		sockPath: filepath.Join(p.StateDir, "provider.sock"),
+		fromMenu: m.menu,
+	}
+}
+
+func (m *topModel) wantProxyScan() (gen int, sockPath string, fromMenu bool, ok bool) {
+	if m.scanPending == nil {
+		return 0, "", false, false
+	}
+	req := m.scanPending
+	m.scanPending = nil
+	return req.gen, req.sockPath, req.fromMenu, true
+}
+
+func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, fromMenu bool) {
+	if gen != m.gen {
+		return
+	}
 	if err != nil {
-		m.setNotice("proxy scan: " + err.Error())
+		msg := "proxy scan: " + err.Error()
+		m.setNotice(msg)
+		m.addEvent(m.now(), msg, topBad)
+		if fromMenu && m.menu {
+			m.menuNote = msg
+		}
 		return
 	}
 	if !resp.OK {
-		m.setNotice("proxy scan: " + resp.Error)
+		reason := resp.Error
+		if reason == "" {
+			reason = "failed"
+		}
+		msg := "proxy scan: " + reason
+		m.setNotice(msg)
+		m.addEvent(m.now(), msg, topWarn)
+		if fromMenu && m.menu {
+			m.menuNote = msg
+		}
 		return
 	}
-	m.setNotice("proxy scan " + resp.Value)
+	msg := "proxy scan " + resp.Value
+	m.setNotice(msg)
+	m.addEvent(m.now(), msg, topInfo)
+	if fromMenu && m.menu {
+		m.menuNote = msg
+	}
 }
 
 // wantFetch reports whether a snapshot should be requested now and, if so,
@@ -1081,6 +1130,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.rt.reset()
 	m.rt.showing = showing // the view choice is the user's, not the provider's
 	m.eventScroll, m.gorScroll = 0, 0
+	m.scanPending = nil
 	return topRefetch
 }
 
