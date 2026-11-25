@@ -71,13 +71,15 @@ type proxyScanCandidate struct {
 }
 
 type proxyScanConfig struct {
-	Workers    int
-	MaxWall    time.Duration
-	Pressure   func() float64
-	PauseStep  time.Duration
-	PauseLimit time.Duration
-	Wait       func(context.Context, time.Duration) error
-	Check      func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult
+	Workers     int
+	InitialWall time.Duration
+	MaxWall     time.Duration
+	Pressure    func() float64
+	PauseStep   time.Duration
+	PauseLimit  time.Duration
+	Wait        func(context.Context, time.Duration) error
+	Check       func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult
+	OnProgress  func(checked int)
 }
 
 // scanCandidates selects identities that have no completed check newer than
@@ -157,11 +159,18 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 	if workers <= 0 {
 		workers = 1
 	}
-	wall := scanInitialDeadline(len(candidates), workers)
-	if cfg.MaxWall > 0 && wall > cfg.MaxWall {
-		wall = cfg.MaxWall
+	maxWall := proxyScanMaxWall
+	if cfg.MaxWall > 0 && cfg.MaxWall < maxWall {
+		maxWall = cfg.MaxWall
 	}
-	scanCtx, cancel := context.WithTimeout(ctx, wall)
+	wall := cfg.InitialWall
+	if wall <= 0 {
+		wall = scanInitialDeadline(len(candidates), workers)
+	}
+	if wall > maxWall {
+		wall = maxWall
+	}
+	scanCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	check := cfg.Check
@@ -219,7 +228,8 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 
 	next, checked := 0, 0
 	durations := make([]time.Duration, 0, len(candidates))
-	timer := time.NewTimer(wall)
+	runStart := time.Now()
+	timer := time.AfterFunc(wall, cancel)
 	defer timer.Stop()
 loop:
 	for next < len(candidates) || checked < len(candidates) {
@@ -248,19 +258,22 @@ loop:
 		case completion := <-done:
 			checked++
 			durations = append(durations, completion.duration)
-			if checked%100 == 0 && checked < len(candidates) {
-				remaining := scanRemainingDeadline(time.Since(now), len(candidates)-checked, workers, scanMedianDuration(durations))
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(remaining - time.Since(now))
+			if cfg.OnProgress != nil {
+				cfg.OnProgress(checked)
 			}
-		case <-timer.C:
-			status.Reason = "deadline"
-			break loop
+			if checked%100 == 0 && checked < len(candidates) {
+				elapsed := time.Since(runStart)
+				remaining := scanRemainingDeadline(elapsed, len(candidates)-checked, workers, scanMedianDuration(durations))
+				if maxWall > 0 && remaining > maxWall {
+					remaining = maxWall
+				}
+				delay := remaining - elapsed
+				if delay <= 0 {
+					cancel()
+				} else if timer.Stop() {
+					timer.Reset(delay)
+				}
+			}
 		case <-scanCtx.Done():
 			status.Reason = "deadline"
 			break loop
@@ -292,6 +305,7 @@ type proxyScanRunner struct {
 	running bool
 	status  SnapshotProxyScan
 	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 var (
@@ -320,6 +334,12 @@ func (self *proxyScanRunner) setStatus(status SnapshotProxyScan) {
 	self.status.Running = self.running
 }
 
+func (self *proxyScanRunner) setChecked(checked int) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	self.status.Checked = checked
+}
+
 func (self *proxyScanRunner) finish(status SnapshotProxyScan) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -327,6 +347,32 @@ func (self *proxyScanRunner) finish(status SnapshotProxyScan) {
 	self.status.Running = false
 	self.running = false
 	self.cancel = nil
+	if self.done != nil {
+		close(self.done)
+		self.done = nil
+	}
+}
+
+func (self *proxyScanRunner) wait() {
+	self.mu.Lock()
+	done := self.done
+	self.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (self *proxyScanRunner) stopAndWait() {
+	self.mu.Lock()
+	cancel := self.cancel
+	done := self.done
+	self.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 // proxyScanState is a copy safe for the snapshot and the control socket.
@@ -396,11 +442,12 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 // startProxyScan is the control-socket entry point. It never persists a switch
 // and returns immediately after launching the bounded scan goroutine.
 func startProxyScan(parent context.Context) (bool, string) {
-	if !globalProxyScanRunner.claim() {
+	runner := globalProxyScanRunner
+	if !runner.claim() {
 		return false, "running"
 	}
 	if !udpProbeEnabled(globalControlState) && !proxyIPv6ProbeEnabled(globalControlState) {
-		globalProxyScanRunner.finish(SnapshotProxyScan{Reason: "disabled"})
+		runner.finish(SnapshotProxyScan{Reason: "disabled"})
 		return false, "disabled"
 	}
 	if parent == nil {
@@ -410,7 +457,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 	start, _ := globalProxyUDPCheck.scanGeneration(now)
 	settings, err := scanOnlineSettingsFn(now, start)
 	if err != nil {
-		globalProxyScanRunner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
+		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
 		return false, err.Error()
 	}
 	candidates := scanCandidates(now, start, settings, func(key string) *proxyUDPCheckEntry {
@@ -420,24 +467,31 @@ func startProxyScan(parent context.Context) (bool, string) {
 	})
 
 	ctx, cancel := context.WithCancel(parent)
-	globalProxyScanRunner.mu.Lock()
-	globalProxyScanRunner.cancel = cancel
-	globalProxyScanRunner.status = SnapshotProxyScan{Running: true, Started: start, Total: len(candidates)}
-	globalProxyScanRunner.mu.Unlock()
+	done := make(chan struct{})
+	runner.mu.Lock()
+	runner.cancel = cancel
+	runner.done = done
+	runner.status = SnapshotProxyScan{Running: true, Started: start, Total: len(candidates)}
+	runner.mu.Unlock()
 	tlog("🔍 [proxy][scan] started: %d proxies, %d workers\n", len(candidates), proxyScanWorkers)
 
 	go func() {
 		defer cancel()
 		slots := make(chan struct{}, proxyScanWorkers)
 		scanCtx := withForceCheck(withIPv6Sweep(withScanSlots(ctx, slots)))
-		cfg := proxyScanConfig{Workers: proxyScanWorkers, Pressure: currentPressure, Check: scanCheckFn}
+		cfg := proxyScanConfig{
+			Workers:    proxyScanWorkers,
+			Pressure:   currentPressure,
+			Check:      scanCheckFn,
+			OnProgress: runner.setChecked,
+		}
 		status := runProxyScanWith(scanCtx, candidates, now, cfg)
 		directUDP, directIPv6 := probeDirectFn(ctx)
 		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
-		globalProxyScanRunner.finish(status)
+		runner.finish(status)
 		tlog("🔍 [proxy][scan] %s: %d/%d checked in %s\n",
 			status.Reason, status.Checked, status.Total, fmtDuration(time.Since(now)))
 	}()
