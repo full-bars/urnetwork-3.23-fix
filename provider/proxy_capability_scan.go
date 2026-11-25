@@ -340,18 +340,20 @@ func proxyScanState() SnapshotProxyScan {
 
 // scanOnlineSettings collects the trusted paid/file and URL identities that
 // are online. Ownership and credentials follow the same rules as the sweep.
-func scanOnlineSettings(now time.Time, start time.Time) []*connect.ProxySettings {
+// Discovery failures are returned separately so a failed read never marks the
+// scan generation complete.
+func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySettings, error) {
 	_, _, _, _, _, online, _ := connect.ProxyHealthSnapshotWithIdentities(trimHeldSnapshot())
 	proxyStateMu.Lock()
 	state, err := readProxyState()
 	if err != nil {
 		proxyStateMu.Unlock()
-		return nil
+		return nil, err
 	}
 	paid, trusted := udpPaidDesiredSet(state)
 	proxyStateMu.Unlock()
 	if !trusted {
-		return nil
+		return nil, errors.New("proxy source unavailable")
 	}
 	byKey := make(map[string]*connect.ProxySettings, len(online))
 	for _, key := range online {
@@ -366,19 +368,21 @@ func scanOnlineSettings(now time.Time, start time.Time) []*connect.ProxySettings
 		byKey[key] = &copyOf
 	}
 	release, err := acquireProxyLock()
-	if err == nil {
-		url, urlErr := readProxyURLState()
-		release()
-		if urlErr == nil {
-			for _, settings := range urlUDPProbeSettings(online, paid, url) {
-				copyOf := *settings
-				if entry, ok := state.Proxies[copyOf.Key()]; ok {
-					copyOf.Index = entry.ID
-				}
-				if _, exists := byKey[copyOf.Key()]; !exists {
-					byKey[copyOf.Key()] = &copyOf
-				}
-			}
+	if err != nil {
+		return nil, err
+	}
+	url, urlErr := readProxyURLState()
+	release()
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	for _, settings := range urlUDPProbeSettings(online, paid, url) {
+		copyOf := *settings
+		if entry, ok := state.Proxies[copyOf.Key()]; ok {
+			copyOf.Index = entry.ID
+		}
+		if _, exists := byKey[copyOf.Key()]; !exists {
+			byKey[copyOf.Key()] = &copyOf
 		}
 	}
 	out := make([]*connect.ProxySettings, 0, len(byKey))
@@ -386,7 +390,7 @@ func scanOnlineSettings(now time.Time, start time.Time) []*connect.ProxySettings
 		out = append(out, settings)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
-	return out
+	return out, nil
 }
 
 // startProxyScan is the control-socket entry point. It never persists a switch
@@ -404,17 +408,16 @@ func startProxyScan(parent context.Context) (bool, string) {
 	}
 	now := time.Now()
 	start, _ := globalProxyUDPCheck.scanGeneration(now)
-	settings := scanOnlineSettingsFn(now, start)
+	settings, err := scanOnlineSettingsFn(now, start)
+	if err != nil {
+		globalProxyScanRunner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
+		return false, err.Error()
+	}
 	candidates := scanCandidates(now, start, settings, func(key string) *proxyUDPCheckEntry {
 		globalProxyUDPCheck.mu.Lock()
 		defer globalProxyUDPCheck.mu.Unlock()
 		return globalProxyUDPCheck.cachedEntryLocked(key)
 	})
-	if len(candidates) == 0 {
-		globalProxyUDPCheck.markScanComplete()
-		globalProxyScanRunner.finish(SnapshotProxyScan{Started: start, Reason: "complete"})
-		return true, "started"
-	}
 
 	ctx, cancel := context.WithCancel(parent)
 	globalProxyScanRunner.mu.Lock()
