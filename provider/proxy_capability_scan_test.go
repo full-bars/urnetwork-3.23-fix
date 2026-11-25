@@ -135,20 +135,24 @@ func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
 	settings := []*connect.ProxySettings{
 		{Network: "tcp", Address: "198.51.100.1:1080"},
 		{Network: "tcp", Address: "198.51.100.2:1080"},
+		{Network: "tcp", Address: "198.51.100.3:1080"},
 	}
 	lookup := func(key string) *proxyUDPCheckEntry {
 		switch key {
 		case settings[0].Key():
-			return &proxyUDPCheckEntry{at: start.Add(time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+			return &proxyUDPCheckEntry{at: start.Add(time.Minute), completedAt: start.Add(time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
 		case settings[1].Key():
-			return &proxyUDPCheckEntry{at: start.Add(-time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+			return &proxyUDPCheckEntry{at: start.Add(-time.Minute), completedAt: start.Add(-time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+		case settings[2].Key():
+			// Flow reply moved at inside the generation without completing a check.
+			return &proxyUDPCheckEntry{at: start.Add(time.Minute), flowReply: true, result: proxyUDPResult{Status: proxyUDPUnknown}}
 		default:
 			return nil
 		}
 	}
 	got := scanCandidates(now, start, settings, lookup)
-	if len(got) != 1 || got[0].key != settings[1].Key() {
-		t.Fatalf("candidates=%v, want only %s", got, settings[1].Key())
+	if len(got) != 2 || got[0].key != settings[1].Key() || got[1].key != settings[2].Key() {
+		t.Fatalf("candidates=%v, want %s and %s", got, settings[1].Key(), settings[2].Key())
 	}
 }
 

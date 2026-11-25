@@ -80,9 +80,9 @@ type proxyScanConfig struct {
 	Check      func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult
 }
 
-// scanCandidates selects identities that have no result newer than the scan
-// generation marker. It never changes stored result times: a forced check
-// bypasses the freshness gate inside the store instead.
+// scanCandidates selects identities that have no completed check newer than
+// the scan generation marker. Flow replies update at without completing a
+// check, so only completedAt counts as measured in this generation.
 func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySettings, lookup func(string) *proxyUDPCheckEntry) []proxyScanCandidate {
 	seen := make(map[string]bool, len(online))
 	out := make([]proxyScanCandidate, 0, len(online))
@@ -95,7 +95,7 @@ func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySetti
 			continue
 		}
 		seen[key] = true
-		if entry := lookup(key); entry != nil && !entry.at.IsZero() && !entry.at.Before(start) {
+		if entry := lookup(key); entry != nil && !entry.completedAt.IsZero() && !entry.completedAt.Before(start) {
 			continue
 		}
 		out = append(out, proxyScanCandidate{udpProbeCandidate: udpProbeCandidate{key: key, online: true}, settings: settings})
