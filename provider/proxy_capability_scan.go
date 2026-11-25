@@ -49,11 +49,12 @@ func (self *proxyUDPCheckStore) slotsForCheck(ctx context.Context) chan struct{}
 }
 
 const (
-	proxyScanWorkers    = 16
-	proxyScanMinWall    = 15 * time.Minute
-	proxyScanMaxWall    = 6 * time.Hour
-	proxyScanPauseStep  = 30 * time.Second
-	proxyScanPauseLimit = 10 * time.Minute
+	proxyScanWorkers      = 16
+	proxyScanMinWall      = 15 * time.Minute
+	proxyScanMaxWall      = 6 * time.Hour
+	proxyScanPauseStep    = 30 * time.Second
+	proxyScanPauseLimit   = 10 * time.Minute
+	proxyDirectProbeLimit = 4 * udpCheckOverallLimit
 )
 
 // SnapshotProxyScan is the operator-visible state of a one-shot scan.
@@ -314,7 +315,16 @@ var (
 	scanCheckFn           = func(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
 		return globalProxyUDPCheck.Check(ctx, settings, now)
 	}
-	probeDirectFn = probeDirectCapability
+	probeDirectFn        = probeDirectCapability
+	directProbeDialLimit = udpCheckOverallLimit
+	nativeTCPExitDialFn  = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, addr)
+	}
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "tcp6", addr)
+	}
 )
 
 func (self *proxyScanRunner) claim() bool {
@@ -486,7 +496,9 @@ func startProxyScan(parent context.Context) (bool, string) {
 			OnProgress: runner.setChecked,
 		}
 		status := runProxyScanWith(scanCtx, candidates, now, cfg)
-		directUDP, directIPv6 := probeDirectFn(ctx)
+		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
+		directUDP, directIPv6 := probeDirectFn(directCtx)
+		directCancel()
 		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
@@ -523,7 +535,11 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 			if _, err := conn.Write(request); err != nil {
 				break
 			}
-			conn.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
+			readDeadline := time.Now().Add(udpCheckReplyTimeout)
+			if d, ok := ctx.Deadline(); ok && d.Before(readDeadline) {
+				readDeadline = d
+			}
+			conn.SetReadDeadline(readDeadline)
 			buffer := make([]byte, 2048)
 			n, err := conn.Read(buffer)
 			if err == nil {
@@ -540,18 +556,20 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 
 // nativeTCPExit asks a plain-HTTP address service where this box's own TCP
 // socket exits. No proxy dialer is involved.
-func nativeTCPExit(ctx context.Context, server udpCheckTcpExitServer) (string, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", server.address)
+func nativeTCPExit(ctx context.Context, network string, server udpCheckTcpExitServer) (string, error) {
+	if network == "" {
+		network = "tcp"
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, directProbeDialLimit)
+	defer cancel()
+	conn, err := nativeTCPExitDialFn(dialCtx, network, server.address)
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
-	deadline := time.Now().Add(udpCheckOverallLimit)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	if deadline, ok := dialCtx.Deadline(); ok {
+		conn.SetDeadline(deadline)
 	}
-	conn.SetDeadline(deadline)
 	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", server.host); err != nil {
 		return "", err
 	}
@@ -577,15 +595,16 @@ func nativeIPv6Capability(ctx context.Context) proxyIPv6Result {
 		if ip == nil || ip.To4() != nil {
 			continue
 		}
-		var dialer net.Dialer
-		conn, err := dialer.DialContext(ctx, "tcp6", net.JoinHostPort(ip.String(), "443"))
+		dialCtx, cancel := context.WithTimeout(ctx, directProbeDialLimit)
+		conn, err := nativeIPv6DialFn(dialCtx, net.JoinHostPort(ip.String(), "443"))
+		cancel()
 		if err != nil {
 			continue
 		}
 		conn.Close()
 		exit := ""
 		for _, server := range udpCheckTcpExitServers {
-			if found, exitErr := nativeTCPExit(ctx, server); exitErr == nil {
+			if found, exitErr := nativeTCPExit(ctx, "tcp", server); exitErr == nil {
 				exit = found
 				break
 			}
@@ -607,7 +626,7 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 	}
 	var tcpExit string
 	for _, server := range udpCheckTcpExitServers {
-		if found, exitErr := nativeTCPExit(ctx, server); exitErr == nil {
+		if found, exitErr := nativeTCPExit(ctx, "tcp4", server); exitErr == nil {
 			tcpExit = found
 			break
 		}

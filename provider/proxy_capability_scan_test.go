@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -305,10 +306,11 @@ func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
 }
 
 func TestDirectCapabilityUsesNativeSockets(t *testing.T) {
-	prevStun, prevExit, prevTargets, prevExitHost := udpCheckStunServers, udpCheckTcpExitServers, proxyIPv6Targets, proxyIPv6ExitHost
+	prevStun, prevExit, prevTargets, prevExitHost, prevV6Dial := udpCheckStunServers, udpCheckTcpExitServers, proxyIPv6Targets, proxyIPv6ExitHost, nativeIPv6DialFn
 	t.Cleanup(func() {
 		udpCheckStunServers, udpCheckTcpExitServers = prevStun, prevExit
 		proxyIPv6Targets, proxyIPv6ExitHost = prevTargets, prevExitHost
+		nativeIPv6DialFn = prevV6Dial
 	})
 
 	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
@@ -348,12 +350,22 @@ func TestDirectCapabilityUsesNativeSockets(t *testing.T) {
 	t.Cleanup(exitServer.Close)
 	exitAddr := strings.TrimPrefix(exitServer.URL, "http://")
 	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: exitAddr, host: "127.0.0.1"}}
-	proxyIPv6Targets = []string{"fd00::1"}
+	proxyIPv6Targets = []string{"2001:db8::1"}
 	proxyIPv6ExitHost = "127.0.0.1"
+	var dialedTarget string
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		dialedTarget = addr
+		return nil, errors.New("connection refused")
+	}
 
-	result, ipv6 := probeDirectCapability(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, ipv6 := probeDirectCapability(ctx)
 	if result.Status != proxyUDPOK {
 		t.Fatalf("direct UDP status=%v, want ok", result.Status)
+	}
+	if dialedTarget != "[2001:db8::1]:443" {
+		t.Fatalf("dialedTarget=%q, want [2001:db8::1]:443", dialedTarget)
 	}
 	if ipv6.Status == proxyIPv6Yes {
 		t.Fatalf("direct IPv6 status=%v, want unknown without an IPv6 listener", ipv6.Status)
@@ -635,6 +647,89 @@ func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	}
 }
 
+func TestNativeDirectDialsAreBoundedAndIPv4Pinned(t *testing.T) {
+	prevExit, prevTargets, prevLimit, prevTCPDial, prevV6Dial := udpCheckTcpExitServers, proxyIPv6Targets, directProbeDialLimit, nativeTCPExitDialFn, nativeIPv6DialFn
+	t.Cleanup(func() {
+		udpCheckTcpExitServers = prevExit
+		proxyIPv6Targets = prevTargets
+		directProbeDialLimit = prevLimit
+		nativeTCPExitDialFn = prevTCPDial
+		nativeIPv6DialFn = prevV6Dial
+	})
+	directProbeDialLimit = 100 * time.Millisecond
+
+	var tcpNetwork string
+	var tcpDeadline time.Time
+	nativeTCPExitDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		tcpNetwork = network
+		var ok bool
+		tcpDeadline, ok = ctx.Deadline()
+		if !ok {
+			t.Fatal("nativeTCPExit dial context has no deadline")
+		}
+		return nil, errors.New("dial failed")
+	}
+
+	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("listen stun: %v", err)
+	}
+	t.Cleanup(func() { stun.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := stun.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			req := append([]byte(nil), buf[:n]...)
+			resp := []byte{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42}
+			resp = append(resp, req[8:20]...)
+			resp = binary.BigEndian.AppendUint16(resp, stunAttrXorMapped)
+			resp = binary.BigEndian.AppendUint16(resp, 8)
+			resp = append(resp, 0, stunFamilyIpv4)
+			resp = binary.BigEndian.AppendUint16(resp, uint16(12345)^0x2112)
+			for i, b := range []byte{127, 0, 0, 1} {
+				resp = append(resp, b^[]byte{0x21, 0x12, 0xa4, 0x42}[i])
+			}
+			stun.WriteToUDP(resp, addr)
+		}
+	}()
+	prevStun := udpCheckStunServers
+	t.Cleanup(func() { udpCheckStunServers = prevStun })
+	udpCheckStunServers = []string{stun.LocalAddr().String()}
+	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: "127.0.0.1:1", host: "127.0.0.1"}}
+	proxyIPv6Targets = []string{"2001:db8::1"}
+
+	var v6Deadline time.Time
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		var ok bool
+		v6Deadline, ok = ctx.Deadline()
+		if !ok {
+			t.Fatal("nativeIPv6Capability dial context has no deadline")
+		}
+		return nil, errors.New("dial failed")
+	}
+
+	probeDirectCapability(context.Background())
+	if tcpNetwork != "tcp4" {
+		t.Fatalf("probeDirectCapability TCP exit network=%q, want tcp4", tcpNetwork)
+	}
+	if time.Until(tcpDeadline) > 200*time.Millisecond || time.Until(v6Deadline) > 200*time.Millisecond {
+		t.Fatalf("deadlines exceeded limit: tcp=%v v6=%v", time.Until(tcpDeadline), time.Until(v6Deadline))
+	}
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, _ = nativeTCPExit(shortCtx, "tcp4", udpCheckTcpExitServers[0])
+	if time.Until(tcpDeadline) > 30*time.Millisecond {
+		t.Fatalf("nativeTCPExit ignored earlier parent deadline: remaining=%v", time.Until(tcpDeadline))
+	}
+}
+
 func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
 		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}
@@ -701,4 +796,3 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		t.Fatalf("final ipv6=(%v, running=%v), want (no, false)", gotStatus, running)
 	}
 }
-
