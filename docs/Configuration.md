@@ -259,6 +259,16 @@ urnet-tools set h3 all         as direct, plus every proxy
 
 See [High-Volume Performance Tuning](/full-bars/urnetwork-3.23-fix/wiki/High-Volume-Performance-Tuning) for the detailed profile behavior and parameter tables.
 
+## 🔎 Proxy capability scan
+
+`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `s` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
+
+The scan forces due checks without changing stored result times. It uses its own sixteen socket slots, so the normal sweep and its limits stay as they are. If the box is under pressure, the scan pauses for up to ten minutes before it stops with a deferred note. The deadline starts from the pool size and observed check speed, and never exceeds six hours.
+
+A partial scan keeps its start stamp in `~/.urnetwork/proxy_udp_state.json`. The next `proxy scan` continues with the proxies that have no result newer than that stamp. A completed scan clears the stamp, so the next command starts a fresh pass.
+
+Results write to the same state file the background sweep uses. Status and top show scan progress and the direct UDP and IPv6 result. The direct result is display only and never affects routing, grade, trim or admission. The scan does not run the API reachability probe or the destination table probe. The `udp_probe` and `proxy_ipv6_probe` switches gate their own halves of the scan, and a restart cancels a running scan.
+
 ## 🩺 Viewing proxy health
 
 You can view the full list of dead and degraded proxies, as well as a live event log of proxy state transitions:

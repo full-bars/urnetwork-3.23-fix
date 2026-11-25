@@ -1,6 +1,8 @@
 package urnettools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,5 +61,23 @@ func TestStatusShowsScanAndDirect(t *testing.T) {
 	}
 	if !strings.Contains(out, "udp ok") || !strings.Contains(out, "ipv6 yes") {
 		t.Fatalf("status has no direct result: %s", out)
+	}
+}
+
+func TestDocsDescribeProxyScan(t *testing.T) {
+	checks := map[string]string{
+		"docs/Configuration.md": "urnet-tools proxy scan",
+		"docs/Monitoring.md":    "capability scan",
+		"CHANGELOG.md":          "urnet-tools proxy scan",
+		"FORK_CHANGES.md":       "capability scan",
+	}
+	for path, want := range checks {
+		data, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("%s does not describe %q", path, want)
+		}
 	}
 }

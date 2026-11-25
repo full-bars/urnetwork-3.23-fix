@@ -307,6 +307,12 @@ The default `drop` mode discards mismatched frames before decode and reports eac
 - A `dropped` count in `count` mode comes from the routing guard, not from the binding rule: the binding rule only drops in `drop` mode.
 - Zero on both families is the expected state on a node with no P2P traffic. It is evidence of silence, not proof that the guard would have dropped nothing.
 
+## Proxy capability scan
+
+`urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The provider logs `🔍 [proxy][scan] started:` with the candidate count and worker count, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred and partial. A deferred scan means pressure stayed high through the pause window.
+
+The snapshot carries `proxies.scan` with running, started, checked, total and reason, and `proxies.direct` with the native UDP and IPv6 result. Status and top show the same fields. The existing `urnet_proxy_udp_proxies` and `urnet_proxy_ipv6_proxies` gauges update as results land. The scan adds no new metric.
+
 ## Metrics reference
 
 | Metric | Type | Labels | Meaning |
