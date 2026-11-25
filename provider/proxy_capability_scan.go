@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -295,6 +300,7 @@ var (
 	scanCheckFn           = func(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
 		return globalProxyUDPCheck.Check(ctx, settings, now)
 	}
+	probeDirectFn = probeDirectCapability
 )
 
 func (self *proxyScanRunner) claim() bool {
@@ -423,6 +429,8 @@ func startProxyScan(parent context.Context) (bool, string) {
 		scanCtx := withForceCheck(withIPv6Sweep(withScanSlots(ctx, slots)))
 		cfg := proxyScanConfig{Workers: proxyScanWorkers, Pressure: currentPressure, Check: scanCheckFn}
 		status := runProxyScanWith(scanCtx, candidates, now, cfg)
+		directUDP, directIPv6 := probeDirectFn(ctx)
+		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
@@ -435,4 +443,125 @@ func startProxyScan(parent context.Context) (bool, string) {
 
 func fmtDuration(d time.Duration) string {
 	return d.Round(time.Second).String()
+}
+
+// nativeUDPExit asks the configured STUN servers where this box's own UDP
+// socket exits. It reuses the proxy check's request format and reply parser.
+func nativeUDPExit(ctx context.Context) (string, error) {
+	for _, server := range udpCheckStunServers {
+		destination, err := net.ResolveUDPAddr("udp4", server)
+		if err != nil {
+			continue
+		}
+		conn, err := net.DialUDP("udp4", nil, destination)
+		if err != nil {
+			continue
+		}
+		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
+			if ctx.Err() != nil {
+				conn.Close()
+				return "", ctx.Err()
+			}
+			request, transaction := newStunBindingRequest()
+			if _, err := conn.Write(request); err != nil {
+				break
+			}
+			conn.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
+			buffer := make([]byte, 2048)
+			n, err := conn.Read(buffer)
+			if err == nil {
+				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
+					conn.Close()
+					return ip.String(), nil
+				}
+			}
+		}
+		conn.Close()
+	}
+	return "", errors.New("no STUN server answered the native UDP check")
+}
+
+// nativeTCPExit asks a plain-HTTP address service where this box's own TCP
+// socket exits. No proxy dialer is involved.
+func nativeTCPExit(ctx context.Context, server udpCheckTcpExitServer) (string, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", server.address)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(udpCheckOverallLimit)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn.SetDeadline(deadline)
+	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", server.host); err != nil {
+		return "", err
+	}
+	body, err := io.ReadAll(io.LimitReader(conn, tcpExitReplyMaxBytes+4096))
+	if err != nil {
+		return "", err
+	}
+	text := string(body)
+	if i := strings.Index(text, "\r\n\r\n"); i >= 0 {
+		text = text[i+4:]
+	}
+	ip := net.ParseIP(strings.TrimSpace(strings.TrimSuffix(text, "\n")))
+	if ip == nil {
+		return "", errors.New("the address service did not return an IP")
+	}
+	return ip.String(), nil
+}
+
+func nativeIPv6Capability(ctx context.Context) proxyIPv6Result {
+	now := time.Now()
+	for _, target := range proxyIPv6Targets {
+		ip := net.ParseIP(target)
+		if ip == nil || ip.To4() != nil {
+			continue
+		}
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "tcp6", net.JoinHostPort(ip.String(), "443"))
+		if err != nil {
+			continue
+		}
+		conn.Close()
+		exit := ""
+		for _, server := range udpCheckTcpExitServers {
+			if found, exitErr := nativeTCPExit(ctx, server); exitErr == nil {
+				exit = found
+				break
+			}
+		}
+		if exit == "" {
+			return proxyIPv6Result{}.measured(now, proxyIPv6Yes, "unknown", "", "")
+		}
+		return proxyIPv6Result{}.measured(now, proxyIPv6Yes, "unchecked", exit, "")
+	}
+	return proxyIPv6Result{}.measured(now, proxyIPv6Unknown, "", "", "")
+}
+
+// probeDirectCapability checks the box's own egress with the same evidence as
+// a proxy check: a UDP STUN answer and a TCP exit address that must match.
+func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
+	udpExit, err := nativeUDPExit(ctx)
+	if err != nil {
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, nativeIPv6Capability(ctx)
+	}
+	var tcpExit string
+	for _, server := range udpCheckTcpExitServers {
+		if found, exitErr := nativeTCPExit(ctx, server); exitErr == nil {
+			tcpExit = found
+			break
+		}
+	}
+	if tcpExit == "" {
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, nativeIPv6Capability(ctx)
+	}
+	status := proxyUDPOK
+	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
+	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
+		status = proxyUDPExitMismatch
+	}
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Capability(ctx)
 }

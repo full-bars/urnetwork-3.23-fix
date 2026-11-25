@@ -97,7 +97,7 @@ const (
 
 var proxyIPv6Targets = []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
 
-const proxyIPv6ExitHost = "api6.ipify.org"
+var proxyIPv6ExitHost = "api6.ipify.org"
 
 // proxyIPv6ConnectTimeout identifies a timeout after the CONNECT request was
 // sent, rather than a timeout reaching or authenticating to the proxy.

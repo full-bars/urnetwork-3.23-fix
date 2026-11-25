@@ -2,9 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,9 +221,9 @@ func TestScanPressurePauseDispatchesNothing(t *testing.T) {
 }
 
 func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
-	prevRunner, prevSettings, prevCheck := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn
+	prevRunner, prevSettings, prevCheck, prevDirect := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
 	t.Cleanup(func() {
-		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn = prevRunner, prevSettings, prevCheck
+		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevRunner, prevSettings, prevCheck, prevDirect
 	})
 	globalProxyScanRunner = &proxyScanRunner{}
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
@@ -229,6 +235,9 @@ func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
 		case <-ctx.Done():
 		}
 		return proxyUDPResult{Status: proxyUDPOK}
+	}
+	probeDirectFn = func(context.Context) (proxyUDPResult, proxyIPv6Result) {
+		return proxyUDPResult{Status: proxyUDPOK}, proxyIPv6Result{Status: proxyIPv6Unknown}
 	}
 
 	started, reason := startProxyScan(context.Background())
@@ -250,5 +259,61 @@ func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
 	}
 	if proxyScanState().Running {
 		t.Fatal("scan did not finish after the check was released")
+	}
+}
+
+func TestDirectCapabilityUsesNativeSockets(t *testing.T) {
+	prevStun, prevExit, prevTargets, prevExitHost := udpCheckStunServers, udpCheckTcpExitServers, proxyIPv6Targets, proxyIPv6ExitHost
+	t.Cleanup(func() {
+		udpCheckStunServers, udpCheckTcpExitServers = prevStun, prevExit
+		proxyIPv6Targets, proxyIPv6ExitHost = prevTargets, prevExitHost
+	})
+
+	stun, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
+	if err != nil {
+		t.Fatalf("listen stun: %v", err)
+	}
+	t.Cleanup(func() { stun.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := stun.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if n < 20 {
+				continue
+			}
+			request := append([]byte(nil), buf[:n]...)
+			response := []byte{0x01, 0x01, 0x00, 0x0c, 0x21, 0x12, 0xa4, 0x42}
+			response = append(response, request[8:20]...)
+			response = binary.BigEndian.AppendUint16(response, stunAttrXorMapped)
+			response = binary.BigEndian.AppendUint16(response, 8)
+			response = append(response, 0, stunFamilyIpv4)
+			port := uint16(12345) ^ uint16(0x2112)
+			response = binary.BigEndian.AppendUint16(response, port)
+			for i, b := range []byte{127, 0, 0, 1} {
+				response = append(response, b^[]byte{0x21, 0x12, 0xa4, 0x42}[i])
+			}
+			stun.WriteToUDP(response, addr)
+		}
+	}()
+	udpCheckStunServers = []string{stun.LocalAddr().String()}
+
+	exitServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "127.0.0.1")
+	}))
+	t.Cleanup(exitServer.Close)
+	exitAddr := strings.TrimPrefix(exitServer.URL, "http://")
+	udpCheckTcpExitServers = []udpCheckTcpExitServer{{address: exitAddr, host: "127.0.0.1"}}
+	proxyIPv6Targets = []string{"fd00::1"}
+	proxyIPv6ExitHost = "127.0.0.1"
+
+	result, ipv6 := probeDirectCapability(context.Background())
+	if result.Status != proxyUDPOK {
+		t.Fatalf("direct UDP status=%v, want ok", result.Status)
+	}
+	if ipv6.Status == proxyIPv6Yes {
+		t.Fatalf("direct IPv6 status=%v, want unknown without an IPv6 listener", ipv6.Status)
 	}
 }
