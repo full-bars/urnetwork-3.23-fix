@@ -38,7 +38,7 @@ func controlSocketPath() (string, error) {
 // controlRequest is one line of the socket protocol: newline-delimited JSON,
 // one request per line, one response per line, in order.
 type controlRequest struct {
-	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "version", "snapshot", "traffic", "internals", "goroutines", "trim_preview", "ledger", "diag", "extender", "shutdown", or "audit"
+	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "version", "snapshot", "traffic", "internals", "goroutines", "trim_preview", "ledger", "diag", "extender", "shutdown", "audit", or "proxy_scan"
 	Key     string `json:"key"`
 	Value   string `json:"value,omitempty"`
 	Limit   int    `json:"limit,omitempty"`   // for "history" command
@@ -1053,6 +1053,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		entries, nextCursor := globalAuditRing.Entries(limit, req.Cursor)
 		return controlResponse{OK: true, Entries: entries, NextCursor: nextCursor}
+
+	case "proxy_scan":
+		started, reason := startProxyScan(context.Background())
+		if !started {
+			return controlResponse{OK: false, Error: reason}
+		}
+		return controlResponse{OK: true, Value: reason}
 
 	case "shutdown":
 		// Record the operator's remote stop in the audit ring.

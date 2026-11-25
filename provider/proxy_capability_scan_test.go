@@ -317,3 +317,35 @@ func TestDirectCapabilityUsesNativeSockets(t *testing.T) {
 		t.Fatalf("direct IPv6 status=%v, want unknown without an IPv6 listener", ipv6.Status)
 	}
 }
+
+func TestProxyScanCommandDispatch(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevCheck, prevDirect := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevRunner, prevSettings, prevCheck, prevDirect
+	})
+	globalProxyScanRunner = &proxyScanRunner{}
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	}
+	probeDirectFn = func(context.Context) (proxyUDPResult, proxyIPv6Result) {
+		return proxyUDPResult{Status: proxyUDPOK}, proxyIPv6Result{Status: proxyIPv6Unknown}
+	}
+
+	resp := handleControlRequest(globalControlState, controlRequest{Cmd: "proxy_scan"})
+	if !resp.OK || resp.Value != "started" {
+		t.Fatalf("first dispatch response=%+v, want started", resp)
+	}
+	resp = handleControlRequest(globalControlState, controlRequest{Cmd: "proxy_scan"})
+	if resp.OK || resp.Error != "running" {
+		t.Fatalf("second dispatch response=%+v, want running", resp)
+	}
+}

@@ -607,6 +607,15 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 			}
 			return providerSubcommand(p, append([]string{"proxy", "remove-dead"}, positionals...)...)
 		}
+	case "scan":
+		if all || len(include) > 0 || len(exclude) > 0 {
+			return fmt.Errorf("proxy scan operates on ONE provider — use --unit/--user/--network to target it")
+		}
+		p, err := selectTarget(providers, t)
+		if err != nil {
+			return err
+		}
+		return cmdProxyScanTarget(p, dryRun)
 	case "audit":
 		if all || len(include) > 0 || len(exclude) > 0 {
 			return fmt.Errorf("proxy audit operates on ONE provider — use --unit/--user/--network to target it")
@@ -617,7 +626,7 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 		}
 		return cmdProxyAuditTarget(p, positionals, dryRun)
 	default:
-		return fmt.Errorf("unknown proxy subcommand %q (add|paste|clear|health|traffic|ids|refresh|remove-dead|add-source|remove-source|trim|audit)", sub)
+		return fmt.Errorf("unknown proxy subcommand %q (add|paste|clear|health|traffic|ids|refresh|remove-dead|add-source|remove-source|trim|scan|audit)", sub)
 	}
 
 	// Destructive gate for clear/remove; add/refresh are additive.
@@ -725,6 +734,30 @@ func formatProxyAuditStatus(as *ProxyAuditStatus, now time.Time) []string {
 		lines = append(lines, "  last pass thin: too few proxies could be graded from this box, so nothing was parked")
 	}
 	return lines
+}
+
+// sendProxyScanRequest is a seam for tests; the real request is a plain
+// non-persisted control command, never a queued setting.
+var sendProxyScanRequest = func(sockPath string) (controlResponse, error) {
+	return sendSocketRequest(sockPath, controlRequest{Cmd: "proxy_scan"})
+}
+
+// cmdProxyScanTarget starts one bounded capability scan on one provider.
+func cmdProxyScanTarget(p Provider, dryRun bool) error {
+	sockPath := filepath.Join(p.StateDir, "provider.sock")
+	if dryRun {
+		fmt.Printf("[dry-run] would proxy scan on %s\n", providerLabel(p))
+		return nil
+	}
+	resp, err := sendProxyScanRequest(sockPath)
+	if err != nil {
+		return fmt.Errorf("connect to provider on %s: %w", sockPath, err)
+	}
+	if !resp.OK {
+		return fmt.Errorf("provider rejected proxy scan on %s: %s", sockPath, resp.Error)
+	}
+	fmt.Printf("proxy scan: %s on %s\n", resp.Value, providerLabel(p))
+	return nil
 }
 
 // cmdProxyAuditTarget executes a proxy audit command on a single targeted provider.
