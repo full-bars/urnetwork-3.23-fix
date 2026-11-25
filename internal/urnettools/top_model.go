@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -404,6 +405,26 @@ func (m *topModel) provider() Provider {
 		return Provider{}
 	}
 	return m.providers[m.cur]
+}
+
+// sendTopScanRequest is a seam for tests. The command is non-persisted, so a
+// restart cancels the scan and nothing is queued for the next start.
+var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
+	return sendSocketRequest(sockPath, controlRequest{Cmd: "proxy_scan"})
+}
+
+func (m *topModel) triggerProxyScan() {
+	sockPath := filepath.Join(m.provider().StateDir, "provider.sock")
+	resp, err := sendTopScanRequest(sockPath)
+	if err != nil {
+		m.setNotice("proxy scan: " + err.Error())
+		return
+	}
+	if !resp.OK {
+		m.setNotice("proxy scan: " + resp.Error)
+		return
+	}
+	m.setNotice("proxy scan " + resp.Value)
 }
 
 // wantFetch reports whether a snapshot should be requested now and, if so,
@@ -881,6 +902,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
+		case 's', 'S':
+			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
+			}
 		case 'A':
 			// About takes every mouse event, so a divider drag in progress would
 			// never see its release. End it here the way a release does.

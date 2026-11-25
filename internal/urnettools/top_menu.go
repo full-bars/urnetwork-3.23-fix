@@ -17,6 +17,7 @@ const (
 	topMenuGraph
 	topMenuAfterglow
 	topMenuHeatmap
+	topMenuScan
 	topMenuRows
 )
 
@@ -141,6 +142,9 @@ func (m *topModel) menuCycle(d int) {
 			i = 0
 		}
 		m.proxyHeatmapStyle = heatmapStyles[((i+d)%n+n)%n]
+	case topMenuScan:
+		m.triggerProxyScan()
+		return
 	}
 	if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 		m.menuNote = "could not save: " + err.Error()
@@ -160,6 +164,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuGraph:     {"Graph style", m.graph.String()},
 		topMenuAfterglow: {"Dot fade time", strconv.Itoa(seconds) + " s"},
 		topMenuHeatmap:   {"Heatmap style", m.proxyHeatmapStyle.String()},
+		topMenuScan:      {"Capability scan", "press Enter"},
 	}
 	// One hint under the rows says what the selected item changes, in words and
 	// with its current value, so a number such as the fade time explains itself.
@@ -168,6 +173,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuGraph:     {"The symbols the graphs are drawn with.", "", ""},
 		topMenuAfterglow: {fmt.Sprintf("A bright dot fades out over %d s after", seconds), "its proxy's traffic drops.", "Steady traffic stays lit."},
 		topMenuHeatmap:   {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
+		topMenuScan:      {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
 	}
 	const w = 46
 	h := topMenuRows + 9

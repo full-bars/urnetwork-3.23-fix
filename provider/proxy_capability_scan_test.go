@@ -349,3 +349,29 @@ func TestProxyScanCommandDispatch(t *testing.T) {
 		t.Fatalf("second dispatch response=%+v, want running", resp)
 	}
 }
+
+func TestSnapshotCarriesScanAndDirect(t *testing.T) {
+	prevRunner := globalProxyScanRunner
+	t.Cleanup(func() { globalProxyScanRunner = prevRunner })
+	now := time.Now().Round(0)
+	globalProxyScanRunner = &proxyScanRunner{}
+	globalProxyScanRunner.running = true
+	globalProxyScanRunner.status = SnapshotProxyScan{Running: true, Started: now, Checked: 2, Total: 5}
+	globalProxyUDPCheck.mu.Lock()
+	prevDirect := globalProxyUDPCheck.direct
+	globalProxyUDPCheck.direct = &udpPersistEntry{Key: "direct", Status: proxyUDPOK, At: now, TCPExit: "198.51.100.2", UDPExit: "198.51.100.2"}
+	globalProxyUDPCheck.mu.Unlock()
+	t.Cleanup(func() {
+		globalProxyUDPCheck.mu.Lock()
+		globalProxyUDPCheck.direct = prevDirect
+		globalProxyUDPCheck.mu.Unlock()
+	})
+
+	proxies, _ := productionSnapshotSources().pool()
+	if proxies.Scan == nil || !proxies.Scan.Running || proxies.Scan.Checked != 2 {
+		t.Fatalf("snapshot scan=%+v", proxies.Scan)
+	}
+	if proxies.Direct == nil || proxies.Direct.UDP != "ok" {
+		t.Fatalf("snapshot direct=%+v", proxies.Direct)
+	}
+}

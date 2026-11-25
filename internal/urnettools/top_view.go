@@ -1428,6 +1428,7 @@ var helpLines = []string{
 	"r                show or hide the mirrored Remote transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme, graph style and heatmap style",
+	"s                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",
 	"t                cycle graph history: 10m, 1h, 24h",
