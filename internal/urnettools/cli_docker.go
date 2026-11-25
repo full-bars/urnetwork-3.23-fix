@@ -1021,11 +1021,11 @@ func cmdDockerProxy(args []string) error {
 		if err := dockerCopyInto(container, hostFile, inPath); err != nil {
 			return fmt.Errorf("copy %s into container: %w", hostFile, err)
 		}
-		// --proxy_file= is REQUIRED: the in-container urnet-tools is the
-		// shell wrapper (urnet-tools.sh), which forwards a bare path as a
-		// key_address — the path string would be registered as a proxy
-		// address instead of the file contents. --proxy_file= flows through
-		// the wrapper to `provider proxy add` which reads the file.
+		// --proxy_file= is REQUIRED: the image dispatcher forwards proxy add
+		// to the shell wrapper, which treats a bare path as a key_address.
+		// The path string would be registered as a proxy address instead of
+		// the file contents. --proxy_file= reaches `provider proxy add`, which
+		// reads the file.
 		return containerExecByName(container, "urnet-tools", "proxy", "add", "--proxy_file="+inPath)
 	case "paste":
 		// If a host file is passed via --file=<file>, copy it into the container first.
