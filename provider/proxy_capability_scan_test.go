@@ -46,10 +46,6 @@ func TestScanForceBypassesFreshResultAndUsesScanSlots(t *testing.T) {
 }
 
 func TestScanGenerationResume(t *testing.T) {
-	prevDelay := udpPersistDelay
-	udpPersistDelay = time.Millisecond
-	t.Cleanup(func() { udpPersistDelay = prevDelay })
-
 	path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
 	t0 := time.Now().Round(0)
 	store := newProxyUDPCheckStore(nil)
@@ -87,10 +83,6 @@ func TestScanGenerationResume(t *testing.T) {
 }
 
 func TestDirectPersistsWithoutCandidates(t *testing.T) {
-	prevDelay := udpPersistDelay
-	udpPersistDelay = time.Millisecond
-	t.Cleanup(func() { udpPersistDelay = prevDelay })
-
 	path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
 	now := time.Now().Round(0)
 	store := newProxyUDPCheckStore(nil)
@@ -126,5 +118,137 @@ func TestDirectPersistsWithoutCandidates(t *testing.T) {
 	_, _, ok := reopened.directResult()
 	if !ok {
 		t.Fatal("direct result was not restored")
+	}
+}
+
+func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
+	now := time.Now().Round(0)
+	start := now.Add(-time.Hour)
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.1:1080"},
+		{Network: "tcp", Address: "198.51.100.2:1080"},
+	}
+	lookup := func(key string) *proxyUDPCheckEntry {
+		switch key {
+		case settings[0].Key():
+			return &proxyUDPCheckEntry{at: start.Add(time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+		case settings[1].Key():
+			return &proxyUDPCheckEntry{at: start.Add(-time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+		default:
+			return nil
+		}
+	}
+	got := scanCandidates(now, start, settings, lookup)
+	if len(got) != 1 || got[0].key != settings[1].Key() {
+		t.Fatalf("candidates=%v, want only %s", got, settings[1].Key())
+	}
+}
+
+func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.1:1080"},
+		{Network: "tcp", Address: "198.51.100.2:1080"},
+		{Network: "tcp", Address: "198.51.100.3:1080"},
+	}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	calls := 0
+	cfg := proxyScanConfig{
+		Workers: 1,
+		MaxWall: 60 * time.Millisecond,
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			select {
+			case <-time.After(30 * time.Millisecond):
+			case <-ctx.Done():
+			}
+			if ctx.Err() != nil {
+				return proxyUDPResult{Status: proxyUDPUnknown}
+			}
+			calls++
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+	}
+	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	if status.Running {
+		t.Fatal("scan still reports running after the deadline")
+	}
+	if status.Reason != "deadline" {
+		t.Fatalf("reason=%q, want deadline", status.Reason)
+	}
+	if status.Checked == 0 || status.Checked >= status.Total {
+		t.Fatalf("checked=%d total=%d, want partial", status.Checked, status.Total)
+	}
+	if calls != status.Checked {
+		t.Fatalf("probe calls=%d checked=%d", calls, status.Checked)
+	}
+}
+
+func TestScanPressurePauseDispatchesNothing(t *testing.T) {
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	calls := 0
+	cfg := proxyScanConfig{
+		Workers:    1,
+		MaxWall:    time.Second,
+		Pressure:   func() float64 { return 1.0 },
+		PauseStep:  time.Millisecond,
+		PauseLimit: 2 * time.Millisecond,
+		Wait: func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			calls++
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+	}
+	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	if status.Reason != "deferred" {
+		t.Fatalf("reason=%q, want deferred", status.Reason)
+	}
+	if calls != 0 {
+		t.Fatalf("probe called %d times while under pressure", calls)
+	}
+}
+
+func TestStartProxyScanReportsAlreadyRunning(t *testing.T) {
+	prevRunner, prevSettings, prevCheck := globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn = prevRunner, prevSettings, prevCheck
+	})
+	globalProxyScanRunner = &proxyScanRunner{}
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) []*connect.ProxySettings { return settings }
+	release := make(chan struct{})
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	}
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("first start started=%v reason=%q", started, reason)
+	}
+	started, reason = startProxyScan(context.Background())
+	if started || reason != "running" {
+		t.Fatalf("second start started=%v reason=%q, want false running", started, reason)
+	}
+	state := proxyScanState()
+	if !state.Running || state.Total != 1 {
+		t.Fatalf("state=%+v, want running with one candidate", state)
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for proxyScanState().Running && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if proxyScanState().Running {
+		t.Fatal("scan did not finish after the check was released")
 	}
 }
