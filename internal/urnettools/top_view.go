@@ -47,10 +47,11 @@ const (
 	// of each, then the usual rows. 16 so the two interior rows needed to
 	// render the state reason fit inside the box.
 	topNowRowsTraffic = 16
-	// topFamilySplitRows is the row pair added to the Now panel for one IPv4 /
-	// IPv6 split: two rows for current rates (billable and total), two rows for
-	// live byte sums (billed and moved).
-	topFamilySplitRows = 2
+	// topFamilySplitRows is the row count added to the Now panel for one IPv4 /
+	// IPv6 split group: four rows for current rates (ipv4 and ipv6 under
+	// billable and total), or four rows for live byte sums (under billed and
+	// moved).
+	topFamilySplitRows = 4
 	// topTwoGraphsMinRows is how tall the throughput area must be to stack a
 	// billable graph and a total-traffic graph; shorter shows billable only.
 	topTwoGraphsMinRows = 14
@@ -988,37 +989,49 @@ func (m *topModel) kvAt(b *tui.Buffer, col, y int, key, value string, valueStyle
 	b.Put(tui.TruncateMiddle(value, b.Width()-col, m.theme.ASCII), col, y, valueStyle)
 }
 
-// kvPair draws "key   left / right" on row y with independent styles for each
-// value and a dim separator. When the full pair is wider than the value column
-// it tightens the separator and drops a duplicate /s on a rate pair before
-// falling back to middle truncation so both figures stay readable.
-func (m *topModel) kvPair(b *tui.Buffer, y int, key, left, right string, leftStyle, rightStyle tui.Style) {
+// kvFamilyRow draws one indented IP family row ("  ipv4" or "  ipv6") with its
+// value right-aligned in a column of width valColW starting at topKeyColumn,
+// and an optional whole-number share right-aligned to the box's right edge.
+// The percent is omitted when it would not fit with at least one space after
+// the value, and the value is never truncated.
+func (m *topModel) kvFamilyRow(b *tui.Buffer, y int, key, value, pct string, valColW int, valueStyle tui.Style) {
 	b.Put(key, 0, y, m.theme.Dim)
 	avail := b.Width() - topKeyColumn
 	if avail <= 0 {
 		return
 	}
-	sep := " / "
-	lw, sw, rw := tui.StringWidth(left), tui.StringWidth(sep), tui.StringWidth(right)
-	if lw+sw+rw > avail {
-		sep = "/"
-		sw = 1
-	}
-	if lw+sw+rw > avail && strings.HasSuffix(left, "/s") && strings.HasSuffix(right, "/s") {
-		left = strings.TrimSuffix(left, "/s")
-		lw = tui.StringWidth(left)
-	}
-	if lw+sw+rw <= avail {
-		b.Put(left, topKeyColumn, y, leftStyle)
-		b.Put(sep, topKeyColumn+lw, y, m.theme.Dim)
-		b.Put(right, topKeyColumn+lw+sw, y, rightStyle)
+	valW := tui.StringWidth(value)
+	effColW := min(valColW, avail)
+	valX := topKeyColumn + max(0, effColW-valW)
+	b.Put(value, valX, y, valueStyle)
+	if pct == "" {
 		return
 	}
-	fallbackStyle := tui.Style{}
-	if m.conn == topDisconnected {
-		fallbackStyle = m.theme.Dim
+	pctW := tui.StringWidth(pct)
+	pctX := b.Width() - pctW
+	if pctX >= valX+valW+1 {
+		b.Put(pct, pctX, y, valueStyle)
 	}
-	b.Put(tui.TruncateMiddle(left+sep+right, avail, m.theme.ASCII), topKeyColumn, y, fallbackStyle)
+}
+
+// kvFamilySplit draws the ipv4 and ipv6 rows under a parent figure, aligning
+// both values to the right edge of the widest figure in the group and showing
+// each family's share of their sum using the same rounding as familyShare.
+func (m *topModel) kvFamilySplit(b *tui.Buffer, y int, parentText string, v4, v6 float64, format func(float64) string, v4Style, v6Style tui.Style) int {
+	v4Text, v6Text := format(v4), format(v6)
+	valColW := max(tui.StringWidth(parentText), max(tui.StringWidth(v4Text), tui.StringWidth(v6Text)))
+	v4Pct, v6Pct := "", ""
+	if p4, p6, idle := familyShare(v4, v6); !idle {
+		v4Pct = fmt.Sprintf("%d%%", p4)
+		v6Pct = fmt.Sprintf("%d%%", p6)
+		maxPctW := max(tui.StringWidth(v4Pct), tui.StringWidth(v6Pct))
+		if b.Width()-maxPctW < topKeyColumn+valColW+1 {
+			v4Pct, v6Pct = "", ""
+		}
+	}
+	m.kvFamilyRow(b, y, "  ipv4", v4Text, v4Pct, valColW, v4Style)
+	m.kvFamilyRow(b, y+1, "  ipv6", v6Text, v6Pct, valColW, v6Style)
+	return y + 2
 }
 
 func (m *topModel) drawNow(b *tui.Buffer) {
@@ -1052,33 +1065,33 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		// Billable is what earns; total is everything moved. Session bytes count
 		// from provider start.
 		bV4, bV6, tV4, tV6, haveFamilyRates := familyRatesFromSnapshot(s)
-		row("billable", tui.Rate(rates.billable), rateStyle(rates.billable))
+		billableText := tui.Rate(rates.billable)
+		row("billable", billableText, rateStyle(rates.billable))
 		if m.showFamilyRates && haveFamilyRates {
-			m.kvPair(b, y, "  v4 / v6", tui.Rate(bV4), tui.Rate(bV6), familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
-			y++
+			y = m.kvFamilySplit(b, y, billableText, bV4, bV6, tui.Rate, familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
 		}
 		row(" 1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(s.Rate.Avg5mBps), tui.Style{})
-		row("total", tui.Rate(rates.total), rateStyle(rates.total))
+		totalText := tui.Rate(rates.total)
+		row("total", totalText, rateStyle(rates.total))
 		if m.showFamilyRates && haveFamilyRates {
-			m.kvPair(b, y, "  v4 / v6", tui.Rate(tV4), tui.Rate(tV6), familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
-			y++
+			y = m.kvFamilySplit(b, y, totalText, tV4, tV6, tui.Rate, familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
 		}
 		row(" 1m avg", tui.Rate(tr.TotalAvg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(tr.TotalAvg5mBps), tui.Style{})
-		row("billed", tui.Bytes(float64(tr.BillableBytes)), tui.Style{})
+		billedText := tui.Bytes(float64(tr.BillableBytes))
+		row("billed", billedText, tui.Style{})
 		if m.showFamilyBytes && m.liveFamilyBytes.ok {
 			fb := m.liveFamilyBytes
-			m.kvPair(b, y, "  v4 / v6", tui.Bytes(float64(fb.billableV4)), tui.Bytes(float64(fb.billableV6)),
+			y = m.kvFamilySplit(b, y, billedText, float64(fb.billableV4), float64(fb.billableV6), tui.Bytes,
 				familyStyle(float64(fb.billableV4), v4Base), familyStyle(float64(fb.billableV6), v6Base))
-			y++
 		}
-		row("moved", tui.Bytes(float64(tr.TotalBytes)), tui.Style{})
+		movedText := tui.Bytes(float64(tr.TotalBytes))
+		row("moved", movedText, tui.Style{})
 		if m.showFamilyBytes && m.liveFamilyBytes.ok {
 			fb := m.liveFamilyBytes
-			m.kvPair(b, y, "  v4 / v6", tui.Bytes(float64(fb.totalV4)), tui.Bytes(float64(fb.totalV6)),
+			y = m.kvFamilySplit(b, y, movedText, float64(fb.totalV4), float64(fb.totalV6), tui.Bytes,
 				familyStyle(float64(fb.totalV4), v4Base), familyStyle(float64(fb.totalV6), v6Base))
-			y++
 		}
 		if m.showPeaks {
 			m.drawPeaks(b, y)
