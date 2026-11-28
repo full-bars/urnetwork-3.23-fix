@@ -155,3 +155,23 @@ func TestExtenderRelayCountsBytesPerFamily(t *testing.T) {
 		}
 	})
 }
+
+// A reader that runs between a relay's aggregate and family updates must still
+// report a total that matches its family split.
+func TestCarrierByteStatsTotalsMatchFamilySplit(t *testing.T) {
+	server := &ExtenderServer{settings: DefaultExtenderSettings()}
+	idx, ok := extenderCarrierPortIndex(ExtenderCarrierTcp443)
+	if !ok {
+		t.Fatal("tcp-443 has no carrier index")
+	}
+	// the family counters already hold bytes the aggregate has not seen yet
+	server.ingressByteCountByCarrierV4[idx].Add(100)
+	server.egressByteCountByCarrierV6[idx].Add(40)
+	stats := server.CarrierByteStats(time.Unix(1_800_000_000, 0))[ExtenderCarrierTcp443]
+	if got, want := stats.IngressBytes, stats.IngressBytesV4+stats.IngressBytesV6; got != want || got != 100 {
+		t.Fatalf("ingress total %d, family split %d+%d", got, stats.IngressBytesV4, stats.IngressBytesV6)
+	}
+	if got, want := stats.EgressBytes, stats.EgressBytesV4+stats.EgressBytesV6; got != want || got != 40 {
+		t.Fatalf("egress total %d, family split %d+%d", got, stats.EgressBytesV4, stats.EgressBytesV6)
+	}
+}
