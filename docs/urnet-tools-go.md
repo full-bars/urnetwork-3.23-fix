@@ -199,6 +199,10 @@ More columns than readings is the common case at the slower refresh speeds and t
 
 The Remote chart and the direction pages use the same scale. They read the one-second history, which holds about ten minutes, so the 15 minute scale is drawn there as the ten minutes the history carries.
 
+## IPv4 / IPv6 split in the Now panel
+
+When the provider reports IP family counters and the terminal has rows to spare, the Now panel adds a `v4 / v6` row under `billable`, `total`, `billed` and `moved`. The rate rows come from the snapshot family block and use the IPv4 and IPv6 palette colors. The byte rows under `billed` and `moved` derive both figures from the same live proxy counter reading so a proxy respawn keeps both halves on one baseline. On a 24-row terminal or when an extender box needs the height, these rows drop first and leave the rest of the panel intact. Older providers omit the rows.
+
 ## Peak rates in the Now panel
 
 The Now panel keeps the highest rates `top` has seen since it started, for billable and for total traffic. Three rows appear under `moved` when the panel has the room for them:
