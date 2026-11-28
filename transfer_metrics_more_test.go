@@ -35,8 +35,8 @@ func TestTransferMoreStats_CountsSendsByDestinationClass(t *testing.T) {
 	defer cancelControl()
 
 	before := TransferMoreStatsNow()
-	client.noteYieldSend(300)
-	control.noteYieldSend(70)
+	client.recordDestinationWrite(300, true)
+	control.recordDestinationWrite(70, true)
 	after := TransferMoreStatsNow()
 	if after.ClientSentFrames-before.ClientSentFrames != 1 || after.ClientSentBytes-before.ClientSentBytes != 300 {
 		t.Fatalf("client sends: %+v -> %+v", before, after)

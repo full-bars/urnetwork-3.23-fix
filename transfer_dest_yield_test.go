@@ -509,3 +509,64 @@ func TestDeadClientPolicyCountsDistinctDestinations(t *testing.T) {
 		t.Fatalf("duplicate records must represent one active destination: %+v", decision)
 	}
 }
+
+// A write that asks for no acknowledgement still reaches a carrier and is
+// counted, but it must not start a silence record: nothing is expected back, so
+// the silence would say nothing about the client.
+func TestSendSequence_NoAckWriteCountsWithoutStartingSilence(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	settings := DefaultClientSettings()
+	settings.EncryptionSettings.Mode = EncryptionModeOff
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Close()
+	peerId := NewId()
+	client.ContractManager().AddNoContractPeer(peerId)
+	route := make(Route, 16)
+	client.RouteManager().UpdateTransport(NewSendGatewayTransport(), []Route{route})
+	t.Cleanup(func() {
+		for {
+			select {
+			case message := <-route:
+				MessagePoolReturn(message)
+			default:
+				return
+			}
+		}
+	})
+
+	frame, err := ToFrame(&protocol.SimpleMessage{Content: "no-ack"}, DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFrames, beforeBytes := transferMoreCounters.clientSentFrames.Load(), transferMoreCounters.clientSentBytes.Load()
+	// a no-ack write settles locally as soon as it is written, so the callback
+	// returns after the whole write path has run
+	settled := make(chan error, 1)
+	if !client.SendWithTimeout(frame, DestinationId(peerId), func(err error) { settled <- err }, 5*time.Second, NoAck()) {
+		MessagePoolReturn(frame.MessageBytes)
+		t.Fatal("the no-ack send was not admitted")
+	}
+	var written []byte
+	select {
+	case written = <-route:
+	case <-ctx.Done():
+		t.Fatal("the no-ack frame never reached the carrier")
+	}
+	select {
+	case err := <-settled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the no-ack write never settled")
+	}
+	afterFrames, afterBytes := transferMoreCounters.clientSentFrames.Load(), transferMoreCounters.clientSentBytes.Load()
+	if afterFrames-beforeFrames != 1 || afterBytes-beforeBytes != int64(len(written)) {
+		t.Fatalf("the no-ack write counted as %d frames and %d bytes, want 1 frame and %d bytes",
+			afterFrames-beforeFrames, afterBytes-beforeBytes, len(written))
+	}
+	if _, ok := client.sendBuffer.yields.Load(peerId); ok {
+		t.Fatal("a no-ack write started a silence record")
+	}
+}
