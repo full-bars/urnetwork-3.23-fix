@@ -126,7 +126,8 @@ func (self *SendBuffer) DestinationYields(now time.Time) []destinationYieldView 
 		// a destination nothing has been sent to or acknowledged by for a while is
 		// forgotten whether or not it was silent: silence only means something
 		// while we are still writing to it
-		if yieldRetention < max(view.SinceLastSend, view.SinceLastAck) {
+		lastActivity := max(yield.lastSendNano.Load(), yield.lastAckNano.Load())
+		if lastActivity != 0 && yieldRetention < now.Sub(time.Unix(0, lastActivity)) {
 			self.yields.Delete(key)
 			return true
 		}
