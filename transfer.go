@@ -1994,7 +1994,8 @@ type SendBuffer struct {
 	sendSequenceDestinations   map[*SendSequence]map[TransferPath]bool
 
 	// destination -> *destinationYield, see transfer_dest_yield.go
-	yields sync.Map
+	yields             sync.Map
+	nextYieldPruneNano atomic.Int64
 }
 
 func NewSendBuffer(ctx context.Context,
@@ -7700,7 +7701,11 @@ func (self *SendSequence) recordDestinationWrite(byteCount int, expectsAck bool)
 	if !expectsAck || self.sendBuffer == nil || control {
 		return
 	}
-	self.sendBuffer.yieldFor(self.destination.DestinationId).noteSend(byteCount, time.Now().UnixNano())
+	now := time.Now()
+	for !self.sendBuffer.yieldFor(self.destination.DestinationId).noteSend(byteCount, now.UnixNano()) {
+		// pruning retired the record between lookup and update
+	}
+	self.sendBuffer.pruneDestinationYields(now)
 }
 
 // noteYieldAckedBytes counts a settled frame once, including after a selective ACK.
@@ -7708,7 +7713,9 @@ func (self *SendSequence) noteYieldAckedBytes(byteCount int) {
 	if self.sendBuffer == nil || self.destination.IsControlDestination() {
 		return
 	}
-	self.sendBuffer.yieldFor(self.destination.DestinationId).noteAckedBytes(byteCount)
+	if existing, ok := self.sendBuffer.yields.Load(self.destination.DestinationId); ok {
+		existing.(*destinationYield).noteAckedBytes(byteCount)
+	}
 }
 
 // noteYieldLive records proof the destination is receiving without counting bytes.
@@ -7716,7 +7723,9 @@ func (self *SendSequence) noteYieldLive() {
 	if self.sendBuffer == nil || self.destination.IsControlDestination() {
 		return
 	}
-	self.sendBuffer.yieldFor(self.destination.DestinationId).noteLive(time.Now().UnixNano())
+	for !self.sendBuffer.yieldFor(self.destination.DestinationId).noteLive(time.Now().UnixNano()) {
+		// pruning retired the record between lookup and update
+	}
 }
 
 // releaseRetained gives back exactly what admission charged for this item, once.
