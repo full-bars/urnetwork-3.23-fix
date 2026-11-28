@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
+	"github.com/urnetwork/connect/internal/tui/tcellui"
 )
 
 // familyFixture is topFlowing with the IP family split filled in. Each family is
@@ -423,5 +424,195 @@ func TestTopFamilyPageASCIIGlyphs(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the ASCII page is missing %q:\n%s", want, text)
 		}
+	}
+}
+
+// familySplitPageModel renders page 6 in split view at the given size and theme.
+func familySplitPageModel(t *testing.T, w, h int, th tui.Theme) (*topModel, *tui.Buffer, string) {
+	t.Helper()
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(th, topProviders(1), clock)
+	m.apply(0, familyFixture(t), nil)
+	m.page = pageByID(familyPageID)
+	if m.page < 0 {
+		t.Fatalf("no page with id %q", familyPageID)
+	}
+	m.familySplit = true
+	b := tui.New(w, h)
+	renderFresh(m, b)
+	return m, b, b.String()
+}
+
+// Split-view goldens at wide (stacked), standard (stacked), narrow (side by
+// side), mono and colorblind.
+func TestTopFamilyPageSplitGoldens(t *testing.T) {
+	sizes := []struct {
+		name string
+		w, h int
+	}{
+		{"120x40", 120, 40},
+		{"80x24", 80, 24},
+		{"72x20", 72, 20},
+	}
+	for _, sz := range sizes {
+		_, _, text := familySplitPageModel(t, sz.w, sz.h, tui.DefaultTheme())
+		assertGolden(t, "top_page_family_split_"+sz.name, text)
+	}
+	_, _, mono := familySplitPageModel(t, 80, 24, tui.MonoTheme())
+	assertGolden(t, "top_page_family_split_mono_80x24", mono)
+	_, _, colorblind := familySplitPageModel(t, 80, 24, mustTheme(t, "colorblind"))
+	assertGolden(t, "top_page_family_split_colorblind_80x24", colorblind)
+}
+
+// Pressing s on page 6 flips between combined and split views; on any other
+// page or while an overlay holds focus, s changes nothing.
+func TestTopFamilySplitKeyToggle(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.apply(0, familyFixture(t), nil)
+
+	// On page 1 (Overview), s does nothing.
+	m.page = pageByID("overview")
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
+	if m.familySplit {
+		t.Fatal("s toggled familySplit on overview page")
+	}
+
+	// On page 3 (Billable), s does nothing.
+	m.page = pageByID("billable")
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
+	if m.familySplit {
+		t.Fatal("s toggled familySplit on billable page")
+	}
+
+	// On page 6, s toggles split on and back off.
+	m.page = pageByID(familyPageID)
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
+	if !m.familySplit {
+		t.Fatal("s did not enable split view on page 6")
+	}
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
+	if m.familySplit {
+		t.Fatal("second s did not return to combined view on page 6")
+	}
+
+	// While an overlay (help) is open, page keys are inactive so s does nothing.
+	m.help = true
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 's'})
+	if m.familySplit {
+		t.Fatal("s toggled familySplit while help overlay was open")
+	}
+	m.help = false
+
+	// Footer hints fit at 72, 80 and 120 columns in both views.
+	for _, w := range []int{72, 80, 120} {
+		b := tui.New(w, 24)
+		m.familySplit = false
+		renderFresh(m, b)
+		if !strings.Contains(b.String(), "s split") {
+			t.Fatalf("%dx24 combined footer missing %q:\n%s", w, "s split", b.String())
+		}
+		m.familySplit = true
+		renderFresh(m, b)
+		if !strings.Contains(b.String(), "s combined") {
+			t.Fatalf("%dx24 split footer missing %q:\n%s", w, "s combined", b.String())
+		}
+	}
+}
+
+// When the box is too short to stack and too small to place side by side, split
+// view falls back to the combined chart and the footer says it needs more room.
+func TestTopFamilySplitFallback(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.apply(0, familyFixture(t), nil)
+	m.page = pageByID(familyPageID)
+	m.familySplit = true
+
+	// 80x10 gives content 80x8 -> box 78x6 -> inner 78x5 (< familySplitPaneMinH=8),
+	// so neither stacked nor side by side fits, while 80 columns hold the full hint.
+	b := tui.New(80, 10)
+	m.drawFrame(b)
+	text := b.String()
+	if !strings.Contains(text, "IPv4 IPv6 ▲") {
+		t.Fatalf("fallback did not draw combined chart:\n%s", text)
+	}
+	if !strings.Contains(text, "s split (needs more room)") {
+		t.Fatalf("fallback footer missing needs-more-room hint:\n%s", text)
+	}
+
+	// Also verify a narrow box that is too short to stack and too narrow to place
+	// side by side falls back to combined view.
+	if got := familySplitLayout(48, 14); got != familySplitNone {
+		t.Fatalf("familySplitLayout(48, 14) = %v, want familySplitNone", got)
+	}
+	if got := familySplitLayout(70, 14); got != familySplitSideBySide {
+		t.Fatalf("familySplitLayout(70, 14) = %v, want familySplitSideBySide", got)
+	}
+	if got := familySplitLayout(78, 18); got != familySplitStacked {
+		t.Fatalf("familySplitLayout(78, 18) = %v, want familySplitStacked", got)
+	}
+}
+
+// Each split chart scales independently: with IPv4 at 100x the rate of IPv6,
+// the IPv6 curve still reaches the top of its upload half.
+func TestTopFamilySplitIndependentScales(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.MonoTheme(), topProviders(1), clock)
+	s := familyFixture(t)
+	n := len(s.Rate.HistoryBps)
+	v4 := make([]float64, n)
+	v6 := make([]float64, n)
+	for i := range v4 {
+		v4[i] = 100_000_000 // 100 MB/s
+		v6[i] = 1_000_000   // 1 MB/s (1/100th of IPv4)
+	}
+	s.Traffic.Directions.Families = &SnapshotTrafficFamilies{
+		BillableTx: SnapshotFamilySplit{
+			V4: SnapshotTrafficDirection{HistoryBps: v4},
+			V6: SnapshotTrafficDirection{HistoryBps: v6},
+		},
+		BillableRx: SnapshotFamilySplit{
+			V4: SnapshotTrafficDirection{HistoryBps: v4},
+			V6: SnapshotTrafficDirection{HistoryBps: v6},
+		},
+	}
+	m.apply(0, s, nil)
+	m.page = pageByID(familyPageID)
+	m.familySplit = true
+
+	b := tui.New(80, 24)
+	renderFresh(m, b)
+	text := b.String()
+
+	// Both families must have independent scales in familyScales.
+	v4UpScale := m.familyScales[familyPageID+":v4:up"]
+	v6UpScale := m.familyScales[familyPageID+":v6:up"]
+	if v4UpScale == nil || v6UpScale == nil {
+		t.Fatalf("missing split scale entries: %v", m.familyScales)
+	}
+	if v4UpScale.to < 50*v6UpScale.to {
+		t.Fatalf("scales are not independent: v4=%v v6=%v", v4UpScale.to, v6UpScale.to)
+	}
+
+	// In the IPv6 pane (bottom half of the stacked layout), the '+' glyph must
+	// appear on the topmost plot row of its upload half (the row right below the
+	// peak label), proving IPv6 scaled to its own 1 MB/s peak rather than IPv4's.
+	lines := strings.Split(text, "\n")
+	v6Title := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "|IPv6") && !strings.Contains(line, "%") && !strings.Contains(line, "▲") && !strings.Contains(line, "▼") {
+			v6Title = i
+			break
+		}
+	}
+	if v6Title < 0 {
+		t.Fatalf("IPv6 pane title row not found:\n%s", text)
+	}
+	// Layout of an 8-row chart under the title row:
+	// +1 header, +2 upPeak, +3 up plot top row.
+	topPlotRow := lines[v6Title+3]
+	if !strings.Contains(topPlotRow, "+") {
+		t.Fatalf("IPv6 curve did not reach top of its upload half (row %d = %q):\n%s", v6Title+3, topPlotRow, text)
 	}
 }

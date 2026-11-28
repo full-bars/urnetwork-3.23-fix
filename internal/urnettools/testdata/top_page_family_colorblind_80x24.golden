@@ -21,4 +21,4 @@
 │                                                        22.3 MiB/s 6.3 MiB/s ▼│
 │IPv4 IPv6 ▼                                           21.9 MiB/s  6.2 MiB/s  ▼│
 ╰──────────────────────────────────────────────────────────────────────────────╯
- q quit   [/] page   p tabs   ? help   m menu   K keyboard mode   w zoom 1m
+ q quit   [/] page   p tabs   s split   ? help   m menu   K keyboard mode

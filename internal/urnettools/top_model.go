@@ -279,6 +279,9 @@ type topModel struct {
 	// familyScales is the same easing state for the IPv4 / IPv6 page, kept
 	// apart from the direction pages so the two never share a height.
 	familyScales map[string]*remoteScale
+	// familySplit draws IPv4 and IPv6 on separate charts on page 6 (key s).
+	// Session only: resets when top starts.
+	familySplit bool
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int
@@ -942,6 +945,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			// view has no strip to toggle.
 			if pageKeys {
 				m.togglePageStrip()
+			}
+		case 's', 'S':
+			if pageKeys && m.selectedPage().id == familyPageID {
+				m.familySplit = !m.familySplit
 			}
 		case ']':
 			if pageKeys {

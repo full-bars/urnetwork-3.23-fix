@@ -1,30 +1,30 @@
- urnet-t╭ Keys ───────────────────────────────────────────────────────────────────────────╮16:04:31
- [1 Over│ q, Esc, Ctrl-C   quit                                                           │
-╭ Billab│ Tab, Shift-Tab   next or previous provider                                      │────────╮
-│40 MiB/│ ]  [             next or previous page                                          │        │
-│       │ 1 - 9            go to a page                                                   │        │
-│       │ p                show or hide the page tabs                                     │        │
-│20 MiB/│ +  -             change refresh interval, down to 100ms                         │        │
-│       │ w  W             graph time scale: 10s, 1m, 5m, 15m                             │        │
-│       │ r                show or hide the mirrored Remote transfer chart                │        │
-│   0 B/│ u                switch units between GiB (binary) and GB (decimal)             │        │
-╰───────│ m                menu: color theme, graph style and heatmap style               │        │
-╭ Total │ K                mouse mode, or keyboard mode to select text                    │        │
-│60 MiB/│ c                copy the screen to the clipboard                               │12 cl   │
-│       │ t                cycle graph history: 10m, 1h, 24h                              │░░░ 0.21│
-│       │ o                show all providers                                             │        │
-│30 MiB/│ a / i / v        alerts / resource gauges / carriers                            │        │
-│       │ L                enable lingering for the provider's user                       │        │
-│       │ g                list where goroutines are parked                               │────────╯
-│   0 B/│ billed, moved    billable and total bytes this session                          │────────╮
-╰───────│ A                about: logo, version and build                                 │/4.0 GiB│
-╭ Proxie│ ?                show or hide this help                                         │10/65536│
-│up     │ Grid state: up green, dropped yellow, connecting blue, dead red.                │        │
-│dropped│ Parked is dim. Green brightness is throughput.                                  │        │
-│connect│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time. │────────╯
-│dead   │ One dot is one proxy. A cell has upper and lower dots.                          │
-╰───────│ Groups show the worst state. Hover or click for addresses.                      │
-╭ Events│ Mono uses blocks. Colorblind uses blocks and the worst state style.             │
-│3d ago │ Colorblind uses bold and dim. Hover for each state.                             │
-╰───────│ ASCII uses symbols for state and activity.                                      │
- q quit ╰─────────────────────────────────────────────────────────────────────────────────╯   mouse
+ urnet╭ Keys ───────────────────────────────────────────────────────────────────────────────╮:04:31
+ [1 Ov│ q, Esc, Ctrl-C   quit                                                               │
+╭ Bill│ Tab, Shift-Tab   next or previous provider                                          │──────╮
+│40 Mi│ ]  [             next or previous page                                              │      │
+│     │ 1 - 9            go to a page                                                       │      │
+│     │ p                show or hide the page tabs                                         │      │
+│20 Mi│ s                page 6: switch between one combined chart and one chart per family │      │
+│     │ +  -             change refresh interval, down to 100ms                             │      │
+│     │ w  W             graph time scale: 10s, 1m, 5m, 15m                                 │      │
+│   0 │ r                show or hide the mirrored Remote transfer chart                    │      │
+╰─────│ u                switch units between GiB (binary) and GB (decimal)                 │      │
+╭ Tota│ m                menu: color theme, graph style and heatmap style                   │      │
+│60 Mi│ K                mouse mode, or keyboard mode to select text                        │ cl   │
+│     │ c                copy the screen to the clipboard                                   │░ 0.21│
+│     │ t                cycle graph history: 10m, 1h, 24h                                  │      │
+│30 Mi│ o                show all providers                                                 │      │
+│     │ a / i / v        alerts / resource gauges / carriers                                │      │
+│     │ L                enable lingering for the provider's user                           │──────╯
+│   0 │ g                list where goroutines are parked                                   │──────╮
+╰─────│ billed, moved    billable and total bytes this session                              │.0 GiB│
+╭ Prox│ A                about: logo, version and build                                     │/65536│
+│up   │ ?                show or hide this help                                             │      │
+│dropp│ Grid state: up green, dropped yellow, connecting blue, dead red.                    │      │
+│conne│ Parked is dim. Green brightness is throughput.                                      │──────╯
+│dead │ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
+╰─────│ One dot is one proxy. A cell has upper and lower dots.                              │
+╭ Even│ Groups show the worst state. Hover or click for addresses.                          │
+│3d ag│ Mono uses blocks. Colorblind uses blocks and the worst state style.                 │
+╰─────│ Colorblind uses bold and dim. Hover for each state.                                 │
+ q qui╰─────────────────────────────────────────────────────────────────────────────────────╯ mouse

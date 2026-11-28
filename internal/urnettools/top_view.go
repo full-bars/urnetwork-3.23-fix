@@ -1307,6 +1307,7 @@ var helpLines = []string{
 	"]  [             next or previous page",
 	"1 - 9            go to a page",
 	"p                show or hide the page tabs",
+	"s                page 6: switch between one combined chart and one chart per family",
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m",
 	"r                show or hide the mirrored Remote transfer chart",

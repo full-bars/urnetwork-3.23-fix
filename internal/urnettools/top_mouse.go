@@ -113,6 +113,10 @@ func (m *topModel) mouseClick(name string, ev tcellui.Event) topEffect {
 		m.stepPage(1)
 	case "footer:tabs":
 		m.togglePageStrip()
+	case "footer:family-split":
+		if m.pageKeysActive() && m.selectedPage().id == familyPageID {
+			m.familySplit = !m.familySplit
+		}
 	case "footer:quit":
 		m.quit = true
 		return topQuit

@@ -47,6 +47,9 @@ func (m *topModel) footerHints() []topFooterHint {
 	if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
 		hints = append(hints, topFooterHint{"footer:pages", "[/] page"}, topFooterHint{"footer:tabs", "p tabs"})
 	}
+	if m.selectedPage().id == familyPageID {
+		hints = append(hints, topFooterHint{"footer:family-split", m.familySplitHint()})
+	}
 	hints = append(hints, topFooterHint{"footer:help", "? help"}, topFooterHint{"footer:menu", "m menu"})
 	// The banner's own hint is the main way to the fix; this footer hint names
 	// the key while it applies and drops off with the banner.

@@ -25,6 +25,64 @@ const familyPageID = "family"
 // familyShareBar is the row the share bar takes under the box title.
 const familyShareBar = 1
 
+// Split-view geometry for the IP family page.
+const (
+	// familySplitTitleRows is the title row each family pane draws above its chart.
+	familySplitTitleRows = 1
+	// familySplitChartMinH is the shortest remoteChart that still gives both
+	// upload and download a plot row and a peak label row: header (1) + up peak (1)
+	// + up plot (1) + center (1) + down plot (1) + down peak (1) + footer (1) = 7.
+	familySplitChartMinH = 7
+	// familySplitPaneMinH is the minimum height of one family pane (title + chart).
+	familySplitPaneMinH = familySplitTitleRows + familySplitChartMinH
+	// familySplitSideGap is the column between side-by-side panes.
+	familySplitSideGap = 1
+	// familySplitMinW is the narrowest side-by-side pane: wide enough for a
+	// single-series legend and corner average ("IPv4 ▲" + "21.9 MiB/s  ▲" = 20)
+	// plus a readable plot.
+	familySplitMinW = 24
+)
+
+// familySplitMode is how the split view lays out the two family charts.
+type familySplitMode int
+
+const (
+	// familySplitNone means the box is too small to stack or place side by side;
+	// drawFamilyPage falls back to the combined chart.
+	familySplitNone familySplitMode = iota
+	familySplitStacked
+	familySplitSideBySide
+)
+
+// familySplitLayout picks stacked, side-by-side, or combined fallback for an
+// inner chart area of innerW x innerH cells.
+func familySplitLayout(innerW, innerH int) familySplitMode {
+	if innerH >= 2*familySplitPaneMinH && innerW >= remoteMinWidth {
+		return familySplitStacked
+	}
+	if innerH >= familySplitPaneMinH && innerW >= 2*familySplitMinW+familySplitSideGap {
+		return familySplitSideBySide
+	}
+	return familySplitNone
+}
+
+// familySplitModeFor reports the split layout that fits inside a content rect
+// (box border = 2 cells on each axis, plus the share bar row).
+func (m *topModel) familySplitModeFor(content tui.Rect) familySplitMode {
+	return familySplitLayout(content.W-2, content.H-2-familyShareBar)
+}
+
+// familySplitHint returns the footer hint for the split toggle on page 6.
+func (m *topModel) familySplitHint() string {
+	if !m.familySplit {
+		return "s split"
+	}
+	if m.familySplitModeFor(m.pageArea()) == familySplitNone {
+		return "s split (needs more room)"
+	}
+	return "s combined"
+}
+
 // familyAvailable reports whether the provider sends the IP family split inside
 // the direction block. A provider that predates it leaves Families nil, which
 // keeps the page out of the strip.
@@ -175,6 +233,12 @@ func (m *topModel) drawFamilyPage(b *tui.Buffer, content tui.Rect) {
 	if m.familyScales == nil {
 		m.familyScales = map[string]*remoteScale{}
 	}
+	if m.familySplit {
+		if mode := familySplitLayout(inner.Width(), inner.Height()); mode != familySplitNone {
+			m.drawFamilySplit(inner, mode, v4Up, v6Up, v4Down, v6Down, newest, interval)
+			return
+		}
+	}
 	v4Style, v6Style := familyPalette(th)
 	upGroup, downGroup := directionGroups(familyPageID)
 	chart := remoteChart{
@@ -196,6 +260,69 @@ func (m *topModel) drawFamilyPage(b *tui.Buffer, content tui.Rect) {
 		Text:     th.Accent,
 	}
 	drawRemoteChart(inner, chart)
+}
+
+// drawFamilySplit paints IPv4 and IPv6 on separate charts, each with its own
+// title row and its own scale keys so a small IPv6 flow is not flattened by a
+// large IPv4 one.
+func (m *topModel) drawFamilySplit(inner *tui.Buffer, mode familySplitMode, v4Up, v6Up, v4Down, v6Down []float64, newest time.Time, interval time.Duration) {
+	th := m.theme
+	v4Style, v6Style := familyPalette(th)
+	now := m.now()
+	v4Chart := remoteChart{
+		Up:       []remoteSeries{{Label: "IPv4", Style: v4Style, Glyph: '#', OverlapGlyph: '*', Group: familyPageID + ":v4:up", Values: v4Up}},
+		Down:     []remoteSeries{{Label: "IPv4", Style: v4Style, Glyph: '#', OverlapGlyph: '*', Group: familyPageID + ":v4:down", Values: v4Down}},
+		Now:      now,
+		Newest:   newest,
+		Interval: interval,
+		Window:   remoteDefaultWindow,
+		Scales:   m.familyScales,
+		ASCII:    th.ASCII,
+		Dim:      th.Dim,
+		Text:     th.Accent,
+	}
+	v6Chart := remoteChart{
+		Up:       []remoteSeries{{Label: "IPv6", Style: v6Style, Glyph: '+', OverlapGlyph: '*', Group: familyPageID + ":v6:up", Values: v6Up}},
+		Down:     []remoteSeries{{Label: "IPv6", Style: v6Style, Glyph: '+', OverlapGlyph: '*', Group: familyPageID + ":v6:down", Values: v6Down}},
+		Now:      now,
+		Newest:   newest,
+		Interval: interval,
+		Window:   remoteDefaultWindow,
+		Scales:   m.familyScales,
+		ASCII:    th.ASCII,
+		Dim:      th.Dim,
+		Text:     th.Accent,
+	}
+	if mode == familySplitStacked {
+		topH := inner.Height() / 2
+		botH := inner.Height() - topH
+		drawFamilyPane(inner.Sub(tui.Rect{X: 0, Y: 0, W: inner.Width(), H: topH}), "IPv4", v4Style, v4Chart)
+		drawFamilyPane(inner.Sub(tui.Rect{X: 0, Y: topH, W: inner.Width(), H: botH}), "IPv6", v6Style, v6Chart)
+		return
+	}
+	leftW := (inner.Width() - familySplitSideGap) / 2
+	rightW := inner.Width() - leftW - familySplitSideGap
+	sep := '│'
+	if th.ASCII {
+		sep = '|'
+	}
+	for y := 0; y < inner.Height(); y++ {
+		inner.Set(leftW, y, tui.Cell{Rune: sep, Style: th.Dim})
+	}
+	drawFamilyPane(inner.Sub(tui.Rect{X: 0, Y: 0, W: leftW, H: inner.Height()}), "IPv4", v4Style, v4Chart)
+	drawFamilyPane(inner.Sub(tui.Rect{X: leftW + familySplitSideGap, Y: 0, W: rightW, H: inner.Height()}), "IPv6", v6Style, v6Chart)
+}
+
+// drawFamilyPane draws one family's title row and chart inside pane.
+func drawFamilyPane(pane *tui.Buffer, title string, style tui.Style, chart remoteChart) {
+	if pane.Width() <= 0 || pane.Height() <= 0 {
+		return
+	}
+	pane.Put(tui.Truncate(title, pane.Width(), chart.ASCII), 0, 0, style)
+	if pane.Height() <= familySplitTitleRows {
+		return
+	}
+	drawRemoteChart(pane.Sub(tui.Rect{X: 0, Y: familySplitTitleRows, W: pane.Width(), H: pane.Height() - familySplitTitleRows}), chart)
 }
 
 // drawFamilyShare paints the window share bar in the box's first row, each
