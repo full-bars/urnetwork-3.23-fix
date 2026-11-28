@@ -20,14 +20,14 @@ func TestRetryBudget_StartsWithAGrantSoAFreshProcessCanRecover(t *testing.T) {
 	}
 }
 
-func TestRetryBudget_ResendsAreChargedAgainstWhatWasFirstSent(t *testing.T) {
+func TestRetryBudget_ResendsAreChargedAgainstAcknowledgedBytes(t *testing.T) {
 	b, _ := newTestRetryBudget()
 	b.reset(0)
 
 	if b.allow(1) {
 		t.Fatal("an empty budget must refuse")
 	}
-	b.earn(10_000) // 10 KB first-sent earns 25%
+	b.earn(10_000) // 10 KB acknowledged earns 25%
 	if !b.allow(2500) {
 		t.Fatal("2.5 KB of resends is exactly the 25% earned")
 	}
@@ -121,7 +121,7 @@ func TestSendSequence_ResendsToANonAckingPeerAreBudgeted(t *testing.T) {
 		seq.resendQueue.Add(item)
 	}
 
-	// 20 KB to spend, nothing first-sent: only the grant and the floor may pay
+	// 20 KB to spend, nothing acknowledged: only the grant and the floor may pay
 	transferResendBudget.reset(20_000)
 	before := TransferSendStatsNow()
 
@@ -151,7 +151,7 @@ func TestSendSequence_ResendsToANonAckingPeerAreBudgeted(t *testing.T) {
 		t.Fatal("refused resends must be counted as deferred")
 	}
 
-	// earning from first sends releases more
+	// earning from acknowledgements releases more
 	transferResendBudget.earn(400_000) // +100 KB
 	time.Sleep(400 * time.Millisecond)
 	if got := TransferSendStatsNow().ResendBytes - after.ResendBytes; got < 40_000 {
