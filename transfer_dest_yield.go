@@ -236,7 +236,7 @@ func (self *SendBuffer) HeldBytes(destinationId Id) int64 {
 	self.mutex.Unlock()
 	total := int64(0)
 	for _, sendSequence := range sequences {
-		_, byteCount, _, _ := sendSequence.ResendQueueSizeAndMessageTypes()
+		_, byteCount := sendSequence.resendQueue.QueueSize()
 		total += int64(byteCount)
 	}
 	return total
