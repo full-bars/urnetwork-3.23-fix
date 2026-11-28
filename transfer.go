@@ -4347,6 +4347,9 @@ func (self *SendSequence) receiveAck(messageId Id, selective bool, tag *protocol
 		// message not pending ack
 		return
 	}
+	// the ack is admitted: the destination is receiving, whatever happens to the
+	// item next. recording it here orders a release decision against this ack.
+	self.noteYieldLive()
 	var sTag sequenceTag
 	if tag != nil {
 		sTag = sequenceTag{sendTime: tag.SendTime, set: true}
@@ -4368,8 +4371,6 @@ func (self *SendSequence) receiveAck(messageId Id, selective bool, tag *protocol
 		if !item.selectiveAcked {
 			self.releaseUnreliableFlight(item)
 		}
-		// a selective ack proves the destination is receiving
-		self.noteYieldLive()
 		item.resendTime = time.Now().Add(self.sendBufferSettings.SelectiveAckTimeout)
 		item.sendTime = time.Now()
 		item.selectiveAcked = true
@@ -4476,7 +4477,7 @@ func (self *SendSequence) ackItemCounted(item *sendItem, countYield bool) {
 	// the far end confirmed these bytes arrived; that is what earns resend budget
 	if countYield {
 		recordTransferAckedBytes(len(item.transferFrameBytes))
-		self.noteYieldAck(len(item.transferFrameBytes))
+		self.noteYieldAckedBytes(len(item.transferFrameBytes))
 	}
 	self.releaseUnreliableFlight(item)
 	if item.contractId != nil {
@@ -7702,12 +7703,12 @@ func (self *SendSequence) recordDestinationWrite(byteCount int, expectsAck bool)
 	self.sendBuffer.yieldFor(self.destination.DestinationId).noteSend(byteCount, time.Now().UnixNano())
 }
 
-// noteYieldAck records a frame the destination acknowledged.
-func (self *SendSequence) noteYieldAck(byteCount int) {
+// noteYieldAckedBytes counts a settled frame once, including after a selective ACK.
+func (self *SendSequence) noteYieldAckedBytes(byteCount int) {
 	if self.sendBuffer == nil || self.destination.IsControlDestination() {
 		return
 	}
-	self.sendBuffer.yieldFor(self.destination.DestinationId).noteAck(byteCount, time.Now().UnixNano())
+	self.sendBuffer.yieldFor(self.destination.DestinationId).noteAckedBytes(byteCount)
 }
 
 // noteYieldLive records proof the destination is receiving without counting bytes.

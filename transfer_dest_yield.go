@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -20,57 +21,62 @@ import (
 // the silence is measured in wall time whether or not the backend is degraded.
 
 type destinationYield struct {
-	destinationId   Id
-	sentBytes       atomic.Int64
-	ackedBytes      atomic.Int64
-	silentSinceNano atomic.Int64
-	lastAckNano     atomic.Int64
-	lastSendNano    atomic.Int64
+	destinationId Id
+	// Serializes delivery evidence and the decision to release a silence.
+	mutex           sync.Mutex
+	epoch           uint64
+	sentBytes       int64
+	ackedBytes      int64
+	silentSinceNano int64
+	lastAckNano     int64
+	lastSendNano    int64
 	// releasedAtNano is when this destination was last released (or, in shadow,
 	// would have been); zero once it has acknowledged since. releasedShadow tells
 	// the two apart.
-	releasedAtNano atomic.Int64
-	releasedShadow atomic.Bool
+	releasedAtNano int64
+	releasedShadow bool
 }
 
 func (self *destinationYield) noteSend(byteCount int, nowNano int64) {
-	self.sentBytes.Add(int64(byteCount))
-	self.lastSendNano.Store(nowNano)
-	self.silentSinceNano.CompareAndSwap(0, nowNano)
-}
-
-func (self *destinationYield) noteAck(byteCount int, nowNano int64) {
-	self.ackedBytes.Add(int64(byteCount))
-	self.noteLive(nowNano)
-}
-
-// noteLive records proof the destination is receiving without counting bytes,
-// for acknowledgements that are counted when the item is later acknowledged in
-// order (a selective ack). A silence that ends here is a recovered silence, and
-// its length is the data the release thresholds should be chosen from.
-func (self *destinationYield) noteLive(nowNano int64) {
-	self.lastAckNano.Store(nowNano)
-	if released := self.releasedAtNano.Swap(0); released != 0 && released < nowNano {
-		recordReturnAfterRelease(self.releasedShadow.Load(), time.Duration(nowNano-released))
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.sentBytes += int64(byteCount)
+	self.lastSendNano = nowNano
+	if self.silentSinceNano == 0 {
+		self.silentSinceNano = nowNano
 	}
-	if since := self.silentSinceNano.Swap(0); since != 0 && since < nowNano {
+}
+
+func (self *destinationYield) noteAckedBytes(byteCount int) {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.ackedBytes += int64(byteCount)
+}
+
+// noteLive records proof of delivery as soon as a valid acknowledgement is
+// admitted. The send owner counts the bytes separately when it settles them.
+// Advancing the epoch invalidates a release decision taken before this ack.
+func (self *destinationYield) noteLive(nowNano int64) {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.epoch++
+	self.lastAckNano = max(self.lastAckNano, nowNano)
+	if released := self.releasedAtNano; released != 0 && released < nowNano {
+		recordReturnAfterRelease(self.releasedShadow, time.Duration(nowNano-released))
+	}
+	if since := self.silentSinceNano; since != 0 && since < nowNano {
 		recordRecoveredSilence(time.Duration(nowNano - since))
 	}
+	self.releasedAtNano = 0
+	self.silentSinceNano = 0
 }
 
-// reset forgets the silence after a release, so a client that comes back is
-// judged afresh rather than released again at once.
-func (self *destinationYield) reset() {
-	self.silentSinceNano.Store(0)
-}
-
-// markReleased remembers that this destination was released (or would have been,
-// in shadow), so that if it acknowledges again the time it took to come back is
-// recorded: a release followed by a quick return was a false release.
-func (self *destinationYield) markReleased(nowNano int64, shadow bool) {
-	self.releasedShadow.Store(shadow)
-	self.releasedAtNano.Store(nowNano)
-	self.reset()
+// markReleasedWithLock starts timing the return and invalidates earlier views.
+func (self *destinationYield) markReleasedWithLock(nowNano int64, shadow bool) {
+	self.epoch++
+	self.releasedAtNano = nowNano
+	self.releasedShadow = shadow
+	self.silentSinceNano = 0
 }
 
 // destinationYieldView is a point-in-time reading of one destination. Durations
@@ -79,7 +85,9 @@ type destinationYieldView struct {
 	DestinationId Id
 	// owner is the send buffer holding the record, set when views from several
 	// send buffers are judged together.
-	owner *SendBuffer
+	owner  *SendBuffer
+	epoch  uint64
+	record *destinationYield
 	// SilentFor is how long the destination has been written to without
 	// acknowledging anything. Zero when it is not silent.
 	SilentFor time.Duration
@@ -91,6 +99,12 @@ type destinationYieldView struct {
 }
 
 func (self *destinationYield) view(now time.Time) destinationYieldView {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	return self.viewWithLock(now)
+}
+
+func (self *destinationYield) viewWithLock(now time.Time) destinationYieldView {
 	age := func(nano int64) time.Duration {
 		if nano == 0 {
 			return 0
@@ -99,11 +113,13 @@ func (self *destinationYield) view(now time.Time) destinationYieldView {
 	}
 	return destinationYieldView{
 		DestinationId: self.destinationId,
-		SilentFor:     age(self.silentSinceNano.Load()),
-		SinceLastAck:  age(self.lastAckNano.Load()),
-		SinceLastSend: age(self.lastSendNano.Load()),
-		SentBytes:     self.sentBytes.Load(),
-		AckedBytes:    self.ackedBytes.Load(),
+		epoch:         self.epoch,
+		record:        self,
+		SilentFor:     age(self.silentSinceNano),
+		SinceLastAck:  age(self.lastAckNano),
+		SinceLastSend: age(self.lastSendNano),
+		SentBytes:     self.sentBytes,
+		AckedBytes:    self.ackedBytes,
 	}
 }
 
@@ -122,16 +138,18 @@ func (self *SendBuffer) DestinationYields(now time.Time) []destinationYieldView 
 	var views []destinationYieldView
 	self.yields.Range(func(key, value any) bool {
 		yield := value.(*destinationYield)
-		view := yield.view(now)
+		yield.mutex.Lock()
 		// a destination nothing has been sent to or acknowledged by for a while is
 		// forgotten whether or not it was silent: silence only means something
 		// while we are still writing to it
-		lastActivity := max(yield.lastSendNano.Load(), yield.lastAckNano.Load())
+		lastActivity := max(yield.lastSendNano, yield.lastAckNano)
 		if lastActivity != 0 && yieldRetention < now.Sub(time.Unix(0, lastActivity)) {
-			self.yields.Delete(key)
+			self.yields.CompareAndDelete(key, yield)
+			yield.mutex.Unlock()
 			return true
 		}
-		views = append(views, view)
+		views = append(views, yield.viewWithLock(now))
+		yield.mutex.Unlock()
 		return true
 	})
 	return views
@@ -144,8 +162,28 @@ const yieldRetention = 15 * time.Minute
 // starts timing how long it takes to come back.
 func (self *SendBuffer) MarkDestinationReleased(destinationId Id, now time.Time, shadow bool) {
 	if existing, ok := self.yields.Load(destinationId); ok {
-		existing.(*destinationYield).markReleased(now.UnixNano(), shadow)
+		yield := existing.(*destinationYield)
+		yield.mutex.Lock()
+		defer yield.mutex.Unlock()
+		yield.markReleasedWithLock(now.UnixNano(), shadow)
 	}
+}
+
+// releaseDestination orders both cancellations and the release mark with
+// accepted acknowledgements. The destination lock precedes the send buffer and
+// NAT shard locks; their cancellation paths do not wait for ACK workers.
+func (self *SendBuffer) releaseDestination(view destinationYieldView, now time.Time, shadow bool, cancel func()) bool {
+	yield := view.record
+	yield.mutex.Lock()
+	defer yield.mutex.Unlock()
+	if yield.epoch != view.epoch || yield.silentSinceNano == 0 {
+		return false
+	}
+	if !shadow {
+		cancel()
+	}
+	yield.markReleasedWithLock(now.UnixNano(), shadow)
+	return true
 }
 
 // HeldBytes is the undelivered bytes queued for resend across every send
@@ -172,15 +210,19 @@ func (self *SendBuffer) HeldBytes(destinationId Id) int64 {
 // teardown, so held bytes are released and counted as undelivered.
 func (self *SendBuffer) CancelDestination(destinationId Id) int {
 	self.mutex.Lock()
-	defer self.mutex.Unlock()
-	count := 0
+	sequences := map[*SendSequence]bool{}
 	for id, sendSequence := range self.sendSequences {
 		if id.Destination.DestinationId == destinationId {
-			sendSequence.Cancel()
-			count += 1
+			sequences[sendSequence] = true
 		}
 	}
-	return count
+	// the contexts are cancelled after the lock is released, so a sequence
+	// teardown never waits on a writer holding this buffer
+	self.mutex.Unlock()
+	for sendSequence := range sequences {
+		sendSequence.Cancel()
+	}
+	return len(sequences)
 }
 
 // The dead-client policy.

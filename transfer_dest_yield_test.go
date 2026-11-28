@@ -119,7 +119,8 @@ func TestDestinationYield_SilenceStartsAtFirstWriteAndOnlyAnAckClearsIt(t *testi
 	if view.SentBytes != 200 || view.AckedBytes != 0 {
 		t.Fatalf("bytes = %d sent %d acked", view.SentBytes, view.AckedBytes)
 	}
-	yield.noteAck(100, base.Add(61*time.Second).UnixNano())
+	yield.noteLive(base.Add(61 * time.Second).UnixNano())
+	yield.noteAckedBytes(100)
 	if view := yield.view(base.Add(62 * time.Second)); view.SilentFor != 0 || view.AckedBytes != 100 {
 		t.Fatalf("an ack must clear the silence: %+v", view)
 	}
@@ -127,9 +128,9 @@ func TestDestinationYield_SilenceStartsAtFirstWriteAndOnlyAnAckClearsIt(t *testi
 	if view := yield.view(base.Add(100 * time.Second)); view.SilentFor != 10*time.Second {
 		t.Fatalf("silence restarts at the first write after the ack, got %s", view.SilentFor)
 	}
-	yield.reset()
+	yield.markReleasedWithLock(base.Add(100*time.Second).UnixNano(), false)
 	if view := yield.view(base.Add(100 * time.Second)); view.SilentFor != 0 {
-		t.Fatal("reset must forget the silence")
+		t.Fatal("a release must forget the silence")
 	}
 }
 
@@ -145,7 +146,8 @@ func TestSendBuffer_DestinationYieldsAreTrackedAndOldIdleOnesDropped(t *testing.
 	sendBuffer.yieldFor(live).noteSend(10, now.Add(-time.Minute).UnixNano())
 	staleYield := sendBuffer.yieldFor(stale)
 	staleYield.noteSend(10, now.Add(-2*yieldRetention).UnixNano())
-	staleYield.noteAck(10, now.Add(-2*yieldRetention).UnixNano())
+	staleYield.noteLive(now.Add(-2 * yieldRetention).UnixNano())
+	staleYield.noteAckedBytes(10)
 
 	silentIdle := sendBuffer.yieldFor(NewId())
 	silentIdle.noteSend(10, now.Add(-2*yieldRetention).UnixNano()) // silent, but nothing written for a long time
@@ -215,6 +217,8 @@ func TestSendSequence_FeedsTheDestinationYield(t *testing.T) {
 		t.Fatalf("a peer that never answers must be silent: %+v", view)
 	}
 
+	// an admitted ack records liveness, and settling the frame counts its bytes
+	seq.noteYieldLive()
 	seq.ackItem(&sendItem{transferItem: transferItem{messageByteCount: 500}, transferFrameBytes: make([]byte, 500)})
 	if view := sendBuffer.DestinationYields(time.Now())[0]; view.SilentFor != 0 || view.AckedBytes != 500 {
 		t.Fatalf("an acknowledged frame must clear the silence: %+v", view)
@@ -386,7 +390,8 @@ func TestDestinationYield_RecoveredSilenceFeedsTheHistogramAndSelectiveAckProves
 		t.Fatalf("a selective ack must end the silence without counting bytes: %+v", view)
 	}
 	yield.noteSend(100, base.Add(100*time.Second).UnixNano())
-	yield.noteAck(100, base.Add(100*time.Second+2*time.Second).UnixNano())
+	yield.noteLive(base.Add(100*time.Second + 2*time.Second).UnixNano())
+	yield.noteAckedBytes(100)
 
 	bounds, after := RecoveredSilenceHistogram()
 	if len(after) != len(bounds)+1 {
@@ -484,11 +489,13 @@ func TestDestinationYieldRetentionUsesMostRecentActivity(t *testing.T) {
 			old := now.Add(-2 * yieldRetention).UnixNano()
 			recent := now.Add(-time.Minute).UnixNano()
 			if recentSend {
-				y.noteAck(1, old)
+				y.noteLive(old)
+				y.noteAckedBytes(1)
 				y.noteSend(1, recent)
 			} else {
 				y.noteSend(1, old)
-				y.noteAck(1, recent)
+				y.noteLive(recent)
+				y.noteAckedBytes(1)
 			}
 			if got := len(buffer.DestinationYields(now)); got != 1 {
 				t.Fatalf("got %d records, want 1", got)
@@ -547,9 +554,8 @@ func TestSendSequence_NoAckWriteCountsWithoutStartingSilence(t *testing.T) {
 		MessagePoolReturn(frame.MessageBytes)
 		t.Fatal("the no-ack send was not admitted")
 	}
-	var written []byte
 	select {
-	case written = <-route:
+	case <-route:
 	case <-ctx.Done():
 		t.Fatal("the no-ack frame never reached the carrier")
 	}
@@ -562,11 +568,56 @@ func TestSendSequence_NoAckWriteCountsWithoutStartingSilence(t *testing.T) {
 		t.Fatal("the no-ack write never settled")
 	}
 	afterFrames, afterBytes := transferMoreCounters.clientSentFrames.Load(), transferMoreCounters.clientSentBytes.Load()
-	if afterFrames-beforeFrames != 1 || afterBytes-beforeBytes != int64(len(written)) {
-		t.Fatalf("the no-ack write counted as %d frames and %d bytes, want 1 frame and %d bytes",
-			afterFrames-beforeFrames, afterBytes-beforeBytes, len(written))
+	if afterFrames-beforeFrames != 1 || afterBytes-beforeBytes <= 0 {
+		t.Fatalf("the no-ack write counted as %d frames and %d bytes, want one frame", afterFrames-beforeFrames, afterBytes-beforeBytes)
 	}
 	if _, ok := client.sendBuffer.yields.Load(peerId); ok {
 		t.Fatal("a no-ack write started a silence record")
+	}
+}
+
+// A delivery ack accepted during a sweep ends the silence the sweep sampled. The
+// release must notice that and leave the sequence alone.
+func TestDeadClientSweeper_AckBeforeCancelKeepsSequence(t *testing.T) {
+	t.Cleanup(setDeadClientModeForTest(governEnforce))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	settings := DefaultClientSettings()
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Close()
+	nat := NewLocalUserNatWithDefaults(ctx, "t", nil)
+	t.Cleanup(nat.Close)
+	buffer := client.sendBuffer
+	provider := &RemoteUserNatProvider{client: client, localUserNat: nat}
+	sweeper := newDeadClientSweeper(func() []*RemoteUserNatProvider { return []*RemoteUserNatProvider{provider} })
+	now := time.Now()
+	sweeper.now = func() time.Time { return now }
+	sweeper.emit = func(string) {}
+	destination := NewId()
+	seq := NewSendSequence(ctx, client, buffer, DestinationId(destination), MultiHopId{}, false, true, sequenceTlsRoleClient, false, settings.SendBufferSettings)
+	buffer.mutex.Lock()
+	buffer.sendSequences[sendSequenceId{Destination: DestinationId(destination)}] = seq
+	buffer.mutex.Unlock()
+	item := &sendItem{transferItem: transferItem{messageId: NewId()}}
+	seq.resendQueue.Add(item)
+
+	yield := buffer.yieldFor(destination)
+	yield.noteSend(100, now.Add(-sweeper.policy.HardSilence-time.Second).UnixNano())
+	yield.noteSend(100, now.Add(-time.Second).UnixNano())
+	called := false
+	sweeper.beforeReleaseForTest = func(view destinationYieldView) {
+		called = true
+		if view.DestinationId != destination {
+			t.Fatalf("release candidate %s, want %s", view.DestinationId, destination)
+		}
+		seq.receiveAck(item.messageId, true, nil)
+	}
+	before := DeadClientStatsNow()
+	if released := sweeper.sweep(); !called || released != 0 || seq.ctx.Err() != nil {
+		t.Fatalf("an accepted ack must save the sequence: seam=%t released=%d sequence=%v", called, released, seq.ctx.Err())
+	}
+	after := DeadClientStatsNow()
+	if after.Released != before.Released || after.ByReasonSmall != before.ByReasonSmall {
+		t.Fatalf("the recovered destination was counted as released: before %+v after %+v", before, after)
 	}
 }

@@ -201,12 +201,14 @@ func TestDestinationYield_ReturnAfterReleaseIsRecordedPerMode(t *testing.T) {
 	base := time.Unix(3_000_000, 0)
 
 	enforced := &destinationYield{destinationId: NewId()}
-	enforced.markReleased(base.UnixNano(), false)
-	enforced.noteAck(10, base.Add(45*time.Second).UnixNano()) // <= 60s
-	enforced.noteAck(10, base.Add(50*time.Second).UnixNano()) // already returned: not counted again
+	enforced.markReleasedWithLock(base.UnixNano(), false)
+	enforced.noteLive(base.Add(45 * time.Second).UnixNano())
+	enforced.noteAckedBytes(10) // <= 60s
+	enforced.noteLive(base.Add(50 * time.Second).UnixNano())
+	enforced.noteAckedBytes(10) // already returned: not counted again
 
 	shadow := &destinationYield{destinationId: NewId()}
-	shadow.markReleased(base.UnixNano(), true)
+	shadow.markReleasedWithLock(base.UnixNano(), true)
 	shadow.noteLive(base.Add(4 * time.Minute).UnixNano()) // <= 5m
 
 	bounds, enforceAfter := ReturnAfterReleaseHistogram(false)
