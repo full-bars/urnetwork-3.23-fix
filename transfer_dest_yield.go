@@ -247,26 +247,30 @@ type deadClientDecision struct {
 // is an idle client, not a gone one.
 func decideDeadClients(views []destinationYieldView, policy deadClientPolicy) deadClientDecision {
 	decision := deadClientDecision{}
+	active := map[Id]bool{}
+	acking := map[Id]bool{}
 	for _, view := range views {
 		recentSend := view.SinceLastSend != 0 && view.SinceLastSend <= policy.ActiveWindow
 		recentAck := view.SinceLastAck != 0 && view.SinceLastAck <= policy.ActiveWindow
 		if !recentSend && !recentAck {
 			continue
 		}
-		decision.Active += 1
+		active[view.DestinationId] = true
 		if view.SinceLastAck != 0 && view.SinceLastAck <= policy.AckWindow {
-			decision.Acking += 1
+			acking[view.DestinationId] = true
 		}
 	}
+	decision.Active, decision.Acking = len(active), len(acking)
 	judged := policy.MinActive <= decision.Active
 	decision.FleetCollapsed = judged &&
 		float64(decision.Acking) < policy.HealthyFraction*float64(decision.Active)
+	silent := map[Id]bool{}
 	for _, view := range views {
 		writing := view.SinceLastSend != 0 && view.SinceLastSend <= policy.ActiveWindow
 		if !writing || view.SilentFor < policy.Silence {
 			continue
 		}
-		decision.Silent += 1
+		silent[view.DestinationId] = true
 		switch {
 		case !judged:
 			// with few active destinations there is no basis to blame the client
@@ -282,6 +286,7 @@ func decideDeadClients(views []destinationYieldView, policy deadClientPolicy) de
 			decision.Release = append(decision.Release, deadClientRelease{view, deadClientReasonHealthy})
 		}
 	}
+	decision.Silent = len(silent)
 	return decision
 }
 

@@ -496,3 +496,16 @@ func TestDestinationYieldRetentionUsesMostRecentActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestDeadClientPolicyCountsDistinctDestinations(t *testing.T) {
+	policy := defaultDeadClientPolicy()
+	shared := NewId()
+	views := []destinationYieldView{}
+	for i := 0; i < policy.MinActive; i++ {
+		views = append(views, destinationYieldView{DestinationId: shared, SinceLastSend: time.Second, SilentFor: policy.Silence + time.Second})
+	}
+	decision := decideDeadClients(views, policy)
+	if decision.Active != 1 || decision.FleetCollapsed || len(decision.Release) != 0 {
+		t.Fatalf("duplicate records must represent one active destination: %+v", decision)
+	}
+}
