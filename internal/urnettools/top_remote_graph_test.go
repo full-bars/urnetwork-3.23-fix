@@ -432,3 +432,41 @@ func remoteSGR(st tui.Style) string {
 	}
 	return strings.Join(parts, ";")
 }
+
+// The corner figures use the samples the chart window still shows: a history
+// that went stale reads 0, the same as its curves and the family share line.
+func TestRemoteCornerFiguresAgeWithWindow(t *testing.T) {
+	up := remoteFlat(10, 1024)
+	c := remoteTestChart(up, nil)
+	segs, active := c.averageSegments(c.Up, '▲')
+	if segs[0].text != "1.0 KiB/s" || !active {
+		t.Fatalf("fresh history corner = %q active=%v, want 1.0 KiB/s and active", segs[0].text, active)
+	}
+	c.Now = c.Newest.Add(2 * c.Window)
+	segs, active = c.averageSegments(c.Up, '▲')
+	if segs[0].text != "0 B/s" || active {
+		t.Fatalf("stale history corner = %q active=%v, want 0 B/s and idle", segs[0].text, active)
+	}
+}
+
+// With one series idle and the other peaking, the peak label keeps a 0 figure
+// for the idle one so the figures follow the legend order.
+func TestRemotePeakLabelKeepsIdleSeriesFigure(t *testing.T) {
+	c := remoteTestChart(nil, nil)
+	c.Up = []remoteSeries{
+		{Label: "IPv4", Style: remoteGreen, Group: "family", Values: remoteFlat(60, 0)},
+		{Label: "IPv6", Style: remotePink, Group: "family", Values: remoteSpike(60, 30, 72*1024, 0)},
+	}
+	b := tui.New(60, 1)
+	c.drawPeak(b, c.Up, true, 0)
+	if got := strings.TrimSpace(b.String()); got != "0 B/s 72.0 KiB/s ▲" {
+		t.Fatalf("peak label = %q, want the idle IPv4 figure first", got)
+	}
+	// Both idle: no label at all.
+	c.Up[1].Values = remoteFlat(60, 0)
+	b = tui.New(60, 1)
+	c.drawPeak(b, c.Up, true, 0)
+	if got := strings.TrimSpace(b.String()); got != "" {
+		t.Fatalf("idle peak label = %q, want none", got)
+	}
+}

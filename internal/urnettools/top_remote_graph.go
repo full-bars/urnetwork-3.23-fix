@@ -287,6 +287,33 @@ func remoteAverage(vals []float64) float64 {
 	return sum / float64(n)
 }
 
+// windowAverage is remoteAverage over the samples the chart window still shows.
+// A history that went stale reads 0, the same as the curves and the share line
+// built from the same window. Without a time basis it falls back to the raw
+// newest samples.
+func (c remoteChart) windowAverage(vals []float64) float64 {
+	if c.Window <= 0 || c.Interval <= 0 || c.Newest.IsZero() || c.Now.IsZero() {
+		return remoteAverage(vals)
+	}
+	windowStart := c.Now.Add(-c.Window)
+	sum, n := 0.0, 0
+	for i := len(vals) - 1; i >= 0 && n < remoteAverageBuckets; i-- {
+		at := c.Newest.Add(-time.Duration(len(vals)-1-i) * c.Interval)
+		if at.Before(windowStart) {
+			break
+		}
+		if math.IsNaN(vals[i]) || math.IsInf(vals[i], 0) {
+			continue
+		}
+		sum += max(vals[i], 0)
+		n++
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
 // remoteNewest is the newest sample of a direction, for the one-line summary.
 func remoteNewest(dir []remoteSeries) float64 {
 	if len(dir) == 0 {
@@ -333,7 +360,7 @@ func (c remoteChart) averageSegments(dir []remoteSeries, arrow rune) ([]remoteSe
 	segs := make([]remoteSegment, 0, len(dir)+1)
 	active := false
 	for _, s := range dir {
-		avg := remoteAverage(s.Values)
+		avg := c.windowAverage(s.Values)
 		st := s.Style
 		if s.Packets {
 			if avg <= 0 {
@@ -519,11 +546,12 @@ func (c remoteChart) drawHalfASCII(b *tui.Buffer, s remoteSeries, pts []remotePo
 	}
 }
 
-// drawPeak labels the window peak of a half. Every series with a peak gets its
-// figure in the label, in series order, at the column where the first of them
-// peaked: two curves that move together still print both figures without one
-// label covering the other. The label slides sideways with the peak's column
-// and stays inside the plot.
+// drawPeak labels the window peak of a half. When any series has a peak, every
+// byte-rate series gets a figure in the label, in series order, so each figure
+// lines up with the legend. An idle series shows 0. The label sits at the
+// column where the first positive peak is: two curves that move together still
+// print both figures without one label covering the other. The label slides
+// sideways with the peak's column and stays inside the plot.
 func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row int) {
 	if row < 0 || len(dir) == 0 {
 		return
@@ -534,30 +562,24 @@ func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row in
 	}
 	figures := make([]string, 0, len(dir))
 	at := 0.0
+	anyPeak := false
 	for _, s := range dir {
 		// Packet rates have a separate scale and are not byte-rate peaks.
 		if s.Packets {
 			continue
 		}
-		pts := remotePointsOf(c, s.Values, 2*b.Width())
-		if len(pts) == 0 {
-			continue
-		}
 		peak, x := 0.0, 0.0
-		for _, p := range pts {
+		for _, p := range remotePointsOf(c, s.Values, 2*b.Width()) {
 			if p.v > peak {
 				peak, x = p.v, p.x
 			}
 		}
-		if peak <= 0 {
-			continue
-		}
-		if len(figures) == 0 {
-			at = x
+		if peak > 0 && !anyPeak {
+			anyPeak, at = true, x
 		}
 		figures = append(figures, tui.Rate(peak))
 	}
-	if len(figures) == 0 {
+	if !anyPeak {
 		return
 	}
 	text := strings.Join(figures, " ") + " " + string(arrow)
