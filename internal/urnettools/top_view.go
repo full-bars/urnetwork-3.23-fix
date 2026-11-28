@@ -47,6 +47,10 @@ const (
 	// of each, then the usual rows. 16 so the two interior rows needed to
 	// render the state reason fit inside the box.
 	topNowRowsTraffic = 16
+	// topFamilySplitRows is the row pair added to the Now panel for one IPv4 /
+	// IPv6 split: two rows for current rates (billable and total), two rows for
+	// live byte sums (billed and moved).
+	topFamilySplitRows = 2
 	// topTwoGraphsMinRows is how tall the throughput area must be to stack a
 	// billable graph and a total-traffic graph; shorter shows billable only.
 	topTwoGraphsMinRows = 14
@@ -195,8 +199,27 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	resRows := m.resourceRows() + 2
 	nowRows := topNowRows
 	m.showPeaks = false
+	m.showFamilyRates = false
+	m.showFamilyBytes = false
 	if m.hasTraffic() {
 		nowRows = topNowRowsTraffic
+		// Reserve whatever Extender height fits without the optional split rows
+		// so adding v4 / v6 rows never pushes Extender or Resources off screen.
+		baseExt := 0
+		if m.hasExtender() {
+			baseExt = min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+			if baseExt < topMinBoxRows {
+				baseExt = 0
+			}
+		}
+		if m.familyAvailable() && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
+			m.showFamilyRates = true
+			nowRows += topFamilySplitRows
+		}
+		if m.liveFamilyBytes.ok && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
+			m.showFamilyBytes = true
+			nowRows += topFamilySplitRows
+		}
 		// The peaks block takes three rows when the column has them to spare.
 		// The rows above it keep their place either way.
 		if m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+resRows {
@@ -965,6 +988,39 @@ func (m *topModel) kvAt(b *tui.Buffer, col, y int, key, value string, valueStyle
 	b.Put(tui.TruncateMiddle(value, b.Width()-col, m.theme.ASCII), col, y, valueStyle)
 }
 
+// kvPair draws "key   left / right" on row y with independent styles for each
+// value and a dim separator. When the full pair is wider than the value column
+// it tightens the separator and drops a duplicate /s on a rate pair before
+// falling back to middle truncation so both figures stay readable.
+func (m *topModel) kvPair(b *tui.Buffer, y int, key, left, right string, leftStyle, rightStyle tui.Style) {
+	b.Put(key, 0, y, m.theme.Dim)
+	avail := b.Width() - topKeyColumn
+	if avail <= 0 {
+		return
+	}
+	sep := " / "
+	lw, sw, rw := tui.StringWidth(left), tui.StringWidth(sep), tui.StringWidth(right)
+	if lw+sw+rw > avail {
+		sep = "/"
+		sw = 1
+	}
+	if lw+sw+rw > avail && strings.HasSuffix(left, "/s") && strings.HasSuffix(right, "/s") {
+		left = strings.TrimSuffix(left, "/s")
+		lw = tui.StringWidth(left)
+	}
+	if lw+sw+rw <= avail {
+		b.Put(left, topKeyColumn, y, leftStyle)
+		b.Put(sep, topKeyColumn+lw, y, m.theme.Dim)
+		b.Put(right, topKeyColumn+lw+sw, y, rightStyle)
+		return
+	}
+	fallbackStyle := tui.Style{}
+	if m.conn == topDisconnected {
+		fallbackStyle = m.theme.Dim
+	}
+	b.Put(tui.TruncateMiddle(left+sep+right, avail, m.theme.ASCII), topKeyColumn, y, fallbackStyle)
+}
+
 func (m *topModel) drawNow(b *tui.Buffer) {
 	th := m.theme
 	s := m.snap
@@ -980,6 +1036,13 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		}
 		return th.OK
 	}
+	v4Base, v6Base := familyPalette(th)
+	familyStyle := func(v float64, base tui.Style) tui.Style {
+		if stale || v <= 0 {
+			return th.Dim
+		}
+		return base
+	}
 	y := 0
 	row := func(key, value string, style tui.Style) {
 		m.kv(b, y, key, value, style)
@@ -988,14 +1051,35 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 	if tr := s.Traffic; tr != nil {
 		// Billable is what earns; total is everything moved. Session bytes count
 		// from provider start.
+		bV4, bV6, tV4, tV6, haveFamilyRates := familyRatesFromSnapshot(s)
 		row("billable", tui.Rate(rates.billable), rateStyle(rates.billable))
+		if m.showFamilyRates && haveFamilyRates {
+			m.kvPair(b, y, "  v4 / v6", tui.Rate(bV4), tui.Rate(bV6), familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
+			y++
+		}
 		row(" 1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(s.Rate.Avg5mBps), tui.Style{})
 		row("total", tui.Rate(rates.total), rateStyle(rates.total))
+		if m.showFamilyRates && haveFamilyRates {
+			m.kvPair(b, y, "  v4 / v6", tui.Rate(tV4), tui.Rate(tV6), familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
+			y++
+		}
 		row(" 1m avg", tui.Rate(tr.TotalAvg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(tr.TotalAvg5mBps), tui.Style{})
 		row("billed", tui.Bytes(float64(tr.BillableBytes)), tui.Style{})
+		if m.showFamilyBytes && m.liveFamilyBytes.ok {
+			fb := m.liveFamilyBytes
+			m.kvPair(b, y, "  v4 / v6", tui.Bytes(float64(fb.billableV4)), tui.Bytes(float64(fb.billableV6)),
+				familyStyle(float64(fb.billableV4), v4Base), familyStyle(float64(fb.billableV6), v6Base))
+			y++
+		}
 		row("moved", tui.Bytes(float64(tr.TotalBytes)), tui.Style{})
+		if m.showFamilyBytes && m.liveFamilyBytes.ok {
+			fb := m.liveFamilyBytes
+			m.kvPair(b, y, "  v4 / v6", tui.Bytes(float64(fb.totalV4)), tui.Bytes(float64(fb.totalV6)),
+				familyStyle(float64(fb.totalV4), v4Base), familyStyle(float64(fb.totalV6), v6Base))
+			y++
+		}
 		if m.showPeaks {
 			m.drawPeaks(b, y)
 			y += topPeakRows
@@ -1320,7 +1404,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
 	"g                list where goroutines are parked",
-	"billed, moved    billable and total bytes this session",
+	"billed, moved    billable and total bytes this session (v4 / v6: live proxy sums)",
 	"A                about: logo, version and build",
 	"?                show or hide this help",
 	"Grid state: up green, dropped yellow, connecting blue, dead red.",

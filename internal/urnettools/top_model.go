@@ -222,9 +222,11 @@ type topModel struct {
 	slowReported bool
 
 	// live is the sliding-window rate built from the light traffic polls.
-	// trafficOK goes false once a provider says it does not know the command,
-	// and trafficBusy marks a traffic poll in flight.
+	// liveFamilyBytes holds the live-proxy-sum IPv4 / IPv6 byte totals from the
+	// latest LiveTraffic reply. trafficOK goes false once a provider says it
+	// does not know the command, and trafficBusy marks a traffic poll in flight.
 	live              topLive
+	liveFamilyBytes   topFamilyBytes
 	trafficHistory    topTrafficHistory
 	transportsHistory topTransportHistory
 	trafficOK         bool
@@ -234,11 +236,14 @@ type topModel struct {
 	// winLevel selects the fixed graph window and winRing holds the readings it
 	// draws, one per traffic poll, trimmed to the longest window. peaks keeps
 	// the highest rates since start, and showPeaks says the Now panel had the
-	// rows for them this frame.
-	winLevel  int
-	winRing   topGraphRing
-	peaks     topPeaks
-	showPeaks bool
+	// rows for them this frame. showFamilyRates and showFamilyBytes say whether
+	// the Now panel had room for the v4 / v6 rate and byte rows this frame.
+	winLevel        int
+	winRing         topGraphRing
+	peaks           topPeaks
+	showPeaks       bool
+	showFamilyRates bool
+	showFamilyBytes bool
 
 	// The steady axis of each graph: one pair for the provider's own history
 	// and one per graph window, so a level change does not carry a scale.
@@ -466,10 +471,12 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	case errors.Is(err, errTrafficUnsupported):
 		m.trafficOK = false
 		m.live.reset()
+		m.liveFamilyBytes = topFamilyBytes{}
 		m.transportsHistory.reset()
 	case err != nil || lt == nil:
 	default:
 		m.markAnswered(m.now())
+		m.liveFamilyBytes = familyBytesFromLive(lt)
 		last := int64(0)
 		if n := len(m.live.samples); n > 0 {
 			last = m.live.samples[n-1].at
@@ -991,6 +998,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}
 	m.live.reset()
+	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
 	m.peaks.reset()
@@ -1080,6 +1088,70 @@ func (m *topModel) stepInterval(dir int) {
 			return
 		}
 	}
+}
+
+// topFamilyBytes holds the live-proxy-sum IPv4 and IPv6 byte totals derived
+// from a single LiveTraffic reading so both halves share one baseline.
+type topFamilyBytes struct {
+	ok         bool
+	billableV4 uint64
+	billableV6 uint64
+	totalV4    uint64
+	totalV6    uint64
+}
+
+// familyBytesFromLive derives the IPv4 and IPv6 byte splits from one
+// LiveTraffic reply. Both the total and IPv6 sums come from the same live
+// counter read so a proxy removal or respawn cannot mix two baselines.
+// ok is false when lt is nil or predates the IPv6 byte counters.
+func familyBytesFromLive(lt *LiveTraffic) topFamilyBytes {
+	if lt == nil ||
+		lt.BillableRxBytes == nil || lt.BillableTxBytes == nil ||
+		lt.TotalRxBytes == nil || lt.TotalTxBytes == nil ||
+		lt.BillableRxBytesV6 == nil || lt.BillableTxBytesV6 == nil ||
+		lt.TotalRxBytesV6 == nil || lt.TotalTxBytesV6 == nil {
+		return topFamilyBytes{}
+	}
+	bTotal := *lt.BillableRxBytes + *lt.BillableTxBytes
+	bV6 := *lt.BillableRxBytesV6 + *lt.BillableTxBytesV6
+	tTotal := *lt.TotalRxBytes + *lt.TotalTxBytes
+	tV6 := *lt.TotalRxBytesV6 + *lt.TotalTxBytesV6
+	return topFamilyBytes{
+		ok:         true,
+		billableV4: clampSubUint64(bTotal, bV6),
+		billableV6: bV6,
+		totalV4:    clampSubUint64(tTotal, tV6),
+		totalV6:    tV6,
+	}
+}
+
+func clampSubUint64(total, sub uint64) uint64 {
+	if sub >= total {
+		return 0
+	}
+	return total - sub
+}
+
+// familyRatesFromSnapshot returns the current billable and total throughput
+// split by IP family from the snapshot's Families block. ok is false when the
+// provider predates family counters.
+func familyRatesFromSnapshot(s *NodeSnapshot) (billableV4, billableV6, totalV4, totalV6 float64, ok bool) {
+	if s == nil || s.Traffic == nil || s.Traffic.Directions == nil || s.Traffic.Directions.Families == nil {
+		return 0, 0, 0, 0, false
+	}
+	f := s.Traffic.Directions.Families
+	return clampNonNeg(f.BillableRx.V4.NowBps + f.BillableTx.V4.NowBps),
+		clampNonNeg(f.BillableRx.V6.NowBps + f.BillableTx.V6.NowBps),
+		clampNonNeg(f.TotalRx.V4.NowBps + f.TotalTx.V4.NowBps),
+		clampNonNeg(f.TotalRx.V6.NowBps + f.TotalTx.V6.NowBps),
+		true
+}
+
+func clampNonNeg(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return v
 }
 
 // history returns the throughput samples for the graph, oldest first.
