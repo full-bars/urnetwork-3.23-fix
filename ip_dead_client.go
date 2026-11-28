@@ -102,6 +102,8 @@ type DeadClientStats struct {
 	ByReasonSmall   int64
 }
 
+// DeadClientStatsNow reads in-process counters, including shadow-mode decisions.
+// Applications can call it from their metrics collection path.
 func DeadClientStatsNow() DeadClientStats {
 	return DeadClientStats{
 		Released:          deadClientCounters.released.Load(),
