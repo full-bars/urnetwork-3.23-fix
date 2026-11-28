@@ -15,22 +15,22 @@ func TestSelectExtenderDialsBackoff(t *testing.T) {
 	now := time.Unix(100, 0)
 	until := now.Add(5 * time.Second)
 	backoff := func(id peer.ID, _ ma.Multiaddr) bool { return id == a.ID && now.Before(until) }
-	selectDials := func() ([]peer.AddrInfo, bool) {
+	selectDials := func() []peer.AddrInfo {
 		return selectExtenderDials([]peer.AddrInfo{a, b}, 1, func(peer.ID) bool { return false }, func(info peer.AddrInfo) bool { return allAddrsBackedOff(info, backoff) })
 	}
-	got, skipped := selectDials()
-	if !skipped || len(got) != 1 || got[0].ID != b.ID {
-		t.Fatalf("inside window: %v %v", got, skipped)
+	got := selectDials()
+	if len(got) != 1 || got[0].ID != b.ID {
+		t.Fatalf("inside window: %v", got)
 	}
 	now = until
-	got, skipped = selectDials()
-	if skipped || len(got) != 1 || got[0].ID != a.ID {
-		t.Fatalf("after window: %v %v", got, skipped)
+	got = selectDials()
+	if len(got) != 1 || got[0].ID != a.ID {
+		t.Fatalf("after window: %v", got)
 	}
 	now = until.Add(-time.Second)
 	until = time.Time{}
-	got, skipped = selectDials()
-	if skipped || len(got) != 1 || got[0].ID != a.ID {
-		t.Fatalf("after clear: %v %v", got, skipped)
+	got = selectDials()
+	if len(got) != 1 || got[0].ID != a.ID {
+		t.Fatalf("after clear: %v", got)
 	}
 }

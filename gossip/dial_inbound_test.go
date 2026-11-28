@@ -104,12 +104,12 @@ func TestInboundConnectionClearsDialBackoff(t *testing.T) {
 	for range 100 {
 		s.Backoff().AddBackoff(a.ID, addr)
 	}
-	selectRound := func() ([]peer.AddrInfo, bool) {
+	selectRound := func() []peer.AddrInfo {
 		return selectExtenderDials([]peer.AddrInfo{a, b}, 1, func(id peer.ID) bool { return s.Connectedness(id) == network.Connected }, func(info peer.AddrInfo) bool { return allAddrsBackedOff(info, s.Backoff().Backoff) })
 	}
-	got, skipped := selectRound()
-	if !skipped || len(got) != 1 || got[0].ID != b.ID {
-		t.Fatalf("backoff selection: %v %v", got, skipped)
+	got := selectRound()
+	if len(got) != 1 || got[0].ID != b.ID {
+		t.Fatalf("backoff selection: %v", got)
 	}
 	l.incoming <- &inboundTestConn{id: a.ID, addr: addr, done: make(chan struct{})}
 	c := <-connected
@@ -122,8 +122,8 @@ func TestInboundConnectionClearsDialBackoff(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, skipped = selectRound()
-	if skipped || len(got) != 1 || got[0].ID != a.ID {
-		t.Fatalf("selection after inbound disconnect: %v %v", got, skipped)
+	got = selectRound()
+	if len(got) != 1 || got[0].ID != a.ID {
+		t.Fatalf("selection after inbound disconnect: %v", got)
 	}
 }
