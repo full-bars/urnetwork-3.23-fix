@@ -201,7 +201,7 @@ The Remote chart and the direction pages use the same scale. They read the one-s
 
 ## IPv4 / IPv6 split in the Now panel
 
-When the provider reports IP family counters and the terminal has rows to spare, the Now panel adds a `v4 / v6` row under `billable`, `total`, `billed` and `moved`. The rate rows come from the snapshot family block and use the IPv4 and IPv6 palette colors. The byte rows under `billed` and `moved` derive both figures from the same live proxy counter reading so a proxy respawn keeps both halves on one baseline. On a 24-row terminal or when an extender box needs the height, these rows drop first and leave the rest of the panel intact. Older providers omit the rows.
+When the provider reports IP family counters and the terminal has rows to spare, the Now panel adds `ipv4` and `ipv6` rows under `billable`, `total`, `billed` and `moved`. Each row aligns its figure under the row above it and shows that family's whole-number share at the right edge of the box. The share is omitted when both halves are zero or when the box is too narrow for a space before the percent. The rate rows read the snapshot family block and use the IPv4 and IPv6 palette colors. The byte rows under `billed` and `moved` derive both halves from the same live proxy counter reading so a proxy respawn keeps them on one baseline. On shorter terminals or when an extender box needs the height, the byte pairs drop first and the rate pairs drop next to keep Resources and Extender visible. Older providers omit the rows.
 
 ## Peak rates in the Now panel
 
