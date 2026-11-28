@@ -280,6 +280,8 @@ Page 6 splits billable traffic by IP version. It uses the same mirrored layout a
 
 Each half carries two series, so the legend, the corner averages and the peak label all name both figures, in the same order as the legend. The bold line under the box title is the window share, for example `IPv4 78%  IPv6 22%`. The two percentages are whole numbers and always add to 100, IPv6 taking the remainder. A window with no traffic reads `IPv4 0%  IPv6 0%  idle`.
 
+Press `s` on page 6 to switch between the combined view and a split view with one chart per family. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
+
 The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves are real figures from the same second. The IPv6 counters start at zero on every provider start and are not persisted, so a provider that just restarted reads as IPv4 until new IPv6 traffic arrives.
 
 The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
