@@ -225,6 +225,10 @@ type topModel struct {
 	// liveFamilyBytes holds the live-proxy-sum IPv4 / IPv6 byte totals from the
 	// latest LiveTraffic reply. trafficOK goes false once a provider says it
 	// does not know the command, and trafficBusy marks a traffic poll in flight.
+	// lossSeq counts the provider losses seen since top started, and
+	// trafficLossSeq is the count the in-flight traffic request started under:
+	// a reply whose count has moved was requested before an outage, so its
+	// counters were sampled before the window was reset.
 	live              topLive
 	liveFamilyBytes   topFamilyBytes
 	trafficHistory    topTrafficHistory
@@ -232,6 +236,8 @@ type topModel struct {
 	trafficOK         bool
 	trafficBusy       bool
 	lastTraffic       time.Time
+	lossSeq           int
+	trafficLossSeq    int
 
 	// winLevel selects the fixed graph window and winRing holds the readings it
 	// draws, one per traffic poll, trimmed to the longest window. peaks keeps
@@ -446,8 +452,7 @@ func (m *topModel) wantTraffic(now time.Time) (gen int, p Provider, ok bool) {
 	if !m.lastTraffic.IsZero() && now.Sub(m.lastTraffic) < m.interval {
 		return 0, Provider{}, false
 	}
-	m.trafficBusy = true
-	m.lastTraffic = now
+	m.trafficBusy, m.lastTraffic, m.trafficLossSeq = true, now, m.lossSeq
 	return m.gen, m.provider(), true
 }
 
@@ -463,8 +468,10 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	// A reading that started before a disconnect is not current: `lost`
 	// resets the live window without bumping the generation, so without this
 	// check a stale reading could become the first sample in the reset window
-	// and distort post-reconnect rates.
-	if m.conn != topConnected {
+	// and distort post-reconnect rates. The loss count catches the case the
+	// connection check misses, where the provider is lost and answers a fresh
+	// snapshot again before the slow reading lands.
+	if m.conn != topConnected || m.trafficLossSeq != m.lossSeq {
 		return
 	}
 	switch {
@@ -604,6 +611,10 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 
 // lost records that the provider stopped answering (or never did).
 func (m *topModel) lost(now time.Time, err error) {
+	// A traffic request already in flight was sampled before this loss, so its
+	// reply is dropped in applyTraffic rather than folded into the window the
+	// reset below starts.
+	m.lossSeq++
 	reason := "no answer"
 	if err != nil {
 		reason = strings.TrimPrefix(err.Error(), errSnapshotUnavailable.Error()+": ")
