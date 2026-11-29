@@ -32,9 +32,13 @@ func TestProxyBandwidthFamilyTotalsSumsV6(t *testing.T) {
 	a.TotalTxV6.Store(50)
 
 	b := RegisterProxyBandwidth(2)
+	b.BillableRx.Store(9)
 	b.BillableRxV6.Store(5)
+	b.BillableTx.Store(11)
 	b.BillableTxV6.Store(6)
+	b.TotalRx.Store(14)
 	b.TotalRxV6.Store(7)
+	b.TotalTx.Store(17)
 	b.TotalTxV6.Store(8)
 
 	wantFamily(t, ProxyBandwidthFamilyTotals(), ProxyBandwidthFamily{
@@ -42,8 +46,24 @@ func TestProxyBandwidthFamilyTotalsSumsV6(t *testing.T) {
 		TotalRx: 37, TotalTx: 58,
 	}, "family totals")
 
-	// The IPv4 share the reader derives is the base total minus this one, so
-	// the base must be at least as large: the two are written on the same path.
+	// The IPv4 share the reader derives is a record's base counter minus its
+	// IPv6 share, so each record's base must cover its own credit. One record's
+	// surplus would hide another record's shortfall in the pool sums, so the
+	// invariant is checked per record and then across the pool.
+	for _, rec := range []struct {
+		name string
+		bw   *ProxyBandwidth
+	}{{"proxy 1", a}, {"proxy 2", b}} {
+		brrx, brtx := rec.bw.BillableRx.Load(), rec.bw.BillableTx.Load()
+		trrx, trtx := rec.bw.TotalRx.Load(), rec.bw.TotalTx.Load()
+		v6 := ProxyBandwidthFamily{
+			BillableRx: rec.bw.BillableRxV6.Load(), BillableTx: rec.bw.BillableTxV6.Load(),
+			TotalRx: rec.bw.TotalRxV6.Load(), TotalTx: rec.bw.TotalTxV6.Load(),
+		}
+		if brrx < v6.BillableRx || brtx < v6.BillableTx || trrx < v6.TotalRx || trtx < v6.TotalTx {
+			t.Fatalf("%s: base counters %d/%d/%d/%d do not cover its own IPv6 share %+v", rec.name, brrx, brtx, trrx, trtx, v6)
+		}
+	}
 	brRx, brTx, totRx, totTx := ProxyBandwidthDirectionTotals()
 	if brRx < 25 || brTx < 16 || totRx < 37 || totTx < 58 {
 		t.Fatalf("base totals %d/%d/%d/%d smaller than the ipv6 share", brRx, brTx, totRx, totTx)
@@ -144,12 +164,33 @@ func TestProxyBandwidthFamilyCounterIgnoresRepeatedRetirement(t *testing.T) {
 	resetProxyHealthForTest()
 
 	bw := RegisterProxyBandwidth(12)
+	t.Cleanup(func() { UnregisterProxy(12) })
 	bw.BillableRxV6.Store(9)
 	bw.TotalRxV6.Store(9)
-	retireProxyV6Locked(bw)
-	once := ProxyBandwidthFamilyTotalsMonotonic()
 
-	retireProxyV6Locked(bw)
+	// Retire the way the removal path does, under the registry lock, and report
+	// what one retirement added to the retired aggregate.
+	retire := func() ProxyBandwidthFamily {
+		proxyHealthMu.Lock()
+		defer proxyHealthMu.Unlock()
+		before := proxyRetiredV6
+		retireProxyV6Locked(bw)
+		return ProxyBandwidthFamily{
+			BillableRx: proxyRetiredV6.BillableRx - before.BillableRx,
+			BillableTx: proxyRetiredV6.BillableTx - before.BillableTx,
+			TotalRx:    proxyRetiredV6.TotalRx - before.TotalRx,
+			TotalTx:    proxyRetiredV6.TotalTx - before.TotalTx,
+		}
+	}
+
+	// The first retirement credits the record's bytes. A retirement that did
+	// nothing would leave them in the live sum, which the monotonic read also
+	// counts, so the credit itself has to be asserted.
+	if got, want := retire(), (ProxyBandwidthFamily{BillableRx: 9, TotalRx: 9}); got != want {
+		t.Fatalf("first retirement carried %+v to the aggregate, want %+v", got, want)
+	}
+	once := ProxyBandwidthFamilyTotalsMonotonic()
+	wantFamily(t, retire(), ProxyBandwidthFamily{}, "second retirement credit")
 	wantFamily(t, ProxyBandwidthFamilyTotalsMonotonic(), once, "monotonic family totals after repeated retirement")
 }
 
