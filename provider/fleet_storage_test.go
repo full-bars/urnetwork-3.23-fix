@@ -792,6 +792,7 @@ func TestFleetStoragePlanRefusals(t *testing.T) {
 			value.FilesystemUuid = "ABCD-1234"
 		}), "uuid is not canonical"},
 		{"no reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) { value.MinAvailableBytes = 0 }), "below the fleet floors"},
+		{"no inode reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) { value.MinAvailableInodes = 0 }), "below the fleet floors"},
 		{"a lowered byte reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.MinAvailableBytes = 1
 		}), "below the fleet floors"},
