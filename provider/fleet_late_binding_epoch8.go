@@ -8,13 +8,15 @@ package main
 // and the reviewed fleet runtime authority document for runtime 497 was
 // published only at about 2026-11-27 20:40Z, after epoch 8 began at block
 // 9,600,028 (2026-11-27 18:33:24Z). So no fleet could bind in time for epoch 8.
-// A binding that lands from epoch 8's first block until 2026-11-29 20:40Z
+// A binding that lands from epoch 8's first block through block 9,615,060
 // counts for epoch 8, starting when it lands.
 //
 // The window is block-exact: blocks 9,600,028 through 9,615,060. Block
-// 9,615,061 is the first block at or after 2026-11-29 20:40:00Z: block
-// 9,600,763 carries 2026-11-27 21:00:24Z, 14,298 blocks of 12 s earlier, and
-// Finney's 12-second slots never produce blocks faster than that.
+// 9,615,061 is the fixed deadline, and it lands no earlier than
+// 2026-11-29 20:40:00Z: block 9,600,763 carries 2026-11-27 21:00:24Z, 14,298
+// blocks of 12 s earlier, and Finney's 12-second slots never produce blocks
+// faster than that, so a skipped slot moves a later block later, never
+// earlier.
 //
 // Only a binding signed to start at epoch 9, the earliest epoch the coordinator
 // admits during epoch 8, is moved. It counts for epoch 8 only where the client
@@ -31,7 +33,8 @@ const (
 	fleetEpoch8LateBindingEpoch uint64 = 8
 	// Epoch 8's first block, the first block of the window.
 	fleetEpoch8LateBindingFirstBlock uint64 = 9_600_028
-	// The first block after the window, at or after 2026-11-29 20:40:00Z.
+	// The fixed first block after the window: the deadline, no earlier than
+	// 2026-11-29 20:40:00Z.
 	fleetEpoch8LateBindingEndBlock uint64 = 9_615_061
 )
 

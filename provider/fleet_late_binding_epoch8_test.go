@@ -20,8 +20,8 @@ func TestFleetBindingCountsFromEpoch8Window(t *testing.T) {
 		landed   uint64
 		want     string
 	}{
-		{mainnet, 9, 9_600_029, "fleet binding counts from epoch 8: it landed in block 9600029, inside the epoch 8 late-binding window (blocks 9600028 to 9615060), so it counts for epoch 8 from that block and then for its signed epochs [9,20]"},
-		{mainnet, 9, 9_615_060, "fleet binding counts from epoch 8: it landed in block 9615060"},
+		{mainnet, 9, 9_600_029, "fleet binding landed in block 9600029, inside the epoch 8 late-binding window (blocks 9600028 to 9615060): only if the client has no other binding in force for epoch 8, it counts from epoch 8 at that block"},
+		{mainnet, 9, 9_615_060, "fleet binding landed in block 9615060, inside the epoch 8 late-binding window (blocks 9600028 to 9615060): only if the client has no other binding in force for epoch 8, it counts from epoch 8 at that block"},
 		{mainnet, 9, 9_615_061, "fleet binding counts from epoch 9, its signed first epoch (it landed in block 9615061)"},
 		{mainnet, 9, 9_600_027, "fleet binding counts from epoch 9, its signed first epoch"},
 		{mainnet, 10, 9_650_500, "fleet binding counts from epoch 10, its signed first epoch"},

@@ -22,11 +22,13 @@ import (
 const fleetLateBindingLogChunkBlocks = uint64(5_000)
 
 // fleetBindingCountsFrom says which settlement epoch a binding signed for
-// [validFromEpoch, validToEpoch] that landed in landedBlock counts from.
+// [validFromEpoch, validToEpoch] that landed in landedBlock counts from. The
+// window never displaces an earlier binding, and a bind has no binding history
+// to read, so its epoch 8 result is stated as the conditional it is.
 func fleetBindingCountsFrom(manifest *protocol.FleetManifest, validFromEpoch uint64, validToEpoch uint64, landedBlock uint64) string {
 	first := fleetBindingFirstEpoch(manifest.ChainID, manifest.Coordinator, validFromEpoch, landedBlock)
 	if first != validFromEpoch {
-		return fmt.Sprintf("fleet binding counts from epoch %d: it landed in block %d, inside the epoch %d late-binding window (blocks %d to %d), so it counts for epoch %d from that block and then for its signed epochs [%d,%d]", first, landedBlock, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, first, validFromEpoch, validToEpoch)
+		return fmt.Sprintf("fleet binding landed in block %d, inside the epoch %d late-binding window (blocks %d to %d): only if the client has no other binding in force for epoch %d, it counts from epoch %d at that block and then for its signed epochs [%d,%d]", landedBlock, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, fleetEpoch8LateBindingEpoch, first, validFromEpoch, validToEpoch)
 	}
 	return fmt.Sprintf("fleet binding counts from epoch %d, its signed first epoch (it landed in block %d)", first, landedBlock)
 }
@@ -50,7 +52,7 @@ func fleetStatusCountsFrom(ctx context.Context, authority *fleetMainnetRuntimeAu
 		return fmt.Sprintf("counts_from_epoch: %d, it did not land in the epoch %d late-binding window (blocks %d to %d)", record.ValidFromEpoch, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1)
 	}
 	first := fleetBindingFirstEpoch(manifest.ChainID, manifest.Coordinator, record.ValidFromEpoch, landed)
-	return fmt.Sprintf("counts_from_epoch: %d (it landed in block %d, inside the epoch %d late-binding window, blocks %d to %d)", first, landed, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1)
+	return fmt.Sprintf("counts_from_epoch: %d, only if the client has no other binding in force for epoch %d (it landed in block %d, inside the epoch %d late-binding window, blocks %d to %d)", first, fleetEpoch8LateBindingEpoch, landed, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1)
 }
 
 // fleetBoundBlock returns the block of the client's FleetBound event for
