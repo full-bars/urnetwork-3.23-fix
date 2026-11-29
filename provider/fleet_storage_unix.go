@@ -471,14 +471,17 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 // interrupted run continues from the same plan with the same command.
 func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, stdout, stderr io.Writer) error {
 	source := durablevolume.Reference{Path: fleetOpt(opts, "--plan"), Sha256: fleetOpt(opts, "--plan-sha256")}
-	plans, err := fleetStorageReadCover(source, fleetStoragePlanSchema)
+	cover, err := fleetStorageReadCover(source, fleetStoragePlanSchema)
 	if err != nil {
 		return err
 	}
 	members := fleetStorageMembers(stateDir)
-	var declarations []durablevolume.Reference
-	for _, member := range members {
-		reference := *member.pinned(plans)
+	// Every pinned plan is read and checked before either journal is touched, so
+	// an input refused here leaves both roots as fresh as it found them. A
+	// failure during a physical apply still resumes from the same plan.
+	references := make([]durablevolume.Reference, len(members))
+	for index, member := range members {
+		reference := *member.pinned(cover)
 		raw, err := fleetStorageRead(reference)
 		if err != nil {
 			return err
@@ -490,7 +493,11 @@ func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, s
 		if err := fleetStorageCheckMember(member, plan.RequestBytes); err != nil {
 			return err
 		}
-		result, err := durablepath.ApplyOwnerLocalPreparation(ctx, reference, fleetStorageAdapter())
+		references[index] = reference
+	}
+	var declarations []durablevolume.Reference
+	for index, member := range members {
+		result, err := durablepath.ApplyOwnerLocalPreparation(ctx, references[index], fleetStorageAdapter())
 		if err != nil {
 			return fmt.Errorf("fleet storage apply for %s: %w", member.root, err)
 		}

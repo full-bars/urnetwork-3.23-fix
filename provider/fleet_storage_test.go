@@ -1030,6 +1030,21 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 			}
 		})
 	}
+	// The native member comes second, so a plan refused there has already been
+	// read past the recovery member. Neither root may be enrolled.
+	t.Run("a later member plan changed after the pin", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := f.plan(t, f.request(t))
+		var plans fleetStorageCover
+		fleetStorageDecode(t, plan.Path, &plans)
+		var value durablevolume.PreparationPlan
+		fleetStorageDecode(t, plans.Native.Path, &value)
+		value.Nonce[0] ^= 1
+		fleetStorageRewrite(t, plans.Native.Path, value)
+		_, _, err := f.tryApply(t, plan)
+		fleetStorageRefused(t, err, "bytes differ from the accepted sha256: digest")
+		f.requireNothingEnrolled(t)
+	})
 	t.Run("another state directory", func(t *testing.T) {
 		f := newFleetStorageFixture(t)
 		plan := f.plan(t, f.request(t))
