@@ -101,8 +101,7 @@ func (self *fleetStorageFixture) run(t *testing.T, args ...string) (durablevolum
 	var reference durablevolume.Reference
 	if err == nil {
 		// Output is one JSON document and nothing else, so it can be saved.
-		decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-		if decodeErr := decoder.Decode(&reference); decodeErr != nil || decoder.More() {
+		if decodeErr := json.Unmarshal(stdout.Bytes(), &reference); decodeErr != nil {
 			t.Fatalf("%v stdout is not one JSON document: %v\n%s", args, decodeErr, stdout.String())
 		}
 	} else if stdout.Len() != 0 {
