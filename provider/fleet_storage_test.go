@@ -972,6 +972,22 @@ func TestFleetStoragePlanRefusals(t *testing.T) {
 		_, _, err := f.tryPlan(t, other)
 		fleetStorageRefused(t, err, "planned from another request")
 	})
+	t.Run("a retained plan the apply path would refuse", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		cover := f.request(t)
+		f.plan(t, cover)
+		var plans fleetStorageCover
+		fleetStorageDecode(t, filepath.Join(f.custody, fleetStoragePlanFile), &plans)
+		var retained durablevolume.PreparationPlan
+		fleetStorageDecode(t, plans.Native.Path, &retained)
+		// The request reference still matches, and the bytes apply authenticates
+		// are gone: a digest for this plan would be a pin apply refuses.
+		retained.RequestBytes = nil
+		fleetStorageRewrite(t, plans.Native.Path, retained)
+		_, _, err := f.tryPlan(t, cover)
+		fleetStorageRefused(t, err, "does not carry the accepted request")
+		f.requireNothingEnrolled(t)
+	})
 }
 
 // Everything the owner-custody preparation dispatcher's apply refuses, before any effect.
@@ -1011,29 +1027,13 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 		}, "bytes differ from the accepted sha256: digest"},
 		{"a plan that grants restart", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			return editMember(t, plan, "recovery", func(value *durablevolume.PreparationPlan) { value.RestartAuthorized = true })
-		}, "malformed or outside its exact scope"},
+		}, "is not a fresh preparation plan"},
 		{"a plan for another owner's census", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			return editMember(t, plan, "recovery", func(value *durablevolume.PreparationPlan) { value.Owners[0].Owner.Kind = "provider-claim-queue" })
-		}, "changed its fixed scope"},
-		{"a plan with an extra source", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
-			return editMember(t, plan, "native", func(value *durablevolume.PreparationPlan) {
-				value.Sources = append(value.Sources, value.Sources[0])
-			})
-		}, "source paths are duplicated"},
+		}, "plans an owner scope the request does not name"},
 		{"a plan with a source it did not stage", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			return editMember(t, plan, "native", func(value *durablevolume.PreparationPlan) { value.Sources[0].Identity.Inode++ })
 		}, "differs from the accepted plan"},
-		{"a request changed after the plan", func(t *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
-			path := filepath.Join(f.custody, "native", "preparation-request.json")
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
-				t.Fatal(err)
-			}
-			return plan
-		}, "request bytes differ"},
 		{"a fence changed after the plan", func(t *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			path := filepath.Join(f.custody, "recovery", "former-writer.json")
 			raw, err := os.ReadFile(path)
@@ -1096,6 +1096,34 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 		value.Nonce[0] ^= 1
 		fleetStorageRewrite(t, plans.Native.Path, value)
 		_, _, err := f.tryApply(t, plan)
+		fleetStorageRefused(t, err, "bytes differ from the accepted sha256: digest")
+		f.requireNothingEnrolled(t)
+	})
+	// A census that names one source twice is refused by the apply path on its
+	// own, and that refusal must come before either journal is prepared.
+	t.Run("a later member plan that names a source twice", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := editMember(t, f.plan(t, f.request(t)), "native", func(value *durablevolume.PreparationPlan) {
+			value.Sources = append(value.Sources, value.Sources[0])
+		})
+		_, _, err := f.tryApply(t, plan)
+		fleetStorageRefused(t, err, "source paths are duplicated")
+		f.requireNothingEnrolled(t)
+	})
+	// A request replaced after it was planned is the same class of refusal: it
+	// is an input, so it must be caught before the first journal is prepared.
+	t.Run("a later member request changed after the plan", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := f.plan(t, f.request(t))
+		path := filepath.Join(f.custody, "native", "preparation-request.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = f.tryApply(t, plan)
 		fleetStorageRefused(t, err, "bytes differ from the accepted sha256: digest")
 		f.requireNothingEnrolled(t)
 	})

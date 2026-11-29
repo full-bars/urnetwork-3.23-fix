@@ -460,6 +460,82 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	return nil
 }
 
+// The plan document is read the way the apply path reads it: unknown fields,
+// duplicate keys and trailing input are refused before anything is planned.
+func fleetStorageDecodePlan(path string, raw []byte, plan *durablevolume.PreparationPlan) error {
+	if err := fleetRecoveryDecode(raw, plan); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	var document json.RawMessage
+	if err := decoder.Decode(&document); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s has trailing input", path)
+	}
+	return nil
+}
+
+// A plan the apply path would refuse is refused here, for both members, before
+// either journal is touched. Every check below reads the plan and its request
+// alone, so it holds for a plan re-pinned after the cover was made. The census
+// against the staged files stays with the apply path, per root.
+func fleetStorageCheckPlan(member fleetStorageMember, request durablevolume.Reference, path string, raw []byte) error {
+	var plan durablevolume.PreparationPlan
+	if err := fleetStorageDecodePlan(path, raw, &plan); err != nil {
+		return err
+	}
+	if plan.Schema != durablevolume.PreparationPlanSchema || plan.RestartAuthorized {
+		return fmt.Errorf("%s is not a fresh preparation plan", path)
+	}
+	if plan.Request != request {
+		return fmt.Errorf("%s was planned from another request", path)
+	}
+	if plan.RequestSha256 != request.Sha256 || fleetStorageDigest(plan.RequestBytes) != plan.RequestSha256 {
+		return fmt.Errorf("%s does not carry the accepted request", path)
+	}
+	if len(plan.Nonce) != 32 || len(plan.Generation) != durablevolume.RootGenerationBytes || len(plan.Marker) != 32 || len(plan.Lease) != 32 {
+		return fmt.Errorf("%s does not carry a complete plan identity", path)
+	}
+	if err := fleetStorageCheckMember(member, plan.RequestBytes); err != nil {
+		return err
+	}
+	var requestValue durablevolume.PreparationRequest
+	if err := fleetRecoveryDecode(plan.RequestBytes, &requestValue); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if len(plan.Owners) != len(requestValue.Owners) {
+		return fmt.Errorf("%s plans %d owners, and the request names %d", path, len(plan.Owners), len(requestValue.Owners))
+	}
+	for index, owner := range plan.Owners {
+		if owner.StagingName != fmt.Sprintf("preparation-%s-%02d", hex.EncodeToString(plan.Nonce), index) || !fleetStorageSameOwner(owner.Owner, requestValue.Owners[index]) {
+			return fmt.Errorf("%s plans an owner scope the request does not name", path)
+		}
+	}
+	relative, staged := map[string]bool{}, map[string]bool{}
+	for _, source := range plan.Sources {
+		if relative[source.File.Path] || staged[source.Path] {
+			return fmt.Errorf("%s source paths are duplicated: %s is named twice", path, source.File.Path)
+		}
+		relative[source.File.Path], staged[source.Path] = true, true
+	}
+	return nil
+}
+
+// Owners are compared as the apply path compares them: the exact scope, with the
+// inputs in one compact form.
+func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bool {
+	if planned.Kind != requested.Kind || planned.RelativePath != requested.RelativePath || planned.Purpose != requested.Purpose {
+		return false
+	}
+	var left, right bytes.Buffer
+	if json.Compact(&left, planned.Inputs) != nil || json.Compact(&right, requested.Inputs) != nil {
+		return false
+	}
+	return bytes.Equal(left.Bytes(), right.Bytes())
+}
+
 // The plan step reports nothing until every directory has its plan. Each plan is
 // retained as exact bytes under its own name and never replaced, so repeating
 // this after a lost reply returns the same one.
@@ -483,12 +559,14 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 		path := member.fileNamed(fleetStoragePlanFile)
 		raw, err := fleetStorageReadFile(path)
 		if err == nil {
-			var retained durablevolume.PreparationPlan
-			if err := json.Unmarshal(raw, &retained); err != nil {
-				return fmt.Errorf("%s: %w", path, err)
+			if err := fleetStorageCheckPlan(member, reference, path, raw); err != nil {
+				return fmt.Errorf("%w. Apply the plan the request produced or, before any apply has run, remove %s and start over", err, fleetShellQuote(filepath.Join(stateDir, fleetStorageCustodyDirectory)))
 			}
-			if retained.Request != reference {
-				return fmt.Errorf("%s was planned from another request. Apply that one or, before any apply has run, remove %s and start over", path, fleetShellQuote(filepath.Join(stateDir, fleetStorageCustodyDirectory)))
+			// A run interrupted between the rename and its directory sync leaves
+			// the retained plan reachable but not durable: acknowledging the same
+			// bytes repeats that sync.
+			if err := fleetStoragePublish(path, raw); err != nil {
+				return err
 			}
 		} else if errors.Is(err, os.ErrNotExist) {
 			plan, err := durablepath.PlanOwnerLocalPreparation(ctx, reference, fleetStorageAdapter())
@@ -537,18 +615,27 @@ func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, s
 	// Every pinned plan is read and checked before either journal is touched, so
 	// an input refused here leaves both roots as fresh as it found them. A
 	// failure during a physical apply still resumes from the same plan.
+	if cover.Request == nil {
+		return fmt.Errorf("%s names no request", source.Path)
+	}
+	requests, err := fleetStorageReadCover(*cover.Request, fleetStorageRequestSchema)
+	if err != nil {
+		return err
+	}
 	references := make([]durablevolume.Reference, len(members))
 	for index, member := range members {
 		reference := *member.pinned(cover)
+		requestReference := *member.pinned(requests)
 		raw, err := fleetStorageRead(reference)
 		if err != nil {
 			return err
 		}
-		var plan durablevolume.PreparationPlan
-		if err := json.Unmarshal(raw, &plan); err != nil {
-			return fmt.Errorf("%s: %w", reference.Path, err)
+		// The request the plan names is authenticated here as well, so a request
+		// replaced after it was planned is refused before either journal moves.
+		if _, err := fleetStorageRead(requestReference); err != nil {
+			return err
 		}
-		if err := fleetStorageCheckMember(member, plan.RequestBytes); err != nil {
+		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
 			return err
 		}
 		references[index] = reference
