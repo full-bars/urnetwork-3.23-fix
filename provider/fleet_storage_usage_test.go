@@ -72,7 +72,7 @@ func TestFleetStorageCommandGrammar(t *testing.T) {
 // provider has one usage text, so this reads it rather than a per-command help.
 func TestFleetStorageHelp(t *testing.T) {
 	usage := mainUsage()
-	for _, want := range []string{"provider fleet storage request", "provider fleet storage plan", "provider fleet storage apply", "--filesystem_uuid=<uuid>", "--request-sha256=<hash>", "--plan-sha256=<hash>", "--durable-volumes", "which provider fleet storage prepares"} {
+	for _, want := range []string{"provider fleet storage request", "provider fleet storage plan", "provider fleet storage apply", "--filesystem_uuid=<uuid>", "--request-sha256=<hash>", "--plan-sha256=<hash>", "--durable-volumes", "which provider fleet storage prepares", "claim daemons require the daemon-volume schema"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("the usage does not show %q", want)
 		}

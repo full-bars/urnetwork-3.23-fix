@@ -8022,9 +8022,9 @@ Options:
     --key_file=<key_file>            EVM private key file. When given, claim/bind-head/unbind-head sign
                                      and submit the transaction (via --rpc); without it, the ready-to-submit
                                      calldata is printed for the offline/air-gapped snclaim path.
-    --durable-volumes=<path>         Exact external storage declaration; fleet and claim-daemon writes require the
-                                     owner-local schema, which provider fleet storage prepares.
-    --durable-volumes-sha256=<hash>  Reviewed sha256: digest of that storage declaration.
+    --durable-volumes=<path>         Exact external storage declaration; fleet writes require the owner-local schema,
+                                     which provider fleet storage prepares.
+    --durable-volumes-sha256=<hash>  Reviewed sha256: digest; claim daemons require the daemon-volume schema.
     --mount_path=<path>              fleet storage request: the exact mount point of the filesystem holding the
                                      state directory. On macOS the data volume is /System/Volumes/Data, so set
                                      URNETWORK_STATE_DIR to the physical path below it.
