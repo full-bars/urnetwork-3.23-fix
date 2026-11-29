@@ -272,3 +272,16 @@ func TestHeatmapIPv6LayerHitTestingPopupAndAllStyles(t *testing.T) {
 		t.Fatalf("menu cycle in IPv6 layer gave style %v, want Aurora", m.proxyHeatmapStyle)
 	}
 }
+
+func TestHeatmapHelpMentionsKeyHAndPalette(t *testing.T) {
+	joined := strings.Join(helpLines, "\n")
+	for _, want := range []string{
+		"1 - 9            go to a page",
+		"h                toggle Proxies heatmap between health and IPv6",
+		"IPv6 layer (h):",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("helpLines missing %q", want)
+		}
+	}
+}
