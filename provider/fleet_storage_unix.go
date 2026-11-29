@@ -197,9 +197,35 @@ func fleetStorageReadCover(reference durablevolume.Reference, schema string) (*f
 	return &cover, nil
 }
 
+// A directory entry is durable once its parent is synced. A retry that finds the
+// same name syncs it again, so a lost acknowledgement after a failed sync is
+// repaired by repeating the command.
+func fleetStorageSyncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	if err := directory.Sync(); err != nil {
+		return &os.PathError{Op: "sync", Path: path, Err: err}
+	}
+	return nil
+}
+
 // A published name holds complete bytes and never changes. Repeating the same
 // bytes is a lost acknowledgement, and anything else is refused.
 func fleetStoragePublish(path string, raw []byte) error {
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	syncDirectory := func() error {
+		if err := directory.Sync(); err != nil {
+			return &os.PathError{Op: "sync", Path: filepath.Dir(path), Err: err}
+		}
+		return nil
+	}
 	published := func() (bool, error) {
 		existing, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -214,7 +240,12 @@ func fleetStoragePublish(path string, raw []byte) error {
 		return true, nil
 	}
 	if done, err := published(); done || err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		// An earlier run may have renamed the same bytes and stopped before its
+		// directory sync, so acknowledging them repeats that sync.
+		return syncDirectory()
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".next-*")
 	if err != nil {
@@ -225,22 +256,23 @@ func fleetStoragePublish(path string, raw []byte) error {
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	directory, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
 	err = durablesys.RenameNoReplace(int(directory.Fd()), filepath.Base(file.Name()), int(directory.Fd()), filepath.Base(path))
 	runtime.KeepAlive(directory)
 	if errors.Is(err, unix.EEXIST) {
-		if done, err := published(); done || err != nil {
-			return err
+		// Another publisher's name is acknowledged only when its bytes are the
+		// same, and its directory entry is synced here as well.
+		done, publishedErr := published()
+		if publishedErr != nil {
+			return publishedErr
+		}
+		if done {
+			return syncDirectory()
 		}
 	}
 	if err != nil {
 		return &os.PathError{Op: "publish", Path: path, Err: err}
 	}
-	return directory.Sync()
+	return syncDirectory()
 }
 
 func fleetStorageReport(stdout io.Writer, value any) error {
@@ -267,6 +299,11 @@ func fleetStoragePrivateDirectory(path string) error {
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0700 {
 		return fmt.Errorf("%s must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR", path)
+	}
+	// The new entry is not durable until its parent is synced. An exact retry
+	// finds the directory already there and syncs it then.
+	if err := fleetStorageSyncDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
 }
