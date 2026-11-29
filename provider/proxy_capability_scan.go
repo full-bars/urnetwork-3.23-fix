@@ -542,6 +542,18 @@ func startProxyScan(parent context.Context) (bool, string) {
 		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directCancel()
+		// A stage the switches left out was not measured, so the stored value
+		// for it stays in place instead of being replaced by a placeholder.
+		if !stages.UDP || !stages.IPv6 {
+			if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
+				if !stages.UDP {
+					directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+				}
+				if !stages.IPv6 {
+					directIPv6 = ipv6Saved
+				}
+			}
+		}
 		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
@@ -661,11 +673,19 @@ func nativeIPv6Capability(ctx context.Context) proxyIPv6Result {
 }
 
 // probeDirectCapability checks the box's own egress with the same evidence as
-// a proxy check: a UDP STUN answer and a TCP exit address that must match.
+// a proxy check: a UDP STUN answer and a TCP exit address that must match. A
+// scan runs only the stages its switches enable, so a stage it left out is not
+// measured and the caller keeps the stored result for it.
 func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
+	stages, scan := scanStagesFromContext(ctx)
+	udpStage := !scan || stages.UDP
+	ipv6Stage := !scan || stages.IPv6
+	if !udpStage {
+		return proxyUDPResult{Status: proxyUDPUnknown}, nativeIPv6Stage(ctx, ipv6Stage)
+	}
 	udpExit, err := nativeUDPExit(ctx)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, nativeIPv6Capability(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, nativeIPv6Stage(ctx, ipv6Stage)
 	}
 	var tcpExit string
 	for _, server := range udpCheckTcpExitServers {
@@ -675,12 +695,21 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 		}
 	}
 	if tcpExit == "" {
-		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, nativeIPv6Capability(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
 	}
 	status := proxyUDPOK
 	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
 	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
 		status = proxyUDPExitMismatch
 	}
-	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Capability(ctx)
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
+}
+
+// nativeIPv6Stage measures the native IPv6 capability unless the scan left that
+// stage out.
+func nativeIPv6Stage(ctx context.Context, wanted bool) proxyIPv6Result {
+	if !wanted {
+		return proxyIPv6Result{}
+	}
+	return nativeIPv6Capability(ctx)
 }

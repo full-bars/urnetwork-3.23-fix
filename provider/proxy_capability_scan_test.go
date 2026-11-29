@@ -228,6 +228,117 @@ func TestScanCandidatesReadCompletionUnderTheStoreLock(t *testing.T) {
 	wg.Wait()
 }
 
+// Each switch gates its own half of the scan: with the UDP probe off a scan
+// measures IPv6 alone, and with the IPv6 probe off it measures UDP alone.
+func TestScanStagesFollowTheirOwnSwitch(t *testing.T) {
+	prevState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = prevState })
+
+	now := time.Now().Round(0)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.80:1080"}
+
+	t.Run("udp off, ipv6 on", func(t *testing.T) {
+		if err := globalControlState.set("udp_probe", "off"); err != nil {
+			t.Fatal(err)
+		}
+		if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+			t.Fatal(err)
+		}
+		var udpCalls, ipv6Calls atomic.Int32
+		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			udpCalls.Add(1)
+			return proxyUDPResult{Status: proxyUDPOK}
+		})
+		store.ipv6Probe = func(_ context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+			ipv6Calls.Add(1)
+			return proxyIPv6Result{Status: proxyIPv6Yes, Source: "measured", UDP: "unknown", At: at, Interval: time.Hour}, true
+		}
+		ctx := withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{UDP: false, IPv6: true})))
+		store.Check(ctx, settings, now)
+		if udpCalls.Load() != 0 {
+			t.Fatalf("the udp stage ran with its switch off: %d calls", udpCalls.Load())
+		}
+		if ipv6Calls.Load() != 1 {
+			t.Fatalf("ipv6 stage calls=%d, want 1", ipv6Calls.Load())
+		}
+		store.mu.Lock()
+		entry := store.entries[settings.Key()]
+		ipv6At := entry.scanIPv6At
+		store.mu.Unlock()
+		if ipv6At.IsZero() {
+			t.Fatal("the ipv6 stage did not record its completion")
+		}
+	})
+
+	t.Run("udp on, ipv6 off", func(t *testing.T) {
+		if err := globalControlState.set("udp_probe", "on"); err != nil {
+			t.Fatal(err)
+		}
+		if err := globalControlState.set("proxy_ipv6_probe", "off"); err != nil {
+			t.Fatal(err)
+		}
+		var udpCalls, ipv6Calls atomic.Int32
+		store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+			udpCalls.Add(1)
+			return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.80", UDPExit: "198.51.100.80"}
+		})
+		store.ipv6Probe = func(context.Context, *connect.ProxySettings, proxyIPv6Result, time.Time, proxyIPv6Dials) (proxyIPv6Result, bool) {
+			ipv6Calls.Add(1)
+			return proxyIPv6Result{}, false
+		}
+		ctx := withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{UDP: true, IPv6: false})))
+		store.Check(ctx, settings, now)
+		if udpCalls.Load() != 1 {
+			t.Fatalf("udp stage calls=%d, want 1", udpCalls.Load())
+		}
+		if ipv6Calls.Load() != 0 {
+			t.Fatalf("the ipv6 stage ran with its switch off: %d calls", ipv6Calls.Load())
+		}
+	})
+}
+
+// startProxyScan takes the stages from the switches, so a scan with the UDP
+// probe off asks its checks for the IPv6 stage only.
+func TestStartProxyScanTakesStagesFromTheSwitches(t *testing.T) {
+	withTempHome(t)
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect := globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevState, prevRunner, prevSettings, prevCheck, prevDirect
+	})
+	state := newControlState()
+	globalControlState = state
+	if err := state.set("udp_probe", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	t.Cleanup(runner.stopAndWait)
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.81:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
+	var got proxyScanStages
+	var seen bool
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		got, seen = scanStagesFromContext(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown}
+	}
+	probeDirectFn = func(context.Context) (proxyUDPResult, proxyIPv6Result) {
+		return proxyUDPResult{Status: proxyUDPUnknown}, proxyIPv6Result{}
+	}
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+	if !seen || got.UDP || !got.IPv6 {
+		t.Fatalf("scan stages=%+v seen=%v, want ipv6 only", got, seen)
+	}
+}
+
 // The IPv6 stage runs after the UDP result is published. A scan deadline that
 // cuts it short leaves that stage unfinished, so the next invocation measures
 // the IPv6 stage instead of skipping the identity as already measured.
