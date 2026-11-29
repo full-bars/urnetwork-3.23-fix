@@ -151,6 +151,33 @@ func fleetStorageDigest(raw []byte) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
+// Reads at most fleetStorageMaxFileBytes of a regular file. A retained name that
+// is a FIFO would block a plain read, and a file that grew after it was stated
+// must not pass as the bytes that were pinned.
+func fleetStorageReadFile(path string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, fleetStorageMaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if fleetStorageMaxFileBytes < len(raw) {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, fleetStorageMaxFileBytes)
+	}
+	return raw, nil
+}
+
 // Reads exact bytes the operator pinned. The digest is what authenticates them;
 // the shared preparation stage still applies its own protected read to each file
 // it is handed.
@@ -158,20 +185,7 @@ func fleetStorageRead(reference durablevolume.Reference) ([]byte, error) {
 	if !filepath.IsAbs(reference.Path) || filepath.Clean(reference.Path) != reference.Path {
 		return nil, fmt.Errorf("%q: give the absolute path", reference.Path)
 	}
-	fd, err := unix.Open(reference.Path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: reference.Path, Err: err}
-	}
-	file := os.NewFile(uintptr(fd), reference.Path)
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || fleetStorageMaxFileBytes < info.Size() {
-		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", reference.Path, fleetStorageMaxFileBytes)
-	}
-	raw, err := io.ReadAll(io.LimitReader(file, fleetStorageMaxFileBytes+1))
+	raw, err := fleetStorageReadFile(reference.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +361,7 @@ func fleetStorageRequest(opts docopt.Opts, stateDir string, stdout, stderr io.Wr
 	}
 	custody := filepath.Join(stateDir, fleetStorageCustodyDirectory)
 	coverPath := filepath.Join(custody, fleetStorageRequestFile)
-	if raw, err := os.ReadFile(coverPath); err == nil {
+	if raw, err := fleetStorageReadFile(coverPath); err == nil {
 		return fmt.Errorf("a request already exists. To use it: provider fleet storage plan --request=%s --request-sha256=%s. To start over, before any apply has run, remove %s", fleetShellQuote(coverPath), fleetStorageDigest(raw), fleetShellQuote(custody))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -460,7 +474,7 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 			return err
 		}
 		path := member.fileNamed(fleetStoragePlanFile)
-		raw, err := os.ReadFile(path)
+		raw, err := fleetStorageReadFile(path)
 		if err == nil {
 			var retained durablevolume.PreparationPlan
 			if err := json.Unmarshal(raw, &retained); err != nil {

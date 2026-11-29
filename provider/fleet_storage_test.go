@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/docopt/docopt-go"
+	"golang.org/x/sys/unix"
 
 	snchain "github.com/urfoundation/sn/chain"
 	"github.com/urfoundation/sn/protocol"
@@ -1059,6 +1060,72 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 		fleetStorageRefused(t, err, fleetStoragePlanSchema)
 		f.requireNothingEnrolled(t)
 	})
+}
+
+// A retained name that is not a regular file is refused, not read: a FIFO at a
+// retained path would otherwise block the command.
+func TestFleetStorageRetainedNamesMustBeRegularFiles(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	plan := f.plan(t, f.request(t))
+	var cover fleetStorageCover
+	fleetStorageDecode(t, plan.Path, &cover)
+	if err := os.Remove(cover.Native.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(cover.Native.Path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := f.tryApply(t, plan)
+	fleetStorageRefused(t, err, "not a regular file")
+	f.requireNothingEnrolled(t)
+}
+
+// A FIFO at the request cover is refused by the next request instead of blocking
+// the command on a read that has no writer.
+func TestFleetStorageRetainedRequestMustBeARegularFile(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	request := f.request(t)
+	if err := os.Remove(request.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(request.Path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := f.run(t, f.requestArgs()...)
+	fleetStorageRefused(t, err, "not a regular file")
+}
+
+// A FIFO at a publication name is refused by the publisher instead of blocking
+// the command on a read that has no writer.
+func TestFleetStoragePublicationMustBeARegularFile(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	request := f.request(t)
+	if err := unix.Mkfifo(filepath.Join(f.custody, "preparation-plan.json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := f.tryPlan(t, request)
+	fleetStorageRefused(t, err, "not a regular file")
+}
+
+// The bound is inclusive: a file exactly at it is read, and one byte past it is
+// refused rather than authenticated by a digest that covers only its prefix.
+func TestFleetStoragePinnedReadBound(t *testing.T) {
+	directory := t.TempDir()
+	at := bytes.Repeat([]byte("x"), fleetStorageMaxFileBytes)
+	atPath := filepath.Join(directory, "at.json")
+	if err := os.WriteFile(atPath, at, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fleetStorageRead(durablevolume.Reference{Path: atPath, Sha256: fleetStorageDigest(at)}); err != nil {
+		t.Fatalf("a file exactly at the bound was refused: %v", err)
+	}
+	over := bytes.Repeat([]byte("x"), fleetStorageMaxFileBytes+1)
+	overPath := filepath.Join(directory, "over.json")
+	if err := os.WriteFile(overPath, over, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := fleetStorageRead(durablevolume.Reference{Path: overPath, Sha256: fleetStorageDigest(over)})
+	fleetStorageRefused(t, err, "larger than")
 }
 
 // The declaration appears only once every directory is complete. A failure part
