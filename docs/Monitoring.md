@@ -12,7 +12,14 @@ It takes two steps: confirm metrics is on at each provider (it is on by default,
 
 `urnet_traffic_v6_bytes_total{kind="billable"|"total",dir="rx"|"tx"}` counts the IPv6 share of the billable and total byte counters. IPv4 is the matching total minus the IPv6 figure: the provider counts IPv6 only, so an IPv4 packet costs the accounting path no extra work.
 
-The IPv6 counters start at zero on every provider start and are never persisted, so the persisted byte totals read as IPv4 until new IPv6 traffic arrives. Like the other provider counters, they can decrease when a proxy is removed, so read rates from the change between two samples and skip a decrease.
+The IPv6 counters start at zero on every provider start and are never persisted, so the persisted byte totals read as IPv4 until new IPv6 traffic arrives. They never decrease: a proxy that leaves keeps its IPv6 bytes in the counter.
+
+The base series they pair with are `urnet_proxy_billable_bytes_total` (billable) and `urnet_proxy_bytes_total` (total), summed over `proxy`. Their `direction="in"` matches `dir="rx"` and `direction="out"` matches `dir="tx"`. Those per-proxy series end when a proxy leaves, so their sum can drop below the IPv6 counter. Work out IPv4 from rates over one window, the base sum's rate minus the IPv6 rate, clamped at 0. Raw totals can give a negative IPv4 figure.
+
+The family means different things for the two kinds:
+
+- **Billable** traffic is the users' packets. Its family is the IP version in each packet's header.
+- **Total** traffic is the provider's own sockets. Its family is the address family of the socket's far end. A TCP connection through a proxy counts the proxy's address family. An H3 connection through a proxy counts the family of the platform address it was opened for. A UDP flow counts the flow's IP version.
 
 ## Extender discovery metrics
 
