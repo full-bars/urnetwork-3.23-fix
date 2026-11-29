@@ -34,3 +34,8 @@ func RetainPreparationRequest(context.Context, PreparationRequest) (Reference, e
 func RetainPreparationCohort(context.Context, PreparationCohort, string) (Reference, error) {
 	return Reference{}, ErrUnsupported
 }
+
+// No portable host can check a plan it cannot apply.
+func checkPreparationPlan(context.Context, Reference, ownerScope) error {
+	return ErrUnsupported
+}
