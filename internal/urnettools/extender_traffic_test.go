@@ -167,6 +167,55 @@ func TestTopExtenderBoxShowsFamilySplit(t *testing.T) {
 	}
 }
 
+// In a box too short for every row, a carrier's family pair is dropped before
+// another carrier's total: a clipped pair hides one carrier's split, a clipped
+// total hides the carrier.
+func TestTopExtenderShortBoxKeepsEveryCarrierTotal(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.applyExtender(m.gen, ExtenderReading{
+		Source: SourceControlSocket, Running: true, RoleState: "active",
+		Ports: []ExtenderPort{
+			{Name: "tcp 443", Up: true},
+			{Name: "udp 443", Up: true},
+		},
+		CarrierBytes: []ExtenderCarrierBytes{
+			{Carrier: "tcp-443", IngressBytes: 1200 * testMiB, EgressBytes: 4 * testGiB,
+				IngressBytesV4: 1000 * testMiB, IngressBytesV6: 200 * testMiB,
+				EgressBytesV4: 3 * testGiB, EgressBytesV6: testGiB},
+			{Carrier: "tcp-8443", IngressBytes: 12 * testMiB, EgressBytes: 3 * testMiB,
+				IngressBytesV4: 10 * testMiB, IngressBytesV6: 2 * testMiB,
+				EgressBytesV4: 2 * testMiB, EgressBytesV6: testMiB},
+		},
+	})
+
+	// Five status rows (state, two ports, the dns row, clients) plus two carrier
+	// totals need seven. At exactly seven rows no family pair fits, and both
+	// carrier totals stay visible.
+	b := tui.New(26, 7)
+	m.drawExtender(b)
+	out := b.String()
+	for _, want := range []string{"tcp443", "tcp8443"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("a seven row box hid the %s total:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "  ipv4") || strings.Contains(out, "  ipv6") {
+		t.Fatalf("a seven row box spent rows on a family pair before another carrier's total:\n%s", out)
+	}
+
+	// Two more rows: the first carrier's pair fits and the second carrier's
+	// total still does.
+	b = tui.New(26, 9)
+	m.drawExtender(b)
+	out = b.String()
+	for _, want := range []string{"tcp443", "tcp8443", "  ipv4", "  ipv6"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("a nine row box hid %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestTopExtenderBoxTerminalWidthsAndThemes(t *testing.T) {
 	r := ExtenderReading{
 		Source:    SourceControlSocket,

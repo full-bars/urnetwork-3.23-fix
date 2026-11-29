@@ -40,6 +40,15 @@ func extenderBoxRows(r ExtenderReading, now time.Time) []topExtenderRow {
 // extenderBoxRowsFor is extenderBoxRows with the traffic rows drawn for an ASCII only
 // theme when ascii is true.
 func extenderBoxRowsFor(r ExtenderReading, now time.Time, ascii bool) []topExtenderRow {
+	return extenderBoxRowsForHeight(r, now, ascii, -1)
+}
+
+// extenderBoxRowsForHeight is extenderBoxRowsFor for a box that can show maxRows
+// rows; a negative maxRows sizes the list to its content. The ipv4 and ipv6 rows
+// under a carrier are optional, and one row is kept for every carrier's total
+// before any pair is drawn: a clipped pair hides the split of a carrier that is
+// still named, while a clipped total hides the carrier.
+func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxRows int) []topExtenderRow {
 	if r.Source != SourceControlSocket {
 		return nil
 	}
@@ -154,19 +163,29 @@ func extenderBoxRowsFor(r ExtenderReading, now time.Time, ascii bool) []topExten
 	if ascii {
 		down, up = "v", "^"
 	}
+	carriers := make([]ExtenderCarrierBytes, 0, len(r.CarrierBytes))
 	for _, c := range r.CarrierBytes {
 		if c.IngressBytes == 0 && c.EgressBytes == 0 && c.LiveConns == 0 {
 			continue
 		}
+		carriers = append(carriers, c)
+	}
+	for i, c := range carriers {
 		rows = append(rows, topExtenderRow{strings.ReplaceAll(c.Carrier, "-", ""),
 			down + tui.Bytes(float64(c.IngressBytes)) + " " + up + tui.Bytes(float64(c.EgressBytes)), topInfo})
-		if c.IngressBytesV4 > 0 || c.EgressBytesV4 > 0 || c.LiveConnsV4 > 0 ||
-			c.IngressBytesV6 > 0 || c.EgressBytesV6 > 0 || c.LiveConnsV6 > 0 {
-			rows = append(rows, topExtenderRow{"  ipv4",
-				down + tui.Bytes(float64(c.IngressBytesV4)) + " " + up + tui.Bytes(float64(c.EgressBytesV4)), topInfo})
-			rows = append(rows, topExtenderRow{"  ipv6",
-				down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), topInfo})
+		if c.IngressBytesV4 == 0 && c.EgressBytesV4 == 0 && c.LiveConnsV4 == 0 &&
+			c.IngressBytesV6 == 0 && c.EgressBytesV6 == 0 && c.LiveConnsV6 == 0 {
+			continue
 		}
+		// The pair is optional: it is drawn only while the rows left still hold
+		// one row for every carrier after this one.
+		if 0 <= maxRows && len(rows)+2+len(carriers)-i-1 > maxRows {
+			continue
+		}
+		rows = append(rows, topExtenderRow{"  ipv4",
+			down + tui.Bytes(float64(c.IngressBytesV4)) + " " + up + tui.Bytes(float64(c.EgressBytesV4)), topInfo})
+		rows = append(rows, topExtenderRow{"  ipv6",
+			down + tui.Bytes(float64(c.IngressBytesV6)) + " " + up + tui.Bytes(float64(c.EgressBytesV6)), topInfo})
 	}
 	rows = append(rows, topExtenderRow{"served", extenderServedText(r.Served), topInfo})
 	return rows
@@ -218,7 +237,7 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 
 func (m *topModel) drawExtender(b *tui.Buffer) {
 	th := m.theme
-	rows := extenderBoxRowsFor(m.extender, m.now(), th.ASCII)
+	rows := extenderBoxRowsForHeight(m.extender, m.now(), th.ASCII, b.Height())
 	if len(rows) == 0 {
 		b.Put("no data", 0, 0, th.Dim)
 		return
