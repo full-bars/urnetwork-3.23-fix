@@ -514,9 +514,12 @@ func scanOnlineSettingsWithin(now time.Time, start time.Time, limit time.Duratio
 		settings []*connect.ProxySettings
 		err      error
 	}
+	// read the seam once: the goroutine may outlive the request, and a test that
+	// swaps the seam afterwards must not race with it
+	discover := scanOnlineSettingsFn
 	done := make(chan discovery, 1)
 	go func() {
-		settings, err := scanOnlineSettingsFn(now, start)
+		settings, err := discover(now, start)
 		done <- discovery{settings: settings, err: err}
 	}()
 	timer := time.NewTimer(limit)
