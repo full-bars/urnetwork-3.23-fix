@@ -495,3 +495,231 @@ func TestTopNowPeaksKeepExtenderReservation(t *testing.T) {
 		}
 	}
 }
+
+func TestTopNowFamilyRatesFollowLiveWindow(t *testing.T) {
+	const kib = 1 << 10
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+
+	snap := topFlowing(t)
+	snap.Rate.NowBps = 1 * kib
+	snap.Traffic.TotalNowBps = 1 * kib
+	snap.Traffic.Directions = &SnapshotTrafficDirections{
+		Families: &SnapshotTrafficFamilies{
+			BillableRx: SnapshotFamilySplit{
+				V4: SnapshotTrafficDirection{NowBps: 1 * kib},
+				V6: SnapshotTrafficDirection{NowBps: 0},
+			},
+			TotalRx: SnapshotFamilySplit{
+				V4: SnapshotTrafficDirection{NowBps: 1 * kib},
+				V6: SnapshotTrafficDirection{NowBps: 0},
+			},
+		},
+	}
+	m.apply(0, snap, nil)
+
+	// Two live replies 1s apart show an IPv6 burst:
+	// billable +5 KiB/s (1 KiB/s IPv4, 4 KiB/s IPv6 -> 20% / 80%),
+	// total +10 KiB/s (2 KiB/s IPv4, 8 KiB/s IPv6 -> 20% / 80%).
+	m.applyTraffic(0, &LiveTraffic{
+		AtUnixNano:        topBase.UnixNano(),
+		BillableBytes:     100 * kib,
+		TotalBytes:        200 * kib,
+		BillableRxBytes:   u64ptr(100 * kib),
+		BillableTxBytes:   u64ptr(0),
+		TotalRxBytes:      u64ptr(200 * kib),
+		TotalTxBytes:      u64ptr(0),
+		BillableRxBytesV6: u64ptr(10 * kib),
+		BillableTxBytesV6: u64ptr(0),
+		TotalRxBytesV6:    u64ptr(20 * kib),
+		TotalTxBytesV6:    u64ptr(0),
+	}, nil)
+	clock.t = topBase.Add(time.Second)
+	m.applyTraffic(0, &LiveTraffic{
+		AtUnixNano:        clock.t.UnixNano(),
+		BillableBytes:     105 * kib,
+		TotalBytes:        210 * kib,
+		BillableRxBytes:   u64ptr(105 * kib),
+		BillableTxBytes:   u64ptr(0),
+		TotalRxBytes:      u64ptr(210 * kib),
+		TotalTxBytes:      u64ptr(0),
+		BillableRxBytesV6: u64ptr(12 * kib),
+		BillableTxBytesV6: u64ptr(2 * kib),
+		TotalRxBytesV6:    u64ptr(25 * kib),
+		TotalTxBytesV6:    u64ptr(3 * kib),
+	}, nil)
+
+	got, _ := showOnSim(t, m, 120, 40)
+	if !strings.Contains(got, "billable  5.0 KiB/s") {
+		t.Fatalf("expected live billable rate 5.0 KiB/s:\n%s", got)
+	}
+	if !strings.Contains(got, "  ipv4    1.0 KiB/s      20%") || !strings.Contains(got, "  ipv6    4.0 KiB/s      80%") {
+		t.Fatalf("expected live billable family split 1.0 KiB/s (20%%) / 4.0 KiB/s (80%%):\n%s", got)
+	}
+	if !strings.Contains(got, "total     10.0 KiB/s") {
+		t.Fatalf("expected live total rate 10.0 KiB/s:\n%s", got)
+	}
+	if !strings.Contains(got, "  ipv4     2.0 KiB/s     20%") || !strings.Contains(got, "  ipv6     8.0 KiB/s     80%") {
+		t.Fatalf("expected live total family split 2.0 KiB/s (20%%) / 8.0 KiB/s (80%%):\n%s", got)
+	}
+
+	// Losing the provider resets the live window including v6 tracking, so the
+	// screen falls back to the snapshot rather than keeping pre-outage live rates.
+	m.lost(clock.t, errSnapshotUnavailable)
+	gotLost, _ := showOnSim(t, m, 120, 40)
+	if strings.Contains(gotLost, "4.0 KiB/s") || strings.Contains(gotLost, "8.0 KiB/s") {
+		t.Fatalf("live family rates survived lost():\n%s", gotLost)
+	}
+}
+
+func TestTopNowFamilyRatesRespawnKeepsSameWindow(t *testing.T) {
+	const kib = 1 << 10
+	mkSnap := func() *NodeSnapshot {
+		snap := topFlowing(t)
+		snap.Rate.NowBps = 1 * kib
+		snap.Traffic.TotalNowBps = 1 * kib
+		snap.Traffic.Directions = &SnapshotTrafficDirections{
+			Families: &SnapshotTrafficFamilies{
+				BillableRx: SnapshotFamilySplit{
+					V4: SnapshotTrafficDirection{NowBps: 1 * kib},
+					V6: SnapshotTrafficDirection{NowBps: 0},
+				},
+				TotalRx: SnapshotFamilySplit{
+					V4: SnapshotTrafficDirection{NowBps: 1 * kib},
+					V6: SnapshotTrafficDirection{NowBps: 0},
+				},
+			},
+		}
+		return snap
+	}
+	mkLT := func(at time.Time, b, tot, b6, t6 uint64) *LiveTraffic {
+		return &LiveTraffic{
+			AtUnixNano:        at.UnixNano(),
+			BillableBytes:     b,
+			TotalBytes:        tot,
+			BillableRxBytes:   u64ptr(b),
+			BillableTxBytes:   u64ptr(0),
+			TotalRxBytes:      u64ptr(tot),
+			TotalTxBytes:      u64ptr(0),
+			BillableRxBytesV6: u64ptr(b6),
+			BillableTxBytesV6: u64ptr(0),
+			TotalRxBytesV6:    u64ptr(t6),
+			TotalTxBytesV6:    u64ptr(0),
+		}
+	}
+
+	t.Run("parent and v6 drop together", func(t *testing.T) {
+		clock := &fakeClock{t: topBase}
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+		m.apply(0, mkSnap(), nil)
+
+		m.applyTraffic(0, mkLT(clock.t, 100*kib, 200*kib, 40*kib, 80*kib), nil)
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 110*kib, 220*kib, 46*kib, 92*kib), nil)
+
+		// Respawn drops both parent and v6 sums: window restarts, so both parent
+		// and family rows fall back to the snapshot until a second post-drop reply.
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 10*kib, 20*kib, 2*kib, 4*kib), nil)
+		if _, _, ok := m.live.rates(); ok {
+			t.Fatal("expected no live parent rate immediately after respawn drop")
+		}
+		gotDrop, _ := showOnSim(t, m, 120, 40)
+		if !strings.Contains(gotDrop, "billable  1.0 KiB/s") || !strings.Contains(gotDrop, "  ipv4    1.0 KiB/s     100%") {
+			t.Fatalf("expected snapshot fallback right after respawn:\n%s", gotDrop)
+		}
+
+		// Next reply establishes a fresh post-respawn window:
+		// billable +8 KiB/s (2 KiB/s v4, 6 KiB/s v6 -> 25% / 75%),
+		// total +16 KiB/s (4 KiB/s v4, 12 KiB/s v6 -> 25% / 75%).
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 18*kib, 36*kib, 8*kib, 16*kib), nil)
+		gotAfter, _ := showOnSim(t, m, 120, 40)
+		if !strings.Contains(gotAfter, "billable  8.0 KiB/s") {
+			t.Fatalf("expected post-respawn live billable rate 8.0 KiB/s:\n%s", gotAfter)
+		}
+		if !strings.Contains(gotAfter, "  ipv4    2.0 KiB/s      25%") || !strings.Contains(gotAfter, "  ipv6    6.0 KiB/s      75%") {
+			t.Fatalf("expected post-respawn billable family split 2.0 KiB/s (25%%) / 6.0 KiB/s (75%%):\n%s", gotAfter)
+		}
+		if !strings.Contains(gotAfter, "total     16.0 KiB/s") {
+			t.Fatalf("expected post-respawn live total rate 16.0 KiB/s:\n%s", gotAfter)
+		}
+		if !strings.Contains(gotAfter, "  ipv4     4.0 KiB/s     25%") || !strings.Contains(gotAfter, "  ipv6    12.0 KiB/s     75%") {
+			t.Fatalf("expected post-respawn total family split 4.0 KiB/s (25%%) / 12.0 KiB/s (75%%):\n%s", gotAfter)
+		}
+	})
+
+	t.Run("v6-only drop resets the shared window", func(t *testing.T) {
+		clock := &fakeClock{t: topBase}
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+		m.apply(0, mkSnap(), nil)
+
+		m.applyTraffic(0, mkLT(clock.t, 100*kib, 200*kib, 40*kib, 80*kib), nil)
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 110*kib, 220*kib, 46*kib, 92*kib), nil)
+
+		// An IPv6-carrying proxy respawns while IPv4 traffic grows enough that
+		// parent totals still rise, but the v6 sums drop. Both parent and v6 must
+		// restart the window together so they never come from different spans.
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 115*kib, 230*kib, 10*kib, 20*kib), nil)
+		if _, _, ok := m.live.rates(); ok {
+			t.Fatal("parent live rate must reset together with a v6 counter drop")
+		}
+
+		clock.t = clock.t.Add(time.Second)
+		m.applyTraffic(0, mkLT(clock.t, 123*kib, 246*kib, 16*kib, 32*kib), nil)
+		gotAfter, _ := showOnSim(t, m, 120, 40)
+		if !strings.Contains(gotAfter, "billable  8.0 KiB/s") {
+			t.Fatalf("expected post-drop live billable rate 8.0 KiB/s:\n%s", gotAfter)
+		}
+		if !strings.Contains(gotAfter, "  ipv4    2.0 KiB/s      25%") || !strings.Contains(gotAfter, "  ipv6    6.0 KiB/s      75%") {
+			t.Fatalf("expected post-drop billable family split 2.0 KiB/s (25%%) / 6.0 KiB/s (75%%):\n%s", gotAfter)
+		}
+	})
+}
+
+func TestTopNowFamilyRatesOlderProviderFallback(t *testing.T) {
+	const kib = 1 << 10
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+
+	snap := topFlowing(t)
+	snap.Rate.NowBps = 4 * kib
+	snap.Traffic.TotalNowBps = 8 * kib
+	snap.Traffic.Directions = &SnapshotTrafficDirections{
+		Families: &SnapshotTrafficFamilies{
+			BillableRx: SnapshotFamilySplit{
+				V4: SnapshotTrafficDirection{NowBps: 3 * kib},
+				V6: SnapshotTrafficDirection{NowBps: 1 * kib},
+			},
+			TotalRx: SnapshotFamilySplit{
+				V4: SnapshotTrafficDirection{NowBps: 6 * kib},
+				V6: SnapshotTrafficDirection{NowBps: 2 * kib},
+			},
+		},
+	}
+	m.apply(0, snap, nil)
+
+	// Live replies carry no v6 fields (nil pointers), so the family rows must
+	// fall back to the snapshot's Families NowBps.
+	m.applyTraffic(0, &LiveTraffic{
+		AtUnixNano:    topBase.UnixNano(),
+		BillableBytes: 100 * kib,
+		TotalBytes:    200 * kib,
+	}, nil)
+	clock.t = topBase.Add(time.Second)
+	m.applyTraffic(0, &LiveTraffic{
+		AtUnixNano:    clock.t.UnixNano(),
+		BillableBytes: 104 * kib,
+		TotalBytes:    208 * kib,
+	}, nil)
+
+	got, _ := showOnSim(t, m, 120, 40)
+	if !strings.Contains(got, "  ipv4    3.0 KiB/s      75%") || !strings.Contains(got, "  ipv6    1.0 KiB/s      25%") {
+		t.Fatalf("expected snapshot fallback for billable family split 3.0 KiB/s (75%%) / 1.0 KiB/s (25%%):\n%s", got)
+	}
+	if !strings.Contains(got, "  ipv4    6.0 KiB/s      75%") || !strings.Contains(got, "  ipv6    2.0 KiB/s      25%") {
+		t.Fatalf("expected snapshot fallback for total family split 6.0 KiB/s (75%%) / 2.0 KiB/s (25%%):\n%s", got)
+	}
+}

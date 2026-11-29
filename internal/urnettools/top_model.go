@@ -487,7 +487,14 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 				m.transportsHistory.reset()
 			}
 		}
-		m.live.add(lt.AtUnixNano, lt.BillableBytes, lt.TotalBytes)
+		hasV6 := lt.BillableRxBytesV6 != nil && lt.BillableTxBytesV6 != nil &&
+			lt.TotalRxBytesV6 != nil && lt.TotalTxBytesV6 != nil
+		var bV6, tV6 uint64
+		if hasV6 {
+			bV6 = *lt.BillableRxBytesV6 + *lt.BillableTxBytesV6
+			tV6 = *lt.TotalRxBytesV6 + *lt.TotalTxBytesV6
+		}
+		m.live.addWithV6(lt.AtUnixNano, lt.BillableBytes, lt.TotalBytes, hasV6, bV6, tV6)
 		// The peak is the reading's own rate, per second however fast the poll
 		// is. A counter that went backwards restarts the live window, so the
 		// pair is only read when it moves forward.
@@ -1132,6 +1139,21 @@ func clampSubUint64(total, sub uint64) uint64 {
 		return 0
 	}
 	return total - sub
+}
+
+// familyRates returns the current billable and total throughput split by IP
+// family. When connected and the live traffic window has IPv6 counters, both
+// halves come from the same live window as rates so the parent and family rows
+// share one time basis. When no live IPv6 rate exists yet (first polls,
+// disconnected, or a provider whose LiveTraffic has no v6 fields), it falls
+// back to the snapshot's Families NowBps.
+func (m *topModel) familyRates() (billableV4, billableV6, totalV4, totalV6 float64, ok bool) {
+	if m.conn == topConnected {
+		if b4, b6, t4, t6, ok := m.live.familyRates(); ok {
+			return b4, b6, t4, t6, true
+		}
+	}
+	return familyRatesFromSnapshot(m.snap)
 }
 
 // familyRatesFromSnapshot returns the current billable and total throughput

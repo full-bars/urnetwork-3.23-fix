@@ -106,3 +106,33 @@ func TestTopLiveNeedsTwoUsableReadings(t *testing.T) {
 		t.Fatal("rate from readings 10ms apart")
 	}
 }
+
+func TestTopLiveFamilyRatesClampAndReset(t *testing.T) {
+	var l topLive
+	l.add(0, 0, 0)
+	l.add(int64(time.Second), 10_000, 20_000)
+	if _, _, _, _, ok := l.familyRates(); ok {
+		t.Fatal("familyRates should be false when samples have no v6 counters")
+	}
+
+	l.reset()
+	// v6 delta (12000) slightly exceeds parent delta (10000): IPv4 clamps to 0.
+	l.addWithV6(0, 100_000, 200_000, true, 10_000, 20_000)
+	l.addWithV6(int64(time.Second), 110_000, 220_000, true, 22_000, 45_000)
+	b4, b6, t4, t6, ok := l.familyRates()
+	if !ok {
+		t.Fatal("expected ok=true for two v6 readings 1s apart")
+	}
+	if b4 != 0 || math.Abs(b6-12_000) > 1 || t4 != 0 || math.Abs(t6-25_000) > 1 {
+		t.Fatalf("clamped familyRates = (%.1f, %.1f, %.1f, %.1f), want (0, 12000, 0, 25000)", b4, b6, t4, t6)
+	}
+
+	// Dropping only v6 resets the shared window so parent and v6 never diverge.
+	l.addWithV6(2*int64(time.Second), 120_000, 240_000, true, 5_000, 10_000)
+	if _, _, ok := l.rates(); ok {
+		t.Fatal("parent rates should reset when v6 counters drop")
+	}
+	if _, _, _, _, ok := l.familyRates(); ok {
+		t.Fatal("familyRates should reset when v6 counters drop")
+	}
+}

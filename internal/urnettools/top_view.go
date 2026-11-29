@@ -213,7 +213,8 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 				baseExt = 0
 			}
 		}
-		if m.familyAvailable() && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
+		_, _, _, _, haveFamilyRates := m.familyRates()
+		if haveFamilyRates && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
 			m.showFamilyRates = true
 			nowRows += topFamilySplitRows
 		}
@@ -1064,8 +1065,11 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 	}
 	if tr := s.Traffic; tr != nil {
 		// Billable is what earns; total is everything moved. Session bytes count
-		// from provider start.
-		bV4, bV6, tV4, tV6, haveFamilyRates := familyRatesFromSnapshot(s)
+		// from provider start. Family rate rows read from the same live window
+		// as rates() when live v6 counters are available, falling back to the
+		// snapshot's Families NowBps before two live readings exist or on
+		// providers without live v6 fields.
+		bV4, bV6, tV4, tV6, haveFamilyRates := m.familyRates()
 		billableText := tui.Rate(rates.billable)
 		row("billable", billableText, rateStyle(rates.billable))
 		if m.showFamilyRates && haveFamilyRates {
