@@ -2,6 +2,7 @@ package connect
 
 import (
 	"testing"
+	"time"
 )
 
 func wantFamily(t *testing.T, got, want ProxyBandwidthFamily, what string) {
@@ -150,6 +151,64 @@ func TestProxyBandwidthFamilyCounterIgnoresRepeatedRetirement(t *testing.T) {
 
 	retireProxyV6Locked(bw)
 	wantFamily(t, ProxyBandwidthFamilyTotalsMonotonic(), once, "monotonic family totals after repeated retirement")
+}
+
+// A retirement reads the IPv6 counters under the traffic lock that guards a
+// paired credit, so the credit is carried whole or left whole and never split
+// between the base counter and its IPv6 half.
+func TestRetireProxyV6WaitsForAPairedCredit(t *testing.T) {
+	resetProxyHealthForTest()
+
+	const index = 990312
+	bw := RegisterProxyBandwidth(index)
+	t.Cleanup(func() { UnregisterProxy(index) })
+
+	// The pair parks after its base add, holding the record's traffic lock, the
+	// way a credit sits before its IPv6 half lands.
+	parked := make(chan struct{})
+	finish := make(chan struct{})
+	pairDone := make(chan struct{})
+	go func() {
+		defer close(pairDone)
+		bw.WithTrafficUpdate(func() {
+			bw.TotalRx.Add(9)
+			close(parked)
+			<-finish
+			bw.TotalRxV6.Add(9)
+		})
+	}()
+	<-parked
+
+	retired := make(chan struct{})
+	go func() {
+		defer close(retired)
+		proxyHealthMu.Lock()
+		retireProxyV6Locked(bw)
+		proxyHealthMu.Unlock()
+	}()
+
+	// A retirement that takes the traffic lock cannot finish while the pair is
+	// parked. One that reads the counters directly finishes at once, carrying
+	// the base without its IPv6 half and leaving the increment behind.
+	early := false
+	select {
+	case <-retired:
+		early = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(finish)
+	<-pairDone
+	<-retired
+
+	proxyHealthMu.Lock()
+	got := proxyRetiredV6
+	proxyHealthMu.Unlock()
+	if early {
+		t.Fatalf("the retirement finished inside a paired credit and carried %+v to the aggregate", got)
+	}
+	if want := (ProxyBandwidthFamily{TotalRx: 9}); got != want {
+		t.Fatalf("retired family totals = %+v, want %+v", got, want)
+	}
 }
 
 // TestBillableRxTxIPv6Split proves the billable accounting paths credit the IPv6

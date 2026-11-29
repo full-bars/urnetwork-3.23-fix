@@ -751,18 +751,23 @@ type ProxyBandwidthFamily struct {
 }
 
 // retireProxyV6Locked carries a departing proxy's IPv6 bytes forward for the
-// metrics counter. Taking the maximum keeps a second removal of the same
-// record from counting its bytes twice. Caller holds proxyHealthMu.
+// metrics counter. The counters are read under the record's traffic lock, which
+// an IPv6 credit holds across its base and IPv6 adds, so a credit in flight is
+// carried whole or left whole instead of being split between the two counters.
+// Taking the maximum keeps a second removal of the same record from counting
+// its bytes twice. Caller holds proxyHealthMu.
 func retireProxyV6Locked(bw *ProxyBandwidth) {
 	if bw == nil {
 		return
 	}
+	bw.trafficMu.Lock()
 	live := ProxyBandwidthFamily{
 		BillableRx: bw.BillableRxV6.Load(),
 		BillableTx: bw.BillableTxV6.Load(),
 		TotalRx:    bw.TotalRxV6.Load(),
 		TotalTx:    bw.TotalTxV6.Load(),
 	}
+	bw.trafficMu.Unlock()
 	// Only the increase over what this record already contributed goes into
 	// the aggregate, so a second retirement of the same bytes is a no-op.
 	seen := bw.retiredV6
