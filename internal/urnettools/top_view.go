@@ -49,8 +49,8 @@ const (
 	topNowRowsTraffic = 16
 	// topFamilySplitRows is the row count added to the Now panel for one IPv4 /
 	// IPv6 split group: four rows for current rates (ipv4 and ipv6 under
-	// billable and total), or four rows for live byte sums (under billed and
-	// moved).
+	// billable and total), or four live-proxy rows for the byte sums (under
+	// billed and moved).
 	topFamilySplitRows = 4
 	// topTwoGraphsMinRows is how tall the throughput area must be to stack a
 	// billable graph and a total-traffic graph; shorter shows billable only.
@@ -991,11 +991,12 @@ func (m *topModel) kvAt(b *tui.Buffer, col, y int, key, value string, valueStyle
 	b.Put(tui.TruncateMiddle(value, b.Width()-col, m.theme.ASCII), col, y, valueStyle)
 }
 
-// kvFamilyRow draws one indented IP family row ("  ipv4" or "  ipv6") with its
-// value right-aligned in a column of width valColW starting at topKeyColumn,
-// and an optional whole-number share right-aligned to the box's right edge.
-// The percent is omitted when it would not fit with at least one space after
-// the value, and the value is never truncated.
+// kvFamilyRow draws one indented IP family row ("  ipv4", "  ipv6" or the
+// "  live" pair under the session byte totals) with its value right-aligned in a
+// column of width valColW starting at topKeyColumn, and an optional
+// whole-number share right-aligned to the box's right edge. The percent is
+// omitted when it would not fit with at least one space after the value, and
+// the value is never truncated.
 func (m *topModel) kvFamilyRow(b *tui.Buffer, y int, key, value, pct string, valColW int, valueStyle tui.Style) {
 	b.Put(key, 0, y, m.theme.Dim)
 	avail := b.Width() - topKeyColumn
@@ -1016,10 +1017,22 @@ func (m *topModel) kvFamilyRow(b *tui.Buffer, y int, key, value, pct string, val
 	}
 }
 
-// kvFamilySplit draws the ipv4 and ipv6 rows under a parent figure, aligning
-// both values to the right edge of the widest figure in the group and showing
-// each family's share of their sum using the same rounding as familyShare.
-func (m *topModel) kvFamilySplit(b *tui.Buffer, y int, parentText string, v4, v6 float64, format func(float64) string, v4Style, v6Style tui.Style) int {
+// familyRowKeys names the two rows of a split. The byte split under the
+// session totals is labelled live, because its figures are the live proxies'
+// sums and its shares are of those sums, not of the session total above it.
+type familyRowKeys struct {
+	v4, v6 string
+}
+
+var (
+	familyRateRowKeys = familyRowKeys{v4: "  ipv4", v6: "  ipv6"}
+	familyLiveRowKeys = familyRowKeys{v4: "  live v4", v6: "  live v6"}
+)
+
+// kvFamilySplit draws the v4 and v6 rows under a parent figure, aligning both
+// values to the right edge of the widest figure in the group and showing each
+// family's share of their sum using the same rounding as familyShare.
+func (m *topModel) kvFamilySplit(b *tui.Buffer, y int, parentText string, v4, v6 float64, keys familyRowKeys, format func(float64) string, v4Style, v6Style tui.Style) int {
 	v4Text, v6Text := format(v4), format(v6)
 	valColW := max(tui.StringWidth(parentText), max(tui.StringWidth(v4Text), tui.StringWidth(v6Text)))
 	v4Pct, v6Pct := "", ""
@@ -1031,8 +1044,8 @@ func (m *topModel) kvFamilySplit(b *tui.Buffer, y int, parentText string, v4, v6
 			v4Pct, v6Pct = "", ""
 		}
 	}
-	m.kvFamilyRow(b, y, "  ipv4", v4Text, v4Pct, valColW, v4Style)
-	m.kvFamilyRow(b, y+1, "  ipv6", v6Text, v6Pct, valColW, v6Style)
+	m.kvFamilyRow(b, y, keys.v4, v4Text, v4Pct, valColW, v4Style)
+	m.kvFamilyRow(b, y+1, keys.v6, v6Text, v6Pct, valColW, v6Style)
 	return y + 2
 }
 
@@ -1073,14 +1086,14 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		billableText := tui.Rate(rates.billable)
 		row("billable", billableText, rateStyle(rates.billable))
 		if m.showFamilyRates && haveFamilyRates {
-			y = m.kvFamilySplit(b, y, billableText, bV4, bV6, tui.Rate, familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
+			y = m.kvFamilySplit(b, y, billableText, bV4, bV6, familyRateRowKeys, tui.Rate, familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
 		}
 		row(" 1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(s.Rate.Avg5mBps), tui.Style{})
 		totalText := tui.Rate(rates.total)
 		row("total", totalText, rateStyle(rates.total))
 		if m.showFamilyRates && haveFamilyRates {
-			y = m.kvFamilySplit(b, y, totalText, tV4, tV6, tui.Rate, familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
+			y = m.kvFamilySplit(b, y, totalText, tV4, tV6, familyRateRowKeys, tui.Rate, familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
 		}
 		row(" 1m avg", tui.Rate(tr.TotalAvg1mBps), tui.Style{})
 		row(" 5m avg", tui.Rate(tr.TotalAvg5mBps), tui.Style{})
@@ -1088,14 +1101,14 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		row("billed", billedText, tui.Style{})
 		if m.showFamilyBytes && m.liveFamilyBytes.ok {
 			fb := m.liveFamilyBytes
-			y = m.kvFamilySplit(b, y, billedText, float64(fb.billableV4), float64(fb.billableV6), tui.Bytes,
+			y = m.kvFamilySplit(b, y, billedText, float64(fb.billableV4), float64(fb.billableV6), familyLiveRowKeys, tui.Bytes,
 				familyStyle(float64(fb.billableV4), v4Base), familyStyle(float64(fb.billableV6), v6Base))
 		}
 		movedText := tui.Bytes(float64(tr.TotalBytes))
 		row("moved", movedText, tui.Style{})
 		if m.showFamilyBytes && m.liveFamilyBytes.ok {
 			fb := m.liveFamilyBytes
-			y = m.kvFamilySplit(b, y, movedText, float64(fb.totalV4), float64(fb.totalV6), tui.Bytes,
+			y = m.kvFamilySplit(b, y, movedText, float64(fb.totalV4), float64(fb.totalV6), familyLiveRowKeys, tui.Bytes,
 				familyStyle(float64(fb.totalV4), v4Base), familyStyle(float64(fb.totalV6), v6Base))
 		}
 		if m.showPeaks {
@@ -1422,7 +1435,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
 	"g                list where goroutines are parked",
-	"billed, moved    billable and total bytes this session (v4 / v6: live proxy sums)",
+	"billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)",
 	"A                about: logo, version and build",
 	"?                show or hide this help",
 	"Grid state: up green, dropped yellow, connecting blue, dead red.",

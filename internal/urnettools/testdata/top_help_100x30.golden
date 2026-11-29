@@ -17,7 +17,7 @@
 │     │ a / i / v        alerts / resource gauges / carriers                                │      │
 │     │ L                enable lingering for the provider's user                           │──────╯
 │   0 │ g                list where goroutines are parked                                   │──────╮
-╰─────│ billed, moved    billable and total bytes this session (v4 / v6: live proxy sums)   │.0 GiB│
+╰─────│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)   │.0 GiB│
 ╭ Prox│ A                about: logo, version and build                                     │/65536│
 │up   │ ?                show or hide this help                                             │      │
 │dropp│ Grid state: up green, dropped yellow, connecting blue, dead red.                    │      │
