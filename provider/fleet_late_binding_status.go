@@ -33,15 +33,16 @@ func fleetBindingCountsFrom(manifest *protocol.FleetManifest, validFromEpoch uin
 
 // fleetStatusCountsFrom is `fleet status`'s counts_from_epoch line. Only a
 // binding signed from epoch 9 on the mainnet coordinator can be in the window;
-// for one, the line reads the binding's FleetBound event over the window.
-func fleetStatusCountsFrom(ctx context.Context, authority *fleetMainnetRuntimeAuthority, manifest *protocol.FleetManifest, endpoints []string, clientID [16]byte, record stabi.STCoordinatorBindingRecord) string {
+// for one, the line reads the binding's FleetBound event over the window,
+// through the endpoint that served the record.
+func fleetStatusCountsFrom(ctx context.Context, authority *fleetMainnetRuntimeAuthority, manifest *protocol.FleetManifest, endpoint string, clientID [16]byte, record stabi.STCoordinatorBindingRecord) string {
 	if record.Generation == 0 {
 		return "counts_from_epoch: none, the client has no binding"
 	}
 	if !fleetEpoch8LateBindingDeployment(manifest.ChainID, manifest.Coordinator) || record.ValidFromEpoch != fleetEpoch8LateBindingEpoch+1 {
 		return fmt.Sprintf("counts_from_epoch: %d", record.ValidFromEpoch)
 	}
-	landed, err := fleetBoundBlock(ctx, authority, endpoints, clientID, record.Generation)
+	landed, err := fleetBoundBlock(ctx, authority, endpoint, clientID, record.Generation)
 	if err != nil {
 		return fmt.Sprintf("counts_from_epoch: %d, or %d if it landed in blocks %d to %d (the epoch %d late-binding window); its FleetBound event was not read: %v", record.ValidFromEpoch, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, fleetEpoch8LateBindingEpoch, err)
 	}
@@ -53,12 +54,14 @@ func fleetStatusCountsFrom(ctx context.Context, authority *fleetMainnetRuntimeAu
 }
 
 // fleetBoundBlock returns the block of the client's FleetBound event for
-// generation inside the window, or 0 when it is not there.
-func fleetBoundBlock(ctx context.Context, authority *fleetMainnetRuntimeAuthority, endpoints []string, clientID [16]byte, generation uint64) (uint64, error) {
+// generation inside the window. Zero is an answer only once the whole window is
+// finalized on the endpoint read; a shorter view cannot show an event that
+// landed later in the window.
+func fleetBoundBlock(ctx context.Context, authority *fleetMainnetRuntimeAuthority, endpoint string, clientID [16]byte, generation uint64) (uint64, error) {
 	if authority == nil {
 		return 0, errors.New("no mainnet runtime authority")
 	}
-	client, _, err := authority.dialEvm(ctx, endpoints)
+	client, _, err := authority.dialEvm(ctx, []string{endpoint})
 	if err != nil {
 		return 0, err
 	}
@@ -90,6 +93,9 @@ func fleetBoundBlock(ctx context.Context, authority *fleetMainnetRuntimeAuthorit
 				return logs[index].BlockNumber, nil
 			}
 		}
+	}
+	if finalized.Number.Uint64() < fleetEpoch8LateBindingEndBlock-1 {
+		return 0, fmt.Errorf("the endpoint is finalized at block %d, before the window's last block %d", finalized.Number.Uint64(), fleetEpoch8LateBindingEndBlock-1)
 	}
 	return 0, nil
 }
