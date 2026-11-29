@@ -455,12 +455,23 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	if len(request.Owners) != 1 || request.Owners[0].Kind != member.kind {
 		return fmt.Errorf("%s holds only a %s journal, as its one owner", member.root, member.kind)
 	}
-	// A member declares its own one root. A request that names the combined
-	// declaration instead would publish a one-root document over the file the
-	// combine step owns, so it is refused before either journal is prepared.
-	combined := filepath.Join(filepath.Dir(member.root), fleetStorageCustodyDirectory, fleetStorageDeclarationFile)
-	if filepath.Clean(request.DeclarationPath) == combined {
-		return fmt.Errorf("%s names the combined declaration %s as its own: use the declaration path the request command writes", member.root, combined)
+	// Each member's custody files have fixed names in its own folder. A request
+	// that names the combined declaration, or a file of the other member, plans
+	// cleanly, but its apply can only refuse after the first root is enrolled.
+	// So every custody path must be the one the request command writes.
+	for _, path := range []struct {
+		requested, expected string
+	}{
+		{request.MarkerPath, member.fileNamed("identity")},
+		{request.LeasePath, member.fileNamed("root.lease")},
+		{request.DeclarationPath, member.fileNamed(fleetStorageDeclarationFile)},
+		{request.ControlPath, member.fileNamed("preparation.jsonl")},
+		{request.StagingDirectory, member.fileNamed("staging")},
+		{request.FormerWriterFence.Path, member.fileNamed("former-writer.json")},
+	} {
+		if path.requested != path.expected {
+			return fmt.Errorf("the request for %s names %s, where the request command writes %s: use the request it wrote", member.root, path.requested, path.expected)
+		}
 	}
 	// The command writes the fleet floors into every request it makes. A request
 	// below them would lower the admission every runtime open checks, so it is
@@ -572,6 +583,9 @@ func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, req
 			return err
 		}
 		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
+			return err
+		}
+		if err := fleetStorageCheckDirectories(member, reference.Path, raw); err != nil {
 			return err
 		}
 		if err := fleetRecoveryDecode(requestBytes, &values[index]); err != nil {
@@ -755,7 +769,17 @@ func fleetStorageCheckCombinedDeclaration(stateDir string, requests []durablevol
 	for _, request := range requests {
 		raw, err := fleetStorageReadFile(request.DeclarationPath)
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared. Before any apply has run, remove %s and start over", path, request.RootPath, fleetShellQuote(path))
+			// The combined file is written only after both member declarations,
+			// so this command did not write it. Whether an apply has run decides
+			// what else the operator may remove.
+			applied, err := fleetStorageApplyStarted(requests)
+			if err != nil {
+				return err
+			}
+			if !applied {
+				return fmt.Errorf("%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared, and no apply has run yet. Remove %s and run the same command again", path, request.RootPath, fleetShellQuote(path))
+			}
+			return fmt.Errorf("%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared. An apply has already run, so don't start over. If you didn't remove a file from %s, remove only %s and run the same command again", path, request.RootPath, fleetShellQuote(filepath.Dir(path)), fleetShellQuote(path))
 		}
 		if err != nil {
 			return err
@@ -768,6 +792,52 @@ func fleetStorageCheckCombinedDeclaration(stateDir string, requests []durablevol
 	}
 	if !bytes.Equal(existing, expected) {
 		return fmt.Errorf("%s already exists with other contents", path)
+	}
+	return nil
+}
+
+// An apply has run once either member's control journal exists: it is the first
+// file a member apply creates.
+func fleetStorageApplyStarted(requests []durablevolume.PreparationRequest) (bool, error) {
+	for _, request := range requests {
+		_, err := os.Lstat(request.ControlPath)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// The plan records the identity of every directory it admitted, and each member
+// apply refuses a directory that differs. A later member would refuse only after
+// the first root is enrolled, and a replaced directory can't be put back, so each
+// one is compared here first. A completed apply leaves these identities as they
+// were planned, so a replay is unaffected.
+func fleetStorageCheckDirectories(member fleetStorageMember, path string, raw []byte) error {
+	var plan durablevolume.PreparationPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	directories := make([]string, 0, len(plan.Directories))
+	for directory := range plan.Directories {
+		directories = append(directories, directory)
+	}
+	sort.Strings(directories)
+	if plan.Directories[member.root] != plan.Root {
+		return fmt.Errorf("%s does not record %s as its root", path, member.root)
+	}
+	for _, directory := range directories {
+		var stat unix.Stat_t
+		if err := unix.Lstat(directory, &stat); err != nil {
+			return fmt.Errorf("%s was planned and can't be observed now: %w", directory, err)
+		}
+		observed := durablevolume.PreparationIdentity{Device: durablesys.StatDevice(&stat), Inode: stat.Ino, Mode: uint32(stat.Mode), Uid: stat.Uid, Gid: stat.Gid}
+		if observed != plan.Directories[directory] {
+			return fmt.Errorf("%s changed since it was planned, so this plan can't be applied to it. If only its mode changed, chmod 700 it. Before any apply has run, you can also remove %s and start over", directory, fleetShellQuote(filepath.Dir(member.files)))
+		}
 	}
 	return nil
 }

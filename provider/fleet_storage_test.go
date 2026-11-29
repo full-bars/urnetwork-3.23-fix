@@ -847,13 +847,13 @@ func TestFleetStoragePlanRefusals(t *testing.T) {
 		}), "capacities are absent"},
 		{"a marker inside the journal directory", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.MarkerPath = filepath.Join(value.RootPath, "identity")
-		}), "inside a journal root"},
+		}), "the request command writes"},
 		{"staging inside the journal directory", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.StagingDirectory = filepath.Join(value.RootPath, "staging")
-		}), "staging or former-writer reference"},
+		}), "the request command writes"},
 		{"a marker outside the mount", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.MarkerPath = "/outside/identity"
-		}), "identity, roots or positive reserve"},
+		}), "the request command writes"},
 		{"writers not stopped", fence(func(value *durablevolume.PreparationFence) { value.FormerWritersStopped = false }), "stopped former-writer evidence"},
 		{"previous state", fence(func(value *durablevolume.PreparationFence) { value.NoPreviousOwnerState = false }), "stopped former-writer evidence"},
 		{"blank evidence", fence(func(value *durablevolume.PreparationFence) { value.Evidence = " " }), "stopped former-writer evidence"},
@@ -1136,7 +1136,7 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 				t.Fatal(err)
 			}
 			return plan
-		}, "physical generation changed"},
+		}, "changed since it was planned"},
 		{"a remounted filesystem", func(_ *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			f.host.ReplaceMount()
 			return plan
@@ -1584,7 +1584,7 @@ func TestFleetStorageRefusesARequestDeclaringTheCombinedPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, err = f.tryPlan(t, cover)
-			fleetStorageRefused(t, err, "names the combined declaration")
+			fleetStorageRefused(t, err, "the request command writes")
 			f.requireNothingEnrolled(t)
 			if after, err := os.ReadFile(pinned(t, &requests, member).Path); err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("the edited request was changed: %v", err)
@@ -1608,7 +1608,7 @@ func TestFleetStorageRefusesARequestDeclaringTheCombinedPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _, err = f.tryApply(t, edited)
-			fleetStorageRefused(t, err, "names the combined declaration")
+			fleetStorageRefused(t, err, "the request command writes")
 			f.requireNothingEnrolled(t)
 			if after, err := os.ReadFile(pinned(t, &requests, member).Path); err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("the edited request was changed: %v", err)
@@ -1797,6 +1797,123 @@ func TestFleetStoragePreparedNativeJournalOpensWithThePinnedJournal(t *testing.T
 		t.Fatal("the pinned journal opener does not open the prepared journal: ", err)
 	}
 	if err := journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A request names its member's custody files, and the other member's apply
+// writes its own at fixed names. A request edited to name a file the other member
+// owns plans cleanly, but its apply could only refuse after the first root is
+// enrolled. Plan and apply refuse it before either root is touched.
+func TestFleetStorageRefusesARequestNamingAnotherMembersFiles(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*fleetStorageFixture, *durablevolume.PreparationRequest)
+	}{
+		{"declaration", func(f *fleetStorageFixture, value *durablevolume.PreparationRequest) {
+			value.DeclarationPath = filepath.Join(f.custody, "recovery", fleetStorageDeclarationFile)
+		}},
+		{"control journal", func(f *fleetStorageFixture, value *durablevolume.PreparationRequest) {
+			value.ControlPath = filepath.Join(f.custody, "recovery", "preparation.jsonl")
+		}},
+	} {
+		t.Run("plan/"+test.name, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			cover := f.editRequest(t, f.request(t), "native", func(value *durablevolume.PreparationRequest) { test.edit(f, value) })
+			_, hint, err := f.tryPlan(t, cover)
+			fleetStorageRefused(t, err, "the request command writes")
+			if strings.Contains(hint, "provider fleet storage apply") {
+				t.Fatalf("a refused plan printed an apply command:\n%s", hint)
+			}
+			f.requireNothingEnrolled(t)
+		})
+		t.Run("apply/"+test.name, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			plan := f.editPlanRequest(t, f.plan(t, f.request(t)), "native", func(value *durablevolume.PreparationRequest) { test.edit(f, value) })
+			_, _, err := f.tryApply(t, plan)
+			fleetStorageRefused(t, err, "the request command writes")
+			f.requireNothingEnrolled(t)
+		})
+	}
+}
+
+// The plan records each directory it admitted. A later member's directory that
+// was replaced after the plan would stop that member's apply only after the
+// first root is enrolled, and a replaced directory can't be put back. Apply
+// refuses it before either root is touched.
+func TestFleetStorageApplyRefusesAReplacedLaterDirectory(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*testing.T, string)
+	}{
+		{"replaced", func(t *testing.T, path string) {
+			if err := os.Rename(path, path+".original"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"another private mode", func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(path, 0700) })
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			plan := f.plan(t, f.request(t))
+			test.change(t, f.nativeRoot())
+			_, _, err := f.tryApply(t, plan)
+			fleetStorageRefused(t, err, "changed since it was planned")
+			f.requireNothingEnrolled(t)
+		})
+	}
+}
+
+// One root is applied and the other is not when a stray file appears at the
+// combined declaration. The refusal must not tell the operator to act "before any
+// apply has run", and the step it names must let the same apply finish.
+func TestFleetStorageStrayCombinedDeclarationAfterOneApply(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	plan := f.plan(t, f.request(t))
+	blocker := filepath.Join(f.nativeRoot(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.tryApply(t, plan); err == nil {
+		t.Fatal("the blocked apply was accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(f.custody, "recovery", fleetStorageDeclarationFile)); err != nil {
+		t.Fatalf("the first root was not applied: %v", err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	combined := filepath.Join(f.custody, fleetStorageDeclarationFile)
+	if err := os.WriteFile(combined, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := f.tryApply(t, plan)
+	fleetStorageRefused(t, err, "holds no declaration from this plan's apply")
+	if strings.Contains(err.Error(), "before any apply has run") || strings.Contains(err.Error(), "Before any apply has run") {
+		t.Fatalf("the guidance is for a state this is not in: %v", err)
+	}
+	if !strings.Contains(err.Error(), "remove only "+fleetShellQuote(combined)) {
+		t.Fatalf("the guidance does not name the one file to remove: %v", err)
+	}
+	if raw, err := os.ReadFile(combined); err != nil || string(raw) != "{}\n" {
+		t.Fatalf("the planted file was changed: %q %v", raw, err)
+	}
+	if err := os.Remove(combined); err != nil {
+		t.Fatal(err)
+	}
+	result, _, err := f.tryApply(t, plan)
+	if err != nil {
+		t.Fatalf("the named step did not let apply finish: %v", err)
+	}
+	if _, err := durablevolume.LoadOwnerLocal(result.Declaration); err != nil {
 		t.Fatal(err)
 	}
 }
