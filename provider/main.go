@@ -286,6 +286,11 @@ func isLongRunningSubcommand() bool {
 	return true
 }
 
+// The process's own stderr, kept before initGlog points os.Stderr at stdout.
+// A command whose stdout is a document the operator saves keeps its advice on
+// this stream, so the document stays one document.
+var processStderr io.Writer = os.Stderr
+
 func initGlog() {
 	flag.Set("logtostderr", "true")
 	flag.Set("stderrthreshold", "INFO")

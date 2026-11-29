@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1318,6 +1319,44 @@ func TestFleetCommandRoutesStorageBeforeAnyManifest(t *testing.T) {
 	err = fleetCommand(opts)
 	if err == nil || !strings.Contains(err.Error(), "/absent-request.json") {
 		t.Fatalf("fleet storage plan did not reach its own request: %v", err)
+	}
+}
+
+// storage's stdout is the one document an operator saves, so its advice goes to
+// the process's own stderr. initGlog points os.Stderr at os.Stdout before the
+// dispatch; the two assignments below reproduce that, with the document on a
+// pipe and the advice in a buffer.
+func TestFleetStorageKeepsItsAdviceOffStdout(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	opts, err := parseArgsForTestErr(append([]string{"fleet", "storage"}, f.requestArgs()...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedStdout, savedStderr, savedProcess := os.Stdout, os.Stderr, processStderr
+	var advice bytes.Buffer
+	os.Stdout, os.Stderr, processStderr = write, write, &advice
+	defer func() { os.Stdout, os.Stderr, processStderr = savedStdout, savedStderr, savedProcess }()
+	commandErr := fleetCommand(opts)
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	document, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commandErr != nil {
+		t.Fatal(commandErr)
+	}
+	var reference durablevolume.Reference
+	if err := json.Unmarshal(document, &reference); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, document)
+	}
+	if !strings.Contains(advice.String(), "provider fleet storage plan --request="+fleetShellQuote(reference.Path)) {
+		t.Fatalf("the advice did not reach the process stderr:\n%s", advice.String())
 	}
 }
 

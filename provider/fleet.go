@@ -168,9 +168,11 @@ func closeFleetNative(chain *crv4.Chain) {
 }
 
 func fleetCommand(opts docopt.Opts) error {
-	// storage prepares what the writes below need, from no fleet at all.
+	// storage prepares what the writes below need, from no fleet at all. Its
+	// stdout is the one JSON document an operator saves, so the advice goes to
+	// the process's own stderr, which initGlog has left unredirected.
 	if mustBoolOpt(opts, "storage") {
-		return fleetStorage(context.Background(), opts, os.Stdout, os.Stderr)
+		return fleetStorage(context.Background(), opts, os.Stdout, processStderr)
 	}
 	ctx := minerStorageContext(context.Background(), opts)
 	manifest, err := loadFleetManifest(fleetOpt(opts, "--manifest"))
