@@ -10,7 +10,7 @@ import (
 )
 
 func TestProxyScanCommandWiring(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortSocketDir(t)
 	ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)

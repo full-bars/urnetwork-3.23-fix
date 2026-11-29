@@ -18,7 +18,7 @@ import (
 
 func startScanTestSocket(t *testing.T, handler func(net.Conn, controlRequest)) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := shortSocketDir(t)
 	ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)
