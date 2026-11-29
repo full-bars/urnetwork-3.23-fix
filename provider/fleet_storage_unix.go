@@ -455,6 +455,13 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	if len(request.Owners) != 1 || request.Owners[0].Kind != member.kind {
 		return fmt.Errorf("%s holds only a %s journal, as its one owner", member.root, member.kind)
 	}
+	// A member declares its own one root. A request that names the combined
+	// declaration instead would publish a one-root document over the file the
+	// combine step owns, so it is refused before either journal is prepared.
+	combined := filepath.Join(filepath.Dir(member.root), fleetStorageCustodyDirectory, fleetStorageDeclarationFile)
+	if filepath.Clean(request.DeclarationPath) == combined {
+		return fmt.Errorf("%s names the combined declaration %s as its own: use the declaration path the request command writes", member.root, combined)
+	}
 	// The command writes the fleet floors into every request it makes. A request
 	// below them would lower the admission every runtime open checks, so it is
 	// refused here. A zero reserve is refused as well: the declaration loader
@@ -543,6 +550,46 @@ func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bo
 	return bytes.Equal(left.Bytes(), right.Bytes())
 }
 
+// The read-only input check both steps make before either journal moves. Every
+// pinned plan is authenticated against its request, each request is decoded and
+// its former-writer fence is authenticated by the digest the request pins, and
+// the shared owner-local check reads the declaration, the plan bound and the
+// staged source census for both members. A missing or altered input therefore
+// refuses the whole command while both roots are still as fresh as they were.
+func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, requests *fleetStorageCover) error {
+	members := fleetStorageMembers(stateDir)
+	references := make([]durablevolume.Reference, len(members))
+	values := make([]durablevolume.PreparationRequest, len(members))
+	for index, member := range members {
+		reference := *member.pinned(plans)
+		requestReference := *member.pinned(requests)
+		raw, err := fleetStorageRead(reference)
+		if err != nil {
+			return err
+		}
+		requestBytes, err := fleetStorageRead(requestReference)
+		if err != nil {
+			return err
+		}
+		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
+			return err
+		}
+		if err := fleetRecoveryDecode(requestBytes, &values[index]); err != nil {
+			return fmt.Errorf("%s: %w", requestReference.Path, err)
+		}
+		if _, err := fleetStorageRead(values[index].FormerWriterFence); err != nil {
+			return fmt.Errorf("former-writer fence for %s: %w", member.root, err)
+		}
+		references[index] = reference
+	}
+	for index, member := range members {
+		if err := durablevolume.CheckOwnerLocalPreparation(ctx, references[index]); err != nil {
+			return fmt.Errorf("fleet storage for %s: %w", member.root, err)
+		}
+	}
+	return fleetStorageCheckCombinedDeclaration(stateDir, values)
+}
+
 // The plan step reports nothing until every directory has its plan. Each plan is
 // retained as exact bytes under its own name and never replaced, so repeating
 // this after a lost reply returns the same one.
@@ -562,6 +609,10 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 		}
 		if err := fleetStorageCheckMember(member, requestBytes); err != nil {
 			return err
+		}
+		var requestValue durablevolume.PreparationRequest
+		if err := fleetRecoveryDecode(requestBytes, &requestValue); err != nil {
+			return fmt.Errorf("%s: %w", reference.Path, err)
 		}
 		path := member.fileNamed(fleetStoragePlanFile)
 		raw, err := fleetStorageReadFile(path)
@@ -584,6 +635,12 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 				return err
 			}
 			raw = append(raw, '\n')
+			// The apply path reads the whole retained file, newline included,
+			// against the request's plan bound, so the bytes are checked as
+			// they are written rather than as the planner measured them.
+			if limit := requestValue.Limits.MaxPlanBytes; uint64(len(raw)) > limit {
+				return fmt.Errorf("the plan for %s is %d bytes with its trailing newline, and its request admits %d", member.root, len(raw), limit)
+			}
 			if err := fleetStoragePublish(path, raw); err != nil {
 				return err
 			}
@@ -591,6 +648,12 @@ func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, st
 			return err
 		}
 		*member.pinned(&cover) = durablevolume.Reference{Path: path, Sha256: fleetStorageDigest(raw)}
+	}
+	// The same read-only preflight apply makes, so a plan that apply would refuse
+	// is refused here instead of being handed back with an apply command. An
+	// intact retained plan is unchanged by it and returns the same cover.
+	if err := fleetStorageApplyPreflight(ctx, stateDir, &cover, requests); err != nil {
+		return fmt.Errorf("%w. Apply the plan the request produced or, before any apply has run, remove %s and start over", err, fleetShellQuote(filepath.Join(stateDir, fleetStorageCustodyDirectory)))
 	}
 	raw, err := json.MarshalIndent(cover, "", "  ")
 	if err != nil {
@@ -629,31 +692,15 @@ func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, s
 	if err != nil {
 		return err
 	}
+	// Every pinned input is authenticated for both members before either journal
+	// is touched, so an input refused here leaves both roots as fresh as it found
+	// them. A failure during a physical apply still resumes from the same plan.
+	if err := fleetStorageApplyPreflight(ctx, stateDir, cover, requests); err != nil {
+		return err
+	}
 	references := make([]durablevolume.Reference, len(members))
 	for index, member := range members {
-		reference := *member.pinned(cover)
-		requestReference := *member.pinned(requests)
-		raw, err := fleetStorageRead(reference)
-		if err != nil {
-			return err
-		}
-		// The request the plan names is authenticated here as well, so a request
-		// replaced after it was planned is refused before either journal moves.
-		if _, err := fleetStorageRead(requestReference); err != nil {
-			return err
-		}
-		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
-			return err
-		}
-		references[index] = reference
-	}
-	// The input check the member apply itself runs, for both members, before the
-	// first journal moves: the declaration the request names, the plan bound and
-	// the staged source census. It reads only.
-	for index, member := range members {
-		if err := durablevolume.CheckOwnerLocalPreparation(ctx, references[index]); err != nil {
-			return fmt.Errorf("fleet storage apply for %s: %w", member.root, err)
-		}
+		references[index] = *member.pinned(cover)
 	}
 	var declarations []durablevolume.Reference
 	for index, member := range members {
@@ -688,20 +735,57 @@ func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, s
 	return nil
 }
 
+// An earlier run of this same command may have published the combined
+// declaration and lost its acknowledgement. A file at that path is accepted only
+// when it is exactly the declaration rebuilt from the two declarations the member
+// applies retain, which is the only way that file is ever written; anything else
+// is refused before either root is enrolled. With no retained declaration there
+// is no state this command could have produced it from, so a file there is
+// refused as well.
+func fleetStorageCheckCombinedDeclaration(stateDir string, requests []durablevolume.PreparationRequest) error {
+	path := filepath.Join(stateDir, fleetStorageCustodyDirectory, fleetStorageDeclarationFile)
+	existing, err := fleetStorageReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var declarations []durablevolume.Reference
+	for _, request := range requests {
+		raw, err := fleetStorageReadFile(request.DeclarationPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared. Before any apply has run, remove %s and start over", path, request.RootPath, fleetShellQuote(path))
+		}
+		if err != nil {
+			return err
+		}
+		declarations = append(declarations, durablevolume.Reference{Path: request.DeclarationPath, Sha256: fleetStorageDigest(raw)})
+	}
+	expected, err := fleetStorageCombinedDeclaration(declarations)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if !bytes.Equal(existing, expected) {
+		return fmt.Errorf("%s already exists with other contents", path)
+	}
+	return nil
+}
+
 // A write takes one declaration, and the shared preparation produces one for each
 // root it prepares, so this lists every root of one volume in a single document:
 // the shape connect's daemon cohorts publish, with the first marker as the volume's.
 // It only names what each apply already proved. Every runtime open checks all of
 // it again, and the owner-local loader refuses a document that doesn't validate.
-func fleetStorageCombine(path string, declarations []durablevolume.Reference) (durablevolume.Reference, error) {
+func fleetStorageCombinedDeclaration(declarations []durablevolume.Reference) ([]byte, error) {
 	combined := durablevolume.VolumeSpec{}
 	for index, reference := range declarations {
 		config, err := durablevolume.LoadOwnerLocal(reference)
 		if err != nil {
-			return durablevolume.Reference{}, err
+			return nil, err
 		}
 		if len(config.Volumes) != 1 || len(config.Volumes[0].StateRoots) != 1 {
-			return durablevolume.Reference{}, fmt.Errorf("%s must name exactly its one prepared root", reference.Path)
+			return nil, fmt.Errorf("%s must name exactly its one prepared root", reference.Path)
 		}
 		volume := config.Volumes[0]
 		if index == 0 {
@@ -709,7 +793,7 @@ func fleetStorageCombine(path string, declarations []durablevolume.Reference) (d
 			continue
 		}
 		if volume.MountPath != combined.MountPath || volume.FilesystemUuid != combined.FilesystemUuid || volume.FilesystemType != combined.FilesystemType {
-			return durablevolume.Reference{}, fmt.Errorf("%s names another filesystem than %s", reference.Path, declarations[0].Path)
+			return nil, fmt.Errorf("%s names another filesystem than %s", reference.Path, declarations[0].Path)
 		}
 		combined.MinAvailableBytes = max(combined.MinAvailableBytes, volume.MinAvailableBytes)
 		combined.MinAvailableInodes = max(combined.MinAvailableInodes, volume.MinAvailableInodes)
@@ -718,9 +802,16 @@ func fleetStorageCombine(path string, declarations []durablevolume.Reference) (d
 	sort.Slice(combined.StateRoots, func(i, j int) bool { return combined.StateRoots[i].Path < combined.StateRoots[j].Path })
 	raw, err := json.MarshalIndent(durablevolume.Config{Schema: durablevolume.OwnerLocalSchema, Volumes: []durablevolume.VolumeSpec{combined}}, "", "  ")
 	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func fleetStorageCombine(path string, declarations []durablevolume.Reference) (durablevolume.Reference, error) {
+	raw, err := fleetStorageCombinedDeclaration(declarations)
+	if err != nil {
 		return durablevolume.Reference{}, err
 	}
-	raw = append(raw, '\n')
 	if err := fleetStoragePublish(path, raw); err != nil {
 		return durablevolume.Reference{}, err
 	}
