@@ -319,6 +319,42 @@ func (self *fleetStorageFixture) editRequest(t *testing.T, cover durablevolume.R
 	return durablevolume.Reference{Path: cover.Path, Sha256: fleetStorageRewrite(t, cover.Path, requests)}
 }
 
+// Rewrites the request one directory's plan embeds and re-pins the request file,
+// the plan that carries it and both covers, as an edited input would arrive.
+func (self *fleetStorageFixture) editPlanRequest(t *testing.T, plan durablevolume.Reference, member string, edit func(*durablevolume.PreparationRequest)) durablevolume.Reference {
+	t.Helper()
+	var plans fleetStorageCover
+	fleetStorageDecode(t, plan.Path, &plans)
+	planned := &plans.Recovery
+	if member == "native" {
+		planned = &plans.Native
+	}
+	var value durablevolume.PreparationPlan
+	fleetStorageDecode(t, planned.Path, &value)
+	var request durablevolume.PreparationRequest
+	fleetStorageDecode(t, value.Request.Path, &request)
+	edit(&request)
+	raw, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(value.Request.Path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := durablefixture.Digest(raw)
+	value.RequestBytes, value.RequestSha256, value.Request.Sha256 = raw, digest, digest
+	var requests fleetStorageCover
+	fleetStorageDecode(t, plans.Request.Path, &requests)
+	requested := &requests.Recovery
+	if member == "native" {
+		requested = &requests.Native
+	}
+	requested.Sha256 = digest
+	plans.Request.Sha256 = fleetStorageRewrite(t, plans.Request.Path, requests)
+	planned.Sha256 = fleetStorageRewrite(t, planned.Path, value)
+	return durablevolume.Reference{Path: plan.Path, Sha256: fleetStorageRewrite(t, plan.Path, plans)}
+}
+
 // Rewrites one directory's former-writer fence and re-pins it all the way up.
 func (self *fleetStorageFixture) editFence(t *testing.T, cover durablevolume.Reference, member string, edit func(*durablevolume.PreparationFence)) durablevolume.Reference {
 	t.Helper()
@@ -1067,9 +1103,6 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 		{"a plan for another owner's census", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			return editMember(t, plan, "recovery", func(value *durablevolume.PreparationPlan) { value.Owners[0].Owner.Kind = "provider-claim-queue" })
 		}, "plans an owner scope the request does not name"},
-		{"a plan with a source it did not stage", func(t *testing.T, _ *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
-			return editMember(t, plan, "native", func(value *durablevolume.PreparationPlan) { value.Sources[0].Identity.Inode++ })
-		}, "differs from the accepted plan"},
 		{"a fence changed after the plan", func(t *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
 			path := filepath.Join(f.custody, "recovery", "former-writer.json")
 			raw, err := os.ReadFile(path)
@@ -1120,6 +1153,19 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 			}
 		})
 	}
+	// A census that no longer matches the staged files is refused by the apply
+	// path on its own: the plan is authentic, but a source identity differs from
+	// the one that was bound at planning time. That refusal has to come before
+	// either journal is prepared.
+	t.Run("a plan with a source it did not stage", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := editMember(t, f.plan(t, f.request(t)), "native", func(value *durablevolume.PreparationPlan) {
+			value.Sources[0].Identity.Inode++
+		})
+		_, _, err := f.tryApply(t, plan)
+		fleetStorageRefused(t, err, "differs from the accepted plan")
+		f.requireNothingEnrolled(t)
+	})
 	// The native member comes second, so a plan refused there has already been
 	// read past the recovery member. Neither root may be enrolled.
 	t.Run("a later member plan changed after the pin", func(t *testing.T) {
@@ -1151,31 +1197,23 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 	// preflight has to refuse it before the first journal is prepared.
 	t.Run("a later member request with no reserve", func(t *testing.T) {
 		f := newFleetStorageFixture(t)
-		plan := f.plan(t, f.request(t))
-		var plans fleetStorageCover
-		fleetStorageDecode(t, plan.Path, &plans)
-		var value durablevolume.PreparationPlan
-		fleetStorageDecode(t, plans.Native.Path, &value)
-		var request durablevolume.PreparationRequest
-		fleetStorageDecode(t, value.Request.Path, &request)
-		request.MinAvailableBytes = 0
-		raw, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(value.Request.Path, raw, 0600); err != nil {
-			t.Fatal(err)
-		}
-		digest := durablefixture.Digest(raw)
-		value.RequestBytes, value.RequestSha256, value.Request.Sha256 = raw, digest, digest
-		var requests fleetStorageCover
-		fleetStorageDecode(t, plans.Request.Path, &requests)
-		requests.Native.Sha256 = digest
-		plans.Request.Sha256 = fleetStorageRewrite(t, plans.Request.Path, requests)
-		plans.Native.Sha256 = fleetStorageRewrite(t, plans.Native.Path, value)
-		repinned := durablevolume.Reference{Path: plan.Path, Sha256: fleetStorageRewrite(t, plan.Path, plans)}
-		_, _, err = f.tryApply(t, repinned)
+		plan := f.editPlanRequest(t, f.plan(t, f.request(t)), "native", func(value *durablevolume.PreparationRequest) {
+			value.MinAvailableBytes = 0
+		})
+		_, _, err := f.tryApply(t, plan)
 		fleetStorageRefused(t, err, "below the fleet floors")
+		f.requireNothingEnrolled(t)
+	})
+	// The declaration the plan's request names is validated by the member apply
+	// as well. A filesystem type it refuses is an input, so it must be refused
+	// before the first journal is prepared.
+	t.Run("a later member request naming an unsupported filesystem", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := f.editPlanRequest(t, f.plan(t, f.request(t)), "native", func(value *durablevolume.PreparationRequest) {
+			value.FilesystemType = "apfs"
+		})
+		_, _, err := f.tryApply(t, plan)
+		fleetStorageRefused(t, err, "filesystem type is unsupported")
 		f.requireNothingEnrolled(t)
 	})
 	// A request replaced after it was planned is the same class of refusal: it

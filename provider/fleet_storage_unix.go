@@ -486,8 +486,8 @@ func fleetStorageDecodePlan(path string, raw []byte, plan *durablevolume.Prepara
 
 // A plan the apply path would refuse is refused here, for both members, before
 // either journal is touched. Every check below reads the plan and its request
-// alone, so it holds for a plan re-pinned after the cover was made. The census
-// against the staged files stays with the apply path, per root.
+// alone, so it holds for a plan re-pinned after the cover was made. The apply's
+// own read-only plan check then covers the staged source census.
 func fleetStorageCheckPlan(member fleetStorageMember, request durablevolume.Reference, path string, raw []byte) error {
 	var plan durablevolume.PreparationPlan
 	if err := fleetStorageDecodePlan(path, raw, &plan); err != nil {
@@ -646,6 +646,14 @@ func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, s
 			return err
 		}
 		references[index] = reference
+	}
+	// The input check the member apply itself runs, for both members, before the
+	// first journal moves: the declaration the request names, the plan bound and
+	// the staged source census. It reads only.
+	for index, member := range members {
+		if err := durablevolume.CheckOwnerLocalPreparation(ctx, references[index]); err != nil {
+			return fmt.Errorf("fleet storage apply for %s: %w", member.root, err)
+		}
 	}
 	var declarations []durablevolume.Reference
 	for index, member := range members {
