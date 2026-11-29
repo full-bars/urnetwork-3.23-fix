@@ -664,19 +664,33 @@ func nativeIPv6Capability(ctx context.Context) proxyIPv6Result {
 			continue
 		}
 		conn.Close()
-		exit := ""
-		for _, server := range udpCheckTcpExitServers {
-			if found, exitErr := nativeTCPExit(ctx, "tcp", server); exitErr == nil {
-				exit = found
-				break
-			}
-		}
-		if exit == "" {
+		exit, exitErr := nativeIPv6Exit(ctx)
+		if exitErr != nil {
+			// reachability is established, so the record stands without an exit
 			return proxyIPv6Result{}.measured(now, proxyIPv6Yes, "unknown", "", "")
 		}
-		return proxyIPv6Result{}.measured(now, proxyIPv6Yes, "unchecked", exit, "")
+		return proxyIPv6Result{}.measured(now, proxyIPv6Yes, "unknown", exit, "")
 	}
 	return proxyIPv6Result{}.measured(now, proxyIPv6Unknown, "", "", "")
+}
+
+// nativeIPv6Exit asks an IPv6-only address service where this box's own IPv6
+// socket exits. The tcp6 network keeps the exchange on IPv6 even if the name
+// also published an A record, and an answer that is not an IPv6 address is
+// discarded rather than recorded as an IPv6 exit.
+func nativeIPv6Exit(ctx context.Context) (string, error) {
+	exit, err := nativeTCPExit(ctx, "tcp6", udpCheckTcpExitServer{
+		address: net.JoinHostPort(proxyIPv6ExitHost, "80"),
+		host:    proxyIPv6ExitHost,
+	})
+	if err != nil {
+		return "", err
+	}
+	ip := net.ParseIP(exit)
+	if ip == nil || ip.To4() != nil {
+		return "", errors.New("the address service returned no IPv6 address")
+	}
+	return exit, nil
 }
 
 // probeDirectCapability checks the box's own egress with the same evidence as

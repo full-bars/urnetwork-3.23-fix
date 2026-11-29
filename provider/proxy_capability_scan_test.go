@@ -988,6 +988,90 @@ func TestNativeDirectProbeRunsOnlyTheStagesItIsGiven(t *testing.T) {
 	}
 }
 
+// pipeExitDial serves one plain-HTTP request from the dial it hands back and
+// answers with body, so the native exit lookup runs without a network.
+func pipeExitDial(t *testing.T, body string) func(context.Context, string, string) (net.Conn, error) {
+	t.Helper()
+	return func(_ context.Context, network, addr string) (net.Conn, error) {
+		if network != "tcp6" {
+			t.Errorf("native IPv6 exit network=%q, want tcp6", network)
+		}
+		if host, _, err := net.SplitHostPort(addr); err != nil || host != proxyIPv6ExitHost {
+			t.Errorf("native IPv6 exit address=%q, want the IPv6 exit host", addr)
+		}
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			buf := make([]byte, 512)
+			if _, err := server.Read(buf); err != nil {
+				return
+			}
+			server.Write([]byte("HTTP/1.0 200 OK\r\n\r\n" + body))
+		}()
+		return client, nil
+	}
+}
+
+// reachableIPv6Target stubs the IPv6 reachability dial so the exit lookup is
+// what the test measures.
+func reachableIPv6Target(t *testing.T) func(context.Context, string) (net.Conn, error) {
+	t.Helper()
+	return func(context.Context, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+}
+
+// The native IPv6 record must be one the loader accepts: a supported UDP status
+// and an exit that is an IPv6 address, measured over IPv6.
+func TestNativeIPv6RecordSurvivesARestart(t *testing.T) {
+	prevTargets, prevHost, prevV6Dial, prevExitDial := proxyIPv6Targets, proxyIPv6ExitHost, nativeIPv6DialFn, nativeTCPExitDialFn
+	t.Cleanup(func() {
+		proxyIPv6Targets, proxyIPv6ExitHost, nativeIPv6DialFn, nativeTCPExitDialFn = prevTargets, prevHost, prevV6Dial, prevExitDial
+	})
+	proxyIPv6Targets = []string{"2001:db8::1"}
+	proxyIPv6ExitHost = "exit.invalid"
+	nativeIPv6DialFn = reachableIPv6Target(t)
+
+	t.Run("ipv6 exit", func(t *testing.T) {
+		nativeTCPExitDialFn = pipeExitDial(t, "2001:db8::9")
+		now := time.Now().Round(0)
+		ipv6 := nativeIPv6Capability(context.Background())
+		if ipv6.Status != proxyIPv6Yes || ipv6.UDP != "unknown" || ipv6.TCPExit != "2001:db8::9" {
+			t.Fatalf("ipv6 result=%+v, want yes/unknown with the ipv6 exit", ipv6)
+		}
+		if !ipv6.valid(now.Add(time.Second)) {
+			t.Fatalf("the loader would drop the record: %+v", ipv6)
+		}
+		path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
+		store := newProxyUDPCheckStore(nil)
+		store.enablePersistence(path, now)
+		store.recordDirect(proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.9", UDPExit: "198.51.100.9"}, ipv6, now)
+		if !store.flushPersistWithin(3 * time.Second) {
+			t.Fatal("direct result was not written")
+		}
+		reopened := newProxyUDPCheckStore(nil)
+		reopened.enablePersistence(path, now.Add(time.Minute))
+		_, restored, ok := reopened.directResult()
+		if !ok || restored.Status != proxyIPv6Yes || restored.TCPExit != "2001:db8::9" {
+			t.Fatalf("restored direct ipv6=%+v ok=%v, want the measured record", restored, ok)
+		}
+	})
+
+	t.Run("ipv4 answer", func(t *testing.T) {
+		nativeTCPExitDialFn = pipeExitDial(t, "198.51.100.4")
+		now := time.Now().Round(0)
+		ipv6 := nativeIPv6Capability(context.Background())
+		if ipv6.Status != proxyIPv6Yes || ipv6.TCPExit != "" {
+			t.Fatalf("ipv6 result=%+v, want reachability without an exit", ipv6)
+		}
+		if !ipv6.valid(now.Add(time.Second)) {
+			t.Fatalf("the loader would drop the record: %+v", ipv6)
+		}
+	})
+}
+
 func TestNativeDirectDialsAreBoundedAndIPv4Pinned(t *testing.T) {
 	prevExit, prevTargets, prevLimit, prevTCPDial, prevV6Dial := udpCheckTcpExitServers, proxyIPv6Targets, directProbeDialLimit, nativeTCPExitDialFn, nativeIPv6DialFn
 	t.Cleanup(func() {
