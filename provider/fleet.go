@@ -168,6 +168,10 @@ func closeFleetNative(chain *crv4.Chain) {
 }
 
 func fleetCommand(opts docopt.Opts) error {
+	// storage prepares what the writes below need, from no fleet at all.
+	if mustBoolOpt(opts, "storage") {
+		return fleetStorage(context.Background(), opts, os.Stdout, os.Stderr)
+	}
 	ctx := minerStorageContext(context.Background(), opts)
 	manifest, err := loadFleetManifest(fleetOpt(opts, "--manifest"))
 	if err != nil {

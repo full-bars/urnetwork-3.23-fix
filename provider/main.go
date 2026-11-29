@@ -7897,6 +7897,13 @@ Usage:
         [-v...]
     provider unbind-head --manifest=<file> --effective_epoch=<n> [--client_id=<hex16>] [--client_seed_file=<file>] [--rpc=<rpc_url>]... [--key_file=<key_file>] [--dry-run]
         [-v...]
+    provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
+        --former-writers-stopped --no-previous-owner-state --evidence=<text>
+        [-v...]
+    provider fleet storage plan --request=<path> --request-sha256=<hash>
+        [-v...]
+    provider fleet storage apply --plan=<path> --plan-sha256=<hash>
+        [-v...]
     provider fleet manifest --manifest=<path>
         [-v...]
     provider fleet register --manifest=<path> --hotkey_seed_file=<path> --coldkey_seed_file=<path> --substrate=<ws_url>...
@@ -8015,6 +8022,23 @@ Options:
     --key_file=<key_file>            EVM private key file. When given, claim/bind-head/unbind-head sign
                                      and submit the transaction (via --rpc); without it, the ready-to-submit
                                      calldata is printed for the offline/air-gapped snclaim path.
+    --durable-volumes=<path>         Exact external storage declaration; fleet and claim-daemon writes require the
+                                     owner-local schema, which provider fleet storage prepares.
+    --durable-volumes-sha256=<hash>  Reviewed sha256: digest of that storage declaration.
+    --mount_path=<path>              fleet storage request: the exact mount point of the filesystem holding the
+                                     state directory. On macOS the data volume is /System/Volumes/Data, so set
+                                     URNETWORK_STATE_DIR to the physical path below it.
+    --filesystem_uuid=<uuid>         fleet storage request: that filesystem's uuid, in lowercase.
+    --filesystem_type=<type>         fleet storage request: ext4 or xfs on Linux, apfs on macOS.
+    --former-writers-stopped         fleet storage request: you state that nothing else writes these journal
+                                     directories and no other machine signs with this fleet's keys.
+    --no-previous-owner-state        fleet storage request: you state that these signers have no earlier mainnet
+                                     fleet journal anywhere. A retained journal can't be prepared as new.
+    --evidence=<text>                fleet storage request: what you checked to say both; kept in the request files.
+    --request=<path>                 fleet storage plan: the request file fleet storage request printed.
+    --request-sha256=<hash>          fleet storage plan: its sha256: digest, as printed.
+    --plan=<path>                    fleet storage apply: the plan file fleet storage plan printed.
+    --plan-sha256=<hash>             fleet storage apply: its sha256: digest, as printed.
     --dry-run                        Build and sign the extrinsic but do not submit.
     --manifest=<file>                Fleet manifest JSON (schema/chain_id/netuid/coordinator/fleet_id/
                                      hotkey/generation/members). Required by bind-head and unbind-head;
