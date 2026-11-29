@@ -569,7 +569,7 @@ func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bo
 // The control journal a member apply opens names the plan it belongs to in its
 // first record, before any target mutation. The library writes it as
 // preparationControlHeader with the accepted plan's digest
-// (durablevolume/preparation_apply_unix.go) under this schema, and reads it back
+// (durablevolume/preparation_apply_linux.go) under this schema, and reads it back
 // through the same names there.
 const fleetStorageControlSchema = "urnetwork-storage-preparation-control-v1"
 
@@ -612,7 +612,7 @@ func fleetStorageControlPlan(path string) (string, error) {
 // The member apply validates its former-writer fence before its first write, but
 // only inside that member, and the check is unexported: preparationAdmission
 // fence, with fenceRootMatches for the root identity, in
-// durablevolume/preparation_plan_unix.go and preparation_root_unix.go. The same
+// durablevolume/preparation_plan_linux.go and preparation_root_linux.go. The same
 // field checks are made here, for every member, so a fence whose contents were
 // replaced and re-pinned refuses the whole command while both roots are still as
 // fresh as they were. If the library exports this check, call it here instead.
@@ -652,7 +652,7 @@ func fleetStorageCheckFence(member fleetStorageMember, request durablevolume.Pre
 // a fresh root after planning still matches the plan. The member apply refuses
 // that root only when it opens its control journal, and only then: with the
 // journal absent it requires the root to be empty
-// (durablevolume/preparation_apply_unix.go, preparationApply openControl). By
+// (durablevolume/preparation_apply_linux.go, preparationApply openControl). By
 // then an earlier member may already be enrolled. The same read-only refusal is
 // made here, for both members, before either can write. Contents are accepted
 // when this plan's control journal already records its progress, which is what a
