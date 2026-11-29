@@ -309,7 +309,7 @@ The default `drop` mode discards mismatched frames before decode and reports eac
 
 ## Proxy capability scan
 
-`urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The provider logs `🔍 [proxy][scan] started:` with the candidate count and worker count, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred and partial. A deferred scan means pressure stayed high through the pause window.
+`urnet-tools proxy scan` starts a bounded UDP and IPv6 refresh on one provider. The provider logs `🔍 [proxy][scan] started:` with the candidate count and worker count, then a completion line with the reason, checked count, total and duration. Reasons are complete, deadline, deferred, partial and cancelled. A deferred scan means pressure stayed high through the pause window. Two reasons end the request before a scan runs, so they write no completion line: `error`, when the proxy state or the proxy URL source cannot be read, and `disabled`, when `udp_probe` and `proxy_ipv6_probe` are both off. The command reports both, and both appear in `proxies.scan.reason`.
 
 The snapshot carries `proxies.scan` with running, started, checked, total and reason, and `proxies.direct` with the native UDP and IPv6 result. Status and top show the same fields. The existing `urnet_proxy_udp_proxies` and `urnet_proxy_ipv6_proxies` gauges update as results land. The scan adds no new metric.
 

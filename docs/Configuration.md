@@ -265,7 +265,7 @@ See [High-Volume Performance Tuning](/full-bars/urnetwork-3.23-fix/wiki/High-Vol
 
 The scan forces due checks without changing stored result times. It uses its own sixteen socket slots, so the normal sweep and its limits stay as they are. If the box is under pressure, the scan pauses for up to ten minutes before it stops with a deferred note. The deadline starts from the pool size and observed check speed, and never exceeds six hours.
 
-A partial scan keeps its start stamp in `~/.urnetwork/proxy_udp_state.json`. The next `proxy scan` continues with the proxies that have no result newer than that stamp. A completed scan clears the stamp, so the next command starts a fresh pass.
+A partial scan keeps its start stamp in `~/.urnetwork/proxy_udp_state.json`. Each enabled stage is recorded for an identity as it completes, so the next `proxy scan` measures only the stages that are still missing. A completed scan clears the stamp, so the next command starts a fresh pass.
 
 Results write to the same state file the background sweep uses. Status and top show scan progress and the direct UDP and IPv6 result. The direct result is display only and never affects routing, grade, trim or admission. The scan does not run the API reachability probe or the destination table probe. The `udp_probe` and `proxy_ipv6_probe` switches gate their own halves of the scan, and a restart cancels a running scan.
 
