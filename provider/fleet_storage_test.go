@@ -1922,3 +1922,56 @@ func TestFleetStorageStrayCombinedDeclarationAfterOneApply(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Each fence is validated as the member apply validates it, for both members,
+// before either root is enrolled. A fence whose fields were replaced and whose
+// digest was re-pinned by hand refuses the retained plan and the apply, and the
+// roots stay as fresh as they were.
+func TestFleetStorageValidatesEveryFormerWriterFence(t *testing.T) {
+	for _, member := range []string{"recovery", "native"} {
+		for _, test := range []struct {
+			name   string
+			change func(*durablevolume.PreparationFence)
+		}{
+			{"former writers running", func(fence *durablevolume.PreparationFence) { fence.FormerWritersStopped = false }},
+			{"previous owner state", func(fence *durablevolume.PreparationFence) { fence.NoPreviousOwnerState = false }},
+			{"no evidence", func(fence *durablevolume.PreparationFence) { fence.Evidence = " " }},
+			{"another purpose", func(fence *durablevolume.PreparationFence) { fence.Purpose = "restore" }},
+		} {
+			// Only the field checks can refuse this: the file's digest is re-pinned
+			// all the way up, as a hand-edited input would arrive.
+			edited := func(t *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
+				t.Helper()
+				path := filepath.Join(f.custody, member, "former-writer.json")
+				var fence durablevolume.PreparationFence
+				fleetStorageDecode(t, path, &fence)
+				test.change(&fence)
+				digest := fleetStorageRewrite(t, path, fence)
+				return f.editPlanRequest(t, plan, member, func(request *durablevolume.PreparationRequest) {
+					request.FormerWriterFence.Sha256 = digest
+				})
+			}
+			t.Run("plan/"+member+"/"+test.name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				cover := edited(t, f, f.plan(t, request))
+				var plans fleetStorageCover
+				fleetStorageDecode(t, cover.Path, &plans)
+				if plans.Request == nil {
+					t.Fatal("the edited plan names no request")
+				}
+				_, _, err := f.tryPlan(t, *plans.Request)
+				fleetStorageRefused(t, err, "former-writer fence for")
+				f.requireNothingEnrolled(t)
+			})
+			t.Run("apply/"+member+"/"+test.name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				cover := edited(t, f, f.plan(t, request))
+				_, _, err := f.tryApply(t, cover)
+				fleetStorageRefused(t, err, "former-writer fence for")
+				f.requireNothingEnrolled(t)
+			})
+		}
+	}
+}

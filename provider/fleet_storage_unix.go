@@ -485,10 +485,12 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	return nil
 }
 
-// The plan document is read the way the apply path reads it: unknown fields,
-// duplicate keys and trailing input are refused before anything is planned.
-func fleetStorageDecodePlan(path string, raw []byte, plan *durablevolume.PreparationPlan) error {
-	if err := fleetRecoveryDecode(raw, plan); err != nil {
+// A document is read the way the library reads its own: unknown fields,
+// duplicate keys and trailing input are refused before anything is planned. The
+// library's decoder is durablevolume decodeStrict (config.go), which makes the
+// same three refusals.
+func fleetStorageDecodeStrict(path string, raw []byte, target any) error {
+	if err := fleetRecoveryDecode(raw, target); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -508,7 +510,7 @@ func fleetStorageDecodePlan(path string, raw []byte, plan *durablevolume.Prepara
 // own read-only plan check then covers the staged source census.
 func fleetStorageCheckPlan(member fleetStorageMember, request durablevolume.Reference, path string, raw []byte) error {
 	var plan durablevolume.PreparationPlan
-	if err := fleetStorageDecodePlan(path, raw, &plan); err != nil {
+	if err := fleetStorageDecodeStrict(path, raw, &plan); err != nil {
 		return err
 	}
 	if plan.Schema != durablevolume.PreparationPlanSchema || plan.RestartAuthorized {
@@ -561,10 +563,49 @@ func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bo
 	return bytes.Equal(left.Bytes(), right.Bytes())
 }
 
+// The member apply validates its former-writer fence before its first write, but
+// only inside that member, and the check is unexported: preparationAdmission
+// fence, with fenceRootMatches for the root identity, in
+// durablevolume/preparation_plan_unix.go and preparation_root_unix.go. The same
+// field checks are made here, for every member, so a fence whose contents were
+// replaced and re-pinned refuses the whole command while both roots are still as
+// fresh as they were. If the library exports this check, call it here instead.
+func fleetStorageCheckFence(member fleetStorageMember, request durablevolume.PreparationRequest) error {
+	path := request.FormerWriterFence.Path
+	raw, err := fleetStorageRead(request.FormerWriterFence)
+	if err != nil {
+		return fmt.Errorf("former-writer fence for %s: %w", member.root, err)
+	}
+	var fence durablevolume.PreparationFence
+	if err := fleetStorageDecodeStrict(path, raw, &fence); err != nil {
+		return fmt.Errorf("former-writer fence for %s: %w", member.root, err)
+	}
+	fenceRoot := request.RootPath
+	if request.RootCreation == "create-private" {
+		fenceRoot = filepath.Dir(request.RootPath)
+	}
+	var observed unix.Stat_t
+	if err := unix.Lstat(fenceRoot, &observed); err != nil {
+		return &os.PathError{Op: "lstat", Path: fenceRoot, Err: err}
+	}
+	matches := fence.ParentInode == 0 && fence.RootInode == observed.Ino
+	if request.RootCreation == "create-private" {
+		matches = fence.RootInode == 0 && fence.ParentInode != 0 && fence.ParentInode == observed.Ino
+	}
+	fresh := request.Purpose == "fresh" && fence.NoPreviousOwnerState && !fence.NoPreviousTargetState
+	restore := request.Purpose == "restore" && !fence.NoPreviousOwnerState && fence.NoPreviousTargetState
+	if fence.Schema != durablevolume.PreparationFenceSchema || fence.RootPath != request.RootPath || !matches ||
+		fence.Purpose != request.Purpose || !fence.FormerWritersStopped || !fresh && !restore ||
+		strings.TrimSpace(fence.Evidence) == "" || fleetStorageMaxEvidenceBytes < len(fence.Evidence) {
+		return fmt.Errorf("former-writer fence for %s: %s must name this root and purpose, record that the former writers stopped, record no previous owner state and carry what was checked. The request command writes that fence", member.root, path)
+	}
+	return nil
+}
+
 // The read-only input check both steps make before either journal moves. Every
 // pinned plan is authenticated against its request, each request is decoded and
-// its former-writer fence is authenticated by the digest the request pins, and
-// the shared owner-local check reads the declaration, the plan bound and the
+// its former-writer fence is read and validated as its own apply validates it,
+// and the shared owner-local check reads the declaration, the plan bound and the
 // staged source census for both members. A missing or altered input therefore
 // refuses the whole command while both roots are still as fresh as they were.
 func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, requests *fleetStorageCover) error {
@@ -591,8 +632,8 @@ func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, req
 		if err := fleetRecoveryDecode(requestBytes, &values[index]); err != nil {
 			return fmt.Errorf("%s: %w", requestReference.Path, err)
 		}
-		if _, err := fleetStorageRead(values[index].FormerWriterFence); err != nil {
-			return fmt.Errorf("former-writer fence for %s: %w", member.root, err)
+		if err := fleetStorageCheckFence(member, values[index]); err != nil {
+			return err
 		}
 		references[index] = reference
 	}
