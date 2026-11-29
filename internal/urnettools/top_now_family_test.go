@@ -444,3 +444,54 @@ func TestTopNowFamilyGoldens(t *testing.T) {
 		})
 	}
 }
+
+// Losing the provider forgets the family byte totals, like the live rate window,
+// so a split from before the outage never reads as current after a reconnect.
+func TestTopNowFamilyBytesClearedWhenProviderLost(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap, lt := topFlowingWithFamily(t)
+	m.apply(0, snap, nil)
+	m.applyTraffic(0, lt, nil)
+	if !m.liveFamilyBytes.ok {
+		t.Fatal("fixture gave no family byte totals")
+	}
+	m.lost(clock.t, errSnapshotUnavailable)
+	if m.liveFamilyBytes.ok {
+		t.Fatalf("family byte totals survived the lost provider: %+v", m.liveFamilyBytes)
+	}
+}
+
+// The peaks block never takes rows the Extender box needs, the same reservation
+// the IPv4 / IPv6 rows keep: an Extender box that fits without peaks stays whole.
+func TestTopNowPeaksKeepExtenderReservation(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	snap, lt := topFlowingWithFamily(t)
+	model := func() *topModel {
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+		m.apply(0, snap, nil)
+		m.applyTraffic(0, lt, nil)
+		m.extender = ExtenderReading{
+			Source: SourceControlSocket, Known: true, Setting: "on", Running: true, RoleState: "serving",
+			LiveClients: 2,
+			Served:      ExtenderServed{Last24h: 10, Last7d: 50, Lifetime: 200},
+		}
+		m.peaks.billable.live = 1 << 20 // peaks are being watched
+		return m
+	}
+	// Find the shortest screen that shows all family rows and the whole
+	// Extender box with no peaks, then check the peaks did not cut into it.
+	for h := 30; h <= 50; h++ {
+		m := model()
+		got, _ := showOnSim(t, m, 120, h)
+		if !m.showFamilyRates || !m.showFamilyBytes || !m.showExtender {
+			continue
+		}
+		if !strings.Contains(got, "served") {
+			t.Fatalf("height %d: peaks=%v cut the Extender box (no served row):\n%s", h, m.showPeaks, got)
+		}
+		if h == 50 && !m.showPeaks {
+			t.Fatalf("height %d: peaks should fit with room to spare", h)
+		}
+	}
+}

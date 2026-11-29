@@ -221,9 +221,10 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			m.showFamilyBytes = true
 			nowRows += topFamilySplitRows
 		}
-		// The peaks block takes three rows when the column has them to spare.
-		// The rows above it keep their place either way.
-		if m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+resRows {
+		// The peaks block takes three rows when the column has them to spare,
+		// after the Extender reservation. The rows above it keep their place
+		// either way.
+		if m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+resRows+baseExt {
 			m.showPeaks = true
 			nowRows += topPeakRows
 		}

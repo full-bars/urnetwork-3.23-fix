@@ -613,6 +613,8 @@ func (m *topModel) lost(now time.Time, err error) {
 	m.lastErr = reason
 	m.nextRetry = now.Add(m.retry)
 	m.live.reset() // a rate from before the outage would read as current
+	// The family byte totals come from the same live replies, so they go too.
+	m.liveFamilyBytes = topFamilyBytes{}
 	m.transportsHistory.reset()
 	m.failStreak, m.backoff, m.slowReported = 0, 0, false
 	// Clear only the Internals DATA, not its state. ok/gOK say whether the
