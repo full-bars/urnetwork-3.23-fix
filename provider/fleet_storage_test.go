@@ -1568,6 +1568,71 @@ func TestFleetStorageAuthenticatesEveryFormerWriterFence(t *testing.T) {
 	}
 }
 
+// The member apply reads its former-writer fence under a 64 KiB bound
+// (durablevolume/preparation_plan_linux.go, preparationAdmission.fence), below the
+// bound this preflight reads pinned files with. A fence that keeps every field
+// and is padded past that bound is refused by plan and by apply with nothing
+// enrolled, instead of passing here and being refused inside one member after the
+// other root was enrolled.
+func TestFleetStorageRefusesAFenceOverTheAppliesReadBound(t *testing.T) {
+	// Leaves the fence one JSON value and crosses the bound with trailing
+	// whitespace, which a decoder accepts, so only the bound can refuse it.
+	paddedFence := func(t *testing.T, f *fleetStorageFixture, member string, size int) string {
+		t.Helper()
+		path := filepath.Join(f.custody, member, "former-writer.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size < len(raw) {
+			t.Fatalf("the request wrote a %d-byte fence and the test pads to %d", len(raw), size)
+		}
+		raw = append(raw, bytes.Repeat([]byte(" "), size-len(raw))...)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var fence durablevolume.PreparationFence
+		if err := fleetStorageDecodeStrict(path, raw, &fence); err != nil {
+			t.Fatalf("the padded fence no longer decodes: %v", err)
+		}
+		return durablefixture.Digest(raw)
+	}
+	for _, member := range []string{"recovery", "native"} {
+		t.Run("plan/"+member, func(t *testing.T) {
+			// The plan step reads this fence inside the library plan, under the
+			// same bound the member apply uses, so it refuses there with that
+			// read's message and enrolls nothing.
+			f := newFleetStorageFixture(t)
+			request := f.request(t)
+			digest := paddedFence(t, f, member, 64*1024+1)
+			cover := f.editRequest(t, request, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			_, _, err := f.tryPlan(t, cover)
+			f.requireNothingEnrolled(t)
+			fleetStorageRefused(t, err, "exceeds its size bound")
+		})
+		t.Run("apply/"+member, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			plan := f.plan(t, f.request(t))
+			digest := paddedFence(t, f, member, 64*1024+1)
+			edited := f.editPlanRequest(t, plan, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			_, _, err := f.tryApply(t, edited)
+			f.requireNothingEnrolled(t)
+			fleetStorageRefused(t, err, "the member apply reads at most 65536")
+		})
+		t.Run("bound/"+member, func(t *testing.T) {
+			// The bound itself admits the fence, so the padding is not what the
+			// refusals above are made of.
+			f := newFleetStorageFixture(t)
+			request := f.request(t)
+			digest := paddedFence(t, f, member, 64*1024)
+			cover := f.editRequest(t, request, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			if _, _, err := f.tryPlan(t, cover); err != nil {
+				t.Fatalf("a fence at the apply's bound was refused: %v", err)
+			}
+		})
+	}
+}
+
 // A request that names the combined declaration as its own would publish a
 // one-root document over the file the combine step owns. Plan and apply both
 // refuse it before either root is enrolled, and the edited request is left

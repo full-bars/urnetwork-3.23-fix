@@ -50,6 +50,12 @@ const (
 	// The former-writer fence's own bound on its evidence.
 	fleetStorageMaxEvidenceBytes = 8192
 	fleetStorageMaxFileBytes     = 1024 * 1024
+	// The member apply reads the former-writer fence under this bound, before it
+	// decodes it: preparationAdmission fence in
+	// durablevolume/preparation_plan_linux.go reads it with 64*1024. A fence over
+	// it is refused by that member after the other root is enrolled, so the
+	// preflight holds the same bound.
+	fleetStorageMaxFenceBytes = 64 * 1024
 	// A control journal's first record is bounded well below the library's
 	// per-record limit; only that record is read here.
 	fleetStorageMaxControlHeaderBytes = 64 * 1024
@@ -612,15 +618,21 @@ func fleetStorageControlPlan(path string) (string, error) {
 // The member apply validates its former-writer fence before its first write, but
 // only inside that member, and the check is unexported: preparationAdmission
 // fence, with fenceRootMatches for the root identity, in
-// durablevolume/preparation_plan_linux.go and preparation_root_linux.go. The same
-// field checks are made here, for every member, so a fence whose contents were
-// replaced and re-pinned refuses the whole command while both roots are still as
-// fresh as they were. If the library exports this check, call it here instead.
+// durablevolume/preparation_plan_linux.go and preparation_root_linux.go. That
+// read is bounded at fleetStorageMaxFenceBytes, below this preflight's
+// pinned-file read, so a fence over the bound refuses the whole command here
+// rather than inside the member after the other root is enrolled. The same field
+// checks are made here, for every member, so a fence whose contents were replaced
+// and re-pinned refuses the whole command while both roots are still as fresh as
+// they were. If the library exports this check, call it here instead.
 func fleetStorageCheckFence(member fleetStorageMember, request durablevolume.PreparationRequest) error {
 	path := request.FormerWriterFence.Path
 	raw, err := fleetStorageRead(request.FormerWriterFence)
 	if err != nil {
 		return fmt.Errorf("former-writer fence for %s: %w", member.root, err)
+	}
+	if fleetStorageMaxFenceBytes < len(raw) {
+		return fmt.Errorf("former-writer fence for %s: %s is %d bytes and the member apply reads at most %d of them, so that apply would refuse this fence after the other root is enrolled. The request command writes that fence", member.root, path, len(raw), fleetStorageMaxFenceBytes)
 	}
 	var fence durablevolume.PreparationFence
 	if err := fleetStorageDecodeStrict(path, raw, &fence); err != nil {
