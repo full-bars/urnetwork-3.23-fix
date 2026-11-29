@@ -806,3 +806,12 @@ func readPreparationPlan(ctx context.Context, reference Reference, scope ownerSc
 	}
 	return plan, request, nil
 }
+
+// Reading the accepted plan is the whole input check its apply makes: the plan
+// and request bytes, their fixed scope, the declaration, the plan bound and the
+// staged source census. Every step above opens read-only or reads already-open
+// descriptors, so this changes nothing.
+func checkPreparationPlan(ctx context.Context, reference Reference, scope ownerScope) error {
+	_, _, err := readPreparationPlan(ctx, reference, scope)
+	return err
+}

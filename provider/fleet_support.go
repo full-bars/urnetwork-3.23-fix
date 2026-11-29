@@ -14,6 +14,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/docopt/docopt-go"
@@ -44,4 +45,12 @@ func providerStateDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".urnetwork"), nil
+}
+
+// fleetShellQuote quotes a path for a command the user copies, only when needed.
+func fleetShellQuote(path string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_./~-]+$`).MatchString(path) {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }

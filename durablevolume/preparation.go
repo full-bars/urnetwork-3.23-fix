@@ -252,3 +252,9 @@ func ApplyOwnerLocalPreparation(ctx context.Context, plan Reference, adapter Pre
 func ApplyOwnerLocalPreparationWithHost(ctx context.Context, plan Reference, adapter PreparationAdapter, host Host) (PreparationResult, error) {
 	return applyPreparation(ctx, plan, adapter, host, ownerLocalScope, nil)
 }
+
+// An owner-local check reads the same plan, request and staged sources its apply
+// reads, and returns without enrolling the target or writing anything.
+func CheckOwnerLocalPreparation(ctx context.Context, plan Reference) error {
+	return checkPreparationPlan(ctx, plan, ownerLocalScope)
+}

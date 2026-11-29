@@ -41,6 +41,10 @@ type fleetDurableFixture struct {
 	// RealMount is true when the declaration names the real covering mount, so
 	// the sn module's own durablepath can also open the roots.
 	RealMount bool
+	// Host is the synthetic kernel census behind Reference, or nil when the
+	// declaration names the real mount. Storage preparation tests that build a
+	// second state directory on the same volume need it.
+	Host *durablefixture.Host
 }
 
 // requireRealDurableMount skips the module-journal register paths on hosts
@@ -63,7 +67,7 @@ func newFleetDurableFixture(t *testing.T, ctx context.Context, preferredRoot str
 		t.Fatal(err)
 	}
 	f := durablefixture.NewOwnerLocal(t, ctx, preferredRoot)
-	return &fleetDurableFixture{Context: f.Context, Reference: f.Reference, Roots: f.Roots}
+	return &fleetDurableFixture{Context: f.Context, Reference: f.Reference, Roots: f.Roots, Host: f.Host}
 }
 
 // newFleetRealDurableFixture builds the owner-local declaration against the

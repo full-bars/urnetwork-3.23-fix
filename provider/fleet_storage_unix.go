@@ -1,0 +1,732 @@
+//go:build linux || darwin
+
+// `provider fleet storage` prepares, on the operator's own machine, the private
+// journal directories mainnet fleet writes open and the one owner-local
+// declaration that names them. Each directory goes through the same offline plan
+// and apply by the owner-custody preparation dispatcher: an exact pinned request, an
+// exact pinned plan, its control journal and its physical checkpoints. request
+// only writes those inputs from what the operator states; it enrolls nothing.
+// No RPC, signing key, manifest or runtime owner is reachable from here.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"github.com/docopt/docopt-go"
+	"golang.org/x/sys/unix"
+
+	"github.com/urnetwork/connect/durablesys"
+	"github.com/urnetwork/connect/durablevolume"
+	"github.com/urnetwork/connect/internal/durablepath"
+)
+
+const (
+	fleetStorageRequestSchema = "urnetwork-fleet-storage-request-v1"
+	fleetStoragePlanSchema    = "urnetwork-fleet-storage-plan-v1"
+	fleetStorageResultSchema  = "urnetwork-fleet-storage-result-v1"
+
+	// The private metadata beside the journals: never inside one.
+	fleetStorageCustodyDirectory = "fleet-custody"
+	fleetStorageRequestFile      = "preparation-request.json"
+	fleetStoragePlanFile         = "preparation-plan.json"
+	fleetStorageDeclarationFile  = "durable-volumes.json"
+
+	// Admission floors, room for the largest journals both formats can hold.
+	fleetStorageMinAvailableBytes  = 128 * 1024 * 1024
+	fleetStorageMinAvailableInodes = 16 * 1024
+
+	// The former-writer fence's own bound on its evidence.
+	fleetStorageMaxEvidenceBytes = 8192
+	fleetStorageMaxFileBytes     = 1024 * 1024
+)
+
+// What preparing one journal directory may cost. These bound preparation only;
+// each journal's capacity is its fixed format.
+var fleetStorageLimits = durablevolume.PreparationLimits{MaxEntries: 16, MaxBytes: 1024 * 1024, MaxDepth: 4, MaxOwnerAttributes: 4, MaxOwnerAttributeBytes: 16 * 1024, MaxPlanBytes: fleetStorageMaxFileBytes}
+
+// One directory a fleet write opens, and the only owner that may prepare it:
+// register opens both, and publish, bind and revoke the recovery journal alone.
+type fleetStorageMember struct {
+	kind   string
+	root   string
+	files  string
+	inputs any
+	pinned func(*fleetStorageCover) *durablevolume.Reference
+}
+
+func (self fleetStorageMember) fileNamed(name string) string {
+	return filepath.Join(self.files, name)
+}
+
+func fleetStorageMembers(stateDir string) []fleetStorageMember {
+	custody := filepath.Join(stateDir, fleetStorageCustodyDirectory)
+	return []fleetStorageMember{
+		{
+			kind: "fleet-recovery", root: filepath.Join(stateDir, "fleet-mainnet-recovery"), files: filepath.Join(custody, "recovery"),
+			inputs: minerStoragePreparationScope{Schema: "urnetwork-miner-snapshot-preparation-v1", Name: "journal.json", MaximumBytes: fleetRecoveryMaxBytes, MaximumRecords: fleetRecoveryMaxRecords, MaximumRawRecordBytes: fleetRecoveryMaxRaw, MaximumManifestBytes: 256 * 1024},
+			pinned: func(cover *fleetStorageCover) *durablevolume.Reference { return &cover.Recovery },
+		},
+		{
+			kind: fleetNativeJournalPreparationKind, root: filepath.Join(stateDir, "fleet-native"), files: filepath.Join(custody, "native"),
+			inputs: freshFleetNativeJournalPreparationScope(),
+			pinned: func(cover *fleetStorageCover) *durablevolume.Reference { return &cover.Native },
+		},
+	}
+}
+
+// The one file an operator pins at each step. It names each directory's request
+// or plan by exact digest, and each of those is still checked on its own.
+type fleetStorageCover struct {
+	Schema string `json:"schema"`
+	// On a plan, the request it was made from.
+	Request  *durablevolume.Reference `json:"request,omitempty"`
+	Recovery durablevolume.Reference  `json:"recovery"`
+	Native   durablevolume.Reference  `json:"native"`
+}
+
+// What apply returns: the flags every fleet write takes.
+type fleetStorageResult struct {
+	Schema      string                  `json:"schema"`
+	Plan        durablevolume.Reference `json:"plan"`
+	Declaration durablevolume.Reference `json:"declaration"`
+	Roots       []string                `json:"roots"`
+}
+
+// The fixed fresh adapters the owner-custody preparation dispatcher uses, with
+// its owner-local scope. No restore adapter: retained or unknown history is never
+// prepared here, and the shared planner refuses a restore request without one.
+func fleetStorageAdapter() durablevolume.PreparationAdapter {
+	return durablevolume.PreparationAdapter{
+		Build: func(ctx context.Context, staging *os.File, name string, owner durablevolume.PreparationOwner) (durablevolume.PreparationOwnerPlan, error) {
+			if owner.Kind == fleetNativeJournalPreparationKind {
+				return buildFreshNativeJournalPreparation(ctx, staging, name, owner)
+			}
+			return BuildFreshStoragePreparation(ctx, staging, name, owner, true)
+		},
+		Inspect: func(ctx context.Context, root *os.File, owner durablevolume.PreparationOwnerPlan) ([]durablevolume.PreparedAttribute, error) {
+			if owner.Owner.Kind == fleetNativeJournalPreparationKind {
+				return inspectFreshNativeJournalPreparation(ctx, root, owner)
+			}
+			return InspectFreshStoragePreparation(ctx, root, owner, true)
+		},
+	}
+}
+
+// fleetStorage implements `provider fleet storage request|plan|apply`.
+func fleetStorage(ctx context.Context, opts docopt.Opts, stdout, stderr io.Writer) error {
+	stateDir, err := providerStateDir()
+	if err != nil {
+		return err
+	}
+	switch {
+	case mustBoolOpt(opts, "request"):
+		return fleetStorageRequest(opts, stateDir, stdout, stderr)
+	case mustBoolOpt(opts, "plan"):
+		return fleetStoragePlan(ctx, opts, stateDir, stdout, stderr)
+	case mustBoolOpt(opts, "apply"):
+		return fleetStorageApply(ctx, opts, stateDir, stdout, stderr)
+	}
+	return errors.New("unknown fleet storage command")
+}
+
+// A separator boundary keeps one sibling prefix from admitting another.
+func fleetStorageBeneath(parent, path string) bool {
+	return parent == "/" && filepath.IsAbs(path) || path == parent || strings.HasPrefix(path, parent+"/")
+}
+
+func fleetStorageDigest(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(digest[:])
+}
+
+// Reads at most fleetStorageMaxFileBytes of a regular file. A retained name that
+// is a FIFO would block a plain read, and a file that grew after it was stated
+// must not pass as the bytes that were pinned.
+func fleetStorageReadFile(path string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, fleetStorageMaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if fleetStorageMaxFileBytes < len(raw) {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, fleetStorageMaxFileBytes)
+	}
+	return raw, nil
+}
+
+// Reads exact bytes the operator pinned. The digest is what authenticates them;
+// the shared preparation stage still applies its own protected read to each file
+// it is handed.
+func fleetStorageRead(reference durablevolume.Reference) ([]byte, error) {
+	if !filepath.IsAbs(reference.Path) || filepath.Clean(reference.Path) != reference.Path {
+		return nil, fmt.Errorf("%q: give the absolute path", reference.Path)
+	}
+	raw, err := fleetStorageReadFile(reference.Path)
+	if err != nil {
+		return nil, err
+	}
+	if fleetStorageDigest(raw) != reference.Sha256 {
+		return nil, fmt.Errorf("%s: bytes differ from the accepted sha256: digest", reference.Path)
+	}
+	return raw, nil
+}
+
+// Reads one pinned cover of the expected schema.
+func fleetStorageReadCover(reference durablevolume.Reference, schema string) (*fleetStorageCover, error) {
+	raw, err := fleetStorageRead(reference)
+	if err != nil {
+		return nil, err
+	}
+	var cover fleetStorageCover
+	if err := fleetRecoveryDecode(raw, &cover); err != nil {
+		return nil, fmt.Errorf("%s: %w", reference.Path, err)
+	}
+	if cover.Schema != schema {
+		return nil, fmt.Errorf("%s is not a %s file", reference.Path, schema)
+	}
+	return &cover, nil
+}
+
+// A directory entry is durable once its parent is synced. A retry that finds the
+// same name syncs it again, so a lost acknowledgement after a failed sync is
+// repaired by repeating the command.
+func fleetStorageSyncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	if err := directory.Sync(); err != nil {
+		return &os.PathError{Op: "sync", Path: path, Err: err}
+	}
+	return nil
+}
+
+// A published name holds complete bytes and never changes. Repeating the same
+// bytes is a lost acknowledgement, and anything else is refused.
+func fleetStoragePublish(path string, raw []byte) error {
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	syncDirectory := func() error {
+		if err := directory.Sync(); err != nil {
+			return &os.PathError{Op: "sync", Path: filepath.Dir(path), Err: err}
+		}
+		return nil
+	}
+	published := func() (bool, error) {
+		existing, err := fleetStorageReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(existing, raw) {
+			return false, fmt.Errorf("%s already exists with other contents", path)
+		}
+		return true, nil
+	}
+	if done, err := published(); done || err != nil {
+		if err != nil {
+			return err
+		}
+		// An earlier run may have renamed the same bytes and stopped before its
+		// directory sync, so acknowledging them repeats that sync.
+		return syncDirectory()
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".next-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(raw)
+	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	err = durablesys.RenameNoReplace(int(directory.Fd()), filepath.Base(file.Name()), int(directory.Fd()), filepath.Base(path))
+	runtime.KeepAlive(directory)
+	if errors.Is(err, unix.EEXIST) {
+		// Another publisher's name is acknowledged only when its bytes are the
+		// same, and its directory entry is synced here as well.
+		done, publishedErr := published()
+		if publishedErr != nil {
+			return publishedErr
+		}
+		if done {
+			return syncDirectory()
+		}
+	}
+	if err != nil {
+		return &os.PathError{Op: "publish", Path: path, Err: err}
+	}
+	return syncDirectory()
+}
+
+func fleetStorageReport(stdout io.Writer, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if n, err := stdout.Write(raw); err != nil || n != len(raw) {
+		return fmt.Errorf("fleet storage report was not fully delivered: %w", errors.Join(io.ErrShortWrite, err))
+	}
+	return nil
+}
+
+// A directory is created private or must already be. An operator's mode is never
+// changed from here, and an alias of another directory is never followed.
+func fleetStoragePrivateDirectory(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0700 {
+		return fmt.Errorf("%s must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR", path)
+	}
+	// The new entry is not durable until its parent is synced. An exact retry
+	// finds the directory already there and syncs it then.
+	if err := fleetStorageSyncDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// An existing journal directory may only be empty, so nothing is written for
+// history that can't be prepared as new. The planner checks this again.
+func fleetStorageFreshRoot(path string) error {
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("%s already holds files, so it can't be prepared as new. A mainnet journal must continue where it is, and testnet records can stay: for those, use another URNETWORK_STATE_DIR", path)
+	}
+	return nil
+}
+
+// The request step writes what the operator states about this machine. Nothing
+// here proves it: the plan checks the facts, and only the operator can know that
+// no other machine holds this fleet's signing state.
+func fleetStorageRequest(opts docopt.Opts, stateDir string, stdout, stderr io.Writer) error {
+	if !mustBoolOpt(opts, "--former-writers-stopped") || !mustBoolOpt(opts, "--no-previous-owner-state") {
+		return errors.New("fleet storage request needs both --former-writers-stopped and --no-previous-owner-state: only you can state them")
+	}
+	evidence := fleetOpt(opts, "--evidence")
+	if evidence == "" || fleetStorageMaxEvidenceBytes < len(evidence) {
+		return fmt.Errorf("--evidence must say what you checked, in at most %d bytes", fleetStorageMaxEvidenceBytes)
+	}
+	mount := fleetOpt(opts, "--mount_path")
+	if !filepath.IsAbs(mount) || filepath.Clean(mount) != mount {
+		return fmt.Errorf("--mount_path %q must be the absolute mount point", mount)
+	}
+	if !fleetStorageBeneath(mount, stateDir) {
+		return fmt.Errorf("the state directory %s is not below --mount_path %s. Run this with URNETWORK_STATE_DIR set to its physical path below that mount, and use the same value on every fleet write. On macOS the data volume is /System/Volumes/Data, so that is /System/Volumes/Data%s", stateDir, mount, stateDir)
+	}
+	if info, err := os.Lstat(stateDir); err != nil || !info.IsDir() {
+		return errors.Join(fmt.Errorf("the state directory %s must already exist as a real directory: mkdir -m 700 it, or set URNETWORK_STATE_DIR", stateDir), err)
+	}
+	custody := filepath.Join(stateDir, fleetStorageCustodyDirectory)
+	coverPath := filepath.Join(custody, fleetStorageRequestFile)
+	if raw, err := fleetStorageReadFile(coverPath); err == nil {
+		// The message names a reference, so the entry it names is made durable
+		// first: an earlier run may have renamed it and stopped before its sync.
+		if err := fleetStorageSyncDirectory(custody); err != nil {
+			return err
+		}
+		return fmt.Errorf("a request already exists. To use it: provider fleet storage plan --request=%s --request-sha256=%s. To start over, before any apply has run, remove %s", fleetShellQuote(coverPath), fleetStorageDigest(raw), fleetShellQuote(custody))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	members := fleetStorageMembers(stateDir)
+	for _, member := range members {
+		if err := fleetStorageFreshRoot(member.root); err != nil {
+			return err
+		}
+	}
+	if err := fleetStoragePrivateDirectory(custody); err != nil {
+		return err
+	}
+	cover := fleetStorageCover{Schema: fleetStorageRequestSchema}
+	for _, member := range members {
+		for _, path := range []string{member.root, member.files, member.fileNamed("staging")} {
+			if err := fleetStoragePrivateDirectory(path); err != nil {
+				return err
+			}
+		}
+		var root unix.Stat_t
+		if err := unix.Lstat(member.root, &root); err != nil {
+			return &os.PathError{Op: "lstat", Path: member.root, Err: err}
+		}
+		fence, err := json.MarshalIndent(durablevolume.PreparationFence{Schema: durablevolume.PreparationFenceSchema, RootPath: member.root, RootInode: root.Ino, Purpose: "fresh", FormerWritersStopped: true, NoPreviousOwnerState: true, Evidence: evidence}, "", "  ")
+		if err != nil {
+			return err
+		}
+		fence = append(fence, '\n')
+		fencePath := member.fileNamed("former-writer.json")
+		inputs, err := json.Marshal(member.inputs)
+		if err != nil {
+			return err
+		}
+		raw, err := json.MarshalIndent(durablevolume.PreparationRequest{
+			Schema: durablevolume.PreparationRequestSchema, Purpose: "fresh", Scope: "owner-local",
+			MountPath: mount, FilesystemUuid: fleetOpt(opts, "--filesystem_uuid"), FilesystemType: fleetOpt(opts, "--filesystem_type"),
+			MinAvailableBytes: fleetStorageMinAvailableBytes, MinAvailableInodes: fleetStorageMinAvailableInodes,
+			RootPath: member.root, MarkerPath: member.fileNamed("identity"), LeasePath: member.fileNamed("root.lease"),
+			DeclarationPath: member.fileNamed(fleetStorageDeclarationFile), ControlPath: member.fileNamed("preparation.jsonl"), StagingDirectory: member.fileNamed("staging"),
+			FormerWriterFence: durablevolume.Reference{Path: fencePath, Sha256: fleetStorageDigest(fence)},
+			Limits:            fleetStorageLimits,
+			Owners:            []durablevolume.PreparationOwner{{Kind: member.kind, RelativePath: ".", Purpose: "fresh", Inputs: inputs}},
+		}, "", "  ")
+		if err != nil {
+			return err
+		}
+		raw = append(raw, '\n')
+		requestPath := member.fileNamed(fleetStorageRequestFile)
+		for _, file := range []struct {
+			path string
+			raw  []byte
+		}{{fencePath, fence}, {requestPath, raw}} {
+			if err := fleetStoragePublish(file.path, file.raw); err != nil {
+				return fmt.Errorf("%w. To start over, before any apply has run, remove %s", err, fleetShellQuote(custody))
+			}
+		}
+		*member.pinned(&cover) = durablevolume.Reference{Path: requestPath, Sha256: fleetStorageDigest(raw)}
+	}
+	raw, err := json.MarshalIndent(cover, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if err := fleetStoragePublish(coverPath, raw); err != nil {
+		return err
+	}
+	reference := durablevolume.Reference{Path: coverPath, Sha256: fleetStorageDigest(raw)}
+	if err := fleetStorageReport(stdout, reference); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "Wrote a request for %s and %s. Read it, then:\n  provider fleet storage plan --request=%s --request-sha256=%s\n", members[0].root, members[1].root, fleetShellQuote(reference.Path), reference.Sha256)
+	return nil
+}
+
+// A fleet write opens one fixed path per format, so a request for anything else
+// could never admit it. The state directory must be the one the request names.
+func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) error {
+	var request durablevolume.PreparationRequest
+	if err := json.Unmarshal(requestBytes, &request); err != nil {
+		return err
+	}
+	if request.RootPath != member.root {
+		return fmt.Errorf("this prepares %s, but fleet writes here open %s: use the URNETWORK_STATE_DIR the request was made with", request.RootPath, member.root)
+	}
+	if len(request.Owners) != 1 || request.Owners[0].Kind != member.kind {
+		return fmt.Errorf("%s holds only a %s journal, as its one owner", member.root, member.kind)
+	}
+	// The command writes the fleet floors into every request it makes. A request
+	// below them would lower the admission every runtime open checks, so it is
+	// refused here. A zero reserve is refused as well: the declaration loader
+	// rejects it only inside the member apply, after an earlier member has been
+	// prepared.
+	if request.MinAvailableBytes < fleetStorageMinAvailableBytes ||
+		request.MinAvailableInodes < fleetStorageMinAvailableInodes {
+		return fmt.Errorf("%s reserves %d bytes and %d inodes, below the fleet floors of %d bytes and %d inodes", member.root, request.MinAvailableBytes, request.MinAvailableInodes, fleetStorageMinAvailableBytes, fleetStorageMinAvailableInodes)
+	}
+	return nil
+}
+
+// The plan document is read the way the apply path reads it: unknown fields,
+// duplicate keys and trailing input are refused before anything is planned.
+func fleetStorageDecodePlan(path string, raw []byte, plan *durablevolume.PreparationPlan) error {
+	if err := fleetRecoveryDecode(raw, plan); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	var document json.RawMessage
+	if err := decoder.Decode(&document); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s has trailing input", path)
+	}
+	return nil
+}
+
+// A plan the apply path would refuse is refused here, for both members, before
+// either journal is touched. Every check below reads the plan and its request
+// alone, so it holds for a plan re-pinned after the cover was made. The apply's
+// own read-only plan check then covers the staged source census.
+func fleetStorageCheckPlan(member fleetStorageMember, request durablevolume.Reference, path string, raw []byte) error {
+	var plan durablevolume.PreparationPlan
+	if err := fleetStorageDecodePlan(path, raw, &plan); err != nil {
+		return err
+	}
+	if plan.Schema != durablevolume.PreparationPlanSchema || plan.RestartAuthorized {
+		return fmt.Errorf("%s is not a fresh preparation plan", path)
+	}
+	if plan.Request != request {
+		return fmt.Errorf("%s was planned from another request", path)
+	}
+	if plan.RequestSha256 != request.Sha256 || fleetStorageDigest(plan.RequestBytes) != plan.RequestSha256 {
+		return fmt.Errorf("%s does not carry the accepted request", path)
+	}
+	if len(plan.Nonce) != 32 || len(plan.Generation) != durablevolume.RootGenerationBytes || len(plan.Marker) != 32 || len(plan.Lease) != 32 {
+		return fmt.Errorf("%s does not carry a complete plan identity", path)
+	}
+	if err := fleetStorageCheckMember(member, plan.RequestBytes); err != nil {
+		return err
+	}
+	var requestValue durablevolume.PreparationRequest
+	if err := fleetRecoveryDecode(plan.RequestBytes, &requestValue); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if len(plan.Owners) != len(requestValue.Owners) {
+		return fmt.Errorf("%s plans %d owners, and the request names %d", path, len(plan.Owners), len(requestValue.Owners))
+	}
+	for index, owner := range plan.Owners {
+		if owner.StagingName != fmt.Sprintf("preparation-%s-%02d", hex.EncodeToString(plan.Nonce), index) || !fleetStorageSameOwner(owner.Owner, requestValue.Owners[index]) {
+			return fmt.Errorf("%s plans an owner scope the request does not name", path)
+		}
+	}
+	relative, staged := map[string]bool{}, map[string]bool{}
+	for _, source := range plan.Sources {
+		if relative[source.File.Path] || staged[source.Path] {
+			return fmt.Errorf("%s source paths are duplicated: %s is named twice", path, source.File.Path)
+		}
+		relative[source.File.Path], staged[source.Path] = true, true
+	}
+	return nil
+}
+
+// Owners are compared as the apply path compares them: the exact scope, with the
+// inputs in one compact form.
+func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bool {
+	if planned.Kind != requested.Kind || planned.RelativePath != requested.RelativePath || planned.Purpose != requested.Purpose {
+		return false
+	}
+	var left, right bytes.Buffer
+	if json.Compact(&left, planned.Inputs) != nil || json.Compact(&right, requested.Inputs) != nil {
+		return false
+	}
+	return bytes.Equal(left.Bytes(), right.Bytes())
+}
+
+// The plan step reports nothing until every directory has its plan. Each plan is
+// retained as exact bytes under its own name and never replaced, so repeating
+// this after a lost reply returns the same one.
+func fleetStoragePlan(ctx context.Context, opts docopt.Opts, stateDir string, stdout, stderr io.Writer) error {
+	source := durablevolume.Reference{Path: fleetOpt(opts, "--request"), Sha256: fleetOpt(opts, "--request-sha256")}
+	requests, err := fleetStorageReadCover(source, fleetStorageRequestSchema)
+	if err != nil {
+		return err
+	}
+	members := fleetStorageMembers(stateDir)
+	cover := fleetStorageCover{Schema: fleetStoragePlanSchema, Request: &source}
+	for _, member := range members {
+		reference := *member.pinned(requests)
+		requestBytes, err := fleetStorageRead(reference)
+		if err != nil {
+			return err
+		}
+		if err := fleetStorageCheckMember(member, requestBytes); err != nil {
+			return err
+		}
+		path := member.fileNamed(fleetStoragePlanFile)
+		raw, err := fleetStorageReadFile(path)
+		if err == nil {
+			if err := fleetStorageCheckPlan(member, reference, path, raw); err != nil {
+				return fmt.Errorf("%w. Apply the plan the request produced or, before any apply has run, remove %s and start over", err, fleetShellQuote(filepath.Join(stateDir, fleetStorageCustodyDirectory)))
+			}
+			// A run interrupted between the rename and its directory sync leaves
+			// the retained plan reachable but not durable: acknowledging the same
+			// bytes repeats that sync.
+			if err := fleetStoragePublish(path, raw); err != nil {
+				return err
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			plan, err := durablepath.PlanOwnerLocalPreparation(ctx, reference, fleetStorageAdapter())
+			if err != nil {
+				return fmt.Errorf("fleet storage plan for %s: %w", member.root, err)
+			}
+			if raw, err = json.Marshal(plan); err != nil {
+				return err
+			}
+			raw = append(raw, '\n')
+			if err := fleetStoragePublish(path, raw); err != nil {
+				return err
+			}
+		} else {
+			return err
+		}
+		*member.pinned(&cover) = durablevolume.Reference{Path: path, Sha256: fleetStorageDigest(raw)}
+	}
+	raw, err := json.MarshalIndent(cover, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	path := filepath.Join(stateDir, fleetStorageCustodyDirectory, fleetStoragePlanFile)
+	if err := fleetStoragePublish(path, raw); err != nil {
+		return fmt.Errorf("%w. Apply the plan already there or, before any apply has run, remove %s and start over", err, fleetShellQuote(filepath.Dir(path)))
+	}
+	reference := durablevolume.Reference{Path: path, Sha256: fleetStorageDigest(raw)}
+	if err := fleetStorageReport(stdout, reference); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "Planned without changing the journal directories. Read %s, then:\n  provider fleet storage apply --plan=%s --plan-sha256=%s\n", fleetShellQuote(filepath.Dir(path)), fleetShellQuote(reference.Path), reference.Sha256)
+	return nil
+}
+
+// The apply step runs each directory's accepted plan through its own journal, and
+// exposes a usable declaration only once every directory is complete. An
+// interrupted run continues from the same plan with the same command.
+func fleetStorageApply(ctx context.Context, opts docopt.Opts, stateDir string, stdout, stderr io.Writer) error {
+	source := durablevolume.Reference{Path: fleetOpt(opts, "--plan"), Sha256: fleetOpt(opts, "--plan-sha256")}
+	cover, err := fleetStorageReadCover(source, fleetStoragePlanSchema)
+	if err != nil {
+		return err
+	}
+	members := fleetStorageMembers(stateDir)
+	// Every pinned plan is read and checked before either journal is touched, so
+	// an input refused here leaves both roots as fresh as it found them. A
+	// failure during a physical apply still resumes from the same plan.
+	if cover.Request == nil {
+		return fmt.Errorf("%s names no request", source.Path)
+	}
+	requests, err := fleetStorageReadCover(*cover.Request, fleetStorageRequestSchema)
+	if err != nil {
+		return err
+	}
+	references := make([]durablevolume.Reference, len(members))
+	for index, member := range members {
+		reference := *member.pinned(cover)
+		requestReference := *member.pinned(requests)
+		raw, err := fleetStorageRead(reference)
+		if err != nil {
+			return err
+		}
+		// The request the plan names is authenticated here as well, so a request
+		// replaced after it was planned is refused before either journal moves.
+		if _, err := fleetStorageRead(requestReference); err != nil {
+			return err
+		}
+		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
+			return err
+		}
+		references[index] = reference
+	}
+	// The input check the member apply itself runs, for both members, before the
+	// first journal moves: the declaration the request names, the plan bound and
+	// the staged source census. It reads only.
+	for index, member := range members {
+		if err := durablevolume.CheckOwnerLocalPreparation(ctx, references[index]); err != nil {
+			return fmt.Errorf("fleet storage apply for %s: %w", member.root, err)
+		}
+	}
+	var declarations []durablevolume.Reference
+	for index, member := range members {
+		result, err := durablepath.ApplyOwnerLocalPreparation(ctx, references[index], fleetStorageAdapter())
+		if err != nil {
+			return fmt.Errorf("fleet storage apply for %s: %w", member.root, err)
+		}
+		declarations = append(declarations, result.Declaration)
+	}
+	declaration, err := fleetStorageCombine(filepath.Join(stateDir, fleetStorageCustodyDirectory, fleetStorageDeclarationFile), declarations)
+	if err != nil {
+		return err
+	}
+	// The same physical admission a fleet write starts with, read-only, before
+	// the operator is told this declaration is ready.
+	check := durablevolume.WithReference(ctx, declaration)
+	result := fleetStorageResult{Schema: fleetStorageResultSchema, Plan: source, Declaration: declaration}
+	for _, member := range members {
+		owner, err := durablepath.OpenOwnerLocalVolume(check, member.root, durablevolume.ReadOnly)
+		if err != nil {
+			return fmt.Errorf("the declaration does not admit %s: %w", member.root, err)
+		}
+		if err := owner.Close(); err != nil {
+			return err
+		}
+		result.Roots = append(result.Roots, member.root)
+	}
+	if err := fleetStorageReport(stdout, result); err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "Prepared. On every fleet register, publish, bind and revoke, pass:\n  --durable-volumes=%s --durable-volumes-sha256=%s\nand keep URNETWORK_STATE_DIR=%s. Keep everything in %s, and never restore these directories from a backup.\n", fleetShellQuote(declaration.Path), declaration.Sha256, fleetShellQuote(stateDir), fleetShellQuote(filepath.Dir(declaration.Path)))
+	return nil
+}
+
+// A write takes one declaration, and the shared preparation produces one for each
+// root it prepares, so this lists every root of one volume in a single document:
+// the shape connect's daemon cohorts publish, with the first marker as the volume's.
+// It only names what each apply already proved. Every runtime open checks all of
+// it again, and the owner-local loader refuses a document that doesn't validate.
+func fleetStorageCombine(path string, declarations []durablevolume.Reference) (durablevolume.Reference, error) {
+	combined := durablevolume.VolumeSpec{}
+	for index, reference := range declarations {
+		config, err := durablevolume.LoadOwnerLocal(reference)
+		if err != nil {
+			return durablevolume.Reference{}, err
+		}
+		if len(config.Volumes) != 1 || len(config.Volumes[0].StateRoots) != 1 {
+			return durablevolume.Reference{}, fmt.Errorf("%s must name exactly its one prepared root", reference.Path)
+		}
+		volume := config.Volumes[0]
+		if index == 0 {
+			combined = volume
+			continue
+		}
+		if volume.MountPath != combined.MountPath || volume.FilesystemUuid != combined.FilesystemUuid || volume.FilesystemType != combined.FilesystemType {
+			return durablevolume.Reference{}, fmt.Errorf("%s names another filesystem than %s", reference.Path, declarations[0].Path)
+		}
+		combined.MinAvailableBytes = max(combined.MinAvailableBytes, volume.MinAvailableBytes)
+		combined.MinAvailableInodes = max(combined.MinAvailableInodes, volume.MinAvailableInodes)
+		combined.StateRoots = append(combined.StateRoots, volume.StateRoots...)
+	}
+	sort.Slice(combined.StateRoots, func(i, j int) bool { return combined.StateRoots[i].Path < combined.StateRoots[j].Path })
+	raw, err := json.MarshalIndent(durablevolume.Config{Schema: durablevolume.OwnerLocalSchema, Volumes: []durablevolume.VolumeSpec{combined}}, "", "  ")
+	if err != nil {
+		return durablevolume.Reference{}, err
+	}
+	raw = append(raw, '\n')
+	if err := fleetStoragePublish(path, raw); err != nil {
+		return durablevolume.Reference{}, err
+	}
+	reference := durablevolume.Reference{Path: path, Sha256: fleetStorageDigest(raw)}
+	if _, err := durablevolume.LoadOwnerLocal(reference); err != nil {
+		return durablevolume.Reference{}, err
+	}
+	return reference, nil
+}
