@@ -89,6 +89,37 @@ func fleetStorageFixtureOn(t *testing.T, host *durablefixture.Host, volume durab
 	return &fleetStorageFixture{ctx: durablepath.WithHost(t.Context(), host), host: host, volume: volume, state: state, custody: filepath.Join(state, "fleet-custody")}
 }
 
+// The synthetic mount fixture, with every kernel fact injected.
+func fleetStorageSyntheticFixture(t *testing.T) *fleetStorageFixture {
+	t.Helper()
+	durable, volume := fleetStorageSyntheticVolume(t, filepath.Join(t.TempDir(), "host-state"))
+	return fleetStorageFixtureOn(t, durable.Host, volume, filepath.Join(volume.MountPath, "customer-state"))
+}
+
+// The same fixture on an approved real mount, with no host facts injected, so the
+// pinned module's native journal opener reads what the mount holds. It skips
+// where the host has no approved mount.
+func fleetStorageRealFixture(t *testing.T) *fleetStorageFixture {
+	t.Helper()
+	real, ok := newFleetRealDurableFixture(t, t.Context(), filepath.Join(t.TempDir(), "anchor"))
+	if !ok {
+		t.Skip("no approved durable mount on this host")
+	}
+	config, err := durablevolume.LoadOwnerLocal(real.Reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The state directory sits beside the real root, on the mount the
+	// declaration names; /tmp is its own filesystem, so it can't be there.
+	state, err := os.MkdirTemp(filepath.Dir(real.Roots[0]), "storage-state-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	t.Setenv("URNETWORK_STATE_DIR", state)
+	return &fleetStorageFixture{ctx: t.Context(), volume: config.Volumes[0], state: state, custody: filepath.Join(state, "fleet-custody")}
+}
+
 func (self *fleetStorageFixture) recoveryRoot() string {
 	return filepath.Join(self.state, "fleet-mainnet-recovery")
 }
@@ -175,9 +206,14 @@ func (self *fleetStorageFixture) prepare(t *testing.T) durablevolume.Reference {
 	return result.Declaration
 }
 
-// A fleet write's context: the declaration it was given, and these kernel facts.
+// A fleet write's context: the declaration it was given, and these kernel facts
+// when the fixture supplies them. A real mount needs none.
 func (self *fleetStorageFixture) writeContext(declaration durablevolume.Reference) context.Context {
-	return durablepath.WithHost(durablevolume.WithReference(context.Background(), declaration), self.host)
+	ctx := durablevolume.WithReference(context.Background(), declaration)
+	if self.host != nil {
+		ctx = durablepath.WithHost(ctx, self.host)
+	}
+	return ctx
 }
 
 func fleetStorageRootAttributes(t *testing.T, root string) []string {
@@ -424,12 +460,12 @@ func TestFleetStorageDeclarationAdmitsEveryFleetWrite(t *testing.T) {
 		sends      string
 		wantNative bool
 		// register opens the pinned module's native journal, whose custody reads
-		// only a real mount; this module's synthetic host facts are invisible to
-		// it. TestFleetStoragePreparedNativeJournalOpensWithThePinnedJournal
-		// covers that handoff where the host has an approved mount.
-		needsRealMount bool
+		// only a real mount that this module's synthetic host facts cannot stand
+		// in for. Its case prepares on the approved mount when the host has one,
+		// and skips otherwise.
+		realMount bool
 	}{
-		{name: "register", run: fleetRegister, sends: "author_submitAndWatchExtrinsic", wantNative: true, needsRealMount: true, configure: func(t *testing.T, fixture *fleetMainnetTestFixture) {
+		{name: "register", run: fleetRegister, sends: "author_submitAndWatchExtrinsic", wantNative: true, realMount: true, configure: func(t *testing.T, fixture *fleetMainnetTestFixture) {
 			fixture.opts["--substrate"] = []string{fixture.nativeWebsocket(t, true)}
 			fixture.opts["--apply"] = true
 		}},
@@ -440,13 +476,12 @@ func TestFleetStorageDeclarationAdmitsEveryFleetWrite(t *testing.T) {
 		{name: "revoke", run: fleetRevoke, sends: "eth_sendRawTransaction", configure: func(t *testing.T, fixture *fleetMainnetTestFixture) { fixture.opts["--dry-run"] = false }},
 	} {
 		t.Run(command.name, func(t *testing.T) {
-			if command.needsRealMount {
-				t.Skip("the pinned module's native journal custody reads only a real mount")
-			}
 			fixture := newFleetMainnetTestFixture(t)
 			command.configure(t, fixture)
-			durable, volume := fleetStorageSyntheticVolume(t, filepath.Join(t.TempDir(), "host-state"))
-			f := fleetStorageFixtureOn(t, durable.Host, volume, filepath.Join(volume.MountPath, "customer-state"))
+			f := fleetStorageSyntheticFixture(t)
+			if command.realMount {
+				f = fleetStorageRealFixture(t)
+			}
 			declaration := f.prepare(t)
 			if err := command.run(f.writeContext(declaration), fixture.opts, fixture.manifest); err != nil {
 				t.Fatalf("%s refused the prepared declaration: %v", command.name, err)
