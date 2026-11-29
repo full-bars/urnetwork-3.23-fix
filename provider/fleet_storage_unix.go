@@ -50,6 +50,9 @@ const (
 	// The former-writer fence's own bound on its evidence.
 	fleetStorageMaxEvidenceBytes = 8192
 	fleetStorageMaxFileBytes     = 1024 * 1024
+	// A control journal's first record is bounded well below the library's
+	// per-record limit; only that record is read here.
+	fleetStorageMaxControlHeaderBytes = 64 * 1024
 )
 
 // What preparing one journal directory may cost. These bound preparation only;
@@ -563,6 +566,49 @@ func fleetStorageSameOwner(planned, requested durablevolume.PreparationOwner) bo
 	return bytes.Equal(left.Bytes(), right.Bytes())
 }
 
+// The control journal a member apply opens names the plan it belongs to in its
+// first record, before any target mutation. The library writes it as
+// preparationControlHeader with the accepted plan's digest
+// (durablevolume/preparation_apply_unix.go) under this schema, and reads it back
+// through the same names there.
+const fleetStorageControlSchema = "urnetwork-storage-preparation-control-v1"
+
+// Reads the plan digest the control journal at path records, or "" when there is
+// no journal there. Only the first record is read, and only its two fields: the
+// member apply authenticates the whole journal itself.
+func fleetStorageControlPlan(path string) (string, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return "", nil
+	}
+	if err != nil {
+		return "", &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, fleetStorageMaxControlHeaderBytes))
+	if err != nil {
+		return "", err
+	}
+	line, _, _ := bytes.Cut(raw, []byte("\n"))
+	var header struct {
+		Schema     string `json:"schema"`
+		PlanSha256 string `json:"plan_sha256"`
+	}
+	// A torn or foreign first record records no progress this plan can continue.
+	if err := json.Unmarshal(line, &header); err != nil || header.Schema != fleetStorageControlSchema {
+		return "", nil
+	}
+	return header.PlanSha256, nil
+}
+
 // The member apply validates its former-writer fence before its first write, but
 // only inside that member, and the check is unexported: preparationAdmission
 // fence, with fenceRootMatches for the root identity, in
@@ -602,9 +648,38 @@ func fleetStorageCheckFence(member fleetStorageMember, request durablevolume.Pre
 	return nil
 }
 
+// A plan records each directory's identity, not its contents, so a file added to
+// a fresh root after planning still matches the plan. The member apply refuses
+// that root only when it opens its control journal, and only then: with the
+// journal absent it requires the root to be empty
+// (durablevolume/preparation_apply_unix.go, preparationApply openControl). By
+// then an earlier member may already be enrolled. The same read-only refusal is
+// made here, for both members, before either can write. Contents are accepted
+// when this plan's control journal already records its progress, which is what a
+// replay after a lost reply and a resume after an interrupted apply both look
+// like.
+func fleetStorageCheckTarget(member fleetStorageMember, request durablevolume.PreparationRequest, planSha256 string) error {
+	entries, err := os.ReadDir(request.RootPath)
+	if err != nil {
+		return &os.PathError{Op: "readdir", Path: request.RootPath, Err: err}
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	recorded, err := fleetStorageControlPlan(request.ControlPath)
+	if err != nil {
+		return fmt.Errorf("the control journal for %s: %w", member.root, err)
+	}
+	if recorded == planSha256 {
+		return nil
+	}
+	return fmt.Errorf("%s is not empty and %s records no progress from this plan, so this plan can't prepare it as new: a fresh journal directory holds only what a member apply of this plan writes into it", request.RootPath, request.ControlPath)
+}
+
 // The read-only input check both steps make before either journal moves. Every
 // pinned plan is authenticated against its request, each request is decoded and
 // its former-writer fence is read and validated as its own apply validates it,
+// each fresh root is still empty or already carries this plan's apply progress,
 // and the shared owner-local check reads the declaration, the plan bound and the
 // staged source census for both members. A missing or altered input therefore
 // refuses the whole command while both roots are still as fresh as they were.
@@ -633,6 +708,9 @@ func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, req
 			return fmt.Errorf("%s: %w", requestReference.Path, err)
 		}
 		if err := fleetStorageCheckFence(member, values[index]); err != nil {
+			return err
+		}
+		if err := fleetStorageCheckTarget(member, values[index], reference.Sha256); err != nil {
 			return err
 		}
 		references[index] = reference
