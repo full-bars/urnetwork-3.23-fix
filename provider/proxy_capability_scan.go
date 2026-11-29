@@ -501,6 +501,34 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 	return out, nil
 }
 
+// proxyScanDiscoveryLimit bounds the proxy read a request does before it is
+// answered. The client gives the whole request five seconds, so a read that
+// stalls must end the request instead of letting the scan start after the
+// operator was told it failed.
+var proxyScanDiscoveryLimit = 3 * time.Second
+
+// scanOnlineSettingsWithin runs discovery and gives up after limit. A read that
+// outlives it leaves the request failed and starts no scan.
+func scanOnlineSettingsWithin(now time.Time, start time.Time, limit time.Duration) ([]*connect.ProxySettings, error) {
+	type discovery struct {
+		settings []*connect.ProxySettings
+		err      error
+	}
+	done := make(chan discovery, 1)
+	go func() {
+		settings, err := scanOnlineSettingsFn(now, start)
+		done <- discovery{settings: settings, err: err}
+	}()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case got := <-done:
+		return got.settings, got.err
+	case <-timer.C:
+		return nil, errors.New("proxy discovery timed out")
+	}
+}
+
 // startProxyScan is the control-socket entry point. It never persists a switch
 // and returns immediately after launching the bounded scan goroutine.
 func startProxyScan(parent context.Context) (bool, string) {
@@ -518,7 +546,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 	}
 	now := time.Now()
 	start, _ := globalProxyUDPCheck.scanGeneration(now)
-	settings, err := scanOnlineSettingsFn(now, start)
+	settings, err := scanOnlineSettingsWithin(now, start, proxyScanDiscoveryLimit)
 	if err != nil {
 		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
 		return false, err.Error()

@@ -734,6 +734,60 @@ func TestStartProxyScanKeepsTheDirectRecordWhenItIsCutShort(t *testing.T) {
 	}
 }
 
+// A proxy read that stalls must end the request instead of letting the scan
+// start after the client was told it failed.
+func TestStartProxyScanBoundsDiscovery(t *testing.T) {
+	withTempHome(t)
+	prevRunner, prevSettings, prevDirect, prevLimit := globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, proxyScanDiscoveryLimit
+	t.Cleanup(func() {
+		globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, proxyScanDiscoveryLimit = prevRunner, prevSettings, prevDirect, prevLimit
+	})
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDiscovery := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() {
+		releaseDiscovery()
+		runner.stopAndWait()
+	})
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
+		<-release
+		return nil, nil
+	}
+	proxyScanDiscoveryLimit = 20 * time.Millisecond
+	var probed atomic.Bool
+	probeDirectFn = func(context.Context) (proxyUDPResult, proxyIPv6Result) {
+		probed.Store(true)
+		return proxyUDPResult{Status: proxyUDPOK}, proxyIPv6Result{Status: proxyIPv6Unknown}
+	}
+
+	answered := make(chan struct{})
+	var started bool
+	var reason string
+	go func() {
+		started, reason = startProxyScan(context.Background())
+		close(answered)
+	}()
+	select {
+	case <-answered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startProxyScan did not answer within the discovery bound")
+	}
+	if started {
+		t.Fatalf("startProxyScan started a scan after the discovery bound (%q)", reason)
+	}
+	if reason != "proxy discovery timed out" {
+		t.Fatalf("reason=%q, want the discovery timeout", reason)
+	}
+	if proxyScanState().Running {
+		t.Fatal("the runner stayed claimed after the discovery timeout")
+	}
+	if probed.Load() {
+		t.Fatal("the direct probe ran after the discovery was abandoned")
+	}
+}
+
 func TestStartProxyScanZeroCandidatesRunsDirectProbe(t *testing.T) {
 	withTempHome(t)
 	prevRunner, prevSettings, prevDirect, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, probeDirectFn, globalProxyUDPCheck
