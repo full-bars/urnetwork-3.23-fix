@@ -8031,10 +8031,9 @@ Options:
                                      which provider fleet storage prepares.
     --durable-volumes-sha256=<hash>  Reviewed sha256: digest; claim daemons require the daemon-volume schema.
     --mount_path=<path>              fleet storage request: the exact mount point of the filesystem holding the
-                                     state directory. On macOS the data volume is /System/Volumes/Data, so set
-                                     URNETWORK_STATE_DIR to the physical path below it.
+                                     state directory. Fleet storage preparation runs on Linux only.
     --filesystem_uuid=<uuid>         fleet storage request: that filesystem's uuid, in lowercase.
-    --filesystem_type=<type>         fleet storage request: ext4, xfs or btrfs on Linux, apfs on macOS.
+    --filesystem_type=<type>         fleet storage request: ext4, xfs or btrfs. APFS is not supported.
     --former-writers-stopped         fleet storage request: you state that nothing else writes these journal
                                      directories and no other machine signs with this fleet's keys.
     --no-previous-owner-state        fleet storage request: you state that these signers have no earlier mainnet
