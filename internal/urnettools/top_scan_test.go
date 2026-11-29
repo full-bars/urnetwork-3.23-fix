@@ -238,6 +238,30 @@ func TestTopScanForcesSonarWithoutSaving(t *testing.T) {
 	}
 }
 
+// A provider with no proxy cells draws no heatmap, so the compact line is the
+// only place its panel can report the scan and the native result.
+func TestDirectOnlyPanelShowsScanAndDirect(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 0)
+	m.snap.Proxies.Scan = &SnapshotProxyScan{Running: true, Checked: 3, Total: 9}
+	m.snap.Proxies.Direct = &SnapshotDirectCapability{UDP: "ok", IPv6: "yes"}
+	buf := tui.New(90, 3)
+	m.drawProxiesCompact(buf)
+	got := buf.String()
+	for _, want := range []string{"no proxies: direct only", "scan 3/9", "direct udp ok ipv6 yes"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("panel has no %q:\n%s", want, got)
+		}
+	}
+
+	// A finished scan reports its reason instead of a count.
+	m.snap.Proxies.Scan = &SnapshotProxyScan{Checked: 9, Total: 9, Reason: "complete"}
+	buf = tui.New(90, 3)
+	m.drawProxiesCompact(buf)
+	if got := buf.String(); !strings.Contains(got, "scan complete") {
+		t.Fatalf("panel has no finished scan:\n%s", got)
+	}
+}
+
 func TestStatusShowsScanAndDirect(t *testing.T) {
 	s := topFlowing(t)
 	s.Proxies.Scan = &SnapshotProxyScan{Running: true, Checked: 2, Total: 5, Reason: "running"}
