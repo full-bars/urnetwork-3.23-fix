@@ -362,6 +362,11 @@ func fleetStorageRequest(opts docopt.Opts, stateDir string, stdout, stderr io.Wr
 	custody := filepath.Join(stateDir, fleetStorageCustodyDirectory)
 	coverPath := filepath.Join(custody, fleetStorageRequestFile)
 	if raw, err := fleetStorageReadFile(coverPath); err == nil {
+		// The message names a reference, so the entry it names is made durable
+		// first: an earlier run may have renamed it and stopped before its sync.
+		if err := fleetStorageSyncDirectory(custody); err != nil {
+			return err
+		}
 		return fmt.Errorf("a request already exists. To use it: provider fleet storage plan --request=%s --request-sha256=%s. To start over, before any apply has run, remove %s", fleetShellQuote(coverPath), fleetStorageDigest(raw), fleetShellQuote(custody))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
