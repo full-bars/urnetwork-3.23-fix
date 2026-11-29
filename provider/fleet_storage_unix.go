@@ -450,6 +450,13 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	if len(request.Owners) != 1 || request.Owners[0].Kind != member.kind {
 		return fmt.Errorf("%s holds only a %s journal, as its one owner", member.root, member.kind)
 	}
+	// The command writes the fleet floors into every request it makes. A request
+	// below them would lower the admission every runtime open checks, so it is
+	// refused here. A zero reserve is left to the planner's own refusal.
+	if request.MinAvailableBytes != 0 && request.MinAvailableBytes < fleetStorageMinAvailableBytes ||
+		request.MinAvailableInodes != 0 && request.MinAvailableInodes < fleetStorageMinAvailableInodes {
+		return fmt.Errorf("%s reserves %d bytes and %d inodes, below the fleet floors of %d bytes and %d inodes", member.root, request.MinAvailableBytes, request.MinAvailableInodes, fleetStorageMinAvailableBytes, fleetStorageMinAvailableInodes)
+	}
 	return nil
 }
 
