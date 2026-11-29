@@ -66,10 +66,10 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 			var style tui.Style
 			if m.proxyHeatmapIPv6 {
 				style = m.proxyIPv6Style(s.ipv6)
-				if m.theme.ASCII {
-					glyph = []rune{'.', ':', '+', '#'}[level]
-				} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+				if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 					glyph = proxyIPv6ASCII(s.ipv6)
+				} else if m.theme.ASCII {
+					glyph = []rune{'.', ':', '+', '#'}[level]
 				} else {
 					glyph = []rune{'░', '▒', '▓', '█'}[level]
 				}

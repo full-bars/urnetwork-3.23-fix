@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/internal/tui"
@@ -340,4 +341,155 @@ func TestTopProxyGridLayersGolden120x40(t *testing.T) {
 	pressRune(mIPv6, 'h')
 	ipv6Got, _ := showOnSim(t, mIPv6, 120, 40)
 	assertGolden(t, "top_proxy_grid_ipv6_120x40", ipv6Got)
+}
+
+func TestHeatmapIPv6AuroraMonoUsesIPv6Symbols(t *testing.T) {
+	m := newTestModel(tui.MonoTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapStyle = heatmapAurora
+	m.proxyHeatmapIPv6 = true
+	m.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellUp, bucket: 3},
+		{index: 2, state: connect.ProxyCellUp, bucket: 3},
+		{index: 3, state: connect.ProxyCellDead, bucket: 3},
+	}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, IPv6: "yes", IPv6UDP: "yes"},
+		2: {Index: 2, IPv6: "no"},
+		3: {Index: 3, IPv6: "yes", IPv6UDP: "yes"},
+	}
+	b := tui.New(24, 6)
+	m.drawProxyAurora(b)
+	var body strings.Builder
+	for y := 0; y < b.Height()-1; y++ {
+		for x := 0; x < b.Width(); x++ {
+			body.WriteRune(b.Cell(x, y).Rune)
+		}
+	}
+	got := body.String()
+	for _, want := range []rune{'6', '.', 'x'} {
+		if !strings.ContainsRune(got, want) {
+			t.Fatalf("mono aurora IPv6 layer missing symbol %q in %q", want, got)
+		}
+	}
+	for _, bad := range []rune{':', '+', '#'} {
+		if strings.ContainsRune(got, bad) {
+			t.Fatalf("mono aurora IPv6 layer used ASCII intensity glyph %q in %q", bad, got)
+		}
+	}
+
+	// Non-mono ASCII theme still renders ASCII intensity glyphs.
+	asciiTheme := tui.DefaultTheme()
+	asciiTheme.ASCII = true
+	mASCII := newTestModel(asciiTheme, topProviders(1), &fakeClock{t: topBase})
+	mASCII.proxyHeatmapStyle = heatmapAurora
+	mASCII.proxyHeatmapIPv6 = true
+	mASCII.proxyCells = m.proxyCells
+	mASCII.proxyDetail = m.proxyDetail
+	bASCII := tui.New(24, 6)
+	mASCII.drawProxyAurora(bASCII)
+	sawWave := false
+	for y := 0; y < bASCII.Height()-1; y++ {
+		for x := 0; x < bASCII.Width(); x++ {
+			switch bASCII.Cell(x, y).Rune {
+			case '.', ':', '+', '#':
+				sawWave = true
+			}
+		}
+	}
+	if !sawWave {
+		t.Fatalf("non-mono ASCII aurora IPv6 layer did not use wave intensity glyphs")
+	}
+}
+
+func TestHeatmapIPv6DenseMonoGridUsesIPv6Symbols(t *testing.T) {
+	m := newTestModel(tui.MonoTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapIPv6 = true
+	m.proxyCells = make([]proxyCell, 200)
+	m.proxyDetail = make(map[int]ProxyCellDetail, 200)
+	for i := 0; i < 200; i++ {
+		idx := i + 1
+		switch {
+		case i < 70:
+			m.proxyCells[i] = proxyCell{index: idx, state: connect.ProxyCellUp, bucket: 2}
+			m.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "yes", IPv6UDP: "yes"}
+		case i < 140:
+			m.proxyCells[i] = proxyCell{index: idx, state: connect.ProxyCellUp, bucket: 2}
+			m.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "no"}
+		default:
+			m.proxyCells[i] = proxyCell{index: idx, state: connect.ProxyCellDead, bucket: 0}
+			m.proxyDetail[idx] = ProxyCellDetail{Index: idx, IPv6: "yes", IPv6UDP: "yes"}
+		}
+	}
+	b := tui.New(20, 6)
+	m.drawProxyGrid(b)
+	var grid strings.Builder
+	for y := 0; y < b.Height()-1; y++ {
+		for x := 0; x < b.Width(); x++ {
+			grid.WriteRune(b.Cell(x, y).Rune)
+		}
+	}
+	got := grid.String()
+	for _, want := range []rune{'6', '.', 'x'} {
+		if !strings.ContainsRune(got, want) {
+			t.Fatalf("dense mono IPv6 grid missing symbol %q in %q", want, got)
+		}
+	}
+	if strings.ContainsRune(got, '█') {
+		t.Fatalf("dense mono IPv6 grid fell back to solid block in %q", got)
+	}
+}
+
+func TestHeatmapIPv6LayerFetchStaysPendingDuringThrottle(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 20)
+	m.proxyDetailAt = topBase
+
+	pressRune(m, 'h')
+	if !m.proxyLayerFetch {
+		t.Fatal("pressing h did not request a proxy detail fetch")
+	}
+
+	// At +2s, the 5s throttle blocks dispatch; the request must stay pending.
+	if m.wantProxyDetail(topBase.Add(2 * time.Second)) {
+		t.Fatal("wantProxyDetail dispatched before 5s throttle elapsed")
+	}
+	if !m.proxyLayerFetch {
+		t.Fatal("proxyLayerFetch was cleared while throttle blocked dispatch")
+	}
+
+	// At +5s, the pending request dispatches and clears itself.
+	if !m.wantProxyDetail(topBase.Add(5 * time.Second)) {
+		t.Fatal("wantProxyDetail did not dispatch once 5s throttle elapsed")
+	}
+	if m.proxyLayerFetch {
+		t.Fatal("proxyLayerFetch remained set after dispatch")
+	}
+}
+
+func TestHeatmapIPv6TitleMatchesGridFallback(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 100)
+	m.snap.Proxies.UDP = &SnapshotProxyUDP{OK: 80, Unchecked: 20}
+	m.snap.Proxies.IPv6 = &SnapshotProxyIPv6{Yes: 10, No: 90}
+	pressRune(m, 'h')
+
+	// At 80x20 the Proxies box is too short for the grid + coverage rows and
+	// falls back to health bars, so the title must stay "Proxies".
+	small := tui.New(80, 20)
+	renderFresh(m, small)
+	smallText := small.String()
+	if !strings.Contains(smallText, "dropped") {
+		t.Fatalf("expected 80x16 frame to fall back to health bars:\n%s", smallText)
+	}
+	if strings.Contains(smallText, "Proxies [IPv6]") {
+		t.Fatalf("small frame showed IPv6 title despite health-bar fallback:\n%s", smallText)
+	}
+	if !strings.Contains(smallText, "Proxies") {
+		t.Fatalf("small frame missing Proxies title:\n%s", smallText)
+	}
+
+	// At 120x40 the grid renders, so the IPv6 title must appear.
+	large := tui.New(120, 40)
+	renderFresh(m, large)
+	if !strings.Contains(large.String(), "Proxies [IPv6]") {
+		t.Fatalf("large frame missing Proxies [IPv6] title when grid renders")
+	}
 }

@@ -271,7 +271,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawRemote(box(remoteArea, "remote", "Remote"))
 	}
 	proxiesTitle := "Proxies"
-	if m.proxyHeatmapIPv6 && m.hasProxyGridData() {
+	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
 		proxiesTitle = "Proxies [IPv6]"
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
@@ -865,6 +865,24 @@ func (m *topModel) drawProxiesCompact(b *tui.Buffer) {
 	}
 }
 
+func (m *topModel) proxiesGridLayout(innerW, innerH int) (gridH, extra int, ok bool) {
+	if m.snap == nil || innerH < topProxiesRows-2 {
+		return 0, 0, false
+	}
+	gridH = innerH
+	if m.snap.Proxies.UDP != nil {
+		extra += 2
+	}
+	if m.snap.Proxies.IPv6 != nil {
+		extra += 1
+	}
+	gridH -= extra
+	if !m.hasProxyGridData() || proxiesBoxMode(gridH, innerW) != proxyBoxGrid {
+		return 0, 0, false
+	}
+	return gridH, extra, true
+}
+
 func (m *topModel) drawProxies(b *tui.Buffer) {
 	th := m.theme
 	if m.snap == nil {
@@ -876,16 +894,7 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 		return
 	}
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
-	gridH := b.Height()
-	extra := 0
-	if m.snap.Proxies.UDP != nil {
-		extra += 2
-	}
-	if m.snap.Proxies.IPv6 != nil {
-		extra += 1
-	}
-	gridH -= extra
-	if m.hasProxyGridData() && proxiesBoxMode(gridH, b.Width()) == proxyBoxGrid {
+	if gridH, extra, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
 		} else if m.proxyHeatmapIPv6 {

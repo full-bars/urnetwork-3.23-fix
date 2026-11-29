@@ -280,7 +280,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					continue
 				}
 				st := m.proxyIPv6Style(worstV6)
-				if ascii && (th.Name != "mono" || layout.sparse) {
+				if ascii || th.Name == "mono" {
 					b.Set(x, y, tui.Cell{Rune: proxyIPv6ASCII(worstV6), Style: st})
 					continue
 				}
