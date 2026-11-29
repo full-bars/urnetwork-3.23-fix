@@ -542,8 +542,14 @@ func planPreparation(ctx context.Context, reference Reference, adapter Preparati
 		}
 	}
 	encoded, err := json.Marshal(result)
-	if err != nil || uint64(len(encoded)) > request.Limits.MaxPlanBytes {
-		return result, errors.Join(errors.New("preparation plan exceeds its reviewed byte capacity"), err)
+	if err != nil {
+		return result, err
+	}
+	// The artifact writer retains the canonical plan plus one newline and the
+	// reader bounds that whole file, so the request bound covers both.
+	encoded = append(encoded, '\n')
+	if uint64(len(encoded)) > request.Limits.MaxPlanBytes {
+		return result, errors.New("preparation plan exceeds its reviewed byte capacity")
 	}
 	return result, nil
 }

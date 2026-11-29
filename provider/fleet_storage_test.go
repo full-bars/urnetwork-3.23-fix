@@ -1669,8 +1669,8 @@ func TestFleetStoragePlanChecksARetainedPlan(t *testing.T) {
 }
 
 // The plan file carries its final newline, and apply reads the whole file against
-// the request's bound. A plan whose compact form equals that bound is refused
-// instead of being published one byte over it.
+// the request's bound. A plan whose compact form equals that bound has no room
+// for the newline, and planning refuses it instead of publishing it a byte over.
 func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	f := newFleetStorageFixture(t)
 	cover := f.request(t)
@@ -1680,7 +1680,9 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	var request durablevolume.PreparationRequest
 	fleetStorageDecode(t, reference.Path, &request)
 	// The limit is part of the plan's own request bytes, so the length of the
-	// plan and the limit it has to equal are found together.
+	// plan and the limit it has to equal are found together: each probe plans,
+	// then names the previous plan's compact length, until the bound covers the
+	// compact form and no longer the newline.
 	var raw []byte
 	limit, compact := request.Limits.MaxPlanBytes, 0
 	for attempt := 0; attempt < 8; attempt++ {
@@ -1695,7 +1697,10 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		planned, err := durablepath.PlanOwnerLocalPreparation(f.ctx, durablevolume.Reference{Path: reference.Path, Sha256: fleetStorageDigest(raw)}, fleetStorageAdapter())
 		if err != nil {
-			t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			if !strings.Contains(err.Error(), "reviewed byte capacity") {
+				t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			}
+			break
 		}
 		encoded, err = json.Marshal(planned)
 		if err != nil {
@@ -1703,7 +1708,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		compact = len(encoded)
 		if uint64(compact) == limit {
-			break
+			t.Fatalf("planning admitted a plan whose written form is %d bytes against a %d byte limit", compact+1, limit)
 		}
 		limit = uint64(compact)
 	}
@@ -1719,7 +1724,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a plan one byte over its request's bound was reported as usable:\n%s", hint)
 	}
-	if !strings.Contains(err.Error(), "admits") {
+	if !strings.Contains(err.Error(), "reviewed byte capacity") {
 		t.Fatalf("refused for another reason: %v", err)
 	}
 	if strings.Contains(hint, "provider fleet storage apply") {
