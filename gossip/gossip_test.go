@@ -478,19 +478,31 @@ func TestGossipInProcessListenerHoldsTheStreamUntilItIsReleased(t *testing.T) {
 		t.Fatal("a connection over the accept bound was not refused")
 	}
 
-	// closing the listener releases a handler that is still holding a stream
+	// closing the listener releases a handler that is still holding a stream.
+	// Drain the filler first: a handler that ran while the one-slot queue was
+	// still full would be refused at once, and the accept below would then
+	// wait for a connection that never arrives.
+	if _, err := listener.accept(done); err != nil {
+		t.Fatal(err)
+	}
 	waitingConn := newTestPipe(t)
 	waiting := make(chan struct{})
 	go func() {
 		defer close(waiting)
 		listener.Handle(waitingConn)
 	}()
-	// drain the filler, then take the waiting connection
-	if _, err := listener.accept(done); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := listener.accept(done); err != nil {
-		t.Fatal(err)
+	taken := make(chan error, 1)
+	go func() {
+		_, err := listener.accept(done)
+		taken <- err
+	}()
+	select {
+	case err := <-taken:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting connection never reached the accept queue")
 	}
 	listener.Close()
 	select {
