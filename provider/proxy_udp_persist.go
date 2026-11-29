@@ -26,6 +26,10 @@ type udpPersistEntry struct {
 	TCPExit string          `json:"tcp_exit,omitempty"`
 	UDPExit string          `json:"udp_exit,omitempty"`
 	IPv6    proxyIPv6Result `json:"ipv6,omitempty"`
+	// ScanUDPAt and ScanIPv6At are the capability scan stages this identity
+	// finished, so a scan resumed after a restart measures only the rest.
+	ScanUDPAt  time.Time `json:"scan_udp_at,omitempty"`
+	ScanIPv6At time.Time `json:"scan_ipv6_at,omitempty"`
 	// restored marks an entry this store read from the file and no measurement
 	// of this process has replaced since. It is unexported, so encoding the
 	// entry writes the same bytes as before and the file format is unchanged.
@@ -80,6 +84,12 @@ func (self *proxyUDPCheckStore) enablePersistence(path string, now time.Time) {
 		if !entry.IPv6.valid(now) {
 			entry.IPv6 = proxyIPv6Result{}
 		}
+		if entry.ScanUDPAt.After(now) {
+			entry.ScanUDPAt = time.Time{}
+		}
+		if entry.ScanIPv6At.After(now) {
+			entry.ScanIPv6At = time.Time{}
+		}
 		key, err := hex.DecodeString(entry.Key)
 		if err != nil || len(key) != sha256.Size || entry.Status < proxyUDPUnknown || entry.Status > proxyUDPExitMismatch || entry.At.IsZero() || entry.At.After(now) || (now.Sub(entry.At) >= proxyUDPTTL(entry.Status) && !entry.IPv6.retain(now)) || (entry.TCPExit != "" && net.ParseIP(entry.TCPExit) == nil) || (entry.UDPExit != "" && net.ParseIP(entry.UDPExit) == nil) {
 			continue
@@ -107,7 +117,7 @@ func (self *proxyUDPCheckStore) cachedEntryLocked(key string) *proxyUDPCheckEntr
 		if saved.Status == proxyUDPOK || saved.Status == proxyUDPExitMismatch {
 			recordedExit = saved.TCPExit
 		}
-		entry := &proxyUDPCheckEntry{ipv6: saved.IPv6, ipv6Restored: saved.restored && !saved.IPv6.At.IsZero(), at: saved.At, tcpExit: saved.TCPExit, result: proxyUDPResult{Status: saved.Status, TCPExit: recordedExit, UDPExit: saved.UDPExit}}
+		entry := &proxyUDPCheckEntry{ipv6: saved.IPv6, ipv6Restored: saved.restored && !saved.IPv6.At.IsZero(), at: saved.At, tcpExit: saved.TCPExit, result: proxyUDPResult{Status: saved.Status, TCPExit: recordedExit, UDPExit: saved.UDPExit}, scanUDPAt: saved.ScanUDPAt, scanIPv6At: saved.ScanIPv6At}
 		self.entries[key] = entry
 		return entry
 	}
@@ -147,7 +157,7 @@ func (self *proxyUDPCheckStore) persistLocked(key string, entry *proxyUDPCheckEn
 		udpExit = ""
 	}
 	hash := udpPersistKey(key)
-	self.persisted[hash] = udpPersistEntry{Key: hash, Status: entry.result.Status, At: entry.at, TCPExit: tcpExit, UDPExit: udpExit, IPv6: entry.ipv6, restored: entry.ipv6Restored}
+	self.persisted[hash] = udpPersistEntry{Key: hash, Status: entry.result.Status, At: entry.at, TCPExit: tcpExit, UDPExit: udpExit, IPv6: entry.ipv6, ScanUDPAt: entry.scanUDPAt, ScanIPv6At: entry.scanIPv6At, restored: entry.ipv6Restored}
 	self.markPersistenceDirtyLocked(now)
 	return nil
 }
@@ -199,8 +209,8 @@ func (self *proxyUDPCheckStore) markScanComplete() {
 	self.markPersistenceDirtyLocked(time.Now())
 }
 
-// scanEntryFor copies the fields the scan selects candidates by while the store
-// lock is held, so the scan never reads a live entry.
+// scanEntryFor copies the stage stamps the scan selects candidates by while the
+// store lock is held, so the scan never reads a live entry.
 func (self *proxyUDPCheckStore) scanEntryFor(key string) (scanEntryState, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -208,7 +218,7 @@ func (self *proxyUDPCheckStore) scanEntryFor(key string) (scanEntryState, bool) 
 	if entry == nil {
 		return scanEntryState{}, false
 	}
-	return scanEntryState{completedAt: entry.completedAt}, true
+	return scanEntryState{udpAt: entry.scanUDPAt, ipv6At: entry.scanIPv6At}, true
 }
 
 // recordDirect stores the native identity's display-only result under a

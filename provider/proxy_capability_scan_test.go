@@ -144,25 +144,32 @@ func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
 	lookup := func(key string) (scanEntryState, bool) {
 		switch key {
 		case settings[0].Key():
-			return scanEntryState{completedAt: start.Add(time.Minute)}, true
+			return scanEntryState{udpAt: start.Add(time.Minute), ipv6At: start.Add(time.Minute)}, true
 		case settings[1].Key():
-			return scanEntryState{completedAt: start.Add(-time.Minute)}, true
+			return scanEntryState{udpAt: start.Add(-time.Minute), ipv6At: start.Add(-time.Minute)}, true
 		case settings[2].Key():
-			// Flow reply moved at inside the generation without completing a check.
-			return scanEntryState{}, true
+			// Flow reply moved at inside the generation, and the UDP stage finished
+			// there, but the IPv6 stage did not.
+			return scanEntryState{udpAt: start.Add(time.Minute)}, true
 		default:
 			return scanEntryState{}, false
 		}
 	}
-	got := scanCandidates(now, start, settings, lookup)
+	got := scanCandidates(now, start, proxyScanStages{UDP: true, IPv6: true}, settings, lookup)
 	if len(got) != 2 || got[0].key != settings[1].Key() || got[1].key != settings[2].Key() {
 		t.Fatalf("candidates=%v, want %s and %s", got, settings[1].Key(), settings[2].Key())
+	}
+	if !got[0].stages.UDP || !got[0].stages.IPv6 {
+		t.Fatalf("unfinished identity stages=%+v, want both", got[0].stages)
+	}
+	if got[1].stages.UDP || !got[1].stages.IPv6 {
+		t.Fatalf("resumed identity stages=%+v, want ipv6 only", got[1].stages)
 	}
 }
 
 func TestScanCheckGetsDispatchTime(t *testing.T) {
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.9:1080"}}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
+	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
 	// A scan start hours in the past stands for a candidate that waited a long
 	// time for a worker.
 	scanStart := time.Now().Add(-2 * time.Hour)
@@ -215,10 +222,89 @@ func TestScanCandidatesReadCompletionUnderTheStoreLock(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 2000; i++ {
-		scanCandidates(time.Now(), time.Time{}, online, store.scanEntryFor)
+		scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, online, store.scanEntryFor)
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// The IPv6 stage runs after the UDP result is published. A scan deadline that
+// cuts it short leaves that stage unfinished, so the next invocation measures
+// the IPv6 stage instead of skipping the identity as already measured.
+func TestScanResumesTheStageTheDeadlineCut(t *testing.T) {
+	prevState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = prevState })
+
+	now := time.Now().Round(0)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.77:1080"}
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.77", UDPExit: "198.51.100.77"}
+	})
+	ctx, cancel := context.WithCancel(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{UDP: true, IPv6: true}))))
+	defer cancel()
+	store.ipv6Probe = func(context.Context, *connect.ProxySettings, proxyIPv6Result, time.Time, proxyIPv6Dials) (proxyIPv6Result, bool) {
+		// the scan deadline expires while the stage measures
+		cancel()
+		return proxyIPv6Result{}, false
+	}
+	store.Check(ctx, settings, now)
+
+	store.mu.Lock()
+	entry := store.entries[settings.Key()]
+	udpAt, ipv6At := entry.scanUDPAt, entry.scanIPv6At
+	store.mu.Unlock()
+	if udpAt.IsZero() {
+		t.Fatal("the finished udp stage was not recorded")
+	}
+	if !ipv6At.IsZero() {
+		t.Fatal("an interrupted ipv6 stage was recorded as finished")
+	}
+
+	got := scanCandidates(now, now, proxyScanStages{UDP: true, IPv6: true}, []*connect.ProxySettings{settings}, store.scanEntryFor)
+	if len(got) != 1 || got[0].stages.UDP || !got[0].stages.IPv6 {
+		t.Fatalf("resumed candidates=%+v, want the ipv6 stage only", got)
+	}
+}
+
+// A scan interrupted by a restart resumes the stage it did not finish, so the
+// finished stage is not measured again.
+func TestScanStageStampsSurviveARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy_udp_state.json")
+	now := time.Now().Round(0)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.78:1080"}
+	store := newProxyUDPCheckStore(nil)
+	store.enablePersistence(path, now)
+	store.mu.Lock()
+	entry := &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.78", UDPExit: "198.51.100.78"}, at: now, completedAt: now, scanUDPAt: now}
+	store.entries[settings.Key()] = entry
+	err := store.persistLocked(settings.Key(), entry, now)
+	store.mu.Unlock()
+	if err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	if !store.flushPersistWithin(3 * time.Second) {
+		t.Fatal("stage stamp was not written")
+	}
+
+	reopened := newProxyUDPCheckStore(nil)
+	reopened.enablePersistence(path, now)
+	state, ok := reopened.scanEntryFor(settings.Key())
+	if !ok || !state.udpAt.Equal(now) || !state.ipv6At.IsZero() {
+		t.Fatalf("restored stamps=%+v ok=%v, want the udp stage only", state, ok)
+	}
+	got := scanCandidates(now, now, proxyScanStages{UDP: true, IPv6: true}, []*connect.ProxySettings{settings}, reopened.scanEntryFor)
+	if len(got) != 1 || got[0].stages.UDP || !got[0].stages.IPv6 {
+		t.Fatalf("resumed candidates=%+v, want the ipv6 stage only", got)
+	}
+	// the completion time the dual stack gate reads stays out of the restored
+	// entry, so a restart never counts the record as this process's measurement
+	reopened.mu.Lock()
+	restored := reopened.cachedEntryLocked(settings.Key())
+	reopened.mu.Unlock()
+	if !restored.completedAt.IsZero() {
+		t.Fatalf("restore invented completedAt=%v", restored.completedAt)
+	}
 }
 
 func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
@@ -227,7 +313,7 @@ func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 		{Network: "tcp", Address: "198.51.100.2:1080"},
 		{Network: "tcp", Address: "198.51.100.3:1080"},
 	}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
+	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -292,7 +378,7 @@ func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 
 func TestScanPressurePauseDispatchesNothing(t *testing.T) {
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
+	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
 	calls := 0
 	cfg := proxyScanConfig{
 		Workers:    1,
@@ -689,7 +775,7 @@ func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	for i := range settings {
 		settings[i] = &connect.ProxySettings{Network: "tcp", Address: fmt.Sprintf("198.51.100.%d:1080", i+1)}
 	}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
+	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
 	var calls atomic.Int32
 	cfg := proxyScanConfig{
 		Workers:     1,

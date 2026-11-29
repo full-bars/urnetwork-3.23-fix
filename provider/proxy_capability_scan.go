@@ -39,6 +39,28 @@ func forceCheckFromContext(ctx context.Context) bool {
 	return force
 }
 
+// proxyScanStages names the halves of the scan an invocation runs. Each switch
+// from the control socket gates its own half, and a resumed generation carries
+// only the stages an identity is still missing.
+type proxyScanStages struct {
+	UDP  bool
+	IPv6 bool
+}
+
+type proxyScanStagesKey struct{}
+
+func withScanStages(ctx context.Context, stages proxyScanStages) context.Context {
+	return context.WithValue(ctx, proxyScanStagesKey{}, stages)
+}
+
+// scanStagesFromContext reports the stages of the scan that runs this check. The
+// bool is false for a check the background sweep or a flow starts, which runs
+// the stages its own paths decide.
+func scanStagesFromContext(ctx context.Context) (proxyScanStages, bool) {
+	stages, ok := ctx.Value(proxyScanStagesKey{}).(proxyScanStages)
+	return stages, ok
+}
+
 // slotsForCheck returns the scan's own pool when the check came from a scan.
 // The global pool stays in charge of every other check.
 func (self *proxyUDPCheckStore) slotsForCheck(ctx context.Context) chan struct{} {
@@ -69,6 +91,8 @@ type SnapshotProxyScan struct {
 type proxyScanCandidate struct {
 	udpProbeCandidate
 	settings *connect.ProxySettings
+	// stages is what this identity still needs in this generation.
+	stages proxyScanStages
 }
 
 type proxyScanConfig struct {
@@ -87,13 +111,15 @@ type proxyScanConfig struct {
 // store copies it under its lock, so the scan never reads a field while a
 // check publishes a new value into the same entry.
 type scanEntryState struct {
-	completedAt time.Time
+	udpAt  time.Time
+	ipv6At time.Time
 }
 
-// scanCandidates selects identities that have no completed check newer than
-// the scan generation marker. Flow replies update at without completing a
-// check, so only completedAt counts as measured in this generation.
-func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySettings, lookup func(string) (scanEntryState, bool)) []proxyScanCandidate {
+// scanCandidates selects the identities that still need a stage, and which
+// stages each one needs. A stage that finished in this generation is dropped, so
+// a resumed scan measures only what the last invocation did not finish. Flow
+// replies update at without finishing a stage, so only the stage stamps count.
+func scanCandidates(now time.Time, start time.Time, stages proxyScanStages, online []*connect.ProxySettings, lookup func(string) (scanEntryState, bool)) []proxyScanCandidate {
 	seen := make(map[string]bool, len(online))
 	out := make([]proxyScanCandidate, 0, len(online))
 	for _, settings := range online {
@@ -105,10 +131,19 @@ func scanCandidates(now time.Time, start time.Time, online []*connect.ProxySetti
 			continue
 		}
 		seen[key] = true
-		if state, ok := lookup(key); ok && !state.completedAt.IsZero() && !state.completedAt.Before(start) {
+		needed := stages
+		if state, ok := lookup(key); ok {
+			if !state.udpAt.IsZero() && !state.udpAt.Before(start) {
+				needed.UDP = false
+			}
+			if !state.ipv6At.IsZero() && !state.ipv6At.Before(start) {
+				needed.IPv6 = false
+			}
+		}
+		if !needed.UDP && !needed.IPv6 {
 			continue
 		}
-		out = append(out, proxyScanCandidate{udpProbeCandidate: udpProbeCandidate{key: key, online: true}, settings: settings})
+		out = append(out, proxyScanCandidate{udpProbeCandidate: udpProbeCandidate{key: key, online: true}, settings: settings, stages: needed})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].key < out[j].key })
 	return out
@@ -229,7 +264,7 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 				// start would grant the cached TCP exit extra reuse and backdate
 				// the result.
 				started := time.Now()
-				check(scanCtx, candidate.settings, started)
+				check(withScanStages(scanCtx, candidate.stages), candidate.settings, started)
 				if scanCtx.Err() != nil {
 					return
 				}
@@ -467,7 +502,8 @@ func startProxyScan(parent context.Context) (bool, string) {
 	if !runner.claim() {
 		return false, "running"
 	}
-	if !udpProbeEnabled(globalControlState) && !proxyIPv6ProbeEnabled(globalControlState) {
+	stages := proxyScanStages{UDP: udpProbeEnabled(globalControlState), IPv6: proxyIPv6ProbeEnabled(globalControlState)}
+	if !stages.UDP && !stages.IPv6 {
 		runner.finish(SnapshotProxyScan{Reason: "disabled"})
 		return false, "disabled"
 	}
@@ -481,7 +517,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 		runner.finish(SnapshotProxyScan{Started: start, Reason: "error"})
 		return false, err.Error()
 	}
-	candidates := scanCandidates(now, start, settings, globalProxyUDPCheck.scanEntryFor)
+	candidates := scanCandidates(now, start, stages, settings, globalProxyUDPCheck.scanEntryFor)
 
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
@@ -495,7 +531,7 @@ func startProxyScan(parent context.Context) (bool, string) {
 	go func() {
 		defer cancel()
 		slots := make(chan struct{}, proxyScanWorkers)
-		scanCtx := withForceCheck(withIPv6Sweep(withScanSlots(ctx, slots)))
+		scanCtx := withScanStages(withForceCheck(withIPv6Sweep(withScanSlots(ctx, slots))), stages)
 		cfg := proxyScanConfig{
 			Workers:    proxyScanWorkers,
 			Pressure:   currentPressure,
