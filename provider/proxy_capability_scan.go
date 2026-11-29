@@ -217,8 +217,12 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 				if scanCtx.Err() != nil {
 					return
 				}
+				// The check stamps its result with the time it receives, and a
+				// candidate can wait a long time for a worker. Passing the scan
+				// start would grant the cached TCP exit extra reuse and backdate
+				// the result.
 				started := time.Now()
-				check(scanCtx, candidate.settings, now)
+				check(scanCtx, candidate.settings, started)
 				if scanCtx.Err() != nil {
 					return
 				}

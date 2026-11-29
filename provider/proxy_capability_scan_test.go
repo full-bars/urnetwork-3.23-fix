@@ -157,6 +157,31 @@ func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
 	}
 }
 
+func TestScanCheckGetsDispatchTime(t *testing.T) {
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.9:1080"}}
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	// A scan start hours in the past stands for a candidate that waited a long
+	// time for a worker.
+	scanStart := time.Now().Add(-2 * time.Hour)
+	before := time.Now()
+	var got time.Time
+	cfg := proxyScanConfig{
+		Workers:     1,
+		InitialWall: time.Minute,
+		Check: func(_ context.Context, _ *connect.ProxySettings, now time.Time) proxyUDPResult {
+			got = now
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+	}
+	status := runProxyScanWith(context.Background(), candidates, scanStart, cfg)
+	if status.Checked != 1 {
+		t.Fatalf("status=%+v, want one checked candidate", status)
+	}
+	if !got.After(scanStart) || got.Before(before) {
+		t.Fatalf("check ran with %v, want the dispatch time (scan started at %v)", got, scanStart)
+	}
+}
+
 func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 	settings := []*connect.ProxySettings{
 		{Network: "tcp", Address: "198.51.100.1:1080"},
