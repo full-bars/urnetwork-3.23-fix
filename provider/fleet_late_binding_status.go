@@ -8,12 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
 
+	"github.com/urfoundation/sn/crv4"
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/stabi"
 )
@@ -31,6 +33,19 @@ func fleetBindingCountsFrom(manifest *protocol.FleetManifest, validFromEpoch uin
 		return fmt.Sprintf("fleet binding landed in block %d, inside the epoch %d late-binding window (blocks %d to %d): only if the client has no other binding in force for epoch %d, it counts from epoch %d at that block and then for its signed epochs [%d,%d]", landedBlock, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, fleetEpoch8LateBindingEpoch, first, validFromEpoch, validToEpoch)
 	}
 	return fmt.Sprintf("fleet binding counts from epoch %d, its signed first epoch (it landed in block %d)", first, landedBlock)
+}
+
+// fleetStatusReport writes the status lines. A binding that is not the
+// manifest's is refused before its landing block is read, so the command never
+// waits for a lookup whose answer it would discard.
+func fleetStatusReport(ctx context.Context, stdout io.Writer, authority *fleetMainnetRuntimeAuthority, manifest *protocol.FleetManifest, endpoint, rpc string, clientID [16]byte, record stabi.STCoordinatorBindingRecord, native *crv4.FinalizedCommitment) error {
+	want, _ := manifest.CommitmentHash()
+	fmt.Fprintf(stdout, "fleet status\n  manifest_commitment: 0x%x\n  native_commitment: 0x%x (block %d, finalized %d via %s)\n  coordinator: %s via %s\n  client: 0x%x generation=%d epochs=[%d,%d] cleaned=%d uid=%d\n", want, native.Hash, native.CommitmentBlock, native.FinalizedAt, endpoint, common.Address(manifest.Coordinator), rpc, clientID, record.Generation, record.ValidFromEpoch, record.ValidToEpoch, record.CleanedAtEpoch, record.Uid)
+	if native.Hash != want || record.CommitmentHash != want || record.Hotkey != manifest.Hotkey || record.FleetId != manifest.FleetID {
+		return errors.New("fleet status does not match the canonical manifest")
+	}
+	fmt.Fprintln(stdout, "  "+fleetStatusCountsFrom(ctx, authority, manifest, rpc, clientID, record))
+	return nil
 }
 
 // fleetStatusCountsFrom is `fleet status`'s counts_from_epoch line. Only a
