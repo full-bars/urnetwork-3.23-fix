@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,82 @@ func TestSnapshotDirectionsBlock(t *testing.T) {
 		d.TotalRx.NowBps != 400 || d.TotalRx.Avg1mBps != 400 ||
 		d.TotalTx.NowBps != 300 || d.TotalTx.Avg1mBps != 250 {
 		t.Fatalf("rates = %+v", d)
+	}
+}
+
+// One block comes from one sampler generation: every lane it carries is read
+// under a single lock acquisition, so a sample() landing between two lane reads
+// cannot report one row from one tick and another row from the next. Every lane
+// advances by the same amount per tick, so a block built across two ticks shows
+// lanes holding different newest values.
+func TestDirectionSamplerBlockReadsOneGeneration(t *testing.T) {
+	s := newDirectionSampler()
+	t0 := time.Unix(1_800_000_000, 0)
+	s.sample(map[string]directionLanes{"p": {}}, t0)
+
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		// The counters grow by i at tick i, so each tick writes the value i to
+		// every base and IPv4 lane. The IPv6 lanes stay zero.
+		var sum uint64
+		for i := 1; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			sum += uint64(i)
+			s.sample(map[string]directionLanes{"p": {billableRx: sum, billableTx: sum, totalRx: sum, totalTx: sum}},
+				t0.Add(time.Duration(i)*time.Second))
+		}
+	}()
+	defer func() {
+		close(stop)
+		writer.Wait()
+	}()
+
+	for blocks := 0; blocks < 4000; blocks++ {
+		b := s.block()
+		base := []struct {
+			name string
+			d    SnapshotTrafficDirection
+		}{
+			{"billable rx", b.BillableRx},
+			{"billable tx", b.BillableTx},
+			{"total rx", b.TotalRx},
+			{"total tx", b.TotalTx},
+		}
+		want := base[0].d.NowBps
+		for _, l := range base {
+			if l.d.NowBps != want {
+				t.Fatalf("block %d mixes two sampler generations: the %s lane holds %d, the billable rx lane %d",
+					blocks, l.name, l.d.NowBps, want)
+			}
+		}
+
+		f := s.familyBlock()
+		families := []struct {
+			name string
+			s    SnapshotFamilySplit
+		}{
+			{"billable rx", f.BillableRx},
+			{"billable tx", f.BillableTx},
+			{"total rx", f.TotalRx},
+			{"total tx", f.TotalTx},
+		}
+		wantV4 := families[0].s.V4.NowBps
+		for _, l := range families {
+			if l.s.V4.NowBps != wantV4 {
+				t.Fatalf("block %d mixes two sampler generations: the %s v4 lane holds %d, the billable rx v4 lane %d",
+					blocks, l.name, l.s.V4.NowBps, wantV4)
+			}
+			if l.s.V6.NowBps != 0 {
+				t.Fatalf("block %d: the %s v6 lane holds %d, want 0", blocks, l.name, l.s.V6.NowBps)
+			}
+		}
 	}
 }
 

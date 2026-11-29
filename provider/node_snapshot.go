@@ -668,6 +668,13 @@ func (s *directionSampler) sample(cur map[string]directionLanes, now time.Time) 
 func (s *directionSampler) history(lane int) []int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.historyLocked(lane)
+}
+
+// historyLocked is history for a caller that already holds the sampler lock:
+// sync.Mutex is not reentrant, so a read of several lanes under one acquisition
+// uses this variant.
+func (s *directionSampler) historyLocked(lane int) []int64 {
 	out := make([]int64, s.count)
 	start := (s.next - s.count + snapshotRingSize) % snapshotRingSize
 	for i := 0; i < s.count; i++ {
@@ -699,14 +706,18 @@ func (s *directionSampler) direction(lane int, h []int64) SnapshotTrafficDirecti
 	}
 }
 
-// block builds the whole per-direction block from the current samples. It is
-// read under the caller's sample lock, same as the rate block.
+// block builds the whole per-direction block from one sampler generation. Every
+// lane is read under a single lock acquisition: reading them one at a time let a
+// sample() run between two lanes, so the block could report one row from one
+// tick and another row from the next.
 func (s *directionSampler) block() SnapshotTrafficDirections {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return SnapshotTrafficDirections{
-		BillableRx: s.direction(dirBillableRx, s.history(dirBillableRx)),
-		BillableTx: s.direction(dirBillableTx, s.history(dirBillableTx)),
-		TotalRx:    s.direction(dirTotalRx, s.history(dirTotalRx)),
-		TotalTx:    s.direction(dirTotalTx, s.history(dirTotalTx)),
+		BillableRx: s.direction(dirBillableRx, s.historyLocked(dirBillableRx)),
+		BillableTx: s.direction(dirBillableTx, s.historyLocked(dirBillableTx)),
+		TotalRx:    s.direction(dirTotalRx, s.historyLocked(dirTotalRx)),
+		TotalTx:    s.direction(dirTotalTx, s.historyLocked(dirTotalTx)),
 	}
 }
 
@@ -723,19 +734,29 @@ func (s *directionSampler) packetRate(lane int) SnapshotPacketRate {
 // counter catching up cannot steal another proxy's traffic and a per-proxy
 // deficit never survives that proxy leaving.
 func (s *directionSampler) familySplit(v4Lane, v6Lane int) SnapshotFamilySplit {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.familySplitLocked(v4Lane, v6Lane)
+}
+
+// familySplitLocked is familySplit for a caller that already holds the lock.
+func (s *directionSampler) familySplitLocked(v4Lane, v6Lane int) SnapshotFamilySplit {
 	return SnapshotFamilySplit{
-		V4: s.direction(v4Lane, s.history(v4Lane)),
-		V6: s.direction(v6Lane, s.history(v6Lane)),
+		V4: s.direction(v4Lane, s.historyLocked(v4Lane)),
+		V6: s.direction(v6Lane, s.historyLocked(v6Lane)),
 	}
 }
 
-// familyBlock builds the IP family split of the four directional quantities.
+// familyBlock builds the IP family split of the four directional quantities
+// from one sampler generation, for the same reason block does.
 func (s *directionSampler) familyBlock() SnapshotTrafficFamilies {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return SnapshotTrafficFamilies{
-		BillableRx: s.familySplit(dirBillableRxV4, dirBillableRxV6),
-		BillableTx: s.familySplit(dirBillableTxV4, dirBillableTxV6),
-		TotalRx:    s.familySplit(dirTotalRxV4, dirTotalRxV6),
-		TotalTx:    s.familySplit(dirTotalTxV4, dirTotalTxV6),
+		BillableRx: s.familySplitLocked(dirBillableRxV4, dirBillableRxV6),
+		BillableTx: s.familySplitLocked(dirBillableTxV4, dirBillableTxV6),
+		TotalRx:    s.familySplitLocked(dirTotalRxV4, dirTotalRxV6),
+		TotalTx:    s.familySplitLocked(dirTotalTxV4, dirTotalTxV6),
 	}
 }
 
