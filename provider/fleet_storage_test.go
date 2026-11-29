@@ -37,6 +37,13 @@ type fleetStorageFixture struct {
 
 func newFleetStorageFixture(t *testing.T) *fleetStorageFixture {
 	t.Helper()
+	return newFleetStorageFixtureNamed(t, "state")
+}
+
+// A fixture whose state directory carries name, so a test can put a space in
+// the paths every hint prints.
+func newFleetStorageFixtureNamed(t *testing.T, name string) *fleetStorageFixture {
+	t.Helper()
 	parent := t.TempDir()
 	if err := os.Chmod(parent, 0700); err != nil {
 		t.Fatal(err)
@@ -50,7 +57,7 @@ func newFleetStorageFixture(t *testing.T) *fleetStorageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fleetStorageFixtureOn(t, physical.Host, config.Volumes[0], filepath.Join(parent, "state"))
+	return fleetStorageFixtureOn(t, physical.Host, config.Volumes[0], filepath.Join(parent, name))
 }
 
 // fleetStorageSyntheticVolume builds a volume and host pair on a synthetic mount
@@ -295,7 +302,7 @@ func TestFleetStorageDeclarationOpensTheActualJournals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(hint, "provider fleet storage plan --request="+request.Path+" --request-sha256="+request.Sha256) {
+	if !strings.Contains(hint, "provider fleet storage plan --request="+fleetShellQuote(request.Path)+" --request-sha256="+request.Sha256) {
 		t.Fatalf("request does not give the next command:\n%s", hint)
 	}
 	f.requireNothingEnrolled(t)
@@ -303,7 +310,7 @@ func TestFleetStorageDeclarationOpensTheActualJournals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(hint, "provider fleet storage apply --plan="+plan.Path+" --plan-sha256="+plan.Sha256) {
+	if !strings.Contains(hint, "provider fleet storage apply --plan="+fleetShellQuote(plan.Path)+" --plan-sha256="+plan.Sha256) {
 		t.Fatalf("plan does not give the next command:\n%s", hint)
 	}
 	f.requireNothingEnrolled(t)
@@ -314,7 +321,7 @@ func TestFleetStorageDeclarationOpensTheActualJournals(t *testing.T) {
 	if result.Schema != fleetStorageResultSchema || result.Plan != plan || !reflect.DeepEqual(result.Roots, []string{f.recoveryRoot(), f.nativeRoot()}) {
 		t.Fatalf("result: %+v", result)
 	}
-	for _, want := range []string{"--durable-volumes=" + result.Declaration.Path, "--durable-volumes-sha256=" + result.Declaration.Sha256, "URNETWORK_STATE_DIR=" + f.state} {
+	for _, want := range []string{"--durable-volumes=" + fleetShellQuote(result.Declaration.Path), "--durable-volumes-sha256=" + result.Declaration.Sha256, "URNETWORK_STATE_DIR=" + fleetShellQuote(f.state)} {
 		if !strings.Contains(hint, want) {
 			t.Fatalf("apply does not say %q:\n%s", want, hint)
 		}
@@ -363,6 +370,46 @@ func TestFleetStorageDeclarationOpensTheActualJournals(t *testing.T) {
 	}
 	if err := store.close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A state directory with a space in its name keeps every printed command
+// usable: the hints quote the paths they carry, and the quoted form is the one
+// the next step is given.
+func TestFleetStorageHintsQuotePathsWithSpaces(t *testing.T) {
+	f := newFleetStorageFixtureNamed(t, "fleet state")
+	state := f.state
+	if fleetShellQuote(state) == state {
+		t.Fatalf("the fixture path %s does not exercise quoting", state)
+	}
+	request, hint, err := f.run(t, f.requestArgs()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(hint, "provider fleet storage plan --request="+fleetShellQuote(request.Path)+" --request-sha256="+request.Sha256) {
+		t.Fatalf("request does not give the quoted next command:\n%s", hint)
+	}
+	if strings.Contains(hint, "--request="+request.Path) {
+		t.Fatalf("request gives the path unquoted, so the command would split:\n%s", hint)
+	}
+	plan, hint, err := f.tryPlan(t, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(hint, "provider fleet storage apply --plan="+fleetShellQuote(plan.Path)+" --plan-sha256="+plan.Sha256) {
+		t.Fatalf("plan does not give the quoted next command:\n%s", hint)
+	}
+	if strings.Contains(hint, "--plan="+plan.Path) {
+		t.Fatalf("plan gives the path unquoted, so the command would split:\n%s", hint)
+	}
+	result, hint, err := f.tryApply(t, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--durable-volumes=" + fleetShellQuote(result.Declaration.Path), "--durable-volumes-sha256=" + result.Declaration.Sha256, "URNETWORK_STATE_DIR=" + fleetShellQuote(state)} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("apply does not say %q:\n%s", want, hint)
+		}
 	}
 }
 
