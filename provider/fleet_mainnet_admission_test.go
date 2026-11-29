@@ -26,7 +26,7 @@ func TestFleetMainnetCommandsRequireAuthorityBeforeSideEffects(t *testing.T) {
 		{name: "bind", run: fleetBind}, {name: "status", run: fleetStatus}, {name: "revoke", run: fleetRevoke},
 	} {
 		err := command.run(t.Context(), docopt.Opts{}, manifest)
-		if err == nil || !strings.Contains(err.Error(), "mainnet runtime authority") {
+		if err == nil || !strings.Contains(err.Error(), "no reviewed fleet runtime authority document is published for the chain's current runtime") || !strings.Contains(err.Error(), fleetMainnetRuntimeAuthoritySource) {
 			t.Errorf("%s reached another operation before refusing missing mainnet runtime authority: %v", command.name, err)
 		}
 	}
