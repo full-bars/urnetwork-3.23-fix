@@ -47,6 +47,49 @@ func startScanTestSocket(t *testing.T, handler func(net.Conn, controlRequest)) s
 	return dir
 }
 
+// The reply to a scan started from the menu belongs to that menu session. A
+// menu opened after it must not show the old reply beside another row.
+func TestProxyScanReplyStaysOutOfANewerMenu(t *testing.T) {
+	m := topHeatGridModel(t, tui.DefaultTheme(), 3)
+	m.providers = []Provider{{User: "u", Network: "tornado", StateDir: t.TempDir(), Running: true}}
+
+	m.openMenu()
+	m.menuSel = int(topMenuScan)
+	m.triggerProxyScan()
+	gen, _, menu, ok := m.wantProxyScan()
+	if !ok {
+		t.Fatal("triggerProxyScan left no pending request")
+	}
+
+	// the reply arrives while the menu it was asked from is still open
+	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
+	if m.menuNote != "proxy scan started" {
+		t.Fatalf("menuNote=%q, want %q", m.menuNote, "proxy scan started")
+	}
+
+	// the operator closed the menu, reopened it and stood on another row
+	m.menu = false
+	m.openMenu()
+	m.menuSel = int(topMenuTheme)
+	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
+	if m.menuNote != "" {
+		t.Fatalf("a reply from an older menu session wrote menuNote=%q", m.menuNote)
+	}
+	// the reply is still reported, just not as this menu's note
+	if len(m.events) == 0 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan started") {
+		t.Fatalf("events=%+v, want the reply recorded", m.events)
+	}
+
+	// the same session on another row keeps the note off that row too
+	m.menuSel = int(topMenuScan)
+	m.menuNote = ""
+	menu.sel = int(topMenuTheme)
+	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
+	if m.menuNote != "" {
+		t.Fatalf("a reply from another row wrote menuNote=%q", m.menuNote)
+	}
+}
+
 func TestTopScanKeySendsCommand(t *testing.T) {
 	gotCh := make(chan controlRequest, 1)
 	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {

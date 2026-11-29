@@ -61,7 +61,7 @@ type topResult struct {
 	proxyCells    []proxyCell
 	isProxyScan   bool
 	scanResp      controlResponse
-	scanFromMenu  bool
+	scanMenu      topScanMenu
 	isOverview    bool
 	provider      int
 }
@@ -248,9 +248,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}()
 	}
 
-	dispatchProxyScan := func(gen int, sockPath string, fromMenu bool) {
+	dispatchProxyScan := func(gen int, sockPath string, menu topScanMenu) {
 		go func() {
-			res := topResult{gen: gen, isProxyScan: true, scanFromMenu: fromMenu}
+			res := topResult{gen: gen, isProxyScan: true, scanMenu: menu}
 			defer func() {
 				if r := recover(); r != nil {
 					res.err = fmt.Errorf("proxy scan panicked: %v", r)
@@ -319,8 +319,8 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				}
 			}
 		}
-		if gen, sockPath, fromMenu, ok := m.wantProxyScan(); ok {
-			dispatchProxyScan(gen, sockPath, fromMenu)
+		if gen, sockPath, menu, ok := m.wantProxyScan(); ok {
+			dispatchProxyScan(gen, sockPath, menu)
 		}
 		if gen, p, ok := m.wantFetch(m.now()); ok {
 			fetch(gen, p)
@@ -422,7 +422,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				proxyBusy = false
 				m.applyProxyCells(r.gen, r.proxyCells, r.err)
 			case r.isProxyScan:
-				m.applyProxyScan(r.gen, r.scanResp, r.err, r.scanFromMenu)
+				m.applyProxyScan(r.gen, r.scanResp, r.err, r.scanMenu)
 			case r.isExtender:
 				m.applyExtender(r.gen, r.extender)
 			case r.isOverview:
