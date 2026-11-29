@@ -77,6 +77,7 @@ type proxyCellDetail struct {
 	TCPExit  string `json:"tcp_exit,omitempty"`
 	UDPExit  string `json:"udp_exit,omitempty"`
 	IPv6     string `json:"ipv6,omitempty"`
+	IPv6UDP  string `json:"ipv6_udp,omitempty"`
 	IPv6Exit string `json:"ipv6_exit,omitempty"`
 }
 
@@ -171,7 +172,7 @@ func (c *proxyCellStore) Detail(now time.Time) []proxyCellDetail {
 			// two reads cannot mix its verdict with another check's exits
 			udp := globalProxyUDPCheck.detailFor(p.Key, now)
 			detail.UDP, detail.TCPExit, detail.UDPExit = udp.Status, udp.TCPExit, udp.UDPExit
-			detail.IPv6, detail.IPv6Exit = udp.IPv6, udp.IPv6Exit
+			detail.IPv6, detail.IPv6UDP, detail.IPv6Exit = udp.IPv6, udp.IPv6UDP, udp.IPv6Exit
 		}
 		if p.HasBandwidth {
 			detail.LifetimeBillable = &proxyCellTraffic{Rx: p.BillableRx, Tx: p.BillableTx}

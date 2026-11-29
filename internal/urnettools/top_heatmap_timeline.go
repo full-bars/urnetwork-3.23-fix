@@ -13,6 +13,7 @@ type proxyTimelineCell struct {
 	state  uint8
 	bucket uint8
 	udp    proxyUDPClass
+	ipv6   proxyIPv6Class
 }
 
 type proxyTimelineSample struct {
@@ -39,7 +40,7 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 		for g := 0; g < groups; g++ {
 			start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 			total := 0
-			hasUp := false
+			hasUp, hasV6 := false, false
 			for _, c := range cells[start:end] {
 				total += int(c.bucket)
 				if c.state == connect.ProxyCellUp {
@@ -47,6 +48,10 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 					if !hasUp || u > s.cells[g].udp {
 						s.cells[g].udp, hasUp = u, true
 					}
+				}
+				v6 := m.proxyIPv6ClassFor(c)
+				if !hasV6 || v6 > s.cells[g].ipv6 {
+					s.cells[g].ipv6, hasV6 = v6, true
 				}
 				if proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
 					s.cells[g].state = c.state
@@ -77,10 +82,22 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 				glyph = []rune{'.', ':', '+', '#'}[min(3, int(c.bucket)/2)]
 			}
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
-				glyph = proxyCellASCII(c.state)
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(c.ipv6)
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
 			}
-			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: m.proxyCellStyleWithUDP(c.state, c.bucket, c.udp)})
+			style := m.proxyCellStyleWithUDP(c.state, c.bucket, c.udp)
+			if m.proxyHeatmapIPv6 {
+				style = m.proxyIPv6Style(c.ipv6)
+			}
+			b.Set(labelW+x, g, tui.Cell{Rune: glyph, Style: style})
 		}
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h)
+		return
 	}
 	b.Put("Timeline", 0, h, m.theme.Dim)
 }

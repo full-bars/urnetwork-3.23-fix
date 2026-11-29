@@ -65,7 +65,11 @@ func (m *topModel) drawProxySonar(b *tui.Buffer) {
 			glyph = '·'
 		}
 		if m.theme.ASCII || m.theme.Name == "mono" || m.theme.Name == "colorblind" {
-			glyph = proxyCellASCII(c.state)
+			if m.proxyHeatmapIPv6 {
+				glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
+			} else {
+				glyph = proxyCellASCII(c.state)
+			}
 		}
 		put(x, y, glyph, m.proxyCellStyleFor(c, c.bucket))
 	}
@@ -73,6 +77,10 @@ func (m *topModel) drawProxySonar(b *tui.Buffer) {
 		x := int(math.Round(cx + math.Cos(phase)*rx*r))
 		y := int(math.Round(cy + math.Sin(phase)*ry*r))
 		put(x, y, ring, m.theme.Dim)
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h-1)
+		return
 	}
 	b.Put("Sonar", 0, h-1, m.theme.Dim)
 }

@@ -58,3 +58,21 @@ func paletteAHealthStyle(depth tui.Depth, state, bucket uint8, udp proxyUDPClass
 		return st
 	}
 }
+
+func paletteAIPv6Style(depth tui.Depth, cls proxyIPv6Class) tui.Style {
+	pal := tui.HeatmapPaletteDepth(depth)
+	switch cls {
+	case proxyIPv6ClassYesUDPOK:
+		return tui.Style{FG: pal.IPv6YesUDPOK}
+	case proxyIPv6ClassYesUnchecked:
+		return tui.Style{FG: pal.IPv6YesUnchecked}
+	case proxyIPv6ClassYesNoUDP:
+		return tui.Style{FG: pal.IPv6YesNoUDP}
+	case proxyIPv6ClassNo:
+		return tui.Style{FG: pal.IPv6No}
+	case proxyIPv6ClassUnknown:
+		return tui.Style{FG: pal.IPv6Unknown}
+	default:
+		return tui.Style{FG: pal.Dead}
+	}
+}

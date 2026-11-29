@@ -52,10 +52,18 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 				glyph = []rune{'.', ':', '+', '#'}[min(3, int(bucket)/2)]
 			}
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
-				glyph = proxyCellASCII(c.state)
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
+				} else {
+					glyph = proxyCellASCII(c.state)
+				}
 			}
 			b.Set(x0+p%(x1-x0), y0+1+p/(x1-x0), tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
 		}
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h)
+		return
 	}
 	b.Put("Blocks", 0, h, m.theme.Dim)
 }

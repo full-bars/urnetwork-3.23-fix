@@ -24,6 +24,8 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		bucket uint8
 		udp    proxyUDPClass
 		hasUp  bool
+		ipv6   proxyIPv6Class
+		hasV6  bool
 	}
 	sums := make([]summary, groups)
 	now := m.now()
@@ -39,6 +41,10 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 				if !sums[g].hasUp || u > sums[g].udp {
 					sums[g].udp, sums[g].hasUp = u, true
 				}
+			}
+			v6 := m.proxyIPv6ClassFor(c)
+			if !sums[g].hasV6 || v6 > sums[g].ipv6 {
+				sums[g].ipv6, sums[g].hasV6 = v6, true
 			}
 			total += int(m.proxyGlowBucket(c, now))
 			if proxyCellSeverity(c.state) > proxyCellSeverity(sums[g].state) {
@@ -57,15 +63,32 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 			wave := (math.Sin(float64(x)*0.17+float64(y)*0.42-phase) + 1) / 2
 			level := min(3, int(wave*1.5+float64(s.bucket)/3))
 			var glyph rune
-			if m.theme.ASCII {
-				glyph = []rune{'.', ':', '+', '#'}[level]
-			} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
-				glyph = proxyCellASCII(s.state)
+			var style tui.Style
+			if m.proxyHeatmapIPv6 {
+				style = m.proxyIPv6Style(s.ipv6)
+				if m.theme.ASCII {
+					glyph = []rune{'.', ':', '+', '#'}[level]
+				} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+					glyph = proxyIPv6ASCII(s.ipv6)
+				} else {
+					glyph = []rune{'░', '▒', '▓', '█'}[level]
+				}
 			} else {
-				glyph = []rune{'░', '▒', '▓', '█'}[level]
+				style = m.proxyCellStyleWithUDP(s.state, uint8(level*2), s.udp)
+				if m.theme.ASCII {
+					glyph = []rune{'.', ':', '+', '#'}[level]
+				} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
+					glyph = proxyCellASCII(s.state)
+				} else {
+					glyph = []rune{'░', '▒', '▓', '█'}[level]
+				}
 			}
-			b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleWithUDP(s.state, uint8(level*2), s.udp)})
+			b.Set(x, y, tui.Cell{Rune: glyph, Style: style})
 		}
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h-1)
+		return
 	}
 	b.Put("Aurora", 0, h-1, m.theme.Dim)
 }

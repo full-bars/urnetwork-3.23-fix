@@ -270,7 +270,11 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	if showRemote {
 		m.drawRemote(box(remoteArea, "remote", "Remote"))
 	}
-	m.drawProxies(box(left[1], "proxies", "Proxies"))
+	proxiesTitle := "Proxies"
+	if m.proxyHeatmapIPv6 && m.hasProxyGridData() {
+		proxiesTitle = "Proxies [IPv6]"
+	}
+	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
 	m.drawNow(box(side[0], "now", "Now"))
@@ -884,6 +888,9 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	if m.hasProxyGridData() && proxiesBoxMode(gridH, b.Width()) == proxyBoxGrid {
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
+		} else if m.proxyHeatmapIPv6 {
+			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH}))
+			m.drawIPv6LayerFooter(b, gridH)
 		} else {
 			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH}))
 			curY := gridH

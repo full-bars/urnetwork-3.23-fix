@@ -294,8 +294,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 		if !detailBusy && m.cur >= 0 && m.cur < len(m.providers) {
 			if _, ok := src.(socketTopSource); ok {
-				if m.proxyPopup && m.proxyPopupFetch {
+				if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
 					m.proxyPopupFetch = false
+					m.proxyLayerFetch = false
 					if m.proxyDetailAt.IsZero() || m.now().Sub(m.proxyDetailAt) >= 5*time.Second {
 						fetchDetail(m.gen, m.providers[m.cur])
 					}
