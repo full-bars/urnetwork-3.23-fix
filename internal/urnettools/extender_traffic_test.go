@@ -231,8 +231,26 @@ func TestTopExtenderBoxTerminalWidthsAndThemes(t *testing.T) {
 			if !strings.Contains(rendered, "tcp443") {
 				t.Errorf("theme %s width %d missing tcp443 in rendered buffer:\n%s", th.Name, w, rendered)
 			}
-			if !strings.Contains(rendered, "ipv4") || !strings.Contains(rendered, "ipv6") {
-				t.Errorf("theme %s width %d missing family breakdown in rendered buffer:\n%s", th.Name, w, rendered)
+			// The activation rows also print ipv4 and ipv6, so check the values
+			// only the carrier family traffic rows draw.
+			down, up := "↓", "↑"
+			if th.ASCII {
+				down, up = "v", "^"
+			}
+			for _, c := range r.CarrierBytes {
+				for _, want := range []string{
+					down + tui.Bytes(float64(c.IngressBytesV4)),
+					up + tui.Bytes(float64(c.EgressBytesV4)),
+					down + tui.Bytes(float64(c.IngressBytesV6)),
+					up + tui.Bytes(float64(c.EgressBytesV6)),
+				} {
+					if tui.StringWidth(want) > sideW {
+						t.Fatalf("theme %s width %d: %q is wider than the box", th.Name, w, want)
+					}
+					if !strings.Contains(rendered, want) {
+						t.Errorf("theme %s width %d carrier %s missing family traffic %q in rendered buffer:\n%s", th.Name, w, c.Carrier, want, rendered)
+					}
+				}
 			}
 			if th.ASCII && strings.ContainsAny(rendered, "↓↑") {
 				t.Errorf("theme %s width %d has unicode arrows in ASCII mode:\n%s", th.Name, w, rendered)
