@@ -46,7 +46,7 @@ func fleetStatusCountsFrom(ctx context.Context, authority *fleetMainnetRuntimeAu
 	}
 	landed, err := fleetBoundBlock(ctx, authority, endpoint, clientID, record.Generation)
 	if err != nil {
-		return fmt.Sprintf("counts_from_epoch: %d, or %d if it landed in blocks %d to %d (the epoch %d late-binding window); its FleetBound event was not read: %v", record.ValidFromEpoch, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, fleetEpoch8LateBindingEpoch, err)
+		return fmt.Sprintf("counts_from_epoch: %d, or %d if it landed in blocks %d to %d (the epoch %d late-binding window) and only if the client has no other binding in force for epoch %d; its FleetBound event was not read: %v", record.ValidFromEpoch, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingEpoch, err)
 	}
 	if landed == 0 {
 		return fmt.Sprintf("counts_from_epoch: %d, it did not land in the epoch %d late-binding window (blocks %d to %d)", record.ValidFromEpoch, fleetEpoch8LateBindingEpoch, fleetEpoch8LateBindingFirstBlock, fleetEpoch8LateBindingEndBlock-1)
