@@ -256,11 +256,24 @@ func remoteScales(c remoteChart) map[string]float64 {
 	return out
 }
 
-// remoteWindowPeak is the largest sample the plot shows for a series.
+// remoteWindowPeak is the largest sample the plot shows for a series. A sample
+// is shown while it is no older than the window before Now: its age is the time
+// the newest sample has been held plus its distance back in the history. A
+// retained snapshot therefore ages out on the clock, at the same boundary the
+// drawn points use, instead of holding a peak the curve has already dropped.
+// A chart with no date (a caller that supplies only the samples) falls back to
+// sample distance.
 func remoteWindowPeak(c remoteChart, vals []float64) float64 {
 	peak := 0.0
+	dated := c.Window > 0 && !c.Now.IsZero() && !c.Newest.IsZero()
+	windowStart := c.Now.Add(-c.Window)
 	for i := len(vals) - 1; i >= 0; i-- {
-		if time.Duration(len(vals)-1-i)*c.Interval > c.Window {
+		back := time.Duration(len(vals)-1-i) * c.Interval
+		if dated {
+			if c.Newest.Add(-back).Before(windowStart) {
+				break
+			}
+		} else if back > c.Window {
 			break
 		}
 		if v := vals[i]; v > peak && !math.IsNaN(v) && !math.IsInf(v, 0) {

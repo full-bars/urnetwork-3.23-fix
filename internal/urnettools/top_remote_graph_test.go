@@ -449,6 +449,38 @@ func TestRemoteCornerFiguresAgeWithWindow(t *testing.T) {
 	}
 }
 
+// The scale target ages its samples on the clock, exactly as the drawn curve
+// and the corner figures do. A snapshot that is retained while the clock moves
+// on must not hold the axis at a peak that has left the window, or the live
+// traffic draws against a scale the plot no longer shows.
+func TestRemoteScaleAgesAPeakOutOfTheWindow(t *testing.T) {
+	up := remoteFlat(60, 1024)
+	up[30] = 8 << 20 // 29 samples, or 29 s, behind the newest sample
+	c := remoteTestChart(up, nil)
+
+	// Fresh: the peak is inside the window and sets the target.
+	remoteScales(c)
+	if got := c.Scales["billable"].to; got != 8<<20 {
+		t.Fatalf("fresh scale target = %.0f B/s, want the visible 8 MiB/s peak", got)
+	}
+
+	// The snapshot is held for another 31 s: the peak is exactly 60 s old, the
+	// oldest age the window still shows, so it stays.
+	c.Now = c.Newest.Add(31 * time.Second)
+	remoteScales(c)
+	if got := c.Scales["billable"].to; got != 8<<20 {
+		t.Fatalf("scale target at the window edge = %.0f B/s, want the 8 MiB/s peak on its last visible sample", got)
+	}
+
+	// One interval later it has left the window, so the axis follows the
+	// 1 KiB/s the curve still shows.
+	c.Now = c.Newest.Add(32 * time.Second)
+	remoteScales(c)
+	if got := c.Scales["billable"].to; got != 1024 {
+		t.Fatalf("scale target = %.0f B/s, want the 1 KiB/s the window still shows", got)
+	}
+}
+
 // With one series idle and the other peaking, the peak label keeps a 0 figure
 // for the idle one so the figures follow the legend order.
 func TestRemotePeakLabelKeepsIdleSeriesFigure(t *testing.T) {
