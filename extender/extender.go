@@ -2032,21 +2032,21 @@ type ExtenderCarrierByteStats struct {
 func (self *ExtenderServer) CarrierByteStats(now time.Time) map[string]ExtenderCarrierByteStats {
 	stats := make(map[string]ExtenderCarrierByteStats)
 	for idx, carrier := range extenderCarrierPortNames {
-		liveConns := self.liveConnsByCarrier[idx].Load()
-		connsTotal := self.connsTotalByCarrier[idx].Load()
 		ingressBytesV4 := self.ingressByteCountByCarrierV4[idx].Load()
 		ingressBytesV6 := self.ingressByteCountByCarrierV6[idx].Load()
 		egressBytesV4 := self.egressByteCountByCarrierV4[idx].Load()
 		egressBytesV6 := self.egressByteCountByCarrierV6[idx].Load()
-		// Every relayed byte is counted in exactly one family, so the totals are
-		// the family sums. Deriving them keeps one snapshot consistent while a
-		// relay is between its aggregate and family updates.
-		ingressBytes := ingressBytesV4 + ingressBytesV6
-		egressBytes := egressBytesV4 + egressBytesV6
 		liveConnsV4 := self.liveConnsByCarrierV4[idx].Load()
 		liveConnsV6 := self.liveConnsByCarrierV6[idx].Load()
 		connsTotalV4 := self.connsTotalByCarrierV4[idx].Load()
 		connsTotalV6 := self.connsTotalByCarrierV6[idx].Load()
+		// Every relayed byte and connection is counted in exactly one family, so
+		// the totals are the family sums. Deriving them keeps one snapshot
+		// consistent while a relay is between its aggregate and family updates.
+		ingressBytes := ingressBytesV4 + ingressBytesV6
+		egressBytes := egressBytesV4 + egressBytesV6
+		liveConns := liveConnsV4 + liveConnsV6
+		connsTotal := connsTotalV4 + connsTotalV6
 		carrierStats := ExtenderCarrierByteStats{
 			Carrier:        carrier,
 			IngressBytes:   ingressBytes,

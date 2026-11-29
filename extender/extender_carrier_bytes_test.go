@@ -175,3 +175,24 @@ func TestCarrierByteStatsTotalsMatchFamilySplit(t *testing.T) {
 		t.Fatalf("egress total %d, family split %d+%d", got, stats.EgressBytesV4, stats.EgressBytesV6)
 	}
 }
+
+// Connection counts follow the same rule as bytes: a reader between a relay's
+// aggregate and family updates still reports totals that match the family split.
+func TestCarrierByteStatsConnectionsMatchFamilySplit(t *testing.T) {
+	server := &ExtenderServer{settings: DefaultExtenderSettings()}
+	idx, ok := extenderCarrierPortIndex(ExtenderCarrierUdp443)
+	if !ok {
+		t.Fatal("udp-443 has no carrier index")
+	}
+	// the IPv6 counters already hold a connection the aggregate has not seen yet
+	server.liveConnsByCarrierV6[idx].Add(1)
+	server.connsTotalByCarrierV6[idx].Add(1)
+	server.connsTotalByCarrierV4[idx].Add(2)
+	stats := server.CarrierByteStats(time.Unix(1_800_000_000, 0))[ExtenderCarrierUdp443]
+	if stats.LiveConns != stats.LiveConnsV4+stats.LiveConnsV6 || stats.LiveConns != 1 {
+		t.Fatalf("live conns %d, family split %d+%d", stats.LiveConns, stats.LiveConnsV4, stats.LiveConnsV6)
+	}
+	if stats.ConnsTotal != stats.ConnsTotalV4+stats.ConnsTotalV6 || stats.ConnsTotal != 3 {
+		t.Fatalf("conns total %d, family split %d+%d", stats.ConnsTotal, stats.ConnsTotalV4, stats.ConnsTotalV6)
+	}
+}
