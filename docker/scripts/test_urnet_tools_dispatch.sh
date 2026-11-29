@@ -141,6 +141,35 @@ t "argument preservation with glob chars" bash -c 'eq "$(run proxy add "*")" "wr
 
 t "help form routes to Go" bash -c 'eq "$(run --help)" "go
 <--help>"'
+t "positional help command routes to Go" bash -c 'eq "$(run help)" "go
+<help>"'
+t "help as option value stays on wrapper" bash -c 'eq "$(run --unit help update --tag v1)" "wrapper
+<--unit>
+<help>
+<update>
+<--tag>
+<v1>"'
+t "audit as option value keeps proxy summary on wrapper" bash -c 'eq "$(run --unit audit proxy summary)" "wrapper
+<--unit>
+<audit>
+<proxy>
+<summary>"'
+t "audit as proxy argument keeps proxy exclude on wrapper" bash -c 'eq "$(run proxy exclude audit)" "wrapper
+<proxy>
+<exclude>
+<audit>"'
+t "proxy audit after global option routes to Go" bash -c 'eq "$(run --unit c proxy audit status)" "go
+<--unit>
+<c>
+<proxy>
+<audit>
+<status>"'
+t "proxy paste after global option routes to Go" bash -c 'eq "$(run --unit c proxy paste --file=x)" "go
+<--unit>
+<c>
+<proxy>
+<paste>
+<--file=x>"'
 t "exit code propagates from wrapper" bash -c 'STUB_EXIT=7; export STUB_EXIT; run status --brief >/dev/null 2>&1; [ $? -eq 7 ]'
 t "exit code propagates from Go" bash -c 'STUB_EXIT=9; export STUB_EXIT; run top >/dev/null 2>&1; [ $? -eq 9 ]'
 

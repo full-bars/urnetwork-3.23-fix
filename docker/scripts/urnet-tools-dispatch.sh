@@ -25,13 +25,8 @@ go_wrapper() {
     exec "$wrapper" "$@"
 }
 
-for arg in "$@"; do
-    case "$arg" in
-        -h|--help|help) go_go "$@" ;;
-    esac
-done
-
 command=""
+subcommand=""
 skip_value=0
 for arg in "$@"; do
     if [ "$skip_value" -eq 1 ]; then
@@ -39,6 +34,9 @@ for arg in "$@"; do
         continue
     fi
     case "$arg" in
+        -h|--help)
+            go_go "$@"
+            ;;
         --unit|--user|--network|--network-id|--state-dir|--interval)
             skip_value=1
             continue
@@ -50,21 +48,22 @@ for arg in "$@"; do
             continue
             ;;
     esac
-    command="$arg"
-    break
+    if [ -z "$command" ]; then
+        command="$arg"
+    elif [ -z "$subcommand" ]; then
+        subcommand="$arg"
+    fi
 done
 
 case "$command" in
-    top|direct|usage|sn-status|rename|show-ip|history|metrics)
+    help|top|direct|usage|sn-status|rename|show-ip|history|metrics)
         go_go "$@"
         ;;
     proxy)
-        for arg in "$@"; do
-            case "$arg" in
-                paste|audit) go_go "$@" ;;
-            esac
-        done
-        go_wrapper "$@"
+        case "$subcommand" in
+            paste|audit) go_go "$@" ;;
+            *) go_wrapper "$@" ;;
+        esac
         ;;
     *)
         go_wrapper "$@"
