@@ -26,5 +26,5 @@
 ╰─────│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
 ╭ Even│ One dot is one proxy. A cell has upper and lower dots.                              │
 │3d ag│ Groups show the worst state. Hover or click for addresses.                          │
-╰─────│ Mono uses blocks. Colorblind uses blocks and the worst state style.                 │
+╰─────│ Mono uses blocks. Colorblind uses blocks, bold and dim. Hover for each state.       │
  q qui╰─────────────────────────────────────────────────────────────────────────────────────╯ mouse
