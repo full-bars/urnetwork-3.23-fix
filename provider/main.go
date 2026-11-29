@@ -8029,7 +8029,7 @@ Options:
                                      state directory. On macOS the data volume is /System/Volumes/Data, so set
                                      URNETWORK_STATE_DIR to the physical path below it.
     --filesystem_uuid=<uuid>         fleet storage request: that filesystem's uuid, in lowercase.
-    --filesystem_type=<type>         fleet storage request: ext4 or xfs on Linux, apfs on macOS.
+    --filesystem_type=<type>         fleet storage request: ext4, xfs or btrfs on Linux, apfs on macOS.
     --former-writers-stopped         fleet storage request: you state that nothing else writes these journal
                                      directories and no other machine signs with this fleet's keys.
     --no-previous-owner-state        fleet storage request: you state that these signers have no earlier mainnet
