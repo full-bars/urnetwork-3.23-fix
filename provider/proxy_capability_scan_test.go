@@ -952,7 +952,13 @@ func TestStartProxyScanPublishesLiveProgress(t *testing.T) {
 	if !started || reason != "started" {
 		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
 	}
-	<-firstDone
+	// Bounded, so a scan that defers the first probe reports the failure here
+	// instead of hanging until the package timeout.
+	select {
+	case <-firstDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no worker started the first probe")
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		st := proxyScanState()
