@@ -548,19 +548,24 @@ func startProxyScan(parent context.Context) (bool, string) {
 		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directCancel()
-		// A stage the switches left out was not measured, so the stored value
-		// for it stays in place instead of being replaced by a placeholder.
-		if !stages.UDP || !stages.IPv6 {
-			if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
-				if !stages.UDP {
-					directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
-				}
-				if !stages.IPv6 {
-					directIPv6 = ipv6Saved
+		// A probe the scan's own deadline or shutdown cut short measured neither
+		// path, so the stored record stays in place instead of being replaced by
+		// an unknown result.
+		if ctx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
+			// A stage the switches left out was not measured either, so the
+			// stored value for it stays too.
+			if !stages.UDP || !stages.IPv6 {
+				if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
+					if !stages.UDP {
+						directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+					}
+					if !stages.IPv6 {
+						directIPv6 = ipv6Saved
+					}
 				}
 			}
+			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		}
-		globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
@@ -724,6 +729,16 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 		status = proxyUDPExitMismatch
 	}
 	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
+}
+
+// directProbeMeasured reports whether the direct probe established anything
+// about the box's own egress. A probe cut short by the scan's cancellation
+// returns an unknown UDP result and an unknown IPv6 result with no evidence.
+func directProbeMeasured(udp proxyUDPResult, ipv6 proxyIPv6Result) bool {
+	if ipv6.Status == proxyIPv6Yes || ipv6.Status == proxyIPv6No {
+		return true
+	}
+	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
 }
 
 // nativeIPv6Stage measures the native IPv6 capability unless the scan left that
