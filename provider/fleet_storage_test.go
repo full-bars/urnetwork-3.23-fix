@@ -791,7 +791,7 @@ func TestFleetStoragePlanRefusals(t *testing.T) {
 		{"an uppercase uuid", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.FilesystemUuid = "ABCD-1234"
 		}), "uuid is not canonical"},
-		{"no reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) { value.MinAvailableBytes = 0 }), "positive reserve"},
+		{"no reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) { value.MinAvailableBytes = 0 }), "below the fleet floors"},
 		{"a lowered byte reserve", request(func(_ *fleetStorageFixture, value *durablevolume.PreparationRequest) {
 			value.MinAvailableBytes = 1
 		}), "below the fleet floors"},
@@ -1143,6 +1143,38 @@ func TestFleetStorageApplyRefusals(t *testing.T) {
 		})
 		_, _, err := f.tryApply(t, plan)
 		fleetStorageRefused(t, err, "source paths are duplicated")
+		f.requireNothingEnrolled(t)
+	})
+	// A request that a later plan embeds with no reserve at all is the same
+	// class: the declaration loader refuses it inside the member apply, so the
+	// preflight has to refuse it before the first journal is prepared.
+	t.Run("a later member request with no reserve", func(t *testing.T) {
+		f := newFleetStorageFixture(t)
+		plan := f.plan(t, f.request(t))
+		var plans fleetStorageCover
+		fleetStorageDecode(t, plan.Path, &plans)
+		var value durablevolume.PreparationPlan
+		fleetStorageDecode(t, plans.Native.Path, &value)
+		var request durablevolume.PreparationRequest
+		fleetStorageDecode(t, value.Request.Path, &request)
+		request.MinAvailableBytes = 0
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(value.Request.Path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		digest := durablefixture.Digest(raw)
+		value.RequestBytes, value.RequestSha256, value.Request.Sha256 = raw, digest, digest
+		var requests fleetStorageCover
+		fleetStorageDecode(t, plans.Request.Path, &requests)
+		requests.Native.Sha256 = digest
+		plans.Request.Sha256 = fleetStorageRewrite(t, plans.Request.Path, requests)
+		plans.Native.Sha256 = fleetStorageRewrite(t, plans.Native.Path, value)
+		repinned := durablevolume.Reference{Path: plan.Path, Sha256: fleetStorageRewrite(t, plan.Path, plans)}
+		_, _, err = f.tryApply(t, repinned)
+		fleetStorageRefused(t, err, "below the fleet floors")
 		f.requireNothingEnrolled(t)
 	})
 	// A request replaced after it was planned is the same class of refusal: it

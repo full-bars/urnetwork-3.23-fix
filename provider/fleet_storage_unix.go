@@ -457,9 +457,11 @@ func fleetStorageCheckMember(member fleetStorageMember, requestBytes []byte) err
 	}
 	// The command writes the fleet floors into every request it makes. A request
 	// below them would lower the admission every runtime open checks, so it is
-	// refused here. A zero reserve is left to the planner's own refusal.
-	if request.MinAvailableBytes != 0 && request.MinAvailableBytes < fleetStorageMinAvailableBytes ||
-		request.MinAvailableInodes != 0 && request.MinAvailableInodes < fleetStorageMinAvailableInodes {
+	// refused here. A zero reserve is refused as well: the declaration loader
+	// rejects it only inside the member apply, after an earlier member has been
+	// prepared.
+	if request.MinAvailableBytes < fleetStorageMinAvailableBytes ||
+		request.MinAvailableInodes < fleetStorageMinAvailableInodes {
 		return fmt.Errorf("%s reserves %d bytes and %d inodes, below the fleet floors of %d bytes and %d inodes", member.root, request.MinAvailableBytes, request.MinAvailableInodes, fleetStorageMinAvailableBytes, fleetStorageMinAvailableInodes)
 	}
 	return nil
