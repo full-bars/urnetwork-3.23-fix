@@ -241,7 +241,7 @@ func fleetStoragePublish(path string, raw []byte) error {
 		return nil
 	}
 	published := func() (bool, error) {
-		existing, err := os.ReadFile(path)
+		existing, err := fleetStorageReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
