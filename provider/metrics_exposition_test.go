@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,27 +41,43 @@ func TestV6TrafficCounterDoesNotRewindWhenProxyLeaves(t *testing.T) {
 	connect.SetExtraMetricsProvider(providerExtraMetrics)
 	t.Cleanup(func() { connect.SetExtraMetricsProvider(nil) })
 
-	sample := func() string {
+	// Return the counter's numeric value, so a line that names the family but
+	// carries another cell's value cannot pass.
+	sample := func() uint64 {
 		t.Helper()
+		const prefix = `urnet_traffic_v6_bytes_total{kind="total",dir="rx"} `
 		req := httptest.NewRequest("GET", "/metrics", nil)
 		w := httptest.NewRecorder()
 		connect.PrometheusHandler().ServeHTTP(w, req)
 		for _, line := range strings.Split(w.Body.String(), "\n") {
-			if strings.HasPrefix(line, `urnet_traffic_v6_bytes_total{kind="total",dir="rx"} `) {
-				return line
+			if strings.HasPrefix(line, prefix) {
+				value, err := strconv.ParseUint(strings.TrimPrefix(line, prefix), 10, 64)
+				if err != nil {
+					t.Fatalf("the IPv6 traffic counter is not a number: %q", line)
+				}
+				return value
 			}
 		}
 		t.Fatal("the IPv6 traffic counter is missing from the scrape")
-		return ""
+		return 0
 	}
 
-	bw := connect.RegisterProxyBandwidth(900011)
-	bw.TotalRxV6.Store(777)
 	before := sample()
-	connect.UnregisterProxy(900011)
+	const index = 900011
+	bw := connect.RegisterProxyBandwidth(index)
+	// Clear the fixture even when an assertion exits the test before the
+	// explicit unregister below; a second unregister is a no-op.
+	t.Cleanup(func() { connect.UnregisterProxy(index) })
+	bw.TotalRxV6.Store(777)
+
+	during := sample()
+	connect.UnregisterProxy(index)
 	after := sample()
-	if before != after {
-		t.Fatalf("counter rewound on unregister: before %q, after %q", before, after)
+	if during != before+777 {
+		t.Fatalf("the scrape after the credit reads %d, want %d: the fixture's 777 IPv6 bytes are missing", during, before+777)
+	}
+	if after != during {
+		t.Fatalf("counter rewound on unregister: before %d, after %d", during, after)
 	}
 }
 

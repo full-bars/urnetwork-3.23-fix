@@ -167,8 +167,8 @@ func TestLiveTrafficSample(t *testing.T) {
 // The IPv6 credit writes both under the record's lock, and a reader that took
 // the base before the credit and the IPv6 counter after it would report IPv6
 // bytes above the matching base, so a client deriving IPv4 from the pair would
-// see a value below zero. This holds the credit mid-update, the way such a
-// reader would see it, and requires the reply to carry one pair or the other.
+// see a value below zero. This holds the credit mid-update and requires the
+// reply to carry one pair or the other.
 func TestLiveTrafficSamplePairsBaseWithIPv6(t *testing.T) {
 	const index = 992712
 	connect.RegisterProxy(index, "traffic-pair-test", "traffic-pair-test")
@@ -184,31 +184,36 @@ func TestLiveTrafficSamplePairsBaseWithIPv6(t *testing.T) {
 	go func() {
 		defer close(finished)
 		bw.WithTrafficUpdate(func() {
-			bw.TotalRxV6.Add(100)
+			bw.TotalRx.Add(100)
 			close(partial)
 			<-release
-			bw.TotalRx.Add(100)
+			bw.TotalRxV6.Add(100)
 		})
 	}()
 	<-partial
 
-	started := make(chan struct{})
+	// The probe sits past the record read, so a signal means the reply's figures
+	// were copied while the credit was parked, not that the reader goroutine has
+	// only started. A reader that waits for the record's lock signals after the
+	// release, so the window is only waited out; whatever the reply carries then
+	// has to be a whole pair.
+	read := make(chan struct{})
 	result := make(chan *LiveTraffic, 1)
 	go func() {
-		close(started)
-		result <- liveTrafficSample(snapT0, connect.ProxyBandwidthTrafficTotals)
+		sample := liveTrafficSample(snapT0, func() connect.ProxyBandwidthTraffic {
+			totals := connect.ProxyBandwidthTrafficTotals()
+			close(read)
+			return totals
+		})
+		result <- sample
 	}()
-	<-started
-	var observed *LiveTraffic
 	select {
-	case observed = <-result:
+	case <-read:
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
 	<-finished
-	if observed == nil {
-		observed = <-result
-	}
+	observed := <-result
 	if v4 := observed.TotalRxBytes - observed.TotalRxBytesV6; v4 != beforeV4 {
 		t.Fatalf("the reply mixed a base from one moment with an IPv6 counter from another: ipv4 total = %d, want %d (reply base %d, ipv6 %d)",
 			v4, beforeV4, observed.TotalRxBytes, observed.TotalRxBytesV6)
@@ -410,24 +415,24 @@ func TestFamilySplit(t *testing.T) {
 	}()
 	<-partial
 
-	started := make(chan struct{})
+	// The probe sits past the lane read, so a signal means the counters were
+	// copied while the credit was parked, not that the reader goroutine has only
+	// started. A reader that waits for the record's lock signals after the
+	// release and copies a whole credit.
+	read := make(chan struct{})
 	result := make(chan map[string]directionLanes, 1)
 	go func() {
-		close(started)
 		_, _, directions := readProxyBandwidth()
+		close(read)
 		result <- directions
 	}()
-	<-started
-	var observed map[string]directionLanes
 	select {
-	case observed = <-result:
+	case <-read:
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
 	<-finished
-	if observed == nil {
-		observed = <-result
-	}
+	observed := <-result
 	s.sample(observed, snapT0.Add(time.Second))
 	// A complete IPv6-only sample moves the IPv6 lane by the whole write and
 	// leaves the IPv4 lane, derived as the base minus it, at zero. A sample that
