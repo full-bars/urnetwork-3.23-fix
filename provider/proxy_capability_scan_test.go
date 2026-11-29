@@ -908,6 +908,86 @@ func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	}
 }
 
+// A stalled name lookup for a STUN server must end with the probe: the lookup
+// runs under the probe context, not on a background one.
+func TestNativeUDPExitResolvesUnderTheProbeContext(t *testing.T) {
+	prevDial, prevServers := nativeUDPDialFn, udpCheckStunServers
+	t.Cleanup(func() { nativeUDPDialFn, udpCheckStunServers = prevDial, prevServers })
+	udpCheckStunServers = []string{"stun.invalid:3478"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	dialStarted := make(chan struct{})
+	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network != "udp4" {
+			t.Errorf("native UDP dial network=%q, want udp4", network)
+		}
+		close(dialStarted)
+		// the resolver stall: the dial returns only when the probe context ends
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	go func() {
+		<-dialStarted
+		cancel()
+	}()
+
+	type result struct {
+		exit string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		exit, err := nativeUDPExit(ctx)
+		done <- result{exit: exit, err: err}
+	}()
+	select {
+	case got := <-done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("nativeUDPExit err=%v, want the probe context error", got.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("nativeUDPExit did not return after the probe context ended")
+	}
+}
+
+// A scan that leaves a stage out must not measure the other stage's socket.
+func TestNativeDirectProbeRunsOnlyTheStagesItIsGiven(t *testing.T) {
+	prevDial, prevV6Dial, prevTargets, prevServers := nativeUDPDialFn, nativeIPv6DialFn, proxyIPv6Targets, udpCheckStunServers
+	t.Cleanup(func() {
+		nativeUDPDialFn, nativeIPv6DialFn, proxyIPv6Targets, udpCheckStunServers = prevDial, prevV6Dial, prevTargets, prevServers
+	})
+	udpCheckStunServers = []string{"127.0.0.1:1"}
+	proxyIPv6Targets = []string{"2001:db8::1"}
+	var udpDials, v6Dials atomic.Int32
+	nativeUDPDialFn = func(context.Context, string, string) (net.Conn, error) {
+		udpDials.Add(1)
+		return nil, errors.New("no dial")
+	}
+	nativeIPv6DialFn = func(context.Context, string) (net.Conn, error) {
+		v6Dials.Add(1)
+		return nil, errors.New("no dial")
+	}
+
+	probeDirectCapability(withScanStages(context.Background(), proxyScanStages{UDP: false, IPv6: true}))
+	if udpDials.Load() != 0 {
+		t.Fatalf("the udp stage ran with its switch off: %d dials", udpDials.Load())
+	}
+	if v6Dials.Load() == 0 {
+		t.Fatal("the ipv6 stage did not run")
+	}
+
+	udpDials.Store(0)
+	v6Dials.Store(0)
+	probeDirectCapability(withScanStages(context.Background(), proxyScanStages{UDP: true, IPv6: false}))
+	if udpDials.Load() == 0 {
+		t.Fatal("the udp stage did not run")
+	}
+	if v6Dials.Load() != 0 {
+		t.Fatalf("the ipv6 stage ran with its switch off: %d dials", v6Dials.Load())
+	}
+}
+
 func TestNativeDirectDialsAreBoundedAndIPv4Pinned(t *testing.T) {
 	prevExit, prevTargets, prevLimit, prevTCPDial, prevV6Dial := udpCheckTcpExitServers, proxyIPv6Targets, directProbeDialLimit, nativeTCPExitDialFn, nativeIPv6DialFn
 	t.Cleanup(func() {

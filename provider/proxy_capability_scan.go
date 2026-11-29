@@ -363,7 +363,13 @@ var (
 	}
 	probeDirectFn        = probeDirectCapability
 	directProbeDialLimit = udpCheckOverallLimit
-	nativeTCPExitDialFn  = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	// nativeUDPDialFn resolves and connects the STUN socket. It takes the probe
+	// context so a stalled name lookup ends with the probe.
+	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, addr)
+	}
+	nativeTCPExitDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, network, addr)
 	}
@@ -573,12 +579,13 @@ func fmtDuration(d time.Duration) string {
 // socket exits. It reuses the proxy check's request format and reply parser.
 func nativeUDPExit(ctx context.Context) (string, error) {
 	for _, server := range udpCheckStunServers {
-		destination, err := net.ResolveUDPAddr("udp4", server)
+		// DialContext resolves the name under the probe deadline. A resolver that
+		// stalls cannot keep the scan running past its budget.
+		conn, err := nativeUDPDialFn(ctx, "udp4", server)
 		if err != nil {
-			continue
-		}
-		conn, err := net.DialUDP("udp4", nil, destination)
-		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			continue
 		}
 		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
