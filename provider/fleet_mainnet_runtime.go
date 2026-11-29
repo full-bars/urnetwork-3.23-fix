@@ -110,8 +110,7 @@ func loadFleetMainnetRuntimeAuthority(opts docopt.Opts, manifest *protocol.Fleet
 	case fleetOpt(opts, "--provisional-runtime-compatibility") != "" || fleetOpt(opts, "--runtime-observation-dir") != "":
 		return refuse("a mainnet fleet manifest (chain 964) takes a reviewed fleet runtime authority document, not the testnet --provisional-runtime-compatibility or --runtime-observation-dir", nil)
 	case path == "":
-		return refuse("no reviewed fleet runtime authority document is published for the chain's current runtime, or none was given, so mainnet fleet commands refuse.\n"+
-			"  Once one is published, pass it with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>", nil)
+		return refuse("the fleet runtime authority document is required: pass the reviewed document for the chain's current runtime with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>", nil)
 	case !fleetAuthorityHex(expected, 32, ""):
 		return refuse("--mainnet-runtime-authority-sha256 must be the published SHA-256 of the fleet runtime authority document: 64 lowercase hex digits", nil)
 	}
