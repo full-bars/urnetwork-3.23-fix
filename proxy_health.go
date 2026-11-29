@@ -850,13 +850,16 @@ type ProxyBandwidthTraffic struct {
 }
 
 // ProxyBandwidthTrafficTotals sums the byte, packet and IPv6 counters across
-// every registered proxy in one pass, so one reply carries figures from one
-// moment. Each record's base and IPv6 counters are read together under its
-// trafficMu: an IPv6 credit writes both under that lock, and a reader that took
-// the base before the credit and the IPv6 counter after it would place IPv6
-// bytes above the matching base and derive a negative IPv4 figure. The lock is
-// held for those counter reads only. The sums drop when a proxy is removed from
-// the pool, so callers derive rates from deltas and skip a decrease.
+// every registered proxy in one pass. Each record's base and IPv6 counters are
+// read together under its trafficMu: an IPv6 credit writes both under that
+// lock, and a reader that took the base before the credit and the IPv6 counter
+// after it would place IPv6 bytes above the matching base and derive a negative
+// IPv4 figure. The pairing is per record, not a snapshot of the pool: records
+// are read one after another, so a credit that lands between two records' reads
+// shows up for the record it landed on and not for the one already read. The
+// lock is held for those counter reads only. The sums drop when a proxy is
+// removed from the pool, so callers derive rates from deltas and skip a
+// decrease.
 func ProxyBandwidthTrafficTotals() ProxyBandwidthTraffic {
 	var t ProxyBandwidthTraffic
 	proxyHealthMu.Lock()

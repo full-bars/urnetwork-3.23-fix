@@ -238,7 +238,9 @@ func carried(framesTx, framesRx, bytesTx, bytesRx uint64, up int64) bool {
 }
 
 // liveTrafficSample reads the counter sums at now. One call returns every figure
-// in the reply, so the byte, packet and IPv6 totals describe the same moment.
+// in the reply, and each record's base and IPv6 counters are paired under its
+// own lock, so no figure splits a credit. The pool is read record by record:
+// the totals are paired per proxy, not taken as one instant across every proxy.
 func liveTrafficSample(now time.Time, totals func() connect.ProxyBandwidthTraffic) *LiveTraffic {
 	t := totals()
 	return &LiveTraffic{
