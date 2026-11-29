@@ -199,6 +199,18 @@ func (self *proxyUDPCheckStore) markScanComplete() {
 	self.markPersistenceDirtyLocked(time.Now())
 }
 
+// scanEntryFor copies the fields the scan selects candidates by while the store
+// lock is held, so the scan never reads a live entry.
+func (self *proxyUDPCheckStore) scanEntryFor(key string) (scanEntryState, bool) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	entry := self.cachedEntryLocked(key)
+	if entry == nil {
+		return scanEntryState{}, false
+	}
+	return scanEntryState{completedAt: entry.completedAt}, true
+}
+
 // recordDirect stores the native identity's display-only result under a
 // reserved field. It never becomes an ordinary proxy entry.
 func (self *proxyUDPCheckStore) recordDirect(result proxyUDPResult, ipv6 proxyIPv6Result, now time.Time) {

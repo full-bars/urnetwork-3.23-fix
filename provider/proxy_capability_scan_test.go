@@ -20,6 +20,9 @@ import (
 	"github.com/urnetwork/connect"
 )
 
+// noScanEntry is a lookup for a scan over identities that have no stored entry.
+func noScanEntry(string) (scanEntryState, bool) { return scanEntryState{}, false }
+
 func TestScanForceBypassesFreshResultAndUsesScanSlots(t *testing.T) {
 	now := time.Now()
 	calls := 0
@@ -138,17 +141,17 @@ func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
 		{Network: "tcp", Address: "198.51.100.2:1080"},
 		{Network: "tcp", Address: "198.51.100.3:1080"},
 	}
-	lookup := func(key string) *proxyUDPCheckEntry {
+	lookup := func(key string) (scanEntryState, bool) {
 		switch key {
 		case settings[0].Key():
-			return &proxyUDPCheckEntry{at: start.Add(time.Minute), completedAt: start.Add(time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+			return scanEntryState{completedAt: start.Add(time.Minute)}, true
 		case settings[1].Key():
-			return &proxyUDPCheckEntry{at: start.Add(-time.Minute), completedAt: start.Add(-time.Minute), result: proxyUDPResult{Status: proxyUDPOK}}
+			return scanEntryState{completedAt: start.Add(-time.Minute)}, true
 		case settings[2].Key():
 			// Flow reply moved at inside the generation without completing a check.
-			return &proxyUDPCheckEntry{at: start.Add(time.Minute), flowReply: true, result: proxyUDPResult{Status: proxyUDPUnknown}}
+			return scanEntryState{}, true
 		default:
-			return nil
+			return scanEntryState{}, false
 		}
 	}
 	got := scanCandidates(now, start, settings, lookup)
@@ -159,7 +162,7 @@ func TestScanCandidatesForceDueAndSkipFresh(t *testing.T) {
 
 func TestScanCheckGetsDispatchTime(t *testing.T) {
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.9:1080"}}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
 	// A scan start hours in the past stands for a candidate that waited a long
 	// time for a worker.
 	scanStart := time.Now().Add(-2 * time.Hour)
@@ -182,13 +185,49 @@ func TestScanCheckGetsDispatchTime(t *testing.T) {
 	}
 }
 
+// A completing check publishes completedAt under the store lock while a scan may
+// be selecting candidates. Selection reads the timestamp through the store, not
+// through the live entry pointer, so the write and the read never share a field
+// without a lock.
+func TestScanCandidatesReadCompletionUnderTheStoreLock(t *testing.T) {
+	store := newProxyUDPCheckStore(nil)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.9:1080"}
+	entry := &proxyUDPCheckEntry{}
+	store.entries[settings.Key()] = entry
+	online := []*connect.ProxySettings{settings}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			// The same field a check sets when it publishes a result
+			// (proxy_udp_check.go, "running.completedAt = now").
+			store.mu.Lock()
+			entry.completedAt = time.Now()
+			store.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		scanCandidates(time.Now(), time.Time{}, online, store.scanEntryFor)
+	}
+	close(stop)
+	wg.Wait()
+}
+
 func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 	settings := []*connect.ProxySettings{
 		{Network: "tcp", Address: "198.51.100.1:1080"},
 		{Network: "tcp", Address: "198.51.100.2:1080"},
 		{Network: "tcp", Address: "198.51.100.3:1080"},
 	}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -253,7 +292,7 @@ func TestScanDeadlineStopsWithPartialResults(t *testing.T) {
 
 func TestScanPressurePauseDispatchesNothing(t *testing.T) {
 	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.1:1080"}}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
 	calls := 0
 	cfg := proxyScanConfig{
 		Workers:    1,
@@ -650,7 +689,7 @@ func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	for i := range settings {
 		settings[i] = &connect.ProxySettings{Network: "tcp", Address: fmt.Sprintf("198.51.100.%d:1080", i+1)}
 	}
-	candidates := scanCandidates(time.Now(), time.Time{}, settings, func(string) *proxyUDPCheckEntry { return nil })
+	candidates := scanCandidates(time.Now(), time.Time{}, settings, noScanEntry)
 	var calls atomic.Int32
 	cfg := proxyScanConfig{
 		Workers:     1,
