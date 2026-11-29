@@ -951,10 +951,6 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			return topQuit
 		case '?':
 			m.help = !m.help
-		case 's', 'S':
-			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
-				m.triggerProxyScan()
-			}
 		case 'A':
 			// About takes every mouse event, so a divider drag in progress would
 			// never see its release. End it here the way a release does.
@@ -1047,9 +1043,17 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys {
 				m.togglePageStrip()
 			}
-		case 's', 'S':
+		case 's':
+			// Page 6 switches between one combined chart and one chart per
+			// family.
 			if pageKeys && m.selectedPage().id == familyPageID {
 				m.familySplit = !m.familySplit
+			}
+		case 'S':
+			// The scan keeps a key of its own so the family page can start
+			// one too.
+			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
+				m.triggerProxyScan()
 			}
 		case ']':
 			if pageKeys {

@@ -261,7 +261,7 @@ See [High-Volume Performance Tuning](/full-bars/urnetwork-3.23-fix/wiki/High-Vol
 
 ## 🔎 Proxy capability scan
 
-`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `s` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
+`urnet-tools proxy scan` refreshes UDP relay and IPv6 capability for every online proxy on one provider. It also checks the box's own native egress. Press `S` in `urnet-tools top`, or use the Capability scan row in the `m` menu, to start the same command on the selected provider.
 
 The scan forces due checks without changing stored result times. It uses its own sixteen socket slots, so the normal sweep and its limits stay as they are. If the box is under pressure, the scan pauses for up to ten minutes before it stops with a deferred note. The deadline starts from the pool size and observed check speed, and never exceeds six hours.
 

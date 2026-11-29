@@ -59,7 +59,7 @@ func TestTopScanKeySendsCommand(t *testing.T) {
 	rig := startLoop(t, m, src, 100, 30)
 	rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
 
-	rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+	rig.sim.InjectKey(tcell.KeyRune, 'S', 0)
 	select {
 	case req := <-gotCh:
 		if req.Cmd != "proxy_scan" {
@@ -95,7 +95,7 @@ func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 	rig := startLoop(t, m, src, 100, 30)
 	rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
 
-	rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+	rig.sim.InjectKey(tcell.KeyRune, 'S', 0)
 	select {
 	case <-accepted:
 	case <-time.After(3 * time.Second):
@@ -124,7 +124,7 @@ func TestTopScanFailureReportedWithoutRetry(t *testing.T) {
 		rig := startLoop(t, m, src, 120, 40)
 		rig.waitFor(t, "FLOWING", func(s string) bool { return strings.Contains(s, "FLOWING") })
 
-		rig.sim.InjectKey(tcell.KeyRune, 's', 0)
+		rig.sim.InjectKey(tcell.KeyRune, 'S', 0)
 		rig.waitFor(t, "scan error event", func(s string) bool { return strings.Contains(s, "proxy scan:") })
 		rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
 		if err := rig.wait(t); err != nil {
