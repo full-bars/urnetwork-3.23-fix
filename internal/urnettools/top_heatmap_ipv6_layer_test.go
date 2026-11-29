@@ -285,3 +285,59 @@ func TestHeatmapHelpMentionsKeyHAndPalette(t *testing.T) {
 		}
 	}
 }
+
+func TestTopProxyGridLayersGolden120x40(t *testing.T) {
+	makeModel := func() *topModel {
+		m := topHeatGridModel(t, tui.DefaultTheme(), 900)
+		m.snap.Proxies.UDP = &SnapshotProxyUDP{
+			OK:        610,
+			NoRelay:   42,
+			Mismatch:  8,
+			Unknown:   10,
+			Unchecked: 158,
+		}
+		m.snap.Proxies.IPv6 = &SnapshotProxyIPv6{
+			Yes:        120,
+			No:         500,
+			Unknown:    60,
+			NotProbed:  148,
+			UDPYes:     85,
+			UDPNo:      15,
+			UDPUnknown: 20,
+		}
+		m.proxyDetail = make(map[int]ProxyCellDetail, len(m.proxyCells))
+		for _, c := range m.proxyCells {
+			if c.index == 0 {
+				continue
+			}
+			d := ProxyCellDetail{Index: c.index, UDP: "unchecked", IPv6: "unknown"}
+			switch c.index % 10 {
+			case 0, 1, 2, 3, 4, 5:
+				d.UDP = "ok"
+			case 6:
+				d.UDP = "no_relay"
+			}
+			switch c.index % 7 {
+			case 0:
+				d.IPv6, d.IPv6UDP = "yes", "yes"
+			case 1:
+				d.IPv6, d.IPv6UDP = "yes", "no"
+			case 2:
+				d.IPv6, d.IPv6UDP = "yes", "unknown"
+			case 3, 4, 5:
+				d.IPv6 = "no"
+			}
+			m.proxyDetail[c.index] = d
+		}
+		return m
+	}
+
+	mHealth := makeModel()
+	healthGot, _ := showOnSim(t, mHealth, 120, 40)
+	assertGolden(t, "top_proxy_grid_health_120x40", healthGot)
+
+	mIPv6 := makeModel()
+	pressRune(mIPv6, 'h')
+	ipv6Got, _ := showOnSim(t, mIPv6, 120, 40)
+	assertGolden(t, "top_proxy_grid_ipv6_120x40", ipv6Got)
+}

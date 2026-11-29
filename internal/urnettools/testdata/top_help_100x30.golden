@@ -3,28 +3,28 @@
 ╭ Bill│ Tab, Shift-Tab   next or previous provider                                          │──────╮
 │40 Mi│ ]  [             next or previous page                                              │      │
 │     │ 1 - 9            go to a page                                                       │      │
-│     │ p                show or hide the page tabs                                         │      │
-│20 Mi│ s                page 6: switch between one combined chart and one chart per family │      │
+│     │ h                toggle Proxies heatmap between health and IPv6                     │      │
+│20 Mi│ p                show or hide the page tabs                                         │      │
+│     │ s                page 6: switch between one combined chart and one chart per family │      │
 │     │ +  -             change refresh interval, down to 100ms                             │      │
-│     │ w  W             graph time scale: 10s, 1m, 5m, 15m                                 │      │
-│   0 │ r                show or hide the mirrored Remote transfer chart                    │      │
-╰─────│ u                switch units between GiB (binary) and GB (decimal)                 │      │
-╭ Tota│ m                menu: color theme, graph style and heatmap style                   │      │
-│60 Mi│ K                mouse mode, or keyboard mode to select text                        │ cl   │
-│     │ c                copy the screen to the clipboard                                   │░ 0.21│
-│     │ t                cycle graph history: 10m, 1h, 24h                                  │      │
-│30 Mi│ o                show all providers                                                 │      │
-│     │ a / i / v        alerts / resource gauges / carriers                                │      │
-│     │ L                enable lingering for the provider's user                           │──────╯
-│   0 │ g                list where goroutines are parked                                   │──────╮
-╰─────│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)   │.0 GiB│
-╭ Prox│ A                about: logo, version and build                                     │/65536│
-│up   │ ?                show or hide this help                                             │      │
-│dropp│ Grid state: up green, dropped yellow, connecting blue, dead red.                    │      │
-│conne│ Parked is dim. Green brightness is throughput.                                      │──────╯
-│dead │ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
-╰─────│ One dot is one proxy. A cell has upper and lower dots.                              │
-╭ Even│ Groups show the worst state. Hover or click for addresses.                          │
-│3d ag│ Mono uses blocks. Colorblind uses blocks and the worst state style.                 │
-╰─────│ Colorblind uses bold and dim. Hover for each state.                                 │
+│   0 │ w  W             graph time scale: 10s, 1m, 5m, 15m                                 │      │
+╰─────│ r                show or hide the mirrored Remote transfer chart                    │      │
+╭ Tota│ u                switch units between GiB (binary) and GB (decimal)                 │      │
+│60 Mi│ m                menu: color theme, graph style and heatmap style                   │ cl   │
+│     │ K                mouse mode, or keyboard mode to select text                        │░ 0.21│
+│     │ c                copy the screen to the clipboard                                   │      │
+│30 Mi│ t                cycle graph history: 10m, 1h, 24h                                  │      │
+│     │ o                show all providers                                                 │      │
+│     │ a / i / v        alerts / resource gauges / carriers                                │──────╯
+│   0 │ L                enable lingering for the provider's user                           │──────╮
+╰─────│ g                list where goroutines are parked                                   │.0 GiB│
+╭ Prox│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)   │/65536│
+│up   │ A                about: logo, version and build                                     │      │
+│dropp│ ?                show or hide this help                                             │      │
+│conne│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.            │──────╯
+│dead │ Connecting/dropped blue, parked dim. Green brightness is throughput.                │
+╰─────│ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.        │
+╭ Even│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
+│3d ag│ One dot is one proxy. A cell has upper and lower dots.                              │
+╰─────│ Groups show the worst state. Hover or click for addresses.                          │
  q qui╰─────────────────────────────────────────────────────────────────────────────────────╯ mouse
