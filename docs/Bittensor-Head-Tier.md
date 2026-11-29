@@ -4,7 +4,7 @@
 > **Most operators should not do this.** Not doing it costs you nothing. If you have signed the network wallet consent (see the [Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)), your nodes already earn in the pool. If you are not sure you want the head tier, you do not want it.
 
 > [!NOTE]
-> Checked against upstream sn `83e6f48c2`, server `50851997d`, connect `f1837db6` and sdk `23b3c7dd` (2026-10-21). The numbers on this page come from the approved mainnet policy (`deploy/mainnet/policy-v1.yml` in sn). Upstream is still changing this area quickly, so re-check [Current blockers](#current-blockers) before you spend anything.
+> Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against upstream's notices in sn `mainnet/notices/`. The numbers on this page come from the approved mainnet policy (`deploy/mainnet/policy-v1.yml` in sn) and those notices. Upstream still changes this area often, so read [Current status](#current-status) before you spend anything.
 
 ## Should I even consider it?
 
@@ -14,7 +14,7 @@ Answer all five. One "no" means stay in the pool.
 2. Are you willing to burn TAO for a seat you can lose, with no refund?
 3. Can you keep seed files on your own computer and never on a node?
 4. Can you re-sign every member's binding about every 3 months?
-5. Are the [current blockers](#current-blockers) solved for you?
+5. Does [Current status](#current-status) allow it for the build you run?
 
 ## What it is
 
@@ -48,7 +48,7 @@ _Live values · last changed 2026-11-29 01:22 UTC · refreshed automatically_
 | Tempo | 360 blocks (~72 minutes) |
 | Gas price, chain 964 | 5.0 gwei (a plain transfer of 21,000 gas costs ~$0.02) |
 | One node binding | 245,301 gas, about 0.001227 TAO (~$0.22) |
-| Commitment oracle | address set, balance 0.1411 TAO (~$26), 19 transactions sent. This does not show the service is running, see [Current blockers](#current-blockers) |
+| Commitment oracle | address set, balance 0.1411 TAO (~$26), 19 transactions sent |
 | Coordinator | not paused |
 <!-- END SN25 LIVE NUMBERS (generated) -->
 
@@ -126,19 +126,30 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 | Symptom | Cause | What to do |
 |---|---|---|
 | Your seat is gone after you paid the burn | A newer registration pushed out the lowest-scoring seat | Nothing recovers the burn. Your nodes are back in the pool. |
-| `bind` reverts with `StaleCommitment()` | The commitment oracle has not copied your commitment to the EVM chain. See [Current blockers](#current-blockers). | Wait for the oracle. Do not try to mirror it by hand. |
+| `bind` reverts with `StaleCommitment()` | The commitment oracle has not copied your commitment to chain 964 yet. It does this by itself once the commitment is final. | Wait a few minutes and bind again. Do not try to mirror it by hand. |
+| `register`, `publish` or `bind` refuses to write under the current runtime | The chain moved to a runtime with no reviewed fleet runtime authority document in your build | Use a build that knows the chain's runtime. See [Current status](#current-status). |
+| A new device cannot bind to an old fleet | The commitment is older than 14 days (100,800 blocks) | Run `fleet publish` again. |
 | `fleet status` says the commitment is untagged | It was published before the `urfleet1` format (2026-10-15) | Run `fleet publish` again. Old mirrored fleets keep binding only until about block 9,360,673. |
 | The manifest is refused | A client key or client id is used twice, or the file is not in canonical form | Give each member its own key, and copy the form `fleet manifest` prints. |
 | Your score is lower than your range count | Another fleet claims some of the same ranges, so they are split | Use ranges only you control. |
 | A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It earns in the pool until then. |
 
-## Current blockers
+## Timing
+
+- **Register close to the epoch.** A seat with no emission can be taken by a new registration once its immunity ends, about 3 days after it registers. A binding starts no earlier than the next epoch. So register in the 3 days before the epoch your binding starts, and leave time to publish, wait for the mirror and bind before that epoch's first block. A binding that lands later waits for the next epoch.
+- **Publish again after 14 days.** A commitment older than 100,800 blocks (14 days) cannot bind new devices. Publish again for that, and whenever you add devices.
+- **Bind at most 7 devices.** The validator measures a fleet on its devices in the measured cohort, and at most 7 devices of each fleet get ahead into that cohort. A bound device the validator does not measure earns nothing at all.
+- **Epoch 8 only: a late window.** A binding signed with `--valid_from_epoch 9` that lands by block 9,615,060 (about November 29, 20:40 UTC) also counts for epoch 8, from the block it lands in. A device bound in that window earns no epoch 8 pool share. Upstream's notice is sn `mainnet/notices/2026-11-27-epoch-8-late-binding.md`.
+- **Capture the flag from epoch 8.** From epoch 8 the head's share of provider emission follows the capture the flag split. Rewards are paid in alpha, whose value changes and can fall. See sn `mainnet/notices/2026-11-11-capture-the-flag.md`.
+
+## Current status
 
 > [!WARNING]
-> As of sn `83e6f48c2` (2026-10-21):
-> - **The commitment oracle is not deployed.** Upstream's status (sn `mainnet/LAUNCH.md`) says the service is built but not deployed, so no fleet commitment is mirrored. The service key `0x56Dd…CF03` is already the coordinator's active oracle and holds a small balance, so the wiring is in place; until the service runs, every `bind` fails with `StaleCommitment()`. Check before you spend anything.
+> As of upstream sn `6ba0e1fc` (2026-11-28):
+> - **Binding is open.** Upstream opened Top 200 binding on 2026-11-17 (sn `mainnet/notices/2026-11-17-top200-binding-open.md`). The commitment oracle now copies each final commitment to chain 964 by itself.
+> - **The chain runs runtime 497.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in sn `mainnet/fleet-runtime-authority/`. The runtime 497 document has the SHA-256 `12ed60d088a9402ea5edfeeb023ffa8f916c4f9f0dd12d98366fa27fe5b2b9f1`. Check the hash before you use it. A new runtime needs a new document before writes work again.
+> - **This build is not yet verified for Top 200 writes.** Its `provider fleet` commands predate upstream's November changes: it has no `provider fleet storage` command to prepare the durable-volume declaration, and it has not been tested with the runtime 497 document. A port is in progress. Until a release notes it, use upstream's provider release for `register`, `publish`, `bind` and `revoke`. Reading with `fleet manifest` and `fleet status` is not affected.
 > - **One client per provider install.** The provider keeps one `.provider.key` per state directory, and every proxy slot on it signs with that key, so one install can bind one member. A box that needs more members runs one install per member, each with its own `URNETWORK_STATE_DIR`. Per-slot keys are a design idea, not built.
-> - **No mainnet authority file is shipped.** Mainnet `register`, `publish`, `bind`, `status` and `revoke` need a runtime authority file and its approved hash. Where an ordinary operator gets this file is **not confirmed**.
-> - **Old fleets must republish.** Fleets published before 2026-10-15 hold an untagged commitment that the oracle never mirrors. Republish with `provider fleet publish`.
+> - **Proxy slots count like any provider.** Upstream withdrew its 2026-11-19 notice on 2026-11-21 (sn `mainnet/notices/2026-11-21-proxy-slots-count-again.md`).
 
-If any of these is a problem for you, stay in the pool. You lose nothing.
+If any of this is a problem for you, stay in the pool. You lose nothing.

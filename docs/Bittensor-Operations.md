@@ -4,7 +4,7 @@
 > **Most operators can stop at the [Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).** You sign one message from your own computer and your nodes keep running as they are. Everything below is background, or for people who want more.
 
 > [!NOTE]
-> Checked against upstream server `50851997d`, connect `f1837db6`, sdk `23b3c7dd` and sn `83e6f48c2` (2026-10-21). Upstream is still changing the Bittensor side quickly. If a command prints something different from this page, trust the command.
+> Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against upstream's notices in sn `mainnet/notices/`. Upstream is still changing the Bittensor side quickly. If a command prints something different from this page, trust the command.
 
 ## The short version
 
@@ -32,7 +32,7 @@ Your pool earnings are credited to your coldkey. A **claim** is a small blockcha
 
 - Anyone can send the claim. The money always goes to your coldkey.
 - **Optional.** You can wait until the balance is worth the gas fee.
-- **Settlement v2** starts at epoch 3: block 9,348,028, about 2026-10-23 18:10 UTC. Upstream has decided this date, but it still depends on the release checks passing, and the launch is not final yet. In v2, credit **never expires**.
+- **Settlement v2** pays from epoch 4 (about 2026-10-30) on, as upstream's timeline (sn `mainnet/TIMELINE-UPDATE.md`) set it. Epoch 3 committed no payout root. Upstream moved its funds and the earlier v1 carry to the v2 vault and pays them with the epoch 5 payout, to the providers who did that epoch's work (sn `mainnet/notices/2026-10-31-epoch-3-payout-recovery.md`). In v2, credit **never expires**.
 - **Settlement v1** covers the earliest epochs. Its mainnet policy keeps a claim open for 8 epochs (56 days) plus 1 epoch of grace. After that the policy's action is `carry_same_operator`. What that means for your own payout is not documented here, so claim v1 epochs within that window if they matter to you.
 - The easiest way may be a claim button in the apps or on ur.io. The SDK the apps use now has a pool claim call. Whether the app you have shows a button is **unconfirmed**.
 - Command-line claims exist for people who want automation. They need an EVM key with TAO for gas. See [Claiming by hand](#claiming-by-hand-advanced) and [Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons).
@@ -141,7 +141,7 @@ No. It lasts 65,536 epochs. Sign again only to change the wallet.
 Nothing already signed is lost: signed entries are saved and finished after a restart. Unsigned settlement-v1 claims are different, because they stay subject to claimability and expiry rules while the daemon is stopped, so claim them inside their window. See [Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons).
 
 ### Is the head tier worth it?
-For most operators, no. See [Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) for what it takes and the current blockers.
+For most operators, no. See [Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) for what it takes and its current status.
 
 ## Safety rules
 

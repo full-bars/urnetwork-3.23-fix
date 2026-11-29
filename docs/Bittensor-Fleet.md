@@ -1,7 +1,7 @@
 # Bittensor Fleet (Head Tier)
 
 > [!WARNING]
-> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) first, including its current blockers.
+> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) first, including its current status.
 
 
 `provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It is the group a Top 200 head-tier operator runs.
@@ -130,7 +130,7 @@ provider fleet bind \
 Before anything is sent, the command walks `--rpc` endpoints in order, checks the reported chain id against the manifest `chain_id`, simulates the call and estimates gas. With `--dry-run` it stops there and prints the intent without sending; without it, the transaction is sent and waited on through mining and finality.
 
 > [!WARNING]
-> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. As of sn `83e6f48c2` the oracle is built but not deployed. See [Head Tier: current blockers](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier#current-blockers).
+> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. The oracle does this by itself, usually within minutes of the commitment becoming final. See [Head Tier: current status](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier#current-status).
 
 ## sign
 

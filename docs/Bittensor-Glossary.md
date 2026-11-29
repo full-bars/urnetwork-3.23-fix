@@ -26,8 +26,8 @@ New to this? Start with the [Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bit
 | Burn | TAO destroyed to register a seat. |
 | Gas | A small TAO fee for sending a blockchain transaction. |
 | Manifest | The head-tier fleet file: the hotkey plus the member nodes. |
-| Commitment oracle | A URnetwork service that copies fleet commitments to where the binding contract can read them. Built but not deployed yet as of 2026-10-21, so head-tier binds cannot succeed. |
+| Commitment oracle | A URnetwork service that copies fleet commitments to where the binding contract can read them. It has run since head-tier binding opened on 2026-11-17. |
 | Client ID | One node or proxy slot's identity on URnetwork. |
 | Generation | One version of a signed consent. A new signature with a new coldkey makes the next generation. Old epochs keep the generation that covered them. |
 | Relayer key | An EVM key that pays the gas to send a transaction for you. It gets no ownership of what it sends. |
-| Settlement v1 / v2 | How pool earnings are paid. v1 covers the earliest epochs, and its claims stay open for 8 epochs plus 1 epoch of grace. v2 was set to start at epoch 3 (about 2026-10-23), subject to release gates. See [Bittensor Operations](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations) for the current status; its credit never expires once v2 is active. |
+| Settlement v1 / v2 | How pool earnings are paid. v1 covers the earliest epochs, and its claims stay open for 8 epochs plus 1 epoch of grace. v2 pays from epoch 4 (about 2026-10-30) on, and its credit never expires. See [Bittensor Operations](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations) for the details. |
