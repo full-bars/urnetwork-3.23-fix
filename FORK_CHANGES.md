@@ -4518,3 +4518,23 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `ServesPostQuantumEncryption` and `post_quantum_encryption`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## 243. Dead-Client Sweeper and Destination Yield Hardening
+
+**Purpose**: Prevent false silent-client releases, unbounded yield-table growth and sweeper crashes under heavy transfer load.
+
+**Files Added**: `ip_dead_client_sweeper_test.go`, `transfer_dest_yield_retention_test.go`, `transfer_send_buffer_held_bytes_test.go`.
+
+**Files Modified**: `ip_dead_client.go`, `transfer.go`, `transfer_dest_yield.go`.
+
+**Changes**:
+- `ip_dead_client.go` recovers from panics inside each sweep tick so a single failed sweep cannot stop future releases.
+- Acknowledgement admission and silent-client release coordinate under the destination lock with an epoch check, preventing a sweep from cancelling a sequence that just received an ack.
+- No-ack carrier writes increment write counters without starting a silence timer. Fleet health counts distinct destination IDs across send buffers. Yield records retain destinations based on the newer of last send or last ack, and idle records are pruned at most once a minute per buffer even without a registered provider.
+- Held resend-queue bytes are read directly from the queue total instead of decoding every queued transfer frame under the queue lock.
+
+**Impact**: Active clients are not dropped during ack races, memory stays bounded when no provider is registered, and sweeps cost less CPU under backlog.
+
+**How to Identify in New Upstream**: Search for `ip_dead_client.go` and `transfer_dest_yield.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
