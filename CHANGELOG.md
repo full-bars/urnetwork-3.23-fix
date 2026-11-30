@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **Leading options in the Docker `urnet-tools`.** A global option before the command reached the shell wrapper as its first argument, so the wrapper reported it as an unsupported operation and the command did not run. The dispatcher now gives the wrapper the command first, moves an option the command parses after it, and refuses an option the command cannot take with one line that names it.
+
 - Gossip peering skips extender addresses in dial backoff and reports backoff, unavailable addresses and gate denials separately.
 
 - **Systemd lingering.** The installer tries to enable lingering for the service user and reports its final state. Status, update and restart warn when it is off. Auto-start refuses to enable the user unit when it is off.

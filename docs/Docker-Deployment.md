@@ -27,6 +27,8 @@ urnet-tools self-update              # same, for the process/systemd tool
 
 Common host-side commands. `urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste` and `proxy audit` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
+`urnet-tools` inside the container takes the Go client's global flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir`, `--interval`) only on the commands the Go client runs. The container has one provider, so those flags are refused on the wrapper commands instead of being dropped, with one line that names the flag. Give an option of the command after the command: `urnet-tools update --tag <tag>`, `urnet-tools idle-update --window 600`.
+
 ```sh
 urnet-docker providers                          # list provider containers
 urnet-docker status --unit urfix                # status of one container
