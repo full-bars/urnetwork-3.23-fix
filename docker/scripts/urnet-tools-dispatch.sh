@@ -172,6 +172,8 @@ if [ "$has_leading" -eq 1 ]; then
             -f|--force)
                 [ "$command" = session ] && [ "$subcommand" = load ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -z "$value" ] || \
+                    refuse "$name does not take a value; run 'urnet-tools $label' with $name"
                 carry_force=1
                 ;;
             --threshold)

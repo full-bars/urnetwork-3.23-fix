@@ -194,6 +194,10 @@ t "--state-dir after update is refused" bash -c 'refuses "--state-dir selects a 
 t "--tag before proxy summary is refused" bash -c 'refuses "--tag is not an option of '"'"'proxy summary'"'"'" --tag v1 proxy summary'
 t "--no-logo before idle-update is refused" bash -c 'refuses "--no-logo is not an option of '"'"'idle-update'"'"'" --no-logo idle-update'
 t "--force before session status is refused" bash -c 'refuses "--force is not an option of '"'"'session status'"'"'" --force session status'
+t "--force=value before session load is refused" bash -c 'refuses "--force does not take a value" --force=false session load f'
+t "-f=value before session load is refused" bash -c 'refuses "-f does not take a value" -f=false session load f'
+t "--force=true before session load is refused" bash -c 'refuses "--force does not take a value" --force=true session load f'
+t "--unit after proxy clear is refused" bash -c 'refuses "--unit selects a provider on the host" proxy clear --unit other'
 
 # A Go-only command keeps its arguments in the original order, because cobra
 # accepts the persistent flags before the command word.
