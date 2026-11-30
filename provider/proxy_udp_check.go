@@ -372,6 +372,13 @@ type proxyUDPCheckEntry struct {
 	// observation exists. It is not persisted: the gate that reads it does not
 	// survive a restart either.
 	completedAt time.Time
+	// scanUDPAt and scanIPv6At are when a capability scan finished each stage of
+	// this identity. They are persisted so a scan resumed after a restart skips
+	// only the stages that really finished; completedAt cannot serve that
+	// purpose because the IPv6 stage runs after it is published. No other path
+	// reads them.
+	scanUDPAt  time.Time
+	scanIPv6At time.Time
 	// realStatus is the status of the last real check. A flow reply replaces
 	// result with unknown, and unknown's TTL is the wrong one to expire the
 	// controller's evidence on. In memory only: never persisted, and no
@@ -391,6 +398,9 @@ type proxyUDPCheckEntry struct {
 	// still carries its token, so a refresh whose entry was replaced meanwhile
 	// cannot clear the flag of the one that followed it or write into it.
 	ipv6Token uint64
+	// ipv6Done is closed when the active IPv6 refresh finishes so a forced
+	// scan can wait for it instead of replacing its reservation mid-flight.
+	ipv6Done chan struct{}
 	// ipv6RetryAt holds back the next IPv6 measurement after one stopped early
 	// (its own timeout, not a cancelled sweep). Without it the identity stays
 	// due and every sweep tick holds a probe slot for it again. It keeps the
@@ -494,6 +504,14 @@ type proxyUDPCheckStore struct {
 	attempts    map[string]time.Time
 	persistPath string
 	persisted   map[string]udpPersistEntry
+	// scanStart and scanComplete are the resumable generation marker. A scan
+	// keeps its start until every identity known at that start has a fresh
+	// result; the next invocation then continues with unchecked identities.
+	scanStart    time.Time
+	scanComplete bool
+	// direct is the native identity's capability result. It is display-only
+	// and never appears as an ordinary proxy entry.
+	direct *udpPersistEntry
 	// background state writer (proxy_udp_persist.go)
 	persistDirty   bool
 	persistWriting bool
@@ -690,6 +708,8 @@ func proxyUDPLazyRecheckTTL(status proxyUDPStatus) time.Duration {
 
 func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.ProxySettings, now time.Time) proxyUDPResult {
 	key := settings.Key()
+	slots := self.slotsForCheck(ctx)
+	force := forceCheckFromContext(ctx)
 	for {
 		self.mu.Lock()
 		entry := self.cachedEntryLocked(key)
@@ -703,10 +723,34 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 				return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 			}
 		}
-		freshUDP := entry != nil && !entry.at.IsZero() && now.Sub(entry.at) < proxyUDPLazyRecheckTTL(entry.result.Status)
+		// A scan runs only the stages it asked for. Every other check runs the
+		// stages its own path decides.
+		stages, scan := scanStagesFromContext(ctx)
+		udpStage := !scan || stages.UDP
+		ipv6Enabled := proxyIPv6ProbeEnabled(globalControlState)
+		if scan {
+			ipv6Enabled = stages.IPv6
+		}
+		freshUDP := !force && udpStage && entry != nil && !entry.at.IsZero() && now.Sub(entry.at) < proxyUDPLazyRecheckTTL(entry.result.Status)
 		// the IPv6 stage runs only in checks the background sweep starts, so a
-		// UDP flow or an H3 dial never waits for it
-		ipv6Due := proxyIPv6ProbeEnabled(globalControlState) && self.ipv6Probe != nil && ipv6SweepFromContext(ctx) && entry.ipv6DueLocked(now)
+		// UDP flow or an H3 dial never waits for it. A forced scan ignores the
+		// IPv6 due interval without changing the stored record.
+		ipv6Due := ipv6Enabled && self.ipv6Probe != nil && ipv6SweepFromContext(ctx) && (force || entry.ipv6DueLocked(now))
+		if !udpStage {
+			// The operator ran a scan with the UDP stage switched off. The IPv6
+			// stage needs an entry to publish into, so an identity with no
+			// result gets an empty one, and the stored UDP result is untouched.
+			if entry == nil {
+				entry = &proxyUDPCheckEntry{}
+				self.entries[key] = entry
+			}
+			result := entry.result
+			self.mu.Unlock()
+			if ipv6Due {
+				self.refreshIPv6(ctx, settings, key, now)
+			}
+			return result
+		}
 		if freshUDP {
 			// the completed UDP result stays in place while the IPv6 stage runs, so
 			// no caller waits for it and ipv6UDPAllowed keeps reading it
@@ -726,17 +770,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		ipv6Running := false
 		var ipv6RetryAt time.Time
 		var ipv6Token uint64
+		var ipv6Done chan struct{}
 		var tcpExit string
 		var tcpExitAt time.Time
+		var previousScanUDPAt, previousScanIPv6At time.Time
 		if entry != nil {
 			previousAt = entry.at
 			previousCompletedAt = entry.completedAt
+			previousScanUDPAt, previousScanIPv6At = entry.scanUDPAt, entry.scanIPv6At
 			previousRealStatus = entry.realStatus
 			ipv6 = entry.ipv6
 			ipv6Restored = entry.ipv6Restored
 			ipv6Running = entry.ipv6Running
 			ipv6RetryAt = entry.ipv6RetryAt
 			ipv6Token = entry.ipv6Token
+			ipv6Done = entry.ipv6Done
 			copyOf := entry.result
 			previous = &copyOf
 			tcpExit = entry.tcpExit
@@ -756,7 +804,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			reuseBudget = proxyTCPExitMaxAge - now.Sub(tcpExitAt)
 		}
 		self.prune(now)
-		running := &proxyUDPCheckEntry{done: make(chan struct{}), tcpExit: tcpExit, tcpExitAt: tcpExitAt, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6RetryAt: ipv6RetryAt}
+		running := &proxyUDPCheckEntry{done: make(chan struct{}), tcpExit: tcpExit, tcpExitAt: tcpExitAt, scanUDPAt: previousScanUDPAt, scanIPv6At: previousScanIPv6At, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6Done: ipv6Done, ipv6RetryAt: ipv6RetryAt}
 		if previous != nil {
 			// the last completed result stays readable while the recheck runs:
 			// a dial decision taken now must read it, and its own TTL still
@@ -772,11 +820,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 
 		var result proxyUDPResult
 		select {
-		case self.slots <- struct{}{}:
+		case slots <- struct{}{}:
 			probeCtx := context.WithValue(ctx, cachedProxyTCPExitKey{}, reusableTcpExit)
 			probeCtx = context.WithValue(probeCtx, cachedProxyTCPExitReuseKey{}, tcpExitReuse{start: reuseStart, budget: reuseBudget})
 			result = self.probe(probeCtx, settings)
-			<-self.slots
+			<-slots
 		case <-ctx.Done():
 			result = proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
@@ -796,7 +844,7 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 				// refresh that ran meanwhile updated it and cleared its flag, and a
 				// restore from the snapshot taken before the probe would bring back
 				// the old measurement and a flag nothing will clear
-				restored := &proxyUDPCheckEntry{result: *previous, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: previousAt, completedAt: previousCompletedAt, realStatus: previousRealStatus, ipv6: running.ipv6, ipv6Restored: running.ipv6Restored, ipv6Running: running.ipv6Running, ipv6Token: running.ipv6Token, ipv6RetryAt: running.ipv6RetryAt}
+				restored := &proxyUDPCheckEntry{result: *previous, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: previousAt, completedAt: previousCompletedAt, realStatus: previousRealStatus, scanUDPAt: running.scanUDPAt, scanIPv6At: running.scanIPv6At, ipv6: running.ipv6, ipv6Restored: running.ipv6Restored, ipv6Running: running.ipv6Running, ipv6Token: running.ipv6Token, ipv6Done: running.ipv6Done, ipv6RetryAt: running.ipv6RetryAt}
 				self.entries[key] = restored
 				if err := self.persistLocked(key, restored, now); err != nil {
 					tlog("[proxy][udp] could not persist probe state\n")
@@ -815,6 +863,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		}
 		running.at = now
 		running.completedAt = now
+		if scan {
+			running.scanUDPAt = now
+		}
 		running.realStatus = running.result.Status
 		// the identity has a result now, so a cancelled attempt no longer
 		// describes it
@@ -843,18 +894,50 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 // is installed), so nobody waits for the measurement and the cached UDP result
 // stays readable. A flag keeps a second sweep call from measuring the same
 // identity at once. A cancelled measurement leaves the previous result.
-func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *connect.ProxySettings, key string, now time.Time) {
-	self.mu.Lock()
-	entry := self.cachedEntryLocked(key)
-	if entry == nil || entry.ipv6Running || !entry.ipv6DueLocked(now) || self.ipv6Probe == nil || !proxyIPv6ProbeEnabled(globalControlState) {
-		self.mu.Unlock()
-		return
+//
+// It reports whether the stage finished for the generation that asked for it: a
+// measurement, a stage that stopped on its own, and a stage the operator
+// switched off while it waited all finish it. A stage the caller's deadline cut
+// short does not, so a resumed scan measures the identity again.
+func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *connect.ProxySettings, key string, now time.Time) bool {
+	slots := self.slotsForCheck(ctx)
+	force := forceCheckFromContext(ctx)
+	_, scan := scanStagesFromContext(ctx)
+	var entry *proxyUDPCheckEntry
+	for {
+		self.mu.Lock()
+		entry = self.cachedEntryLocked(key)
+		due := force || (entry != nil && entry.ipv6DueLocked(now))
+		if entry == nil || !due || self.ipv6Probe == nil || !proxyIPv6ProbeEnabled(globalControlState) {
+			self.mu.Unlock()
+			return false
+		}
+		if entry.ipv6Running {
+			if !force {
+				self.mu.Unlock()
+				return false
+			}
+			done := entry.ipv6Done
+			self.mu.Unlock()
+			if done == nil {
+				return false
+			}
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return false
+			}
+		}
+		break
 	}
 	previous := entry.ipv6
 	self.ipv6Seq++
 	token := self.ipv6Seq
+	ipv6Done := make(chan struct{})
 	entry.ipv6Running = true
 	entry.ipv6Token = token
+	entry.ipv6Done = ipv6Done
 	self.mu.Unlock()
 
 	var measured proxyIPv6Result
@@ -867,11 +950,11 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	// deadline cut short.
 	var endedErr error
 	select {
-	case self.slots <- struct{}{}:
+	case slots <- struct{}{}:
 		if ctx.Err() != nil || !proxyIPv6ProbeEnabled(globalControlState) {
 			// the operator switched the probe off while this waited for a slot:
 			// no measurement was made and none is held against the identity
-			<-self.slots
+			<-slots
 			skipped = true
 			endedErr = ctx.Err()
 			break
@@ -880,7 +963,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
 		cancel()
 		endedErr = ctx.Err()
-		<-self.slots
+		<-slots
 	case <-ctx.Done():
 		endedErr = ctx.Err()
 	}
@@ -890,13 +973,15 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 
 	self.mu.Lock()
 	defer self.mu.Unlock()
+	close(ipv6Done)
 	current := self.cachedEntryLocked(key)
 	if current == nil || current.ipv6Token != token {
 		// the entry was replaced since this refresh took its reservation: the
 		// flag and the result now belong to the refresh that holds the new one
-		return
+		return false
 	}
 	current.ipv6Running = false
+	current.ipv6Done = nil
 	if !measuredOK && !skipped && endedErr == nil {
 		// the stage stopped on its own: keep the previous result and wait before
 		// the next tick measures this identity again
@@ -907,6 +992,14 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		// a stamp the identity stays due and the IPv6-due order keeps it at the
 		// front of every batch, starving the other due identities
 		current.ipv6RetryAt = completedAt.Add(proxyIPv6CutShortRetry)
+		// a scan stage that was cut short did not finish: the next invocation
+		// of the same generation must measure it again
+		return false
+	}
+	if scan {
+		// the stage finished for this generation, whether it measured or stopped
+		// on its own; a scan resumed from the state file skips it
+		current.scanIPv6At = completedAt
 	}
 	if measuredOK {
 		// a measurement that was made is kept even when the parent context ends
@@ -927,6 +1020,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			}
 		}
 	}
+	return true
 }
 
 // checkDetached returns the identity's check, run apart from the caller's
@@ -1015,6 +1109,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 		}
 	}
 	var realCompletedAt time.Time
+	var scanUDPAt, scanIPv6At time.Time
 	var realStatus proxyUDPStatus
 	var tcpExit string
 	var tcpExitAt time.Time
@@ -1022,6 +1117,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 	var ipv6Restored bool
 	var ipv6Running bool
 	var ipv6Token uint64
+	var ipv6Done chan struct{}
 	var ipv6RetryAt time.Time
 	if entry != nil {
 		ipv6 = entry.ipv6
@@ -1030,7 +1126,9 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 		// stage holds its retry deadline: both outlive the entry this replaces
 		ipv6Running = entry.ipv6Running
 		ipv6Token = entry.ipv6Token
+		ipv6Done = entry.ipv6Done
 		ipv6RetryAt = entry.ipv6RetryAt
+		scanUDPAt, scanIPv6At = entry.scanUDPAt, entry.scanIPv6At
 		tcpExit = entry.tcpExit
 		tcpExitAt = entry.tcpExitAt
 		// the real check behind this evidence keeps its time and status, so the
@@ -1039,7 +1137,7 @@ func (self *proxyUDPCheckStore) noteFlowReply(key string, now time.Time) {
 		realStatus = entry.realStatus
 	}
 	self.prune(now)
-	entry = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPUnknown}, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: now, flowReply: true, completedAt: realCompletedAt, realStatus: realStatus, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6RetryAt: ipv6RetryAt}
+	entry = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPUnknown}, tcpExit: tcpExit, tcpExitAt: tcpExitAt, at: now, flowReply: true, completedAt: realCompletedAt, realStatus: realStatus, scanUDPAt: scanUDPAt, scanIPv6At: scanIPv6At, ipv6: ipv6, ipv6Restored: ipv6Restored, ipv6Running: ipv6Running, ipv6Token: ipv6Token, ipv6Done: ipv6Done, ipv6RetryAt: ipv6RetryAt}
 	self.entries[key] = entry
 	self.prune(now)
 	if err := self.persistLocked(key, entry, now); err != nil {

@@ -125,7 +125,7 @@ func (m *topModel) mouseClick(name string, ev tcellui.Event) topEffect {
 	case "footer:help":
 		m.help = !m.help
 	case "footer:menu":
-		m.menu, m.help, m.menuNote = true, false, ""
+		m.openMenu()
 	case "footer:zoom", "title:graph":
 		m.stepGraphWindow(1)
 		m.saveSettings()

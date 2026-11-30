@@ -93,7 +93,7 @@ func TestUDPPersistWriteNeverBlocksTheStore(t *testing.T) {
 	udpPersistDelay = 0
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	udpPersistWriteFile = func(path string, list []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(path string, list []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		select {
 		case entered <- struct{}{}:
 		default:
@@ -128,9 +128,9 @@ func TestUDPPersistCoalescesABurstOfResults(t *testing.T) {
 	t.Cleanup(func() { udpPersistWriteFile, udpPersistDelay = prevWrite, prevDelay })
 	udpPersistDelay = time.Hour // only flushPersist triggers a write
 	var writes atomic.Int32
-	udpPersistWriteFile = func(path string, list []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(path string, list []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		writes.Add(1)
-		return writeUDPPersistFile(path, list)
+		return writeUDPPersistFile(path, list, udpPersistExtras{})
 	}
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "state.json")

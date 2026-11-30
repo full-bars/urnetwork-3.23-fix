@@ -1350,7 +1350,7 @@ func TestProxiedIPv6ControllerBaselinesARestoredRecordAfterTheClockSteppedBack(t
 	settings := ipv6TestSettings()
 	path := t.TempDir() + "/udp-state.json"
 	record := measureYes(proxyIPv6Result{}, base)
-	if _, err := writeUDPPersistFile(path, []udpPersistEntry{{Key: udpPersistKey(settings.Key()), Status: proxyUDPOK, At: base, IPv6: record}}); err != nil {
+	if _, err := writeUDPPersistFile(path, []udpPersistEntry{{Key: udpPersistKey(settings.Key()), Status: proxyUDPOK, At: base, IPv6: record}}, udpPersistExtras{}); err != nil {
 		t.Fatal(err)
 	}
 	// the file is loaded, then the clock steps back before the gate starts
@@ -1395,7 +1395,7 @@ func TestProxyUDPStoreMarksARestoredIPv6RecordUntilItMeasuresItAgain(t *testing.
 	settings := ipv6TestSettings()
 	path := t.TempDir() + "/udp-state.json"
 	record := measureYes(proxyIPv6Result{}, base)
-	if _, err := writeUDPPersistFile(path, []udpPersistEntry{{Key: udpPersistKey(settings.Key()), Status: proxyUDPOK, At: base, IPv6: record}}); err != nil {
+	if _, err := writeUDPPersistFile(path, []udpPersistEntry{{Key: udpPersistKey(settings.Key()), Status: proxyUDPOK, At: base, IPv6: record}}, udpPersistExtras{}); err != nil {
 		t.Fatal(err)
 	}
 	h.store.enablePersistence(path, base.Add(time.Second))

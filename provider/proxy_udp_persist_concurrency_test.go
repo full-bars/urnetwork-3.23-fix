@@ -16,7 +16,7 @@ func TestUDPPersistKeepsNewerDroppedEntry(t *testing.T) {
 	udpPersistDelay = 0
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	udpPersistWriteFile = func(_ string, list []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(_ string, list []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-release
@@ -50,7 +50,7 @@ func TestUDPPersistRetriesFailure(t *testing.T) {
 	t.Cleanup(func() { udpPersistWriteFile, udpPersistDelay = oldWrite, oldDelay })
 	udpPersistDelay = time.Millisecond
 	var calls atomic.Int32
-	udpPersistWriteFile = func(_ string, _ []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(_ string, _ []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		if calls.Add(1) < 3 {
 			return nil, errors.New("write failed")
 		}
@@ -84,7 +84,7 @@ func TestUDPPersistFlushBounded(t *testing.T) {
 	// the writer runs in a goroutine that can outlive one test, so the signal
 	// must be idempotent: a second write used to panic on the closed channel
 	var enteredOnce sync.Once
-	udpPersistWriteFile = func(_ string, _ []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(_ string, _ []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		enteredOnce.Do(func() { close(entered) })
 		<-release
 		return nil, nil
@@ -107,7 +107,7 @@ func TestUDPPersistConcurrentFlush(t *testing.T) {
 	oldWrite, oldDelay := udpPersistWriteFile, udpPersistDelay
 	t.Cleanup(func() { udpPersistWriteFile, udpPersistDelay = oldWrite, oldDelay })
 	udpPersistDelay = 0
-	udpPersistWriteFile = func(_ string, _ []udpPersistEntry) ([]string, error) { return nil, nil }
+	udpPersistWriteFile = func(_ string, _ []udpPersistEntry, _ udpPersistExtras) ([]string, error) { return nil, nil }
 	now := time.Now()
 	store := newProxyUDPCheckStore(nil)
 	store.enablePersistence(filepath.Join(t.TempDir(), "state"), now)
@@ -138,7 +138,7 @@ func TestUDPPersistDropsOverLimitEntriesAfterAFailedWrite(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	var dropped []string
-	udpPersistWriteFile = func(_ string, list []udpPersistEntry) ([]string, error) {
+	udpPersistWriteFile = func(_ string, list []udpPersistEntry, _ udpPersistExtras) ([]string, error) {
 		if calls.Add(1) == 1 {
 			dropped = []string{list[0].Key}
 			return dropped, errors.New("disk full")

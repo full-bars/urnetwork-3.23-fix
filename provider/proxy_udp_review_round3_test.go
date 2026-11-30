@@ -59,7 +59,7 @@ func TestUDPPersistByteLimitCutsAtLastFittingEntry(t *testing.T) {
 		})
 	}
 	path := filepath.Join(t.TempDir(), "state.json")
-	dropped, err := writeUDPPersistFile(path, list)
+	dropped, err := writeUDPPersistFile(path, list, udpPersistExtras{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestUDPPersistByteLimitStaysLinear(t *testing.T) {
 			TCPExit: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", UDPExit: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe"})
 	}
 	start := time.Now()
-	if _, err := writeUDPPersistFile(filepath.Join(t.TempDir(), "state.json"), list); err != nil {
+	if _, err := writeUDPPersistFile(filepath.Join(t.TempDir(), "state.json"), list, udpPersistExtras{}); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took > 3*time.Second {

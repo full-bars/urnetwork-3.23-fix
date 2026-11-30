@@ -10,21 +10,21 @@
 │   0 │ r                show or hide the mirrored Remote transfer chart                    │      │
 ╰─────│ u                switch units between GiB (binary) and GB (decimal)                 │      │
 ╭ Tota│ m                menu: color theme, graph style and heatmap style                   │      │
-│60 Mi│ K                mouse mode, or keyboard mode to select text                        │ cl   │
-│     │ c                copy the screen to the clipboard                                   │░ 0.21│
-│     │ t                cycle graph history: 10m, 1h, 24h                                  │      │
-│30 Mi│ o                show all providers                                                 │      │
-│     │ a / i / v        alerts / resource gauges / carriers                                │      │
-│     │ L                enable lingering for the provider's user                           │──────╯
-│   0 │ g                list where goroutines are parked                                   │──────╮
-╰─────│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)   │.0 GiB│
-╭ Prox│ A                about: logo, version and build                                     │/65536│
-│up   │ ?                show or hide this help                                             │      │
-│dropp│ Grid state: up green, dropped yellow, connecting blue, dead red.                    │      │
-│conne│ Parked is dim. Green brightness is throughput.                                      │──────╯
-│dead │ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
-╰─────│ One dot is one proxy. A cell has upper and lower dots.                              │
-╭ Even│ Groups show the worst state. Hover or click for addresses.                          │
-│3d ag│ Mono uses blocks. Colorblind uses blocks and the worst state style.                 │
-╰─────│ Colorblind uses bold and dim. Hover for each state.                                 │
+│60 Mi│ S                start a UDP and IPv6 capability scan on the selected provider      │ cl   │
+│     │ K                mouse mode, or keyboard mode to select text                        │░ 0.21│
+│     │ c                copy the screen to the clipboard                                   │      │
+│30 Mi│ t                cycle graph history: 10m, 1h, 24h                                  │      │
+│     │ o                show all providers                                                 │      │
+│     │ a / i / v        alerts / resource gauges / carriers                                │──────╯
+│   0 │ L                enable lingering for the provider's user                           │──────╮
+╰─────│ g                list where goroutines are parked                                   │.0 GiB│
+╭ Prox│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)   │/65536│
+│up   │ A                about: logo, version and build                                     │      │
+│dropp│ ?                show or hide this help                                             │      │
+│conne│ Grid state: up green, dropped yellow, connecting blue, dead red.                    │──────╯
+│dead │ Parked is dim. Green brightness is throughput.                                      │
+╰─────│ A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.     │
+╭ Even│ One dot is one proxy. A cell has upper and lower dots.                              │
+│3d ag│ Groups show the worst state. Hover or click for addresses.                          │
+╰─────│ Mono uses blocks. Colorblind uses blocks, bold and dim. Hover for each state.       │
  q qui╰─────────────────────────────────────────────────────────────────────────────────────╯ mouse
