@@ -242,16 +242,16 @@ func fleetStorageRootAttributes(t *testing.T, root string) []string {
 // declaration anywhere. A test's planted file is not what this looks for.
 func (self *fleetStorageFixture) requireNothingEnrolled(t *testing.T) {
 	t.Helper()
-	self.requireNothingEnrolledExceptDeclaration(t)
-	if _, err := os.Lstat(filepath.Join(self.custody, "durable-volumes.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a combined declaration exists or can't be observed: %v", err)
-	}
+	self.requireNothingEnrolledExcept(t)
 }
 
-// The same, for a test that planted the combined declaration itself: no journal
-// and no member custody was made, and the planted file is left to the test.
-func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *testing.T) {
+// The same, for a test that planted files itself: those paths are left to it.
+func (self *fleetStorageFixture) requireNothingEnrolledExcept(t *testing.T, planted ...string) {
 	t.Helper()
+	skip := map[string]bool{}
+	for _, path := range planted {
+		skip[path] = true
+	}
 	for _, root := range []string{self.recoveryRoot(), self.nativeRoot()} {
 		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 			continue
@@ -269,11 +269,29 @@ func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *test
 	}
 	for _, member := range []string{"recovery", "native"} {
 		for _, name := range []string{"identity", "root.lease", "preparation.jsonl", "durable-volumes.json"} {
-			if _, err := os.Lstat(filepath.Join(self.custody, member, name)); !errors.Is(err, os.ErrNotExist) {
+			path := filepath.Join(self.custody, member, name)
+			if skip[path] {
+				continue
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("%s/%s exists or can't be observed: %v", member, name, err)
 			}
 		}
 	}
+	declaration := filepath.Join(self.custody, "durable-volumes.json")
+	if skip[declaration] {
+		return
+	}
+	if _, err := os.Lstat(declaration); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a combined declaration exists or can't be observed: %v", err)
+	}
+}
+
+// The same, for a test that planted the combined declaration itself: no journal
+// and no member custody was made, and the planted file is left to the test.
+func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *testing.T) {
+	t.Helper()
+	self.requireNothingEnrolledExcept(t, filepath.Join(self.custody, "durable-volumes.json"))
 }
 
 func fleetStorageRefused(t *testing.T, err error, want string) {
@@ -2112,5 +2130,51 @@ func TestFleetStorageAcceptsRecordedApplyProgress(t *testing.T) {
 	}
 	if replay.Declaration != result.Declaration {
 		t.Fatalf("the replay returned %+v, not %+v", replay.Declaration, result.Declaration)
+	}
+}
+
+// The member apply opens its control journal first, and with no journal there it
+// requires its marker, lease and declaration absent before its first write. A
+// plan records a directory's identity, not its contents, so a file added to a
+// member's custody directory after planning passes every other check. Plan and
+// apply refuse it for either member while both roots are still as fresh as the
+// plan found them.
+func TestFleetStorageRefusesAMemberFileCreatedAfterThePlan(t *testing.T) {
+	for _, member := range []string{"recovery", "native"} {
+		for _, name := range []string{"identity", "root.lease", fleetStorageDeclarationFile} {
+			plant := func(t *testing.T, f *fleetStorageFixture) string {
+				t.Helper()
+				path := filepath.Join(f.custody, member, name)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			requireUnchanged := func(t *testing.T, path string) {
+				t.Helper()
+				if raw, err := os.ReadFile(path); err != nil || len(raw) != 0 {
+					t.Fatalf("the planted file was changed: %q %v", raw, err)
+				}
+			}
+			t.Run("plan/"+member+"/"+name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				f.plan(t, request)
+				blocker := plant(t, f)
+				_, _, err := f.tryPlan(t, request)
+				fleetStorageRefused(t, err, blocker)
+				f.requireNothingEnrolledExcept(t, blocker)
+				requireUnchanged(t, blocker)
+			})
+			t.Run("apply/"+member+"/"+name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				plan := f.plan(t, f.request(t))
+				blocker := plant(t, f)
+				_, _, err := f.tryApply(t, plan)
+				fleetStorageRefused(t, err, blocker)
+				f.requireNothingEnrolledExcept(t, blocker)
+				requireUnchanged(t, blocker)
+			})
+		}
 	}
 }

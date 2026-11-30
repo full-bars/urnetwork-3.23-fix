@@ -688,13 +688,118 @@ func fleetStorageCheckTarget(member fleetStorageMember, request durablevolume.Pr
 	return fmt.Errorf("%s is not empty and %s records no progress from this plan, so this plan can't prepare it as new: a fresh journal directory holds only what a member apply of this plan writes into it", request.RootPath, request.ControlPath)
 }
 
+// The member apply opens its control journal first, and with no journal there it
+// requires its marker, lease and declaration absent before its first write
+// (durablevolume/preparation_apply_unix.go, preparationApply openControl). A plan
+// records each directory's identity, not its contents, so a file added to a
+// member's custody directory after planning passes every earlier check, and the
+// member apply then refuses only after the earlier member's root is enrolled. The
+// same absence check is made here, for both members, through the directories the
+// plan recorded, before either can write. A directory already holding this
+// plan's control journal is the recorded-progress path, and its contents are left
+// to the member apply.
+func fleetStorageCheckDestinations(member fleetStorageMember, request durablevolume.PreparationRequest, plan durablevolume.PreparationPlan) error {
+	opened := map[string]*os.File{}
+	defer func() {
+		for _, file := range opened {
+			file.Close()
+		}
+	}()
+	// Each destination is observed in the planned directory it is written into,
+	// opened once and compared with the plan's identity as the member apply's
+	// admission does, so no name below it is resolved outside that directory.
+	parent := func(path string) (*os.File, error) {
+		directory := filepath.Dir(path)
+		if file, present := opened[directory]; present {
+			return file, nil
+		}
+		identity, present := plan.Directories[directory]
+		if !present {
+			return nil, fmt.Errorf("%s does not record %s, where %s is written", member.root, directory, path)
+		}
+		file, err := fleetStorageOpenDirectory(directory, identity)
+		if err != nil {
+			return nil, err
+		}
+		opened[directory] = file
+		return file, nil
+	}
+	control, err := parent(request.ControlPath)
+	if err != nil {
+		return err
+	}
+	absent, err := fleetStorageAbsentIn(control, filepath.Base(request.ControlPath))
+	if err != nil {
+		return err
+	}
+	if !absent {
+		return nil
+	}
+	for _, path := range []string{request.MarkerPath, request.LeasePath, request.DeclarationPath} {
+		directory, err := parent(path)
+		if err != nil {
+			return err
+		}
+		absent, err := fleetStorageAbsentIn(directory, filepath.Base(path))
+		if err != nil {
+			return err
+		}
+		if !absent {
+			return fmt.Errorf("%s already exists and %s records no progress from this plan, so this plan can't prepare %s as new: a member apply writes that file only after it enrolls", path, request.ControlPath, member.root)
+		}
+	}
+	return nil
+}
+
+// Opens one planned directory without following a link and compares it with the
+// identity the plan recorded, as the member apply's admission does before it
+// writes anything.
+func fleetStorageOpenDirectory(path string, identity durablevolume.PreparationIdentity) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s can't be opened as a directory: %w", path, err)
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		file.Close()
+		return nil, err
+	}
+	if fleetStorageDirectoryIdentity(&stat) != identity {
+		file.Close()
+		return nil, fmt.Errorf("%s changed since it was planned, so this plan can't be applied to it", path)
+	}
+	return file, nil
+}
+
+// Observes one name in a directory already opened and identified, without
+// following a link and without blocking on a FIFO. Anything that can't be shown
+// absent is refused rather than passed over.
+func fleetStorageAbsentIn(directory *os.File, name string) (bool, error) {
+	fd, err := unix.Openat(int(directory.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return true, nil
+	}
+	if err != nil {
+		return false, &os.PathError{Op: "openat", Path: filepath.Join(directory.Name(), name), Err: err}
+	}
+	unix.Close(fd)
+	return false, nil
+}
+
+func fleetStorageDirectoryIdentity(stat *unix.Stat_t) durablevolume.PreparationIdentity {
+	return durablevolume.PreparationIdentity{Device: durablesys.StatDevice(stat), Inode: stat.Ino, Mode: uint32(stat.Mode), Uid: stat.Uid, Gid: stat.Gid}
+}
+
 // The read-only input check both steps make before either journal moves. Every
 // pinned plan is authenticated against its request, each request is decoded and
 // its former-writer fence is read and validated as its own apply validates it,
 // each fresh root is still empty or already carries this plan's apply progress,
-// and the shared owner-local check reads the declaration, the plan bound and the
-// staged source census for both members. A missing or altered input therefore
-// refuses the whole command while both roots are still as fresh as they were.
+// each member with no control journal has its marker, lease and declaration still
+// absent, and the shared owner-local check reads the declaration, the plan bound
+// and the staged source census for both members. A missing or altered input
+// therefore refuses the whole command while both roots are still as fresh as they
+// were.
 func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, requests *fleetStorageCover) error {
 	members := fleetStorageMembers(stateDir)
 	references := make([]durablevolume.Reference, len(members))
@@ -713,7 +818,8 @@ func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, req
 		if err := fleetStorageCheckPlan(member, requestReference, reference.Path, raw); err != nil {
 			return err
 		}
-		if err := fleetStorageCheckDirectories(member, reference.Path, raw); err != nil {
+		plan, err := fleetStorageCheckDirectories(member, reference.Path, raw)
+		if err != nil {
 			return err
 		}
 		if err := fleetRecoveryDecode(requestBytes, &values[index]); err != nil {
@@ -723,6 +829,9 @@ func fleetStorageApplyPreflight(ctx context.Context, stateDir string, plans, req
 			return err
 		}
 		if err := fleetStorageCheckTarget(member, values[index], reference.Sha256); err != nil {
+			return err
+		}
+		if err := fleetStorageCheckDestinations(member, values[index], plan); err != nil {
 			return err
 		}
 		references[index] = reference
@@ -947,10 +1056,10 @@ func fleetStorageApplyStarted(requests []durablevolume.PreparationRequest) (bool
 // the first root is enrolled, and a replaced directory can't be put back, so each
 // one is compared here first. A completed apply leaves these identities as they
 // were planned, so a replay is unaffected.
-func fleetStorageCheckDirectories(member fleetStorageMember, path string, raw []byte) error {
+func fleetStorageCheckDirectories(member fleetStorageMember, path string, raw []byte) (durablevolume.PreparationPlan, error) {
 	var plan durablevolume.PreparationPlan
 	if err := json.Unmarshal(raw, &plan); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return plan, fmt.Errorf("%s: %w", path, err)
 	}
 	directories := make([]string, 0, len(plan.Directories))
 	for directory := range plan.Directories {
@@ -958,19 +1067,18 @@ func fleetStorageCheckDirectories(member fleetStorageMember, path string, raw []
 	}
 	sort.Strings(directories)
 	if plan.Directories[member.root] != plan.Root {
-		return fmt.Errorf("%s does not record %s as its root", path, member.root)
+		return plan, fmt.Errorf("%s does not record %s as its root", path, member.root)
 	}
 	for _, directory := range directories {
 		var stat unix.Stat_t
 		if err := unix.Lstat(directory, &stat); err != nil {
-			return fmt.Errorf("%s was planned and can't be observed now: %w", directory, err)
+			return plan, fmt.Errorf("%s was planned and can't be observed now: %w", directory, err)
 		}
-		observed := durablevolume.PreparationIdentity{Device: durablesys.StatDevice(&stat), Inode: stat.Ino, Mode: uint32(stat.Mode), Uid: stat.Uid, Gid: stat.Gid}
-		if observed != plan.Directories[directory] {
-			return fmt.Errorf("%s changed since it was planned, so this plan can't be applied to it. If only its mode changed, chmod 700 it. Before any apply has run, you can also remove %s and start over", directory, fleetShellQuote(filepath.Dir(member.files)))
+		if fleetStorageDirectoryIdentity(&stat) != plan.Directories[directory] {
+			return plan, fmt.Errorf("%s changed since it was planned, so this plan can't be applied to it. If only its mode changed, chmod 700 it. Before any apply has run, you can also remove %s and start over", directory, fleetShellQuote(filepath.Dir(member.files)))
 		}
 	}
-	return nil
+	return plan, nil
 }
 
 // A write takes one declaration, and the shared preparation produces one for each
