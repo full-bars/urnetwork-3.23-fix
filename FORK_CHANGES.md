@@ -4498,3 +4498,23 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `fleetStorage`, `fleetEpoch8LateBindingFirstBlock` and `fleetRuntimeAuthorityError`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## 242. Post-Quantum Encryption Declaration in Provides
+
+**Purpose**: Let providers declare on the wire whether they serve per-peer post-quantum TLS 1.3 sessions, so the platform records the capability directly instead of inferring it.
+
+**Files Added**: `transfer_contract_manager_post_quantum_test.go`, `transfer_encrypt_post_quantum_test.go`, `transfer_encrypt_pq_certificate_callback_test.go`.
+
+**Files Modified**: `protocol/transfer.proto`, `protocol/transfer.pb.go`, `transfer_contract_manager.go`, `transfer_encrypt.go`.
+
+**Changes**:
+- `protocol/transfer.proto` adds `bool post_quantum_encryption = 2` to `Provide`. Older readers ignore the field, and a provide without it reads as false.
+- `EncryptionSessionManager.ServesPostQuantumEncryption()` reports true only when encryption is enabled, the identity-signed certificate is configured, the TLS version interval allows TLS 1.3, and the receiver offers `X25519MLKEM768`.
+- When the receiver uses the default `crypto/tls` curve list, a loopback handshake probes the active `GODEBUG` setting (such as `tlsmlkem=0`) before claiming support, retrying incomplete probes after 30 seconds. Configurations with TLS certificate callbacks or multiple static certificates withhold the claim.
+- `transfer_contract_manager.go` sets `PostQuantumEncryption` on every provide message sent to the platform.
+
+**Impact**: Clients that require post-quantum sessions can match capable providers reliably.
+
+**How to Identify in New Upstream**: Search for `ServesPostQuantumEncryption` and `post_quantum_encryption`.
+
+**Status**: ✅ Shipped, pending next tagged release.
