@@ -157,7 +157,7 @@ With `--client_seed_file` it prints one line of payload JSON (the `binding`, the
 provider fleet status --manifest=/path/to/fleet-manifest.json --client_id=<client_id_hex> --substrate=<ws_url> --rpc=<evm_rpc_url>
 ```
 
-It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. For mainnet bindings signed to start at epoch 9, `fleet bind` and `fleet status` also report `counts_from_epoch`, reflecting the one-time epoch 8 late-binding window (blocks 9,600,028 through 9,615,060 on chain 964) when the client has no other binding in force for epoch 8. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
+It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. It also prints a `counts_from_epoch` line. For mainnet bindings signed to start at epoch 9, `status` checks the `FleetBound` event over the one-time epoch 8 late-binding window (blocks 9,600,028 through 9,615,060 on chain 964). The epoch 8 result is conditional on the client having no other binding in force for epoch 8, and `status` prints a conditional fallback when the `FleetBound` event cannot be read. `fleet bind` prints its own `fleet binding landed in block ...` or `fleet binding counts from epoch ...` line after finality, with the same condition when the landing block falls inside the window. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
 
 ## revoke
 
@@ -193,7 +193,7 @@ The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` a
 
 ### Preparing fleet storage on Linux
 
-`provider fleet storage` prepares `fleet-mainnet-recovery/`, `fleet-native/` and the combined owner-local declaration (`fleet-custody/durable-volumes.json`, schema `urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`, with at least 128 MiB and 16,384 inodes available). It runs in three pinned steps (`request`, `plan`, `apply`), where each step prints one JSON document to stdout and the next command to stderr.
+`provider fleet storage` prepares `fleet-mainnet-recovery/`, `fleet-native/` and `fleet-custody/durable-volumes.json` (schema `urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`, with at least 128 MiB and 16,384 inodes available). `request`, `plan` and `apply` are its three steps. Each step prints one JSON document to stdout. `request` and `plan` print the next command to stderr, and `apply` prints the flags for later fleet writes.
 
 See [Fleet Storage Preparation](/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) for the full commands, flags, refusal messages and recovery steps.
 

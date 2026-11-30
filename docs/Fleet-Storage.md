@@ -1,8 +1,8 @@
 # Fleet Storage Preparation
 
-Mainnet `provider fleet` writes (`register`, `publish`, `bind`, `revoke`) open two private journal directories under the provider state directory: `fleet-mainnet-recovery/` and `fleet-native/`. Those writes refuse to create or infer storage. They require an explicit owner-local durable-volume declaration (`--durable-volumes` and `--durable-volumes-sha256`).
+`fleet-mainnet-recovery/` and `fleet-native/` are the two private journal directories under the provider state directory. `provider fleet register` opens both directories. `provider fleet publish`, `bind` and `revoke` open `fleet-mainnet-recovery/` alone. All four mainnet writes refuse to create or infer storage. They require the owner-local durable-volume declaration passed via `--durable-volumes` and `--durable-volumes-sha256`.
 
-`provider fleet storage` prepares both journal directories and writes the combined declaration (`fleet-custody/durable-volumes.json`, schema `urnetwork-owner-local-volumes-v2`) offline on Linux. It reads no signing keys and opens no network connections.
+`fleet-custody/durable-volumes.json` (schema `urnetwork-owner-local-volumes-v2`) is the combined declaration. `provider fleet storage` prepares both journal directories and writes that declaration offline on Linux. It reads no signing keys and opens no network connections.
 
 > [!NOTE]
 > `urnetwork-owner-local-volumes-v2` is for mainnet `provider fleet` writes only. Claim daemons require the separate `urnetwork-durable-volumes-v2` schema and refuse an owner-local declaration. See [Bittensor Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes).
@@ -17,7 +17,7 @@ Mainnet `provider fleet` writes (`register`, `publish`, `bind`, `revoke`) open t
 
 ## Three pinned steps
 
-Preparation runs in three steps: `request`, `plan` and `apply`. Each step prints one JSON document to stdout and writes the next command hint to stderr. Pass the exact file path and `sha256:` digest printed by one step into the next.
+`request`, `plan` and `apply` are the three preparation steps. `request` starts from your operator assertions, evidence and `--mount_path`. `plan` takes the exact file path and `sha256:` digest printed by `request`. `apply` takes the exact file path and `sha256:` digest printed by `plan`. Each step writes one JSON document to stdout. `request` and `plan` print the next command hint to stderr. `apply` prints the `--durable-volumes`, `--durable-volumes-sha256` and `URNETWORK_STATE_DIR` flags to use on later fleet writes.
 
 ### 1. Request
 
@@ -55,7 +55,7 @@ Stdout prints a JSON object with `path` and `sha256` for `fleet-custody/preparat
 
 ### 2. Plan
 
-`provider fleet storage plan` verifies the cover request and both member requests, checks the filesystem facts and admission floors, and stages a deterministic plan for each member. Before publishing the cover plan, it runs the same read-only preflight checks that `apply` runs. Neither journal directory is modified.
+`provider fleet storage plan` verifies the cover request and both member requests, checks the filesystem facts and admission floors, and stages a preparation plan for each member. Each generated plan is retained as exact bytes and reused on retries. Before publishing the cover plan, `plan` runs the same read-only preflight checks that `apply` runs. Neither journal directory is modified.
 
 ```bash
 provider fleet storage plan \
@@ -104,12 +104,13 @@ Every refusal leaves the journal directories untouched during preflight. Check t
 | `--mount_path "..." must be the absolute mount point` | `--mount_path` was relative or uncleaned. | Pass the canonical absolute mount point (for example `/` or `/var/lib/urnetwork`). |
 | `the state directory <dir> is not below --mount_path <mount>` | `URNETWORK_STATE_DIR` is outside `--mount_path`. | Set `URNETWORK_STATE_DIR` to the physical path under `--mount_path`, and keep that value on every fleet write. |
 | `the state directory <dir> must already exist as a real directory` | `URNETWORK_STATE_DIR` does not exist or is a symlink or file. | Run `mkdir -m 700 <dir>` or point `URNETWORK_STATE_DIR` at an existing real directory. |
-| `<path> must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR` | A custody or journal directory is a symlink, a file, or has permissions other than `0700`. | Run `chmod 700 <path>` on the directory, or use a fresh `URNETWORK_STATE_DIR`. |
+| `<path> must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR` | A custody or journal directory is a symlink, a file, or a directory with permissions other than `0700`. | Inspect `<path>` first (for example `ls -ld <path>`). Run `chmod 700 <path>` only if it is an existing real directory. If it is a symlink or file, point `URNETWORK_STATE_DIR` at a fresh state directory. |
 | `<root> already holds files, so it can't be prepared as new` | `fleet-mainnet-recovery/` or `fleet-native/` is non-empty during `request`. | Do not re-prepare an existing mainnet journal. To isolate from testnet data, use a new `URNETWORK_STATE_DIR`. |
 | `a request already exists. To use it: provider fleet storage plan ...` | `fleet-custody/preparation-request.json` already exists. | Run the printed `plan` command. To start over before any `apply` has run, remove `fleet-custody/` first. |
 | `<path> already exists with other contents` | A custody file or cover file already exists with different bytes than the command wants to publish. | Inspect the file. Before any `apply` has run, remove `fleet-custody/` to start over. |
 | `"<path>": give the absolute path` | `--request` or `--plan` was relative or uncleaned. | Pass the exact absolute path printed by the previous step. |
-| `<path> is not a regular file` or `<path> is larger than 1048576 bytes` | A pinned input is a symlink, FIFO, directory, or exceeds the 1 MiB file limit. | Pass the exact file generated by the previous step without modifying it. |
+| `open <path>: ...` (for example `too many levels of symbolic links`) | A pinned input is a symlink (`O_NOFOLLOW` refuses it) or cannot be opened. | Pass the real file path generated by the previous step without a symlink. |
+| `<path> is not a regular file` or `<path> is larger than 1048576 bytes` | A pinned input is a FIFO, directory, or other non-regular file, or exceeds the 1 MiB file limit. | Pass the unmodified regular file generated by the previous step. |
 | `<path>: bytes differ from the accepted sha256: digest` | The file content does not match `--request-sha256` or `--plan-sha256`. | Re-check the exact path and digest from the previous step. Do not edit generated request or plan files. |
 | `<path> is not a <schema> file` or `<path> has trailing input` | Wrong file passed (for example a request passed to `apply`), wrong schema, or extra bytes after the JSON object. | Pass the unmodified cover file from the preceding step. |
 | `this prepares <req-root>, but fleet writes here open <root>` | `URNETWORK_STATE_DIR` changed between `request` and `plan` or `apply`. | Export the same `URNETWORK_STATE_DIR` that `request` used and re-run. |
@@ -131,4 +132,4 @@ Every refusal leaves the journal directories untouched during preflight. Check t
 - [Bittensor Fleet](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet): full `provider fleet` lifecycle (`manifest`, `register`, `publish`, `bind`, `sign`, `status`, `revoke`).
 - [Bittensor Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier): overview and current mainnet status.
 - [Bittensor Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes): the separate `urnetwork-durable-volumes-v2` declaration used by claim daemons.
-- [Log Message Reference](/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference#fleet-storage): exact stdout, stderr and refusal format strings.
+- [Log Message Reference](/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference#fleet-storage): stdout JSON shapes, stderr hints and refusal format strings.

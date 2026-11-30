@@ -1758,6 +1758,20 @@ An older platform never sends the close, so these lines never appear against it.
 
 `provider fleet storage` (`request`, `plan`, `apply`) prints one JSON object to stdout on success and writes human-readable next-step hints and errors to stderr. The format strings below come from `provider/fleet_storage_unix.go` and `provider/fleet_storage_other.go`. See [Fleet Storage Preparation](docs/Fleet-Storage.md) for the workflow and recovery steps.
 
+### Success output (stdout JSON)
+
+`request` and `plan` emit a `durablevolume.Reference` JSON object:
+
+```json
+{"path":"<absolute path>","sha256":"sha256:<64 hex digits>"}
+```
+
+`apply` emits a `fleetStorageResult` JSON object:
+
+```json
+{"schema":"urnetwork-fleet-storage-result-v1","plan":{"path":"<absolute path>","sha256":"sha256:<64 hex digits>"},"declaration":{"path":"<absolute path>","sha256":"sha256:<64 hex digits>"},"roots":["<stateDir>/fleet-mainnet-recovery","<stateDir>/fleet-native"]}
+```
+
 ### Success hints (stderr)
 
 ```text
