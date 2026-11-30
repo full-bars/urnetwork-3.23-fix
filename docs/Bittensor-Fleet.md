@@ -39,6 +39,13 @@ The commitment sha256 is the value the fleet hotkey writes to Subtensor's commit
 ## The command surface
 
 ```text
+    provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
+        --former-writers-stopped --no-previous-owner-state --evidence=<text>
+        [-v...]
+    provider fleet storage plan --request=<path> --request-sha256=<hash>
+        [-v...]
+    provider fleet storage apply --plan=<path> --plan-sha256=<hash>
+        [-v...]
     provider fleet manifest --manifest=<path>
         [-v...]
     provider fleet register --manifest=<path> --hotkey_seed_file=<path> --coldkey_seed_file=<path> --substrate=<ws_url>...
@@ -150,7 +157,7 @@ With `--client_seed_file` it prints one line of payload JSON (the `binding`, the
 provider fleet status --manifest=/path/to/fleet-manifest.json --client_id=<client_id_hex> --substrate=<ws_url> --rpc=<evm_rpc_url>
 ```
 
-It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
+It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. For mainnet bindings signed to start at epoch 9, `fleet bind` and `fleet status` also report `counts_from_epoch`, reflecting the one-time epoch 8 late-binding window (blocks 9,600,028 through 9,615,060 on chain 964) when the client has no other binding in force for epoch 8. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
 
 ## revoke
 
@@ -170,11 +177,11 @@ Fleet commands authenticate the native runtime before they sign or decode anythi
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document. When a mainnet authority check refuses an input, the error names the exact flag or document to fix and where published documents are listed (`mainnet/fleet-runtime-authority`), with the underlying cause indented below.
 
 ## Durable volumes for fleet writes
 
-Mainnet fleet writes open their journals through an owner-local storage declaration, not through the filesystem under the state directory alone. `--durable-volumes=<path>` names the declaration file and `--durable-volumes-sha256=sha256:<64 lowercase hex digits>` pins its exact bytes:
+Mainnet fleet writes open their journals through an owner-local storage declaration rather than through the filesystem under the state directory alone. `--durable-volumes=<path>` names the declaration file and `--durable-volumes-sha256=sha256:<64 lowercase hex digits>` pins its exact bytes:
 
 ```bash
 provider fleet register --manifest=/path/to/fleet-manifest.json --hotkey_seed_file=/path/to/hotkey.seed --coldkey_seed_file=/path/to/coldkey.seed --substrate=<ws_url> --durable-volumes=/path/to/owner-local-volumes.json --durable-volumes-sha256=sha256:<declaration_sha256>
@@ -182,7 +189,41 @@ provider fleet register --manifest=/path/to/fleet-manifest.json --hotkey_seed_fi
 
 A mainnet write also needs `--mainnet-runtime-authority=<path>` and `--mainnet-runtime-authority-sha256=<hex>`. The [Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) guide shows the full command.
 
-The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` and lists the pre-provisioned state roots the journals may live under. The CLI never creates, enrolls or infers storage, and both flags must be given together. Without them a mainnet write fails early with `explicit durable-volume declaration and hash are required`.
+The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` and lists the pre-provisioned state roots the journals may live under. Mainnet write commands never create, enroll or infer storage, and both flags must be given together. Without them a mainnet write fails early with `explicit durable-volume declaration and hash are required`.
+
+### Preparing fleet storage on Linux
+
+`provider fleet storage` prepares the two private journal directories (`fleet-mainnet-recovery/` and `fleet-native/`) and the combined owner-local declaration (`fleet-custody/durable-volumes.json`) offline on Linux. It reads no signing keys and makes no network connections. Accepted Linux filesystems are `ext4`, `xfs` and `btrfs` (APFS is not supported). Each member root requires at least 128 MiB of available space and 16,384 available inodes.
+
+The workflow has three pinned steps. Each step prints one JSON object to stdout and writes the next command hint to stderr. Pass the exact path and `sha256:` digest from the previous step into the next one:
+
+1. **Request** writes the operator's assertions and former-writer fences (at most 8,192 bytes of `--evidence` text, and fence files at most 64 KiB) under `fleet-custody/`:
+
+```bash
+provider fleet storage request \
+  --mount_path=/ \
+  --filesystem_uuid=<lowercase-uuid> \
+  --filesystem_type=ext4 \
+  --former-writers-stopped \
+  --no-previous-owner-state \
+  --evidence="checked host: no other provider or fleet writer running"
+```
+
+2. **Plan** validates the request, custody paths, admission floors and filesystem facts, then stages a deterministic plan for both members:
+
+```bash
+provider fleet storage plan \
+  --request=/path/to/fleet-custody/preparation-request.json \
+  --request-sha256=sha256:<request_sha256>
+```
+
+3. **Apply** verifies both member plans, former-writer fences and empty destination directories before enrolling either root, then writes `fleet-custody/durable-volumes.json` and prints its path and `sha256:` digest for `--durable-volumes` and `--durable-volumes-sha256`:
+
+```bash
+provider fleet storage apply \
+  --plan=/path/to/fleet-custody/preparation-plan.json \
+  --plan-sha256=sha256:<plan_sha256>
+```
 
 > [!NOTE]
 > This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.

@@ -4478,3 +4478,23 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `RedactProxyCredentials`, `splitProxyURLUserinfo` and `proxyKeyDisplay`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## 241. Mainnet Fleet Storage Preparation, Epoch 8 Late Binding and Authority Refusals
+
+**Purpose**: Let operators prepare the owner-local durable-volume declaration required by mainnet `provider fleet` writes directly with the provider binary, report the effective epoch for bindings in the epoch 8 late-binding window, and give clear guidance when a mainnet runtime authority document is rejected.
+
+**Files Added**: `provider/fleet_storage_unix.go`, `provider/fleet_storage_other.go`, `provider/fleet_native_preparation_unix.go`, `provider/storage_preparation_unix.go`, `provider/fleet_late_binding_epoch8.go`, `provider/fleet_late_binding_status.go`, `durablevolume/preparation_check_test.go`.
+
+**Files Modified**: `provider/main.go`, `provider/fleet.go`, `provider/fleet_support.go`, `provider/fleet_mainnet_runtime.go`, `provider/fleet_recovery_evm.go`, `durablevolume/preparation.go`, `durablevolume/preparation_other.go`, `durablevolume/preparation_plan_linux.go`.
+
+**Changes**:
+- `provider fleet storage request`, `plan` and `apply` prepare `fleet-mainnet-recovery/` and `fleet-native/` plus the combined `fleet-custody/durable-volumes.json` declaration (`urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`). APFS is unsupported. Each step writes one JSON object to stdout and next-step advice to stderr, requiring the exact path and `sha256:` digest from the previous step.
+- Preflight validation checks both member plans, custody paths, former-writer fences (capped at 64 KiB), empty destination roots and admission floors (128 MiB available bytes and 16,384 available inodes) before enrolling either journal. `durablevolume` exposes a read-only owner-local plan check used before apply.
+- `provider fleet bind` and `provider fleet status` report which settlement epoch a binding counts from, including the one-time SN25 mainnet epoch 8 late-binding window (chain 964, blocks 9,600,028 through 9,615,060 for bindings signed with `valid_from_epoch` 9, when no other binding is in force for epoch 8).
+- Mainnet runtime authority refusals in `provider/fleet_mainnet_runtime.go` name the specific input to fix and where published authority documents are listed, with the underlying error indented beneath.
+
+**Impact**: Operators on Linux can prepare mainnet fleet storage offline without external tooling, see exact epoch 8 late-binding status, and diagnose authority document mismatches quickly.
+
+**How to Identify in New Upstream**: Search for `fleetStorage`, `fleetEpoch8LateBindingFirstBlock` and `fleetRuntimeAuthorityError`.
+
+**Status**: ✅ Shipped, pending next tagged release.
