@@ -77,6 +77,7 @@ t "leading --force before update is refused" bash -c 'out="$(run --force update 
 # A host provider selector has no meaning in the container and is refused.
 t "leading --unit value before proxy summary is refused" bash -c 'out="$(run --unit mynet proxy summary 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--unit selects a provider on the host"*) exit 0 ;; esac; echo "$out"; exit 1'
 t "leading --unit=value before proxy summary is refused" bash -c 'out="$(run --unit=mynet proxy summary 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--unit selects a provider on the host"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "trailing --unit value after session load is refused" bash -c 'out="$(run session load f --unit mynet 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--unit selects a provider on the host"*) exit 0 ;; esac; echo "$out"; exit 1'
 
 # An unknown leading flag is refused, never dropped.
 t "unknown leading flag before update is refused" bash -c 'out="$(run --bogus update 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--bogus is not an option of '"'"'update'"'"'"*) exit 0 ;; esac; echo "$out"; exit 1'
