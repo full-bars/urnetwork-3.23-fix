@@ -282,13 +282,15 @@ type SnapshotSessions struct {
 }
 
 type SnapshotProxies struct {
-	UDP        *SnapshotProxyUDP  `json:"udp,omitempty"`
-	IPv6       *SnapshotProxyIPv6 `json:"ipv6,omitempty"`
-	Up         int                `json:"up"`
-	Degraded   int                `json:"degraded"`
-	Connecting int                `json:"connecting"`
-	Dead       int                `json:"dead"`
-	Parked     int                `json:"parked,omitempty"`
+	UDP        *SnapshotProxyUDP         `json:"udp,omitempty"`
+	IPv6       *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
+	Scan       *SnapshotProxyScan        `json:"scan,omitempty"`
+	Direct     *SnapshotDirectCapability `json:"direct,omitempty"`
+	Up         int                       `json:"up"`
+	Degraded   int                       `json:"degraded"`
+	Connecting int                       `json:"connecting"`
+	Dead       int                       `json:"dead"`
+	Parked     int                       `json:"parked,omitempty"`
 	// Configured is the pool size before the trim cap; TrimCap is the
 	// effective cap on running proxies (0 = none) and TrimCapSource says who
 	// set it (operator, oomcap, thrashcap). Omitted before the first trim
@@ -321,6 +323,16 @@ type SnapshotProxyIPv6 struct {
 	UDPYes     int   `json:"udp_yes"`
 	UDPNo      int   `json:"udp_no"`
 	UDPUnknown int   `json:"udp_unknown"`
+}
+
+// SnapshotDirectCapability is the display-only native identity result. It is
+// never counted as a proxy and never used for routing.
+type SnapshotDirectCapability struct {
+	UDP     string    `json:"udp,omitempty"`
+	IPv6    string    `json:"ipv6,omitempty"`
+	TCPExit string    `json:"tcp_exit,omitempty"`
+	UDPExit string    `json:"udp_exit,omitempty"`
+	At      time.Time `json:"at,omitempty"`
 }
 
 type SnapshotRestart struct {
@@ -1301,6 +1313,19 @@ func productionSnapshotSources() snapshotSources {
 			if proxied {
 				sp.UDP = globalProxyUDPCheck.coverage(online, time.Now())
 				sp.IPv6 = globalProxyUDPCheck.ipv6Coverage(online, time.Now())
+			}
+			if scan := proxyScanState(); scan.Running || !scan.Started.IsZero() {
+				copyOf := scan
+				sp.Scan = &copyOf
+			}
+			if udp, ipv6, ok := globalProxyUDPCheck.directResult(); ok {
+				sp.Direct = &SnapshotDirectCapability{
+					UDP:     udp.Status.String(),
+					IPv6:    string(ipv6.Status),
+					TCPExit: udp.TCPExit,
+					UDPExit: udp.UDPExit,
+					At:      udp.CheckedAt,
+				}
 			}
 			if desired, cap, source, ok := currentTrimSelection(); ok {
 				sp.TrimReported = true

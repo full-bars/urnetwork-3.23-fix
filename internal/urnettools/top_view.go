@@ -822,13 +822,46 @@ func (m *topModel) drawIPv6ProxyCoverage(b *tui.Buffer, y int) int {
 	return 1
 }
 
+// proxyScanSummary is the capability scan state as one compact phrase, for a
+// panel that draws no proxy cells and so has no other place to show it.
+func proxyScanSummary(scan *SnapshotProxyScan, direct *SnapshotDirectCapability) string {
+	parts := make([]string, 0, 2)
+	if scan != nil {
+		switch {
+		case scan.Running:
+			parts = append(parts, fmt.Sprintf("scan %d/%d", scan.Checked, scan.Total))
+		case scan.Reason != "":
+			parts = append(parts, "scan "+scan.Reason)
+		}
+	}
+	if direct != nil {
+		segs := make([]string, 0, 2)
+		if direct.UDP != "" {
+			segs = append(segs, "udp "+direct.UDP)
+		}
+		if direct.IPv6 != "" {
+			segs = append(segs, "ipv6 "+direct.IPv6)
+		}
+		if len(segs) > 0 {
+			parts = append(parts, "direct "+strings.Join(segs, " "))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
 // drawProxiesCompact is the one-line pool summary: every state with its count,
 // a zero dimmed so the states that matter stand out.
 func (m *topModel) drawProxiesCompact(b *tui.Buffer) {
 	th := m.theme
 	p := m.snap.Proxies
 	if p.Up+p.Degraded+p.Connecting+p.Dead == 0 {
-		b.Put("no proxies: direct only", 0, 0, th.Dim)
+		// With no proxy cells there is no heatmap, and this line is the only
+		// place the panel can report the scan and the native result.
+		line := "no proxies: direct only"
+		if summary := proxyScanSummary(p.Scan, p.Direct); summary != "" {
+			line += " · " + summary
+		}
+		b.Put(tui.Truncate(line, b.Width(), th.ASCII), 0, 0, th.Dim)
 		if b.Height() >= 2 {
 			m.drawUDPProxyCoverage(b, 1)
 		}
@@ -1433,10 +1466,8 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 
 // helpLines is the key reference the ? overlay shows.
 var helpLines = []string{
-	"q, Esc, Ctrl-C   quit",
-	"Tab, Shift-Tab   next or previous provider",
-	"]  [             next or previous page",
-	"1 - 9            go to a page",
+	"q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider",
+	"]  [             next or previous page   1 - 9            go to a page",
 	"h                toggle Proxies heatmap between health and IPv6",
 	"p                show or hide the page tabs",
 	"s                page 6: switch between one combined chart and one chart per family",
@@ -1445,26 +1476,23 @@ var helpLines = []string{
 	"r                show or hide the mirrored Remote transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme, graph style and heatmap style",
+	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",
 	"t                cycle graph history: 10m, 1h, 24h",
-	"o                show all providers",
+	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
-	"g                list where goroutines are parked",
 	"billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)",
-	"A                about: logo, version and build",
-	"?                show or hide this help",
+	"A                about: logo, version and build    ?  show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
 	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",
-	"Mono uses blocks. Colorblind uses blocks and the worst state style.",
-	"Colorblind uses bold and dim. Hover for each state.",
-	"ASCII uses symbols for state and activity.",
-	"Heatmap styles: Glow, Aurora, Sonar, Locality, Blocks, Timeline.",
+	"Mono uses blocks. Colorblind uses blocks, bold and dim. Hover for each state.",
+	"Heatmap styles: Glow, Aurora, Sonar, Locality, Blocks, Timeline. ASCII uses symbols.",
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 }
 

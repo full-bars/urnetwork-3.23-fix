@@ -728,3 +728,42 @@ func TestPreparationAdmitsAllCapacityDimensionsBeforeTargetEffects(t *testing.T)
 		}()
 	}
 }
+
+// The retained plan is the canonical bytes plus the newline the artifact writer
+// appends, and the reader bounds that whole file. A bound equal to the compact
+// length therefore leaves no room for the newline, and planning has to refuse
+// it instead of returning a plan the writer and the reader both reject.
+func TestPreparationPlanBoundCountsTheRetainedNewline(t *testing.T) {
+	f := newPreparationFixture(t)
+	// The inputs reach the plan twice, in the request bytes and in the owner,
+	// so this holds it near 13 KiB: a five-digit bound is legal on any host and
+	// wide enough that the measured bound below keeps the same width.
+	f.request.Owners[0].Inputs = json.RawMessage(`{"public":true,"padding":"` + strings.Repeat("x", 4096) + `"}`)
+	f.request.Limits.MaxPlanBytes = 65536
+	f.writeRequest(t)
+	plan, err := PlanPreparationWithHost(t.Context(), f.reference, preparationTestAdapter(), f.volume.host)
+	if err != nil {
+		t.Fatal("generous plan bound was refused", err)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact := uint64(len(raw))
+	if compact < 10000 || compact > 65535 {
+		t.Fatalf("fixture plan no longer has a five-digit length: %d", compact)
+	}
+	// Writing the same bound width leaves the request the same length, so this
+	// fixture's plan has exactly the measured compact size at either bound.
+	f.request.Limits.MaxPlanBytes = compact
+	f.writeRequest(t)
+	if _, err := PlanPreparationWithHost(t.Context(), f.reference, preparationTestAdapter(), f.volume.host); err == nil || !strings.Contains(err.Error(), "exceeds its reviewed byte capacity") {
+		t.Fatal("planning admitted a bound with no room for the retained newline", err)
+	}
+	// One byte more covers the compact plan and its newline exactly.
+	f.request.Limits.MaxPlanBytes = compact + 1
+	f.writeRequest(t)
+	if _, err := PlanPreparationWithHost(t.Context(), f.reference, preparationTestAdapter(), f.volume.host); err != nil {
+		t.Fatal("planning refused a bound that covers the retained plan", err)
+	}
+}

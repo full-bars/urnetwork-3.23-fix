@@ -242,16 +242,16 @@ func fleetStorageRootAttributes(t *testing.T, root string) []string {
 // declaration anywhere. A test's planted file is not what this looks for.
 func (self *fleetStorageFixture) requireNothingEnrolled(t *testing.T) {
 	t.Helper()
-	self.requireNothingEnrolledExceptDeclaration(t)
-	if _, err := os.Lstat(filepath.Join(self.custody, "durable-volumes.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a combined declaration exists or can't be observed: %v", err)
-	}
+	self.requireNothingEnrolledExcept(t)
 }
 
-// The same, for a test that planted the combined declaration itself: no journal
-// and no member custody was made, and the planted file is left to the test.
-func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *testing.T) {
+// The same, for a test that planted files itself: those paths are left to it.
+func (self *fleetStorageFixture) requireNothingEnrolledExcept(t *testing.T, planted ...string) {
 	t.Helper()
+	skip := map[string]bool{}
+	for _, path := range planted {
+		skip[path] = true
+	}
 	for _, root := range []string{self.recoveryRoot(), self.nativeRoot()} {
 		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
 			continue
@@ -269,11 +269,29 @@ func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *test
 	}
 	for _, member := range []string{"recovery", "native"} {
 		for _, name := range []string{"identity", "root.lease", "preparation.jsonl", "durable-volumes.json"} {
-			if _, err := os.Lstat(filepath.Join(self.custody, member, name)); !errors.Is(err, os.ErrNotExist) {
+			path := filepath.Join(self.custody, member, name)
+			if skip[path] {
+				continue
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("%s/%s exists or can't be observed: %v", member, name, err)
 			}
 		}
 	}
+	declaration := filepath.Join(self.custody, "durable-volumes.json")
+	if skip[declaration] {
+		return
+	}
+	if _, err := os.Lstat(declaration); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a combined declaration exists or can't be observed: %v", err)
+	}
+}
+
+// The same, for a test that planted the combined declaration itself: no journal
+// and no member custody was made, and the planted file is left to the test.
+func (self *fleetStorageFixture) requireNothingEnrolledExceptDeclaration(t *testing.T) {
+	t.Helper()
+	self.requireNothingEnrolledExcept(t, filepath.Join(self.custody, "durable-volumes.json"))
 }
 
 func fleetStorageRefused(t *testing.T, err error, want string) {
@@ -1322,28 +1340,37 @@ func TestFleetStoragePinnedReadBound(t *testing.T) {
 	fleetStorageRefused(t, err, "larger than")
 }
 
-// The declaration appears only once every directory is complete. A failure part
-// way keeps what finished and the same plan continues, through each control journal.
+// Applies one member's accepted plan exactly as the command does, so a test can
+// hold the state a real interruption leaves: one directory complete, the other
+// still as fresh as the plan found it.
+func (self *fleetStorageFixture) applyMember(t *testing.T, plan durablevolume.Reference, member string) {
+	t.Helper()
+	var cover fleetStorageCover
+	fleetStorageDecode(t, plan.Path, &cover)
+	reference := cover.Recovery
+	if member == "native" {
+		reference = cover.Native
+	}
+	if _, err := durablepath.ApplyOwnerLocalPreparation(self.ctx, reference, fleetStorageAdapter()); err != nil {
+		t.Fatalf("applying the %s member: %v", member, err)
+	}
+}
+
+// The declaration appears only once every directory is complete. A run that
+// finished one member keeps what it wrote and the same plan continues through
+// each control journal to the combined declaration.
 func TestFleetStoragePartialApplyExposesNoDeclaration(t *testing.T) {
 	f := newFleetStorageFixture(t)
 	plan := f.plan(t, f.request(t))
-	blocker := filepath.Join(f.nativeRoot(), "blocker")
-	if err := os.WriteFile(blocker, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := f.tryApply(t, plan)
-	fleetStorageRefused(t, err, "not empty")
+	f.applyMember(t, plan, "recovery")
 	combined := filepath.Join(f.custody, "durable-volumes.json")
 	if _, err := os.Lstat(combined); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a partial apply published a declaration: %v", err)
+		t.Fatalf("one member's apply published a declaration: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(f.recoveryRoot(), "initialized")); err != nil {
 		t.Fatalf("the finished directory did not keep its custody: %v", err)
 	}
 	recoveryOnly := fleetStorageRootAttributeValues(t, f.recoveryRoot())
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
-	}
 	result, _, err := f.tryApply(t, plan)
 	if err != nil {
 		t.Fatal("the same plan did not continue: ", err)
@@ -1559,6 +1586,71 @@ func TestFleetStorageAuthenticatesEveryFormerWriterFence(t *testing.T) {
 	}
 }
 
+// The member apply reads its former-writer fence under a 64 KiB bound
+// (durablevolume/preparation_plan_linux.go, preparationAdmission.fence), below the
+// bound this preflight reads pinned files with. A fence that keeps every field
+// and is padded past that bound is refused by plan and by apply with nothing
+// enrolled, instead of passing here and being refused inside one member after the
+// other root was enrolled.
+func TestFleetStorageRefusesAFenceOverTheAppliesReadBound(t *testing.T) {
+	// Leaves the fence one JSON value and crosses the bound with trailing
+	// whitespace, which a decoder accepts, so only the bound can refuse it.
+	paddedFence := func(t *testing.T, f *fleetStorageFixture, member string, size int) string {
+		t.Helper()
+		path := filepath.Join(f.custody, member, "former-writer.json")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size < len(raw) {
+			t.Fatalf("the request wrote a %d-byte fence and the test pads to %d", len(raw), size)
+		}
+		raw = append(raw, bytes.Repeat([]byte(" "), size-len(raw))...)
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var fence durablevolume.PreparationFence
+		if err := fleetStorageDecodeStrict(path, raw, &fence); err != nil {
+			t.Fatalf("the padded fence no longer decodes: %v", err)
+		}
+		return durablefixture.Digest(raw)
+	}
+	for _, member := range []string{"recovery", "native"} {
+		t.Run("plan/"+member, func(t *testing.T) {
+			// The plan step reads this fence inside the library plan, under the
+			// same bound the member apply uses, so it refuses there with that
+			// read's message and enrolls nothing.
+			f := newFleetStorageFixture(t)
+			request := f.request(t)
+			digest := paddedFence(t, f, member, 64*1024+1)
+			cover := f.editRequest(t, request, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			_, _, err := f.tryPlan(t, cover)
+			f.requireNothingEnrolled(t)
+			fleetStorageRefused(t, err, "exceeds its size bound")
+		})
+		t.Run("apply/"+member, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			plan := f.plan(t, f.request(t))
+			digest := paddedFence(t, f, member, 64*1024+1)
+			edited := f.editPlanRequest(t, plan, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			_, _, err := f.tryApply(t, edited)
+			f.requireNothingEnrolled(t)
+			fleetStorageRefused(t, err, "the member apply reads at most 65536")
+		})
+		t.Run("bound/"+member, func(t *testing.T) {
+			// The bound itself admits the fence, so the padding is not what the
+			// refusals above are made of.
+			f := newFleetStorageFixture(t)
+			request := f.request(t)
+			digest := paddedFence(t, f, member, 64*1024)
+			cover := f.editRequest(t, request, member, func(value *durablevolume.PreparationRequest) { value.FormerWriterFence.Sha256 = digest })
+			if _, _, err := f.tryPlan(t, cover); err != nil {
+				t.Fatalf("a fence at the apply's bound was refused: %v", err)
+			}
+		})
+	}
+}
+
 // A request that names the combined declaration as its own would publish a
 // one-root document over the file the combine step owns. Plan and apply both
 // refuse it before either root is enrolled, and the edited request is left
@@ -1669,8 +1761,8 @@ func TestFleetStoragePlanChecksARetainedPlan(t *testing.T) {
 }
 
 // The plan file carries its final newline, and apply reads the whole file against
-// the request's bound. A plan whose compact form equals that bound is refused
-// instead of being published one byte over it.
+// the request's bound. A plan whose compact form equals that bound has no room
+// for the newline, and planning refuses it instead of publishing it a byte over.
 func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	f := newFleetStorageFixture(t)
 	cover := f.request(t)
@@ -1680,7 +1772,9 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	var request durablevolume.PreparationRequest
 	fleetStorageDecode(t, reference.Path, &request)
 	// The limit is part of the plan's own request bytes, so the length of the
-	// plan and the limit it has to equal are found together.
+	// plan and the limit it has to equal are found together: each probe plans,
+	// then names the previous plan's compact length, until the bound covers the
+	// compact form and no longer the newline.
 	var raw []byte
 	limit, compact := request.Limits.MaxPlanBytes, 0
 	for attempt := 0; attempt < 8; attempt++ {
@@ -1695,7 +1789,10 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		planned, err := durablepath.PlanOwnerLocalPreparation(f.ctx, durablevolume.Reference{Path: reference.Path, Sha256: fleetStorageDigest(raw)}, fleetStorageAdapter())
 		if err != nil {
-			t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			if !strings.Contains(err.Error(), "reviewed byte capacity") {
+				t.Fatalf("planning with a %d byte limit: %v", limit, err)
+			}
+			break
 		}
 		encoded, err = json.Marshal(planned)
 		if err != nil {
@@ -1703,7 +1800,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 		}
 		compact = len(encoded)
 		if uint64(compact) == limit {
-			break
+			t.Fatalf("planning admitted a plan whose written form is %d bytes against a %d byte limit", compact+1, limit)
 		}
 		limit = uint64(compact)
 	}
@@ -1719,7 +1816,7 @@ func TestFleetStoragePlanRefusesAPlanOverItsWrittenLimit(t *testing.T) {
 	if err == nil {
 		t.Fatalf("a plan one byte over its request's bound was reported as usable:\n%s", hint)
 	}
-	if !strings.Contains(err.Error(), "admits") {
+	if !strings.Contains(err.Error(), "reviewed byte capacity") {
 		t.Fatalf("refused for another reason: %v", err)
 	}
 	if strings.Contains(hint, "provider fleet storage apply") {
@@ -1878,18 +1975,9 @@ func TestFleetStorageApplyRefusesAReplacedLaterDirectory(t *testing.T) {
 func TestFleetStorageStrayCombinedDeclarationAfterOneApply(t *testing.T) {
 	f := newFleetStorageFixture(t)
 	plan := f.plan(t, f.request(t))
-	blocker := filepath.Join(f.nativeRoot(), "blocker")
-	if err := os.WriteFile(blocker, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.tryApply(t, plan); err == nil {
-		t.Fatal("the blocked apply was accepted")
-	}
+	f.applyMember(t, plan, "recovery")
 	if _, err := os.Lstat(filepath.Join(f.custody, "recovery", fleetStorageDeclarationFile)); err != nil {
 		t.Fatalf("the first root was not applied: %v", err)
-	}
-	if err := os.Remove(blocker); err != nil {
-		t.Fatal(err)
 	}
 	combined := filepath.Join(f.custody, fleetStorageDeclarationFile)
 	if err := os.WriteFile(combined, []byte("{}\n"), 0600); err != nil {
@@ -1915,5 +2003,178 @@ func TestFleetStorageStrayCombinedDeclarationAfterOneApply(t *testing.T) {
 	}
 	if _, err := durablevolume.LoadOwnerLocal(result.Declaration); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each fence is validated as the member apply validates it, for both members,
+// before either root is enrolled. A fence whose fields were replaced and whose
+// digest was re-pinned by hand refuses the retained plan and the apply, and the
+// roots stay as fresh as they were.
+func TestFleetStorageValidatesEveryFormerWriterFence(t *testing.T) {
+	for _, member := range []string{"recovery", "native"} {
+		for _, test := range []struct {
+			name   string
+			change func(*durablevolume.PreparationFence)
+		}{
+			{"former writers running", func(fence *durablevolume.PreparationFence) { fence.FormerWritersStopped = false }},
+			{"previous owner state", func(fence *durablevolume.PreparationFence) { fence.NoPreviousOwnerState = false }},
+			{"no evidence", func(fence *durablevolume.PreparationFence) { fence.Evidence = " " }},
+			{"another purpose", func(fence *durablevolume.PreparationFence) { fence.Purpose = "restore" }},
+		} {
+			// Only the field checks can refuse this: the file's digest is re-pinned
+			// all the way up, as a hand-edited input would arrive.
+			edited := func(t *testing.T, f *fleetStorageFixture, plan durablevolume.Reference) durablevolume.Reference {
+				t.Helper()
+				path := filepath.Join(f.custody, member, "former-writer.json")
+				var fence durablevolume.PreparationFence
+				fleetStorageDecode(t, path, &fence)
+				test.change(&fence)
+				digest := fleetStorageRewrite(t, path, fence)
+				return f.editPlanRequest(t, plan, member, func(request *durablevolume.PreparationRequest) {
+					request.FormerWriterFence.Sha256 = digest
+				})
+			}
+			t.Run("plan/"+member+"/"+test.name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				cover := edited(t, f, f.plan(t, request))
+				var plans fleetStorageCover
+				fleetStorageDecode(t, cover.Path, &plans)
+				if plans.Request == nil {
+					t.Fatal("the edited plan names no request")
+				}
+				_, _, err := f.tryPlan(t, *plans.Request)
+				fleetStorageRefused(t, err, "former-writer fence for")
+				f.requireNothingEnrolled(t)
+			})
+			t.Run("apply/"+member+"/"+test.name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				cover := edited(t, f, f.plan(t, request))
+				_, _, err := f.tryApply(t, cover)
+				fleetStorageRefused(t, err, "former-writer fence for")
+				f.requireNothingEnrolled(t)
+			})
+		}
+	}
+}
+
+// The plan records each root's identity, not its contents. A file added to a
+// fresh root after planning is refused by plan and by apply, for either member,
+// while both roots are still as fresh as the plan found them.
+func TestFleetStorageRefusesATargetThatIsNoLongerEmpty(t *testing.T) {
+	for _, member := range []string{"recovery", "native"} {
+		root := func(f *fleetStorageFixture) string {
+			if member == "native" {
+				return f.nativeRoot()
+			}
+			return f.recoveryRoot()
+		}
+		t.Run("plan/"+member, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			request := f.request(t)
+			f.plan(t, request)
+			blocker := filepath.Join(root(f), "added-after-planning")
+			if err := os.WriteFile(blocker, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := f.tryPlan(t, request)
+			fleetStorageRefused(t, err, "is not empty")
+			f.requireNothingEnrolled(t)
+			if _, err := os.Lstat(blocker); err != nil {
+				t.Fatalf("the planted file was changed: %v", err)
+			}
+		})
+		t.Run("apply/"+member, func(t *testing.T) {
+			f := newFleetStorageFixture(t)
+			plan := f.plan(t, f.request(t))
+			blocker := filepath.Join(root(f), "added-after-planning")
+			if err := os.WriteFile(blocker, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := f.tryApply(t, plan)
+			fleetStorageRefused(t, err, "is not empty")
+			f.requireNothingEnrolled(t)
+			if raw, err := os.ReadFile(blocker); err != nil || len(raw) != 0 {
+				t.Fatalf("the planted file was changed: %q %v", raw, err)
+			}
+		})
+	}
+}
+
+// A root that already carries this plan's recorded apply progress still plans
+// and applies: a replay after a lost reply and a resume after an interruption
+// both continue through the plan instead of stopping on the root's contents.
+func TestFleetStorageAcceptsRecordedApplyProgress(t *testing.T) {
+	f := newFleetStorageFixture(t)
+	request := f.request(t)
+	plan := f.plan(t, request)
+	f.applyMember(t, plan, "recovery")
+	// The retained plan is offered with the finished member in place, exactly as
+	// repeating plan and apply does.
+	retained, _, err := f.tryPlan(t, request)
+	if err != nil {
+		t.Fatalf("plan refused a root holding this plan's apply: %v", err)
+	}
+	result, _, err := f.tryApply(t, retained)
+	if err != nil {
+		t.Fatalf("apply refused a root holding this plan's apply: %v", err)
+	}
+	if _, err := durablevolume.LoadOwnerLocal(result.Declaration); err != nil {
+		t.Fatal(err)
+	}
+	// The completed command is repeatable: both roots hold this plan's progress.
+	replay, _, err := f.tryApply(t, retained)
+	if err != nil {
+		t.Fatalf("the completed command was refused on replay: %v", err)
+	}
+	if replay.Declaration != result.Declaration {
+		t.Fatalf("the replay returned %+v, not %+v", replay.Declaration, result.Declaration)
+	}
+}
+
+// The member apply opens its control journal first, and with no journal there it
+// requires its marker, lease and declaration absent before its first write. A
+// plan records a directory's identity, not its contents, so a file added to a
+// member's custody directory after planning passes every other check. Plan and
+// apply refuse it for either member while both roots are still as fresh as the
+// plan found them.
+func TestFleetStorageRefusesAMemberFileCreatedAfterThePlan(t *testing.T) {
+	for _, member := range []string{"recovery", "native"} {
+		for _, name := range []string{"identity", "root.lease", fleetStorageDeclarationFile} {
+			plant := func(t *testing.T, f *fleetStorageFixture) string {
+				t.Helper()
+				path := filepath.Join(f.custody, member, name)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			requireUnchanged := func(t *testing.T, path string) {
+				t.Helper()
+				if raw, err := os.ReadFile(path); err != nil || len(raw) != 0 {
+					t.Fatalf("the planted file was changed: %q %v", raw, err)
+				}
+			}
+			t.Run("plan/"+member+"/"+name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				request := f.request(t)
+				f.plan(t, request)
+				blocker := plant(t, f)
+				_, _, err := f.tryPlan(t, request)
+				fleetStorageRefused(t, err, blocker)
+				f.requireNothingEnrolledExcept(t, blocker)
+				requireUnchanged(t, blocker)
+			})
+			t.Run("apply/"+member+"/"+name, func(t *testing.T) {
+				f := newFleetStorageFixture(t)
+				plan := f.plan(t, f.request(t))
+				blocker := plant(t, f)
+				_, _, err := f.tryApply(t, plan)
+				fleetStorageRefused(t, err, blocker)
+				f.requireNothingEnrolledExcept(t, blocker)
+				requireUnchanged(t, blocker)
+			})
+		}
 	}
 }

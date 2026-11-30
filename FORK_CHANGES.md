@@ -4,8 +4,20 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.35.11 (see [releases/v3.23.0-fix.35.11.md](releases/v3.23.0-fix.35.11.md))
+**Latest published release**: v3.23.0-fix.36.0 (see [releases/v3.23.0-fix.36.0.md](releases/v3.23.0-fix.36.0.md))
 
+
+---
+
+## Proxy capability scan
+
+**Purpose**: Let an operator refresh UDP relay and IPv6 capability across the full proxy pool in one bounded command, instead of waiting for the slow background sweep.
+
+**Files added**: `provider/proxy_capability_scan.go`, `provider/proxy_capability_scan_test.go`, `internal/urnettools/proxy_scan_test.go` and `internal/urnettools/top_scan_test.go`.
+
+**Files changed**: `provider/proxy_udp_check.go`, `provider/proxy_udp_persist.go`, `provider/proxy_ipv6_probe.go`, `provider/node_snapshot.go`, `provider/control_socket.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_heatmap_dispatch.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
+
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. Results share `proxy_udp_state.json` with the sweep, and a partial run resumes from its start stamp. The native direct result is display only. Top forces Sonar while the scan runs without saving that style.
 
 ---
 
@@ -4479,7 +4491,125 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Status**: ✅ Shipped, pending next tagged release.
 
-## 241. Proxies Heatmap Palette A and IPv6 Layer on Key h
+## 241. Mainnet Fleet Storage Preparation, Epoch 8 Late Binding and Authority Refusals
+
+**Purpose**: Let operators prepare the owner-local durable-volume declaration required by mainnet `provider fleet` writes directly with the provider binary, report the effective epoch for bindings in the epoch 8 late-binding window, and give clear guidance when a mainnet runtime authority document is rejected.
+
+**Files Added**: `provider/fleet_storage_unix.go`, `provider/fleet_storage_other.go`, `provider/fleet_native_preparation_unix.go`, `provider/storage_preparation_unix.go`, `provider/fleet_late_binding_epoch8.go`, `provider/fleet_late_binding_status.go`, `durablevolume/preparation_check_test.go`.
+
+**Files Modified**: `provider/main.go`, `provider/fleet.go`, `provider/fleet_support.go`, `provider/fleet_mainnet_runtime.go`, `provider/fleet_recovery_evm.go`, `durablevolume/preparation.go`, `durablevolume/preparation_other.go`, `durablevolume/preparation_plan_linux.go`.
+
+**Changes**:
+- `provider fleet storage request`, `plan` and `apply` prepare `fleet-mainnet-recovery/`, `fleet-native/` and `fleet-custody/durable-volumes.json` (schema `urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`). APFS is unsupported. `request` takes operator assertions, evidence and `--mount_path`. `plan` and `apply` take the exact file path and `sha256:` digest from the preceding step. Each step writes one JSON object to stdout. `request` and `plan` write the next command hint to stderr, and `apply` writes the flags for later fleet writes.
+- Preflight validation checks both member plans, custody paths, former-writer fences (capped at 64 KiB), empty destination roots and admission floors (128 MiB available bytes and 16,384 available inodes) before enrolling either journal. `durablevolume` exposes a read-only owner-local plan check used before apply.
+- `provider fleet bind` and `provider fleet status` report which settlement epoch a binding counts from, including the one-time SN25 mainnet epoch 8 late-binding window (chain 964, blocks 9,600,028 through 9,615,060 for bindings signed with `valid_from_epoch` 9, conditional on no other binding being in force for epoch 8). `status` prints `counts_from_epoch` (with a conditional fallback if the `FleetBound` event cannot be read), and `bind` prints a separate `fleet binding` line after finality.
+- Mainnet runtime authority refusals in `provider/fleet_mainnet_runtime.go` name the specific input to fix and where published authority documents are listed, with the underlying error indented beneath.
+
+**Impact**: Operators on Linux can prepare mainnet fleet storage offline without external tooling, inspect conditional epoch 8 late-binding status, and diagnose authority document mismatches quickly.
+
+**How to Identify in New Upstream**: Search for `fleetStorage`, `fleetEpoch8LateBindingFirstBlock` and `fleetRuntimeAuthorityError`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 242. Post-Quantum Encryption Declaration in Provides
+
+**Purpose**: Let providers declare on the wire whether they serve per-peer post-quantum TLS 1.3 sessions, so the platform records the capability directly instead of inferring it.
+
+**Files Added**: `transfer_contract_manager_post_quantum_test.go`, `transfer_encrypt_post_quantum_test.go`, `transfer_encrypt_pq_certificate_callback_test.go`.
+
+**Files Modified**: `protocol/transfer.proto`, `protocol/transfer.pb.go`, `transfer_contract_manager.go`, `transfer_encrypt.go`.
+
+**Changes**:
+- `protocol/transfer.proto` adds `bool post_quantum_encryption = 2` to `Provide`. Older readers ignore the field, and a provide without it reads as false.
+- `EncryptionSessionManager.ServesPostQuantumEncryption()` reports true only when encryption is enabled, the identity-signed certificate is configured, the TLS version interval allows TLS 1.3, and the receiver offers `X25519MLKEM768`.
+- When the receiver uses the default `crypto/tls` curve list, a loopback handshake probes the active `GODEBUG` setting (such as `tlsmlkem=0`) before claiming support, retrying incomplete probes after 30 seconds. Configurations with TLS certificate callbacks or multiple static certificates withhold the claim.
+- `transfer_contract_manager.go` sets `PostQuantumEncryption` on every provide message sent to the platform.
+
+**Impact**: Clients that require post-quantum sessions can match capable providers reliably.
+
+**How to Identify in New Upstream**: Search for `ServesPostQuantumEncryption` and `post_quantum_encryption`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 243. Dead-Client Sweeper and Destination Yield Hardening
+
+**Purpose**: Prevent false silent-client releases, unbounded yield-table growth and sweeper crashes under heavy transfer load.
+
+**Files Added**: `ip_dead_client_sweeper_test.go`, `transfer_dest_yield_retention_test.go`, `transfer_send_buffer_held_bytes_test.go`.
+
+**Files Modified**: `ip_dead_client.go`, `transfer.go`, `transfer_dest_yield.go`.
+
+**Changes**:
+- `ip_dead_client.go` recovers from panics inside each sweep tick so a single failed sweep cannot stop future releases.
+- Acknowledgement admission and silent-client release coordinate under the destination lock with an epoch check, preventing a sweep from cancelling a sequence that just received an ack.
+- No-ack carrier writes increment write counters without starting a silence timer. Fleet health counts distinct destination IDs across send buffers. Yield records retain destinations based on the newer of last send or last ack, and idle records are pruned at most once a minute per buffer even without a registered provider.
+- Held resend-queue bytes are read directly from the queue total instead of decoding every queued transfer frame under the queue lock.
+
+**Impact**: Active clients are not dropped during ack races, memory stays bounded when no provider is registered, and sweeps cost less CPU under backlog.
+
+**How to Identify in New Upstream**: Search for `ip_dead_client.go` and `transfer_dest_yield.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 244. P2P Source Binding and Forged Source Drop
+
+**Purpose**: Drop direct peer-to-peer frames that claim to come from the platform, this client or a peer other than the lane's bound peer, with live controls and Prometheus counters.
+
+**Files Added**: `p2p_source_controls.go`, `docs/p2p_monitoring_test.go`, `provider/p2p_source_control_test.go`, `internal/urnettools/p2p_source_keys_test.go`, `transfer_p2p_*_test.go`, `transport_p2p_source_test.go`.
+
+**Files Modified**: `transfer.go`, `transport_p2p.go`, `provider/control_state.go`, `provider/control_socket.go`, `provider/metrics_provider.go`, `docs/Configuration.md`, `docs/Monitoring.md`.
+
+**Changes**:
+- Direct peer-to-peer lanes carry the adjacent peer's source binding. Frames naming the platform or this client are dropped before decode and counted under `urnet_p2p_forged_source_drops_total{kind="platform"}` and `urnet_p2p_forged_source_drops_total{kind="self"}`.
+- Frames naming a different source on a bound P2P lane follow `p2p_source_binding` (`drop` by default, `count` or `off`), counted under `urnet_p2p_source_mismatch_total{mode,outcome}` with outcomes `decoded`, `rejected` and `dropped`.
+- Live switches `p2p-source-binding` (default `drop`) and `p2p-forged-source-drop` (default `on`) apply without a restart via `urnet-tools set`.
+
+**Impact**: This policy stops a peer on a P2P lane from forging other sources to allocate receive sequences. Multihop streams ending at this node over a P2P leg require `count` or `off`.
+
+**How to Identify in New Upstream**: Search for `p2p_source_controls.go`, `urnet_p2p_forged_source_drops_total` and `urnet_p2p_source_mismatch_total`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 245. Traffic Family Split, Extender Family Counters, Billable Packets and Per-Transport Counters
+
+**Purpose**: Expose IPv4 versus IPv6 traffic splits, per-family extender relay totals, billable packet counts and H1 versus H1+ carrier breakdowns across snapshots, live traffic replies, Prometheus metrics and `urnet-tools`.
+
+**Files Added**: `ip_billable_packets_bench_test.go`, `ip_family_traffic_test.go`, `proxy_family_test.go`, `proxy_packets_test.go`, `framed_message_conn_rx_test.go`, `transport_h1_split_test.go`, `provider/h1connection_stats_test.go`, `provider/h1plus_rx_baseline_test.go`, `provider/node_snapshot_transports_test.go`, `internal/urnettools/transport_shares.go`, `internal/urnettools/snapshot_directions_test.go`.
+
+**Files Modified**: `proxy_health.go`, `transport.go`, `transport_h1plus.go`, `extender/extender.go`, `extender/extender_datagram.go`, `provider/extender_role.go`, `provider/extender_status.go`, `provider/node_snapshot.go`, `provider/metrics_provider.go`, `provider/control_socket.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/extender_status.go`, `internal/urnettools/top_extender.go`.
+
+**Changes**:
+- Proxy and provider accounting tracks IPv6 bytes beside total and billable counters (`urnet_traffic_v6_bytes_total{kind,dir}`) and billable IP packets by direction, deriving IPv4 as the difference.
+- Extender carrier stats split bytes and connections by IP family (`v4`, `v6`), adding the `family` label to `urnet_extender_carrier_bytes_total` and `urnet_extender_carrier_connections`.
+- Transport counters split H1 into `h1_websocket` and `h1_plus` in `urnet_transport_frames_total`, `urnet_transport_payload_bytes_total` and the live `traffic` reply's `transports` block. H1+ now also counts received messages and bytes (`urnet_h1plus_rx_messages_total`, `urnet_h1plus_rx_bytes_total`).
+
+**Impact**: Operators can monitor IPv6 share, billable packet rates and H1+ adoption directly in Prometheus, `urnet-tools status` and `urnet-tools top`.
+
+**How to Identify in New Upstream**: Search for `urnet_traffic_v6_bytes_total`, `urnet_h1plus_rx_messages_total` and `transport_shares.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 246. urnet-tools top Pages, Neon Theme, Terminal Logo, Clipboard, Keyboard Mode and Lingering Banner
+
+**Purpose**: Expand `urnet-tools top` into a multi-page live dashboard with fixed time windows, peak rates, brand theming, clipboard copy, keyboard mode and one-key systemd lingering recovery.
+
+**Files Added**: `internal/brand/brand.go`, `internal/brand/data.go`, `scripts/generate_terminal_logo.py`, `internal/urnettools/logo.go`, `internal/urnettools/top_pages.go`, `internal/urnettools/top_page_remote.go`, `internal/urnettools/top_page_direction.go`, `internal/urnettools/top_page_transports.go`, `internal/urnettools/top_page_family.go`, `internal/urnettools/top_remote_graph.go`, `internal/urnettools/top_remote_panel.go`, `internal/urnettools/top_peaks.go`, `internal/urnettools/top_graph_window.go`, `internal/urnettools/top_clipboard.go`, `internal/urnettools/top_mode.go`, `internal/urnettools/top_linger.go`, `internal/urnettools/top_linger_banner.go`, `internal/urnettools/top_logo.go`, `internal/urnettools/top_heatmap_neon.go`, `internal/urnettools/top_transport_history.go`.
+
+**Files Modified**: `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_cmd.go`, `internal/urnettools/status_summary.go`, `internal/tui/`, `scripts/Provider_Install_Linux.sh`.
+
+**Changes**:
+- Added six pages in `top` with a clickable tab strip (`p` toggles it, `[` and `]` or number keys switch pages): Dashboard (page 1, with peak rates and IPv4/IPv6 splits), Remote transfer chart (page 2), Billable by direction with pink packet curve (page 3), Total by direction (page 4), Transports 60-second segmented bar (page 5) and IPv4/IPv6 split with `s` split view (page 6).
+- Graphs use four fixed time scales (`10s`, `1m`, `5m`, `15m`) cycled with `w`/`W` and saved as `graph.window` in `top.conf`.
+- Added the `neon` theme (`--theme neon` or `m` menu), terminal block-art logo (`--no-logo`, `URNET_NO_LOGO=1`, `ui.logo = off`) with `A` About window, `c` screen copy to clipboard, and `K` keyboard/mouse mode toggle.
+- The Linux installer enables systemd lingering for user services. `status` warns when lingering is off, and `top` shows a full-width banner with an `L` dialog that runs `loginctl enable-linger` after suspending the TUI.
+
+**Impact**: These pages and controls give operators full traffic visibility and in-TUI lingering recovery without leaving `urnet-tools top`.
+
+**How to Identify in New Upstream**: Search for `internal/brand`, `top_pages.go`, `top_linger_banner.go` and `top_heatmap_neon.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 247. Proxies Heatmap Palette A and IPv6 Layer on Key h
 
 **Purpose**: Make live proxies stand out from dead proxies by lightness as well as hue across all heatmap styles, and add a session-only IPv6 capability layer with IPv6 UDP status on key `h`.
 

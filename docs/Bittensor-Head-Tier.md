@@ -36,7 +36,7 @@ Operators with **many distinct, stable public IP ranges** that are not shared wi
 The live figures below are read from the chains by CI, so this page does not carry hand-maintained numbers. The bullets after the table explain what each figure means.
 
 <!-- BEGIN SN25 LIVE NUMBERS (generated) -->
-_Live values · last changed 2026-11-29 22:09 UTC · refreshed automatically_
+_Live values · last changed 2026-11-29 23:53 UTC · refreshed automatically_
 
 | | Value |
 |---|---|
@@ -47,7 +47,7 @@ _Live values · last changed 2026-11-29 22:09 UTC · refreshed automatically_
 | Immunity after registering | 21,600 blocks (~3.0 days) |
 | Tempo | 360 blocks (~72 minutes) |
 | Gas price, chain 964 | 5.0 gwei (a plain transfer of 21,000 gas costs ~$0.02) |
-| One node binding | 245,301 gas, about 0.001227 TAO (~$0.22) |
+| One node binding | 245,301 gas, about 0.001227 TAO (~$0.23) |
 | Commitment oracle | address set, balance 0.1411 TAO (~$26), 19 transactions sent |
 | Coordinator | not paused |
 <!-- END SN25 LIVE NUMBERS (generated) -->
@@ -148,7 +148,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 > As of upstream sn `6ba0e1fc` (2026-11-28):
 > - **Binding is open.** Upstream opened Top 200 binding on 2026-11-17 (sn `mainnet/notices/2026-11-17-top200-binding-open.md`). The commitment oracle now copies each final commitment to chain 964 by itself.
 > - **The chain runs runtime 497.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in sn `mainnet/fleet-runtime-authority/`. The runtime 497 document has the SHA-256 `12ed60d088a9402ea5edfeeb023ffa8f916c4f9f0dd12d98366fa27fe5b2b9f1`. Check the hash before you use it. A new runtime needs a new document before writes work again.
-> - **This build is not yet verified for Top 200 writes.** Its `provider fleet` commands predate upstream's November changes: it has no command yet that prepares the durable-volume declaration, and it has not been tested with the runtime 497 document. A port is in progress. Until a release notes it, use upstream's provider release for `register`, `publish`, `bind` and `revoke`. Reading with `fleet manifest` and `fleet status` is not affected.
+> - **Fleet storage preparation is included.** On Linux, `provider fleet storage` (`request`, `plan`, `apply`) prepares the owner-local durable-volume declaration (`urnetwork-owner-local-volumes-v2`) required by mainnet writes. See [Fleet Storage Preparation](/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage). Live Top 200 writes against runtime 497 still require the matching reviewed runtime authority document. Reading with `fleet manifest` and `fleet status` is not affected.
 > - **One client per provider install.** The provider keeps one `.provider.key` per state directory, and every proxy slot on it signs with that key, so one install can bind one member. A box that needs more members runs one install per member, each with its own `URNETWORK_STATE_DIR`. Per-slot keys are a design idea, not built.
 > - **Proxy slots count like any provider.** Upstream withdrew its 2026-11-19 notice on 2026-11-21 (sn `mainnet/notices/2026-11-21-proxy-slots-count-again.md`).
 

@@ -225,6 +225,23 @@ func TestTopGoldenScreens(t *testing.T) {
 	}
 }
 
+// The 100x30 help overlay has room for the last note only because the mono and
+// colorblind notes share a line. The scan shortcut must not push the colorblind
+// controls off the panel.
+func TestHelpShowsColorblindNotesAt100x30(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.apply(0, topFlowing(t), nil)
+	m.clip = &topClipboard{}
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: '?'})
+	got, _ := showOnSim(t, m, 100, 30)
+	for _, want := range []string{"capability scan", "Mono uses blocks", "bold and dim"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("help overlay has no %q at 100x30:\n%s", want, got)
+		}
+	}
+}
+
 // The default theme paints colored roles; the mono theme must not carry a
 // single color or attribute through to the terminal.
 func TestTopMonoThemeDrawsNoColor(t *testing.T) {
