@@ -996,10 +996,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		// of the same generation must measure it again
 		return false
 	}
+	persist := false
 	if scan {
 		// the stage finished for this generation, whether it measured or stopped
 		// on its own; a scan resumed from the state file skips it
 		current.scanIPv6At = completedAt
+		persist = true
 	}
 	if measuredOK {
 		// a measurement that was made is kept even when the parent context ends
@@ -1010,14 +1012,15 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		current.ipv6Restored = false
 		current.ipv6RetryAt = time.Time{}
 		self.ipv6ProbesRun.Add(1)
+		persist = true
+	}
+	if persist && current.done == nil {
 		// while a UDP recheck is in flight the entry is a placeholder with no
 		// UDP result, and persisting it would replace the last completed UDP
 		// result on disk. The recheck persists the entry when it publishes, or
 		// when it is cancelled and restores the previous result.
-		if current.done == nil {
-			if err := self.persistLocked(key, current, now); err != nil {
-				tlog("[proxy][udp] could not persist probe state\n")
-			}
+		if err := self.persistLocked(key, current, now); err != nil {
+			tlog("[proxy][udp] could not persist probe state\n")
 		}
 	}
 	return true
