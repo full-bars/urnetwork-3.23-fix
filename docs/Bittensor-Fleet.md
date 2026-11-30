@@ -193,37 +193,9 @@ The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` a
 
 ### Preparing fleet storage on Linux
 
-`provider fleet storage` prepares the two private journal directories (`fleet-mainnet-recovery/` and `fleet-native/`) and the combined owner-local declaration (`fleet-custody/durable-volumes.json`) offline on Linux. It reads no signing keys and makes no network connections. Accepted Linux filesystems are `ext4`, `xfs` and `btrfs` (APFS is not supported). Each member root requires at least 128 MiB of available space and 16,384 available inodes.
+`provider fleet storage` prepares `fleet-mainnet-recovery/`, `fleet-native/` and the combined owner-local declaration (`fleet-custody/durable-volumes.json`, schema `urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`, with at least 128 MiB and 16,384 inodes available). It runs in three pinned steps (`request`, `plan`, `apply`), where each step prints one JSON document to stdout and the next command to stderr.
 
-The workflow has three pinned steps. Each step prints one JSON object to stdout and writes the next command hint to stderr. Pass the exact path and `sha256:` digest from the previous step into the next one:
-
-1. **Request** writes the operator's assertions and former-writer fences (at most 8,192 bytes of `--evidence` text, and fence files at most 64 KiB) under `fleet-custody/`:
-
-```bash
-provider fleet storage request \
-  --mount_path=/ \
-  --filesystem_uuid=<lowercase-uuid> \
-  --filesystem_type=ext4 \
-  --former-writers-stopped \
-  --no-previous-owner-state \
-  --evidence="checked host: no other provider or fleet writer running"
-```
-
-2. **Plan** validates the request, custody paths, admission floors and filesystem facts, then stages a deterministic plan for both members:
-
-```bash
-provider fleet storage plan \
-  --request=/path/to/fleet-custody/preparation-request.json \
-  --request-sha256=sha256:<request_sha256>
-```
-
-3. **Apply** verifies both member plans, former-writer fences and empty destination directories before enrolling either root, then writes `fleet-custody/durable-volumes.json` and prints its path and `sha256:` digest for `--durable-volumes` and `--durable-volumes-sha256`:
-
-```bash
-provider fleet storage apply \
-  --plan=/path/to/fleet-custody/preparation-plan.json \
-  --plan-sha256=sha256:<plan_sha256>
-```
+See [Fleet Storage Preparation](/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) for the full commands, flags, refusal messages and recovery steps.
 
 > [!NOTE]
 > This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
