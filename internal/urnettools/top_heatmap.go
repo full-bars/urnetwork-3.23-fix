@@ -312,22 +312,25 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	for y := 0; y < gridH; y++ {
 		for x := 0; x < w; x++ {
 			upperIdx, lowerIdx := layout.indices(x, y)
-			var worst uint8 = connect.ProxyCellUp
+			var worst uint8 = connect.ProxyCellParked
 			var worstBucket uint8
-			var worstUDP proxyUDPClass
+			worstUDP := proxyUDPClassUnchecked
 			hasWorstUp := false
-			upperState, lowerState := uint8(connect.ProxyCellUp), uint8(connect.ProxyCellUp)
+			upperState, lowerState := uint8(connect.ProxyCellParked), uint8(connect.ProxyCellParked)
 			var upperBucket, lowerBucket uint8
-			var upperUDP, lowerUDP proxyUDPClass
+			upperUDP, lowerUDP := proxyUDPClassUnchecked, proxyUDPClassUnchecked
 			hasUpper, hasLower := false, false
 			hasUpperUp, hasLowerUp := false, false
 			for k := 0; k < group; k++ {
 				if ui := upperIdx + k*capacity; upperIdx >= 0 && ui < len(cells) {
-					hasUpper = true
 					c := cells[ui]
-					if proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
+					if !hasUpper || proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
 						upperState = c.state
 					}
+					if (!hasUpper && !hasLower) || proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					hasUpper = true
 					if c.state == connect.ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
 						if !hasUpperUp || u > upperUDP {
@@ -339,19 +342,19 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					upperBucket = max(upperBucket, bucket)
-					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
 					if bucket > worstBucket {
 						worstBucket = bucket
 					}
 				}
 				if li := lowerIdx + k*capacity; lowerIdx >= 0 && li < len(cells) {
-					hasLower = true
 					c := cells[li]
-					if proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
+					if !hasLower || proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
 						lowerState = c.state
 					}
+					if (!hasUpper && !hasLower) || proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
+						worst = c.state
+					}
+					hasLower = true
 					if c.state == connect.ProxyCellUp {
 						u := m.proxyUDPClassFor(c.index)
 						if !hasLowerUp || u > lowerUDP {
@@ -363,9 +366,6 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					lowerBucket = max(lowerBucket, bucket)
-					if proxyCellSeverity(c.state) > proxyCellSeverity(worst) {
-						worst = c.state
-					}
 					if bucket > worstBucket {
 						worstBucket = bucket
 					}

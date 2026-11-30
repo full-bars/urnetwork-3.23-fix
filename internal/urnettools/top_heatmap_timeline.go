@@ -40,7 +40,8 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 		for g := 0; g < groups; g++ {
 			start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 			total := 0
-			hasUp, hasV6 := false, false
+			s.cells[g].udp = proxyUDPClassUnchecked
+			hasMember, hasUp, hasV6 := false, false, false
 			for _, c := range cells[start:end] {
 				total += int(c.bucket)
 				if c.state == connect.ProxyCellUp {
@@ -53,8 +54,8 @@ func (m *topModel) drawProxyTimeline(b *tui.Buffer) {
 				if !hasV6 || v6 > s.cells[g].ipv6 {
 					s.cells[g].ipv6, hasV6 = v6, true
 				}
-				if proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
-					s.cells[g].state = c.state
+				if !hasMember || proxyCellSeverity(c.state) > proxyCellSeverity(s.cells[g].state) {
+					s.cells[g].state, hasMember = c.state, true
 				}
 			}
 			s.cells[g].bucket = uint8(total / (end - start))

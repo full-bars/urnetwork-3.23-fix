@@ -176,3 +176,138 @@ func TestHeatmapAuroraDeadPromotionWithoutUpProxyUsesUncheckedUDP(t *testing.T) 
 		}
 	}
 }
+
+func TestHeatmapTimelineParkedGroupNotUDPOK(t *testing.T) {
+	pal := tui.HeatmapPaletteDepth(tui.DepthTrue)
+	inRamp := func(ramp [8]tui.Color, col tui.Color) bool {
+		for _, c := range ramp {
+			if c == col {
+				return true
+			}
+		}
+		return false
+	}
+
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.colorDepth = tui.DepthTrue
+	m.proxyHeatmapStyle = heatmapTimeline
+	m.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellParked, bucket: 0},
+		{index: 2, state: connect.ProxyCellParked, bucket: 0},
+	}
+	b := tui.New(20, 2)
+	m.drawProxyTimeline(b)
+	if len(m.proxyTimeline) != 1 || len(m.proxyTimeline[0].cells) != 1 {
+		t.Fatalf("unexpected timeline samples: %+v", m.proxyTimeline)
+	}
+	gotCell := m.proxyTimeline[0].cells[0]
+	if gotCell.state != connect.ProxyCellParked {
+		t.Fatalf("all-parked timeline group state = %d, want Parked (%d)", gotCell.state, connect.ProxyCellParked)
+	}
+	if gotCell.udp != proxyUDPClassUnchecked {
+		t.Fatalf("all-parked timeline group udp = %d, want unchecked (%d)", gotCell.udp, proxyUDPClassUnchecked)
+	}
+	labelW := min(b.Width()/2, 12)
+	fg := b.Cell(labelW, 0).Style.FG
+	if inRamp(pal.UpUDPOKRamp, fg) {
+		t.Fatalf("all-parked timeline group painted UDP-OK color %+v", fg)
+	}
+	if fg != pal.Parked {
+		t.Fatalf("all-parked timeline group painted %+v, want Parked %+v", fg, pal.Parked)
+	}
+
+	// Up proxies with udp="ok" must still select the UDP-OK ramp.
+	mUp := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	mUp.colorDepth = tui.DepthTrue
+	mUp.proxyHeatmapStyle = heatmapTimeline
+	mUp.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellUp, bucket: 0},
+		{index: 2, state: connect.ProxyCellUp, bucket: 0},
+	}
+	mUp.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, UDP: "ok"},
+		2: {Index: 2, UDP: "ok"},
+	}
+	bUp := tui.New(20, 2)
+	mUp.drawProxyTimeline(bUp)
+	if got := mUp.proxyTimeline[0].cells[0].udp; got != proxyUDPClassOK {
+		t.Fatalf("up(ok) timeline group udp = %d, want ok (%d)", got, proxyUDPClassOK)
+	}
+	if fg := bUp.Cell(labelW, 0).Style.FG; !inRamp(pal.UpUDPOKRamp, fg) {
+		t.Fatalf("up(ok) timeline group painted %+v, want UpUDPOKRamp", fg)
+	}
+}
+
+func TestHeatmapDenseParkedCellsNotUDPOK(t *testing.T) {
+	pal := tui.HeatmapPaletteDepth(tui.DepthTrue)
+	inRamp := func(ramp [8]tui.Color, col tui.Color) bool {
+		for _, c := range ramp {
+			if c == col {
+				return true
+			}
+		}
+		return false
+	}
+
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.colorDepth = tui.DepthTrue
+	m.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellParked, bucket: 0},
+		{index: 2, state: connect.ProxyCellParked, bucket: 0},
+	}
+	b := tui.New(1, 2)
+	m.drawProxyGrid(b)
+	c := b.Cell(0, 0)
+	if c.Style.FG != pal.Parked || c.Style.BG != pal.Parked {
+		t.Fatalf("dense parked cell got FG=%+v BG=%+v, want Parked %+v on both halves", c.Style.FG, c.Style.BG, pal.Parked)
+	}
+
+	mUp := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	mUp.colorDepth = tui.DepthTrue
+	mUp.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellUp, bucket: 0},
+		{index: 2, state: connect.ProxyCellUp, bucket: 0},
+	}
+	mUp.proxyDetail = map[int]ProxyCellDetail{
+		1: {Index: 1, UDP: "ok"},
+		2: {Index: 2, UDP: "ok"},
+	}
+	bUp := tui.New(1, 2)
+	mUp.drawProxyGrid(bUp)
+	cUp := bUp.Cell(0, 0)
+	if !inRamp(pal.UpUDPOKRamp, cUp.Style.FG) || !inRamp(pal.UpUDPOKRamp, cUp.Style.BG) {
+		t.Fatalf("dense up(ok) cell got FG=%+v BG=%+v, want UpUDPOKRamp on both halves", cUp.Style.FG, cUp.Style.BG)
+	}
+}
+
+func TestHelpOverlayDistinguishesHealthAndIPv6MonoSymbols(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.help = true
+	b := tui.New(100, 30)
+	m.drawHelp(b)
+	var out string
+	for y := 0; y < b.Height(); y++ {
+		for x := 0; x < b.Width(); x++ {
+			r := b.Cell(x, y).Rune
+			if r == 0 {
+				r = ' '
+			}
+			out += string(r)
+		}
+		out += "\n"
+	}
+	for _, want := range []string{"blocks", "6 v ! . ? x"} {
+		if !containsString(out, want) {
+			t.Fatalf("help overlay missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func containsString(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
