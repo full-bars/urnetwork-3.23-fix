@@ -4538,3 +4538,61 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `ip_dead_client.go` and `transfer_dest_yield.go`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## 244. P2P Source Binding and Forged Source Drop
+
+**Purpose**: Drop direct peer-to-peer frames that claim to come from the platform, this client or a peer other than the lane's bound peer, with live controls and Prometheus counters.
+
+**Files Added**: `p2p_source_controls.go`, `docs/p2p_monitoring_test.go`, `provider/p2p_source_control_test.go`, `internal/urnettools/p2p_source_keys_test.go`, `transfer_p2p_*_test.go`, `transport_p2p_source_test.go`.
+
+**Files Modified**: `transfer.go`, `transport_p2p.go`, `provider/control_state.go`, `provider/control_socket.go`, `provider/metrics_provider.go`, `docs/Configuration.md`, `docs/Monitoring.md`.
+
+**Changes**:
+- Direct peer-to-peer lanes carry the adjacent peer's source binding. Frames naming the platform or this client are dropped before decode and counted under `urnet_p2p_forged_source_drops_total{kind="platform"|"self"}`.
+- Frames naming a different source on a bound P2P lane follow `p2p_source_binding` (`drop` by default, `count` or `off`), counted under `urnet_p2p_source_mismatch_total{mode,outcome}` with outcomes `decoded`, `rejected` and `dropped`.
+- Live switches `p2p-source-binding` (default `drop`) and `p2p-forged-source-drop` (default `on`) apply without a restart via `urnet-tools set`.
+
+**Impact**: Stops a peer on a P2P lane from forging other sources to allocate receive sequences. Multihop streams ending at this node over a P2P leg require `count` or `off`.
+
+**How to Identify in New Upstream**: Search for `p2p_source_controls.go`, `urnet_p2p_forged_source_drops_total` and `urnet_p2p_source_mismatch_total`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 245. Traffic Family Split, Extender Family Counters, Billable Packets and Per-Transport Counters
+
+**Purpose**: Expose IPv4 versus IPv6 traffic splits, per-family extender relay totals, billable packet counts and H1 versus H1+ carrier breakdowns across snapshots, live traffic replies, Prometheus metrics and `urnet-tools`.
+
+**Files Added**: `ip_billable_packets_bench_test.go`, `ip_family_traffic_test.go`, `proxy_family_test.go`, `proxy_packets_test.go`, `framed_message_conn_rx_test.go`, `transport_h1_split_test.go`, `provider/h1connection_stats_test.go`, `provider/h1plus_rx_baseline_test.go`, `provider/node_snapshot_transports_test.go`, `internal/urnettools/transport_shares.go`, `internal/urnettools/snapshot_directions_test.go`.
+
+**Files Modified**: `proxy_health.go`, `transport.go`, `transport_h1plus.go`, `extender/extender.go`, `extender/extender_datagram.go`, `provider/extender_role.go`, `provider/extender_status.go`, `provider/node_snapshot.go`, `provider/metrics_provider.go`, `provider/control_socket.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/extender_status.go`, `internal/urnettools/top_extender.go`.
+
+**Changes**:
+- Proxy and provider accounting tracks IPv6 bytes beside total and billable counters (`urnet_traffic_v6_bytes_total{kind,dir}`) and billable IP packets by direction, deriving IPv4 as the difference.
+- Extender carrier stats split bytes and connections by IP family (`v4`, `v6`), adding the `family` label to `urnet_extender_carrier_bytes_total` and `urnet_extender_carrier_connections`.
+- Transport counters split H1 into `h1_websocket` and `h1_plus` in `urnet_transport_frames_total`, `urnet_transport_payload_bytes_total` and the live `traffic` reply's `transports` block. H1+ now also counts received messages and bytes (`urnet_h1plus_rx_messages_total`, `urnet_h1plus_rx_bytes_total`).
+
+**Impact**: Operators can monitor IPv6 share, billable packet rates and H1+ adoption directly in Prometheus, `urnet-tools status` and `urnet-tools top`.
+
+**How to Identify in New Upstream**: Search for `urnet_traffic_v6_bytes_total`, `urnet_h1plus_rx_messages_total` and `transport_shares.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## 246. urnet-tools top Pages, Neon Theme, Terminal Logo, Clipboard, Keyboard Mode and Lingering Banner
+
+**Purpose**: Expand `urnet-tools top` into a multi-page live dashboard with fixed time windows, peak rates, brand theming, clipboard copy, keyboard mode and one-key systemd lingering recovery.
+
+**Files Added**: `internal/brand/brand.go`, `internal/brand/data.go`, `scripts/generate_terminal_logo.py`, `internal/urnettools/logo.go`, `internal/urnettools/top_pages.go`, `internal/urnettools/top_page_remote.go`, `internal/urnettools/top_page_direction.go`, `internal/urnettools/top_page_transports.go`, `internal/urnettools/top_page_family.go`, `internal/urnettools/top_remote_graph.go`, `internal/urnettools/top_remote_panel.go`, `internal/urnettools/top_peaks.go`, `internal/urnettools/top_graph_window.go`, `internal/urnettools/top_clipboard.go`, `internal/urnettools/top_mode.go`, `internal/urnettools/top_linger.go`, `internal/urnettools/top_linger_banner.go`, `internal/urnettools/top_logo.go`, `internal/urnettools/top_heatmap_neon.go`, `internal/urnettools/top_transport_history.go`.
+
+**Files Modified**: `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_cmd.go`, `internal/urnettools/status_summary.go`, `internal/tui/`, `scripts/Provider_Install_Linux.sh`.
+
+**Changes**:
+- Added six pages in `top` with a clickable tab strip (`p` toggles it, `[` and `]` or number keys switch pages): Dashboard (page 1, with peak rates and IPv4/IPv6 splits), Remote transfer chart (page 2), Billable by direction with pink packet curve (page 3), Total by direction (page 4), Transports 60-second segmented bar (page 5) and IPv4/IPv6 split with `s` split view (page 6).
+- Graphs use four fixed time scales (`10s`, `1m`, `5m`, `15m`) cycled with `w`/`W` and saved as `graph.window` in `top.conf`.
+- Added the `neon` theme (`--theme neon` or `m` menu), terminal block-art logo (`--no-logo`, `URNET_NO_LOGO=1`, `ui.logo = off`) with `A` About window, `c` screen copy to clipboard, and `K` keyboard/mouse mode toggle.
+- The Linux installer enables systemd lingering for user services. `status` warns when lingering is off, and `top` shows a full-width banner with an `L` dialog that runs `loginctl enable-linger` after suspending the TUI.
+
+**Impact**: Gives operators full traffic visibility and in-TUI lingering recovery without leaving `urnet-tools top`.
+
+**How to Identify in New Upstream**: Search for `internal/brand`, `top_pages.go`, `top_linger_banner.go` and `top_heatmap_neon.go`.
+
+**Status**: ✅ Shipped, pending next tagged release.
