@@ -434,7 +434,6 @@ If a new upstream version introduces changes to files in the "Modified" list abo
 
 ---
 
-**Last Updated**: 2026-06-20  
 **Maintained By**: @full-bars  
 **Contact**: Reference GitHub issues in urnetwork-3.23-fix repo
 
