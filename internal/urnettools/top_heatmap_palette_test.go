@@ -118,3 +118,61 @@ func TestHeatmapPaletteAPreservesMonoASCIIAndColorblind(t *testing.T) {
 		t.Errorf("colorblind dead FG=%+v, want theme Bad %+v", got.FG, cb.theme.Bad.FG)
 	}
 }
+
+func TestHeatmapAuroraDeadPromotionWithoutUpProxyUsesUncheckedUDP(t *testing.T) {
+	pal := tui.HeatmapPaletteDepth(tui.DepthTrue)
+	inRamp := func(ramp [8]tui.Color, col tui.Color) bool {
+		for _, c := range ramp {
+			if c == col {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Group of 1 Dead + 1 Parked (w=6 -> groups=1): dead*2 <= 2 promotes Dead
+	// to Up with no Up proxy, so Palette A must use the unchecked ramp, not
+	// the UDP-OK ramp.
+	mNoUp := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	mNoUp.colorDepth = tui.DepthTrue
+	mNoUp.proxyHeatmapStyle = heatmapAurora
+	mNoUp.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellDead, bucket: 0},
+		{index: 2, state: connect.ProxyCellParked, bucket: 0},
+	}
+	bNoUp := tui.New(6, 4)
+	mNoUp.drawProxyAurora(bNoUp)
+	for y := 0; y < bNoUp.Height()-1; y++ {
+		for x := 0; x < bNoUp.Width(); x++ {
+			fg := bNoUp.Cell(x, y).Style.FG
+			if inRamp(pal.UpUDPOKRamp, fg) {
+				t.Fatalf("promoted Dead+Parked group painted UDP-OK color %+v at (%d,%d)", fg, x, y)
+			}
+			if !inRamp(pal.UpUncheckedRamp, fg) {
+				t.Fatalf("promoted Dead+Parked group painted %+v at (%d,%d), want UpUncheckedRamp", fg, x, y)
+			}
+		}
+	}
+
+	// Group of 1 Dead + 1 Up (UDP ok): keeps its UDP-OK class when promoted.
+	mWithUp := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	mWithUp.colorDepth = tui.DepthTrue
+	mWithUp.proxyHeatmapStyle = heatmapAurora
+	mWithUp.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellDead, bucket: 0},
+		{index: 2, state: connect.ProxyCellUp, bucket: 0},
+	}
+	mWithUp.proxyDetail = map[int]ProxyCellDetail{
+		2: {Index: 2, UDP: "ok"},
+	}
+	bWithUp := tui.New(6, 4)
+	mWithUp.drawProxyAurora(bWithUp)
+	for y := 0; y < bWithUp.Height()-1; y++ {
+		for x := 0; x < bWithUp.Width(); x++ {
+			fg := bWithUp.Cell(x, y).Style.FG
+			if !inRamp(pal.UpUDPOKRamp, fg) {
+				t.Fatalf("promoted Dead+Up(ok) group painted %+v at (%d,%d), want UpUDPOKRamp", fg, x, y)
+			}
+		}
+	}
+}
