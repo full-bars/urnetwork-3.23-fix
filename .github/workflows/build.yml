@@ -60,14 +60,18 @@ jobs:
   test:
     name: test (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    # Bounded so a wedged runner cannot hold the workflow for hours. The
+    # provider half-shards use a 900s per-package go test timeout, so setup plus
+    # a run lands well inside this.
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       # Every shard reports independently: one failing package should not
-      # hide the results of the other two.
+      # hide the results of the other shards.
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
 
     steps:
       - name: Checkout repository
@@ -87,7 +91,7 @@ jobs:
           cache: true
           cache-dependency-path: go.sum
 
-      - name: Verify shard partition covers every package
+      - name: Verify shard partition covers every package and test
         run: ./.github/scripts/test_shard.sh --verify
 
       - name: Run Go Unit Tests (shard ${{ matrix.shard }})
@@ -95,20 +99,32 @@ jobs:
           # Full suite with the race detector, split across shards so the
           # wall clock is the slowest shard rather than the sum. The slow
           # transport/transfer integration tests self-skip under -short via
-          # their testing.Short() guards. Package selection comes from
-          # test_shard.sh, which auto-assigns any newly added package and
-          # is verified above, so the suite cannot silently drop coverage.
+          # their testing.Short() guards. Package and test selection comes
+          # from test_shard.sh, which auto-assigns any newly added package or
+          # test and is verified above, so the suite cannot silently drop
+          # coverage. The provider package alone carries about 820s of -race
+          # work (main run 46224066229: FAIL .../provider 818.316s), so its
+          # tests are split by name over shards 1 and 3 rather than sitting one
+          # runner-variance step from the 900s per-package timeout.
           PKGS=$(./.github/scripts/test_shard.sh ${{ matrix.shard }})
           if [ -z "$PKGS" ]; then
             echo "shard ${{ matrix.shard }} resolved to no packages"
             exit 1
           fi
           echo "$PKGS" | sed 's/^/  /'
+          # -run only on the two shards that carry half the provider tests; it
+          # is empty for every other shard. The script prints the number of
+          # tests it selected on stderr.
+          RUN=$(./.github/scripts/test_shard.sh --run ${{ matrix.shard }})
+          RUN_ARGS=()
+          if [ -n "$RUN" ]; then
+            RUN_ARGS=(-run "$RUN")
+          fi
           for attempt in 1 2 3; do
             echo "=== go test attempt $attempt/3 ==="
             set +e
             # shellcheck disable=SC2086
-            go test -short -race -timeout 900s $PKGS 2>&1 | tee /tmp/gotest.out
+            go test -short -race -timeout 900s ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} $PKGS 2>&1 | tee /tmp/gotest.out
             rc=${PIPESTATUS[0]}
             set -e
             if [ "$rc" -eq 0 ]; then
