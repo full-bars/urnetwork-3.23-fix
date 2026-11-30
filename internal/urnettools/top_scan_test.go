@@ -315,3 +315,14 @@ func TestDocsDescribeProxyScan(t *testing.T) {
 		}
 	}
 }
+
+func TestMonitoringDistinguishesStatusAndTopScanOutput(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "Monitoring.md"))
+	if err != nil {
+		t.Fatalf("read Monitoring.md: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, "Status and top show the same fields.") {
+		t.Fatalf("Monitoring.md still claims status and top show the same fields")
+	}
+}
