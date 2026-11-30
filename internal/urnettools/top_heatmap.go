@@ -280,7 +280,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					continue
 				}
 				st := m.proxyIPv6Style(worstV6)
-				if ascii || th.Name == "mono" {
+				if ascii || th.Name == "mono" || th.Name == "colorblind" {
 					b.Set(x, y, tui.Cell{Rune: proxyIPv6ASCII(worstV6), Style: st})
 					continue
 				}
@@ -296,7 +296,7 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 					upperStyle = lowerStyle
 				}
 				if hasUpper && hasLower {
-					if th.Name == "colorblind" || th.Name == "mono" || upperStyle.FG.Kind == tui.ColorDefault || lowerStyle.FG.Kind == tui.ColorDefault {
+					if upperStyle.FG.Kind == tui.ColorDefault || lowerStyle.FG.Kind == tui.ColorDefault {
 						glyph = '█'
 						upperStyle = st
 					} else {
