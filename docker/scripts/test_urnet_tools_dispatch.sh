@@ -165,12 +165,20 @@ t "leading idle-update options reach the operation" bash -c 'eq "$(run --thresho
 <5120>
 <--window>
 <300>"'
-t "trailing arguments come before a moved flag" bash -c 'eq "$(run --tag v2 update --tag v1)" "wrapper
+t "moved leading --tag keeps trailing --tag last" bash -c 'eq "$(run --tag v2 update --tag v1)" "wrapper
 <update>
 <--tag>
-<v1>
+<v2>
 <--tag>
-<v2>"'
+<v1>"'
+t "moved leading idle-update flags keep trailing flags last" bash -c 'eq "$(run --threshold 10 --window 20 idle-update --window 60)" "wrapper
+<idle-update>
+<--threshold>
+<10>
+<--window>
+<20>
+<--window>
+<60>"'
 
 # A flag the target command does not parse is refused in one line, never
 # dropped silently.
