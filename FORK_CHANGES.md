@@ -9,6 +9,18 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Proxy capability scan
+
+**Purpose**: Let an operator refresh UDP relay and IPv6 capability across the full proxy pool in one bounded command, instead of waiting for the slow background sweep.
+
+**Files added**: `provider/proxy_capability_scan.go`, `provider/proxy_capability_scan_test.go`, `internal/urnettools/proxy_scan_test.go` and `internal/urnettools/top_scan_test.go`.
+
+**Files changed**: `provider/proxy_udp_check.go`, `provider/proxy_udp_persist.go`, `provider/proxy_ipv6_probe.go`, `provider/node_snapshot.go`, `provider/control_socket.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_heatmap_dispatch.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
+
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. Results share `proxy_udp_state.json` with the sweep, and a partial run resumes from its start stamp. The native direct result is display only. Top forces Sonar while the scan runs without saving that style.
+
+---
+
 ## Platform front Retry-After, control DNS bootstrap, TLS epoch binding and DNS timer
 
 **Purpose**: Keep four upstream connect changes in step with upstream and record where this fork differs from them.

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/term"
 )
@@ -236,8 +237,28 @@ type SnapshotProxies struct {
 	TrimCapSource string `json:"trim_cap_source,omitempty"`
 	// UDP coverage counts for online proxies (up or degraded).
 	// omitted when the provider has no proxied identities or an old provider never sets it.
-	UDP  *SnapshotProxyUDP  `json:"udp,omitempty"`
-	IPv6 *SnapshotProxyIPv6 `json:"ipv6,omitempty"`
+	UDP    *SnapshotProxyUDP         `json:"udp,omitempty"`
+	IPv6   *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
+	Scan   *SnapshotProxyScan        `json:"scan,omitempty"`
+	Direct *SnapshotDirectCapability `json:"direct,omitempty"`
+}
+
+// SnapshotProxyScan mirrors the provider's one-shot scan state.
+type SnapshotProxyScan struct {
+	Running bool      `json:"running"`
+	Started time.Time `json:"started,omitempty"`
+	Checked int       `json:"checked"`
+	Total   int       `json:"total"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+// SnapshotDirectCapability is display-only; it is not a proxy.
+type SnapshotDirectCapability struct {
+	UDP     string    `json:"udp,omitempty"`
+	IPv6    string    `json:"ipv6,omitempty"`
+	TCPExit string    `json:"tcp_exit,omitempty"`
+	UDPExit string    `json:"udp_exit,omitempty"`
+	At      time.Time `json:"at,omitempty"`
 }
 
 // SnapshotProxyUDP counts online proxies (up or degraded) by non-expired UDP

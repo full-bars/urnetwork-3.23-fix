@@ -298,6 +298,29 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		emit(ipv6row(s.Proxies.IPv6))
 	}
 
+	// One-shot capability scan progress and the native direct identity.
+	if scan := s.Proxies.Scan; scan != nil {
+		segs := []string{fmt.Sprintf("%d/%d", scan.Checked, scan.Total)}
+		if scan.Reason != "" && !scan.Running {
+			segs = append(segs, scan.Reason)
+		}
+		row := liveRow{label: "scan", segs: segs}
+		if scan.Total > 0 {
+			row = withMeter(row, o.meter(float64(scan.Checked)/float64(scan.Total), true))
+		}
+		emit(row)
+	}
+	if direct := s.Proxies.Direct; direct != nil {
+		segs := []string{}
+		if direct.UDP != "" {
+			segs = append(segs, "udp "+direct.UDP)
+		}
+		if direct.IPv6 != "" {
+			segs = append(segs, "ipv6 "+direct.IPv6)
+		}
+		emit(liveRow{label: "direct", segs: segs})
+	}
+
 	// Trim: only when a cap is in force, and only when the provider reported
 	// one. The configured count is the pool size before the cap, so the row
 	// says how much capacity the cap is holding back.
