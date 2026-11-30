@@ -4,7 +4,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.35.11 (see [releases/v3.23.0-fix.35.11.md](releases/v3.23.0-fix.35.11.md))
+**Latest published release**: v3.23.0-fix.36.0 (see [releases/v3.23.0-fix.36.0.md](releases/v3.23.0-fix.36.0.md))
 
 
 ---

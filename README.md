@@ -265,7 +265,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Session migration | None | `session save` / `session load` exports identity + proxy state as an encrypted bundle for cross-machine transfer |
 | Subnet 25 telemetry | None | `sn-status` command with STSubnet operations guide, wallet registration, and head-fleet tiering docs |
 | Subnet 25 claims | Network token only | `provider claim` takes an explicit client credential (`--store-client`, `--provider-jwt` or `--legacy-coldkey`), and a failed renewal no longer replaces a client identity |
-| Bittensor command families | None | The v33 port adds `provider fleet` (manifest, register, publish, bind, sign, status, revoke), `provider wallet hotkey` (challenge, set, status), `provider claim-daemon` and `provider claim-daemon-v2`, `provider operators`, and `provider provide --all-operators`; see docs/Bittensor-Operations.md |
+| Bittensor command families | None | `provider fleet` (storage request/plan/apply, manifest, register, publish, bind, sign, status, revoke), `provider wallet hotkey` (challenge, set, status), `provider claim-daemon` and `provider claim-daemon-v2`, `provider operators`, and `provider provide --all-operators`. See `docs/Bittensor-Operations.md` and `docs/Bittensor-Fleet.md` |
 | Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it; self-heal is the one switch) |
 | Windows operations | Not provided | `urnet-tools` runs natively on Windows: no `tail`, `sudo` or WSL, and its log follower survives rotation |
 
@@ -276,7 +276,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Command | Use this when... |
 | :--- | :--- |
 | `urnetwork auth` | You need to log in or refresh your identity manually |
-| `urnet-tools status [--live] [--brief] [--json] [--json-summary] [--summary]` | You want the service status, an update and health line, live metrics and the extender block of one provider (`--summary` gives a one-screen overview) |
+| `urnet-tools status [--live] [--interval <dur>] [--brief] [--detail] [--json] [--json-summary]` | You want a one-screen health summary (version, update check, proxies, UDP and IPv6 coverage, extender, unit, resources). Pass `--detail` for the classic full view or `--brief` for script exit codes |
 | `urnet-tools direct [on\|off\|status]` | You want to check or toggle native direct IP providing (`off` = proxy-only stealth) |
 | `urnet-tools usage [graphs]` | You want to view persistent traffic accounting (billable relay vs control plane split) |
 | `urnet-tools proxy add <path\|url>` | You want to add proxies from a file (straight path or `--file=`) or URL source |
@@ -284,7 +284,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | `urnet-tools proxy trim <count>` | You want to enforce a hard cap, shedding worst A-F reachability graded proxies first |
 | `urnet-tools proxy traffic` | You want to see active clients, bandwidth, and **Max Age** per proxy |
 | `urnet-tools proxy health` | You need to see which proxies are `DEAD` vs `DEGRADED` vs `UP` |
-| `urnet-tools extender setup` | New in this release. Checks TCP 443, binary bind capability and the host firewall, prints exact commands, and asks before changing anything. Only explicit `--yes` (`-y`) or `--force` approves non-interactive changes. |
+| `urnet-tools extender setup` | Checks TCP 443, binary bind capability and the host firewall, prints exact commands, and asks before changing anything. Only explicit `--yes` (`-y`) or `--force` approves non-interactive changes. |
 | `urnet-tools logs` | You want to stream the current RAMLOGS buffer |
 | `urnet-tools optimize` | You just added many proxies and need to tune kernel `ulimits` |
 | `urnet-tools summary` | You want a single-pane fleet overview -- sources, health, URL cache status |
@@ -294,7 +294,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | `urnet-tools hotswap` | Swap to an updated binary without a gap where no process is running (needs a `Type=notify` unit; otherwise `update` falls back to a restart). Proxy connections still ramp back over about 30 s. Procedure and measured costs: [docs/HotSwap.md](docs/HotSwap.md) |
 | `urnet-tools config [--json]` | Show every provider setting with the source it came from, so you can see which writer won |
 | `urnet-tools history [limit]` | Read the provider's command audit trail, now including lifecycle events (start, hotswap, shutdown) alongside `set`/`clear` changes |
-| `urnet-tools top` (or `urtop`) | You want a live full-screen view of one provider: throughput, clients, proxies, memory and recent events |
+| `urnet-tools top` (or `urtop`) | Live full-screen dashboard with six pages (Dashboard, Remote, Billable, Total, Transports, IPv4/IPv6), fixed graph scales, Neon theme, clipboard copy and systemd lingering recovery |
 | `urnet-tools dashboard` | Terminal status panel: state, active settings, proxy sources, restart warnings |
 | `urnet-tools metrics on/off` | Toggle the Prometheus `/metrics` endpoint live, no restart |
 | `urnet-tools profile [name]` | Show or set the memory and GC tuning profile |
@@ -377,7 +377,7 @@ dashboard. See [Monitoring](docs/Monitoring.md).
 - **Base engine:** UrNetwork v3.23, with the v2026 engine changes ported in (v34)
 - **Language:** Go 1.27.4, built on Alpine
 - **Platforms:** Linux (systemd and Alpine/OpenRC), macOS, Windows, FreeBSD and OpenBSD. See [FreeBSD](docs/FreeBSD.md), [OpenBSD](docs/OpenBSD.md) and [OpenRC](docs/OpenRC.md).
-- **Images:** Multi-arch `linux/amd64` + `linux/arm64` via GitHub Actions → GHCR. Each release also attaches `darwin/amd64` + `darwin/arm64`, `windows/amd64` + `windows/arm64` and `freebsd/amd64` + `freebsd/arm64` binaries.
+- **Images:** Multi-arch `linux/amd64` + `linux/arm64` via GitHub Actions → GHCR. Each release also attaches `darwin/amd64` + `darwin/arm64`, `windows/amd64` + `windows/arm64`, `freebsd/amd64` + `freebsd/arm64` and `openbsd/amd64` + `openbsd/arm64` binaries.
 - **Bridge-friendly:** runs on standard Docker bridge networks. The extender role needs its ports published (`-p 443:443 -p 443:443/udp -p 4053:4053/udp`), and the default bridge has no IPv6, so on it the role activates for IPv4 only. For IPv6, either turn on IPv6 on the bridge in Docker's daemon config and publish the same ports, or run with `--network host`. `docker run` and Compose examples for both: [docs/Extender.md](docs/Extender.md#docker)
 
 ---

@@ -11,7 +11,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `provider/` | The provider program, the relay node you run. |
 | `cmd/` | The three small programs built from this repo: `urnet-tools`, `urnet-docker` and `fake-provider` (a test double). |
 | `internal/urnettools/` | The code behind `urnet-tools` and `urnet-docker`, including the extender host setup, firewall planner and FreeBSD print-only setup. |
-| `internal/` (others) | Small shared helpers: `tui`, `promtext`, `verdictfeed`, `durablepath`, `durablehead`, `durablefixture`, `nicstat`. |
+| `internal/` (others) | Small shared helpers: `brand` (terminal logo assets), `tui`, `promtext`, `verdictfeed`, `durablepath`, `durablehead`, `durablefixture`, `nicstat`. |
 | `./*.go` (repo root) | The core network stack: transports, contracts, IP relay and security, DNS-over-HTTPS. Details below. |
 | `extender/` | The extender transport. |
 | `extenderrole/` | Composes the discovery plane a served extender runs: the feed server, the in-process listener and the mesh node that fills the directory. |
@@ -21,18 +21,18 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `protocol/` | Protocol Buffer definitions. Generated Go code is not edited by hand. |
 | `api/` | API endpoint definitions. |
 | `blocker/`, `security/` | Generators for the built-in blocklist data. [Blocklist Sync](Blocklist-Sync) explains how the tables stay current. |
-| `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim tools. |
+| `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim and fleet storage tools. |
 | `third_party/` | Vendored dependencies we patch (see `THIRD_PARTY_LICENSES.md`). |
 | `connectctl/`, `emoji/` | Upstream tools copied in as they are. |
 | `docker/scripts/` | Start-up and helper scripts baked into the Docker image. |
-| `scripts/` | Installers and uninstallers for Linux, FreeBSD, OpenBSD, macOS and Windows, plus test and release-check scripts. `scripts/pre-tag-check.sh` is the gate that runs before a tag. |
+| `scripts/` | Installers and uninstallers for Linux, FreeBSD, OpenBSD, macOS and Windows, plus test, logo generation (`generate_terminal_logo.py`) and release-check scripts. `scripts/pre-tag-check.sh` is the gate that runs before a tag. |
 | `.github/scripts/` | The CI, installer, release and blocklist sync helpers. |
 | `monitoring/` | The Prometheus and Grafana bundle. See [Monitoring](/full-bars/urnetwork-3.23-fix/wiki/Monitoring). |
 | `pelican/` | The Pelican game-server panel egg. |
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
 | `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
 | `releases/` | One release-notes file per tag (`v3.23.0-fix.*`). |
-| `.github/workflows/` | CI, release, installer tests, shakedown tests, blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](Blocklist-Sync). |
+| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](Blocklist-Sync). |
 
 The systemd shakedown exercises a real hotswap with RAM logs on and off. It waits for the old process to drain and checks that the successor stays active. The test unit has its start limit disabled for rapid restart checks.
 
@@ -44,6 +44,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | :--- | :--- | :--- |
 | Proxy lists and hot reload | `proxy_url*.go`, `proxy_reload.go`, `proxy_state.go`, `proxy_id.go`, `proxy_paste.go`, `proxy_match.go` | Read proxy files and live URL sources, reload them without a restart, remember state, and hand out stable proxy IDs. |
 | Proxy admission and health | `proxy_admission_gate.go`, `proxy_failure_history.go`, `proxy_auth_history.go`, `proxy_slow_retry.go`, `proxy_probe.go`, `proxy_table_probe.go`, `proxy_spread_sampler.go`, `proxy_benchmark.go`, `proxy_health_log.go`, `proxy_warmth.go`, `proxy_udp_check.go`, `proxy_udp_egress.go` | Decide which proxies start, retry dead ones slowly, probe them and log their health. |
+| Proxy IPv6 and the UDP sweep | `proxy_ipv6_probe.go`, `proxy_ipv6_stage.go`, `proxy_ipv6_udp.go`, `proxy_dualstack.go`, `proxy_udp_sweep.go`, `proxy_udp_persist.go`, `proxy_udp_identity.go` | Measure whether a proxy carries IPv6 and IPv6 UDP, keep the result in the state file, pick which proxies the background sweep checks next, and run the extra IPv6 platform connection of a proxy that passed. |
 | Proxy grading and trimming | `proxy_grade_*.go`, `proxy_audit*.go`, `proxy_scout.go`, `proxy_trim.go`, `proxy_direct_grade.go`, `proxy_earnings_store.go` | A to F reachability grades, the audit that parks bad proxies, the cap that sheds the worst first, and earnings per proxy. |
 | Login rate limiting | `auth_rate_limiter.go` | One shared limit on how fast proxies sign in. |
 | Identity and sessions | `client_jwt_store.go`, `jwt_store_lock_*.go`, `renewal_watcher.go`, `network*.go`, `node_internals.go`, `startup_banner.go` | Client identity reuse across restarts, the saved custom network, and the start-up banner. |
@@ -53,7 +54,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Transport choices | `h3*.go`, `h1plus_metrics.go`, `family_transport.go`, `smart_dialer_probe.go`, `socks5_udp.go`, `ssrf_guard.go`, `direct.go` | Pick HTTP/3 or HTTP/1, the IPv4 and IPv6 families, and direct (no proxy) providing. |
 | Logs, metrics and status | `shmlog_*.go`, `critlog.go`, `important_log*.go`, `tlog.go`, `metrics_*.go`, `lifetime_metrics.go`, `node_snapshot*.go`, `baseline.go`, `enforcement_log.go`, `hourly_pulse.go`, `earn_tracker.go`, `verdict_feed.go` | RAM logs, the critical event log, the Prometheus endpoint, the status snapshot that `urnet-tools status` and `top` read, and the local behaviour record. |
 | DNS and disk | `doh_cache.go`, `disk_bench_metrics.go` | Persistent DNS-over-HTTPS cache and disk speed checks. |
-| Bittensor Subnet 25 | `sn*.go`, `snclaim_cmd.go`, `bt_*.go`, `claim_*.go`, `fleet*.go`, `hotkey_wallet.go`, `wallet_*`, `operator_clientauth.go` | Network wallet consent, claims and claim daemons, fleet registration, hotkey delegation and multi-operator provide. The operator guides are the `docs/Bittensor-*.md` pages. |
+| Bittensor Subnet 25 | `sn*.go`, `snclaim_cmd.go`, `bt_*.go`, `claim_*.go`, `fleet*.go`, `storage_preparation_unix.go`, `hotkey_wallet.go`, `wallet_*`, `operator_clientauth.go` | Network wallet consent, claims and claim daemons, fleet registration, offline mainnet fleet storage preparation, epoch 8 late-binding reporting, hotkey delegation and multi-operator provide. The operator guides are the `docs/Bittensor-*.md` pages. |
 
 `provider/README.md` has more about running the binary directly.
 
@@ -68,7 +69,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Start, stop, restart and uninstall | `lifecycle_*.go`, `openrc*.go`, `provider_recover*.go`, `restart_*.go`, `idle_update.go`, `uninstall_process_guard.go`, `uninstall_unix.go` | Per-OS service control and uninstall checks. |
 | Updating | `update.go`, `release.go`, `hotswap*.go`, `self_heal.go`, `tool_path_*.go` | Download a release, check its digest, swap the binary, and update the tool itself. |
 | Settings and proxies | `proxy*.go`, `config.go`, `session_cmds.go`, `control_client.go`, `pending_overrides_lock_*.go`, `ramlogs_detect.go`, `ip_detect.go` | Add and remove proxies, show every setting and where it came from, save and load a session. |
-| Status and history | `top_*.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top`, `status`, traffic accounting, and the logs and history views. |
+| Status and history | `top_*.go`, `logo.go`, `transport_shares.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top` (including pages, Neon theme, logo, clipboard, keyboard mode and lingering banner), `status`, traffic accounting, and the logs and history views. |
 | Diagnostics | `diag.go` in the tool, `provider/diag_bundle.go` | Capture profiles and diagnostic summaries through the provider control socket. |
 | Subnet 25 | `wallet.go`, `sn_status.go` | Wallet consent and `sn-status`. |
 
@@ -80,11 +81,11 @@ The Go files in the repo root are one package. Names start with the topic.
 
 | Prefix | What it does |
 | :--- | :--- |
-| `transfer*.go` | Contracts, the send and receive queues, encryption, routing and round-trip timing. |
-| `transport*.go` | Connecting to the platform: HTTP/1, HTTP/1+ (`transport_h1plus.go`), HTTP/3 and its datagram lane (`transport_h3_*.go`), WebRTC peer-to-peer, and the pluggable tunnel (`transport_pt*.go`). `transport_family*.go` runs separate IPv4 and IPv6 transports. |
+| `transfer*.go`, `p2p_source_controls.go` | Contracts, the send and receive queues, encryption (including `transfer_encrypt_cancellation.go` and post-quantum provide capability), P2P source policy controls, routing and round-trip timing. |
+| `transport*.go` | Connecting to the platform: HTTP/1, HTTP/1+ (`transport_h1plus.go`), HTTP/3 and its datagram lane (`transport_h3_*.go`), WebRTC peer-to-peer, `Retry-After` and connection-cap backoff (`transport_retry_after.go`), and the pluggable tunnel (`transport_pt*.go`). `transport_family*.go` runs separate IPv4 and IPv6 transports. |
 | `reconnect_*.go`, `govern_*.go`, `governor_*.go` | Limits that stop reconnect storms and record what the governors enforced. |
 | `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists and traffic classification). |
-| `net*.go` | HTTP, DNS-over-HTTPS (`net_http_doh*.go`), the smart dialer and resilient connections. |
+| `net*.go` | HTTP, DNS-over-HTTPS (`net_http_doh*.go`, including `net_http_doh_bootstrap.go` plain DNS fallback), the smart dialer and resilient connections. |
 | `proxy_health.go`, `proxy_scout_score.go`, `proxy_target_family.go` | Proxy health scoring shared with the provider. |
 | `routing_class*.go`, `socket_bytes.go`, `platform_*.go`, `stun_*.go` | Traffic classes, byte accounting, platform limits and STUN checks. |
 | `tuning.go`, `audit*.go`, `sysmem_*.go`, `memory_budget.go`, `message_pool.go` | Auto-tuning by RAM, the start-up system auditor and buffer pooling. |
