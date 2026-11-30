@@ -1751,3 +1751,119 @@ These explain a proxy that is not signing in. Per-attempt `[t]auth error` lines 
 | `client_limit_hold.json is not valid JSON, replacing it` | The saved holds were unreadable and are replaced. At worst one more kick per client. |
 
 An older platform never sends the close, so these lines never appear against it. `URNETWORK_PROVIDE_INTENT=0` stops the provider declaring an intent; a kick is still held.
+
+---
+
+## Fleet storage
+
+`provider fleet storage` (`request`, `plan`, `apply`) prints one JSON object to stdout on success and writes human-readable next-step hints and errors to stderr. The format strings below come from `provider/fleet_storage_unix.go` and `provider/fleet_storage_other.go`. See [Fleet Storage Preparation](docs/Fleet-Storage.md) for the workflow and recovery steps.
+
+### Success hints (stderr)
+
+```text
+Wrote a request for %s and %s. Read it, then:
+  provider fleet storage plan --request=%s --request-sha256=%s
+Planned without changing the journal directories. Read %s, then:
+  provider fleet storage apply --plan=%s --plan-sha256=%s
+Prepared. On every fleet register, publish, bind and revoke, pass:
+  --durable-volumes=%s --durable-volumes-sha256=%s
+and keep URNETWORK_STATE_DIR=%s. Keep everything in %s, and never restore these directories from a backup.
+```
+
+### Command, platform and request refusals
+
+```text
+unknown fleet storage command
+fleet storage preparation requires the qualified Linux or macOS physical-custody profile
+fleet storage report was not fully delivered: %w
+fleet storage request needs both --former-writers-stopped and --no-previous-owner-state: only you can state them
+--evidence must say what you checked, in at most %d bytes
+--mount_path %q must be the absolute mount point
+the state directory %s is not below --mount_path %s. Run this with URNETWORK_STATE_DIR set to its physical path below that mount, and use the same value on every fleet write. On macOS the data volume is /System/Volumes/Data, so that is /System/Volumes/Data%s
+the state directory %s must already exist as a real directory: mkdir -m 700 it, or set URNETWORK_STATE_DIR
+%s must be a private directory: chmod 700, or use another URNETWORK_STATE_DIR
+%s already holds files, so it can't be prepared as new. A mainnet journal must continue where it is, and testnet records can stay: for those, use another URNETWORK_STATE_DIR
+a request already exists. To use it: provider fleet storage plan --request=%s --request-sha256=%s. To start over, before any apply has run, remove %s
+%w. To start over, before any apply has run, remove %s
+```
+
+### Pinned input, cover and plan refusals
+
+```text
+%q: give the absolute path
+%s is not a regular file
+%s is larger than %d bytes
+%s: bytes differ from the accepted sha256: digest
+%s is not a %s file
+%s has trailing input
+%s already exists with other contents
+this prepares %s, but fleet writes here open %s: use the URNETWORK_STATE_DIR the request was made with
+%s holds only a %s journal, as its one owner
+the request for %s names %s, where the request command writes %s: use the request it wrote
+%s reserves %d bytes and %d inodes, below the fleet floors of %d bytes and %d inodes
+fleet storage plan for %s: %w
+the plan for %s is %d bytes with its trailing newline, and its request admits %d
+%w. Apply the plan the request produced or, before any apply has run, remove %s and start over
+%w. Apply the plan already there or, before any apply has run, remove %s and start over
+%s names no request
+%s is not a fresh preparation plan
+%s was planned from another request
+%s does not carry the accepted request
+%s does not carry a complete plan identity
+%s plans %d owners, and the request names %d
+%s plans an owner scope the request does not name
+%s source paths are duplicated: %s is named twice
+```
+
+### Preflight fence, directory, target and destination refusals
+
+```text
+former-writer fence for %s: %w
+former-writer fence for %s: %s is %d bytes and the member apply reads at most %d of them, so that apply would refuse this fence after the other root is enrolled. The request command writes that fence
+former-writer fence for %s: %s must name this root and purpose, record that the former writers stopped, record no previous owner state and carry what was checked. The request command writes that fence
+%s does not record %s as its root
+%s was planned and can't be observed now: %w
+%s can't be opened as a directory: %w
+%s changed since it was planned, so this plan can't be applied to it
+%s changed since it was planned, so this plan can't be applied to it. If only its mode changed, chmod 700 it. Before any apply has run, you can also remove %s and start over
+the control journal for %s: %w
+%s is not empty and %s records no progress from this plan, so this plan can't prepare it as new: a fresh journal directory holds only what a member apply of this plan writes into it
+%s does not record %s, where %s is written
+%s already exists and %s records no progress from this plan, so this plan can't prepare %s as new: a member apply writes that file only after it enrolls
+fleet storage for %s: %w
+```
+
+### Apply and combined declaration refusals
+
+```text
+fleet storage apply for %s: %w
+%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared, and no apply has run yet. Remove %s and run the same command again
+%s already exists, and %s holds no declaration from this plan's apply: a combined declaration is only written after both roots are prepared. An apply has already run, so don't start over. If you didn't remove a file from %s, remove only %s and run the same command again
+%s must name exactly its one prepared root
+%s names another filesystem than %s
+the declaration does not admit %s: %w
+```
+
+### Fleet epoch 8 reporting and runtime authority refusals
+
+`provider fleet bind` and `provider fleet status` (`provider/fleet_late_binding_status.go`) print the effective epoch line below. Mainnet runtime authority refusals (`provider/fleet_mainnet_runtime.go`) name the specific input to fix, followed by the published authority source line (`mainnet/fleet-runtime-authority in the sn repository lists each published document with its SHA-256`) and the indented cause.
+
+```text
+fleet binding landed in block %d, inside the epoch %d late-binding window (blocks %d to %d): only if the client has no other binding in force for epoch %d, it counts from epoch %d at that block and then for its signed epochs [%d,%d]
+fleet binding counts from epoch %d, its signed first epoch (it landed in block %d)
+counts_from_epoch: none, the client has no binding
+counts_from_epoch: %d
+counts_from_epoch: %d, or %d if it landed in blocks %d to %d (the epoch %d late-binding window) and only if the client has no other binding in force for epoch %d; its FleetBound event was not read: %v
+counts_from_epoch: %d, it did not land in the epoch %d late-binding window (blocks %d to %d)
+counts_from_epoch: %d, only if the client has no other binding in force for epoch %d (it landed in block %d, inside the epoch %d late-binding window, blocks %d to %d)
+the endpoint is finalized at block %d, before the window's last block %d
+a testnet fleet manifest (chain 945) takes no --mainnet-runtime-authority or --mainnet-runtime-authority-sha256
+the fleet manifest's chain %d is neither mainnet (964) nor testnet (945)
+a mainnet fleet manifest (chain 964) takes a reviewed fleet runtime authority document, not the testnet --provisional-runtime-compatibility or --runtime-observation-dir
+the fleet runtime authority document is required: pass the reviewed document for the chain's current runtime with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>
+--mainnet-runtime-authority-sha256 must be the published SHA-256 of the fleet runtime authority document: 64 lowercase hex digits
+the fleet runtime authority document can't be read
+the fleet runtime authority document differs from --mainnet-runtime-authority-sha256 or is over 16 KiB: pass the published document with its published SHA-256
+the fleet runtime authority document is malformed
+the fleet runtime authority document is not a reviewed document for this fleet manifest
+```
