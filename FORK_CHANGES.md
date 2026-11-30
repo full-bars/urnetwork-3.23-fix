@@ -374,7 +374,7 @@ When merging a new upstream version (e.g., v3.24, v4.0):
 ### Testing
 - [ ] Build for current platform: `go build -ldflags "-X main.Version=dev" -o provider_bin ./provider/main.go`
 - [ ] Build multi-arch Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t test:v<NEW> .`
-- [ ] Run unit tests: `./test.sh`
+- [ ] Run unit tests: `./test.sh`, which runs `-short -race` like CI (`-v` verbose, `-p` profiles)
 - [ ] Smoke test with container: Start container, verify logs show `[net][s]select` at INFO level
 - [ ] Verify contract behavior: Check logs for contract sizes (~2 MiB default batches; 128 KiB / 256 KiB under auto lowmem / explicit lowmem / balanced profiles)
 
