@@ -5,7 +5,7 @@
 ### Fixed
 
 - **Dead-client sweeper and destination yield accounting.** A panic during a dead-client sweep is contained within that tick so the sweeper keeps running. Silent release is serialized with acknowledgement admission so a client that just answered is not cancelled. No-ack carrier writes are counted without starting a silence window, fleet health counts distinct destination IDs across send buffers, yield records are retained by the newer of last send or last ack, idle yield records are pruned even when no provider is registered, and held resend-queue bytes are read directly without decoding queued frames.
-- Gossip peering skips extender addresses in dial backoff and reports backoff, unavailable addresses and gate denials separately.
+- Gossip peering skips extender addresses in dial backoff and reports backoff, unavailable addresses and gate denials separately. The gossip node logs its peer ID, network, role and listen/operator address counts at startup.
 
 - **Systemd lingering.** The installer tries to enable lingering for the service user and reports its final state. Status, update and restart warn when it is off. Auto-start refuses to enable the user unit when it is off.
 

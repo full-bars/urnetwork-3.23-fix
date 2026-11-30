@@ -20,6 +20,8 @@ The `[extender] discovery started` line says the feed and gossip mesh are active
 
 `gossip health is ...` logs state transitions (`healthy`, `capped`, `bootstrapping`, `degraded`, `isolated`). Anomaly dumps record recent events when reject spikes or state regressions happen, rate-limited to at most once per 30 minutes.
 
+`[gossip] peer=%s network=%s role=%s listen_addrs=%d operator_addrs=%d started` logs once when the gossip node comes up, recording the peer ID, network host, role and the counts of listen and operator addresses so logs can be matched to a node without querying the control socket.
+
 `[gossip]connect <peer> class=<class> err = <error>` reports the first dial failure for a peer and class at normal log level. Repeated failures of the same class are logged at verbosity 1. A successful connection resets the class. Classes include `timeout`, `refused`, `canceled`, `backoff`, `no_addrs`, `gated` and `other`.
 
 ## Release diagnostics and network binding
