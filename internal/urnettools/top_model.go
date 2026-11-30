@@ -156,12 +156,13 @@ type topModel struct {
 	// the banner back.
 	lingerRev int
 
-	theme     tui.Theme
-	providers []Provider
-	cur       int
-	interval  time.Duration
-	retry     time.Duration // pause between attempts on a silent provider
-	now       func() time.Time
+	theme      tui.Theme
+	colorDepth tui.Depth
+	providers  []Provider
+	cur        int
+	interval   time.Duration
+	retry      time.Duration // pause between attempts on a silent provider
+	now        func() time.Time
 
 	conn      topConn
 	snap      *NodeSnapshot // last good snapshot of the current provider
@@ -278,6 +279,8 @@ type topModel struct {
 	proxyGlow             map[int]proxyGlowSample
 	proxyAfterglowSeconds int
 	proxyHeatmapStyle     heatmapStyle
+	proxyHeatmapIPv6      bool
+	proxyLayerFetch       bool
 	proxyTimeline         []proxyTimelineSample
 	proxyTimelineGroups   int
 	// remote shows the mirrored transfer chart in the graph band (key r), and
@@ -423,6 +426,19 @@ func (m *topModel) provider() Provider {
 		return Provider{}
 	}
 	return m.providers[m.cur]
+}
+
+// wantProxyDetail reports whether the run loop should fetch proxy detail now.
+func (m *topModel) wantProxyDetail(now time.Time) bool {
+	if (m.proxyPopup && m.proxyPopupFetch) || m.proxyLayerFetch {
+		if m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 5*time.Second {
+			m.proxyPopupFetch = false
+			m.proxyLayerFetch = false
+			return true
+		}
+		return false
+	}
+	return len(m.proxyCells) > 0 && (m.proxyDetailAt.IsZero() || now.Sub(m.proxyDetailAt) >= 15*time.Second)
 }
 
 // sendTopScanRequest is a seam for tests. The command is non-persisted, so a
@@ -1093,6 +1109,13 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 		case '[':
 			if pageKeys {
 				m.stepPage(-1)
+			}
+		case 'h', 'H':
+			if pageKeys {
+				m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
+				if m.proxyHeatmapIPv6 {
+					m.proxyLayerFetch = true
+				}
 			}
 		default:
 			// 1 to 9 jump straight to a page, numbered as the strip numbers

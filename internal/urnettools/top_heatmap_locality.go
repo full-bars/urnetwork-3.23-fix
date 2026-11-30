@@ -44,9 +44,17 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		bucket := m.proxyGlowBucket(c, now)
 		glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
 		if m.theme.ASCII || m.theme.Name == "mono" || m.theme.Name == "colorblind" {
-			glyph = proxyCellASCII(c.state)
+			if m.proxyHeatmapIPv6 {
+				glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
+			} else {
+				glyph = proxyCellASCII(c.state)
+			}
 		}
-		b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyle(c.state, bucket)})
+		b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
+	}
+	if m.proxyHeatmapIPv6 {
+		m.drawProxyIPv6Legend(b, h)
+		return
 	}
 	b.Put("Locality", 0, h, m.theme.Dim)
 }

@@ -4608,3 +4608,19 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `internal/brand`, `top_pages.go`, `top_linger_banner.go` and `top_heatmap_neon.go`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## 247. Proxies Heatmap Palette A and IPv6 Layer on Key h
+
+**Purpose**: Make live proxies stand out from dead proxies by lightness as well as hue across all heatmap styles, and add a session-only IPv6 capability layer with IPv6 UDP status on key `h`.
+
+**Files Modified**: `internal/tui/theme.go`, `internal/urnettools/top_cmd.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_run.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_heatmap.go`, `internal/urnettools/top_heatmap_neon.go`, `internal/urnettools/top_heatmap_aurora.go`, `internal/urnettools/top_heatmap_sonar.go`, `internal/urnettools/top_heatmap_locality.go`, `internal/urnettools/top_heatmap_blocks.go`, `internal/urnettools/top_heatmap_timeline.go`, `provider/proxy_udp_check.go`, `provider/proxy_cells.go`, `docs/urnet-tools-go.md`, `CHANGELOG.md`.
+
+**Files Added**: `internal/tui/theme_heatmap_test.go`, `internal/urnettools/top_heatmap_palette_test.go`, `internal/urnettools/top_heatmap_ipv6_layer_test.go`.
+
+**Changes**:
+- Added `tui.HeatmapPaletteDepth` and `tui.HeatmapPaletteFromEnv` with truecolor, xterm 256 and ANSI 16 mappings for Palette A. Health layer colors: up UDP ok `#87FB67` (256: `119`, 16: `10`), up unchecked `#4C9A3A` (`71`, `2`), up no UDP `#EFF7BB` (`229`, `11`), connecting `#0099FF` (`33`, `12`), dropped `#007ACC` (`32`, `6`), parked `#4B5563` (`240`, `7` dim) and dead `#1C232B` (`235`, `8`). Applied across all six heatmap styles and color themes including `default` and `neon`, while `NO_COLOR`, mono, ASCII and colorblind retain their existing rendering.
+- Bound key `h` to toggle the Proxies heatmap between the default health layer and an IPv6 layer (not persisted in `top.conf`; key `6` opens the IPv4 / IPv6 page). IPv6 layer colors: IPv6 yes with UDP ok `#0099FF` (`33`, `12`), IPv6 yes with UDP unchecked `#2F6F9F` (`25`, `4`), IPv6 yes with no UDP `#EFF7BB` (`229`, `11`), IPv6 no `#5B6674` (`242`, `7`), unknown or not probed `#16324D` (`17`, `6`) and dead `#1C232B` (`235`, `8`).
+- Exposed `ipv6_udp` in `proxy_cell_detail` from `proxyUDPCheckStore.detailFor` and refreshed per-proxy detail lazily while the heatmap is active so both layers show per-proxy UDP and IPv6 UDP state without waiting for hover.
+- Switched the legend and extra rows under the grid in the IPv6 layer to IPv6 counts and the UDP split in matching colors, keeping grid dimensions, hit testing, the per-proxy popup and the `m` menu unchanged. Updated the `?` help overlay to list key `h` and both layer color keys.
+
+**Status**: ✅ Shipped, pending next tagged release.

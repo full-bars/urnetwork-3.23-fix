@@ -112,3 +112,27 @@ func TestUDPDetailForIsOneSnapshot(t *testing.T) {
 		t.Fatalf("expired udp lost the ipv6 row: %+v", expired)
 	}
 }
+
+func TestUDPDetailForIncludesIPv6UDP(t *testing.T) {
+	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	store := stubUdpCheckStore(proxyUDPOK)
+	for _, tc := range []struct {
+		key  string
+		ipv6 proxyIPv6Result
+		want string
+	}{
+		{"ok", measuredIPv6(proxyIPv6Yes, "yes", now.Add(-time.Hour), 12*time.Hour), "yes"},
+		{"no", measuredIPv6(proxyIPv6Yes, "no", now.Add(-time.Hour), 12*time.Hour), "no"},
+		{"mismatch", measuredIPv6(proxyIPv6Yes, "mismatch", now.Add(-time.Hour), 12*time.Hour), "mismatch"},
+		{"unknown", measuredIPv6(proxyIPv6Yes, "unknown", now.Add(-time.Hour), 12*time.Hour), "unknown"},
+		{"expired", measuredIPv6(proxyIPv6Yes, "yes", now.Add(-30*time.Hour), 12*time.Hour), ""},
+	} {
+		store.mu.Lock()
+		store.entries[tc.key] = &proxyUDPCheckEntry{at: now, ipv6: tc.ipv6}
+		store.mu.Unlock()
+		got := store.detailFor(tc.key, now)
+		if got.IPv6UDP != tc.want {
+			t.Errorf("%s: IPv6UDP = %q, want %q", tc.key, got.IPv6UDP, tc.want)
+		}
+	}
+}

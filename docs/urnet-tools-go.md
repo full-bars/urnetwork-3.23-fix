@@ -174,7 +174,7 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 
 The strip is on by default on every page, page 1 included, so the pages are visible without switching to one. Press `p` to hide it or show it again. A hidden strip gives its row back to the graphs, and the footer keeps the `[/] page` and `p tabs` hints in both states. The choice lasts for the session only. A new `top` starts with the strip on.
 
-Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. A number key goes straight to that page, and a click on a strip tab does the same. The page stays selected when you switch provider, and it is remembered for the session only.
+Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `9` go straight to that page, and a click on a strip tab does the same. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
 
 Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
 
@@ -314,7 +314,26 @@ urnet-tools top --theme neon
 
 The Proxies panel shows a heatmap when the window has room. The count for the direct connection is separate from the proxy counts. Hover or click a cell to see its addresses, states and UDP check results (`ok`, `no UDP`, `mismatch`, `unknown` or `unchecked`). The direct connection appears as `direct (this host)`. The proxy address contains only the proxy host and port. When available, the popup also shows the cached TCP and UDP exit addresses and their IP families. The popup shows traffic since the previous sample, normally about one second, and lifetime billable and total traffic in each direction. Lifetime values resume from the saved per-proxy counters. A question mark means the value is unavailable. The counters cover accepted TCP and UDP traffic over IPv4 and IPv6, including the direct connection. Proxied UDP to IPv6 destinations is relayed only through proxies whose IPv6 check measured TCP and UDP with matching exit addresses. Other proxies refuse it at once.
 
-Color shows state: up is green, dropped is orange, connecting is violet, dead is bold red and parked is dim. Brighter green, toward aqua, means higher throughput. No throughput shade is orange, violet or red. A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots. When proxies outnumber dot positions, each dot shows the worst state of its group and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity. Press `?` for the key.
+Color uses a lit-on-dark palette across the default, neon and other color themes so live proxies stand out against dark slate dead cells by both lightness and hue. In the health layer (default):
+
+- up with UDP ok: `#87FB67` (xterm 256 `119`, ANSI 16 `10`), brightening slightly with throughput
+- up unchecked or unknown UDP: `#4C9A3A` (xterm 256 `71`, ANSI 16 `2`), brightening with throughput
+- up with no UDP (`no_relay` or `mismatch`): `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
+- connecting: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
+- dropped (degraded): `#007ACC` (xterm 256 `32`, ANSI 16 `6`)
+- parked: `#4B5563` (xterm 256 `240`, ANSI 16 `7` dim)
+- dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
+
+Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors. The `m` heatmap style menu keeps working in every style. Hit testing and the per-proxy popup keep working in the `Glow` style; `Blocks`, `Timeline`, `Aurora`, `Sonar` and `Locality` do not support hit testing or the popup:
+
+- IPv6 yes, UDP ok: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
+- IPv6 yes, UDP unchecked or unknown: `#2F6F9F` (xterm 256 `25`, ANSI 16 `4`)
+- IPv6 yes, no UDP (`no` or `mismatch`): `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
+- IPv6 no: `#5B6674` (xterm 256 `242`, ANSI 16 `7`)
+- unknown or not probed: `#16324D` (xterm 256 `17`, ANSI 16 `6`)
+- dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
+
+A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots column-major, filling each column from top to bottom before moving to the next column. When proxies outnumber dot positions, each dot shows the worst state of its group in the health layer (or the highest IPv6 capability in the IPv6 layer) and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity (`. : + * o - x` in the health layer; `6 v ! . ? x` in the IPv6 layer). Press `?` for the key.
 
 The `m` menu includes a 'Heatmap style' row to cycle through six styles:
 
@@ -479,7 +498,7 @@ The counts sum to the online total. Checked is the sum of all counts except unch
 
 In `top` both counts sit on one line, as `IPv6 proxies: ... (udp: ...)`. A terminal narrower than 60 columns abbreviates the line to `ipv6:`, `unk` and `unprobed`, and counts drop off the end when the line runs out of room. In `status` they are rows labelled `IPv6` and `IPv6 UDP`, printed below the UDP row.
 
-The top proxy popup shows, per proxy, `TCP exit (IPv4) <ip>` or `TCP exit (IPv6) <ip>` and `UDP exit (IPv4) <ip>` or `UDP exit (IPv6) <ip>` for a known exit address, and `IPv6 exit: <status> [(<ip>)]`, where the status is `yes`, `no` or `unknown`.
+The top proxy popup shows, per proxy, `TCP exit (IPv4) <ip>` or `TCP exit (IPv6) <ip>` and `UDP exit (IPv4) <ip>` or `UDP exit (IPv6) <ip>` for a known exit address, `IPv6 exit: <status> [(<ip>)]`, where the status is `yes`, `no` or `unknown`, and `IPv6 UDP: <status>` when IPv6 is `yes` and a cached IPv6 UDP result is present.
 
 ### 2. Session Save and Load
 

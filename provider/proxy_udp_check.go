@@ -1180,6 +1180,7 @@ type proxyUDPDetail struct {
 	TCPExit  string
 	UDPExit  string
 	IPv6     string
+	IPv6UDP  string
 	IPv6Exit string
 }
 
@@ -1225,6 +1226,7 @@ func (self *proxyUDPCheckStore) detailFor(key string, now time.Time) proxyUDPDet
 		if status := string(entry.ipv6.Status); status != "" {
 			detail.IPv6 = status
 		}
+		detail.IPv6UDP = entry.ipv6.UDP
 	}
 	return detail
 }
