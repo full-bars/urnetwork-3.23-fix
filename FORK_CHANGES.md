@@ -4548,11 +4548,11 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Files Modified**: `transfer.go`, `transport_p2p.go`, `provider/control_state.go`, `provider/control_socket.go`, `provider/metrics_provider.go`, `docs/Configuration.md`, `docs/Monitoring.md`.
 
 **Changes**:
-- Direct peer-to-peer lanes carry the adjacent peer's source binding. Frames naming the platform or this client are dropped before decode and counted under `urnet_p2p_forged_source_drops_total{kind="platform"|"self"}`.
+- Direct peer-to-peer lanes carry the adjacent peer's source binding. Frames naming the platform or this client are dropped before decode and counted under `urnet_p2p_forged_source_drops_total{kind="platform"}` and `urnet_p2p_forged_source_drops_total{kind="self"}`.
 - Frames naming a different source on a bound P2P lane follow `p2p_source_binding` (`drop` by default, `count` or `off`), counted under `urnet_p2p_source_mismatch_total{mode,outcome}` with outcomes `decoded`, `rejected` and `dropped`.
 - Live switches `p2p-source-binding` (default `drop`) and `p2p-forged-source-drop` (default `on`) apply without a restart via `urnet-tools set`.
 
-**Impact**: Stops a peer on a P2P lane from forging other sources to allocate receive sequences. Multihop streams ending at this node over a P2P leg require `count` or `off`.
+**Impact**: This policy stops a peer on a P2P lane from forging other sources to allocate receive sequences. Multihop streams ending at this node over a P2P leg require `count` or `off`.
 
 **How to Identify in New Upstream**: Search for `p2p_source_controls.go`, `urnet_p2p_forged_source_drops_total` and `urnet_p2p_source_mismatch_total`.
 
@@ -4591,7 +4591,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 - Added the `neon` theme (`--theme neon` or `m` menu), terminal block-art logo (`--no-logo`, `URNET_NO_LOGO=1`, `ui.logo = off`) with `A` About window, `c` screen copy to clipboard, and `K` keyboard/mouse mode toggle.
 - The Linux installer enables systemd lingering for user services. `status` warns when lingering is off, and `top` shows a full-width banner with an `L` dialog that runs `loginctl enable-linger` after suspending the TUI.
 
-**Impact**: Gives operators full traffic visibility and in-TUI lingering recovery without leaving `urnet-tools top`.
+**Impact**: These pages and controls give operators full traffic visibility and in-TUI lingering recovery without leaving `urnet-tools top`.
 
 **How to Identify in New Upstream**: Search for `internal/brand`, `top_pages.go`, `top_linger_banner.go` and `top_heatmap_neon.go`.
 
