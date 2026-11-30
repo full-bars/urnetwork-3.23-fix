@@ -174,7 +174,7 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 
 The strip is on by default on every page, page 1 included, so the pages are visible without switching to one. Press `p` to hide it or show it again. A hidden strip gives its row back to the graphs, and the footer keeps the `[/] page` and `p tabs` hints in both states. The choice lasts for the session only. A new `top` starts with the strip on.
 
-Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `5` go straight to that page, and a click on a strip tab does the same. Key `6` toggles the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
+Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `9` go straight to that page, and a click on a strip tab does the same. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
 
 Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
 
@@ -324,7 +324,7 @@ Color uses a lit-on-dark palette across the default, neon and other color themes
 - parked: `#4B5563` (xterm 256 `240`, ANSI 16 `7` dim)
 - dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
 
-Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors, while hit testing, the per-proxy popup and the `m` heatmap style menu keep working:
+Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors. The `m` heatmap style menu keeps working in every style. Hit testing and the per-proxy popup keep working in the `Glow` style; `Blocks`, `Timeline`, `Aurora`, `Sonar` and `Locality` do not support hit testing or the popup:
 
 - IPv6 yes, UDP ok: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
 - IPv6 yes, UDP unchecked or unknown: `#2F6F9F` (xterm 256 `25`, ANSI 16 `4`)
@@ -333,7 +333,7 @@ Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 la
 - unknown or not probed: `#16324D` (xterm 256 `17`, ANSI 16 `6`)
 - dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
 
-A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots row-major across the full panel width so rows follow the proxy count. When proxies outnumber dot positions, each dot shows the worst state of its group in the health layer (or the highest IPv6 capability in the IPv6 layer) and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity (`. : + * o - x` in the health layer; `6 v ! . ? x` in the IPv6 layer). Press `?` for the key.
+A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots column-major, filling each column from top to bottom before moving to the next column. When proxies outnumber dot positions, each dot shows the worst state of its group in the health layer (or the highest IPv6 capability in the IPv6 layer) and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity (`. : + * o - x` in the health layer; `6 v ! . ? x` in the IPv6 layer). Press `?` for the key.
 
 The `m` menu includes a 'Heatmap style' row to cycle through six styles:
 
