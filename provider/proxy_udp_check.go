@@ -319,12 +319,14 @@ type tcpExitReuse struct {
 	budget time.Duration
 }
 
+var proxyTCPExitReuseNow = time.Now
+
 // reusableCachedTCPExit returns the cached TCP exit the store offered, or an
 // empty string when it is missing or its reuse budget ran out while the probe
 // waited.
 func reusableCachedTCPExit(ctx context.Context) string {
 	tcpExit, _ := ctx.Value(cachedProxyTCPExitKey{}).(string)
-	if reuse, ok := ctx.Value(cachedProxyTCPExitReuseKey{}).(tcpExitReuse); ok && time.Since(reuse.start) >= reuse.budget {
+	if reuse, ok := ctx.Value(cachedProxyTCPExitReuseKey{}).(tcpExitReuse); ok && proxyTCPExitReuseNow().Sub(reuse.start) >= reuse.budget {
 		return ""
 	}
 	return tcpExit
@@ -710,6 +712,10 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 	key := settings.Key()
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
+	// The reuse clock starts here, before any wait on an in-flight entry.done
+	// or a probe slot, so waiting counts against the six-hour cache lifetime
+	// without changing injected-time semantics for now.
+	reuseStart := proxyTCPExitReuseNow()
 	for {
 		self.mu.Lock()
 		entry := self.cachedEntryLocked(key)
@@ -804,9 +810,6 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		// the probe may reuse the remembered TCP exit only while it is fresh
 		reusableTcpExit := ""
 		var reuseBudget time.Duration
-		// The reuse clock starts here, before the wait for a probe slot, so the
-		// queue time counts against the six hour limit.
-		reuseStart := time.Now()
 		if tcpExit != "" && !tcpExitAt.IsZero() && now.Sub(tcpExitAt) < proxyTCPExitMaxAge {
 			reusableTcpExit = tcpExit
 			reuseBudget = proxyTCPExitMaxAge - now.Sub(tcpExitAt)
@@ -914,9 +917,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 // identity at once. A cancelled measurement leaves the previous result.
 //
 // It reports whether the stage finished for the generation that asked for it: a
-// measurement, a stage that stopped on its own, and a stage the operator
-// switched off while it waited all finish it. A stage the caller's deadline cut
-// short does not, so a resumed scan measures the identity again.
+// measurement or a stage that stopped on its own finishes it. A stage cut short
+// by the caller's deadline or skipped because the operator switched the probe
+// off while it waited does not, so a resumed scan measures the identity again.
 func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *connect.ProxySettings, key string, now time.Time) bool {
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
@@ -1020,6 +1023,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		current.ipv6RetryAt = completedAt.Add(proxyIPv6CutShortRetry)
 		// a scan stage that was cut short did not finish: the next invocation
 		// of the same generation must measure it again
+		return false
+	}
+	if skipped {
+		// the operator switched the probe off while this waited for a slot:
+		// nothing was measured, so leave scanIPv6At unset and let a resumed
+		// scan measure it if the switch is turned back on
 		return false
 	}
 	persist := false

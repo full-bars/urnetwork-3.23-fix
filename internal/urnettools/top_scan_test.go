@@ -67,24 +67,26 @@ func TestProxyScanReplyStaysOutOfANewerMenu(t *testing.T) {
 		t.Fatalf("menuNote=%q, want %q", m.menuNote, "proxy scan started")
 	}
 
-	// the operator closed the menu, reopened it and stood on another row
+	// the operator closed the menu, reopened it on the same Scan row (new
+	// session) and a late reply from the older session arrived
 	m.menu = false
 	m.openMenu()
-	m.menuSel = int(topMenuTheme)
+	m.menuSel = int(topMenuScan)
+	beforeEvents := len(m.events)
 	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
 	if m.menuNote != "" {
 		t.Fatalf("a reply from an older menu session wrote menuNote=%q", m.menuNote)
 	}
-	// the reply is still reported, just not as this menu's note
-	if len(m.events) == 0 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan started") {
-		t.Fatalf("events=%+v, want the reply recorded", m.events)
+	// the reply is still reported as a new event, just not as this menu's note
+	if len(m.events) != beforeEvents+1 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan started") {
+		t.Fatalf("events=%+v (before=%d), want one new reply event recorded", m.events, beforeEvents)
 	}
 
 	// the same session on another row keeps the note off that row too
-	m.menuSel = int(topMenuScan)
+	m.menuSel = int(topMenuTheme)
 	m.menuNote = ""
-	menu.sel = int(topMenuTheme)
-	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
+	sameSessionMenu := topScanMenu{session: m.menuSession, sel: int(topMenuScan)}
+	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, sameSessionMenu)
 	if m.menuNote != "" {
 		t.Fatalf("a reply from another row wrote menuNote=%q", m.menuNote)
 	}

@@ -70,6 +70,9 @@ func TestProxyScanRejectsEmptyStateDir(t *testing.T) {
 	if err := cmdProxyScanTarget(Provider{User: "test"}, true); err != nil {
 		t.Fatalf("dry-run with empty StateDir failed: %v", err)
 	}
+	if called {
+		t.Fatal("sendProxyScanRequest was called during dry-run with empty StateDir")
+	}
 }
 
 func TestProxyScanRejectsPositionalOperands(t *testing.T) {

@@ -641,31 +641,52 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 // operator was told it failed.
 var proxyScanDiscoveryLimit = 3 * time.Second
 
+type scanDiscoveryCall struct {
+	done     chan struct{}
+	settings []*connect.ProxySettings
+	err      error
+}
+
+var (
+	scanDiscoveryMu     sync.Mutex
+	scanDiscoveryActive *scanDiscoveryCall
+)
+
 // scanOnlineSettingsWithin runs discovery and gives up after limit. A read that
-// outlives it leaves the request failed and starts no scan.
+// outlives it leaves the request failed and starts no scan. Repeated calls
+// while a read is still in flight share that single in-flight read instead of
+// queuing additional goroutines behind proxy state locks.
 func scanOnlineSettingsWithin(ctx context.Context, now time.Time, start time.Time, limit time.Duration) ([]*connect.ProxySettings, error) {
-	type discovery struct {
-		settings []*connect.ProxySettings
-		err      error
-	}
-	// read the seam once: the goroutine may outlive the request, and a test that
-	// swaps the seam afterwards must not race with it
-	discover := scanOnlineSettingsFn
-	done := make(chan discovery, 1)
-	go func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				done <- discovery{err: fmt.Errorf("proxy discovery panicked: %v", recovered)}
-			}
+	scanDiscoveryMu.Lock()
+	call := scanDiscoveryActive
+	if call == nil {
+		call = &scanDiscoveryCall{done: make(chan struct{})}
+		scanDiscoveryActive = call
+		// read the seam once: the goroutine may outlive the request, and a test that
+		// swaps the seam afterwards must not race with it
+		discover := scanOnlineSettingsFn
+		go func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					call.err = fmt.Errorf("proxy discovery panicked: %v", recovered)
+				}
+				scanDiscoveryMu.Lock()
+				if scanDiscoveryActive == call {
+					scanDiscoveryActive = nil
+				}
+				scanDiscoveryMu.Unlock()
+				close(call.done)
+			}()
+			call.settings, call.err = discover(now, start)
 		}()
-		settings, err := discover(now, start)
-		done <- discovery{settings: settings, err: err}
-	}()
+	}
+	scanDiscoveryMu.Unlock()
+
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {
-	case got := <-done:
-		return got.settings, got.err
+	case <-call.done:
+		return call.settings, call.err
 	case <-timer.C:
 		return nil, errors.New("proxy discovery timed out")
 	case <-ctx.Done():
@@ -747,30 +768,32 @@ func startProxyScan(parent context.Context) (bool, string) {
 			Check:      scanCheckFn,
 			OnProgress: runner.setChecked,
 		}
-		status := runProxyScanWith(scanCtx, candidates, now, cfg)
+		status := runProxyScanWith(scanCtx, candidates, start, cfg)
 		directCtx, directCancel := context.WithTimeout(withScanStages(budgetCtx, stages), directLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directErr := directCtx.Err()
 		directCancel()
-		// A probe the scan's own deadline or shutdown cut short measured neither
-		// path, so the stored record stays in place instead of being replaced by
-		// an unknown result.
-		if budgetCtx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
-			// A stage the switches left out was not measured either, so the
-			// stored value for it stays too.
-			if !stages.UDP || !stages.IPv6 {
+		// A probe the scan's own deadline or shutdown cut short may have measured
+		// only one stage or neither. Keep the stored record for any stage that was
+		// disabled or interrupted without producing evidence, while still saving a
+		// completed probe that legitimately found no answer.
+		directInterrupted := budgetCtx.Err() != nil || directErr != nil
+		saveUDP := stages.UDP && (!directInterrupted || directUDPMeasured(directUDP))
+		saveIPv6 := stages.IPv6 && (!directInterrupted || directIPv6Measured(directIPv6))
+		if saveUDP || saveIPv6 {
+			if !saveUDP || !saveIPv6 {
 				if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
-					if !stages.UDP {
+					if !saveUDP {
 						directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
 					}
-					if !stages.IPv6 {
+					if !saveIPv6 {
 						directIPv6 = ipv6Saved
 					}
 				}
 			}
 			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
 		}
-		if status.Reason == "complete" && len(candidates) == 0 && (budgetCtx.Err() != nil || directErr != nil) {
+		if status.Reason == "complete" && directInterrupted {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				status.Reason = "cancelled"
 			} else {
@@ -976,14 +999,19 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
 }
 
+func directUDPMeasured(udp proxyUDPResult) bool {
+	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
+}
+
+func directIPv6Measured(ipv6 proxyIPv6Result) bool {
+	return ipv6.Status == proxyIPv6Yes || ipv6.Status == proxyIPv6No
+}
+
 // directProbeMeasured reports whether the direct probe established anything
 // about the box's own egress. A probe cut short by the scan's cancellation
 // returns an unknown UDP result and an unknown IPv6 result with no evidence.
 func directProbeMeasured(udp proxyUDPResult, ipv6 proxyIPv6Result) bool {
-	if ipv6.Status == proxyIPv6Yes || ipv6.Status == proxyIPv6No {
-		return true
-	}
-	return udp.Status != proxyUDPUnknown || udp.UDPExit != "" || udp.TCPExit != ""
+	return directIPv6Measured(ipv6) || directUDPMeasured(udp)
 }
 
 // nativeIPv6Stage measures the native IPv6 capability unless the scan left that

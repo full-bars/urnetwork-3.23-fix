@@ -214,10 +214,13 @@ func TestScanCandidatesReadCompletionUnderTheStoreLock(t *testing.T) {
 				return
 			default:
 			}
-			// The same field a check sets when it publishes a result
-			// (proxy_udp_check.go, "running.completedAt = now").
+			// Mutate the stage stamps that scanEntryFor actually reads under the
+			// store lock, alongside completedAt.
+			now := time.Now()
 			store.mu.Lock()
-			entry.completedAt = time.Now()
+			entry.completedAt = now
+			entry.scanUDPAt = now
+			entry.scanIPv6At = now
 			store.mu.Unlock()
 		}
 	}()
@@ -765,6 +768,7 @@ func TestStartProxyScanBoundsDiscovery(t *testing.T) {
 	releaseDiscovery := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(func() {
 		releaseDiscovery()
+		waitScanDiscoveryIdle()
 		runner.stopAndWait()
 	})
 	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) {
@@ -1289,6 +1293,8 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 
 	activeEntered := make(chan struct{})
 	releaseActive := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(releaseActive) }) }
 	var probeCalls atomic.Int32
 	store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
 		n := probeCalls.Add(1)
@@ -1306,6 +1312,10 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		defer wg.Done()
 		store.refreshIPv6(context.Background(), settings, key, now)
 	}()
+	t.Cleanup(func() {
+		closeRelease()
+		wg.Wait()
+	})
 	<-activeEntered
 
 	forcedDone := make(chan struct{})
@@ -1313,6 +1323,10 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		defer close(forcedDone)
 		store.refreshIPv6(withForceCheck(context.Background()), settings, key, now)
 	}()
+	t.Cleanup(func() {
+		closeRelease()
+		<-forcedDone
+	})
 
 	// Give the forced call a brief window to reach the lock and block on ipv6Done.
 	select {
@@ -1324,7 +1338,7 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		t.Fatalf("forced refresh started concurrently: calls=%d, want 1", probeCalls.Load())
 	}
 
-	close(releaseActive)
+	closeRelease()
 	wg.Wait()
 	<-forcedDone
 
