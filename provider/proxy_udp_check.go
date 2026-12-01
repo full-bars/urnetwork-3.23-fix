@@ -747,7 +747,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			result := entry.result
 			self.mu.Unlock()
 			if ipv6Due {
-				self.refreshIPv6(ctx, settings, key, now)
+				if !self.refreshIPv6(ctx, settings, key, now) {
+					markScanIncomplete(ctx)
+				}
+			} else if scan && stages.IPv6 {
+				markScanIncomplete(ctx)
 			}
 			return result
 		}
@@ -757,7 +761,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			result := entry.result
 			self.mu.Unlock()
 			if ipv6Due {
-				self.refreshIPv6(ctx, settings, key, now)
+				if !self.refreshIPv6(ctx, settings, key, now) {
+					markScanIncomplete(ctx)
+				}
+			} else if scan && stages.IPv6 {
+				markScanIncomplete(ctx)
 			}
 			return result
 		}
@@ -819,18 +827,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		self.mu.Unlock()
 
 		var result proxyUDPResult
+		var probePanic any
 		select {
 		case slots <- struct{}{}:
 			probeCtx := context.WithValue(ctx, cachedProxyTCPExitKey{}, reusableTcpExit)
 			probeCtx = context.WithValue(probeCtx, cachedProxyTCPExitReuseKey{}, tcpExitReuse{start: reuseStart, budget: reuseBudget})
-			result = self.probe(probeCtx, settings)
-			<-slots
+			func() {
+				defer func() { <-slots; probePanic = recover() }()
+				result = self.probe(probeCtx, settings)
+			}()
 		case <-ctx.Done():
 			result = proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 
 		self.mu.Lock()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || probePanic != nil {
 			// an interrupted check says nothing: forget it and remember that the
 			// identity had its turn, so the sweep does not hand it the same slot
 			// on every tick. An identity that had a previous result needs that
@@ -852,6 +863,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			}
 			close(running.done)
 			self.mu.Unlock()
+			if probePanic != nil {
+				panic(probePanic)
+			}
 			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 		running.result = result
@@ -883,7 +897,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			// the stage is independent of the UDP result: a proxy without a UDP
 			// relay can still have IPv6, so it runs after a failed check too, and
 			// only after the UDP result is published
-			self.refreshIPv6(ctx, settings, key, now)
+			if !self.refreshIPv6(ctx, settings, key, now) {
+				markScanIncomplete(ctx)
+			}
+		} else if scan && stages.IPv6 {
+			markScanIncomplete(ctx)
 		}
 		return result
 	}
@@ -949,6 +967,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	// for the lock must not turn a stage that finished on its own into one the
 	// deadline cut short.
 	var endedErr error
+	var probePanic any
 	select {
 	case slots <- struct{}{}:
 		if ctx.Err() != nil || !proxyIPv6ProbeEnabled(globalControlState) {
@@ -960,10 +979,11 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			break
 		}
 		stageCtx, cancel := context.WithTimeout(ctx, udpCheckOverallLimit)
-		measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
-		cancel()
+		func() {
+			defer func() { cancel(); <-slots; probePanic = recover() }()
+			measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
+		}()
 		endedErr = ctx.Err()
-		<-slots
 	case <-ctx.Done():
 		endedErr = ctx.Err()
 	}
@@ -978,10 +998,16 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	if current == nil || current.ipv6Token != token {
 		// the entry was replaced since this refresh took its reservation: the
 		// flag and the result now belong to the refresh that holds the new one
+		if probePanic != nil {
+			panic(probePanic)
+		}
 		return false
 	}
 	current.ipv6Running = false
 	current.ipv6Done = nil
+	if probePanic != nil {
+		panic(probePanic)
+	}
 	if !measuredOK && !skipped && endedErr == nil {
 		// the stage stopped on its own: keep the previous result and wait before
 		// the next tick measures this identity again

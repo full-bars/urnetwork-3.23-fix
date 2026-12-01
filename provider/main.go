@@ -4858,6 +4858,11 @@ func provide(opts docopt.Opts) {
 	<-ctx.Done()
 	quiesceForRun(ctx, reloader)
 	wg.Wait()
+	// A scan started over the control socket follows this context. Join it
+	// before the final state flushes so its probe results are written while
+	// the process is still alive. stopAndWait cancels and waits without
+	// holding the runner lock the scan goroutine needs to finish.
+	globalProxyScanRunner.stopAndWait()
 
 	// All goroutines have finished. Log final status before exit.
 	tlog("[provider] exiting\n")
