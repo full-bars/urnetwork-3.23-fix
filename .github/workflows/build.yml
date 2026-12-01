@@ -295,6 +295,10 @@ jobs:
           ./docker/scripts/test_update_verify.sh
           chmod +x docker/scripts/test_update_version_from_tag.sh
           ./docker/scripts/test_update_version_from_tag.sh
+          chmod +x docker/scripts/test_urnet_tools_dispatch.sh
+          ./docker/scripts/test_urnet_tools_dispatch.sh
+          chmod +x docker/scripts/test_urnet_tools_dispatch_wrapper.sh
+          ./docker/scripts/test_urnet_tools_dispatch_wrapper.sh
 
       - name: Pelican egg checks (JSON validity, var contract, updater disabled)
         run: |

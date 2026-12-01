@@ -399,6 +399,8 @@ func TestStatusManyProvidersBadTargetStillErrors(t *testing.T) {
 // The sudo re-exec for another user's provider must carry --json through to
 // the elevated child.
 func TestStatusJSONSurvivesCrossUserElevation(t *testing.T) {
+	logoOffByFlag = false
+	t.Cleanup(func() { logoOffByFlag = false })
 	for _, flag := range []string{"--json", "--json-summary"} {
 		p := Provider{Unit: "a.service", User: "someone-else-entirely", StateDir: t.TempDir(), Running: true}
 		stubStatus(t, []Provider{p}, nil, false)
