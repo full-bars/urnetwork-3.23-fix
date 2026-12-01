@@ -85,6 +85,11 @@ func providerSubcommand(p Provider, args ...string) error {
 	return nil
 }
 
+// proxyPasteProviderSubcommand is the paste delegation seam used by the CLI
+// argument-routing tests. It keeps those tests independent of a live provider
+// process while preserving providerSubcommand as the production default.
+var proxyPasteProviderSubcommand = providerSubcommand
+
 // homeForUser returns the home directory for an OS user via getent on Unix,
 // or user profile resolution on Windows.
 func homeForUser(user string) string {
@@ -228,8 +233,6 @@ func cmdProxy(args []string, force, dryRun bool) error {
 	if len(args) == 0 {
 		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | remove-dead | trim [<N>] | audit")
 	}
-	sub := args[0]
-	rest := args[1:]
 	// -h/--help anywhere in the proxy args shows proxy help and returns
 	// without executing (help can
 	// appear at any position, e.g. `proxy add <file> --help` or
@@ -271,17 +274,22 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 			return nil
 		}
 	}
-	// LENIENT target parse for ALL subcommands: proxy defines its own
-	// batch flags (--all/--include/--exclude) consumed below, and
-	// refresh/remove-dead additionally pass provider-binary flags through
-	// (e.g. --force). Strict parsing here rejected those as unknown before
-	// the loop ran. Leftover
-	// unknown --flags are rejected after the loop, except for the
-	// pass-through subcommands.
-	t, rest, err := parseTargetFlagsLenient(rest)
+	// LENIENT target parse for ALL subcommands: target flags may precede the
+	// subcommand (for example `--unit c proxy audit status` via Cobra with
+	// DisableFlagParsing) or follow it. Proxy also defines its own batch flags
+	// (--all/--include/--exclude) consumed below, and refresh/remove-dead
+	// additionally pass provider-binary flags through (e.g. --force). Leftover
+	// unknown --flags are rejected after the loop, except for the pass-through
+	// subcommands.
+	t, rest, err := parseTargetFlagsLenient(args)
 	if err != nil {
 		return err
 	}
+	if len(rest) == 0 {
+		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | remove-dead | trim [<N>] | audit")
+	}
+	sub := rest[0]
+	rest = rest[1:]
 	// Parse batch selection flags the same way update does.
 	var include, exclude []string
 	all := false
@@ -577,7 +585,7 @@ Targets and batch flags work as for other commands (--unit/--user/--network,
 		// Pass through all args (positionals + flags like --file=<path>)
 		pasteArgs := []string{"proxy", "paste"}
 		pasteArgs = append(pasteArgs, positionals...)
-		return providerSubcommand(p, pasteArgs...)
+		return proxyPasteProviderSubcommand(p, pasteArgs...)
 
 	case "health", "traffic", "ids", "remove-dead":
 		// These are single-target subcommands (selectTarget, not

@@ -87,7 +87,7 @@ leading_selectors_only() {
                 shift
                 left=$((left - 1))
                 ;;
-            --unit=*|--user=*|--network=*|--network-id=*|--state-dir=*|--pid=*) ;;
+            --unit=*|--user=*|--network=*|--network-id=*|--state-dir=*|--pid=*|--no-logo) ;;
             *) return 1 ;;
         esac
     done
@@ -97,20 +97,39 @@ leading_selectors_only() {
 go_proxy_with_leading_selectors() {
     left=$1
     shift
-    while [ "$left" -gt 0 ]; do
-        opt=$1
+    tail_count=$(($# - left))
+    i=$left
+    while [ "$i" -gt 0 ]; do
+        set -- "$@" "$1"
         shift
-        left=$((left - 1))
-        case "$opt" in
-            --unit|--user|--network|--network-id|--state-dir|--pid)
-                value=$1
-                shift
-                left=$((left - 1))
-                set -- "$@" "$opt" "$value"
-                ;;
-            *) set -- "$@" "$opt" ;;
-        esac
+        i=$((i - 1))
     done
+    if [ "$tail_count" -ge 2 ]; then
+        cmd=$1
+        shift
+        case "$1" in
+            -?*)
+                rest_count=$((tail_count - 1))
+                while [ "$rest_count" -gt 0 ]; do
+                    set -- "$@" "$1"
+                    shift
+                    rest_count=$((rest_count - 1))
+                done
+                set -- "$cmd" "$@"
+                ;;
+            *)
+                sub=$1
+                shift
+                rest_count=$((tail_count - 2))
+                while [ "$rest_count" -gt 0 ]; do
+                    set -- "$@" "$1"
+                    shift
+                    rest_count=$((rest_count - 1))
+                done
+                set -- "$cmd" "$sub" "$@"
+                ;;
+        esac
+    fi
     go_go "$@"
 }
 
@@ -317,8 +336,10 @@ if [ "$has_leading" -eq 1 ]; then
         esac
         case "$name" in
             --tag)
-                [ "$command" = update ] && [ -n "$value" ] || \
+                [ "$command" = update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ -z "$carry_tag" ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_tag="$value"
@@ -331,15 +352,19 @@ if [ "$has_leading" -eq 1 ]; then
                 carry_force=1
                 ;;
             --threshold)
-                [ "$command" = idle-update ] && [ -n "$value" ] || \
+                [ "$command" = idle-update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ -z "$carry_threshold" ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_threshold="$value"
                 ;;
             --window)
-                [ "$command" = idle-update ] && [ -n "$value" ] || \
+                [ "$command" = idle-update ] || \
                     refuse "$name is not an option of '$label' in the container; run 'urnet-tools $label' without it"
+                [ -n "$value" ] || \
+                    refuse "$name requires a value; run 'urnet-tools $label' with $name <value>"
                 [ -z "$carry_window" ] || \
                     refuse "$name is repeated; run 'urnet-tools $label' with one $name"
                 carry_window="$value"

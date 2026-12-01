@@ -73,12 +73,15 @@ export -f run
 # exit 2, nothing on stdout, and neither side is called.
 refuses() {
   want="$1"; shift
-  out="$(run "$@" 2>/dev/null)"
-  rc=$?
+  out_file="$tmp/refuse.out"
+  err_file="$tmp/refuse.err"
+  rc=0
+  run "$@" >"$out_file" 2>"$err_file" || rc=$?
   [ "$rc" -eq 2 ] || { echo "rc=$rc want 2"; return 1; }
-  [ -z "$out" ] || { echo "stdout not empty: $out"; return 1; }
-  err="$(run "$@" 2>&1 >/dev/null)"
-  [ "$(printf '%s\n' "$err" | grep -c .)" -eq 1 ] || { echo "not one line: $err"; return 1; }
+  [ ! -s "$out_file" ] || { echo "stdout not empty: $(cat "$out_file")"; return 1; }
+  [ -s "$err_file" ] || { echo "stderr empty"; return 1; }
+  [ "$(wc -l < "$err_file" | tr -d ' ')" -eq 1 ] || { echo "not one line: $(cat "$err_file")"; return 1; }
+  err="$(cat "$err_file")"
   case "$err" in
     *"$want"*) return 0 ;;
   esac
@@ -220,6 +223,9 @@ t "--interval before top keeps the Go route" bash -c 'eq "$(run --interval 500ms
 t "--interval refusal names the command without its value" bash -c 'out=$(run status --interval 5s 2>&1) || true; case "$out" in *"urnet-tools status'\'' without it"*) exit 0 ;; esac; echo "$out"; exit 1'
 t "--selector refusal after a flag value names the command alone" bash -c 'out=$(run update --tag v1 --state-dir /tmp 2>&1) || true; case "$out" in *"urnet-tools update'\'' without it"*) exit 0 ;; esac; echo "$out"; exit 1'
 t "repeated leading --tag is refused" bash -c 'refuses "--tag is repeated" --tag first --tag second update'
+t "empty leading --tag= before update reports missing value" bash -c 'refuses "--tag requires a value" --tag= update'
+t "empty leading --threshold= before idle-update reports missing value" bash -c 'refuses "--threshold requires a value" --threshold= idle-update'
+t "empty leading --window= before idle-update reports missing value" bash -c 'refuses "--window requires a value" --window= idle-update'
 
 # A Go-only command keeps its arguments in the original order, because cobra
 # accepts the persistent flags before the command word.
@@ -242,14 +248,48 @@ t "--pid value before top keeps top the command" bash -c 'eq "$(run --pid 123 to
 t "proxy audit moves a leading selector after its subcommand" bash -c 'eq "$(run --unit c proxy audit status)" "go
 <proxy>
 <audit>
+<--unit>
+<c>
+<status>"'
+t "proxy audit preserves trailing selector precedence" bash -c 'eq "$(run --unit stale proxy audit status --unit current)" "go
+<proxy>
+<audit>
+<--unit>
+<stale>
 <status>
 <--unit>
-<c>"'
+<current>"'
+t "proxy audit normalizes leading --no-logo with selector" bash -c 'eq "$(run --no-logo --unit c proxy audit status)" "go
+<proxy>
+<audit>
+<--no-logo>
+<--unit>
+<c>
+<status>"'
 t "proxy paste moves a leading selector after its subcommand" bash -c 'eq "$(run --unit=c proxy paste --file=x)" "go
 <proxy>
 <paste>
+<--unit=c>
+<--file=x>"'
+t "proxy paste preserves trailing selector precedence" bash -c 'eq "$(run --unit stale proxy paste --file=x --unit current)" "go
+<proxy>
+<paste>
+<--unit>
+<stale>
 <--file=x>
-<--unit=c>"'
+<--unit>
+<current>"'
+t "proxy paste normalizes leading --no-logo with selector" bash -c 'eq "$(run --no-logo --unit=c proxy paste --file=x)" "go
+<proxy>
+<paste>
+<--no-logo>
+<--unit=c>
+<--file=x>"'
+t "proxy scan moves a leading selector after its subcommand" bash -c 'eq "$(run --unit c proxy scan)" "go
+<proxy>
+<scan>
+<--unit>
+<c>"'
 
 t "reinstall is refused by wrapper" bash -c 'out=$(run reinstall 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "not supported in Docker"'
 t "uninstall is refused by wrapper" bash -c 'out=$(run uninstall -f 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "not supported in Docker"'
