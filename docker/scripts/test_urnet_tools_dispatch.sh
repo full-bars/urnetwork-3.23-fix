@@ -274,6 +274,7 @@ t "root -h prints the container menu" bash -c 'out=$(run -h); case "$out" in "ur
 t "container help does not call the Go client" bash -c 'out=$(run help); case "$out" in go*) echo "$out"; exit 1 ;; esac'
 t "container help advertises no command the container refuses" bash -c 'out=$(run help); ! printf "%s\n" "$out" | grep -qE "reinstall|uninstall|self-update"'
 t "container help lists show-ip, history and metrics" bash -c 'out=$(run help); for c in show-ip history metrics; do printf "%s\n" "$out" | grep -q "^  $c" || { echo "missing $c"; exit 1; }; done'
+t "container help lists proxy scan" bash -c 'out=$(run help); printf "%s\n" "$out" | grep -q "proxy .*scan"'
 t "help with a command word routes to Go" bash -c 'eq "$(run help top)" "go
 <help>
 <top>"'

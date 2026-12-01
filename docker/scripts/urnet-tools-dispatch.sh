@@ -110,7 +110,7 @@ Provider:
   version                   provider version
 
 Proxies, sessions and settings:
-  proxy <subcommand>        add, paste, clear, remove, remove-dead,
+  proxy <subcommand>        add, paste, clear, remove, remove-dead, scan,
                             refresh, health, traffic, trim, audit,
                             exclude, summary, add-source, remove-source
   session save|load <file>  move the identity to another host
