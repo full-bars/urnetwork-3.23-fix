@@ -278,30 +278,56 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 	runStart := time.Now()
 	timer := time.AfterFunc(wall, cancel)
 	defer timer.Stop()
+	var pauseStarted time.Time
+	var pauseCh chan error
+	var pauseCancel context.CancelFunc
+	stopPause := func() {
+		if pauseCancel != nil {
+			pauseCancel()
+			pauseCancel = nil
+		}
+		pauseCh = nil
+	}
+	defer stopPause()
 loop:
 	for next < len(candidates) || checked < len(candidates) {
-		for next < len(candidates) && pressure() >= udpProbeSkipPressure {
-			pauseStarted := time.Now()
-			for pressure() >= udpProbeSkipPressure {
-				if time.Since(pauseStarted) >= pauseLimit {
-					status.Reason = "deferred"
-					break loop
-				}
-				if wait(scanCtx, pauseStep) != nil {
-					status.Reason = "deadline"
-					break loop
-				}
+		paused := next < len(candidates) && pressure() >= udpProbeSkipPressure
+		if paused {
+			if pauseStarted.IsZero() {
+				pauseStarted = time.Now()
 			}
+			if time.Since(pauseStarted) >= pauseLimit {
+				status.Reason = "deferred"
+				break loop
+			}
+			if pauseCh == nil {
+				waitCtx, cancelWait := context.WithCancel(scanCtx)
+				pauseCancel = cancelWait
+				ch := make(chan error, 1)
+				pauseCh = ch
+				go func() {
+					ch <- wait(waitCtx, pauseStep)
+				}()
+			}
+		} else {
+			pauseStarted = time.Time{}
+			stopPause()
 		}
 		var send chan proxyScanCandidate
 		var nextCandidate proxyScanCandidate
-		if next < len(candidates) {
+		if !paused && next < len(candidates) {
 			send = jobs
 			nextCandidate = candidates[next]
 		}
 		select {
 		case send <- nextCandidate:
 			next++
+		case err := <-pauseCh:
+			stopPause()
+			if err != nil {
+				status.Reason = "deadline"
+				break loop
+			}
 		case completion := <-done:
 			checked++
 			durations = append(durations, completion.duration)
@@ -334,6 +360,9 @@ loop:
 	for completion := range done {
 		checked++
 		durations = append(durations, completion.duration)
+		if cfg.OnProgress != nil {
+			cfg.OnProgress(checked)
+		}
 	}
 	status.Checked = checked
 	status.Running = false
@@ -363,6 +392,8 @@ var (
 	}
 	probeDirectFn        = probeDirectCapability
 	directProbeDialLimit = udpCheckOverallLimit
+	proxyScanBudget      = proxyScanMaxWall
+	proxyDirectLimit     = proxyDirectProbeLimit
 	// nativeUDPDialFn resolves and connects the STUN socket. It takes the probe
 	// context so a stalled name lookup ends with the probe.
 	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -567,22 +598,31 @@ func startProxyScan(parent context.Context) (bool, string) {
 
 	go func() {
 		defer cancel()
+		budget := proxyScanBudget
+		directLimit := proxyDirectLimit
+		budgetCtx, budgetCancel := context.WithDeadline(ctx, now.Add(budget))
+		defer budgetCancel()
+		proxyMaxWall := budget
+		if budget > directLimit {
+			proxyMaxWall = budget - directLimit
+		}
 		slots := make(chan struct{}, proxyScanWorkers)
-		scanCtx := withScanStages(withForceCheck(withIPv6Sweep(withScanSlots(ctx, slots))), stages)
+		scanCtx := withScanStages(withForceCheck(withIPv6Sweep(withScanSlots(budgetCtx, slots))), stages)
 		cfg := proxyScanConfig{
 			Workers:    proxyScanWorkers,
+			MaxWall:    proxyMaxWall,
 			Pressure:   currentPressure,
 			Check:      scanCheckFn,
 			OnProgress: runner.setChecked,
 		}
 		status := runProxyScanWith(scanCtx, candidates, now, cfg)
-		directCtx, directCancel := context.WithTimeout(ctx, proxyDirectProbeLimit)
+		directCtx, directCancel := context.WithTimeout(withScanStages(budgetCtx, stages), directLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directCancel()
 		// A probe the scan's own deadline or shutdown cut short measured neither
 		// path, so the stored record stays in place instead of being replaced by
 		// an unknown result.
-		if ctx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
+		if budgetCtx.Err() == nil || directProbeMeasured(directUDP, directIPv6) {
 			// A stage the switches left out was not measured either, so the
 			// stored value for it stays too.
 			if !stages.UDP || !stages.IPv6 {

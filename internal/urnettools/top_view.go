@@ -270,7 +270,11 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	if showRemote {
 		m.drawRemote(box(remoteArea, "remote", "Remote"))
 	}
-	m.drawProxies(box(left[1], "proxies", "Proxies"))
+	proxiesTitle := "Proxies"
+	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
+		proxiesTitle = "Proxies [IPv6]"
+	}
+	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
 	m.drawNow(box(side[0], "now", "Now"))
@@ -894,6 +898,24 @@ func (m *topModel) drawProxiesCompact(b *tui.Buffer) {
 	}
 }
 
+func (m *topModel) proxiesGridLayout(innerW, innerH int) (gridH, extra int, ok bool) {
+	if m.snap == nil || innerH < topProxiesRows-2 {
+		return 0, 0, false
+	}
+	gridH = innerH
+	if m.snap.Proxies.UDP != nil {
+		extra += 2
+	}
+	if m.snap.Proxies.IPv6 != nil {
+		extra += 1
+	}
+	gridH -= extra
+	if !m.hasProxyGridData() || proxiesBoxMode(gridH, innerW) != proxyBoxGrid {
+		return 0, 0, false
+	}
+	return gridH, extra, true
+}
+
 func (m *topModel) drawProxies(b *tui.Buffer) {
 	th := m.theme
 	if m.snap == nil {
@@ -905,18 +927,12 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 		return
 	}
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
-	gridH := b.Height()
-	extra := 0
-	if m.snap.Proxies.UDP != nil {
-		extra += 2
-	}
-	if m.snap.Proxies.IPv6 != nil {
-		extra += 1
-	}
-	gridH -= extra
-	if m.hasProxyGridData() && proxiesBoxMode(gridH, b.Width()) == proxyBoxGrid {
+	if gridH, extra, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
+		} else if m.proxyHeatmapIPv6 {
+			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH}))
+			m.drawIPv6LayerFooter(b, gridH)
 		} else {
 			m.drawProxyHeatmap(b.Sub(tui.Rect{W: b.Width(), H: gridH}))
 			curY := gridH
@@ -1450,10 +1466,9 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 
 // helpLines is the key reference the ? overlay shows.
 var helpLines = []string{
-	"q, Esc, Ctrl-C   quit",
-	"Tab, Shift-Tab   next or previous provider",
-	"]  [             next or previous page",
-	"1 - 9            go to a page",
+	"q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider",
+	"]  [             next or previous page   1 - 9            go to a page",
+	"h                toggle Proxies heatmap between health and IPv6",
 	"p                show or hide the page tabs",
 	"s                page 6: switch between one combined chart and one chart per family",
 	"+  -             change refresh interval, down to 100ms",
@@ -1465,21 +1480,19 @@ var helpLines = []string{
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",
 	"t                cycle graph history: 10m, 1h, 24h",
-	"o                show all providers",
+	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
-	"g                list where goroutines are parked",
 	"billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)",
-	"A                about: logo, version and build",
-	"?                show or hide this help",
-	"Grid state: up green, dropped yellow, connecting blue, dead red.",
-	"Parked is dim. Green brightness is throughput.",
+	"A                about: logo, version and build    ?  show or hide this help",
+	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
+	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
+	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
 	"One dot is one proxy. A cell has upper and lower dots.",
 	"Groups show the worst state. Hover or click for addresses.",
-	"Mono uses blocks. Colorblind uses blocks, bold and dim. Hover for each state.",
-	"ASCII uses symbols for state and activity.",
-	"Heatmap styles: Glow, Aurora, Sonar, Locality, Blocks, Timeline.",
+	"Mono/colorblind: health blocks (bold and dim); IPv6 uses 6 v ! . ? x symbols.",
+	"Heatmap styles: Glow, Aurora, Sonar, Locality, Blocks, Timeline. ASCII uses symbols.",
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",
 }
 

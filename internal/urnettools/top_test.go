@@ -235,7 +235,7 @@ func TestHelpShowsColorblindNotesAt100x30(t *testing.T) {
 	m.clip = &topClipboard{}
 	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: '?'})
 	got, _ := showOnSim(t, m, 100, 30)
-	for _, want := range []string{"capability scan", "Mono uses blocks", "bold and dim"} {
+	for _, want := range []string{"capability scan", "health blocks", "bold and dim", "6 v ! . ? x"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("help overlay has no %q at 100x30:\n%s", want, got)
 		}

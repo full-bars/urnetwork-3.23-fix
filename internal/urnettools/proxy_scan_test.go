@@ -51,3 +51,23 @@ func TestProxyHelpListsScan(t *testing.T) {
 		t.Fatalf("proxy help does not list scan: %s", help)
 	}
 }
+
+func TestProxyScanRejectsEmptyStateDir(t *testing.T) {
+	prev := sendProxyScanRequest
+	t.Cleanup(func() { sendProxyScanRequest = prev })
+	called := false
+	sendProxyScanRequest = func(sockPath string) (controlResponse, error) {
+		called = true
+		return controlResponse{OK: true, Value: "started"}, nil
+	}
+
+	if err := cmdProxyScanTarget(Provider{User: "test"}, false); err == nil {
+		t.Fatal("expected error when StateDir is empty, got nil")
+	}
+	if called {
+		t.Fatal("sendProxyScanRequest was called with empty StateDir")
+	}
+	if err := cmdProxyScanTarget(Provider{User: "test"}, true); err != nil {
+		t.Fatalf("dry-run with empty StateDir failed: %v", err)
+	}
+}

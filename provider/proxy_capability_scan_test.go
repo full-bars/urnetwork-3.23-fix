@@ -1318,3 +1318,237 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		t.Fatalf("final ipv6=(%v, running=%v), want (no, false)", gotStatus, running)
 	}
 }
+
+func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
+	settings := []*connect.ProxySettings{
+		{Network: "tcp", Address: "198.51.100.11:1080"},
+		{Network: "tcp", Address: "198.51.100.12:1080"},
+	}
+	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
+
+	var highPressure atomic.Bool
+	checkStarted := make(chan struct{}, 1)
+	finishCheck := make(chan struct{})
+	waitEntered := make(chan struct{}, 1)
+	releaseWait := make(chan struct{})
+	progressCh := make(chan int, 4)
+
+	cfg := proxyScanConfig{
+		Workers: 1,
+		MaxWall: 2 * time.Second,
+		Pressure: func() float64 {
+			if highPressure.Load() {
+				return 1.0
+			}
+			return 0
+		},
+		PauseStep:  5 * time.Millisecond,
+		PauseLimit: 20 * time.Millisecond,
+		Wait: func(ctx context.Context, d time.Duration) error {
+			select {
+			case waitEntered <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseWait:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+			select {
+			case checkStarted <- struct{}{}:
+			default:
+			}
+			<-finishCheck
+			return proxyUDPResult{Status: proxyUDPOK}
+		},
+		OnProgress: func(checked int) {
+			progressCh <- checked
+		},
+	}
+
+	done := make(chan SnapshotProxyScan, 1)
+	go func() {
+		done <- runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+	}()
+
+	<-checkStarted
+	highPressure.Store(true)
+	// Wait until the loop has entered the pressure pause wait.
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("scan did not enter pressure pause")
+	}
+	// Complete the in-flight check while dispatch is paused and Wait is still blocked.
+	close(finishCheck)
+	select {
+	case got := <-progressCh:
+		if got != 1 {
+			t.Fatalf("progress=%d, want 1", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		close(releaseWait)
+		<-done
+		t.Fatal("completion was not published while dispatch was paused under pressure")
+	}
+	close(releaseWait)
+	status := <-done
+	if status.Reason != "deferred" || status.Checked != 1 {
+		t.Fatalf("status=%+v, want reason=deferred checked=1", status)
+	}
+}
+
+func TestStartProxyScanPassesStagesToNativeProbe(t *testing.T) {
+	withTempHome(t)
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect := globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn = prevState, prevRunner, prevSettings, prevCheck, prevDirect
+	})
+	state := newControlState()
+	globalControlState = state
+	if err := state.set("udp_probe", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	t.Cleanup(runner.stopAndWait)
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return nil, nil }
+	var got proxyScanStages
+	var seen bool
+	probeDirectFn = func(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
+		got, seen = scanStagesFromContext(ctx)
+		return proxyUDPResult{Status: proxyUDPUnknown}, proxyIPv6Result{}
+	}
+
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+	if !seen || got.UDP || !got.IPv6 {
+		t.Fatalf("direct probe stages=%+v seen=%v, want ipv6 only", got, seen)
+	}
+}
+
+func TestIPv6OnlyScanEntrySurvivesRestart(t *testing.T) {
+	prevState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = prevState })
+	if err := globalControlState.set("udp_probe", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Round(0)
+	path := filepath.Join(t.TempDir(), "udp-state.json")
+	store := newProxyUDPCheckStore(nil)
+	store.ipv6Probe = func(_ context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, checkNow time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		return proxyIPv6Result{}.measured(checkNow, proxyIPv6Yes, "yes", "2001:db8::1", "2001:db8::1"), true
+	}
+	store.enablePersistence(path, now)
+	start, _ := store.scanGeneration(now)
+
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.91:1080"}
+	scanCtx := withScanStages(withForceCheck(withIPv6Sweep(context.Background())), proxyScanStages{UDP: false, IPv6: true})
+	store.Check(scanCtx, settings, now)
+	store.flushPersist()
+
+	reloaded := newProxyUDPCheckStore(nil)
+	reloaded.enablePersistence(path, now.Add(time.Second))
+	state, ok := reloaded.scanEntryFor(settings.Key())
+	if !ok {
+		t.Fatal("IPv6-only entry was dropped on restart")
+	}
+	if state.ipv6At.IsZero() || state.ipv6At.Before(start) {
+		t.Fatalf("restored ipv6At=%v, want >= %v", state.ipv6At, start)
+	}
+	reloaded.mu.Lock()
+	entry := reloaded.cachedEntryLocked(settings.Key())
+	reloaded.mu.Unlock()
+	if entry == nil || entry.ipv6.Status != proxyIPv6Yes || !entry.at.IsZero() {
+		t.Fatalf("restored entry=%+v, want ipv6=yes and zero udp at", entry)
+	}
+}
+
+func TestIPv6StoppedStageStampSurvivesRestart(t *testing.T) {
+	prevState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = prevState })
+	if err := globalControlState.set("udp_probe", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().Round(0)
+	path := filepath.Join(t.TempDir(), "udp-state.json")
+	store := newProxyUDPCheckStore(nil)
+	store.ipv6Probe = func(_ context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, _ time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		// Stage stopped on its own without producing a measurement.
+		return proxyIPv6Result{}, false
+	}
+	store.enablePersistence(path, now)
+	start, _ := store.scanGeneration(now)
+
+	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.92:1080"}
+	scanCtx := withScanStages(withForceCheck(withIPv6Sweep(context.Background())), proxyScanStages{UDP: false, IPv6: true})
+	store.Check(scanCtx, settings, now)
+	store.flushPersist()
+
+	reloaded := newProxyUDPCheckStore(nil)
+	reloaded.enablePersistence(path, now.Add(time.Second))
+	candidates := scanCandidates(now.Add(time.Second), start, proxyScanStages{UDP: false, IPv6: true}, []*connect.ProxySettings{settings}, reloaded.scanEntryFor)
+	if len(candidates) != 0 {
+		t.Fatalf("resumed scan re-selected identity whose IPv6 stage stopped on its own: %+v", candidates)
+	}
+}
+
+func TestStartProxyScanIncludesNativeProbeInWallBudget(t *testing.T) {
+	withTempHome(t)
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevBudget, prevDirectLimit := globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, proxyScanBudget, proxyDirectLimit
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, proxyScanBudget, proxyDirectLimit = prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevBudget, prevDirectLimit
+	})
+	globalControlState = newControlState()
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	t.Cleanup(runner.stopAndWait)
+
+	proxyScanBudget = 60 * time.Millisecond
+	proxyDirectLimit = 20 * time.Millisecond
+	settings := []*connect.ProxySettings{{Network: "tcp", Address: "198.51.100.93:1080"}}
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
+	scanCheckFn = func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+		<-ctx.Done()
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
+	}
+	var directDeadline time.Time
+	var hasDeadline bool
+	probeDirectFn = func(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
+		directDeadline, hasDeadline = ctx.Deadline()
+		return proxyUDPResult{Status: proxyUDPUnknown}, proxyIPv6Result{}
+	}
+
+	startedAt := time.Now()
+	started, reason := startProxyScan(context.Background())
+	if !started || reason != "started" {
+		t.Fatalf("startProxyScan=(%v, %q)", started, reason)
+	}
+	runner.wait()
+	if !hasDeadline {
+		t.Fatal("direct probe context has no deadline")
+	}
+	// The native probe deadline must fall within the single scan wall-clock budget.
+	if over := directDeadline.Sub(startedAt.Add(proxyScanBudget)); over > 15*time.Millisecond {
+		t.Fatalf("direct probe deadline exceeded scan wall budget by %s", over)
+	}
+}

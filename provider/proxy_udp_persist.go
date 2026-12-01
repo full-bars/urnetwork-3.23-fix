@@ -49,6 +49,30 @@ func udpPersistKey(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func retainPersistEntry(entry udpPersistEntry, now, scanStart time.Time, scanComplete bool) bool {
+	if entry.At.After(now) {
+		return false
+	}
+	if entry.At.IsZero() && entry.Status != proxyUDPUnknown {
+		return false
+	}
+	if !entry.At.IsZero() && now.Sub(entry.At) < proxyUDPTTL(entry.Status) {
+		return true
+	}
+	if entry.IPv6.retain(now) {
+		return true
+	}
+	if !scanComplete && !scanStart.IsZero() {
+		if !entry.ScanUDPAt.IsZero() && !entry.ScanUDPAt.Before(scanStart) {
+			return true
+		}
+		if !entry.ScanIPv6At.IsZero() && !entry.ScanIPv6At.Before(scanStart) {
+			return true
+		}
+	}
+	return false
+}
+
 // enablePersistence loads a bounded snapshot before the store is used.
 func (self *proxyUDPCheckStore) enablePersistence(path string, now time.Time) {
 	self.mu.Lock()
@@ -91,7 +115,7 @@ func (self *proxyUDPCheckStore) enablePersistence(path string, now time.Time) {
 			entry.ScanIPv6At = time.Time{}
 		}
 		key, err := hex.DecodeString(entry.Key)
-		if err != nil || len(key) != sha256.Size || entry.Status < proxyUDPUnknown || entry.Status > proxyUDPExitMismatch || entry.At.IsZero() || entry.At.After(now) || (now.Sub(entry.At) >= proxyUDPTTL(entry.Status) && !entry.IPv6.retain(now)) || (entry.TCPExit != "" && net.ParseIP(entry.TCPExit) == nil) || (entry.UDPExit != "" && net.ParseIP(entry.UDPExit) == nil) {
+		if err != nil || len(key) != sha256.Size || entry.Status < proxyUDPUnknown || entry.Status > proxyUDPExitMismatch || !retainPersistEntry(entry, now, self.scanStart, self.scanComplete) || (entry.TCPExit != "" && net.ParseIP(entry.TCPExit) == nil) || (entry.UDPExit != "" && net.ParseIP(entry.UDPExit) == nil) {
 			continue
 		}
 		// the record came from the file: mark it so the gate baselines it
@@ -268,7 +292,7 @@ func (self *proxyUDPCheckStore) persistWriter() {
 		snapshot := make(map[string]udpPersistEntry, len(self.persisted))
 		extras := udpPersistExtras{ScanStart: self.scanStart.Round(0), ScanComplete: self.scanComplete, Direct: self.direct}
 		for hash, saved := range self.persisted {
-			if saved.At.After(now) || (now.Sub(saved.At) >= proxyUDPTTL(saved.Status) && !saved.IPv6.retain(now)) {
+			if !retainPersistEntry(saved, now, self.scanStart, self.scanComplete) {
 				delete(self.persisted, hash)
 				continue
 			}

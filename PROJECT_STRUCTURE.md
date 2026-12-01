@@ -96,4 +96,4 @@ Everything in `docs/*.md` is copied to the [GitHub wiki](https://github.com/full
 
 ## The hub (removed)
 
-The fleet-hub dashboard (the `hub/` package and the `urnet-tools hub` commands) was removed in v32.0 (FORK_CHANGES section 165). Fleet visibility is now the Prometheus `/metrics` endpoint (`urnet-tools metrics on`) with the [Monitoring bundle](docs/Monitoring.md).
+The fleet-hub dashboard (the `hub/` package and the `urnet-tools hub` commands) was removed in v3.23.0-fix.32.0 (FORK_CHANGES section 165). Fleet visibility is now the Prometheus `/metrics` endpoint (`urnet-tools metrics on`) with the [Monitoring bundle](docs/Monitoring.md).

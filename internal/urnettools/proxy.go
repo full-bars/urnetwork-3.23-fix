@@ -744,11 +744,14 @@ var sendProxyScanRequest = func(sockPath string) (controlResponse, error) {
 
 // cmdProxyScanTarget starts one bounded capability scan on one provider.
 func cmdProxyScanTarget(p Provider, dryRun bool) error {
-	sockPath := filepath.Join(p.StateDir, "provider.sock")
 	if dryRun {
 		fmt.Printf("[dry-run] would proxy scan on %s\n", providerLabel(p))
 		return nil
 	}
+	if strings.TrimSpace(p.StateDir) == "" {
+		return fmt.Errorf("provider %s has no state directory", providerLabel(p))
+	}
+	sockPath := filepath.Join(p.StateDir, "provider.sock")
 	resp, err := sendProxyScanRequest(sockPath)
 	if err != nil {
 		return fmt.Errorf("connect to provider on %s: %w", sockPath, err)

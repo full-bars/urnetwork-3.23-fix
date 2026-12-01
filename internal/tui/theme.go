@@ -294,6 +294,107 @@ func NeonThemeFromEnv(getenv func(string) string) Theme {
 	return NeonThemeDepth(DepthFromEnv(getenv))
 }
 
+// HeatmapPalette holds the Palette A ("lit on dark") colors for the Proxies
+// heatmap's health and IPv6 layers at one terminal color depth. Live proxies
+// carry the bright accents while dead proxies recede into dark slate, so live
+// and dead stay distinct by lightness as well as hue.
+type HeatmapPalette struct {
+	UpUDPOK          Color
+	UpUnchecked      Color
+	UpNoUDP          Color
+	Dead             Color
+	Connecting       Color
+	Degraded         Color
+	Parked           Color
+	UpUDPOKRamp      [8]Color
+	UpUncheckedRamp  [8]Color
+	IPv6YesUDPOK     Color
+	IPv6YesUnchecked Color
+	IPv6YesNoUDP     Color
+	IPv6No           Color
+	IPv6Unknown      Color
+}
+
+var heatmapPaletteRoles = struct {
+	upUDPOK          neonRole
+	upUnchecked      neonRole
+	upNoUDP          neonRole
+	dead             neonRole
+	connecting       neonRole
+	degraded         neonRole
+	parked           neonRole
+	upUDPOKRamp      [8]neonRole
+	upUncheckedRamp  [8]neonRole
+	ipv6YesUDPOK     neonRole
+	ipv6YesUnchecked neonRole
+	ipv6YesNoUDP     neonRole
+	ipv6No           neonRole
+	ipv6Unknown      neonRole
+}{
+	upUDPOK:     neonRole{"#87FB67", 119, 10},
+	upUnchecked: neonRole{"#4C9A3A", 71, 2},
+	upNoUDP:     neonRole{"#EFF7BB", 229, 11},
+	dead:        neonRole{"#1C232B", 235, 8},
+	connecting:  neonRole{"#0099FF", 33, 12},
+	degraded:    neonRole{"#007ACC", 32, 6},
+	parked:      neonRole{"#4B5563", 240, 7},
+	upUDPOKRamp: [8]neonRole{
+		{"#87FB67", 119, 10},
+		{"#8DFB6F", 119, 10},
+		{"#94FC78", 119, 10},
+		{"#9BFC81", 120, 10},
+		{"#A3FD8B", 120, 10},
+		{"#ABFD95", 156, 10},
+		{"#B4FE9F", 156, 10},
+		{"#BDFEA9", 157, 10},
+	},
+	upUncheckedRamp: [8]neonRole{
+		{"#4C9A3A", 71, 2},
+		{"#52A23F", 71, 2},
+		{"#58AA44", 71, 2},
+		{"#5FB24A", 77, 2},
+		{"#66BA50", 77, 2},
+		{"#6DC356", 113, 2},
+		{"#74CB5C", 113, 2},
+		{"#7CD363", 114, 2},
+	},
+	ipv6YesUDPOK:     neonRole{"#0099FF", 33, 12},
+	ipv6YesUnchecked: neonRole{"#2F6F9F", 25, 4},
+	ipv6YesNoUDP:     neonRole{"#EFF7BB", 229, 11},
+	ipv6No:           neonRole{"#5B6674", 242, 7},
+	ipv6Unknown:      neonRole{"#16324D", 17, 6},
+}
+
+// HeatmapPaletteDepth returns the Palette A heatmap colors for depth.
+func HeatmapPaletteDepth(depth Depth) HeatmapPalette {
+	r := heatmapPaletteRoles
+	p := HeatmapPalette{
+		UpUDPOK:          r.upUDPOK.color(depth),
+		UpUnchecked:      r.upUnchecked.color(depth),
+		UpNoUDP:          r.upNoUDP.color(depth),
+		Dead:             r.dead.color(depth),
+		Connecting:       r.connecting.color(depth),
+		Degraded:         r.degraded.color(depth),
+		Parked:           r.parked.color(depth),
+		IPv6YesUDPOK:     r.ipv6YesUDPOK.color(depth),
+		IPv6YesUnchecked: r.ipv6YesUnchecked.color(depth),
+		IPv6YesNoUDP:     r.ipv6YesNoUDP.color(depth),
+		IPv6No:           r.ipv6No.color(depth),
+		IPv6Unknown:      r.ipv6Unknown.color(depth),
+	}
+	for i := range r.upUDPOKRamp {
+		p.UpUDPOKRamp[i] = r.upUDPOKRamp[i].color(depth)
+		p.UpUncheckedRamp[i] = r.upUncheckedRamp[i].color(depth)
+	}
+	return p
+}
+
+// HeatmapPaletteFromEnv returns the Palette A heatmap colors for the depth the
+// terminal reports in the environment.
+func HeatmapPaletteFromEnv(getenv func(string) string) HeatmapPalette {
+	return HeatmapPaletteDepth(DepthFromEnv(getenv))
+}
+
 // DepthFromEnv reads the depth a terminal advertises: COLORTERM truecolor or
 // 24bit means truecolor, a TERM naming direct, truecolor, 24bit or 256 colors
 // says the same, an empty TERM means mono, and any other TERM is assumed to
