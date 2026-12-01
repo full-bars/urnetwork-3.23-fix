@@ -239,18 +239,17 @@ t "--pid value before top keeps top the command" bash -c 'eq "$(run --pid 123 to
 <--pid>
 <123>
 <top>"'
-t "proxy audit keeps a leading selector" bash -c 'eq "$(run --unit c proxy audit status)" "go
-<--unit>
-<c>
+t "proxy audit moves a leading selector after its subcommand" bash -c 'eq "$(run --unit c proxy audit status)" "go
 <proxy>
 <audit>
-<status>"'
-t "proxy paste keeps a leading selector" bash -c 'eq "$(run --unit c proxy paste --file=x)" "go
+<status>
 <--unit>
-<c>
+<c>"'
+t "proxy paste moves a leading selector after its subcommand" bash -c 'eq "$(run --unit=c proxy paste --file=x)" "go
 <proxy>
 <paste>
-<--file=x>"'
+<--file=x>
+<--unit=c>"'
 
 t "reinstall is refused by wrapper" bash -c 'out=$(run reinstall 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "not supported in Docker"'
 t "uninstall is refused by wrapper" bash -c 'out=$(run uninstall -f 2>&1); rc=$?; [ $rc -ne 0 ] && echo "$out" | grep -q "not supported in Docker"'
