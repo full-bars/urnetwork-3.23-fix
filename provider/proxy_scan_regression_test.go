@@ -456,10 +456,11 @@ func TestForcedCheckTCPExitReuseCountsWaitOnInFlightEntry(t *testing.T) {
 	reuseStartCaptured := make(chan struct{})
 	var captureOnce sync.Once
 	proxyTCPExitReuseNow = func() time.Time {
-		captureOnce.Do(func() { close(reuseStartCaptured) })
 		clockMu.Lock()
-		defer clockMu.Unlock()
-		return fakeNow
+		nowVal := fakeNow
+		clockMu.Unlock()
+		captureOnce.Do(func() { close(reuseStartCaptured) })
+		return nowVal
 	}
 
 	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.43:1080"}
@@ -770,4 +771,198 @@ func TestScanDiscoveryTimeoutIsSingleFlight(t *testing.T) {
 	if gotCalls := calls.Load(); gotCalls != 2 {
 		t.Fatalf("discovery calls after release=%d, want 2", gotCalls)
 	}
+}
+
+func TestScanCandidatesIgnoresFutureStageStampsAfterClockRollback(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	future := now.Add(2 * time.Hour)
+	store := newProxyUDPCheckStore(nil)
+	// Seed a future generation marker and roll the clock back via scanGeneration.
+	store.mu.Lock()
+	store.scanStart = future
+	store.mu.Unlock()
+	start, complete := store.scanGeneration(now)
+	if complete || !start.Equal(now) {
+		t.Fatalf("scanGeneration after rollback=(%v, %v), want (%v, false)", start, complete, now)
+	}
+
+	udpFuture := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.71:1080"}
+	ipv6Future := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.72:1080"}
+	bothFuture := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.73:1080"}
+	validNow := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.74:1080"}
+
+	store.mu.Lock()
+	store.entries[udpFuture.Key()] = &proxyUDPCheckEntry{scanUDPAt: future, scanIPv6At: now}
+	store.entries[ipv6Future.Key()] = &proxyUDPCheckEntry{scanUDPAt: now, scanIPv6At: future}
+	store.entries[bothFuture.Key()] = &proxyUDPCheckEntry{scanUDPAt: future, scanIPv6At: future}
+	store.entries[validNow.Key()] = &proxyUDPCheckEntry{scanUDPAt: now, scanIPv6At: now}
+	store.mu.Unlock()
+
+	got := scanCandidates(now, start, proxyScanStages{UDP: true, IPv6: true}, []*connect.ProxySettings{
+		udpFuture, ipv6Future, bothFuture, validNow,
+	}, store.scanEntryFor)
+	byKey := make(map[string]proxyScanStages, len(got))
+	for _, c := range got {
+		byKey[c.key] = c.stages
+	}
+	if stages, ok := byKey[udpFuture.Key()]; !ok || !stages.UDP || stages.IPv6 {
+		t.Fatalf("udpFuture stages=(%+v, ok=%v), want UDP=true IPv6=false", stages, ok)
+	}
+	if stages, ok := byKey[ipv6Future.Key()]; !ok || stages.UDP || !stages.IPv6 {
+		t.Fatalf("ipv6Future stages=(%+v, ok=%v), want UDP=false IPv6=true", stages, ok)
+	}
+	if stages, ok := byKey[bothFuture.Key()]; !ok || !stages.UDP || !stages.IPv6 {
+		t.Fatalf("bothFuture stages=(%+v, ok=%v), want UDP=true IPv6=true", stages, ok)
+	}
+	if _, ok := byKey[validNow.Key()]; ok {
+		t.Fatalf("validNow should have been skipped when both stamps equal start/now")
+	}
+}
+
+func TestScanOnlineSettingsSnapshotsOnlineAfterBlockingReads(t *testing.T) {
+	withTempHome(t)
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+
+	proxyA, reasonA := classifyProxySourceLine("198.51.100.81:1080:u1:p1")
+	proxyB, reasonB := classifyProxySourceLine("198.51.100.82:1080:u2:p2")
+	if proxyA == nil || proxyB == nil {
+		t.Fatalf("classifyProxySourceLine failed: %q %q", reasonA, reasonB)
+	}
+	proxyFile := filepath.Join(t.TempDir(), "proxies.txt")
+	if err := os.WriteFile(proxyFile, []byte("198.51.100.81:1080:u1:p1\n198.51.100.82:1080:u2:p2\n"), 0600); err != nil {
+		t.Fatalf("write proxy file: %v", err)
+	}
+	state := &ProxyState{
+		Source: proxyFile,
+		Proxies: map[string]ProxyEntry{
+			proxyA.Key(): {ID: 1},
+			proxyB.Key(): {ID: 2},
+		},
+	}
+	if err := writeProxyState(state); err != nil {
+		t.Fatalf("writeProxyState: %v", err)
+	}
+	// Only proxyA is online before discovery starts.
+	connect.NoteLiveProxyHealth(proxyA.Key(), "up", time.Time{})
+
+	// Hold proxyStateMu so scanOnlineSettings blocks on the state read.
+	proxyStateMu.Lock()
+	type discoveryResult struct {
+		settings []*connect.ProxySettings
+		err      error
+	}
+	resCh := make(chan discoveryResult, 1)
+	go func() {
+		now := time.Now()
+		s, err := scanOnlineSettings(now, now)
+		resCh <- discoveryResult{settings: s, err: err}
+	}()
+
+	// Give scanOnlineSettings a moment to reach proxyStateMu, then flip the
+	// online set while the read is still blocked.
+	time.Sleep(20 * time.Millisecond)
+	connect.NoteLiveProxyHealth(proxyA.Key(), "dead", time.Time{})
+	connect.NoteLiveProxyHealth(proxyB.Key(), "up", time.Time{})
+	proxyStateMu.Unlock()
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("scanOnlineSettings err=%v", res.err)
+	}
+	if len(res.settings) != 1 || res.settings[0].Key() != proxyB.Key() {
+		t.Fatalf("scanOnlineSettings returned %+v, want only fresh online proxy %s", res.settings, proxyB.Key())
+	}
+}
+
+func TestDirectProbeStalledUDPDoesNotStarveIPv6(t *testing.T) {
+	withTempHome(t)
+	prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevDirectLimit, prevDialLimit, prevUDPDial, prevV6Dial, prevStun, prevV6Targets :=
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyDirectLimit, directProbeDialLimit, nativeUDPDialFn, nativeIPv6DialFn, udpCheckStunServers, proxyIPv6Targets
+	t.Cleanup(func() {
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, scanCheckFn, probeDirectFn, globalProxyUDPCheck, proxyDirectLimit, directProbeDialLimit, nativeUDPDialFn, nativeIPv6DialFn, udpCheckStunServers, proxyIPv6Targets =
+			prevState, prevRunner, prevSettings, prevCheck, prevDirect, prevStore, prevDirectLimit, prevDialLimit, prevUDPDial, prevV6Dial, prevStun, prevV6Targets
+	})
+
+	state := newControlState()
+	globalControlState = state
+	if err := state.set("udp_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newProxyUDPCheckStore(nil)
+	savedUDP := proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}
+	savedV6 := proxyIPv6Result{Status: proxyIPv6No, Source: "measured"}
+	store.recordDirect(savedUDP, savedV6, time.Now().Add(-time.Hour))
+	globalProxyUDPCheck = store
+
+	runner := &proxyScanRunner{}
+	globalProxyScanRunner = runner
+	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return nil, nil }
+	probeDirectFn = probeDirectCapability
+	proxyDirectLimit = 120 * time.Millisecond
+	directProbeDialLimit = 120 * time.Millisecond
+	udpCheckStunServers = []string{"stun.invalid:3478"}
+	proxyIPv6Targets = []string{"2001:db8::1"}
+
+	// UDP stalls until its own stage context expires.
+	nativeUDPDialFn = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	// IPv6 succeeds quickly if it still receives a live context with remaining budget.
+	var ipv6SawLiveCtx atomic.Bool
+	nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+		if ctx.Err() == nil {
+			ipv6SawLiveCtx.Store(true)
+			c1, c2 := net.Pipe()
+			c2.Close()
+			return c1, nil
+		}
+		return nil, ctx.Err()
+	}
+
+	ok, reason := startProxyScan(context.Background())
+	if !ok {
+		t.Fatalf("startProxyScan=(%v, %q)", ok, reason)
+	}
+	runner.wait()
+
+	if !ipv6SawLiveCtx.Load() {
+		t.Fatal("stalled UDP direct stage starved enabled IPv6 direct stage")
+	}
+	udpRes, v6Res, hasDirect := store.directResult()
+	if !hasDirect {
+		t.Fatal("directResult missing after partial direct probe")
+	}
+	if udpRes.Status != proxyUDPOK || udpRes.UDPExit != "198.51.100.1" {
+		t.Fatalf("interrupted UDP overwrote saved result: got %+v, want %+v", udpRes, savedUDP)
+	}
+	if v6Res.Status != proxyIPv6Yes {
+		t.Fatalf("completed IPv6 result not stored: got %+v, want yes", v6Res)
+	}
+	if st := proxyScanState(); st.Reason != "deadline" {
+		t.Fatalf("scan status=%+v, want reason=deadline when UDP direct stage timed out", st)
+	}
+
+	// Lone enabled stage gets the full remaining budget (not halved).
+	t.Run("lone enabled stage gets full remaining budget", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(withScanStages(context.Background(), proxyScanStages{UDP: false, IPv6: true}), 200*time.Millisecond)
+		defer cancel()
+		var v6Remaining time.Duration
+		nativeIPv6DialFn = func(ctx context.Context, addr string) (net.Conn, error) {
+			if dl, ok := ctx.Deadline(); ok {
+				v6Remaining = time.Until(dl)
+			}
+			return nil, errors.New("fail")
+		}
+		directProbeDialLimit = time.Second
+		probeDirectCapability(ctx)
+		if v6Remaining < 130*time.Millisecond {
+			t.Fatalf("lone IPv6 stage got reduced deadline=%v, want full ~200ms budget", v6Remaining)
+		}
+	})
 }

@@ -104,6 +104,11 @@ type proxyScanCandidate struct {
 	stages proxyScanStages
 }
 
+type scanDeadlineTimer interface {
+	Stop() bool
+	Reset(time.Duration) bool
+}
+
 type proxyScanConfig struct {
 	Workers     int
 	InitialWall time.Duration
@@ -114,6 +119,8 @@ type proxyScanConfig struct {
 	Wait        func(context.Context, time.Duration) error
 	Check       func(context.Context, *connect.ProxySettings, time.Time) proxyUDPResult
 	OnProgress  func(checked int)
+	Now         func() time.Time
+	AfterFunc   func(time.Duration, func()) scanDeadlineTimer
 }
 
 // scanEntryState is the part of an entry that candidate selection reads. The
@@ -142,10 +149,10 @@ func scanCandidates(now time.Time, start time.Time, stages proxyScanStages, onli
 		seen[key] = true
 		needed := stages
 		if state, ok := lookup(key); ok {
-			if !state.udpAt.IsZero() && !state.udpAt.Before(start) {
+			if !state.udpAt.IsZero() && !state.udpAt.Before(start) && (now.IsZero() || !state.udpAt.After(now)) {
 				needed.UDP = false
 			}
-			if !state.ipv6At.IsZero() && !state.ipv6At.Before(start) {
+			if !state.ipv6At.IsZero() && !state.ipv6At.Before(start) && (now.IsZero() || !state.ipv6At.After(now)) {
 				needed.IPv6 = false
 			}
 		}
@@ -262,6 +269,17 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 		}
 	}
 
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	afterFunc := cfg.AfterFunc
+	if afterFunc == nil {
+		afterFunc = func(d time.Duration, f func()) scanDeadlineTimer {
+			return time.AfterFunc(d, f)
+		}
+	}
+
 	jobs := make(chan proxyScanCandidate)
 	done := make(chan proxyScanCompletion, len(candidates))
 	var wg sync.WaitGroup
@@ -288,14 +306,14 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 				// candidate can wait a long time for a worker. Passing the scan
 				// start would grant the cached TCP exit extra reuse and backdate
 				// the result.
-				started := time.Now()
+				started := nowFn()
 				incomplete := false
 				checkCtx := context.WithValue(withScanStages(scanCtx, candidate.stages), proxyScanIncompleteKey{}, &incomplete)
 				check(checkCtx, candidate.settings, started)
 				if scanCtx.Err() != nil {
 					return
 				}
-				done <- proxyScanCompletion{duration: time.Since(started), incomplete: incomplete}
+				done <- proxyScanCompletion{duration: nowFn().Sub(started), incomplete: incomplete}
 			}
 		}()
 	}
@@ -315,8 +333,8 @@ func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now 
 	next, checked := 0, 0
 	incomplete := false
 	durations := make([]time.Duration, 0, len(candidates))
-	runStart := time.Now()
-	timer := time.AfterFunc(wall, cancel)
+	runStart := nowFn()
+	timer := afterFunc(wall, cancel)
 	defer timer.Stop()
 	var pauseStarted time.Time
 	var pauseCh chan error
@@ -334,9 +352,9 @@ loop:
 		paused := next < len(candidates) && pressure() >= udpProbeSkipPressure
 		if paused {
 			if pauseStarted.IsZero() {
-				pauseStarted = time.Now()
+				pauseStarted = nowFn()
 			}
-			if time.Since(pauseStarted) >= pauseLimit {
+			if nowFn().Sub(pauseStarted) >= pauseLimit {
 				status.Reason = "deferred"
 				break loop
 			}
@@ -384,7 +402,7 @@ loop:
 				cfg.OnProgress(checked)
 			}
 			if checked%100 == 0 && checked < len(candidates) {
-				elapsed := time.Since(runStart)
+				elapsed := nowFn().Sub(runStart)
 				remaining := scanRemainingDeadline(elapsed, len(candidates)-checked, workers, scanMedianDuration(durations))
 				if maxWall > 0 && remaining > maxWall {
 					remaining = maxWall
@@ -582,7 +600,6 @@ func startProxyScanFromControl(state *controlState) (bool, string) {
 // Discovery failures are returned separately so a failed read never marks the
 // scan generation complete.
 func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySettings, error) {
-	_, _, _, _, _, online, _ := connect.ProxyHealthSnapshotWithIdentities(trimHeldSnapshot())
 	state, err := func() (*ProxyState, error) {
 		proxyStateMu.Lock()
 		defer proxyStateMu.Unlock()
@@ -595,6 +612,20 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 	if !trusted {
 		return nil, errors.New("proxy source unavailable")
 	}
+	url, urlErr := func() (*ProxyURLState, error) {
+		release, err := acquireProxyLock()
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+		return readProxyURLState()
+	}()
+	if urlErr != nil {
+		return nil, urlErr
+	}
+	// Snapshot the online set after both potentially blocking reads succeed so
+	// a stalled single-flight discovery does not hand callers an outdated set.
+	_, _, _, _, _, online, _ := connect.ProxyHealthSnapshotWithIdentities(trimHeldSnapshot())
 	byKey := make(map[string]*connect.ProxySettings, len(online))
 	for _, key := range online {
 		settings := paid[key]
@@ -606,17 +637,6 @@ func scanOnlineSettings(now time.Time, start time.Time) ([]*connect.ProxySetting
 			copyOf.Index = entry.ID
 		}
 		byKey[key] = &copyOf
-	}
-	url, urlErr := func() (*ProxyURLState, error) {
-		release, err := acquireProxyLock()
-		if err != nil {
-			return nil, err
-		}
-		defer release()
-		return readProxyURLState()
-	}()
-	if urlErr != nil {
-		return nil, urlErr
 	}
 	for _, settings := range urlUDPProbeSettings(online, paid, url) {
 		copyOf := *settings
@@ -769,7 +789,8 @@ func startProxyScan(parent context.Context) (bool, string) {
 			OnProgress: runner.setChecked,
 		}
 		status := runProxyScanWith(scanCtx, candidates, start, cfg)
-		directCtx, directCancel := context.WithTimeout(withScanStages(budgetCtx, stages), directLimit)
+		var directOutcome directStageOutcome
+		directCtx, directCancel := context.WithTimeout(withDirectStageOutcome(withScanStages(budgetCtx, stages), &directOutcome), directLimit)
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directErr := directCtx.Err()
 		directCancel()
@@ -777,9 +798,16 @@ func startProxyScan(parent context.Context) (bool, string) {
 		// only one stage or neither. Keep the stored record for any stage that was
 		// disabled or interrupted without producing evidence, while still saving a
 		// completed probe that legitimately found no answer.
-		directInterrupted := budgetCtx.Err() != nil || directErr != nil
-		saveUDP := stages.UDP && (!directInterrupted || directUDPMeasured(directUDP))
-		saveIPv6 := stages.IPv6 && (!directInterrupted || directIPv6Measured(directIPv6))
+		directParentInterrupted := budgetCtx.Err() != nil || directErr != nil
+		udpInterrupted := directParentInterrupted
+		ipv6Interrupted := directParentInterrupted
+		if directOutcome.tracked {
+			udpInterrupted = directOutcome.udpInterrupted
+			ipv6Interrupted = directOutcome.ipv6Interrupted
+		}
+		directInterrupted := directParentInterrupted || udpInterrupted || ipv6Interrupted
+		saveUDP := stages.UDP && (!udpInterrupted || directUDPMeasured(directUDP))
+		saveIPv6 := stages.IPv6 && (!ipv6Interrupted || directIPv6Measured(directIPv6))
 		if saveUDP || saveIPv6 {
 			if !saveUDP || !saveIPv6 {
 				if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
@@ -963,20 +991,50 @@ func nativeIPv6Exit(ctx context.Context) (string, error) {
 	return exit, nil
 }
 
-// probeDirectCapability checks the box's own egress with the same evidence as
-// a proxy check: a UDP STUN answer and a TCP exit address that must match. A
-// scan runs only the stages its switches enable, so a stage it left out is not
-// measured and the caller keeps the stored result for it.
-func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
-	stages, scan := scanStagesFromContext(ctx)
-	udpStage := !scan || stages.UDP
-	ipv6Stage := !scan || stages.IPv6
-	if !udpStage {
-		return proxyUDPResult{Status: proxyUDPUnknown}, nativeIPv6Stage(ctx, ipv6Stage)
+type directStageOutcome struct {
+	tracked         bool
+	udpInterrupted  bool
+	ipv6Interrupted bool
+}
+
+type directStageOutcomeKey struct{}
+
+func withDirectStageOutcome(ctx context.Context, outcome *directStageOutcome) context.Context {
+	return context.WithValue(ctx, directStageOutcomeKey{}, outcome)
+}
+
+func directStageOutcomeFromContext(ctx context.Context) *directStageOutcome {
+	outcome, _ := ctx.Value(directStageOutcomeKey{}).(*directStageOutcome)
+	return outcome
+}
+
+// directStageContext gives the next direct stage an equal share of the
+// remaining overall direct budget when more than one stage is still to run, so
+// a stalled first stage cannot starve the second. A lone remaining stage gets
+// the full remaining budget.
+func directStageContext(ctx context.Context, remainingStages int) (context.Context, context.CancelFunc) {
+	if remainingStages <= 1 {
+		return ctx, func() {}
 	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return ctx, func() {}
+	}
+	share := remaining / time.Duration(remainingStages)
+	if share <= 0 {
+		share = 1
+	}
+	return context.WithTimeout(ctx, share)
+}
+
+func probeDirectUDP(ctx context.Context) proxyUDPResult {
 	udpExit, err := nativeUDPExit(ctx)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, nativeIPv6Stage(ctx, ipv6Stage)
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
 	}
 	var tcpExit string
 	for _, server := range udpCheckTcpExitServers {
@@ -989,14 +1047,55 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 		}
 	}
 	if tcpExit == "" {
-		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}
 	}
 	status := proxyUDPOK
 	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
 	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
 		status = proxyUDPExitMismatch
 	}
-	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, nativeIPv6Stage(ctx, ipv6Stage)
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}
+}
+
+// probeDirectCapability checks the box's own egress with the same evidence as
+// a proxy check: a UDP STUN answer and a TCP exit address that must match. A
+// scan runs only the stages its switches enable, so a stage it left out is not
+// measured and the caller keeps the stored result for it.
+func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result) {
+	stages, scan := scanStagesFromContext(ctx)
+	udpStage := !scan || stages.UDP
+	ipv6Stage := !scan || stages.IPv6
+	outcome := directStageOutcomeFromContext(ctx)
+	if outcome != nil {
+		outcome.tracked = true
+	}
+	remaining := 0
+	if udpStage {
+		remaining++
+	}
+	if ipv6Stage {
+		remaining++
+	}
+	udp := proxyUDPResult{Status: proxyUDPUnknown}
+	if udpStage {
+		stageCtx, cancel := directStageContext(ctx, remaining)
+		udp = probeDirectUDP(stageCtx)
+		if outcome != nil && stageCtx.Err() != nil {
+			outcome.udpInterrupted = true
+		}
+		cancel()
+		remaining--
+	}
+	var ipv6 proxyIPv6Result
+	if ipv6Stage {
+		stageCtx, cancel := directStageContext(ctx, remaining)
+		ipv6 = nativeIPv6Stage(stageCtx, true)
+		if outcome != nil && stageCtx.Err() != nil {
+			outcome.ipv6Interrupted = true
+		}
+		cancel()
+	}
+	return udp, ipv6
 }
 
 func directUDPMeasured(udp proxyUDPResult) bool {

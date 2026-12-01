@@ -983,10 +983,14 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		}
 		stageCtx, cancel := context.WithTimeout(ctx, udpCheckOverallLimit)
 		func() {
-			defer func() { cancel(); <-slots; probePanic = recover() }()
+			defer func() {
+				probePanic = recover()
+				endedErr = ctx.Err()
+				cancel()
+				<-slots
+			}()
 			measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
 		}()
-		endedErr = ctx.Err()
 	case <-ctx.Done():
 		endedErr = ctx.Err()
 	}

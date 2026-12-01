@@ -26,8 +26,12 @@ func noScanEntry(string) (scanEntryState, bool) { return scanEntryState{}, false
 func TestScanForceBypassesFreshResultAndUsesScanSlots(t *testing.T) {
 	now := time.Now()
 	calls := 0
+	var onProbe func()
 	store := newProxyUDPCheckStore(func(ctx context.Context, settings *connect.ProxySettings) proxyUDPResult {
 		calls++
+		if onProbe != nil {
+			onProbe()
+		}
 		return proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}
 	})
 	settings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.1:1080"}
@@ -54,6 +58,39 @@ func TestScanForceBypassesFreshResultAndUsesScanSlots(t *testing.T) {
 	}
 	if cap(store.slots) != 1 && len(store.slots) != 0 {
 		t.Fatalf("forced check used the global slot pool: len=%d", len(store.slots))
+	}
+
+	// Inverse case: fill the global slot pool completely while leaving a scan
+	// slot free. A forced scan check must still run using the scan slot without
+	// consuming any global slot.
+	for len(store.slots) < cap(store.slots) {
+		store.slots <- struct{}{}
+	}
+	defer func() {
+		for len(store.slots) > 0 {
+			<-store.slots
+		}
+	}()
+	freeScanSlots := make(chan struct{}, 1)
+	var globalLenDuringProbe, scanLenDuringProbe int
+	onProbe = func() {
+		globalLenDuringProbe = len(store.slots)
+		scanLenDuringProbe = len(freeScanSlots)
+	}
+	ctx2, cancel2 := context.WithTimeout(withForceCheck(withScanSlots(context.Background(), freeScanSlots)), time.Second)
+	defer cancel2()
+	result2 := store.Check(ctx2, settings, now)
+	if calls != 2 {
+		t.Fatalf("forced check with full global pool and free scan slot: calls=%d, want 2", calls)
+	}
+	if result2.Status != proxyUDPOK {
+		t.Fatalf("forced check status=%v, want ok", result2.Status)
+	}
+	if globalLenDuringProbe != cap(store.slots) || len(store.slots) != cap(store.slots) {
+		t.Fatalf("global pool changed: during=%d after=%d cap=%d", globalLenDuringProbe, len(store.slots), cap(store.slots))
+	}
+	if scanLenDuringProbe != 1 || len(freeScanSlots) != 0 {
+		t.Fatalf("scan slot pool not used cleanly: during=%d after=%d", scanLenDuringProbe, len(freeScanSlots))
 	}
 }
 
@@ -1004,31 +1041,195 @@ func TestStartProxyScanPublishesLiveProgress(t *testing.T) {
 	}
 }
 
+type fakeScanTimer struct {
+	mu      sync.Mutex
+	now     time.Time
+	fireAt  time.Time
+	active  bool
+	fn      func()
+	resets  int
+	resetCh chan time.Duration
+}
+
+func newFakeScanTimer(start time.Time) *fakeScanTimer {
+	return &fakeScanTimer{
+		now:     start,
+		resetCh: make(chan time.Duration, 4),
+	}
+}
+
+func (f *fakeScanTimer) Now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+func (f *fakeScanTimer) AfterFunc(d time.Duration, fn func()) scanDeadlineTimer {
+	f.mu.Lock()
+	f.fireAt = f.now.Add(d)
+	f.active = true
+	f.fn = fn
+	f.mu.Unlock()
+	return f
+}
+
+func (f *fakeScanTimer) Stop() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	was := f.active
+	f.active = false
+	return was
+}
+
+func (f *fakeScanTimer) Reset(d time.Duration) bool {
+	f.mu.Lock()
+	was := f.active
+	f.fireAt = f.now.Add(d)
+	f.active = true
+	f.resets++
+	f.mu.Unlock()
+	select {
+	case f.resetCh <- d:
+	default:
+	}
+	return was
+}
+
+func (f *fakeScanTimer) Advance(d time.Duration) bool {
+	f.mu.Lock()
+	f.now = f.now.Add(d)
+	shouldFire := f.active && !f.now.Before(f.fireAt)
+	fn := f.fn
+	if shouldFire {
+		f.active = false
+	}
+	f.mu.Unlock()
+	if shouldFire && fn != nil {
+		fn()
+		return true
+	}
+	return false
+}
+
 func TestScanDeadlineExtensionKeepsContextAlive(t *testing.T) {
 	settings := make([]*connect.ProxySettings, 101)
 	for i := range settings {
 		settings[i] = &connect.ProxySettings{Network: "tcp", Address: fmt.Sprintf("198.51.100.%d:1080", i+1)}
 	}
-	candidates := scanCandidates(time.Now(), time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
-	var calls atomic.Int32
-	cfg := proxyScanConfig{
-		Workers:     1,
-		InitialWall: 40 * time.Millisecond,
-		MaxWall:     5 * time.Second,
-		Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
-			if calls.Add(1) == 101 {
-				select {
-				case <-time.After(80 * time.Millisecond):
-				case <-ctx.Done():
-				}
+	t0 := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("original deadline fires without extension", func(t *testing.T) {
+		candidates := scanCandidates(t0, time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings[:1], noScanEntry)
+		clock := newFakeScanTimer(t0)
+		blocked := make(chan struct{})
+		done := make(chan SnapshotProxyScan, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		cfg := proxyScanConfig{
+			Workers:     1,
+			InitialWall: 40 * time.Millisecond,
+			MaxWall:     40 * time.Millisecond,
+			Now:         clock.Now,
+			AfterFunc:   clock.AfterFunc,
+			Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+				close(blocked)
+				<-ctx.Done()
+				return proxyUDPResult{Status: proxyUDPUnknown}
+			},
+		}
+		go func() { done <- runProxyScanWith(ctx, candidates, t0, cfg) }()
+
+		select {
+		case <-blocked:
+		case <-time.After(time.Second):
+			t.Fatal("check did not start")
+		}
+		if !clock.Advance(80 * time.Millisecond) {
+			t.Fatal("original 40ms deadline did not fire after advancing 80ms")
+		}
+		select {
+		case status := <-done:
+			if status.Reason != "deadline" {
+				t.Fatalf("status=%+v, want reason=deadline", status)
 			}
-			return proxyUDPResult{Status: proxyUDPOK}
-		},
-	}
-	status := runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
-	if status.Reason != "complete" || status.Checked != 101 {
-		t.Fatalf("status=%+v, want complete 101/101 after deadline extension", status)
-	}
+		case <-time.After(time.Second):
+			t.Fatal("scan did not stop after original deadline fired")
+		}
+	})
+
+	t.Run("extension after 100 completions keeps final check alive past original deadline", func(t *testing.T) {
+		candidates := scanCandidates(t0, time.Time{}, proxyScanStages{UDP: true, IPv6: true}, settings, noScanEntry)
+		clock := newFakeScanTimer(t0)
+		var calls atomic.Int32
+		finalStarted := make(chan struct{})
+		releaseFinal := make(chan struct{})
+		var releaseOnce sync.Once
+		closeRelease := func() { releaseOnce.Do(func() { close(releaseFinal) }) }
+		finalCtxErr := make(chan error, 1)
+		done := make(chan SnapshotProxyScan, 1)
+		doneClosed := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(func() {
+			cancel()
+			closeRelease()
+			<-doneClosed
+		})
+
+		cfg := proxyScanConfig{
+			Workers:     1,
+			InitialWall: 40 * time.Millisecond,
+			MaxWall:     5 * time.Second,
+			Now:         clock.Now,
+			AfterFunc:   clock.AfterFunc,
+			Check: func(ctx context.Context, _ *connect.ProxySettings, _ time.Time) proxyUDPResult {
+				if calls.Add(1) == 101 {
+					close(finalStarted)
+					select {
+					case <-releaseFinal:
+						finalCtxErr <- ctx.Err()
+					case <-ctx.Done():
+						finalCtxErr <- ctx.Err()
+					}
+				}
+				return proxyUDPResult{Status: proxyUDPOK}
+			},
+		}
+		go func() {
+			defer close(doneClosed)
+			done <- runProxyScanWith(ctx, candidates, t0, cfg)
+		}()
+
+		select {
+		case extended := <-clock.resetCh:
+			if extended <= 40*time.Millisecond {
+				t.Fatalf("extended delay=%v, want > 40ms", extended)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("deadline timer was not extended after 100 completions")
+		}
+		select {
+		case <-finalStarted:
+		case <-time.After(time.Second):
+			t.Fatal("final check did not start")
+		}
+		// Advance past the original 40ms deadline; the extended 5s deadline must keep ctx alive.
+		if clock.Advance(80 * time.Millisecond) {
+			t.Fatal("extended deadline fired at 80ms")
+		}
+		closeRelease()
+		if err := <-finalCtxErr; err != nil {
+			t.Fatalf("final check ctx.Err()=%v, want nil past original deadline", err)
+		}
+		select {
+		case status := <-done:
+			if status.Reason != "complete" || status.Checked != 101 {
+				t.Fatalf("status=%+v, want complete 101/101 after deadline extension", status)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("scan did not finish after releasing final check")
+		}
+	})
 }
 
 // A stalled name lookup for a STUN server must end with the probe: the lookup
@@ -1306,17 +1507,22 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 		return proxyIPv6Result{Status: proxyIPv6No, Source: "measured", At: at, Interval: time.Hour}, true
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(1)
+	activeDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
+		defer close(activeDone)
 		store.refreshIPv6(context.Background(), settings, key, now)
 	}()
 	t.Cleanup(func() {
 		closeRelease()
-		wg.Wait()
+		<-activeDone
 	})
-	<-activeEntered
+	select {
+	case <-activeEntered:
+	case <-activeDone:
+		t.Fatal("active IPv6 refresh returned before entering probe")
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for active IPv6 refresh to enter probe")
+	}
 
 	forcedDone := make(chan struct{})
 	go func() {
@@ -1339,7 +1545,7 @@ func TestForcedIPv6CheckWaitsForActiveRefresh(t *testing.T) {
 	}
 
 	closeRelease()
-	wg.Wait()
+	<-activeDone
 	<-forcedDone
 
 	if probeCalls.Load() != 2 {
@@ -1365,8 +1571,12 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 	var pressureCalls int
 	checkStarted := make(chan struct{}, 1)
 	finishCheck := make(chan struct{})
+	var finishOnce sync.Once
+	closeFinish := func() { finishOnce.Do(func() { close(finishCheck) }) }
 	waitEntered := make(chan struct{}, 1)
 	releaseWait := make(chan struct{})
+	var releaseWaitOnce sync.Once
+	closeReleaseWait := func() { releaseWaitOnce.Do(func() { close(releaseWait) }) }
 	progressCh := make(chan int, 4)
 
 	cfg := proxyScanConfig{
@@ -1398,7 +1608,11 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 			case checkStarted <- struct{}{}:
 			default:
 			}
-			<-finishCheck
+			select {
+			case <-finishCheck:
+			case <-ctx.Done():
+				return proxyUDPResult{Status: proxyUDPUnknown}
+			}
 			return proxyUDPResult{Status: proxyUDPOK}
 		},
 		OnProgress: func(checked int) {
@@ -1406,12 +1620,25 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 		},
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan SnapshotProxyScan, 1)
+	doneClosed := make(chan struct{})
 	go func() {
-		done <- runProxyScanWith(context.Background(), candidates, time.Now(), cfg)
+		defer close(doneClosed)
+		done <- runProxyScanWith(ctx, candidates, time.Now(), cfg)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		closeFinish()
+		closeReleaseWait()
+		<-doneClosed
+	})
 
-	<-checkStarted
+	select {
+	case <-checkStarted:
+	case <-time.After(time.Second):
+		t.Fatal("first check did not start")
+	}
 	// Wait until the loop has entered the pressure pause wait.
 	select {
 	case <-waitEntered:
@@ -1419,18 +1646,16 @@ func TestScanPublishesCompletionsDuringPressurePause(t *testing.T) {
 		t.Fatal("scan did not enter pressure pause")
 	}
 	// Complete the in-flight check while dispatch is paused and Wait is still blocked.
-	close(finishCheck)
+	closeFinish()
 	select {
 	case got := <-progressCh:
 		if got != 1 {
 			t.Fatalf("progress=%d, want 1", got)
 		}
 	case <-time.After(200 * time.Millisecond):
-		close(releaseWait)
-		<-done
 		t.Fatal("completion was not published while dispatch was paused under pressure")
 	}
-	close(releaseWait)
+	closeReleaseWait()
 	status := <-done
 	if status.Reason != "deferred" || status.Checked != 1 {
 		t.Fatalf("status=%+v, want reason=deferred checked=1", status)

@@ -122,6 +122,8 @@ func TestTopScanKeySendsCommand(t *testing.T) {
 
 func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 	accepted := make(chan struct{})
+	var acceptOnce sync.Once
+	var requests atomic.Int32
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
@@ -129,7 +131,8 @@ func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 
 	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
 		if req.Cmd == "proxy_scan" {
-			close(accepted)
+			requests.Add(1)
+			acceptOnce.Do(func() { close(accepted) })
 			<-release
 			_ = json.NewEncoder(c).Encode(controlResponse{OK: true, Value: "started"})
 		}
@@ -150,6 +153,9 @@ func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 	rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
 	if err := rig.wait(t); err != nil {
 		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("proxy_scan requests=%d, want 1", got)
 	}
 }
 
@@ -293,7 +299,7 @@ func TestMonitoringListsEveryScanReason(t *testing.T) {
 	if end := strings.Index(section[1:], "\n## "); end >= 0 {
 		section = section[:end+1]
 	}
-	for _, reason := range []string{"complete", "deadline", "deferred", "partial", "cancelled", "error", "disabled"} {
+	for _, reason := range []string{"complete", "deadline", "deferred", "partial", "cancelled", "panic", "error", "disabled"} {
 		if !strings.Contains(section, reason) {
 			t.Fatalf("the scan section does not name the %q reason:\n%s", reason, section)
 		}
