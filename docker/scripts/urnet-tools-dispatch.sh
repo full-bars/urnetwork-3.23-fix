@@ -217,7 +217,7 @@ case "$command" in
         ;;
     proxy)
         case "$subcommand" in
-            paste|audit) route=go ;;
+            paste|audit|scan) route=go ;;
         esac
         ;;
 esac

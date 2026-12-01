@@ -111,6 +111,9 @@ t "proxy audit routes to Go" bash -c 'eq "$(run proxy audit status)" "go
 <proxy>
 <audit>
 <status>"'
+t "proxy scan routes to Go" bash -c 'eq "$(run proxy scan)" "go
+<proxy>
+<scan>"'
 
 t "proxy summary stays on wrapper" bash -c 'eq "$(run proxy summary)" "wrapper
 <proxy>
