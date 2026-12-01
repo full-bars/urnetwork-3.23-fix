@@ -111,6 +111,9 @@ type controlResponse struct {
 // and removes the socket file — call it (or just let ctx cancellation do
 // the equivalent) on shutdown.
 func startControlSocket(ctx context.Context, state *controlState) (func(), error) {
+	// Background work this socket starts follows the provider's lifetime,
+	// so a clean shutdown cancels it instead of leaving it to process exit.
+	state.setLifetimeContext(ctx)
 	path, err := controlSocketPath()
 	if err != nil {
 		return nil, err
@@ -1055,7 +1058,19 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		return controlResponse{OK: true, Entries: entries, NextCursor: nextCursor}
 
 	case "proxy_scan":
-		started, reason := startProxyScan(context.Background())
+		started, reason := startProxyScanFromControl(state)
+		entry := CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       "proxy_scan",
+			Source:    "control-socket",
+			OK:        started,
+		}
+		if started {
+			entry.Value = reason
+		} else {
+			entry.Error = reason
+		}
+		recordAndPersist(entry)
 		if !started {
 			return controlResponse{OK: false, Error: reason}
 		}
@@ -1083,6 +1098,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		go func() {
 			time.Sleep(50 * time.Millisecond)
 			state.shutdownFn()
+			// Once the lifetime context is canceled, drain a scan started
+			// over this socket so its state writes land before exit.
+			if lifetime := state.lifetimeContext(); lifetime != nil && lifetime.Err() != nil {
+				globalProxyScanRunner.stopAndWait()
+			}
 		}()
 		return controlResponse{OK: true, Value: "shutting down"}
 

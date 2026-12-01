@@ -3,10 +3,12 @@ package urnettools
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +117,9 @@ func TestFormatProxyAuditStatus(t *testing.T) {
 // startAuditSocket serves one canned reply on sockPath.
 func startAuditSocket(t *testing.T, sockPath string, replyHandler func(req controlRequest) string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-socket integration tests require a Unix host")
+	}
 	l, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -247,4 +252,93 @@ func TestCmdProxyAuditRelease_ConfirmsToUser(t *testing.T) {
 	if !strings.Contains(allOut, "✓ Released all parked proxies") {
 		t.Fatalf("expected affirmative confirmation for release all, got %q", allOut)
 	}
+}
+
+func TestRunLeadingTargetFlagBeforeProxySubcommand(t *testing.T) {
+	t.Run("audit", func(t *testing.T) {
+		staleDir := shortSocketDir(t)
+		currentDir := shortSocketDir(t)
+		startAuditSocket(t, filepath.Join(staleDir, "provider.sock"), func(req controlRequest) string {
+			return `{"ok":false,"error":"stale provider should not be selected"}`
+		})
+		startAuditSocket(t, filepath.Join(currentDir, "provider.sock"), func(req controlRequest) string {
+			if req.Cmd == "audit" && req.Action == "status" {
+				return `{"ok":true,"value":"{\"enabled\":false,\"mode\":\"shadow\"}"}`
+			}
+			return `{"ok":false,"error":"unexpected"}`
+		})
+
+		origP, origS := discoverProcessesFn, discoverStoppedFn
+		discoverProcessesFn = func() []Provider {
+			return []Provider{
+				{User: "test-user", StateDir: staleDir, Unit: "stale", Binary: "/test/stale", Running: true},
+				{User: "test-user", StateDir: currentDir, Unit: "current", Binary: "/test/current", Running: true},
+			}
+		}
+		discoverStoppedFn = func([]Provider) []Provider { return nil }
+		defer func() { discoverProcessesFn, discoverStoppedFn = origP, origS }()
+
+		for _, argv := range [][]string{
+			{"--unit", "current", "proxy", "audit", "status"},
+			{"--no-logo", "--unit", "current", "proxy", "audit", "status"},
+			{"proxy", "audit", "--no-logo", "--unit", "current", "status"},
+			{"--unit", "stale", "proxy", "audit", "status", "--unit", "current"},
+			{"proxy", "audit", "--unit", "stale", "status", "--unit", "current"},
+		} {
+			auditOut := captureStdout(t, func() {
+				if err := Run(argv); err != nil {
+					t.Errorf("Run(%q): %v", argv, err)
+				}
+			})
+			if !strings.Contains(auditOut, "proxy audit:") {
+				t.Fatalf("Run(%q): expected audit status output, got %q", argv, auditOut)
+			}
+		}
+	})
+
+	t.Run("paste", func(t *testing.T) {
+		dir := t.TempDir()
+		missingPasteFile := filepath.Join(dir, "missing.txt")
+
+		origP, origS := discoverProcessesFn, discoverStoppedFn
+		discoverProcessesFn = func() []Provider {
+			return []Provider{
+				{User: "test-user", StateDir: filepath.Join(dir, "stale"), Unit: "stale", Binary: "/test/stale", Running: true},
+				{User: "test-user", StateDir: filepath.Join(dir, "current"), Unit: "current", Binary: "/test/current", Running: true},
+			}
+		}
+		discoverStoppedFn = func([]Provider) []Provider { return nil }
+		defer func() { discoverProcessesFn, discoverStoppedFn = origP, origS }()
+
+		var gotUnit string
+		previousPasteSubcommand := proxyPasteProviderSubcommand
+		proxyPasteProviderSubcommand = func(p Provider, args ...string) error {
+			gotUnit = p.Unit
+			if p.Binary == "" {
+				return errors.New("paste provider has no binary path")
+			}
+			if len(args) != 3 || args[0] != "proxy" || args[1] != "paste" || args[2] != missingPasteFile {
+				return fmt.Errorf("paste args = %q", args)
+			}
+			return errors.New("proxy paste: file not found")
+		}
+		t.Cleanup(func() { proxyPasteProviderSubcommand = previousPasteSubcommand })
+
+		for _, argv := range [][]string{
+			{"--unit", "current", "proxy", "paste", "--file=" + missingPasteFile},
+			{"--no-logo", "--unit", "current", "proxy", "paste", "--file=" + missingPasteFile},
+			{"proxy", "paste", "--no-logo", "--unit", "current", "--file=" + missingPasteFile},
+			{"--unit", "stale", "proxy", "paste", "--file=" + missingPasteFile, "--unit", "current"},
+			{"proxy", "paste", "--unit", "stale", "--file=" + missingPasteFile, "--unit", "current"},
+		} {
+			gotUnit = ""
+			err := Run(argv)
+			if err == nil || err.Error() != "proxy paste: file not found" {
+				t.Fatalf("Run(%q) = %v, want the paste missing-file error", argv, err)
+			}
+			if gotUnit != "current" {
+				t.Fatalf("Run(%q) targeted unit %q, want %q", argv, gotUnit, "current")
+			}
+		}
+	})
 }

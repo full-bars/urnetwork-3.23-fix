@@ -319,12 +319,14 @@ type tcpExitReuse struct {
 	budget time.Duration
 }
 
+var proxyTCPExitReuseNow = time.Now
+
 // reusableCachedTCPExit returns the cached TCP exit the store offered, or an
 // empty string when it is missing or its reuse budget ran out while the probe
 // waited.
 func reusableCachedTCPExit(ctx context.Context) string {
 	tcpExit, _ := ctx.Value(cachedProxyTCPExitKey{}).(string)
-	if reuse, ok := ctx.Value(cachedProxyTCPExitReuseKey{}).(tcpExitReuse); ok && time.Since(reuse.start) >= reuse.budget {
+	if reuse, ok := ctx.Value(cachedProxyTCPExitReuseKey{}).(tcpExitReuse); ok && proxyTCPExitReuseNow().Sub(reuse.start) >= reuse.budget {
 		return ""
 	}
 	return tcpExit
@@ -611,6 +613,20 @@ func (self *proxyUDPCheckStore) pinnedLocked(key string) bool {
 	return pinned
 }
 
+func (e *proxyUDPCheckEntry) latestActivityAtLocked() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	latest := e.at.Round(0)
+	for _, t := range []time.Time{e.ipv6.At, e.scanUDPAt, e.scanIPv6At} {
+		t = t.Round(0)
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
+}
+
 // prune drops identities nobody has asked about for two state lifetimes,
 // at most once per lazy lifetime. Called with the lock held.
 func (self *proxyUDPCheckStore) prune(now time.Time) {
@@ -662,7 +678,7 @@ func (self *proxyUDPCheckStore) prune(now time.Time) {
 		// runs an extra IPv6 transport: its real-check pair is what stops that
 		// transport on the UDP expiry, and a restored row does not carry it.
 		if entry.done == nil && !entry.ipv6Running && !self.pinnedLocked(key) {
-			oldest = append(oldest, completed{key, entry.at})
+			oldest = append(oldest, completed{key, entry.latestActivityAtLocked()})
 		}
 	}
 	sort.Slice(oldest, func(i, j int) bool {
@@ -710,6 +726,10 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 	key := settings.Key()
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
+	// The reuse clock starts here, before any wait on an in-flight entry.done
+	// or a probe slot, so waiting counts against the six-hour cache lifetime
+	// without changing injected-time semantics for now.
+	reuseStart := proxyTCPExitReuseNow()
 	for {
 		self.mu.Lock()
 		entry := self.cachedEntryLocked(key)
@@ -747,7 +767,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			result := entry.result
 			self.mu.Unlock()
 			if ipv6Due {
-				self.refreshIPv6(ctx, settings, key, now)
+				if !self.refreshIPv6(ctx, settings, key, now) {
+					markScanIncomplete(ctx)
+				}
+			} else if scan && stages.IPv6 {
+				markScanIncomplete(ctx)
 			}
 			return result
 		}
@@ -757,7 +781,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			result := entry.result
 			self.mu.Unlock()
 			if ipv6Due {
-				self.refreshIPv6(ctx, settings, key, now)
+				if !self.refreshIPv6(ctx, settings, key, now) {
+					markScanIncomplete(ctx)
+				}
+			} else if scan && stages.IPv6 {
+				markScanIncomplete(ctx)
 			}
 			return result
 		}
@@ -796,9 +824,6 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		// the probe may reuse the remembered TCP exit only while it is fresh
 		reusableTcpExit := ""
 		var reuseBudget time.Duration
-		// The reuse clock starts here, before the wait for a probe slot, so the
-		// queue time counts against the six hour limit.
-		reuseStart := time.Now()
 		if tcpExit != "" && !tcpExitAt.IsZero() && now.Sub(tcpExitAt) < proxyTCPExitMaxAge {
 			reusableTcpExit = tcpExit
 			reuseBudget = proxyTCPExitMaxAge - now.Sub(tcpExitAt)
@@ -819,18 +844,21 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 		self.mu.Unlock()
 
 		var result proxyUDPResult
+		var probePanic any
 		select {
 		case slots <- struct{}{}:
 			probeCtx := context.WithValue(ctx, cachedProxyTCPExitKey{}, reusableTcpExit)
 			probeCtx = context.WithValue(probeCtx, cachedProxyTCPExitReuseKey{}, tcpExitReuse{start: reuseStart, budget: reuseBudget})
-			result = self.probe(probeCtx, settings)
-			<-slots
+			func() {
+				defer func() { <-slots; probePanic = recover() }()
+				result = self.probe(probeCtx, settings)
+			}()
 		case <-ctx.Done():
 			result = proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 
 		self.mu.Lock()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || probePanic != nil {
 			// an interrupted check says nothing: forget it and remember that the
 			// identity had its turn, so the sweep does not hand it the same slot
 			// on every tick. An identity that had a previous result needs that
@@ -852,6 +880,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			}
 			close(running.done)
 			self.mu.Unlock()
+			if probePanic != nil {
+				panic(probePanic)
+			}
 			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
 		}
 		running.result = result
@@ -883,7 +914,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 			// the stage is independent of the UDP result: a proxy without a UDP
 			// relay can still have IPv6, so it runs after a failed check too, and
 			// only after the UDP result is published
-			self.refreshIPv6(ctx, settings, key, now)
+			if !self.refreshIPv6(ctx, settings, key, now) {
+				markScanIncomplete(ctx)
+			}
+		} else if scan && stages.IPv6 {
+			markScanIncomplete(ctx)
 		}
 		return result
 	}
@@ -896,9 +931,9 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 // identity at once. A cancelled measurement leaves the previous result.
 //
 // It reports whether the stage finished for the generation that asked for it: a
-// measurement, a stage that stopped on its own, and a stage the operator
-// switched off while it waited all finish it. A stage the caller's deadline cut
-// short does not, so a resumed scan measures the identity again.
+// measurement or a stage that stopped on its own finishes it. A stage cut short
+// by the caller's deadline or skipped because the operator switched the probe
+// off while it waited does not, so a resumed scan measures the identity again.
 func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *connect.ProxySettings, key string, now time.Time) bool {
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
@@ -949,6 +984,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	// for the lock must not turn a stage that finished on its own into one the
 	// deadline cut short.
 	var endedErr error
+	var probePanic any
 	select {
 	case slots <- struct{}{}:
 		if ctx.Err() != nil || !proxyIPv6ProbeEnabled(globalControlState) {
@@ -960,10 +996,15 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			break
 		}
 		stageCtx, cancel := context.WithTimeout(ctx, udpCheckOverallLimit)
-		measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
-		cancel()
-		endedErr = ctx.Err()
-		<-slots
+		func() {
+			defer func() {
+				probePanic = recover()
+				endedErr = ctx.Err()
+				cancel()
+				<-slots
+			}()
+			measured, measuredOK = self.ipv6Probe(stageCtx, settings, previous, now, defaultProxyIPv6Dials())
+		}()
 	case <-ctx.Done():
 		endedErr = ctx.Err()
 	}
@@ -978,10 +1019,16 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	if current == nil || current.ipv6Token != token {
 		// the entry was replaced since this refresh took its reservation: the
 		// flag and the result now belong to the refresh that holds the new one
+		if probePanic != nil {
+			panic(probePanic)
+		}
 		return false
 	}
 	current.ipv6Running = false
 	current.ipv6Done = nil
+	if probePanic != nil {
+		panic(probePanic)
+	}
 	if !measuredOK && !skipped && endedErr == nil {
 		// the stage stopped on its own: keep the previous result and wait before
 		// the next tick measures this identity again
@@ -994,6 +1041,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		current.ipv6RetryAt = completedAt.Add(proxyIPv6CutShortRetry)
 		// a scan stage that was cut short did not finish: the next invocation
 		// of the same generation must measure it again
+		return false
+	}
+	if skipped {
+		// the operator switched the probe off while this waited for a slot:
+		// nothing was measured, so leave scanIPv6At unset and let a resumed
+		// scan measure it if the switch is turned back on
 		return false
 	}
 	persist := false

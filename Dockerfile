@@ -70,9 +70,10 @@ RUN dos2unix /app/*.sh && chmod +x /app/*.sh
 RUN ln -sf /app/proxy-health.sh /usr/local/bin/proxy-health
 RUN ln -sf /app/proxy-traffic.sh /usr/local/bin/proxy-traffic
 RUN ln -sf /app/logs.sh /usr/local/bin/logs
-RUN ln -sf /app/urnet-tools.sh /usr/local/bin/urnet-tools
+RUN ln -sf /app/urnet-tools-dispatch.sh /usr/local/bin/urnet-tools
+RUN ln -sf /app/urnet-tools.sh /usr/local/bin/urnet-tools-sh
 
-# update_verify.sh is sourced by urnet-tools for digest verification.
+# update_verify.sh is sourced by urnet-tools-sh for digest verification.
 RUN ln -sf /app/update_verify.sh /usr/local/bin/update_verify.sh
 RUN ln -sf /app/jwt_verify.sh /usr/local/bin/jwt_verify.sh
 

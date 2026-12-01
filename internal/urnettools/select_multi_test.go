@@ -336,6 +336,8 @@ func TestMatchKeyUniquenessAcrossProviders(t *testing.T) {
 // sudo with the same argv (plus -f when force), not hand the operator a manual
 // "run with sudo" hunt. Uses a recorder seam so no real sudo is spawned.
 func TestMaybeElevateForCrossUser(t *testing.T) {
+	logoOffByFlag = false
+	t.Cleanup(func() { logoOffByFlag = false })
 	origPriv := isPrivileged
 	origE := elevateSelfFunc
 	defer func() { isPrivileged = origPriv; elevateSelfFunc = origE }()
