@@ -14,6 +14,7 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	if w == 0 || h < 2 || len(m.proxyCells) == 0 {
 		return
 	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
 	// The classic grid hit test does not describe these index ranges.
 	m.proxyGridW, m.proxyGridH = 0, 0
 	cells := append([]proxyCell(nil), m.proxyCells...)
@@ -32,9 +33,12 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	for g := range sums {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
 		dead, total := 0, 0
+		nonDeadState := uint8(connect.ProxyCellUp)
 		for _, c := range cells[start:end] {
 			if c.state == connect.ProxyCellDead {
 				dead++
+			} else if c.state != connect.ProxyCellParked && proxyCellSeverity(c.state) > proxyCellSeverity(nonDeadState) {
+				nonDeadState = c.state
 			}
 			if c.state == connect.ProxyCellUp {
 				u := m.proxyUDPClassFor(c.index)
@@ -53,16 +57,26 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 		}
 		sums[g].bucket = uint8(total / (end - start))
 		if dead*2 <= end-start && sums[g].state == connect.ProxyCellDead {
-			sums[g].state = connect.ProxyCellUp
+			sums[g].state = nonDeadState
 			if !sums[g].hasUp {
 				sums[g].udp = proxyUDPClassUnchecked
 			}
 		}
 	}
 	phase := float64(now.UnixNano()) / 1e9 * 0.8
+	hitGroups := make([][]int, groups)
+	for g := range hitGroups {
+		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+		hitGroups[g] = make([]int, end-start)
+		for i, c := range cells[start:end] {
+			hitGroups[g][i] = c.index
+		}
+	}
 	for y := 0; y < h-1; y++ {
 		for x := 0; x < w; x++ {
-			s := sums[x*groups/w]
+			g := x * groups / w
+			s := sums[g]
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}] = hitGroups[g]
 			wave := (math.Sin(float64(x)*0.17+float64(y)*0.42-phase) + 1) / 2
 			level := min(3, int(wave*1.5+float64(s.bucket)/3))
 			var glyph rune

@@ -4,6 +4,9 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 
 3.23-fix is a fork of the UrNetwork Connect provider with a Go management tool (`urnet-tools`), proxy health and grading, a DNS-over-HTTPS resolver, auto-tuning, a live control socket and the Bittensor Subnet 25 tooling. The Go module is `github.com/urnetwork/connect` (Go 1.27.4, see `go.mod`); the name is kept from upstream so merges stay easy.
 
+
+The `top_heatmap_*.go` files render the selectable proxy heatmaps. Aurora and Blocks keep the rendered cell-to-proxy mapping for popup inspection, including grouped cells.
+
 ## Top-level directories
 
 | Directory | What is in it |

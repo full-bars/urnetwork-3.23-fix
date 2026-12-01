@@ -61,7 +61,8 @@ Most operators need to do one thing: sign a single wallet message, once, from th
 
 ### Install
 
-**🐧 Linux (systemd)**
+<details>
+<summary>🐧 Linux (systemd)</summary>
 
 ```sh
 curl -fSsL https://dl.fullbars.xyz/install.sh | sh
@@ -69,14 +70,19 @@ curl -fSsL https://dl.fullbars.xyz/install.sh | sh
 
 For Alpine/OpenRC, run the Linux installer from a root shell. See [docs/OpenRC.md](docs/OpenRC.md).
 
-**🍎 macOS (launchd)**
+</details>
+
+<details>
+<summary>🍎 macOS (launchd)</summary>
 
 ```sh
 curl -fSsL https://dl.fullbars.xyz/install-mac.sh | sh -s -- install
 ```
 
+</details>
 
-**🪟 Windows (PowerShell)**
+<details>
+<summary>🪟 Windows (PowerShell)</summary>
 
 ```powershell
 irm https://dl.fullbars.xyz/install-win.ps1 | iex
@@ -108,19 +114,28 @@ Windows Defender may flag this one-liner. See the note below.
 
 </details>
 
-**🐋 Docker**
+</details>
+
+<details>
+<summary>🐋 Docker</summary>
 
 ```sh
 docker pull ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-**🐋 Docker Wrapper (Optional but Recommended -- For docker deployments, install this to control and interact with your container)**
+</details>
+
+<details>
+<summary>🐋 Docker Wrapper (Optional but Recommended -- For docker deployments, install this to control and interact with your container)</summary>
 
 ```sh
 curl -fSsL https://dl.fullbars.xyz/urnet-docker.sh | sh
 ```
 
-**🐡 FreeBSD (rc.d)**
+</details>
+
+<details>
+<summary>🐡 FreeBSD (rc.d)</summary>
 
 ```sh
 fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/refs/heads/main/scripts/Provider_Install_FreeBSD.sh && \
@@ -129,7 +144,10 @@ fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork
 
 The FreeBSD installer downloads the provider and installs an `rc.d` service. See [docs/FreeBSD.md](docs/FreeBSD.md).
 
-**🐡 OpenBSD (rc.d)**
+</details>
+
+<details>
+<summary>🐡 OpenBSD (rc.d)</summary>
 
 Run this as a regular user with configured `doas` or `sudo` access.
 
@@ -140,6 +158,7 @@ ftp -o urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork-3.
 
 The installer installs the provider and an `rc.d` service managed by `rcctl`. See [docs/OpenBSD.md](docs/OpenBSD.md).
 
+</details>
 ### After you install
 
 After installation, authenticate and start providing:

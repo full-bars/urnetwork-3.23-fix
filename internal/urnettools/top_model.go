@@ -300,6 +300,8 @@ type topModel struct {
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
 	// for hit testing. Set by drawProxyGrid each frame.
 	proxyGridW, proxyGridH int
+	// proxyHeatmapHits maps rendered non-grid heatmap cells to their proxies.
+	proxyHeatmapHits map[proxyHeatmapPoint][]int
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
 	proxyDetail              map[int]ProxyCellDetail
@@ -1161,6 +1163,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.transportsHistory.reset()
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
+	m.proxyHeatmapHits = nil
 	m.proxyGlow = nil
 	m.proxyDetail = nil
 	m.proxyDetailAt = time.Time{}

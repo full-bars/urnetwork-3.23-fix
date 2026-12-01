@@ -324,7 +324,7 @@ Color uses a lit-on-dark palette across the default, neon and other color themes
 - parked: `#4B5563` (xterm 256 `240`, ANSI 16 `7` dim)
 - dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
 
-Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors. The `m` heatmap style menu keeps working in every style. Hit testing and the per-proxy popup keep working in the `Glow` style; `Blocks`, `Timeline`, `Aurora`, `Sonar` and `Locality` do not support hit testing or the popup:
+Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors. The `m` heatmap style menu keeps working in every style. Hit testing and the per-proxy popup work in `Glow`, `Aurora` and `Blocks`. When a rendered cell represents several proxies, the popup lists the worst entries first. `Blocks` distributes the proxy pool across its tiles and shows the worst health and strongest activity in each tile. `Aurora` shows the worst surviving health when a group contains both dead and live proxies. The IPv6 layer and the `m` style menu work in every style:
 
 - IPv6 yes, UDP ok: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
 - IPv6 yes, UDP unchecked or unknown: `#2F6F9F` (xterm 256 `25`, ANSI 16 `4`)

@@ -4623,3 +4623,8 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 - Switched the legend and extra rows under the grid in the IPv6 layer to IPv6 counts and the UDP split in matching colors, keeping grid dimensions, hit testing, the per-proxy popup and the `m` menu unchanged. Updated the `?` help overlay to list key `h` and both layer color keys.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## Proxy heatmap parity update
+
+- Aurora preserves the worst surviving proxy state when a group has a minority of dead proxies.
+- Blocks partitions every proxy across its tiles, summarizes group health and activity, and exposes all represented proxies to popup hit testing. Popups refresh when a group changes and stale hit mappings clear when proxy data or provider selection resets.

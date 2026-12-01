@@ -15,6 +15,7 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 	if w < 1 || h < 1 || len(m.proxyCells) == 0 {
 		return
 	}
+	m.proxyHeatmapHits = make(map[proxyHeatmapPoint][]int)
 	m.proxyGridW, m.proxyGridH = 0, 0
 	cells := append([]proxyCell(nil), m.proxyCells...)
 	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
@@ -45,20 +46,57 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 		}
 		area := (x1 - x0) * (y1 - y0 - 1)
 		for p := 0; p < area; p++ {
-			c := cells[start+p*(end-start)/area]
-			bucket := m.proxyGlowBucket(c, now)
+			groupSize := end - start
+			partStart := p * groupSize / area
+			partEnd := (p + 1) * groupSize / area
+			if groupSize <= area {
+				// Keep the current one-proxy sample when there are enough tiles.
+				// A proxy can still occupy several tiles, as before.
+				partEnd = partStart + 1
+			}
+			partStart, partEnd = start+partStart, start+partEnd
+			state := cells[partStart].state
+			bucket := m.proxyGlowBucket(cells[partStart], now)
+			udp := m.proxyUDPClassFor(cells[partStart].index)
+			ipv6 := m.proxyIPv6ClassFor(cells[partStart])
+			indices := make([]int, 0, partEnd-partStart)
+			for _, c := range cells[partStart:partEnd] {
+				if proxyCellSeverity(c.state) > proxyCellSeverity(state) {
+					state = c.state
+				}
+				bucket = max(bucket, m.proxyGlowBucket(c, now))
+				if c.state == connect.ProxyCellUp && m.proxyUDPClassFor(c.index) > udp {
+					udp = m.proxyUDPClassFor(c.index)
+				}
+				if class := m.proxyIPv6ClassFor(c); class > ipv6 {
+					ipv6 = class
+				}
+				indices = append(indices, c.index)
+			}
 			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
+			style := m.proxyCellStyleWithUDP(state, bucket, udp)
 			if m.theme.ASCII {
-				glyph = []rune{'.', ':', '+', '#'}[min(3, int(bucket)/2)]
+				if m.proxyHeatmapIPv6 {
+					glyph = proxyIPv6ASCII(ipv6)
+				} else if state == connect.ProxyCellUp {
+					glyph = []rune{'.', ':', '+', '#'}[min(3, int(bucket)/2)]
+				} else {
+					glyph = proxyCellASCII(state)
+				}
 			}
 			if m.theme.Name == "mono" || m.theme.Name == "colorblind" {
 				if m.proxyHeatmapIPv6 {
-					glyph = proxyIPv6ASCII(m.proxyIPv6ClassFor(c))
+					glyph = proxyIPv6ASCII(ipv6)
 				} else {
-					glyph = proxyCellASCII(c.state)
+					glyph = proxyCellASCII(state)
 				}
 			}
-			b.Set(x0+p%(x1-x0), y0+1+p/(x1-x0), tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
+			x, y := x0+p%(x1-x0), y0+1+p/(x1-x0)
+			if m.proxyHeatmapIPv6 {
+				style = m.proxyIPv6Style(ipv6)
+			}
+			b.Set(x, y, tui.Cell{Rune: glyph, Style: style})
+			m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}] = indices
 		}
 	}
 	if m.proxyHeatmapIPv6 {

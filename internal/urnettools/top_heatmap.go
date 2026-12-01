@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ type proxyCell struct {
 	bucket  uint8 // 0..7 throughput bucket
 	clients uint8 // capped at 255
 }
+
+type proxyHeatmapPoint struct{ x, y int }
 
 // proxyCellStateName maps a state code to its legend label.
 func proxyCellStateName(state uint8) string {
@@ -129,9 +132,11 @@ func (m *topModel) applyProxyCells(gen int, cells []proxyCell, err error) {
 	}
 	if err != nil || cells == nil {
 		m.proxyCells = nil
+		m.proxyHeatmapHits = nil
 		m.proxyGlow = nil
 		return
 	}
+	m.proxyHeatmapHits = nil
 	now := m.now()
 	next := make(map[int]proxyGlowSample, len(cells))
 	for _, c := range cells {
@@ -1020,6 +1025,27 @@ func proxyUDPDisplay(state string) string {
 
 // proxyCellIndices returns all proxies represented by a text cell.
 func (m *topModel) proxyCellAt(x, y int) []int {
+	if m.proxyHeatmapHits != nil {
+		indices := append([]int(nil), m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}]...)
+		if len(indices) > 2 {
+			cellsByIndex := make(map[int]proxyCell, len(m.proxyCells))
+			for _, cell := range m.proxyCells {
+				cellsByIndex[cell.index] = cell
+			}
+			sort.SliceStable(indices, func(i, j int) bool {
+				left, right := cellsByIndex[indices[i]], cellsByIndex[indices[j]]
+				leftSeverity, rightSeverity := proxyCellSeverity(left.state), proxyCellSeverity(right.state)
+				if leftSeverity != rightSeverity {
+					return leftSeverity > rightSeverity
+				}
+				if m.proxyHeatmapIPv6 {
+					return m.proxyIPv6ClassFor(left) > m.proxyIPv6ClassFor(right)
+				}
+				return false
+			})
+		}
+		return indices
+	}
 	if m.proxyGridW <= 0 || m.proxyGridH <= 0 || len(m.proxyCells) == 0 {
 		return nil
 	}
@@ -1058,7 +1084,7 @@ func (m *topModel) proxyPopupAt(x, y int) bool {
 		m.proxyPopup = false
 		return false
 	}
-	if !m.proxyPopup || x != m.proxyPopupX || y != m.proxyPopupY {
+	if !m.proxyPopup || x != m.proxyPopupX || y != m.proxyPopupY || !slices.Equal(m.proxyPopupIndices, indices) {
 		m.proxyPopupFetch = true
 	}
 	m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices = true, x, y, indices

@@ -1881,3 +1881,8 @@ the fleet runtime authority document differs from --mainnet-runtime-authority-sh
 the fleet runtime authority document is malformed
 the fleet runtime authority document is not a reviewed document for this fleet manifest
 ```
+
+
+## Proxy capability scan
+
+`[proxy][scan] started: N proxies, M workers` marks the start of a manual capability refresh. The completion line reports its reason, checked count and duration. Reasons include complete, deadline, deferred, partial, cancelled and panic. A deferred scan means resource pressure kept it paused through its wait window. A recovered-from-panic line identifies a check, pause or scan panic that the worker contained.

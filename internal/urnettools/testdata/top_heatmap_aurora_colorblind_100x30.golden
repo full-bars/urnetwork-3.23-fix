@@ -10,18 +10,18 @@
 │   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││billed    45.0 GiB          │
 ╰────────────────────────────────────────────────────────────────────╯│moved     90.0 GiB          │
 ╭ Proxies ───────────────────────────────────────────────────────────╮│clients   212               │
-│....................................................................││sessions  200 pqe / 12 cl   │
-│....................................................................││pressure  ██▊░░░░░░░░░░ 0.21│
-│....................................................................││                            │
-│....................................................................││                            │
-│....................................................................││                            │
-│....................................................................│╰────────────────────────────╯
-│....................................................................│╭ Resources ─────────────────╮
-│....................................................................││heap  ████▌░░░░░ 1.8/4.0 GiB│
-│....................................................................││fds   ░░░░░░░░░░░░ 310/65536│
-│....................................................................││rss   2.1 GiB               │
-│....................................................................││gor   1204                  │
-│....................................................................│╰────────────────────────────╯
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││sessions  200 pqe / 12 cl   │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││pressure  ██▊░░░░░░░░░░ 0.21│
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││                            │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││                            │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││                            │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo│╰────────────────────────────╯
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo│╭ Resources ─────────────────╮
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││heap  ████▌░░░░░ 1.8/4.0 GiB│
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││fds   ░░░░░░░░░░░░ 310/65536│
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││rss   2.1 GiB               │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││gor   1204                  │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo│╰────────────────────────────╯
 │Aurora                                                              │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Events ────────────────────────────────────────────────────────────╮
