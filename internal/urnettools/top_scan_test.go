@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,12 @@ import (
 
 func startScanTestSocket(t *testing.T, handler func(net.Conn, controlRequest)) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-socket integration tests require a Unix host")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-socket integration tests require a Unix host")
+	}
 	dir := shortSocketDir(t)
 	ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
 	if err != nil {
@@ -67,24 +74,26 @@ func TestProxyScanReplyStaysOutOfANewerMenu(t *testing.T) {
 		t.Fatalf("menuNote=%q, want %q", m.menuNote, "proxy scan started")
 	}
 
-	// the operator closed the menu, reopened it and stood on another row
+	// the operator closed the menu, reopened it on the same Scan row (new
+	// session) and a late reply from the older session arrived
 	m.menu = false
 	m.openMenu()
-	m.menuSel = int(topMenuTheme)
+	m.menuSel = int(topMenuScan)
+	beforeEvents := len(m.events)
 	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
 	if m.menuNote != "" {
 		t.Fatalf("a reply from an older menu session wrote menuNote=%q", m.menuNote)
 	}
-	// the reply is still reported, just not as this menu's note
-	if len(m.events) == 0 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan started") {
-		t.Fatalf("events=%+v, want the reply recorded", m.events)
+	// the reply is still reported as a new event, just not as this menu's note
+	if len(m.events) != beforeEvents+1 || !strings.Contains(m.events[len(m.events)-1].Text, "proxy scan started") {
+		t.Fatalf("events=%+v (before=%d), want one new reply event recorded", m.events, beforeEvents)
 	}
 
 	// the same session on another row keeps the note off that row too
-	m.menuSel = int(topMenuScan)
+	m.menuSel = int(topMenuTheme)
 	m.menuNote = ""
-	menu.sel = int(topMenuTheme)
-	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, menu)
+	sameSessionMenu := topScanMenu{session: m.menuSession, sel: int(topMenuScan)}
+	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, sameSessionMenu)
 	if m.menuNote != "" {
 		t.Fatalf("a reply from another row wrote menuNote=%q", m.menuNote)
 	}
@@ -120,6 +129,8 @@ func TestTopScanKeySendsCommand(t *testing.T) {
 
 func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 	accepted := make(chan struct{})
+	var acceptOnce sync.Once
+	var requests atomic.Int32
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
@@ -127,7 +138,8 @@ func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 
 	dir := startScanTestSocket(t, func(c net.Conn, req controlRequest) {
 		if req.Cmd == "proxy_scan" {
-			close(accepted)
+			requests.Add(1)
+			acceptOnce.Do(func() { close(accepted) })
 			<-release
 			_ = json.NewEncoder(c).Encode(controlResponse{OK: true, Value: "started"})
 		}
@@ -148,6 +160,9 @@ func TestTopScanSlowProviderDoesNotBlockQuit(t *testing.T) {
 	rig.sim.InjectKey(tcell.KeyRune, 'q', 0)
 	if err := rig.wait(t); err != nil {
 		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("proxy_scan requests=%d, want 1", got)
 	}
 }
 
@@ -291,7 +306,7 @@ func TestMonitoringListsEveryScanReason(t *testing.T) {
 	if end := strings.Index(section[1:], "\n## "); end >= 0 {
 		section = section[:end+1]
 	}
-	for _, reason := range []string{"complete", "deadline", "deferred", "partial", "cancelled", "error", "disabled"} {
+	for _, reason := range []string{"complete", "deadline", "deferred", "partial", "cancelled", "panic", "error", "disabled"} {
 		if !strings.Contains(section, reason) {
 			t.Fatalf("the scan section does not name the %q reason:\n%s", reason, section)
 		}

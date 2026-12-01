@@ -70,4 +70,41 @@ func TestProxyScanRejectsEmptyStateDir(t *testing.T) {
 	if err := cmdProxyScanTarget(Provider{User: "test"}, true); err != nil {
 		t.Fatalf("dry-run with empty StateDir failed: %v", err)
 	}
+	if called {
+		t.Fatal("sendProxyScanRequest was called during dry-run with empty StateDir")
+	}
+}
+
+func TestProxyScanRejectsPositionalOperands(t *testing.T) {
+	prevSend := sendProxyScanRequest
+	t.Cleanup(func() { sendProxyScanRequest = prevSend })
+	called := false
+	sendProxyScanRequest = func(sockPath string) (controlResponse, error) {
+		called = true
+		return controlResponse{OK: true, Value: "started"}, nil
+	}
+
+	for _, args := range [][]string{
+		{"scan", "unexpected"},
+		{"scan", "--unit", "provider-a", "extra"},
+		{"scan", "--file=proxies.txt"},
+	} {
+		err := cmdProxy(args, false, false)
+		if err == nil || !strings.Contains(err.Error(), "proxy scan takes no positional arguments") {
+			t.Fatalf("cmdProxy(%v) = %v, want positional argument error", args, err)
+		}
+	}
+	if called {
+		t.Fatal("sendProxyScanRequest was called despite positional operand")
+	}
+
+	dir := shortSocketDir(t)
+	if err := cmdProxy([]string{"scan", "--state-dir", dir}, false, false); err != nil {
+		if strings.Contains(err.Error(), "positional") {
+			t.Fatalf("documented no-operand scan rejected as positional: %v", err)
+		}
+		if !strings.Contains(err.Error(), "matches no provider") && !strings.Contains(err.Error(), "no providers found") {
+			t.Fatalf("documented no-operand scan unexpected error: %v", err)
+		}
+	}
 }
