@@ -794,20 +794,24 @@ func startProxyScan(parent context.Context) (bool, string) {
 		directUDP, directIPv6 := probeDirectFn(directCtx)
 		directErr := directCtx.Err()
 		directCancel()
-		// A probe the scan's own deadline or shutdown cut short may have measured
+		// A probe the scan's own deadline or shutdown cut short may have finished
 		// only one stage or neither. Keep the stored record for any stage that was
-		// disabled or interrupted without producing evidence, while still saving a
-		// completed probe that legitimately found no answer.
+		// disabled or interrupted (even with partial evidence), while still saving
+		// a completed stage that legitimately found no answer.
 		directParentInterrupted := budgetCtx.Err() != nil || directErr != nil
 		udpInterrupted := directParentInterrupted
 		ipv6Interrupted := directParentInterrupted
+		var saveUDP, saveIPv6 bool
 		if directOutcome.tracked {
 			udpInterrupted = directOutcome.udpInterrupted
 			ipv6Interrupted = directOutcome.ipv6Interrupted
+			saveUDP = stages.UDP && !udpInterrupted
+			saveIPv6 = stages.IPv6 && !ipv6Interrupted
+		} else {
+			saveUDP = stages.UDP && (!udpInterrupted || directUDPMeasured(directUDP))
+			saveIPv6 = stages.IPv6 && (!ipv6Interrupted || directIPv6Measured(directIPv6))
 		}
 		directInterrupted := directParentInterrupted || udpInterrupted || ipv6Interrupted
-		saveUDP := stages.UDP && (!udpInterrupted || directUDPMeasured(directUDP))
-		saveIPv6 := stages.IPv6 && (!ipv6Interrupted || directIPv6Measured(directIPv6))
 		if saveUDP || saveIPv6 {
 			if !saveUDP || !saveIPv6 {
 				if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
