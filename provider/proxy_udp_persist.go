@@ -217,7 +217,7 @@ func (self *proxyUDPCheckStore) markPersistenceDirtyLocked(now time.Time) {
 func (self *proxyUDPCheckStore) scanGeneration(now time.Time) (time.Time, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if self.scanStart.IsZero() || self.scanComplete || now.Sub(self.scanStart) >= proxyScanMaxWall {
+	if self.scanStart.IsZero() || self.scanComplete || self.scanStart.After(now) || now.Sub(self.scanStart) >= proxyScanMaxWall {
 		self.scanStart = now.Round(0)
 		self.scanComplete = false
 		self.markPersistenceDirtyLocked(now)
