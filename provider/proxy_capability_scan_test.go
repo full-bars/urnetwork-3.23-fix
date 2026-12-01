@@ -668,7 +668,7 @@ func TestDirectCapabilityUsesNativeSockets(t *testing.T) {
 	if dialedTarget != "[2001:db8::1]:443" {
 		t.Fatalf("dialedTarget=%q, want [2001:db8::1]:443", dialedTarget)
 	}
-	if ipv6.Status == proxyIPv6Yes {
+	if ipv6.Status != proxyIPv6Unknown {
 		t.Fatalf("direct IPv6 status=%v, want unknown without an IPv6 listener", ipv6.Status)
 	}
 }
@@ -1722,8 +1722,12 @@ func TestIPv6OnlyScanEntrySurvivesRestart(t *testing.T) {
 	store.Check(scanCtx, settings, now)
 	store.flushPersist()
 
+	reloadAt := time.Now().Round(0).Add(time.Second)
+	if reloadAt.Before(now.Add(time.Second)) {
+		reloadAt = now.Add(time.Second)
+	}
 	reloaded := newProxyUDPCheckStore(nil)
-	reloaded.enablePersistence(path, now.Add(time.Second))
+	reloaded.enablePersistence(path, reloadAt)
 	state, ok := reloaded.scanEntryFor(settings.Key())
 	if !ok {
 		t.Fatal("IPv6-only entry was dropped on restart")
@@ -1765,9 +1769,13 @@ func TestIPv6StoppedStageStampSurvivesRestart(t *testing.T) {
 	store.Check(scanCtx, settings, now)
 	store.flushPersist()
 
+	reloadAt := time.Now().Round(0).Add(time.Second)
+	if reloadAt.Before(now.Add(time.Second)) {
+		reloadAt = now.Add(time.Second)
+	}
 	reloaded := newProxyUDPCheckStore(nil)
-	reloaded.enablePersistence(path, now.Add(time.Second))
-	candidates := scanCandidates(now.Add(time.Second), start, proxyScanStages{UDP: false, IPv6: true}, []*connect.ProxySettings{settings}, reloaded.scanEntryFor)
+	reloaded.enablePersistence(path, reloadAt)
+	candidates := scanCandidates(reloadAt, start, proxyScanStages{UDP: false, IPv6: true}, []*connect.ProxySettings{settings}, reloaded.scanEntryFor)
 	if len(candidates) != 0 {
 		t.Fatalf("resumed scan re-selected identity whose IPv6 stage stopped on its own: %+v", candidates)
 	}

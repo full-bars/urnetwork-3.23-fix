@@ -50,6 +50,10 @@ func udpPersistKey(key string) string {
 }
 
 func retainPersistEntry(entry udpPersistEntry, now, scanStart time.Time, scanComplete bool) bool {
+	return retainPersistEntryAt(entry, now, now, scanStart, scanComplete)
+}
+
+func retainPersistEntryAt(entry udpPersistEntry, now, scanNow, scanStart time.Time, scanComplete bool) bool {
 	if entry.At.After(now) {
 		return false
 	}
@@ -62,15 +66,26 @@ func retainPersistEntry(entry udpPersistEntry, now, scanStart time.Time, scanCom
 	if entry.IPv6.retain(now) {
 		return true
 	}
-	if !scanComplete && !scanStart.IsZero() && !scanStart.After(now) && now.Sub(scanStart) < proxyScanMaxWall {
-		if !entry.ScanUDPAt.IsZero() && !entry.ScanUDPAt.Before(scanStart) {
+	if !scanComplete && !scanStart.IsZero() && !scanStart.After(scanNow) && scanNow.Sub(scanStart) < proxyScanMaxWall {
+		if !entry.ScanUDPAt.IsZero() && !entry.ScanUDPAt.Before(scanStart) && !entry.ScanUDPAt.After(scanNow) {
 			return true
 		}
-		if !entry.ScanIPv6At.IsZero() && !entry.ScanIPv6At.Before(scanStart) {
+		if !entry.ScanIPv6At.IsZero() && !entry.ScanIPv6At.Before(scanStart) && !entry.ScanIPv6At.After(scanNow) {
 			return true
 		}
 	}
 	return false
+}
+
+func (e udpPersistEntry) latestActivityAt() time.Time {
+	latest := e.At.Round(0)
+	for _, t := range []time.Time{e.IPv6.At, e.ScanUDPAt, e.ScanIPv6At} {
+		t = t.Round(0)
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
 }
 
 // enablePersistence loads a bounded snapshot before the store is used.
@@ -166,6 +181,11 @@ type udpPersistExtras struct {
 // observe or hold a write.
 var udpPersistWriteFile = writeUDPPersistFile
 
+// udpPersistNow returns the current clock used to prune scan progress during
+// background persistence writes. It is a seam so tests can advance or roll back
+// wall time without sleeping.
+var udpPersistNow = time.Now
+
 // persistLocked records a completed result and schedules one background write.
 // It only touches memory: the check path and the flow path hold self.mu, so they
 // must never wait for a disk. The file holds results, never raw identities or
@@ -217,7 +237,21 @@ func (self *proxyUDPCheckStore) markPersistenceDirtyLocked(now time.Time) {
 func (self *proxyUDPCheckStore) scanGeneration(now time.Time) (time.Time, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if self.scanStart.IsZero() || self.scanComplete || self.scanStart.After(now) || now.Sub(self.scanStart) >= proxyScanMaxWall {
+	wasFuture := self.scanStart.After(now)
+	if self.scanStart.IsZero() || self.scanComplete || wasFuture || now.Sub(self.scanStart) >= proxyScanMaxWall {
+		if wasFuture {
+			for _, entry := range self.entries {
+				if entry != nil {
+					entry.scanUDPAt = time.Time{}
+					entry.scanIPv6At = time.Time{}
+				}
+			}
+			for hash, saved := range self.persisted {
+				saved.ScanUDPAt = time.Time{}
+				saved.ScanIPv6At = time.Time{}
+				self.persisted[hash] = saved
+			}
+		}
 		self.scanStart = now.Round(0)
 		self.scanComplete = false
 		self.markPersistenceDirtyLocked(now)
@@ -291,12 +325,12 @@ func (self *proxyUDPCheckStore) persistWriter() {
 		}
 		self.mu.Lock()
 		self.persistDirty = false
-		now, path := self.persistNow, self.persistPath
+		now, scanNow, path := self.persistNow, udpPersistNow(), self.persistPath
 		list := make([]udpPersistEntry, 0, len(self.persisted))
 		snapshot := make(map[string]udpPersistEntry, len(self.persisted))
 		extras := udpPersistExtras{ScanStart: self.scanStart.Round(0), ScanComplete: self.scanComplete, Direct: self.direct}
 		for hash, saved := range self.persisted {
-			if !retainPersistEntry(saved, now, self.scanStart, self.scanComplete) {
+			if !retainPersistEntryAt(saved, now, scanNow, self.scanStart, self.scanComplete) {
 				delete(self.persisted, hash)
 				continue
 			}
@@ -372,10 +406,11 @@ func (self *proxyUDPCheckStore) flushPersistWithin(timeout time.Duration) bool {
 // returns the keys it dropped so the caller can forget them too.
 func writeUDPPersistFile(path string, list []udpPersistEntry, extras udpPersistExtras) (dropped []string, err error) {
 	sort.Slice(list, func(i, j int) bool {
-		if list[i].At.Equal(list[j].At) {
+		ai, aj := list[i].latestActivityAt(), list[j].latestActivityAt()
+		if ai.Equal(aj) {
 			return list[i].Key < list[j].Key
 		}
-		return list[i].At.After(list[j].At)
+		return ai.After(aj)
 	})
 	if len(list) > udpStateMaxEntries {
 		for _, d := range list[udpStateMaxEntries:] {
