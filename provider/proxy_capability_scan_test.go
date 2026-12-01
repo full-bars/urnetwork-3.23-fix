@@ -849,10 +849,13 @@ func TestStartProxyScanZeroCandidatesRunsDirectProbe(t *testing.T) {
 
 func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 	withTempHome(t)
-	prevRunner, prevSettings, prevStore := globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck
+	prevState, prevRunner, prevSettings, prevStore := globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck
 	t.Cleanup(func() {
-		globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck = prevRunner, prevSettings, prevStore
+		globalControlState, globalProxyScanRunner, scanOnlineSettingsFn, globalProxyUDPCheck = prevState, prevRunner, prevSettings, prevStore
 	})
+	state := newControlState()
+	state.set("udp_probe", "on")
+	globalControlState = state
 
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -863,7 +866,7 @@ func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	assertDiscoveryFailsResumable := func(t *testing.T) {
+	assertDiscoveryFailsResumable := func(t *testing.T, wantSubstr string) {
 		t.Helper()
 		runner := &proxyScanRunner{}
 		globalProxyScanRunner = runner
@@ -878,8 +881,11 @@ func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 			runner.stopAndWait()
 			t.Fatalf("startProxyScan succeeded (%q), want failure", reason)
 		}
-		if reason == "" || reason == "running" {
+		if reason == "" || reason == "running" || reason == "disabled" {
 			t.Fatalf("unexpected reason=%q", reason)
+		}
+		if !strings.Contains(reason, wantSubstr) {
+			t.Fatalf("reason=%q, want substring %q", reason, wantSubstr)
 		}
 		if proxyScanState().Running {
 			t.Fatal("runner remained running after discovery failure")
@@ -899,7 +905,7 @@ func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Remove(statePath) })
-		assertDiscoveryFailsResumable(t)
+		assertDiscoveryFailsResumable(t, "invalid character")
 	})
 
 	t.Run("proxy lock held error", func(t *testing.T) {
@@ -912,7 +918,7 @@ func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 			t.Fatalf("acquire lock: %v", err)
 		}
 		defer release()
-		assertDiscoveryFailsResumable(t)
+		assertDiscoveryFailsResumable(t, "reload already in progress")
 	})
 
 	t.Run("proxy url read error", func(t *testing.T) {
@@ -921,7 +927,7 @@ func TestStartProxyScanDiscoveryErrorsStayResumable(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Remove(urlPath) })
-		assertDiscoveryFailsResumable(t)
+		assertDiscoveryFailsResumable(t, "parse proxy_url.json")
 	})
 }
 

@@ -6443,7 +6443,7 @@ func internalServerSettings(proxyConfig *ProxyConfig, proxyAddress, authKey stri
 		}
 	}
 	if proxyConfig.Auths != nil {
-		if proxyAuth, ok := proxyConfig.Auths[authKey]; ok {
+		if proxyAuth, ok := proxyConfig.Auths[authKey]; ok && proxyAuth != nil {
 			proxySettings.Auth = &proxy.Auth{
 				User:     proxyAuth.User,
 				Password: proxyAuth.Password,
