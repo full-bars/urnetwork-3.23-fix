@@ -613,6 +613,20 @@ func (self *proxyUDPCheckStore) pinnedLocked(key string) bool {
 	return pinned
 }
 
+func (e *proxyUDPCheckEntry) latestActivityAtLocked() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	latest := e.at.Round(0)
+	for _, t := range []time.Time{e.ipv6.At, e.scanUDPAt, e.scanIPv6At} {
+		t = t.Round(0)
+		if t.After(latest) {
+			latest = t
+		}
+	}
+	return latest
+}
+
 // prune drops identities nobody has asked about for two state lifetimes,
 // at most once per lazy lifetime. Called with the lock held.
 func (self *proxyUDPCheckStore) prune(now time.Time) {
@@ -664,7 +678,7 @@ func (self *proxyUDPCheckStore) prune(now time.Time) {
 		// runs an extra IPv6 transport: its real-check pair is what stops that
 		// transport on the UDP expiry, and a restored row does not carry it.
 		if entry.done == nil && !entry.ipv6Running && !self.pinnedLocked(key) {
-			oldest = append(oldest, completed{key, entry.at})
+			oldest = append(oldest, completed{key, entry.latestActivityAtLocked()})
 		}
 	}
 	sort.Slice(oldest, func(i, j int) bool {

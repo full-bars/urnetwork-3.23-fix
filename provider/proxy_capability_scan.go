@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -212,6 +213,7 @@ type proxyScanCompletion struct {
 func runProxyScanWith(ctx context.Context, candidates []proxyScanCandidate, now time.Time, cfg proxyScanConfig) SnapshotProxyScan {
 	status := SnapshotProxyScan{Running: true, Started: now.Round(0), Total: len(candidates)}
 	if ctx.Err() != nil {
+		status.Running = false
 		if errors.Is(ctx.Err(), context.Canceled) {
 			status.Reason = "cancelled"
 		} else {
@@ -813,17 +815,21 @@ func startProxyScan(parent context.Context) (bool, string) {
 		}
 		directInterrupted := directParentInterrupted || udpInterrupted || ipv6Interrupted
 		if saveUDP || saveIPv6 {
+			directAt := time.Now()
 			if !saveUDP || !saveIPv6 {
 				if udpSaved, ipv6Saved, ok := globalProxyUDPCheck.directResult(); ok {
 					if !saveUDP {
 						directUDP = proxyUDPResult{Status: udpSaved.Status, TCPExit: udpSaved.TCPExit, UDPExit: udpSaved.UDPExit}
+						if !udpSaved.CheckedAt.IsZero() {
+							directAt = udpSaved.CheckedAt
+						}
 					}
 					if !saveIPv6 {
 						directIPv6 = ipv6Saved
 					}
 				}
 			}
-			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, time.Now())
+			globalProxyUDPCheck.recordDirect(directUDP, directIPv6, directAt)
 		}
 		if status.Reason == "complete" && directInterrupted {
 			if errors.Is(ctx.Err(), context.Canceled) {
@@ -847,9 +853,21 @@ func fmtDuration(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // nativeUDPExit asks the configured STUN servers where this box's own UDP
 // socket exits. It reuses the proxy check's request format and reply parser.
 func nativeUDPExit(ctx context.Context) (string, error) {
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
 	for _, server := range udpCheckStunServers {
 		// DialContext resolves the name under the probe deadline. A resolver that
 		// stalls cannot keep the scan running past its budget.
@@ -881,8 +899,10 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 				break
 			}
 			readDeadline := time.Now().Add(udpCheckReplyTimeout)
-			if d, ok := ctx.Deadline(); ok && d.Before(readDeadline) {
-				readDeadline = d
+			stageBound := false
+			if hasCtxDeadline && !ctxDeadline.After(readDeadline) {
+				readDeadline = ctxDeadline
+				stageBound = true
 			}
 			conn.SetReadDeadline(readDeadline)
 			buffer := make([]byte, 2048)
@@ -895,6 +915,9 @@ func nativeUDPExit(ctx context.Context) (string, error) {
 			} else if ctx.Err() != nil {
 				cleanup()
 				return "", ctx.Err()
+			} else if stageBound && isTimeoutError(err) {
+				cleanup()
+				return "", context.DeadlineExceeded
 			}
 		}
 		cleanup()
@@ -913,30 +936,39 @@ func nativeTCPExit(ctx context.Context, network string, server udpCheckTcpExitSe
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, directProbeDialLimit)
 	defer cancel()
+	ctxDeadline, hasCtxDeadline := ctx.Deadline()
+	dialDeadline, hasDialDeadline := dialCtx.Deadline()
+	stageBound := hasCtxDeadline && (!hasDialDeadline || !dialDeadline.Before(ctxDeadline))
+	classifyErr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stageBound && isTimeoutError(err) {
+			return context.DeadlineExceeded
+		}
+		if !stageBound && errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("native TCP exit timed out: %w", os.ErrDeadlineExceeded)
+		}
+		return err
+	}
 	conn, err := nativeTCPExitDialFn(dialCtx, network, server.address)
 	if err != nil {
-		return "", err
+		return "", classifyErr(err)
 	}
 	defer conn.Close()
 	stopCancel := context.AfterFunc(ctx, func() {
 		_ = conn.Close()
 	})
 	defer stopCancel()
-	if deadline, ok := dialCtx.Deadline(); ok {
-		conn.SetDeadline(deadline)
+	if hasDialDeadline {
+		conn.SetDeadline(dialDeadline)
 	}
 	if _, err := fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", server.host); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", err
+		return "", classifyErr(err)
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, tcpExitReplyMaxBytes+4096))
 	if err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		return "", err
+		return "", classifyErr(err)
 	}
 	text := string(body)
 	if i := strings.Index(text, "\r\n\r\n"); i >= 0 {
@@ -1035,30 +1067,37 @@ func directStageContext(ctx context.Context, remainingStages int) (context.Conte
 	return context.WithTimeout(ctx, share)
 }
 
-func probeDirectUDP(ctx context.Context) proxyUDPResult {
+func probeDirectUDP(ctx context.Context) (proxyUDPResult, bool) {
 	udpExit, err := nativeUDPExit(ctx)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
+		interrupted := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}, interrupted
 	}
 	var tcpExit string
+	var tcpErr error
 	for _, server := range udpCheckTcpExitServers {
 		if ctx.Err() != nil {
-			break
+			return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: ctx.Err()}, true
 		}
-		if found, exitErr := nativeTCPExit(ctx, "tcp4", server); exitErr == nil {
+		found, exitErr := nativeTCPExit(ctx, "tcp4", server)
+		if exitErr == nil {
 			tcpExit = found
 			break
 		}
+		tcpErr = exitErr
+		if ctx.Err() != nil || errors.Is(exitErr, context.Canceled) || errors.Is(exitErr, context.DeadlineExceeded) {
+			return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: exitErr}, true
+		}
 	}
 	if tcpExit == "" {
-		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit}
+		return proxyUDPResult{Status: proxyUDPUnknown, UDPExit: udpExit, Err: tcpErr}, false
 	}
 	status := proxyUDPOK
 	udpIP, tcpIP := net.ParseIP(udpExit), net.ParseIP(tcpExit)
 	if udpIP == nil || tcpIP == nil || !udpIP.Equal(tcpIP) {
 		status = proxyUDPExitMismatch
 	}
-	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}
+	return proxyUDPResult{Status: status, TCPExit: tcpExit, UDPExit: udpExit}, false
 }
 
 // probeDirectCapability checks the box's own egress with the same evidence as
@@ -1083,8 +1122,9 @@ func probeDirectCapability(ctx context.Context) (proxyUDPResult, proxyIPv6Result
 	udp := proxyUDPResult{Status: proxyUDPUnknown}
 	if udpStage {
 		stageCtx, cancel := directStageContext(ctx, remaining)
-		udp = probeDirectUDP(stageCtx)
-		if outcome != nil && stageCtx.Err() != nil {
+		var udpInterrupted bool
+		udp, udpInterrupted = probeDirectUDP(stageCtx)
+		if outcome != nil && (stageCtx.Err() != nil || udpInterrupted) {
 			outcome.udpInterrupted = true
 		}
 		cancel()

@@ -32,7 +32,7 @@ func setupProxyScanControlTest(
 	runner := &proxyScanRunner{}
 	globalProxyScanRunner = runner
 	globalProxyUDPCheck = newProxyUDPCheckStore(nil)
-	t.Cleanup(runner.stopAndWait)
+	t.Cleanup(func() { stopAndWaitForScan(t, runner) })
 	scanOnlineSettingsFn = func(time.Time, time.Time) ([]*connect.ProxySettings, error) { return settings, nil }
 	scanCheckFn = check
 	probeDirectFn = direct
@@ -72,6 +72,20 @@ func waitForScan(t *testing.T, runner *proxyScanRunner) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("scan runner did not finish")
+	}
+}
+
+func stopAndWaitForScan(t *testing.T, runner *proxyScanRunner) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		runner.stopAndWait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("scan runner did not stop during cleanup")
 	}
 }
 
