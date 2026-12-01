@@ -841,9 +841,9 @@ func startProxyScan(parent context.Context) (bool, string) {
 		if status.Reason == "complete" {
 			globalProxyUDPCheck.markScanComplete()
 		}
-		runner.finish(status)
 		tlog("🔍 [proxy][scan] %s: %d/%d checked in %s\n",
 			status.Reason, status.Checked, status.Total, fmtDuration(time.Since(now)))
+		runner.finish(status)
 	}()
 	runner.mu.Unlock()
 	return true, "started"
