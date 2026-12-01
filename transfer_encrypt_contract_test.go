@@ -65,7 +65,8 @@ func (self *grantingClientOob) SendControl(frames []*protocol.Frame, callback fu
 			continue
 		}
 		mac := hmac.New(sha256.New, secretKey)
-		macSum := mac.Sum(storedContractBytes)
+		mac.Write(storedContractBytes)
+		macSum := mac.Sum(nil)
 		result := &protocol.CreateContractResult{
 			Contract: &protocol.Contract{
 				StoredContractBytes: storedContractBytes,
