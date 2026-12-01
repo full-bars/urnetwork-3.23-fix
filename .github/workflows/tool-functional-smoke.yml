@@ -44,6 +44,9 @@ concurrency:
 jobs:
   native-functional-smoke:
     name: native functional smoke
+    # Dependabot and fork PRs cannot read repository secrets. Skip only the
+    # authenticated smoke jobs in those PRs; credential-free checks still run.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -116,7 +119,7 @@ jobs:
           nohup /tmp/provider provide > /tmp/provider.log 2>&1 &
           echo $! > /tmp/provider.pid
           sleep 20
-          if kill -0 $(cat /tmp/provider.pid) 2>/dev/null; then
+          if kill -0 "$(cat /tmp/provider.pid)" 2>/dev/null; then
             echo "provider running (pid $(cat /tmp/provider.pid))"
           else
             echo "provider exited early; log:"; tail -20 /tmp/provider.log
@@ -175,7 +178,7 @@ jobs:
           # client_id on a later run. Runs even when the job fails
           # (if: always()) so a cancelled/broken run never leaves the
           # testing account showing a live provider.
-          kill -TERM $(cat /tmp/provider.pid) 2>/dev/null || true
+          kill -TERM "$(cat /tmp/provider.pid)" 2>/dev/null || true
           sleep 3
           # The provider state dir is the runner's own ~/.urnetwork
           # (created by this job). Wipe it and the mint dir.
@@ -188,6 +191,7 @@ jobs:
 
   docker-provider-functional:
     name: docker-provider functional smoke
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
