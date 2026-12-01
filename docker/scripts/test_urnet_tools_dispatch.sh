@@ -196,8 +196,27 @@ t "--no-logo before idle-update is refused" bash -c 'refuses "--no-logo is not a
 t "--force before session status is refused" bash -c 'refuses "--force is not an option of '"'"'session status'"'"'" --force session status'
 t "--force=value before session load is refused" bash -c 'refuses "--force does not take a value" --force=false session load f'
 t "-f=value before session load is refused" bash -c 'refuses "-f does not take a value" -f=false session load f'
+t "--force= before session load is refused" bash -c 'refuses "--force does not take a value" --force= session load f'
+t "-f= before session load is refused" bash -c 'refuses "-f does not take a value" -f= session load f'
 t "--force=true before session load is refused" bash -c 'refuses "--force does not take a value" --force=true session load f'
 t "--unit after proxy clear is refused" bash -c 'refuses "--unit selects a provider on the host" proxy clear --unit other'
+t "--pid before proxy summary is refused" bash -c 'refuses "--pid selects a provider on the host" --pid 123 proxy summary'
+t "--pid=value before proxy summary is refused" bash -c 'refuses "--pid selects a provider on the host" --pid=123 proxy summary'
+t "--pid after status is refused" bash -c 'refuses "--pid selects a provider on the host" status --pid 123'
+t "--pid=value after status is refused" bash -c 'refuses "--pid selects a provider on the host" status --pid=123'
+
+# --interval refreshes the Go top view. It is not a provider selector, so a
+# refusal names it as the view option it is.
+t "--interval before status is refused as a view option" bash -c 'refuses "--interval refreshes the Go top view" --interval 5s status'
+t "--interval after status is refused as a view option" bash -c 'refuses "--interval refreshes the Go top view" status --interval 5s'
+t "--interval=value after status is refused as a view option" bash -c 'refuses "--interval refreshes the Go top view" status --interval=5s'
+t "--interval before top keeps the Go route" bash -c 'eq "$(run --interval 500ms top)" "go
+<--interval>
+<500ms>
+<top>"'
+t "--interval refusal names the command without its value" bash -c 'out=$(run status --interval 5s 2>&1) || true; case "$out" in *"urnet-tools status'\'' without it"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "--selector refusal after a flag value names the command alone" bash -c 'out=$(run update --tag v1 --state-dir /tmp 2>&1) || true; case "$out" in *"urnet-tools update'\'' without it"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "repeated leading --tag is refused" bash -c 'refuses "--tag is repeated" --tag first --tag second update'
 
 # A Go-only command keeps its arguments in the original order, because cobra
 # accepts the persistent flags before the command word.
@@ -205,10 +224,18 @@ t "top keeps a leading selector" bash -c 'eq "$(run --unit x top)" "go
 <--unit>
 <x>
 <top>"'
+t "theme value before top keeps top the command" bash -c 'eq "$(run --theme neon top)" "go
+<--theme>
+<neon>
+<top>"'
 t "sn-status keeps a leading selector" bash -c 'eq "$(run --user=urnet sn-status --json)" "go
 <--user=urnet>
 <sn-status>
 <--json>"'
+t "--pid value before top keeps top the command" bash -c 'eq "$(run --pid 123 top)" "go
+<--pid>
+<123>
+<top>"'
 t "proxy audit keeps a leading selector" bash -c 'eq "$(run --unit c proxy audit status)" "go
 <--unit>
 <c>
@@ -240,10 +267,22 @@ t "argument preservation with glob chars" bash -c 'eq "$(run proxy add "*")" "wr
 <add>
 <*>"'
 
-t "help form routes to Go" bash -c 'eq "$(run --help)" "go
+t "bare help prints the container menu" bash -c 'out=$(run help); case "$out" in "urnet-tools in this container"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "a leading option before help is refused" bash -c 'refuses "--bogus is not an option of '\''help'\''" --bogus help'
+t "root --help prints the container menu" bash -c 'out=$(run --help); case "$out" in "urnet-tools in this container"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "root -h prints the container menu" bash -c 'out=$(run -h); case "$out" in "urnet-tools in this container"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "container help does not call the Go client" bash -c 'out=$(run help); case "$out" in go*) echo "$out"; exit 1 ;; esac'
+t "container help advertises no command the container refuses" bash -c 'out=$(run help); ! printf "%s\n" "$out" | grep -qE "reinstall|uninstall|self-update"'
+t "container help lists show-ip, history and metrics" bash -c 'out=$(run help); for c in show-ip history metrics; do printf "%s\n" "$out" | grep -q "^  $c" || { echo "missing $c"; exit 1; }; done'
+t "help with a command word routes to Go" bash -c 'eq "$(run help top)" "go
+<help>
+<top>"'
+t "help after a command word routes to Go" bash -c 'eq "$(run top --help)" "go
+<top>
 <--help>"'
-t "positional help command routes to Go" bash -c 'eq "$(run help)" "go
-<help>"'
+t "idle-update help matches the container's seconds-based options" bash -c 'eq "$(run idle-update --help)" "Usage: urnet-tools idle-update [--threshold BYTES_PER_SECOND] [--window SECONDS]
+Defaults: --threshold 5120, --window 300
+Both options require non-negative integer values; --window is seconds."'
 t "help as option value keeps update on wrapper" bash -c 'eq "$(run --tag help update)" "wrapper
 <update>
 <--tag>

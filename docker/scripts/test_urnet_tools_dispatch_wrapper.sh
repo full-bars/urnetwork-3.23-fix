@@ -79,6 +79,13 @@ t "leading --unit value before proxy summary is refused" bash -c 'out="$(run --u
 t "leading --unit=value before proxy summary is refused" bash -c 'out="$(run --unit=mynet proxy summary 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--unit selects a provider on the host"*) exit 0 ;; esac; echo "$out"; exit 1'
 t "trailing --unit value after session load is refused" bash -c 'out="$(run session load f --unit mynet 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--unit selects a provider on the host"*) exit 0 ;; esac; echo "$out"; exit 1'
 
+# The install and tool-update refusals come from the real wrapper, so these
+# checks run against it rather than against the stub in the contract test.
+t "reinstall is refused by the real wrapper" bash -c 'out=$(run reinstall 2>&1); rc=$?; [ "$rc" -eq 1 ] || { echo "rc=$rc"; exit 1; }; [ "$(printf "%s\n" "$out" | grep -c .)" -eq 1 ] || { echo "$out"; exit 1; }; case "$out" in *"reinstall"*"is not supported in Docker or should be handled"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "uninstall -f is refused by the real wrapper" bash -c 'out=$(run uninstall -f 2>&1); rc=$?; [ "$rc" -eq 1 ] || { echo "rc=$rc"; exit 1; }; [ "$(printf "%s\n" "$out" | grep -c .)" -eq 1 ] || { echo "$out"; exit 1; }; case "$out" in *"uninstall"*"is not supported in Docker or should be handled"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "self-update is refused by the real wrapper" bash -c 'out=$(run self-update 2>&1); rc=$?; [ "$rc" -eq 1 ] || { echo "rc=$rc"; exit 1; }; [ "$(printf "%s\n" "$out" | grep -c .)" -eq 1 ] || { echo "$out"; exit 1; }; case "$out" in *"self-update"*"is not supported in Docker or should be handled"*) exit 0 ;; esac; echo "$out"; exit 1'
+t "install refusal does not reach the Go client" bash -c 'out=$(run reinstall 2>&1) || true; printf "%s\n" "$out" | grep -qx go && { echo "$out"; exit 1; }; exit 0'
+
 # An unknown leading flag is refused, never dropped.
 t "unknown leading flag before update is refused" bash -c 'out="$(run --bogus update 2>&1)"; rc=$?; [ "$rc" -eq 2 ] || { echo "rc=$rc"; exit 1; }; case "$out" in *"--bogus is not an option of '"'"'update'"'"'"*) exit 0 ;; esac; echo "$out"; exit 1'
 t "refusal says what to run instead" bash -c 'out="$(run --bogus update 2>&1)"; case "$out" in *"run '"'"'urnet-tools update'"'"' without it"*) exit 0 ;; esac; echo "$out"; exit 1'
