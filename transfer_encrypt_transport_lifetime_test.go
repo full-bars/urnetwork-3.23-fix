@@ -137,12 +137,23 @@ func TestPeerSessionCapRefusesNewPeerWithoutEviction(t *testing.T) {
 		MessageByteCount: ByteCount(len("blocked")),
 		Ctx:              ctx,
 	}
-	sendFloor := sendBudget.floorByteCount.Load()
 	if ok, err := client.sendBuffer.Pack(sendPack, 100*time.Millisecond); ok || err == nil {
 		t.Fatalf("sendBuffer.Pack accepted peerC at session cap: ok=%v err=%v", ok, err)
 	}
-	if got := sendBudget.floorByteCount.Load(); got != sendFloor {
-		t.Errorf("send floor after refusal = %d, want %d", got, sendFloor)
+	// Key publication can register a floor for a control-id sequence at any
+	// time, so compare the budget with the floors of the sequences that exist.
+	// A floor leaked by the refused peer is not in that sum.
+	client.sendBuffer.mutex.Lock()
+	wantFloor := int64(0)
+	for _, sendSequence := range client.sendBuffer.sendSequences {
+		if sendSequence.resendQueue.floorRegistered {
+			wantFloor += int64(sendSequence.resendQueue.minByteCount)
+		}
+	}
+	gotFloor := sendBudget.floorByteCount.Load()
+	client.sendBuffer.mutex.Unlock()
+	if gotFloor != wantFloor {
+		t.Errorf("send floor after refusal = %d, want %d from the live sequences", gotFloor, wantFloor)
 	}
 	client.sendBuffer.mutex.Lock()
 	// Key publication can install a sequence to the control id, so count only
