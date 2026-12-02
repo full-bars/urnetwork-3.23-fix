@@ -31,8 +31,8 @@ env:
 jobs:
   # Merge-quality gate: conflict markers must never reach main. Previously a
   # stray "<<<<<<< HEAD" and a corrupted CHANGELOG head both merged because no
-  # CI job looked for them. This job always runs (ignores paths-ignore) and is
-  # a static scan — deterministic, seconds, no deps.
+  # CI job looked for them. The separate merge-quality workflow also runs this
+  # scan for documentation-only PRs, which this workflow's path filter skips.
   merge-quality:
     name: merge-quality marker sweep
     runs-on: ubuntu-latest

@@ -2,7 +2,7 @@
 #
 # Run the Go tests the way CI runs them: `go test -short -race` over every
 # package in the module, quiet unless asked for more. CI spreads the same set
-# over three shards to cut wall clock (see .github/scripts/test_shard.sh); the
+# over four shards to cut wall clock (see .github/scripts/test_shard.sh); the
 # union of those shards is exactly `go list ./...`, which is what this runs.
 #
 # usage: ./test.sh [-v] [-p] [package ...] [-- <go test args>]

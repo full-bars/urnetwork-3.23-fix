@@ -1,0 +1,31 @@
+name: Merge quality
+
+on:
+  pull_request:
+    branches:
+      - main
+      - fix/v3.23-custom
+  workflow_dispatch:
+
+jobs:
+  merge-quality:
+    name: merge-quality all pull requests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Sweep tracked files for conflict markers
+        run: |
+          set -euo pipefail
+          hits=""
+          hits+=$(git grep -nE '^(<<<<<<<|\|{7}|>>>>>>>)' -- . || true)
+          # A line of equals signs can be a Markdown heading underline.
+          hits+=$(git grep -nE '^=======$' -- '*.go' '*.sh' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::merge conflict markers in tracked files:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "tracked files clean of merge conflict markers"
