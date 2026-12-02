@@ -64,7 +64,7 @@ Core Commands:
   start                     Start a container
   stop                      Stop a container
   restart                   Restart a container
-  update                    Update host binary or container provider in place
+  update                    Update host binary or container provider in place (no recreate)
   idle-update               Wait for a traffic lull, then update in place
   status                    Show detailed status of one container
   top                       Open a live full-screen view inside a container
@@ -79,7 +79,7 @@ Proxy Management (inside the container):
   proxy add <file>                Add proxies from a host file
   proxy paste                     Paste raw proxies from stdin, file, or URL
   proxy clear                     Remove all configured proxies
-  proxy remove                    Remove proxies by address or all
+  proxy remove                    Remove proxies by address, match, or all
   proxy refresh [--force]         Re-read sources and hot-reload proxies
   proxy trim <N>                  Hold running proxies at N, shedding worst first
   proxy add-source <url>          Add a URL proxy source
@@ -87,18 +87,19 @@ Proxy Management (inside the container):
   proxy health                    Show dead or degraded proxies
   proxy traffic                   Show live bandwidth and client session load
   proxy summary                   Show proxy summary (sources, health, counts)
-  proxy remove-dead               Prune dead or degraded proxies
+  proxy remove-dead               Prune dead, degraded, or failing proxies
   proxy audit [action]            Manage the automated proxy quality audit
+  proxy exclude [<pattern>]       Exclude proxies matching a pattern
 
 Config & Automation:
-  auth [<code>]             Authenticate the provider inside a container
+  auth [<code>]             Authenticate the provider inside a container (omit for interactive paste)
   choose-network            Set API and connect endpoints
   fast-auth [on|off]        Bypass the auth rate limiter without restart
   set [<k> [<v>|off]]       Show or change runtime tuning overrides
   rename <name>             Set dashboard display name inside a container
   self-heal [on|off]        Toggle proxy load gate and dead-proxy cleanup
   direct [on|off]           Toggle providing on the direct IP
-  usage [graph[s] <view>]   Show traffic accounting and time-series graphs
+  usage [graph[s] <view>]   Show billable vs control traffic and time-series graphs
   session save|load <file>  Export or import encrypted identity and proxy state
   help <command>            Show help for a command
 
@@ -195,7 +196,7 @@ func newDockerTopCmd() *cobra.Command {
 	return withHelp(newCobraCmd("top [target]", "open a live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerTop(args)
 	}),
-		"Open a live full-screen view inside a provider container. Press - for faster\nrefresh, + for slower refresh, w to zoom graphs, g for goroutines, m for the\nsettings menu, ? for help, and q to quit. Requires an interactive terminal.",
+		"Open a live full-screen view inside a provider container. Press - for faster\nrefresh, + for slower refresh, w to zoom graphs, g for goroutines, m for the\nsettings menu, ? for help, and q to quit. Requires an interactive terminal and\na current image.",
 		"  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider")
 }
 
@@ -296,8 +297,8 @@ timeout expires, the command logs a notice and runs the update.
 
 Flags:
   --threshold <bytes/s>  Max billable rate for idle (default 5120 = 5 KiB/s)
-  --window <duration>    Quiet duration required (default 5m, 0 = immediate)
-  --timeout <duration>   Max wait before updating (default 30m, 0 = infinite)
+  --window <duration>    Quiet duration required (default 5m, e.g. 300, 5m, 10m, 0 = immediate)
+  --timeout <duration>   Max wait before updating (default 30m, e.g. 1800, 30m, 1h, 0 = infinite)
   --tag <version>        Pin a specific release tag
   -f, --force            Skip confirmation prompts
   -n, --dry-run          Print the plan and wait parameters only`
@@ -358,7 +359,7 @@ func newDockerProxyCmd() *cobra.Command {
 	proxy.AddCommand(
 		dockerProxySub("add", "add <file> [target]", "add proxies from a host file to a container", "Copy a host proxy file (host:port or host:port:user:pass per line) into the\ntargeted container and add its proxies to the provider.",
 			"  urnet-docker proxy add ~/proxies.txt\n"+
-				"  urnet-docker proxy add C:\\Users\\<you>\\proxies.txt\n"+
+				"  urnet-docker proxy add C:\\Users\\<you>\\proxies.txt   # Windows (\\ or / separators)\n"+
 				"  urnet-docker proxy add ~/proxies.txt --unit mynetwork-provider"),
 		dockerProxySub("paste", "paste [flags] [target]", "paste raw proxies from stdin, file, or URL", "Add raw proxies to the provider inside the targeted container using proxy paste.",
 			"  urnet-docker proxy paste --unit mynetwork-provider\n"+
@@ -381,7 +382,7 @@ func newDockerProxyCmd() *cobra.Command {
 		dockerProxySub("trim", "trim <N|off> [target]", "hold running proxies at N, shedding worst first", "Hold running proxies at N inside the targeted container, shedding the worst\ngrades (F to A) first. Pass \"off\" to clear the cap.",
 			"  urnet-docker proxy trim 50 --unit mynetwork-provider\n"+
 				"  urnet-docker proxy trim off --unit mynetwork-provider"),
-		dockerProxySub("audit", "audit [action] [target]", "manage automated proxy quality audit", "Manage the automated proxy quality audit inside the targeted container. Evaluates\nproxies every 5m and parks failing ones. Pass status, on, off, or release.",
+		dockerProxySub("audit", "audit [action] [target]", "manage automated proxy quality audit", "Manage the automated proxy quality audit inside the targeted container. Evaluates\nproxies every 5m and parks failing ones when hot-restart is on. Pass status,\non, off, or release.",
 			"  urnet-docker proxy audit status --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit on --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit off --unit mynetwork-provider\n"+
@@ -429,7 +430,7 @@ func newDockerSessionCmd() *cobra.Command {
 	return withHelp(newCobraCmd("session", "export or import encrypted identity and proxy state", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSession(args)
 	}),
-		"Export or import the provider's identity and proxy state inside the targeted\ncontainer as an encrypted bundle. Delegates to urnet-tools session inside the\ncontainer. 'session save' writes the bundle inside the container filesystem,\nso copy it out with docker cp if needed. 'session load' backs up current state\nfirst and reads a bundle that already exists inside the container.",
+		"Export or import the provider's identity and proxy state inside the targeted\ncontainer as an encrypted bundle. Delegates to urnet-tools session inside the\ncontainer. 'session save' prompts for a passphrase inside the container's\ninteractive session and writes the bundle inside the container filesystem, so\ncopy it out with docker cp if needed. 'session load' backs up current state\nfirst and reads a bundle that already exists inside the container.",
 		"  urnet-docker session save /tmp/urnet-session.enc --unit mynetwork-provider\n  urnet-docker session load /tmp/urnet-session.enc --unit mynetwork-provider")
 }
 
@@ -442,7 +443,7 @@ func newDockerExecCmd() *cobra.Command {
 		Use:                "exec [target] [--] <cmd...>",
 		Short:              "run an arbitrary command inside a container",
 		Long:               "Run an arbitrary command inside the targeted container. Put target flags\n(--unit, --network, --network-id, or --state-dir) before the command. Use \"--\"\nto separate urnet-docker flags from the container command's flags.",
-		Example:            "  urnet-docker exec --unit mynetwork-provider -- urnet-tools proxy add --proxy_file=/tmp/proxies.txt\n  urnet-docker exec --unit mynetwork-provider -- ls /root/.urnetwork",
+		Example:            "  urnet-docker exec --unit mynetwork-provider -- urnet-tools proxy add --proxy_file=/tmp/proxies.txt\n  urnet-docker exec mynetwork-provider -- ls /root/.urnetwork",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Pre-separator help is urnet-docker's own; render exec's help.
