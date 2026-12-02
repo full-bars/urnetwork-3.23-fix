@@ -5344,6 +5344,15 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 					receiveSequence.Cancel()
 					// delete(self.receiveSequences, receiveSequenceId)
 					// delete(self.headSequenceIds, headKey)
+					if receiveSequence.replacementPending {
+						// A newer generation waits for this sequence to exit. This is a
+						// late pack of the replaced generation. Opening a second worker
+						// for it would let the newer generation start before the original
+						// callback returns. The sender resends, and the resend is dropped
+						// as older once the newer generation is installed.
+						MessagePoolReturn(receivePack.TransferFrameBytes)
+						return nil
+					}
 				}
 				if headReceiveSequenceId := self.headReceiveSequenceIds[headKey]; headReceiveSequenceId != receiveSequenceId {
 					// The head index disagrees with the live sequence; drop the pack.
@@ -5384,9 +5393,11 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 								// mutex, then decide again from the current state, because the
 								// sequences can change while it is released.
 								cancelEpoch := self.cancelEpoch
+								headReceiveSequence.replacementPending = true
 								self.mutex.Unlock()
 								headReceiveSequence.WaitForExit()
 								self.mutex.Lock()
+								headReceiveSequence.replacementPending = false
 								if self.cancelEpoch != cancelEpoch {
 									// A Close, Cancel or Flush ran while the mutex was free. It cancelled the
 									// sequences it could see, so do not open the replacement. The sender keeps
@@ -5558,6 +5569,9 @@ type ReceiveSequence struct {
 
 	source     TransferPath
 	sequenceId Id
+	// replacementPending is set while a newer generation waits for this sequence
+	// to exit without the buffer mutex. It is read and written under that mutex.
+	replacementPending bool
 	// encryptionRole is the local per-peer session role that owns this
 	// inbound stream (complement of the sender's role): server for normal
 	// peer data (the default), client for the peer's EncryptedControl

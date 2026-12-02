@@ -340,6 +340,47 @@ func TestReceiveBufferLateOldGenerationPackDuringWait(t *testing.T) {
 	}
 }
 
+// A late pack of the replaced generation must not open a second worker for its
+// id while the original callback still runs, because the newer generation waits
+// for the sequence in the map.
+func TestReceiveBufferLatePackDroppedWhileReplacementWaits(t *testing.T) {
+	f := newReceiveBufferWaitFixture(t, 4)
+	old := f.installOldHead(t)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
+	runLoopExitsAfter(old, func() { <-release })
+
+	second := f.packAsync(f.second)
+	select {
+	case <-old.ctx.Done():
+	case <-time.After(receiveBufferWaitGuard):
+		t.Fatal("the replacement did not cancel the old sequence")
+	}
+
+	// The late pack is dropped. It does not open a second worker for the id.
+	lateResult := awaitReceiveBufferPack(t, f.packAsync(f.first))
+	if lateResult.admitted {
+		t.Fatalf("the late pack was admitted while the original callback still ran: owned=%v err=%v", lateResult.owned, lateResult.err)
+	}
+	f.buffer.mutex.Lock()
+	current := f.buffer.receiveSequences[f.key(f.first)]
+	f.buffer.mutex.Unlock()
+	if current != old {
+		t.Fatal("a second worker replaced the old sequence before its callback returned")
+	}
+
+	closeRelease()
+	if result := awaitReceiveBufferPack(t, second); !result.owned || !result.admitted || result.err != nil {
+		t.Fatalf("replacement: owned=%v admitted=%v err=%v", result.owned, result.admitted, result.err)
+	}
+	_, hasFirst, hasSecond, head, hasHead := f.snapshot()
+	if !hasSecond || hasFirst || !hasHead || head != f.key(f.second) {
+		t.Fatalf("after the release: first=%v second=%v head=%v present=%v", hasFirst, hasSecond, head, hasHead)
+	}
+}
+
 // The admission bound is exact. The old worker has already exited and the
 // fixture sets the worker count, so the guard sees the count it is tested with.
 func TestReceiveBufferReplaceAdmissionBound(t *testing.T) {
