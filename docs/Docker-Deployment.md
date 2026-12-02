@@ -424,7 +424,7 @@ docker exec -it <container> urnet-tools idle-update --window 0
 ```
 
 > [!NOTE]
-> If `billable_rate` is not available yet (the provider predates this feature, or has not written its first sample), `idle-update` treats the node as **not idle** and keeps waiting. The container tool has no time limit and no `--timeout` option, so it waits until the rate file appears. `--window 0` skips the check and updates at once without reading the rate.
+> If `billable_rate` is not available yet (the provider predates this feature, or has not written its first sample), `idle-update` treats the node as **not idle** and keeps waiting. The container tool has no time limit and no `--timeout` option, so it waits until the rate file appears. `--window 0` still reads the rate and prints a message if it is missing, but it skips the threshold check and the quiet-period verification and updates at once.
 
 ## 📊 (Optional) Running with vnStat Bandwidth Monitor
 
