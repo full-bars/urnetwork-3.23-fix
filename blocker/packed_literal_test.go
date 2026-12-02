@@ -10,7 +10,7 @@ import (
 
 func TestEmitPackedHostDataSingleLiteral(t *testing.T) {
 	for _, keys := range [][]uint64{nil, {0x010203040506, 0x0708090a0b0c}} {
-		source := emit("standard", "pepper", keys, nil, nil, nil)
+		source := emit("standard", 1764300000, "pepper", keys, nil, nil, nil)
 		file, err := parser.ParseFile(token.NewFileSet(), "generated.go", source, 0)
 		if err != nil {
 			t.Fatal(err)

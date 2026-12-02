@@ -49,6 +49,12 @@ const blockerHostRecordLen = 6
 const blockerHostTailLen = blockerHostRecordLen - 1
 const blockerHostBucketBytes = 257 * 4
 
+// The version of the embedded data set: its generation time, unix seconds.
+// The generated ip_blocker_block.go sets it from its init. A data file generated
+// before versions existed leaves it 0. Nothing reads it yet, the variable keeps
+// the fork compatible with the tables upstream now generates.
+var blockerEmbeddedVersion int64
+
 // dataBlocker is the default `Blocker` over packed, read-only data tables
 // (the generated community data sets in ip_blocker_block.go). the hostname
 // table is searched with peppered hashes assembled in a stack buffer, and the

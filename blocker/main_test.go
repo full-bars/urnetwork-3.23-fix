@@ -321,8 +321,8 @@ func TestEmitDeterministicAndOpaque(t *testing.T) {
 	ranges6 := []ip6range{{netip.MustParseAddr("2001:db8::"), netip.MustParseAddr("2001:db8::ff")}}
 	results := []parsed{{f: feeds[0]}, {f: feeds[1]}}
 
-	out1 := emit("standard", pepper, keys, ranges, ranges6, results)
-	out2 := emit("standard", pepper, keys, ranges, ranges6, results)
+	out1 := emit("standard", 1764300000, pepper, keys, ranges, ranges6, results)
+	out2 := emit("standard", 1764300000, pepper, keys, ranges, ranges6, results)
 	if string(out1) != string(out2) {
 		t.Fatalf("emit is not deterministic")
 	}
@@ -370,12 +370,12 @@ func TestEmitInputProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	unavailable := feed{name: "a-unavailable", url: "https://feeds.example/a", credit: "unavailable credit"}
-	out1 := string(emit("standard", pepper, nil, nil, nil, []parsed{
+	out1 := string(emit("standard", 1764300000, pepper, nil, nil, nil, []parsed{
 		success,
 		skipped,
 		{f: unavailable, err: fmt.Errorf("volatile failure one")},
 	}))
-	out2 := string(emit("standard", pepper, nil, nil, nil, []parsed{
+	out2 := string(emit("standard", 1764300000, pepper, nil, nil, nil, []parsed{
 		success,
 		skipped,
 		{f: unavailable, err: fmt.Errorf("different volatile failure")},
@@ -457,7 +457,7 @@ func TestGeneratedHeaderMatchesHostRecordWidth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	emitted := string(emit("standard", pepper, []uint64{0x010203040506}, nil, nil, []parsed{{f: feeds[0], disposition: feedDispositionAcceptedBlock}}))
+	emitted := string(emit("standard", 1764300000, pepper, []uint64{0x010203040506}, nil, nil, []parsed{{f: feeds[0], disposition: feedDispositionAcceptedBlock}}))
 	generatedBytes, err := os.ReadFile(filepath.Join("..", "ip_blocker_block.go"))
 	if err != nil {
 		t.Fatal(err)
@@ -494,4 +494,27 @@ func TestResolverExclusions(t *testing.T) {
 		}
 	}
 	_ = names
+}
+
+// The generated file carries its generation time as blockerGeneratedVersion and
+// assigns it to the decoder's blockerEmbeddedVersion from init, so the decoder
+// still compiles against a data file from before versions.
+func TestEmitStampsTheDataSetVersion(t *testing.T) {
+	pepper, err := makePepper("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(emit("standard", 1764300000, pepper, nil, nil, nil, nil))
+	for _, want := range []string{
+		"const blockerGeneratedVersion = 1764300000\n",
+		"func init() {\n\tblockerEmbeddedVersion = blockerGeneratedVersion\n}\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("emitted source is missing %q", want)
+		}
+	}
+	other := string(emit("standard", 1764300001, pepper, nil, nil, nil, nil))
+	if out == other {
+		t.Fatal("the version does not reach the emitted source")
+	}
 }

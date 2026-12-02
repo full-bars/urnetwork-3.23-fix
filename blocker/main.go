@@ -20,6 +20,10 @@
 // collision. it is not secrecy: hashes keep the plain text list out of the
 // source and binary, but membership is testable by anyone holding the binary.
 //
+// Each data set carries a version, its generation time in unix seconds. It is
+// the blockerGeneratedVersion constant of the generated file. For the same
+// inputs, pepper and version the output is byte for byte the same.
+//
 // Feed selection per sdk/BLOCKER.md: only permissive, clean-provenance,
 // actively maintained lists (Unlicense/MIT; no GPL, no CC BY-NC/SA, no
 // contaminated aggregates). licenses verified 2026-07-11.
@@ -195,6 +199,7 @@ func main() {
 	tier := flag.String("tier", "standard", "feed tier: standard | conservative")
 	allowStale := flag.Bool("allow-stale", false, "generate even if some feeds fail or fall below min-count (skips them)")
 	pepperHex := flag.String("pepper-hex", "", "fixed pepper as 64 hex chars (testing/reproduction only; default: fresh random)")
+	versionUnix := flag.Int64("version-unix", 0, "fixed data set version, unix seconds (testing/reproduction only; default: the generation time)")
 	maxHosts := flag.Int("max-hosts", 1_500_000, "fail if more unique host entries than this (poison guard)")
 	minHosts := flag.Int("min-hosts", 0, "fail if fewer unique host entries than this (0 = auto by tier)")
 	maxCoverage := flag.Uint64("max-coverage", 1_000_000, "fail if total blocked ipv4 address count exceeds this (poison guard)")
@@ -372,7 +377,15 @@ func main() {
 			embedded, float64(embedded)/(1<<20), *maxBytes, float64(*maxBytes)/(1<<20)))
 	}
 
-	src := emit(*tier, pepper, keys, final, final6, results)
+	version := *versionUnix
+	if version == 0 {
+		version = time.Now().Unix()
+	}
+	if version < 0 {
+		fatal(fmt.Errorf("-version-unix must be a generation time, got %d", version))
+	}
+
+	src := emit(*tier, version, pepper, keys, final, final6, results)
 	formatted, ferr := format.Source(src)
 	if ferr != nil {
 		fmt.Fprintf(os.Stderr, "warning: gofmt failed (%v); writing unformatted output\n", ferr)
@@ -381,8 +394,8 @@ func main() {
 	if err := os.WriteFile(outPath, formatted, 0o644); err != nil {
 		fatal(err)
 	}
-	fmt.Fprintf(os.Stderr, "wrote %s (%d host records, %d v4 ranges, %d v6 ranges, %d bytes)\n",
-		outPath, len(keys), len(final), len(final6), len(formatted))
+	fmt.Fprintf(os.Stderr, "wrote %s (version %d, %d host records, %d v4 ranges, %d v6 ranges, %d bytes)\n",
+		outPath, version, len(keys), len(final), len(final6), len(formatted))
 }
 
 func makePepper(pepperHex string) (string, error) {
@@ -955,7 +968,7 @@ func subtractAll6(block, reserved []ip6range) []ip6range {
 	return res
 }
 
-func emit(tier string, pepper string, keys []uint64, ranges []iprange, ranges6 []ip6range, results []parsed) []byte {
+func emit(tier string, version int64, pepper string, keys []uint64, ranges []iprange, ranges6 []ip6range, results []parsed) []byte {
 	var b strings.Builder
 	c := func(s string) {
 		for _, ln := range strings.Split(s, "\n") {
@@ -989,6 +1002,8 @@ func emit(tier string, pepper string, keys []uint64, ranges []iprange, ranges6 [
 	c("use the same packed range format as the security tables; searches are")
 	c("shared (ip_util.go). Being constants, the tables live in the binary's")
 	c("read-only data: package initialization performs zero heap allocation.")
+	c("blockerGeneratedVersion is the generation time of this data set, unix")
+	c("seconds. The decoder keeps it in blockerEmbeddedVersion (ip_blocker.go).")
 	c("")
 	c("Source feeds & attribution (composition per sdk/BLOCKER.md):")
 	for _, result := range results {
@@ -1019,6 +1034,11 @@ func emit(tier string, pepper string, keys []uint64, ranges []iprange, ranges6 [
 		}
 		b.WriteString("\"\n\n")
 	}
+
+	// the version reaches ip_blocker.go through init rather than a constant it
+	// names, so connect also compiles against a data file from before versions
+	fmt.Fprintf(&b, "const blockerGeneratedVersion = %d\n\n", version)
+	b.WriteString("func init() {\n\tblockerEmbeddedVersion = blockerGeneratedVersion\n}\n\n")
 
 	writeStringConst("blockerPepper", []byte(pepper))
 
