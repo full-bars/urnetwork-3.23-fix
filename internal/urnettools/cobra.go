@@ -30,13 +30,13 @@ Core Commands:
   restart [-y|-f]         Restart the provider (-y or -f skips confirmation)
   update                  Upgrade to the latest version
   idle-update             Wait for a traffic lull, then update in place
-  hotswap                 Swap the provider process with no service gap
+  hotswap                 Swap provider process with no gap (proxies rebuild ~30s)
   self-update             Update this tool binary
   status                  Show provider service status and live metrics
   top [--interval D]      Open a live full-screen provider view (also: urtop)
   diag                    Capture heap, goroutine, and CPU profiles
   logs [target] [N]       Show recent logs and follow (default 250 lines)
-  dashboard               Print provider state, settings, and proxy sources
+  dashboard               Print provider state, settings, proxy sources, and warnings
   history [limit]         Show the provider command audit trail
   autopilot log [limit]   Show recorded capacity decisions (OOM cap and trim)
   enforcement [history N] Show governor enforcement counts or recent events
@@ -55,13 +55,13 @@ Performance & Tuning:
   config [--json]         Show all provider settings with source and age
   profile [<name>]        Show or set the memory and GC tuning profile
   metrics [on|off|listen] Manage the Prometheus /metrics endpoint
-  extender [status|events|about|on|off|setup]  Manage the extender role
+  extender [status|events|about|on|off|setup]  Manage the extender role (helps censored clients)
   smart-dialer [on|off]   Prefer faster transports when DPI bypass is unneeded
 
 Session & Identity:
   session save <file>     Export identity and proxy state (encrypted)
   session load <file>     Import identity and proxy state, then restart
-  auth [<code>]           Authenticate against the URnetwork API
+  auth [<code>]           Authenticate against the URnetwork API (omit for interactive paste)
   sn-status [--json]      Show Subnet 25 rank, coldkey, and miner status
   choose-network          Set API and connect endpoints
   default                 Save, show, or clear a default provider target
@@ -72,27 +72,27 @@ Proxy Management:
   proxy paste             Paste raw proxies from stdin, file, or URL
   proxy clear             Remove all configured proxies
   proxy remove            Remove proxies by address, match, or all
-  proxy add-source <url>  Add a URL proxy source
+  proxy add-source <url>  Add a URL proxy source (fetched and cached)
   proxy remove-source <url>  Remove a URL proxy source
   proxy refresh [--force] Re-read sources and hot-reload proxies
   proxy trim <N>          Hold running proxies at N, shedding worst first
   proxy health            Show dead or degraded proxies and live events
   proxy traffic           Show live bandwidth and client session load
-  proxy ids               Show client IDs for each proxy
+  proxy ids               Show client IDs for each proxy (from JWT store)
   proxy scan              Refresh UDP and IPv6 capability for online proxies
   proxy audit [action]    Manage the automated proxy quality audit
   summary                 Show proxy summary (sources, health, counts)
-  proxy remove-dead       Prune dead or degraded proxies interactively
+  proxy remove-dead       Prune dead, degraded, or failing proxies interactively
   self-heal [on|off]      Toggle proxy load gate and dead-proxy cleanup
   show-ip [on|off|status] Show public IP on dashboard label (alias: ip-detect)
   direct [on|off]         Toggle providing on the host direct IP
-  usage [graph[s] <view>] Show traffic accounting and time-series graphs
+  usage [graph[s] <view>] Show billable vs control traffic and time-series graphs
 
 Wallet Consent:
   wallet status           Show the network wallet consent (read-only)
-  wallet challenge <ck>   Fetch the consent statement to sign
-  wallet set <ck>         Submit a signed consent (--coldkey_seed_file: workstation only)
-  wallet sign <ck>        Sign consent in a browser wallet extension
+  wallet challenge <ck>   Fetch the consent statement to sign (signs nothing)
+  wallet set <ck>         Submit a signed consent (--coldkey_seed_file: own workstation only)
+  wallet sign <ck>        Sign in the browser (Talisman). Seed never leaves the extension
 
 Maintenance:
   reinstall                     Reinstall the provider binary and unit
@@ -114,7 +114,7 @@ Targeting (used when multiple providers exist and no saved default or sole curre
   --pid <id>                provider process ID
 
 Batch / safety flags:
-  -f, --force                 skip confirmation prompts (also -y, --yes)
+  -f, --force                 skip confirmation prompts only, never picks providers (also -y, --yes)
   -n, --dry-run               print the plan and change nothing
   --no-logo                   hide the URnetwork logo (also URNET_NO_LOGO=1)
   -h, --help                  show help and exit
@@ -319,7 +319,7 @@ func newDiagCmd() *cobra.Command {
 	return withHelp(newCobraCmd("diag", "capture memory and CPU profiles from a provider", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDiag(args)
 	}),
-		"Capture a diagnostic bundle from the running provider: a heap profile, all\ngoroutine stacks, a 30-second CPU profile, and a summary.txt file. Use this\nwhen memory or CPU usage climbs and you want to inspect the live process\nwithout restarting it. The provider keeps serving traffic throughout.\n\nThis command takes no flags or arguments and opens no network port. Run it as\nthe provider user or with sudo. It writes files with owner-only permissions\nunder <state dir>/diag/<UTC timestamp>/ and keeps the five newest bundles.\nIt requires at least 512 MiB of free space and runs one capture at a time.\nDo not post bundles publicly because they can contain session tokens.",
+		"Capture a diagnostic bundle from the running provider: a heap profile, all\ngoroutine stacks, a 30-second CPU profile, and a plain-language summary.txt\nwith memory, goroutine, and garbage-collector numbers. Use this when memory or\nCPU usage climbs and you want to inspect the live process without restarting\nit. The provider keeps serving traffic throughout.\n\nThis command takes no flags or arguments and opens no network port. The request\ngoes over the owner-only control socket, so run it as the provider user or with\nsudo. It writes files with owner-only permissions under\n<state dir>/diag/<UTC timestamp>/ and keeps the five newest bundles. It refuses\nto start if the filesystem holding <state dir>/diag has less than 512 MiB free,\nand only one capture runs at a time. Do not post bundles publicly because they\ncan contain session tokens.",
 		"  urnet-tools diag")
 }
 
@@ -392,8 +392,8 @@ timeout expires, the command logs a notice and runs the update.
 
 Flags:
   --threshold <bytes/s>  Max billable rate for idle (default 5120 = 5 KiB/s)
-  --window <duration>    Quiet duration required (default 5m, 0 = immediate)
-  --timeout <duration>   Max wait before updating (default 30m, 0 = infinite)
+  --window <duration>    Quiet duration required (default 5m, e.g. 300, 5m, 10m, 0 = immediate)
+  --timeout <duration>   Max wait before updating (default 30m, e.g. 1800, 30m, 1h, 0 = infinite)
   --tag <version>        Pin a specific release tag (e.g. v3.23.0-fix.30.9)
   -f, --force            Skip confirmation prompts
   -n, --dry-run          Print the wait plan and target release only`
@@ -474,7 +474,7 @@ func newSessionCmd() *cobra.Command {
 		Use:                "session",
 		Short:              "export or import encrypted identity and proxy state",
 		Long:               "Export or import a provider's identity and proxy state as a passphrase-encrypted\nbundle. 'session save' prompts twice for a passphrase with echo off and writes\nthe file with owner-only permissions. 'session load' backs up the current\nidentity, rejects a bundle from a different account unless you pass\n--allow-different-account, and stages the new identity for restart.",
-		Example:            "  urnet-tools session save ~/urnet-session.enc\n  urnet-tools session save C:\\Users\\<you>\\urnet-session.enc\n  urnet-tools session load ~/urnet-session.enc --unit urnetwork-native.service --force",
+		Example:            "  urnet-tools session save ~/urnet-session.enc\n  urnet-tools session save C:\\Users\\<you>\\urnet-session.enc   # Windows (\\ or / separators)\n  urnet-tools session load ~/urnet-session.enc --unit urnetwork-native.service --force",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmdSession(args)
@@ -538,7 +538,7 @@ func newOptimizeCmd() *cobra.Command {
 			return cmdOptimize(rest, force, dryRun)
 		})
 	}),
-		"Apply OS and kernel network limits to this host: socket buffers, file\ndescriptor limits, ephemeral port range, and TIME_WAIT timeout on Linux, or\nnetsh and registry settings on Windows. This applies host-wide, so target flags\ndo not apply. Type \"yes\" to confirm, or pass -f/--force (or -y/--yes). Run it\nas a normal user and it re-executes under sudo on Linux.",
+		"Apply OS and kernel network limits to this host: socket buffers, file\ndescriptor limits, ephemeral port range, and TIME_WAIT timeout on Linux, or\nnetsh and registry settings on Windows. This applies host-wide, so target flags\ndo not apply. Type \"yes\" to confirm, or pass -f/--force (or -y/--yes). On\nLinux, run it as a normal user and it re-executes under sudo to apply both the\nlive settings and the reboot-persisted file.",
 		"  urnet-tools optimize\n  urnet-tools optimize --force")
 }
 
@@ -1155,7 +1155,7 @@ func newProfileCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "profile [auto|turbo-v4|turbo-v8|eco|lowmem|list]",
 		Short:              "show or set the memory and GC tuning profile",
-		Long:               "Show or set the provider's memory and GC tuning profile. Available profiles:\nauto, turbo-v4, turbo-v8, eco, and lowmem. Run with no argument to show the\ncurrent profile, or pass 'list' to list all profiles with descriptions.\nChanges take effect on the next restart. The turbo, eco, and lowmode commands\nset the same profile and restart the unit for you. Alias: profiles.",
+		Long:               "Show or set the provider's memory and GC tuning profile. Available profiles:\nauto (sizes the box), turbo-v4 and turbo-v8 (higher throughput on high-RAM\nhosts), eco (GC-tuned for low RAM), and lowmem (minimal buffers for max RAM\nsavings). Run with no argument to show the current profile, or pass 'list' to\nlist all profiles with descriptions. Changes take effect on the next restart.\nThe turbo, eco, and lowmode commands set the same profile and restart the unit\nfor you. Alias: profiles.",
 		Example:            "  urnet-tools profile\n  urnet-tools profile auto\n  urnet-tools profile lowmem --unit urnetwork-native.service",
 		Aliases:            []string{"profiles"},
 		DisableFlagParsing: true,
