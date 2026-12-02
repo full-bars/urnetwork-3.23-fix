@@ -1259,6 +1259,16 @@ func (self *Client) forward(path TransferPath, transferFrameBytes []byte) int {
 // goroutine (or the loopback goroutine) — never on the caller's goroutine.
 // The returned function removes the callback and is safe to call more than
 // once.
+//
+// A callback holds up its own sequence until it returns, and a newer sequence
+// of the same peer waits for that sequence to exit. A callback can call Close,
+// Cancel, Flush and ReceiveQueueSizeAndMessageTypes of this client, because the
+// wait does not hold the receive buffer lock. A callback that never returns
+// keeps its sequence, and the sequence that replaces it, from making progress.
+//
+// While a replacement waits, the receive loop that called the buffer does not
+// read its next frame. That frame can belong to another peer, so a slow callback
+// also delays the other peers of this client until it returns.
 func (self *Client) AddReceiveCallback(receiveCallback ReceiveFunction) func() {
 	callbackId := self.receiveCallbacks.Add(receiveCallback)
 	return func() {
@@ -5260,6 +5270,10 @@ type ReceiveBuffer struct {
 	liveOrdinaryWorkers    int
 	receiveSequences       map[receiveSequenceId]*ReceiveSequence
 	headReceiveSequenceIds map[receiveSequenceHeadKey]receiveSequenceId
+	// Close, Cancel and Flush count here under the mutex. A replacement that
+	// waits without the mutex compares the count afterwards and drops its pack
+	// when it changed, because those calls could not see the pending replacement.
+	cancelEpoch uint64
 }
 
 func NewReceiveBuffer(ctx context.Context,
@@ -5317,121 +5331,157 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 			}
 		}()
 
-		receiveSequence, ok := self.receiveSequences[receiveSequenceId]
 		// A peer that replaces its own sequence keeps its slot. The replaced worker
 		// still counts until it exits, so a replacement is not refused by the cap
 		// alone. Replacements are refused once retiring workers double the limit.
-		replacing := ok
-		if ok {
-			if skip == nil || skip != receiveSequence {
-				return receiveSequence
-			} else {
-				receiveSequence.Cancel()
-				// delete(self.receiveSequences, receiveSequenceId)
-				// delete(self.headSequenceIds, headKey)
-			}
-			if headReceiveSequenceId := self.headReceiveSequenceIds[headKey]; headReceiveSequenceId != receiveSequenceId {
-				// The head index disagrees with the live sequence; drop the pack.
-				mismatch = true
-				MessagePoolReturn(receivePack.TransferFrameBytes)
-				return nil
-			}
-		} else if headReceiveSequenceId, ok := self.headReceiveSequenceIds[headKey]; ok {
-			if receivePack.SequenceId.LessThan(headReceiveSequenceId.SequenceId) {
-				// drop older sequences for source
-				// this case happens when a client closes a sequence, then opens a new one,
-				// before messages from the first are received
-				if v := self.log.V(2); v.Enabled() {
-					v.Infof("[r]drop older sequence %s < %s\n", receivePack.SequenceId, headReceiveSequenceId.SequenceId)
-				}
-				MessagePoolReturn(receivePack.TransferFrameBytes)
-				return nil
-			} else {
-				// newer sequence for source
-				if headReceiveSequenceId.SequenceId == receivePack.SequenceId {
-					// The id has no live sequence (looked up above), so an index naming
-					// it is stale. Heal it and open the sequence, instead of panicking
-					// the receive loop.
-					delete(self.headReceiveSequenceIds, headKey)
+		// The flag stays set when the lock is released to wait for the old sequence
+		// below, so another peer that takes the freed slot does not cost this peer
+		// its own.
+		replacing := false
+		for {
+			receiveSequence, ok := self.receiveSequences[receiveSequenceId]
+			if ok {
+				replacing = true
+				if skip == nil || skip != receiveSequence {
+					return receiveSequence
 				} else {
-					if v := self.log.V(2); v.Enabled() {
-						v.Infof("[r]upgrade older sequence %s < %s\n", headReceiveSequenceId.SequenceId, receivePack.SequenceId)
+					receiveSequence.Cancel()
+					// delete(self.receiveSequences, receiveSequenceId)
+					// delete(self.headSequenceIds, headKey)
+					if receiveSequence.replacementPending {
+						// A newer generation waits for this sequence to exit. This is a
+						// late pack of the replaced generation. Opening a second worker
+						// for it would let the newer generation start before the original
+						// callback returns. The sender resends, and the resend is dropped
+						// as older once the newer generation is installed.
+						MessagePoolReturn(receivePack.TransferFrameBytes)
+						return nil
 					}
-					headReceiveSequence := self.receiveSequences[headReceiveSequenceId]
-					if headReceiveSequence != nil {
-						headReceiveSequence.Cancel()
-						// wait for exit to ensure receives are correctly ordered across sequence versions
-						headReceiveSequence.WaitForExit()
-						delete(self.receiveSequences, headReceiveSequenceId)
-						replacing = true
+				}
+				if headReceiveSequenceId := self.headReceiveSequenceIds[headKey]; headReceiveSequenceId != receiveSequenceId {
+					// The head index disagrees with the live sequence; drop the pack.
+					mismatch = true
+					MessagePoolReturn(receivePack.TransferFrameBytes)
+					return nil
+				}
+			} else if headReceiveSequenceId, ok := self.headReceiveSequenceIds[headKey]; ok {
+				if receivePack.SequenceId.LessThan(headReceiveSequenceId.SequenceId) {
+					// drop older sequences for source
+					// this case happens when a client closes a sequence, then opens a new one,
+					// before messages from the first are received
+					if v := self.log.V(2); v.Enabled() {
+						v.Infof("[r]drop older sequence %s < %s\n", receivePack.SequenceId, headReceiveSequenceId.SequenceId)
+					}
+					MessagePoolReturn(receivePack.TransferFrameBytes)
+					return nil
+				} else {
+					// newer sequence for source
+					if headReceiveSequenceId.SequenceId == receivePack.SequenceId {
+						// The id has no live sequence (looked up above), so an index naming
+						// it is stale. Heal it and open the sequence, instead of panicking
+						// the receive loop.
+						delete(self.headReceiveSequenceIds, headKey)
 					} else {
+						if v := self.log.V(2); v.Enabled() {
+							v.Infof("[r]upgrade older sequence %s < %s\n", headReceiveSequenceId.SequenceId, receivePack.SequenceId)
+						}
+						headReceiveSequence := self.receiveSequences[headReceiveSequenceId]
+						if headReceiveSequence != nil {
+							headReceiveSequence.Cancel()
+							replacing = true
+							// wait for exit to ensure receives are correctly ordered across sequence versions
+							if !headReceiveSequence.exited() {
+								// The old run loop calls receive callbacks, and a callback can call
+								// a method of this buffer that takes the mutex (Close, Cancel,
+								// Flush or ReceiveQueueSizeAndMessageTypes). Wait without the
+								// mutex, then decide again from the current state, because the
+								// sequences can change while it is released.
+								cancelEpoch := self.cancelEpoch
+								headReceiveSequence.replacementPending = true
+								self.mutex.Unlock()
+								headReceiveSequence.WaitForExit()
+								self.mutex.Lock()
+								headReceiveSequence.replacementPending = false
+								if self.cancelEpoch != cancelEpoch {
+									// A Close, Cancel or Flush ran while the mutex was free. It cancelled the
+									// sequences it could see, so do not open the replacement. The sender keeps
+									// the pack until it is acked.
+									self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
+									MessagePoolReturn(receivePack.TransferFrameBytes)
+									return nil
+								}
+								continue
+							}
+							delete(self.receiveSequences, headReceiveSequenceId)
+						} else {
+							delete(self.headReceiveSequenceIds, headKey)
+						}
+					}
+				}
+			}
+
+			limit := defaultPeerSlotLimit()
+			if self.receiveBufferSettings != nil && self.receiveBufferSettings.MaxPeerSequenceCount > 0 {
+				limit = self.receiveBufferSettings.MaxPeerSequenceCount
+			}
+			if !headKey.Source.IsControlSource() &&
+				(self.liveOrdinaryWorkers >= 2*limit || (!replacing && self.liveOrdinaryWorkers >= limit)) {
+				self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
+				MessagePoolReturn(receivePack.TransferFrameBytes)
+				return nil
+			}
+
+			if v := self.log.V(2); v.Enabled() {
+				v.Infof("[r]new sequence %s\n", receivePack.SequenceId)
+			}
+
+			receiveSequence = NewReceiveSequence(
+				self.ctx,
+				self.client,
+				receivePack.Source,
+				receivePack.SequenceId,
+				receivePack.EncryptionRole,
+				receivePack.EncryptionCompanion,
+				self.receiveBufferSettings,
+			)
+			if receiveSequence.session == nil && receiveSequence.ctx.Err() != nil {
+				receiveSequence.receiveQueue.Clear()
+				// A replaced head sequence is already gone, so do not leave the head
+				// index naming it.
+				if headId, ok := self.headReceiveSequenceIds[headKey]; ok {
+					if _, live := self.receiveSequences[headId]; !live {
 						delete(self.headReceiveSequenceIds, headKey)
 					}
 				}
+				self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
+				MessagePoolReturn(receivePack.TransferFrameBytes)
+				return nil
 			}
-		}
-
-		limit := defaultPeerSlotLimit()
-		if self.receiveBufferSettings != nil && self.receiveBufferSettings.MaxPeerSequenceCount > 0 {
-			limit = self.receiveBufferSettings.MaxPeerSequenceCount
-		}
-		if !headKey.Source.IsControlSource() &&
-			(self.liveOrdinaryWorkers >= 2*limit || (!replacing && self.liveOrdinaryWorkers >= limit)) {
-			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
-			MessagePoolReturn(receivePack.TransferFrameBytes)
-			return nil
-		}
-
-		if v := self.log.V(2); v.Enabled() {
-			v.Infof("[r]new sequence %s\n", receivePack.SequenceId)
-		}
-
-		receiveSequence = NewReceiveSequence(
-			self.ctx,
-			self.client,
-			receivePack.Source,
-			receivePack.SequenceId,
-			receivePack.EncryptionRole,
-			receivePack.EncryptionCompanion,
-			self.receiveBufferSettings,
-		)
-		if receiveSequence.session == nil && receiveSequence.ctx.Err() != nil {
-			receiveSequence.receiveQueue.Clear()
-			// A replaced head sequence is already gone, so do not leave the head
-			// index naming it.
-			if headId, ok := self.headReceiveSequenceIds[headKey]; ok {
-				if _, live := self.receiveSequences[headId]; !live {
-					delete(self.headReceiveSequenceIds, headKey)
-				}
+			self.receiveSequences[receiveSequenceId] = receiveSequence
+			self.headReceiveSequenceIds[headKey] = receiveSequenceId
+			ordinary := !headKey.Source.IsControlSource()
+			if ordinary {
+				self.liveOrdinaryWorkers++
 			}
-			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
-			MessagePoolReturn(receivePack.TransferFrameBytes)
-			return nil
+			go HandleError(func() {
+				defer func() {
+					self.mutex.Lock()
+					defer self.mutex.Unlock()
+					receiveSequence.Close()
+					if ordinary {
+						self.liveOrdinaryWorkers--
+					}
+					// clean up
+					if receiveSequence == self.receiveSequences[receiveSequenceId] {
+						delete(self.receiveSequences, receiveSequenceId)
+						// `headKey`/`receiveSequenceId` are values (no pointer to receivePack)
+						delete(self.headReceiveSequenceIds, headKey)
+					}
+				}()
+				receiveSequence.Run()
+			})
+			return receiveSequence
 		}
-		self.receiveSequences[receiveSequenceId] = receiveSequence
-		self.headReceiveSequenceIds[headKey] = receiveSequenceId
-		ordinary := !headKey.Source.IsControlSource()
-		if ordinary {
-			self.liveOrdinaryWorkers++
-		}
-		go HandleError(func() {
-			defer func() {
-				self.mutex.Lock()
-				defer self.mutex.Unlock()
-				receiveSequence.Close()
-				if ordinary {
-					self.liveOrdinaryWorkers--
-				}
-				// clean up
-				if receiveSequence == self.receiveSequences[receiveSequenceId] {
-					delete(self.receiveSequences, receiveSequenceId)
-					// `headKey`/`receiveSequenceId` are values (no pointer to receivePack)
-					delete(self.headReceiveSequenceIds, headKey)
-				}
-			}()
-			receiveSequence.Run()
-		})
-		return receiveSequence
 	}
 
 	var receiveSequence *ReceiveSequence
@@ -5481,6 +5531,7 @@ func (self *ReceiveBuffer) ReceiveQueueSizeAndMessageTypes(source TransferPath, 
 func (self *ReceiveBuffer) Close() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
+	self.cancelEpoch += 1
 
 	// cancel all open sequences
 	// the control of the sequence will close it
@@ -5492,6 +5543,7 @@ func (self *ReceiveBuffer) Close() {
 func (self *ReceiveBuffer) Cancel() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
+	self.cancelEpoch += 1
 
 	// cancel all open sequences
 	for _, receiveSequence := range self.receiveSequences {
@@ -5502,6 +5554,7 @@ func (self *ReceiveBuffer) Cancel() {
 func (self *ReceiveBuffer) Flush() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
+	self.cancelEpoch += 1
 
 	// cancel all open sequences
 	for _, receiveSequence := range self.receiveSequences {
@@ -5520,6 +5573,9 @@ type ReceiveSequence struct {
 
 	source     TransferPath
 	sequenceId Id
+	// replacementPending is set while a newer generation waits for this sequence
+	// to exit without the buffer mutex. It is read and written under that mutex.
+	replacementPending bool
 	// encryptionRole is the local per-peer session role that owns this
 	// inbound stream (complement of the sender's role): server for normal
 	// peer data (the default), client for the peer's EncryptedControl
@@ -6844,6 +6900,16 @@ func (self *ReceiveSequence) Cancel() {
 func (self *ReceiveSequence) WaitForExit() {
 	select {
 	case <-self.exit:
+	}
+}
+
+// exited reports whether the run loop has fully exited, without waiting.
+func (self *ReceiveSequence) exited() bool {
+	select {
+	case <-self.exit:
+		return true
+	default:
+		return false
 	}
 }
 

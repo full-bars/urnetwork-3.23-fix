@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -188,5 +189,63 @@ func TestSplitExecArgs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDockerExecTargetsAndCommand(t *testing.T) {
+	providers := []Provider{{Unit: "urnet-one"}, {Unit: "urnet-two"}}
+	cases := []struct {
+		args    []string
+		unit    string
+		command []string
+		bad     bool
+	}{
+		{[]string{"urnet-two", "--", "ls", "--unit", "x"}, "urnet-two", []string{"ls", "--unit", "x"}, false},
+		{[]string{"missing", "--", "ls"}, "", nil, true},
+		{[]string{"--pid=999", "urnet-two", "--", "ls"}, "", nil, true},
+		{[]string{"--unit", "urnet-one", "--", "ls", "--", "-a"}, "urnet-one", []string{"ls", "--", "-a"}, false},
+		{[]string{"ls", "--unit", "x"}, "", []string{"ls", "--unit", "x"}, false},
+		{[]string{"--bad", "ls"}, "", nil, true},
+	}
+	for _, tc := range cases {
+		pre, command, err := splitExecArgs(tc.args)
+		var target Target
+		if err == nil {
+			target, err = dockerExecTarget(pre, providers)
+		}
+		if tc.bad {
+			if err == nil {
+				t.Errorf("%v: expected error", tc.args)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%v: %v", tc.args, err)
+			continue
+		}
+		if target.Unit != tc.unit || !reflect.DeepEqual(command, tc.command) {
+			t.Errorf("%v: target %q command %q", tc.args, target.Unit, command)
+		}
+		if tc.unit != "" {
+			p, err := selectTargetInteractive(providers, target)
+			if err != nil || p.Unit != tc.unit {
+				t.Errorf("selection: %v %v", p, err)
+			}
+		}
+	}
+}
+
+// proxy exclude adds a pattern, and --remove deletes it. The container's
+// provider reads --remove itself, so the target parser must leave it alone.
+func TestDockerProxyExcludeKeepsRemoveFlag(t *testing.T) {
+	target, rest, err := parseTargetFlagsLenient([]string{"1.2.3.4", "--remove", "--unit", "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Unit != "alpha" {
+		t.Fatalf("unit = %q, want alpha", target.Unit)
+	}
+	if !reflect.DeepEqual(rest, []string{"1.2.3.4", "--remove"}) {
+		t.Fatalf("rest = %q, want the pattern and --remove", rest)
 	}
 }

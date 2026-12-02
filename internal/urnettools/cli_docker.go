@@ -114,7 +114,7 @@ Proxy Management [target]:
   proxy remove-dead         prune dead/degraded proxies
   proxy trim <N>            hold running proxies at N, shed worst first (F -> A)
   proxy audit [action]      manage automated proxy audit engine (status|on|off|release)
-  proxy exclude [<pattern>] exclude proxies matching pattern
+  proxy exclude [<pattern>] list, add or (--remove) delete a URL-fetch exclude pattern
 
 Performance & Tuning [target]:
   self-heal <on|off|status> manage automatic proxy self-healing
@@ -298,20 +298,37 @@ func cmdDockerExec(args []string) error {
 	if err != nil {
 		return err
 	}
-	t, _, err := parseTargetFlags(pre)
-	if err != nil {
-		return err
-	}
 	if len(rest) == 0 {
 		return fmt.Errorf("exec requires a command, e.g. 'urnet-docker exec -- urnet-tools proxy add --proxy_file=/tmp/p.txt'")
 	}
 	providers := DiscoverDocker()
+	t, err := dockerExecTarget(pre, providers)
+	if err != nil {
+		return err
+	}
 	p, err := selectTargetInteractive(providers, t)
 	if err != nil {
 		return err
 	}
 	// p.Unit holds the container name; delegate the command verbatim.
 	return containerExecByName(p.Unit, rest...)
+}
+
+func dockerExecTarget(pre []string, providers []Provider) (Target, error) {
+	t, positional, err := parseTargetFlags(pre)
+	if err != nil {
+		return t, err
+	}
+	named := t.Unit == ""
+	t, positional = consumeDockerBareTarget(providers, t, positional)
+	if named && t.Unit != "" && t.PID > 0 {
+		// A PID selects the provider and would silently override the name.
+		return t, fmt.Errorf("a container name and --pid cannot be combined, use one of them")
+	}
+	if len(positional) != 0 {
+		return t, fmt.Errorf("unknown or unexpected container target %q", positional[0])
+	}
+	return t, nil
 }
 
 // splitExecArgs divides exec arguments into the pre-command urnet-docker
