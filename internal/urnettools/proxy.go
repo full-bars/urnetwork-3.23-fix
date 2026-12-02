@@ -251,7 +251,7 @@ Subcommands:
   remove                 remove matching proxies (addresses or --match=), or
                          remove all proxies when none are given
   refresh                re-read proxy sources (--force to force)
-  add-source <url>       add a URL proxy source
+  add-source <url>       add a URL proxy source (fetched and cached)
   remove-source <url>    remove a URL proxy source
   health                 show proxy health from state files (single target)
   traffic                show proxy traffic from state files (single target)
@@ -260,10 +260,11 @@ Subcommands:
   remove-dead            remove dead or degraded proxies (single target)
   trim [<N>]             show trim cap, or hold running proxies at N (off clears)
   audit [action]         manage automated proxy audit (status|on|off|release)
+  exclude                use --exclude as a targeting flag (no proxy subcommand exists)
 
 Examples:
   urnet-tools proxy add ~/proxies.txt
-  urnet-tools proxy add C:\Users\<you>\proxies.txt
+  urnet-tools proxy add C:\Users\<you>\proxies.txt   # Windows (\ or / separators)
   urnet-tools proxy audit status
   urnet-tools proxy audit on
   urnet-tools proxy audit release 1.2.3.4:1080

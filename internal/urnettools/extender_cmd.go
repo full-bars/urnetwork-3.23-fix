@@ -139,13 +139,17 @@ func newExtenderCmd() *cobra.Command {
 			"  status            show active ports, IPv4/IPv6 state, peers, and issues\n" +
 			"  events            read gossip flight recorder (--since, --kind, --json)\n" +
 			"  about             explain ports, firewall, IPv6, Docker, and persistence\n" +
-			"  setup             check port 443, bind rights, and firewall, then apply\n" +
+			"                    (works with the provider stopped)\n" +
+			"  setup             check port 443, bind rights, and firewall, print exact\n" +
+			"                    commands, and ask for confirmation before changing anything\n" +
 			"                    (accepts -y/--yes, --route=sysctl|capability|skip, --udp53)\n" +
 			"  on | enable       turn the extender on (applies live, persists across restarts)\n" +
 			"  off | disable     turn the extender off (applies live, persists across restarts)\n\n" +
 			"UDP 53 is optional and its firewall rule is user-managed. On Linux, --udp53\n" +
 			"with the sysctl route lets all local users bind ports 53 to 1023. FreeBSD setup\n" +
-			"is untested and prints manual steps only. Honors -n/--dry-run.",
+			"is untested and prints manual steps only. In Docker this command is unavailable:\n" +
+			"read `docker logs <container> | grep 🌉` and set URNETWORK_EXTENDER=off to\n" +
+			"disable it. Honors -n/--dry-run.",
 		Example:            "  urnet-tools extender\n  urnet-tools extender status\n  urnet-tools extender events --since 1h --kind peer,reject,state,dial\n  urnet-tools extender about\n  urnet-tools extender setup\n  urnet-tools extender setup --yes\n  urnet-tools extender disable\n  urnet-tools extender enable",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

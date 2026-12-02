@@ -193,8 +193,9 @@ func newBaselineCmd() *cobra.Command {
 		Use:   "baseline [show|mark|compare] [flags]",
 		Short: "show recorded baseline and compare upgrades",
 		Long: "Show the local behavior timeline recorded by the provider and compare\n" +
-			"performance across upgrades. Everything runs locally from\n" +
-			"~/.urnetwork/baseline.jsonl, which stores counts and totals only.\n\n" +
+			"performance across upgrades. Everything runs locally (no Prometheus or Grafana\n" +
+			"needed) from ~/.urnetwork/baseline.jsonl, which stores counts and totals only\n" +
+			"(no proxy addresses, usernames, or passwords).\n\n" +
 			"Subcommands:\n" +
 			"  show      print the newest samples as a table\n" +
 			"  mark      add a named marker to the timeline (e.g. before an upgrade)\n" +

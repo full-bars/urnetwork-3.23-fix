@@ -147,21 +147,21 @@ func newWalletCmd() *cobra.Command {
 		newWalletSubCmd(
 			"challenge <coldkey_ss58>",
 			"fetch the consent statement to sign",
-			"Fetch a fresh consent statement for a coldkey from the platform. This signs\nnothing and changes nothing. It prints the exact message to sign and its epoch\ninterval (default: next epoch through the full span). Pass --wallet-from-epoch\nand --wallet-through-epoch to set an explicit interval. A mistaken interval\ncannot be undone.",
+			"Fetch a fresh, verified consent statement for a coldkey from the platform. This\nsigns nothing and changes nothing. It prints the exact message to sign and its\nepoch interval (default: next epoch through the full span). Pass\n--wallet-from-epoch and --wallet-through-epoch to set an explicit interval. A\nmistaken interval cannot be undone.",
 			"  urnet-tools wallet challenge 5CvF...ss58\n  urnet-tools wallet challenge 5CvF...ss58 --wallet-from-epoch 51 --wallet-through-epoch 65585",
 			cmdWalletChallenge,
 		),
 		newWalletSubCmd(
 			"set <coldkey_ss58>",
 			"submit a signed consent (or legacy set)",
-			"Submit a signed network wallet consent for a coldkey. Pass the message from\n'wallet challenge' and its signature (--message and --signature), or sign with\n--coldkey_seed_file on your OWN WORKSTATION only, never a fleet node. On a\nfleet node, the seed file form prints a warning to stderr and continues without\nprompting. Without a proof, this sends the legacy unsigned request. Each later\nconsent must start at a later epoch than the previous one.",
+			"Submit a signed network wallet consent for a coldkey. Pass the message from\n'wallet challenge' and its signature (--message and --signature), or sign with\n--coldkey_seed_file on your OWN WORKSTATION only, never a fleet node. On a\nfleet node, the seed file form prints a loud warning to stderr and continues.\nIt never asks and never refuses, with or without a terminal, and the warning\ncannot be silenced. Without a proof, this sends the legacy unsigned request,\nwhich the platform may reject under its signed wallet rules. Each later consent\nmust start at a later epoch than the previous one.",
 			"  urnet-tools wallet sign 5CvF...ss58\n  urnet-tools wallet set 5CvF...ss58 --message=<text> --signature=0x<128 hex>\n  urnet-tools wallet set 5CvF...ss58 --coldkey_seed_file=~/coldkey",
 			cmdWalletSet,
 		),
 		newWalletSubCmd(
 			"sign [coldkey_ss58]",
 			"sign the consent in the browser",
-			"Serve a local page on 127.0.0.1 (15 minutes, with visible countdowns) where a\nwallet extension (Talisman, SubWallet, Polkadot{.js}, Nova, or any signRaw\nextension) signs the consent statement, then submit and verify the receipt.\nOmit the address to pick an account on the page. The seed phrase never leaves\nthe extension.",
+			"Serve one local page on 127.0.0.1 (15 minutes, with visible countdowns,\nextendable from the page) where a wallet extension (Talisman, SubWallet,\nPolkadot{.js}, Nova, or any Polkadot signRaw extension) signs the consent\nstatement, then submit and verify the platform receipt. The result is shown on\nthe page and in the terminal. Omit the address to pick an account on the page.\nThe seed phrase never leaves the extension, so it runs anywhere a browser can\nreach, including a box that also runs a provider. Requires a browser with the\nextension on this machine and no extra tools.",
 			"  urnet-tools wallet sign 5CvF...ss58\n  urnet-tools wallet sign\n  urnet-tools wallet sign 5CvF...ss58 --no-open",
 			cmdWalletSign,
 		),
@@ -227,10 +227,10 @@ func cmdWalletChallenge(args []string) error {
 
 Usage: urnet-tools wallet challenge <coldkey_ss58> [--wallet-from-epoch N --wallet-through-epoch N] [target]
 
-Fetch a fresh consent statement for the coldkey. This signs nothing and changes
-nothing. It prints the exact message and epoch interval for 'urnet-tools wallet
-sign' or any raw-message wallet. Provider flags pass through. Run 'providers'
-to see each provider's --unit, --user, and --network.
+Fetch a fresh, verified consent statement for the coldkey. This signs nothing
+and changes nothing. It prints the exact message and epoch interval for
+'urnet-tools wallet sign' or any raw-message wallet. Provider flags pass
+through. Run 'providers' to see each provider's --unit, --user, and --network.
 `)
 		return nil
 	}
@@ -257,9 +257,11 @@ Usage: urnet-tools wallet set <coldkey_ss58> [--message=<text> --signature=0x<he
 
 Submit the consent for the coldkey. Prefer 'urnet-tools wallet sign' so the
 seed phrase stays in your browser extension. Use --coldkey_seed_file on your
-own workstation only. On a fleet node, the tool prints a warning to stderr and
-continues without prompting. Without a proof, this sends the legacy unsigned
-request. Provider flags pass through.
+own workstation only, never a fleet node. On a fleet node, the tool prints a
+loud warning to stderr and continues. It never asks and never refuses, with or
+without a terminal, and the warning cannot be silenced. Without a proof, this
+sends the legacy unsigned request, which the platform may reject under its
+signed wallet rules. Provider flags pass through.
 `)
 		return nil
 	}
@@ -298,11 +300,13 @@ func cmdWalletSign(args []string) error {
 Usage: urnet-tools wallet sign [coldkey_ss58] [--wallet-from-epoch N --wallet-through-epoch N] [--port N] [--no-open] [target]
 
 Run 'provider wallet sign' to serve one local page on 127.0.0.1 (15 minutes,
-extendable from the page) where a wallet extension (Talisman, SubWallet,
-Polkadot{.js}, Nova, or any signRaw extension) signs the consent statement.
-Omit the address to choose the account on the page. The tool verifies the
-platform receipt and prints the result. The seed phrase never leaves the
-extension.
+with visible countdowns, extendable from the page) where a wallet extension
+(Talisman, SubWallet, Polkadot{.js}, Nova, or any Polkadot signRaw extension)
+signs the consent statement. Omit the address to choose the account on the page.
+The tool verifies the platform receipt and shows the result on the page and in
+the terminal. The seed phrase never leaves the extension, so this runs anywhere
+a browser can reach, including a box that also runs a provider. Requires a
+browser with the extension on this machine and no extra tools.
 `)
 		return nil
 	}

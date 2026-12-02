@@ -462,7 +462,7 @@ plan without making changes.
 
 Examples:
   urnet-tools session save ~/urnet-session.enc
-  urnet-tools session save C:\Users\<you>\urnet-session.enc
+  urnet-tools session save C:\Users\<you>\urnet-session.enc   # Windows (\ or / separators)
   urnet-tools session load ~/urnet-session.enc --unit urnetwork-native.service
 `))
 		return nil
