@@ -4,9 +4,6 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 
 3.23-fix is a fork of the UrNetwork Connect provider with a Go management tool (`urnet-tools`), proxy health and grading, a DNS-over-HTTPS resolver, auto-tuning, a live control socket and the Bittensor Subnet 25 tooling. The Go module is `github.com/urnetwork/connect` (Go 1.27.4, see `go.mod`); the name is kept from upstream so merges stay easy.
 
-
-The `top_heatmap_*.go` files render the selectable proxy heatmaps. Aurora and Blocks keep the rendered cell-to-proxy mapping for popup inspection, including grouped cells.
-
 ## Top-level directories
 
 | Directory | What is in it |
@@ -35,9 +32,7 @@ The `top_heatmap_*.go` files render the selectable proxy heatmaps. Aurora and Bl
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
 | `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
 | `releases/` | One release-notes file per tag (`v3.23.0-fix.*`). |
-| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](Blocklist-Sync). |
-
-The systemd shakedown exercises a real hotswap with RAM logs on and off. It waits for the old process to drain and checks that the successor stays active. The test unit has its start limit disabled for rapid restart checks.
+| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](Blocklist-Sync). The systemd shakedown runs a real hotswap with RAM logs on and off, waits for the old process to drain, and checks that the successor stays active. Its test unit has the start limit disabled so it can restart quickly. |
 
 ## The provider (`provider/`)
 
@@ -72,7 +67,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Start, stop, restart and uninstall | `lifecycle_*.go`, `openrc*.go`, `provider_recover*.go`, `restart_*.go`, `idle_update.go`, `uninstall_process_guard.go`, `uninstall_unix.go` | Per-OS service control and uninstall checks. |
 | Updating | `update.go`, `release.go`, `hotswap*.go`, `self_heal.go`, `tool_path_*.go` | Download a release, check its digest, swap the binary, and update the tool itself. |
 | Settings and proxies | `proxy*.go`, `config.go`, `session_cmds.go`, `control_client.go`, `pending_overrides_lock_*.go`, `ramlogs_detect.go`, `ip_detect.go` | Add and remove proxies, show every setting and where it came from, save and load a session. |
-| Status and history | `top_*.go`, `logo.go`, `transport_shares.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top` (including pages, Neon theme, logo, clipboard, keyboard mode and lingering banner), `status`, traffic accounting, and the logs and history views. |
+| Status and history | `top_*.go`, `logo.go`, `transport_shares.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top` (including pages, Neon theme, logo, clipboard, keyboard mode and lingering banner), `status`, traffic accounting, and the logs and history views. The `top_heatmap_*.go` files draw the selectable proxy heatmaps. Aurora and Blocks keep the cell-to-proxy mapping so a popup can inspect grouped cells. |
 | Diagnostics | `diag.go` in the tool, `provider/diag_bundle.go` | Capture profiles and diagnostic summaries through the provider control socket. |
 | Subnet 25 | `wallet.go`, `sn_status.go` | Wallet consent and `sn-status`. |
 

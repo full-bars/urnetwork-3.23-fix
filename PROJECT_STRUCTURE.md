@@ -4,8 +4,6 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 
 3.23-fix is a fork of the UrNetwork Connect provider with a Go management tool (`urnet-tools`), proxy health and grading, a DNS-over-HTTPS resolver, auto-tuning, a live control socket and the Bittensor Subnet 25 tooling. The Go module is `github.com/urnetwork/connect` (Go 1.27.4, see `go.mod`); the name is kept from upstream so merges stay easy.
 
-
-Heatmap renderers in `internal/urnettools/top_heatmap_*.go` maintain cell-to-proxy mappings so grouped cells in Aurora and Blocks remain inspectable.
 ## Top-level directories
 
 | Directory | What is in it |
@@ -22,19 +20,19 @@ Heatmap renderers in `internal/urnettools/top_heatmap_*.go` maintain cell-to-pro
 | `res/`, `testdata/` | Binary resources and test fixtures. |
 | `protocol/` | Protocol Buffer definitions. Generated Go code is not edited by hand. |
 | `api/` | API endpoint definitions. |
-| `blocker/`, `security/` | Generators for the built-in blocklist data. |
+| `blocker/`, `security/` | Generators for the built-in blocklist data. [Blocklist Sync](docs/Blocklist-Sync.md) explains how the tables stay current. |
 | `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim and fleet storage tools. `durablevolume` also exposes `CheckOwnerLocalPreparation`, a read-only owner-local plan preflight check used before applying fleet storage. |
 | `third_party/` | Vendored dependencies we patch (see `THIRD_PARTY_LICENSES.md`). |
 | `connectctl/`, `emoji/` | Upstream tools copied in as they are. |
 | `docker/scripts/` | Start-up and helper scripts baked into the Docker image. |
-| `scripts/` | Installers and uninstallers for Linux, FreeBSD, OpenBSD, macOS and Windows, plus test, logo generation (`generate_terminal_logo.py`) and release-check scripts. |
+| `scripts/` | Installers and uninstallers for Linux, FreeBSD, OpenBSD, macOS and Windows, plus test, logo generation (`generate_terminal_logo.py`) and release-check scripts. `scripts/pre-tag-check.sh` is the gate that runs before a tag. |
 | `.github/scripts/` | The CI, installer, release and blocklist sync helpers. |
 | `monitoring/` | The Prometheus and Grafana bundle. See [Monitoring](docs/Monitoring.md). |
 | `pelican/` | The Pelican game-server panel egg. |
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
-| `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**` or `LOG_REFERENCE.md` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
+| `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
 | `releases/` | One release-notes file per tag (`v3.23.0-fix.*`). |
-| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. |
+| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](docs/Blocklist-Sync.md). The systemd shakedown runs a real hotswap with RAM logs on and off, waits for the old process to drain, and checks that the successor stays active. Its test unit has the start limit disabled so it can restart quickly. |
 
 ## The provider (`provider/`)
 
@@ -65,11 +63,11 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Group | Files | What it does |
 | :--- | :--- | :--- |
 | Command line | `cobra*.go`, `cli*.go`, `legacy_cmds.go`, `target.go`, `default_provider.go` | The commands, their help text and how a target provider is chosen. |
-| Finding providers | `discover*.go`, `docker*.go`, `namespace_guard.go`, `state_dir_*.go` | Look for providers in systemd, OpenRC, launchd, FreeBSD rc.d, Windows tasks and containers. |
+| Finding providers | `discover*.go`, `docker*.go`, `namespace_guard.go`, `state_dir_*.go` | Look for providers in systemd, OpenRC, launchd, FreeBSD and OpenBSD rc.d, Windows tasks and containers. |
 | Start, stop, restart and uninstall | `lifecycle_*.go`, `openrc*.go`, `provider_recover*.go`, `restart_*.go`, `idle_update.go`, `uninstall_process_guard.go`, `uninstall_unix.go` | Per-OS service control and uninstall checks. |
 | Updating | `update.go`, `release.go`, `hotswap*.go`, `self_heal.go`, `tool_path_*.go` | Download a release, check its digest, swap the binary, and update the tool itself. |
 | Settings and proxies | `proxy*.go`, `config.go`, `session_cmds.go`, `control_client.go`, `pending_overrides_lock_*.go`, `ramlogs_detect.go`, `ip_detect.go` | Add and remove proxies, show every setting and where it came from, save and load a session. |
-| Status and history | `top_*.go`, `logo.go`, `transport_shares.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top` (including pages, Neon theme, logo, clipboard, keyboard mode and lingering banner), `status`, traffic accounting, and the logs and history views. |
+| Status and history | `top_*.go`, `logo.go`, `transport_shares.go`, `snapshot*.go`, `usage*.go`, `metrics_status.go`, `autopilot.go`, `baseline.go`, `enforcement.go`, `internals.go`, `log_stream.go` | `top` (including pages, Neon theme, logo, clipboard, keyboard mode and lingering banner), `status`, traffic accounting, and the logs and history views. The `top_heatmap_*.go` files draw the selectable proxy heatmaps. Aurora and Blocks keep the cell-to-proxy mapping so a popup can inspect grouped cells. |
 | Diagnostics | `diag.go` in the tool, `provider/diag_bundle.go` | Capture profiles and diagnostic summaries through the provider control socket. |
 | Subnet 25 | `wallet.go`, `sn_status.go` | Wallet consent and `sn-status`. |
 
@@ -94,7 +92,7 @@ The Go files in the repo root are one package. Names start with the topic.
 
 ## Docs, wiki and releases
 
-Everything in `docs/*.md` is copied to the [GitHub wiki](https://github.com/full-bars/urnetwork-3.23-fix/wiki) by `.github/workflows/wiki-sync.yml` when it changes on `main`. `LOG_REFERENCE.md` is also copied from the repo root as `Log-Message-Reference.md`. The README, this file, `CHANGELOG.md` and `FORK_CHANGES.md` are not copied. See also [FORK_CHANGES](FORK_CHANGES.md) for the detailed history of every change, and [LOG_REFERENCE](LOG_REFERENCE.md) for what each log line means.
+Everything in `docs/*.md` is copied to the [GitHub wiki](https://github.com/full-bars/urnetwork-3.23-fix/wiki) by `.github/workflows/wiki-sync.yml` when it changes on `main`. `LOG_REFERENCE.md` is also copied from the repo root as `Log-Message-Reference.md`. The README, `CHANGELOG.md` and `FORK_CHANGES.md` live in the repo root and are not copied. See also [FORK_CHANGES](FORK_CHANGES.md) for the detailed history of every change, and [LOG_REFERENCE](LOG_REFERENCE.md) for what each log line means.
 
 ## The hub (removed)
 
