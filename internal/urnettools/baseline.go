@@ -191,15 +191,20 @@ const (
 func newBaselineCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "baseline [show|mark|compare] [flags]",
-		Short: "Show this box's recorded baseline, and compare an upgrade against it",
-		Long: "A provider records a small local time series of how it behaved, so any " +
-			"upgrade can be judged against what the box did BEFORE it. Nothing external " +
-			"is involved: no Prometheus, no Grafana, no sampler over ssh.\n\n" +
-			"  show      the newest samples as a table\n" +
-			"  mark      annotate the timeline, for example just before an upgrade\n" +
-			"  compare   before and after the last upgrade, or between two marks\n\n" +
-			"The record lives in ~/.urnetwork/baseline.jsonl and holds counts and totals " +
-			"only: no proxy addresses, usernames or passwords.",
+		Short: "show recorded baseline and compare upgrades",
+		Long: "Show the local behavior timeline recorded by the provider and compare\n" +
+			"performance across upgrades. Everything runs locally from\n" +
+			"~/.urnetwork/baseline.jsonl, which stores counts and totals only.\n\n" +
+			"Subcommands:\n" +
+			"  show      print the newest samples as a table\n" +
+			"  mark      add a named marker to the timeline (e.g. before an upgrade)\n" +
+			"  compare   compare samples before and after the last upgrade or two marks\n\n" +
+			"Flags:\n" +
+			"  -n <N>            number of samples to show (default 20, max 200)\n" +
+			"  --from <mark>     start mark for compare\n" +
+			"  --to <mark>       end mark for compare\n" +
+			"  --skip-ramp <dur> ignore ramp period after start (default 20m)\n" +
+			"  --json            print output as JSON",
 		Example:            "  urnet-tools baseline show\n  urnet-tools baseline mark before-upgrade\n  urnet-tools baseline compare",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

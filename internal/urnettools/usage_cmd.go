@@ -16,11 +16,10 @@ import (
 func newUsageCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "usage",
-		Short: "show aggregate usage (billable vs control) across time spans",
-		Long: "Show the targeted provider's aggregate traffic usage as summary cards\n" +
-			"(billable vs control-plane split) and as day/hour/month time-series graphs.\n" +
-			"Reads the provider's persistent usage_history.jsonl, so lifetime spans survive\n" +
-			"restarts and updates.\n\n" +
+		Short: "show aggregate traffic usage across time spans",
+		Long: "Show aggregate traffic usage as summary cards (billable vs control traffic)\n" +
+			"or as day, hour, or month time-series graphs. Reads the provider's persistent\n" +
+			"usage_history.jsonl so lifetime totals survive restarts and updates.\n\n" +
 			"  urnet-tools usage            # summary cards (default)\n" +
 			"  urnet-tools usage graphs     # all three time-series\n" +
 			"  urnet-tools usage graph day  # single view: day | hour | month",

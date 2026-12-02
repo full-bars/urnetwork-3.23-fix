@@ -240,36 +240,36 @@ func cmdProxy(args []string, force, dryRun bool) error {
 	// interactive picker and blocked on EOF).
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
-			fmt.Fprint(os.Stderr, logoHelp(`urnet-tools proxy — manage a provider's proxies
+			fmt.Fprint(os.Stderr, logoHelp(`urnet-tools proxy: manage a provider's proxies
 
 Usage: urnet-tools proxy <subcommand> [target] [flags]
 
 Subcommands:
-  add <file>             add proxies from a proxy file (host:port[:user:pass])
-  paste                  paste proxies + source URLs, auto-normalize formats
-  clear                  remove ALL proxies (unconditional)
-  remove                 remove proxies: addresses or --match= given -> those
-                         only; nothing given -> ALL proxies on the target
-  refresh                re-read the proxy source (--force to force)
-  add-source <url>       add a URL proxy source (fetched + cached)
+  add <file>             add proxies from a file (host:port[:user:pass])
+  paste                  paste proxies and source URLs with format normalization
+  clear                  remove all configured proxies
+  remove                 remove matching proxies (addresses or --match=), or
+                         remove all proxies when none are given
+  refresh                re-read proxy sources (--force to force)
+  add-source <url>       add a URL proxy source
   remove-source <url>    remove a URL proxy source
-  health                 proxy health from state files (single target)
-  traffic                proxy traffic from state files (single target)
-  ids                    client_id per proxy from JWT store (single target)
-  remove-dead            remove dead/degraded proxies (single target)
-  trim [<N>]             show the trim cap, or hold running proxies at N (off clears)
-  audit [action]         inspect or toggle automated proxy audit engine (status|on|off|release)
-  exclude                targeting flag, not a subcommand (see 'urnet-tools help')
+  health                 show proxy health from state files (single target)
+  traffic                show proxy traffic from state files (single target)
+  ids                    show client_id per proxy from JWT store (single target)
+  scan                   refresh UDP and IPv6 capability for online proxies
+  remove-dead            remove dead or degraded proxies (single target)
+  trim [<N>]             show trim cap, or hold running proxies at N (off clears)
+  audit [action]         manage automated proxy audit (status|on|off|release)
 
-Examples (proxy add):
-  urnet-tools proxy add ~/proxies.txt                 # Linux / macOS
-  urnet-tools proxy add C:\Users\<you>\proxies.txt     # Windows (\ or / separators)
-  urnet-tools proxy audit status                      # Show proxy quality audit status
-  urnet-tools proxy audit on                          # Enable automated quality enforcement
-  urnet-tools proxy audit release 1.2.3.4:1080        # Unbench and release a parked proxy
+Examples:
+  urnet-tools proxy add ~/proxies.txt
+  urnet-tools proxy add C:\Users\<you>\proxies.txt
+  urnet-tools proxy audit status
+  urnet-tools proxy audit on
+  urnet-tools proxy audit release 1.2.3.4:1080
 
-Targets and batch flags work as for other commands (--unit/--user/--network,
---all/--include/--exclude). See 'urnet-tools help' for targeting.
+Target and batch flags work as for other commands (--unit, --user, --network,
+--all, --include, --exclude). Run 'urnet-tools help' for targeting rules.
 `))
 			return nil
 		}

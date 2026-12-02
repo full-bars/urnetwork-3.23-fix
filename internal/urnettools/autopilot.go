@@ -34,11 +34,12 @@ type ledgerRow struct {
 func newAutopilotCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "autopilot log [limit] [target flags]",
-		Short: "show the capacity decisions the provider made (OOM-aware cap, trim results)",
-		Long: "Show the newest capacity decisions the provider recorded: the OOM-aware start cap " +
-			"(shadow decisions are 'would' actions that were not enforced) and operator trim results, " +
-			"newest last. The default is 20 entries, at most 200. Also prints the oom-cap control value; " +
-			"set it with `urnet-tools set oom-cap on|off|shadow`.",
+		Short: "show recorded capacity decisions (OOM cap and trim)",
+		Long: "Show the newest capacity decisions recorded by the provider, newest last.\n" +
+			"Includes OOM-aware start cap decisions (shadow decisions log what would happen\n" +
+			"without enforcing) and operator trim results. Default limit is 20 (max 200).\n" +
+			"Also prints the oom-cap setting. Change it with 'urnet-tools set oom-cap\n" +
+			"on|off|shadow'.",
 		Example:            "  urnet-tools autopilot log\n  urnet-tools autopilot log 50 --unit urnetwork-native.service",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

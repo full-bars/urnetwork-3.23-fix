@@ -44,13 +44,13 @@ type enforcementDaily struct {
 func newEnforcementCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "enforcement [summary|history [N]] [target flags]",
-		Short: "show what the governors enforced on this box (counts per day, and the individual events)",
-		Long: "Show the durable record of what the governors did: releases of silent clients, " +
-			"connect budget cuts, attempt caps, memory holds and crash-loop starts. `summary` (the default) " +
-			"counts events per kind and mode for today, the last 7 and 30 UTC days, and since the log began. " +
-			"`history [N]` lists the newest N events (default 20, at most 500), newest last. " +
-			"Mode 'shadow' means the governor only noted what it would have done. " +
-			"The files live in the provider's state dir and survive restarts and reboots.",
+		Short: "show governor enforcement counts or recent events",
+		Long: "Show the durable record of governor actions: silent client releases, connect\n" +
+			"budget cuts, attempt caps, memory holds, and crash-loop starts.\n\n" +
+			"  summary       count events by kind and mode for today, 7d, 30d, and total\n" +
+			"  history [N]   list the newest N events (default 20, max 500), newest last\n\n" +
+			"Mode 'shadow' records what the governor would have done without acting. Logs\n" +
+			"live in the provider state directory and survive restarts.",
 		Example:            "  urnet-tools enforcement summary\n  urnet-tools enforcement history 50",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

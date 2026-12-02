@@ -48,16 +48,16 @@ func stripDryRunFlag(args []string) (bool, []string) {
 // the tool forcing an overwrite.
 func cmdAuth(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, logoHelp(`urnet-tools auth — authenticate a provider
+		fmt.Fprint(os.Stderr, logoHelp(`urnet-tools auth: authenticate a provider
 
 Usage: urnet-tools auth [<auth-code>] [target]
 
-Authenticates the targeted provider against the URnetwork API. With no auth
-code it hashes the provider's stored identity. Existing credentials are
-overwritten only with -f (the provider otherwise prompts to confirm).
+Authenticate the targeted provider against the URnetwork API. Omit the auth
+code to use the provider's stored identity. Pass -f to overwrite existing
+credentials without a confirmation prompt.
 
-Provider flags pass through (e.g. --api_url=...). See 'providers' to learn
-each provider's --unit/--user/--network.
+Provider flags pass through (for example --api_url=...). Run 'providers' to
+see each provider's --unit, --user, and --network.
 `))
 		return nil
 	}
@@ -86,16 +86,15 @@ each provider's --unit/--user/--network.
 // network).
 func cmdChooseNetwork(args []string) error {
 	if hasHelpFlag(args) {
-		fmt.Fprint(os.Stderr, logoHelp(`urnet-tools choose-network — set the network the provider connects to
+		fmt.Fprint(os.Stderr, logoHelp(`urnet-tools choose-network: set the network the provider connects to
 
 Usage: urnet-tools choose-network <api_url> <connect_url> [target]
        urnet-tools choose-network main|beta [target]
        urnet-tools choose-network --reset [target]
 
-Saves an API URL (http/https) and connect URL (ws/wss) as the provider's
-chosen network. A preset name (main or beta) selects the built-in network
-without typing URLs. --reset clears the saved network and reverts to the main
-network. Delegates to the provider binary and streams its output.
+Save an API URL (http/https) and connect URL (ws/wss) as the provider's chosen
+network. Pass main or beta to select a built-in network preset. Pass --reset to
+clear the saved network and revert to main. Delegates to the provider binary.
 `))
 		return nil
 	}
@@ -227,39 +226,43 @@ var setKeyFiles = map[string]string{
 
 // setKeyHelps describes each key for `set help` / usage.
 var setKeyHelps = []string{
-	"  node-name           <string>      node name reported to the fleet (default: hostname)",
-	"  fast-auth           on|off        bypass auth rate limiter",
-	"  self-heal           on|off        dead proxy auto-cleanup & load gate",
+	"  node-name           <string>      dashboard node name (default: hostname)",
+	"  fast-auth           on|off        bypass the auth rate limiter",
+	"  self-heal           on|off        enable proxy load gate and dead-proxy cleanup",
 	"  proxy-url-max       <int>         max proxies from URL feeds (default: 500)",
-	"  proxy-url-refresh   <duration>    URL proxy list refresh interval (default: 1h, min: 10s)",
-	"  cleanup-scope       none|url|all  dead proxy auto-cleanup scope (default: url)",
+	"  proxy-url-refresh   <duration>    URL proxy refresh interval (default: 1h, min: 10s)",
+	"  cleanup-scope       none|url|all  dead proxy cleanup scope (default: url)",
 	"  cleanup-interval    <duration>    dead proxy cleanup interval (default: 6h, min: 1m)",
 	"  hot-restart         on|off        preserve client JWTs across restarts",
-	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs what it would do (default), on enforces, off is the kill switch and forgets the standing cap",
-	"  smart-dialer        on|off        adapt transport choice to measured network cost (skip DPI circumvention when not needed). Needs a restart: the probe loop is created per identity at start",
+	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs (default), on enforces, off disables",
+	"  smart-dialer        on|off        prefer faster transports when DPI bypass is unneeded (needs restart)",
 	"  gomemlimit          <bytes>       Go runtime memory limit (e.g. 256MiB, 1GiB)",
-	"  gogc      <int>|off|disabled     GC target percentage (default: 100). off clears; disabled turns GC off entirely (unbounded heap)",
-	"  profile             <profile>     tuning profile (auto, eco, lowmem, turbo-v4, turbo-v8)",
-	"  ramlogs             on|off        in-memory ramlogs toggle",
-	"  metrics             on|off        enable metrics endpoint",
-	"  metrics-listen      auto|<ip:port> /metrics listen address. auto binds loopback plus every Tailscale IPv4 (0.0.0.0 in a container); an explicit address is used as-is, and off clears back to auto. Live; a change rebinds a running listener (default: auto)",
-	"  h3                  off|direct|on|auto|N|all   which identities may use H3 (QUIC), H3 over DNS and the DNS pump when H1 is blocked. direct (default): the DIRECT identity runs them as automatic fallbacks, tried in that order only while nothing better is connected, idle otherwise. N: also the N best proxies; all: every proxy; auto: a memory-sized count from none up to 64, widened a few at a time while the box is calm and shed at the first pressure tier. A proxy's QUIC goes out through that proxy's SOCKS5 UDP relay (never from this host), and a proxy that cannot relay UDP stays on H1. on: direct, plus H3 beside H1 on the direct identity (the old meaning of on). off: H1 only, and beats URNETWORK_H3. Live: a change relaunches the identities it affects, a few at a time. Clearing the key hands the decision back to URNETWORK_H3 and the startup default",
-	"  p2p-source-binding  off|count|drop  choose bound peer source handling (default: drop; multihop P2P needs count or off)",
-	"  p2p-forged-source-drop on|off       drop direct frames claiming the platform or this client (default: on)",
-	"  h3-datagram         on|off        offer QUIC DATAGRAM on that H3 connection. A server that accepts then sends its small frames as datagrams, so one lost packet stops holding up the frames behind it; everything this provider sends still goes on the stream. Live: changing it closes and re-dials H3, which does not count as a drop (default: on, as upstream)",
-	"  tls-hello           on|off        present Chrome's tls ClientHello on new connections instead of Go's, so a filter that singles out the Go runtime sees a Chrome fingerprint. Live: read on every dial, so open connections keep the handshake they made and only new ones change. A clear returns to URNETWORK_TLS_HELLO, so `set tls-hello off` is the kill switch on a box whose env says on (default: off, Go's hello)",
-	"  h3-datagram-send    on|off        let this provider SEND small frames as datagrams as well, on the same lane (needs h3-datagram; the send side is newer than the receive side, so both ends must support it). A congested or blackholing lane falls back to the reliable stream rather than stalling it (default: on, as upstream)",
-	"  baseline            on|off        record this box's behaviour into baseline.jsonl every 15 minutes, with the transport split and the lifetime counters, for `urnet-tools baseline show|compare` (default: on)",
-	"  pprof               on|off|<ip:port>  loopback diagnostics for goroutine, heap and thread profiles (default: on at 127.0.0.1:6060)",
-	"  proxy-audit         on|off        grade proxies and park the ones that prove junk. Observe mode by default (logs verdicts without acting); parking only acts when hot-restart is on (default: off)",
-	"  udp-probe           on|off        run background UDP coverage sweeps (default: on; client safety checks remain active)",
-	"  proxy-ipv6-probe    on|off        probe proxies for IPv6 capability during background sweeps (default: on)",
-	"  proxy-udp-ipv6      on|off        relay client UDP to IPv6 destinations through proxies measured to carry it (default: on; off refuses every IPv6 destination)",
-	"  proxy-dualstack     on|off        let a proxy that was measured to carry IPv6 also connect to the platform over IPv6, so the platform sees it as dual stack (default: on; emergency off switch)",
-	"  extender-discovery  off|on|feed-only  serve the directory feed and optionally join gossip (default: on with extender)",
+	"  gogc                <int>|off|disabled  GC target percent (default: 100). off clears, disabled turns GC off",
+	"  profile             <profile>     tuning profile: auto, eco, lowmem, turbo-v4, turbo-v8",
+	"  ramlogs             on|off        log to an in-memory buffer (needs restart)",
+	"  metrics             on|off        enable the Prometheus /metrics endpoint",
+	"  metrics-listen      auto|<ip:port>  /metrics listen address (default: auto, rebinds live)",
+	"  h3                  off|direct|on|auto|N|all  H3/QUIC fallback scope (default: direct, applies live)",
+	"  h1-plus             on|off        enable H1+ transport fallback (applies live)",
+	"  ip-version          dual|ipv4|ipv6|legacy  IP family preference for provider connections",
+	"  proxy-target-family v4|proxy      target IP family for proxied traffic",
+	"  p2p-source-binding  off|count|drop  bound peer source handling (default: drop)",
+	"  p2p-forged-source-drop on|off     drop direct frames claiming platform or self (default: on)",
+	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on, re-dials H3)",
+	"  h3-datagram-send    on|off        send small frames as QUIC datagrams (default: on, needs h3-datagram)",
+	"  tls-hello           on|off        present Chrome TLS ClientHello on new dials (default: off)",
+	"  baseline            on|off        record behavior to baseline.jsonl every 15m (default: on)",
+	"  pprof               on|off|<ip:port>  loopback pprof server (default: on at 127.0.0.1:6060)",
+	"  proxy-audit         on|off        grade proxies and park failing ones (default: off)",
+	"  udp-probe           on|off        run background UDP coverage sweeps (default: on)",
+	"  proxy-ipv6-probe    on|off        probe proxies for IPv6 capability during sweeps (default: on)",
+	"  proxy-udp-ipv6      on|off        relay client UDP to IPv6 destinations via capable proxies (default: on)",
+	"  proxy-dualstack     on|off        connect IPv6-capable proxies to platform over IPv6 (default: on)",
+	"  extender            on|off        enable or disable the extender role (default: on)",
+	"  extender-discovery  off|on|feed-only  serve directory feed and optionally join gossip (default: on)",
 	"  extender-udp443     on|off        QUIC carrier on UDP 443 (default: on)",
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
-	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on; bind permission required)",
+	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
 }
 
 // treatsOffAsClear reports whether `set <key> off` is turned into a generic
@@ -298,18 +301,19 @@ func treatsOffAsClear(canonicalKey string) bool {
 }
 
 func printSetHelp() {
-	fmt.Fprint(os.Stderr, logoHelp(`urnet-tools set — runtime tuning overrides
+	fmt.Fprint(os.Stderr, logoHelp(`urnet-tools set: runtime tuning overrides
 
 Usage: urnet-tools set <key> [<value>|off] [target]
 
-Runtime overrides are managed via the provider's control socket (~/.urnetwork/provider.sock).
-When the provider is running, most changes take effect immediately without a restart; profile, ramlogs and smart-dialer need a restart.
-When the provider is not running, changes are queued in pending_overrides.json and apply on next startup.
+Manage runtime overrides through the provider control socket
+(~/.urnetwork/provider.sock). Most changes apply live without a restart.
+The profile, ramlogs, and smart-dialer keys require a restart. When the
+provider is stopped, changes queue in pending_overrides.json for next start.
 
 Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
-              For carrier settings, off is saved and disables that carrier.
+              For carrier and feature toggles, off is saved as a value.
 List all:     urnet-tools set
 
 Available keys:
