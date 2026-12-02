@@ -9,6 +9,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Stored-contract MAC cutover, DNS carrier bounds, IPv6 blocklist and peer caps
+
+**Purpose**: Harden stored-contract MAC verification, DNS carrier parsing, IPv6 blocklist exclusions and per-peer resource bounds.
+
+**Files added**: `transfer_contract_hmac_test.go`, `transport_pt_codec_header_test.go`, `transport_pt_decode_bounds_test.go`, `security/provider_exclusions_test.go`, `transfer_encrypt_transport_lifetime_test.go` and `transfer_receive_sequence_cap_test.go`.
+
+**Files changed**: `transfer_contract_manager.go`, `transfer_contract_manager_test.go`, `transfer_contract_expiration_test.go`, `transfer_encrypt_contract_test.go`, `transfer_test.go`, `transport_pt.go`, `transport_pt_codec.go`, `security/main.go`, `transfer.go` and `transfer_encrypt.go`.
+
+**Behavior**:
+- **Stored-contract MAC cutover** (`transfer_contract_manager.go`): rejects the legacy key-only tag `HMAC(key, "")` once `NetworkEventTimeChangeHmac` (2026-09-01) has passed. Current-format contracts are unaffected.
+- **DNS carrier bounds** (`transport_pt.go`, `transport_pt_codec.go`): checks section counts before the parser allocates, enforces up to 2 questions and 16 answers for carrier traffic (with a 16-question parse ceiling for ordinary DNS), caps fragment sizes, requires the pump header label to decode to 18 bytes, and returns an error instead of stalling the worker. Ordinary multi-question DNS queries still reach the other-DNS handler.
+- **IPv6 reserved-range subtraction** (`security/main.go`): subtracts `100:0:0:1::/64`, `2001::/32`, `2001:2::/48`, `2001:10::/28`, `3ffe::/16`, `3fff::/20`, `5f00::/16` and `fec0::/10` from the blocklist feed so a provider never dials them.
+- **Per-peer caps** (`transfer.go`, `transfer_encrypt.go`): bounds each peer handshake inbox at 512 KiB, and defaults `MaxSessionCount` and `MaxPeerSequenceCount` to 1 slot per MiB of RAM clamped to `[4096, 32768]` from the cgroup limit (v2 then v1) or host total (4096 floor if unreadable). Control sources and live retrying peers are never refused, retiring workers count until exit, and refused peers release their queue budget. Measured cost (structures only) is about 1.8 KB per session and about 9 KB per receive sequence. `MaxSessionCount` applies when the session layer is on (refusing new peers in Opportunistic and Required mode with no plaintext fallback), while `MaxPeerSequenceCount` and the handshake bound apply in every mode.
+
+---
+
 ## Proxy capability scan
 
 **Purpose**: Let an operator refresh UDP relay and IPv6 capability across the full proxy pool in one bounded command, instead of waiting for the slow background sweep.
