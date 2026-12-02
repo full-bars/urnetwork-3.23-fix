@@ -75,6 +75,8 @@ func TestRootHelpMenuHasNoEntriesForMissingCommands(t *testing.T) {
 	// Cobra adds its builtin help command lazily, on execute. Without this
 	// the walk misses it and the menu's own "help" entry reads as stale.
 	root.InitDefaultHelpCmd()
+	// The completion command is added lazily in the same way.
+	root.InitDefaultCompletionCmd()
 	walk(root)
 
 	entry := regexp.MustCompile(`(?m)^\s{2,}([a-z][a-z0-9-]*)`)

@@ -47,7 +47,7 @@ func newEnforcementCmd() *cobra.Command {
 		Short: "show governor enforcement counts or recent events",
 		Long: "Show the durable record of governor actions: silent client releases, connect\n" +
 			"budget cuts, attempt caps, memory holds, and crash-loop starts.\n\n" +
-			"  summary       count events by kind and mode for today, 7 and 30 UTC days, and total\n" +
+			"  summary       count events by kind and mode for today, 7 and 30 UTC days, and total (default)\n" +
 			"  history [N]   list the newest N events (default 20, max 500), newest last\n\n" +
 			"Mode 'shadow' records what the governor would have done without acting. Logs\n" +
 			"live in the provider state directory and survive restarts and reboots.",

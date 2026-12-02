@@ -250,7 +250,7 @@ func newDockerAuthCmd() *cobra.Command {
 	return withHelp(newCobraCmd("auth [<code>] [target]", "authenticate provider inside a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerAuth(args)
 	}),
-		"Authenticate the provider inside the targeted container by running its\nurnet-tools auth command. Pass an auth code, or omit it to use the stored\nidentity.",
+		"Authenticate the provider inside the targeted container by running its\nurnet-tools auth command. Pass an auth code, or omit it to type it at a\nprompt.",
 		"  urnet-docker auth --unit mynetwork-provider\n  urnet-docker auth ABCD1234 mynetwork-provider")
 }
 
@@ -406,7 +406,7 @@ func newDockerSetCmd() *cobra.Command {
 	return withHelp(newCobraCmd("set", "show or change runtime tuning overrides", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSet(args)
 	}),
-		"Read or write a runtime tuning override in the container's provider state.\nDelegates to the container's urnet-tools set. Run with no key to list, one key\nto show a value, a key and value to set it, or a key and \"off\" to clear it.",
+		"Read or write a runtime tuning override in the container's provider state.\nDelegates to the container's urnet-tools set. Run with no key to list, one key\nto show a value, a key and value to set it, or a key and \"off\" to turn it off or clear it. Run 'set help' to list the keys.",
 		"  urnet-docker set proxy-url-refresh 5m --unit mynetwork-provider\n  urnet-docker set cleanup-scope off --unit mynetwork-provider")
 }
 

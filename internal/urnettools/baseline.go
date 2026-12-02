@@ -199,13 +199,17 @@ func newBaselineCmd() *cobra.Command {
 			"Subcommands:\n" +
 			"  show      print the newest samples as a table\n" +
 			"  mark      add a named marker to the timeline (e.g. before an upgrade)\n" +
-			"  compare   compare samples before and after the last upgrade or two marks\n\n" +
+			"  compare   compare the samples before and after the last upgrade, or before and\n" +
+			"            after a mark or time you give with --from\n\n" +
 			"Flags:\n" +
 			"  -n <N>            number of samples to show (default 20, max 200)\n" +
-			"  --from <mark>     start mark for compare\n" +
-			"  --to <mark>       end mark for compare\n" +
+			"  --from <mark|time> where the after side starts: a mark label or a timestamp prefix\n" +
+			"                    (default: the last upgrade)\n" +
+			"  --to <mark|time>   where the after side ends (default: the end of the record)\n" +
 			"  --skip-ramp <dur> ignore ramp period after start (default 20m)\n" +
-			"  --json            print output as JSON",
+			"  --json            print show and compare output as JSON\n\n" +
+			"Without an upgrade in the record, compare ignores --from and --to and splits the\n" +
+			"record in half.",
 		Example:            "  urnet-tools baseline show\n  urnet-tools baseline mark before-upgrade\n  urnet-tools baseline compare",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

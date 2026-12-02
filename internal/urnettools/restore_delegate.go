@@ -53,8 +53,8 @@ func cmdAuth(args []string) error {
 Usage: urnet-tools auth [<auth-code>] [target]
 
 Authenticate the targeted provider against the URnetwork API. Omit the auth
-code to hash the provider's stored identity and authenticate with it. Pass -f to overwrite existing
-credentials without a confirmation prompt.
+code to type it at a hidden prompt. Pass -f to overwrite existing credentials
+without a confirmation prompt.
 
 Provider flags pass through (for example --api_url=...). Run 'providers' to
 see each provider's --unit, --user, and --network.
@@ -248,7 +248,7 @@ var setKeyHelps = []string{
 	"  proxy-target-family v4|proxy      target IP family for proxied traffic",
 	"  p2p-source-binding  off|count|drop  bound peer source handling (default: drop). Multihop P2P requires count or off",
 	"  p2p-forged-source-drop on|off     drop direct frames claiming platform or self (default: on)",
-	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on). The server sends small frames as datagrams while provider sends stay on the stream unless h3-datagram-send is on. Live: re-dials H3, which does not count as a drop",
+	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on). A server that accepts the offer sends small frames as datagrams, while provider sends stay on the stream unless h3-datagram-send is on. Live: re-dials H3, which does not count as a drop",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
 	"  tls-hello           on|off        present Chrome TLS ClientHello instead of Go's (default: off). Live: affects only new dials while open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO. Use 'set tls-hello off' as a kill switch when the env says on",
 	"  baseline            on|off        record behavior, transport split, and lifetime counters to baseline.jsonl every 15m for 'baseline show|compare' (default: on)",

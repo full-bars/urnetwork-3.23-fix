@@ -92,7 +92,7 @@ Wallet Consent:
   wallet status           Show the network wallet consent (read-only)
   wallet challenge <ck>   Fetch the consent statement to sign (signs nothing)
   wallet set <ck>         Submit a signed consent (--coldkey_seed_file: own workstation only)
-  wallet sign <ck>        Sign in the browser (Talisman). Seed never leaves the extension
+  wallet sign [ck]        Sign in the browser (Talisman). Seed never leaves the extension
 
 Maintenance:
   reinstall                     Reinstall the provider binary and unit
@@ -104,6 +104,7 @@ Maintenance:
 Info:
   version                       Print this tool version and provider versions
   help <command>                Show help for a command
+  completion <shell>            Print a shell completion script (bash, zsh, fish, powershell)
 
 Targeting (used when multiple providers exist and no saved default or sole current-user provider resolves it):
   --unit <unit>             systemd unit, e.g. urnetwork-native.service
@@ -455,7 +456,7 @@ func newVersionCmd() *cobra.Command {
 		printToolVersionAndProviders()
 		return nil
 	}),
-		"Print the urnet-tools build version and the running version of every\ndiscovered provider. Check this output, not the exit status of 'update', to confirm an upgrade.\nPass -v to print only the tool version.",
+		"Print the urnet-tools build version and the running version of every\ndiscovered provider. Run it after 'update' to confirm which version is running.\nPass -v to print only the tool version.",
 		"  urnet-tools version")
 }
 
@@ -656,7 +657,7 @@ func newAuthCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "auth",
 		Short:              "authenticate a provider",
-		Long:               "Authenticate the targeted provider against the URnetwork API using the provider\nbinary's auth command. Pass an auth code, or omit it to use the stored\nidentity. Pass -f to overwrite existing credentials without a prompt.",
+		Long:               "Authenticate the targeted provider against the URnetwork API using the provider\nbinary's auth command. Pass an auth code, or omit it to type it at a hidden\nprompt. Pass -f to overwrite existing credentials without a prompt.",
 		Example:            "  urnet-tools auth\n  urnet-tools auth ABCD1234 --unit urnetwork-native.service",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
