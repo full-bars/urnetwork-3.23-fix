@@ -55,8 +55,9 @@ func TestVerify_HMACFormats(t *testing.T) {
 	// All three must have different lengths to confirm they're distinct checks
 	assert.NotEqual(t, legacyHmac, standardHmac)
 
-	// Legacy format must verify
-	assert.Equal(t, true, contractManager.Verify(legacyHmac, contractBytes, relationship))
+	// Legacy format must not verify: its tag ends in a key-only value that
+	// forges a tag for any contract bytes, and the cutover date has passed
+	assert.Equal(t, false, contractManager.Verify(legacyHmac, contractBytes, relationship))
 
 	// Standard format must verify
 	assert.Equal(t, true, contractManager.Verify(standardHmac, contractBytes, relationship))
@@ -64,7 +65,7 @@ func TestVerify_HMACFormats(t *testing.T) {
 	// Bogus HMAC must NOT verify
 	assert.Equal(t, false, contractManager.Verify(bogusHmac, contractBytes, relationship))
 
-	t.Log("legacy HMAC format: PASS")
+	t.Log("legacy HMAC format refusal: PASS")
 	t.Log("standard HMAC format: PASS")
 	t.Log("bogus HMAC rejection: PASS")
 }
@@ -114,7 +115,8 @@ func TestTakeContract(t *testing.T) {
 			assert.Equal(t, nil, err)
 			defer MessagePoolReturn(storedContractBytes)
 			mac := hmac.New(sha256.New, provideSecretKey)
-			storedContractHmac := mac.Sum(storedContractBytes)
+			mac.Write(storedContractBytes)
+			storedContractHmac := mac.Sum(nil)
 
 			verified := contractManager.Verify(storedContractHmac, storedContractBytes, relationship)
 			assert.Equal(t, true, verified)

@@ -180,23 +180,62 @@ func (self *ContractManagerStats) ContractOpenByteCount() ByteCount {
 	return netContractOpenByteCount
 }
 
+// Returns the HMAC tag for a stored contract in the format for the current
+// time relative to settings.NetworkEventTimeChangeHmac. Before that time the
+// tag is the legacy form, `mac.Sum(storedContractBytes)`: the contract bytes
+// followed by HMAC(key, ""), a value of the key alone. At or after it the tag
+// is the standard HMAC(key, storedContractBytes).
+//
+// Both connect and server/connect must use this helper so the cutover is
+// consistent across client and server. The legacy tag is built in a new
+// array, never in spare capacity behind the caller's bytes.
 func SignStoredContract(settings *ContractManagerSettings, provideSecretKey []byte, storedContractBytes []byte) []byte {
+	return signStoredContractAt(settings, provideSecretKey, storedContractBytes, time.Now())
+}
+
+// Choose the wire format using the signer's explicit policy time.
+func signStoredContractAt(settings *ContractManagerSettings, provideSecretKey, storedContractBytes []byte, now time.Time) []byte {
 	mac := hmac.New(sha256.New, provideSecretKey)
-	if time.Now().Before(settings.NetworkEventTimeChangeHmac) {
-		return mac.Sum(storedContractBytes)
+	if settings != nil && now.Before(settings.NetworkEventTimeChangeHmac) {
+		// legacy, preserved for peers that predate the cutover. the full
+		// slice expression makes Sum append into a new array.
+		return mac.Sum(storedContractBytes[:len(storedContractBytes):len(storedContractBytes)])
 	}
 	mac.Write(storedContractBytes)
 	return mac.Sum(nil)
 }
 
+// Validates a stored-contract HMAC tag against the provide secret key. The
+// standard form always verifies. The legacy form verifies only before
+// settings.NetworkEventTimeChangeHmac, while honest signers still emit it: its
+// only key-dependent part is HMAC(key, ""), which does not depend on the
+// contract, so one legacy tag lets its holder tag any bytes under that key.
+// Nil settings name no cutover, so the legacy form never verifies. Empty
+// contract bytes never verify, because their standard tag is that same
+// key-only value.
 func VerifyStoredContract(settings *ContractManagerSettings, provideSecretKey []byte, storedContractBytes []byte, storedContractHmac []byte) bool {
-	legacyMac := hmac.New(sha256.New, provideSecretKey)
-	if hmac.Equal(storedContractHmac, legacyMac.Sum(storedContractBytes)) {
-		return true
+	return verifyStoredContractAt(settings, provideSecretKey, storedContractBytes, storedContractHmac, time.Now())
+}
+
+// Verify the negotiated representation at a specific policy time.
+func verifyStoredContractAt(settings *ContractManagerSettings, provideSecretKey, storedContractBytes, storedContractHmac []byte, now time.Time) bool {
+	if len(storedContractBytes) == 0 {
+		return false
 	}
 	standardMac := hmac.New(sha256.New, provideSecretKey)
 	standardMac.Write(storedContractBytes)
-	return hmac.Equal(storedContractHmac, standardMac.Sum(nil))
+	if hmac.Equal(storedContractHmac, standardMac.Sum(nil)) {
+		return true
+	}
+	if settings == nil || !now.Before(settings.NetworkEventTimeChangeHmac) {
+		return false
+	}
+	legacyMac := hmac.New(sha256.New, provideSecretKey)
+	// the full slice expression keeps Sum out of the caller's spare capacity
+	return hmac.Equal(
+		storedContractHmac,
+		legacyMac.Sum(storedContractBytes[:len(storedContractBytes):len(storedContractBytes)]),
+	)
 }
 
 func DefaultContractManagerSettings() *ContractManagerSettings {
@@ -1070,18 +1109,10 @@ func (self *ContractManager) Verify(storedContractHmac []byte, storedContractByt
 		return false
 	}
 
-	// Try legacy format first (pre-July 1, 2026): mac.Sum(data) appends HMAC to data
-	mac := hmac.New(sha256.New, provideSecretKey)
-	expectedHmac := mac.Sum(storedContractBytes)
-	if hmac.Equal(storedContractHmac, expectedHmac) {
-		return true
-	}
-
-	// Try standard format (post-July 1, 2026): mac.Write(data); mac.Sum(nil) returns pure HMAC
-	mac.Reset()
-	mac.Write(storedContractBytes)
-	expectedHmac = mac.Sum(nil)
-	return hmac.Equal(storedContractHmac, expectedHmac)
+	// The standard form always verifies. The legacy form verifies only before
+	// settings.NetworkEventTimeChangeHmac, because one legacy tag lets its holder
+	// tag any bytes under this key.
+	return VerifyStoredContract(self.settings, provideSecretKey, storedContractBytes, storedContractHmac)
 }
 
 // GetProvideSecretKey returns the secret key for a provide mode; the second

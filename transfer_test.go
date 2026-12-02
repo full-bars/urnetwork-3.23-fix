@@ -431,7 +431,8 @@ func createContractResult(
 	}
 	defer MessagePoolReturn(storedContractBytes)
 	mac := hmac.New(sha256.New, provideSecretKey)
-	storedContractHmac := mac.Sum(storedContractBytes)
+	mac.Write(storedContractBytes)
+	storedContractHmac := mac.Sum(nil)
 
 	message := &protocol.CreateContractResult{
 		Contract: &protocol.Contract{

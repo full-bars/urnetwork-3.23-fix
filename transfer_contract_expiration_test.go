@@ -392,7 +392,8 @@ func TestContractExpirationReceiverRejectsExpiredRegistrationWithoutAudit(t *tes
 		}
 
 		mac := hmac.New(sha256.New, secret)
-		macSum := mac.Sum(storedBytes)
+		mac.Write(storedBytes)
+		macSum := mac.Sum(nil)
 
 		contractProto := &protocol.Contract{
 			StoredContractBytes: storedBytes,
