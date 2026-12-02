@@ -2,27 +2,29 @@
 
 ## The provider stops when I log out
 
-For a systemd user service, check lingering with `loginctl show-user USER -p Linger`. Replace `USER` with the service owner, including a dedicated user created by the installer. If it is off, enable it for that user:
-
-```sh
-sudo loginctl enable-linger USER
-```
-
-## Provider stopped after SIGPIPE
-
-If `systemctl --user status urnetwork.service` shows `code=killed, signal=PIPE` and the provider stays inactive, systemd may have treated the signal as a clean exit. Start the provider with `urnet-tools start`. Run `urnet-tools update` to reconcile the restart setting for an existing systemd unit. Check warnings for `RestartPreventExitStatus` or later overrides that reset `RestartForceExitStatus`: these can prevent recovery even after the managed drop-in is written. The reconciliation does not restart the provider.
-
-## Provider stops after you log out
-
-A provider that runs as a systemd user unit (`systemctl --user`) stops when the account logs out unless lingering is on for that user. Check it with:
+A provider that runs as a systemd user unit (`systemctl --user`) stops when the account logs out, unless lingering is on for that user. This applies to the service owner, including a dedicated user that the installer created. Check lingering with:
 
 ```bash
 loginctl show-user "$USER" -p Linger --value
 ```
 
-`no` means the provider will stop at logout. Enable it with `loginctl enable-linger "$USER"`, which needs no password for your own account on many systems, and `sudo loginctl enable-linger "$USER"` where it does.
+`no` means the provider stops at logout. Enable lingering for that user. On many systems your own account needs no password:
 
-`urnet-tools status` prints a warning row for this. `urnet-tools top` shows a banner while it is off and offers the fix: click the banner or press `L`, then Yes in the dialog. Top shows the command it will run, tries it as your user first, asks for the sudo password on the terminal when it has to, and rechecks before it reports success.
+```sh
+loginctl enable-linger "$USER"
+```
+
+Where a password is needed, run `sudo loginctl enable-linger USER`. Replace `USER` with the service owner.
+
+`urnet-tools status` prints a warning row when lingering is off. `urnet-tools top` shows a banner while it is off and offers the fix. Click the banner or press `L`, then choose Yes in the dialog. Top shows the command it will run and tries it as your user first. If that fails, it asks for the sudo password on the terminal. It rechecks before it reports success.
+
+## Provider stopped after SIGPIPE
+
+If `systemctl --user status urnetwork.service` shows `code=killed, signal=PIPE` and the provider stays inactive, systemd may have treated the signal as a clean exit.
+
+1. Start the provider with `urnet-tools start`.
+2. Run `urnet-tools update` to reconcile the restart setting for an existing systemd unit. The reconciliation does not restart the provider.
+3. Check the warnings for `RestartPreventExitStatus` or later overrides that reset `RestartForceExitStatus`. These can prevent recovery even after the managed drop-in is written.
 
 ## 🚨 Incident Quick Diagnosis Matrix
 
@@ -48,13 +50,15 @@ loginctl show-user "$USER" -p Linger --value
 | Update restarts instead of hotswapping, `low_memory` outcome | The box cannot hold two providers at once | Expected on a small box. See [HotSwap](/full-bars/urnetwork-3.23-fix/wiki/HotSwap). |
 
 > [!NOTE]
-> **Discovery dedup fix (v3.23.0-fix.31.2):** Previous versions could list duplicate providers when the same binary was registered under multiple paths or when `urnet-tools providers` scanned overlapping install locations. As of v31.2, provider discovery deduplicates entries by `(binary_path, uid)`, so `urnet-tools providers` and `urnet-tools providers --all` no longer show phantom duplicates. If you still see duplicates after upgrading, re-install the provider with `curl -fSsL https://dl.fullbars.xyz/install.sh | sh` to refresh the registration.
+> **Discovery dedup fix (v3.23.0-fix.31.2).** Earlier versions could list duplicate providers. This happened when the same binary was registered under several paths, or when `urnet-tools providers` scanned overlapping install locations. Since v31.2, provider discovery removes duplicates by `(binary_path, uid)`, so `urnet-tools providers` and `urnet-tools providers --all` no longer show phantom entries. If you still see duplicates after you upgrade, re-install the provider with `curl -fSsL https://dl.fullbars.xyz/install.sh | sh` to refresh the registration.
 
 ---
 
 ## Egress interface pin failures on Windows and macOS
 
-The egress binding code can return a dial error if an embedding application sets an egress interface index and the socket cannot be pinned. Check the selected physical interface and its availability. Windows now checks the actual socket family, so an IPv4 pin cannot hide a failed IPv6 pin. This repository has no production caller that sets the index, so this is not a normally enabled provider setting. The H3 UDP path logs a bind failure and still tries the connection; it does not fail the dial at that point.
+The egress binding code can return a dial error when an embedding application sets an egress interface index and the socket cannot be pinned. Check the selected physical interface and its availability. Windows now checks the actual socket family, so an IPv4 pin cannot hide a failed IPv6 pin.
+
+This repository has no production caller that sets the index, so this is not a normally enabled provider setting. The H3 UDP path logs a bind failure and still tries the connection. It does not fail the dial at that point.
 
 ## 1. Exit Codes
 
@@ -79,7 +83,13 @@ Every time the provider binary exits with a non-zero code, it prints a `FATAL [e
 | 20 | The proxy file specified with `--proxy_file` cannot be read. Check the path and file permissions. |
 | 21 | The proxy file is empty or contains no valid `ip:port:user:pass` lines. |
 | 78 | The JWT is expired or invalid. The startup script intercepts this code, deletes the stale JWT, and re-authenticates automatically. |
-| 75 | Planned restart requested by the swap-thrash watchdog. It is not a crash. Under systemd with `Restart=on-failure` the unit restarts the provider. In a container the start script restarts it after 5 seconds. The same code also marks a rejected network sign-in set aside for a fresh sign-in. A planned restart is marked by a one-shot `thrash_exit.<pid>` file the provider writes immediately before it exits, and `provide --all-operators` uses it to choose the operator log line, so it does not report a restart it asked for as a quarantine. Both cases make the same supervisor changes and the same automatic sign-in decision: the marker only selects the wording. See [Swap-thrash watchdog](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog). |
+| 75 | Planned restart requested by the swap-thrash watchdog. It is not a crash. The same code also marks a rejected network sign-in that was set aside for a fresh sign-in. See the notes below the table. |
+
+Notes on exit 75:
+
+- Under systemd with `Restart=on-failure`, the unit restarts the provider. In a container, the start script restarts it after 5 seconds.
+- A planned restart is marked by a one-shot `thrash_exit.<pid>` file that the provider writes immediately before it exits. `provide --all-operators` uses the file to choose the operator log line, so it does not report a restart it asked for as a quarantine.
+- Both causes make the same supervisor changes and the same automatic sign-in decision. The marker only selects the wording. See [Swap-thrash watchdog](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog).
 
 ### logs
 
@@ -120,12 +130,15 @@ If your container exits unexpectedly:
 3. **Read the log**: run `docker exec <name> logs` if RAM logs are on. If it prints `RAMLOGS are not enabled`, run `docker logs <name>` instead.
 4. **Exit 0** means a clean shutdown (SIGTERM or manual stop).
 5. **Exit 78** means the JWT expired (the script attempted automatic re-authentication). Verify `USER_AUTH`/`PASSWORD` or `URNETWORK_AUTH_CODE` are set correctly.
-6. **Exit 75** has two causes, so read the exit log before diagnosing. A planned restart is not a fault: the swap-thrash watchdog (or the liveness watchdog, when the process has made no progress) asks for it, the start scripts restart the provider after 5 seconds, and the JWT is left alone, because the set-aside token on disk decides the next sign-in. A rejected network sign-in set aside for a fresh sign-in shares the code and is not a restart: check `USER_AUTH`/`PASSWORD` or `URNETWORK_AUTH_CODE` before touching the token. A one-shot `thrash_exit.<pid>` marker beside `thrash_cap.json` marks the planned restart, and `provide --all-operators` names the cause it saw in the operator log.
+6. **Exit 75** has two causes, so read the exit log before you diagnose.
+   - A planned restart is not a fault. The swap-thrash watchdog asks for it, or the liveness watchdog does when the process has made no progress. The start scripts restart the provider after 5 seconds. The JWT is left alone, because the set-aside token on disk decides the next sign-in.
+   - A rejected network sign-in that was set aside for a fresh sign-in shares the code and is not a restart. Check `USER_AUTH`/`PASSWORD` or `URNETWORK_AUTH_CODE` before you touch the token.
+   - A one-shot `thrash_exit.<pid>` marker beside `thrash_cap.json` marks the planned restart. `provide --all-operators` names the cause it saw in the operator log.
 7. **All other non-zero codes** indicate a configuration or environment problem. The fatal message describes the specific issue.
 
 ### Fatal messages always write to both logs and stderr
 
-`shmLogFatal` (the function behind every non-zero exit) writes the `FATAL [exit <code>]` line directly to the ramlog file before calling `os.Exit`. This bypasses the normal log pipe, so the message is never lost to a goroutine scheduling race. It also writes to the original stderr so the message appears in `docker logs` regardless of the ramlog setting. You do not lose the error message no matter how you view logs.
+`shmLogFatal` is the function behind every non-zero exit. It writes the `FATAL [exit <code>]` line directly to the ramlog file before it calls `os.Exit`. This skips the normal log pipe, so a goroutine scheduling race cannot lose the message. It also writes to the original stderr, so the message appears in `docker logs` whatever the ramlog setting is.
 
 ## 3. Common OOB (Out-of-Band) Errors
 
@@ -141,7 +154,7 @@ The signaling layer is responsible for contract creation and connection handshak
 
 ### Disk Space (Log Ballooning)
 
-UrNetwork logs are notoriously "chatty." Without management, they can grow to several gigabytes in hours.
+The provider logs a lot. Without management, the logs can grow to several gigabytes in hours.
 
 - **Symptoms**: "No space left on device" errors, system instability.
 - **Fix**: Use Docker log rotation flags (`--log-opt max-size=10m --log-opt max-file=3`) or enable ramlogs (`URNETWORK_RAMLOGS=1`) to redirect output to `/dev/shm`.
@@ -170,7 +183,9 @@ curl -s 127.0.0.1:6060/debug/pprof/heap?debug=1 | head -40
 ls /proc/$(systemctl --user show urnetwork -p MainPID --value)/task | wc -l
 ```
 
-`goroutine?debug=2` prints every goroutine and costs memory and a short pause on a host with tens of thousands of goroutines, so start with `debug=1`. The listener answers on loopback only, so any local user can read it. `urnet-tools set pprof off` turns it off and `urnet-tools set pprof 127.0.0.1:7000` moves it. If the port is taken, for example by a hotswap parent that is still draining, the log says which port is in use until it is free.
+`goroutine?debug=2` prints every goroutine. On a host with tens of thousands of goroutines it costs memory and a short pause, so start with `debug=1`.
+
+The listener answers on loopback only, so any local user can read it. `urnet-tools set pprof off` turns it off, and `urnet-tools set pprof 127.0.0.1:7000` moves it. If the port is taken, for example by a hotswap parent that is still draining, the log says which port is in use until it is free.
 
 ## 5. HotSwap Declines on an Existing Node
 
@@ -178,16 +193,12 @@ ls /proc/$(systemctl --user show urnetwork -p MainPID --value)/task | wc -l
 release, restarts the provider normally instead of handing off with no downtime.
 The update prints `hotswap trigger unavailable (...); falling back to service restart`.
 
-**Cause**: the systemd handoff requires a `Type=notify` unit. The retiring
-process aborts whenever systemd started it (`INVOCATION_ID` is set) but
-`NOTIFY_SOCKET` is empty, which is exactly what a `Type=simple` unit looks like.
-From v3.23.0-fix.35.6, `Provider_Install_Linux.sh` writes `Type=notify` with
-`NotifyAccess=all` for new installs and reinstalls. A node installed before that
-release can still have a `Type=simple` unit. Current providers signal readiness
-before proxy retries, and `urnet-tools update` migrates an old unit to
-`Type=notify` when the binary it installs can signal readiness
-(v3.23.0-fix.31.0 or newer). That first update is a normal restart; later ones
-hotswap.
+**Cause**: the systemd handoff requires a `Type=notify` unit. The retiring process aborts when systemd started it (`INVOCATION_ID` is set) but `NOTIFY_SOCKET` is empty. That is how a `Type=simple` unit looks.
+
+- From v3.23.0-fix.35.6, `Provider_Install_Linux.sh` writes `Type=notify` with `NotifyAccess=all` for new installs and reinstalls.
+- A node installed before that release can still have a `Type=simple` unit.
+- Current providers signal readiness before proxy retries. `urnet-tools update` migrates an old unit to `Type=notify` when the binary it installs can signal readiness (v3.23.0-fix.31.0 or newer).
+- That first update is a normal restart. Later ones hotswap.
 
 > [!WARNING]
 > Releases up to and including v3.23.0-fix.32.0 skipped that migration for units
@@ -200,22 +211,15 @@ hotswap.
 systemctl --user show urnetwork.service -p Type,NotifyAccess   # drop --user for a system unit
 ```
 
-**Fix**: nothing manual. Run `urnet-tools update` on a build that includes the
-migration fix: the first update converts the unit to `Type=notify` and restarts
-once, and the updates after that hotswap (see [HotSwap](/full-bars/urnetwork-3.23-fix/wiki/HotSwap#which-update-hotswaps)).
-If the update prints `note: ... is Type=simple but its unit file cannot be
-migrated automatically`, `Type=` is set by a drop-in you control: change it
-there to `Type=notify` and `NotifyAccess=all`, then `systemctl daemon-reload`.
-A `hotswap unavailable: the running provider was started before its systemd
-unit became Type=notify` message means the unit was converted but the provider
-has not restarted since; the update restarts it for you and later ones hotswap.
+**Fix**: nothing manual. Run `urnet-tools update` on a build that includes the migration fix. The first update converts the unit to `Type=notify` and restarts once. The updates after that hotswap (see [HotSwap](/full-bars/urnetwork-3.23-fix/wiki/HotSwap#which-update-hotswaps)).
+
+Two messages need a closer look:
+
+- `note: ... is Type=simple but its unit file cannot be migrated automatically` means a drop-in that you control sets `Type=`. Change it there to `Type=notify` and `NotifyAccess=all`, then run `systemctl daemon-reload`.
+- `hotswap unavailable: the running provider was started before its systemd unit became Type=notify` means the unit was converted but the provider has not restarted since. The update restarts it for you, and later ones hotswap.
 
 > [!IMPORTANT]
-> The check deliberately fails closed. An earlier revision gated only on the
-> version string, so the trigger fired, the internal handoff silently aborted,
-> and the "hotswap triggered" path skipped the restart fallback entirely,
-> turning every update on a pre-existing node into a permanent no-op. Losing
-> zero-downtime is the safe failure; a bricked update is not.
+> The check fails closed on purpose. An earlier revision looked only at the version string. The trigger fired, the internal handoff aborted without a message, and the "hotswap triggered" path skipped the restart fallback. Every update on a pre-existing node became a permanent no-op. Losing zero-downtime is the safe failure. A bricked update is not.
 
 ---
 
@@ -234,7 +238,7 @@ urnet-tools logs | grep -E '\[control\]|\[identity\]'
 | Log line | Meaning |
 | :--- | :--- |
 | `⚙️ [control] set <key>=<v> (was <old>)` | Applied live. Nothing further needed. |
-| `⚙️ [control] applied N queued override(s) ... : <keys>` | The provider was stopped when you ran the command; the change was queued and has just been merged on start. |
+| `⚙️ [control] applied N queued override(s) ... : <keys>` | The provider was stopped when you ran the command. The change was queued and has just been merged at start. |
 | `⚠️ [control] ... persisted but live apply failed ...` | Stored, and will take effect on the next restart, but the immediate part failed. |
 | `❌ [control] set <key>=<v> rejected: ...` | Not applied at all. The message says why. |
 | `🏷️ [identity] dashboard label changed: ... -> ...` | A `rename` or `show-ip` change reached the backend on a renewal. |
@@ -261,7 +265,7 @@ These come from `provider claim`, `provider wallet challenge`, `provider wallet 
 
 | Message | Meaning and fix |
 |---------|-----------------|
-| `claim needs the login of a client that served traffic: pass --store-client=<key> ...` | `provider claim` needs a credential. A node holds hundreds of identities and only one that served traffic has a payout. Pass `--store-client=<key>` (the proxy address the identity was minted for, or `direct`), `--provider-jwt=<file>`, or `--legacy-coldkey=<coldkey_ss58>` for an epoch without a provider artifact. |
+| `claim needs the login of a client that served traffic: pass --store-client=<key> ...` | `provider claim` needs a credential. A node holds hundreds of identities, and only one that served traffic has a payout. Pass one of these: `--store-client=<key>` (the proxy address the identity was minted for, or `direct`), `--provider-jwt=<file>`, or `--legacy-coldkey=<coldkey_ss58>` for an epoch without a provider artifact. |
 | `pass only one of --store-client, --provider-jwt and --legacy-coldkey` | Give exactly one credential flag. |
 | `no client "<key>" in <path> (N identities) ...` | The store has no identity under that key. Keys are in `~/.urnetwork/.client_jwts.json`. |
 | `N identities in <path> share the address "<addr>" ...` | Several proxy accounts at one gateway each hold an identity, so a bare address is ambiguous. Pass the full key as `--store-client=$'<addr>\x1f<user>'`. |
@@ -270,15 +274,16 @@ These come from `provider claim`, `provider wallet challenge`, `provider wallet 
 | `<source> does not name a client (is it the network token?) ...` | The token is the network token. Claim needs a client token. |
 | `<source> has expired; let the provider renew it or pass a fresher --provider-jwt` | Start the provider so it renews the identity, or pass a newer token file. |
 | `No claimable epoch.` | The platform's own answer: there is nothing to claim for that epoch with that client. Try another identity that served traffic, or another `--epoch`. |
-| `subnet wallet not set: provider wallet set sends the unsigned network wallet request ...` | The unsigned request is refused by default, because the platform is moving to a signed wallet consent. Sign the consent once from your own computer with `provider wallet sign <coldkey>`, then confirm with `provider wallet status` (see [Bittensor Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)). A plain wallet link in the app or website is only a login proof and is not paid. The unsigned request (`--legacy-network-wallet`) is not paid either. `provide --wallet` prints this and keeps providing. |
-
-| `wallet challenge: the server returned no message to sign` | The challenge request answered without the text to sign, so nothing was signed. Retry; if it repeats, the server side is at fault. |
+| `subnet wallet not set: provider wallet set sends the unsigned network wallet request ...` | The unsigned request is refused by default, because the platform is moving to a signed wallet consent. Sign the consent once from your own computer with `provider wallet sign <coldkey>`. Then confirm with `provider wallet status` (see [Bittensor Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)). A plain wallet link in the app or website is only a login proof and is not paid. The unsigned request (`--legacy-network-wallet`) is not paid either. `provide --wallet` prints this message and keeps providing. |
+| `wallet challenge: the server returned no message to sign` | The challenge request answered without the text to sign, so nothing was signed. Retry. If it repeats, the fault is on the server side. |
 | `wallet challenge: the message to sign is not the expected sign-in challenge; refusing to sign it` | The provider signs only the server's documented three-line sign-in challenge. A different message means the answer was not the expected shape, so nothing is signed. |
-| `wallet challenge: the message to sign does not carry the issued challenge; refusing to sign it` | The text did not contain the challenge the server issued for this request; signing it would prove nothing. Nothing is signed. |
+| `wallet challenge: the message to sign does not carry the issued challenge; refusing to sign it` | The text did not contain the challenge the server issued for this request. Signing it would prove nothing, so nothing is signed. |
 | `seed file <path>: ...` | The 32-byte coldkey seed could not be used. It must be a regular file (not a symlink), mode 600, owned by the caller. |
 | `use either --coldkey_seed_file or --message with --signature, not both` | Give exactly one way to prove the coldkey. |
 
-`provider wallet challenge <coldkey_ss58>` prints the network-wallet consent statement so it can be signed elsewhere (btcli) and sent back with `--message`/`--signature`; the seed then never has to be on the node. This is a consent, not a sign-in challenge. `provider wallet set` sends the proof. `--legacy-network-wallet` is only a local CLI gate for the old unsigned request: it does not make the platform accept it, the request is never paid, and standard operators should not use it.
+`provider wallet challenge <coldkey_ss58>` prints the network-wallet consent statement so that it can be signed elsewhere (btcli) and sent back with `--message` and `--signature`. The seed then never has to be on the node. This is a consent, not a sign-in challenge. `provider wallet set` sends the proof.
+
+`--legacy-network-wallet` is only a local CLI gate for the old unsigned request. It does not make the platform accept the request, the request is never paid, and standard operators should not use it.
 
 ### Hotkey, daemon and fleet messages
 
@@ -288,7 +293,7 @@ These come from the hotkey delegation, the claim daemons and the fleet group. Th
 |---------|-----------------|
 | `wallet consent: --wallet-from-epoch=<n> is far beyond the current epoch <m>; ...` | The explicit consent interval would leave epochs unpaid. Use the default window, or set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1` to override deliberately. See [Wallet consent](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations). |
 | `claim-daemon: <reason>; driving retained signed work only` | The v1 daemon's claim credential is missing or no longer accepted. Fix the token; new claims pause while already signed entries still finish. |
-| `explicit durable-volume declaration and hash are required` | Pass `--durable-volumes` with `--durable-volumes-sha256`; fleet mainnet writes and the claim daemons require a matching declaration. |
+| `explicit durable-volume declaration and hash are required` | Pass `--durable-volumes` with `--durable-volumes-sha256`. Fleet mainnet writes and the claim daemons require a matching declaration. |
 | `fleet status does not match the canonical manifest` | The chain differs from the manifest (a missing publish or binding, or a newer generation). Re-run the write, then status again. |
 | `N of M authenticated operators do not adopt the head yet; ...` | The hotkey submission failed at the operator it resolved. Set the same message and signature again to retry. |
 | `private seed file custody is unsupported on this platform` | Seed-bearing commands (`wallet hotkey`, the `fleet` writes) run on Linux or macOS only. |
@@ -299,19 +304,28 @@ These come from the hotkey delegation, the claim daemons and the fleet group. Th
 
 **Symptom**: An older `urnet-tools update` reports `read /proc/<pid>/exe: permission denied` or an unconfirmed update.
 
-**Cause**: A provider started with the extender's Linux file capability may have an unreadable running image. From 35.6, the updater can ask the provider for its version over the control socket, checking the peer on Linux. From 35.7, it prints a plain explanation instead of the raw read error. An unverified socket reply still needs investigation; the notice alone does not mean the update failed.
+**Cause**: A provider started with the extender's Linux file capability can have an unreadable running image. From 35.6, the updater can ask the provider for its version over the control socket and checks the peer on Linux. From 35.7, it prints a plain explanation instead of the raw read error. An unverified socket reply still needs investigation. The notice alone does not mean the update failed.
 
 **Fix**: Use the sysctl route instead of the file capability route.
-1. Run `urnet-tools extender setup --route=sysctl` on an interactive terminal. Setup prints recovery before changing anything. If `/etc/sysctl.d/99-urnetwork-extender.conf` existed, setup keeps its prior contents and mode at `/etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork` (not read by sysctl.d), and recovery restores it with `sudo mv /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork /etc/sysctl.d/99-urnetwork-extender.conf`. If setup created the drop-in, recovery removes it instead. When the prior live value is known, recovery also runs `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=<prior value>`. If unknown, it prints `sysctl net.ipv4.ip_unprivileged_port_start` and asks you to set your distribution's value (usually 1024), without guessing. Setup only considers the route configured when the live value is at most 443 and a configuration file persists it. For manual setup, record the live value first and, if the drop-in exists, preserve it with `sudo cp -p /etc/sysctl.d/99-urnetwork-extender.conf /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork` before this command (do not overwrite a pre-existing backup):
+1. Run `urnet-tools extender setup --route=sysctl` on an interactive terminal. Setup prints the recovery steps before it changes anything.
+   - If `/etc/sysctl.d/99-urnetwork-extender.conf` existed, setup keeps its prior contents and mode at `/etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork`. Sysctl does not read that name. Recovery restores it with `sudo mv /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork /etc/sysctl.d/99-urnetwork-extender.conf`. If setup created the drop-in, recovery removes it instead.
+   - When the prior live value is known, recovery also runs `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=<prior value>`. If it is unknown, recovery prints `sysctl net.ipv4.ip_unprivileged_port_start` and asks you to set the value of your distribution (usually 1024). It never guesses.
+   - Setup counts the route as configured only when the live value is at most 443 and a configuration file persists it.
+
+   For a manual setup, record the live value first. If the drop-in exists, preserve it with `sudo cp -p /etc/sysctl.d/99-urnetwork-extender.conf /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork` before you run the commands below. Do not overwrite a backup that already exists.
    ```sh
    cat /proc/sys/net/ipv4/ip_unprivileged_port_start
    echo 'net.ipv4.ip_unprivileged_port_start=443' | sudo tee /etc/sysctl.d/99-urnetwork-extender.conf
    sudo sysctl --system
    ```
-   To undo a manual change, restore the saved drop-in with `sudo mv /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork /etc/sysctl.d/99-urnetwork-extender.conf` if one existed; otherwise remove the new drop-in. Restore the live value you recorded with `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=<recorded value>`. If you did not record it, check `sysctl net.ipv4.ip_unprivileged_port_start` and set your distribution's value; do not assume 1024. `sysctl --system` alone does not restore the old live value after removing the file.
-2. Check `getcap -n <path-to-provider-binary>` first. If the bind capability is its only file capability, remove it with `sudo setcap -r <path-to-provider-binary>`. That command removes *all* file capabilities; if others are present, preserve them and remove the bind capability manually rather than running `-r`.
+   To undo a manual change:
+   - Restore the saved drop-in with `sudo mv /etc/sysctl.d/99-urnetwork-extender.conf.pre-urnetwork /etc/sysctl.d/99-urnetwork-extender.conf` if one existed. Otherwise remove the new drop-in.
+   - Restore the live value you recorded with `sudo sysctl -w net.ipv4.ip_unprivileged_port_start=<recorded value>`.
+   - If you did not record it, check `sysctl net.ipv4.ip_unprivileged_port_start` and set the value of your distribution. Do not assume 1024.
+   - `sysctl --system` alone does not restore the old live value after you remove the file.
+2. Check `getcap -n <path-to-provider-binary>` first. If the bind capability is its only file capability, remove it with `sudo setcap -r <path-to-provider-binary>`. That command removes *all* file capabilities. If others are present, keep them and remove the bind capability by hand instead of running `-r`.
 3. Restart or hand off the provider. Removing a file capability does not change an already-running process.
 
 **Updating from 35.5**: Run `urnet-tools self-update` before `urnet-tools update` to avoid the old tool's possible false failure. The update from 35.6 to 35.7 uses the old order, but 35.6 already has the socket check.
 
-The sysctl route changes a system-wide setting: it allows any local user to bind ports 443 and above. Other process restrictions can still make an image unreadable.
+The sysctl route changes a system-wide setting. It lets any local user bind ports 443 and above. Other process restrictions can still make an image unreadable.

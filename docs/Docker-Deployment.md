@@ -25,11 +25,22 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-Common host-side commands. `urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste` and `proxy audit` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
+`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste` and `proxy audit` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
-Inside the container, `urnet-tools` routes these commands to the Go client: `top`, `direct` (and its `on`, `off` and `status` actions), `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `proxy paste`, `proxy audit` and `proxy scan`. Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves, and `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
+Inside the container, `urnet-tools` routes these commands to the Go client:
 
-`urnet-tools` inside the container takes the Go client's target flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir`, `--pid`) only on the commands the Go client runs. The container has one provider, so those flags are refused on the wrapper commands instead of being dropped, with one line that names the flag. `--interval` refreshes the Go `top` view and is refused on a wrapper command under that name. Give an option of the command after the command: `urnet-tools update --tag <tag>`, `urnet-tools idle-update --window 600`.
+- `top`
+- `direct` (and its `on`, `off` and `status` actions)
+- `usage`, `sn-status`, `rename`, `show-ip`, `history` and `metrics`
+- `proxy paste`, `proxy audit` and `proxy scan`
+
+Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves. `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
+
+`urnet-tools` inside the container takes the Go client's target flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir` and `--pid`) only on the commands the Go client runs. The container has one provider, so the wrapper commands refuse those flags instead of dropping them. The refusal is one line that names the flag.
+
+`--interval` refreshes the Go `top` view. A wrapper command refuses it under that name. Give an option of a command after the command, for example `urnet-tools update --tag <tag>` or `urnet-tools idle-update --window 600`.
+
+Common host-side commands:
 
 ```sh
 urnet-docker providers                          # list provider containers
@@ -83,9 +94,9 @@ The provider maintains identity keys, cryptographic signing states, and cached J
 
 > [!IMPORTANT]
 > **Key updates in this release:**
-> - **Authentication selector (`AUTH=userpass|authcode`)**: New preferred selector. `AUTH=authcode` uses `AUTHCODE` (or trailing argument), while `AUTH=userpass` uses `USER_AUTH` and `PASSWORD`. Existing `BUILD=stable|nightly|jwt` remains fully supported for backward compatibility (see [Legacy Variables](#-legacy-variables)).
-> - **vnStat retired**: The embedded vnStat traffic daemon, CGI scripts, and container port 8080 have been removed. Provider containers open no inbound peer ports: they dial out only. The Prometheus metrics listener is on by default on ports 9100 to 9103, inside the container. For bandwidth and connection telemetry, use built-in Prometheus metrics (`URNETWORK_METRICS`) with the Grafana stack.
-> - **Volume mount path**: The state volume must be mounted at `/root/.urnetwork` (for example `-v urnetwork_data:/root/.urnetwork`). If unmounted or empty, startup logs a warning reminding you that a new identity will be generated across container recreations.
+> - **Authentication selector (`AUTH=userpass|authcode`)**: `AUTH` is the preferred selector. `AUTH=authcode` uses `AUTHCODE` (or a trailing argument). `AUTH=userpass` uses `USER_AUTH` and `PASSWORD`. The older `BUILD=stable|nightly|jwt` stays fully supported (see [Legacy Variables](#-legacy-variables)).
+> - **vnStat retired**: the embedded vnStat traffic daemon, the CGI scripts and container port 8080 are removed. Provider containers open no inbound peer ports. They dial out only. The Prometheus metrics listener is on by default on ports 9100 to 9103, inside the container. For bandwidth and connection telemetry, use the built-in Prometheus metrics (`URNETWORK_METRICS`) with the Grafana stack.
+> - **Volume mount path**: mount the state volume at `/root/.urnetwork` (for example `-v urnetwork_data:/root/.urnetwork`). If it is unmounted or empty, startup logs a warning that a new identity is generated each time the container is recreated.
 > - **Payout wallet reminder**: To get paid on Bittensor SN25, sign one wallet consent from your own computer (`provider wallet sign <coldkey>`). Nothing changes in the container. See the [Bittensor Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).
 
 ## 🏃 Quick Start (Docker Run)
@@ -115,7 +126,7 @@ docker run -d \
   ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-Generate an authentication code at [ur.io](https://ur.io). Auth codes are single-use: on first run, the code is exchanged for a JWT token and saved to `/root/.urnetwork/jwt` on the mounted volume. On future starts or updates, the token is reused automatically after local validation.
+Generate an authentication code at [ur.io](https://ur.io). Auth codes are single-use. On the first run, the code is exchanged for a JWT token and saved to `/root/.urnetwork/jwt` on the mounted volume. On later starts and updates, the token is reused after local validation.
 
 Trailing argument syntax is also supported:
 ```bash
@@ -281,7 +292,7 @@ docker exec -it <container> provider proxy summary
 
 ## ♻️ Hot-Restart
 
-Client JWTs are reused across restarts by default (no env var needed since v3.23.0-fix.26). The write path has been un-gated since v25.15, so JWTs were already being saved on every auth cycle: now the read path follows suit. What is stored, how to inspect it, and what mints a new identity: [Hot-Restart.md](/full-bars/urnetwork-3.23-fix/wiki/Hot-Restart).
+Client JWTs are reused across restarts by default, and no environment variable is needed since v3.23.0-fix.26. The write path has been active since v25.15, so JWTs were already saved on every auth cycle. The read path now does the same. [Hot-Restart.md](/full-bars/urnetwork-3.23-fix/wiki/Hot-Restart) explains what is stored, how to inspect it and what mints a new identity.
 
 **Disabling:**
 ```bash
@@ -324,7 +335,7 @@ docker cp atlanta.urnsession urfix:/root/.urnetwork/
 docker exec -it urfix urnet-tools session load /root/.urnetwork/atlanta.urnsession
 ```
 
-The load will prompt for the passphrase, check the network_id against the current account, backup existing files, stage the new session, and ask "Restart now? (Y/n)". If yes, it kills the provider process: the container's start script crash loop picks it up with the new identity.
+The load prompts for the passphrase, checks the network_id against the current account, backs up the existing files and stages the new session. Then it asks "Restart now? (Y/n)". If you answer yes, it kills the provider process, and the crash loop in the container's start script picks it up with the new identity.
 
 > [!IMPORTANT]
 > Save and load require an interactive TTY (`docker exec -it`, not just `docker exec`). The script will fail with a clear error if `-it` is omitted.
@@ -391,13 +402,13 @@ docker run -d \
 
 ## ⏳ Idle Update
 
-As of `v3.23.0-fix.26.5`, `urnet-tools idle-update` lets you apply a pending provider update without interrupting active client sessions: it waits for a quiet traffic window before swapping the binary, instead of updating immediately and cutting off whatever's in flight:
+As of `v3.23.0-fix.26.5`, `urnet-tools idle-update` applies a pending provider update without interrupting active client sessions. It waits for a quiet traffic window before it swaps the binary. It does not update at once and cut off what is in flight:
 
 ```sh
 docker exec -it <container> urnet-tools idle-update
 ```
 
-It polls `billable_rate` every 10s and waits until traffic stays at or below a threshold for a sustained window, then double-checks with 1s polling for 10s before actually applying the update - so a brief lull doesn't trigger an update while traffic is still fluctuating.
+It polls `billable_rate` every 10 seconds and waits until traffic stays at or below a threshold for a sustained window. Then it double-checks with 1-second polling for 10 seconds before it applies the update. A brief lull does not trigger an update while traffic still fluctuates.
 
 | Flag | Default | Meaning |
 |---|---|---|
@@ -413,13 +424,21 @@ docker exec -it <container> urnet-tools idle-update --window 0
 ```
 
 > [!NOTE]
-> If `billable_rate` isn't available yet (provider predates this feature, or hasn't written its first sample), `idle-update` treats the node as **not idle** rather than assuming it's safe to update - it fails closed.
+> If `billable_rate` is not available yet (the provider predates this feature, or has not written its first sample), `idle-update` treats the node as **not idle**. It does not assume the update is safe, so it fails closed.
 
 ## 📊 (Optional) Running with vnStat Bandwidth Monitor
 
 vnStat is retired. It is no longer built into the container, and `ENABLE_VNSTAT=true` now only prints a warning. Nothing listens on port 8080, and there is no `/var/lib/vnstat` volume to mount.
 
-For traffic telemetry use the Prometheus `/metrics` endpoint. It is on by default. The listen mode is `auto`, which takes the first free port from 9100 to 9103. In a container it normally binds `0.0.0.0` inside the container. No ports are published by default, but other containers or hosts with a route to the container can still reach it. If the container detects a public address on its network, auto mode falls back to loopback and Tailscale. With `--network host` and no public address, the wide bind includes the host's private IPv4 addresses. Outside a container auto mode binds loopback and Tailscale addresses. Set `URNETWORK_METRICS` to pin one address (for example `100.64.0.10:9100`). To turn the endpoint off, run `urnet-tools metrics off` and remove `URNETWORK_METRICS` as well; a nonempty value starts it again on restart or HotSwap. The variable does not accept `off`.
+For traffic telemetry, use the Prometheus `/metrics` endpoint. It is on by default.
+
+- The listen mode is `auto`, which takes the first free port from 9100 to 9103.
+- In a container, it normally binds `0.0.0.0` inside the container. No ports are published by default, but other containers or hosts with a route to the container can still reach it.
+- If the container detects a public address on its network, auto mode falls back to loopback and Tailscale.
+- With `--network host` and no public address, the wide bind includes the private IPv4 addresses of the host.
+- Outside a container, auto mode binds loopback and Tailscale addresses.
+- Set `URNETWORK_METRICS` to pin one address (for example `100.64.0.10:9100`).
+- To turn the endpoint off, run `urnet-tools metrics off` and also remove `URNETWORK_METRICS`. A nonempty value starts the endpoint again on restart or HotSwap. The variable does not accept `off`.
 
 ## ⚙️ Environment Variables
 
@@ -446,7 +465,7 @@ For traffic telemetry use the Prometheus `/metrics` endpoint. It is on by defaul
 
 ### 🧩 Multi-Operator Flags
 
-The v33 operator flags can be set from the container environment. `docker/scripts/provider_env.sh` translates them into `provider provide` arguments; with none of the variables set the command line is exactly `provide`, so existing containers are unchanged.
+The v33 operator flags can be set from the container environment. `docker/scripts/provider_env.sh` translates them into `provider provide` arguments. With none of the variables set, the command line is exactly `provide`, so existing containers are unchanged.
 
 | Environment variable | Flag added to `provider provide` |
 |---|---|
@@ -459,7 +478,9 @@ The v33 operator flags can be set from the container environment. `docker/script
 | `MAX_MEMORY=2gib` | `--max-memory=2gib` |
 | `PROVIDER_ARGS="--operators-url=..."` | the arguments, split on whitespace, appended last |
 
-`1`, `true`, `yes` and `on` are accepted for the two boolean variables, case-insensitively; `0`, `false`, `no` and `off` turn them off. `AUTO_REGISTER` and `HOTKEY_SEED_FILE` are refused when `ALL_OPERATORS` is off, because those flags exist only in the `provide --all-operators` usage. `PROVIDER_ARGS` applies to `provide` only and is split on whitespace, so an individual argument that contains spaces cannot be passed this way.
+The two boolean variables accept `1`, `true`, `yes` and `on`, in any letter case. The values `0`, `false`, `no` and `off` turn them off.
+
+`AUTO_REGISTER` and `HOTKEY_SEED_FILE` are refused when `ALL_OPERATORS` is off, because those flags exist only in the `provide --all-operators` usage. `PROVIDER_ARGS` applies to `provide` only. It is split on whitespace, so you cannot pass an individual argument that contains spaces this way.
 
 Leave `AUTH` unset with `ALL_OPERATORS=1`. `AUTH=userpass` still makes the entrypoint require `USER_AUTH` and `PASSWORD`, and those are not used by the operator supervisor, which signs in per operator.
 
@@ -487,7 +508,7 @@ The first run with a fresh volume adds `--allow-client-registration` because `AL
 
 ## 🧩 Shared Entrypoint Layout
 
-**Shipped in v3.23.0-fix.34.0** (it landed in v3.23.0-fix.33.1). The v33.1 batch consolidates the three Docker start scripts into one shared implementation. It is a script layout change only: no environment variable, image port, binary name or startup command changes.
+**Shipped in v3.23.0-fix.34.0** (it landed in v3.23.0-fix.33.1). The v33.1 batch consolidates the three Docker start scripts into one shared implementation. Only the script layout changes. No environment variable, image port, binary name or startup command changes.
 
 | File | Role |
 | :--- | :--- |
@@ -502,14 +523,14 @@ The first run with a fresh volume adds `--allow-client-registration` because `AL
 
 ### Compatibility
 
-- `BUILD` and `AUTH` keep their precedence. An explicit `BUILD` wins and logs the conflict warning when `AUTH` disagrees; `AUTH=userpass` maps to `stable`, `AUTH=authcode` maps to `jwt`, and with neither set the entrypoint chooses `jwt` when an auth code or positional argument is present, otherwise `stable`.
+- `BUILD` and `AUTH` keep their precedence. An explicit `BUILD` wins and logs the conflict warning when `AUTH` disagrees. `AUTH=userpass` maps to `stable` and `AUTH=authcode` maps to `jwt`. With neither set, the entrypoint chooses `jwt` when an auth code or a positional argument is present, and `stable` otherwise.
 - `AUTHCODE` and `URNETWORK_AUTH_CODE` remain interchangeable aliases.
 - `USER_AUTH` and `PASSWORD` are still required for `AUTH=userpass` or the stable login path, and are still used for self-healing in auth-code mode.
 - `TURBO`, `URNETWORK_PROFILE`, `PELICAN`, `ENABLE_VNSTAT` and the other documented variables keep their existing handling.
-- `ALL_OPERATORS`, `AUTO_REGISTER`, `HOTKEY_SEED_FILE`, `ALLOW_CLIENT_REGISTRATION`, `MAX_MEMORY` and `PROVIDER_ARGS` still map through `provider_env.sh`; with all of them unset the command line is exactly `provide`.
+- `ALL_OPERATORS`, `AUTO_REGISTER`, `HOTKEY_SEED_FILE`, `ALLOW_CLIENT_REGISTRATION`, `MAX_MEMORY` and `PROVIDER_ARGS` still map through `provider_env.sh`. With all of them unset, the command line is exactly `provide`.
 - The exit 75 planned-restart loop and the exit 78 auth loop keep their existing behavior.
 
-The consolidation was checked with the Docker script suites and an old-versus-new offline equivalence matrix covering `BUILD` and `AUTH` conflicts, credentials, the auth-code alias, a positional JWT, `TURBO`, `PELICAN` and both restart loops. Live Pelican and arm64 execution were not part of that check.
+The consolidation was checked with the Docker script suites and an old-versus-new offline equivalence matrix. The matrix covers `BUILD` and `AUTH` conflicts, credentials, the auth-code alias, a positional JWT, `TURBO`, `PELICAN` and both restart loops. Live Pelican and arm64 execution were not part of that check.
 
 ## 🧾 Startup Checks and Debug Output
 
@@ -522,9 +543,12 @@ The consolidation was checked with the Docker script suites and an old-versus-ne
 
 When nothing was saved either, the second line reads `No proxy.txt found; none configured`.
 
-When `/app/proxy.txt` is mounted, it is imported into a staging directory first. After the import succeeds and produces valid servers, a malformed saved configuration is moved aside before the new configuration is installed. If the provider import fails or produces no valid servers, a malformed file stays at `~/.urnetwork/proxy`. A failed import keeps a usable saved configuration and the container carries on with it (`[WARN] Proxy import failed; kept the existing configuration`). If there is no usable saved configuration, the container stops with `[ERROR] Proxy import failed and no configuration is saved; refusing to start without the mounted proxy`, rather than start sending traffic from its own address.
+When `/app/proxy.txt` is mounted, the script imports it into a staging directory first. If the import succeeds and produces valid servers, a malformed saved configuration is moved aside and the new configuration is installed. If the provider import fails or produces no valid servers, a malformed file stays at `~/.urnetwork/proxy`.
 
-**`DEBUG=true` does not print your credentials.** With `DEBUG=true` the password-login path prints the auth command's exit code and output to help find a failed login. The account email and password are no longer echoed: you see whether each is set and how long it is, and the auth output is replaced by `[redacted]` when it contains either value.
+- A failed import keeps a usable saved configuration, and the container carries on with it (`[WARN] Proxy import failed; kept the existing configuration`).
+- If there is no usable saved configuration, the container stops with `[ERROR] Proxy import failed and no configuration is saved; refusing to start without the mounted proxy`. This stops the container from sending traffic from its own address.
+
+**`DEBUG=true` does not print your credentials.** With `DEBUG=true`, the password-login path prints the exit code and output of the auth command to help find a failed login. The account email and password are no longer echoed. You see whether each is set and how long it is. The auth output is replaced by `[redacted]` when it contains either value.
 
 ```
 DEBUG: USER_AUTH set=yes length=18
@@ -533,9 +557,9 @@ DEBUG: AUTH_EXIT_CODE=1
 DEBUG: AUTH_OUTPUT=[redacted]
 ```
 
-This applies to the shared login loop and to the Pelican login. A debug log is still worth reading before you post it, but it no longer carries the credentials.
+This applies to the shared login loop and to the Pelican login. Read a debug log before you post it, but it no longer carries the credentials.
 
-**The IP checker reports a failed download as a failure.** With `ENABLE_IP_CHECKER=true` the script downloads the checker to a temporary file, checks that the download succeeded, and only then runs it. A failed download logs `[WARN] IP checker fetch failed` and nothing is run; a checker that runs and fails logs `[WARN] IP checker script failed`; success logs `[INFO] IP checker script ran successfully`.
+**The IP checker reports a failed download as a failure.** With `ENABLE_IP_CHECKER=true`, the script downloads the checker to a temporary file, checks that the download succeeded, and only then runs it. A failed download logs `[WARN] IP checker fetch failed` and nothing is run. A checker that runs and fails logs `[WARN] IP checker script failed`. A success logs `[INFO] IP checker script ran successfully`.
 
 ## 🏛️ Legacy Variables
 
@@ -545,7 +569,7 @@ The following variables are preserved for full backward compatibility:
 |---|---|---|
 | `BUILD` | Deprecated | Legacy auth selector: `stable` (maps to `AUTH=userpass`), `jwt` (maps to `AUTH=authcode`), or `nightly`. Explicit `BUILD` takes precedence over `AUTH`. When `BUILD` is set without `AUTH`, a deprecation warning is logged advising use of `AUTH=userpass\|authcode`. |
 | `URNETWORK_AUTH_CODE` | Alias | Earlier variable name for `AUTHCODE`. Both `AUTHCODE` and `URNETWORK_AUTH_CODE` are accepted interchangeably. |
-| `ENABLE_VNSTAT` | Retired | vnStat and the port 8080 HTTP server have been removed. If set to `true`, a warning is logged advising migration to Prometheus metrics (`URNETWORK_METRICS`). The container continues running safely with no inbound peer ports; the metrics listener stays on its default (see the Optional section above). |
+| `ENABLE_VNSTAT` | Retired | vnStat and the port 8080 HTTP server are removed. If you set it to `true`, a warning is logged that advises moving to Prometheus metrics (`URNETWORK_METRICS`). The container keeps running safely with no inbound peer ports. The metrics listener stays on its default (see the Optional section above). |
 | `ENABLE_IP_CHECKER` | Diagnostic | Opt-in public IP diagnostic script. Defaults to `false`. |
 
 ## 🐦 Pelican Panel
@@ -572,8 +596,8 @@ As of `v3.23.0-fix.30.8`, the provider image is importable into the [Pelican gam
 
 ### Authentication modes
 
-- **`BUILD=jwt`**: Uses `AUTHCODE` (one-time auth code from [ur.io](https://ur.io)). `pelican_panel.sh` calls `auth-provide "$AUTHCODE" -f` once; it does not retry on failure.
-- **`BUILD=stable`** or **`BUILD=nightly`**: Uses `USER_AUTH` + `PASSWORD` for password-based authentication, with retry-on-failure and automatic JWT re-auth after 3 crashes.
+- **`BUILD=jwt`**: uses `AUTHCODE` (the one-time auth code from [ur.io](https://ur.io)). `pelican_panel.sh` calls `auth-provide "$AUTHCODE" -f` once and does not retry on failure.
+- **`BUILD=stable`** or **`BUILD=nightly`**: uses `USER_AUTH` and `PASSWORD` for password-based authentication. It retries on failure and re-authenticates the JWT automatically after 3 crashes.
 
 > [!NOTE]
 > Under Pelican, `BUILD=nightly` currently behaves identically to `BUILD=stable`: the panel always routes through `pelican_panel.sh`, which runs the stable provider binary regardless of `BUILD`. The nightly-vs-stable binary split only applies outside Pelican mode. Don't rely on `BUILD=nightly` to get nightly binary behavior when `PELICAN=yes`.
@@ -598,7 +622,7 @@ The egg ships with automated CI checks (`docker/scripts/test_pelican_gates.sh` f
 
 ## Letting the Thrash Watchdog Restart the Container's Provider
 
-The swap-thrash watchdog ([details](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container the watchdog counts the container as a supervisor, the same as systemd and OpenRC, so the provider restarts with no extra switch: self-heal is the one switch.
+The swap-thrash watchdog ([details](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container, the watchdog counts the container as a supervisor, the same as systemd and OpenRC. The provider therefore restarts with no extra switch. Self-heal is the only switch.
 
 ```yaml
 services:
@@ -611,4 +635,6 @@ services:
       - ur_config_1:/root/.urnetwork   # the thrash cap and its 24h ceiling live here
 ```
 
-The start scripts (`start_stable.sh`, `start_nightly.sh`, `start_jwt.sh` and the provider loop of the Pelican egg) treat exit 75 as a planned restart: they wait 5 seconds, restart the provider and leave the JWT alone. Without a writable, persistent `~/.urnetwork` the watchdog logs `persist-failed` and never exits. On runtimes that do not create `/.dockerenv` (Podman, Kubernetes) also set `URNETWORK_CONTAINER=1`.
+The start scripts (`start_stable.sh`, `start_nightly.sh`, `start_jwt.sh` and the provider loop of the Pelican egg) treat exit 75 as a planned restart. They wait 5 seconds, restart the provider and leave the JWT alone.
+
+Without a writable, persistent `~/.urnetwork`, the watchdog logs `persist-failed` and never exits. On runtimes that do not create `/.dockerenv` (Podman and Kubernetes), also set `URNETWORK_CONTAINER=1`.
