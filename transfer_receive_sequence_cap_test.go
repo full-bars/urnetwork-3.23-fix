@@ -258,9 +258,12 @@ func TestPeerReceiveSequenceCapBoundsReplacementBacklog(t *testing.T) {
 	if owned, admitted, err := buffer.pack(makePack(first), time.Second); !owned || !admitted || err != nil {
 		t.Fatalf("first generation: owned=%v admitted=%v err=%v", owned, admitted, err)
 	}
-	// Model a backlog of retiring workers that have not taken the lock yet.
+	// Model a backlog of retiring workers that have not taken the lock yet. The
+	// first generation retires while the replacement waits, because the wait does
+	// not hold the buffer mutex. It drops its own count, so the backlog of the
+	// other workers is set at the bound.
 	buffer.mutex.Lock()
-	buffer.liveOrdinaryWorkers = 2 * settings.ReceiveBufferSettings.MaxPeerSequenceCount
+	buffer.liveOrdinaryWorkers = 2*settings.ReceiveBufferSettings.MaxPeerSequenceCount + 1
 	buffer.mutex.Unlock()
 	if owned, admitted, err := buffer.pack(makePack(second), time.Second); !owned || admitted || err != nil {
 		t.Fatalf("replacement past the backlog bound: owned=%v admitted=%v err=%v", owned, admitted, err)
