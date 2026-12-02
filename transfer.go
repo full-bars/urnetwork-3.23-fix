@@ -1265,6 +1265,10 @@ func (self *Client) forward(path TransferPath, transferFrameBytes []byte) int {
 // Cancel, Flush and ReceiveQueueSizeAndMessageTypes of this client, because the
 // wait does not hold the receive buffer lock. A callback that never returns
 // keeps its sequence, and the sequence that replaces it, from making progress.
+//
+// While a replacement waits, the receive loop that called the buffer does not
+// read its next frame. That frame can belong to another peer, so a slow callback
+// also delays the other peers of this client until it returns.
 func (self *Client) AddReceiveCallback(receiveCallback ReceiveFunction) func() {
 	callbackId := self.receiveCallbacks.Add(receiveCallback)
 	return func() {
