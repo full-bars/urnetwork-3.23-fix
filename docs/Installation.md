@@ -4,7 +4,7 @@ This guide covers the Linux installer, user-level systemd service, post-install 
 
 ## 🚀 Quick Start
 
-Run the provider as a **non-privileged user service**. It needs no root rights.
+Run the provider as a **non-privileged user service**.
 
 The Linux installer adds `RestartForceExitStatus=SIGPIPE` to its systemd unit. Systemd normally treats a SIGPIPE death as a clean exit. This setting lets systemd restart the provider after one.
 
