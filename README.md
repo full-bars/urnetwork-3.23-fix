@@ -345,7 +345,7 @@ UrNetwork Connect provides rich standalone metrics directly via `urnet-tools usa
 
 Prometheus metrics are built in and on by default. Run `urnet-tools metrics off` or `urnet-tools metrics on` to switch them without a restart. Either command prints the address to scrape. By default that is loopback plus the machine's Tailscale address. In a container, the default binds all IPv4 interfaces inside the container. If the container's network has a public address, it falls back to loopback plus Tailscale. Pick another address with `urnet-tools metrics listen`.
 
-To keep metrics off across restarts or HotSwap, set `URNETWORK_METRICS=off` (`0`, `false`, `no` and `none` also work), or remove the variable. An address or `auto` starts the listener again.
+To keep metrics off across restarts or HotSwap, keep `URNETWORK_METRICS=off` set (`0`, `false`, `no` and `none` also work). If you remove the variable, a saved setting that is on starts the listener again, so run `urnet-tools metrics off` first. An address or `auto` in the variable also starts the listener.
 
 The `monitoring/` bundle runs Prometheus and Grafana with a ready-made fleet dashboard. See [Monitoring](docs/Monitoring.md).
 
