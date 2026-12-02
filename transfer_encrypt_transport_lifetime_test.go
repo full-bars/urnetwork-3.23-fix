@@ -69,6 +69,10 @@ func TestPeerSessionCapRefusesNewPeerWithoutEviction(t *testing.T) {
 	settings := DefaultClientSettings()
 	settings.ControlPingTimeout = 0
 	settings.EncryptionSettings.Mode = EncryptionModeOpportunistic
+	sendBudget := NewTransferMemoryBudget(1 << 20)
+	receiveBudget := NewTransferMemoryBudget(1 << 20)
+	settings.SendBufferSettings.ResendQueueBudget = sendBudget
+	settings.ReceiveBufferSettings.ReceiveQueueBudget = receiveBudget
 	settings.EncryptionSettings.MaxSessionCount = 2
 	settings.EncryptionSettings.IdleTimeout = 0
 
@@ -133,14 +137,25 @@ func TestPeerSessionCapRefusesNewPeerWithoutEviction(t *testing.T) {
 		MessageByteCount: ByteCount(len("blocked")),
 		Ctx:              ctx,
 	}
+	sendFloor := sendBudget.floorByteCount.Load()
 	if ok, err := client.sendBuffer.Pack(sendPack, 100*time.Millisecond); ok || err == nil {
 		t.Fatalf("sendBuffer.Pack accepted peerC at session cap: ok=%v err=%v", ok, err)
 	}
+	if got := sendBudget.floorByteCount.Load(); got != sendFloor {
+		t.Errorf("send floor after refusal = %d, want %d", got, sendFloor)
+	}
 	client.sendBuffer.mutex.Lock()
-	sendCount := len(client.sendBuffer.sendSequences)
+	// Key publication can install a sequence to the control id, so count only
+	// the refused peer's sequences.
+	sendCount := 0
+	for id := range client.sendBuffer.sendSequences {
+		if id.Destination.DestinationId == peerC {
+			sendCount++
+		}
+	}
 	client.sendBuffer.mutex.Unlock()
 	if sendCount != 0 {
-		t.Fatalf("sendBuffer installed %d sequence(s) after session cap refusal", sendCount)
+		t.Fatalf("sendBuffer installed %d sequence(s) for peerC after session cap refusal", sendCount)
 	}
 
 	beforeDrops := client.receivePackHandoffDropCount.Load()
@@ -152,7 +167,11 @@ func TestPeerSessionCapRefusesNewPeerWithoutEviction(t *testing.T) {
 		Ctx:              ctx,
 	}
 	retained := trackPackOwnership(rxPack)
+	receiveFloor := receiveBudget.floorByteCount.Load()
 	owned, admitted, err := client.receiveBuffer.pack(rxPack, 100*time.Millisecond)
+	if got := receiveBudget.floorByteCount.Load(); got != receiveFloor {
+		t.Fatalf("receive floor after refusal = %d, want %d", got, receiveFloor)
+	}
 	if !owned || admitted || err != nil {
 		t.Fatalf("receiveBuffer.pack for peerC at session cap: owned=%v admitted=%v err=%v", owned, admitted, err)
 	}

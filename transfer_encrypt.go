@@ -560,7 +560,8 @@ const (
 	// the handshake / identity-proof exchange never completes. This is the
 	// historical `Encrypt = true` behavior: confidentiality when available,
 	// availability otherwise. It is the right mode for a provider that must
-	// keep serving older peers that cannot establish a session.
+	// keep serving older peers that cannot establish a session. When the live
+	// session cap is reached, traffic to and from new peers is dropped.
 	EncryptionModeOpportunistic
 	// EncryptionModeRequired refuses to expose application data in plaintext to
 	// or from any peer for which a session is expected. On send, application
@@ -609,7 +610,9 @@ type EncryptionSettings struct {
 	// Mode selects the per-peer session policy: Off (inert, all plaintext),
 	// Opportunistic (seal when a session establishes, else plaintext), or
 	// Required (never expose application data in plaintext to/from a peer for
-	// which a session is expected). See EncryptionMode.
+	// which a session is expected). In Opportunistic and Required mode, traffic
+	// to and from new peers is dropped when the live session cap is reached.
+	// The default is Off, so the cap applies only when the session layer is enabled.
 	Mode EncryptionMode
 	// TLS config used when local is in the TLS-client role for a peer.
 	// When nil, a permissive default with InsecureSkipVerify is used.

@@ -2054,6 +2054,7 @@ func (self *SendBuffer) Pack(sendPack *SendPack, timeout time.Duration) (bool, e
 			self.sendBufferSettings,
 		)
 		if sendSequence.session == nil && sendSequence.ctx.Err() != nil {
+			sendSequence.resendQueue.Clear()
 			return nil
 		}
 		self.sendSequences[sendSequenceId] = sendSequence
@@ -5254,6 +5255,9 @@ type ReceiveBuffer struct {
 	mutex sync.Mutex
 	// the head receive sequences
 	// source id -> receive sequence
+	// Retiring ordinary workers count until exit; replacements can temporarily
+	// put the count above the limit while those workers exit.
+	liveOrdinaryWorkers    int
 	receiveSequences       map[receiveSequenceId]*ReceiveSequence
 	headReceiveSequenceIds map[receiveSequenceHeadKey]receiveSequenceId
 }
@@ -5366,7 +5370,7 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 		if self.receiveBufferSettings != nil && self.receiveBufferSettings.MaxPeerSequenceCount > 0 {
 			limit = self.receiveBufferSettings.MaxPeerSequenceCount
 		}
-		if !headKey.Source.IsControlSource() && len(self.receiveSequences) >= limit {
+		if !headKey.Source.IsControlSource() && !ok && self.liveOrdinaryWorkers >= limit {
 			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
 			MessagePoolReturn(receivePack.TransferFrameBytes)
 			return nil
@@ -5386,17 +5390,25 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 			self.receiveBufferSettings,
 		)
 		if receiveSequence.session == nil && receiveSequence.ctx.Err() != nil {
+			receiveSequence.receiveQueue.Clear()
 			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
 			MessagePoolReturn(receivePack.TransferFrameBytes)
 			return nil
 		}
 		self.receiveSequences[receiveSequenceId] = receiveSequence
 		self.headReceiveSequenceIds[headKey] = receiveSequenceId
+		ordinary := !headKey.Source.IsControlSource()
+		if ordinary {
+			self.liveOrdinaryWorkers++
+		}
 		go HandleError(func() {
 			defer func() {
 				self.mutex.Lock()
 				defer self.mutex.Unlock()
 				receiveSequence.Close()
+				if ordinary {
+					self.liveOrdinaryWorkers--
+				}
 				// clean up
 				if receiveSequence == self.receiveSequences[receiveSequenceId] {
 					delete(self.receiveSequences, receiveSequenceId)

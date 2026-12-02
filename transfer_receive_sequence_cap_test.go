@@ -86,6 +86,21 @@ func TestPeerReceiveSequenceCapRefusesNewPeerAndAllowsControl(t *testing.T) {
 		return p, trackPackOwnership(p)
 	}
 
+	// Control workers do not occupy ordinary peer capacity.
+	controlBuffer := NewReceiveBuffer(ctx, client, settings.ReceiveBufferSettings)
+	for i := 0; i < 2; i++ {
+		p, _ := makePack(SourceId(ControlId), NewId(), 1)
+		p.EncryptionCompanion = i == 1
+		if owned, admitted, err := controlBuffer.pack(p, time.Second); !owned || !admitted || err != nil {
+			t.Fatalf("control pack: owned=%v admitted=%v err=%v", owned, admitted, err)
+		}
+	}
+	ordinary, _ := makePack(SourceId(NewId()), NewId(), 1)
+	if owned, admitted, err := controlBuffer.pack(ordinary, time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("ordinary pack after control: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	controlBuffer.Close()
+
 	peerA, seqA := SourceId(NewId()), NewId()
 	peerB, seqB := SourceId(NewId()), NewId()
 	peerC, seqC := SourceId(NewId()), NewId()
@@ -110,9 +125,19 @@ func TestPeerReceiveSequenceCapRefusesNewPeerAndAllowsControl(t *testing.T) {
 	}
 
 	// Existing peers remain admitted and are not evicted.
+	buffer.mutex.Lock()
+	workersBeforeRetry := buffer.liveOrdinaryWorkers
+	buffer.mutex.Unlock()
 	packA2, _ := makePack(peerA, seqA, 2)
 	if owned, admitted, err := buffer.pack(packA2, time.Second); !owned || !admitted || err != nil {
 		t.Fatalf("peerA follow-up pack at cap: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+
+	buffer.mutex.Lock()
+	workersAfterRetry := buffer.liveOrdinaryWorkers
+	buffer.mutex.Unlock()
+	if workersAfterRetry != workersBeforeRetry {
+		t.Fatalf("workers after existing peer retry = %d, want %d", workersAfterRetry, workersBeforeRetry)
 	}
 
 	// Platform control bypasses the peer cap.
@@ -132,6 +157,52 @@ func TestPeerReceiveSequenceCapRefusesNewPeerAndAllowsControl(t *testing.T) {
 
 	buffer.Close()
 	zeroBuf.Close()
+}
+
+// A retiring worker remains charged after its map entry is replaced.
+func TestPeerReceiveSequenceCapReplacementCountsRetiringWorker(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	settings := DefaultClientSettings()
+	settings.ControlPingTimeout = 0
+	settings.EncryptionSettings.Mode = EncryptionModeOff
+	settings.ReceiveBufferSettings.MaxPeerSequenceCount = 1
+	settings.ReceiveBufferSettings.IdleTimeout = time.Minute
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Cancel()
+	buffer := NewReceiveBuffer(ctx, client, settings.ReceiveBufferSettings)
+	defer buffer.Close()
+	source, id := SourceId(NewId()), NewId()
+	key := receiveSequenceId{Source: source, SequenceId: id}
+	head := receiveSequenceHeadKey{Source: source}
+	old := NewReceiveSequence(ctx, client, source, id, 0, false, settings.ReceiveBufferSettings)
+	old.Cancel()
+	defer old.receiveQueue.Clear()
+	buffer.receiveSequences[key] = old
+	buffer.headReceiveSequenceIds[head] = key
+	buffer.liveOrdinaryWorkers = 1
+	makePack := func(src TransferPath, seq Id) *ReceivePack {
+		return &ReceivePack{Source: src, SequenceId: seq, Pack: &protocol.Pack{MessageId: NewId().Bytes(), SequenceNumber: 1}, Ctx: ctx}
+	}
+	if owned, admitted, err := buffer.pack(makePack(source, id), time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("replacement: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	buffer.mutex.Lock()
+	count := buffer.liveOrdinaryWorkers
+	buffer.mutex.Unlock()
+	if count != 2 {
+		t.Fatalf("workers with retiring replacement = %d, want 2", count)
+	}
+	settings.ReceiveBufferSettings.MaxPeerSequenceCount = 2
+	if owned, admitted, err := buffer.pack(makePack(SourceId(NewId()), NewId()), time.Second); !owned || admitted || err != nil {
+		t.Fatalf("new peer while worker retires: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	buffer.mutex.Lock()
+	buffer.liveOrdinaryWorkers-- // The controlled retiring worker has exited.
+	buffer.mutex.Unlock()
+	if owned, admitted, err := buffer.pack(makePack(SourceId(NewId()), NewId()), time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("new peer after retirement: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
 }
 
 // BenchmarkPeerSlotHeapFootprint measures steady-state heap bytes per live
