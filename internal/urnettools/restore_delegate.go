@@ -253,7 +253,7 @@ var setKeyHelps = []string{
 	"  tls-hello           on|off        present Chrome TLS ClientHello on new dials (default: off)",
 	"  baseline            on|off        record behavior to baseline.jsonl every 15m (default: on)",
 	"  pprof               on|off|<ip:port>  loopback pprof server (default: on at 127.0.0.1:6060)",
-	"  proxy-audit         on|off        grade proxies and park failing ones (default: off)",
+	"  proxy-audit         on|off        grade proxies and park failing ones (default: off). Observe mode by default (logs verdicts only). Parks failing proxies only when hot-restart is also on",
 	"  udp-probe           on|off        run background UDP coverage sweeps (default: on)",
 	"  proxy-ipv6-probe    on|off        probe proxies for IPv6 capability during sweeps (default: on)",
 	"  proxy-udp-ipv6      on|off        relay client UDP to IPv6 destinations via capable proxies (default: on)",

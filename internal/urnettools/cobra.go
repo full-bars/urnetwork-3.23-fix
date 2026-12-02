@@ -29,6 +29,7 @@ Core Commands:
   stop                    Stop the provider
   restart [-y|-f]         Restart the provider (-y or -f skips confirmation)
   update                  Upgrade to the latest version
+  idle-update             Wait for a traffic lull, then update in place
   hotswap                 Swap the provider process with no service gap
   self-update             Update this tool binary
   status                  Show provider service status and live metrics
@@ -104,7 +105,7 @@ Info:
   version                       Print this tool version and provider versions
   help <command>                Show help for a command
 
-Targeting (required when the box runs more than one provider):
+Targeting (used when multiple providers exist and no saved default or sole current-user provider resolves it):
   --unit <unit>             systemd unit, e.g. urnetwork-native.service
   --user <user>             OS user, e.g. urnet
   --network <name>          JWT network name (account identity)
@@ -1154,7 +1155,7 @@ func newProfileCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "profile [auto|turbo-v4|turbo-v8|eco|lowmem|list]",
 		Short:              "show or set the memory and GC tuning profile",
-		Long:               "Show or set the provider's memory and GC tuning profile. Available profiles:\nauto, turbo-v4, turbo-v8, eco, and lowmem. Run with no argument or 'list' to\nshow the current profile and descriptions. Changes take effect on the next\nrestart. The turbo, eco, and lowmode commands set the same profile and restart\nthe unit for you. Alias: profiles.",
+		Long:               "Show or set the provider's memory and GC tuning profile. Available profiles:\nauto, turbo-v4, turbo-v8, eco, and lowmem. Run with no argument to show the\ncurrent profile, or pass 'list' to list all profiles with descriptions.\nChanges take effect on the next restart. The turbo, eco, and lowmode commands\nset the same profile and restart the unit for you. Alias: profiles.",
 		Example:            "  urnet-tools profile\n  urnet-tools profile auto\n  urnet-tools profile lowmem --unit urnetwork-native.service",
 		Aliases:            []string{"profiles"},
 		DisableFlagParsing: true,

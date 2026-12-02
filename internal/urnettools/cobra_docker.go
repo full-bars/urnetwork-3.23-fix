@@ -102,7 +102,7 @@ Config & Automation:
   session save|load <file>  Export or import encrypted identity and proxy state
   help <command>            Show help for a command
 
-Targeting (required when more than one container exists):
+Targeting (used when multiple containers exist and no saved default or sole current-user container resolves it):
   --unit <container>        container name
   --network <name>          JWT network name
   --network-id <id>         JWT network id (unique identity)
