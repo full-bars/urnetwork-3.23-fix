@@ -25,7 +25,7 @@ If something looks wrong, start with [Troubleshooting](docs/Troubleshooting.md).
 | If you want to... | Go here |
 | :--- | :--- |
 | **Get paid on Bittensor SN25 (do I need to do anything?)** | [Bittensor Quick Start](docs/Bittensor-Quick-Start.md) |
-| **Start here — pick your skill level** | [🐣 Beginner](docs/guides/beginner.md) · [🧭 Intermediate](docs/guides/intermediate.md) · [🚀 Advanced](docs/guides/advanced.md) |
+| **Pick a guide for your skill level** | [🐣 Beginner](docs/guides/beginner.md) · [🧭 Intermediate](docs/guides/intermediate.md) · [🚀 Advanced](docs/guides/advanced.md) |
 | Install on a Linux host as a user-level service | [Installation Guide](docs/Installation.md) |
 | Install on FreeBSD as an rc.d service | [FreeBSD Guide](docs/FreeBSD.md) |
 | Install on OpenBSD as an rc.d service | [OpenBSD Guide](docs/OpenBSD.md) |
@@ -91,13 +91,12 @@ irm https://dl.fullbars.xyz/install-win.ps1 | iex
 Windows Defender may flag this one-liner. See the note below.
 
 > [!NOTE]
-> Windows Defender may flag the Windows install one-liner, and it may flag the downloaded
-> binaries. What we see are machine-learning heuristics (the `!ml` suffix), not signatures;
-> for the binaries we publish they are false positives. Recent release pages record the scan
-> results for the published binaries. If Defender blocks the one-liner, download the script,
-> review it, and run it from disk instead. If Defender quarantines an extracted binary,
-> allow it from Windows Security > Virus & threat protection > Protection history. Both lines
-> go in PowerShell:
+> Windows Defender may flag the install one-liner and the downloaded binaries. Defender reports
+> machine-learning heuristics (the `!ml` suffix). For the binaries we
+> publish, these are false positives. Recent release pages record the scan results.
+> If Defender blocks the one-liner, download the script, read it, and run it from disk.
+> If Defender quarantines an extracted binary, allow it in Windows Security > Virus & threat
+> protection > Protection history. Run both lines in PowerShell:
 >
 > ```powershell
 > irm https://dl.fullbars.xyz/install-win.ps1 -OutFile "$env:TEMP\install-win.ps1"
@@ -107,10 +106,10 @@ Windows Defender may flag this one-liner. See the note below.
 <details>
 <summary>The detections you may see, and what each one means</summary>
 
-- `Trojan:Script/Wacatac.B!ml`, `Trojan:Script/Wacatac.C!ml`: Defender's machine-learning label for the PowerShell installer script fetching and extracting a remote payload.
-- `Trojan:Win32/Wacatac.B!ml`, `Trojan:Win32/Wacatac.C!ml`: Defender's machine-learning label for files whose shape looks like a packed trojan. Our Go binaries are stripped, statically linked and unsigned, which reads as a packed payload. The B and C variants are different model generations, so one binary can be flagged under more than one name. `Trojan:Win32/Execution.A!ml` is another label from the same family on some builds.
-- `Trojan:Win32/Commando.A!ml`: fires on the download-and-run command line itself (the `irm ... | iex` one-liner), not on the installed files. Fetching a remote script and piping it into execution reads as a trojan-downloader pattern to the model.
-- `Trojan:Win32/Bearfoos.A!ml`: a behavioural label for scheduled-task activity. The installer registers Task Scheduler tasks — a weekly update task (on `latest` installs) and, if you accept auto-start, a logon task so the provider starts at login — and a behavioural model cannot tell that apart from persistence malware.
+- `Trojan:Script/Wacatac.B!ml`, `Trojan:Script/Wacatac.C!ml`: Defender's machine-learning label for the PowerShell installer script. The script downloads and unpacks a remote payload.
+- `Trojan:Win32/Wacatac.B!ml`, `Trojan:Win32/Wacatac.C!ml`: Defender's machine-learning label for files that look like a packed trojan. Our Go binaries are stripped, statically linked and unsigned, and that looks like a packed payload. B and C are different model generations, so one binary can show under both names. On some builds, `Trojan:Win32/Execution.A!ml` comes from the same family.
+- `Trojan:Win32/Commando.A!ml`: fires on the download-and-run command line itself (the `irm ... | iex` one-liner). It is unrelated to the installed files. A remote script that is piped into execution looks like a trojan downloader to the model.
+- `Trojan:Win32/Bearfoos.A!ml`: a behavioural label for scheduled-task activity. The installer registers Task Scheduler tasks: a weekly update task (on `latest` installs) and, if you accept auto-start, a logon task that starts the provider at login. A behavioural model cannot tell this apart from persistence malware.
 
 </details>
 
@@ -126,7 +125,7 @@ docker pull ghcr.io/full-bars/urnetwork-3.23-fix:latest
 </details>
 
 <details>
-<summary>🐋 Docker Wrapper (Optional but Recommended -- For docker deployments, install this to control and interact with your container)</summary>
+<summary>🐋 Docker wrapper (optional but recommended for Docker deployments, to control your container)</summary>
 
 ```sh
 curl -fSsL https://dl.fullbars.xyz/urnet-docker.sh | sh
@@ -175,9 +174,9 @@ On Windows, run the same commands in PowerShell but use a Windows path, e.g.
 walkthrough, including the `.txt.txt` extension trap: [Adding Proxies](docs/Adding-Proxies.md).
 
 > [!NOTE]
-> Since v3.23.0-fix.27.0, `urnet-tools` is a provider-aware Go binary (the legacy POSIX shell + PowerShell variants are retired). It discovers every provider on the box and **refuses to act on an ambiguous target** — on multi-provider machines, pass `--unit` / `--user` / `--network` / `--network-id` / `--state-dir`. See [docs/urnet-tools-go.md](docs/urnet-tools-go.md).
+> Since v3.23.0-fix.27.0, `urnet-tools` is a Go binary that finds every provider on the box. The old POSIX shell and PowerShell versions are retired. It refuses to act on an ambiguous target. On a machine with several providers, pass `--unit`, `--user`, `--network`, `--network-id` or `--state-dir`. See [docs/urnet-tools-go.md](docs/urnet-tools-go.md).
 >
-> Docker-only deployments: the provider runs in a container, but the management tool (`urnet-docker`) runs **on the docker host, outside the container**. Install it with the one-liner above (use `curl -fSsL https://dl.fullbars.xyz/urnet-docker.sh | sh -s -- urnet-tools` for the systemd variant; GitHub fallback: `curl -fSsL https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/refs/heads/main/scripts/install-urnet-docker.sh | sh` (use `| sh -s -- urnet-tools` for the systemd variant)). The tool self-updates afterward (`urnet-docker update`).
+> For Docker-only deployments, the provider runs in a container and the management tool (`urnet-docker`) runs on the Docker host, outside the container. Install it with the one-liner in the Docker wrapper section above. For the systemd variant, use `curl -fSsL https://dl.fullbars.xyz/urnet-docker.sh | sh -s -- urnet-tools`. The GitHub fallback is `curl -fSsL https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/refs/heads/main/scripts/install-urnet-docker.sh | sh` (use `| sh -s -- urnet-tools` for the systemd variant). The tool updates itself afterward with `urnet-docker update`.
 
 ### Uninstall
 
@@ -192,7 +191,7 @@ curl -fSsL https://dl.fullbars.xyz/uninstall.sh | sh
 
 **🍎 macOS**
 
-Manual — see [docs/Installation.md](docs/Installation.md).
+Do this by hand. See [docs/Installation.md](docs/Installation.md).
 
 **🪟 Windows (PowerShell)**
 
@@ -215,13 +214,13 @@ rm ~/.local/bin/urnet-docker     # non-root install
 
 **🐡 FreeBSD**
 
-Manual — see [FreeBSD Guide](docs/FreeBSD.md#uninstall).
+Do this by hand. See the [FreeBSD Guide](docs/FreeBSD.md#uninstall).
 
 </details>
 
 ### 🐋 Docker (Production-Ready)
 
-Recommended for real deployments: includes auto-tuning, in-memory logs, and persistent config. It opens no inbound peer ports; the Prometheus metrics listener is on by default inside the container:
+Recommended for real deployments. It includes auto-tuning, in-memory logs and persistent config. It opens no inbound peer ports. The Prometheus metrics listener is on by default inside the container:
 
 ```bash
 docker run -d \
@@ -244,14 +243,14 @@ docker run -d \
 
 **Key env vars:**
 - `AUTH=authcode` - Authentication mode: `authcode` (with `AUTHCODE`) or `userpass` (with `USER_AUTH` and `PASSWORD`).
-- `AUTHCODE` - One-time auth code from https://ur.io (single-use on first run; saved to volume).
+- `AUTHCODE` - One-time auth code from https://ur.io. The first run exchanges it for a JWT, and the JWT is saved to the volume.
 - `URNETWORK_PROFILE=auto` - Auto-tunes based on available RAM (balanced, lowmem, etc.).
 - `URNETWORK_RAMLOGS=1` - In-memory logging for fast diagnostics (view with `urnet-docker logs`).
 - `PROXY_URL` - Optional live proxy list URL (comma-separated for multiple), additive with the mounted `proxy.txt`. See [Proxy URL Sources](docs/Proxy-URL-Sources.md).
-- `UR_API_URL` / `UR_CONNECT_URL` - Point at a custom API + connect backend instead of `bringyour.com`. Must be set together; saved to the `~/.urnetwork` volume so it survives restarts. See [Configuration Reference](docs/Configuration.md).
+- `UR_API_URL` / `UR_CONNECT_URL` - Point the provider at a custom API and connect backend instead of `bringyour.com`. Set both together. They are saved to the `~/.urnetwork` volume and survive restarts. See [Configuration Reference](docs/Configuration.md).
 
 > [!TIP]
-> Providers need no inbound peer ports. Outbound connections handle all traffic (vnStat has been retired; Prometheus metrics are on by default and can be pinned with `URNETWORK_METRICS`).
+> Providers need no inbound peer ports. Outbound connections carry all traffic. vnStat is retired. Prometheus metrics are on by default, and you can pin them with `URNETWORK_METRICS`.
 
 See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/password auth, Watchtower, multi-container, and advanced options.
 
@@ -275,13 +274,13 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Proxy changes | Restart required | Hot-reload via trigger file, zero downtime, with full added-proxy listing |
 | Dead proxy handling | Retry forever (15 min loop, no ceiling) | 24 h daily retry, 14-day drop (file) or 65 min cleanup (URL), persisted state |
 | Proxy source | Static file only | File and/or live URL feed, with scoped auto-cleanup |
-| Error noise | Log-level throttle (suppresses repeated lines) | Shared auth rate limiter reduces the error source itself — fewer API calls hit the failure path |
+| Error noise | Log-level throttle (suppresses repeated lines) | A shared auth rate limiter reduces the error source, so fewer API calls reach the failure path |
 | Proxy health grading | None | A–F reachability grade per proxy with continuous re-probing (`proxy health`, `proxy trim`) |
 | Fleet visibility & accounting | None | Built-in CLI accounting (`usage`, `proxy traffic`), persistent byte splits, and Prometheus metrics (`urnet-tools metrics on`) |
-| Performance profiles | None | Auto / Turbo V4 / Turbo V8 / Eco / Lowmem — memory, window, and GC tuned per profile |
+| Performance profiles | None | Auto, Turbo V4, Turbo V8, Eco and Lowmem. Each profile sets its own memory, window and GC tuning |
 | Crash diagnostics | Journal-only, logs lost on restart | Optional RAM logs (`URNETWORK_RAMLOGS=1`) plus a disk-based critical event log and panic hooks |
-| Custom API/connect backend | One-off `--api_url`/`--connect_url` flags only, re-passed on every invocation | `choose_network` persists the URLs to disk; flags still override per-call |
-| Runtime settings | Edit systemd drop-ins by hand, then restart | Live control socket (`~/.urnetwork/provider.sock`); changes apply without a restart and are queued in `pending_overrides.json` when the provider is stopped |
+| Custom API/connect backend | One-off `--api_url`/`--connect_url` flags only, re-passed on every invocation | `choose_network` saves the URLs to disk, and flags still override them for one call |
+| Runtime settings | Edit systemd drop-ins by hand, then restart | Live control socket (`~/.urnetwork/provider.sock`). Changes apply without a restart. When the provider is stopped, they wait in `pending_overrides.json` |
 | Binary upgrade | Stop, swap, start (20–60 s of downtime) | HotSwap handoff to a verified candidate, with automatic rollback: no gap where no provider process is running, though proxy connections still ramp back over about 30 s (requires a `Type=notify` unit, which `urnet-tools update` sets up; see [docs/HotSwap.md](docs/HotSwap.md)) |
 | Node identity on the dashboard | Hostname only | `rename` sets the display label and `show-ip` appends the public IP, both without a restart |
 | Multi-provider boxes | One provider per host, no targeting | One provider per OS user, with `providers` / `providers --all` inventory and cross-user `sudo` self-elevation |
@@ -289,7 +288,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Subnet 25 telemetry | None | `sn-status` command with STSubnet operations guide, wallet registration, and head-fleet tiering docs |
 | Subnet 25 claims | Network token only | `provider claim` takes an explicit client credential (`--store-client`, `--provider-jwt` or `--legacy-coldkey`), and a failed renewal no longer replaces a client identity |
 | Bittensor command families | None | `provider fleet` (storage request/plan/apply, manifest, register, publish, bind, sign, status, revoke), `provider wallet hotkey` (challenge, set, status), `provider claim-daemon` and `provider claim-daemon-v2`, `provider operators`, and `provider provide --all-operators`. See `docs/Bittensor-Operations.md` and `docs/Bittensor-Fleet.md` |
-| Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it; self-heal is the one switch) |
+| Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it, and self-heal is the one switch) |
 | Windows operations | Not provided | `urnet-tools` runs natively on Windows: no `tail`, `sudo` or WSL, and its log follower survives rotation |
 
 ---
@@ -329,7 +328,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | `urnet-tools session load <file>` | Import identity+proxy state, then restart |
 | `urnetwork choose_network <api_url> <connect_url>` | You run your own API/connect backend and want the provider to default to it |
 | `urnetwork choose_network --reset` | You want to clear a saved custom network and revert to the main network |
-| `urnetwork choose_network --show` | You want to see which network is in effect (the saved one or the main network); it warns when the saved URLs are unencrypted, and the "jwt issued by the previous network" warning appears only when the effective API URL actually changes |
+| `urnetwork choose_network --show` | You want to see which network is in effect (the saved one or the main network). It warns when the saved URLs are unencrypted. The "jwt issued by the previous network" warning appears only when the effective API URL changes |
 | `urnetwork auth --operator=<domain>` | You want to write one listed operator's network token (auth code, user/password, or `--hotkey_seed_file`) |
 | `urnetwork provide --all-operators --auto-register --hotkey_seed_file=<path>` | You want one provider per listed operator, signing in with the hotkey for every operator that has no token yet |
 | `urnetwork operators` | You want the published operator list with each operator's credential state |
@@ -344,13 +343,11 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 
 UrNetwork Connect provides rich standalone metrics directly via `urnet-tools usage` (billable vs control plane accounting with hour/day/month historical graphs) on systemd installs, and `urnet-docker usage` for a container.
 
-Prometheus metrics are built in and on by default. `urnet-tools metrics off` and
-`urnet-tools metrics on` switch them without a restart, and either prints the address to scrape: loopback plus the machine's Tailscale
-address by default, or any address you choose with `urnet-tools metrics listen`.
-To keep metrics off across restarts or HotSwap, also remove `URNETWORK_METRICS`
-from the provider's environment; a nonempty value starts the listener again.
-The `monitoring/` bundle runs Prometheus and Grafana with a ready-made fleet
-dashboard. See [Monitoring](docs/Monitoring.md).
+Prometheus metrics are built in and on by default. Run `urnet-tools metrics off` or `urnet-tools metrics on` to switch them without a restart. Either command prints the address to scrape. By default that is loopback plus the machine's Tailscale address. In a container, the default binds all IPv4 interfaces inside the container. If the container's network has a public address, it falls back to loopback plus Tailscale. Pick another address with `urnet-tools metrics listen`.
+
+To keep metrics off across restarts or HotSwap, keep `URNETWORK_METRICS=off` set (`0`, `false`, `no` and `none` also work). If you remove the variable, a saved setting that is on starts the listener again, so run `urnet-tools metrics off` first. An address or `auto` in the variable also starts the listener.
+
+The `monitoring/` bundle runs Prometheus and Grafana with a ready-made fleet dashboard. See [Monitoring](docs/Monitoring.md).
 
 > [!NOTE]
 > **Fleet Dashboard (Removed):** The multi-node aggregation hub was removed in v32.0. For fleet-wide visibility, use Prometheus metrics (`urnet-tools metrics on`) with the [Monitoring bundle](docs/Monitoring.md), or Grafana for custom dashboards.
@@ -360,7 +357,7 @@ dashboard. See [Monitoring](docs/Monitoring.md).
 ## 💡 Recommended Defaults
 
 - Use the **Linux installer** (systemd) or the **FreeBSD installer** (rc.d) for a host-managed service
-- Use **Docker** if you prefer containers — both are fully documented
+- Use **Docker** if you prefer containers (both are fully documented)
 - Leave profile on **`auto`** unless you have a specific reason to override
 - Mount `/root/.urnetwork` as a persistent volume in Docker deployments
 - Run `urnet-tools optimize` after adding a large proxy list, or when the System Auditor flags kernel limits

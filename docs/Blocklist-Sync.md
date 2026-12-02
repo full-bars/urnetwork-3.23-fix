@@ -28,11 +28,19 @@ go test -count=1 -run 'Blocker|Cfaa|CFAA|Packed|Generated|Provenance|Telegram|Re
 
 If the tests pass, the sync goes on. If they fail, the sync stops before it commits anything. The script writes the failed tests and the recent upstream commits that touched the format code to `/tmp/cfaa_sync_info.json`, and the notice names them.
 
+## Data set version and signed updates
+
+Every upstream table carries a version, its generation time in unix seconds. The generated `ip_blocker_block.go` sets it through `init`, in the variable `blockerEmbeddedVersion`. `ip_blocker.go` declares that variable. If a copied table fails to build with `undefined: blockerEmbeddedVersion`, the decoder has lost the declaration.
+
+The upstream blocker can also replace its tables with a signed network update. The code is in `ip_blocker_update.go` and `blocker/sign`. This repository carries it, but it is inactive. The compiled key `blockerUpdatePublicKeyHex` is empty, so `NewBlockerUpdater` returns nil and nothing is fetched. Nothing in this repository calls the updater. The sync copies only the two table files, so a key that upstream sets later does not reach this repository by itself.
+
+The tables are as new as the last table commit upstream. Upstream can go several days without one. When this page was written, the last upstream table commit was from 2026-11-28, and the tables were generated on 2026-11-29. A run that finds identical tables ends without a commit.
+
 ## When the sync is blocked
 
 A blocked notice means one of two things.
 
-- **Upstream changed the format.** Our decoder in `ip_blocker.go` and our generator in `blocker/` must change first. The sync cannot do that. Port the decoder change, then run the sync again.
+- **Upstream changed the format.** Our decoder in `ip_blocker.go` and our generator in `blocker/` must change first. The sync cannot do that. Port the decoder change, then run the sync again. The December 2026 change is an example. See "Data set version and signed updates" below.
 - **Upstream shipped a table that its own tests reject.** For example, a table can list an address that is also a published Telegram call reflector. The Telegram tests fail on it. Wait for upstream to fix the table, or report it to them. Do not copy the table by hand.
 
 While the sync is blocked, the tables stay at the last refresh that passed. The provider keeps working. It only misses the newest entries.

@@ -4,9 +4,11 @@ This guide covers the Linux installer, user-level systemd service, post-install 
 
 ## 🚀 Quick Start
 
-The provider is designed to run as a **non-privileged user service** for maximum security and reliability.
+Run the provider as a **non-privileged user service**.
 
-The Linux installer adds `RestartForceExitStatus=SIGPIPE` to its systemd unit. This lets systemd restart the provider after a SIGPIPE death even though it normally treats that signal as a clean exit. `urnet-tools update` also reconciles existing systemd units with a managed drop-in when needed. It reloads systemd and checks the effective settings; it warns when an operator override prevents protection. This reconciliation does not restart the provider. Systemd start rate limits still apply.
+The Linux installer adds `RestartForceExitStatus=SIGPIPE` to its systemd unit. Systemd normally treats a SIGPIPE death as a clean exit. This setting lets systemd restart the provider after one.
+
+`urnet-tools update` also reconciles existing systemd units with a managed drop-in when needed. It reloads systemd and checks the effective settings. It warns when an operator override prevents the protection. The reconciliation does not restart the provider, and systemd start rate limits still apply.
 
 > [!IMPORTANT]
 > Recommended: run this command as your normal non-root user. If run as root, the installer will guide you through creating a dedicated service user named `urnet`. Without a terminal, a root install installs the tools only.
@@ -23,7 +25,11 @@ That one-liner reads `uname` and runs the installer for the host. On FreeBSD the
 fetch -qo - https://install.fullbars.xyz | sudo sh -s -- install
 ```
 
-From a root shell drop the `sudo`, but name a non-root account that already exists: the installer refuses to run the service as root, and it does not create the account for you. `SERVICE_USER_OVERRIDE` has to reach the `sh` on the right of the pipe: `fetch -qo - https://install.fullbars.xyz | env SERVICE_USER_OVERRIDE=urnet sh -s -- install`.
+From a root shell, drop the `sudo` and name a non-root account that already exists. The installer refuses to run the service as root, and it does not create the account for you. Pass `SERVICE_USER_OVERRIDE` to the `sh` on the right of the pipe:
+
+```sh
+fetch -qo - https://install.fullbars.xyz | env SERVICE_USER_OVERRIDE=urnet sh -s -- install
+```
 
 | Host | Installer it runs |
 |---|---|
@@ -59,7 +65,12 @@ curl -fSsL https://dl.fullbars.xyz/uninstall.sh | sh
 | Platform | Needs | Missing tools |
 |---|---|---|
 | Linux (systemd or OpenRC) | a downloader (`curl` or `wget`) and a JSON parser (`jq` or `python3`) | installed through the host package manager: `apt`, `dnf`, `yum`, `zypper`, `pacman` or `apk`, with `sudo` when you are not root. Amazon Linux 2 has no `dnf`, so `yum` is used there |
-| FreeBSD | `fetch`, and root or `sudo` to run the installer | the installer installs nothing for you. `curl`, `wget`, `jq` and `python3` are optional: the base system has none of them, and the installer reads the release digests with a scanner built from base tools. `sudo` is not in the base system, so either `pkg install -y sudo` and pipe the Quick Start one-liner into `sudo sh -s -- install`, or run it from a root shell (`su -`), where it needs no `sudo` but must name an existing non-root account (`fetch -qo - https://install.fullbars.xyz \| env SERVICE_USER_OVERRIDE=urnet sh -s -- install`), because the installer refuses to run the service as root and never creates that account |
+| FreeBSD | `fetch`, and root or `sudo` to run the installer | the installer installs nothing for you (see the notes below the table) |
+
+On FreeBSD, `curl`, `wget`, `jq` and `python3` are optional. The base system has none of them, and the installer reads the release digests with a scanner built from base tools. `sudo` is not in the base system. You have two ways to run the installer:
+
+- Run `pkg install -y sudo`, then pipe the Quick Start one-liner into `sudo sh -s -- install`.
+- Run it from a root shell (`su -`). It then needs no `sudo`, but it must name an existing non-root account, as described above. The installer refuses to run the service as root and never creates that account.
 
 To keep the Linux installer from touching packages at all:
 
@@ -67,11 +78,15 @@ To keep the Linux installer from touching packages at all:
 curl -fSsL https://dl.fullbars.xyz/install.sh | URNET_NO_AUTOINSTALL=1 sh
 ```
 
-With that set the installer installs nothing: it reports the missing piece ("not installing a downloader" or "not installing a JSON parser"), stops, and leaves the install to you once the tool is there. FreeBSD never installs packages, so the variable has no effect there.
+With that set, the installer installs nothing. It reports the missing piece ("not installing a downloader" or "not installing a JSON parser") and stops. You then install the tool yourself and run the installer again. FreeBSD never installs packages, so the variable has no effect there.
 
 ### 🔑 Post-Install Authentication
 
-After installation, source your terminal profile so the new commands are available in the terminal you installed from (new terminals, `ssh host urnet-tools ...`, cron and root find them without this step: the installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin` and writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`), and authenticate the provider. Then you can load your proxy list:
+After installation, source your terminal profile so the new commands work in the terminal you installed from. Then authenticate the provider and load your proxy list.
+
+New terminals, `ssh host urnet-tools ...` and root find the commands without the `source` step. The installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin`, and it writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`.
+
+Cron jobs often run with a short PATH such as `/usr/bin:/bin`, which holds neither link. In a cron job, set `PATH` explicitly or use the absolute path of the command.
 
 ```bash
 source ~/.bashrc
@@ -100,7 +115,7 @@ The macOS installer is the equivalent of the Linux installer but uses `launchd` 
 curl -fSsL https://dl.fullbars.xyz/install-mac.sh | sh -s -- install
 ```
 
-Uninstall (manual — macOS uninstall script not yet available):
+There is no macOS uninstall script yet. Remove the files by hand:
 
 ```bash
 # Remove binary and service files
@@ -155,12 +170,12 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 
 - **Security:** the provider binary does not need root privileges.
 - **Isolation:** configuration and JWT tokens are stored in the user's home directory.
-- **Linger:** the installer tries to enable lingering for the systemd user service owner. The final summary checks again and gives the command if lingering is off. Assisted root setup checks the dedicated service user. The installer asks before using sudo. For non-interactive installs, set `URNET_INSTALL_LINGER=sudo` to permit `sudo -n loginctl enable-linger USER` without a password prompt. `urnet-tools auto-start on` refuses to enable a user unit when lingering is off.
+- **Linger:** the installer tries to enable lingering for the owner of the systemd user service. The final summary checks again and gives the command if lingering is off. Assisted root setup checks the dedicated service user. The installer asks before it uses sudo. For non-interactive installs, set `URNET_INSTALL_LINGER=sudo` to permit `sudo -n loginctl enable-linger USER` without a password prompt. `urnet-tools auto-start on` refuses to enable a user unit when lingering is off.
 - **Root guard:** if installed as root, the script can create a restricted `urnet` user and add it to the appropriate admin group.
 
 ## 🛠️ Post-Install Commands
 
-The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 this is the **provider-aware Go binary** — on multi-provider machines, pass a target (`--unit` / `--user` / `--network` / `--network-id` / `--state-dir`) or the tool refuses. See [urnet-tools-go.md](/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
+The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 it is the **provider-aware Go binary**. On a machine with more than one provider, pass a target (`--unit`, `--user`, `--network`, `--network-id` or `--state-dir`) or the tool refuses to run. See [urnet-tools-go.md](/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
 
 | Command | Description |
 | :--- | :--- |
@@ -175,12 +190,22 @@ The installation includes the `urnet-tools` suite for management. Since v3.23.0-
 | `urnet-tools update` | Upgrade to the latest version (prompts before restarting the provider). |
 | `urnet-tools update -f` | Non-interactive upgrade: stop, update, and restart the provider with no prompts. Use in scripts/automation. |
 
-From 35.7, when a newer tool is available, `urnet-tools update` installs and reruns it before updating the provider. If that fails, the current tool continues. The update from 35.6 to 35.7 still uses the 35.6 tool's order. On 35.5 with port-443 file permission, run `urnet-tools self-update` first to avoid the old tool's possible false failure.
+From 35.7, `urnet-tools update` installs a newer tool first when one is available and reruns it before it updates the provider. If that fails, the current tool continues.
 
-For the Linux installer, restart confirmation reads the terminal even when the script is piped. Without a terminal, pass `-y` to approve restart. OpenRC tree preparation must succeed before service installation; a failed systemd restart attempts to restore both the previous unit and binary.
+- The update from 35.6 to 35.7 still uses the order of the 35.6 tool.
+- On 35.5 with port-443 file permission, run `urnet-tools self-update` first. This avoids a possible false failure of the old tool.
+
+The Linux installer reads restart confirmation from the terminal even when the script is piped. Without a terminal, pass `-y` to approve the restart.
+
+OpenRC tree preparation must succeed before the service is installed. If a systemd restart fails, the installer tries to restore both the previous unit and the previous binary.
 
 > [!NOTE]
-> **Release selection (shipped in v3.23.0-fix.34.0).** `urnet-tools update` walks the release listing from newest to oldest. It never selects a draft, a pre-release (whether GitHub flags it or its tag is named like one, for example `-rc1`, `-beta2` or `-nightly`), or a release that does not publish the provider tarball with a sha256 digest. An explicit `urnet-tools update --tag=<tag>` bypasses the stable filter, so a named pre-release is selected if it exists.
+> **Release selection (shipped in v3.23.0-fix.34.0).** `urnet-tools update` walks the release listing from newest to oldest. It skips these releases:
+> - a draft
+> - a pre-release, whether GitHub flags it or its tag is named like one (for example `-rc1`, `-beta2` or `-nightly`)
+> - a release that does not publish the provider tarball with a sha256 digest
+>
+> `urnet-tools update --tag=<tag>` bypasses the stable filter, so it selects a named pre-release if one exists.
 
 ## 🪟 Windows Installation
 
@@ -193,13 +218,13 @@ irm https://dl.fullbars.xyz/install-win.ps1 | iex
 Windows Defender may flag this one-liner. See the note below.
 
 > [!NOTE]
-> Windows Defender may flag the Windows install one-liner, and it may flag the downloaded
-> binaries. What we see are machine-learning heuristics (the `!ml` suffix), not signatures;
-> for the binaries we publish they are false positives. Recent release pages record the scan
-> results for the published binaries. If Defender blocks the one-liner, download the script,
-> review it, and run it from disk instead. If Defender quarantines an extracted binary,
-> allow it from Windows Security > Virus & threat protection > Protection history. Both lines
-> go in PowerShell:
+> Windows Defender may flag the Windows install one-liner and the downloaded binaries.
+> The detections are machine-learning heuristics (the `!ml` suffix). For the binaries we publish,
+> they are false positives. Recent release pages record the scan results for the published binaries.
+>
+> If Defender blocks the one-liner, download the script, review it and run it from disk. If Defender
+> quarantines an extracted binary, allow it from Windows Security > Virus & threat protection >
+> Protection history. Run both lines in PowerShell:
 >
 > ```powershell
 > irm https://dl.fullbars.xyz/install-win.ps1 -OutFile "$env:TEMP\install-win.ps1"
@@ -210,9 +235,9 @@ Windows Defender may flag this one-liner. See the note below.
 <summary>The detections you may see, and what each one means</summary>
 
 - `Trojan:Script/Wacatac.B!ml`, `Trojan:Script/Wacatac.C!ml`: Defender's machine-learning label for the PowerShell installer script fetching and extracting a remote payload.
-- `Trojan:Win32/Wacatac.B!ml`, `Trojan:Win32/Wacatac.C!ml`: Defender's machine-learning label for files whose shape looks like a packed trojan. Our Go binaries are stripped, statically linked and unsigned, which reads as a packed payload. The B and C variants are different model generations, so one binary can be flagged under more than one name. `Trojan:Win32/Execution.A!ml` is another label from the same family on some builds.
-- `Trojan:Win32/Commando.A!ml`: fires on the download-and-run command line itself (the `irm ... | iex` one-liner), not on the installed files. Fetching a remote script and piping it into execution reads as a trojan-downloader pattern to the model.
-- `Trojan:Win32/Bearfoos.A!ml`: a behavioural label for scheduled-task activity. The installer registers Task Scheduler tasks — a weekly update task (on `latest` installs) and, if you accept auto-start, a logon task so the provider starts at login — and a behavioural model cannot tell that apart from persistence malware.
+- `Trojan:Win32/Wacatac.B!ml`, `Trojan:Win32/Wacatac.C!ml`: Defender's machine-learning label for files whose shape looks like a packed trojan. Our Go binaries are stripped, statically linked and unsigned, and that reads as a packed payload. The B and C variants are different model generations, so one binary can be flagged under more than one name. `Trojan:Win32/Execution.A!ml` is another label from the same family on some builds.
+- `Trojan:Win32/Commando.A!ml`: fires on the download-and-run command line (the `irm ... | iex` one-liner). It does not fire on the installed files. A remote script piped into execution looks like a trojan-downloader pattern to the model.
+- `Trojan:Win32/Bearfoos.A!ml`: a behavioural label for scheduled-task activity. The installer registers a weekly update task (on `latest` installs) and, if you accept auto-start, a logon task so the provider starts at login. A behavioural model cannot tell this apart from persistence malware.
 
 </details>
 
@@ -268,11 +293,16 @@ urnet-tools update
 
 ### `urnet-tools` on Windows
 
-`urnet-tools` runs natively on Windows. It needs no `tail`, no `sudo` and no WSL: the log views use a built-in follower that survives log rotation, `urnet-tools start` creates `%USERPROFILE%\.urnetwork` before it launches the provider, and the commands that would need `sudo` on Linux are skipped. Rotating, clearing or updating a log no longer fails with "being used by another process", because the follower opens it with delete sharing.
+`urnet-tools` runs natively on Windows. It needs no `tail`, no `sudo` and no WSL.
+
+- The log views use a built-in follower that survives log rotation.
+- `urnet-tools start` creates `%USERPROFILE%\.urnetwork` before it launches the provider.
+- Commands that would need `sudo` on Linux are skipped.
+- Rotating, clearing or updating a log no longer fails with "being used by another process", because the follower opens the file with delete sharing.
 
 ### 📦 Release archives
 
-The [GitHub release page](https://github.com/full-bars/urnetwork-3.23-fix/releases) also offers provider archives and standalone `urnet-tools` binaries for Windows. The PowerShell installer above downloads the release assets; it is not an offline installer.
+The [GitHub release page](https://github.com/full-bars/urnetwork-3.23-fix/releases) also offers provider archives and standalone `urnet-tools` binaries for Windows. The PowerShell installer downloads the release assets. It is not an offline installer.
 
 ## 📊 System Auditor & Host Optimization
 
@@ -298,7 +328,7 @@ Then optimize the host:
 urnet-tools optimize -f
 ```
 
-`optimize` re-executes itself under `sudo` with its own resolved binary path when it needs root, so you don't have to type `sudo /path/to/urnet-tools` (and it does NOT work as bare `sudo urnet-tools` — the binary lives on a per-user path, not root's PATH).
+`optimize` re-executes itself under `sudo` with its own resolved binary path when it needs root, so you do not type `sudo /path/to/urnet-tools`. Bare `sudo urnet-tools` does not work, because the binary lives on a per-user path that is not in root's PATH.
 
 The `-f` flag skips interactive prompts. This applies:
 
