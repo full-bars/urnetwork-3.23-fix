@@ -220,6 +220,10 @@ type sequenceTlsTransport struct {
 	closed    chan struct{}
 }
 
+// Larger than a TLS certificate flight, including record headers. The owner
+// of an unread attempt cannot accumulate application-sized input indefinitely.
+const sequenceHandshakeInboxLimit = 512 * 1024
+
 func newSequenceTlsTransport(ctx context.Context) *sequenceTlsTransport {
 	cancelCtx, cancel := context.WithCancel(ctx)
 	return &sequenceTlsTransport{
@@ -236,6 +240,15 @@ func (t *sequenceTlsTransport) Deliver(b []byte) {
 		return
 	}
 	t.inboxLock.Lock()
+	if t.ctx.Err() != nil {
+		t.inboxLock.Unlock()
+		return
+	}
+	if len(b) > sequenceHandshakeInboxLimit-len(t.inboxBuf) {
+		t.inboxLock.Unlock()
+		t.Close()
+		return
+	}
 	t.inboxBuf = append(t.inboxBuf, b...)
 	t.inboxLock.Unlock()
 	t.inboxNotify.NotifyAll()
@@ -267,6 +280,10 @@ func (t *sequenceTlsTransport) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	t.outboxLock.Lock()
+	if t.ctx.Err() != nil {
+		t.outboxLock.Unlock()
+		return 0, net.ErrClosed
+	}
 	t.outboxBuf = append(t.outboxBuf, p...)
 	t.outboxLock.Unlock()
 	t.outboxNotify.NotifyAll()
@@ -301,6 +318,12 @@ func (t *sequenceTlsTransport) TakeOutbox(ctx context.Context) ([]byte, error) {
 func (t *sequenceTlsTransport) Close() error {
 	t.closeOnce.Do(func() {
 		t.cancel()
+		t.inboxLock.Lock()
+		t.inboxBuf = nil
+		t.inboxLock.Unlock()
+		t.outboxLock.Lock()
+		t.outboxBuf = nil
+		t.outboxLock.Unlock()
 		close(t.closed)
 		t.inboxNotify.NotifyAll()
 		t.outboxNotify.NotifyAll()
@@ -580,6 +603,9 @@ const restartHandshakeCooldown = 5 * time.Second
 // EncryptionSettings configures the per-peer TLS sessions managed by an
 // `EncryptionSessionManager`.
 type EncryptionSettings struct {
+	// Maximum live peer-session workers across all origins, roles and lanes.
+	// Nonpositive uses the default. Existing sessions can always be reused.
+	MaxSessionCount int
 	// Mode selects the per-peer session policy: Off (inert, all plaintext),
 	// Opportunistic (seal when a session establishes, else plaintext), or
 	// Required (never expose application data in plaintext to/from a peer for
@@ -700,6 +726,7 @@ func DefaultEncryptionSettings() *EncryptionSettings {
 		TlsTimeout:                    60 * time.Second,
 		RequiredCipherPollInterval:    DefaultRequiredCipherPollInterval,
 		EncryptionControlUseCompanion: true,
+		MaxSessionCount:               defaultPeerSlotLimit(),
 		// 0 reaps a standalone session immediately at refs==0 (<0 keeps it
 		// forever, >0 idle-reaps after the timeout). DefaultClientSettings
 		// overrides this with max(send-sequence idle, receive-sequence idle) so
@@ -2548,8 +2575,9 @@ type EncryptionSessionManager struct {
 	// peer set may have changed; consumers re-read `PeerIdentities`
 	peerIdentityChangeCallbacks *CallbackList[func()]
 
-	stateLock sync.Mutex
-	sessions  map[sessionKey]*peerEncryptionSession
+	stateLock        sync.Mutex
+	sessions         map[sessionKey]*peerEncryptionSession
+	liveSessionCount int
 	// pqeTracker records e2e session open/close by key-exchange family for the
 	// provider's periodic [pqe] log line (windows + lifetime). Not nil once the
 	// manager is constructed.
@@ -2997,6 +3025,9 @@ func (self *EncryptionSessionManager) acquireSession(peerId Id, role sequenceTls
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	session := self.getOrCreateWithLock(peerId, role, companion)
+	if session == nil {
+		return nil
+	}
 	session.retain()
 	return session
 }
@@ -3037,6 +3068,14 @@ func (self *EncryptionSessionManager) getOrCreate(peerId Id, role sequenceTlsRol
 	return self.getOrCreateWithLock(peerId, role, companion)
 }
 
+// A zero setting from an older configuration still gets a finite bound.
+func (self *EncryptionSettings) sessionLimit() int {
+	if self != nil && self.MaxSessionCount > 0 {
+		return self.MaxSessionCount
+	}
+	return defaultPeerSlotLimit()
+}
+
 // getOrCreateWithLock returns the (peerId, companion, role) session, creating
 // and supervising it if absent. Caller holds stateLock.
 func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequenceTlsRole, companion bool) *peerEncryptionSession {
@@ -3044,7 +3083,11 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 	if s, ok := self.sessions[key]; ok {
 		return s
 	}
+	if self.liveSessionCount >= self.settings.sessionLimit() {
+		return nil
+	}
 	s := newPeerEncryptionSession(self.ctx, self, self.client, peerId, role, self.settings, companion)
+	self.liveSessionCount++
 	self.sessions[key] = s
 	self.client.log.V(1).Infof("[tls]%s opened session for peer %s as %s c=%t\n", self.client.ClientTag(), peerId, role, companion)
 	go func() {
@@ -3052,6 +3095,7 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 			func() {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
+				self.liveSessionCount--
 				if self.sessions[key] == s {
 					delete(self.sessions, key)
 				}

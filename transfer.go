@@ -211,7 +211,8 @@ func DefaultSendBufferSettings() *SendBufferSettings {
 
 func DefaultReceiveBufferSettings() *ReceiveBufferSettings {
 	return &ReceiveBufferSettings{
-		GapTimeout: 60 * time.Second,
+		MaxPeerSequenceCount: defaultPeerSlotLimit(),
+		GapTimeout:           60 * time.Second,
 		// the receive idle timeout should be a bit longer than the send idle timeout
 		IdleTimeout:        120 * time.Second,
 		SequenceBufferSize: DefaultTransferBufferSize,
@@ -2052,6 +2053,9 @@ func (self *SendBuffer) Pack(sendPack *SendPack, timeout time.Duration) (bool, e
 			sendPack.EncryptionCompanion,
 			self.sendBufferSettings,
 		)
+		if sendSequence.session == nil && sendSequence.ctx.Err() != nil {
+			return nil
+		}
 		self.sendSequences[sendSequenceId] = sendSequence
 		// note we do not associate destination here
 		// the sequence will call `AssociateDestination` before it writes
@@ -2091,6 +2095,9 @@ func (self *SendBuffer) Pack(sendPack *SendPack, timeout time.Duration) (bool, e
 		default:
 		}
 		sendSequence = initSendSequence(sendSequence)
+		if sendSequence == nil {
+			return false, errors.New("Done.")
+		}
 		if success, err = sendSequence.Pack(sendPack, timeout); err == nil {
 			return success, nil
 		}
@@ -2945,6 +2952,9 @@ func NewSendSequence(
 		// server-role send sequence (EncryptedControl carrier / server
 		// reply) never restarts.
 		seq.session = client.encryptionSessionManager.AcquireForSend(destination.DestinationId, encryptionRole, encryptionCompanion)
+		if seq.session == nil && client.encryptionSessionManager.settings.Mode != EncryptionModeOff {
+			seq.cancel()
+		}
 	}
 	return seq
 }
@@ -5045,9 +5055,50 @@ const (
 	ReceiveHoldRefuse
 )
 
+const (
+	peerSlotLimitMin     = 4096
+	peerSlotLimitMax     = 32768
+	peerSlotBytesPerSlot = 1 << 20 // 1 MiB per peer slot
+)
+
+// peerSlotLimitForRAM computes the per-process peer slot bound from available
+// memory, allowing one slot per MiB clamped to [4096, 32768]. Unknown or
+// nonpositive memory readings fall back to the 4096 floor.
+func peerSlotLimitForRAM(ramBytes int64, known bool) int {
+	if !known || ramBytes <= 0 {
+		return peerSlotLimitMin
+	}
+	slots := ramBytes / peerSlotBytesPerSlot
+	if slots < peerSlotLimitMin {
+		return peerSlotLimitMin
+	}
+	if slots > peerSlotLimitMax {
+		return peerSlotLimitMax
+	}
+	return int(slots)
+}
+
+var (
+	defaultPeerSlotLimitOnce  sync.Once
+	defaultPeerSlotLimitValue int
+)
+
+// defaultPeerSlotLimit caches the memory-scaled peer slot bound for the
+// process, reading the effective RAM limit once via EffectiveRAMLimitKnown.
+func defaultPeerSlotLimit() int {
+	defaultPeerSlotLimitOnce.Do(func() {
+		ramBytes, known := EffectiveRAMLimitKnown()
+		defaultPeerSlotLimitValue = peerSlotLimitForRAM(ramBytes, known)
+	})
+	return defaultPeerSlotLimitValue
+}
+
 type ReceiveBufferSettings struct {
-	GapTimeout  time.Duration
-	IdleTimeout time.Duration
+	// Live ordinary peer workers, including retiring generations. A nonpositive
+	// value uses the memory-scaled default. Platform control can still close or repair peers.
+	MaxPeerSequenceCount int
+	GapTimeout           time.Duration
+	IdleTimeout          time.Duration
 
 	SequenceBufferSize int
 	// AckBufferSize int
@@ -5311,6 +5362,16 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 			}
 		}
 
+		limit := defaultPeerSlotLimit()
+		if self.receiveBufferSettings != nil && self.receiveBufferSettings.MaxPeerSequenceCount > 0 {
+			limit = self.receiveBufferSettings.MaxPeerSequenceCount
+		}
+		if !headKey.Source.IsControlSource() && len(self.receiveSequences) >= limit {
+			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
+			MessagePoolReturn(receivePack.TransferFrameBytes)
+			return nil
+		}
+
 		if v := self.log.V(2); v.Enabled() {
 			v.Infof("[r]new sequence %s\n", receivePack.SequenceId)
 		}
@@ -5324,6 +5385,11 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 			receivePack.EncryptionCompanion,
 			self.receiveBufferSettings,
 		)
+		if receiveSequence.session == nil && receiveSequence.ctx.Err() != nil {
+			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
+			MessagePoolReturn(receivePack.TransferFrameBytes)
+			return nil
+		}
 		self.receiveSequences[receiveSequenceId] = receiveSequence
 		self.headReceiveSequenceIds[headKey] = receiveSequenceId
 		go HandleError(func() {
@@ -5533,6 +5599,9 @@ func NewReceiveSequence(
 	if client != nil && client.encryptionSessionManager != nil &&
 		!client.encryptionSessionManager.ReceiveNoSession(source.SourceId) {
 		seq.session = client.encryptionSessionManager.Acquire(source.SourceId, encryptionRole, encryptionCompanion)
+		if seq.session == nil && client.encryptionSessionManager.settings.Mode != EncryptionModeOff {
+			seq.cancel()
+		}
 	}
 	return seq
 }
