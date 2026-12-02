@@ -143,14 +143,22 @@ func TestPeerSessionCapRefusesNewPeerWithoutEviction(t *testing.T) {
 	// Key publication can register a floor for a control-id sequence at any
 	// time, so compare the budget with the floors of the sequences that exist.
 	// A floor leaked by the refused peer is not in that sum.
+	// Hold each queue's state lock so teardown cannot clear a floor between the
+	// census and the budget read.
 	client.sendBuffer.mutex.Lock()
 	wantFloor := int64(0)
+	var queues []*resendQueue
 	for _, sendSequence := range client.sendBuffer.sendSequences {
+		sendSequence.resendQueue.stateLock.Lock()
+		queues = append(queues, sendSequence.resendQueue)
 		if sendSequence.resendQueue.floorRegistered {
 			wantFloor += int64(sendSequence.resendQueue.minByteCount)
 		}
 	}
 	gotFloor := sendBudget.floorByteCount.Load()
+	for _, queue := range queues {
+		queue.stateLock.Unlock()
+	}
 	client.sendBuffer.mutex.Unlock()
 	if gotFloor != wantFloor {
 		t.Errorf("send floor after refusal = %d, want %d from the live sequences", gotFloor, wantFloor)

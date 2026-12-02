@@ -205,6 +205,38 @@ func TestPeerReceiveSequenceCapReplacementCountsRetiringWorker(t *testing.T) {
 	}
 }
 
+// A peer that opens a newer sequence generation at the limit keeps its slot.
+func TestPeerReceiveSequenceCapAdmitsNewGenerationOfLivePeer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	settings := DefaultClientSettings()
+	settings.ControlPingTimeout = 0
+	settings.EncryptionSettings.Mode = EncryptionModeOff
+	settings.ReceiveBufferSettings.MaxPeerSequenceCount = 1
+	settings.ReceiveBufferSettings.IdleTimeout = time.Minute
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Cancel()
+	buffer := NewReceiveBuffer(ctx, client, settings.ReceiveBufferSettings)
+	defer buffer.Close()
+	source := SourceId(NewId())
+	first, second := NewId(), NewId()
+	makePack := func(seq Id) *ReceivePack {
+		return &ReceivePack{Source: source, SequenceId: seq, Pack: &protocol.Pack{MessageId: NewId().Bytes(), SequenceNumber: 1}, Ctx: ctx}
+	}
+	if owned, admitted, err := buffer.pack(makePack(first), time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("first generation: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	if owned, admitted, err := buffer.pack(makePack(second), time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("second generation at the limit: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	buffer.mutex.Lock()
+	_, ok := buffer.receiveSequences[receiveSequenceId{Source: source, SequenceId: second}]
+	buffer.mutex.Unlock()
+	if !ok {
+		t.Fatal("second generation has no live sequence")
+	}
+}
+
 // BenchmarkPeerSlotHeapFootprint measures steady-state heap bytes per live
 // receive sequence and per live peer encryption session.
 func BenchmarkPeerSlotHeapFootprint(b *testing.B) {
