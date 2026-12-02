@@ -138,7 +138,7 @@ func TestEveryDockerCommandHelpIsPerCommand(t *testing.T) {
 	// every proxy subcommand renders its own help page.
 	subs := []string{
 		"add", "paste", "clear", "remove", "add-source", "remove-source",
-		"refresh", "remove-dead", "health", "traffic", "summary", "trim",
+		"refresh", "remove-dead", "health", "traffic", "summary", "trim", "exclude",
 	}
 	for _, sub := range subs {
 		checkHelp(t, run, "proxy "+sub, []string{"proxy", sub}, sub)

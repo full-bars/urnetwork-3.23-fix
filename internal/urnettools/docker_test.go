@@ -234,3 +234,18 @@ func TestDockerExecTargetsAndCommand(t *testing.T) {
 		}
 	}
 }
+
+// proxy exclude adds a pattern, and --remove deletes it. The container's
+// provider reads --remove itself, so the target parser must leave it alone.
+func TestDockerProxyExcludeKeepsRemoveFlag(t *testing.T) {
+	target, rest, err := parseTargetFlagsLenient([]string{"1.2.3.4", "--remove", "--unit", "alpha"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Unit != "alpha" {
+		t.Fatalf("unit = %q, want alpha", target.Unit)
+	}
+	if !reflect.DeepEqual(rest, []string{"1.2.3.4", "--remove"}) {
+		t.Fatalf("rest = %q, want the pattern and --remove", rest)
+	}
+}
