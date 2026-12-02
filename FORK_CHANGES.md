@@ -9,6 +9,37 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## urnet-docker exec target, proxy exclude help and help corrections
+
+**Purpose**: Make `urnet-docker exec` honor a container name, describe `proxy exclude` as it works, and correct help statements that the code did not match.
+
+**Files changed**: `internal/urnettools/cli_docker.go`, `internal/urnettools/cobra_docker.go`, `internal/urnettools/cobra.go`, `internal/urnettools/restore_delegate.go`, `internal/urnettools/baseline.go`, `internal/urnettools/cmd_direct.go`, `internal/urnettools/enforcement.go`, `internal/urnettools/docker_test.go` and `internal/urnettools/help_menu_sync_test.go`.
+
+**Behavior**:
+- **Exec target** (`cli_docker.go`): a bare container name selects that container. A name that matches no container is an error. A name combined with `--pid` is an error. Everything after `--` goes to the container unchanged.
+- **Proxy exclude** (`cobra_docker.go`): the command is kept. The container's tool sends it to the provider, which lists, adds and removes URL-fetch exclude patterns. The help now says that, and a test checks that `--remove` reaches the container.
+- **Help corrections**: `auth` prompts for the code when it is omitted. `set <key> off` can also clear a key. `baseline compare` takes marks or timestamp prefixes and ignores them when there is no upgrade in the record. A saved `direct on` or `direct off` takes precedence over `DISABLE_DIRECT_IP`. `completion` is in the root menu. `get --help` shows its own help.
+
+---
+
+## Receive buffer waits for a replaced sequence without its lock
+
+**Purpose**: Stop a receive callback that needs the receive buffer lock from blocking the replacement of its own sequence.
+
+**Files added**: `transfer_receive_buffer_wait_test.go`.
+
+**Files changed**: `transfer.go` and `transfer_receive_sequence_cap_test.go`.
+
+**Behavior**:
+- **Wait without the lock** (`transfer.go`): `ReceiveBuffer.pack` cancels the old sequence of a peer, releases the buffer lock, waits for the old sequence to exit and then decides again from the current state. A sequence that has already exited is replaced without releasing the lock.
+- **Slot kept across the wait**: a peer that replaces its own sequence keeps its slot, up to twice the limit while retiring workers exit. The per-peer cap behaves as before.
+- **Close, Cancel and Flush during the wait**: each bumps a counter under the lock. A replacement whose wait overlapped one drops its pack, and the sender resends.
+- **Late pack of the replaced generation**: the sequence is marked while a replacement waits for it, and a late pack that meets the mark is dropped, so it cannot open a second worker.
+- **Known limit**: a callback that never returns still holds up its own sequence. While a replacement waits, the receive loop that called the buffer does not read its next frame, so a slow callback also delays the other peers of this client.
+- **Tests**: `transfer_receive_buffer_wait_test.go` models the run loop of the old sequence. Six of its seven tests fail on the previous code. One existing cap test now sets one more worker in its backlog, because the replaced worker retires during the wait.
+
+---
+
 ## Blocklist data set versions and signed updates
 
 **Purpose**: Keep the decoder and the generator compatible with the tables that upstream generates, so the blocklist sync can copy them.
