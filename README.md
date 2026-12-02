@@ -220,7 +220,7 @@ Do this by hand. See the [FreeBSD Guide](docs/FreeBSD.md#uninstall).
 
 ### 🐋 Docker (Production-Ready)
 
-Use this for real deployments. It includes auto-tuning, in-memory logs and persistent config. It opens no inbound peer ports. The Prometheus metrics listener is on by default inside the container:
+Recommended for real deployments. It includes auto-tuning, in-memory logs and persistent config. It opens no inbound peer ports. The Prometheus metrics listener is on by default inside the container:
 
 ```bash
 docker run -d \

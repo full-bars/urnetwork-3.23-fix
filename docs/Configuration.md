@@ -239,6 +239,8 @@ urnet-tools set h3 all         as direct, plus every proxy
 
 `direct` is the default and is almost always the right choice. Reaching a proxy for H3 needs that proxy's SOCKS5 UDP relay to answer and to exit from the same address as its TCP path. The provider checks this per proxy (see `[proxy][udp]` in LOG_REFERENCE.md).
 
+The `h3` row in the control-socket table above gives the short form of the setting. The rest of this section is the reference for the per-mode detail, the relaunch cost and the metrics and log lines it drives.
+
 **Details by mode**
 
 - `off` means H1 only. It beats `URNETWORK_H3`.
