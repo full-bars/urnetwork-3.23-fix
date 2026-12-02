@@ -181,6 +181,9 @@ walkthrough, including the `.txt.txt` extension trap: [Adding Proxies](docs/Addi
 
 ### Uninstall
 
+<details>
+<summary>Uninstall commands by platform</summary>
+
 **🐧 Linux**
 
 ```sh
@@ -213,6 +216,8 @@ rm ~/.local/bin/urnet-docker     # non-root install
 **🐡 FreeBSD**
 
 Manual — see [FreeBSD Guide](docs/FreeBSD.md#uninstall).
+
+</details>
 
 ### 🐋 Docker (Production-Ready)
 
