@@ -39,7 +39,29 @@ func captureOutput(t *testing.T, fn func()) string {
 	}
 
 	os.Stdout = wOut
-	os.Stderr = wErr
+	// Background goroutines in the process (the message pool stats logger, for
+	// example) log to stderr while a test runs. Reassigning the os.Stderr
+	// variable would race with them, so redirect file descriptor 2 instead and
+	// leave the variable alone. Without descriptor redirect support the
+	// variable is swapped.
+	restoreStderr := func() { os.Stderr = oldStderr }
+	if stderrFDRedirectSupported {
+		if saved, err := saveFD(2); err == nil {
+			if err := duplicateFD(int(wErr.Fd()), 2); err == nil {
+				restoreStderr = func() {
+					_ = duplicateFD(saved, 2)
+					closeFD(saved)
+				}
+			} else {
+				closeFD(saved)
+				os.Stderr = wErr
+			}
+		} else {
+			os.Stderr = wErr
+		}
+	} else {
+		os.Stderr = wErr
+	}
 
 	var outBuf, errBuf bytes.Buffer
 	var wg sync.WaitGroup
@@ -58,7 +80,7 @@ func captureOutput(t *testing.T, fn func()) string {
 	_ = wOut.Close()
 	_ = wErr.Close()
 	os.Stdout = oldStdout
-	os.Stderr = oldStderr
+	restoreStderr()
 	wg.Wait()
 	_ = rOut.Close()
 	_ = rErr.Close()
