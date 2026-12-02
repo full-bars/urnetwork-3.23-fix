@@ -55,60 +55,63 @@ const perCommandHelpTemplate = `{{with (or .Long .Short)}}{{logoParagraph . | tr
 // dockerRootHelpMenu is the curated root menu for urnet-docker, matching the
 // tool's sectioned/emoji style. Replaces Cobra's flat list; per-command help
 // pages are untouched (subcommands reset to the default template below).
-const dockerRootHelpMenu = `urnet-docker — docker-container URnetwork manager
+const dockerRootHelpMenu = `urnet-docker: docker-container URnetwork manager
 
 Usage:
   urnet-docker [command]
 
 Core Commands:
-  start                     Start container
-  stop                      Stop container
-  restart                   Restart container
-  update                    Update host binary or provider in place (no recreate)
-  status                    Detailed status of one container
-  top                       Live full-screen status dashboard inside container
-  sn-status                 Subnet 25 node rank, coldkey & miner status
+  start                     Start a container
+  stop                      Stop a container
+  restart                   Restart a container
+  update                    Update host binary or container provider in place
+  idle-update               Wait for a traffic lull, then update in place
+  status                    Show detailed status of one container
+  top                       Open a live full-screen view inside a container
+  sn-status                 Show Subnet 25 rank, coldkey, and miner status
+  summary                   Show activity and performance summary
   logs                      Follow container logs
-  exec <cmd>                Run arbitrary command inside the container
+  exec <cmd>                Run an arbitrary command inside a container
   providers                 List all provider containers
-  version                   Print this tool's version
+  version                   Print this tool version
 
 Proxy Management (inside the container):
-  proxy add <file>                Bulk add proxies
+  proxy add <file>                Add proxies from a host file
   proxy paste                     Paste raw proxies from stdin, file, or URL
   proxy clear                     Remove all configured proxies
-  proxy remove                    Remove proxies (by addr/match, or all)
-  proxy refresh [--force]         Re-read configs and hot-reload
-  proxy trim <N>                  Hold running proxies at N, shed worst first
+  proxy remove                    Remove proxies by address or all
+  proxy refresh [--force]         Re-read sources and hot-reload proxies
+  proxy trim <N>                  Hold running proxies at N, shedding worst first
   proxy add-source <url>          Add a URL proxy source
   proxy remove-source <url>       Remove a URL proxy source
-  proxy health                    Show dead/degraded proxies
-  proxy traffic                   Real-time bandwidth & client session load
-  proxy summary                   Fleet-style summary (sources, health, counts)
-  proxy remove-dead               Prune dead/degraded/failing proxies
+  proxy health                    Show dead or degraded proxies
+  proxy traffic                   Show live bandwidth and client session load
+  proxy summary                   Show proxy summary (sources, health, counts)
+  proxy remove-dead               Prune dead or degraded proxies
+  proxy audit [action]            Manage the automated proxy quality audit
 
 Config & Automation:
-  auth [<code>]             Authenticate (interactive paste)
-  choose-network            Set API/connect endpoints
-  fast-auth [on|off]        Bypass auth rate limiter without restart
+  auth [<code>]             Authenticate the provider inside a container
+  choose-network            Set API and connect endpoints
+  fast-auth [on|off]        Bypass the auth rate limiter without restart
   set [<k> [<v>|off]]       Show or change runtime tuning overrides
-  rename <name>            Set dashboard display name (alias: set node-name)
-  self-heal [on|off]        Auto-regulate proxies (load gate + cleanup)
-  direct [on|off]           Toggle providing on the machine's direct/local IP
-  usage [graph[s] <view>]   Traffic accounting: billable vs control, time-series
-  session save|load <file>  Export/import identity + proxy state (encrypted)
+  rename <name>             Set dashboard display name inside a container
+  self-heal [on|off]        Toggle proxy load gate and dead-proxy cleanup
+  direct [on|off]           Toggle providing on the direct IP
+  usage [graph[s] <view>]   Show traffic accounting and time-series graphs
+  session save|load <file>  Export or import encrypted identity and proxy state
   help <command>            Show help for a command
 
-Targeting (used when more than one container exists):
-  --unit <container>        container name (mapped to Unit)
+Targeting (required when more than one container exists):
+  --unit <container>        container name
   --network <name>          JWT network name
-  --network-id <id>         JWT network id (true unique identity)
-  --state-dir <dir>         state dir INSIDE the container
+  --network-id <id>         JWT network id (unique identity)
+  --state-dir <dir>         state directory inside the container
 
 Batch / safety flags:
-  -f, --force                 bypass the confirm gate
-  -n, --dry-run               show what would happen without doing it
-  -h, --help                  show help (never executes)
+  -f, --force                 skip confirmation prompts
+  -n, --dry-run               print the plan and change nothing
+  -h, --help                  show help and exit
 
 Need help? Email support@fullbars.xyz, join https://discord.gg/urnetwork, or visit https://github.com/full-bars/urnetwork-3.23-fix
 `
@@ -117,7 +120,7 @@ func buildDockerRootCmd() *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:           "urnet-docker",
 		Short:         "docker-container URnetwork manager",
-		Long:          "urnet-docker — docker-container URnetwork manager",
+		Long:          "urnet-docker: docker-container URnetwork manager",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -175,77 +178,99 @@ func buildDockerRootCmd() *cobra.Command {
 func newDockerProvidersCmd() *cobra.Command {
 	return withHelp(newCobraCmd("providers", "list all provider containers", []string{"list", "ps"}, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerProviders(args)
-	}), "List every provider container on this host, identified by its in-container JWT identity.", "  urnet-docker providers")
+	}),
+		"List every provider container on this host, identified by its in-container\nJWT identity.",
+		"  urnet-docker providers")
 }
 
 func newDockerStatusCmd() *cobra.Command {
-	return withHelp(newCobraCmd("status [target]", "detailed status of one container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("status [target]", "show detailed status of one container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerStatus(args)
-	}), "Show detailed status for one provider container: image, running state, in-container state dir, network identity, and JWT expiry. Target it with --unit (the container name), --network, --network-id, --state-dir, or a bare container name.", "  urnet-docker status\n  urnet-docker status mynetwork-provider\n  urnet-docker status --network mynetwork")
+	}),
+		"Show detailed status for one provider container: image, running state, state\ndirectory, network identity, and JWT expiry. Target it with --unit, --network,\n--network-id, --state-dir, or a bare container name.",
+		"  urnet-docker status\n  urnet-docker status mynetwork-provider\n  urnet-docker status --network mynetwork")
 }
 
 func newDockerTopCmd() *cobra.Command {
-	return withHelp(newCobraCmd("top [target]", "live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("top [target]", "open a live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerTop(args)
-	}), "Live full-screen status dashboard inside a provider container. Press - for faster refresh, + for slower refresh, w to zoom the graphs, g for goroutines, m for the settings menu, ? for help, and q to quit. Requires an interactive terminal and a current image.", "  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider")
+	}),
+		"Open a live full-screen view inside a provider container. Press - for faster\nrefresh, + for slower refresh, w to zoom graphs, g for goroutines, m for the\nsettings menu, ? for help, and q to quit. Requires an interactive terminal.",
+		"  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider")
 }
 
 func newDockerSnStatusCmd() *cobra.Command {
-	return withHelp(newCobraCmd("sn-status [target]", "Subnet 25 node rank, coldkey & miner status", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("sn-status [target]", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSnStatus(args)
-	}), "Show real-time Subnet 25 metrics inside the targeted container: global network rank, billable bandwidth, registered Bittensor coldkey, Top 200 cutoff eligibility, contract clock, and payout share. Supports --json.", "  urnet-docker sn-status\n  urnet-docker sn-status --json\n  urnet-docker sn-status --unit mynetwork-provider")
+	}),
+		"Show Subnet 25 metrics inside the targeted container: global rank, billable\nbandwidth, registered Bittensor coldkey, Top 200 eligibility, contract clock,\nand payout share. Pass --json for machine-readable output.",
+		"  urnet-docker sn-status\n  urnet-docker sn-status --json\n  urnet-docker sn-status --unit mynetwork-provider")
 }
 
 func newDockerStartCmd() *cobra.Command {
-	return withHelp(newCobraCmd("start [target]", "start container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("start [target]", "start a stopped container", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdDockerStart(rest, force, dryRun)
 		})
-	}), "Start a stopped provider container. Asks for a typed \"yes\" unless you pass -f/--force; -n/--dry-run prints the plan without acting.", "  urnet-docker start --unit mynetwork-provider\n  urnet-docker start mynetwork-provider")
+	}),
+		"Start a stopped provider container. Type \"yes\" to confirm, or pass -f/--force.\nPass -n/--dry-run to print the plan without starting the container.",
+		"  urnet-docker start --unit mynetwork-provider\n  urnet-docker start mynetwork-provider")
 }
 
 func newDockerStopCmd() *cobra.Command {
-	return withHelp(newCobraCmd("stop [target]", "stop container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("stop [target]", "stop a running container", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdDockerStop(rest, force, dryRun)
 		})
-	}), "Stop a running provider container. Asks for a typed \"yes\" unless you pass -f/--force.", "  urnet-docker stop --unit mynetwork-provider")
+	}),
+		"Stop a running provider container. Type \"yes\" to confirm, or pass -f/--force.",
+		"  urnet-docker stop --unit mynetwork-provider")
 }
 
 func newDockerRestartCmd() *cobra.Command {
-	return withHelp(newCobraCmd("restart [target]", "restart container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("restart [target]", "restart a container", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdDockerRestart(rest, force, dryRun)
 		})
-	}), "Restart a provider container. Asks for a typed \"yes\" unless you pass -f/--force.", "  urnet-docker restart --unit mynetwork-provider")
+	}),
+		"Restart a provider container. Type \"yes\" to confirm, or pass -f/--force.",
+		"  urnet-docker restart --unit mynetwork-provider")
 }
 
 func newDockerLogsCmd() *cobra.Command {
 	return withHelp(newCobraCmd("logs [target] [N]", "follow container logs", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerLogs(args)
-	}), "Follow a provider container's logs. The default is the last 250 lines; pass a number to change it. When the container writes RAMLOGS to /dev/shm, this streams that file instead of docker logs.", "  urnet-docker logs --unit mynetwork-provider\n  urnet-docker logs mynetwork-provider 200")
+	}),
+		"Follow a provider container's logs. Shows the last 250 lines by default, or N\nlines when given. When the container logs to /dev/shm (ramlogs), this streams\nthat file instead of docker logs.",
+		"  urnet-docker logs --unit mynetwork-provider\n  urnet-docker logs mynetwork-provider 200")
 }
 
 func newDockerAuthCmd() *cobra.Command {
-	return withHelp(newCobraCmd("auth [<code>] [target]", "authenticate provider inside container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("auth [<code>] [target]", "authenticate provider inside a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerAuth(args)
-	}), "Authenticate the provider running inside the targeted container by delegating to its own urnet-tools auth. Pass an auth code, or omit it to use the container's stored identity.", "  urnet-docker auth --unit mynetwork-provider\n  urnet-docker auth ABCD1234 mynetwork-provider")
+	}),
+		"Authenticate the provider inside the targeted container by running its\nurnet-tools auth command. Pass an auth code, or omit it to use the stored\nidentity.",
+		"  urnet-docker auth --unit mynetwork-provider\n  urnet-docker auth ABCD1234 mynetwork-provider")
 }
 
 func newDockerChooseNetworkCmd() *cobra.Command {
-	return withHelp(newCobraCmd("choose-network", "set API/connect endpoints inside container", []string{"choose_network"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("choose-network", "set API and connect endpoints in a container", []string{"choose_network"}, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerChooseNetwork(args)
-	}), "Set the API and connect endpoints the provider inside the targeted container uses, or clear the override with --reset. Delegates to the container's own urnet-tools choose-network.", "  urnet-docker choose-network https://api.example.com wss://connect.example.com --unit mynetwork-provider\n  urnet-docker choose-network --reset --unit mynetwork-provider")
+	}),
+		"Set the API and connect endpoints inside the targeted container, or pass\n--reset to revert to main. Delegates to the container's urnet-tools\nchoose-network command.",
+		"  urnet-docker choose-network https://api.example.com wss://connect.example.com --unit mynetwork-provider\n  urnet-docker choose-network --reset --unit mynetwork-provider")
 }
 
 func newDockerSummaryCmd() *cobra.Command {
-	return withHelp(newCobraCmd("summary [target]", "activity & performance summary", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("summary [target]", "show activity and performance summary", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSummary(args)
-	}), "Show an activity and performance summary for the provider inside the targeted container.", "  urnet-docker summary --unit mynetwork-provider")
+	}),
+		"Show an activity and performance summary for the provider inside the targeted\ncontainer.",
+		"  urnet-docker summary --unit mynetwork-provider")
 }
 
 func newDockerUpdateCmd() *cobra.Command {
-	return withHelp(newCobraCmd("update [<container> | --unit <name>]", "update the host urnet-docker binary, or a container's provider in place (no recreate)", []string{"self-update", "selfupdate"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("update [<container> | --unit <name>]", "update host binary or container provider in place", []string{"self-update", "selfupdate"}, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			// self-update/selfupdate are ALWAYS host-only: they must never be
 			// routed at a target. Only the literal 'update' command targets a container.
@@ -254,41 +279,35 @@ func newDockerUpdateCmd() *cobra.Command {
 			}
 			return cmdDockerUpdate(rest, force, dryRun)
 		})
-	}), "With a target (a container name given directly, or --unit/--network/--network-id/--state-dir), update that container's provider binary in place with no recreate, by running its own urnet-tools update inside the container; the container must already be running. With no target, this instead self-updates the host urnet-docker binary, so --tag/--digest/--url then apply to the host tool, not any container.", "  urnet-docker update\n  urnet-docker update mynetwork-provider\n  urnet-docker update --unit mynetwork-provider\n  urnet-docker update --unit=mynetwork-provider")
+	}),
+		"With a container target (bare name or --unit, --network, --network-id, or\n--state-dir), update that container's provider binary in place without\nrecreating the container. The container must be running. With no target, update\nthe host urnet-docker binary (where --tag, --digest, and --url apply to the\nhost binary).",
+		"  urnet-docker update\n  urnet-docker update mynetwork-provider\n  urnet-docker update --unit mynetwork-provider\n  urnet-docker update --unit=mynetwork-provider")
 }
 
 func newDockerIdleUpdateCmd() *cobra.Command {
-	long := `Wait for billable traffic inside a container to subside before applying an in-place update.
+	long := `Wait for billable traffic in a container to drop before updating in place.
 
-Monitors the provider container's rolling billable relay throughput without recreating
-the container. Once traffic remains below --threshold for the required --window duration,
-it verifies sustained quiet and performs the in-place binary swap inside the running container.
+This command polls the container's billable relay rate without recreating the
+container. When traffic stays below --threshold for the full --window, it runs
+a short check and swaps the provider binary inside the running container.
 
-Features a configurable --timeout ceiling so maintenance automations and Watchtower scripts
-do not hang indefinitely if low-volume client activity persists. When the timeout expires,
-it logs a notice and applies the update.
+Set --timeout to cap the wait when background traffic never stops. When the
+timeout expires, the command logs a notice and runs the update.
 
 Flags:
-  --threshold <bytes/s>   Max billable throughput to be considered idle (default: 5120 = 5 KiB/s)
-  --window <duration>     Duration traffic must stay quiet (default: 5m; e.g. 300, 5m, 10m; 0 = immediate)
-  --timeout <duration>    Maximum wait time before forcing update (default: 30m; e.g. 1800, 30m, 1h; 0 = infinite)
-  --tag <version>         Pin to a specific release tag
-  -f, --force             Skip interactive confirmation prompts
-  -n, --dry-run           Print the plan and wait parameters without modifying the container`
+  --threshold <bytes/s>  Max billable rate for idle (default 5120 = 5 KiB/s)
+  --window <duration>    Quiet duration required (default 5m, 0 = immediate)
+  --timeout <duration>   Max wait before updating (default 30m, 0 = infinite)
+  --tag <version>        Pin a specific release tag
+  -f, --force            Skip confirmation prompts
+  -n, --dry-run          Print the plan and wait parameters only`
 
-	examples := `  # Wait for a quiet window on the default/lone container:
-  urnet-docker idle-update
-
-  # Target a specific container with custom 15 KiB/s threshold and 45m timeout:
+	examples := `  urnet-docker idle-update
   urnet-docker idle-update mynetwork-provider --threshold 15360 --window 5m --timeout 45m
-
-  # Target by unit flag:
   urnet-docker idle-update --unit urfix-1 --timeout 1h
-
-  # Dry-run preview:
   urnet-docker idle-update --unit urfix-1 --dry-run`
 
-	return withHelp(newCobraCmd("idle-update [<container> | --unit <name>]", "wait for traffic lull before updating container's provider in place", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("idle-update [<container> | --unit <name>]", "wait for a traffic lull before updating in place", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdDockerIdleUpdate(rest, force, dryRun)
 		})
@@ -326,8 +345,8 @@ func dockerProxySub(sub, use, short, long, example string) *cobra.Command {
 func newDockerProxyCmd() *cobra.Command {
 	proxy := &cobra.Command{
 		Use:                "proxy COMMAND [target]",
-		Short:              "Proxy Management",
-		Long:               "Manage proxies for a provider container: add from a host file or a URL source, prune, and inspect health and traffic.",
+		Short:              "manage proxies inside a container",
+		Long:               "Manage proxies for a provider container: add from a host file or URL source,\nremove, trim, audit, and inspect health or traffic.",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 || hasHelpFlag(args) || (len(args) == 1 && args[0] == "help") {
@@ -337,71 +356,81 @@ func newDockerProxyCmd() *cobra.Command {
 		},
 	}
 	proxy.AddCommand(
-		dockerProxySub("add", "add <file> [target]", "copy a host proxy file and bulk-add to the container", "Copy a host proxy file (host:port, or host:port:user:pass per line) into the targeted container and bulk-add it to the provider running there.",
-			"  urnet-docker proxy add ~/proxies.txt              # Linux / macOS\n"+
-				"  urnet-docker proxy add C:\\Users\\<you>\\proxies.txt   # Windows (\\ or / separators)\n"+
+		dockerProxySub("add", "add <file> [target]", "add proxies from a host file to a container", "Copy a host proxy file (host:port or host:port:user:pass per line) into the\ntargeted container and add its proxies to the provider.",
+			"  urnet-docker proxy add ~/proxies.txt\n"+
+				"  urnet-docker proxy add C:\\Users\\<you>\\proxies.txt\n"+
 				"  urnet-docker proxy add ~/proxies.txt --unit mynetwork-provider"),
-		dockerProxySub("paste", "paste [flags] [target]", "paste raw proxies from stdin, file, or URL", "Ingest raw proxies into the provider inside the targeted container via proxy paste.",
+		dockerProxySub("paste", "paste [flags] [target]", "paste raw proxies from stdin, file, or URL", "Add raw proxies to the provider inside the targeted container using proxy paste.",
 			"  urnet-docker proxy paste --unit mynetwork-provider\n"+
 				"  cat proxies.txt | urnet-docker proxy paste --unit mynetwork-provider\n"+
 				"  urnet-docker proxy paste --file=~/proxies.txt --unit mynetwork-provider"),
-		dockerProxySub("clear", "clear [target] [--force]", "remove configured proxies", "Remove all configured proxies from the provider inside the targeted container. Any extra flags, such as --force, are forwarded so this is scriptable from a non-interactive job.",
+		dockerProxySub("clear", "clear [target] [--force]", "remove all configured proxies", "Remove all configured proxies from the targeted container's provider. Extra\nflags such as --force pass through for non-interactive runs.",
 			"  urnet-docker proxy clear --unit mynetwork-provider\n"+
 				"  urnet-docker proxy clear --unit mynetwork-provider --force"),
-		dockerProxySub("remove", "remove [target] <proxy...> [--all]", "remove specific proxies", "Remove specific proxies from the targeted container's provider by address, or every proxy with --all.",
+		dockerProxySub("remove", "remove [target] <proxy...> [--all]", "remove specific proxies or all proxies", "Remove proxies from the targeted container's provider by address, or remove\nall proxies with --all.",
 			"  urnet-docker proxy remove 1.2.3.4:5555 --unit mynetwork-provider\n"+
 				"  urnet-docker proxy remove --all --unit mynetwork-provider"),
 		dockerProxySub("add-source", "add-source <url> [target]", "add a URL proxy source", "Add a URL proxy source to the provider inside the targeted container.", "  urnet-docker proxy add-source https://example.com/proxies.txt --unit mynetwork-provider"),
 		dockerProxySub("remove-source", "remove-source <url> [target]", "remove a URL proxy source", "Remove a URL proxy source from the provider inside the targeted container.", "  urnet-docker proxy remove-source https://example.com/proxies.txt --unit mynetwork-provider"),
-		dockerProxySub("refresh", "refresh [target]", "hot-reload proxy sources", "Re-fetch URL proxy sources and hot-reload proxies for the provider inside the targeted container.",
+		dockerProxySub("refresh", "refresh [target]", "hot-reload proxy sources", "Re-fetch URL proxy sources and hot-reload proxies in the targeted container.",
 			"  urnet-docker proxy refresh --unit mynetwork-provider"),
-		dockerProxySub("remove-dead", "remove-dead [target]", "prune dead/degraded proxies", "Remove dead and degraded proxies from the provider inside the targeted container.", "  urnet-docker proxy remove-dead --unit mynetwork-provider"),
-		dockerProxySub("health", "health [target]", "show proxy health and live event log", "Show proxy health and stream the live health event log for the provider inside the targeted container.", "  urnet-docker proxy health --unit mynetwork-provider"),
-		dockerProxySub("traffic", "traffic [target]", "real-time bandwidth and client load", "Show real-time bandwidth and client session load for the provider inside the targeted container.", "  urnet-docker proxy traffic --unit mynetwork-provider"),
-		dockerProxySub("summary", "summary [target]", "proxy activity and performance summary", "Show a per-proxy activity and performance summary for the provider inside the targeted container.", "  urnet-docker proxy summary --unit mynetwork-provider"),
-		dockerProxySub("trim", "trim <N|off> [target]", "hold running proxies at N, shed worst first", "Hold running proxies at N for the provider inside the targeted container, shedding the worst-graded (F to A) first, or pass \"off\" to clear the cap.",
+		dockerProxySub("remove-dead", "remove-dead [target]", "prune dead or degraded proxies", "Remove dead and degraded proxies from the provider in the targeted container.", "  urnet-docker proxy remove-dead --unit mynetwork-provider"),
+		dockerProxySub("health", "health [target]", "show proxy health and live event log", "Show proxy health and stream the live health event log for the targeted\ncontainer.", "  urnet-docker proxy health --unit mynetwork-provider"),
+		dockerProxySub("traffic", "traffic [target]", "show live bandwidth and client load", "Show live bandwidth and client session load for the targeted container.", "  urnet-docker proxy traffic --unit mynetwork-provider"),
+		dockerProxySub("summary", "summary [target]", "show proxy activity and performance summary", "Show a per-proxy activity and performance summary for the targeted container.", "  urnet-docker proxy summary --unit mynetwork-provider"),
+		dockerProxySub("trim", "trim <N|off> [target]", "hold running proxies at N, shedding worst first", "Hold running proxies at N inside the targeted container, shedding the worst\ngrades (F to A) first. Pass \"off\" to clear the cap.",
 			"  urnet-docker proxy trim 50 --unit mynetwork-provider\n"+
 				"  urnet-docker proxy trim off --unit mynetwork-provider"),
-		dockerProxySub("audit", "audit [action] [target]", "manage automated proxy audit engine", "Manage the automated proxy quality audit engine inside the targeted container. Evaluates proxies every 5m and parks proven junk. Toggle on/off on the fly, view live status, or release parked proxies.",
+		dockerProxySub("audit", "audit [action] [target]", "manage automated proxy quality audit", "Manage the automated proxy quality audit inside the targeted container. Evaluates\nproxies every 5m and parks failing ones. Pass status, on, off, or release.",
 			"  urnet-docker proxy audit status --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit on --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit off --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit release 1.2.3.4:1080 --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit release --all --unit mynetwork-provider"),
-		dockerProxySub("exclude", "exclude [<pattern>] [target]", "exclude proxies matching a pattern", "Exclude proxies matching a pattern for the provider inside the targeted container, or show current exclusions with no pattern.", "  urnet-docker proxy exclude 1.2.3.4 --unit mynetwork-provider\n"+
+		dockerProxySub("exclude", "exclude [<pattern>] [target]", "exclude proxies matching a pattern", "Exclude proxies matching a pattern inside the targeted container, or show\ncurrent exclusions with no pattern.", "  urnet-docker proxy exclude 1.2.3.4 --unit mynetwork-provider\n"+
 			"  urnet-docker proxy exclude --unit mynetwork-provider"),
 	)
 	return proxy
 }
 
 func newDockerSelfHealCmd() *cobra.Command {
-	return withHelp(newCobraCmd("self-heal", "manage automatic proxy self-healing", []string{"selfheal"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("self-heal", "toggle proxy load gate and cleanup", []string{"selfheal"}, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSelfHeal(args)
-	}), "Toggle or report the self-heal marker inside the targeted container, delegating to its urnet-tools self-heal on|off|status.", "  urnet-docker self-heal status --unit mynetwork-provider\n  urnet-docker self-heal on --unit mynetwork-provider")
+	}),
+		"Toggle or show the self-heal marker inside the targeted container. Delegates to\nthe container's urnet-tools self-heal on|off|status.",
+		"  urnet-docker self-heal status --unit mynetwork-provider\n  urnet-docker self-heal on --unit mynetwork-provider")
 }
 
 func newDockerSetCmd() *cobra.Command {
-	return withHelp(newCobraCmd("set", "runtime tuning override in container state", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("set", "show or change runtime tuning overrides", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSet(args)
-	}), "Read or write a runtime tuning override in the container's provider state, delegating to its urnet-tools set. Run with no key to list, a key alone to show a value, a key and value to set it, or a key and \"off\" to clear it.", "  urnet-docker set proxy-url-refresh 5m --unit mynetwork-provider\n  urnet-docker set cleanup-scope off --unit mynetwork-provider")
+	}),
+		"Read or write a runtime tuning override in the container's provider state.\nDelegates to the container's urnet-tools set. Run with no key to list, one key\nto show a value, a key and value to set it, or a key and \"off\" to clear it.",
+		"  urnet-docker set proxy-url-refresh 5m --unit mynetwork-provider\n  urnet-docker set cleanup-scope off --unit mynetwork-provider")
 }
 
 func newDockerRenameCmd() *cobra.Command {
-	return withHelp(newCobraCmd("rename", "set dashboard display name in container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("rename", "set dashboard display name in a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerRename(args)
-	}), "Set the targeted container's provider display name reported to the dashboard. Delegates to the container's own urnet-tools rename.", "  urnet-docker rename us-west-2 --unit mynetwork-provider\n  urnet-docker rename off --unit mynetwork-provider")
+	}),
+		"Set the provider display name reported to the dashboard for the targeted\ncontainer. Delegates to the container's urnet-tools rename.",
+		"  urnet-docker rename us-west-2 --unit mynetwork-provider\n  urnet-docker rename off --unit mynetwork-provider")
 }
 
 func newDockerFastAuthCmd() *cobra.Command {
-	return withHelp(newCobraCmd("fast-auth", "manage auth rate limiter bypass marker", []string{"fastauth"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("fast-auth", "manage the auth rate limiter bypass", []string{"fastauth"}, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerFastAuth(args)
-	}), "Manage the auth rate limiter bypass marker inside the targeted container, delegating to its urnet-tools fast-auth on|off|status.", "  urnet-docker fast-auth status --unit mynetwork-provider\n  urnet-docker fast-auth on --unit mynetwork-provider")
+	}),
+		"Manage the auth rate limiter bypass marker inside the targeted container.\nDelegates to the container's urnet-tools fast-auth on|off|status.",
+		"  urnet-docker fast-auth status --unit mynetwork-provider\n  urnet-docker fast-auth on --unit mynetwork-provider")
 }
 
 func newDockerSessionCmd() *cobra.Command {
-	return withHelp(newCobraCmd("session", "export/import encrypted identity+proxy bundle", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("session", "export or import encrypted identity and proxy state", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSession(args)
-	}), "Export or import the identity and proxy state of the provider inside the targeted container as an encrypted bundle, delegating to its urnet-tools session. 'session save' prompts for a passphrase inside the container's interactive session and writes the output file inside the container's filesystem, so copy it out with docker cp if you need it on the host. 'session load' backs up current state first and requires the bundle file to already exist inside the container.", "  urnet-docker session save /tmp/urnet-session.enc --unit mynetwork-provider\n  urnet-docker session load /tmp/urnet-session.enc --unit mynetwork-provider")
+	}),
+		"Export or import the provider's identity and proxy state inside the targeted\ncontainer as an encrypted bundle. Delegates to urnet-tools session inside the\ncontainer. 'session save' writes the bundle inside the container filesystem,\nso copy it out with docker cp if needed. 'session load' backs up current state\nfirst and reads a bundle that already exists inside the container.",
+		"  urnet-docker session save /tmp/urnet-session.enc --unit mynetwork-provider\n  urnet-docker session load /tmp/urnet-session.enc --unit mynetwork-provider")
 }
 
 func newDockerExecCmd() *cobra.Command {
@@ -411,9 +440,9 @@ func newDockerExecCmd() *cobra.Command {
 	// what is help; delegate straight through.
 	return &cobra.Command{
 		Use:                "exec [target] [--] <cmd...>",
-		Short:              "run arbitrary command inside container",
-		Long:               "Run an arbitrary command inside the targeted container. Target flags (--unit/--network/--network-id/--state-dir) must come before the command; use a \"--\" separator so the container command's own flags are never mistaken for urnet-docker's.",
-		Example:            "  urnet-docker exec --unit mynetwork-provider -- urnet-tools proxy add --proxy_file=/tmp/proxies.txt\n  urnet-docker exec mynetwork-provider -- ls /root/.urnetwork",
+		Short:              "run an arbitrary command inside a container",
+		Long:               "Run an arbitrary command inside the targeted container. Put target flags\n(--unit, --network, --network-id, or --state-dir) before the command. Use \"--\"\nto separate urnet-docker flags from the container command's flags.",
+		Example:            "  urnet-docker exec --unit mynetwork-provider -- urnet-tools proxy add --proxy_file=/tmp/proxies.txt\n  urnet-docker exec --unit mynetwork-provider -- ls /root/.urnetwork",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Pre-separator help is urnet-docker's own; render exec's help.
@@ -426,13 +455,17 @@ func newDockerExecCmd() *cobra.Command {
 }
 
 func newDockerDirectCmd() *cobra.Command {
-	return withHelp(newCobraCmd("direct", "toggle or report direct/local IP providing", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("direct", "toggle providing on the direct IP", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerDirect(args)
-	}), "Turn providing on the machine's direct/local IP address on or off for the targeted container, or show current status. By default both the direct IP and configured proxy list are used for providing. Running 'direct off' disables direct native egress — only proxies from --proxy_file / --proxy_url are used. The change takes effect immediately on a running provider via dynamic reload. Delegated to the in-container 'urnet-tools direct [on|off|status]'.", "  urnet-docker direct --unit mynetwork-provider\n  urnet-docker direct status --unit mynetwork-provider\n  urnet-docker direct off --unit mynetwork-provider\n  urnet-docker direct on --unit mynetwork-provider")
+	}),
+		"Turn providing on the container's direct IP address on or off, or show the\ncurrent status. By default, the provider uses both the direct IP and configured\nproxies. Run 'direct off' to use only proxies from --proxy_file or --proxy_url.\nChanges apply live on a running provider. Delegates to 'urnet-tools direct\n[on|off|status]' inside the container.",
+		"  urnet-docker direct --unit mynetwork-provider\n  urnet-docker direct status --unit mynetwork-provider\n  urnet-docker direct off --unit mynetwork-provider\n  urnet-docker direct on --unit mynetwork-provider")
 }
 
 func newDockerUsageCmd() *cobra.Command {
-	return withHelp(newCobraCmd("usage", "show aggregate usage (billable vs control) across time spans", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("usage", "show aggregate traffic usage across time spans", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerUsage(args)
-	}), "Show aggregate traffic usage for the provider inside the targeted container as summary cards (billable vs control-plane split) or as day/hour/month time-series graphs. Reads the container's persistent usage history, so lifetime spans survive restarts and updates. Delegated to the in-container 'urnet-tools usage'.", "  urnet-docker usage --unit mynetwork-provider\n  urnet-docker usage graphs --unit mynetwork-provider\n  urnet-docker usage graph day --unit mynetwork-provider\n  urnet-docker usage graph month --unit mynetwork-provider")
+	}),
+		"Show aggregate traffic usage inside the targeted container as summary cards\n(billable vs control traffic) or as day, hour, or month time-series graphs.\nReads persistent usage history so lifetime totals survive restarts and updates.\nDelegates to 'urnet-tools usage' inside the container.",
+		"  urnet-docker usage --unit mynetwork-provider\n  urnet-docker usage graphs --unit mynetwork-provider\n  urnet-docker usage graph day --unit mynetwork-provider\n  urnet-docker usage graph month --unit mynetwork-provider")
 }
