@@ -199,11 +199,21 @@ func TestExtenderManagerFollowsSettingAndDirect(t *testing.T) {
 	}
 }
 
+// Ownership tests do not need the platform's root keys.
+func testExtenderRoleConfigWithoutRootKeys(t *testing.T) extenderRoleConfig {
+	t.Helper()
+	config := testExtenderRoleConfig(t)
+	config.fetchHello = func(context.Context, *extenderActivationInputs) ([]byte, error) {
+		return nil, errors.New("test: no root keys")
+	}
+	return config
+}
+
 // The activation attaches to a running role, is idempotent per slot, and is
 // closed with the role: it never outlives the listeners it vouches for.
 func TestExtenderRoleActivationAttachesAndCloses(t *testing.T) {
 	withTempHome(t)
-	role, err := startExtenderRole(context.Background(), testExtenderRoleConfig(t))
+	role, err := startExtenderRole(context.Background(), testExtenderRoleConfigWithoutRootKeys(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +569,7 @@ func TestExtenderManagerAttachOrderingKeepsTheRoleAndManagerAgreeing(t *testing.
 	m := newExtenderManager()
 	m.environ = func(string) string { return "" }
 	m.directEnabled = func() bool { return true }
-	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfig(t) }
+	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfigWithoutRootKeys(t) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.ctx = ctx
@@ -628,7 +638,7 @@ func TestExtenderManagerCancelledReplacementKeepsThePreviousSlot(t *testing.T) {
 	m := newExtenderManager()
 	m.environ = func(string) string { return "" }
 	m.directEnabled = func() bool { return true }
-	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfig(t) }
+	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfigWithoutRootKeys(t) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.ctx = ctx
@@ -726,7 +736,7 @@ func TestExtenderManagerReplacementCancelledAfterInstallIsStopped(t *testing.T) 
 	m := newExtenderManager()
 	m.environ = func(string) string { return "" }
 	m.directEnabled = func() bool { return true }
-	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfig(t) }
+	m.newConfig = func() extenderRoleConfig { return testExtenderRoleConfigWithoutRootKeys(t) }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.ctx = ctx
