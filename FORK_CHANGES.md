@@ -9,6 +9,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Blocklist data set versions and signed updates
+
+**Purpose**: Keep the decoder and the generator compatible with the tables that upstream generates, so the blocklist sync can copy them.
+
+**Files added**: `ip_blocker_update.go`, `ip_blocker_update_test.go`, `blocker/sign/main.go`, `blocker/sign/main_test.go` and `blocker/update_payload_test.go`.
+
+**Files changed**: `ip_blocker.go`, `blocker/main.go`, `blocker/main_test.go`, `blocker/packed_data_test.go` and `blocker/packed_literal_test.go`.
+
+**Behavior**:
+- **Data set version** (`ip_blocker.go`, `blocker/main.go`): the blocker reads one immutable data set through an atomic pointer. Each data set has a version, its generation time. The generated table sets `blockerEmbeddedVersion` from `init`. The generator stamps `blockerGeneratedVersion`, and `-version-unix` fixes it.
+- **Signed network update** (`ip_blocker_update.go`): `BlockerUpdater` can replace the embedded data set with a verified update. It refuses a file over 2 MiB, a signature that does not verify against the compiled key, a version that is not newer, and a version more than 48 hours in the future. On any error it keeps the current data. The compiled key is empty, so `NewBlockerUpdater` returns nil and nothing is fetched. Nothing in this repository calls it.
+- **Update payload and signer** (`blocker/main.go`, `blocker/sign`): the generator writes the unsigned payload with `-update-out`, and `blocker/sign` signs it from a key file.
+- **Local test difference**: the "another blocker" case in `TestBlockerUpdaterInert` uses a small local stand-in blocker, because the upstream test helper is not in this repository.
+
+---
+
 ## Stored-contract MAC cutover, DNS carrier bounds, IPv6 blocklist and peer caps
 
 **Purpose**: Harden stored-contract MAC verification, DNS carrier parsing, IPv6 blocklist exclusions and per-peer resource bounds.
