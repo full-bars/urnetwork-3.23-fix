@@ -5319,7 +5319,8 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 
 		receiveSequence, ok := self.receiveSequences[receiveSequenceId]
 		// A peer that replaces its own sequence keeps its slot. The replaced worker
-		// still counts until it exits, so a replacement is never refused by the cap.
+		// still counts until it exits, so a replacement is not refused by the cap
+		// alone. Replacements are refused once retiring workers double the limit.
 		replacing := ok
 		if ok {
 			if skip == nil || skip != receiveSequence {
@@ -5374,7 +5375,8 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 		if self.receiveBufferSettings != nil && self.receiveBufferSettings.MaxPeerSequenceCount > 0 {
 			limit = self.receiveBufferSettings.MaxPeerSequenceCount
 		}
-		if !headKey.Source.IsControlSource() && !replacing && self.liveOrdinaryWorkers >= limit {
+		if !headKey.Source.IsControlSource() &&
+			(self.liveOrdinaryWorkers >= 2*limit || (!replacing && self.liveOrdinaryWorkers >= limit)) {
 			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
 			MessagePoolReturn(receivePack.TransferFrameBytes)
 			return nil

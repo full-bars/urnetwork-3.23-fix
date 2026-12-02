@@ -237,6 +237,36 @@ func TestPeerReceiveSequenceCapAdmitsNewGenerationOfLivePeer(t *testing.T) {
 	}
 }
 
+// Replacements stop keeping their slot once retiring workers double the limit.
+func TestPeerReceiveSequenceCapBoundsReplacementBacklog(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	settings := DefaultClientSettings()
+	settings.ControlPingTimeout = 0
+	settings.EncryptionSettings.Mode = EncryptionModeOff
+	settings.ReceiveBufferSettings.MaxPeerSequenceCount = 1
+	settings.ReceiveBufferSettings.IdleTimeout = time.Minute
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Cancel()
+	buffer := NewReceiveBuffer(ctx, client, settings.ReceiveBufferSettings)
+	defer buffer.Close()
+	source := SourceId(NewId())
+	first, second := NewId(), NewId()
+	makePack := func(seq Id) *ReceivePack {
+		return &ReceivePack{Source: source, SequenceId: seq, Pack: &protocol.Pack{MessageId: NewId().Bytes(), SequenceNumber: 1}, Ctx: ctx}
+	}
+	if owned, admitted, err := buffer.pack(makePack(first), time.Second); !owned || !admitted || err != nil {
+		t.Fatalf("first generation: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	// Model a backlog of retiring workers that have not taken the lock yet.
+	buffer.mutex.Lock()
+	buffer.liveOrdinaryWorkers = 2 * settings.ReceiveBufferSettings.MaxPeerSequenceCount
+	buffer.mutex.Unlock()
+	if owned, admitted, err := buffer.pack(makePack(second), time.Second); !owned || admitted || err != nil {
+		t.Fatalf("replacement past the backlog bound: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+}
+
 // BenchmarkPeerSlotHeapFootprint measures steady-state heap bytes per live
 // receive sequence and per live peer encryption session.
 func BenchmarkPeerSlotHeapFootprint(b *testing.B) {
