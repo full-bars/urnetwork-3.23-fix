@@ -455,7 +455,7 @@ func newVersionCmd() *cobra.Command {
 		printToolVersionAndProviders()
 		return nil
 	}),
-		"Print the urnet-tools build version and the running version of every\ndiscovered provider. Use this to confirm an upgrade. Pass -v to print only the\ntool version.",
+		"Print the urnet-tools build version and the running version of every\ndiscovered provider. Check this output, not the exit status of 'update', to confirm an upgrade.\nPass -v to print only the tool version.",
 		"  urnet-tools version")
 }
 
@@ -488,7 +488,7 @@ func newTurboCmd() *cobra.Command {
 			return cmdTune("turbo", rest, force, dryRun)
 		})
 	}),
-		"Show the current tuning profile, or set turbo v4 or v8 on a high-RAM host.\nPass off to clear the profile. This writes the profile through the control\nsocket (or queues it in pending_overrides.json if stopped) and restarts the\nprovider unit. Type \"yes\" to confirm, or pass -f/--force.",
+		"Show the current tuning profile, or set turbo v4 or v8 on a high-RAM host.\nPass off to clear the profile. This writes the profile through the control\nsocket (or queues it in pending_overrides.json if stopped) and restarts the\nprovider unit. Type \"yes\" to confirm, or pass -f/--force.\nTarget a specific provider with --unit, --user, --network, or --network-id.",
 		"  urnet-tools turbo v8\n  urnet-tools turbo off --unit urnetwork-native.service")
 }
 
@@ -738,7 +738,7 @@ func newAutoStartCmd() *cobra.Command {
 			return cmdAutoStart(rest, force, dryRun)
 		})
 	}),
-		"Turn automatic startup on or off for the targeted provider unit. Pass --dry-run\nto print the plan without making changes.",
+		"Turn on or off whether the targeted provider unit starts automatically on login.\nPass --dry-run to print the plan without making changes.",
 		"  urnet-tools auto-start on --unit urnetwork-native.service\n  urnet-tools auto-start off")
 }
 
@@ -770,7 +770,8 @@ func newIPDetectCmd() *cobra.Command {
 		Long: "Toggle or show whether the provider appends its public IP (from ip.me) to the\n" +
 			"dashboard label set by 'rename'. Pass on, off, or status (the default). When\n" +
 			"off, the provider reports only the node name unless URNETWORK_PUBLIC_IP is set.\n" +
-			"This changes only the dashboard display label. Use 'direct' to control egress.",
+			"This changes only the dashboard display label. It does not choose the address the\n" +
+			"provider serves on. Use 'direct' to turn providing on the direct IP on or off.",
 		Example: "  urnet-tools show-ip status\n  urnet-tools show-ip off\n  urnet-tools show-ip on",
 		// ip-detect/ipdetect named the mechanism rather than the effect, and
 		// read as a diagnostic that would report the IP. Kept as aliases so
