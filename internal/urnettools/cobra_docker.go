@@ -89,7 +89,6 @@ Proxy Management (inside the container):
   proxy summary                   Show proxy summary (sources, health, counts)
   proxy remove-dead               Prune dead, degraded, or failing proxies
   proxy audit [action]            Manage the automated proxy quality audit
-  proxy exclude [<pattern>]       Exclude proxies matching a pattern
 
 Config & Automation:
   auth [<code>]             Authenticate the provider inside a container (omit for interactive paste)
@@ -388,8 +387,6 @@ func newDockerProxyCmd() *cobra.Command {
 				"  urnet-docker proxy audit off --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit release 1.2.3.4:1080 --unit mynetwork-provider\n"+
 				"  urnet-docker proxy audit release --all --unit mynetwork-provider"),
-		dockerProxySub("exclude", "exclude [<pattern>] [target]", "exclude proxies matching a pattern", "Exclude proxies matching a pattern inside the targeted container, or show\ncurrent exclusions with no pattern.", "  urnet-docker proxy exclude 1.2.3.4 --unit mynetwork-provider\n"+
-			"  urnet-docker proxy exclude --unit mynetwork-provider"),
 	)
 	return proxy
 }

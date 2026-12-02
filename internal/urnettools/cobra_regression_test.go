@@ -110,3 +110,18 @@ func TestRunVersionWithTrailingArg(t *testing.T) {
 		t.Errorf("Run([version junk]) = %q, want it to contain %q", out, ToolVersion)
 	}
 }
+
+func TestDockerProxyExcludeIsUnknown(t *testing.T) {
+	out := captureStderr(t, func() {
+		if err := RunDocker([]string{"proxy", "--help"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(out, "exclude") {
+		t.Fatalf("proxy help advertises exclude: %s", out)
+	}
+	err := RunDocker([]string{"proxy", "exclude"})
+	if err == nil || !strings.Contains(err.Error(), `unknown proxy subcommand "exclude"`) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
