@@ -424,7 +424,7 @@ docker exec -it <container> urnet-tools idle-update --window 0
 ```
 
 > [!NOTE]
-> If `billable_rate` is not available yet (the provider predates this feature, or has not written its first sample), `idle-update` treats the node as **not idle**. It does not assume the update is safe, so it fails closed.
+> If `billable_rate` is not available yet (the provider predates this feature, or has not written its first sample), `idle-update` treats the node as **not idle** and keeps waiting. This protection does not apply with `--window 0`, which updates at once without reading the rate. When the `--timeout` (default 30 minutes) runs out, the update proceeds anyway.
 
 ## 📊 (Optional) Running with vnStat Bandwidth Monitor
 

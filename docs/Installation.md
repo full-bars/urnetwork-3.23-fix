@@ -84,7 +84,9 @@ With that set, the installer installs nothing. It reports the missing piece ("no
 
 After installation, source your terminal profile so the new commands work in the terminal you installed from. Then authenticate the provider and load your proxy list.
 
-New terminals, `ssh host urnet-tools ...`, cron and root find the commands without the `source` step. The installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin`, and it writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`.
+New terminals, `ssh host urnet-tools ...` and root find the commands without the `source` step. The installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin`, and it writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`.
+
+Cron jobs often run with a short PATH such as `/usr/bin:/bin`, which holds neither link. In a cron job, set `PATH` explicitly or use the absolute path of the command.
 
 ```bash
 source ~/.bashrc

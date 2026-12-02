@@ -243,7 +243,7 @@ docker run -d \
 
 **Key env vars:**
 - `AUTH=authcode` - Authentication mode: `authcode` (with `AUTHCODE`) or `userpass` (with `USER_AUTH` and `PASSWORD`).
-- `AUTHCODE` - One-time auth code from https://ur.io (single use on the first run, then saved to the volume).
+- `AUTHCODE` - One-time auth code from https://ur.io. The first run exchanges it for a JWT, and the JWT is saved to the volume.
 - `URNETWORK_PROFILE=auto` - Auto-tunes based on available RAM (balanced, lowmem, etc.).
 - `URNETWORK_RAMLOGS=1` - In-memory logging for fast diagnostics (view with `urnet-docker logs`).
 - `PROXY_URL` - Optional live proxy list URL (comma-separated for multiple), additive with the mounted `proxy.txt`. See [Proxy URL Sources](docs/Proxy-URL-Sources.md).
@@ -343,9 +343,9 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 
 UrNetwork Connect provides rich standalone metrics directly via `urnet-tools usage` (billable vs control plane accounting with hour/day/month historical graphs) on systemd installs, and `urnet-docker usage` for a container.
 
-Prometheus metrics are built in and on by default. Run `urnet-tools metrics off` or `urnet-tools metrics on` to switch them without a restart. Either command prints the address to scrape. By default that is loopback plus the machine's Tailscale address. Pick another address with `urnet-tools metrics listen`.
+Prometheus metrics are built in and on by default. Run `urnet-tools metrics off` or `urnet-tools metrics on` to switch them without a restart. Either command prints the address to scrape. By default that is loopback plus the machine's Tailscale address. In a container, the default binds all IPv4 interfaces inside the container. If the container's network has a public address, it falls back to loopback plus Tailscale. Pick another address with `urnet-tools metrics listen`.
 
-To keep metrics off across restarts or HotSwap, also remove `URNETWORK_METRICS` from the provider's environment. A nonempty value starts the listener again.
+To keep metrics off across restarts or HotSwap, set `URNETWORK_METRICS=off` (`0`, `false`, `no` and `none` also work), or remove the variable. An address or `auto` starts the listener again.
 
 The `monitoring/` bundle runs Prometheus and Grafana with a ready-made fleet dashboard. See [Monitoring](docs/Monitoring.md).
 
