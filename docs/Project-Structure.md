@@ -20,7 +20,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `res/`, `testdata/` | Binary resources and test fixtures. |
 | `protocol/` | Protocol Buffer definitions. Generated Go code is not edited by hand. |
 | `api/` | API endpoint definitions. |
-| `blocker/`, `security/` | Generators for the built-in blocklist data. `blocker/sign` signs a network update payload. [Blocklist Sync](Blocklist-Sync) explains how the tables stay current. |
+| `blocker/`, `security/` | Generators for the built-in blocklist data. `blocker/sign` signs a network update payload. [Blocklist Sync](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Blocklist-Sync) explains how the tables stay current. |
 | `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim and fleet storage tools. `durablevolume` also exposes `CheckOwnerLocalPreparation`, a read-only owner-local plan preflight check used before applying fleet storage. |
 | `third_party/` | Vendored dependencies we patch (see `THIRD_PARTY_LICENSES.md`). |
 | `connectctl/`, `emoji/` | Upstream tools copied in as they are. |
@@ -32,7 +32,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
 | `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
 | `releases/` | One release-notes file per tag (`v3.23.0-fix.*`). |
-| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](Blocklist-Sync). The systemd shakedown runs a real hotswap with RAM logs on and off, waits for the old process to drain, and checks that the successor stays active. Its test unit has the start limit disabled so it can restart quickly. |
+| `.github/workflows/` | CI, release, installer tests, shakedown tests, OpenBSD VM tests (`openbsd.yml`), blocklist sync and wiki sync. The blocklist sync runs the decoder tests against the upstream tables and commits directly to `main`. See [Blocklist Sync](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Blocklist-Sync). The systemd shakedown runs a real hotswap with RAM logs on and off, waits for the old process to drain, and checks that the successor stays active. Its test unit has the start limit disabled so it can restart quickly. |
 
 ## The provider (`provider/`)
 
