@@ -581,8 +581,7 @@ func newGetCmd() *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hasHelpFlag(args) {
-				printSetHelp()
-				return nil
+				return cmd.Help()
 			}
 			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 				return cmdGet(rest)

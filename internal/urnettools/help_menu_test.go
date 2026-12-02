@@ -83,6 +83,7 @@ func TestEveryToolsCommandHelpIsPerCommand(t *testing.T) {
 		{"auto-start", "auto-start"},
 		{"self-heal", "self-heal"},
 		{"config", "config"},
+		{"get", "get"},
 	}
 	for _, c := range cmds {
 		checkHelp(t, Run, c.name, []string{c.name}, c.token)
@@ -98,6 +99,7 @@ func TestToolsCommandAliasesHelpIsPerCommand(t *testing.T) {
 		{"autoupdate", "auto-update"},
 		{"autostart", "auto-start"},
 		{"choose_network", "choose-network"},
+		{"show", "get"},
 	}
 	for _, a := range aliases {
 		checkHelp(t, Run, a.alias, []string{a.alias}, a.canonical)
