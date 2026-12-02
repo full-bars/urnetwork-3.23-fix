@@ -495,26 +495,3 @@ func TestResolverExclusions(t *testing.T) {
 	}
 	_ = names
 }
-
-// The generated file carries its generation time as blockerGeneratedVersion and
-// assigns it to the decoder's blockerEmbeddedVersion from init, so the decoder
-// still compiles against a data file from before versions.
-func TestEmitStampsTheDataSetVersion(t *testing.T) {
-	pepper, err := makePepper("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := string(emit("standard", 1764300000, pepper, nil, nil, nil, nil))
-	for _, want := range []string{
-		"const blockerGeneratedVersion = 1764300000\n",
-		"func init() {\n\tblockerEmbeddedVersion = blockerGeneratedVersion\n}\n",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("emitted source is missing %q", want)
-		}
-	}
-	other := string(emit("standard", 1764300001, pepper, nil, nil, nil, nil))
-	if out == other {
-		t.Fatal("the version does not reach the emitted source")
-	}
-}

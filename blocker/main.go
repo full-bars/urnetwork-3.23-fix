@@ -20,9 +20,12 @@
 // collision. it is not secrecy: hashes keep the plain text list out of the
 // source and binary, but membership is testable by anyone holding the binary.
 //
-// Each data set carries a version, its generation time in unix seconds. It is
-// the blockerGeneratedVersion constant of the generated file. For the same
-// inputs, pepper and version the output is byte for byte the same.
+// Each data set carries a version, its generation time in unix seconds, which
+// orders it against network updates (ip_blocker_update.go). With -update-out
+// the run also writes the same data set as the unsigned payload of a network
+// update file; the nightly's publish step signs and publishes it (README.md,
+// "Network updates"). For the same inputs, pepper and version, both outputs
+// are byte for byte the same.
 //
 // Feed selection per sdk/BLOCKER.md: only permissive, clean-provenance,
 // actively maintained lists (Unlicense/MIT; no GPL, no CC BY-NC/SA, no
@@ -200,6 +203,7 @@ func main() {
 	allowStale := flag.Bool("allow-stale", false, "generate even if some feeds fail or fall below min-count (skips them)")
 	pepperHex := flag.String("pepper-hex", "", "fixed pepper as 64 hex chars (testing/reproduction only; default: fresh random)")
 	versionUnix := flag.Int64("version-unix", 0, "fixed data set version, unix seconds (testing/reproduction only; default: the generation time)")
+	updateOut := flag.String("update-out", "", "also write the data set as an unsigned network update payload to this path (README.md, \"Network updates\"); a failure to write it warns and never fails the run")
 	maxHosts := flag.Int("max-hosts", 1_500_000, "fail if more unique host entries than this (poison guard)")
 	minHosts := flag.Int("min-hosts", 0, "fail if fewer unique host entries than this (0 = auto by tier)")
 	maxCoverage := flag.Uint64("max-coverage", 1_000_000, "fail if total blocked ipv4 address count exceeds this (poison guard)")
@@ -396,6 +400,80 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "wrote %s (version %d, %d host records, %d v4 ranges, %d v6 ranges, %d bytes)\n",
 		outPath, version, len(keys), len(final), len(final6), len(formatted))
+
+	// the network update is optional: the embedded data above is this run's
+	// product, so a payload that cannot be written only skips the publish
+	if *updateOut != "" {
+		if err := writeUpdatePayload(*updateOut, version, pepper, keys, final, final6); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: no network update payload this run: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "wrote the network update payload %s (version %d)\n", *updateOut, version)
+		}
+	}
+}
+
+// One data set in the packed form the runtime searches: the
+// bytes of the ip_blocker_block.go constants and of a network update payload.
+type packedTables struct {
+	hostBuckets []byte
+	hostData    []byte
+	prefixData  []byte
+	prefix6Data []byte
+}
+
+func packTables(keys []uint64, ranges []iprange, ranges6 []ip6range) packedTables {
+	hostBuckets, hostData := packHostHashes(keys)
+	prefixData := make([]byte, 0, len(ranges)*8)
+	for _, r := range ranges {
+		prefixData = binary.BigEndian.AppendUint32(prefixData, r.lo)
+		prefixData = binary.BigEndian.AppendUint32(prefixData, r.hi)
+	}
+	prefix6Data := make([]byte, 0, len(ranges6)*32)
+	for _, r := range ranges6 {
+		lo := r.lo.As16()
+		hi := r.hi.As16()
+		prefix6Data = append(prefix6Data, lo[:]...)
+		prefix6Data = append(prefix6Data, hi[:]...)
+	}
+	return packedTables{
+		hostBuckets: hostBuckets,
+		hostData:    hostData,
+		prefixData:  prefixData,
+		prefix6Data: prefix6Data,
+	}
+}
+
+// Encodes the same data set the emitted source holds as the
+// unsigned payload of a network update file (connect ip_blocker_update.go).
+func updatePayload(version int64, pepper string, keys []uint64, ranges []iprange, ranges6 []ip6range) ([]byte, error) {
+	packed := packTables(keys, ranges, ranges6)
+	return connect.EncodeBlockerUpdatePayload(&connect.BlockerUpdateTables{
+		Version:     version,
+		Pepper:      pepper,
+		HostBuckets: string(packed.hostBuckets),
+		HostData:    string(packed.hostData),
+		PrefixData:  string(packed.prefixData),
+		Prefix6Data: string(packed.prefix6Data),
+	})
+}
+
+// Replaces the payload through a temporary file, so the
+// publish step never reads a partial one.
+func writeUpdatePayload(path string, version int64, pepper string, keys []uint64, ranges []iprange, ranges6 []ip6range) error {
+	payload, err := updatePayload(version, pepper, keys, ranges, ranges6)
+	if err != nil {
+		return err
+	}
+	tempPath := path + ".tmp"
+	if err := os.WriteFile(tempPath, payload, 0o644); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	return nil
 }
 
 func makePepper(pepperHex string) (string, error) {
@@ -1002,8 +1080,9 @@ func emit(tier string, version int64, pepper string, keys []uint64, ranges []ipr
 	c("use the same packed range format as the security tables; searches are")
 	c("shared (ip_util.go). Being constants, the tables live in the binary's")
 	c("read-only data: package initialization performs zero heap allocation.")
-	c("blockerGeneratedVersion is the generation time of this data set, unix")
-	c("seconds. The decoder keeps it in blockerEmbeddedVersion (ip_blocker.go).")
+	c("blockerGeneratedVersion is the generation time, unix seconds: a network")
+	c("update replaces this data set only with a newer version")
+	c("(ip_blocker_update.go).")
 	c("")
 	c("Source feeds & attribution (composition per sdk/BLOCKER.md):")
 	for _, result := range results {
@@ -1042,28 +1121,17 @@ func emit(tier string, version int64, pepper string, keys []uint64, ranges []ipr
 
 	writeStringConst("blockerPepper", []byte(pepper))
 
+	packed := packTables(keys, ranges, ranges6)
+
 	fmt.Fprintf(&b, "const blockerBlockedHostCount = %d\n\n", len(keys))
-	buckets, hostData := packHostHashes(keys)
-	writeStringConst("blockerBlockedHostBuckets", buckets)
-	writeStringConst("blockerBlockedHostData", hostData)
+	writeStringConst("blockerBlockedHostBuckets", packed.hostBuckets)
+	writeStringConst("blockerBlockedHostData", packed.hostData)
 
 	fmt.Fprintf(&b, "const blockerBlockedPrefixCount = %d\n\n", len(ranges))
-	data4 := make([]byte, 0, len(ranges)*8)
-	for _, r := range ranges {
-		data4 = binary.BigEndian.AppendUint32(data4, r.lo)
-		data4 = binary.BigEndian.AppendUint32(data4, r.hi)
-	}
-	writeStringConst("blockerBlockedPrefixData", data4)
+	writeStringConst("blockerBlockedPrefixData", packed.prefixData)
 
 	fmt.Fprintf(&b, "const blockerBlockedPrefix6Count = %d\n\n", len(ranges6))
-	data6 := make([]byte, 0, len(ranges6)*32)
-	for _, r := range ranges6 {
-		lo := r.lo.As16()
-		hi := r.hi.As16()
-		data6 = append(data6, lo[:]...)
-		data6 = append(data6, hi[:]...)
-	}
-	writeStringConst("blockerBlockedPrefix6Data", data6)
+	writeStringConst("blockerBlockedPrefix6Data", packed.prefix6Data)
 
 	return []byte(b.String())
 }
