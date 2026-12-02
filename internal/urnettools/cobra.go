@@ -415,7 +415,7 @@ func newSelfUpdateCmd() *cobra.Command {
 			return cmdSelfUpdate(rest, force, dryRun)
 		})
 	}),
-		"Update the urnet-tools binary to the latest release and verify its sha256\ndigest before replacing it. No provider process is touched or restarted. Use\n--tag to pin a version, or pass --digest and --url for an exact asset.",
+		"Update only the urnet-tools binary itself to the latest release and verify its\nsha256 digest before replacing it. No provider process is touched or restarted.\nUse --tag to pin a version, or pass --digest and --url for an exact asset.",
 		"  urnet-tools self-update\n  urnet-tools self-update --tag v3.23.0-fix.30.5\n  urnet-tools self-update --force")
 }
 
@@ -542,7 +542,7 @@ func newOptimizeCmd() *cobra.Command {
 }
 
 func newHotswapCmd() *cobra.Command {
-	return withHelp(newCobraCmd("hotswap", "swap the provider process with no service gap", []string{"hot-swap"}, func(cmd *cobra.Command, args []string) error {
+	return withHelp(newCobraCmd("hotswap", "swap provider with no service gap (proxies rebuild ~30s)", []string{"hot-swap"}, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdHotswap(rest, force, dryRun)
 		})

@@ -145,7 +145,7 @@ func newExtenderCmd() *cobra.Command {
 			"  off | disable     turn the extender off (applies live, persists across restarts)\n\n" +
 			"UDP 53 is optional and its firewall rule is user-managed. On Linux, --udp53\n" +
 			"with the sysctl route lets all local users bind ports 53 to 1023. FreeBSD setup\n" +
-			"prints manual steps only. Honors -n/--dry-run.",
+			"is untested and prints manual steps only. Honors -n/--dry-run.",
 		Example:            "  urnet-tools extender\n  urnet-tools extender status\n  urnet-tools extender events --since 1h --kind peer,reject,state,dial\n  urnet-tools extender about\n  urnet-tools extender setup\n  urnet-tools extender setup --yes\n  urnet-tools extender disable\n  urnet-tools extender enable",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
