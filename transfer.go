@@ -5397,6 +5397,13 @@ func (self *ReceiveBuffer) pack(receivePack *ReceivePack, timeout time.Duration)
 		)
 		if receiveSequence.session == nil && receiveSequence.ctx.Err() != nil {
 			receiveSequence.receiveQueue.Clear()
+			// A replaced head sequence is already gone, so do not leave the head
+			// index naming it.
+			if headId, ok := self.headReceiveSequenceIds[headKey]; ok {
+				if _, live := self.receiveSequences[headId]; !live {
+					delete(self.headReceiveSequenceIds, headKey)
+				}
+			}
 			self.client.recordReceivePackHandoffDrop(receivePack.MessageByteCount)
 			MessagePoolReturn(receivePack.TransferFrameBytes)
 			return nil

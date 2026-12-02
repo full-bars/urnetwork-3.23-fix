@@ -267,6 +267,49 @@ func TestPeerReceiveSequenceCapBoundsReplacementBacklog(t *testing.T) {
 	}
 }
 
+// A refused newer generation must not leave the head index naming the replaced
+// sequence.
+func TestPeerReceiveSequenceRefusedGenerationClearsStaleHead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	settings := DefaultClientSettings()
+	settings.ControlPingTimeout = 0
+	settings.EncryptionSettings.Mode = EncryptionModeOpportunistic
+	settings.EncryptionSettings.MaxSessionCount = 1
+	settings.EncryptionSettings.IdleTimeout = 0
+	client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+	defer client.Cancel()
+	// Another peer holds the only session slot, so a new peer is refused.
+	held := client.EncryptionSessionManager().Acquire(NewId(), sequenceTlsRoleServer, false)
+	if held == nil {
+		t.Fatal("could not fill the session cap")
+	}
+	defer held.Release()
+	buffer := NewReceiveBuffer(ctx, client, settings.ReceiveBufferSettings)
+	defer buffer.Close()
+	source := SourceId(NewId())
+	first, second := NewId(), NewId()
+	headKey := receiveSequenceHeadKey{Source: source}
+	oldKey := receiveSequenceId{Source: source, SequenceId: first}
+	old := NewReceiveSequence(ctx, client, source, first, 0, false, settings.ReceiveBufferSettings)
+	old.Cancel()
+	close(old.exit)
+	defer old.receiveQueue.Clear()
+	buffer.receiveSequences[oldKey] = old
+	buffer.headReceiveSequenceIds[headKey] = oldKey
+	buffer.liveOrdinaryWorkers = 1
+	pack := &ReceivePack{Source: source, SequenceId: second, Pack: &protocol.Pack{MessageId: NewId().Bytes(), SequenceNumber: 1}, Ctx: ctx}
+	if owned, admitted, err := buffer.pack(pack, time.Second); !owned || admitted || err != nil {
+		t.Fatalf("refused generation: owned=%v admitted=%v err=%v", owned, admitted, err)
+	}
+	buffer.mutex.Lock()
+	headId, ok := buffer.headReceiveSequenceIds[headKey]
+	buffer.mutex.Unlock()
+	if ok {
+		t.Fatalf("head index still names %v after the refusal", headId.SequenceId)
+	}
+}
+
 // BenchmarkPeerSlotHeapFootprint measures steady-state heap bytes per live
 // receive sequence and per live peer encryption session.
 func BenchmarkPeerSlotHeapFootprint(b *testing.B) {
