@@ -2,19 +2,25 @@
 
 ## The provider stops when I log out
 
-A provider that runs as a systemd user unit (`systemctl --user`) stops when the account logs out, unless lingering is on for that user. This applies to the service owner, including a dedicated user that the installer created. Check lingering with:
+A provider that runs as a systemd user unit (`systemctl --user`) stops when the account logs out, unless lingering is on for that user. This applies to the service owner, including a dedicated user that the installer created. Replace `USER` in the commands below with the service owner. If the provider runs under your own account, `"$USER"` works too.
+
+Check lingering with:
 
 ```bash
-loginctl show-user "$USER" -p Linger --value
+loginctl show-user USER -p Linger --value
 ```
 
 `no` means the provider stops at logout. Enable lingering for that user. On many systems your own account needs no password:
 
 ```sh
-loginctl enable-linger "$USER"
+loginctl enable-linger USER
 ```
 
-Where a password is needed, run `sudo loginctl enable-linger USER`. Replace `USER` with the service owner.
+Where a password is needed, run:
+
+```sh
+sudo loginctl enable-linger USER
+```
 
 `urnet-tools status` prints a warning row when lingering is off. `urnet-tools top` shows a banner while it is off and offers the fix. Click the banner or press `L`, then choose Yes in the dialog. Top shows the command it will run and tries it as your user first. If that fails, it asks for the sudo password on the terminal. It rechecks before it reports success.
 

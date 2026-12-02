@@ -438,7 +438,7 @@ For traffic telemetry, use the Prometheus `/metrics` endpoint. It is on by defau
 - With `--network host` and no public address, the wide bind includes the private IPv4 addresses of the host.
 - Outside a container, auto mode binds loopback and Tailscale addresses.
 - Set `URNETWORK_METRICS` to pin one address (for example `100.64.0.10:9100`).
-- To turn the endpoint off, run `urnet-tools metrics off` and also remove `URNETWORK_METRICS`. A nonempty value starts the endpoint again on restart or HotSwap. The variable does not accept `off`.
+- To turn the endpoint off, set `URNETWORK_METRICS=off` (`false`, `no`, `0` and `none` also work). Or run `urnet-tools metrics off` and remove `URNETWORK_METRICS`, because any other nonempty value starts the endpoint again on restart or HotSwap.
 
 ## ⚙️ Environment Variables
 

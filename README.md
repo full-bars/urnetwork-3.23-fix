@@ -92,7 +92,7 @@ Windows Defender may flag this one-liner. See the note below.
 
 > [!NOTE]
 > Windows Defender may flag the install one-liner and the downloaded binaries. Defender reports
-> machine-learning heuristics (the `!ml` suffix) and no signature matches. For the binaries we
+> machine-learning heuristics (the `!ml` suffix). For the binaries we
 > publish, these are false positives. Recent release pages record the scan results.
 > If Defender blocks the one-liner, download the script, read it, and run it from disk.
 > If Defender quarantines an extracted binary, allow it in Windows Security > Virus & threat
@@ -274,7 +274,7 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Proxy changes | Restart required | Hot-reload via trigger file, zero downtime, with full added-proxy listing |
 | Dead proxy handling | Retry forever (15 min loop, no ceiling) | 24 h daily retry, 14-day drop (file) or 65 min cleanup (URL), persisted state |
 | Proxy source | Static file only | File and/or live URL feed, with scoped auto-cleanup |
-| Error noise | Log-level throttle (suppresses repeated lines) | A shared auth rate limiter removes the cause, so fewer API calls reach the failure path |
+| Error noise | Log-level throttle (suppresses repeated lines) | A shared auth rate limiter reduces the error source, so fewer API calls reach the failure path |
 | Proxy health grading | None | A–F reachability grade per proxy with continuous re-probing (`proxy health`, `proxy trim`) |
 | Fleet visibility & accounting | None | Built-in CLI accounting (`usage`, `proxy traffic`), persistent byte splits, and Prometheus metrics (`urnet-tools metrics on`) |
 | Performance profiles | None | Auto, Turbo V4, Turbo V8, Eco and Lowmem. Each profile sets its own memory, window and GC tuning |
