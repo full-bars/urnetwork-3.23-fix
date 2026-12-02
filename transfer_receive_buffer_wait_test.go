@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -147,18 +148,21 @@ func (self *receiveBufferWaitFixture) snapshot() (liveWorkers int, hasFirst bool
 }
 
 // A callback that calls a buffer method must not keep a newer generation from
-// replacing the old sequence.
+// replacing the old sequence. A read only call lets the replacement open. Close,
+// Cancel and Flush cancel the sequences they can see, and they cannot see the
+// pending replacement, so it drops its pack and the sender retries.
 func TestReceiveBufferReplaceDoesNotHoldMutexWhileWaiting(t *testing.T) {
 	methods := []struct {
-		name string
-		call func(f *receiveBufferWaitFixture)
+		name  string
+		drops bool
+		call  func(f *receiveBufferWaitFixture)
 	}{
-		{"ReceiveQueueSizeAndMessageTypes", func(f *receiveBufferWaitFixture) {
+		{"ReceiveQueueSizeAndMessageTypes", false, func(f *receiveBufferWaitFixture) {
 			f.buffer.ReceiveQueueSizeAndMessageTypes(f.source, f.first)
 		}},
-		{"Flush", func(f *receiveBufferWaitFixture) { f.buffer.Flush() }},
-		{"Cancel", func(f *receiveBufferWaitFixture) { f.buffer.Cancel() }},
-		{"Close", func(f *receiveBufferWaitFixture) { f.buffer.Close() }},
+		{"Flush", true, func(f *receiveBufferWaitFixture) { f.buffer.Flush() }},
+		{"Cancel", true, func(f *receiveBufferWaitFixture) { f.buffer.Cancel() }},
+		{"Close", true, func(f *receiveBufferWaitFixture) { f.buffer.Close() }},
 	}
 	for _, method := range methods {
 		t.Run(method.name, func(t *testing.T) {
@@ -167,6 +171,16 @@ func TestReceiveBufferReplaceDoesNotHoldMutexWhileWaiting(t *testing.T) {
 			runLoopExitsAfter(old, func() { method.call(f) })
 
 			result := awaitReceiveBufferPack(t, f.packAsync(f.second))
+			if method.drops {
+				if !result.owned || result.admitted || result.err != nil {
+					t.Fatalf("replacement after %s: owned=%v admitted=%v err=%v", method.name, result.owned, result.admitted, result.err)
+				}
+				_, _, hasSecond, _, _ := f.snapshot()
+				if hasSecond {
+					t.Fatalf("a replacement opened after %s ran during the wait", method.name)
+				}
+				return
+			}
 			if !result.owned || !result.admitted || result.err != nil {
 				t.Fatalf("replacement: owned=%v admitted=%v err=%v", result.owned, result.admitted, result.err)
 			}
@@ -186,6 +200,23 @@ func TestReceiveBufferReplaceDoesNotHoldMutexWhileWaiting(t *testing.T) {
 				t.Fatalf("live ordinary workers = %d, want 2 (the retiring old worker and the new one)", live)
 			}
 		})
+	}
+}
+
+// A Flush that finished before the replacement started does not stop it.
+func TestReceiveBufferReplaceAfterFlushOpensSequence(t *testing.T) {
+	f := newReceiveBufferWaitFixture(t, 4)
+	old := f.installOldHead(t)
+	f.buffer.Flush()
+	runLoopExitsAfter(old, func() {})
+
+	result := awaitReceiveBufferPack(t, f.packAsync(f.second))
+	if !result.owned || !result.admitted || result.err != nil {
+		t.Fatalf("replacement after an earlier flush: owned=%v admitted=%v err=%v", result.owned, result.admitted, result.err)
+	}
+	_, _, hasSecond, _, _ := f.snapshot()
+	if !hasSecond {
+		t.Fatal("the new generation has no live sequence")
 	}
 }
 
@@ -248,6 +279,9 @@ func TestReceiveBufferConcurrentReplacementsOfOneGeneration(t *testing.T) {
 	f := newReceiveBufferWaitFixture(t, 4)
 	old := f.installOldHead(t)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(closeRelease)
 	runLoopExitsAfter(old, func() {
 		f.buffer.ReceiveQueueSizeAndMessageTypes(f.source, f.first)
 		<-release
@@ -257,8 +291,12 @@ func TestReceiveBufferConcurrentReplacementsOfOneGeneration(t *testing.T) {
 	b := f.packAsync(f.second)
 	// The first pack cancels the old sequence before it waits. The second pack
 	// arrives before or after that point, and the result is the same.
-	<-old.ctx.Done()
-	close(release)
+	select {
+	case <-old.ctx.Done():
+	case <-time.After(receiveBufferWaitGuard):
+		t.Fatal("no pack cancelled the old sequence")
+	}
+	closeRelease()
 
 	for i, done := range []<-chan receiveBufferPackResult{a, b} {
 		result := awaitReceiveBufferPack(t, done)
@@ -299,5 +337,35 @@ func TestReceiveBufferLateOldGenerationPackDuringWait(t *testing.T) {
 			t.Fatalf("no convergence: first=%v second=%v head=%v present=%v", hasFirst, hasSecond, head, hasHead)
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+}
+
+// The admission bound is exact. The old worker has already exited and the
+// fixture sets the worker count, so the guard sees the count it is tested with.
+func TestReceiveBufferReplaceAdmissionBound(t *testing.T) {
+	const limit = 2
+	cases := []struct {
+		name     string
+		workers  int
+		admitted bool
+	}{
+		{"one_below_twice_the_limit", 2*limit - 1, true},
+		{"twice_the_limit", 2 * limit, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReceiveBufferWaitFixture(t, limit)
+			old := f.installOldHead(t)
+			close(old.exit)
+			f.buffer.mutex.Lock()
+			f.buffer.liveOrdinaryWorkers = tc.workers
+			f.buffer.mutex.Unlock()
+
+			result := awaitReceiveBufferPack(t, f.packAsync(f.second))
+			if !result.owned || result.admitted != tc.admitted || result.err != nil {
+				t.Fatalf("replacement with %d workers at limit %d: owned=%v admitted=%v err=%v, want admitted=%v",
+					tc.workers, limit, result.owned, result.admitted, result.err, tc.admitted)
+			}
+		})
 	}
 }
