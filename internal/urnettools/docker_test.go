@@ -202,6 +202,7 @@ func TestDockerExecTargetsAndCommand(t *testing.T) {
 	}{
 		{[]string{"urnet-two", "--", "ls", "--unit", "x"}, "urnet-two", []string{"ls", "--unit", "x"}, false},
 		{[]string{"missing", "--", "ls"}, "", nil, true},
+		{[]string{"--pid=999", "urnet-two", "--", "ls"}, "", nil, true},
 		{[]string{"--unit", "urnet-one", "--", "ls", "--", "-a"}, "urnet-one", []string{"ls", "--", "-a"}, false},
 		{[]string{"ls", "--unit", "x"}, "", []string{"ls", "--unit", "x"}, false},
 		{[]string{"--bad", "ls"}, "", nil, true},
