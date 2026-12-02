@@ -121,15 +121,30 @@ func dnsEdnsResourceHeader() dnsmessage.ResourceHeader {
 }
 
 // The encoder emits one question (two on legacy clients) and at most two
-// carrier answers. Leave room for resolver-added answer records. Check the
-// section counts before the DNS parser can allocate expanded records.
+// carrier answers. Allow up to 16 questions and 16 answers during the bounded
+// parse so ordinary multi-question queries can be classified and forwarded,
+// then enforce the 2-question limit on carrier requests. Check the section
+// counts before the DNS parser can allocate expanded records.
 const dnsCarrierFragmentBudget = 157
 const dnsCarrierMaxQuestions = 2
+const dnsRequestMaxQuestions = 16
 const dnsCarrierMaxAnswers = 16
 
-func dnsCarrierSectionCountsValid(packet []byte) bool {
-	return len(packet) >= 12 && binary.BigEndian.Uint16(packet[4:6]) <= dnsCarrierMaxQuestions &&
-		binary.BigEndian.Uint16(packet[6:8]) <= dnsCarrierMaxAnswers
+func dnsSectionCountsValid(packet []byte, maxQuestions, maxAnswers uint16) bool {
+	return len(packet) >= 12 &&
+		binary.BigEndian.Uint16(packet[4:6]) <= maxQuestions &&
+		binary.BigEndian.Uint16(packet[6:8]) <= maxAnswers
+}
+
+func dnsCarrierTld(name dnsmessage.Name, tlds [][]byte) []byte {
+	for _, tld := range tlds {
+		if len(tld) < int(name.Length) &&
+			slices.Equal(tld, name.Data[int(name.Length)-len(tld):int(name.Length)]) &&
+			name.Data[int(name.Length)-len(tld)-1] == '.' {
+			return tld
+		}
+	}
+	return nil
 }
 
 // Validate each fragment against the remaining destination before asking
@@ -147,7 +162,7 @@ func decodeDnsCarrierFragment(dst, src []byte, decodedLen func(int) int, decode 
 func decodeDnsRequest(packet []byte, buf [1024]byte, tlds [][]byte) (id uint16, header [18]byte, out []byte, tld []byte, err error, otherData bool, edns bool) {
 	enc := base32.HexEncoding.WithPadding(base32.NoPadding)
 
-	if !dnsCarrierSectionCountsValid(packet) {
+	if !dnsSectionCountsValid(packet, dnsRequestMaxQuestions, dnsCarrierMaxAnswers) {
 		err = errors.New("invalid DNS request section counts")
 		return
 	}
@@ -166,19 +181,18 @@ func decodeDnsRequest(packet []byte, buf [1024]byte, tlds [][]byte) (id uint16, 
 	if err != nil {
 		return
 	}
+	if len(qs) > dnsCarrierMaxQuestions {
+		for _, q := range qs {
+			if q.Type == dnsmessage.TypeTXT && dnsCarrierTld(q.Name, tlds) != nil {
+				err = errors.New("invalid DNS request section counts")
+				return
+			}
+		}
+	}
 	for _, q := range qs {
 		switch q.Type {
 		case dnsmessage.TypeTXT:
-			tld = func() []byte {
-				for _, tld := range tlds {
-					if len(tld) < int(q.Name.Length) &&
-						slices.Equal(tld, q.Name.Data[int(q.Name.Length)-len(tld):int(q.Name.Length)]) &&
-						q.Name.Data[int(q.Name.Length)-len(tld)-1] == '.' {
-						return tld
-					}
-				}
-				return nil
-			}()
+			tld = dnsCarrierTld(q.Name, tlds)
 			if tld == nil {
 				// a TXT question outside every encoding tld is a forwarder
 				// query, not a translation query (A6). Without this it fell
@@ -377,7 +391,7 @@ func decodeDnsResponse(packet []byte, buf [1024]byte, tlds [][]byte) (id uint16,
 	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
 	rEnc := base64.StdEncoding.WithPadding(base64.NoPadding)
 
-	if !dnsCarrierSectionCountsValid(packet) {
+	if !dnsSectionCountsValid(packet, dnsCarrierMaxQuestions, dnsCarrierMaxAnswers) {
 		err = errors.New("invalid DNS response section counts")
 		return
 	}
@@ -404,17 +418,7 @@ func decodeDnsResponse(packet []byte, buf [1024]byte, tlds [][]byte) (id uint16,
 	n := 0
 
 	for _, a := range as {
-
-		tld := func() []byte {
-			for _, tld := range tlds {
-				if len(tld) < int(a.Header.Name.Length) &&
-					slices.Equal(tld, a.Header.Name.Data[int(a.Header.Name.Length)-len(tld):int(a.Header.Name.Length)]) &&
-					a.Header.Name.Data[int(a.Header.Name.Length)-len(tld)-1] == '.' {
-					return tld
-				}
-			}
-			return nil
-		}()
+		tld := dnsCarrierTld(a.Header.Name, tlds)
 		if tld == nil || a.Header.Type != dnsmessage.TypeTXT {
 			continue
 		}
@@ -430,8 +434,13 @@ func decodeDnsResponse(packet []byte, buf [1024]byte, tlds [][]byte) (id uint16,
 			err = errors.New("invalid DNS response pump header length")
 			return
 		}
-		_, err = enc.Decode(pumpHeader[:], a.Header.Name.Data[:j])
+		var decoded int
+		decoded, err = enc.Decode(pumpHeader[:], a.Header.Name.Data[:j])
 		if err != nil {
+			return
+		}
+		if decoded != len(pumpHeader) {
+			err = errors.New("invalid DNS response pump header length")
 			return
 		}
 
