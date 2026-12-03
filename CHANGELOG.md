@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Control connection family fallback.** A name lookup that times out no longer counts against IPv4 or IPv6, and Windows unreachable network and host errors now do.
 - **Provider-local destinations.** Traffic from other networks can no longer use a provider to reach the provider's own addresses, its links, or the service anycast addresses. The check runs on each packet, again before the NAT opens a connection, and on extender forwards. Traffic from the same network is not restricted. Until the provider has read the host addresses once, it drops traffic from other networks.
 - **`provider proxy remove-dead --degraded=<duration>` is accepted.** The help text offers a duration on the flag, but the command line parser refused that spelling. Only the bare flag worked, and it always used the 24 hour default. The command now takes the duration and removes degraded proxies older than it.
 - **A removed proxy leaves `proxy.state` at once.** `proxy remove-dead` edited the proxy file, the internal config or the URL cache but left the state entry for a later reload, and no reload runs while the provider is stopped. `proxy refresh` kept listing the removed proxy. Removal now drops the entry as part of the same command. Pressure shedding keeps it, because a shed proxy can come back with its ID and history.
