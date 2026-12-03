@@ -1028,7 +1028,7 @@ func main() {
 		os.Args[1] = "--help"
 	}
 
-	opts, err := docopt.ParseArgs(usage, os.Args[1:], RequireVersion())
+	opts, err := parseProviderArgs(usage, os.Args[1:])
 
 	if err != nil {
 		panic(err)
