@@ -184,6 +184,33 @@ func writeProxyStateTo(path string, s *ProxyState) error {
 	return os.Rename(tmp, path)
 }
 
+// applyLiveProxyHealth copies the live registry's per-identity health into the
+// state snapshot the heartbeat persists. The registry's health is the aged
+// tier (connect's degradedTierFromDuration), so a proxy that has been down for
+// 7 days or more is saved as "inactive" here whatever label the file held
+// before. Entries with no live counterpart are left alone: a proxy that a
+// reload deregistered must not have a stale health invented for it. Returns
+// the number of entries updated.
+func applyLiveProxyHealth(state *ProxyState, liveHealth map[string]connect.ProxyHealthStatus) int {
+	updated := 0
+	for addr, entry := range state.Proxies {
+		h, ok := liveHealth[addr]
+		if !ok {
+			continue
+		}
+		entry.Health = h.Health
+		if h.DownSince.IsZero() {
+			entry.DownSince = ""
+		} else {
+			entry.DownSince = h.DownSince.Format(time.RFC3339)
+		}
+		entry.AuthFailures = h.AuthFailures
+		state.Proxies[addr] = entry
+		updated++
+	}
+	return updated
+}
+
 // adoptLegacyProxyState migrates legacy (bare-address-keyed) entries in
 // state.Proxies to the new identity-keyed format (ProxySettings.Key()) for
 // every address the given desired settings actually claim right now,
