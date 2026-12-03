@@ -71,8 +71,13 @@ type clientIdentityPublished struct {
 }
 
 type clientIdentityTracker struct {
-	flushMu         sync.Mutex
-	promoteOnce     sync.Once
+	flushMu sync.Mutex
+	// promoteGate serializes a promotion from the pending flag through the
+	// recording. A second caller that slipped in after the swap would find no
+	// pending flag and return with the timestamps still unrecorded. It is a
+	// channel, not a mutex, because testing/synctest does not treat a mutex
+	// wait as durable: the regression test stops a promotion mid-flight and
+	// needs the waiting caller to be a durable block.
 	promoteGate     chan struct{}
 	promoteTestHook func()
 	path            string
@@ -247,9 +252,10 @@ func writeClientIdentityGeneration(path string, g clientIdentityGeneration) erro
 
 func loadClientIdentityTracker(path string, now time.Time) (*clientIdentityTracker, error) {
 	t := &clientIdentityTracker{
-		path:       path,
-		flushEvery: clientIdentityFlushInterval,
-		lastFlush:  now,
+		path:        path,
+		flushEvery:  clientIdentityFlushInterval,
+		lastFlush:   now,
+		promoteGate: make(chan struct{}, 1),
 	}
 	if path == "" {
 		parsed, err := freshClientIdentityData(now)
@@ -490,7 +496,6 @@ func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64, epoc
 }
 
 func (t *clientIdentityTracker) promotePendingCache() {
-	t.promoteOnce.Do(func() { t.promoteGate = make(chan struct{}, 1) })
 	t.promoteGate <- struct{}{}
 	defer func() { <-t.promoteGate }()
 	if !t.hasPendingCache.Swap(false) {
