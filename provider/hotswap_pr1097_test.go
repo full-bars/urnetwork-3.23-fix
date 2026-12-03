@@ -36,19 +36,6 @@ func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
 	oldTracker := clientIdentityService.tracker
 	oldClientDone := clientIdentityService.done
 	clientIdentityService.Unlock()
-	t.Cleanup(func() {
-		ResetHotSwapStateForTest()
-		exitFunc = oldExit
-		lifetimeStore = oldStore
-		connect.SetNATClientObserver(nil)
-		clientIdentityService.Lock()
-		clientIdentityService.tracker = oldTracker
-		clientIdentityService.done = oldClientDone
-		clientIdentityService.Unlock()
-		lifetimeCollectorMu.Lock()
-		lifetimeCollectorDone = nil
-		lifetimeCollectorMu.Unlock()
-	})
 	// The drain's exit flush flushes whatever tracker the service holds, and
 	// the store is replaced above: keep both at their own values.
 	clientIdentityService.Lock()
@@ -77,6 +64,29 @@ func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
 		bw.BillableTx.Add(111)
 		bw.TotalTx.Add(222)
 	}()
+
+	// Teardown releases the worker and joins the drain before restoring
+	// anything. A drain that outlived the test's bounded waits must never be
+	// handed the real os.Exit, and it must not observe restored globals: if it
+	// cannot be joined, its exit hook stays installed.
+	t.Cleanup(func() {
+		releaseWorker()
+		if !waitForHotswapDrain(10 * time.Second) {
+			t.Log("hotswap drain did not finish; leaving the test exit hook installed")
+			return
+		}
+		ResetHotSwapStateForTest()
+		exitFunc = oldExit
+		lifetimeStore = oldStore
+		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldClientDone
+		clientIdentityService.Unlock()
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = nil
+		lifetimeCollectorMu.Unlock()
+	})
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
 	handoffDrainParent(drainCtx, cancelWorker, &HotswapParentSession{}, os.Getpid())
