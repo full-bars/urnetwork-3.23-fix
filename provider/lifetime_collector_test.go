@@ -1,0 +1,283 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+func setupLifetimeCollectorTest(t *testing.T) (dir, countersPath, lifetimePath string) {
+	t.Helper()
+	connect.ResetProxyHealthForTesting()
+	connect.ResetMetricsPersistForTesting()
+	t.Cleanup(func() {
+		connect.ResetProxyHealthForTesting()
+		connect.ResetMetricsPersistForTesting()
+	})
+	dir = t.TempDir()
+	countersPath = filepath.Join(dir, "metrics_counters.json")
+	lifetimePath = filepath.Join(dir, "lifetime.json")
+	return dir, countersPath, lifetimePath
+}
+
+func startCollectorForTest(t *testing.T, lm *lifetimeMetrics, nowFn func() time.Time) (tick func(), stop func()) {
+	t.Helper()
+	old := lifetimeStore
+	lifetimeStore = lm
+	t.Cleanup(func() { lifetimeStore = old })
+
+	ticks := make(chan time.Time)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runLifetimeCollectorWithClock(ctx, ticks, nowFn)
+	}()
+
+	var stopOnce sync.Once
+	stop = func() {
+		stopOnce.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+	t.Cleanup(stop)
+
+	tick = func() {
+		ticks <- time.Now()
+		// Sending a second value on an unbuffered channel is not needed; wait
+		// until the collector acquires and releases trafficMu for the next wait
+		// by doing a synchronization send when we want to observe after a tick.
+	}
+	return tick, stop
+}
+
+func TestLifetimeCollectorRestartDoesNotRecount(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	key := "10.9.9.9:1080"
+	blob := fmt.Sprintf(`{"version":1,"saved_at":%q,"proxies":{%q:{"total_rx":2000,"total_tx":1000,"billable_rx":600,"billable_tx":400,"last_seen_unix":%d}}}`,
+		time.Now().UTC().Format(time.RFC3339), key, time.Now().Unix())
+	if err := os.WriteFile(counters, []byte(blob), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seed := loadLifetimeMetrics(lp)
+	seed.Add(0, 0, 0, 0, 0, 0, 1000)
+	seed.AddMoved(3000)
+	seed.Flush()
+
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+
+	_, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 1000 || m != 3000 {
+		t.Fatalf("after restart with no new traffic: billed=%d moved=%d, want 1000/3000", b, m)
+	}
+
+	// Genuine new traffic after restart must still be counted.
+	bw.BillableRx.Add(250)
+	bw.TotalRx.Add(400)
+	_, stop2 := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
+	stop2()
+
+	b, m = loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 1250 || m != 3400 {
+		t.Fatalf("after restart + new traffic: billed=%d moved=%d, want 1250/3400", b, m)
+	}
+}
+
+func TestLifetimeCollectorSlotRotationDoesNotRecount(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	bw.BillableRx.Add(1000)
+	bw.TotalRx.Add(1000)
+
+	tick, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
+	// First sample counts the 1000 bytes; second tick ensures the first finished.
+	tick()
+	tick()
+
+	// Slot rotates to a new address on the same index (same ProxyBandwidth record).
+	connect.RegisterProxy(77001, "10.8.8.8:1080", "10.8.8.8:1080")
+	// Add 200 new bytes after rotation to verify counting continues.
+	bw.BillableTx.Add(200)
+	bw.TotalTx.Add(300)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 1200 || m != 1300 {
+		t.Fatalf("after slot rotation: billed=%d moved=%d, want 1200/1300", b, m)
+	}
+}
+
+func TestLifetimeCollectorHotswapCatchUpDoesNotRecount(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+
+	tick, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
+	tick()
+	tick()
+
+	// Parent drains 1000 bytes into lifetime.json and metrics_counters.json.
+	parent := loadLifetimeMetrics(lp)
+	parent.Add(0, 0, 0, 0, 0, 0, 1000)
+	parent.AddMoved(1000)
+	parent.Flush()
+	blob := fmt.Sprintf(`{"version":1,"proxies":{%q:{"total_rx":1000,"billable_rx":1000,"last_seen_unix":%d}}}`, key, time.Now().Unix())
+	if err := os.WriteFile(counters, []byte(blob), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := connect.CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Successor also moves 150 genuine local bytes after catch-up.
+	bw.BillableTx.Add(150)
+	bw.TotalTx.Add(250)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 1150 || m != 1250 {
+		t.Fatalf("after hotswap catch-up: billed=%d moved=%d, want 1150/1250", b, m)
+	}
+}
+
+func TestLifetimeCollectorReturningProxyAfterTombstoneTTLDoesNotRecount(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	fakeNow := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return fakeNow
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		fakeNow = fakeNow.Add(d)
+		mu.Unlock()
+	}
+
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	bw.BillableRx.Add(1000)
+	bw.TotalRx.Add(3000)
+
+	tick, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nowFn)
+	tick()
+	tick()
+
+	// Proxy departs (folds 1000/3000 into metricsProxyBase).
+	connect.UnregisterProxy(77001)
+	tick()
+	tick()
+
+	// Advance well past the old 24h tombstone TTL so any tombstone expires.
+	advance(25 * time.Hour)
+	tick()
+	tick()
+
+	// Proxy returns; seedProxyBandwidthLocked seeds it back with 1000/3000.
+	connect.RegisterProxy(77001, key, key)
+	bw2 := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	if bw2.BillableRx.Load() != 1000 || bw2.TotalRx.Load() != 3000 {
+		t.Fatalf("returning proxy not seeded from folded base: billable=%d total=%d", bw2.BillableRx.Load(), bw2.TotalRx.Load())
+	}
+
+	// Add 50 genuine new bytes after returning.
+	bw2.BillableTx.Add(50)
+	bw2.TotalTx.Add(100)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 1050 || m != 3100 {
+		t.Fatalf("after proxy returned past tombstone TTL: billed=%d moved=%d, want 1050/3100", b, m)
+	}
+}
+
+func TestLifetimeCollectorUnregisterRetiresUntakenBytes(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	bw.BillableRx.Add(400)
+	bw.TotalRx.Add(900)
+	// Unregister before the collector ever ticks: its untaken local bytes
+	// must be retired and still reach the lifetime store.
+	connect.UnregisterProxy(77001)
+
+	_, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 400 || m != 900 {
+		t.Fatalf("after unregister before tick: billed=%d moved=%d, want 400/900", b, m)
+	}
+}
+
+func TestLifetimeCollectorResetDiscardsUntakenDeltas(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	bw.BillableRx.Add(1000)
+	bw.TotalRx.Add(2000)
+
+	lm := loadLifetimeMetrics(lp)
+	tick, stop := startCollectorForTest(t, lm, nil)
+	tick()
+	tick()
+
+	// Add untaken pre-reset bytes, then reset before the next tick.
+	bw.BillableRx.Add(500)
+	bw.TotalRx.Add(700)
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only post-reset bytes should appear after reset.
+	bw.BillableTx.Add(75)
+	bw.TotalTx.Add(125)
+	stop()
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 75 || m != 125 {
+		t.Fatalf("after reset + post-reset traffic: billed=%d moved=%d, want 75/125", b, m)
+	}
+}

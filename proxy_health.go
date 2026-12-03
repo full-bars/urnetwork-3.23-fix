@@ -65,6 +65,16 @@ type ProxyBandwidth struct {
 	// mu: it is only read and written while the registry lock is held.
 	seeded bool
 
+	// inheritedBillable and inheritedMoved are bytes added to this record's
+	// counters from persisted history (seedProxyBandwidthLocked and
+	// catchUpProxyBandwidth) rather than moved by this process. takenBillable
+	// and takenMoved track the process-local bytes already consumed by
+	// TakeProxyBandwidthDeltas. All four are guarded by proxyHealthMu.
+	inheritedBillable uint64
+	inheritedMoved    uint64
+	takenBillable     uint64
+	takenMoved        uint64
+
 	trafficMu sync.Mutex
 
 	// retiredV6 is the largest IPv6 total already folded into the aggregate
@@ -286,6 +296,11 @@ var (
 	// IPv6 bytes already retired from records that have left the pool. Only the
 	// metrics series uses this aggregate; the chart keeps reading live totals.
 	proxyRetiredV6 ProxyBandwidthFamily
+
+	// Process-local bytes retired from unregistered proxies before the next
+	// TakeProxyBandwidthDeltas call. Guarded by proxyHealthMu.
+	proxyRetiredBillable uint64
+	proxyRetiredMoved    uint64
 
 	proxyLifetimeRecovered int
 	proxyLifetimeLost      int
@@ -543,6 +558,9 @@ func UnregisterProxy(id int) {
 		// Persist the final byte totals before the record goes away, so bytes
 		// moved since the last flush are not lost with it.
 		foldProxyBandwidthLocked(h.key, h.bw)
+		b, m := takeProxyBandwidthDeltaLocked(h.bw)
+		proxyRetiredBillable += b
+		proxyRetiredMoved += m
 		retireProxyV6Locked(h.bw)
 	}
 	delete(proxyHealthByIndex, id)
@@ -714,6 +732,46 @@ func ProxyHealthSnapshotWithIdentities(held map[string]bool) (up int, dead []str
 		}
 	}
 	return up, dead, degraded, bandwidth, connecting, online, proxied
+}
+
+func takeProxyBandwidthDeltaLocked(bw *ProxyBandwidth) (billable, moved uint64) {
+	if bw == nil {
+		return 0, 0
+	}
+	curBillable := bw.BillableRx.Load() + bw.BillableTx.Load()
+	if curBillable > bw.inheritedBillable {
+		local := curBillable - bw.inheritedBillable
+		if local > bw.takenBillable {
+			billable = local - bw.takenBillable
+			bw.takenBillable = local
+		}
+	}
+	curMoved := bw.TotalRx.Load() + bw.TotalTx.Load()
+	if curMoved > bw.inheritedMoved {
+		local := curMoved - bw.inheritedMoved
+		if local > bw.takenMoved {
+			moved = local - bw.takenMoved
+			bw.takenMoved = local
+		}
+	}
+	return billable, moved
+}
+
+// TakeProxyBandwidthDeltas returns process-local billable and total bytes moved
+// since the previous call across all registered and recently unregistered
+// proxies, excluding totals inherited from persisted counters or hotswap
+// catch-up, and advances each proxy's cursor.
+func TakeProxyBandwidthDeltas() (billable, moved uint64) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	billable, moved = proxyRetiredBillable, proxyRetiredMoved
+	proxyRetiredBillable, proxyRetiredMoved = 0, 0
+	for _, h := range proxyHealthByIndex {
+		b, m := takeProxyBandwidthDeltaLocked(h.bw)
+		billable += b
+		moved += m
+	}
+	return billable, moved
 }
 
 // ProxyBandwidthTotals sums the cumulative billable and total (rx plus tx) byte
@@ -1127,6 +1185,8 @@ func ResetProxyHealthForTesting() {
 	proxyHealthMu.Lock()
 	proxyHealthByIndex = map[int]*proxyHealth{}
 	proxyHealthByKey = map[string]*proxyHealth{}
+	proxyRetiredBillable = 0
+	proxyRetiredMoved = 0
 	proxyLifetimeRecovered = 0
 	proxyLifetimeLost = 0
 	proxyBaselineSet = false

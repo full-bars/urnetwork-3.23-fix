@@ -1528,69 +1528,56 @@ func iDelta(cur int64, prev *int64) uint64 {
 	return uint64(d)
 }
 
-// runLifetimeCollector samples the existing exported counters once per earn
-// tick, converts them to reset-guarded deltas, and feeds the persistent
-// store. Read-only over the network stack: nothing here can affect the hot
-// path.
-// lifetimeTrafficDelta counts a newly observed process-local counter from zero.
-// Counters that went backwards are reanchored instead of subtracting.
-func lifetimeTrafficDelta(current, previous uint64, seen bool) uint64 {
-	if !seen {
-		return current
+// runLifetimeCollector samples the existing exported counters periodically,
+// converts them to deltas, and feeds the persistent store. Read-only over the
+// network stack: nothing here can affect the hot path.
+var (
+	lifetimeCollectorMu   sync.Mutex
+	lifetimeCollectorDone chan struct{}
+)
+
+func waitForLifetimeCollector(timeout time.Duration) bool {
+	lifetimeCollectorMu.Lock()
+	done := lifetimeCollectorDone
+	lifetimeCollectorMu.Unlock()
+	if done == nil {
+		return true
 	}
-	if current < previous {
-		return 0
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
-	return current - previous
 }
 
-var lifetimeCollectorStarted atomic.Bool
-var lifetimeCollectorDone = make(chan struct{})
-
 func runLifetimeCollector(ctx context.Context) {
-	lifetimeCollectorStarted.Store(true)
-	defer close(lifetimeCollectorDone)
+	runLifetimeCollectorWithClock(ctx, nil, nil)
+}
+
+func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time) {
+	done := make(chan struct{})
+	lifetimeCollectorMu.Lock()
+	lifetimeCollectorDone = done
+	lifetimeCollectorMu.Unlock()
+	defer close(done)
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	var prevPQE, prevClas uint64
 	var prevUp, prevDeny int64
-	prevBillable := map[string]uint64{}
-	prevMoved := map[string]uint64{}
 	prevRxPerProxy := map[string]uint64{}
 	prevTxPerProxy := map[string]uint64{}
 	var prevTime time.Time
 	var prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 uint64
 
-	// departedBaselines remembers the last billable counter reading of
-	// proxies that left the health snapshot, so a proxy returning within
-	// tombstoneProxyBaselineTTL resumes against its old baseline instead
-	// of re-counting its whole history as fresh delta.
-	type departedBaseline struct {
-		baseline uint64
-		moved    uint64
-		left     time.Time
-	}
-	departedBaselines := map[string]departedBaseline{}
-	suppressedAfterReset := map[string]bool{}
-	const tombstoneProxyBaselineTTL = 24 * time.Hour
-
-	// A reset holds trafficMu while it persists and reanchors the live
-	// counters. The collector holds the same lock across sampling and adding
-	// deltas, so no sample taken before the reset can be applied afterwards.
+	// A reset holds trafficMu while it persists and consumes any untaken
+	// process-local proxy deltas. The collector holds the same lock across
+	// sampling and adding deltas, so no sample taken before the reset can be
+	// applied afterwards.
 	lifetimeStore.trafficMu.Lock()
 	lifetimeStore.resetTrafficBaseline = func() {
-		// A proxy absent at the reset has no observable reset-time reading.
-		// Forget it so its first return establishes a fresh baseline.
-		for key := range departedBaselines {
-			suppressedAfterReset[key] = true
-		}
-		clear(prevBillable)
-		clear(prevMoved)
-		clear(departedBaselines)
-		_, _, _, current, _ := connect.ProxyHealthSnapshot()
-		for key, b := range current {
-			prevBillable[key] = b.BillableRx.Load() + b.BillableTx.Load()
-			prevMoved[key] = b.TotalRx.Load() + b.TotalTx.Load()
-			delete(suppressedAfterReset, key)
-		}
+		_, _ = connect.TakeProxyBandwidthDeltas()
 	}
 	lifetimeStore.trafficMu.Unlock()
 	defer func() {
@@ -1599,77 +1586,26 @@ func runLifetimeCollector(ctx context.Context) {
 		lifetimeStore.trafficMu.Unlock()
 	}()
 
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+	var ticker *time.Ticker
+	if ticks == nil {
+		ticker = time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	for {
 		stopping := false
 		select {
 		case <-ctx.Done():
 			stopping = true
-		case <-ticker.C:
+		case <-ticks:
 		}
 
+		now := nowFn()
 		lifetimeStore.trafficMu.Lock()
 		lifetimeStore.syncTrafficEpoch()
 		pq := pqeTotalCounts()
 		up, deny := globalContractMetrics.totals()
-
-		// Billable + transit volumes from the read-only health snapshot.
-		// Per-key baselines are TOMBSTONED when a proxy leaves the
-		// snapshot (moved to departedBaselines with a timestamp) rather
-		// than deleted: a proxy that returns within tombstoneTTL with an
-		// intact counter resumes against its old baseline — no double-
-		// counting of its history. If it returns
-		// RESET below baseline, that gap contributes zero and the
-		// baseline re-anchors. Tombstones expire after tombstoneTTL so
-		// the map stays bounded; a proxy returning after expiry is
-		// treated as new (its residual pre-gap bytes are counted once —
-		// accepted worst case).
-		var billableSum, movedSum, rxSum, txSum, clients uint64
-		serving := 0
-		now := time.Now()
-		_, _, _, bw, _ := connect.ProxyHealthSnapshot()
-		for key, b := range bw {
-			billable := b.BillableRx.Load() + b.BillableTx.Load()
-			pb, seen := prevBillable[key]
-			pm := prevMoved[key]
-			moved := b.TotalRx.Load() + b.TotalTx.Load()
-			if !seen {
-				if dep, was := departedBaselines[key]; was && now.Sub(dep.left) < tombstoneProxyBaselineTTL {
-					pb, pm, seen = dep.baseline, dep.moved, true
-				}
-			}
-			delete(departedBaselines, key)
-			if !seen && suppressedAfterReset[key] {
-				pb, pm, seen = billable, moved, true
-			}
-			delete(suppressedAfterReset, key)
-			billableSum += lifetimeTrafficDelta(billable, pb, seen)
-			prevBillable[key] = billable
-			movedSum += lifetimeTrafficDelta(moved, pm, seen)
-			prevMoved[key] = moved
-			rxSum += b.TotalRx.Load()
-			txSum += b.TotalTx.Load()
-			if c := b.Clients.Load(); c > 0 {
-				clients += uint64(c)
-				serving++
-			}
-		}
-		// Move baselines of departed proxies into the tombstone map.
-		for key := range prevBillable {
-			if _, live := bw[key]; !live {
-				departedBaselines[key] = departedBaseline{baseline: prevBillable[key], moved: prevMoved[key], left: now}
-				delete(prevBillable, key)
-				delete(prevMoved, key)
-			}
-		}
-		// Expire stale tombstones so the map stays bounded under churn.
-		for key, dep := range departedBaselines {
-			if now.Sub(dep.left) >= tombstoneProxyBaselineTTL {
-				delete(departedBaselines, key)
-			}
-		}
-
+		billableSum, movedSum := connect.TakeProxyBandwidthDeltas()
 		lifetimeStore.Add(
 			uDelta(uint64(pq.PQELifetime), &prevPQE),
 			uDelta(uint64(pq.ClasLifetime), &prevClas),
@@ -1684,7 +1620,17 @@ func runLifetimeCollector(ctx context.Context) {
 			lifetimeStore.Flush()
 			return
 		}
-		lifetimeStore.MaybeFlush(time.Now())
+		lifetimeStore.MaybeFlush(now)
+
+		var clients uint64
+		serving := 0
+		_, _, _, bw, _ := connect.ProxyHealthSnapshot()
+		for _, b := range bw {
+			if c := b.Clients.Load(); c > 0 {
+				clients += uint64(c)
+				serving++
+			}
+		}
 
 		// All-time rollup line (only once something changed since last tick).
 		a1, a2, a3, a4, a5, a6, a7 := lifetimeStore.Snapshot()

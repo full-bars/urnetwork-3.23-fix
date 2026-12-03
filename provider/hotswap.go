@@ -266,12 +266,8 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		cancel()
 		// The parent exits through os.Exit, so let the collector take its
 		// final sample and persist it before terminating.
-		if lifetimeCollectorStarted.Load() {
-			select {
-			case <-lifetimeCollectorDone:
-			case <-time.After(5 * time.Second):
-				tlog("[metrics] lifetime collector did not stop before hotswap exit\n")
-			}
+		if !waitForLifetimeCollector(5 * time.Second) {
+			tlog("[metrics] lifetime collector did not stop before hotswap exit\n")
 		}
 		lifetimeStore.Flush()
 		connect.SetNATClientObserver(nil)

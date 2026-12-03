@@ -181,6 +181,23 @@ var (
 	pendingSourceRaises = map[string]map[string]uint64{}
 )
 
+// ResetMetricsPersistForTesting clears the in-memory persistence state so tests
+// in other packages can exercise RestoreMetricsCounters and CatchUpMetricsCounters
+// across multiple simulated process starts.
+func ResetMetricsPersistForTesting() {
+	StopMetricsCounters()
+	metricsPersistMu.Lock()
+	metricsPersistPath = ""
+	metricsRestored = false
+	metricsProxyBase = map[string]metricsProxyCounters{}
+	metricsPersistMu.Unlock()
+	persistentSourcesMu.Lock()
+	persistentSources = map[string]PersistentCounterSource{}
+	pendingSourceTotals = map[string]map[string]uint64{}
+	pendingSourceRaises = map[string]map[string]uint64{}
+	persistentSourcesMu.Unlock()
+}
+
 // RestoreMetricsCounters reads path and adds the stored totals into the
 // process counters. A missing, unreadable, corrupt, or newer-versioned file is
 // not an error: the provider starts from zero exactly as it did before this
@@ -765,13 +782,16 @@ func addInt64Counter(dst *atomic.Int64, v uint64) {
 	}
 }
 
-// raiseU64 raises a counter to want when want is ahead of it, and does nothing
-// otherwise. Used by CatchUpMetricsCounters, which brings this process up to
-// what another process has already written.
-func raiseU64(dst *atomic.Uint64, want uint64) {
+// raiseU64 raises a counter to want when want is ahead of it and returns the
+// amount added, doing nothing otherwise. Used by CatchUpMetricsCounters, which
+// brings this process up to what another process has already written.
+func raiseU64(dst *atomic.Uint64, want uint64) uint64 {
 	if cur := dst.Load(); want > cur {
-		dst.Add(want - cur)
+		d := want - cur
+		dst.Add(d)
+		return d
 	}
+	return 0
 }
 
 // raiseI64 is raiseU64 for a signed counter; want above MaxInt64 saturates.
@@ -815,6 +835,8 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.TotalTx.Add(base.TotalTx)
 	bw.BillableRx.Add(base.BillableRx)
 	bw.BillableTx.Add(base.BillableTx)
+	bw.inheritedMoved += base.TotalRx + base.TotalTx
+	bw.inheritedBillable += base.BillableRx + base.BillableTx
 }
 
 // catchUpProxyBandwidth raises a live record to the totals the store has for
@@ -826,10 +848,8 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	if !ok || h.bw == nil {
 		return
 	}
-	raiseU64(&h.bw.TotalRx, want.TotalRx)
-	raiseU64(&h.bw.TotalTx, want.TotalTx)
-	raiseU64(&h.bw.BillableRx, want.BillableRx)
-	raiseU64(&h.bw.BillableTx, want.BillableTx)
+	h.bw.inheritedMoved += raiseU64(&h.bw.TotalRx, want.TotalRx) + raiseU64(&h.bw.TotalTx, want.TotalTx)
+	h.bw.inheritedBillable += raiseU64(&h.bw.BillableRx, want.BillableRx) + raiseU64(&h.bw.BillableTx, want.BillableTx)
 }
 
 // foldProxyBandwidthLocked records the final totals of a proxy that is being
