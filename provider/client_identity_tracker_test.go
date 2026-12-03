@@ -493,41 +493,6 @@ func TestClientIdentityResetKeepsActivityDuringIO(t *testing.T) {
 	}
 }
 
-func TestClientIdentityRejectsDelayedPreResetObservation(t *testing.T) {
-	t0 := time.Unix(2000000, 0).UTC()
-	path := filepath.Join(t.TempDir(), "clients.json")
-	tr, err := loadClientIdentityTracker(path, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr.Observe(connect.Id{1}, t0.Add(time.Second))
-	resetAt := t0.Add(10 * time.Second)
-	if err := tr.Reset(resetAt); err != nil {
-		t.Fatal(err)
-	}
-	// Delayed observations captured before or at the reset boundary must be rejected.
-	tr.Observe(connect.Id{2}, t0.Add(5*time.Second))
-	tr.Observe(connect.Id{3}, resetAt)
-	if got := tr.Snapshot(t0.Add(11 * time.Second)); got.Lifetime != 0 {
-		t.Fatalf("delayed pre-reset observation survived: %+v", got)
-	}
-	if err := tr.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	reloaded, err := loadClientIdentityTracker(path, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := reloaded.Snapshot(t0.Add(11 * time.Second)); got.Lifetime != 0 {
-		t.Fatalf("delayed pre-reset observation persisted: %+v", got)
-	}
-	// Valid post-reset activity for the same ID must still be recorded.
-	tr.Observe(connect.Id{2}, t0.Add(11*time.Second))
-	if got := tr.Snapshot(t0.Add(11 * time.Second)); got.Lifetime != 1 {
-		t.Fatalf("post-reset observation lost: %+v", got)
-	}
-}
-
 // A peer entry committed before the reset took the store lock belongs to the
 // old generation whatever its timestamp says. Only a peer that has learned the
 // new reset version adds to the new one.
@@ -888,5 +853,32 @@ func BenchmarkClientIdentityFlushOneDirty100k(b *testing.B) {
 		if err := tr.Flush(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestClientIdentityClockStepAfterResetAndPeerReconciliation(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	a, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Reset(t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	a.Observe(connect.Id{1}, t0)
+	if got := a.Snapshot(t0); got.Lifetime != 1 {
+		t.Fatalf("local clock step: %+v", got)
+	}
+	if err := b.reconcileFromDiskLocked(); err != nil {
+		t.Fatal(err)
+	}
+	b.Observe(connect.Id{2}, t0)
+	if got := b.Snapshot(t0); got.Lifetime != 1 {
+		t.Fatalf("peer clock step: %+v", got)
 	}
 }
