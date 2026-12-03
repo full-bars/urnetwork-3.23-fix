@@ -60,9 +60,9 @@ func proxyCellSeverity(state uint8) int {
 	case connect.ProxyCellConnecting:
 		return 2
 	case connect.ProxyCellParked:
-		return 1
+		return 0
 	}
-	return 0 // up
+	return 1 // up
 }
 
 // decodeProxyCells unpacks the provider's 4-bytes-per-proxy wire format.
