@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -1052,5 +1053,96 @@ func BenchmarkProxyHealthSnapshot5000(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		ProxyHealthSnapshot()
+	}
+}
+
+func TestRetiredProxyLateTrafficIsTaken(t *testing.T) {
+	ResetProxyHealthForTesting()
+	t.Cleanup(ResetProxyHealthForTesting)
+	RegisterProxy(123, "proxy", "proxy")
+	bw := RegisterProxyBandwidth(123)
+	bw.BillableRx.Add(3)
+	bw.TotalRx.Add(5)
+	UnregisterProxy(123)
+	bw.BillableRx.Add(7)
+	bw.TotalRx.Add(11)
+	billable, moved := TakeProxyBandwidthDeltas()
+	if billable != 10 || moved != 16 {
+		t.Fatalf("late traffic = %d/%d, want 10/16", billable, moved)
+	}
+	billable, moved = TakeProxyBandwidthDeltas()
+	if billable != 0 || moved != 0 {
+		t.Fatalf("duplicate traffic = %d/%d", billable, moved)
+	}
+}
+
+func TestRetiredProxyTrafficAfterFirstTake(t *testing.T) {
+	for _, byKey := range []bool{false, true} {
+		t.Run(fmt.Sprintf("byKey=%t", byKey), func(t *testing.T) {
+			ResetProxyHealthForTesting()
+			t.Cleanup(ResetProxyHealthForTesting)
+			RegisterProxy(987654, "proxy", "proxy")
+			bw := RegisterProxyBandwidth(987654)
+			if byKey {
+				UnregisterProxyByKey("proxy")
+			} else {
+				UnregisterProxy(987654)
+			}
+			TakeProxyBandwidthDeltas()
+			bw.addTraffic(&bw.TotalRx, &bw.TotalRxV6, 11, false)
+			if _, moved := TakeProxyBandwidthDeltas(); moved != 11 {
+				t.Fatalf("moved = %d, want 11", moved)
+			}
+		})
+	}
+}
+
+func TestRetiredProxyPartialTake(t *testing.T) {
+	ResetProxyHealthForTesting()
+	t.Cleanup(ResetProxyHealthForTesting)
+	RegisterProxy(1, "proxy", "proxy")
+	bw := RegisterProxyBandwidth(1)
+	bw.BillableRx.Add(3)
+	bw.TotalRx.Add(5)
+	TakeProxyBandwidthDeltas()
+	bw.BillableRx.Add(7)
+	bw.TotalRx.Add(11)
+	UnregisterProxy(1)
+	if b, m := TakeProxyBandwidthDeltas(); b != 7 || m != 11 {
+		t.Fatalf("retirement = %d/%d, want 7/11", b, m)
+	}
+	bw.BillableRx.Add(2)
+	bw.TotalRx.Add(4)
+	if b, m := TakeProxyBandwidthDeltas(); b != 2 || m != 4 {
+		t.Fatalf("late = %d/%d, want 2/4", b, m)
+	}
+	if b, m := TakeProxyBandwidthDeltas(); b != 0 || m != 0 {
+		t.Fatalf("duplicate = %d/%d", b, m)
+	}
+}
+
+func TestRetiredProxyIdleEviction(t *testing.T) {
+	ResetProxyHealthForTesting()
+	t.Cleanup(ResetProxyHealthForTesting)
+	RegisterProxy(1, "proxy", "proxy")
+	bw := RegisterProxyBandwidth(1)
+	UnregisterProxy(1)
+	for i := 0; i < retiredProxyIdleTakes-1; i++ {
+		TakeProxyBandwidthDeltas()
+	}
+	if len(proxyRetiredBandwidth) != 1 {
+		t.Fatal("record evicted too early")
+	}
+	bw.TotalRx.Add(1)
+	TakeProxyBandwidthDeltas()
+	for i := 0; i < retiredProxyIdleTakes-1; i++ {
+		TakeProxyBandwidthDeltas()
+	}
+	if len(proxyRetiredBandwidth) != 1 {
+		t.Fatal("traffic did not reset idle window")
+	}
+	TakeProxyBandwidthDeltas()
+	if len(proxyRetiredBandwidth) != 0 {
+		t.Fatal("idle record not evicted")
 	}
 }

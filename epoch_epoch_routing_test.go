@@ -67,6 +67,20 @@ func TestStaleIdentityProofDoesNotTombstone(t *testing.T) {
 	}
 }
 
+func TestMalformedIdentityProofCancelsEpoch(t *testing.T) {
+	id := NewId()
+	sess, e := epochRoutingSession(t, sequenceTlsRoleServer, id)
+	sess.receivePeerIdentityProofForEpoch([]byte("short"), id)
+	if !e.identityFailed {
+		t.Fatal("malformed proof did not fail the epoch")
+	}
+	select {
+	case <-e.ctx.Done():
+	default:
+		t.Fatal("failed epoch remains active")
+	}
+}
+
 // epochRoutingLiveSession is like epochRoutingSession, but the injected epoch
 // carries a real ctx/cancel (via injectTestEpoch) so it is safe to exercise
 // code paths that rebuild the epoch (`reset`/`convergeToPeerEpoch`, via

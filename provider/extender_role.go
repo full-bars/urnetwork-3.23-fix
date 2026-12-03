@@ -161,6 +161,7 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 		forwardDialer: &net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
+			Control:   connect.ProviderDialControl,
 		},
 	}
 	config.disabledCarriers = make(map[string]bool)
@@ -331,6 +332,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		config.forwardDialer = &net.Dialer{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
+			Control:   connect.ProviderDialControl,
 		}
 	}
 	roleCtx, cancel := context.WithCancel(ctx)

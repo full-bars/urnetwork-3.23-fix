@@ -92,7 +92,7 @@ func TestProxyScanReplyStaysOutOfANewerMenu(t *testing.T) {
 	// the same session on another row keeps the note off that row too
 	m.menuSel = int(topMenuTheme)
 	m.menuNote = ""
-	sameSessionMenu := topScanMenu{session: m.menuSession, sel: int(topMenuScan)}
+	sameSessionMenu := topMenuReply{session: m.menuSession, sel: int(topMenuScan)}
 	m.applyProxyScan(gen, controlResponse{OK: true, Value: "started"}, nil, sameSessionMenu)
 	if m.menuNote != "" {
 		t.Fatalf("a reply from another row wrote menuNote=%q", m.menuNote)

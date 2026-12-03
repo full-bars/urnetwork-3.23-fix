@@ -13,6 +13,7 @@ import (
 	mathrand "math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1028,7 +1029,7 @@ func main() {
 		os.Args[1] = "--help"
 	}
 
-	opts, err := docopt.ParseArgs(usage, os.Args[1:], RequireVersion())
+	opts, err := parseProviderArgs(usage, os.Args[1:])
 
 	if err != nil {
 		panic(err)
@@ -1528,92 +1529,182 @@ func iDelta(cur int64, prev *int64) uint64 {
 	return uint64(d)
 }
 
-// runLifetimeCollector samples the existing exported counters once per earn
-// tick, converts them to reset-guarded deltas, and feeds the persistent
-// store. Read-only over the network stack: nothing here can affect the hot
-// path.
+// runLifetimeCollector samples the existing exported counters periodically,
+// converts them to deltas, and feeds the persistent store. Read-only over the
+// network stack: nothing here can affect the hot path.
+var (
+	proxyWorkerWG           sync.WaitGroup
+	lifetimeCollectorMu     sync.Mutex
+	lifetimeCollectorDone   chan struct{}
+	lifetimeCollectorCancel context.CancelFunc
+)
+
+func waitForLifetimeCollector(timeout time.Duration) bool {
+	lifetimeCollectorMu.Lock()
+	cancel := lifetimeCollectorCancel
+	done := lifetimeCollectorDone
+	lifetimeCollectorMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func waitForProxyWorkers(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		proxyWorkerWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// flushLifetimeAndClientsOnExit stops and waits (bounded) for the lifetime
+// collector and client identity service, drains any remaining process-local
+// proxy byte deltas retired during shutdown, and flushes both stores to disk.
+func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
+	collectorStopped := waitForLifetimeCollector(waitTimeout)
+	if !collectorStopped {
+		tlog("[metrics] lifetime collector did not stop within %s before exit\n", waitTimeout)
+	}
+	proxyWorkersStopped := true
+	if isHotSwapDraining.Load() {
+		proxyWorkersStopped = waitForProxyWorkers(2 * time.Second)
+		if !proxyWorkersStopped {
+			tlog("[metrics] proxy workers did not stop within 2s before final bandwidth sample\n")
+		}
+	}
+	if lifetimeStore != nil {
+		deadline := time.Now().Add(waitTimeout)
+		sampled := false
+		for time.Until(deadline) > 0 {
+			if lifetimeStore.trafficMu.TryLock() {
+				if lifetimeStore.mu.TryLock() {
+					billable, moved := connect.TakeProxyBandwidthDeltas()
+					lifetimeStore.BillableBytes += billable
+					lifetimeStore.MovedBytes += moved
+					if billable != 0 || moved != 0 {
+						lifetimeStore.dirty = true
+					}
+					lifetimeStore.mu.Unlock()
+					sampled = true
+				}
+				lifetimeStore.trafficMu.Unlock()
+			}
+			if sampled {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if !sampled {
+			tlog("[metrics] skipped final bandwidth sample: store is busy\n")
+		}
+		if !lifetimeStore.FlushTimeout(time.Until(deadline)) {
+			tlog("[metrics] lifetime store did not flush within %s before exit\n", waitTimeout)
+		}
+	}
+	connect.SetNATClientObserver(nil)
+	if !waitForClientIdentityService(waitTimeout) {
+		tlog("[clients] client identity service did not stop within %s before exit\n", waitTimeout)
+	}
+	flushClientIdentities()
+}
+
+func startLifetimeCollector(ctx context.Context) {
+	colCtx, colCancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	lifetimeCollectorMu.Lock()
+	lifetimeCollectorDone = done
+	lifetimeCollectorCancel = colCancel
+	lifetimeCollectorMu.Unlock()
+	go connect.HandleError(func() {
+		defer colCancel()
+		runLifetimeCollectorWithDone(colCtx, nil, nil, done)
+	})
+}
+
 func runLifetimeCollector(ctx context.Context) {
+	runLifetimeCollectorWithClock(ctx, nil, nil)
+}
+
+func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time) {
+	colCtx, colCancel := context.WithCancel(ctx)
+	defer colCancel()
+	done := make(chan struct{})
+	lifetimeCollectorMu.Lock()
+	lifetimeCollectorDone = done
+	lifetimeCollectorCancel = colCancel
+	lifetimeCollectorMu.Unlock()
+	runLifetimeCollectorWithDone(colCtx, ticks, nowFn, done)
+}
+
+func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
+	defer close(done)
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	var prevPQE, prevClas uint64
 	var prevUp, prevDeny int64
-	prevBillable := map[string]uint64{}
 	prevRxPerProxy := map[string]uint64{}
 	prevTxPerProxy := map[string]uint64{}
 	var prevTime time.Time
-	var prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 uint64
+	var lifetimeLog lifetimeLogState
+	lifetimeLog.trafficSince, lifetimeLog.trafficApprox, lifetimeLog.epoch = lifetimeStore.trafficLogState()
 
-	// departedBaselines remembers the last billable counter reading of
-	// proxies that left the health snapshot, so a proxy returning within
-	// tombstoneProxyBaselineTTL resumes against its old baseline instead
-	// of re-counting its whole history as fresh delta.
-	type departedBaseline struct {
-		baseline uint64
-		left     time.Time
+	// A reset holds trafficMu while it persists and consumes any untaken
+	// process-local proxy deltas. The collector holds the same lock across
+	// sampling and adding deltas, so no sample taken before the reset can be
+	// applied afterwards.
+	lifetimeStore.trafficMu.Lock()
+	lifetimeStore.resetTrafficBaseline = func() {
+		_, _ = connect.TakeProxyBandwidthDeltas()
 	}
-	departedBaselines := map[string]departedBaseline{}
-	const tombstoneProxyBaselineTTL = 24 * time.Hour
+	lifetimeStore.trafficMu.Unlock()
+	defer func() {
+		lifetimeStore.trafficMu.Lock()
+		lifetimeStore.resetTrafficBaseline = nil
+		lifetimeStore.trafficMu.Unlock()
+	}()
 
-	ticker := time.NewTicker(earnCheckInterval)
-	defer ticker.Stop()
+	var ticker *time.Ticker
+	if ticks == nil {
+		ticker = time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
+	// Sampling runs every 10s, but the operator-facing [lifetime] and [relay]
+	// lines keep the one-minute cadence they had before the sampling got
+	// faster: six copies a minute is noise, not monitoring.
+	const logEvery = time.Minute
+	var lastLifetimeLog, lastRelayLog time.Time
+	var relayRx, relayTx uint64
 	for {
+		stopping := false
 		select {
 		case <-ctx.Done():
-			lifetimeStore.Flush()
-			return
-		case <-ticker.C:
+			stopping = true
+		case <-ticks:
 		}
 
+		now := nowFn()
+		lifetimeStore.trafficMu.Lock()
+		lifetimeStore.syncTrafficEpoch()
 		pq := pqeTotalCounts()
 		up, deny := globalContractMetrics.totals()
-
-		// Billable + transit volumes from the read-only health snapshot.
-		// Per-key baselines are TOMBSTONED when a proxy leaves the
-		// snapshot (moved to departedBaselines with a timestamp) rather
-		// than deleted: a proxy that returns within tombstoneTTL with an
-		// intact counter resumes against its old baseline — no double-
-		// counting of its history. If it returns
-		// RESET below baseline, that gap contributes zero and the
-		// baseline re-anchors. Tombstones expire after tombstoneTTL so
-		// the map stays bounded; a proxy returning after expiry is
-		// treated as new (its residual pre-gap bytes are counted once —
-		// accepted worst case).
-		var billableSum, rxSum, txSum, clients uint64
-		serving := 0
-		now := time.Now()
-		_, _, _, bw, _ := connect.ProxyHealthSnapshot()
-		for key, b := range bw {
-			billable := b.BillableRx.Load() + b.BillableTx.Load()
-			pb, seen := prevBillable[key]
-			if !seen {
-				if dep, was := departedBaselines[key]; was && now.Sub(dep.left) < tombstoneProxyBaselineTTL {
-					pb, seen = dep.baseline, true
-				}
-			}
-			delete(departedBaselines, key)
-			if seen && billable >= pb {
-				billableSum += billable - pb
-			}
-			prevBillable[key] = billable
-			rxSum += b.TotalRx.Load()
-			txSum += b.TotalTx.Load()
-			if c := b.Clients.Load(); c > 0 {
-				clients += uint64(c)
-				serving++
-			}
-		}
-		// Move baselines of departed proxies into the tombstone map.
-		for key := range prevBillable {
-			if _, live := bw[key]; !live {
-				departedBaselines[key] = departedBaseline{baseline: prevBillable[key], left: now}
-				delete(prevBillable, key)
-			}
-		}
-		// Expire stale tombstones so the map stays bounded under churn.
-		for key, dep := range departedBaselines {
-			if now.Sub(dep.left) >= tombstoneProxyBaselineTTL {
-				delete(departedBaselines, key)
-			}
-		}
-
+		billableSum, movedSum := connect.TakeProxyBandwidthDeltas()
 		lifetimeStore.Add(
 			uDelta(uint64(pq.PQELifetime), &prevPQE),
 			uDelta(uint64(pq.ClasLifetime), &prevClas),
@@ -1622,18 +1713,35 @@ func runLifetimeCollector(ctx context.Context) {
 			0, 0, // recovered/lost are fed by the health-heartbeat owner
 			billableSum,
 		)
-		lifetimeStore.MaybeFlush(time.Now())
+		lifetimeStore.AddMoved(movedSum)
+		lifetimeStore.trafficMu.Unlock()
+		if stopping {
+			lifetimeStore.Flush()
+			return
+		}
+		lifetimeStore.MaybeFlush(now)
 
-		// All-time rollup line (only once something changed since last tick).
-		a1, a2, a3, a4, a5, a6, a7 := lifetimeStore.Snapshot()
-		lifeSince, lifeApprox := lifetimeStore.Started()
-		if a1 != prevA1 || a2 != prevA2 || a3 != prevA3 || a4 != prevA4 || a5 != prevA5 || a6 != prevA6 || a7 != prevA7 {
-			if a1|a2|a3|a4|a5|a6|a7 != 0 {
-				tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s\n",
-					sinceLabel(lifeSince, lifeApprox),
-					a1, a2, a3, a4, a5, a6, fmtBytes(a7))
+		var clients uint64
+		serving := 0
+		_, _, _, bw, _ := connect.ProxyHealthSnapshot()
+		for _, b := range bw {
+			if c := b.Clients.Load(); c > 0 {
+				clients += uint64(c)
+				serving++
 			}
-			prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 = a1, a2, a3, a4, a5, a6, a7
+		}
+
+		// All-time rollup line (only once something changed since the last
+		// printed line, and at most once a minute).
+		rollup, lifeSince, lifeApprox, trafficSince, trafficApprox, trafficEpoch := lifetimeStore.RollupSnapshot()
+		a1, a2, a3, a4, a5, a6, a7 := rollup[0], rollup[1], rollup[2], rollup[3], rollup[4], rollup[5], rollup[6]
+		current := lifetimeLogState{counters: [7]uint64{a1, a2, a3, a4, a5, a6, a7}, trafficSince: trafficSince, trafficApprox: trafficApprox, epoch: trafficEpoch}
+		if current.shouldLog(lifetimeLog, now.Sub(lastLifetimeLog) >= logEvery) {
+			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s (%s)\n",
+				sinceLabel(lifeSince, lifeApprox),
+				a1, a2, a3, a4, a5, a6, fmtBytes(a7), sinceLabel(trafficSince, trafficApprox))
+			lifetimeLog = current
+			lastLifetimeLog = now
 		}
 
 		// Transit visibility: traffic forwarded THROUGH this node to other
@@ -1656,10 +1764,22 @@ func runLifetimeCollector(ctx context.Context) {
 			// carrying its persisted totals does not enter this rate.
 			rxDelta := addProxyDeltas(prevRxPerProxy, curRxByKey)
 			txDelta := addProxyDeltas(prevTxPerProxy, curTxByKey)
-			tlog("🛰️ [relay] as-hop: %d clients via %d proxies — %s in, %s out\n",
-				clients, serving,
-				fmtRate(float64(rxDelta)/elapsed),
-				fmtRate(float64(txDelta)/elapsed))
+			// Accumulate across the faster sampling so the printed rate still
+			// covers a whole minute, as it did on the one-minute tick.
+			relayRx += rxDelta
+			relayTx += txDelta
+			if lastRelayLog.IsZero() || now.Sub(lastRelayLog) >= logEvery {
+				window := now.Sub(lastRelayLog).Seconds()
+				if lastRelayLog.IsZero() || window < 1 {
+					window = elapsed
+				}
+				tlog("🛰️ [relay] as-hop: %d clients via %d proxies — %s in, %s out\n",
+					clients, serving,
+					fmtRate(float64(relayRx)/window),
+					fmtRate(float64(relayTx)/window))
+				lastRelayLog = now
+				relayRx, relayTx = 0, 0
+			}
 		} else {
 			// Idle tick: re-anchor per-proxy rate baselines so bytes moved
 			// during the idle window are not smeared into the next active
@@ -2472,18 +2592,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 				state.StartedAt = startTime
 			}
 			liveHealth := connect.ProxyHealthByKey()
-			for addr, entry := range state.Proxies {
-				if h, ok := liveHealth[addr]; ok {
-					entry.Health = h.Health
-					if h.DownSince.IsZero() {
-						entry.DownSince = ""
-					} else {
-						entry.DownSince = h.DownSince.Format(time.RFC3339)
-					}
-					entry.AuthFailures = h.AuthFailures
-					state.Proxies[addr] = entry
-				}
-			}
+			applyLiveProxyHealth(state, liveHealth)
 			if err := writeProxyState(state); err != nil {
 				tlog("[proxy] warn: state write failed: %v\n", err)
 			}
@@ -3393,10 +3502,11 @@ func provide(opts docopt.Opts) {
 
 	nodeName := strings.TrimSpace(os.Getenv("URNETWORK_NODE_NAME"))
 
+	startClientIdentityService(ctx)
 	go connect.HandleError(func() { runHealthHeartbeat(ctx, provideStartTime, os.Getenv("URNETWORK_PROFILE")) })
 	go connect.HandleError(func() { runJWTRefresher(ctx, apiUrl) })
 	go connect.HandleError(func() { runEarningWindows(ctx) })
-	go connect.HandleError(func() { runLifetimeCollector(ctx) })
+	startLifetimeCollector(ctx)
 	go connect.HandleError(func() { runProfitHeartbeat(ctx) })
 	go connect.HandleError(func() { runBillableRateWriter(ctx) })
 	go connect.HandleError(func() { runNodeSnapshotSampler(ctx) })
@@ -4598,6 +4708,7 @@ func provide(opts docopt.Opts) {
 		// ALWAYS start the native [direct] connection as proxy[0].
 		// We run this exactly like a proxy so it registers in telemetry and earns bandwidth.
 		wg.Add(1)
+		proxyWorkerWG.Add(1)
 		nativeCtx, nativeCancel := context.WithCancel(ctx)
 		// Register nativeCancel in the reloader's cancelMap under the special
 		// key "direct" so reload() can hot-toggle it via `provider direct off|on`.
@@ -4607,6 +4718,7 @@ func provide(opts docopt.Opts) {
 		directStartupDone = make(chan struct{})
 		go connect.HandleError(func() {
 			defer close(directStartupDone) // first defer = runs last (LIFO)
+			defer proxyWorkerWG.Done()
 			defer wg.Done()
 			defer nativeCancel()
 			// Clean up cancelMap entry AFTER UnregisterProxy so stale-unregister
@@ -4681,7 +4793,9 @@ func provide(opts docopt.Opts) {
 			baseDelay := sched.Delay
 			staggerDuration := sched.Stagger
 			wg.Add(1)
+			proxyWorkerWG.Add(1)
 			go connect.HandleError(func() {
+				defer proxyWorkerWG.Done()
 				defer wg.Done()
 				defer unregisterProxyIfCurrent(key, launchGen, stableID)
 				defer proxyCancel()
@@ -4863,6 +4977,9 @@ func provide(opts docopt.Opts) {
 	// the process is still alive. stopAndWait cancels and waits without
 	// holding the runner lock the scan goroutine needs to finish.
 	globalProxyScanRunner.stopAndWait()
+	// When shutdown was triggered by a hotswap parent drain, let the drain
+	// goroutine finish its final flushes and exit call before main() exits.
+	waitForHotswapDrain(15 * time.Second)
 
 	// All goroutines have finished. Log final status before exit.
 	tlog("[provider] exiting\n")
@@ -4877,6 +4994,7 @@ func provide(opts docopt.Opts) {
 	closeDohCache()
 	flushRetentionEvents()
 	FlushPersistentErrors()
+	flushLifetimeAndClientsOnExit(5 * time.Second)
 	flushMetricsCountersOnExit()
 	forceAuditPersist()
 	if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {
@@ -5236,6 +5354,7 @@ func ipDetectionDisabled() bool {
 //     the external service when minting/renewing many proxy identities
 func resolvePublicIP() string {
 	if v := strings.TrimSpace(os.Getenv("URNETWORK_PUBLIC_IP")); v != "" {
+		publishObservedPublicIP(v)
 		return v
 	}
 	if ipDetectionDisabled() {
@@ -5254,11 +5373,12 @@ func resolvePublicIP() string {
 // (providerDescription) and serializing behind a blocking HTTP call to ip.me
 // stalls every proxy identity operation on the provider for up to 5s.
 var (
-	cachedIP        string
-	cachedIPTime    time.Time
-	cachedIPMu      sync.Mutex
-	cachedIPRefresh bool // true while a background fetchPublicIP() is in flight
-	ipCacheTTL      = 60 * time.Second
+	cachedIP                     string
+	cachedIPTime                 time.Time
+	cachedIPMu                   sync.Mutex
+	cachedIPRefresh              bool // true while a background fetchPublicIP() is in flight
+	ipCacheTTL                   = 60 * time.Second
+	cachePublishObservedPublicIP = publishObservedPublicIP
 )
 
 func getCachedPublicIP() string {
@@ -5282,9 +5402,11 @@ func getCachedPublicIP() string {
 	// just a theoretical one — an earlier test's in-flight background fetch
 	// and a later test's swap have raced under -race in CI.
 	var fetch func() string
+	var publish func(string)
 	if shouldFetch {
 		cachedIPRefresh = true
 		fetch = fetchPublicIPFunc
+		publish = cachePublishObservedPublicIP
 	}
 	cachedIPMu.Unlock()
 
@@ -5299,12 +5421,30 @@ func getCachedPublicIP() string {
 			if newIP != "" {
 				cachedIP = newIP
 				cachedIPTime = time.Now()
+				publish(newIP)
 			}
 			cachedIPRefresh = false
 			cachedIPMu.Unlock()
 		}()
 	}
 	return ip
+}
+
+// publishObservedPublicIP tells the provider-local guard which public address
+// this host is reachable from, so a client-named destination that resolves to
+// it — or to our own NAT gateway's address — is refused at dial (URN-01).
+// A gateway address never appears on an interface, so this is the only way the
+// guard learns it.
+func publishObservedPublicIP(value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return
+	}
+	connect.SetProviderObservedAddresses([]netip.Addr{addr})
 }
 
 // fetchPublicIPFunc is fetchPublicIP by default; tests override it to avoid
@@ -7755,13 +7895,20 @@ func readProxyConfig() *ProxyConfig {
 }
 
 func writeProxyConfig(proxyConfig *ProxyConfig) {
+	if err := saveProxyConfig(proxyConfig); err != nil {
+		tlog("[proxy] Error: %v\n", err)
+	}
+}
+
+// saveProxyConfig is writeProxyConfig for callers that must not go on when the
+// config was not written.
+func saveProxyConfig(proxyConfig *ProxyConfig) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		// No HOME: nowhere to persist the proxy config. Log and skip, matching
 		// readProxyConfig's graceful handling (the old panic killed one-shot
 		// commands in bare environments; shakedown finding 2026-08-15).
-		tlog("[proxy] Error: could not find user home directory: %v\n", err)
-		return
+		return fmt.Errorf("could not find user home directory: %w", err)
 	}
 	urNetworkDir := filepath.Join(home, ".urnetwork")
 	proxyPath := filepath.Join(urNetworkDir, "proxy")
@@ -7771,21 +7918,18 @@ func writeProxyConfig(proxyConfig *ProxyConfig) {
 		if err != nil {
 			// Same graceful handling as the HOME path above: never panic on
 			// a one-shot command.
-			tlog("[proxy] Error: could not create %s: %v\n", urNetworkDir, err)
-			return
+			return fmt.Errorf("could not create %s: %w", urNetworkDir, err)
 		}
 	}
 
 	b, err := json.Marshal(proxyConfig)
 	if err != nil {
-		tlog("[proxy] Error: could not marshal proxy config: %v\n", err)
-		return
+		return fmt.Errorf("could not marshal proxy config: %w", err)
 	}
 
 	err = atomicWriteFile(proxyPath, b, 0600)
 	if err != nil {
-		tlog("[proxy] Error: could not write proxy config at %s: %v\n", proxyPath, err)
-		return
+		return fmt.Errorf("could not write proxy config at %s: %w", proxyPath, err)
 	}
 
 	// Automatically trigger a hot-reload so running providers pick up the changes
@@ -7794,6 +7938,7 @@ func writeProxyConfig(proxyConfig *ProxyConfig) {
 			tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
 		}
 	}
+	return nil
 }
 
 // usesSlowRetrySemaphore reports whether this auth attempt must take a slot on

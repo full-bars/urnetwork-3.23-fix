@@ -1160,6 +1160,7 @@ func (r *ProxyReloader) reload() {
 	} else if !directRunning && directShouldRun {
 		// Enable direct: start the goroutine.
 		r.wg.Add(1)
+		proxyWorkerWG.Add(1)
 		done := make(chan struct{}) // local — goroutine closes this, not the field
 		r.directDone = done
 		directCtx, directCancel := context.WithCancel(r.parentCtx)
@@ -1169,6 +1170,7 @@ func (r *ProxyReloader) reload() {
 		go connect.HandleError(func() {
 			defer close(done) // first defer = runs last (LIFO); closes LOCAL, not field
 			defer r.wg.Done()
+			defer proxyWorkerWG.Done()
 			defer directCancel()
 			// Delete cancelMap AFTER UnregisterProxy so stale-unregister
 			// can't nuke a fresh direct's registration.
@@ -1705,8 +1707,10 @@ func (r *ProxyReloader) reload() {
 		baseDelay := sched.Delay
 		staggerDuration := sched.Stagger
 		r.wg.Add(1)
+		proxyWorkerWG.Add(1)
 		go connect.HandleError(func() {
 			defer r.wg.Done()
+			defer proxyWorkerWG.Done()
 			defer unregisterProxyIfCurrent(key, launchGen, stableID)
 			defer proxyCancel()
 

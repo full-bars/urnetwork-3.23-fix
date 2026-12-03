@@ -1690,7 +1690,7 @@ func shedPoolToTarget(target int) {
 		// wall clock; the stamp moves to the seam with them in a later phase.
 		applyShedBackoff(addr, time.Now())
 	}
-	if err := removeDeadProxies(state, map[string][]string{"url": shed}); err != nil {
+	if err := shedProxiesFromSources(state, map[string][]string{"url": shed}); err != nil {
 		tlog("⚠️ [proxy][pressure] warn: shed failed: %v\n", err)
 		return
 	}
