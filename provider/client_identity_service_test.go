@@ -98,3 +98,46 @@ func TestClientIdentityServiceRespectsIntervalAndFlushesOnShutdown(t *testing.T)
 		t.Fatalf("disk lifetime after shutdown = %d, want 1", got)
 	}
 }
+
+func TestResetCommandsRecordAuditEntries(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	tracker, err := loadClientIdentityTracker(filepath.Join(dir, "clients.json"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStore := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(filepath.Join(dir, "lifetime.json"))
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	clientIdentityService.tracker = tracker
+	clientIdentityService.Unlock()
+	oldRing := globalAuditRing
+	ring := &AuditRing{path: filepath.Join(dir, "audit.json")}
+	globalAuditRing = ring
+	t.Cleanup(func() {
+		lifetimeStore = oldStore
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.Unlock()
+		globalAuditRing = oldRing
+	})
+
+	if got := handleControlRequest(globalControlState, controlRequest{Cmd: "reset_lifetime_traffic", Value: "RESET"}); !got.OK {
+		t.Fatalf("reset_lifetime_traffic failed: %+v", got)
+	}
+	if got := handleControlRequest(globalControlState, controlRequest{Cmd: "reset_unique_clients", Value: "RESET"}); !got.OK {
+		t.Fatalf("reset_unique_clients failed: %+v", got)
+	}
+
+	entries, _ := ring.Entries(10, "")
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if e.OK {
+			seen[e.Cmd] = true
+		}
+	}
+	if !seen["reset_lifetime_traffic"] || !seen["reset_unique_clients"] {
+		t.Fatalf("missing reset audit entries: %+v", entries)
+	}
+}

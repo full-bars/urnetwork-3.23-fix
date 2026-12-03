@@ -643,6 +643,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := lifetimeStore.ResetTraffic(); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
+		recordAndPersist(CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       req.Cmd,
+			OK:        true,
+		})
 		return controlResponse{OK: true}
 
 	case "reset_unique_clients":
@@ -652,6 +657,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := resetUniqueClients(); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
+		recordAndPersist(CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       req.Cmd,
+			OK:        true,
+		})
 		return controlResponse{OK: true}
 
 	case "traffic":
