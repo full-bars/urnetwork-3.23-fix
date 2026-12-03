@@ -1054,3 +1054,23 @@ func BenchmarkProxyHealthSnapshot5000(b *testing.B) {
 		ProxyHealthSnapshot()
 	}
 }
+
+func TestRetiredProxyLateTrafficIsTaken(t *testing.T) {
+	ResetProxyHealthForTesting()
+	t.Cleanup(ResetProxyHealthForTesting)
+	RegisterProxy(123, "proxy", "proxy")
+	bw := RegisterProxyBandwidth(123)
+	bw.BillableRx.Add(3)
+	bw.TotalRx.Add(5)
+	UnregisterProxy(123)
+	bw.BillableRx.Add(7)
+	bw.TotalRx.Add(11)
+	billable, moved := TakeProxyBandwidthDeltas()
+	if billable != 10 || moved != 16 {
+		t.Fatalf("late traffic = %d/%d, want 10/16", billable, moved)
+	}
+	billable, moved = TakeProxyBandwidthDeltas()
+	if billable != 0 || moved != 0 {
+		t.Fatalf("duplicate traffic = %d/%d", billable, moved)
+	}
+}
