@@ -61,7 +61,11 @@ type topResult struct {
 	proxyCells    []proxyCell
 	isProxyScan   bool
 	scanResp      controlResponse
-	scanMenu      topScanMenu
+	scanMenu      topMenuReply
+	isReset       bool
+	resetResp     controlResponse
+	resetDone     string
+	resetMenu     topMenuReply
 	isOverview    bool
 	provider      int
 }
@@ -248,7 +252,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}()
 	}
 
-	dispatchProxyScan := func(gen int, sockPath string, menu topScanMenu) {
+	dispatchProxyScan := func(gen int, sockPath string, menu topMenuReply) {
 		go func() {
 			res := topResult{gen: gen, isProxyScan: true, scanMenu: menu}
 			defer func() {
@@ -261,6 +265,22 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				}
 			}()
 			res.scanResp, res.err = sendTopScanRequest(sockPath)
+		}()
+	}
+
+	dispatchReset := func(gen int, sockPath, cmd, done string, menu topMenuReply) {
+		go func() {
+			res := topResult{gen: gen, isReset: true, resetDone: done, resetMenu: menu}
+			defer func() {
+				if r := recover(); r != nil {
+					res.err = fmt.Errorf("reset panicked: %v", r)
+				}
+				select {
+				case results <- res:
+				case <-ctx.Done():
+				}
+			}()
+			res.resetResp, res.err = sendTopResetRequest(sockPath, controlRequest{Cmd: cmd, Value: "RESET"})
 		}()
 	}
 
@@ -318,6 +338,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 		if gen, sockPath, menu, ok := m.wantProxyScan(); ok {
 			dispatchProxyScan(gen, sockPath, menu)
+		}
+		if gen, sockPath, cmd, done, menu, ok := m.wantReset(); ok {
+			dispatchReset(gen, sockPath, cmd, done, menu)
 		}
 		if gen, p, ok := m.wantFetch(m.now()); ok {
 			fetch(gen, p)
@@ -420,6 +443,8 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				m.applyProxyCells(r.gen, r.proxyCells, r.err)
 			case r.isProxyScan:
 				m.applyProxyScan(r.gen, r.scanResp, r.err, r.scanMenu)
+			case r.isReset:
+				m.applyReset(r.gen, r.resetResp, r.err, r.resetDone, r.resetMenu)
 			case r.isExtender:
 				m.applyExtender(r.gen, r.extender)
 			case r.isOverview:

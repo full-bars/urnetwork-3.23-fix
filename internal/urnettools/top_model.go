@@ -385,19 +385,20 @@ type topModel struct {
 	about     bool
 	aboutRect tui.Rect
 
-	help        bool
-	quit        bool
-	panel       string
-	scanPending *topScanPending
+	help         bool
+	quit         bool
+	panel        string
+	scanPending  *topScanPending
+	resetPending *topResetPending
 	// menuSession counts the menus opened in this run. A scan reply names the
 	// session it was started from, so a reply that arrives after the menu was
 	// closed and reopened does not write a note into the later session.
 	menuSession int
 }
 
-// topScanMenu names the menu a scan was started from. The zero value means the
-// scan did not come from the menu.
-type topScanMenu struct {
+// topMenuReply names the menu a request was started from. The zero value means
+// the request did not come from the menu.
+type topMenuReply struct {
 	session int
 	sel     int
 }
@@ -405,7 +406,18 @@ type topScanMenu struct {
 type topScanPending struct {
 	gen      int
 	sockPath string
-	menu     topScanMenu
+	menu     topMenuReply
+}
+
+// topResetPending is a destructive reset on its way to the provider. It runs
+// off the UI goroutine, so a slow store cannot freeze the screen or make the
+// menu report a failure for a reset the provider is still applying.
+type topResetPending struct {
+	gen      int
+	sockPath string
+	cmd      string
+	done     string // menu note on success
+	menu     topMenuReply
 }
 
 func newTopModel(providers []Provider, cur int, interval time.Duration, th tui.Theme, now func() time.Time) *topModel {
@@ -455,13 +467,13 @@ var sendTopScanRequest = func(sockPath string) (controlResponse, error) {
 func (m *topModel) triggerProxyScan() {
 	p := m.provider()
 	if p.StateDir == "" {
-		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.openScanMenu())
+		m.applyProxyScan(m.gen, controlResponse{}, errors.New("no provider selected"), m.openMenuReply())
 		return
 	}
 	m.scanPending = &topScanPending{
 		gen:      m.gen,
 		sockPath: filepath.Join(p.StateDir, "provider.sock"),
-		menu:     m.openScanMenu(),
+		menu:     m.openMenuReply(),
 	}
 }
 
@@ -473,25 +485,25 @@ func (m *topModel) openMenu() {
 	m.menu, m.help, m.menuNote = true, false, ""
 }
 
-// openScanMenu names the menu session the scan starts in, or the zero value when
+// openMenuReply names the menu session the scan starts in, or the zero value when
 // the menu is closed.
-func (m *topModel) openScanMenu() topScanMenu {
+func (m *topModel) openMenuReply() topMenuReply {
 	if !m.menu {
-		return topScanMenu{}
+		return topMenuReply{}
 	}
-	return topScanMenu{session: m.menuSession, sel: m.menuSel}
+	return topMenuReply{session: m.menuSession, sel: m.menuSel}
 }
 
-func (m *topModel) wantProxyScan() (gen int, sockPath string, menu topScanMenu, ok bool) {
+func (m *topModel) wantProxyScan() (gen int, sockPath string, menu topMenuReply, ok bool) {
 	if m.scanPending == nil {
-		return 0, "", topScanMenu{}, false
+		return 0, "", topMenuReply{}, false
 	}
 	req := m.scanPending
 	m.scanPending = nil
 	return req.gen, req.sockPath, req.menu, true
 }
 
-func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, menu topScanMenu) {
+func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, menu topMenuReply) {
 	if gen != m.gen {
 		return
 	}
@@ -526,6 +538,57 @@ func (m *topModel) applyProxyScan(gen int, resp controlResponse, err error, menu
 	m.addEvent(m.now(), msg, topInfo)
 	if noteMenu {
 		m.menuNote = msg
+	}
+}
+
+// wantReset reports whether a destructive reset is waiting to be sent and, if
+// so, takes it off the model.
+func (m *topModel) wantReset() (gen int, sockPath, cmd, done string, menu topMenuReply, ok bool) {
+	if m.resetPending == nil {
+		return 0, "", "", "", topMenuReply{}, false
+	}
+	req := m.resetPending
+	m.resetPending = nil
+	return req.gen, req.sockPath, req.cmd, req.done, req.menu, true
+}
+
+// applyReset reports a reset that ran off the UI goroutine. A deadline is not
+// a failure: the request has already reached the provider, which may still be
+// applying it, so the menu must not claim the reset failed.
+func (m *topModel) applyReset(gen int, resp controlResponse, err error, done string, menu topMenuReply) {
+	if gen != m.gen {
+		return
+	}
+	noteMenu := menu.session != 0 && m.menu && m.menuSession == menu.session && m.menuSel == menu.sel
+	if err != nil {
+		msg, lvl := "reset failed: "+err.Error(), topBad
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			msg, lvl = "reset requested; the provider is still applying it", topInfo
+		}
+		m.setNotice(msg)
+		m.addEvent(m.now(), msg, lvl)
+		if noteMenu {
+			m.menuNote = msg
+		}
+		return
+	}
+	if !resp.OK {
+		reason := resp.Error
+		if reason == "" {
+			reason = "failed"
+		}
+		msg := "reset failed: " + reason
+		m.setNotice(msg)
+		m.addEvent(m.now(), msg, topWarn)
+		if noteMenu {
+			m.menuNote = msg
+		}
+		return
+	}
+	m.setNotice(done)
+	m.addEvent(m.now(), done, topInfo)
+	if noteMenu {
+		m.menuNote = done
 	}
 }
 
@@ -1196,6 +1259,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.rt.showing = showing // the view choice is the user's, not the provider's
 	m.eventScroll, m.gorScroll = 0, 0
 	m.scanPending = nil
+	m.resetPending = nil
 	return topRefetch
 }
 

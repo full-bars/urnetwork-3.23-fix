@@ -185,36 +185,42 @@ func (m *topModel) menuCycle(d int) {
 	}
 }
 
+// topResetTimeout bounds the wait for a reset reply. The request is not
+// abandoned when it expires: a provider still applying a reset keeps going, so
+// a deadline is reported as "still applying", never as a failure.
+var topResetTimeout = 30 * time.Second
+
+// sendTopResetRequest is a seam for tests. The request itself is unchanged;
+// only the wait now happens off the UI goroutine.
+var sendTopResetRequest = func(sockPath string, req controlRequest) (controlResponse, error) {
+	return sendSocketRequestTimeout(sockPath, req, topResetTimeout)
+}
+
 func (m *topModel) resetLifetimeClients() {
-	p := m.provider()
-	if p.StateDir == "" {
-		m.menuNote = "no provider selected"
-		return
-	}
-	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "reset_unique_clients", Value: "RESET"}, 500*time.Millisecond)
-	if err != nil {
-		m.menuNote = "reset failed: " + err.Error()
-	} else if !resp.OK {
-		m.menuNote = "reset failed: " + resp.Error
-	} else {
-		m.menuNote = "unique clients reset"
-	}
+	m.queueReset("reset_unique_clients", "unique clients reset", "resetting unique clients...")
 }
 
 func (m *topModel) resetLifetimeTraffic() {
+	m.queueReset("reset_lifetime_traffic", "lifetime traffic reset", "resetting lifetime traffic...")
+}
+
+// queueReset hands a reset to the run loop, which sends it on its own
+// goroutine. A large store can take longer than a socket timeout, and the menu
+// must stay responsive while the provider applies it.
+func (m *topModel) queueReset(cmd, done, pending string) {
 	p := m.provider()
 	if p.StateDir == "" {
 		m.menuNote = "no provider selected"
 		return
 	}
-	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "reset_lifetime_traffic", Value: "RESET"}, 500*time.Millisecond)
-	if err != nil {
-		m.menuNote = "reset failed: " + err.Error()
-	} else if !resp.OK {
-		m.menuNote = "reset failed: " + resp.Error
-	} else {
-		m.menuNote = "lifetime traffic reset"
+	m.resetPending = &topResetPending{
+		gen:      m.gen,
+		sockPath: filepath.Join(p.StateDir, "provider.sock"),
+		cmd:      cmd,
+		done:     done,
+		menu:     m.openMenuReply(),
 	}
+	m.menuNote = pending
 }
 
 // drawMenu draws the menu centered over the screen.
