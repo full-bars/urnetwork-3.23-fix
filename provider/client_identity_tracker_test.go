@@ -701,7 +701,10 @@ func TestClientIdentityResetVersionHandlesClockStepBack(t *testing.T) {
 		t.Fatalf("reset_version = %v, want 2", doc["reset_version"])
 	}
 
-	// A file whose reset_version genuinely moves backwards must still be rejected.
+	// Without a sidecar, a file whose reset_version moves backwards is rejected.
+	if err := os.Remove(path + ".generation"); err != nil {
+		t.Fatal(err)
+	}
 	doc["reset_version"] = 1
 	stale, err := json.Marshal(doc)
 	if err != nil {

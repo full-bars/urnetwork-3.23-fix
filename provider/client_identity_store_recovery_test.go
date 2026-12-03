@@ -41,7 +41,7 @@ func TestClientIdentityTrackerMovesCorruptStoreAside(t *testing.T) {
 	}
 }
 
-func TestClientIdentityDeletedStoreRejectsStalePeerRebuild(t *testing.T) {
+func TestClientIdentityDeletedStoreAdoptsGeneration(t *testing.T) {
 	now := time.Unix(1000000, 0).UTC()
 	path := filepath.Join(t.TempDir(), "identities.json")
 	a, err := loadClientIdentityTracker(path, now)
@@ -59,11 +59,138 @@ func TestClientIdentityDeletedStoreRejectsStalePeerRebuild(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Flush(); err == nil {
-		t.Fatal("stale peer rebuilt a deleted store")
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
 	}
-	if err := b.Reset(now.Add(time.Minute)); err == nil {
-		t.Fatal("reset recreated a deleted store")
+	if got := b.Snapshot(now.Add(time.Second)); got.Lifetime != 0 || !got.Since.Equal(now.Add(time.Second)) {
+		t.Fatalf("stale clients restored: %+v", got)
+	}
+	b.Observe(connect.Id{2}, now.Add(2*time.Second))
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(now.Add(2 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("lifetime = %d", got)
+	}
+}
+
+func TestClientIdentityRuntimeCorruptionRecovers(t *testing.T) {
+	now := time.Unix(1000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now)
+	if err := tr.Reset(now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{2}, now.Add(2*time.Second))
+	if err := os.WriteFile(path, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.MaybeFlush(now.Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path + ".corrupt"); err != nil || string(b) != "broken" {
+		t.Fatalf("quarantine: %q %v", b, err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(now.Add(3 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("lifetime = %d", got)
+	}
+}
+
+func TestClientIdentityMissingStoreWithoutGenerationRejected(t *testing.T) {
+	now := time.Unix(1000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Flush(); err == nil {
+		t.Fatal("missing store accepted without generation")
+	}
+}
+
+func TestClientIdentityLegacyWithoutSidecarLoads(t *testing.T) {
+	now := time.Unix(1000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now)
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".generation"); !os.IsNotExist(err) {
+		t.Fatalf("sidecar: %v", err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(now).Lifetime; got != 1 {
+		t.Fatalf("lifetime = %d", got)
+	}
+}
+
+func TestClientIdentityInterruptedResetUsesSidecar(t *testing.T) {
+	now := time.Unix(1000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now)
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	resetAt := now.Add(time.Second)
+	if err := writeClientIdentityGeneration(path, clientIdentityGeneration{ResetVersion: 1, Since: resetAt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.MaybeFlush(resetAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Snapshot(resetAt); got.Lifetime != 0 || !got.Since.Equal(resetAt) {
+		t.Fatalf("interrupted reset: %+v", got)
+	}
+	reloaded, err := loadClientIdentityTracker(path, resetAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(resetAt).Lifetime; got != 0 {
+		t.Fatalf("restored clients: %d", got)
+	}
+}
+
+func TestClientIdentityUnreadableGenerationRejectsRebuild(t *testing.T) {
+	now := time.Unix(1000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".generation", []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Flush(); err == nil {
+		t.Fatal("accepted invalid generation")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("store recreated: %v", err)
