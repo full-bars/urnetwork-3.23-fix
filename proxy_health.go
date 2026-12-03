@@ -115,21 +115,43 @@ func (self *ProxyBandwidth) addTraffic(base, v6 *atomic.Uint64, count uint64, is
 // flow when a client makes many rapid requests (e.g. browser tabs).
 const clientPresenceGrace = 10 * time.Second
 
-var natClientObserver atomic.Pointer[func(Id, time.Time)]
+type natClientObserverShard struct {
+	mu sync.RWMutex
+	_  [40]byte
+}
+
+var (
+	natClientObserver      atomic.Pointer[func(Id, time.Time)]
+	natClientObserverSetMu sync.Mutex
+	natClientObserverLocks [64]natClientObserverShard
+)
 
 // SetNATClientObserver sets the observer for NAT source session activity.
 // The callback runs synchronously on the packet path, so it must be fast and
-// must not re-enter the NAT buffer. Passing nil disables future observations;
-// a callback already in flight may still complete.
+// must not re-enter the NAT buffer or call SetNATClientObserver. Passing nil
+// stops future observations and waits for any callbacks already in flight to
+// finish before returning.
 func SetNATClientObserver(fn func(Id, time.Time)) {
+	natClientObserverSetMu.Lock()
+	defer natClientObserverSetMu.Unlock()
 	if fn == nil {
 		natClientObserver.Store(nil)
+		for i := range natClientObserverLocks {
+			natClientObserverLocks[i].mu.Lock()
+			natClientObserverLocks[i].mu.Unlock()
+		}
 		return
 	}
 	natClientObserver.Store(&fn)
 }
 
 func observeNATClient(id Id, at time.Time) {
+	if natClientObserver.Load() == nil {
+		return
+	}
+	shard := &natClientObserverLocks[id[0]&63]
+	shard.mu.RLock()
+	defer shard.mu.RUnlock()
 	if fn := natClientObserver.Load(); fn != nil {
 		(*fn)(id, at)
 	}

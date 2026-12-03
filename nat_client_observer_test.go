@@ -31,3 +31,62 @@ func TestNATClientObserver(t *testing.T) {
 		t.Fatalf("observations = %v", got)
 	}
 }
+
+func TestNATClientObserverClearDrainsInFlight(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var recorded int
+	var mu sync.Mutex
+	var once sync.Once
+	SetNATClientObserver(func(id Id, when time.Time) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+		mu.Lock()
+		recorded++
+		mu.Unlock()
+	})
+	defer SetNATClientObserver(nil)
+
+	bw := &ProxyBandwidth{}
+	path := TransferPath{SourceId: Id{9}}
+	at := time.Unix(456, 0)
+	go bw.AddSession(path, at)
+	<-entered
+
+	cleared := make(chan struct{})
+	go func() {
+		SetNATClientObserver(nil)
+		close(cleared)
+	}()
+
+	select {
+	case <-cleared:
+		t.Fatal("SetNATClientObserver(nil) returned while an in-flight callback was still running")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-cleared:
+	case <-time.After(time.Second):
+		t.Fatal("SetNATClientObserver(nil) did not return after callback finished")
+	}
+
+	mu.Lock()
+	got := recorded
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("recorded = %d, want 1", got)
+	}
+
+	// Observations after clear must not invoke the old observer.
+	bw.AddSession(path, at)
+	mu.Lock()
+	gotAfter := recorded
+	mu.Unlock()
+	if gotAfter != 1 {
+		t.Fatalf("recorded after clear = %d, want 1", gotAfter)
+	}
+}
