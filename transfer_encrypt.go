@@ -1550,6 +1550,9 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 		// established epoch swapped): the only promote path runs above
 		self.manager.peerIdentityChanged()
 	} else {
+		if firstIdentityFailure {
+			e.cancel()
+		}
 		if self.manager != nil && firstIdentityFailure {
 			self.manager.notePqeIdentityFailed()
 		}
@@ -1841,6 +1844,7 @@ func (self *peerEncryptionSession) receivePeerIdentityProofForEpoch(payload []by
 	if e == nil {
 		return
 	}
+	malformed := false
 	stored, skipReason := func() (bool, string) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -1860,11 +1864,15 @@ func (self *peerEncryptionSession) receivePeerIdentityProofForEpoch(payload []by
 			// invalid shape; record as failed to keep the session
 			// from ever exposing its cipher.
 			e.identityFailed = true
+			malformed = true
 			return false, fmt.Sprintf("malformed sig length %d (expected %d)", len(payload), ed25519.SignatureSize)
 		}
 		e.pendingPeerIdentityProof = append([]byte(nil), payload...)
 		return true, ""
 	}()
+	if malformed {
+		e.cancel()
+	}
 	if !stored {
 		// already have a proof in flight, in a final identity state, or marked
 		// failure because the payload was malformed.
