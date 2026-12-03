@@ -246,13 +246,14 @@ type topModel struct {
 	// the highest rates since start, and showPeaks says the Now panel had the
 	// rows for them this frame. showFamilyRates and showFamilyBytes say whether
 	// the Now panel had room for the v4 / v6 rate and byte rows this frame.
-	winLevel         int
-	winRing          topGraphRing
-	peaks            topPeaks
-	showPeaks        bool
-	showFamilyRates  bool
-	showFamilyBytes  bool
-	uniqueClientRows int
+	winLevel            int
+	winRing             topGraphRing
+	peaks               topPeaks
+	showPeaks           bool
+	showFamilyRates     bool
+	showFamilyBytes     bool
+	showLifetimeTraffic bool
+	uniqueClientRows    int
 
 	// The steady axis of each graph: one pair for the provider's own history
 	// and one per graph window, so a level change does not carry a scale.
