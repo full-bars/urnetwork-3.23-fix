@@ -103,6 +103,113 @@ func TestLifetimePostLaterStaleWriteIsRejected(t *testing.T) {
 	}
 }
 
+// A clean process that rejects a lower-epoch record as stale must keep its own
+// commit timestamp. Adopting the rejected record's timestamp makes the same
+// record precede the next flush's guard, which then persists the very rollback
+// the rejection prevented.
+func TestLifetimePostRejectedStaleTrafficKeepsTheCommitTimestamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	lm.Add(15, 0, 0, 0, 0, 0, 0)
+	lm.Flush()
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	lm.AddMoved(5000)
+	lm.Flush()
+	date := lm.TrafficSince
+
+	zero, epoch := uint64(0), uint64(1)
+	stale := persistedLifetimeMetrics{
+		PQEOpens:      10,
+		TrafficSince:  time.Unix(1, 0).UTC().Format(time.RFC3339),
+		TrafficApprox: true,
+		MovedBytes:    &zero,
+		TrafficEpoch:  &epoch,
+		SavedAt:       time.Now().UTC().Add(time.Minute).Format(time.RFC3339),
+	}
+	blob, err := json.Marshal(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lm.syncTrafficEpoch()
+	lm.Flush()
+
+	got := loadLifetimeMetrics(path)
+	if got.PQEOpens != 15 || got.MovedBytes != 5000 || got.trafficEpoch != 2 || !got.TrafficSince.Equal(date) || got.TrafficSinceApprox {
+		t.Fatalf("got pqe=%d moved=%d epoch=%d since=%v approx=%v; want 15, 5000, 2, %v, false",
+			got.PQEOpens, got.MovedBytes, got.trafficEpoch, got.TrafficSince, got.TrafficSinceApprox, date)
+	}
+}
+
+// The skip-rewrite path adopts the state the disk already holds, so it must
+// adopt that record's timestamp too. Keeping an older local timestamp makes a
+// restore saved after it look like a stale write, which breaks the documented
+// older-record restoration contract.
+func TestLifetimePostSkippedRewriteAdoptsTheDiskTimestamp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	lm.Add(15, 0, 0, 0, 0, 0, 0)
+	lm.Flush()
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	lm.AddMoved(5000)
+	lm.Flush()
+
+	// A peer rewrites the same totals under a later timestamp: the bytes
+	// differ, the merge already holds, so the flush skips the rewrite.
+	persisted, _, exists, err := readLifetimeMetricsFile(path)
+	if err != nil || !exists {
+		t.Fatalf("read store: exists=%v err=%v", exists, err)
+	}
+	peerSavedAt := time.Now().UTC().Add(2 * time.Minute)
+	persisted.SavedAt = peerSavedAt.Format(time.RFC3339)
+	blob, err := json.MarshalIndent(persisted, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lm.uncertainCommit = true
+	lm.dirty = true
+	lm.Flush()
+	if want := peerSavedAt.Truncate(time.Second); !lm.lastSavedAt.Equal(want) {
+		t.Fatalf("skipped rewrite kept lastSavedAt %v, want the disk timestamp %v", lm.lastSavedAt, want)
+	}
+
+	// A store restored from a backup saved before the disk's timestamp is
+	// explicit older state, and its totals must be adopted as written.
+	restoredEpoch, restoredMoved := uint64(0), uint64(0)
+	restored := persistedLifetimeMetrics{
+		PQEOpens:     15,
+		MovedBytes:   &restoredMoved,
+		TrafficEpoch: &restoredEpoch,
+		SavedAt:      time.Now().UTC().Add(time.Minute).Format(time.RFC3339),
+	}
+	blob, err = json.Marshal(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lm.dirty = true
+	lm.Flush()
+
+	got := loadLifetimeMetrics(path)
+	if got.MovedBytes != 0 || got.trafficEpoch != 0 {
+		t.Fatalf("restored record was not adopted: moved=%d epoch=%d, want 0, 0", got.MovedBytes, got.trafficEpoch)
+	}
+}
+
 func TestLifetimePostAcceptNewerReset(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	lm := loadLifetimeMetrics(path)

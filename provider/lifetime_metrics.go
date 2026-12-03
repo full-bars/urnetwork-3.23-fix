@@ -531,6 +531,13 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 		lm.committed, lm.trafficEpoch = merged, diskEpoch
 		lm.lastDiskHash = diskHash
 		lm.hasDiskHash = true
+		// The skipped write leaves this process holding exactly the state the
+		// disk carries, so the disk's timestamp dates that state. Keeping the
+		// older local one would dismiss a restore filed between the two as a
+		// stale write.
+		if savedAt, perr := time.Parse(time.RFC3339, disk.SavedAt); perr == nil {
+			lm.lastSavedAt = savedAt
+		}
 		return nil
 	}
 	blob, err := json.MarshalIndent(persistedLifetimeMetrics{
@@ -667,8 +674,13 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			lm.lastDiskHash = hash
 			lm.hasDiskHash = true
-			if savedAt, perr := time.Parse(time.RFC3339, disk.SavedAt); perr == nil {
-				lm.lastSavedAt = savedAt
+			// Only a record whose traffic state was adopted dates that state.
+			// A rejected stale record keeps the committed timestamp, or the
+			// repair flush would accept the record this call just rejected.
+			if !staleTraffic {
+				if savedAt, perr := time.Parse(time.RFC3339, disk.SavedAt); perr == nil {
+					lm.lastSavedAt = savedAt
+				}
 			}
 		}
 	}
