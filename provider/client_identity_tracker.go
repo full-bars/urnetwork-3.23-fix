@@ -728,6 +728,8 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 				t.lastDiskHash = hash
 				t.hasDiskHash = true
 				t.syncUncertain = true
+			} else {
+				t.hasDiskHash = false
 			}
 			return err
 		}
