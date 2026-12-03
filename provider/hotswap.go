@@ -78,6 +78,9 @@ var (
 	// isHotSwapDraining tracks whether this process is currently draining in-flight streams.
 	isHotSwapDraining atomic.Bool
 
+	hotswapDrainMu   sync.Mutex
+	hotswapDrainDone chan struct{}
+
 	// hotSwapLock guards against concurrent hot-swap operations in the same process.
 	hotSwapLock sync.Mutex
 
@@ -223,11 +226,31 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 // both the Windows baton handoff and the Unix systemd handoff. It monitors the
 // candidate's liveness during the drain window, flushes retention events, and
 // exits cleanly (or non-zero if the candidate dies prematurely).
+func waitForHotswapDrain(timeout time.Duration) bool {
+	hotswapDrainMu.Lock()
+	done := hotswapDrainDone
+	hotswapDrainMu.Unlock()
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) {
 	isHotSwapDraining.Store(true)
+	done := make(chan struct{})
+	hotswapDrainMu.Lock()
+	hotswapDrainDone = done
+	hotswapDrainMu.Unlock()
 	tlog("⚡ [hotswap] Parent PID %d entering graceful stream drain (max %s)...\n", parentPID, HotSwapDrainTimeout)
 
 	go func() {
+		defer close(done)
 		// Monitor candidate child liveness during drain.
 		//
 		// Only when a real child process backs the session: Wait returns
@@ -264,14 +287,9 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		forceAuditPersist()
 		isHotSwapDraining.Store(false)
 		cancel()
-		// The parent exits through os.Exit, so let the collector take its
-		// final sample and persist it before terminating.
-		if !waitForLifetimeCollector(5 * time.Second) {
-			tlog("[metrics] lifetime collector did not stop before hotswap exit\n")
-		}
-		lifetimeStore.Flush()
-		connect.SetNATClientObserver(nil)
-		flushClientIdentities()
+		// The parent exits through os.Exit, so let the collector and client
+		// tracker take their final samples and persist them before terminating.
+		flushLifetimeAndClientsOnExit(5 * time.Second)
 		if candidateDied {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
@@ -844,5 +862,8 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 // ResetHotSwapStateForTest resets draining state and closers for test isolation.
 func ResetHotSwapStateForTest() {
 	isHotSwapDraining.Store(false)
+	hotswapDrainMu.Lock()
+	hotswapDrainDone = nil
+	hotswapDrainMu.Unlock()
 	ClearCoordinatorClosers()
 }

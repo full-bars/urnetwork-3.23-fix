@@ -1551,6 +1551,44 @@ func waitForLifetimeCollector(timeout time.Duration) bool {
 	}
 }
 
+// flushLifetimeAndClientsOnExit waits (bounded) for the lifetime collector and
+// client identity service to stop, drains any remaining process-local proxy
+// byte deltas retired during shutdown, and flushes both stores to disk.
+func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
+	collectorStopped := waitForLifetimeCollector(waitTimeout)
+	if !collectorStopped {
+		tlog("[metrics] lifetime collector did not stop within %s before exit\n", waitTimeout)
+	}
+	if lifetimeStore != nil {
+		if collectorStopped {
+			lifetimeStore.trafficMu.Lock()
+			billable, moved := connect.TakeProxyBandwidthDeltas()
+			lifetimeStore.Add(0, 0, 0, 0, 0, 0, billable)
+			lifetimeStore.AddMoved(moved)
+			lifetimeStore.trafficMu.Unlock()
+		} else if lifetimeStore.trafficMu.TryLock() {
+			billable, moved := connect.TakeProxyBandwidthDeltas()
+			lifetimeStore.Add(0, 0, 0, 0, 0, 0, billable)
+			lifetimeStore.AddMoved(moved)
+			lifetimeStore.trafficMu.Unlock()
+		}
+		lifetimeStore.Flush()
+	}
+	connect.SetNATClientObserver(nil)
+	if !waitForClientIdentityService(waitTimeout) {
+		tlog("[clients] client identity service did not stop within %s before exit\n", waitTimeout)
+	}
+	flushClientIdentities()
+}
+
+func startLifetimeCollector(ctx context.Context) {
+	done := make(chan struct{})
+	lifetimeCollectorMu.Lock()
+	lifetimeCollectorDone = done
+	lifetimeCollectorMu.Unlock()
+	go connect.HandleError(func() { runLifetimeCollectorWithDone(ctx, nil, nil, done) })
+}
+
 func runLifetimeCollector(ctx context.Context) {
 	runLifetimeCollectorWithClock(ctx, nil, nil)
 }
@@ -1560,6 +1598,10 @@ func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, 
 	lifetimeCollectorMu.Lock()
 	lifetimeCollectorDone = done
 	lifetimeCollectorMu.Unlock()
+	runLifetimeCollectorWithDone(ctx, ticks, nowFn, done)
+}
+
+func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
 	defer close(done)
 	if nowFn == nil {
 		nowFn = time.Now
@@ -3405,7 +3447,7 @@ func provide(opts docopt.Opts) {
 	go connect.HandleError(func() { runHealthHeartbeat(ctx, provideStartTime, os.Getenv("URNETWORK_PROFILE")) })
 	go connect.HandleError(func() { runJWTRefresher(ctx, apiUrl) })
 	go connect.HandleError(func() { runEarningWindows(ctx) })
-	go connect.HandleError(func() { runLifetimeCollector(ctx) })
+	startLifetimeCollector(ctx)
 	go connect.HandleError(func() { runProfitHeartbeat(ctx) })
 	go connect.HandleError(func() { runBillableRateWriter(ctx) })
 	go connect.HandleError(func() { runNodeSnapshotSampler(ctx) })
@@ -4872,6 +4914,9 @@ func provide(opts docopt.Opts) {
 	// the process is still alive. stopAndWait cancels and waits without
 	// holding the runner lock the scan goroutine needs to finish.
 	globalProxyScanRunner.stopAndWait()
+	// When shutdown was triggered by a hotswap parent drain, let the drain
+	// goroutine finish its final flushes and exit call before main() exits.
+	waitForHotswapDrain(15 * time.Second)
 
 	// All goroutines have finished. Log final status before exit.
 	tlog("[provider] exiting\n")
@@ -4886,6 +4931,7 @@ func provide(opts docopt.Opts) {
 	closeDohCache()
 	flushRetentionEvents()
 	FlushPersistentErrors()
+	flushLifetimeAndClientsOnExit(5 * time.Second)
 	flushMetricsCountersOnExit()
 	forceAuditPersist()
 	if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {

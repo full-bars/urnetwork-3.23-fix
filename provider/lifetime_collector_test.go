@@ -281,3 +281,188 @@ func TestLifetimeCollectorResetDiscardsUntakenDeltas(t *testing.T) {
 		t.Fatalf("after reset + post-reset traffic: billed=%d moved=%d, want 75/125", b, m)
 	}
 }
+
+func TestFlushLifetimeAndClientsOnExitPersistsBothStores(t *testing.T) {
+	dir, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	clientPath := filepath.Join(dir, "client_identities.json")
+	now := time.Now()
+	tracker, err := loadClientIdentityTracker(clientPath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStore := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lp)
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	oldClientDone := clientIdentityService.done
+	clientIdentityService.Unlock()
+	t.Cleanup(func() {
+		lifetimeStore = oldStore
+		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldClientDone
+		clientIdentityService.Unlock()
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = nil
+		lifetimeCollectorMu.Unlock()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
+	startLifetimeCollector(ctx)
+
+	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
+	bw := connect.RegisterProxyBandwidth(77001)
+	bw.BillableRx.Add(333)
+	bw.TotalRx.Add(777)
+	tracker.Observe(connect.Id{42}, now.Add(2*time.Second))
+
+	// Cancel, then simulate late proxy traffic retiring during wg.Wait().
+	cancel()
+	bw.BillableTx.Add(111)
+	bw.TotalTx.Add(222)
+	connect.UnregisterProxy(77001)
+
+	flushLifetimeAndClientsOnExit(5 * time.Second)
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 444 || m != 999 {
+		t.Fatalf("lifetime store after exit flush: billed=%d moved=%d, want 444/999", b, m)
+	}
+	reloadedClients, err := loadClientIdentityTracker(clientPath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadedClients.Snapshot(now.Add(5 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("client identities after exit flush: lifetime=%d, want 1", got)
+	}
+}
+
+func TestFlushLifetimeAndClientsOnExitIsBoundedWhenCollectorStuck(t *testing.T) {
+	dir, _, lp := setupLifetimeCollectorTest(t)
+	oldStore := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lp)
+	lifetimeStore.Add(1, 0, 0, 0, 0, 0, 50)
+	clientPath := filepath.Join(dir, "client_identities.json")
+	tracker, err := loadClientIdentityTracker(clientPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.Observe(connect.Id{5}, time.Now().Add(2*time.Second))
+
+	lifetimeCollectorMu.Lock()
+	oldCollDone := lifetimeCollectorDone
+	lifetimeCollectorDone = make(chan struct{}) // never closed: simulates hung collector
+	lifetimeCollectorMu.Unlock()
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	oldClientDone := clientIdentityService.done
+	clientIdentityService.tracker = tracker
+	clientIdentityService.done = make(chan struct{}) // never closed: simulates hung service
+	clientIdentityService.Unlock()
+	t.Cleanup(func() {
+		lifetimeStore = oldStore
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = oldCollDone
+		lifetimeCollectorMu.Unlock()
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldClientDone
+		clientIdentityService.Unlock()
+	})
+
+	start := time.Now()
+	flushLifetimeAndClientsOnExit(50 * time.Millisecond)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("flushLifetimeAndClientsOnExit took %v, expected bounded wait", elapsed)
+	}
+	b, _ := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 50 {
+		t.Fatalf("lifetime store not flushed after bounded wait: billed=%d, want 50", b)
+	}
+	reloaded, err := loadClientIdentityTracker(clientPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(time.Now().Add(5 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("client store not flushed after bounded wait: lifetime=%d, want 1", got)
+	}
+}
+
+func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
+	dir, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	clientPath := filepath.Join(dir, "client_identities.json")
+	now := time.Now()
+	tracker, err := loadClientIdentityTracker(clientPath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStore := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lp)
+	oldExit := exitFunc
+	exited := make(chan int, 1)
+	exitFunc = func(code int) { exited <- code }
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	oldClientDone := clientIdentityService.done
+	clientIdentityService.Unlock()
+	t.Cleanup(func() {
+		ResetHotSwapStateForTest()
+		exitFunc = oldExit
+		lifetimeStore = oldStore
+		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldClientDone
+		clientIdentityService.Unlock()
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = nil
+		lifetimeCollectorMu.Unlock()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
+	startLifetimeCollector(ctx)
+
+	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	bw.BillableRx.Add(600)
+	bw.TotalRx.Add(1200)
+	tracker.Observe(connect.Id{77}, now.Add(2*time.Second))
+
+	drainCtx, endDrain := context.WithCancel(context.Background())
+	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid())
+	endDrain()
+
+	if !waitForHotswapDrain(5 * time.Second) {
+		t.Fatal("waitForHotswapDrain timed out")
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("handoffDrainParent exit code = %d, want 0", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("exitFunc was not called")
+	}
+
+	b, m := loadLifetimeMetrics(lp).TrafficTotals()
+	if b != 600 || m != 1200 {
+		t.Fatalf("lifetime store after hotswap drain: billed=%d moved=%d, want 600/1200", b, m)
+	}
+	reloaded, err := loadClientIdentityTracker(clientPath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(now.Add(5 * time.Second)).Lifetime; got != 1 {
+		t.Fatalf("client store after hotswap drain: lifetime=%d, want 1", got)
+	}
+}
