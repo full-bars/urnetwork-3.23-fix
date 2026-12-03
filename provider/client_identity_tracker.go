@@ -701,6 +701,15 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 			t.startShardEpoch(next)
 			t.generation.Add(1)
 			t.published.Store(nil)
+			// The rename committed the cleared store; only its directory entry
+			// is unflushed. Arm the sync retry the same way a flush does, or the
+			// next flush finds no delta to merge and calls the bytes durable.
+			var syncErr *clientIdentityDirectorySyncError
+			if errors.As(err, &syncErr) {
+				t.lastDiskHash = hash
+				t.hasDiskHash = true
+				t.syncUncertain = true
+			}
 			return err
 		}
 		t.lastDiskHash = hash
