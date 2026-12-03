@@ -294,7 +294,7 @@ The page appears only when the provider reports the split. A provider that preda
 
 The Now panel shows billed and moved bytes for the current provider process and, when available, their saved lifetime totals. On upgrade from an earlier build that persisted only billable bytes, lifetime moved starts at zero and can read lower than lifetime billed until new traffic accumulates. `clients` is the current client count. `uniq all` counts distinct source client IDs observed since tracking began, and `1h / 24h` counts distinct IDs with traffic during the last hour and day. These are network client IDs, not necessarily distinct people or devices. Counts start when the provider first records them, so earlier client history is not included.
 
-Press `m` to open the menu. The reset rows independently clear saved traffic totals and unique-client history. Select a reset row and confirm with uppercase `R`. Resetting unique clients also clears the hourly and daily history. The current process totals continue until the provider restarts.
+Press `m` to open the menu. The reset rows independently clear saved traffic totals and unique-client history. Select a reset row, press `Enter`, then confirm with uppercase `R`. Resetting unique clients also clears the hourly and daily history. The current process totals continue until the provider restarts.
 
 ## Remote transfer chart
 
