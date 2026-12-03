@@ -4,7 +4,23 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.36.0 (see [releases/v3.23.0-fix.36.0.md](releases/v3.23.0-fix.36.0.md))
+**Latest published release**: v3.23.0-fix.36.1 (see [releases/v3.23.0-fix.36.1.md](releases/v3.23.0-fix.36.1.md))
+
+
+---
+
+## Provider-local security rule (URN-01)
+
+**Purpose**: Stop remote clients in the provider role from reaching the provider host's own public addresses, local links, or service anycast addresses.
+
+**Files added**: `ip_security_local.go`, `ip_security_dial.go`, `ip_security_nat_dial.go`.
+
+**Files changed**: `ip_security.go`, `ip_security_reason.go`, `ip.go`, `ip_icmp.go`, `provider/main.go`.
+
+**Behavior**:
+- **Refused traffic**: Remote client traffic in the provider role (including NAT upstream dials and extender forward dials) targeting the host's public interface addresses, its local IPv6 prefix (default `/56`), observed public addresses (including `URNETWORK_PUBLIC_IP`), or service anycast addresses is refused with reason `provider-local`.
+- **Fail closed**: Before the first host interface-address read succeeds, the guard drops remote client traffic with reason `provider-local-unknown` (no abuse incident).
+- **Not refused**: Same-network (`Network` mode) traffic bypasses the guard so a user's own devices can reach their own LAN. The client role has no guard.
 
 
 ---

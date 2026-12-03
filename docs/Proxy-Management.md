@@ -130,8 +130,10 @@ docker exec -it urfix urnet-tools proxy remove-dead
 > 
 > Proxies that proxy audit has parked (health `parked`) are resting, not failing, and are never listed here. See [Configuration](/full-bars/urnetwork-3.23-fix/wiki/Configuration#proxy-audit).
 > 
-> The tool will prompt you separately for each category, allowing you to selectively remove dead proxies while keeping inactive ones (in case they are just suffering a temporary network blip), or wipe all failing proxies at once.
+> The tool prompts separately for each category so you can remove dead proxies while keeping inactive ones, or wipe all failing proxies at once. Pass `--degraded=<duration>` (for example `--degraded=24h`) to also remove degraded or offline proxies that have been down for at least that duration. A bare `--degraded` flag defaults to `24h`.
 > 
+> Removed proxies leave `proxy.state` immediately as part of the command, so `proxy refresh` stops listing them even when the provider is stopped or `proxy_url.json` is unreadable. If the reload trigger write fails, the command restores those `proxy.state` entries so you can run it again. Proxies shed under load keep their `proxy.state` entry so they can return with their ID and history.
+>
 
 > [!TIP]
 > **As of v30.8**, proxies that fail continuously are automatically cleaned up. File-sourced proxies that fail for 14 days are dropped from the active pool (persisted across reboots). URL-sourced proxies are cleaned up after 65 minutes of uptime. You no longer need to manually remove long-dead proxies — the provider handles it. Use `proxy remove-dead` for immediate cleanup of known-bad entries.
