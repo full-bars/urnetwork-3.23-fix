@@ -710,7 +710,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		disk.resetVersion = nextResetVersion
 		// Everything already committed predates this reset.
 		clear(disk.clients)
-		hash, err := writeClientIdentityParsed(t.path, disk)
+		hash, err := clientIdentityResetWrite(t.path, disk)
 		if err != nil {
 			// The generation sidecar is already durable. Finish the in-memory
 			// reset so staged observations survive and the next flush can rebuild
@@ -1039,6 +1039,11 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 		t.published.Store(nil)
 	}
 }
+
+// clientIdentityResetWrite writes the data file during a reset. It stays
+// overridable so a test can inject a failure before the rename without relying
+// on directory permissions, which a privileged user (CAP_DAC_OVERRIDE) bypasses.
+var clientIdentityResetWrite = writeClientIdentityParsed
 
 func writeClientIdentityParsed(path string, parsed parsedClientIdentityData) ([32]byte, error) {
 	wire := clientIdentityData{

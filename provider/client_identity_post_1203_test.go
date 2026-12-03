@@ -3,7 +3,7 @@
 package main
 
 import (
-	"os"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -23,19 +23,16 @@ func TestIdentityPostResetBeforeRenameRetry(t *testing.T) {
 	if err := tr.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	original := clientIdentitySyncDir
-	clientIdentitySyncDir = func(p string) error {
-		if err := original(p); err != nil {
-			return err
-		}
-		return os.Chmod(dir, 0500)
+	// Fail the data-file write before its rename. Injecting the error keeps
+	// the test independent of directory permissions, which a privileged user
+	// bypasses (CAP_DAC_OVERRIDE), so a 0500 directory would not fail it.
+	original := clientIdentityResetWrite
+	clientIdentityResetWrite = func(string, parsedClientIdentityData) ([32]byte, error) {
+		return [32]byte{}, errors.New("injected data write failure")
 	}
-	t.Cleanup(func() { clientIdentitySyncDir = original; _ = os.Chmod(dir, 0700) })
+	t.Cleanup(func() { clientIdentityResetWrite = original })
 	err = tr.Reset(now.Add(time.Hour))
-	clientIdentitySyncDir = original
-	if e := os.Chmod(dir, 0700); e != nil {
-		t.Fatal(e)
-	}
+	clientIdentityResetWrite = original
 	if err == nil {
 		t.Fatal("reset unexpectedly succeeded")
 	}
