@@ -958,5 +958,17 @@ func writeClientIdentityData(path string, data clientIdentityData) ([32]byte, er
 	if err = os.Rename(name, path); err != nil {
 		return [32]byte{}, err
 	}
+	if err = clientIdentitySyncDir(dir); err != nil {
+		return [32]byte{}, err
+	}
 	return sha256.Sum256(b), nil
+}
+
+var clientIdentitySyncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -139,5 +140,19 @@ func TestResetCommandsRecordAuditEntries(t *testing.T) {
 	}
 	if !seen["reset_lifetime_traffic"] || !seen["reset_unique_clients"] {
 		t.Fatalf("missing reset audit entries: %+v", entries)
+	}
+}
+
+func TestClientIdentityResetDirectorySyncFailure(t *testing.T) {
+	tracker, err := loadClientIdentityTracker(filepath.Join(t.TempDir(), "clients.json"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := errors.New("directory sync failed")
+	original := clientIdentitySyncDir
+	clientIdentitySyncDir = func(string) error { return expected }
+	t.Cleanup(func() { clientIdentitySyncDir = original })
+	if err := tracker.Reset(time.Now()); !errors.Is(err, expected) {
+		t.Fatalf("reset error = %v, want %v", err, expected)
 	}
 }
