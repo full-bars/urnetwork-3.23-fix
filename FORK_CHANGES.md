@@ -9,6 +9,29 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Required post-quantum encryption mode
+
+**Purpose**: Let a consumer require post-quantum end-to-end encryption, and fail closed instead of falling back to classical TLS or plaintext.
+
+**Files added**: `transfer_key_registration.go`, `pq_registration_port_test.go`, `pq_required_config_port_test.go`, `ip_remote_multi_client_expand_pqe_test.go`, `ip_remote_multi_client_api_pqe_test.go` and `transfer_pq_negotiation_e2e_test.go`.
+
+**Files changed**: `transfer.go`, `transfer_encrypt.go`, `transfer_key.go`, `ip_remote_multi_client.go`, `ip_remote_multi_client_api.go`, `docs/Configuration.md` and `CHANGELOG.md`.
+
+**Behavior**:
+- **Required TLS only** (`transfer_encrypt.go`): a required session forces TLS 1.3 and a post-quantum group in both roles, refuses a `GetConfigForClient` callback or a TLS 1.2 ceiling, and checks the negotiated version and group again before it derives the cipher.
+- **Processed key registration** (`transfer_key.go`, `transfer_key_registration.go`): `ClientSettings.ClientKeyRegistrationRequired` publishes the client key through processed out-of-band control. One publisher serializes rotations, `SetSeed` refuses a rotation while a registration is pending, and the `SkipClientKeyPublication` skip is overridden and logged.
+- **Required window clients** (`ip_remote_multi_client.go`, `ip_remote_multi_client_api.go`): `PerformanceProfile.PostQuantumEncryption` or `EncryptionSettings.Mode = EncryptionModeRequired` selects required mode. The client works from a copy of the generator's settings, turns on the registration gate, and answers a provider's handshake over a regular contract (`EncryptionControlUseCompanion` false), because public providers publish no stream key and a companion request would time out. A client that cannot be built is logged at the window.
+- **Window expansion budgets** (`ip_remote_multi_client.go`): a pass separates candidate acquisition (`WindowExpandTimeout`) from pending-ping completion. Required passes include `TlsTimeout` and release unresolved pings when they return. Default passes keep their previous wait at `WindowExpandTimeout`; a ping still pending then keeps running and a late acknowledgement adds the provider as before.
+- **Tests**: deterministic synctest expansion tests cover both budgets, late acknowledgements, cleanup and the profile lock. The wiring tests fail when either required-client line is removed. An end-to-end test seals bidirectional traffic between a required consumer and an opportunistic provider.
+
+**Impact**: a consumer that turns required mode on cannot receive from a provider without post-quantum TLS and a processed key, by design, and may be left with no usable provider. Default mode keeps its previous expansion wait.
+
+**How to Identify in New Upstream**: Search for `requiredPostQuantumTLSConfig`, `ClientKeyRegistrationRequired`, `WaitForRegistration`, `multiClientExpandDeadlines` and `requiredEncryptionEnabled`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+---
+
 ## urnet-docker exec target, proxy exclude help and help corrections
 
 **Purpose**: Make `urnet-docker exec` honor a container name, describe `proxy exclude` as it works, and correct help statements that the code did not match.
