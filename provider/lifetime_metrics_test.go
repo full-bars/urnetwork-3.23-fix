@@ -299,6 +299,33 @@ func TestLifetimeResetWaitsForInFlightTrafficSample(t *testing.T) {
 	}
 }
 
+// ResetTraffic must wait for a sample already holding trafficMu. Without the
+// lock the reset can clear the totals while a pre-reset sample is in flight,
+// and that sample's bytes are then added after the reset.
+func TestLifetimeResetTrafficWaitsForTrafficSample(t *testing.T) {
+	lm := loadLifetimeMetrics(filepath.Join(t.TempDir(), "lifetime.json"))
+	lm.trafficMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- lm.ResetTraffic() }()
+
+	select {
+	case err := <-done:
+		lm.trafficMu.Unlock()
+		t.Fatalf("ResetTraffic ran while a traffic sample held the lock (err=%v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	lm.trafficMu.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ResetTraffic did not finish after the sample released the lock")
+	}
+}
+
 // A traffic reset restarts the traffic totals, so they need their own start
 // date: the [lifetime] line must not keep dating the new total from the
 // all-time start.
