@@ -262,9 +262,20 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// window to disk. The successor merges audit.json after takeover,
 		// so this is what carries the parent's final entries forward.
 		forceAuditPersist()
-		lifetimeStore.Flush()
 		isHotSwapDraining.Store(false)
 		cancel()
+		// The parent exits through os.Exit, so let the collector take its
+		// final sample and persist it before terminating.
+		if lifetimeCollectorStarted.Load() {
+			select {
+			case <-lifetimeCollectorDone:
+			case <-time.After(5 * time.Second):
+				tlog("[metrics] lifetime collector did not stop before hotswap exit\n")
+			}
+		}
+		lifetimeStore.Flush()
+		connect.SetNATClientObserver(nil)
+		flushClientIdentities()
 		if candidateDied {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
@@ -751,6 +762,8 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		yieldCoordinatorSession()
 		flushRetentionEvents()
 		lifetimeStore.Flush()
+		connect.SetNATClientObserver(nil)
+		flushClientIdentities()
 
 		tlog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
 

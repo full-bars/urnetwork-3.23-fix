@@ -31,12 +31,13 @@ type NodeSnapshot struct {
 	Busy           bool   `json:"busy"`
 	RestartPending bool   `json:"restart_pending"`
 
-	Rate     SnapshotRate     `json:"rate"`
-	Clients  int64            `json:"clients"`
-	Sessions SnapshotSessions `json:"sessions"`
-	Proxies  SnapshotProxies  `json:"proxies"`
-	Pressure float64          `json:"pressure"`
-	Restart  SnapshotRestart  `json:"restart"`
+	Rate          SnapshotRate           `json:"rate"`
+	Clients       int64                  `json:"clients"`
+	UniqueClients *SnapshotUniqueClients `json:"unique_clients,omitempty"`
+	Sessions      SnapshotSessions       `json:"sessions"`
+	Proxies       SnapshotProxies        `json:"proxies"`
+	Pressure      float64                `json:"pressure"`
+	Restart       SnapshotRestart        `json:"restart"`
 
 	Resources SnapshotResources `json:"resources"`
 
@@ -50,6 +51,14 @@ type NodeSnapshot struct {
 	Traffic *SnapshotTraffic `json:"traffic,omitempty"`
 }
 
+// SnapshotUniqueClients counts distinct source client IDs observed while serving traffic.
+type SnapshotUniqueClients struct {
+	Lifetime int       `json:"lifetime"`
+	Hour     int       `json:"hour"`
+	Day      int       `json:"day"`
+	Since    time.Time `json:"since"`
+}
+
 // SnapshotTraffic is billable versus total traffic. Rate stays the billable
 // rate; this adds what was actually moved. Session totals count from provider
 // start and are built from the same deltas as the rates, so a proxy that is
@@ -60,6 +69,7 @@ type SnapshotTraffic struct {
 	// LifetimeBillableBytes is the persisted lifetime total. Omitted when the
 	// lifetime store is not running.
 	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
+	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
 
 	// The total-traffic rate, sampled the same way and at the same interval as
 	// Rate.HistoryBps.
@@ -1002,6 +1012,8 @@ type snapshotSources struct {
 	// lifetimeBillable reports the persisted lifetime billable total, false
 	// when the lifetime store is not running. Nil means not available.
 	lifetimeBillable func() (uint64, bool)
+	lifetimeMoved    func() (uint64, bool)
+	uniqueClients    func(time.Time) *SnapshotUniqueClients
 }
 
 // nodeSnapshotCollector samples the node once a second and builds snapshots.
@@ -1133,6 +1145,9 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 		in.startup = c.src.startup()
 	}
 	snap.Traffic = traffic
+	if c.src.uniqueClients != nil {
+		snap.UniqueClients = c.src.uniqueClients(now)
+	}
 	snap.State = deriveSnapshotState(in)
 	snap.StateReason = deriveStateReason(in)
 	if snap.State == "idle" {
@@ -1171,11 +1186,15 @@ func (c *nodeSnapshotCollector) trafficSnapshot() *SnapshotTraffic {
 // across a file write, and reading it under the sampling lock would let a flush
 // stall the per-second sampler.
 func (c *nodeSnapshotCollector) withLifetime(tr *SnapshotTraffic) {
-	if c.src.lifetimeBillable == nil {
-		return
+	if c.src.lifetimeBillable != nil {
+		if v, ok := c.src.lifetimeBillable(); ok {
+			tr.LifetimeBillableBytes = &v
+		}
 	}
-	if v, ok := c.src.lifetimeBillable(); ok {
-		tr.LifetimeBillableBytes = &v
+	if c.src.lifetimeMoved != nil {
+		if v, ok := c.src.lifetimeMoved(); ok {
+			tr.LifetimeTotalBytes = &v
+		}
 	}
 }
 
@@ -1366,10 +1385,18 @@ func productionSnapshotSources() snapshotSources {
 		restartPending: func() bool {
 			return restartPendingFor(globalControlState.get, startupValues())
 		},
-		startup: proxyStartupPhase,
+		startup:       proxyStartupPhase,
+		uniqueClients: uniqueClientSnapshot,
 		traffic: func() map[string]uint64 {
 			_, t, _ := bandwidth.get()
 			return t
+		},
+		lifetimeMoved: func() (uint64, bool) {
+			if lifetimeStore == nil {
+				return 0, false
+			}
+			_, moved := lifetimeStore.TrafficTotals()
+			return moved, true
 		},
 		lifetimeBillable: func() (uint64, bool) {
 			if lifetimeStore == nil {

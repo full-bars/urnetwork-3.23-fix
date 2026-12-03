@@ -223,3 +223,78 @@ func TestLifetimeMetrics_YearOneSinceStaysApproximate(t *testing.T) {
 		t.Fatal("year-one start leaked through as if it were a real date")
 	}
 }
+
+func TestLifetimeMovedPersistenceAndTrafficReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	lm.Add(3, 0, 0, 0, 0, 0, 100)
+	lm.AddMoved(250)
+	lm.Flush()
+	lm = loadLifetimeMetrics(path)
+	bill, moved := lm.TrafficTotals()
+	if bill != 100 || moved != 250 {
+		t.Fatalf("reloaded traffic = %d/%d", bill, moved)
+	}
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	lm = loadLifetimeMetrics(path)
+	bill, moved = lm.TrafficTotals()
+	pqe, _, _, _, _, _, _ := lm.Snapshot()
+	if bill != 0 || moved != 0 || pqe != 3 {
+		t.Fatalf("reset traffic = %d/%d, sessions = %d", bill, moved, pqe)
+	}
+}
+
+func TestLifetimeTrafficResetFailureRestoresCounters(t *testing.T) {
+	lm := loadLifetimeMetrics("")
+	lm.Add(0, 0, 0, 0, 0, 0, 11)
+	lm.AddMoved(22)
+	if err := lm.ResetTraffic(); err == nil {
+		t.Fatal("expected reset failure")
+	}
+	bill, moved := lm.TrafficTotals()
+	if bill != 11 || moved != 22 {
+		t.Fatalf("traffic after failed reset = %d/%d", bill, moved)
+	}
+}
+
+func TestLifetimeResetReanchorsOnlyAfterSuccessfulWrite(t *testing.T) {
+	lm := loadLifetimeMetrics(filepath.Join(t.TempDir(), "lifetime.json"))
+	lm.Add(0, 0, 0, 0, 0, 0, 10)
+	lm.AddMoved(20)
+	calls := 0
+	lm.resetTrafficBaseline = func() { calls++ }
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("successful reset reanchored %d times", calls)
+	}
+	lm.path = ""
+	if err := lm.ResetTraffic(); err == nil {
+		t.Fatal("expected reset failure")
+	}
+	if calls != 1 {
+		t.Fatalf("failed reset reanchored; calls = %d", calls)
+	}
+}
+
+func TestLifetimeResetWaitsForInFlightTrafficSample(t *testing.T) {
+	lm := loadLifetimeMetrics(filepath.Join(t.TempDir(), "lifetime.json"))
+	lm.trafficMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- lm.ResetTraffic() }()
+	// Model a sample already taken before the reset, applied while holding the
+	// collector lock. It must be cleared by the reset, not added after it.
+	lm.Add(0, 0, 0, 0, 0, 0, 10)
+	lm.AddMoved(20)
+	lm.trafficMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	bill, moved := lm.TrafficTotals()
+	if bill != 0 || moved != 0 {
+		t.Fatalf("pre-reset sample survived: %d/%d", bill, moved)
+	}
+}
