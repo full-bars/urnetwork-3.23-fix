@@ -132,22 +132,22 @@ func writeLifetimeMetricsFile(path string, blob []byte) ([32]byte, error) {
 	if err := os.Rename(name, path); err != nil {
 		return [32]byte{}, err
 	}
-	lifetimeMetricsSyncDir(dir)
+	if err := lifetimeMetricsSyncDir(dir); err != nil {
+		return [32]byte{}, err
+	}
 	return sha256.Sum256(blob), nil
 }
 
-var lifetimeMetricsSyncDir = syncDirBestEffort
+var lifetimeMetricsSyncDir = syncLifetimeDir
 
-// syncDirBestEffort flushes the directory entry after a rename. Errors are
-// ignored because the rename has already succeeded and directory sync is
-// unsupported on Windows.
-func syncDirBestEffort(dir string) {
+// syncLifetimeDir flushes the directory entry after a rename.
+func syncLifetimeDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return
+		return err
 	}
 	defer d.Close()
-	_ = d.Sync()
+	return d.Sync()
 }
 
 // lifetimeMetricsPath returns ~/.urnetwork/lifetime_metrics.json (created on
