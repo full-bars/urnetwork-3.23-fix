@@ -59,6 +59,7 @@ type clientIdentityTracker struct {
 	salt            [32]byte // immutable after load
 	saltHex         string   // immutable after load
 	sinceUnixNano   atomic.Int64
+	resetVersion    atomic.Uint64
 	epoch           atomic.Uint64
 	generation      atomic.Uint64
 	hasPendingCache atomic.Bool
@@ -94,17 +95,19 @@ const (
 )
 
 type clientIdentityData struct {
-	Version int                  `json:"version"`
-	Salt    string               `json:"salt"`
-	Since   time.Time            `json:"since"`
-	Clients map[string]time.Time `json:"clients"`
+	Version      int                  `json:"version"`
+	Salt         string               `json:"salt"`
+	Since        time.Time            `json:"since"`
+	ResetVersion uint64               `json:"reset_version,omitempty"`
+	Clients      map[string]time.Time `json:"clients"`
 }
 
 type parsedClientIdentityData struct {
-	salt    [32]byte
-	saltHex string
-	since   time.Time
-	clients map[[32]byte]int64
+	salt         [32]byte
+	saltHex      string
+	since        time.Time
+	resetVersion uint64
+	clients      map[[32]byte]int64
 }
 
 type clientIdentityCounts struct {
@@ -138,6 +141,7 @@ func parseClientIdentityBytes(b []byte) (parsedClientIdentityData, error) {
 	copy(out.salt[:], saltBytes)
 	out.saltHex = raw.Salt
 	out.since = raw.Since.UTC()
+	out.resetVersion = raw.ResetVersion
 	out.clients = make(map[[32]byte]int64, len(raw.Clients))
 	var digest [32]byte
 	for key, at := range raw.Clients {
@@ -206,11 +210,16 @@ func (t *clientIdentityTracker) installInitial(parsed parsedClientIdentityData, 
 	t.salt = parsed.salt
 	t.saltHex = parsed.saltHex
 	t.sinceUnixNano.Store(parsed.since.UnixNano())
+	t.resetVersion.Store(parsed.resetVersion)
 	recentFloor := now.Add(-24 * time.Hour).UnixNano()
+	resetCutoff := int64(math.MinInt64)
+	if parsed.resetVersion > 0 {
+		resetCutoff = parsed.since.UnixNano()
+	}
 	for i := range t.shards {
 		t.shards[i].recentFloor = recentFloor
-		t.shards[i].resetCutoff = math.MinInt64
-		t.shards[i].keysResetCutoff = math.MinInt64
+		t.shards[i].resetCutoff = resetCutoff
+		t.shards[i].keysResetCutoff = resetCutoff
 	}
 	for digest, atNano := range parsed.clients {
 		shard := &t.shards[digest[0]]
@@ -468,6 +477,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 	defer t.flushMu.Unlock()
 	nowUTC := now.UTC()
 	nowNano := nowUTC.UnixNano()
+	nextResetVersion := t.resetVersion.Load() + 1
 	var keptFromDisk map[[32]byte]int64
 	if t.path != "" {
 		unlock, err := acquirePendingOverridesLock(t.path)
@@ -479,7 +489,9 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		if err != nil {
 			return err
 		}
+		nextResetVersion = max(disk.resetVersion, t.resetVersion.Load()) + 1
 		disk.since = nowUTC
+		disk.resetVersion = nextResetVersion
 		for digest, atNano := range disk.clients {
 			if atNano <= nowNano {
 				delete(disk.clients, digest)
@@ -505,6 +517,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		}{key: digest, at: atNano})
 	}
 	t.sinceUnixNano.Store(nowNano)
+	t.resetVersion.Store(nextResetVersion)
 	t.epoch.Add(1)
 	for i := range t.shards {
 		shard := &t.shards[i]
@@ -617,8 +630,23 @@ func (t *clientIdentityTracker) Flush() error {
 	return err
 }
 
+func compareClientResetGeneration(localVer, diskVer uint64, localSinceNano, diskSinceNano int64) (advanced bool, err error) {
+	if localVer == 0 && diskVer == 0 {
+		// Legacy files written before reset_version existed order resets by since.
+		if localSinceNano > diskSinceNano {
+			return false, fmt.Errorf("client identity store reset timestamp moved backwards")
+		}
+		return diskSinceNano > localSinceNano, nil
+	}
+	if diskVer < localVer {
+		return false, fmt.Errorf("client identity store reset version moved backwards")
+	}
+	return diskVer > localVer, nil
+}
+
 func (t *clientIdentityTracker) reconcileFromDiskLocked() error {
 	localSinceNano := t.sinceUnixNano.Load()
+	localResetVersion := t.resetVersion.Load()
 
 	unlock, err := acquirePendingOverridesLock(t.path)
 	if err != nil {
@@ -642,18 +670,20 @@ func (t *clientIdentityTracker) reconcileFromDiskLocked() error {
 		return fmt.Errorf("client identity store salt changed")
 	}
 	diskSinceNano := disk.since.UnixNano()
-	if localSinceNano > diskSinceNano {
-		return fmt.Errorf("client identity store reset timestamp moved backwards")
+	resetAdvanced, err := compareClientResetGeneration(localResetVersion, disk.resetVersion, localSinceNano, diskSinceNano)
+	if err != nil {
+		return err
 	}
 	t.lastDiskHash = diskHash
 	t.hasDiskHash = true
-	t.reconcileShardsLocked(disk, localSinceNano, diskSinceNano)
+	t.reconcileShardsLocked(disk, resetAdvanced)
 	return nil
 }
 
 func (t *clientIdentityTracker) flushLocked(now time.Time) (bool, error) {
 	deltas := t.collectDirty()
 	localSinceNano := t.sinceUnixNano.Load()
+	localResetVersion := t.resetVersion.Load()
 	if len(deltas) == 0 && t.hasDiskHash {
 		diskHash, err := hashClientIdentityFile(t.path, t.hashBuf[:])
 		if err == nil && diskHash == t.lastDiskHash {
@@ -687,13 +717,14 @@ func (t *clientIdentityTracker) flushLocked(now time.Time) (bool, error) {
 		return false, fmt.Errorf("client identity store salt changed")
 	}
 	diskSinceNano := disk.since.UnixNano()
-	if localSinceNano > diskSinceNano {
-		return false, fmt.Errorf("client identity store reset timestamp moved backwards")
+	resetAdvanced, err := compareClientResetGeneration(localResetVersion, disk.resetVersion, localSinceNano, diskSinceNano)
+	if err != nil {
+		return false, err
 	}
 
 	diskModified := false
 	for digest, atNano := range deltas {
-		if localSinceNano < diskSinceNano && atNano <= diskSinceNano {
+		if resetAdvanced && atNano <= diskSinceNano {
 			continue
 		}
 		if prev, ok := disk.clients[digest]; !ok || atNano > prev {
@@ -713,17 +744,18 @@ func (t *clientIdentityTracker) flushLocked(now time.Time) (bool, error) {
 	t.clearFlushedDirty(deltas)
 
 	if peerChanged {
-		t.reconcileShardsLocked(disk, localSinceNano, diskSinceNano)
+		t.reconcileShardsLocked(disk, resetAdvanced)
 	}
 	return diskModified, nil
 }
 
-func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityData, localSinceNano, diskSinceNano int64) {
+func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityData, resetAdvanced bool) {
 	// Reconcile peer changes one shard at a time (at most 256 locks total),
 	// preserving any observations received during disk I/O.
-	resetAdvanced := localSinceNano < diskSinceNano
+	diskSinceNano := disk.since.UnixNano()
 	if resetAdvanced {
 		t.sinceUnixNano.Store(diskSinceNano)
+		t.resetVersion.Store(disk.resetVersion)
 		t.epoch.Add(1)
 	}
 	var byShard [clientIdentityShardCount][]struct {
@@ -802,10 +834,11 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 
 func writeClientIdentityParsed(path string, parsed parsedClientIdentityData) ([32]byte, error) {
 	wire := clientIdentityData{
-		Version: 1,
-		Salt:    parsed.saltHex,
-		Since:   parsed.since.UTC(),
-		Clients: make(map[string]time.Time, len(parsed.clients)),
+		Version:      1,
+		Salt:         parsed.saltHex,
+		Since:        parsed.since.UTC(),
+		ResetVersion: parsed.resetVersion,
+		Clients:      make(map[string]time.Time, len(parsed.clients)),
 	}
 	var hexBuf [sha256.Size * 2]byte
 	for digest, atNano := range parsed.clients {

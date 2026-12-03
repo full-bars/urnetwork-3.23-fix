@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -541,6 +542,92 @@ func TestClientIdentityResetPreservesPeerPostResetOnDisk(t *testing.T) {
 	}
 	if got := reloaded.Snapshot(t0.Add(20 * time.Second)); got.Lifetime != 1 {
 		t.Fatalf("disk after reset lost peer post-reset client: %+v", got)
+	}
+}
+
+func TestClientIdentityResetVersionHandlesClockStepBack(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	// Legacy store file without reset_version must load cleanly.
+	legacy := map[string]any{
+		"version": 1,
+		"salt":    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+		"since":   t0.Format(time.RFC3339Nano),
+		"clients": map[string]string{},
+	}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First reset at t0+10m; peer a observes it.
+	t1 := t0.Add(10 * time.Minute)
+	if err := b.Reset(t1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Flush(); err != nil {
+		t.Fatalf("flush after first reset: %v", err)
+	}
+
+	// Wall clock steps backwards to t0+5m before second reset.
+	t2 := t0.Add(5 * time.Minute)
+	if err := b.Reset(t2); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Flush(); err != nil {
+		t.Fatalf("flush after backwards-clock reset failed: %v", err)
+	}
+	a.Observe(connect.Id{9}, t2.Add(time.Minute))
+	if err := a.Flush(); err != nil {
+		t.Fatalf("flush of post-reset observation failed: %v", err)
+	}
+	got := a.Snapshot(t2.Add(time.Minute))
+	if got.Lifetime != 1 || !got.Since.Equal(t2) {
+		t.Fatalf("after second reset: got %+v, want Lifetime=1 Since=%v", got, t2)
+	}
+
+	// Verify both since and reset_version are persisted on disk with version=1.
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(saved, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["version"] != float64(1) {
+		t.Fatalf("version = %v, want 1", doc["version"])
+	}
+	if doc["since"] == nil || doc["since"] == "" {
+		t.Fatalf("missing since in %s", string(saved))
+	}
+	if doc["reset_version"] != float64(2) {
+		t.Fatalf("reset_version = %v, want 2", doc["reset_version"])
+	}
+
+	// A file whose reset_version genuinely moves backwards must still be rejected.
+	doc["reset_version"] = 1
+	stale, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, stale, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Flush(); err == nil {
+		t.Fatal("expected error when reset_version moves backwards")
 	}
 }
 
