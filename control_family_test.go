@@ -863,3 +863,21 @@ func TestALiveDemotionIsRevalidatedAgainstTheOtherFamily(t *testing.T) {
 		})
 	}
 }
+
+// A name lookup that times out says nothing about the address family, even
+// though the resolver error reports itself as a timeout.
+func TestIsPathFailureIgnoresDNSErrors(t *testing.T) {
+	lookup := &net.DNSError{Err: "i/o timeout", Name: "example.invalid", IsTimeout: true}
+	for name, err := range map[string]error{
+		"dns timeout":         lookup,
+		"dialed dns timeout":  &net.OpError{Op: "dial", Err: lookup},
+		"wrapped dns timeout": fmt.Errorf("control: %w", lookup),
+	} {
+		if isPathFailure(err) {
+			t.Errorf("%s: isPathFailure(%v) = true, want false", name, err)
+		}
+	}
+	if !isPathFailure(&net.OpError{Op: "dial", Err: &timeoutError{}}) {
+		t.Error("a connect timeout must still count as a path failure")
+	}
+}

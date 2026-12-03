@@ -759,10 +759,17 @@ func isPathTimeout(err error) bool {
 // refusal, a DNS failure or a certificate failure says something else about
 // something else, and must not be read as evidence about the family.
 func isPathFailure(err error) bool {
+	// a resolver error can report itself as a timeout
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return false
+	}
 	if isPathTimeout(err) {
 		return true
 	}
-	return errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH)
+	// Windows reports unreachable with its own socket errors
+	var errno syscall.Errno
+	return errors.As(err, &errno) && isNoRouteErrno(errno)
 }
 
 // connFamily is 4, 6, or 0 when the connection has no usable remote address.

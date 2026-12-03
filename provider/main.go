@@ -3502,6 +3502,12 @@ func provide(opts docopt.Opts) {
 
 	nodeName := strings.TrimSpace(os.Getenv("URNETWORK_NODE_NAME"))
 
+	// Clear a proxy.lock left by the previous image before the goroutines below
+	// can take one of their own. A hot swap execs in place, so the pid survives
+	// and the old lock reads as held-by-a-live-holder. Cleanup removes a lock
+	// stamped at or before this process's start, inclusive, so running it later
+	// could delete a lock this image took inside the startup second.
+	cleanStaleSelfProxyLock()
 	startClientIdentityService(ctx)
 	go connect.HandleError(func() { runHealthHeartbeat(ctx, provideStartTime, os.Getenv("URNETWORK_PROFILE")) })
 	go connect.HandleError(func() { runJWTRefresher(ctx, apiUrl) })
@@ -4507,10 +4513,6 @@ func provide(opts docopt.Opts) {
 	// Startup imports identity/provenance into proxy.state and persists it. Take
 	// the cross-process lock across the read-modify-write so a clear or reload
 	// cannot replace this transaction with a stale snapshot.
-	// A hot swap execs in place: the pid survives and the previous image's
-	// proxy.lock would read as held-by-a-live-holder. Clear it before the lock
-	// is taken, or startup waits proxyStartLockWait and fatals before cleanup.
-	cleanStaleSelfProxyLock()
 	releaseProxyLock, err := acquireProxyLockWait(ctx, proxyStartLockWait)
 	if err != nil {
 		shmLogFatal(20, "[proxy] could not acquire proxy lock: %v", err)

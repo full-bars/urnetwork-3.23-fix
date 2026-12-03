@@ -29,3 +29,11 @@ func TestDialRouteRefusedWindowsSocketErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPathFailureWinsockUnreachable(t *testing.T) {
+	for _, errno := range []syscall.Errno{windows.WSAENETUNREACH, windows.WSAEHOSTUNREACH} {
+		if !isPathFailure(&net.OpError{Op: "dial", Err: os.NewSyscallError("connectex", errno)}) {
+			t.Errorf("isPathFailure(%d) = false, want true", errno)
+		}
+	}
+}
