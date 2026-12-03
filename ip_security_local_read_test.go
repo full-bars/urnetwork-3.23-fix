@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -137,4 +138,52 @@ func TestProviderLocalSecondGuardWaitsForTheFirstRead(t *testing.T) {
 	if !networks.containsAddr(netip.MustParseAddr("198.51.100.99")) {
 		t.Error("the new address is not in the snapshot")
 	}
+}
+
+// A network change that arrives while a guard is live starts the change delay,
+// and the last guard can release during it. The loop then has nobody to read
+// for: the next guard reads before it returns, so a read here would only make
+// that guard wait for a second one.
+func TestProviderLocalSkipsTheReadAfterTheLastGuardReleases(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+
+		var reads atomic.Int64
+		read := func() ([]net.Addr, error) {
+			reads.Add(1)
+			return []net.Addr{testInterfaceAddress(t, "198.51.100.20/32")}, nil
+		}
+		settings := defaultProviderLocalNetworksSettings()
+		settings.RefreshInterval = 0
+		settings.NetworkChangeDelay = time.Second
+		networks := newProviderLocalNetworks(ctx, settings, read, time.After)
+		synctest.Wait()
+
+		release := networks.acquire()
+		synctest.Wait()
+		if got := reads.Load(); got != 1 {
+			t.Fatalf("reads after acquire = %d, want 1", got)
+		}
+
+		networks.networkChanged()
+		synctest.Wait()
+		release()
+		synctest.Wait()
+
+		// Past the change delay: without the guard check the loop reads here.
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if got := reads.Load(); got != 1 {
+			t.Fatalf("reads after the last guard released = %d, want 1", got)
+		}
+
+		// The next guard still starts from a current snapshot.
+		releaseAgain := networks.acquire()
+		synctest.Wait()
+		if got := reads.Load(); got != 2 {
+			t.Fatalf("reads after a new guard = %d, want 2", got)
+		}
+		releaseAgain()
+	})
 }

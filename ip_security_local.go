@@ -325,6 +325,12 @@ func (self *providerLocalNetworks) run(ctx context.Context) {
 			}
 		}
 		refreshTimeout = nil
+		// The last guard can release while the delay runs. It needed no read,
+		// and the next guard reads before it returns, so publishing a snapshot
+		// now would only make that guard wait for a second read.
+		if !self.guarded() {
+			continue
+		}
 		self.refresh()
 	}
 }
