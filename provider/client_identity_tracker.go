@@ -56,11 +56,12 @@ type clientIdentityTracker struct {
 	path          string
 	salt          [32]byte // immutable after load
 	saltHex       string   // immutable after load
-	sinceUnixNano atomic.Int64
-	epoch         atomic.Uint64
-	generation    atomic.Uint64
-	published     atomic.Pointer[clientIdentityPublished]
-	shards        [clientIdentityShardCount]clientIdentityShard
+	sinceUnixNano   atomic.Int64
+	epoch           atomic.Uint64
+	generation      atomic.Uint64
+	hasPendingCache atomic.Bool
+	published       atomic.Pointer[clientIdentityPublished]
+	shards          [clientIdentityShardCount]clientIdentityShard
 
 	// Protected by flushMu: flush throttle state and hash of the last JSON
 	// bytes loaded or written on disk.
@@ -72,9 +73,15 @@ type clientIdentityTracker struct {
 }
 
 type clientIdentityCacheEntry struct {
-	digest   [32]byte
-	lastNano int64
-	epoch    uint64
+	digest     [32]byte
+	lastNano   int64
+	latestNano int64
+	epoch      uint64
+}
+
+type clientIdentityPending struct {
+	digest [32]byte
+	atNano int64
 }
 
 const (
@@ -225,10 +232,20 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 	epoch := t.epoch.Load()
 	idShard := &t.shards[idCacheShardIndex(id)]
 
+	var evicted []clientIdentityPending
 	idShard.keysMu.Lock()
 	entry, ok := idShard.keys[id]
 	if ok && entry.epoch == epoch {
-		if atNano <= entry.lastNano || atNano-entry.lastNano < int64(clientIdentityObservationInterval) {
+		if atNano <= entry.latestNano {
+			idShard.keysMu.Unlock()
+			return
+		}
+		if atNano-entry.lastNano < int64(clientIdentityObservationInterval) {
+			entry.latestNano = atNano
+			idShard.keys[id] = entry
+			if !t.hasPendingCache.Load() {
+				t.hasPendingCache.Store(true)
+			}
 			idShard.keysMu.Unlock()
 			return
 		}
@@ -244,17 +261,35 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 		if idShard.keys == nil {
 			idShard.keys = make(map[connect.Id]clientIdentityCacheEntry)
 		} else if len(idShard.keys) >= clientIdentityCacheLimit {
+			for _, old := range idShard.keys {
+				if old.epoch == epoch && old.latestNano > old.lastNano {
+					evicted = append(evicted, clientIdentityPending{
+						digest: old.digest,
+						atNano: old.latestNano,
+					})
+				}
+			}
 			clear(idShard.keys)
 		}
 		entry.digest = digest
 	}
 	if entry.epoch != epoch || atNano > entry.lastNano {
 		entry.lastNano = atNano
+		if entry.epoch != epoch || atNano > entry.latestNano {
+			entry.latestNano = atNano
+		}
 		entry.epoch = epoch
 	}
 	idShard.keys[id] = entry
 	idShard.keysMu.Unlock()
 
+	for _, item := range evicted {
+		t.recordDigest(item.digest, item.atNano)
+	}
+	t.recordDigest(digest, atNano)
+}
+
+func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64) {
 	shard := &t.shards[digest[0]]
 	shard.mu.Lock()
 	if shard.clients == nil {
@@ -277,7 +312,34 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 	shard.mu.Unlock()
 }
 
+func (t *clientIdentityTracker) promotePendingCache() {
+	if !t.hasPendingCache.Swap(false) {
+		return
+	}
+	epoch := t.epoch.Load()
+	var pending []clientIdentityPending
+	for i := range t.shards {
+		idShard := &t.shards[i]
+		idShard.keysMu.Lock()
+		for id, entry := range idShard.keys {
+			if entry.epoch == epoch && entry.latestNano > entry.lastNano {
+				pending = append(pending, clientIdentityPending{
+					digest: entry.digest,
+					atNano: entry.latestNano,
+				})
+				entry.lastNano = entry.latestNano
+				idShard.keys[id] = entry
+			}
+		}
+		idShard.keysMu.Unlock()
+	}
+	for _, item := range pending {
+		t.recordDigest(item.digest, item.atNano)
+	}
+}
+
 func (t *clientIdentityTracker) Snapshot(now time.Time) clientIdentityCounts {
+	t.promotePendingCache()
 	nowNano := now.UnixNano()
 	gen := t.generation.Load()
 	if pub := t.published.Load(); pub != nil && pub.generation == gen && pub.nowNano == nowNano {
@@ -340,6 +402,7 @@ func (t *clientIdentityTracker) computeAndPublishSnapshot(now time.Time, gen uin
 // collectDirty returns observations modified since the last successful flush.
 // Only shards with pending dirty entries are copied.
 func (t *clientIdentityTracker) collectDirty() map[[32]byte]int64 {
+	t.promotePendingCache()
 	var deltas map[[32]byte]int64
 	for i := range t.shards {
 		shard := &t.shards[i]
@@ -414,6 +477,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 	}
 	t.sinceUnixNano.Store(nowNano)
 	t.epoch.Add(1)
+	var keptPending []clientIdentityPending
 	for i := range t.shards {
 		shard := &t.shards[i]
 		shard.mu.Lock()
@@ -437,8 +501,19 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		shard.mu.Unlock()
 
 		shard.keysMu.Lock()
+		for _, entry := range shard.keys {
+			if entry.latestNano > entry.lastNano && entry.latestNano > nowNano {
+				keptPending = append(keptPending, clientIdentityPending{
+					digest: entry.digest,
+					atNano: entry.latestNano,
+				})
+			}
+		}
 		shard.keys = nil
 		shard.keysMu.Unlock()
+	}
+	for _, item := range keptPending {
+		t.recordDigest(item.digest, item.atNano)
 	}
 	t.generation.Add(1)
 	t.published.Store(nil)
@@ -616,6 +691,7 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 		}{key: digest, at: atNano})
 	}
 	reconciled := resetAdvanced
+	var keptPending []clientIdentityPending
 	for i := range t.shards {
 		items := byShard[i]
 		if !resetAdvanced && len(items) == 0 {
@@ -651,9 +727,20 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 		shard.mu.Unlock()
 		if resetAdvanced {
 			shard.keysMu.Lock()
+			for _, entry := range shard.keys {
+				if entry.latestNano > entry.lastNano && entry.latestNano > diskSinceNano {
+					keptPending = append(keptPending, clientIdentityPending{
+						digest: entry.digest,
+						atNano: entry.latestNano,
+					})
+				}
+			}
 			shard.keys = nil
 			shard.keysMu.Unlock()
 		}
+	}
+	for _, item := range keptPending {
+		t.recordDigest(item.digest, item.atNano)
 	}
 	if reconciled {
 		t.generation.Add(1)

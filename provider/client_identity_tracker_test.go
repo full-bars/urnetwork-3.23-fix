@@ -224,6 +224,59 @@ func TestClientIdentityCacheBoundAndThrottle(t *testing.T) {
 	}
 }
 
+func TestClientIdentityThrottlePreservesLatestTimestamp(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := connect.Id{1}
+	tr.Observe(id, t0)
+	tr.Observe(id, t0.Add(900*time.Millisecond))
+	if got := tr.generation.Load(); got != 1 {
+		t.Fatalf("throttled observation unexpectedly bumped generation: %d", got)
+	}
+	// An older timestamp arriving later must not regress the 900ms timestamp.
+	tr.Observe(id, t0.Add(400*time.Millisecond))
+
+	if got := tr.Snapshot(t0.Add(time.Hour + 500*time.Millisecond)); got.Hour != 1 || got.Day != 1 {
+		t.Fatalf("at +1h500ms: got %+v, want Hour=1 Day=1", got)
+	}
+	if got := tr.Snapshot(t0.Add(time.Hour + 900*time.Millisecond)); got.Hour != 0 || got.Day != 1 {
+		t.Fatalf("at +1h900ms: got %+v, want Hour=0 Day=1", got)
+	}
+	if got := tr.Snapshot(t0.Add(24*time.Hour + 500*time.Millisecond)); got.Hour != 0 || got.Day != 1 {
+		t.Fatalf("at +24h500ms: got %+v, want Hour=0 Day=1", got)
+	}
+	if got := tr.Snapshot(t0.Add(24*time.Hour + 900*time.Millisecond)); got.Hour != 0 || got.Day != 0 {
+		t.Fatalf("at +24h900ms: got %+v, want Hour=0 Day=0", got)
+	}
+
+	// Evicting a cache shard and flushing without an intervening Snapshot must
+	// still persist the throttled 900ms timestamp.
+	id2 := connect.Id{2}
+	tr.Observe(id2, t0)
+	tr.Observe(id2, t0.Add(900*time.Millisecond))
+	for i := 0; i < clientIdentityCacheLimit+1; i++ {
+		var filler connect.Id
+		filler[0] = id2[0]
+		filler[1] = byte(i + 1)
+		filler[2] = 9
+		tr.Observe(filler, t0)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(t0.Add(time.Hour + 500*time.Millisecond)); got.Hour != 2 {
+		t.Fatalf("reloaded at +1h500ms: got %+v, want Hour=2 (id and id2)", got)
+	}
+}
+
 func BenchmarkClientIdentitySnapshot(b *testing.B) {
 	now := time.Now()
 	tr, err := loadClientIdentityTracker("", now)
