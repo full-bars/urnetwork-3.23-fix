@@ -510,7 +510,23 @@ func TestLifetimeDirectorySyncRetryDoesNotDuplicatePeerMerge(t *testing.T) {
 	peer := loadLifetimeMetrics(path)
 	peer.Add(0, 0, 0, 0, 0, 0, 7)
 	peer.Flush()
+	syncs := 0
+	lifetimeMetricsSyncDir = func(dir string) error { syncs++; return original(dir) }
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.Flush()
+	if syncs != 1 {
+		t.Fatalf("retry performed %d directory syncs, want one", syncs)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("durability retry rewrote peer store")
+	}
 	if got, _ := loadLifetimeMetrics(path).TrafficTotals(); got != 17 {
 		t.Fatalf("merged bytes = %d, want 17", got)
 	}
@@ -531,8 +547,13 @@ func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
 	peer := loadLifetimeMetrics(path)
 	peer.Add(0, 0, 0, 0, 0, 0, 7)
 	peer.Flush()
+	syncs := 0
+	lifetimeMetricsSyncDir = func(dir string) error { syncs++; return original(dir) }
 	if err := a.ResetTraffic(); err != nil {
 		t.Fatal(err)
+	}
+	if syncs != 1 {
+		t.Fatalf("reset retry performed %d directory syncs, want one", syncs)
 	}
 	if got, _ := loadLifetimeMetrics(path).TrafficTotals(); got != 7 {
 		t.Fatalf("peer bytes after retry = %d, want 7", got)

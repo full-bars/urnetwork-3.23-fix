@@ -335,8 +335,14 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 		return err
 	}
 	defer release()
+	wasUncertain := lm.uncertainCommit
 	if err := lm.syncUncertainLocked(); err != nil {
 		return err
+	}
+	// The rename already committed these totals. A retry with no new local
+	// observations only needs the directory sync, even if a peer wrote since.
+	if wasUncertain && !reset && lm.totalsLocked() == lm.committed {
+		return nil
 	}
 	disk, _, exists, err := readLifetimeMetricsFile(lm.path)
 	if err != nil {
