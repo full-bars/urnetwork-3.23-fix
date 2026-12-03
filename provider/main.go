@@ -13,6 +13,7 @@ import (
 	mathrand "math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -5236,6 +5237,7 @@ func ipDetectionDisabled() bool {
 //     the external service when minting/renewing many proxy identities
 func resolvePublicIP() string {
 	if v := strings.TrimSpace(os.Getenv("URNETWORK_PUBLIC_IP")); v != "" {
+		publishObservedPublicIP(v)
 		return v
 	}
 	if ipDetectionDisabled() {
@@ -5302,9 +5304,27 @@ func getCachedPublicIP() string {
 			}
 			cachedIPRefresh = false
 			cachedIPMu.Unlock()
+			publishObservedPublicIP(newIP)
 		}()
 	}
 	return ip
+}
+
+// publishObservedPublicIP tells the provider-local guard which public address
+// this host is reachable from, so a client-named destination that resolves to
+// it — or to our own NAT gateway's address — is refused at dial (URN-01).
+// A gateway address never appears on an interface, so this is the only way the
+// guard learns it.
+func publishObservedPublicIP(value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return
+	}
+	connect.SetProviderObservedAddresses([]netip.Addr{addr})
 }
 
 // fetchPublicIPFunc is fetchPublicIP by default; tests override it to avoid
