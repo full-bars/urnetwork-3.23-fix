@@ -155,3 +155,92 @@ func TestRemoveDeadURLProxyLeavesProxyStateAfterReload(t *testing.T) {
 		t.Fatalf("%s was pruned from proxy.state by mistake", kept)
 	}
 }
+
+// TestRemoveDeadDropsProxyStateWithoutReload covers the removal itself: the
+// command must take the removed identities out of proxy.state, not wait for a
+// reload. With the provider stopped no reload runs, and a cycle whose
+// proxy_url.json cannot be read skips the prune by design, so before this the
+// removed proxy kept showing in `proxy refresh`. A file entry is only dropped
+// when there is a file source to remove it from, and pressure shedding (which
+// keeps a proxy's ID and history for its return) goes through its own path.
+func TestRemoveDeadDropsProxyStateWithoutReload(t *testing.T) {
+	withTempHome(t)
+
+	goneURL := "4.4.4.4:1080"
+	goneInternal := "3.3.3.3:1080"
+	fileNoSource := "6.6.6.6:1080"
+	kept := "5.5.5.5:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{goneURL: {}, kept: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		goneURL:      {ID: 1, Health: "inactive", Source: "url"},
+		goneInternal: {ID: 2, Health: "inactive", Source: "internal"},
+		fileNoSource: {ID: 3, Health: "inactive", Source: "file"},
+		kept:         {ID: 4, Health: "up", Source: "url"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No reload follows this call: that is the whole point.
+	if err := removeDeadProxies(state, map[string][]string{
+		"url":      {goneURL},
+		"internal": {goneInternal},
+		"file":     {fileNoSource},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{goneURL, goneInternal} {
+		if _, ok := after.Proxies[gone]; ok {
+			t.Errorf("%s is still in proxy.state after remove-dead (no reload ran)", gone)
+		}
+	}
+	if _, ok := after.Proxies[fileNoSource]; !ok {
+		t.Errorf("%s (source=file, no file source configured) was dropped from proxy.state", fileNoSource)
+	}
+	if _, ok := after.Proxies[kept]; !ok {
+		t.Errorf("%s was dropped from proxy.state", kept)
+	}
+}
+
+// TestShedProxiesKeepProxyState pins the pressure-shed path: a shed proxy may
+// come back through a later fetch, so shedding must not drop its ID/history
+// the way remove-dead drops a removed proxy's.
+func TestShedProxiesKeepProxyState(t *testing.T) {
+	withTempHome(t)
+
+	addr := "7.7.7.7:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{addr: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		addr: {ID: 9, Health: "up", Source: "url"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shedProxiesFromSources(state, map[string][]string{"url": {addr}}); err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Proxies[addr]; !ok {
+		t.Fatalf("%s lost its proxy.state entry when it was shed; a shed proxy keeps its ID and history", addr)
+	}
+}
