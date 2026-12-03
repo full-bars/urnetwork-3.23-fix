@@ -441,9 +441,14 @@ func BenchmarkClientIdentitySnapshot100kMixed(b *testing.B) {
 		id[3] = 2
 		tr.Observe(id, now.Add(-time.Duration(i)*time.Minute))
 	}
+	// Scan at one fixed instant: advancing the clock a second per iteration
+	// expires the recent half of the population after a day, and a repeated
+	// Snapshot would only answer from its result cache. Recompute directly so
+	// every timed iteration walks the same 100k mixed set.
+	gen := tr.generation.Load()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		tr.Snapshot(now.Add(time.Duration(i) * time.Second))
+		tr.computeAndPublishSnapshot(now, gen)
 	}
 }
 
