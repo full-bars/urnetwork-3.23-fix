@@ -353,3 +353,31 @@ func TestLifetimeMetrics_CorruptOrMissingFileKeepsMemoryTotals(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteLifetimeMetricsFileSyncsParentDirAfterRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lifetime_metrics.json")
+	payload := []byte(`{"pqe_opens":7}`)
+
+	var syncedDir string
+	var fileExistedAtSync bool
+	orig := lifetimeMetricsSyncDir
+	lifetimeMetricsSyncDir = func(d string) {
+		syncedDir = d
+		if raw, err := os.ReadFile(path); err == nil && string(raw) == string(payload) {
+			fileExistedAtSync = true
+		}
+		orig(d)
+	}
+	t.Cleanup(func() { lifetimeMetricsSyncDir = orig })
+
+	if _, err := writeLifetimeMetricsFile(path, payload); err != nil {
+		t.Fatal(err)
+	}
+	if syncedDir != dir {
+		t.Fatalf("synced dir = %q, want %q", syncedDir, dir)
+	}
+	if !fileExistedAtSync {
+		t.Fatal("directory sync ran before renamed file was visible")
+	}
+}
