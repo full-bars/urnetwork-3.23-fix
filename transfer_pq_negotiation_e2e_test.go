@@ -403,23 +403,29 @@ func TestRequiredConsumerAgainstOpportunisticProviderEndToEnd(t *testing.T) {
 
 		checkSealedPQ := func(side string, mgr *EncryptionSessionManager, peer Id) {
 			t.Helper()
-			sessions := mgr.sessionsForPeer(peer)
-			hybrid, sealed := false, false
-			for _, s := range sessions {
-				if pqeCurveOf(s.currentEpoch()) == tls.X25519MLKEM768 {
-					hybrid = true
-					if s.Cipher() != nil {
-						sealed = true
+			// The cipher becomes visible before the session is recorded in the
+			// tracker, so wait for the seal and the counts together.
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				sessions := mgr.sessionsForPeer(peer)
+				hybrid, sealed := false, false
+				for _, s := range sessions {
+					if pqeCurveOf(s.currentEpoch()) == tls.X25519MLKEM768 {
+						hybrid = true
+						if s.Cipher() != nil {
+							sealed = true
+						}
 					}
 				}
-			}
-			if !hybrid || !sealed {
-				t.Fatalf("%s session not sealed with X25519MLKEM768: sessions=%d hybrid=%v sealed=%v pqe=%+v",
-					side, len(sessions), hybrid, sealed, mgr.PQECounts())
-			}
-			pqe := mgr.PQECounts()
-			if pqe.ActivePQE < 1 || pqe.ActiveClas != 0 {
-				t.Fatalf("%s unexpected PQE counts: %+v", side, pqe)
+				pqe := mgr.PQECounts()
+				if hybrid && sealed && pqe.ActivePQE >= 1 && pqe.ActiveClas == 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%s not sealed with X25519MLKEM768 or missing from the tracker: sessions=%d hybrid=%v sealed=%v pqe=%+v",
+						side, len(sessions), hybrid, sealed, pqe)
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
 		checkSealedPQ("consumer", a.EncryptionSessionManager(), bClientId)

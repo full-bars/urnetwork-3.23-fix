@@ -2823,6 +2823,18 @@ func multiClientExpandDeadlines(
 	return
 }
 
+// requiredEncryptionEnabled reports whether a client must run required post-
+// quantum encryption. The performance profile is the app and SDK switch; a
+// caller can also select the mode directly in its client settings.
+func requiredEncryptionEnabled(performanceProfile *PerformanceProfile, clientSettings *ClientSettings) bool {
+	if performanceProfile != nil && performanceProfile.PostQuantumEncryption {
+		return true
+	}
+	return clientSettings != nil &&
+		clientSettings.EncryptionSettings != nil &&
+		clientSettings.EncryptionSettings.Mode == EncryptionModeRequired
+}
+
 func (self *multiClientWindow) expand(
 	windowSize WindowSizeSettings,
 	currentWindowSize int,
@@ -2838,23 +2850,39 @@ func (self *multiClientWindow) expand(
 	added := 0
 	addedP2pOnly := 0
 	pingSuccess := 0
+	requiredEncryption := false
 
 	defer func() {
 		mutex.Lock()
 		defer mutex.Unlock()
-		for _, fail := range pendingPingFailures {
-			fail()
-		}
-		for _, cancel := range pendingPingCancels {
-			cancel()
+		if requiredEncryption {
+			// A required pass owns the whole evaluation window, so a ping still
+			// pending when the pass returns is released here. A default pass
+			// leaves it to its own timer instead: it keeps running, and a late
+			// ack is still admitted, as it was before the split budget.
+			for _, fail := range pendingPingFailures {
+				fail()
+			}
+			for _, cancel := range pendingPingCancels {
+				cancel()
+			}
 		}
 
 		returnPingSuccess = pingSuccess
 	}()
 
+	// Read the profile once for the whole pass. `SetPerformanceProfile` writes it
+	// under `stateLock`, and the budget decision and every candidate built by
+	// this pass must agree on the value.
+	var performanceProfile *PerformanceProfile
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		performanceProfile = self.performanceProfile
+	}()
+
 	clientSettings := self.generator.NewClientSettings()
-	requiredEncryption := (self.performanceProfile != nil && self.performanceProfile.PostQuantumEncryption) ||
-		(clientSettings != nil && clientSettings.EncryptionSettings != nil && clientSettings.EncryptionSettings.Mode == EncryptionModeRequired)
+	requiredEncryption = requiredEncryptionEnabled(performanceProfile, clientSettings)
 	setupTimeout := 30 * time.Second
 	if clientSettings != nil && clientSettings.ControlPingTimeout > 0 {
 		setupTimeout = clientSettings.ControlPingTimeout
@@ -2876,6 +2904,12 @@ func (self *multiClientWindow) expand(
 		setupTimeout,
 		pingBudget,
 	)
+	if !requiredEncryption {
+		// Default passes keep the previous wait budget: the pass stops waiting
+		// at `WindowExpandTimeout`, and a ping still pending then keeps running
+		// until its own timer or its late ack.
+		passEndTime = requestEndTime
+	}
 
 	for i := 0; i < n; i += 1 {
 		timeout := requestEndTime.Sub(time.Now())
@@ -2937,10 +2971,13 @@ func (self *multiClientWindow) expand(
 				self.contractStatus,
 				self.contractStats,
 				self.peerIdentityChanged,
-				self.performanceProfile,
+				performanceProfile,
 				self.settings,
 			)
 			if err != nil {
+				// The error can name a registration or handshake timeout, which
+				// is otherwise only visible as a failed-provider count.
+				self.log.Infof("[multi]expand create client error = %s\n", err)
 				self.generator.RemoveClientArgs(&args.MultiClientGeneratorClientArgs)
 				self.monitor.AddProviderEvent(args.ClientId, ProviderStateEvaluationFailed)
 			} else {
@@ -3464,9 +3501,35 @@ func newMultiClientChannel(
 ) (*multiClientChannel, error) {
 	cancelCtx, cancel := context.WithCancel(ctx)
 
-	clientSettings := generator.NewClientSettings()
+	// Copy the generator's settings before changing anything: the generator may
+	// hand out one shared instance, and the buffer settings are a pointer too.
+	generatorClientSettings := generator.NewClientSettings()
+	clientSettingsCopy := *generatorClientSettings
+	sendBufferSettingsCopy := *generatorClientSettings.SendBufferSettings
+	clientSettingsCopy.SendBufferSettings = &sendBufferSettingsCopy
+	clientSettings := &clientSettingsCopy
 	clientSettings.SendBufferSettings.AckTimeout = settings.AckTimeout
-	if performanceProfile != nil && performanceProfile.PostQuantumEncryption {
+	requiredEncryption := requiredEncryptionEnabled(performanceProfile, clientSettings)
+	if requiredEncryption && clientSettings.EncryptionSettings == nil {
+		clientSettings.EncryptionSettings = DefaultEncryptionSettings()
+		// DefaultEncryptionSettings ships IdleTimeout == 0 ("reap a
+		// standalone session immediately at refs==0"). For this consumer
+		// that is a zombie landmine: Release() defers deletion while a
+		// handshake is in flight (the session must stay registered so the
+		// next send reuses it instead of churning a fresh ClientHello),
+		// but Run() only arms its CancelIfIdle reap loop when
+		// 0 < IdleTimeout — so with the 0 default, once the handshake
+		// settles (success or failure) the refs==0 session is never
+		// reaped and stays registered forever. Derive the same
+		// sequence-bounded idle horizon DefaultClientSettings uses, so
+		// the reap loop is armed and the session outlives the sequences
+		// that ref-hold it without leaking indefinitely.
+		clientSettings.EncryptionSettings.IdleTimeout = max(
+			clientSettings.SendBufferSettings.IdleTimeout,
+			clientSettings.ReceiveBufferSettings.IdleTimeout,
+		)
+	}
+	if requiredEncryption {
 		// pqe: the user asked for post-quantum e2e, so this consumer runs
 		// fail-closed (EncryptionModeRequired) — application traffic to a
 		// destination that cannot establish a session is held and retried, never
@@ -3474,27 +3537,15 @@ func newMultiClientChannel(
 		// carries no application data for this client rather than downgrading it
 		// to plaintext the operator could read. (The provider side, configured
 		// separately, runs Opportunistic so it keeps serving non-pqe consumers.)
-		if clientSettings.EncryptionSettings == nil {
-			clientSettings.EncryptionSettings = DefaultEncryptionSettings()
-			// DefaultEncryptionSettings ships IdleTimeout == 0 ("reap a
-			// standalone session immediately at refs==0"). For this consumer
-			// that is a zombie landmine: Release() defers deletion while a
-			// handshake is in flight (the session must stay registered so the
-			// next send reuses it instead of churning a fresh ClientHello),
-			// but Run() only arms its CancelIfIdle reap loop when
-			// 0 < IdleTimeout — so with the 0 default, once the handshake
-			// settles (success or failure) the refs==0 session is never
-			// reaped and stays registered forever. Derive the same
-			// sequence-bounded idle horizon DefaultClientSettings uses, so
-			// the reap loop is armed and the session outlives the sequences
-			// that ref-hold it without leaking indefinitely.
-			clientSettings.EncryptionSettings.IdleTimeout = max(
-				clientSettings.SendBufferSettings.IdleTimeout,
-				clientSettings.ReceiveBufferSettings.IdleTimeout,
-			)
-		}
+		//
+		// Copy the settings: the generator's settings are shared by every client
+		// it builds.
 		encryption := *clientSettings.EncryptionSettings
 		encryption.Mode = EncryptionModeRequired
+		// A required client answers a provider's handshake over a regular
+		// contract. A companion (Stream) contract needs a stream key that public
+		// providers do not publish, so the answer would wait out its timeout and
+		// the provider would never finish the handshake to this client.
 		encryption.EncryptionControlUseCompanion = false
 		clientSettings.EncryptionSettings = &encryption
 	}

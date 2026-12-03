@@ -24,19 +24,26 @@ type delayedLoopbackExpandGenerator struct {
 
 	mu            sync.Mutex
 	delays        map[Id]time.Duration
+	buildDelays   map[Id]time.Duration
+	clientErrors  map[Id]error
 	dests         map[Id]Id
 	removedArgs   []Id
 	createdClient map[Id]*Client
 	peers         []*Client
+
+	clientSettings *ClientSettings
 }
 
 func newDelayedLoopbackExpandGenerator(clientMode EncryptionMode, peerMode EncryptionMode) *delayedLoopbackExpandGenerator {
 	return &delayedLoopbackExpandGenerator{
-		clientMode:    clientMode,
-		peerMode:      peerMode,
-		delays:        map[Id]time.Duration{},
-		dests:         map[Id]Id{},
-		createdClient: map[Id]*Client{},
+		clientMode:     clientMode,
+		peerMode:       peerMode,
+		delays:         map[Id]time.Duration{},
+		buildDelays:    map[Id]time.Duration{},
+		clientErrors:   map[Id]error{},
+		dests:          map[Id]Id{},
+		createdClient:  map[Id]*Client{},
+		clientSettings: newExpandTestClientSettings(clientMode),
 	}
 }
 
@@ -45,6 +52,24 @@ func (g *delayedLoopbackExpandGenerator) setCandidate(clientId Id, destId Id, d 
 	defer g.mu.Unlock()
 	g.delays[clientId] = d
 	g.dests[clientId] = destId
+}
+
+// setBuildDelay makes the construction of the candidate's client take d. In
+// synctest the sleep is fake time, so the loop sees a slow NewClient.
+func (g *delayedLoopbackExpandGenerator) setBuildDelay(clientId Id, d time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.buildDelays[clientId] = d
+}
+
+func (g *delayedLoopbackExpandGenerator) setClientError(clientId Id, err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.clientErrors[clientId] = err
+}
+
+func (g *delayedLoopbackExpandGenerator) setClientCompanion(useCompanion bool) {
+	g.clientSettings.EncryptionSettings.EncryptionControlUseCompanion = useCompanion
 }
 
 func (g *delayedLoopbackExpandGenerator) removedCount(clientId Id) int {
@@ -75,7 +100,7 @@ func (g *delayedLoopbackExpandGenerator) cancelPeers() {
 }
 
 func (g *delayedLoopbackExpandGenerator) NewClientSettings() *ClientSettings {
-	return newExpandTestClientSettings(g.clientMode)
+	return g.clientSettings
 }
 
 func (g *delayedLoopbackExpandGenerator) RemoveClientArgs(args *MultiClientGeneratorClientArgs) {
@@ -91,8 +116,19 @@ func (g *delayedLoopbackExpandGenerator) NewClient(
 ) (*Client, error) {
 	g.mu.Lock()
 	delay := g.delays[args.ClientId]
+	buildDelay := g.buildDelays[args.ClientId]
+	clientErr := g.clientErrors[args.ClientId]
 	bClientId := g.dests[args.ClientId]
 	g.mu.Unlock()
+
+	if clientErr != nil {
+		return nil, clientErr
+	}
+	if 0 < buildDelay {
+		// Construction time counts against the pass budget, like a slow
+		// `ApiMultiClientGenerator.NewClient` waiting on registration.
+		time.Sleep(buildDelay)
+	}
 
 	aClientId := args.ClientId
 
@@ -246,7 +282,22 @@ func newExpandTestClientSettings(mode EncryptionMode) *ClientSettings {
 	return s
 }
 
-func TestExpandNonRequiredAllowsPingAfterExpandTimeout(t *testing.T) {
+// advanceExpandTestTime moves the synctest clock forward by d and runs every
+// goroutine and timer that becomes due.
+func advanceExpandTestTime(d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(d)
+		close(done)
+	}()
+	<-done
+	synctest.Wait()
+}
+
+// A default pass keeps the old wait budget: it stops at WindowExpandTimeout,
+// and a ping still pending then keeps running so its late ack is admitted
+// exactly as before the split budget.
+func TestExpandDefaultModeStopsAtWindowExpandTimeoutAndAdmitsLateAck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -275,16 +326,38 @@ func TestExpandNonRequiredAllowsPingAfterExpandTimeout(t *testing.T) {
 			Destination: RequireMultiHopId(destId),
 		}
 
+		start := time.Now()
 		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
-		if got != 1 {
-			t.Fatalf("expand returned %d, want 1 (provider answered at 20s within 30s PingTimeout)", got)
+		if elapsed := time.Since(start); elapsed != 15*time.Second {
+			t.Fatalf("expand waited %s, want the 15s WindowExpandTimeout", elapsed)
 		}
+		if got != 0 {
+			t.Fatalf("expand returned %d at pass end, want 0 (the ack arrives at 20s)", got)
+		}
+		if n := gen.removedCount(clientId); n != 0 {
+			t.Fatalf("default pass failed the pending ping (%d arg removals), want it left running", n)
+		}
+
+		// The late ack is still admitted after the pass returned.
+		advanceExpandTestTime(6 * time.Second)
 
 		window.stateLock.Lock()
 		_, admitted := window.clients[clientId]
 		window.stateLock.Unlock()
 		if !admitted {
-			t.Fatalf("client %s was not admitted into window", clientId)
+			t.Fatalf("client %s was not admitted by its late ack", clientId)
+		}
+		c := gen.client(clientId)
+		if c == nil {
+			t.Fatal("expected created client")
+		}
+		select {
+		case <-c.Done():
+			t.Fatal("late-admitted client was cancelled")
+		default:
+		}
+		if n := gen.removedCount(clientId); n != 0 {
+			t.Fatalf("late-admitted client was failed %d times", n)
 		}
 
 		cancel()
@@ -325,17 +398,30 @@ func TestExpandMultipleCandidatesOneFastOneDelayed(t *testing.T) {
 			Destination: RequireMultiHopId(slowDest),
 		}
 
+		start := time.Now()
 		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 2, 2, 2)
-		if got != 2 {
-			t.Fatalf("expand returned %d, want 2 (fast at 1s and delayed at 20s)", got)
+		if elapsed := time.Since(start); elapsed != 15*time.Second {
+			t.Fatalf("expand waited %s, want the 15s WindowExpandTimeout", elapsed)
+		}
+		if got != 1 {
+			t.Fatalf("expand returned %d at pass end, want 1 (only the fast candidate answered)", got)
 		}
 
 		window.stateLock.Lock()
 		_, fastOk := window.clients[fastId]
 		_, slowOk := window.clients[slowId]
 		window.stateLock.Unlock()
-		if !fastOk || !slowOk {
-			t.Fatalf("expected both candidates admitted, got fast=%v slow=%v", fastOk, slowOk)
+		if !fastOk || slowOk {
+			t.Fatalf("at pass end expected fast=%v slow=%v, got fast=%v slow=%v", true, false, fastOk, slowOk)
+		}
+
+		// The delayed candidate is admitted by its late ack, after the pass.
+		advanceExpandTestTime(6 * time.Second)
+		window.stateLock.Lock()
+		_, slowOk = window.clients[slowId]
+		window.stateLock.Unlock()
+		if !slowOk {
+			t.Fatal("delayed candidate was not admitted by its late ack")
 		}
 
 		cancel()
@@ -343,6 +429,9 @@ func TestExpandMultipleCandidatesOneFastOneDelayed(t *testing.T) {
 	})
 }
 
+// The candidate acquisition timeout must not abort an earlier pending ping:
+// the pass stops at WindowExpandTimeout, the ping keeps running, and its late
+// ack is admitted afterwards.
 func TestExpandCandidateTimeoutStillWaitsForEarlierPendingPing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -370,9 +459,24 @@ func TestExpandCandidateTimeoutStillWaitsForEarlierPendingPing(t *testing.T) {
 			Destination: RequireMultiHopId(destId),
 		}
 
+		start := time.Now()
 		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 2, 2, 2)
-		if got != 1 {
-			t.Fatalf("expand returned %d, want 1 (candidate 0 must survive candidate 1 acquisition timeout)", got)
+		if elapsed := time.Since(start); elapsed != 15*time.Second {
+			t.Fatalf("expand waited %s, want the 15s WindowExpandTimeout", elapsed)
+		}
+		if got != 0 {
+			t.Fatalf("expand returned %d at pass end, want 0 (the ack arrives at 20s)", got)
+		}
+		if n := gen.removedCount(clientId); n != 0 {
+			t.Fatalf("candidate acquisition timeout failed the pending ping (%d removals)", n)
+		}
+
+		advanceExpandTestTime(6 * time.Second)
+		window.stateLock.Lock()
+		_, admitted := window.clients[clientId]
+		window.stateLock.Unlock()
+		if !admitted {
+			t.Fatal("pending ping of candidate 0 was not admitted by its late ack")
 		}
 
 		cancel()
@@ -381,56 +485,125 @@ func TestExpandCandidateTimeoutStillWaitsForEarlierPendingPing(t *testing.T) {
 }
 
 func TestExpandCleansUpTimedOutPendingPingWithoutLeak(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+	t.Run("default mode leaves the ping to its own timer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
-		gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOff)
-		defer gen.cancelPeers()
+			gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOff)
+			defer gen.cancelPeers()
 
-		settings := DefaultMultiClientSettings()
-		settings.WindowExpandTimeout = 15 * time.Second
-		settings.PingWriteTimeout = 5 * time.Second
-		settings.PingTimeout = 30 * time.Second
+			settings := DefaultMultiClientSettings()
+			settings.WindowExpandTimeout = 15 * time.Second
+			settings.PingWriteTimeout = 5 * time.Second
+			settings.PingTimeout = 30 * time.Second
 
-		window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
+			window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
 
-		clientId, destId := NewId(), NewId()
-		// Drop all return packets so the ping times out.
-		gen.setCandidate(clientId, destId, -1)
+			clientId, destId := NewId(), NewId()
+			// Drop all return packets so the ping times out.
+			gen.setCandidate(clientId, destId, -1)
 
-		window.clientChannelArgs <- &multiClientChannelArgs{
-			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
-				ClientId: clientId,
-			},
-			Destination: RequireMultiHopId(destId),
-		}
+			window.clientChannelArgs <- &multiClientChannelArgs{
+				MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+					ClientId: clientId,
+				},
+				Destination: RequireMultiHopId(destId),
+			}
 
-		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
-		if got != 0 {
-			t.Fatalf("expand returned %d, want 0", got)
-		}
-		if gen.removedCount(clientId) != 1 {
-			t.Fatalf("RemoveClientArgs called %d times, want 1", gen.removedCount(clientId))
-		}
-		c := gen.client(clientId)
-		if c == nil {
-			t.Fatal("expected created client")
-		}
-		select {
-		case <-c.Done():
-		default:
-			t.Fatal("timed-out candidate client was not cancelled")
-		}
-		window.stateLock.Lock()
-		nClients := len(window.clients)
-		window.stateLock.Unlock()
-		if nClients != 0 {
-			t.Fatalf("window has %d clients, want 0", nClients)
-		}
+			got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
+			if got != 0 {
+				t.Fatalf("expand returned %d, want 0", got)
+			}
+			// The pass must not kill the pending ping in default mode.
+			if n := gen.removedCount(clientId); n != 0 {
+				t.Fatalf("default pass failed the pending ping (%d removals), want it left to its own timer", n)
+			}
 
-		cancel()
-		synctest.Wait()
+			// The per-candidate timer reaps it within PingTimeout, so nothing leaks.
+			advanceExpandTestTime(16 * time.Second)
+			if n := gen.removedCount(clientId); n != 1 {
+				t.Fatalf("RemoveClientArgs called %d times, want 1", n)
+			}
+			c := gen.client(clientId)
+			if c == nil {
+				t.Fatal("expected created client")
+			}
+			select {
+			case <-c.Done():
+			default:
+				t.Fatal("timed-out candidate client was not cancelled")
+			}
+			window.stateLock.Lock()
+			nClients := len(window.clients)
+			window.stateLock.Unlock()
+			if nClients != 0 {
+				t.Fatalf("window has %d clients, want 0", nClients)
+			}
+
+			cancel()
+			synctest.Wait()
+		})
+	})
+
+	t.Run("required mode cleans the ping up when the pass ends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOpportunistic)
+			defer gen.cancelPeers()
+
+			settings := DefaultMultiClientSettings()
+			settings.WindowExpandTimeout = 15 * time.Second
+			settings.PingWriteTimeout = 5 * time.Second
+			settings.PingTimeout = 30 * time.Second
+			settings.CPingTimeout = 30 * time.Second
+			settings.CPingWriteTimeout = 15 * time.Second
+
+			profile := &PerformanceProfile{
+				WindowType:            WindowTypeQuality,
+				PostQuantumEncryption: true,
+			}
+			window := newTestExpandWindow(ctx, cancel, gen, settings, profile)
+
+			clientId, destId := NewId(), NewId()
+			// Drop all return packets so the handshake and ping never complete.
+			gen.setCandidate(clientId, destId, -1)
+
+			window.clientChannelArgs <- &multiClientChannelArgs{
+				MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+					ClientId: clientId,
+				},
+				Destination: RequireMultiHopId(destId),
+			}
+
+			got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
+			if got != 0 {
+				t.Fatalf("expand returned %d, want 0", got)
+			}
+			if n := gen.removedCount(clientId); n != 1 {
+				t.Fatalf("RemoveClientArgs called %d times, want 1", n)
+			}
+			c := gen.client(clientId)
+			if c == nil {
+				t.Fatal("expected created client")
+			}
+			select {
+			case <-c.Done():
+			default:
+				t.Fatal("timed-out candidate client was not cancelled")
+			}
+			window.stateLock.Lock()
+			nClients := len(window.clients)
+			window.stateLock.Unlock()
+			if nClients != 0 {
+				t.Fatalf("window has %d clients, want 0", nClients)
+			}
+
+			cancel()
+			synctest.Wait()
+		})
 	})
 }
 
@@ -487,6 +660,248 @@ func TestExpandRequiredProfileExtendsPassBudget(t *testing.T) {
 			t.Fatalf("expected active PQE session on admitted channel, got %+v", pqe)
 		}
 
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// A required pass outlives WindowExpandTimeout, so a slow candidate
+// construction that ends the acquisition loop must not abort the pending
+// pings collected before it.
+func TestExpandRequiredModeCandidateLoopTimeoutKeepsPendingPings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOpportunistic)
+		defer gen.cancelPeers()
+
+		settings := DefaultMultiClientSettings()
+		settings.WindowExpandTimeout = 15 * time.Second
+		settings.PingWriteTimeout = 5 * time.Second
+		settings.PingTimeout = 30 * time.Second
+		settings.CPingTimeout = 30 * time.Second
+		settings.CPingWriteTimeout = 15 * time.Second
+
+		profile := &PerformanceProfile{
+			WindowType:            WindowTypeQuality,
+			PostQuantumEncryption: true,
+		}
+		window := newTestExpandWindow(ctx, cancel, gen, settings, profile)
+
+		answeredId, answeredDest := NewId(), NewId()
+		slowId, slowDest := NewId(), NewId()
+		gen.setCandidate(answeredId, answeredDest, 20*time.Second)
+		// Construction alone runs past WindowExpandTimeout; the third request
+		// then hits the expired acquisition deadline.
+		gen.setBuildDelay(slowId, 16*time.Second)
+		gen.setCandidate(slowId, slowDest, -1)
+
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: answeredId,
+			},
+			Destination: RequireMultiHopId(answeredDest),
+		}
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: slowId,
+			},
+			Destination: RequireMultiHopId(slowDest),
+		}
+
+		// n=3 with two candidates: the third acquisition finds the deadline
+		// expired. The answered candidate's late ack must still be admitted.
+		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 3, 3, 3)
+		if got != 1 {
+			t.Fatalf("expand returned %d, want 1 (the answered candidate must survive the expired acquisition loop)", got)
+		}
+		window.stateLock.Lock()
+		_, admitted := window.clients[answeredId]
+		window.stateLock.Unlock()
+		if !admitted {
+			t.Fatal("answered candidate was not admitted")
+		}
+
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// Every required client answers a provider's handshake over a regular
+// contract, whether the mode comes from the performance profile or from the
+// client settings alone. The generator's shared settings must not be changed.
+func TestNewMultiClientChannelForcesRequiredCompanionOff(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    EncryptionMode
+		profile *PerformanceProfile
+	}{
+		{
+			name: "profile enables required",
+			mode: EncryptionModeOff,
+			profile: &PerformanceProfile{
+				WindowType:            WindowTypeQuality,
+				PostQuantumEncryption: true,
+			},
+		},
+		{
+			name: "mode alone enables required",
+			mode: EncryptionModeRequired,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			gen := newDelayedLoopbackExpandGenerator(tc.mode, EncryptionModeOpportunistic)
+			defer gen.cancelPeers()
+			gen.setClientCompanion(true)
+			clientId, destId := NewId(), NewId()
+			gen.setCandidate(clientId, destId, 0)
+
+			settings := DefaultMultiClientSettings()
+			channel, err := newMultiClientChannel(
+				ctx,
+				&multiClientChannelArgs{
+					MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+						ClientId: clientId,
+					},
+					Destination: RequireMultiHopId(destId),
+				},
+				gen,
+				func(client *multiClientChannel, source TransferPath, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte) {
+				},
+				nil,
+				nil,
+				func(contractStatus *ContractStatus) {},
+				func(contractStatsEvents []*ContractStatsEvent) {},
+				func() {},
+				tc.profile,
+				settings,
+			)
+			if err != nil {
+				t.Fatalf("newMultiClientChannel: %v", err)
+			}
+			channel.cancel()
+
+			managerSettings := channel.client.EncryptionSessionManager().Settings()
+			if managerSettings.Mode != EncryptionModeRequired {
+				t.Fatalf("client mode = %d, want required", managerSettings.Mode)
+			}
+			if managerSettings.EncryptionControlUseCompanion {
+				t.Fatal("required client kept the companion reply")
+			}
+			// The copy must leave the generator's shared settings alone.
+			if gen.clientSettings.EncryptionSettings.Mode != tc.mode {
+				t.Fatalf("generator settings mode = %d, want %d", gen.clientSettings.EncryptionSettings.Mode, tc.mode)
+			}
+			if !gen.clientSettings.EncryptionSettings.EncryptionControlUseCompanion {
+				t.Fatal("newMultiClientChannel mutated the generator's shared encryption settings")
+			}
+		})
+	}
+}
+
+// A candidate that cannot be built, for example because its key registration
+// times out, leaves an operator-actionable log line at the window.
+func TestExpandLogsCreateClientError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		gen := newDelayedLoopbackExpandGenerator(EncryptionModeRequired, EncryptionModeOpportunistic)
+		defer gen.cancelPeers()
+
+		logger := newRecordingLogger()
+		settings := DefaultMultiClientSettings()
+		settings.WindowExpandTimeout = 15 * time.Second
+		settings.PingWriteTimeout = 5 * time.Second
+		settings.PingTimeout = 30 * time.Second
+		settings.Log = logger
+
+		window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
+
+		clientId, destId := NewId(), NewId()
+		gen.setCandidate(clientId, destId, 0)
+		gen.setClientError(clientId, errors.New("client key registration: context deadline exceeded"))
+
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: clientId,
+			},
+			Destination: RequireMultiHopId(destId),
+		}
+
+		got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
+		if got != 0 {
+			t.Fatalf("expand returned %d, want 0", got)
+		}
+		lines := logger.linesWith("expand create client error")
+		if len(lines) != 1 {
+			t.Fatalf("logged %d create-client error lines, want 1: %v", len(lines), logger.lines())
+		}
+		if n := gen.removedCount(clientId); n != 1 {
+			t.Fatalf("RemoveClientArgs called %d times, want 1", n)
+		}
+
+		cancel()
+		synctest.Wait()
+	})
+}
+
+// The pass must read the profile under stateLock. Run with -race: without the
+// lock the concurrent SetPerformanceProfile is reported as a data race.
+func TestExpandReadsPerformanceProfileUnderStateLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOff)
+		defer gen.cancelPeers()
+
+		settings := DefaultMultiClientSettings()
+		settings.WindowExpandTimeout = 15 * time.Second
+		settings.PingWriteTimeout = 5 * time.Second
+		settings.PingTimeout = 30 * time.Second
+
+		window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
+
+		clientId, destId := NewId(), NewId()
+		gen.setCandidate(clientId, destId, 0)
+		// Keep the pass running while the profile is swapped.
+		gen.setBuildDelay(clientId, 5*time.Second)
+
+		profileA := &PerformanceProfile{WindowType: WindowTypeQuality}
+		profileB := &PerformanceProfile{WindowType: WindowTypeQuality}
+
+		stop := make(chan struct{})
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				window.SetPerformanceProfile(profileA)
+				window.SetPerformanceProfile(profileB)
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: clientId,
+			},
+			Destination: RequireMultiHopId(destId),
+		}
+		window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
+
+		close(stop)
+		synctest.Wait()
+		<-stopped
 		cancel()
 		synctest.Wait()
 	})

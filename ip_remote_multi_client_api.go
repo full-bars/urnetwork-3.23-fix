@@ -219,11 +219,18 @@ func (self *ApiMultiClientGenerator) NewClient(
 	clientSettings *ClientSettings,
 ) (*Client, error) {
 	clientOob := NewApiOutOfBandControl(ctx, self.clientStrategy, args.ClientAuth.ByJwt, self.apiUrl)
-	// Only window clients that require encryption need the processed registration
-	// gate. Preserve the publication behavior of other clients.
-	if clientSettings.EncryptionSettings != nil && clientSettings.EncryptionSettings.Mode == EncryptionModeRequired {
+	// Only clients that require encryption need the processed registration gate
+	// and the regular-contract reply. Preserve the publication and reply
+	// behavior of every other client, and copy the settings so the generator's
+	// shared ones are not changed.
+	if requiredEncryptionEnabled(nil, clientSettings) {
 		settingsCopy := *clientSettings
 		settingsCopy.ClientKeyRegistrationRequired = true
+		if settingsCopy.EncryptionSettings != nil {
+			encryption := *settingsCopy.EncryptionSettings
+			encryption.EncryptionControlUseCompanion = false
+			settingsCopy.EncryptionSettings = &encryption
+		}
 		clientSettings = &settingsCopy
 	}
 	client := NewClient(ctx, args.ClientId, clientOob, clientSettings)
