@@ -1532,14 +1532,19 @@ func iDelta(cur int64, prev *int64) uint64 {
 // converts them to deltas, and feeds the persistent store. Read-only over the
 // network stack: nothing here can affect the hot path.
 var (
-	lifetimeCollectorMu   sync.Mutex
-	lifetimeCollectorDone chan struct{}
+	lifetimeCollectorMu     sync.Mutex
+	lifetimeCollectorDone   chan struct{}
+	lifetimeCollectorCancel context.CancelFunc
 )
 
 func waitForLifetimeCollector(timeout time.Duration) bool {
 	lifetimeCollectorMu.Lock()
+	cancel := lifetimeCollectorCancel
 	done := lifetimeCollectorDone
 	lifetimeCollectorMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if done == nil {
 		return true
 	}
@@ -1551,9 +1556,9 @@ func waitForLifetimeCollector(timeout time.Duration) bool {
 	}
 }
 
-// flushLifetimeAndClientsOnExit waits (bounded) for the lifetime collector and
-// client identity service to stop, drains any remaining process-local proxy
-// byte deltas retired during shutdown, and flushes both stores to disk.
+// flushLifetimeAndClientsOnExit stops and waits (bounded) for the lifetime
+// collector and client identity service, drains any remaining process-local
+// proxy byte deltas retired during shutdown, and flushes both stores to disk.
 func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 	collectorStopped := waitForLifetimeCollector(waitTimeout)
 	if !collectorStopped {
@@ -1582,11 +1587,16 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 }
 
 func startLifetimeCollector(ctx context.Context) {
+	colCtx, colCancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	lifetimeCollectorMu.Lock()
 	lifetimeCollectorDone = done
+	lifetimeCollectorCancel = colCancel
 	lifetimeCollectorMu.Unlock()
-	go connect.HandleError(func() { runLifetimeCollectorWithDone(ctx, nil, nil, done) })
+	go connect.HandleError(func() {
+		defer colCancel()
+		runLifetimeCollectorWithDone(colCtx, nil, nil, done)
+	})
 }
 
 func runLifetimeCollector(ctx context.Context) {
@@ -1594,11 +1604,14 @@ func runLifetimeCollector(ctx context.Context) {
 }
 
 func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time) {
+	colCtx, colCancel := context.WithCancel(ctx)
+	defer colCancel()
 	done := make(chan struct{})
 	lifetimeCollectorMu.Lock()
 	lifetimeCollectorDone = done
+	lifetimeCollectorCancel = colCancel
 	lifetimeCollectorMu.Unlock()
-	runLifetimeCollectorWithDone(ctx, ticks, nowFn, done)
+	runLifetimeCollectorWithDone(colCtx, ticks, nowFn, done)
 }
 
 func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {

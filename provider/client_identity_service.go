@@ -14,6 +14,7 @@ var clientIdentityService struct {
 	sync.RWMutex
 	tracker *clientIdentityTracker
 	done    chan struct{}
+	cancel  context.CancelFunc
 }
 
 // startClientIdentityService starts before the provider accepts traffic.
@@ -32,14 +33,17 @@ func startClientIdentityService(ctx context.Context) {
 }
 
 func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientIdentityTracker, ticks <-chan time.Time) chan struct{} {
+	svcCtx, svcCancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	clientIdentityService.Lock()
 	clientIdentityService.tracker = tracker
 	clientIdentityService.done = done
+	clientIdentityService.cancel = svcCancel
 	clientIdentityService.Unlock()
 	connect.SetNATClientObserver(tracker.Observe)
 	go func() {
 		defer close(done)
+		defer svcCancel()
 		var ticker *time.Ticker
 		if ticks == nil {
 			ticker = time.NewTicker(clientIdentitySyncInterval)
@@ -53,7 +57,7 @@ func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientI
 					now = time.Now()
 				}
 				maybeFlushClientIdentities(now)
-			case <-ctx.Done():
+			case <-svcCtx.Done():
 				connect.SetNATClientObserver(nil)
 				flushClientIdentities()
 				return
@@ -65,8 +69,12 @@ func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientI
 
 func waitForClientIdentityService(timeout time.Duration) bool {
 	clientIdentityService.RLock()
+	cancel := clientIdentityService.cancel
 	done := clientIdentityService.done
 	clientIdentityService.RUnlock()
+	if cancel != nil {
+		cancel()
+	}
 	if done == nil {
 		return true
 	}
