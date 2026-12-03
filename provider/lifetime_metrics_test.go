@@ -559,3 +559,20 @@ func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
 		t.Fatalf("peer bytes after retry = %d, want 7", got)
 	}
 }
+
+func TestLifetimeLogResetBypassesThrottle(t *testing.T) {
+	start := time.Now()
+	previous := lifetimeLogState{trafficSince: start}
+	reset := lifetimeLogState{trafficSince: start.Add(time.Second), epoch: 1}
+	if !reset.shouldLog(previous, false) {
+		t.Fatal("zero-traffic reset was not logged")
+	}
+	if reset.shouldLog(reset, false) {
+		t.Fatal("reset logged twice")
+	}
+	previous.counters[6] = 7
+	reset.counters[6] = 7
+	if !reset.shouldLog(previous, false) {
+		t.Fatal("reset with unchanged counters was not logged")
+	}
+}

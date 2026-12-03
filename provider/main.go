@@ -1624,7 +1624,8 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 	prevRxPerProxy := map[string]uint64{}
 	prevTxPerProxy := map[string]uint64{}
 	var prevTime time.Time
-	var prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 uint64
+	var lifetimeLog lifetimeLogState
+	lifetimeLog.trafficSince, lifetimeLog.trafficApprox, lifetimeLog.epoch = lifetimeStore.trafficLogState()
 
 	// A reset holds trafficMu while it persists and consumes any untaken
 	// process-local proxy deltas. The collector holds the same lock across
@@ -1698,12 +1699,13 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		a1, a2, a3, a4, a5, a6, a7 := lifetimeStore.Snapshot()
 		lifeSince, lifeApprox := lifetimeStore.Started()
 		trafficSince, trafficApprox := lifetimeStore.TrafficStarted()
-		if (a1 != prevA1 || a2 != prevA2 || a3 != prevA3 || a4 != prevA4 || a5 != prevA5 || a6 != prevA6 || a7 != prevA7) &&
-			a1|a2|a3|a4|a5|a6|a7 != 0 && now.Sub(lastLifetimeLog) >= logEvery {
+		_, _, trafficEpoch := lifetimeStore.trafficLogState()
+		current := lifetimeLogState{counters: [7]uint64{a1, a2, a3, a4, a5, a6, a7}, trafficSince: trafficSince, trafficApprox: trafficApprox, epoch: trafficEpoch}
+		if current.shouldLog(lifetimeLog, now.Sub(lastLifetimeLog) >= logEvery) {
 			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s (%s)\n",
 				sinceLabel(lifeSince, lifeApprox),
 				a1, a2, a3, a4, a5, a6, fmtBytes(a7), sinceLabel(trafficSince, trafficApprox))
-			prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 = a1, a2, a3, a4, a5, a6, a7
+			lifetimeLog = current
 			lastLifetimeLog = now
 		}
 

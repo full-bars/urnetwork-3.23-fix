@@ -558,3 +558,23 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	}
 	return err
 }
+
+// lifetimeLogState includes reset identity even when traffic returns to the
+// same totals; a reset must be visible on the next sample without throttling.
+type lifetimeLogState struct {
+	counters      [7]uint64
+	trafficSince  time.Time
+	trafficApprox bool
+	epoch         uint64
+}
+
+func (s lifetimeLogState) shouldLog(previous lifetimeLogState, due bool) bool {
+	reset := s.epoch != previous.epoch || !s.trafficSince.Equal(previous.trafficSince) || s.trafficApprox != previous.trafficApprox
+	return reset || (due && s.counters != previous.counters && s.counters != [7]uint64{})
+}
+
+func (lm *lifetimeMetrics) trafficLogState() (time.Time, bool, uint64) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.TrafficSince, lm.TrafficSinceApprox, lm.trafficEpoch
+}
