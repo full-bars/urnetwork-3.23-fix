@@ -1958,8 +1958,8 @@ func (self *peerEncryptionSession) optimisticallyDeliverHandshakeForEpoch(payloa
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		e := self.epoch
-		if self.role != sequenceTlsRoleServer || e == nil || e.transport == nil ||
-			!e.serverFlightSent || isClosed(e.handshakeDone) || e.epochId != epochId {
+		if self.role != sequenceTlsRoleServer || self.ctx.Err() != nil || e == nil || e.transport == nil ||
+			e.ctx.Err() != nil || e.identityFailed || !e.serverFlightSent || isClosed(e.handshakeDone) || e.epochId != epochId {
 			return nil
 		}
 		return e
@@ -3467,7 +3467,7 @@ func verifyPeerCertificateAgainstContract(peer []*x509.Certificate, expectedPems
 	if len(expectedPems) == 0 {
 		return true, nil
 	}
-	if len(peer) == 0 {
+	if len(peer) == 0 || peer[0] == nil {
 		return false, errors.New("peer presented no certificate but contract committed to a TLS identity")
 	}
 	expected, err := parsePemCertificates(expectedPems)
