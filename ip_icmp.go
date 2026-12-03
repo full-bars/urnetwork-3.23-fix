@@ -85,6 +85,9 @@ type icmpEgress interface {
 }
 
 type IcmpBufferSettings struct {
+	// the owning nat's provider-local slot (ip_security_nat_dial.go)
+	providerDialPolicy *providerNatDialPolicy
+
 	proxiedEgress bool
 	// nil resolves to the local user nat `Log`
 	Log          Logger
@@ -579,6 +582,10 @@ func (self *IcmpSequence) Run() {
 
 	self.log.V(2).Infof("[init]icmp connect\n")
 	if self.icmpBufferSettings.proxiedEgress {
+		return
+	}
+	if _, err := self.icmpBufferSettings.providerDialPolicy.refuse(self.provideMode, net.JoinHostPort(self.destinationIp.String(), "0")); err != nil {
+		self.log.V(1).Infof("[init]icmp connect error = %s\n", err)
 		return
 	}
 	egress, err := currentIcmpEgressFactory()(self.ctx, self.ipVersion, self.destinationIp, self.icmpBufferSettings)

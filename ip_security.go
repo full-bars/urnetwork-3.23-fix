@@ -55,6 +55,10 @@ type dmcaFlowToucher interface {
 }
 
 type egressSecurityPolicy struct {
+	// set by the provider role only (RemoteUserNatProvider). nil in the
+	// client role, which has no provider-local rule
+	providerLocal *providerLocalGuard
+
 	stats *SecurityPolicyStatsCollector
 	cfaa  *cfaaDetector
 	dmca  *dmcaDetector
@@ -116,6 +120,16 @@ func (self *egressSecurityPolicy) inspect(provideMode protocol.ProvideMode, ipPa
 
 	if !isPublicUnicast(ipPath.DestinationIp) {
 		return SecurityPolicyResultIncident, nil
+	}
+	if self.providerLocal != nil {
+		switch self.providerLocal.inspect(ipPath.DestinationIp) {
+		case providerLocalYes:
+			return SecurityPolicyResultIncident, nil
+		case providerLocalUnknown:
+			// not the consumer's doing, so a drop and not an incident: an
+			// incident reports the source for abuse once per packet
+			return SecurityPolicyResultDrop, nil
+		}
 	}
 
 	// static endpoint reputation (blocked ips + port policy) on the destination
