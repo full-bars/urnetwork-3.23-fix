@@ -93,7 +93,20 @@ const (
 	clientIdentityObservationInterval = time.Second
 	clientIdentityFlushInterval       = 5 * time.Minute
 	clientIdentitySyncInterval        = 10 * time.Second
+
+	// clientIdentityClockSkew is how far a stored observation may sit ahead of
+	// the clock before it is treated as the residue of a clock step back. A
+	// stamp further ahead than this can never be real activity seen by this
+	// process, and left alone it would keep a live client out of the rolling
+	// windows until wall time caught up.
+	clientIdentityClockSkew = time.Minute
 )
+
+// clientIdentityStampAhead reports whether storedNano is so far ahead of
+// atNano that it must be stale rather than a real later observation.
+func clientIdentityStampAhead(storedNano, atNano int64) bool {
+	return storedNano-atNano > int64(clientIdentityClockSkew)
+}
 
 type clientIdentityData struct {
 	Version      int                  `json:"version"`
@@ -271,7 +284,12 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 		return
 	}
 	entry, ok := idShard.keys[id]
-	if ok && entry.epoch == epoch {
+	// A stamp left far in the future by a clock step back is not evidence of
+	// a later observation: it must be replaced by this one, or the client
+	// stays out of the rolling windows until wall time catches up.
+	stale := ok && entry.epoch == epoch &&
+		(clientIdentityStampAhead(entry.latestNano, atNano) || clientIdentityStampAhead(entry.lastNano, atNano))
+	if ok && entry.epoch == epoch && !stale {
 		if atNano <= entry.latestNano {
 			idShard.keysMu.Unlock()
 			return
@@ -309,7 +327,10 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 		}
 		entry.digest = digest
 	}
-	if entry.epoch != epoch || atNano > entry.lastNano {
+	if stale {
+		entry.lastNano, entry.latestNano = atNano, atNano
+		entry.epoch = epoch
+	} else if entry.epoch != epoch || atNano > entry.lastNano {
 		entry.lastNano = atNano
 		if entry.epoch != epoch || atNano > entry.latestNano {
 			entry.latestNano = atNano
@@ -335,7 +356,11 @@ func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64) {
 	if shard.clients == nil {
 		shard.clients = make(map[[32]byte]int64)
 	}
-	if prev, exists := shard.clients[digest]; !exists || atNano > prev {
+	prev, exists := shard.clients[digest]
+	// A stamp far ahead of this observation is a clock step back, not a later
+	// sighting: replace it so the client counts in the rolling windows again.
+	stale := exists && clientIdentityStampAhead(prev, atNano)
+	if !exists || atNano > prev || stale {
 		shard.clients[digest] = atNano
 		if shard.dirty == nil {
 			shard.dirty = make(map[[32]byte]int64)
@@ -346,6 +371,10 @@ func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64) {
 				shard.recent = make(map[[32]byte]int64)
 			}
 			shard.recent[digest] = atNano
+		} else if stale {
+			// The corrected stamp is outside the window too, so the old
+			// future entry must not linger there.
+			delete(shard.recent, digest)
 		}
 		t.generation.Add(1)
 	}
@@ -403,7 +432,7 @@ func (t *clientIdentityTracker) computeAndPublishSnapshot(now time.Time, gen uin
 					delete(shard.recent, key)
 					continue
 				}
-				if at > nowNano {
+				if clientIdentityStampAhead(at, nowNano) {
 					continue
 				}
 				out.Day++
@@ -416,7 +445,7 @@ func (t *clientIdentityTracker) computeAndPublishSnapshot(now time.Time, gen uin
 			}
 		} else {
 			for _, at := range shard.clients {
-				if at > nowNano {
+				if clientIdentityStampAhead(at, nowNano) {
 					continue
 				}
 				if at > dayCutoff {
@@ -525,7 +554,10 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		disk.since = nowUTC
 		disk.resetVersion = nextResetVersion
 		for digest, atNano := range disk.clients {
-			if atNano <= nowNano {
+			// Keep only activity from after the reset point, and only within
+			// the skew: anything further ahead is a clock step back, not a
+			// client that survived the reset.
+			if atNano <= nowNano || clientIdentityStampAhead(atNano, nowNano) {
 				delete(disk.clients, digest)
 			}
 		}
@@ -556,7 +588,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		shard.mu.Lock()
 		shard.resetCutoff = nowNano
 		for key, at := range shard.clients {
-			if at <= nowNano {
+			if at <= nowNano || clientIdentityStampAhead(at, nowNano) {
 				delete(shard.clients, key)
 				delete(shard.recent, key)
 				delete(shard.dirty, key)
@@ -594,7 +626,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		shard.keysMu.Lock()
 		shard.keysResetCutoff = nowNano
 		for _, entry := range shard.keys {
-			if entry.latestNano > entry.lastNano && entry.latestNano > nowNano {
+			if entry.latestNano > entry.lastNano && entry.latestNano > nowNano && !clientIdentityStampAhead(entry.latestNano, nowNano) {
 				keptPending = append(keptPending, clientIdentityPending{
 					digest: entry.digest,
 					atNano: entry.latestNano,

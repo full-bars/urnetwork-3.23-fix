@@ -19,7 +19,10 @@ func TestClientIdentityTrackerPersistenceAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.Observe(connect.Id{1}, now.Add(-30*time.Minute))
-	tr.Observe(connect.Id{1}, now.Add(-2*time.Hour)) // old duplicate must not regress last observation
+	// A duplicate that arrives slightly out of order must not regress the last
+	// observation. Further back than the clock skew, a stamp is treated as the
+	// residue of a clock step back and replaced (TestClientIdentityClockStepBackCountsActiveClient).
+	tr.Observe(connect.Id{1}, now.Add(-30*time.Minute-time.Second))
 	tr.Observe(connect.Id{2}, now.Add(-2*time.Hour))
 	tr.Observe(connect.Id{3}, now.Add(-25*time.Hour))
 	if c := tr.Snapshot(now); c.Lifetime != 3 || c.Hour != 1 || c.Day != 2 {
