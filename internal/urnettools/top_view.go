@@ -202,11 +202,42 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.showPeaks = false
 	m.showFamilyRates = false
 	m.showFamilyBytes = false
+	m.uniqueClientRows = 0
 	if m.hasTraffic() {
 		nowRows = topNowRowsTraffic
-		if m.snap.UniqueClients != nil {
+	}
+	if m.snap != nil && m.snap.UniqueClients != nil {
+		// Fit unique clients without pushing Resources out of the column.
+		switch {
+		case cols[1].H >= nowRows+2+resRows:
+			m.uniqueClientRows = 2
 			nowRows += 2
+		case cols[1].H >= nowRows+1+resRows:
+			m.uniqueClientRows = 1
+			nowRows++
+		case !m.snap.RestartPending:
+			if _, _, hasReason := m.snap.whyRow(); !hasReason {
+				// Without a state reason or restart banner, reuse one spare
+				// interior row inside Now so compact unique clients still fit
+				// on short screens without clipping Resources.
+				used := 6 // current, 1m, 5m, clients, sessions, pressure
+				if m.hasTraffic() {
+					used = 11
+					if m.snap.Traffic.LifetimeBillableBytes != nil {
+						used++
+					}
+					if m.snap.Traffic.LifetimeTotalBytes != nil {
+						used++
+					}
+				}
+				actualNowH := min(nowRows, cols[1].H-topMinBoxRows)
+				if actualNowH-2-used >= 1 {
+					m.uniqueClientRows = 1
+				}
+			}
 		}
+	}
+	if m.hasTraffic() {
 		// The standard panel already reserves two rows for a state reason.
 		// Use those rows for lifetime totals when there is no reason to show.
 		// This keeps the other panels and optional splits at their usual heights.
@@ -1203,8 +1234,13 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 	}
 	row("clients", strconv.Itoa(s.Clients), tui.Style{})
 	if u := s.UniqueClients; u != nil {
-		row("uniq all", strconv.Itoa(u.Lifetime), tui.Style{})
-		row("1h / 24h", fmt.Sprintf("%d / %d", u.Hour, u.Day), tui.Style{})
+		switch m.uniqueClientRows {
+		case 2:
+			row("uniq all", strconv.Itoa(u.Lifetime), tui.Style{})
+			row("1h / 24h", fmt.Sprintf("%d / %d", u.Hour, u.Day), tui.Style{})
+		case 1:
+			row("uniq", fmt.Sprintf("%d (%d/%d)", u.Lifetime, u.Hour, u.Day), tui.Style{})
+		}
 	}
 	row("sessions", fmt.Sprintf("%d pqe / %d cl", s.Sessions.PQE, classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)), tui.Style{})
 	tui.DrawBar(b.Sub(tui.Rect{Y: y, W: b.Width(), H: 1}), tui.Bar{

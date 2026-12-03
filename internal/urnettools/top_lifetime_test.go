@@ -46,11 +46,32 @@ func TestTopLifetimeTotalsKeepResourcesOnShortScreen(t *testing.T) {
 	snap := topFlowing(t)
 	snap.Traffic.LifetimeBillableBytes = u64ptr(300 << 30)
 	snap.Traffic.LifetimeTotalBytes = u64ptr(500 << 30)
+	snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
 	m.apply(0, snap, nil)
 	got, _ := showOnSim(t, m, 80, 24)
-	for _, want := range []string{" lifetime 300.0 GiB", " lifetime 500.0 GiB", "Resources"} {
+	for _, want := range []string{" lifetime 300.0 GiB", " lifetime 500.0 GiB", "uniq      134 (7/22)", "Resources", "heap", "fds", "rss"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("missing %q:\n%s", want, got)
+			t.Errorf("80x24 missing %q:\n%s", want, got)
+		}
+	}
+
+	// With RestartPending active at 80x24, Resources must still stay unclipped.
+	snap.RestartPending = true
+	m.apply(0, snap, nil)
+	got, _ = showOnSim(t, m, 80, 24)
+	for _, want := range []string{"RESTART PENDING", "Resources", "heap", "fds", "rss"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("80x24 restart-pending missing %q:\n%s", want, got)
+		}
+	}
+
+	// At 100x30 both full unique client rows and all Resources rows fit.
+	snap.RestartPending = false
+	m.apply(0, snap, nil)
+	got, _ = showOnSim(t, m, 100, 30)
+	for _, want := range []string{"uniq all  134", "1h / 24h  7 / 22", "Resources", "heap", "fds", "rss"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("100x30 missing %q:\n%s", want, got)
 		}
 	}
 }
