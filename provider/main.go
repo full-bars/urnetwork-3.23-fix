@@ -5256,11 +5256,12 @@ func resolvePublicIP() string {
 // (providerDescription) and serializing behind a blocking HTTP call to ip.me
 // stalls every proxy identity operation on the provider for up to 5s.
 var (
-	cachedIP        string
-	cachedIPTime    time.Time
-	cachedIPMu      sync.Mutex
-	cachedIPRefresh bool // true while a background fetchPublicIP() is in flight
-	ipCacheTTL      = 60 * time.Second
+	cachedIP                     string
+	cachedIPTime                 time.Time
+	cachedIPMu                   sync.Mutex
+	cachedIPRefresh              bool // true while a background fetchPublicIP() is in flight
+	ipCacheTTL                   = 60 * time.Second
+	cachePublishObservedPublicIP = publishObservedPublicIP
 )
 
 func getCachedPublicIP() string {
@@ -5284,9 +5285,11 @@ func getCachedPublicIP() string {
 	// just a theoretical one — an earlier test's in-flight background fetch
 	// and a later test's swap have raced under -race in CI.
 	var fetch func() string
+	var publish func(string)
 	if shouldFetch {
 		cachedIPRefresh = true
 		fetch = fetchPublicIPFunc
+		publish = cachePublishObservedPublicIP
 	}
 	cachedIPMu.Unlock()
 
@@ -5301,10 +5304,10 @@ func getCachedPublicIP() string {
 			if newIP != "" {
 				cachedIP = newIP
 				cachedIPTime = time.Now()
+				publish(newIP)
 			}
 			cachedIPRefresh = false
 			cachedIPMu.Unlock()
-			publishObservedPublicIP(newIP)
 		}()
 	}
 	return ip
