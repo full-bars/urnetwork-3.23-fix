@@ -72,6 +72,11 @@ const (
 var (
 	// ErrNoNotifySocket indicates that systemd's NOTIFY_SOCKET is not present.
 	ErrNoNotifySocket = errors.New("NOTIFY_SOCKET not set")
+
+	// hotswapReloadQuiesceTimeout bounds the drain's wait for an in-flight
+	// proxy reload, so a reload stalled inside its held section cannot stop
+	// the parent from reaching its final flush and exit branches.
+	hotswapReloadQuiesceTimeout = 5 * time.Second
 )
 
 var (
@@ -287,10 +292,15 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		forceAuditPersist()
 		cancel()
 		// Prevent a reload already in flight from launching a worker after the
-		// final worker wait has begun.
+		// final worker wait has begun. The wait is bounded: a reload that
+		// stalls inside its held section must not keep the parent from the
+		// final flush and its exit branches, so the drain carries on and says
+		// the quiesce did not complete.
 		if reloader := activeProxyReloader.Load(); reloader != nil {
 			reloader.stop()
-			reloader.quiesce()
+			if !reloader.quiesceTimeout(hotswapReloadQuiesceTimeout) {
+				tlog("⚠️ [hotswap] proxy reload still in flight after %s; draining without the quiesce\n", hotswapReloadQuiesceTimeout)
+			}
 		}
 		// The parent exits through os.Exit, so let the collector and client
 		// tracker take their final samples and persist them before terminating.

@@ -488,6 +488,31 @@ func (r *ProxyReloader) quiesce() {
 	r.mu.Unlock() //nolint:staticcheck // the empty section is the wait
 }
 
+// quiesceTimeout waits up to timeout for any in-flight reload to finish. A
+// reload that stalls inside the held section cannot be cancelled, so the
+// caller gets a bound instead of waiting forever; false means the reload was
+// still running when it expired.
+func (r *ProxyReloader) quiesceTimeout(timeout time.Duration) bool {
+	if r == nil {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if r.mu.TryLock() {
+			r.mu.Unlock()
+			return true
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return false
+		}
+		if remaining > reloadSlotPollInterval {
+			remaining = reloadSlotPollInterval
+		}
+		time.Sleep(remaining)
+	}
+}
+
 // quiesceForRun is the run's wait for any reload in flight. When the run is
 // ending, the reloader is told to stop first: a reload waiting to acquire
 // the slot hears the stop and lets go, where quiescing alone would wait out
