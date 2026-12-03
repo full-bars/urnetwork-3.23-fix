@@ -7744,13 +7744,20 @@ func readProxyConfig() *ProxyConfig {
 }
 
 func writeProxyConfig(proxyConfig *ProxyConfig) {
+	if err := saveProxyConfig(proxyConfig); err != nil {
+		tlog("[proxy] Error: %v\n", err)
+	}
+}
+
+// saveProxyConfig is writeProxyConfig for callers that must not go on when the
+// config was not written.
+func saveProxyConfig(proxyConfig *ProxyConfig) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		// No HOME: nowhere to persist the proxy config. Log and skip, matching
 		// readProxyConfig's graceful handling (the old panic killed one-shot
 		// commands in bare environments; shakedown finding 2026-08-15).
-		tlog("[proxy] Error: could not find user home directory: %v\n", err)
-		return
+		return fmt.Errorf("could not find user home directory: %w", err)
 	}
 	urNetworkDir := filepath.Join(home, ".urnetwork")
 	proxyPath := filepath.Join(urNetworkDir, "proxy")
@@ -7760,21 +7767,18 @@ func writeProxyConfig(proxyConfig *ProxyConfig) {
 		if err != nil {
 			// Same graceful handling as the HOME path above: never panic on
 			// a one-shot command.
-			tlog("[proxy] Error: could not create %s: %v\n", urNetworkDir, err)
-			return
+			return fmt.Errorf("could not create %s: %w", urNetworkDir, err)
 		}
 	}
 
 	b, err := json.Marshal(proxyConfig)
 	if err != nil {
-		tlog("[proxy] Error: could not marshal proxy config: %v\n", err)
-		return
+		return fmt.Errorf("could not marshal proxy config: %w", err)
 	}
 
 	err = atomicWriteFile(proxyPath, b, 0600)
 	if err != nil {
-		tlog("[proxy] Error: could not write proxy config at %s: %v\n", proxyPath, err)
-		return
+		return fmt.Errorf("could not write proxy config at %s: %w", proxyPath, err)
 	}
 
 	// Automatically trigger a hot-reload so running providers pick up the changes
@@ -7783,6 +7787,7 @@ func writeProxyConfig(proxyConfig *ProxyConfig) {
 			tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
 		}
 	}
+	return nil
 }
 
 // usesSlowRetrySemaphore reports whether this auth attempt must take a slot on

@@ -257,7 +257,9 @@ func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) e
 				delete(proxyConfig.Servers, proxyAddress)
 			}
 		}
-		writeProxyConfig(proxyConfig)
+		if err := saveProxyConfig(proxyConfig); err != nil {
+			return fmt.Errorf("could not update proxy config: %w", err)
+		}
 	}
 
 	if urlAddrs := addrsBySource["url"]; len(urlAddrs) > 0 {

@@ -324,3 +324,37 @@ func TestRemoveDeadProxiesKeepsStateWhenReloadTriggerFails(t *testing.T) {
 		t.Fatalf("the retry did not write the reload trigger: seq %d, %v", seq, err)
 	}
 }
+
+func TestRemoveDeadProxiesKeepsStateWhenConfigWriteFails(t *testing.T) {
+	withTempHome(t)
+
+	addr := "5.5.5.5:1080"
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		addr: {ID: 3, Health: "inactive", Source: "internal"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a non-empty directory where the config file belongs makes the write fail
+	if err := os.MkdirAll(filepath.Join(userHome, ".urnetwork", "proxy", "block"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeDeadProxies(state, map[string][]string{"internal": {addr}}); err == nil {
+		t.Fatal("removal reported success although the proxy config was not written")
+	}
+	after, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Proxies[addr]; !ok {
+		t.Fatal("state entry was forgotten although the proxy is still configured")
+	}
+}
