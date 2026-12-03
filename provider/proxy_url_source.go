@@ -419,7 +419,7 @@ func notifyProxyReload() error {
 	if err != nil {
 		return fmt.Errorf("could not determine reload path: %w", err)
 	}
-	return writeReloadTrigger(reloadPath)
+	return doWriteReloadTrigger(reloadPath)
 }
 
 func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string, forget bool) error {
