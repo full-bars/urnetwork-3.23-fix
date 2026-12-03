@@ -124,18 +124,26 @@ func TestRemoveDeadURLProxyLeavesProxyStateAfterReload(t *testing.T) {
 	t.Cleanup(func() { proxyWarmupDone.Store(false) })
 
 	cancelMapMu := &sync.Mutex{}
+	parentCtx, cancelParent := context.WithCancel(context.Background())
 	reloader := &ProxyReloader{
 		cancelMap:   map[string]context.CancelFunc{},
 		cancelMapMu: cancelMapMu,
 		state:       state,
 		sourcePath:  "",
-		parentCtx:   context.Background(),
+		parentCtx:   parentCtx,
 		wg:          &sync.WaitGroup{},
 		spawnProxy: func(proxyCtx context.Context, settings *connect.ProxySettings, isNative bool, isURLSourced bool) {
 			<-proxyCtx.Done()
 		},
 		drainingProxies: map[string]context.CancelFunc{},
 	}
+	// The reload launches its workers against the parent context. Cancel it
+	// and join them before the registry cleanup runs, so no worker outlives
+	// the test or registers health after the reset.
+	t.Cleanup(func() {
+		cancelParent()
+		reloader.wg.Wait()
+	})
 
 	cancelMapMu.Lock()
 	_, runningBefore := reloader.cancelMap[gone]
@@ -155,6 +163,21 @@ func TestRemoveDeadURLProxyLeavesProxyStateAfterReload(t *testing.T) {
 	}
 	if _, ok := after.Proxies[kept]; !ok {
 		t.Fatalf("%s was pruned from proxy.state by mistake", kept)
+	}
+
+	// Nothing else cancels the workers the reload launched. Releasing the
+	// parent context must be enough to join them; a worker that outlives the
+	// test can register health after the registry reset.
+	cancelParent()
+	joined := make(chan struct{})
+	go func() {
+		reloader.wg.Wait()
+		close(joined)
+	}()
+	select {
+	case <-joined:
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy workers launched by the reload outlived the test's parent context")
 	}
 }
 
