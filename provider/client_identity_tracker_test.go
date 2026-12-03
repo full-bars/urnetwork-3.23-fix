@@ -136,12 +136,20 @@ func TestClientIdentityOverlappingProcessesMergeAndRespectReset(t *testing.T) {
 	if err := b.Reset(now.Add(3 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	// a has not learned of the reset yet, so this flush adds nothing.
+	a.Observe(connect.Id{3}, now.Add(4*time.Minute))
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Snapshot(now.Add(4 * time.Minute)); got.Lifetime != 0 {
+		t.Fatalf("stale process restored reset clients: %+v", got)
+	}
 	a.Observe(connect.Id{3}, now.Add(4*time.Minute))
 	if err := a.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	if got := a.Snapshot(now.Add(4 * time.Minute)); got.Lifetime != 1 {
-		t.Fatalf("stale process restored reset clients: %+v", got)
+		t.Fatalf("post-sync activity lost: %+v", got)
 	}
 	if err := b.Flush(); err != nil {
 		t.Fatal(err)
@@ -449,16 +457,21 @@ func TestClientIdentityResetKeepsActivityDuringIO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	atLock := make(chan struct{}, 1)
+	clientIdentityStoreLockAttempt = func() {
+		select {
+		case atLock <- struct{}{}:
+		default:
+		}
+	}
+	t.Cleanup(func() { clientIdentityStoreLockAttempt = nil })
 	done := make(chan error, 1)
 	go func() { done <- tr.Reset(now.Add(time.Second)) }()
-	deadline := time.Now().Add(time.Second)
-	for tr.flushMu.TryLock() {
-		tr.flushMu.Unlock()
-		if time.Now().After(deadline) {
-			lock()
-			t.Fatal("reset did not start")
-		}
-		runtime.Gosched()
+	select {
+	case <-atLock:
+	case <-time.After(time.Second):
+		lock()
+		t.Fatal("reset never reached the store lock")
 	}
 	tr.Observe(connect.Id{7}, now.Add(2*time.Second))
 	lock()
@@ -515,7 +528,10 @@ func TestClientIdentityRejectsDelayedPreResetObservation(t *testing.T) {
 	}
 }
 
-func TestClientIdentityResetPreservesPeerPostResetOnDisk(t *testing.T) {
+// A peer entry committed before the reset took the store lock belongs to the
+// old generation whatever its timestamp says. Only a peer that has learned the
+// new reset version adds to the new one.
+func TestClientIdentityResetKeepsOnlyPeerObservationsOfNewGeneration(t *testing.T) {
 	t0 := time.Unix(2000000, 0).UTC()
 	path := filepath.Join(t.TempDir(), "clients.json")
 	a, err := loadClientIdentityTracker(path, t0)
@@ -526,27 +542,124 @@ func TestClientIdentityResetPreservesPeerPostResetOnDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.Observe(connect.Id{1}, t0.Add(time.Second))
-	if err := a.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	// Peer commits an observation newer than a's upcoming reset cutoff before a acquires the lock.
-	b.Observe(connect.Id{2}, t0.Add(15*time.Second))
+	// Stamped after a's reset instant, but committed before the reset.
+	b.Observe(connect.Id{1}, t0.Add(15*time.Second))
 	if err := b.Flush(); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Reset(t0.Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.Snapshot(t0.Add(20 * time.Second)); got.Lifetime != 1 {
-		t.Fatalf("tracker after reset lost peer post-reset client: %+v", got)
+	if got := a.Snapshot(t0.Add(20 * time.Second)); got.Lifetime != 0 {
+		t.Fatalf("pre-reset peer entry survived: %+v", got)
 	}
-	reloaded, err := loadClientIdentityTracker(path, t0)
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	b.Observe(connect.Id{2}, t0.Add(20*time.Second))
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tr := range map[string]*clientIdentityTracker{"reset": a, "peer": b} {
+		if got := tr.Snapshot(t0.Add(20 * time.Second)); got.Lifetime != 1 {
+			t.Fatalf("%s tracker: %+v, want Lifetime=1", name, got)
+		}
+	}
+}
+
+// A peer that has not learned the reset cannot restore anything it collected,
+// even when the clock stepped back and its timestamps look newer than the reset.
+func TestClientIdentityStalePeerDropsObservationsAfterClockStep(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	a, err := loadClientIdentityTracker(path, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reloaded.Snapshot(t0.Add(20 * time.Second)); got.Lifetime != 1 {
-		t.Fatalf("disk after reset lost peer post-reset client: %+v", got)
+	b, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Observe(connect.Id{1}, t0.Add(10*time.Minute))
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// One unflushed entry and one throttled timestamp still in the cache.
+	b.Observe(connect.Id{2}, t0.Add(10*time.Minute))
+	b.Observe(connect.Id{2}, t0.Add(10*time.Minute+500*time.Millisecond))
+	resetAt := t0.Add(5 * time.Minute)
+	if err := a.Reset(resetAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Snapshot(resetAt); got.Lifetime != 0 {
+		t.Fatalf("stale peer kept pre-reset clients: %+v", got)
+	}
+	reloaded, err := loadClientIdentityTracker(path, resetAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(resetAt); got.Lifetime != 0 {
+		t.Fatalf("stale peer restored pre-reset clients: %+v", got)
+	}
+	// An active client is counted again once the peer knows the new version.
+	b.Observe(connect.Id{2}, resetAt.Add(time.Second))
+	if got := b.Snapshot(resetAt.Add(time.Second)); got.Lifetime != 1 {
+		t.Fatalf("post-reset observation lost: %+v", got)
+	}
+}
+
+// An observation that started before a reset must not land after it.
+func TestClientIdentityInFlightObservationDoesNotOutliveReset(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	tr, err := loadClientIdentityTracker("", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startedIn := tr.epoch.Load()
+	resetAt := t0.Add(5 * time.Minute)
+	if err := tr.Reset(resetAt); err != nil {
+		t.Fatal(err)
+	}
+	tr.recordDigest([32]byte{1}, t0.Add(10*time.Minute).UnixNano(), startedIn)
+	if got := tr.Snapshot(resetAt); got.Lifetime != 0 {
+		t.Fatalf("in-flight pre-reset observation survived: %+v", got)
+	}
+}
+
+func TestClientIdentityResetClockStepClearsExistingClient(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, t0.Add(10*time.Minute))
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	resetAt := t0.Add(9*time.Minute + 30*time.Second)
+	if err := tr.Reset(resetAt); err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Snapshot(resetAt); got.Lifetime != 0 {
+		t.Fatalf("pre-reset client survived clock step: %+v", got)
+	}
+	tr.Observe(connect.Id{2}, resetAt.Add(time.Second))
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, resetAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(resetAt.Add(time.Second)); got.Lifetime != 1 {
+		t.Fatalf("post-reset observation lost: %+v", got)
 	}
 }
 

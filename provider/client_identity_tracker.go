@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -33,6 +34,14 @@ import (
 //     timestamp, and otherwise scans only the 24h recent map per shard (falling
 //     back to clients only if asked for a historical timestamp before recentFloor).
 //   - Flush drains only per-shard dirty deltas instead of copying the lifetime set.
+//
+// Reset generations: timestamps cannot order a reset against an observation,
+// because the wall clock can step back. Every entry in the store file belongs
+// to the file's reset_version. A process that finds a newer version drops all
+// it collected under the older one, even what may have happened after the
+// reset, since it cannot tell. That loses at most one sync interval, and a
+// client that is still active is counted again. In memory, epoch does the same
+// job for observations in flight across a reset.
 const clientIdentityShardCount = 256
 
 type clientIdentityShard struct {
@@ -46,6 +55,11 @@ type clientIdentityShard struct {
 	dirty       map[[32]byte]int64
 	recentFloor int64
 	resetCutoff int64
+	epoch       uint64 // oldest observation epoch this shard accepts
+	// While a Reset is writing the store, observations from stagingEpoch on are
+	// also kept in staged, which replaces the shard if the reset succeeds.
+	stagingEpoch uint64
+	staged       map[[32]byte]int64
 }
 
 type clientIdentityPublished struct {
@@ -112,7 +126,7 @@ type clientIdentityData struct {
 	Version      int                  `json:"version"`
 	Salt         string               `json:"salt"`
 	Since        time.Time            `json:"since"`
-	ResetVersion uint64               `json:"reset_version,omitempty"`
+	ResetVersion uint64               `json:"reset_version"`
 	Clients      map[string]time.Time `json:"clients"`
 }
 
@@ -341,14 +355,27 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 	idShard.keysMu.Unlock()
 
 	for _, item := range evicted {
-		t.recordDigest(item.digest, item.atNano)
+		t.recordDigest(item.digest, item.atNano, epoch)
 	}
-	t.recordDigest(digest, atNano)
+	t.recordDigest(digest, atNano, epoch)
 }
 
-func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64) {
+// recordDigest stores an observation that was made during epoch.
+func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64, epoch uint64) {
 	shard := &t.shards[digest[0]]
 	shard.mu.Lock()
+	if epoch < shard.epoch {
+		shard.mu.Unlock()
+		return
+	}
+	if shard.stagingEpoch != 0 && epoch >= shard.stagingEpoch {
+		if shard.staged == nil {
+			shard.staged = make(map[[32]byte]int64)
+		}
+		if prev, ok := shard.staged[digest]; !ok || atNano > prev {
+			shard.staged[digest] = atNano
+		}
+	}
 	if atNano <= shard.resetCutoff {
 		shard.mu.Unlock()
 		return
@@ -403,7 +430,7 @@ func (t *clientIdentityTracker) promotePendingCache() {
 		idShard.keysMu.Unlock()
 	}
 	for _, item := range pending {
-		t.recordDigest(item.digest, item.atNano)
+		t.recordDigest(item.digest, item.atNano, epoch)
 	}
 }
 
@@ -520,14 +547,28 @@ func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]int64) {
 	}
 }
 
+var clientIdentityStoreLockAttempt func()
+
 func (t *clientIdentityTracker) Reset(now time.Time) error {
 	t.flushMu.Lock()
 	defer t.flushMu.Unlock()
 	nowUTC := now.UTC()
 	nowNano := nowUTC.UnixNano()
 	nextResetVersion := t.resetVersion.Load() + 1
-	var keptFromDisk map[[32]byte]int64
+
+	// Keep throttled timestamps in case the reset fails.
+	t.promotePendingCache()
+	// Start the new epoch before the disk write, so activity during it is kept.
+	// Staging is armed first: an observation that sees the new epoch must find it.
+	next := t.epoch.Load() + 1
+	t.setStaging(next)
+	defer t.setStaging(0)
+	t.epoch.Store(next)
+
 	if t.path != "" {
+		if hook := clientIdentityStoreLockAttempt; hook != nil {
+			hook()
+		}
 		unlock, err := acquirePendingOverridesLock(t.path)
 		if err != nil {
 			return err
@@ -553,95 +594,58 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		nextResetVersion = max(disk.resetVersion, t.resetVersion.Load()) + 1
 		disk.since = nowUTC
 		disk.resetVersion = nextResetVersion
-		for digest, atNano := range disk.clients {
-			// Keep only activity from after the reset point, and only within
-			// the skew: anything further ahead is a clock step back, not a
-			// client that survived the reset.
-			if atNano <= nowNano || clientIdentityStampAhead(atNano, nowNano) {
-				delete(disk.clients, digest)
-			}
-		}
+		// Everything already committed predates this reset.
+		clear(disk.clients)
 		hash, err := writeClientIdentityParsed(t.path, disk)
 		if err != nil {
 			return err
 		}
 		t.lastDiskHash = hash
 		t.hasDiskHash = true
-		keptFromDisk = disk.clients
-	}
-	var byShard [clientIdentityShardCount][]struct {
-		key [32]byte
-		at  int64
-	}
-	for digest, atNano := range keptFromDisk {
-		idx := digest[0]
-		byShard[idx] = append(byShard[idx], struct {
-			key [32]byte
-			at  int64
-		}{key: digest, at: atNano})
 	}
 	t.sinceUnixNano.Store(nowNano)
 	t.resetVersion.Store(nextResetVersion)
-	t.epoch.Add(1)
-	for i := range t.shards {
-		shard := &t.shards[i]
-		shard.mu.Lock()
-		shard.resetCutoff = nowNano
-		for key, at := range shard.clients {
-			if at <= nowNano || clientIdentityStampAhead(at, nowNano) {
-				delete(shard.clients, key)
-				delete(shard.recent, key)
-				delete(shard.dirty, key)
-			} else {
-				if shard.dirty == nil {
-					shard.dirty = make(map[[32]byte]int64)
-				}
-				shard.dirty[key] = at
-				if shard.recent == nil {
-					shard.recent = make(map[[32]byte]int64)
-				}
-				shard.recent[key] = at
-			}
-		}
-		shard.recentFloor = math.MinInt64
-		if items := byShard[i]; len(items) > 0 {
-			if shard.clients == nil {
-				shard.clients = make(map[[32]byte]int64, len(items))
-			}
-			for _, item := range items {
-				if prev, ok := shard.clients[item.key]; !ok || item.at > prev {
-					shard.clients[item.key] = item.at
-					if shard.recent == nil {
-						shard.recent = make(map[[32]byte]int64)
-					}
-					shard.recent[item.key] = item.at
-				}
-			}
-		}
-		shard.mu.Unlock()
-	}
-	var keptPending []clientIdentityPending
-	for i := range t.shards {
-		shard := &t.shards[i]
-		shard.keysMu.Lock()
-		shard.keysResetCutoff = nowNano
-		for _, entry := range shard.keys {
-			if entry.latestNano > entry.lastNano && entry.latestNano > nowNano && !clientIdentityStampAhead(entry.latestNano, nowNano) {
-				keptPending = append(keptPending, clientIdentityPending{
-					digest: entry.digest,
-					atNano: entry.latestNano,
-				})
-			}
-		}
-		shard.keys = nil
-		shard.keysMu.Unlock()
-	}
-	for _, item := range keptPending {
-		t.recordDigest(item.digest, item.atNano)
-	}
+	t.startShardEpoch(next, nowNano)
 	t.generation.Add(1)
 	t.published.Store(nil)
 	return nil
+}
+
+// setStaging arms every shard to collect observations from epoch on, or
+// disarms it when epoch is zero.
+func (t *clientIdentityTracker) setStaging(epoch uint64) {
+	for i := range t.shards {
+		shard := &t.shards[i]
+		shard.mu.Lock()
+		shard.stagingEpoch = epoch
+		shard.staged = nil
+		shard.mu.Unlock()
+	}
+}
+
+// startShardEpoch drops everything collected before epoch, keeping only what
+// was staged for it, and makes resetNano the cutoff for delayed observations.
+func (t *clientIdentityTracker) startShardEpoch(epoch uint64, resetNano int64) {
+	for i := range t.shards {
+		shard := &t.shards[i]
+		shard.mu.Lock()
+		shard.epoch = epoch
+		shard.resetCutoff = resetNano
+		shard.clients = shard.staged
+		shard.recent = maps.Clone(shard.staged)
+		shard.dirty = maps.Clone(shard.staged)
+		shard.recentFloor = math.MinInt64
+		shard.stagingEpoch = 0
+		shard.staged = nil
+		shard.mu.Unlock()
+
+		shard.keysMu.Lock()
+		shard.keysResetCutoff = resetNano
+		maps.DeleteFunc(shard.keys, func(_ connect.Id, entry clientIdentityCacheEntry) bool {
+			return entry.epoch < epoch
+		})
+		shard.keysMu.Unlock()
+	}
 }
 
 func hashClientIdentityFile(path string, buf []byte) ([32]byte, error) {
@@ -796,17 +800,17 @@ func (t *clientIdentityTracker) flushLocked(now time.Time) (bool, error) {
 	if disk.saltHex != t.saltHex {
 		return false, fmt.Errorf("client identity store salt changed")
 	}
-	diskSinceNano := disk.since.UnixNano()
-	resetAdvanced, err := compareClientResetGeneration(localResetVersion, disk.resetVersion, localSinceNano, diskSinceNano)
+	resetAdvanced, err := compareClientResetGeneration(localResetVersion, disk.resetVersion, localSinceNano, disk.since.UnixNano())
 	if err != nil {
 		return false, err
 	}
 
+	// The deltas were collected before this process learned of a newer reset.
+	if resetAdvanced {
+		clear(deltas)
+	}
 	diskModified := false
 	for digest, atNano := range deltas {
-		if resetAdvanced && atNano <= diskSinceNano {
-			continue
-		}
 		if prev, ok := disk.clients[digest]; !ok || atNano > prev {
 			disk.clients[digest] = atNano
 			diskModified = true
@@ -859,11 +863,13 @@ func (t *clientIdentityTracker) rewriteFromMemoryLocked() error {
 func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityData, resetAdvanced bool) {
 	// Reconcile peer changes one shard at a time (at most 256 locks total),
 	// preserving any observations received during disk I/O.
-	diskSinceNano := disk.since.UnixNano()
 	if resetAdvanced {
+		diskSinceNano := disk.since.UnixNano()
 		t.sinceUnixNano.Store(diskSinceNano)
 		t.resetVersion.Store(disk.resetVersion)
-		t.epoch.Add(1)
+		next := t.epoch.Load() + 1
+		t.epoch.Store(next)
+		t.startShardEpoch(next, diskSinceNano)
 	}
 	var byShard [clientIdentityShardCount][]struct {
 		key [32]byte
@@ -879,23 +885,12 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 	reconciled := resetAdvanced
 	for i := range t.shards {
 		items := byShard[i]
-		if !resetAdvanced && len(items) == 0 {
+		if len(items) == 0 {
 			continue
 		}
 		shard := &t.shards[i]
 		shard.mu.Lock()
-		if resetAdvanced {
-			shard.resetCutoff = diskSinceNano
-			for key, at := range shard.clients {
-				if at <= diskSinceNano {
-					delete(shard.clients, key)
-					delete(shard.recent, key)
-					delete(shard.dirty, key)
-				}
-			}
-			shard.recentFloor = math.MinInt64
-		}
-		if len(items) > 0 && shard.clients == nil {
+		if shard.clients == nil {
 			shard.clients = make(map[[32]byte]int64, len(items))
 		}
 		for _, item := range items {
@@ -911,27 +906,6 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 			}
 		}
 		shard.mu.Unlock()
-	}
-	if resetAdvanced {
-		var keptPending []clientIdentityPending
-		for i := range t.shards {
-			shard := &t.shards[i]
-			shard.keysMu.Lock()
-			shard.keysResetCutoff = diskSinceNano
-			for _, entry := range shard.keys {
-				if entry.latestNano > entry.lastNano && entry.latestNano > diskSinceNano {
-					keptPending = append(keptPending, clientIdentityPending{
-						digest: entry.digest,
-						atNano: entry.latestNano,
-					})
-				}
-			}
-			shard.keys = nil
-			shard.keysMu.Unlock()
-		}
-		for _, item := range keptPending {
-			t.recordDigest(item.digest, item.atNano)
-		}
 	}
 	if reconciled {
 		t.generation.Add(1)
