@@ -35,14 +35,16 @@ import (
 const clientIdentityShardCount = 256
 
 type clientIdentityShard struct {
-	keysMu sync.Mutex
-	keys   map[connect.Id]clientIdentityCacheEntry
+	keysMu          sync.Mutex
+	keys            map[connect.Id]clientIdentityCacheEntry
+	keysResetCutoff int64
 
 	mu          sync.Mutex
 	clients     map[[32]byte]int64
 	recent      map[[32]byte]int64
 	dirty       map[[32]byte]int64
 	recentFloor int64
+	resetCutoff int64
 }
 
 type clientIdentityPublished struct {
@@ -52,10 +54,10 @@ type clientIdentityPublished struct {
 }
 
 type clientIdentityTracker struct {
-	flushMu       sync.Mutex
-	path          string
-	salt          [32]byte // immutable after load
-	saltHex       string   // immutable after load
+	flushMu         sync.Mutex
+	path            string
+	salt            [32]byte // immutable after load
+	saltHex         string   // immutable after load
 	sinceUnixNano   atomic.Int64
 	epoch           atomic.Uint64
 	generation      atomic.Uint64
@@ -207,6 +209,8 @@ func (t *clientIdentityTracker) installInitial(parsed parsedClientIdentityData, 
 	recentFloor := now.Add(-24 * time.Hour).UnixNano()
 	for i := range t.shards {
 		t.shards[i].recentFloor = recentFloor
+		t.shards[i].resetCutoff = math.MinInt64
+		t.shards[i].keysResetCutoff = math.MinInt64
 	}
 	for digest, atNano := range parsed.clients {
 		shard := &t.shards[digest[0]]
@@ -234,6 +238,10 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 
 	var evicted []clientIdentityPending
 	idShard.keysMu.Lock()
+	if atNano <= idShard.keysResetCutoff {
+		idShard.keysMu.Unlock()
+		return
+	}
 	entry, ok := idShard.keys[id]
 	if ok && entry.epoch == epoch {
 		if atNano <= entry.latestNano {
@@ -292,6 +300,10 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64) {
 	shard := &t.shards[digest[0]]
 	shard.mu.Lock()
+	if atNano <= shard.resetCutoff {
+		shard.mu.Unlock()
+		return
+	}
 	if shard.clients == nil {
 		shard.clients = make(map[[32]byte]int64)
 	}
@@ -456,6 +468,7 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 	defer t.flushMu.Unlock()
 	nowUTC := now.UTC()
 	nowNano := nowUTC.UnixNano()
+	var keptFromDisk map[[32]byte]int64
 	if t.path != "" {
 		unlock, err := acquirePendingOverridesLock(t.path)
 		if err != nil {
@@ -467,20 +480,36 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 			return err
 		}
 		disk.since = nowUTC
-		disk.clients = make(map[[32]byte]int64)
+		for digest, atNano := range disk.clients {
+			if atNano <= nowNano {
+				delete(disk.clients, digest)
+			}
+		}
 		hash, err := writeClientIdentityParsed(t.path, disk)
 		if err != nil {
 			return err
 		}
 		t.lastDiskHash = hash
 		t.hasDiskHash = true
+		keptFromDisk = disk.clients
+	}
+	var byShard [clientIdentityShardCount][]struct {
+		key [32]byte
+		at  int64
+	}
+	for digest, atNano := range keptFromDisk {
+		idx := digest[0]
+		byShard[idx] = append(byShard[idx], struct {
+			key [32]byte
+			at  int64
+		}{key: digest, at: atNano})
 	}
 	t.sinceUnixNano.Store(nowNano)
 	t.epoch.Add(1)
-	var keptPending []clientIdentityPending
 	for i := range t.shards {
 		shard := &t.shards[i]
 		shard.mu.Lock()
+		shard.resetCutoff = nowNano
 		for key, at := range shard.clients {
 			if at <= nowNano {
 				delete(shard.clients, key)
@@ -498,9 +527,27 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 			}
 		}
 		shard.recentFloor = math.MinInt64
+		if items := byShard[i]; len(items) > 0 {
+			if shard.clients == nil {
+				shard.clients = make(map[[32]byte]int64, len(items))
+			}
+			for _, item := range items {
+				if prev, ok := shard.clients[item.key]; !ok || item.at > prev {
+					shard.clients[item.key] = item.at
+					if shard.recent == nil {
+						shard.recent = make(map[[32]byte]int64)
+					}
+					shard.recent[item.key] = item.at
+				}
+			}
+		}
 		shard.mu.Unlock()
-
+	}
+	var keptPending []clientIdentityPending
+	for i := range t.shards {
+		shard := &t.shards[i]
 		shard.keysMu.Lock()
+		shard.keysResetCutoff = nowNano
 		for _, entry := range shard.keys {
 			if entry.latestNano > entry.lastNano && entry.latestNano > nowNano {
 				keptPending = append(keptPending, clientIdentityPending{
@@ -691,7 +738,6 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 		}{key: digest, at: atNano})
 	}
 	reconciled := resetAdvanced
-	var keptPending []clientIdentityPending
 	for i := range t.shards {
 		items := byShard[i]
 		if !resetAdvanced && len(items) == 0 {
@@ -700,6 +746,7 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 		shard := &t.shards[i]
 		shard.mu.Lock()
 		if resetAdvanced {
+			shard.resetCutoff = diskSinceNano
 			for key, at := range shard.clients {
 				if at <= diskSinceNano {
 					delete(shard.clients, key)
@@ -725,8 +772,13 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 			}
 		}
 		shard.mu.Unlock()
-		if resetAdvanced {
+	}
+	if resetAdvanced {
+		var keptPending []clientIdentityPending
+		for i := range t.shards {
+			shard := &t.shards[i]
 			shard.keysMu.Lock()
+			shard.keysResetCutoff = diskSinceNano
 			for _, entry := range shard.keys {
 				if entry.latestNano > entry.lastNano && entry.latestNano > diskSinceNano {
 					keptPending = append(keptPending, clientIdentityPending{
@@ -738,9 +790,9 @@ func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityD
 			shard.keys = nil
 			shard.keysMu.Unlock()
 		}
-	}
-	for _, item := range keptPending {
-		t.recordDigest(item.digest, item.atNano)
+		for _, item := range keptPending {
+			t.recordDigest(item.digest, item.atNano)
+		}
 	}
 	if reconciled {
 		t.generation.Add(1)
