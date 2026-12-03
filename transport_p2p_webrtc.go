@@ -753,10 +753,10 @@ type peerConn struct {
 	// remote side, so a delayed initial WaitingForSdpOffer from the peer
 	// generation we already negotiated with is not mistaken for a restart.
 	generation Id
-	// remoteSignalGeneration is the sender generation of the remote side's
-	// last signal batch, when it sent one.
-	remoteSignalGeneration    Id
-	remoteSignalGenerationSet bool
+	// answerGeneration is the remote sender generation of the answer this
+	// active side accepted, when the peer sent one.
+	answerGeneration    Id
+	answerGenerationSet bool
 
 	readDeadline  time.Time
 	writeDeadline time.Time
@@ -886,23 +886,27 @@ func (self *peerConn) Run() {
 	}
 }
 
-// noteRemoteSignalGeneration records the sender generation of the remote
-// side's batch and reports whether it is the generation this connection has
-// already been negotiating with. The comparison happens before the new value
-// is stored, so a restarted peer (a new generation) is not mistaken for a
-// duplicate of the old one.
-func (self *peerConn) noteRemoteSignalGeneration(senderGenerationId Id, senderGenerationSet bool) (sameGeneration bool) {
+// setNegotiatedAnswer records the peer's answer together with the generation
+// that sent it. A later answer is dropped and leaves both unchanged, so a
+// restarted peer cannot pass for the one this connection negotiated with.
+func (self *peerConn) setNegotiatedAnswer(answer *protocol.ExchangeSignal, senderGenerationId Id, senderGenerationSet bool) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-
-	sameGeneration = senderGenerationSet &&
-		self.remoteSignalGenerationSet &&
-		senderGenerationId == self.remoteSignalGeneration
-	if senderGenerationSet {
-		self.remoteSignalGeneration = senderGenerationId
-		self.remoteSignalGenerationSet = true
+	if self.answer != nil {
+		return false
 	}
-	return
+	self.answer = answer
+	self.answerGeneration = senderGenerationId
+	self.answerGenerationSet = senderGenerationSet
+	return true
+}
+
+func (self *peerConn) answeredBy(senderGenerationId Id, senderGenerationSet bool) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return senderGenerationSet &&
+		self.answerGenerationSet &&
+		senderGenerationId == self.answerGeneration
 }
 
 func (self *peerConn) ReceiveSignalFromPeer(
@@ -910,7 +914,6 @@ func (self *peerConn) ReceiveSignalFromPeer(
 	senderGenerationId Id,
 	senderGenerationSet bool,
 ) error {
-	sameGeneration := self.noteRemoteSignalGeneration(senderGenerationId, senderGenerationSet)
 	switch signal.SignalType {
 	case protocol.SignalType_SdpOffer:
 		if !self.active && self.setOfferSignal(signal) {
@@ -945,7 +948,7 @@ func (self *peerConn) ReceiveSignalFromPeer(
 			self.sendSignal(signal)
 		}
 	case protocol.SignalType_SdpAnswer:
-		if self.active && self.setAnswerSignal(signal) {
+		if self.active && self.setNegotiatedAnswer(signal, senderGenerationId, senderGenerationSet) {
 			var answer webrtc.SessionDescription
 			err := json.Unmarshal(signal.Sdp, &answer)
 			if err != nil {
@@ -973,7 +976,7 @@ func (self *peerConn) ReceiveSignalFromPeer(
 				if signal := self.offerSignal(); signal != nil {
 					self.sendSignal(signal)
 				}
-			} else if sameGeneration {
+			} else if self.answeredBy(senderGenerationId, senderGenerationSet) {
 				// The passive Run goroutine can be scheduled after its signal
 				// receiver has already processed our offer and sent an answer.
 				// That delayed initial WaitingForSdpOffer belongs to the same

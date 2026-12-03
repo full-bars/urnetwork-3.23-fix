@@ -176,15 +176,11 @@ func TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection(t *testing.T) 
 			answer: &protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpAnswer},
 		}, ctx
 	}
-	// An SdpOffer is ignored by an active peer, but it stamps the remote
-	// generation, exactly as the peer's answer did in the real interleaving.
-	stampGeneration := func(t *testing.T, conn *peerConn, generation Id, set bool) {
-		err := conn.ReceiveSignalFromPeer(
-			&protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpOffer},
-			generation,
-			set,
-		)
-		AssertEqual(t, err, nil)
+	// negotiate replaces the preset answer with one from the given generation.
+	negotiate := func(t *testing.T, conn *peerConn, generation Id, set bool) {
+		answer := conn.answer
+		conn.answer = nil
+		AssertEqual(t, conn.setNegotiatedAnswer(answer, generation, set), true)
 	}
 	waitingForOffer := func(t *testing.T, conn *peerConn, generation Id, set bool) {
 		err := conn.ReceiveSignalFromPeer(
@@ -210,7 +206,7 @@ func TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection(t *testing.T) 
 	t.Run("same generation is a stale duplicate", func(t *testing.T) {
 		conn, ctx := newNegotiatedConn()
 		negotiated := NewId()
-		stampGeneration(t, conn, negotiated, true)
+		negotiate(t, conn, negotiated, true)
 		waitingForOffer(t, conn, negotiated, true)
 		assertCanceled(t, ctx, false,
 			"a delayed WaitingForSdpOffer from the negotiated generation canceled the connection")
@@ -218,10 +214,26 @@ func TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection(t *testing.T) 
 
 	t.Run("restarted peer cancels for a fresh negotiation", func(t *testing.T) {
 		conn, ctx := newNegotiatedConn()
-		stampGeneration(t, conn, NewId(), true)
+		negotiate(t, conn, NewId(), true)
 		waitingForOffer(t, conn, NewId(), true)
 		assertCanceled(t, ctx, true,
 			"a WaitingForSdpOffer from a restarted peer did not cancel")
+	})
+
+	t.Run("restarted peer whose answer arrives first still cancels", func(t *testing.T) {
+		conn, ctx := newNegotiatedConn()
+		negotiate(t, conn, NewId(), true)
+		restarted := NewId()
+		// An answer that arrives after one is recorded is dropped.
+		err := conn.ReceiveSignalFromPeer(
+			&protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpAnswer},
+			restarted,
+			true,
+		)
+		AssertEqual(t, err, nil)
+		waitingForOffer(t, conn, restarted, true)
+		assertCanceled(t, ctx, true,
+			"a dropped answer from a restarted peer made its WaitingForSdpOffer look stale")
 	})
 
 	t.Run("peer without a generation keeps the legacy cancel", func(t *testing.T) {
@@ -257,22 +269,6 @@ func TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection(t *testing.T) 
 		}
 		assertCanceled(t, ctx, false, "an outstanding offer was canceled instead of re-sent")
 	})
-}
-
-// TestPeerConnRemoteSignalGenerationTracksRestarts pins the ordering inside
-// noteRemoteSignalGeneration: the incoming generation is compared before it is
-// stored, so the first signal of a restarted peer is a new generation, and its
-// later duplicates are recognized.
-func TestPeerConnRemoteSignalGenerationTracksRestarts(t *testing.T) {
-	conn := &peerConn{log: NewNoopLogger()}
-	firstGeneration := NewId()
-	secondGeneration := NewId()
-
-	AssertEqual(t, conn.noteRemoteSignalGeneration(firstGeneration, true), false)
-	AssertEqual(t, conn.noteRemoteSignalGeneration(firstGeneration, true), true)
-	AssertEqual(t, conn.noteRemoteSignalGeneration(secondGeneration, true), false)
-	AssertEqual(t, conn.noteRemoteSignalGeneration(secondGeneration, true), true)
-	AssertEqual(t, conn.noteRemoteSignalGeneration(Id{}, false), false)
 }
 
 // TestPeerConnSignalsCarrySenderGeneration pins the wire field the restart
