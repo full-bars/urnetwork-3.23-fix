@@ -41,51 +41,31 @@ func TestClientIdentityTrackerMovesCorruptStoreAside(t *testing.T) {
 	}
 }
 
-// A store deleted while the provider runs must be rebuilt from memory rather
-// than failing every flush and reset until the next restart.
-func TestClientIdentityTrackerRecoversFromMissingStore(t *testing.T) {
+func TestClientIdentityDeletedStoreRejectsStalePeerRebuild(t *testing.T) {
 	now := time.Unix(1000000, 0).UTC()
 	path := filepath.Join(t.TempDir(), "identities.json")
-	tr, err := loadClientIdentityTracker(path, now)
+	a, err := loadClientIdentityTracker(path, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr.Observe(connect.Id{1}, now)
-	if err := tr.Flush(); err != nil {
+	b, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Observe(connect.Id{1}, now)
+	if err := a.Reset(now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := tr.Flush(); err != nil {
-		t.Fatalf("flush after the store was deleted: %v", err)
+	if err := b.Flush(); err == nil {
+		t.Fatal("stale peer rebuilt a deleted store")
 	}
-	reloaded, err := loadClientIdentityTracker(path, now)
-	if err != nil {
-		t.Fatalf("reload after rebuild: %v", err)
+	if err := b.Reset(now.Add(time.Minute)); err == nil {
+		t.Fatal("reset recreated a deleted store")
 	}
-	if got := reloaded.Snapshot(now).Lifetime; got != 1 {
-		t.Fatalf("rebuilt store lifetime = %d, want 1", got)
-	}
-	if reloaded.saltHex != tr.saltHex {
-		t.Fatal("rebuilt store changed the salt, so digests no longer match")
-	}
-
-	// The same recovery must cover a reset, not only a flush.
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := tr.Reset(now.Add(time.Minute)); err != nil {
-		t.Fatalf("reset after the store was deleted: %v", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("reset did not recreate the store: %v", err)
-	}
-	afterReset, err := loadClientIdentityTracker(path, now.Add(time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := afterReset.Snapshot(now.Add(time.Minute)).Lifetime; got != 0 {
-		t.Fatalf("lifetime after reset = %d, want 0", got)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("store recreated: %v", err)
 	}
 }
