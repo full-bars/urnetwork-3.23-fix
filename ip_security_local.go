@@ -56,6 +56,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/bits"
 	"net"
 	"net/netip"
@@ -206,6 +207,8 @@ type providerLocalNetworks struct {
 	interfaceAddresses []providerLocalAddress
 	observedAddresses  []netip.Addr
 	guardCount         int
+	// closed when the read of the latest idle to active transition has ended
+	activation chan struct{}
 }
 
 // newProviderLocalNetworks starts the refresh loop, which runs until ctx ends.
@@ -233,18 +236,31 @@ func newProviderLocalNetworks(
 // acquire registers one provider guard and returns its release, which is
 // safe to call more than once. A guard that is the only live one reads the
 // addresses before acquire returns, so a provider starts from a current
-// snapshot unless the platform refuses the read; so does every guard while no
-// read has succeeded. acquire wakes the refresh loop but never waits for it.
+// snapshot unless the platform refuses the read. A guard that joins while that
+// read is running waits for it. Every guard reads while no read has succeeded.
+// acquire wakes the refresh loop but never waits for it.
 func (self *providerLocalNetworks) acquire() (release func()) {
-	only := func() bool {
+	only, activation := func() (bool, chan struct{}) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.guardCount += 1
-		return self.guardCount == 1
+		if self.guardCount == 1 {
+			self.activation = make(chan struct{})
+			return true, self.activation
+		}
+		return false, self.activation
 	}()
 	self.wake(self.guardChange)
-	if only || self.snapshot.Load() == nil {
-		self.refresh()
+	if only {
+		func() {
+			defer close(activation)
+			self.refresh()
+		}()
+	} else {
+		<-activation
+		if self.snapshot.Load() == nil {
+			self.refresh()
+		}
 	}
 	var releaseOnce sync.Once
 	return func() {
@@ -413,13 +429,41 @@ func hostProviderLocalAddresses() ([]net.Addr, error) {
 	if err == nil {
 		return netAddresses, nil
 	}
-	interfaces, interfacesErr := hostControlFamilyInterfaces()
-	if interfacesErr != nil {
-		return nil, errors.Join(err, interfacesErr)
+	netAddresses, byInterfaceErr := providerLocalAddressesByInterface(anet.Interfaces, anet.InterfaceAddrsByInterface)
+	if byInterfaceErr != nil {
+		return nil, errors.Join(err, byInterfaceErr)
 	}
-	netAddresses = nil
+	return netAddresses, nil
+}
+
+// providerLocalAddressesByInterface reads the addresses one interface at a
+// time. A failed interface is skipped only when a second listing shows that it
+// is gone. Otherwise the whole read fails: a partial list would leave a live
+// address open, and a failed refresh keeps the last snapshot, or none.
+func providerLocalAddressesByInterface(
+	list func() ([]net.Interface, error),
+	addresses func(*net.Interface) ([]net.Addr, error),
+) ([]net.Addr, error) {
+	interfaces, err := list()
+	if err != nil {
+		return nil, err
+	}
+	var netAddresses []net.Addr
 	for _, iface := range interfaces {
-		netAddresses = append(netAddresses, iface.addrs...)
+		interfaceAddresses, err := addresses(&iface)
+		if err != nil {
+			current, listErr := list()
+			if listErr != nil {
+				return nil, errors.Join(err, listErr)
+			}
+			for _, other := range current {
+				if other.Index == iface.Index {
+					return nil, fmt.Errorf("interface %s addresses unreadable: %w", iface.Name, err)
+				}
+			}
+			continue
+		}
+		netAddresses = append(netAddresses, interfaceAddresses...)
 	}
 	return netAddresses, nil
 }
