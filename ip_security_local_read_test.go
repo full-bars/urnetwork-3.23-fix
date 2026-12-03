@@ -55,6 +55,18 @@ func TestProviderLocalPerInterfaceReadFailure(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Errorf("vanished interface: addresses %v err %v, want 1 address", got, err)
 	}
+
+	var changedLists atomic.Int64
+	added := net.Interface{Index: 3, Name: "added0"}
+	changed := func() ([]net.Interface, error) {
+		if changedLists.Add(1) == 1 {
+			return []net.Interface{kept, failing}, nil
+		}
+		return []net.Interface{kept, added}, nil
+	}
+	if got, err := providerLocalAddressesByInterface(changed, addresses); err == nil {
+		t.Errorf("new unread interface returned %v with no error", got)
+	}
 }
 
 func TestProviderLocalSecondGuardWaitsForTheFirstRead(t *testing.T) {

@@ -448,6 +448,10 @@ func providerLocalAddressesByInterface(
 	if err != nil {
 		return nil, err
 	}
+	listed := make(map[int]string, len(interfaces))
+	for _, iface := range interfaces {
+		listed[iface.Index] = iface.Name
+	}
 	var netAddresses []net.Addr
 	for _, iface := range interfaces {
 		interfaceAddresses, err := addresses(&iface)
@@ -459,6 +463,9 @@ func providerLocalAddressesByInterface(
 			for _, other := range current {
 				if other.Index == iface.Index {
 					return nil, fmt.Errorf("interface %s addresses unreadable: %w", iface.Name, err)
+				}
+				if name, ok := listed[other.Index]; !ok || name != other.Name {
+					return nil, fmt.Errorf("interface %s appeared during address read: %w", other.Name, err)
 				}
 			}
 			continue
