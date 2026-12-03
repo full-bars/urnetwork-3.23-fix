@@ -3094,7 +3094,9 @@ func (self *multiClientWindow) expand(
 										// candidate was built. A non-required channel can carry
 										// plaintext, so discard it; the next pass rebuilds the
 										// candidate in required mode.
-										self.log.V(1).Infof("[multi]expand discard stale client\n")
+										if v := self.log.V(1); v.Enabled() {
+											v.Infof("[multi]expand discard stale client\n")
+										}
 										fail()
 										return
 									}
