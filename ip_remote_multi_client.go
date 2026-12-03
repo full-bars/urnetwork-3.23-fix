@@ -372,8 +372,10 @@ type PerformanceProfile struct {
 	WindowSize  WindowSizeSettings
 	AllowDirect bool
 	// enable the per-peer e2e encryption sessions (post-quantum key
-	// exchange) on the window clients. Opportunistic: a provider that does
-	// not support the sessions falls back to plaintext at this layer.
+	// exchange) on the window clients. Required when set: the window client
+	// runs fail-closed, so application traffic to a destination that cannot
+	// establish a session is held and retried, never sent in the clear.
+	// Unset, the client keeps the encryption settings it was configured with.
 	PostQuantumEncryption bool
 }
 
