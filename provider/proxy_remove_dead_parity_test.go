@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -242,5 +244,83 @@ func TestShedProxiesKeepProxyState(t *testing.T) {
 	}
 	if _, ok := after.Proxies[addr]; !ok {
 		t.Fatalf("%s lost its proxy.state entry when it was shed; a shed proxy keeps its ID and history", addr)
+	}
+}
+
+// TestRemoveDeadProxiesKeepsStateWhenReloadTriggerFails covers a removal whose
+// reload trigger cannot be written. The running provider is then never told,
+// and with the provider stopped nothing else picks the removal up, so the
+// removed proxy.state entries come back and running the command again retries
+// the whole removal.
+func TestRemoveDeadProxiesKeepsStateWhenReloadTriggerFails(t *testing.T) {
+	withTempHome(t)
+
+	addr := "4.4.4.4:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{addr: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProxyState(&ProxyState{Proxies: map[string]ProxyEntry{
+		addr: {ID: 2, Health: "inactive", Source: "url"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedBy := func() {
+		// A non-empty directory where the trigger file belongs makes the
+		// final rename fail, which is what a full or read-only state
+		// directory does in production.
+		if err := os.MkdirAll(filepath.Join(reloadPath, "block"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resetTriggerDebounce := func() {
+		lastReloadTriggerTime.Lock()
+		lastReloadTriggerTime.ts = time.Time{}
+		lastReloadTriggerTime.Unlock()
+	}
+	blockedBy()
+	resetTriggerDebounce()
+
+	if err := removeDeadProxies(state, map[string][]string{"url": {addr}}); err == nil {
+		t.Fatal("the failed reload trigger was not reported")
+	}
+	after, err := readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Proxies[addr]; !ok {
+		t.Fatalf("%s lost its proxy.state entry with the trigger unwritten, so a rerun has nothing to remove", addr)
+	}
+
+	// Clear the blockage and run the command again: the restored entry is
+	// collected once more and this time the trigger is written.
+	if err := os.RemoveAll(reloadPath); err != nil {
+		t.Fatal(err)
+	}
+	resetTriggerDebounce()
+	state, err = readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeDeadProxies(state, map[string][]string{"url": {addr}}); err != nil {
+		t.Fatalf("retry failed: %v", err)
+	}
+	after, err = readProxyState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Proxies[addr]; ok {
+		t.Fatalf("%s is still in proxy.state after the retry", addr)
+	}
+	if seq, err := readReloadSeq(reloadPath); err != nil || seq == 0 {
+		t.Fatalf("the retry did not write the reload trigger: seq %d, %v", seq, err)
 	}
 }

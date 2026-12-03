@@ -47,6 +47,13 @@ func TestRemoveDeadDegradedDurationValueIsAccepted(t *testing.T) {
 		t.Fatalf("rewrote another command: %v %q", args, duration)
 	}
 
+	// Everything after -- is a literal argument for the command being run.
+	// A wrapper or a shell may hand those words through untouched.
+	literal := []string{"proxy", "auth", "add", "alice", "--", "remove-dead", "--degraded=24h"}
+	if args, duration := liftDegradedDuration(literal); duration != "" || args[6] != "--degraded=24h" {
+		t.Fatalf("rewrote a literal argument: %v %q", args, duration)
+	}
+
 	// The value reaches the handler: 48h down at --degraded=24h is degraded.
 	withTempHome(t)
 	downSince := time.Now().Add(-48 * time.Hour).Format(time.RFC3339)
