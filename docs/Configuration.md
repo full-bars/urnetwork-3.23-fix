@@ -436,3 +436,11 @@ The provider bounds per-peer handshake buffers, live per-peer encryption session
 - **Exclusions and accounting:** control sources never count toward the limits and bypass them. A live peer that retries or replaces its own sequence is not refused at the limit, up to twice the limit while retiring workers exit. A retiring worker counts until it exits, and refused peers release their queue budget.
 - **Scope:** The limits apply to each client, because every client owns its own receive buffer and session manager. A process that runs several clients applies them to each client separately, so the memory rule bounds one client and not the whole process.
 - **Memory cost:** a benchmark measured about 1.8 KB of heap per session and about 9 KB per receive sequence.
+
+## Required post-quantum encryption mode
+
+Window clients enable required post-quantum encryption when `PerformanceProfile.PostQuantumEncryption` is true or `EncryptionSettings.Mode` is `EncryptionModeRequired`.
+
+- **TLS 1.3 and post-quantum groups only.** Required sessions allow only TLS 1.3 and post-quantum key-exchange groups (default `X25519MLKEM768`). Classical-only curve lists, TLS 1.2 ceilings and `GetConfigForClient` callbacks fail closed instead of falling back to classical TLS or plaintext.
+- **Processed client key registration.** `ClientSettings.ClientKeyRegistrationRequired` publishes the client's public key through processed out-of-band control and lets callers wait on `WaitForRegistration` before traffic starts. `ApiMultiClientGenerator.NewClient` turns it on automatically for required-mode window clients and shares the registration timeout with provide registration. Key rotation (`SetSeed`) is refused while a registration is still pending.
+- **Handshake and expansion budgets.** Multi-client window expansion separates candidate acquisition (`WindowExpandTimeout`) from pending-ping completion, and required-mode pings include `TlsTimeout` so slow handshakes are not cut off early. Unresolved evaluations are cancelled and released when an expansion pass ends.

@@ -72,7 +72,10 @@ type ClientKeyManager struct {
 	// The settings' skip, unless the constructor found a reader of the key.
 	skipPublication bool
 
-	controlSync *ControlSync
+	controlSync         *ControlSync
+	registrationSync    *ControlSyncOob
+	registrationUpdates *MonitorValue[clientKeyRegistrationGeneration]
+	registrationReady   *MonitorValue[bool]
 
 	stateLock sync.RWMutex
 }
@@ -93,10 +96,10 @@ func NewClientKeyManager(ctx context.Context, client *Client) (*ClientKeyManager
 		if client.settings.EncryptionSettings != nil && client.settings.EncryptionSettings.Mode != EncryptionModeOff {
 			reader = "per-peer sessions need peers to verify the published key"
 		}
-		// NOTE: upstream also refuses the skip when ClientKeyRegistrationRequired
-		// is set or a nonzero CloseReportDomainHash exists, since either
-		// needs the published key. Those settings are not in this fork yet;
-		// when they are synced in, add them as readers here.
+		if client.settings.ClientKeyRegistrationRequired {
+			reader = "processed client key registration is required"
+		}
+		// A future CloseReportDomainHash setting must also refuse the skip.
 		if reader != "" {
 			client.log.Errorf("[key]%s client key publication skip ignored: %s\n", client.ClientTag(), reader)
 			skipPublication = false
@@ -133,6 +136,11 @@ func NewClientKeyManager(ctx context.Context, client *Client) (*ClientKeyManager
 		publicKey:       pub,
 		controlSync:     NewControlSync(ctx, client, "client-key"),
 		skipPublication: skipPublication,
+	}
+	if client.settings.ClientKeyRegistrationRequired {
+		m.registrationSync = NewControlSyncOob(ctx, client, "client-key-registration")
+		m.registrationUpdates = NewMonitorValue(clientKeyRegistrationGeneration{publicKey: [ed25519.PublicKeySize]byte(pub), generation: 1})
+		m.registrationReady = NewMonitorValue(false)
 	}
 	// Publish the public identity key once the client is fully wired.
 	// `publishClientKey` waits on `client.ReadyNotify()` internally;
@@ -190,11 +198,25 @@ func (self *ClientKeyManager) SetSeed(seed []byte) error {
 	publicKey := privateKey.Public().(ed25519.PublicKey)
 
 	self.stateLock.Lock()
+	if self.registrationUpdates != nil {
+		ready, _ := self.registrationReady.Get()
+		if !ready {
+			self.stateLock.Unlock()
+			return fmt.Errorf("client key registration is pending; refusing key rotation")
+		}
+	}
 	self.privateKey = privateKey
 	self.publicKey = publicKey
+	if self.registrationUpdates != nil {
+		self.registrationReady.Set(false)
+		previous := self.registrationUpdates.Value()
+		self.registrationUpdates.Set(clientKeyRegistrationGeneration{publicKey: [ed25519.PublicKeySize]byte(publicKey), generation: previous.generation + 1})
+	}
 	self.stateLock.Unlock()
 
-	go HandleError(self.publishClientKey)
+	if self.registrationUpdates == nil {
+		go HandleError(self.publishClientKey)
+	}
 	return nil
 }
 
@@ -258,6 +280,10 @@ func VerifyCertChainSignature(peerPub ed25519.PublicKey, chain [][]byte, sig []b
 // A skipped publication returns before anything is sent, so the constructor
 // and every `SetSeed` rotation leave the key local.
 func (self *ClientKeyManager) publishClientKey() {
+	if self.registrationSync != nil {
+		self.publishRegisteredClientKey()
+		return
+	}
 	if self.skipPublication {
 		// the settings asked for the key to stay local and the constructor
 		// found no reader of it; see `SkipClientKeyPublication`

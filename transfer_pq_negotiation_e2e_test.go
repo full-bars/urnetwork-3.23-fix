@@ -3,7 +3,9 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +206,323 @@ func runProviderPqNegotiationCase(t *testing.T, mode EncryptionMode, expectSessi
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// TestRequiredConsumerAgainstOpportunisticProviderEndToEnd verifies that a
+// required-mode consumer (with processed key registration) completes a
+// post-quantum TLS 1.3 handshake against an opportunistic provider and
+// exchanges sealed bidirectional traffic over regular contracts, and that it
+// refuses to send plaintext to an encryption-off provider.
+func TestRequiredConsumerAgainstOpportunisticProviderEndToEnd(t *testing.T) {
+	t.Run("required consumer with opportunistic provider seals bidirectional traffic", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		aClientId := NewId()
+		bClientId := NewId()
+
+		aSend := make(chan []byte)
+		bSend := make(chan []byte)
+		aConditioner, bReceive := newConditioner(ctx, aSend)
+		bConditioner, aReceive := newConditioner(ctx, bSend)
+		aConditioner.update(func() { aConditioner.randomDelay = 10 * time.Millisecond })
+		bConditioner.update(func() { bConditioner.randomDelay = 10 * time.Millisecond })
+
+		provideModes := map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true}
+
+		makeSettings := func(mode EncryptionMode, requireReg bool) *ClientSettings {
+			settings := DefaultClientSettings()
+			settings.SendBufferSettings.SequenceBufferSize = 0
+			settings.SendBufferSettings.AckBufferSize = 0
+			settings.SendBufferSettings.AckTimeout = 60 * time.Second
+			settings.SendBufferSettings.IdleTimeout = 5 * time.Second
+			settings.SendBufferSettings.MinResendInterval = 10 * time.Millisecond
+			settings.ReceiveBufferSettings.SequenceBufferSize = 0
+			settings.ReceiveBufferSettings.GapTimeout = 60 * time.Second
+			settings.ReceiveBufferSettings.IdleTimeout = 60 * time.Second
+			settings.ForwardBufferSettings.SequenceBufferSize = 0
+			settings.ForwardBufferSettings.IdleTimeout = 5 * time.Second
+			settings.EncryptionSettings.Mode = mode
+			settings.EncryptionSettings.TlsTimeout = 30 * time.Second
+			settings.EncryptionSettings.EncryptionControlUseCompanion = false
+			settings.ClientKeyRegistrationRequired = requireReg
+			return settings
+		}
+
+		var a, b *Client
+		var keyRegistered atomic.Int32
+		aBaseOob := &grantingClientOob{
+			sourceId: aClientId,
+			settings: DefaultContractManagerSettings(),
+			destSecretKey: func(destinationId Id) ([]byte, bool) {
+				return b.ContractManager().GetProvideSecretKey(protocol.ProvideMode_Network)
+			},
+			destClientPublicKey: func(destinationId Id) []byte {
+				return b.ClientKeyManager().PublicKey()
+			},
+		}
+		aOob := &oobFuncAdapter{
+			sendControl: func(frames []*protocol.Frame, cb OobResultFunction) {
+				for _, frame := range frames {
+					if msg, err := FromFrame(frame); err == nil {
+						if _, ok := msg.(*protocol.ClientKey); ok {
+							keyRegistered.Add(1)
+							cb(nil, nil)
+							return
+						}
+					}
+				}
+				aBaseOob.SendControl(frames, cb)
+			},
+		}
+		bOob := &grantingClientOob{
+			sourceId: bClientId,
+			settings: DefaultContractManagerSettings(),
+			destSecretKey: func(destinationId Id) ([]byte, bool) {
+				return a.ContractManager().GetProvideSecretKey(protocol.ProvideMode_Network)
+			},
+			destClientPublicKey: func(destinationId Id) []byte {
+				return a.ClientKeyManager().PublicKey()
+			},
+		}
+
+		a = NewClient(ctx, aClientId, aOob, makeSettings(EncryptionModeRequired, true))
+		defer a.Cancel()
+		a.RouteManager().UpdateTransport(newDataGatewayTransport(), []Route{aSend})
+		a.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{aReceive})
+		blackholeControlId(ctx, a.RouteManager())
+		a.ContractManager().SetProvideModes(provideModes)
+
+		b = NewClient(ctx, bClientId, bOob, makeSettings(EncryptionModeOpportunistic, false))
+		defer b.Cancel()
+		b.RouteManager().UpdateTransport(newDataGatewayTransport(), []Route{bSend})
+		b.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{bReceive})
+		blackholeControlId(ctx, b.RouteManager())
+		b.ContractManager().SetProvideModes(provideModes)
+
+		regCtx, regCancel := context.WithTimeout(ctx, 10*time.Second)
+		defer regCancel()
+		if err := a.ClientKeyManager().WaitForRegistration(regCtx); err != nil {
+			t.Fatalf("consumer processed key registration failed: %v", err)
+		}
+		if keyRegistered.Load() < 1 {
+			t.Fatal("expected OOB processed ClientKey registration before traffic")
+		}
+
+		providerReceived := make(chan string, 16)
+		consumerReceived := make(chan string, 16)
+
+		b.AddReceiveCallback(func(source TransferPath, frames []*protocol.Frame, peer Peer) {
+			for _, frame := range frames {
+				if msg, err := FromFrame(frame); err == nil {
+					if v, ok := msg.(*protocol.SimpleMessage); ok {
+						select {
+						case providerReceived <- v.Content:
+						default:
+						}
+					}
+				}
+			}
+		})
+		a.AddReceiveCallback(func(source TransferPath, frames []*protocol.Frame, peer Peer) {
+			for _, frame := range frames {
+				if msg, err := FromFrame(frame); err == nil {
+					if v, ok := msg.(*protocol.SimpleMessage); ok {
+						select {
+						case consumerReceived <- v.Content:
+						default:
+						}
+					}
+				}
+			}
+		})
+
+		reqFrame, err := ToFrame(&protocol.SimpleMessage{Content: "pq-required-hello"}, DefaultProtocolVersion)
+		if err != nil {
+			t.Fatalf("ToFrame: %v", err)
+		}
+		ackCh := make(chan error, 1)
+		ok, err := a.SendWithTimeoutDetailed(reqFrame, DestinationId(bClientId), func(err error) {
+			select {
+			case ackCh <- err:
+			default:
+			}
+		}, 30*time.Second)
+		if err != nil || !ok {
+			t.Fatalf("consumer required send failed: ok=%v err=%v", ok, err)
+		}
+
+		select {
+		case got := <-providerReceived:
+			if got != "pq-required-hello" {
+				t.Fatalf("provider received %q, want %q", got, "pq-required-hello")
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("timed out waiting for provider to receive consumer message")
+		}
+
+		// The opportunistic provider sends replies over the regular-contract
+		// return path. Its very first send before the reverse session seals is
+		// discarded by the required-mode consumer; once the reverse handshake
+		// seals, sealed replies are delivered.
+		stopReplies := make(chan struct{})
+		defer close(stopReplies)
+		go func() {
+			for {
+				reply, err := ToFrame(&protocol.SimpleMessage{Content: "reply:pq-required-hello"}, DefaultProtocolVersion)
+				if err == nil {
+					b.Send(reply, DestinationId(aClientId), func(error) {})
+				}
+				select {
+				case <-stopReplies:
+					return
+				case <-ctx.Done():
+					return
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}()
+
+		select {
+		case got := <-consumerReceived:
+			if got != "reply:pq-required-hello" {
+				t.Fatalf("consumer received %q, want %q", got, "reply:pq-required-hello")
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("timed out waiting for consumer to receive provider reply")
+		}
+
+		select {
+		case ackErr := <-ackCh:
+			if ackErr != nil {
+				t.Fatalf("consumer send ack error: %v", ackErr)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for consumer send ack")
+		}
+
+		checkSealedPQ := func(side string, mgr *EncryptionSessionManager, peer Id) {
+			t.Helper()
+			sessions := mgr.sessionsForPeer(peer)
+			hybrid, sealed := false, false
+			for _, s := range sessions {
+				if pqeCurveOf(s.currentEpoch()) == tls.X25519MLKEM768 {
+					hybrid = true
+					if s.Cipher() != nil {
+						sealed = true
+					}
+				}
+			}
+			if !hybrid || !sealed {
+				t.Fatalf("%s session not sealed with X25519MLKEM768: sessions=%d hybrid=%v sealed=%v pqe=%+v",
+					side, len(sessions), hybrid, sealed, mgr.PQECounts())
+			}
+			pqe := mgr.PQECounts()
+			if pqe.ActivePQE < 1 || pqe.ActiveClas != 0 {
+				t.Fatalf("%s unexpected PQE counts: %+v", side, pqe)
+			}
+		}
+		checkSealedPQ("consumer", a.EncryptionSessionManager(), bClientId)
+		checkSealedPQ("provider", b.EncryptionSessionManager(), aClientId)
+	})
+
+	t.Run("required consumer refuses plaintext against encryption-off provider", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		aClientId := NewId()
+		bClientId := NewId()
+
+		aSend := make(chan []byte)
+		bSend := make(chan []byte)
+		_, bReceive := newConditioner(ctx, aSend)
+		_, aReceive := newConditioner(ctx, bSend)
+
+		provideModes := map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true}
+
+		makeSettings := func(mode EncryptionMode) *ClientSettings {
+			settings := DefaultClientSettings()
+			settings.SendBufferSettings.SequenceBufferSize = 0
+			settings.SendBufferSettings.AckBufferSize = 0
+			settings.SendBufferSettings.AckTimeout = 10 * time.Second
+			settings.SendBufferSettings.IdleTimeout = 5 * time.Second
+			settings.SendBufferSettings.MinResendInterval = 20 * time.Millisecond
+			settings.ReceiveBufferSettings.SequenceBufferSize = 0
+			settings.ReceiveBufferSettings.GapTimeout = 10 * time.Second
+			settings.ReceiveBufferSettings.IdleTimeout = 10 * time.Second
+			settings.ForwardBufferSettings.SequenceBufferSize = 0
+			settings.ForwardBufferSettings.IdleTimeout = 5 * time.Second
+			settings.EncryptionSettings.Mode = mode
+			settings.EncryptionSettings.TlsTimeout = 300 * time.Millisecond
+			settings.EncryptionSettings.EncryptionControlUseCompanion = false
+			return settings
+		}
+
+		var a, b *Client
+		aOob := &grantingClientOob{
+			sourceId: aClientId,
+			settings: DefaultContractManagerSettings(),
+			destSecretKey: func(destinationId Id) ([]byte, bool) {
+				return b.ContractManager().GetProvideSecretKey(protocol.ProvideMode_Network)
+			},
+			destClientPublicKey: func(destinationId Id) []byte {
+				return b.ClientKeyManager().PublicKey()
+			},
+		}
+		bOob := &grantingClientOob{
+			sourceId: bClientId,
+			settings: DefaultContractManagerSettings(),
+			destSecretKey: func(destinationId Id) ([]byte, bool) {
+				return a.ContractManager().GetProvideSecretKey(protocol.ProvideMode_Network)
+			},
+			destClientPublicKey: func(destinationId Id) []byte {
+				return a.ClientKeyManager().PublicKey()
+			},
+		}
+
+		a = NewClient(ctx, aClientId, aOob, makeSettings(EncryptionModeRequired))
+		defer a.Cancel()
+		a.RouteManager().UpdateTransport(newDataGatewayTransport(), []Route{aSend})
+		a.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{aReceive})
+		blackholeControlId(ctx, a.RouteManager())
+		a.ContractManager().SetProvideModes(provideModes)
+
+		b = NewClient(ctx, bClientId, bOob, makeSettings(EncryptionModeOff))
+		defer b.Cancel()
+		b.RouteManager().UpdateTransport(newDataGatewayTransport(), []Route{bSend})
+		b.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{bReceive})
+		blackholeControlId(ctx, b.RouteManager())
+		b.ContractManager().SetProvideModes(provideModes)
+
+		var plaintextLeaked atomic.Int32
+		b.AddReceiveCallback(func(source TransferPath, frames []*protocol.Frame, peer Peer) {
+			for _, frame := range frames {
+				if msg, err := FromFrame(frame); err == nil {
+					if _, ok := msg.(*protocol.SimpleMessage); ok {
+						plaintextLeaked.Add(1)
+					}
+				}
+			}
+		})
+
+		frame, err := ToFrame(&protocol.SimpleMessage{Content: "must-not-leak"}, DefaultProtocolVersion)
+		if err != nil {
+			t.Fatalf("ToFrame: %v", err)
+		}
+		ok, err := a.SendWithTimeoutDetailed(frame, DestinationId(bClientId), func(error) {}, 400*time.Millisecond)
+		if ok || !errors.Is(err, ErrEncryptionRequiredNotEstablished) {
+			t.Fatalf("SendWithTimeoutDetailed = (%v, %v), want (false, ErrEncryptionRequiredNotEstablished)", ok, err)
+		}
+		if plaintextLeaked.Load() != 0 {
+			t.Fatalf("plaintext leaked to encryption-off provider: %d messages", plaintextLeaked.Load())
+		}
+	})
+}
+
+type oobFuncAdapter struct {
+	sendControl func(frames []*protocol.Frame, cb OobResultFunction)
+}
+
+func (o *oobFuncAdapter) SendControl(frames []*protocol.Frame, cb OobResultFunction) {
+	o.sendControl(frames, cb)
 }

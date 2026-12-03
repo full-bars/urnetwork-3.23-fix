@@ -464,6 +464,10 @@ type ClientSettings struct {
 	// publishes anyway. The zero value publishes.
 	SkipClientKeyPublication bool
 
+	// ClientKeyRegistrationRequired publishes the key through processed OOB
+	// control and allows the caller to wait until the platform holds it.
+	ClientKeyRegistrationRequired bool
+
 	ProtocolVersion int
 
 	DefaultTransferOpts TransferOptions
