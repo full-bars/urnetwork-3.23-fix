@@ -78,6 +78,15 @@ func TestLifetimeCollectorRestartDoesNotRecount(t *testing.T) {
 	connect.RegisterProxy(77001, key, key)
 	bw := connect.RegisterProxyBandwidth(77001)
 	defer connect.UnregisterProxy(77001)
+	// The assertions below pass even when RestoreMetricsCounters rejected the
+	// fixture: with no inherited bytes there is nothing to recount, and the
+	// later increments still count. Pin the restored record first.
+	if got := bw.BillableRx.Load() + bw.BillableTx.Load(); got != 1000 {
+		t.Fatalf("restored billable bytes = %d, want 1000", got)
+	}
+	if got := bw.TotalRx.Load() + bw.TotalTx.Load(); got != 3000 {
+		t.Fatalf("restored moved bytes = %d, want 3000", got)
+	}
 
 	_, stop := startCollectorForTest(t, loadLifetimeMetrics(lp), nil)
 	stop()
