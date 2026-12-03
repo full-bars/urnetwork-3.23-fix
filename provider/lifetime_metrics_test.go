@@ -532,7 +532,13 @@ func TestLifetimeDirectorySyncRetryDoesNotDuplicatePeerMerge(t *testing.T) {
 	}
 }
 
-func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
+// A reset whose directory sync failed reports an error, but its zeroed totals
+// are already visible on disk. The next reset request asks for the traffic the
+// caller can see to be cleared, so answering it with the earlier reset's
+// durability acknowledgement would report success and leave everything that
+// accrued since, including another process's writes, in place. Every request
+// resets.
+func TestLifetimeResetRequestIsNeverAnAcknowledgement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "metrics.json")
 	a := loadLifetimeMetrics(path)
 	a.Add(0, 0, 0, 0, 0, 0, 10)
@@ -544,19 +550,21 @@ func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
 		t.Fatal("expected sync error")
 	}
 	lifetimeMetricsSyncDir = original
+
+	// A peer process keeps writing the shared store between the failed reset
+	// and the retry.
 	peer := loadLifetimeMetrics(path)
 	peer.Add(0, 0, 0, 0, 0, 0, 7)
 	peer.Flush()
-	syncs := 0
-	lifetimeMetricsSyncDir = func(dir string) error { syncs++; return original(dir) }
+
 	if err := a.ResetTraffic(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("reset retry: %v", err)
 	}
-	if syncs != 1 {
-		t.Fatalf("reset retry performed %d directory syncs, want one", syncs)
+	if got, moved := loadLifetimeMetrics(path).TrafficTotals(); got != 0 || moved != 0 {
+		t.Fatalf("traffic after the retry = %d/%d, want 0/0: the retry was answered as an acknowledgement", got, moved)
 	}
-	if got, _ := loadLifetimeMetrics(path).TrafficTotals(); got != 7 {
-		t.Fatalf("peer bytes after retry = %d, want 7", got)
+	if _, _, epoch := a.trafficLogState(); epoch != 2 {
+		t.Fatalf("traffic epoch = %d, want 2: the retry did not perform a reset", epoch)
 	}
 }
 
