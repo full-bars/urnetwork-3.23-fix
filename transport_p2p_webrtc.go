@@ -490,6 +490,13 @@ type WebRtcSettings struct {
 	// IceServerSampleCount is how many pool servers to offer per session. 0 or a
 	// value past the pool size offers the whole pool.
 	IceServerSampleCount int
+	// UseLoopbackOnlyIceInterfaces gathers host candidates only from loopback
+	// interfaces. Hermetic same-process tests enable this so a local connect
+	// does not sweep the host's full local×remote candidate cross-product: a
+	// multihomed host (docker bridges, tailscale, VM interfaces) otherwise
+	// offers unroutable pairs and pushes a loopback-capable connect past the
+	// test deadline at ICE check pacing. Production callers leave it false.
+	UseLoopbackOnlyIceInterfaces bool
 	// Nil in production; tests inject a seeded source so the per-session subset
 	// is deterministic (see selectIceServerUrls).
 	iceServerRandForTest *mathrand.Rand
@@ -630,10 +637,18 @@ func (self *WebRtcManager) ReceiveSignal(source TransferPath, frame *protocol.Fr
 				}
 			}
 		}()
+		var senderGenerationId Id
+		senderGenerationSet := false
+		if 0 < len(v.SenderGenerationId) {
+			if id, err := IdFromBytes(v.SenderGenerationId); err == nil {
+				senderGenerationId = id
+				senderGenerationSet = true
+			}
+		}
 		if conn != nil {
 			for _, signal := range v.Signals {
 				self.log.V(2).Infof("[signal]%s\n", signal.SignalType)
-				err := conn.ReceiveSignalFromPeer(signal)
+				err := conn.ReceiveSignalFromPeer(signal, senderGenerationId, senderGenerationSet)
 				if err != nil {
 					return err
 				}
@@ -733,6 +748,16 @@ type peerConn struct {
 	offer     *protocol.ExchangeSignal
 	answer    *protocol.ExchangeSignal
 
+	// generation identifies this peer connection in every outgoing signal
+	// batch. A peer compares it with the generation it last saw from the
+	// remote side, so a delayed initial WaitingForSdpOffer from the peer
+	// generation we already negotiated with is not mistaken for a restart.
+	generation Id
+	// remoteSignalGeneration is the sender generation of the remote side's
+	// last signal batch, when it sent one.
+	remoteSignalGeneration    Id
+	remoteSignalGenerationSet bool
+
 	readDeadline  time.Time
 	writeDeadline time.Time
 
@@ -764,6 +789,7 @@ func newPeerConn(ctx context.Context, key peerConnKey, sourceId Id, active bool,
 		key:          key,
 		sourceId:     sourceId,
 		active:       active,
+		generation:   NewId(),
 		signalSender: signalSender,
 		settings:     settings,
 		// api:                api,
@@ -844,7 +870,11 @@ func (self *peerConn) Run() {
 		}
 		self.setOfferSignal(signal)
 		self.sendSignal(signal)
-	} else {
+	} else if self.offerSignal() == nil {
+		// Announce only when no offer has arrived yet. The signal receiver can
+		// process the peer's offer before this goroutine is scheduled; asking
+		// for an offer after we already answered is a stale duplicate that the
+		// active side would see after it recorded the answer.
 		signal := &protocol.ExchangeSignal{
 			SignalType: protocol.SignalType_WaitingForSdpOffer,
 		}
@@ -856,7 +886,31 @@ func (self *peerConn) Run() {
 	}
 }
 
-func (self *peerConn) ReceiveSignalFromPeer(signal *protocol.ExchangeSignal) error {
+// noteRemoteSignalGeneration records the sender generation of the remote
+// side's batch and reports whether it is the generation this connection has
+// already been negotiating with. The comparison happens before the new value
+// is stored, so a restarted peer (a new generation) is not mistaken for a
+// duplicate of the old one.
+func (self *peerConn) noteRemoteSignalGeneration(senderGenerationId Id, senderGenerationSet bool) (sameGeneration bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+
+	sameGeneration = senderGenerationSet &&
+		self.remoteSignalGenerationSet &&
+		senderGenerationId == self.remoteSignalGeneration
+	if senderGenerationSet {
+		self.remoteSignalGeneration = senderGenerationId
+		self.remoteSignalGenerationSet = true
+	}
+	return
+}
+
+func (self *peerConn) ReceiveSignalFromPeer(
+	signal *protocol.ExchangeSignal,
+	senderGenerationId Id,
+	senderGenerationSet bool,
+) error {
+	sameGeneration := self.noteRemoteSignalGeneration(senderGenerationId, senderGenerationSet)
 	switch signal.SignalType {
 	case protocol.SignalType_SdpOffer:
 		if !self.active && self.setOfferSignal(signal) {
@@ -919,6 +973,13 @@ func (self *peerConn) ReceiveSignalFromPeer(signal *protocol.ExchangeSignal) err
 				if signal := self.offerSignal(); signal != nil {
 					self.sendSignal(signal)
 				}
+			} else if sameGeneration {
+				// The passive Run goroutine can be scheduled after its signal
+				// receiver has already processed our offer and sent an answer.
+				// That delayed initial WaitingForSdpOffer belongs to the same
+				// peer generation we already negotiated with, so it is a stale
+				// duplicate, not a restart. Canceling here tore down a working
+				// connection whenever the two goroutines interleaved.
 			} else {
 				// already negotiated an answer with a peer
 				// cancel this connection so a new one can start in the expected state
@@ -1035,6 +1096,10 @@ func (self *peerConn) sendSignal(signal *protocol.ExchangeSignal) {
 	signals := &protocol.ExchangeSignals{
 		StreamId: self.key.StreamId.Bytes(),
 		Signals:  []*protocol.ExchangeSignal{signal},
+		// Older peers omit and ignore this field; it only discriminates a
+		// delayed initial WaitingForSdpOffer from a restarted peer
+		// (see ReceiveSignalFromPeer).
+		SenderGenerationId: self.generation.Bytes(),
 	}
 	self.signalSender.SendSignal(
 		DestinationId(self.key.PeerId).AddSource(self.sourceId),

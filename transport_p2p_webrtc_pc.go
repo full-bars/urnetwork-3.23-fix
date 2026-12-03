@@ -98,6 +98,17 @@ func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebR
 		})
 	}
 
+	// Hermetic same-host mode (tests): gather only loopback candidates, so a
+	// local connect costs a couple of pairs independent of the host's
+	// interface population (see WebRtcSettings.UseLoopbackOnlyIceInterfaces).
+	if settings.UseLoopbackOnlyIceInterfaces {
+		s.SetIncludeLoopbackCandidate(true)
+		s.SetInterfaceFilter(func(interfaceName string) bool {
+			ifc, err := net.InterfaceByName(interfaceName)
+			return err == nil && ifc.Flags&net.FlagLoopback != 0
+		})
+	}
+
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(s))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{

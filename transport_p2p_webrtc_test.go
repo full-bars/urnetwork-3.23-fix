@@ -128,6 +128,157 @@ func TestWebRtc(t *testing.T) {
 	}
 }
 
+// TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection pins the
+// signaling race that made the local transport smoke test flaky. The passive
+// peer's Run goroutine can be scheduled after its signal receiver has already
+// processed our offer and sent an answer, so its initial WaitingForSdpOffer
+// reaches us with an answer already recorded. That duplicate carries the
+// generation we negotiated with, so it must not cancel a working connection.
+// A peer that restarted (a new generation), or an older peer that sends no
+// generation, still cancels so a fresh negotiation can start.
+func TestPeerConnStaleWaitingForSdpOfferKeepsNegotiatedConnection(t *testing.T) {
+	newNegotiatedConn := func() (*peerConn, context.Context) {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		return &peerConn{
+			ctx:    ctx,
+			cancel: cancel,
+			log:    NewNoopLogger(),
+			active: true,
+			answer: &protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpAnswer},
+		}, ctx
+	}
+	// An SdpOffer is ignored by an active peer, but it stamps the remote
+	// generation, exactly as the peer's answer did in the real interleaving.
+	stampGeneration := func(t *testing.T, conn *peerConn, generation Id, set bool) {
+		err := conn.ReceiveSignalFromPeer(
+			&protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpOffer},
+			generation,
+			set,
+		)
+		AssertEqual(t, err, nil)
+	}
+	waitingForOffer := func(t *testing.T, conn *peerConn, generation Id, set bool) {
+		err := conn.ReceiveSignalFromPeer(
+			&protocol.ExchangeSignal{SignalType: protocol.SignalType_WaitingForSdpOffer},
+			generation,
+			set,
+		)
+		AssertEqual(t, err, nil)
+	}
+	assertCanceled := func(t *testing.T, ctx context.Context, want bool, message string) {
+		select {
+		case <-ctx.Done():
+			if !want {
+				t.Fatal(message)
+			}
+		default:
+			if want {
+				t.Fatal(message)
+			}
+		}
+	}
+
+	t.Run("same generation is a stale duplicate", func(t *testing.T) {
+		conn, ctx := newNegotiatedConn()
+		negotiated := NewId()
+		stampGeneration(t, conn, negotiated, true)
+		waitingForOffer(t, conn, negotiated, true)
+		assertCanceled(t, ctx, false,
+			"a delayed WaitingForSdpOffer from the negotiated generation canceled the connection")
+	})
+
+	t.Run("restarted peer cancels for a fresh negotiation", func(t *testing.T) {
+		conn, ctx := newNegotiatedConn()
+		stampGeneration(t, conn, NewId(), true)
+		waitingForOffer(t, conn, NewId(), true)
+		assertCanceled(t, ctx, true,
+			"a WaitingForSdpOffer from a restarted peer did not cancel")
+	})
+
+	t.Run("peer without a generation keeps the legacy cancel", func(t *testing.T) {
+		conn, ctx := newNegotiatedConn()
+		waitingForOffer(t, conn, Id{}, false)
+		assertCanceled(t, ctx, true,
+			"a WaitingForSdpOffer from an older peer without a generation did not cancel")
+	})
+
+	t.Run("waiting while the offer is outstanding resends the offer", func(t *testing.T) {
+		sender := &captureSignalSender{}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		offer := &protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpOffer, Sdp: []byte("cached-offer")}
+		conn := &peerConn{
+			ctx:          ctx,
+			cancel:       cancel,
+			log:          NewNoopLogger(),
+			active:       true,
+			generation:   NewId(),
+			signalSender: sender,
+			offer:        offer,
+		}
+		waitingForOffer(t, conn, NewId(), true)
+		AssertEqual(t, len(sender.frames), 1)
+		message, err := FromFrame(sender.frames[0])
+		AssertEqual(t, err, nil)
+		signals := message.(*protocol.ExchangeSignals)
+		AssertEqual(t, len(signals.Signals), 1)
+		AssertEqual(t, signals.Signals[0].SignalType, protocol.SignalType_SdpOffer)
+		if !bytes.Equal(signals.Signals[0].Sdp, offer.Sdp) {
+			t.Fatal("the resent signal is not the cached offer")
+		}
+		assertCanceled(t, ctx, false, "an outstanding offer was canceled instead of re-sent")
+	})
+}
+
+// TestPeerConnRemoteSignalGenerationTracksRestarts pins the ordering inside
+// noteRemoteSignalGeneration: the incoming generation is compared before it is
+// stored, so the first signal of a restarted peer is a new generation, and its
+// later duplicates are recognized.
+func TestPeerConnRemoteSignalGenerationTracksRestarts(t *testing.T) {
+	conn := &peerConn{log: NewNoopLogger()}
+	firstGeneration := NewId()
+	secondGeneration := NewId()
+
+	AssertEqual(t, conn.noteRemoteSignalGeneration(firstGeneration, true), false)
+	AssertEqual(t, conn.noteRemoteSignalGeneration(firstGeneration, true), true)
+	AssertEqual(t, conn.noteRemoteSignalGeneration(secondGeneration, true), false)
+	AssertEqual(t, conn.noteRemoteSignalGeneration(secondGeneration, true), true)
+	AssertEqual(t, conn.noteRemoteSignalGeneration(Id{}, false), false)
+}
+
+// TestPeerConnSignalsCarrySenderGeneration pins the wire field the restart
+// detection depends on. Older peers omit and ignore it.
+func TestPeerConnSignalsCarrySenderGeneration(t *testing.T) {
+	sender := &captureSignalSender{}
+	conn := &peerConn{
+		key:          peerConnKey{PeerId: NewId(), StreamId: NewId()},
+		sourceId:     NewId(),
+		generation:   NewId(),
+		signalSender: sender,
+		log:          NewNoopLogger(),
+	}
+	conn.sendSignal(&protocol.ExchangeSignal{SignalType: protocol.SignalType_WaitingForSdpOffer})
+
+	AssertEqual(t, len(sender.frames), 1)
+	message, err := FromFrame(sender.frames[0])
+	AssertEqual(t, err, nil)
+	signals := message.(*protocol.ExchangeSignals)
+	senderGenerationId, err := IdFromBytes(signals.SenderGenerationId)
+	AssertEqual(t, err, nil)
+	AssertEqual(t, senderGenerationId, conn.generation)
+}
+
+type captureSignalSender struct {
+	paths  []TransferPath
+	frames []*protocol.Frame
+}
+
+func (self *captureSignalSender) SendSignal(path TransferPath, frame *protocol.Frame) {
+	self.paths = append(self.paths, path)
+	self.frames = append(self.frames, frame)
+}
+
 // TestWebRtcMessageRoundTrip verifies the P2P transport's native message
 // framing: the detached data channel is message-oriented (one Write becomes one
 // SCTP message the peer reads back whole), so consecutive TransferFrames of
