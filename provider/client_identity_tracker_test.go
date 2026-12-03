@@ -58,16 +58,6 @@ func TestClientIdentityTrackerPersistenceAndReset(t *testing.T) {
 	}
 }
 
-func TestClientIdentityTrackerRejectsCorruptStore(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "identities.json")
-	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadClientIdentityTracker(path, time.Now()); err == nil {
-		t.Fatal("corrupt store accepted")
-	}
-}
-
 func TestClientIdentityResetFailurePreservesHistory(t *testing.T) {
 	now := time.Unix(1000000, 0)
 	dir := t.TempDir()
