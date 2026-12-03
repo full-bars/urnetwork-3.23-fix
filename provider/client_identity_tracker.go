@@ -599,7 +599,7 @@ func (t *clientIdentityTracker) collectDirty() map[[32]byte]identityDirtySnapsho
 	return deltas
 }
 
-func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]identityDirtySnapshot, committed map[[32]byte]int64) {
+func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]identityDirtySnapshot, committed map[[32]byte]int64, durable bool) {
 	if len(deltas) == 0 {
 		return
 	}
@@ -625,9 +625,11 @@ func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]identityDi
 		shard.mu.Lock()
 		for _, item := range items {
 			if cur, ok := shard.dirty[item.key]; ok && cur == item.at && shard.dirtyRevision[item.key] == item.revision {
-				delete(shard.dirty, item.key)
-				delete(shard.corrected, item.key)
-				delete(shard.dirtyRevision, item.key)
+				if durable {
+					delete(shard.dirty, item.key)
+					delete(shard.corrected, item.key)
+					delete(shard.dirtyRevision, item.key)
+				}
 			} else if at, wrote := committed[item.key]; wrote {
 				if _, corrected := shard.corrected[item.key]; corrected {
 					shard.corrected[item.key] = at
@@ -956,7 +958,7 @@ func (t *clientIdentityTracker) syncIdentityLocked(now time.Time, flush bool) (b
 	if flush {
 		t.lastFlush = now
 	}
-	t.clearFlushedDirty(deltas, committed)
+	t.clearFlushedDirty(deltas, committed, writeErr == nil)
 
 	if peerChanged {
 		t.reconcileShardsLocked(disk, resetAdvanced)

@@ -210,11 +210,17 @@ func TestClientIdentityDirectorySyncFailureIsRetriedOnFlush(t *testing.T) {
 		t.Fatalf("directory sync calls after the failed flush = %d, want 1", syncCalls)
 	}
 
+	if len(tr.collectDirty()) != 1 {
+		t.Fatal("failed sync cleared dirty entries")
+	}
 	failSync = false
 	// No new observation: the entries are already renamed into place, so the
 	// durability step is the only work left.
 	if _, err := tr.MaybeFlush(t0.Add(2 * time.Hour)); err != nil {
 		t.Fatalf("retry flush: %v", err)
+	}
+	if len(tr.collectDirty()) != 0 {
+		t.Fatal("durable retry retained dirty entries")
 	}
 	if syncCalls != 2 {
 		t.Fatalf("directory sync calls after the retry flush = %d, want the failed sync and its retry", syncCalls)
