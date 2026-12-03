@@ -142,7 +142,16 @@ func TestRemoveDeadURLProxyLeavesProxyStateAfterReload(t *testing.T) {
 	// the test or registers health after the reset.
 	t.Cleanup(func() {
 		cancelParent()
-		reloader.wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			reloader.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("proxy workers did not stop during cleanup")
+		}
 	})
 
 	cancelMapMu.Lock()

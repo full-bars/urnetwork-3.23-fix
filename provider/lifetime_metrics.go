@@ -132,11 +132,13 @@ func readLifetimeMetricsFile(path string) (persisted persistedLifetimeMetrics, h
 
 // lifetimeRecordPrecedes reports whether the persisted record is dated at or
 // before at, the saved_at of this process's last committed state. A record
-// carrying the traffic fields that predates our own write is explicit state
-// (a legacy or restored file) and keeps the contract that a present value,
-// even zero, is authoritative. A record dated after it was written by a live
-// process with an older view, which is the stale handoff flush the committed
-// floor exists to reject. A record with no parseable saved_at has unknown
+// carrying the traffic fields that predates our own write is explicit state (a
+// legacy or restored file, or an edited copy that keeps our date) and keeps the
+// contract that a present value, even zero, is authoritative. A record dated
+// after it was written by a live process with an older view, which is the stale
+// handoff flush the committed floor exists to reject. Older builds keep whole
+// seconds, so such a date inside the second of a finer one cannot be ordered and
+// counts as that writer. A record with no parseable saved_at has unknown
 // provenance, so it is not trusted to roll anything back.
 func lifetimeRecordPrecedes(p persistedLifetimeMetrics, at time.Time) bool {
 	if at.IsZero() {
@@ -146,7 +148,13 @@ func lifetimeRecordPrecedes(p persistedLifetimeMetrics, at time.Time) bool {
 	if err != nil || savedAt.IsZero() {
 		return false
 	}
-	return !savedAt.After(at)
+	if savedAt.Equal(at) {
+		return true
+	}
+	if savedAt.Nanosecond() == 0 && savedAt.Equal(at.Truncate(time.Second)) {
+		return false
+	}
+	return savedAt.Before(at)
 }
 
 // lifetimeTimeMatches compares a persisted RFC3339 field with an in-memory
@@ -550,7 +558,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 		BillableBytes: merged[6],
 		MovedBytes:    &movedBytes,
 		TrafficEpoch:  &trafficEpoch,
-		SavedAt:       savedAt.Format(time.RFC3339),
+		SavedAt:       savedAt.Format(time.RFC3339Nano),
 		Since:         sinceValue,
 		SinceApprox:   sinceApprox,
 		TrafficSince:  trafficSinceValue,

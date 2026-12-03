@@ -226,3 +226,58 @@ func TestLifetimePostAcceptNewerReset(t *testing.T) {
 		t.Fatalf("new reset was not adopted: moved=%d epoch=%d since=%v", lm.MovedBytes, lm.trafficEpoch, lm.TrafficSince)
 	}
 }
+
+// A writer that lands later in the same second as this process's commit must
+// not read as a restore, whether it keeps whole seconds (an older build) or
+// finer ones.
+func TestLifetimePostSameSecondStaleWriteIsNotARestore(t *testing.T) {
+	dates := map[string]func(time.Time) string{
+		"whole seconds": func(at time.Time) string { return at.UTC().Format(time.RFC3339) },
+		"finer seconds": func(at time.Time) string { return at.Add(time.Nanosecond).UTC().Format(time.RFC3339Nano) },
+	}
+	for name, date := range dates {
+		for _, path := range []string{"flush", "sync"} {
+			t.Run(name+" "+path, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), "lifetime.json")
+				lm := loadLifetimeMetrics(file)
+				if err := lm.ResetTraffic(); err != nil {
+					t.Fatal(err)
+				}
+				if err := lm.ResetTraffic(); err != nil {
+					t.Fatal(err)
+				}
+				lm.AddMoved(5000)
+				lm.Flush()
+				// a fixed fraction keeps the case independent of the clock
+				lm.mu.Lock()
+				lm.lastSavedAt = lm.lastSavedAt.Truncate(time.Second).Add(500 * time.Millisecond)
+				at := lm.lastSavedAt
+				lm.mu.Unlock()
+
+				moved, epoch := uint64(4000), uint64(1)
+				blob, err := json.Marshal(persistedLifetimeMetrics{
+					MovedBytes:   &moved,
+					TrafficEpoch: &epoch,
+					SavedAt:      date(at),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, blob, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if path == "sync" {
+					lm.syncTrafficEpoch()
+				} else {
+					lm.AddMoved(1)
+				}
+				lm.Flush()
+
+				got := loadLifetimeMetrics(file)
+				if got.MovedBytes < 5000 || got.trafficEpoch != 2 {
+					t.Fatalf("got moved=%d epoch=%d, want at least 5000 at epoch 2", got.MovedBytes, got.trafficEpoch)
+				}
+			})
+		}
+	}
+}
