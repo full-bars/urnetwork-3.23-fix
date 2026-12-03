@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -880,5 +881,44 @@ func TestClientIdentityClockStepAfterResetAndPeerReconciliation(t *testing.T) {
 	b.Observe(connect.Id{2}, t0)
 	if got := b.Snapshot(t0); got.Lifetime != 1 {
 		t.Fatalf("peer clock step: %+v", got)
+	}
+}
+
+func TestClientIdentityPeerReconciliationKeepsNewEpochObservation(t *testing.T) {
+	now := time.Unix(2000000, 0).UTC()
+	tr, err := loadClientIdentityTracker("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := connect.Id{1}
+	var buf [32 + len(id)]byte
+	copy(buf[:32], tr.salt[:])
+	copy(buf[32:], id[:])
+	digest := sha256.Sum256(buf[:])
+	for digest[0] == 0 {
+		id[1]++
+		copy(buf[32:], id[:])
+		digest = sha256.Sum256(buf[:])
+	}
+	disk := parsedClientIdentityData{since: now.Add(time.Second), resetVersion: 1, clients: make(map[[32]byte]int64)}
+	tr.shards[0].keysMu.Lock()
+	done := make(chan struct{})
+	go func() { tr.reconcileShardsLocked(disk, true); close(done) }()
+	deadline := time.After(5 * time.Second)
+	for tr.epoch.Load() == 0 {
+		select {
+		case <-deadline:
+			tr.shards[0].keysMu.Unlock()
+			<-done
+			t.Fatal("epoch was not published")
+		default:
+			runtime.Gosched()
+		}
+	}
+	tr.Observe(id, now.Add(2*time.Second))
+	tr.shards[0].keysMu.Unlock()
+	<-done
+	if got := tr.Snapshot(now.Add(2 * time.Second)); got.Lifetime != 1 {
+		t.Fatalf("new epoch observation lost: %+v", got)
 	}
 }
