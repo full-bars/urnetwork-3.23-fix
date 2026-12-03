@@ -564,7 +564,7 @@ jobs:
           with urllib.request.urlopen(req, timeout=30) as resp:
               rel = json.load(resp)
           # Append to the existing body so the release notes stay.
-          body_new = (rel.get("body") or "") + "\n\n## ClamAV Scan (blocks the release)\n\n" + report
+          body_new = (rel.get("body") or "") + "\n\n## ClamAV Scan\n\n" + report
           req2 = urllib.request.Request(f"{api}/releases/{rel['id']}", data=json.dumps({"body": body_new}).encode(), headers=headers, method="PATCH")
           with urllib.request.urlopen(req2, timeout=30) as resp2:
               print("ClamAV verdict appended to the release body (HTTP", resp2.status, ")")
