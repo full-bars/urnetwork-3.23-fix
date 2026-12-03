@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,5 +42,59 @@ func TestUniqueClientSnapshotAndGuardedReset(t *testing.T) {
 	}
 	if got := uniqueClientSnapshot(time.Now()); got.Lifetime != 0 {
 		t.Fatalf("reset did not clear count: %+v", got)
+	}
+}
+
+func TestClientIdentityServiceRespectsIntervalAndFlushesOnShutdown(t *testing.T) {
+	t0 := time.Unix(2000000, 0).UTC()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	tracker, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	oldDone := clientIdentityService.done
+	clientIdentityService.Unlock()
+	t.Cleanup(func() {
+		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldDone
+		clientIdentityService.Unlock()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ticks := make(chan time.Time)
+	done := startClientIdentityServiceWithTracker(ctx, tracker, ticks)
+
+	tracker.Observe(connect.Id{9}, t0.Add(10*time.Second))
+	// Two short ticks inside the 5-minute flush window must not write disk.
+	ticks <- t0.Add(10 * time.Second)
+	ticks <- t0.Add(time.Minute)
+	// Synchronize by sending one more tick before checking disk.
+	ticks <- t0.Add(2 * time.Minute)
+
+	reloaded, err := loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(t0.Add(3 * time.Minute)).Lifetime; got != 0 {
+		t.Fatalf("disk lifetime during interval = %d, want 0", got)
+	}
+
+	// Shutdown must force an immediate flush even before the interval elapses.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client identity service did not stop on cancel")
+	}
+	reloaded, err = loadClientIdentityTracker(path, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(t0.Add(3 * time.Minute)).Lifetime; got != 1 {
+		t.Fatalf("disk lifetime after shutdown = %d, want 1", got)
 	}
 }

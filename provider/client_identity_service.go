@@ -13,6 +13,7 @@ import (
 var clientIdentityService struct {
 	sync.RWMutex
 	tracker *clientIdentityTracker
+	done    chan struct{}
 }
 
 // startClientIdentityService starts before the provider accepts traffic.
@@ -27,17 +28,31 @@ func startClientIdentityService(ctx context.Context) {
 		tlog("[clients] unique client tracking unavailable: %v\n", err)
 		return
 	}
+	startClientIdentityServiceWithTracker(ctx, tracker, nil)
+}
+
+func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientIdentityTracker, ticks <-chan time.Time) chan struct{} {
+	done := make(chan struct{})
 	clientIdentityService.Lock()
 	clientIdentityService.tracker = tracker
+	clientIdentityService.done = done
 	clientIdentityService.Unlock()
 	connect.SetNATClientObserver(tracker.Observe)
 	go func() {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
+		defer close(done)
+		var ticker *time.Ticker
+		if ticks == nil {
+			ticker = time.NewTicker(clientIdentitySyncInterval)
+			defer ticker.Stop()
+			ticks = ticker.C
+		}
 		for {
 			select {
-			case <-ticker.C:
-				flushClientIdentities()
+			case now := <-ticks:
+				if now.IsZero() {
+					now = time.Now()
+				}
+				maybeFlushClientIdentities(now)
 			case <-ctx.Done():
 				connect.SetNATClientObserver(nil)
 				flushClientIdentities()
@@ -45,6 +60,30 @@ func startClientIdentityService(ctx context.Context) {
 			}
 		}
 	}()
+	return done
+}
+
+func waitForClientIdentityService(timeout time.Duration) bool {
+	clientIdentityService.RLock()
+	done := clientIdentityService.done
+	clientIdentityService.RUnlock()
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func maybeFlushClientIdentities(now time.Time) {
+	if t := currentClientIdentityTracker(); t != nil {
+		if _, err := t.MaybeFlush(now); err != nil {
+			tlog("[clients] failed to save unique client history: %v\n", err)
+		}
+	}
 }
 
 func currentClientIdentityTracker() *clientIdentityTracker {
