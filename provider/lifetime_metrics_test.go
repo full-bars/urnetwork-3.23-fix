@@ -298,3 +298,58 @@ func TestLifetimeResetWaitsForInFlightTrafficSample(t *testing.T) {
 		t.Fatalf("pre-reset sample survived: %d/%d", bill, moved)
 	}
 }
+
+func TestLifetimeMetrics_CorruptOrMissingFileKeepsMemoryTotals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lose func(t *testing.T, p string)
+	}{
+		{
+			name: "corrupt",
+			lose: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte("garbage"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "deleted",
+			lose: func(t *testing.T, p string) {
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "lifetime.json")
+			lm := loadLifetimeMetrics(p)
+			lm.Add(5, 0, 0, 0, 0, 0, 1000)
+			lm.AddMoved(2000)
+			lm.Flush()
+			// Bump trafficEpoch so we verify it survives repair too.
+			if err := lm.ResetTraffic(); err != nil {
+				t.Fatal(err)
+			}
+			lm.Add(0, 0, 0, 0, 0, 0, 1000)
+			lm.AddMoved(3000)
+			lm.Flush()
+
+			tc.lose(t, p)
+
+			lm.Add(1, 0, 0, 0, 0, 0, 1)
+			lm.AddMoved(2)
+			lm.Flush()
+
+			reloaded := loadLifetimeMetrics(p)
+			pqe, _, _, _, _, _, billed := reloaded.Snapshot()
+			gotBill, gotMoved := reloaded.TrafficTotals()
+			if pqe != 6 || billed != 1001 || gotBill != 1001 || gotMoved != 3002 {
+				t.Fatalf("after %s repair: pqe=%d billed=%d/%d moved=%d, want 6/1001/3002", tc.name, pqe, billed, gotBill, gotMoved)
+			}
+			if reloaded.trafficEpoch != 1 {
+				t.Fatalf("after %s repair: trafficEpoch=%d, want 1", tc.name, reloaded.trafficEpoch)
+			}
+		})
+	}
+}

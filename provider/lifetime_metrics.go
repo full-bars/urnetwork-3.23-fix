@@ -296,8 +296,13 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 	}
 	local := lm.totalsLocked()
 	merged := disk.totals()
+	diskEpoch := disk.TrafficEpoch
+	if !exists {
+		merged = lm.committed
+		diskEpoch = lm.trafficEpoch
+	}
 	for i := range merged {
-		if i >= 6 && (reset || disk.TrafficEpoch != lm.trafficEpoch) {
+		if i >= 6 && (reset || diskEpoch != lm.trafficEpoch) {
 			continue
 		}
 		if local[i] >= lm.committed[i] {
@@ -306,7 +311,7 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 	}
 	if reset {
 		merged[6], merged[7] = 0, 0
-		disk.TrafficEpoch++
+		diskEpoch++
 	}
 	// Preserve the existing recorded start date when another process created
 	// the file, while keeping our pinned start for legacy files lacking one.
@@ -331,7 +336,7 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 		ProxiesLost:   merged[5],
 		BillableBytes: merged[6],
 		MovedBytes:    merged[7],
-		TrafficEpoch:  disk.TrafficEpoch,
+		TrafficEpoch:  diskEpoch,
 		SavedAt:       time.Now().UTC().Format(time.RFC3339),
 		Since:         sinceValue,
 		SinceApprox:   sinceApprox,
@@ -345,10 +350,10 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 	}
 	lm.Since, lm.SinceApprox = since, sinceApprox
 	lm.applyTotalsLocked(merged)
-	if !reset && lm.trafficEpoch != disk.TrafficEpoch {
+	if !reset && lm.trafficEpoch != diskEpoch {
 		lm.trafficReanchor = true
 	}
-	lm.committed, lm.trafficEpoch = merged, disk.TrafficEpoch
+	lm.committed, lm.trafficEpoch = merged, diskEpoch
 	lm.lastDiskHash = diskHash
 	lm.hasDiskHash = true
 	return nil
