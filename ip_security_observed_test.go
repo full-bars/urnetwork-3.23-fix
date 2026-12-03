@@ -1,14 +1,28 @@
 package connect
 
 import (
+	"context"
+	"net"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 // The platform reports the address a provider is reachable from; a provider
 // behind a NAT gateway has no such address on an interface, so this setter is
 // the only way the dial control can learn it.
 func TestProviderObservedAddressIsRefusedAtDial(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	previous := processProviderLocalNetworks
+	settings := defaultProviderLocalNetworksSettings()
+	settings.RefreshInterval = 0
+	processProviderLocalNetworks = newProviderLocalNetworks(ctx, settings, func() ([]net.Addr, error) {
+		return nil, nil
+	}, time.After)
+	t.Cleanup(func() {
+		cancel()
+		processProviderLocalNetworks = previous
+	})
 	observed := netip.MustParseAddr("8.8.8.8")
 	SetProviderObservedAddresses([]netip.Addr{observed})
 	t.Cleanup(func() { SetProviderObservedAddresses(nil) })

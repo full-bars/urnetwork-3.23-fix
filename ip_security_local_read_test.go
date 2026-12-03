@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,6 +102,22 @@ func TestProviderLocalSecondGuardWaitsForTheFirstRead(t *testing.T) {
 
 	second := make(chan func(), 1)
 	go func() { second <- networks.acquire() }()
+	deadline := time.After(5 * time.Second)
+	for {
+		networks.stateLock.Lock()
+		joined := networks.guardCount == 2
+		networks.stateLock.Unlock()
+		if joined {
+			break
+		}
+		select {
+		case <-deadline:
+			close(unblock)
+			t.Fatal("second guard did not join")
+		default:
+			runtime.Gosched()
+		}
+	}
 	early := false
 	var releaseSecond func()
 	select {
