@@ -1069,6 +1069,8 @@ func TestRequiredRejectedTLSConfigLogsAndCancelsEpoch(t *testing.T) {
 			settings.EncryptionSettings.Mode = EncryptionModeRequired
 			settings.EncryptionSettings.ClientTlsConfig = tc.clientCfg
 			settings.EncryptionSettings.ServerTlsConfig = tc.serverCfg
+			logger := newRecordingLogger()
+			settings.Log = logger
 			client := NewClient(ctx, NewId(), &NoContractClientOob{}, settings)
 			defer client.Cancel()
 
@@ -1101,6 +1103,11 @@ func TestRequiredRejectedTLSConfigLogsAndCancelsEpoch(t *testing.T) {
 			}
 			if e.ctx.Err() == nil {
 				t.Fatal("expected rejected epoch context to be cancelled")
+			}
+			// The operator needs the role-specific line; the error alone is not
+			// visible once the epoch is dropped.
+			if lines := logger.linesWith(tc.wantContain); len(lines) == 0 {
+				t.Fatalf("rejected %s emitted no log line with %q: %v", tc.role, tc.wantContain, logger.lines())
 			}
 		})
 	}

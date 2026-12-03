@@ -68,6 +68,13 @@ func TestApiMultiClientGeneratorRequiredClientWiring(t *testing.T) {
 	}
 	defer client.Cancel()
 
+	// The server acks every request immediately, so the wait below would pass
+	// even if the constructor stopped doing its own: check the gate is already
+	// ready at the moment NewClient returned.
+	if ready, _ := client.ClientKeyManager().registrationReady.Get(); !ready {
+		t.Fatal("NewClient returned before the processed registration was ready")
+	}
+
 	// The processed registration gate is on and its oob ack has landed.
 	waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer waitCancel()
