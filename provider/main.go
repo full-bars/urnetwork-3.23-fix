@@ -1697,11 +1697,12 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		// printed line, and at most once a minute).
 		a1, a2, a3, a4, a5, a6, a7 := lifetimeStore.Snapshot()
 		lifeSince, lifeApprox := lifetimeStore.Started()
+		trafficSince, trafficApprox := lifetimeStore.TrafficStarted()
 		if (a1 != prevA1 || a2 != prevA2 || a3 != prevA3 || a4 != prevA4 || a5 != prevA5 || a6 != prevA6 || a7 != prevA7) &&
 			a1|a2|a3|a4|a5|a6|a7 != 0 && now.Sub(lastLifetimeLog) >= logEvery {
-			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s\n",
+			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s (%s)\n",
 				sinceLabel(lifeSince, lifeApprox),
-				a1, a2, a3, a4, a5, a6, fmtBytes(a7))
+				a1, a2, a3, a4, a5, a6, fmtBytes(a7), sinceLabel(trafficSince, trafficApprox))
 			prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 = a1, a2, a3, a4, a5, a6, a7
 			lastLifetimeLog = now
 		}

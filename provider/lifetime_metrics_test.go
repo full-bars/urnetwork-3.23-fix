@@ -299,6 +299,45 @@ func TestLifetimeResetWaitsForInFlightTrafficSample(t *testing.T) {
 	}
 }
 
+// A traffic reset restarts the traffic totals, so they need their own start
+// date: the [lifetime] line must not keep dating the new total from the
+// all-time start.
+func TestLifetimeTrafficResetRestartsTrafficSince(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	allStart := time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second)
+	lm.mu.Lock()
+	lm.Since, lm.TrafficSince = allStart, allStart
+	lm.mu.Unlock()
+	lm.Add(0, 0, 0, 0, 0, 0, 500)
+	lm.AddMoved(700)
+	lm.Flush()
+
+	if got, _ := lm.TrafficStarted(); !got.Equal(allStart) {
+		t.Fatalf("traffic start before any reset = %v, want the all-time start %v", got, allStart)
+	}
+	if err := lm.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	trafficStart, approx := lm.TrafficStarted()
+	if !trafficStart.After(allStart) || approx {
+		t.Fatalf("traffic start after reset = %v (approx=%v), want a fresh exact start", trafficStart, approx)
+	}
+	// The start that dates the counters the reset keeps must not move.
+	if got, _ := lm.Started(); !got.Equal(allStart) {
+		t.Fatalf("all-time start moved on a traffic reset: %v, want %v", got, allStart)
+	}
+
+	reloaded := loadLifetimeMetrics(path)
+	again, approxAgain := reloaded.TrafficStarted()
+	if !again.Equal(trafficStart.UTC().Truncate(time.Second)) || approxAgain {
+		t.Fatalf("reloaded traffic start = %v (approx=%v), want %v", again, approxAgain, trafficStart)
+	}
+	if got, _ := reloaded.Started(); !got.Equal(allStart) {
+		t.Fatalf("reloaded all-time start = %v, want %v", got, allStart)
+	}
+}
+
 func TestLifetimeMetrics_CorruptOrMissingFileKeepsMemoryTotals(t *testing.T) {
 	for _, tc := range []struct {
 		name string
