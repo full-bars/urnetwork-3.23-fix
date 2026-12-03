@@ -35,7 +35,19 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 		return nil, fmt.Errorf("open jwt lock file: %w", err)
 	}
 	deadline := time.Now().Add(timeout)
-	for {
+	// The first attempt is unconditional; every retry must start inside the
+	// deadline and its wait is capped to the time remaining.
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			wait, retry := jwtLockRetryWait(deadline, time.Now(), jwtLockRetryInterval)
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			if !retry {
+				_ = f.Close()
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
+		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return func() {
@@ -47,11 +59,6 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 			_ = f.Close()
 			return nil, fmt.Errorf("flock jwt store: %w", err)
 		}
-		if time.Until(deadline) <= 0 {
-			_ = f.Close()
-			return nil, fmt.Errorf("timed out waiting for jwt store lock")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 

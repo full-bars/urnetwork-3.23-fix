@@ -69,11 +69,27 @@ func acquireJWTStoreLock(path string) (func(), error) {
 
 func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), error) {
 	deadline := time.Now().Add(timeout)
-	for !jwtLockMu.TryLock() {
-		if time.Until(deadline) <= 0 {
-			return nil, fmt.Errorf("timed out waiting for jwt store lock")
+	// The first TryLock is unconditional; every retry must start inside the
+	// deadline and its wait is capped to the time remaining.
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			wait, retry := jwtLockRetryWait(deadline, time.Now(), jwtLockRetryInterval)
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			if !retry {
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		if jwtLockMu.TryLock() {
+			break
+		}
+	}
+	// The mutex stage can consume the whole budget: do not start the
+	// file-lock stage without time left for its own attempts.
+	if time.Until(deadline) <= 0 {
+		jwtLockMu.Unlock()
+		return nil, fmt.Errorf("timed out waiting for jwt store lock")
 	}
 	lockPath := path + jwtLockSuffix
 	pathPtr, err := windows.UTF16PtrFromString(lockPath)
@@ -87,7 +103,18 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 		jwtLockMu.Unlock()
 		return nil, fmt.Errorf("open jwt lock file: %w", err)
 	}
-	for {
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			wait, retry := jwtLockRetryWait(deadline, time.Now(), jwtLockRetryInterval)
+			if wait > 0 {
+				time.Sleep(wait)
+			}
+			if !retry {
+				_ = windows.CloseHandle(handle)
+				jwtLockMu.Unlock()
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
+		}
 		var overlapped windows.Overlapped
 		err = windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
 		if err == nil {
@@ -98,14 +125,10 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 				jwtLockMu.Unlock()
 			}, nil
 		}
-		if err != windows.ERROR_LOCK_VIOLATION || time.Until(deadline) <= 0 {
+		if err != windows.ERROR_LOCK_VIOLATION {
 			_ = windows.CloseHandle(handle)
 			jwtLockMu.Unlock()
-			if err == windows.ERROR_LOCK_VIOLATION {
-				return nil, fmt.Errorf("timed out waiting for jwt store lock")
-			}
 			return nil, fmt.Errorf("lock jwt store: %w", err)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
