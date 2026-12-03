@@ -9,6 +9,24 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Lifetime traffic counters and unique clients
+
+**Purpose**: Keep billable and moved traffic totals, and distinct client counts, across a hot swap, a restart, a reboot and an update instead of starting at zero.
+
+**Files added**: `provider/client_identity_service.go`, `provider/client_identity_tracker.go`, `provider/jwt_store_lock_retry.go`, `provider/jwt_store_lock_unix.go`, `provider/jwt_store_lock_windows.go`.
+
+**Files changed**: `provider/lifetime_metrics.go`, `provider/metrics_persist.go`, `provider/hotswap.go`, `provider/control_socket.go`, `provider/node_snapshot.go`, `internal/urnettools/` (Now panel, reset rows), `docs/urnet-tools-go.md`, `docs/Monitoring.md`.
+
+**Behavior**:
+- **Saved totals**: `~/.urnetwork/lifetime_metrics.json` keeps billed and moved bytes. A provider that is stopped flushes them on exit, and a hot swap samples and flushes them before the new process takes over. A lost file does not clear the in-memory totals.
+- **Unique clients**: `~/.urnetwork/client_identities.json` counts distinct client IDs for all time, the last hour and the last day. Sharded tracker, writes at most every five minutes and on exit, reset ordering by generation, and a damaged store is recovered instead of recreated.
+- **Resets and audit**: traffic and unique-client resets come through the control socket, are recorded in the audit log, and the `urnet-tools top` menu resets them live.
+- **Stale writes**: a store written during a handoff cannot replace committed counters or revive traffic from an older reset. Restoring a lower store from a backup requires every provider process stopped first.
+
+**How to Identify in New Upstream**: Search for `lifetimeMetricsPath`, `clientIdentityFlushInterval`, `loadClientIdentityTracker` and `clientIdentityTracker`.
+
+---
+
 ## Provider-local security rule (URN-01)
 
 **Purpose**: Stop remote clients in the provider role from reaching the provider host's own public addresses, local links, or service anycast addresses.
