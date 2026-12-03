@@ -23,3 +23,11 @@ func jwtLockRetryWait(deadline, now time.Time, max time.Duration) (wait time.Dur
 	}
 	return max, true
 }
+
+// jwtLockRetryDue reports whether an attempt may start at now. The first
+// attempt is unconditional; every retry must begin before the shared deadline.
+// The caller asks again after sleeping, because a delayed wake can push the
+// attempt past the deadline the wait was sized to fit.
+func jwtLockRetryDue(deadline, now time.Time) bool {
+	return now.Before(deadline)
+}

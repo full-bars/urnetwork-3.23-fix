@@ -80,6 +80,11 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 			if !retry {
 				return nil, fmt.Errorf("timed out waiting for jwt store lock")
 			}
+			// The sleep can overrun: a delayed wake must not start this
+			// attempt past the deadline.
+			if !jwtLockRetryDue(deadline, time.Now()) {
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
 		}
 		if jwtLockMu.TryLock() {
 			break
@@ -110,6 +115,13 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 				time.Sleep(wait)
 			}
 			if !retry {
+				_ = windows.CloseHandle(handle)
+				jwtLockMu.Unlock()
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
+			// The sleep can overrun: a delayed wake must not start this
+			// attempt past the deadline.
+			if !jwtLockRetryDue(deadline, time.Now()) {
 				_ = windows.CloseHandle(handle)
 				jwtLockMu.Unlock()
 				return nil, fmt.Errorf("timed out waiting for jwt store lock")

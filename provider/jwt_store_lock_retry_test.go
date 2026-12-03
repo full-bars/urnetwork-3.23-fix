@@ -35,3 +35,33 @@ func TestJWTLockRetryWaitNeverPassesTheDeadline(t *testing.T) {
 		})
 	}
 }
+
+// A retry that slept its full wait can still resume late. The attempt after
+// the sleep is judged against the clock again, so a 15ms budget with a 10ms
+// interval refuses an attempt that would only start 20ms after the wake.
+func TestJWTLockRetryDueRechecksAfterALateWake(t *testing.T) {
+	start := time.Unix(1000, 0)
+	deadline := start.Add(15 * time.Millisecond)
+	wait, retry := jwtLockRetryWait(deadline, start, jwtLockRetryInterval)
+	if !retry || wait != jwtLockRetryInterval {
+		t.Fatalf("15ms left: wait=%v retry=%v, want %v true", wait, retry, jwtLockRetryInterval)
+	}
+	if !jwtLockRetryDue(deadline, start.Add(wait)) {
+		t.Fatal("a wake inside the budget was refused an attempt")
+	}
+	if jwtLockRetryDue(deadline, start.Add(20*time.Millisecond)) {
+		t.Fatal("a late wake was allowed to start an attempt past the deadline")
+	}
+	for _, tc := range []struct {
+		offset time.Duration
+		due    bool
+	}{
+		{-time.Nanosecond, true},
+		{0, false},
+		{time.Millisecond, false},
+	} {
+		if got := jwtLockRetryDue(deadline, deadline.Add(tc.offset)); got != tc.due {
+			t.Fatalf("%v from the deadline: due=%v, want %v", tc.offset, got, tc.due)
+		}
+	}
+}

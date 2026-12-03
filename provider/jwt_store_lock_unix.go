@@ -47,6 +47,12 @@ func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), err
 				_ = f.Close()
 				return nil, fmt.Errorf("timed out waiting for jwt store lock")
 			}
+			// The sleep can overrun: a delayed wake must not start this
+			// attempt past the deadline.
+			if !jwtLockRetryDue(deadline, time.Now()) {
+				_ = f.Close()
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
 		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
