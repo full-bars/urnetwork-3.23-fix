@@ -352,10 +352,38 @@ test_root_style_link_dir_reachable_without_the_users_path() {
 }
 test_root_style_link_dir_reachable_without_the_users_path
 
+# fake_zsh_lookup present|absent: the installer asks `command -v zsh`, so the
+# test answers it and the shells of this host do not matter. Call it inside a
+# subshell, so the override ends there.
+fake_zsh_lookup() {
+    FAKE_ZSH="$1"
+    command() {
+        if [ "${1:-}" = "-v" ] && [ "${2:-}" = "zsh" ]; then
+            [ "$FAKE_ZSH" = "present" ]
+            return
+        fi
+        builtin command "$@"
+    }
+}
+
+test_zshenv_is_created_when_zsh_is_installed() {
+    path_test_env
+    (
+        HOME="$PT_HOME"
+        fake_zsh_lookup present
+        add_path_blocks "$PT_INSTALL" > /dev/null
+        add_path_blocks "$PT_INSTALL" > /dev/null
+    )
+    assert_eq "1" "$(grep -c '# == urnetwork-provider start' "$PT_HOME/.zshenv" 2>/dev/null)" "zshenv gets the block once when zsh is installed"
+    rm -rf "$PT_HOME"
+}
+test_zshenv_is_created_when_zsh_is_installed
+
 test_rc_blocks_written_once_and_removed_cleanly() {
     path_test_env
     (
         HOME="$PT_HOME"
+        fake_zsh_lookup absent
         printf 'export A=1\n' > "$HOME/.profile"
         add_path_blocks "$PT_INSTALL" > /dev/null
         add_path_blocks "$PT_INSTALL" > /dev/null
