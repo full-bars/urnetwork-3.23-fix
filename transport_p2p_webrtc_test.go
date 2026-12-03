@@ -17,19 +17,31 @@ import (
 )
 
 func TestWebRtc(t *testing.T) {
-	// Real ICE negotiation against the public STUN servers in
-	// DefaultWebRtcSettings, so this depends on third-party network reachability
-	// from the runner. Skipped in short mode like the package's other
-	// integration tests; it failed intermittently in CI and was masked by the
-	// test job's blanket retry.
-	if testing.Short() {
-		t.Skip("skipping testing in short mode")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Hermetic transport smoke test: no public STUN, loopback candidates only.
+	// The session data path is what this test proves. Reaching third-party
+	// network services made it fail intermittently for reasons unrelated to
+	// the data path (see the case comment below), so the test no longer
+	// depends on them.
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
 	settingsA := DefaultWebRtcSettings()
 	settingsB := DefaultWebRtcSettings()
+	settingsA.Log = NewNoopLogger()
+	settingsB.Log = NewNoopLogger()
+	// No external ICE servers: host candidates are enough for two peers in
+	// one process, and a STUN gather that times out only delays or fails the
+	// connect for reasons outside this test.
+	settingsA.IceServerUrls = nil
+	settingsB.IceServerUrls = nil
+	settingsA.IceServerPoolUrls = nil
+	settingsB.IceServerPoolUrls = nil
+	// Restrict gathering to loopback. The unrestricted view floods the pair
+	// list on a multihomed host (docker bridges, tailscale, VM interfaces)
+	// with unroutable pairs, and ICE check pacing can then push the local
+	// connect past the deadline.
+	settingsA.UseLoopbackOnlyIceInterfaces = true
+	settingsB.UseLoopbackOnlyIceInterfaces = true
 
 	// each manager sends signals to each other
 	signalPipeA := newSignalPipe(nil)
@@ -45,13 +57,29 @@ func TestWebRtc(t *testing.T) {
 	peerIdB := NewId()
 	streamId := NewId()
 
+	// Register the passive endpoint before the active side emits its offer.
+	// The in-memory signal pipe delivers synchronously and does not queue
+	// signals for a stream the receiver has not registered yet, so an offer
+	// sent first would be dropped.
+	connB, err := webRtcManagerB.NewP2pConnPassive(ctx, NewTransferPath(peerIdB, peerIdA, streamId))
+	AssertEqual(t, err, nil)
+	defer connB.Close()
+
 	connA, err := webRtcManagerA.NewP2pConnActive(ctx, NewTransferPath(peerIdA, peerIdB, streamId))
-	assert.Equal(t, err, nil)
+	AssertEqual(t, err, nil)
 	defer connA.Close()
 
-	connB, err := webRtcManagerB.NewP2pConnPassive(ctx, NewTransferPath(peerIdB, peerIdA, streamId))
-	assert.Equal(t, err, nil)
-	defer connB.Close()
+	connectedDeadline := time.Now().Add(20 * time.Second)
+	for !connA.Connected() || !connB.Connected() {
+		if time.Now().After(connectedDeadline) {
+			t.Fatalf(
+				"local peer setup stalled: active_connected=%t passive_connected=%t",
+				connA.Connected(),
+				connB.Connected(),
+			)
+		}
+		time.Sleep(time.Millisecond)
+	}
 
 	b := make([]byte, 1024*1024)
 	mathrand.Read(b)
