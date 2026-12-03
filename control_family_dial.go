@@ -13,6 +13,8 @@ package connect
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"time"
 )
@@ -118,7 +120,13 @@ func dialControlTlsWithFamilyFallback(
 		if proxied {
 			return nil, err
 		}
-		conn, err = redialWithoutAContradictedDemotion(ctx, network, addr, dial, err)
+		// the resolver is what tells an unresolvable name apart from a name
+		// the narrowing cannot resolve (narrowedFamilyCannotResolveTheName)
+		var resolver *net.Resolver
+		if settings != nil {
+			resolver = settings.Resolver
+		}
+		conn, err = redialWithoutAContradictedDemotion(ctx, network, addr, resolver, dial, err)
 		if err != nil {
 			return nil, err
 		}
@@ -244,6 +252,50 @@ func firstHandshakeContext(
 	return context.WithTimeout(ctx, bound)
 }
 
+// narrowedFamilyCannotResolveTheName reports whether dialErr is the "no such
+// host" of a lookup the live demotion narrowed to a family this name does not
+// publish, with the DEMOTED family's records to prove the name is there.
+//
+// A demotion narrows the resolution as well as the socket: while IPv6 is
+// demoted a name resolves A records only, and a name that publishes AAAA alone
+// comes back not found. Nothing about the IPv4 path is wrong, but nothing can
+// be reached either, and the demotion would hold that name unreachable for up
+// to six hours -- so this one failure DOES speak against the demotion.
+//
+// Only that shape does. A name that does not exist fails the demoted family's
+// lookup too, and a resolver that cannot answer returns its own error rather
+// than records; both leave the demotion standing, because neither is the
+// narrowing's fault.
+func narrowedFamilyCannotResolveTheName(
+	ctx context.Context,
+	network string,
+	addr string,
+	demoted int,
+	resolver *net.Resolver,
+	dialErr error,
+) bool {
+	// a dial the demotion did not narrow cannot have lost the name to it
+	narrowed, err := controlDialNetwork(network, addr)
+	if err != nil || narrowed == network {
+		return false
+	}
+	// the lookup's own not-found, and nothing else: a timeout, a temporary
+	// failure or a refusal says something else about something else
+	var dnsErr *net.DNSError
+	if !errors.As(dialErr, &dnsErr) || !dnsErr.IsNotFound {
+		return false
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	addrs, err := controlFamilyNameLookupFor(ctx, resolver, fmt.Sprintf("ip%d", demoted), host)
+	return err == nil && 0 < len(addrs)
+}
+
 // redialWithoutAContradictedDemotion is the only route back from a demotion
 // that took the user offline.
 //
@@ -262,10 +314,15 @@ func firstHandshakeContext(
 //
 // A FORCE is never undone here. It is an explicit developer override whose
 // entire purpose is to be obeyed against this client's judgement.
+//
+// A name the demoted family alone publishes is the other exception. The
+// demotion narrows the lookup as well as the socket, so such a name cannot be
+// resolved at all while it stands; see narrowedFamilyCannotResolveTheName.
 func redialWithoutAContradictedDemotion(
 	ctx context.Context,
 	network string,
 	addr string,
+	resolver *net.Resolver,
 	dial DialContextFunction,
 	dialErr error,
 ) (net.Conn, error) {
@@ -279,16 +336,26 @@ func redialWithoutAContradictedDemotion(
 	if ControlIpFamilyPolicy() != IpFamilyAuto {
 		return nil, dialErr
 	}
-	// Only a path failure on the narrowed family contradicts the demotion. A
-	// cancellation, an expired deadline, DNS, or a refusal says nothing about
-	// the family, and clearing the entry would send the next dial down the
-	// blackholed path for the full handshake bound again.
-	if ctx.Err() != nil || !isPathFailure(dialErr) {
-		return nil, dialErr
-	}
 	demoted := controlFamilyDemotedFamily()
 	if demoted == 0 {
 		return nil, dialErr
+	}
+	if ctx.Err() != nil {
+		return nil, dialErr
+	}
+	// Only a path failure on the narrowed family contradicts the demotion. A
+	// cancellation, an expired deadline, an ordinary DNS failure or a refusal
+	// says nothing about the family, and clearing the entry would send the
+	// next dial down the blackholed path for the full handshake bound again.
+	//
+	// The exception is a DNS failure the narrowing CAUSED: a name the demoted
+	// family alone publishes cannot be resolved while the demotion narrows the
+	// lookup to the other family, so the name is unreachable for as long as
+	// the demotion lasts. That one failure is the demotion's to answer for.
+	if !isPathFailure(dialErr) {
+		if !narrowedFamilyCannotResolveTheName(ctx, network, addr, demoted, resolver, dialErr) {
+			return nil, dialErr
+		}
 	}
 	if !controlFamilyUndemote(demoted) {
 		return nil, dialErr

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -180,10 +181,51 @@ var controlFamilyLedger = struct {
 	demoted map[int]controlFamilyDemotion
 	now     func() time.Time
 	probe   func(family int) bool
+	// lookup resolves a name for one record family ("ip4", "ip6"). Production
+	// resolves it through the dial's own resolver; the deterministic tests
+	// never touch a resolver, so they answer from here. Nil, the state every
+	// process starts in, is resolveControlFamilyName.
+	lookup controlFamilyNameLookup
 }{
 	demoted: map[int]controlFamilyDemotion{},
 	now:     time.Now,
 	probe:   probeFamilySupport,
+}
+
+// controlFamilyNameLookup resolves one name for one record family.
+type controlFamilyNameLookup func(
+	ctx context.Context,
+	resolver *net.Resolver,
+	network string,
+	host string,
+) ([]netip.Addr, error)
+
+// resolveControlFamilyName is the production lookup: the dial's own resolver,
+// made egress aware the way every other name dial is, for the record family it
+// is asked about.
+func resolveControlFamilyName(
+	ctx context.Context,
+	resolver *net.Resolver,
+	network string,
+	host string,
+) ([]netip.Addr, error) {
+	return resolveDialAddrs(ctx, dialResolver(resolver), network, host)
+}
+
+// controlFamilyNameLookupFor answers from the ledger's seam.
+func controlFamilyNameLookupFor(
+	ctx context.Context,
+	resolver *net.Resolver,
+	network string,
+	host string,
+) ([]netip.Addr, error) {
+	controlFamilyLedger.mu.Lock()
+	lookup := controlFamilyLedger.lookup
+	controlFamilyLedger.mu.Unlock()
+	if lookup == nil {
+		lookup = resolveControlFamilyName
+	}
+	return lookup(ctx, resolver, network, host)
 }
 
 func init() {
@@ -882,5 +924,17 @@ func swapControlFamilyProbe(probe func(family int) bool) func() {
 		controlFamilyLedger.mu.Lock()
 		defer controlFamilyLedger.mu.Unlock()
 		controlFamilyLedger.probe = prev
+	}
+}
+
+func swapControlFamilyNameLookup(lookup controlFamilyNameLookup) func() {
+	controlFamilyLedger.mu.Lock()
+	defer controlFamilyLedger.mu.Unlock()
+	prev := controlFamilyLedger.lookup
+	controlFamilyLedger.lookup = lookup
+	return func() {
+		controlFamilyLedger.mu.Lock()
+		defer controlFamilyLedger.mu.Unlock()
+		controlFamilyLedger.lookup = prev
 	}
 }
