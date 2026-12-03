@@ -319,16 +319,26 @@ var (
 	// metrics series uses this aggregate; the chart keeps reading live totals.
 	proxyRetiredV6 ProxyBandwidthFamily
 
-	// Process-local bytes retired from unregistered proxies before the next
-	// TakeProxyBandwidthDeltas call. Guarded by proxyHealthMu.
+	// Pending deltas and retained records from unregistered proxies, guarded by
+	// proxyHealthMu. Both unregister paths use the same retirement boundary.
 	proxyRetiredBillable  uint64
 	proxyRetiredMoved     uint64
-	proxyRetiredBandwidth []*ProxyBandwidth
+	proxyRetiredBandwidth []retiredProxyBandwidth
 
 	proxyLifetimeRecovered int
 	proxyLifetimeLost      int
 	proxyBaselineSet       bool
 )
+
+// retiredProxyIdleTakes allows roughly ten minutes for late writes at the
+// collector's usual 10-second cadence, while eventually releasing idle records.
+// Traffic arriving after eviction cannot be counted without a worker join.
+const retiredProxyIdleTakes = 60
+
+type retiredProxyBandwidth struct {
+	bw        *ProxyBandwidth
+	idleTakes int
+}
 
 // RegisterProxy records that index dials address under identity key (see
 // ProxySettings.Key() — for now every caller passes address itself as key;
@@ -585,7 +595,7 @@ func UnregisterProxy(id int) {
 		proxyRetiredBillable += b
 		proxyRetiredMoved += m
 		if h.bw != nil {
-			proxyRetiredBandwidth = append(proxyRetiredBandwidth, h.bw)
+			proxyRetiredBandwidth = append(proxyRetiredBandwidth, retiredProxyBandwidth{bw: h.bw})
 		}
 		retireProxyV6Locked(h.bw)
 	}
@@ -792,12 +802,22 @@ func TakeProxyBandwidthDeltas() (billable, moved uint64) {
 	defer proxyHealthMu.Unlock()
 	billable, moved = proxyRetiredBillable, proxyRetiredMoved
 	proxyRetiredBillable, proxyRetiredMoved = 0, 0
-	for _, bw := range proxyRetiredBandwidth {
-		b, m := takeProxyBandwidthDeltaLocked(bw)
+	retained := proxyRetiredBandwidth[:0]
+	for _, record := range proxyRetiredBandwidth {
+		b, m := takeProxyBandwidthDeltaLocked(record.bw)
 		billable += b
 		moved += m
+		if b != 0 || m != 0 {
+			record.idleTakes = 0
+		} else {
+			record.idleTakes++
+		}
+		if record.idleTakes < retiredProxyIdleTakes {
+			retained = append(retained, record)
+		}
 	}
-	proxyRetiredBandwidth = nil
+	clear(proxyRetiredBandwidth[len(retained):])
+	proxyRetiredBandwidth = retained
 	for _, h := range proxyHealthByIndex {
 		b, m := takeProxyBandwidthDeltaLocked(h.bw)
 		billable += b
@@ -1285,7 +1305,7 @@ func UnregisterProxyByKey(key string) {
 	proxyRetiredBillable += b
 	proxyRetiredMoved += m
 	if h.bw != nil {
-		proxyRetiredBandwidth = append(proxyRetiredBandwidth, h.bw)
+		proxyRetiredBandwidth = append(proxyRetiredBandwidth, retiredProxyBandwidth{bw: h.bw})
 	}
 	retireProxyV6Locked(h.bw)
 	delete(proxyHealthByKey, key)
