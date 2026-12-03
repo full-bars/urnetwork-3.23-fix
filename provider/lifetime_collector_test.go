@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,6 +280,82 @@ func TestLifetimeCollectorResetDiscardsUntakenDeltas(t *testing.T) {
 	b, m := loadLifetimeMetrics(lp).TrafficTotals()
 	if b != 75 || m != 125 {
 		t.Fatalf("after reset + post-reset traffic: billed=%d moved=%d, want 75/125", b, m)
+	}
+}
+
+func TestLifetimeCollectorLogsAtMostOncePerMinute(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	bw.Clients.Add(1)
+
+	lm := loadLifetimeMetrics(lp)
+	old := lifetimeStore
+	lifetimeStore = lm
+	t.Cleanup(func() { lifetimeStore = old })
+
+	base := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	now := base
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+
+	ticks := make(chan time.Time)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+
+	var sampleErr error
+	out := captureOutput(t, func() {
+		go runLifetimeCollectorWithDone(ctx, ticks, nowFn, done)
+		// Two minutes of ten-second samples, with fresh bytes before each one
+		// so every tick changes the lifetime totals. Each tick is waited for
+		// before the next timestamp is set, so the collector cannot read a
+		// later time for an earlier sample.
+		for i := 0; i <= 12; i++ {
+			mu.Lock()
+			now = base.Add(time.Duration(i) * 10 * time.Second)
+			mu.Unlock()
+			bw.BillableRx.Add(100)
+			bw.TotalRx.Add(100)
+			want := uint64(i+1) * 100
+			ticks <- base
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				if b, _ := lm.TrafficTotals(); b == want {
+					break
+				}
+				if time.Now().After(deadline) {
+					sampleErr = fmt.Errorf("tick %d was not sampled", i)
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if sampleErr != nil {
+				break
+			}
+		}
+		cancel()
+		<-done
+	})
+	if sampleErr != nil {
+		t.Fatal(sampleErr)
+	}
+
+	// Both lines were one-minute lines before the sampling got faster. Over
+	// two minutes: [relay] at 10s and 70s, [lifetime] at 0s, 60s and 120s.
+	if got := strings.Count(out, "[relay]"); got != 2 {
+		t.Fatalf("[relay] lines = %d, want 2 over two minutes:\n%s", got, out)
+	}
+	if got := strings.Count(out, "[lifetime]"); got != 3 {
+		t.Fatalf("[lifetime] lines = %d, want 3 over two minutes:\n%s", got, out)
 	}
 }
 

@@ -1647,6 +1647,12 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		defer ticker.Stop()
 		ticks = ticker.C
 	}
+	// Sampling runs every 10s, but the operator-facing [lifetime] and [relay]
+	// lines keep the one-minute cadence they had before the sampling got
+	// faster: six copies a minute is noise, not monitoring.
+	const logEvery = time.Minute
+	var lastLifetimeLog, lastRelayLog time.Time
+	var relayRx, relayTx uint64
 	for {
 		stopping := false
 		select {
@@ -1687,16 +1693,17 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 			}
 		}
 
-		// All-time rollup line (only once something changed since last tick).
+		// All-time rollup line (only once something changed since the last
+		// printed line, and at most once a minute).
 		a1, a2, a3, a4, a5, a6, a7 := lifetimeStore.Snapshot()
 		lifeSince, lifeApprox := lifetimeStore.Started()
-		if a1 != prevA1 || a2 != prevA2 || a3 != prevA3 || a4 != prevA4 || a5 != prevA5 || a6 != prevA6 || a7 != prevA7 {
-			if a1|a2|a3|a4|a5|a6|a7 != 0 {
-				tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s\n",
-					sinceLabel(lifeSince, lifeApprox),
-					a1, a2, a3, a4, a5, a6, fmtBytes(a7))
-			}
+		if (a1 != prevA1 || a2 != prevA2 || a3 != prevA3 || a4 != prevA4 || a5 != prevA5 || a6 != prevA6 || a7 != prevA7) &&
+			a1|a2|a3|a4|a5|a6|a7 != 0 && now.Sub(lastLifetimeLog) >= logEvery {
+			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s\n",
+				sinceLabel(lifeSince, lifeApprox),
+				a1, a2, a3, a4, a5, a6, fmtBytes(a7))
 			prevA1, prevA2, prevA3, prevA4, prevA5, prevA6, prevA7 = a1, a2, a3, a4, a5, a6, a7
+			lastLifetimeLog = now
 		}
 
 		// Transit visibility: traffic forwarded THROUGH this node to other
@@ -1719,10 +1726,22 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 			// carrying its persisted totals does not enter this rate.
 			rxDelta := addProxyDeltas(prevRxPerProxy, curRxByKey)
 			txDelta := addProxyDeltas(prevTxPerProxy, curTxByKey)
-			tlog("🛰️ [relay] as-hop: %d clients via %d proxies — %s in, %s out\n",
-				clients, serving,
-				fmtRate(float64(rxDelta)/elapsed),
-				fmtRate(float64(txDelta)/elapsed))
+			// Accumulate across the faster sampling so the printed rate still
+			// covers a whole minute, as it did on the one-minute tick.
+			relayRx += rxDelta
+			relayTx += txDelta
+			if lastRelayLog.IsZero() || now.Sub(lastRelayLog) >= logEvery {
+				window := now.Sub(lastRelayLog).Seconds()
+				if lastRelayLog.IsZero() || window < 1 {
+					window = elapsed
+				}
+				tlog("🛰️ [relay] as-hop: %d clients via %d proxies — %s in, %s out\n",
+					clients, serving,
+					fmtRate(float64(relayRx)/window),
+					fmtRate(float64(relayTx)/window))
+				lastRelayLog = now
+				relayRx, relayTx = 0, 0
+			}
 		} else {
 			// Idle tick: re-anchor per-proxy rate baselines so bytes moved
 			// during the idle window are not smeared into the next active
