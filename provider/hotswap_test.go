@@ -1394,6 +1394,10 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	execInPlaceFunc = func(exe string, args []string, env []string) error {
 		ctxErrAtExec = ctx.Err()
 		execBill, execMoved = loadLifetimeMetrics(lp).TrafficTotals()
+		if os.Getenv("TEST_FORCE_IDENTITY_RELOAD_ERROR") == "1" {
+			reloadErr = fmt.Errorf("forced identity reload failure")
+			return nil
+		}
 		reloaded, rerr := loadClientIdentityTracker(clientPath, now)
 		if rerr != nil {
 			reloadErr = rerr
@@ -1422,10 +1426,22 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	if execBill != 800 || execMoved != 1600 {
 		t.Fatalf("lifetime totals at exec = %d/%d, want 800/1600", execBill, execMoved)
 	}
+	if reloadErr != nil {
+		t.Fatalf("client identity reload at exec: %v", reloadErr)
+	}
 	if execClients != 1 {
 		t.Fatalf("client identities at exec = %d, want 1", execClients)
 	}
-	if reloadErr != nil {
-		t.Fatalf("client identity reload at exec: %v", reloadErr)
+}
+
+func TestHotSwapIdentityReloadErrorDiagnostic(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush$")
+	cmd.Env = append(os.Environ(), "TEST_FORCE_IDENTITY_RELOAD_ERROR=1")
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("expected the injected reload failure")
+	}
+	if !strings.Contains(string(output), "client identity reload at exec: forced identity reload failure") {
+		t.Fatalf("reload error not reported: %s", output)
 	}
 }
