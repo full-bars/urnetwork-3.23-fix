@@ -2472,18 +2472,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 				state.StartedAt = startTime
 			}
 			liveHealth := connect.ProxyHealthByKey()
-			for addr, entry := range state.Proxies {
-				if h, ok := liveHealth[addr]; ok {
-					entry.Health = h.Health
-					if h.DownSince.IsZero() {
-						entry.DownSince = ""
-					} else {
-						entry.DownSince = h.DownSince.Format(time.RFC3339)
-					}
-					entry.AuthFailures = h.AuthFailures
-					state.Proxies[addr] = entry
-				}
-			}
+			applyLiveProxyHealth(state, liveHealth)
 			if err := writeProxyState(state); err != nil {
 				tlog("[proxy] warn: state write failed: %v\n", err)
 			}
