@@ -121,7 +121,7 @@ func TestLifetimeIdleSuccessorSyncsParentFinalDrain(t *testing.T) {
 	}
 }
 
-func TestLifetimeResetRejectsStaleTraffic(t *testing.T) {
+func TestLifetimeResetAddsUncommittedStaleTraffic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	a, b := loadLifetimeMetrics(path), loadLifetimeMetrics(path)
 	a.Add(1, 0, 0, 0, 0, 0, 10)
@@ -137,22 +137,34 @@ func TestLifetimeResetRejectsStaleTraffic(t *testing.T) {
 	a.AddMoved(19)
 	a.Flush()
 
-	// Stale parent flushes pre-reset deltas: must not clobber reset or post-reset bytes.
+	// Stale parent flushes pre-reset deltas: join the new epoch without clobbering post-reset bytes.
 	b.Flush()
 	got := loadLifetimeMetrics(path)
 	pqe, _, _, _, _, _, billed := got.Snapshot()
 	gotBill, gotMoved := got.TrafficTotals()
-	if pqe != 3 || billed != 7 || gotBill != 7 || gotMoved != 19 {
-		t.Fatalf("after reset pqe=%d billed=%d/%d moved=%d, want 3/7/19", pqe, billed, gotBill, gotMoved)
+	if pqe != 3 || billed != 27 || gotBill != 27 || gotMoved != 79 {
+		t.Fatalf("after reset pqe=%d billed=%d/%d moved=%d, want 3/27/79", pqe, billed, gotBill, gotMoved)
 	}
+}
 
-	// When parent next syncs epoch, it must reanchor its baseline callback.
-	reanchored := 0
-	b.resetTrafficBaseline = func() { reanchored++ }
-	b.trafficMu.Lock()
-	b.syncTrafficEpoch()
-	b.trafficMu.Unlock()
-	if reanchored != 1 {
-		t.Fatalf("parent baseline reanchor count = %d, want 1", reanchored)
+// Committed traffic belongs to the old epoch and must not be restored by a stale writer.
+func TestLifetimeResetDoesNotRestoreCommittedTraffic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	a := loadLifetimeMetrics(path)
+	a.Add(0, 0, 0, 0, 0, 0, 100)
+	a.AddMoved(200)
+	a.Flush()
+	b := loadLifetimeMetrics(path)
+	if err := a.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	a.Add(0, 0, 0, 0, 0, 0, 7)
+	a.AddMoved(19)
+	a.Flush()
+	b.Add(1, 0, 0, 0, 0, 0, 0)
+	b.Flush()
+	bill, moved := loadLifetimeMetrics(path).TrafficTotals()
+	if bill != 7 || moved != 19 {
+		t.Fatalf("traffic = %d/%d, want 7/19", bill, moved)
 	}
 }

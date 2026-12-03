@@ -58,15 +58,14 @@ type lifetimeMetrics struct {
 	TrafficSince       time.Time `json:"traffic_since,omitempty"`
 	TrafficSinceApprox bool      `json:"traffic_since_approx,omitempty"`
 
-	path            string
-	dirty           bool
-	committed       [8]uint64
-	trafficEpoch    uint64
-	trafficReanchor bool
-	lastFlush       time.Time
-	flushEvery      time.Duration
-	lastDiskHash    [32]byte
-	hasDiskHash     bool
+	path         string
+	dirty        bool
+	committed    [8]uint64
+	trafficEpoch uint64
+	lastFlush    time.Time
+	flushEvery   time.Duration
+	lastDiskHash [32]byte
+	hasDiskHash  bool
 }
 
 type persistedLifetimeMetrics struct {
@@ -340,8 +339,10 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 		merged = lm.committed
 		diskEpoch = lm.trafficEpoch
 	}
+	// Even across epochs, merge only this process's uncommitted bytes.
+	// They cannot be split at a peer reset, so attribute them to the new epoch.
 	for i := range merged {
-		if i >= 6 && (reset || diskEpoch != lm.trafficEpoch) {
+		if i >= 6 && reset {
 			continue
 		}
 		if local[i] >= lm.committed[i] {
@@ -402,9 +403,6 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 	lm.Since, lm.SinceApprox = since, sinceApprox
 	lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
 	lm.applyTotalsLocked(merged)
-	if !reset && lm.trafficEpoch != diskEpoch {
-		lm.trafficReanchor = true
-	}
 	lm.committed, lm.trafficEpoch = merged, diskEpoch
 	lm.lastDiskHash = diskHash
 	lm.hasDiskHash = true
@@ -438,7 +436,7 @@ func (lm *lifetimeMetrics) TrafficTotals() (billable, moved uint64) {
 
 // syncTrafficEpoch observes resets and peer flushes (e.g. a draining hotswap
 // parent's final write) made by another live process. The caller holds
-// trafficMu, so the collector can reanchor before sampling again.
+// trafficMu, so the collector can sample untaken bytes into the current epoch.
 func (lm *lifetimeMetrics) syncTrafficEpoch() {
 	if lm.path == "" {
 		return
@@ -473,7 +471,6 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			lm.committed = totals
 			if disk.TrafficEpoch != lm.trafficEpoch {
 				lm.trafficEpoch = disk.TrafficEpoch
-				lm.trafficReanchor = true
 			}
 			if parsedSince, perr := time.Parse(time.RFC3339, disk.Since); perr == nil && !parsedSince.IsZero() {
 				lm.Since, lm.SinceApprox = parsedSince, disk.SinceApprox
@@ -484,10 +481,6 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			lm.lastDiskHash = hash
 			lm.hasDiskHash = true
 		}
-	}
-	if lm.trafficReanchor && lm.resetTrafficBaseline != nil {
-		lm.resetTrafficBaseline()
-		lm.trafficReanchor = false
 	}
 }
 
@@ -510,7 +503,6 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	}
 	lm.dirty = false
 	lm.lastFlush = time.Now()
-	lm.trafficReanchor = false
 	if lm.resetTrafficBaseline != nil {
 		lm.resetTrafficBaseline()
 	}
