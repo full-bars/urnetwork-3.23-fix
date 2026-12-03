@@ -296,19 +296,19 @@ func TestHotSwapCandidateUsesOriginalStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer origOut.Close()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	oldOut, oldErr := os.Stdout, os.Stderr
+	// Point the saved pre-ramlog descriptors at these files instead of swapping
+	// the process globals: os.Stderr has live readers on other goroutines (the
+	// message pool stats logger), so replacing it here is a data race. hotswapStdio
+	// dups exactly these two values, under the same mutex used here.
+	ramlogStdioMu.Lock()
 	oldSavedOut, oldSavedErr := ramlogOrigStdout, ramlogOrigStderr
-	defer func() {
-		os.Stdout, os.Stderr = oldOut, oldErr
-		ramlogOrigStdout, ramlogOrigStderr = oldSavedOut, oldSavedErr
-	}()
-	os.Stdout, os.Stderr = w, w
 	ramlogOrigStdout, ramlogOrigStderr = int(origOut.Fd()), int(orig.Fd())
+	ramlogStdioMu.Unlock()
+	defer func() {
+		ramlogStdioMu.Lock()
+		ramlogOrigStdout, ramlogOrigStderr = oldSavedOut, oldSavedErr
+		ramlogStdioMu.Unlock()
+	}()
 	t.Setenv("TEST_HOTSWAP_STDERR", "spawned")
 	exe, err := os.Executable()
 	if err != nil {
@@ -319,7 +319,6 @@ func TestHotSwapCandidateUsesOriginalStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	r.Close()
 	if _, err := session.parentFd.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
