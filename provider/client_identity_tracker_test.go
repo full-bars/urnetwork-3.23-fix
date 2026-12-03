@@ -592,7 +592,7 @@ func TestClientIdentityInFlightObservationDoesNotOutliveReset(t *testing.T) {
 	if err := tr.Reset(resetAt); err != nil {
 		t.Fatal(err)
 	}
-	tr.recordDigest([32]byte{1}, t0.Add(10*time.Minute).UnixNano(), startedIn)
+	tr.recordDigest([32]byte{1}, t0.Add(10*time.Minute).UnixNano(), startedIn, false)
 	if got := tr.Snapshot(resetAt); got.Lifetime != 0 {
 		t.Fatalf("in-flight pre-reset observation survived: %+v", got)
 	}

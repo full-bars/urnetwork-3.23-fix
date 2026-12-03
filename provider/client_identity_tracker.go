@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/internal/durablesync"
 )
 
 // clientIdentityTracker counts distinct NAT source IDs observed during NAT traffic.
@@ -48,12 +49,15 @@ type clientIdentityShard struct {
 	keysMu sync.Mutex
 	keys   map[connect.Id]clientIdentityCacheEntry
 
-	mu          sync.Mutex
-	clients     map[[32]byte]int64
-	recent      map[[32]byte]int64
-	dirty       map[[32]byte]int64
-	recentFloor int64
-	epoch       uint64 // oldest observation epoch this shard accepts
+	mu            sync.Mutex
+	clients       map[[32]byte]int64
+	recent        map[[32]byte]int64
+	dirty         map[[32]byte]int64
+	corrected     map[[32]byte]int64
+	dirtyRevision map[[32]byte]uint64
+	nextRevision  uint64
+	recentFloor   int64
+	epoch         uint64 // oldest observation epoch this shard accepts
 	// While a Reset is writing the store, observations from stagingEpoch on are
 	// also kept in staged, which replaces the shard if the reset succeeds.
 	stagingEpoch uint64
@@ -85,7 +89,11 @@ type clientIdentityTracker struct {
 	lastFlush    time.Time
 	lastDiskHash [32]byte
 	hasDiskHash  bool
-	hashBuf      [32 * 1024]byte
+	// syncUncertain marks a write whose rename committed but whose directory
+	// sync failed, so the next flush retries the sync instead of treating the
+	// bytes as durable.
+	syncUncertain bool
+	hashBuf       [32 * 1024]byte
 }
 
 type clientIdentityCacheEntry struct {
@@ -341,7 +349,7 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 	// A stamp left far in the future by a clock step back is not evidence of
 	// a later observation: it must be replaced by this one, or the client
 	// stays out of the rolling windows until wall time catches up.
-	stale := ok && entry.epoch == epoch &&
+	stale := ok &&
 		(clientIdentityStampAhead(entry.latestNano, atNano) || clientIdentityStampAhead(entry.lastNano, atNano))
 	if ok && entry.epoch == epoch && !stale {
 		if atNano <= entry.latestNano {
@@ -351,6 +359,17 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 		if atNano-entry.lastNano < int64(clientIdentityObservationInterval) {
 			entry.latestNano = atNano
 			idShard.keys[id] = entry
+			// A future stamp may have been imported from disk after this cache
+			// entry was recorded. Correct it while holding keysMu so this live
+			// observation is ordered against later observations for this ID.
+			digestShard := &t.shards[entry.digest[0]]
+			digestShard.mu.Lock()
+			stored, exists := digestShard.clients[entry.digest]
+			needsCorrection := exists && clientIdentityStampAhead(stored, atNano)
+			digestShard.mu.Unlock()
+			if needsCorrection {
+				t.recordDigest(entry.digest, atNano, epoch, false, stored)
+			}
 			if !t.hasPendingCache.Load() {
 				t.hasPendingCache.Store(true)
 			}
@@ -395,24 +414,31 @@ func (t *clientIdentityTracker) Observe(id connect.Id, at time.Time) {
 	idShard.keysMu.Unlock()
 
 	for _, item := range evicted {
-		t.recordDigest(item.digest, item.atNano, epoch)
+		t.recordDigest(item.digest, item.atNano, epoch, true)
 	}
-	t.recordDigest(digest, atNano, epoch)
+	t.recordDigest(digest, atNano, epoch, false)
 }
 
 // recordDigest stores an observation that was made during epoch.
-func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64, epoch uint64) {
+func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64, epoch uint64, promoted bool, expected ...int64) {
 	shard := &t.shards[digest[0]]
 	shard.mu.Lock()
 	if epoch < shard.epoch {
 		shard.mu.Unlock()
 		return
 	}
+	if len(expected) != 0 {
+		if current, ok := shard.clients[digest]; !ok || current != expected[0] {
+			shard.mu.Unlock()
+			return
+		}
+	}
 	if shard.stagingEpoch != 0 && epoch >= shard.stagingEpoch {
 		if shard.staged == nil {
 			shard.staged = make(map[[32]byte]int64)
 		}
-		if prev, ok := shard.staged[digest]; !ok || atNano > prev {
+		prev, ok := shard.staged[digest]
+		if !ok || atNano > prev || (!promoted && clientIdentityStampAhead(prev, atNano)) {
 			shard.staged[digest] = atNano
 		}
 	}
@@ -422,13 +448,26 @@ func (t *clientIdentityTracker) recordDigest(digest [32]byte, atNano int64, epoc
 	prev, exists := shard.clients[digest]
 	// A stamp far ahead of this observation is a clock step back, not a later
 	// sighting: replace it so the client counts in the rolling windows again.
-	stale := exists && clientIdentityStampAhead(prev, atNano)
+	stale := exists && !promoted && clientIdentityStampAhead(prev, atNano)
 	if !exists || atNano > prev || stale {
 		shard.clients[digest] = atNano
 		if shard.dirty == nil {
 			shard.dirty = make(map[[32]byte]int64)
 		}
 		shard.dirty[digest] = atNano
+		if shard.dirtyRevision == nil {
+			shard.dirtyRevision = make(map[[32]byte]uint64)
+		}
+		shard.nextRevision++
+		shard.dirtyRevision[digest] = shard.nextRevision
+		if stale {
+			if shard.corrected == nil {
+				shard.corrected = make(map[[32]byte]int64)
+			}
+			if _, ok := shard.corrected[digest]; !ok {
+				shard.corrected[digest] = prev
+			}
+		}
 		if atNano > shard.recentFloor {
 			if shard.recent == nil {
 				shard.recent = make(map[[32]byte]int64)
@@ -466,7 +505,7 @@ func (t *clientIdentityTracker) promotePendingCache() {
 		idShard.keysMu.Unlock()
 	}
 	for _, item := range pending {
-		t.recordDigest(item.digest, item.atNano, epoch)
+		t.recordDigest(item.digest, item.atNano, epoch, true)
 	}
 }
 
@@ -533,18 +572,26 @@ func (t *clientIdentityTracker) computeAndPublishSnapshot(now time.Time, gen uin
 
 // collectDirty returns observations modified since the last successful flush.
 // Only shards with pending dirty entries are copied.
-func (t *clientIdentityTracker) collectDirty() map[[32]byte]int64 {
+type identityDirtySnapshot struct {
+	at        int64
+	revision  uint64
+	corrected bool
+	prior     int64
+}
+
+func (t *clientIdentityTracker) collectDirty() map[[32]byte]identityDirtySnapshot {
 	t.promotePendingCache()
-	var deltas map[[32]byte]int64
+	var deltas map[[32]byte]identityDirtySnapshot
 	for i := range t.shards {
 		shard := &t.shards[i]
 		shard.mu.Lock()
 		if len(shard.dirty) > 0 {
 			if deltas == nil {
-				deltas = make(map[[32]byte]int64, len(shard.dirty))
+				deltas = make(map[[32]byte]identityDirtySnapshot, len(shard.dirty))
 			}
 			for key, at := range shard.dirty {
-				deltas[key] = at
+				prior, corrected := shard.corrected[key]
+				deltas[key] = identityDirtySnapshot{at, shard.dirtyRevision[key], corrected, prior}
 			}
 		}
 		shard.mu.Unlock()
@@ -552,20 +599,22 @@ func (t *clientIdentityTracker) collectDirty() map[[32]byte]int64 {
 	return deltas
 }
 
-func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]int64) {
+func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]identityDirtySnapshot, committed map[[32]byte]int64) {
 	if len(deltas) == 0 {
 		return
 	}
 	var byShard [clientIdentityShardCount][]struct {
-		key [32]byte
-		at  int64
+		key      [32]byte
+		at       int64
+		revision uint64
 	}
-	for key, at := range deltas {
+	for key, snapshot := range deltas {
 		idx := key[0]
 		byShard[idx] = append(byShard[idx], struct {
-			key [32]byte
-			at  int64
-		}{key: key, at: at})
+			key      [32]byte
+			at       int64
+			revision uint64
+		}{key: key, at: snapshot.at, revision: snapshot.revision})
 	}
 	for i := range byShard {
 		items := byShard[i]
@@ -575,8 +624,14 @@ func (t *clientIdentityTracker) clearFlushedDirty(deltas map[[32]byte]int64) {
 		shard := &t.shards[i]
 		shard.mu.Lock()
 		for _, item := range items {
-			if cur, ok := shard.dirty[item.key]; ok && cur <= item.at {
+			if cur, ok := shard.dirty[item.key]; ok && cur == item.at && shard.dirtyRevision[item.key] == item.revision {
 				delete(shard.dirty, item.key)
+				delete(shard.corrected, item.key)
+				delete(shard.dirtyRevision, item.key)
+			} else if at, wrote := committed[item.key]; wrote {
+				if _, corrected := shard.corrected[item.key]; corrected {
+					shard.corrected[item.key] = at
+				}
 			}
 		}
 		shard.mu.Unlock()
@@ -617,6 +672,13 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		if err != nil {
 			return err
 		}
+		// A peer that quarantined a corrupt store rebuilt it under a new salt.
+		// Clearing and rewriting that file here would report success and then
+		// leave every later flush rejected by the salt check, so refuse before
+		// touching it: this process holds an identity the new store cannot key.
+		if disk.saltHex != t.saltHex {
+			return fmt.Errorf("client identity store salt changed")
+		}
 		g, genErr := readClientIdentityGeneration(t.path)
 		if genErr != nil && !os.IsNotExist(genErr) {
 			return genErr
@@ -631,6 +693,14 @@ func (t *clientIdentityTracker) Reset(now time.Time) error {
 		clear(disk.clients)
 		hash, err := writeClientIdentityParsed(t.path, disk)
 		if err != nil {
+			// The generation sidecar is already durable. Finish the in-memory
+			// reset so staged observations survive and the next flush can rebuild
+			// the data file under the published generation.
+			t.sinceUnixNano.Store(nowNano)
+			t.resetVersion.Store(nextResetVersion)
+			t.startShardEpoch(next)
+			t.generation.Add(1)
+			t.published.Store(nil)
 			return err
 		}
 		t.lastDiskHash = hash
@@ -666,6 +736,8 @@ func (t *clientIdentityTracker) startShardEpoch(epoch uint64) {
 		shard.clients = shard.staged
 		shard.recent = maps.Clone(shard.staged)
 		shard.dirty = maps.Clone(shard.staged)
+		shard.corrected = nil
+		shard.dirtyRevision = nil
 		shard.recentFloor = math.MinInt64
 		shard.stagingEpoch = 0
 		shard.staged = nil
@@ -744,7 +816,17 @@ func (t *clientIdentityTracker) flushLocked(now time.Time) (bool, error) {
 }
 
 func (t *clientIdentityTracker) syncIdentityLocked(now time.Time, flush bool) (bool, error) {
-	var deltas map[[32]byte]int64
+	// A previous write renamed the store but could not flush the directory.
+	// Nothing else would retry that: the bytes are already on disk, so no
+	// delta is left to merge and the hash fast path would return success.
+	// Finish the durability step first, and report it if it still fails.
+	if t.syncUncertain {
+		if err := clientIdentitySyncDir(filepath.Dir(t.path)); err != nil {
+			return false, err
+		}
+		t.syncUncertain = false
+	}
+	var deltas map[[32]byte]identityDirtySnapshot
 	if flush {
 		deltas = t.collectDirty()
 	}
@@ -838,16 +920,26 @@ func (t *clientIdentityTracker) syncIdentityLocked(now time.Time, flush bool) (b
 		clear(deltas)
 	}
 	diskModified := rebuild
-	for digest, atNano := range deltas {
-		if prev, ok := disk.clients[digest]; !ok || atNano > prev {
-			disk.clients[digest] = atNano
+	committed := make(map[[32]byte]int64)
+	for digest, snapshot := range deltas {
+		if prev, ok := disk.clients[digest]; !ok || snapshot.at > prev || (snapshot.corrected && prev == snapshot.prior) {
+			disk.clients[digest] = snapshot.at
+			committed[digest] = snapshot.at
 			diskModified = true
 		}
 	}
+	var writeErr error
 	if diskModified {
-		diskHash, err = writeClientIdentityParsed(t.path, disk)
-		if err != nil {
-			return false, err
+		diskHash, writeErr = writeClientIdentityParsed(t.path, disk)
+		var syncErr *clientIdentityDirectorySyncError
+		if writeErr != nil && !errors.As(writeErr, &syncErr) {
+			return false, writeErr
+		}
+		if syncErr != nil {
+			// The rename committed these entries; only the directory entry is
+			// unflushed. Remember it so the next flush retries the sync rather
+			// than finding nothing new to merge and calling it durable.
+			t.syncUncertain = true
 		}
 	}
 	t.lastDiskHash = diskHash
@@ -855,12 +947,12 @@ func (t *clientIdentityTracker) syncIdentityLocked(now time.Time, flush bool) (b
 	if flush {
 		t.lastFlush = now
 	}
-	t.clearFlushedDirty(deltas)
+	t.clearFlushedDirty(deltas, committed)
 
 	if peerChanged {
 		t.reconcileShardsLocked(disk, resetAdvanced)
 	}
-	return diskModified, nil
+	return diskModified, writeErr
 }
 
 func (t *clientIdentityTracker) reconcileShardsLocked(disk parsedClientIdentityData, resetAdvanced bool) {
@@ -942,6 +1034,14 @@ func writeClientIdentityData(path string, data clientIdentityData) ([32]byte, er
 	return writeClientIdentityBytes(path, b)
 }
 
+// clientIdentityDirectorySyncError marks a write whose rename committed but
+// whose directory sync failed. The file is readable; only its directory entry
+// may not be durable, so the flush retries just the sync instead of the write.
+type clientIdentityDirectorySyncError struct{ err error }
+
+func (e *clientIdentityDirectorySyncError) Error() string { return e.err.Error() }
+func (e *clientIdentityDirectorySyncError) Unwrap() error { return e.err }
+
 func writeClientIdentityBytes(path string, b []byte) ([32]byte, error) {
 	dir := filepath.Dir(path)
 	var err error
@@ -969,16 +1069,14 @@ func writeClientIdentityBytes(path string, b []byte) ([32]byte, error) {
 		return [32]byte{}, err
 	}
 	if err = clientIdentitySyncDir(dir); err != nil {
-		return [32]byte{}, err
+		return sha256.Sum256(b), &clientIdentityDirectorySyncError{err}
 	}
 	return sha256.Sum256(b), nil
 }
 
+// clientIdentitySyncDir flushes the directory entry after a rename. It defers
+// to durablesync so the missing directory flush on Windows is absorbed while
+// real I/O failures still surface. The var stays overridable for tests.
 var clientIdentitySyncDir = func(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return durablesync.SyncDir(dir)
 }

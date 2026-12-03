@@ -247,12 +247,20 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		}
 	}
 	if m.snap != nil && m.snap.UniqueClients != nil {
-		// Fit unique clients without pushing Resources out of the column.
+		// Fit unique clients without pushing any lower side panel out of
+		// the column.
+		reserved := resRows
+		if m.hasExtender() {
+			reserved += m.extenderRows()
+		}
+		if m.hasInternals() {
+			reserved += topInternalsRows
+		}
 		switch {
-		case cols[1].H >= nowRows+2+resRows:
+		case cols[1].H >= nowRows+2+reserved:
 			m.uniqueClientRows = 2
 			nowRows += 2
-		case cols[1].H >= nowRows+1+resRows:
+		case cols[1].H >= nowRows+1+reserved:
 			m.uniqueClientRows = 1
 			nowRows++
 		case !m.snap.RestartPending && !hasReason:

@@ -835,8 +835,10 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.TotalTx.Add(base.TotalTx)
 	bw.BillableRx.Add(base.BillableRx)
 	bw.BillableTx.Add(base.BillableTx)
-	bw.inheritedMoved += base.TotalRx + base.TotalTx
-	bw.inheritedBillable += base.BillableRx + base.BillableTx
+	bw.inheritedMovedRx = saturatingAddUint64(bw.inheritedMovedRx, base.TotalRx)
+	bw.inheritedMovedTx = saturatingAddUint64(bw.inheritedMovedTx, base.TotalTx)
+	bw.inheritedBillableRx = saturatingAddUint64(bw.inheritedBillableRx, base.BillableRx)
+	bw.inheritedBillableTx = saturatingAddUint64(bw.inheritedBillableTx, base.BillableTx)
 }
 
 // catchUpProxyBandwidth raises a live record to the totals the store has for
@@ -848,8 +850,10 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	if !ok || h.bw == nil {
 		return
 	}
-	h.bw.inheritedMoved += raiseU64(&h.bw.TotalRx, want.TotalRx) + raiseU64(&h.bw.TotalTx, want.TotalTx)
-	h.bw.inheritedBillable += raiseU64(&h.bw.BillableRx, want.BillableRx) + raiseU64(&h.bw.BillableTx, want.BillableTx)
+	h.bw.inheritedMovedRx = saturatingAddUint64(h.bw.inheritedMovedRx, raiseU64(&h.bw.TotalRx, want.TotalRx))
+	h.bw.inheritedMovedTx = saturatingAddUint64(h.bw.inheritedMovedTx, raiseU64(&h.bw.TotalTx, want.TotalTx))
+	h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, raiseU64(&h.bw.BillableRx, want.BillableRx))
+	h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, raiseU64(&h.bw.BillableTx, want.BillableTx))
 }
 
 // foldProxyBandwidthLocked records the final totals of a proxy that is being

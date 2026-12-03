@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"net"
 	"net/url"
 	"sort"
@@ -65,15 +66,17 @@ type ProxyBandwidth struct {
 	// mu: it is only read and written while the registry lock is held.
 	seeded bool
 
-	// inheritedBillable and inheritedMoved are bytes added to this record's
-	// counters from persisted history (seedProxyBandwidthLocked and
-	// catchUpProxyBandwidth) rather than moved by this process. takenBillable
-	// and takenMoved track the process-local bytes already consumed by
-	// TakeProxyBandwidthDeltas. All four are guarded by proxyHealthMu.
-	inheritedBillable uint64
-	inheritedMoved    uint64
-	takenBillable     uint64
-	takenMoved        uint64
+	// inherited* counters are bytes added from persisted history rather than
+	// moved by this process. Keep directions separate so summing Rx and Tx
+	// cannot wrap before the inherited amount is subtracted.
+	inheritedBillableRx uint64
+	inheritedBillableTx uint64
+	inheritedMovedRx    uint64
+	inheritedMovedTx    uint64
+	// takenBillable and takenMoved track the process-local bytes already
+	// consumed by TakeProxyBandwidthDeltas. All are guarded by proxyHealthMu.
+	takenBillable uint64
+	takenMoved    uint64
 
 	trafficMu sync.Mutex
 
@@ -774,23 +777,36 @@ func takeProxyBandwidthDeltaLocked(bw *ProxyBandwidth) (billable, moved uint64) 
 	if bw == nil {
 		return 0, 0
 	}
-	curBillable := bw.BillableRx.Load() + bw.BillableTx.Load()
-	if curBillable > bw.inheritedBillable {
-		local := curBillable - bw.inheritedBillable
-		if local > bw.takenBillable {
-			billable = local - bw.takenBillable
-			bw.takenBillable = local
-		}
+	localBillableRx := subtractInherited(bw.BillableRx.Load(), bw.inheritedBillableRx)
+	localBillableTx := subtractInherited(bw.BillableTx.Load(), bw.inheritedBillableTx)
+	localBillable := saturatingAddUint64(localBillableRx, localBillableTx)
+	if localBillable > bw.takenBillable {
+		billable = localBillable - bw.takenBillable
+		bw.takenBillable = localBillable
 	}
-	curMoved := bw.TotalRx.Load() + bw.TotalTx.Load()
-	if curMoved > bw.inheritedMoved {
-		local := curMoved - bw.inheritedMoved
-		if local > bw.takenMoved {
-			moved = local - bw.takenMoved
-			bw.takenMoved = local
-		}
+	localMovedRx := subtractInherited(bw.TotalRx.Load(), bw.inheritedMovedRx)
+	localMovedTx := subtractInherited(bw.TotalTx.Load(), bw.inheritedMovedTx)
+	localMoved := saturatingAddUint64(localMovedRx, localMovedTx)
+	if localMoved > bw.takenMoved {
+		moved = localMoved - bw.takenMoved
+		bw.takenMoved = localMoved
 	}
 	return billable, moved
+}
+
+func subtractInherited(counter, inherited uint64) uint64 {
+	if counter < inherited {
+		return 0
+	}
+	return counter - inherited
+}
+
+func saturatingAddUint64(a, b uint64) uint64 {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 {
+		return ^uint64(0)
+	}
+	return sum
 }
 
 // TakeProxyBandwidthDeltas returns process-local billable and total bytes moved

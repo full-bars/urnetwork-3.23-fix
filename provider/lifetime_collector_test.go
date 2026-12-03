@@ -518,6 +518,11 @@ func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
 	drainCtx, endDrain := context.WithCancel(context.Background())
 	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid())
 	endDrain()
+	t.Cleanup(func() {
+		if !waitForHotswapDrain(15 * time.Second) {
+			t.Log("hotswap drain did not stop before test cleanup")
+		}
+	})
 
 	if !waitForHotswapDrain(5 * time.Second) {
 		t.Fatal("waitForHotswapDrain timed out")

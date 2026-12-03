@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -64,4 +65,47 @@ func acquireJWTStoreLock(path string) (func(), error) {
 		// presence on disk is harmless.
 		jwtLockMu.Unlock()
 	}, nil
+}
+
+func acquireJWTStoreLockTimeout(path string, timeout time.Duration) (func(), error) {
+	deadline := time.Now().Add(timeout)
+	for !jwtLockMu.TryLock() {
+		if time.Until(deadline) <= 0 {
+			return nil, fmt.Errorf("timed out waiting for jwt store lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	lockPath := path + jwtLockSuffix
+	pathPtr, err := windows.UTF16PtrFromString(lockPath)
+	if err != nil {
+		jwtLockMu.Unlock()
+		return nil, fmt.Errorf("jwt lock path: %w", err)
+	}
+	handle, err := windows.CreateFile(pathPtr, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		jwtLockMu.Unlock()
+		return nil, fmt.Errorf("open jwt lock file: %w", err)
+	}
+	for {
+		var overlapped windows.Overlapped
+		err = windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
+		if err == nil {
+			return func() {
+				var unlock windows.Overlapped
+				_ = windows.UnlockFileEx(handle, 0, 1, 0, &unlock)
+				_ = windows.CloseHandle(handle)
+				jwtLockMu.Unlock()
+			}, nil
+		}
+		if err != windows.ERROR_LOCK_VIOLATION || time.Until(deadline) <= 0 {
+			_ = windows.CloseHandle(handle)
+			jwtLockMu.Unlock()
+			if err == windows.ERROR_LOCK_VIOLATION {
+				return nil, fmt.Errorf("timed out waiting for jwt store lock")
+			}
+			return nil, fmt.Errorf("lock jwt store: %w", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
