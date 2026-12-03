@@ -5,22 +5,22 @@
 │        │                                                           ││ 1m avg   41.0 MiB/s        │
 │        │        ⢀⣠⣶⣿⣶⣄⡀                 ⣀⣤⣾⣷⣦⣄                 ⢀⣠⣴⣿││ 5m avg   35.7 MiB/s        │
 │20 MiB/s┤     ⣀⣤⣾⣿⣿⣿⣿⣿⣿⣿⣷⣤⣀           ⣠⣴⣿⣿⣿⣿⣿⣿⣿⣿⣶⣄⡀          ⢀⣤⣶⣿⣿⣿⣿││total     64.1 MiB/s        │
-│        │  ⣠⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣦⣄⡀   ⢀⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣤⣀    ⣀⣴⣾⣿⣿⣿⣿⣿⣿⣿││ 1m avg   82.0 MiB/s        │
-│        │⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿╭ Menu ──────────────────────────────────────╮m avg   71.3 MiB/s        │
-│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│▸ Theme             ◂ default ▸             │lled    45.0 GiB          │
-╰──────────────────────────│  Graph style       ◂ braille ▸             │ved     90.0 GiB          │
-╭ Total traffic, 10m ──────│  Dot fade time     ◂ 5 s ▸                 │ients   212               │
-│60 MiB/s┤                 │  Heatmap style     ◂ Glow ▸                │ssions  200 pqe / 12 cl   │
-│        │           ⣀⡀    │  Capability scan   ◂ press Enter ▸         │essure  ██▊░░░░░░░░░░ 0.21│
-│        │       ⢀⣠⣶⣿⣿⣿⣶⣄⡀ │  The colors of the whole dashboard.        │                          │
-│30 MiB/s┤    ⢀⣤⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶│                                            │                          │
+│        │  ⣠⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿╭ Menu ──────────────────────────────────────╮m avg   82.0 MiB/s        │
+│        │⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│▸ Theme             ◂ default ▸             │m avg   71.3 MiB/s        │
+│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  Graph style       ◂ braille ▸             │lled    45.0 GiB          │
+╰──────────────────────────│  Dot fade time     ◂ 5 s ▸                 │ifetime 256.0 TiB         │
+╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ved     90.0 GiB          │
+│60 MiB/s┤                 │  Capability scan   ◂ press Enter ▸         │ients   212               │
+│        │           ⣀⡀    │  Reset traffic     ◂ confirm ▸             │ssions  200 pqe / 12 cl   │
+│        │       ⢀⣠⣶⣿⣿⣿⣶⣄⡀ │  Reset clients     ◂ confirm ▸             │essure  ██▊░░░░░░░░░░ 0.21│
+│30 MiB/s┤    ⢀⣤⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶│  The colors of the whole dashboard.        │                          │
 │        │ ⣀⣠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │                          │
 │        │⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │──────────────────────────╯
-│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  ok warn bad accent graph dim              │esources ─────────────────╮
-╰──────────────────────────│                                            │ap  ████▌░░░░░ 1.8/4.0 GiB│
-╭ Proxies ─────────────────│ ↑↓ select   ←→ change   Esc close          │s   ░░░░░░░░░░░░ 310/65536│
-│up         ███████████████╰────────────────────────────────────────────╯s   2.1 GiB               │
-│dropped    █▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 2││gor   1204                  │
+│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │esources ─────────────────╮
+╰──────────────────────────│  ok warn bad accent graph dim              │ap  ████▌░░░░░ 1.8/4.0 GiB│
+╭ Proxies ─────────────────│                                            │s   ░░░░░░░░░░░░ 310/65536│
+│up         ███████████████│ ↑↓ select   ←→ change   Esc close          │s   2.1 GiB               │
+│dropped    █▉░░░░░░░░░░░░░╰────────────────────────────────────────────╯r   1204                  │
 │connecting ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│╰────────────────────────────╯
 │dead       ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│
 ╰────────────────────────────────────────────────────────────────────╯

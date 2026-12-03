@@ -39,6 +39,31 @@ func TestTopMenuOpensAndClosesWithoutQuitting(t *testing.T) {
 	}
 }
 
+func TestTopLifetimeResetRequiresConfirmation(t *testing.T) {
+	for _, row := range []int{topMenuResetLifetime, topMenuResetClients} {
+		m, _ := menuModel(t)
+		pressKey(m, 'm')
+		m.menuSel = row
+		pressSpecial(m, tcellui.KeyEnter)
+		if !m.resetLifetimeConfirm {
+			t.Fatalf("row %d: reset should require confirmation", row)
+		}
+		pressKey(m, 'r')
+		if m.resetLifetimeConfirm || m.menuNote != "reset cancelled" {
+			t.Fatalf("row %d: lowercase confirmation must cancel: %q", row, m.menuNote)
+		}
+		pressSpecial(m, tcellui.KeyEnter)
+		pressSpecial(m, tcellui.KeyEsc)
+		if m.resetLifetimeConfirm || m.menuNote != "reset cancelled" {
+			t.Fatalf("row %d: escape must cancel: %q", row, m.menuNote)
+		}
+		pressSpecial(m, tcellui.KeyEnter)
+		if eff := pressSpecial(m, tcellui.KeyCtrlC); eff != topQuit {
+			t.Fatalf("row %d: ctrl-c during confirmation must quit, got %v", row, eff)
+		}
+	}
+}
+
 func TestTopMenuStillQuitsWithQAndCtrlC(t *testing.T) {
 	for name, ev := range map[string]tcellui.Event{
 		"q":      {Kind: tcellui.EventRune, Rune: 'q'},

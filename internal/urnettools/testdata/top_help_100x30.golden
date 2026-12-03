@@ -10,9 +10,9 @@
 │   0 │ u                switch units between GiB (binary) and GB (decimal)                  │     │
 ╰─────│ m                menu: color theme, graph style and heatmap style                    │     │
 ╭ Tota│ S                start a UDP and IPv6 capability scan on the selected provider       │     │
-│60 Mi│ K                mouse mode, or keyboard mode to select text                         │cl   │
-│     │ c                copy the screen to the clipboard                                    │ 0.21│
-│     │ t                cycle graph history: 10m, 1h, 24h                                   │     │
+│60 Mi│ K                mouse mode, or keyboard mode to select text                         │     │
+│     │ c                copy the screen to the clipboard                                    │cl   │
+│     │ t                cycle graph history: 10m, 1h, 24h                                   │ 0.21│
 │30 Mi│ o                show all providers      g  list where goroutines are parked         │     │
 │     │ a / i / v        alerts / resource gauges / carriers                                 │     │
 │     │ L                enable lingering for the provider's user                            │─────╯

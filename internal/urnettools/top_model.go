@@ -321,10 +321,11 @@ type topModel struct {
 	settingsPath string
 	// logoSetting is the ui.logo value read from the settings file. top does
 	// not change it, but a save rewrites the whole file, so it is written back.
-	logoSetting *bool
-	menu        bool
-	menuSel     int
-	menuNote    string
+	logoSetting          *bool
+	menu                 bool
+	menuSel              int
+	menuNote             string
+	resetLifetimeConfirm bool
 
 	// mouse is on in Mouse Mode, where the terminal reports clicks and hover to
 	// top, and off in Keyboard Mode, where the terminal keeps them so its own
@@ -466,6 +467,7 @@ func (m *topModel) triggerProxyScan() {
 // it was asked from apart from one opened since.
 func (m *topModel) openMenu() {
 	m.menuSession++
+	m.resetLifetimeConfirm = false
 	m.menu, m.help, m.menuNote = true, false, ""
 }
 
