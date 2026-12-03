@@ -2835,13 +2835,11 @@ func requiredEncryptionEnabled(performanceProfile *PerformanceProfile, clientSet
 		clientSettings.EncryptionSettings.Mode == EncryptionModeRequired
 }
 
-// profileRequiresEncryption reports whether the window's current profile turns
-// on required post-quantum encryption. The profile is the only input that can
-// change while a pass runs, so this is what a pass uses to recognize a
-// candidate that is now stale.
-func (self *multiClientWindow) profileRequiresEncryption() bool {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
+// profileRequiresEncryptionWithLock reports whether the window's current profile
+// turns on required post-quantum encryption. The profile is the only input that
+// can change while a pass runs, so this is what a pass uses to recognize a
+// candidate that is now stale. The caller holds `stateLock`.
+func (self *multiClientWindow) profileRequiresEncryptionWithLock() bool {
 	return self.performanceProfile != nil && self.performanceProfile.PostQuantumEncryption
 }
 
@@ -3089,7 +3087,24 @@ func (self *multiClientWindow) expand(
 								}
 
 								if err == nil {
-									if self.profileRequiresEncryption() && !client.client.EncryptionSessionManager().RequireEncryption() {
+									requiresEncryption := client.client.EncryptionSessionManager().RequireEncryption()
+									stale := false
+									var replacedClient *multiClientChannel
+									// The profile check and the insertion share one lock section.
+									// A profile change then either rejects the candidate here, or
+									// its shuffle finds the candidate in the window.
+									func() {
+										self.stateLock.Lock()
+										defer self.stateLock.Unlock()
+										if self.profileRequiresEncryptionWithLock() && !requiresEncryption {
+											stale = true
+											return
+										}
+										clientId := client.ClientId()
+										replacedClient = self.clients[clientId]
+										self.clients[clientId] = client
+									}()
+									if stale {
 										// The profile turned required encryption on after this
 										// candidate was built. A non-required channel can carry
 										// plaintext, so discard it; the next pass rebuilds the
@@ -3101,16 +3116,7 @@ func (self *multiClientWindow) expand(
 										return
 									}
 									self.log.V(1).Infof("[multi]expand new client\n")
-
 									self.monitor.AddProviderEvent(args.ClientId, ProviderStateAdded)
-									var replacedClient *multiClientChannel
-									func() {
-										self.stateLock.Lock()
-										defer self.stateLock.Unlock()
-										clientId := client.ClientId()
-										replacedClient = self.clients[clientId]
-										self.clients[clientId] = client
-									}()
 									if replacedClient != nil {
 										replacedClient.Cancel()
 										self.clientRemoveCallback(replacedClient)

@@ -971,6 +971,69 @@ func TestExpandDiscardsCandidateBuiltBeforeRequiredProfile(t *testing.T) {
 	})
 }
 
+// A profile change that lands while a candidate is being admitted must not
+// leave a default-mode channel live in a required window: either the admission
+// sees the new profile, or the shuffle that follows the change sees the channel.
+// The monitor callback is the synchronous seam inside the admission.
+func TestExpandProfileChangeDuringAdmissionLeavesNoLiveDefaultChannel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOff)
+		defer gen.cancelPeers()
+
+		settings := DefaultMultiClientSettings()
+		settings.WindowExpandTimeout = 15 * time.Second
+		settings.PingWriteTimeout = 5 * time.Second
+		settings.PingTimeout = 30 * time.Second
+
+		window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
+
+		clientId, destId := NewId(), NewId()
+		gen.setCandidate(clientId, destId, time.Second)
+
+		changed := false
+		unsubscribe := window.monitor.AddMonitorEventCallback(func(_ *WindowExpandEvent, events map[Id]*ProviderEvent, _ bool) {
+			event, ok := events[clientId]
+			if !ok || event.State != ProviderStateAdded || changed {
+				return
+			}
+			changed = true
+			window.SetPerformanceProfile(&PerformanceProfile{
+				WindowType:            WindowTypeQuality,
+				PostQuantumEncryption: true,
+			})
+			window.shuffle()
+		})
+		defer unsubscribe()
+
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: clientId,
+			},
+			Destination: RequireMultiHopId(destId),
+		}
+
+		window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1)
+		synctest.Wait()
+
+		if !changed {
+			t.Fatal("the candidate was never admitted, so the profile never changed")
+		}
+		for _, client := range window.unorderedClients() {
+			select {
+			case <-client.Done():
+			default:
+				t.Fatal("a default-mode channel stayed live after the window turned required")
+			}
+		}
+
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestRequiredRejectedTLSConfigLogsAndCancelsEpoch(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
