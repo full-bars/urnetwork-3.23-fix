@@ -3582,6 +3582,10 @@ type RemoteUserNatProvider struct {
 	clientUnsub       func()
 	// ends the guard's registration with the host's addresses
 	providerLocalCancel context.CancelFunc
+	// the provider-local guard this provider installed at the nat's socket,
+	// nil for a policy without one. Close clears the nat's slot only while it
+	// still holds this guard, so a provider attached later keeps its own.
+	natProviderDialGuard *providerLocalGuard
 }
 
 func NewRemoteUserNatProviderWithDefaults(
@@ -3614,15 +3618,21 @@ func NewRemoteUserNatProvider(
 		bw:             bw,
 	}
 
-	// the provider role's provider-local rule, in the packet policy and at the
-	// nat's socket. Installed before any receive callback. A custom policy
-	// keeps its own rules
+	// The provider role's provider-local rule, in the packet policy and at the
+	// nat's socket. Installed before any receive callback. The nat's slot
+	// follows THIS provider, a custom policy without the rule included: a nat
+	// is not single use, and a reused one must not keep ruling on the previous
+	// provider's destinations.
+	var natProviderDialGuard *providerLocalGuard
 	if egress, ok := userNatProvider.securityPolicy.(*egressSecurityPolicy); ok {
 		guardCtx, guardCancel := context.WithCancel(client.Ctx())
-		guard := newProviderLocalGuard(guardCtx, nil, processProviderLocalNetworks)
-		egress.providerLocal = guard
-		localUserNat.providerDialPolicy.current.Store(guard)
+		natProviderDialGuard = newProviderLocalGuard(guardCtx, nil, processProviderLocalNetworks)
+		egress.providerLocal = natProviderDialGuard
 		userNatProvider.providerLocalCancel = guardCancel
+	}
+	userNatProvider.natProviderDialGuard = natProviderDialGuard
+	if localUserNat != nil && localUserNat.providerDialPolicy != nil {
+		localUserNat.providerDialPolicy.current.Store(natProviderDialGuard)
 	}
 
 	localUserNatUnsub := localUserNat.AddReceivePacketCallback(userNatProvider.Receive)
@@ -3924,6 +3934,12 @@ func (self *RemoteUserNatProvider) Close() {
 	self.ingressFragments.close()
 	if self.providerLocalCancel != nil {
 		self.providerLocalCancel()
+	}
+	// The nat outlives this provider. Clear its dial guard only while the slot
+	// still holds the guard this provider installed: a provider that attached
+	// later owns the slot now, and its guard must stay.
+	if self.localUserNat != nil && self.localUserNat.providerDialPolicy != nil {
+		self.localUserNat.providerDialPolicy.current.CompareAndSwap(self.natProviderDialGuard, nil)
 	}
 }
 
