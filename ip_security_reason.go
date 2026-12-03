@@ -63,6 +63,10 @@ const (
 	// (ip_security_appstandard.go)
 	SecurityPolicyReasonAllowWhatsApp
 
+	// provider-local destinations and an unavailable local snapshot
+	SecurityPolicyReasonProviderLocal
+	SecurityPolicyReasonProviderLocalUnknown
+
 	// one past the last reason
 	securityPolicyReasonEnd
 )
@@ -73,6 +77,10 @@ func (self SecurityPolicyReason) String() string {
 		return "network"
 	case SecurityPolicyReasonNotPublic:
 		return "not-public"
+	case SecurityPolicyReasonProviderLocal:
+		return "provider-local"
+	case SecurityPolicyReasonProviderLocalUnknown:
+		return "provider-local-unknown"
 	case SecurityPolicyReasonCfaaDropIp:
 		return "cfaa-drop-ip"
 	case SecurityPolicyReasonCfaaDropPort:
