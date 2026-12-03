@@ -465,6 +465,7 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	}
 	lm.dirty = false
 	lm.lastFlush = time.Now()
+	lm.trafficReanchor = false
 	if lm.resetTrafficBaseline != nil {
 		lm.resetTrafficBaseline()
 	}

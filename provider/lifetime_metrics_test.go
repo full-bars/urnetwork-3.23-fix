@@ -381,3 +381,41 @@ func TestWriteLifetimeMetricsFileSyncsParentDirAfterRename(t *testing.T) {
 		t.Fatal("directory sync ran before renamed file was visible")
 	}
 }
+
+func TestLifetimeResetTrafficClearsPendingReanchor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	peer := loadLifetimeMetrics(path)
+	peer.Add(1, 0, 0, 0, 0, 0, 100)
+	peer.Flush()
+
+	stale := loadLifetimeMetrics(path)
+	reanchorCalls := 0
+	stale.resetTrafficBaseline = func() { reanchorCalls++ }
+
+	// Peer resets traffic, bumping trafficEpoch on disk.
+	if err := peer.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	// Stale process flushes a non-traffic delta, which observes the newer epoch
+	// and sets trafficReanchor for the next collector tick.
+	stale.Add(1, 0, 0, 0, 0, 0, 0)
+	stale.Flush()
+
+	// Before the next collector tick, stale performs a local reset, which
+	// already reanchors live proxy baselines.
+	if err := stale.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	if reanchorCalls != 1 {
+		t.Fatalf("reanchor calls after local reset = %d, want 1", reanchorCalls)
+	}
+
+	// Next collector tick calls syncTrafficEpoch; it must NOT reanchor again
+	// and drop traffic accumulated after ResetTraffic.
+	stale.trafficMu.Lock()
+	stale.syncTrafficEpoch()
+	stale.trafficMu.Unlock()
+	if reanchorCalls != 1 {
+		t.Fatalf("syncTrafficEpoch reanchored again after local reset: calls=%d, want 1", reanchorCalls)
+	}
+}
