@@ -907,6 +907,70 @@ func TestExpandReadsPerformanceProfileUnderStateLock(t *testing.T) {
 	})
 }
 
+// A profile that turns required encryption on while a candidate is still in
+// flight must not admit that candidate: it was built before the change and can
+// carry plaintext.
+func TestExpandDiscardsCandidateBuiltBeforeRequiredProfile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		gen := newDelayedLoopbackExpandGenerator(EncryptionModeOff, EncryptionModeOff)
+		defer gen.cancelPeers()
+
+		settings := DefaultMultiClientSettings()
+		settings.WindowExpandTimeout = 15 * time.Second
+		settings.PingWriteTimeout = 5 * time.Second
+		settings.PingTimeout = 30 * time.Second
+
+		window := newTestExpandWindow(ctx, cancel, gen, settings, nil)
+
+		clientId, destId := NewId(), NewId()
+		gen.setCandidate(clientId, destId, 20*time.Second)
+
+		window.clientChannelArgs <- &multiClientChannelArgs{
+			MultiClientGeneratorClientArgs: MultiClientGeneratorClientArgs{
+				ClientId: clientId,
+			},
+			Destination: RequireMultiHopId(destId),
+		}
+
+		if got := window.expand(DefaultWindowSizeSettings(), 0, 0, 1, 1, 1); got != 0 {
+			t.Fatalf("expand returned %d at pass end, want 0", got)
+		}
+
+		// The user turns required mode on while the ping is still pending.
+		window.SetPerformanceProfile(&PerformanceProfile{
+			WindowType:            WindowTypeQuality,
+			PostQuantumEncryption: true,
+		})
+
+		advanceExpandTestTime(6 * time.Second)
+
+		window.stateLock.Lock()
+		_, admitted := window.clients[clientId]
+		window.stateLock.Unlock()
+		if admitted {
+			t.Fatal("candidate built before required mode was admitted into the window")
+		}
+		if n := gen.removedCount(clientId); n != 1 {
+			t.Fatalf("RemoveClientArgs called %d times, want 1", n)
+		}
+		c := gen.client(clientId)
+		if c == nil {
+			t.Fatal("expected created client")
+		}
+		select {
+		case <-c.Done():
+		default:
+			t.Fatal("stale candidate was not cancelled")
+		}
+
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestRequiredRejectedTLSConfigLogsAndCancelsEpoch(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

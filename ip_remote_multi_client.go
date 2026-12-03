@@ -2835,6 +2835,16 @@ func requiredEncryptionEnabled(performanceProfile *PerformanceProfile, clientSet
 		clientSettings.EncryptionSettings.Mode == EncryptionModeRequired
 }
 
+// profileRequiresEncryption reports whether the window's current profile turns
+// on required post-quantum encryption. The profile is the only input that can
+// change while a pass runs, so this is what a pass uses to recognize a
+// candidate that is now stale.
+func (self *multiClientWindow) profileRequiresEncryption() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.performanceProfile != nil && self.performanceProfile.PostQuantumEncryption
+}
+
 func (self *multiClientWindow) expand(
 	windowSize WindowSizeSettings,
 	currentWindowSize int,
@@ -3079,6 +3089,15 @@ func (self *multiClientWindow) expand(
 								}
 
 								if err == nil {
+									if self.profileRequiresEncryption() && !client.client.EncryptionSessionManager().RequireEncryption() {
+										// The profile turned required encryption on after this
+										// candidate was built. A non-required channel can carry
+										// plaintext, so discard it; the next pass rebuilds the
+										// candidate in required mode.
+										self.log.V(1).Infof("[multi]expand discard stale client\n")
+										fail()
+										return
+									}
 									self.log.V(1).Infof("[multi]expand new client\n")
 
 									self.monitor.AddProviderEvent(args.ClientId, ProviderStateAdded)
