@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,19 +89,37 @@ func TestUDPPersistByteLimitCutsAtLastFittingEntry(t *testing.T) {
 	}
 }
 
+// Cutting a list down to the byte limit must not re-encode the list for every
+// dropped entry. The test bounds the bytes allocated, which a loaded or
+// instrumented host does not change the way it changes elapsed time.
 func TestUDPPersistByteLimitStaysLinear(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	list := make([]udpPersistEntry, 0, udpStateMaxEntries)
-	for i := 0; i < udpStateMaxEntries; i++ {
-		list = append(list, udpPersistEntry{Key: fmt.Sprintf("%064x", i), Status: proxyUDPOK, At: base.Add(-time.Duration(i) * time.Second),
-			TCPExit: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", UDPExit: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe"})
+	// twice the byte limit, so half of the entries have to be dropped
+	const entryCount = 2048
+	oversized := strings.Repeat("x", 64<<10)
+	list := make([]udpPersistEntry, 0, entryCount)
+	for i := 0; i < entryCount; i++ {
+		list = append(list, udpPersistEntry{
+			Key: fmt.Sprintf("%064x", i), Status: proxyUDPOK, At: base.Add(-time.Duration(i) * time.Second),
+			TCPExit: oversized,
+		})
 	}
-	start := time.Now()
-	if _, err := writeUDPPersistFile(filepath.Join(t.TempDir(), "state.json"), list, udpPersistExtras{}); err != nil {
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	dropped, err := writeUDPPersistFile(path, list, udpPersistExtras{})
+	runtime.ReadMemStats(&after)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("a write with a full list took %v", took)
+	if len(dropped) < entryCount/2 {
+		t.Fatalf("dropped %d entries, want at least half", len(dropped))
+	}
+	// a linear cut stays within a small multiple of the limit, while one
+	// encoding per dropped entry would allocate a thousand times the limit
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 32*udpStateMaxBytes {
+		t.Fatalf("the write allocated %d bytes for a %d byte limit", allocated, udpStateMaxBytes)
 	}
 }
 
