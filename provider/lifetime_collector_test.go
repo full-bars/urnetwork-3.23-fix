@@ -490,7 +490,15 @@ func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
 	oldTracker := clientIdentityService.tracker
 	oldClientDone := clientIdentityService.done
 	clientIdentityService.Unlock()
+	var cancel, endDrain context.CancelFunc
+	var clientDone, collectorDone, drainDone <-chan struct{}
 	t.Cleanup(func() {
+		// The drain calls exitFunc and flushes the stores this test swapped in,
+		// so it must finish before any of that is restored; endDrain lets it
+		// proceed instead of waiting out its window. The two samplers read the
+		// same state, so they are joined here too.
+		stopLifetimeTestWorkers(endDrain)
+		stopLifetimeTestWorkers(cancel, collectorDone, clientDone, drainDone)
 		ResetHotSwapStateForTest()
 		exitFunc = oldExit
 		lifetimeStore = oldStore
@@ -501,12 +509,16 @@ func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
 		clientIdentityService.Unlock()
 		lifetimeCollectorMu.Lock()
 		lifetimeCollectorDone = nil
+		lifetimeCollectorCancel = nil
 		lifetimeCollectorMu.Unlock()
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
+	clientDone = startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
 	startLifetimeCollector(ctx)
+	lifetimeCollectorMu.Lock()
+	collectorDone = lifetimeCollectorDone
+	lifetimeCollectorMu.Unlock()
 
 	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
 	bw := connect.RegisterProxyBandwidth(77001)
@@ -518,11 +530,9 @@ func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
 	drainCtx, endDrain := context.WithCancel(context.Background())
 	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid())
 	endDrain()
-	t.Cleanup(func() {
-		if !waitForHotswapDrain(15 * time.Second) {
-			t.Log("hotswap drain did not stop before test cleanup")
-		}
-	})
+	hotswapDrainMu.Lock()
+	drainDone = hotswapDrainDone
+	hotswapDrainMu.Unlock()
 
 	if !waitForHotswapDrain(5 * time.Second) {
 		t.Fatal("waitForHotswapDrain timed out")

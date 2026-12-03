@@ -1349,7 +1349,13 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	oldClientDone := clientIdentityService.done
 	oldClientCancel := clientIdentityService.cancel
 	clientIdentityService.Unlock()
+	var cancel context.CancelFunc
+	var clientDone, collectorDone <-chan struct{}
 	t.Cleanup(func() {
+		// Stop and join both samplers before restoring the globals they read:
+		// a worker that outlived the restore would sample the next test's
+		// counters through this test's store.
+		stopLifetimeTestWorkers(cancel, collectorDone, clientDone)
 		ResetHotSwapStateForTest()
 		getpidFunc, execInPlaceFunc, spawnCandidateFunc = origGetpid, origExec, origSpawn
 		lifetimeStore = oldStore
@@ -1367,13 +1373,11 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
+	clientDone = startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
 	startLifetimeCollector(ctx)
-	t.Cleanup(func() {
-		cancel()
-		waitForLifetimeCollector(5 * time.Second)
-		waitForClientIdentityService(5 * time.Second)
-	})
+	lifetimeCollectorMu.Lock()
+	collectorDone = lifetimeCollectorDone
+	lifetimeCollectorMu.Unlock()
 
 	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
 	bw := connect.RegisterProxyBandwidth(77001)
