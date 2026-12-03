@@ -576,3 +576,44 @@ func (self *signalPipe) SendSignal(path TransferPath, signal *protocol.Frame) {
 
 	}
 }
+
+type chanSignalSender chan *protocol.Frame
+
+func (self chanSignalSender) SendSignal(path TransferPath, frame *protocol.Frame) {
+	self <- frame
+}
+
+// A restarted passive peer can receive a delayed copy of the active side's
+// offer before its own Run starts. It still has to announce itself: its answer
+// is dropped by an active side that already holds one, so the announcement is
+// what makes that side start over.
+func TestPeerConnPassiveAnnouncesEvenWithAnEarlyOffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sender := make(chanSignalSender, 16)
+	settings := DefaultWebRtcSettings()
+	settings.IceServerPoolUrls = nil
+	settings.UseLoopbackOnlyIceInterfaces = true
+	conn, err := newPeerConn(ctx, peerConnKey{PeerId: NewId(), StreamId: NewId()}, NewId(), false, sender, settings)
+	AssertEqual(t, err, nil)
+	conn.setOfferSignal(&protocol.ExchangeSignal{SignalType: protocol.SignalType_SdpOffer})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn.Run()
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	select {
+	case frame := <-sender:
+		message, err := FromFrame(frame)
+		AssertEqual(t, err, nil)
+		signals := message.(*protocol.ExchangeSignals)
+		AssertEqual(t, signals.Signals[0].SignalType, protocol.SignalType_WaitingForSdpOffer)
+	case <-time.After(5 * time.Second):
+		t.Fatal("a passive peer with an early offer did not announce itself")
+	}
+}

@@ -870,11 +870,10 @@ func (self *peerConn) Run() {
 		}
 		self.setOfferSignal(signal)
 		self.sendSignal(signal)
-	} else if self.offerSignal() == nil {
-		// Announce only when no offer has arrived yet. The signal receiver can
-		// process the peer's offer before this goroutine is scheduled; asking
-		// for an offer after we already answered is a stale duplicate that the
-		// active side would see after it recorded the answer.
+	} else {
+		// Announce even when an offer already arrived: it may be a delayed copy
+		// meant for the previous generation of this side. The active side
+		// ignores the announcement from the generation that answered it.
 		signal := &protocol.ExchangeSignal{
 			SignalType: protocol.SignalType_WaitingForSdpOffer,
 		}
