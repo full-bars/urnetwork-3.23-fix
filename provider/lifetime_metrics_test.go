@@ -497,3 +497,44 @@ func TestLifetimeResetDirectorySyncFailure(t *testing.T) {
 		t.Fatalf("reset error = %v, want %v", err, expected)
 	}
 }
+
+func TestLifetimeDirectorySyncRetryDoesNotDuplicatePeerMerge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.json")
+	a := loadLifetimeMetrics(path)
+	a.Add(0, 0, 0, 0, 0, 0, 10)
+	original := lifetimeMetricsSyncDir
+	t.Cleanup(func() { lifetimeMetricsSyncDir = original })
+	lifetimeMetricsSyncDir = func(string) error { return errors.New("sync failed") }
+	a.Flush()
+	lifetimeMetricsSyncDir = original
+	peer := loadLifetimeMetrics(path)
+	peer.Add(0, 0, 0, 0, 0, 0, 7)
+	peer.Flush()
+	a.Flush()
+	if got, _ := loadLifetimeMetrics(path).TrafficTotals(); got != 17 {
+		t.Fatalf("merged bytes = %d, want 17", got)
+	}
+}
+
+func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.json")
+	a := loadLifetimeMetrics(path)
+	a.Add(0, 0, 0, 0, 0, 0, 10)
+	a.Flush()
+	original := lifetimeMetricsSyncDir
+	t.Cleanup(func() { lifetimeMetricsSyncDir = original })
+	lifetimeMetricsSyncDir = func(string) error { return errors.New("sync failed") }
+	if err := a.ResetTraffic(); err == nil {
+		t.Fatal("expected sync error")
+	}
+	lifetimeMetricsSyncDir = original
+	peer := loadLifetimeMetrics(path)
+	peer.Add(0, 0, 0, 0, 0, 0, 7)
+	peer.Flush()
+	if err := a.ResetTraffic(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := loadLifetimeMetrics(path).TrafficTotals(); got != 7 {
+		t.Fatalf("peer bytes after retry = %d, want 7", got)
+	}
+}

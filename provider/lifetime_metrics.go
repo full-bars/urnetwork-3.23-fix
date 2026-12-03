@@ -58,14 +58,16 @@ type lifetimeMetrics struct {
 	TrafficSince       time.Time `json:"traffic_since,omitempty"`
 	TrafficSinceApprox bool      `json:"traffic_since_approx,omitempty"`
 
-	path         string
-	dirty        bool
-	committed    [8]uint64
-	trafficEpoch uint64
-	lastFlush    time.Time
-	flushEvery   time.Duration
-	lastDiskHash [32]byte
-	hasDiskHash  bool
+	path            string
+	dirty           bool
+	committed       [8]uint64
+	trafficEpoch    uint64
+	lastFlush       time.Time
+	flushEvery      time.Duration
+	lastDiskHash    [32]byte
+	hasDiskHash     bool
+	uncertainCommit bool // rename succeeded but the directory sync failed
+	pendingReset    bool // the visible reset has not yet been acknowledged
 }
 
 type persistedLifetimeMetrics struct {
@@ -107,6 +109,11 @@ func readLifetimeMetricsFile(path string) (persisted persistedLifetimeMetrics, h
 	return persisted, sha256.Sum256(data), true, nil
 }
 
+type lifetimeDirectorySyncError struct{ err error }
+
+func (e *lifetimeDirectorySyncError) Error() string { return e.err.Error() }
+func (e *lifetimeDirectorySyncError) Unwrap() error { return e.err }
+
 func writeLifetimeMetricsFile(path string, blob []byte) ([32]byte, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -133,7 +140,7 @@ func writeLifetimeMetricsFile(path string, blob []byte) ([32]byte, error) {
 		return [32]byte{}, err
 	}
 	if err := lifetimeMetricsSyncDir(dir); err != nil {
-		return [32]byte{}, err
+		return sha256.Sum256(blob), &lifetimeDirectorySyncError{err}
 	}
 	return sha256.Sum256(blob), nil
 }
@@ -328,6 +335,9 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 		return err
 	}
 	defer release()
+	if err := lm.syncUncertainLocked(); err != nil {
+		return err
+	}
 	disk, _, exists, err := readLifetimeMetricsFile(lm.path)
 	if err != nil {
 		return err
@@ -397,8 +407,12 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 		return err
 	}
 	diskHash, err := writeLifetimeMetricsFile(lm.path, blob)
-	if err != nil {
+	var syncErr *lifetimeDirectorySyncError
+	if err != nil && !errors.As(err, &syncErr) {
 		return err
+	}
+	if syncErr != nil {
+		lm.uncertainCommit = true
 	}
 	lm.Since, lm.SinceApprox = since, sinceApprox
 	lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
@@ -406,6 +420,18 @@ func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
 	lm.committed, lm.trafficEpoch = merged, diskEpoch
 	lm.lastDiskHash = diskHash
 	lm.hasDiskHash = true
+	return err
+}
+
+// syncUncertainLocked retries durability while the cross-process store lock is held.
+func (lm *lifetimeMetrics) syncUncertainLocked() error {
+	if !lm.uncertainCommit {
+		return nil
+	}
+	if err := lifetimeMetricsSyncDir(filepath.Dir(lm.path)); err != nil {
+		return err
+	}
+	lm.uncertainCommit = false
 	return nil
 }
 
@@ -493,18 +519,36 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	if lm.path == "" {
 		return os.ErrInvalid
 	}
+	if lm.pendingReset {
+		release, err := acquireJWTStoreLock(lm.path)
+		if err != nil {
+			return err
+		}
+		err = lm.syncUncertainLocked()
+		release()
+		if err != nil {
+			return err
+		}
+		lm.pendingReset = false
+		return nil
+	}
 	// The traffic period starts over at the reset, so the log can date the
 	// new totals. The other counters keep their own start.
 	prevTrafficSince, prevTrafficApprox := lm.TrafficSince, lm.TrafficSinceApprox
 	lm.TrafficSince, lm.TrafficSinceApprox = time.Now().UTC(), false
-	if err := lm.writeMergedLocked(true); err != nil {
+	err := lm.writeMergedLocked(true)
+	var syncErr *lifetimeDirectorySyncError
+	if err != nil && !errors.As(err, &syncErr) {
 		lm.TrafficSince, lm.TrafficSinceApprox = prevTrafficSince, prevTrafficApprox
 		return err
+	}
+	if syncErr != nil {
+		lm.pendingReset = true
 	}
 	lm.dirty = false
 	lm.lastFlush = time.Now()
 	if lm.resetTrafficBaseline != nil {
 		lm.resetTrafficBaseline()
 	}
-	return nil
+	return err
 }
