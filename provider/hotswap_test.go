@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/urnetwork/connect"
 )
 
 func TestHotSwapPreflightValidation(t *testing.T) {
@@ -1316,5 +1317,115 @@ func TestHotSwapAbortedHandoffRecordsNoEntry(t *testing.T) {
 		if e.Cmd == "hotswap" {
 			t.Fatalf("aborted handoff recorded a hotswap entry: %+v", e)
 		}
+	}
+}
+
+func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
+	dir, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	clientPath := filepath.Join(dir, "client_identities.json")
+	now := time.Now()
+	tracker, err := loadClientIdentityTracker(clientPath, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("socketpair: %v", err)
+	}
+	parentFile := os.NewFile(uintptr(fds[0]), "parent")
+	childFile := os.NewFile(uintptr(fds[1]), "child")
+	defer parentFile.Close()
+	defer childFile.Close()
+
+	origGetpid, origExec, origSpawn := getpidFunc, execInPlaceFunc, spawnCandidateFunc
+	oldStore := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lp)
+	clientIdentityService.Lock()
+	oldTracker := clientIdentityService.tracker
+	oldClientDone := clientIdentityService.done
+	oldClientCancel := clientIdentityService.cancel
+	clientIdentityService.Unlock()
+	var cancel context.CancelFunc
+	var clientDone, collectorDone <-chan struct{}
+	t.Cleanup(func() {
+		// Stop and join both samplers before restoring the globals they read:
+		// a worker that outlived the restore would sample the next test's
+		// counters through this test's store.
+		stopLifetimeTestWorkers(cancel, collectorDone, clientDone)
+		ResetHotSwapStateForTest()
+		getpidFunc, execInPlaceFunc, spawnCandidateFunc = origGetpid, origExec, origSpawn
+		lifetimeStore = oldStore
+		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.done = oldClientDone
+		clientIdentityService.cancel = oldClientCancel
+		clientIdentityService.Unlock()
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = nil
+		lifetimeCollectorCancel = nil
+		lifetimeCollectorMu.Unlock()
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clientDone = startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
+	startLifetimeCollector(ctx)
+	lifetimeCollectorMu.Lock()
+	collectorDone = lifetimeCollectorDone
+	lifetimeCollectorMu.Unlock()
+
+	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	bw.BillableRx.Add(800)
+	bw.TotalRx.Add(1600)
+	tracker.Observe(connect.Id{88}, now.Add(2*time.Second))
+
+	getpidFunc = func() int { return 1 }
+	var execBill, execMoved uint64
+	var execClients int
+	var ctxErrAtExec error
+	var reloadErr error
+	execInPlaceFunc = func(exe string, args []string, env []string) error {
+		ctxErrAtExec = ctx.Err()
+		execBill, execMoved = loadLifetimeMetrics(lp).TrafficTotals()
+		reloaded, rerr := loadClientIdentityTracker(clientPath, now)
+		if rerr != nil {
+			reloadErr = rerr
+			return nil
+		}
+		execClients = reloaded.Snapshot(now.Add(5 * time.Second)).Lifetime
+		return nil
+	}
+	spawnCandidateFunc = func(exe string, args []string) (*HotswapParentSession, error) {
+		return &HotswapParentSession{parentFd: parentFile, Reader: bufio.NewReader(parentFile), Writer: parentFile}, nil
+	}
+	ClearCoordinatorClosers()
+
+	go func() {
+		r := bufio.NewReader(childFile)
+		_ = writeHotswapMessage(childFile, HotswapMessage{Type: HotswapMsgReady, PID: 2, Version: "v3.23.0-fix.31.1"})
+		_, _ = readHotswapMessage(r)
+	}()
+
+	if err := runHotSwapParentHandoff(ctx, cancel, docopt.Opts{}); err != nil {
+		t.Fatalf("runHotSwapParentHandoff: %v", err)
+	}
+	if ctxErrAtExec != nil {
+		t.Fatalf("parent ctx was cancelled before in-place exec: %v", ctxErrAtExec)
+	}
+	if execBill != 800 || execMoved != 1600 {
+		t.Fatalf("lifetime totals at exec = %d/%d, want 800/1600", execBill, execMoved)
+	}
+	if execClients != 1 {
+		t.Fatalf("client identities at exec = %d, want 1", execClients)
+	}
+	if reloadErr != nil {
+		t.Fatalf("client identity reload at exec: %v", reloadErr)
 	}
 }

@@ -3668,6 +3668,7 @@ func (self *RemoteUserNatProvider) Receive(
 		return
 	}
 
+	observeNATClient(source.SourceId, time.Now())
 	self.refreshEgressFlow(provideMode, ipPath)
 
 	ipPacketFromProvider := &protocol.IpPacketFromProvider{
@@ -3808,6 +3809,9 @@ func (self *RemoteUserNatProvider) ClientReceive(source TransferPath, frames []*
 							)
 							// SendPacketWithTimeout takes ownership on all paths;
 							// no caller-side return needed.
+							if success {
+								observeNATClient(source.SourceId, time.Now())
+							}
 							return success
 						}
 						if self.client.log.V(2).Enabled() {
@@ -3869,12 +3873,14 @@ func (self *RemoteUserNatProvider) receiveFragment(
 	switch r {
 	case SecurityPolicyResultAllow:
 		// SendPacketWithTimeout takes ownership of the datagram on all paths
-		self.localUserNat.SendPacketWithTimeout(
+		if self.localUserNat.SendPacketWithTimeout(
 			source,
 			peer.ProvideMode,
 			datagram,
 			self.settings.WriteTimeout,
-		)
+		) {
+			observeNATClient(source.SourceId, time.Now())
+		}
 	case SecurityPolicyResultIncident:
 		MessagePoolReturn(datagram)
 		self.client.ReportAbuse(source)

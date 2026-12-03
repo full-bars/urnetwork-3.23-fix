@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/urnetwork/connect"
 )
 
 // snapshotProviderCounters saves the provider counters this package persists
@@ -223,6 +226,12 @@ func TestMetricsCountersStorePath(t *testing.T) {
 // checks the on-disk JSON shape (a contract the next process reads) and that
 // the provider's own counters reach it.
 func TestInitMetricsCountersPersistenceWritesStore(t *testing.T) {
+	// Other tests in this package restore counters and register sources, which
+	// makes the process-wide persistence state order dependent. Start from a
+	// clean slate so this test does not depend on what ran before it.
+	connect.ResetMetricsPersistForTesting()
+	providerMetricsInitOnce = sync.Once{}
+
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	// os.UserHomeDir reads USERPROFILE on Windows; setting only HOME would

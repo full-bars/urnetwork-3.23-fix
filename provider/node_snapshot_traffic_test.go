@@ -598,3 +598,14 @@ func TestFamilySplitKeepsReconciledSampleAfterRingRollover(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotLifetimeTotalIsOptional(t *testing.T) {
+	env := &fakeSnapshotEnv{now: snapT0.Add(time.Hour), proxies: SnapshotProxies{Up: 1}}
+	src := env.sources()
+	src.lifetimeMoved = func() (uint64, bool) { return 456, true }
+	c := newNodeSnapshotCollector(src)
+	got := c.Get().Traffic.LifetimeTotalBytes
+	if got == nil || *got != 456 {
+		t.Fatalf("lifetime total = %v, want 456", got)
+	}
+}

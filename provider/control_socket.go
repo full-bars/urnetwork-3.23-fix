@@ -636,6 +636,34 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	case "snapshot":
 		return controlResponse{OK: true, Snapshot: nodeSnapshots.Get()}
 
+	case "reset_lifetime_traffic":
+		if req.Value != "RESET" {
+			return controlResponse{OK: false, Error: "confirmation required"}
+		}
+		if err := lifetimeStore.ResetTraffic(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		recordAndPersist(CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       req.Cmd,
+			OK:        true,
+		})
+		return controlResponse{OK: true}
+
+	case "reset_unique_clients":
+		if req.Value != "RESET" {
+			return controlResponse{OK: false, Error: "confirmation required"}
+		}
+		if err := resetUniqueClients(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		recordAndPersist(CommandAudit{
+			Timestamp: time.Now(),
+			Cmd:       req.Cmd,
+			OK:        true,
+		})
+		return controlResponse{OK: true}
+
 	case "traffic":
 		// One aggregate call for the whole reply: it reads each proxy's base
 		// and IPv6 counters as one pair, so the IPv4 figure the client derives
