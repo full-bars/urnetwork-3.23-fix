@@ -391,6 +391,41 @@ func pqeDisplay(curve tls.CurveID) (bool, string) {
 	}
 }
 
+// requiredPostQuantumTLSConfig removes classical groups from a required
+// session. Empty preferences normally mean TLS defaults, so fail closed when
+// no post-quantum group remains. A callback could replace the filtered config.
+func requiredPostQuantumTLSConfig(config *tls.Config, mode EncryptionMode) *tls.Config {
+	if config == nil || mode != EncryptionModeRequired {
+		return config
+	}
+	if config.GetConfigForClient != nil {
+		return nil
+	}
+	// A curve allowlist does not constrain static RSA key exchange in TLS 1.2.
+	// Required sessions need TLS 1.3 as well as a post-quantum group.
+	if config.MaxVersion != 0 && config.MaxVersion < tls.VersionTLS13 {
+		return nil
+	}
+	if config.MinVersion < tls.VersionTLS13 {
+		config.MinVersion = tls.VersionTLS13
+	}
+	curves := config.CurvePreferences
+	if len(curves) == 0 {
+		curves = DefaultSequencePostQuantumCurves
+	}
+	var quantum []tls.CurveID
+	for _, curve := range curves {
+		if isPQ, _ := pqeDisplay(curve); isPQ {
+			quantum = append(quantum, curve)
+		}
+	}
+	if len(quantum) == 0 {
+		return nil
+	}
+	config.CurvePreferences = quantum
+	return config
+}
+
 // pqeTag returns a PQE/classical marker for the currently established epoch's
 // negotiated curve (or an empty tag if none). Lock-guarded. Used on the
 // session-close path so the log says which kind of session ended.
@@ -1136,19 +1171,35 @@ func (self *peerEncryptionSession) buildAndStartEpochWithLock() {
 		if tlsCfg == nil {
 			tlsCfg = resolveSendTlsConfig(self.settings.ClientTlsConfig)
 		}
+		tlsCfg = requiredPostQuantumTLSConfig(tlsCfg, self.settings.Mode)
+		if tlsCfg == nil {
+			e.handshakeErr = errors.New("client TLS config unavailable")
+			if self.settings.Mode == EncryptionModeRequired {
+				e.handshakeErr = errors.New("required post-quantum client TLS config unavailable")
+			}
+			self.client.log.Errorf("[tls]%s %s\n", self.logTag, e.handshakeErr)
+			close(e.handshakeDone)
+			self.epoch = e
+			e.cancel()
+			return
+		}
 		e.tlsConn = tls.Client(e.transport, tlsCfg)
 		// The TLS-client role mints the handshake generation's wire
 		// identity; the server adopts it from the first inbound control.
 		e.epochId = NewId()
 	case sequenceTlsRoleServer:
-		tlsCfg = cloneTlsConfig(self.serverTlsConfig)
+		tlsCfg = requiredPostQuantumTLSConfig(cloneTlsConfig(self.serverTlsConfig), self.settings.Mode)
 		if tlsCfg == nil {
-			// Encryption misconfigured (no server cert): fail the epoch
-			// closed so the cipher stays nil and traffic flows in
-			// plaintext, matching a never-completed handshake.
+			// Fail the epoch closed. Required mode blocks traffic when no
+			// post-quantum configuration is available.
 			e.handshakeErr = errors.New("server tls config unavailable")
+			if self.settings.Mode == EncryptionModeRequired {
+				e.handshakeErr = errors.New("required post-quantum server TLS config unavailable")
+				self.client.log.Errorf("[tls]%s required post-quantum server TLS config unavailable\n", self.logTag)
+			}
 			close(e.handshakeDone)
 			self.epoch = e
+			e.cancel()
 			return
 		}
 		if 0 < len(tlsCfg.Certificates) && tlsCfg.Certificates[0].Leaf != nil {
@@ -1340,6 +1391,12 @@ func (self *peerEncryptionSession) completeHandshake(e *tlsHandshakeEpoch, err e
 		case <-e.handshakeDone:
 			return false
 		default:
+		}
+		if err == nil && self.settings.Mode == EncryptionModeRequired {
+			state := e.tlsConn.ConnectionState()
+			if isPQ, _ := pqeDisplay(state.CurveID); state.Version != tls.VersionTLS13 || !isPQ {
+				err = fmt.Errorf("required post-quantum TLS negotiation failed: version %#x group %s", state.Version, state.CurveID)
+			}
 		}
 		if err == nil {
 			c, cipherErr := newSequenceCipher(e.tlsConn)

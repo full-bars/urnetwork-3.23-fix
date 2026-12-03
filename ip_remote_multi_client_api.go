@@ -219,6 +219,20 @@ func (self *ApiMultiClientGenerator) NewClient(
 	clientSettings *ClientSettings,
 ) (*Client, error) {
 	clientOob := NewApiOutOfBandControl(ctx, self.clientStrategy, args.ClientAuth.ByJwt, self.apiUrl)
+	// Only clients that require encryption need the processed registration gate
+	// and the regular-contract reply. Preserve the publication and reply
+	// behavior of every other client, and copy the settings so the generator's
+	// shared ones are not changed.
+	if requiredEncryptionEnabled(nil, clientSettings) {
+		settingsCopy := *clientSettings
+		settingsCopy.ClientKeyRegistrationRequired = true
+		if settingsCopy.EncryptionSettings != nil {
+			encryption := *settingsCopy.EncryptionSettings
+			encryption.EncryptionControlUseCompanion = false
+			settingsCopy.EncryptionSettings = &encryption
+		}
+		clientSettings = &settingsCopy
+	}
 	client := NewClient(ctx, args.ClientId, clientOob, clientSettings)
 	settings := DefaultPlatformTransportSettings()
 	if args.P2pOnly {
@@ -257,18 +271,30 @@ func (self *ApiMultiClientGenerator) NewClient(
 	if provideTimeout <= 0 {
 		provideTimeout = 30 * time.Second
 	}
+	registrationCtx, cancelRegistration := context.WithTimeout(ctx, provideTimeout)
+	defer cancelRegistration()
 	select {
 	case err := <-provideAck:
 		if err != nil {
 			client.Cancel()
 			return nil, err
 		}
-	case <-time.After(provideTimeout):
+	case <-registrationCtx.Done():
 		client.Cancel()
-		return nil, fmt.Errorf("provide secret registration timed out")
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("client registration timed out: %w", registrationCtx.Err())
 	case <-ctx.Done():
 		client.Cancel()
 		return nil, ctx.Err()
+	}
+	if clientSettings.ClientKeyRegistrationRequired {
+		err := client.ClientKeyManager().WaitForRegistration(registrationCtx)
+		if err != nil {
+			client.Cancel()
+			return nil, fmt.Errorf("client key registration: %w", err)
+		}
 	}
 	return client, nil
 }

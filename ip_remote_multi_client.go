@@ -2812,6 +2812,37 @@ func (self *multiClientWindow) resize() {
 	}
 }
 
+func multiClientExpandDeadlines(
+	startTime time.Time,
+	requestTimeout time.Duration,
+	setupTimeout time.Duration,
+	pingTimeout time.Duration,
+) (requestEndTime time.Time, passEndTime time.Time) {
+	requestEndTime = startTime.Add(requestTimeout)
+	passEndTime = requestEndTime.Add(setupTimeout + pingTimeout)
+	return
+}
+
+// requiredEncryptionEnabled reports whether a client must run required post-
+// quantum encryption. The performance profile is the app and SDK switch; a
+// caller can also select the mode directly in its client settings.
+func requiredEncryptionEnabled(performanceProfile *PerformanceProfile, clientSettings *ClientSettings) bool {
+	if performanceProfile != nil && performanceProfile.PostQuantumEncryption {
+		return true
+	}
+	return clientSettings != nil &&
+		clientSettings.EncryptionSettings != nil &&
+		clientSettings.EncryptionSettings.Mode == EncryptionModeRequired
+}
+
+// profileRequiresEncryptionWithLock reports whether the window's current profile
+// turns on required post-quantum encryption. The profile is the only input that
+// can change while a pass runs, so this is what a pass uses to recognize a
+// candidate that is now stale. The caller holds `stateLock`.
+func (self *multiClientWindow) profileRequiresEncryptionWithLock() bool {
+	return self.performanceProfile != nil && self.performanceProfile.PostQuantumEncryption
+}
+
 func (self *multiClientWindow) expand(
 	windowSize WindowSizeSettings,
 	currentWindowSize int,
@@ -2822,33 +2853,89 @@ func (self *multiClientWindow) expand(
 ) (returnPingSuccess int) {
 	mutex := sync.Mutex{}
 	pendingPingDones := []context.Context{}
+	pendingPingCancels := []context.CancelFunc{}
+	pendingPingFailures := []func(){}
 	added := 0
 	addedP2pOnly := 0
 	pingSuccess := 0
+	requiredEncryption := false
 
 	defer func() {
 		mutex.Lock()
 		defer mutex.Unlock()
+		if requiredEncryption {
+			// A required pass owns the whole evaluation window, so a ping still
+			// pending when the pass returns is released here. A default pass
+			// leaves it to its own timer instead: it keeps running, and a late
+			// ack is still admitted, as it was before the split budget.
+			for _, fail := range pendingPingFailures {
+				fail()
+			}
+			for _, cancel := range pendingPingCancels {
+				cancel()
+			}
+		}
 
 		returnPingSuccess = pingSuccess
 	}()
 
-	endTime := time.Now().Add(self.settings.WindowExpandTimeout)
+	// Read the profile once for the whole pass. `SetPerformanceProfile` writes it
+	// under `stateLock`, and the budget decision and every candidate built by
+	// this pass must agree on the value.
+	var performanceProfile *PerformanceProfile
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		performanceProfile = self.performanceProfile
+	}()
+
+	clientSettings := self.generator.NewClientSettings()
+	requiredEncryption = requiredEncryptionEnabled(performanceProfile, clientSettings)
+	setupTimeout := 30 * time.Second
+	if clientSettings != nil && clientSettings.ControlPingTimeout > 0 {
+		setupTimeout = clientSettings.ControlPingTimeout
+	}
+	pingBudget := self.settings.PingWriteTimeout + self.settings.PingTimeout
+	if requiredEncryption {
+		tlsTimeout := time.Duration(0)
+		if clientSettings != nil && clientSettings.EncryptionSettings != nil {
+			tlsTimeout = clientSettings.EncryptionSettings.TlsTimeout
+		}
+		if tlsTimeout <= 0 {
+			tlsTimeout = DefaultEncryptionSettings().TlsTimeout
+		}
+		pingBudget = max(self.settings.PingTimeout, tlsTimeout+self.settings.PingTimeout)
+	}
+	requestEndTime, passEndTime := multiClientExpandDeadlines(
+		time.Now(),
+		self.settings.WindowExpandTimeout,
+		setupTimeout,
+		pingBudget,
+	)
+	if !requiredEncryption {
+		// Default passes keep the previous wait budget: the pass stops waiting
+		// at `WindowExpandTimeout`, and a ping still pending then keeps running
+		// until its own timer or its late ack.
+		passEndTime = requestEndTime
+	}
 
 	for i := 0; i < n; i += 1 {
-		timeout := endTime.Sub(time.Now())
+		timeout := requestEndTime.Sub(time.Now())
 		if timeout < 0 {
 			self.log.V(1).Infof("[multi]expand window timeout\n")
-			return
+			break
 		}
 
 		self.generatorMonitor.NotifyAll()
+		argTimer := time.NewTimer(timeout)
 		select {
 		case <-self.ctx.Done():
+			argTimer.Stop()
 			return
 		// case <- update:
 		//     // continue
 		case args, ok := <-self.clientChannelArgs:
+			argTimer.Stop()
 			if !ok {
 				return
 			}
@@ -2892,10 +2979,13 @@ func (self *multiClientWindow) expand(
 				self.contractStatus,
 				self.contractStats,
 				self.peerIdentityChanged,
-				self.performanceProfile,
+				performanceProfile,
 				self.settings,
 			)
 			if err != nil {
+				// The error can name a registration or handshake timeout, which
+				// is otherwise only visible as a failed-provider count.
+				self.log.Infof("[multi]expand create client error = %s\n", err)
 				self.generator.RemoveClientArgs(&args.MultiClientGeneratorClientArgs)
 				self.monitor.AddProviderEvent(args.ClientId, ProviderStateEvaluationFailed)
 			} else {
@@ -2905,6 +2995,7 @@ func (self *multiClientWindow) expand(
 				// send an initial ping on the client and let the ack timeout close it
 				pingDone, pingCancel := context.WithCancel(self.ctx)
 				pendingPingDones = append(pendingPingDones, pingDone)
+				pendingPingCancels = append(pendingPingCancels, pingCancel)
 
 				// must be called with mutex
 				fail := func() {
@@ -2920,6 +3011,7 @@ func (self *multiClientWindow) expand(
 					self.generator.RemoveClientArgs(&args.MultiClientGeneratorClientArgs)
 					self.monitor.AddProviderEvent(args.ClientId, ProviderStateEvaluationFailed)
 				}
+				pendingPingFailures = append(pendingPingFailures, fail)
 
 				go HandleError(func() {
 					mutex.Lock()
@@ -2939,84 +3031,140 @@ func (self *multiClientWindow) expand(
 
 					self.monitor.AddProviderEvent(args.ClientId, ProviderStateInEvaluation)
 
-					success, err := client.SendDetailedMessage(
-						&protocol.IpPing{},
-						self.settings.PingWriteTimeout,
-						func(err error) {
-							mutex.Lock()
-							defer mutex.Unlock()
-
+					// The encrypted send can wait for its handshake. Run it without the
+					// shared evaluation lock and start the overall budget before sending.
+					encryptionManager := client.client.EncryptionSessionManager()
+					requiredEncryption := encryptionManager.RequireEncryption()
+					pingTimeout := self.settings.PingTimeout
+					if requiredEncryption {
+						tlsTimeout := time.Duration(0)
+						if encryptionManager.settings != nil {
+							tlsTimeout = encryptionManager.settings.TlsTimeout
+						}
+						if tlsTimeout <= 0 {
+							tlsTimeout = DefaultEncryptionSettings().TlsTimeout
+						}
+						pingTimeout = max(pingTimeout, tlsTimeout+self.settings.PingTimeout)
+					}
+					startPingTimeout := func() {
+						go HandleError(func() {
+							timer := time.NewTimer(pingTimeout)
+							defer timer.Stop()
 							select {
 							case <-pingDone.Done():
-								// already done
-								return
-							default:
-							}
-
-							if err == nil {
-								self.log.V(1).Infof("[multi]expand new client\n")
-
-								self.monitor.AddProviderEvent(args.ClientId, ProviderStateAdded)
-								var replacedClient *multiClientChannel
-								func() {
-									self.stateLock.Lock()
-									defer self.stateLock.Unlock()
-									clientId := client.ClientId()
-									replacedClient = self.clients[clientId]
-									self.clients[clientId] = client
-								}()
-								if replacedClient != nil {
-									replacedClient.Cancel()
-									self.clientRemoveCallback(replacedClient)
-									self.monitor.AddProviderEvent(replacedClient.ClientId(), ProviderStateRemoved)
-								}
-								pingSuccess += 1
-								pingCancel()
-							} else {
-								self.log.V(1).Infof("[multi]create ping error = %s\n", err)
+							case <-timer.C:
+								mutex.Lock()
 								fail()
+								mutex.Unlock()
 							}
-						},
-					)
+						}, client.Cancel)
+					}
+					if requiredEncryption {
+						// Required mode includes handshake time in the evaluation budget.
+						startPingTimeout()
+					}
+					writeTimeout := self.settings.PingWriteTimeout
+					if requiredEncryption {
+						writeTimeout = max(writeTimeout, pingTimeout)
+					}
+					var success bool
+					var err error
+					func() {
+						mutex.Unlock()
+						defer mutex.Lock()
+						success, err = client.SendDetailedMessage(
+							&protocol.IpPing{},
+							writeTimeout,
+							func(err error) {
+								mutex.Lock()
+								defer mutex.Unlock()
+
+								select {
+								case <-pingDone.Done():
+									// already done
+									return
+								default:
+								}
+
+								if err == nil {
+									requiresEncryption := client.client.EncryptionSessionManager().RequireEncryption()
+									stale := false
+									var replacedClient *multiClientChannel
+									// The profile check and the insertion share one lock section.
+									// A profile change then either rejects the candidate here, or
+									// its shuffle finds the candidate in the window.
+									func() {
+										self.stateLock.Lock()
+										defer self.stateLock.Unlock()
+										if self.profileRequiresEncryptionWithLock() && !requiresEncryption {
+											stale = true
+											return
+										}
+										clientId := client.ClientId()
+										replacedClient = self.clients[clientId]
+										self.clients[clientId] = client
+									}()
+									if stale {
+										// The profile turned required encryption on after this
+										// candidate was built. A non-required channel can carry
+										// plaintext, so discard it; the next pass rebuilds the
+										// candidate in required mode.
+										if v := self.log.V(1); v.Enabled() {
+											v.Infof("[multi]expand discard stale client\n")
+										}
+										fail()
+										return
+									}
+									self.log.V(1).Infof("[multi]expand new client\n")
+									self.monitor.AddProviderEvent(args.ClientId, ProviderStateAdded)
+									if replacedClient != nil {
+										replacedClient.Cancel()
+										self.clientRemoveCallback(replacedClient)
+										self.monitor.AddProviderEvent(replacedClient.ClientId(), ProviderStateRemoved)
+									}
+									pingSuccess += 1
+									pingCancel()
+								} else {
+									self.log.V(1).Infof("[multi]create ping error = %s\n", err)
+									fail()
+								}
+							},
+						)
+					}()
 					if err != nil {
 						self.log.Infof("[multi]create client ping error = %s\n", err)
 						fail()
 					} else if !success {
 						fail()
-					} else {
-						// async wait for the ping
-						go HandleError(func() {
-							select {
-							case <-pingDone.Done():
-							case <-time.After(self.settings.PingTimeout):
-								self.log.V(2).Infof("[multi]expand window timeout waiting for ping\n")
-								func() {
-									mutex.Lock()
-									defer mutex.Unlock()
-									fail()
-								}()
-							}
-						}, client.Cancel)
+					} else if !requiredEncryption {
+						// Preserve the legacy timeout budget: non-PQE clients get the
+						// full PingTimeout after the initial message has been sent.
+						startPingTimeout()
 					}
 				})
 			}
-		case <-time.After(timeout):
+		case <-argTimer.C:
 			self.log.V(2).Infof("[multi]expand window timeout waiting for args\n")
+			break
 		}
 	}
 
 	// wait for pending pings
 	for _, pingDone := range pendingPingDones {
-		timeout := endTime.Sub(time.Now())
+		timeout := passEndTime.Sub(time.Now())
 		if timeout <= 0 {
 			break
 		}
 
+		waitTimer := time.NewTimer(timeout)
 		select {
-		case <-self.ctx.Done():
-			return
 		case <-pingDone.Done():
-		case <-time.After(timeout):
+			waitTimer.Stop()
+		case <-self.ctx.Done():
+			waitTimer.Stop()
+			return
+		case <-waitTimer.C:
+			return
 		}
 	}
 
@@ -3380,9 +3528,35 @@ func newMultiClientChannel(
 ) (*multiClientChannel, error) {
 	cancelCtx, cancel := context.WithCancel(ctx)
 
-	clientSettings := generator.NewClientSettings()
+	// Copy the generator's settings before changing anything: the generator may
+	// hand out one shared instance, and the buffer settings are a pointer too.
+	generatorClientSettings := generator.NewClientSettings()
+	clientSettingsCopy := *generatorClientSettings
+	sendBufferSettingsCopy := *generatorClientSettings.SendBufferSettings
+	clientSettingsCopy.SendBufferSettings = &sendBufferSettingsCopy
+	clientSettings := &clientSettingsCopy
 	clientSettings.SendBufferSettings.AckTimeout = settings.AckTimeout
-	if performanceProfile != nil && performanceProfile.PostQuantumEncryption {
+	requiredEncryption := requiredEncryptionEnabled(performanceProfile, clientSettings)
+	if requiredEncryption && clientSettings.EncryptionSettings == nil {
+		clientSettings.EncryptionSettings = DefaultEncryptionSettings()
+		// DefaultEncryptionSettings ships IdleTimeout == 0 ("reap a
+		// standalone session immediately at refs==0"). For this consumer
+		// that is a zombie landmine: Release() defers deletion while a
+		// handshake is in flight (the session must stay registered so the
+		// next send reuses it instead of churning a fresh ClientHello),
+		// but Run() only arms its CancelIfIdle reap loop when
+		// 0 < IdleTimeout — so with the 0 default, once the handshake
+		// settles (success or failure) the refs==0 session is never
+		// reaped and stays registered forever. Derive the same
+		// sequence-bounded idle horizon DefaultClientSettings uses, so
+		// the reap loop is armed and the session outlives the sequences
+		// that ref-hold it without leaking indefinitely.
+		clientSettings.EncryptionSettings.IdleTimeout = max(
+			clientSettings.SendBufferSettings.IdleTimeout,
+			clientSettings.ReceiveBufferSettings.IdleTimeout,
+		)
+	}
+	if requiredEncryption {
 		// pqe: the user asked for post-quantum e2e, so this consumer runs
 		// fail-closed (EncryptionModeRequired) — application traffic to a
 		// destination that cannot establish a session is held and retried, never
@@ -3390,26 +3564,17 @@ func newMultiClientChannel(
 		// carries no application data for this client rather than downgrading it
 		// to plaintext the operator could read. (The provider side, configured
 		// separately, runs Opportunistic so it keeps serving non-pqe consumers.)
-		if clientSettings.EncryptionSettings == nil {
-			clientSettings.EncryptionSettings = DefaultEncryptionSettings()
-			// DefaultEncryptionSettings ships IdleTimeout == 0 ("reap a
-			// standalone session immediately at refs==0"). For this consumer
-			// that is a zombie landmine: Release() defers deletion while a
-			// handshake is in flight (the session must stay registered so the
-			// next send reuses it instead of churning a fresh ClientHello),
-			// but Run() only arms its CancelIfIdle reap loop when
-			// 0 < IdleTimeout — so with the 0 default, once the handshake
-			// settles (success or failure) the refs==0 session is never
-			// reaped and stays registered forever. Derive the same
-			// sequence-bounded idle horizon DefaultClientSettings uses, so
-			// the reap loop is armed and the session outlives the sequences
-			// that ref-hold it without leaking indefinitely.
-			clientSettings.EncryptionSettings.IdleTimeout = max(
-				clientSettings.SendBufferSettings.IdleTimeout,
-				clientSettings.ReceiveBufferSettings.IdleTimeout,
-			)
-		}
-		clientSettings.EncryptionSettings.Mode = EncryptionModeRequired
+		//
+		// Copy the settings: the generator's settings are shared by every client
+		// it builds.
+		encryption := *clientSettings.EncryptionSettings
+		encryption.Mode = EncryptionModeRequired
+		// A required client answers a provider's handshake over a regular
+		// contract. A companion (Stream) contract needs a stream key that public
+		// providers do not publish, so the answer would wait out its timeout and
+		// the provider would never finish the handshake to this client.
+		encryption.EncryptionControlUseCompanion = false
+		clientSettings.EncryptionSettings = &encryption
 	}
 
 	client, err := generator.NewClient(
@@ -3875,9 +4040,20 @@ func (self *multiClientChannel) ping() {
 			return
 		} else if self.settings.CPingMaxByteCountPerSecond == 0 || windowStats.EffectiveByteCountPerSecond() <= self.settings.CPingMaxByteCountPerSecond {
 			pingDone := make(chan error)
+			writeTimeout := self.settings.CPingWriteTimeout
+			if encryptionManager := self.client.EncryptionSessionManager(); encryptionManager.RequireEncryption() {
+				tlsTimeout := time.Duration(0)
+				if encryptionManager.settings != nil {
+					tlsTimeout = encryptionManager.settings.TlsTimeout
+				}
+				if tlsTimeout <= 0 {
+					tlsTimeout = DefaultEncryptionSettings().TlsTimeout
+				}
+				writeTimeout = max(writeTimeout, tlsTimeout+self.settings.CPingTimeout)
+			}
 			success, err := self.SendDetailedMessage(
 				&protocol.IpPing{},
-				self.settings.CPingWriteTimeout,
+				writeTimeout,
 				func(err error) {
 					defer close(pingDone)
 					select {
