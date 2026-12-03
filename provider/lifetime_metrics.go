@@ -634,7 +634,7 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 }
 
 // lifetimeLogState includes reset identity even when traffic returns to the
-// same totals; a reset must be visible on the next sample without throttling.
+// same totals; a reset must be visible once the logging interval is due.
 type lifetimeLogState struct {
 	counters      [7]uint64
 	trafficSince  time.Time
@@ -644,7 +644,7 @@ type lifetimeLogState struct {
 
 func (s lifetimeLogState) shouldLog(previous lifetimeLogState, due bool) bool {
 	reset := s.epoch != previous.epoch || !s.trafficSince.Equal(previous.trafficSince) || s.trafficApprox != previous.trafficApprox
-	return reset || (due && s.counters != previous.counters && s.counters != [7]uint64{})
+	return due && (reset || (s.counters != previous.counters && s.counters != [7]uint64{}))
 }
 
 func (lm *lifetimeMetrics) trafficLogState() (time.Time, bool, uint64) {

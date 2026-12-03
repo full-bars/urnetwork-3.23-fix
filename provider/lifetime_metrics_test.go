@@ -560,19 +560,22 @@ func TestLifetimeResetDirectorySyncRetryDoesNotResetPeerTraffic(t *testing.T) {
 	}
 }
 
-func TestLifetimeLogResetBypassesThrottle(t *testing.T) {
-	start := time.Now()
+func TestLifetimeLogResetRespectsThrottle(t *testing.T) {
+	start := time.Unix(100, 0)
 	previous := lifetimeLogState{trafficSince: start}
 	reset := lifetimeLogState{trafficSince: start.Add(time.Second), epoch: 1}
-	if !reset.shouldLog(previous, false) {
-		t.Fatal("zero-traffic reset was not logged")
+	if reset.shouldLog(previous, false) {
+		t.Fatal("reset bypassed throttle")
 	}
-	if reset.shouldLog(reset, false) {
+	if !reset.shouldLog(previous, true) {
+		t.Fatal("due reset was not logged")
+	}
+	if reset.shouldLog(reset, true) {
 		t.Fatal("reset logged twice")
 	}
 	previous.counters[6] = 7
 	reset.counters[6] = 7
-	if !reset.shouldLog(previous, false) {
-		t.Fatal("reset with unchanged counters was not logged")
+	if reset.shouldLog(previous, false) || !reset.shouldLog(previous, true) {
+		t.Fatal("equal totals did not respect throttle")
 	}
 }
