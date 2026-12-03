@@ -1,0 +1,441 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+func TestClientIdentityTrackerPersistenceAndReset(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	path := filepath.Join(t.TempDir(), "identities.json")
+	tr, err := loadClientIdentityTracker(path, now.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now.Add(-30*time.Minute))
+	tr.Observe(connect.Id{1}, now.Add(-2*time.Hour)) // old duplicate must not regress last observation
+	tr.Observe(connect.Id{2}, now.Add(-2*time.Hour))
+	tr.Observe(connect.Id{3}, now.Add(-25*time.Hour))
+	if c := tr.Snapshot(now); c.Lifetime != 3 || c.Hour != 1 || c.Day != 2 {
+		t.Fatalf("counts: %+v", c)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("permissions: %v", info.Mode())
+	}
+	reloaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.Observe(connect.Id{1}, now)
+	if c := reloaded.Snapshot(now); c.Lifetime != 3 || c.Hour != 1 || c.Day != 2 {
+		t.Fatalf("reloaded counts: %+v", c)
+	}
+	if err := reloaded.Reset(now); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err = loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := reloaded.Snapshot(now); c.Lifetime != 0 || c.Hour != 0 || c.Day != 0 || !c.Since.Equal(now) {
+		t.Fatalf("reset counts: %+v", c)
+	}
+}
+
+func TestClientIdentityTrackerRejectsCorruptStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identities.json")
+	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadClientIdentityTracker(path, time.Now()); err == nil {
+		t.Fatal("corrupt store accepted")
+	}
+}
+
+func TestClientIdentityResetFailurePreservesHistory(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "identities.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now)
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	tr.path = dir // rename over a directory fails
+	if err := tr.Reset(now.Add(time.Hour)); err == nil {
+		t.Fatal("reset unexpectedly succeeded")
+	}
+	if got := tr.Snapshot(now); got.Lifetime != 1 || got.Hour != 1 || !got.Since.Equal(now) {
+		t.Fatalf("history lost after failed reset: %+v", got)
+	}
+	tr.path = path
+	loaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Snapshot(now); got.Lifetime != 1 {
+		t.Fatalf("persisted history lost: %+v", got)
+	}
+}
+
+func TestClientIdentityRepeatedActivityRefreshesWindow(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	tr, err := loadClientIdentityTracker("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := connect.Id{1}
+	tr.Observe(id, now)
+	tr.Observe(id, now.Add(2*time.Hour))
+	if got := tr.Snapshot(now.Add(2 * time.Hour)); got.Lifetime != 1 || got.Hour != 1 || got.Day != 1 {
+		t.Fatalf("activity: %+v", got)
+	}
+	if err := tr.Reset(now.Add(3 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(id, now.Add(3*time.Hour))
+	if got := tr.Snapshot(now.Add(3 * time.Hour)); got.Lifetime != 1 {
+		t.Fatalf("post-reset activity: %+v", got)
+	}
+}
+
+func TestClientIdentityOverlappingProcessesMergeAndRespectReset(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	path := filepath.Join(t.TempDir(), "clients.json")
+	a, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Observe(connect.Id{1}, now.Add(time.Minute))
+	b.Observe(connect.Id{2}, now.Add(2*time.Minute))
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Snapshot(now.Add(2 * time.Minute)); got.Lifetime != 2 {
+		t.Fatalf("merge: %+v", got)
+	}
+	if err := b.Reset(now.Add(3 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	a.Observe(connect.Id{3}, now.Add(4*time.Minute))
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Snapshot(now.Add(4 * time.Minute)); got.Lifetime != 1 {
+		t.Fatalf("stale process restored reset clients: %+v", got)
+	}
+	if err := b.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Snapshot(now.Add(4 * time.Minute)); got.Lifetime != 1 {
+		t.Fatalf("reset process did not see new activity: %+v", got)
+	}
+}
+
+func TestClientIdentityObserveDoesNotWaitForDiskLock(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquirePendingOverridesLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- tr.Flush() }()
+	// Observe must finish even while another process holds the store lock.
+	observed := make(chan struct{})
+	go func() { tr.Observe(connect.Id{1}, now.Add(time.Second)); close(observed) }()
+	select {
+	case <-observed:
+	case <-time.After(time.Second):
+		lock()
+		t.Fatal("observer blocked by disk lock")
+	}
+	lock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Snapshot(now.Add(time.Second)); got.Lifetime != 1 {
+		t.Fatalf("lost concurrent observation: %+v", got)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Snapshot(now.Add(time.Second)); got.Lifetime != 1 {
+		t.Fatalf("concurrent observation not persisted: %+v", got)
+	}
+}
+
+func TestClientIdentityCacheBoundAndThrottle(t *testing.T) {
+	now := time.Now()
+	tr, err := loadClientIdentityTracker("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := connect.Id{1}
+	tr.Observe(id, now)
+	tr.Observe(id, now.Add(time.Millisecond))
+	if got := tr.generation.Load(); got != 1 {
+		t.Fatalf("unthrottled observation: %d", got)
+	}
+	for i := 0; i < clientIdentityCacheLimit+1; i++ {
+		var next connect.Id
+		next[0] = byte(i)
+		next[1] = byte(i >> 8)
+		next[2] = 2
+		tr.Observe(next, now)
+	}
+	for i := range tr.shards {
+		if len(tr.shards[i].keys) > clientIdentityCacheLimit {
+			t.Fatal("cache exceeded shard limit")
+		}
+	}
+}
+
+func BenchmarkClientIdentitySnapshot(b *testing.B) {
+	now := time.Now()
+	tr, err := loadClientIdentityTracker("", now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 100000; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		id[1] = byte(i >> 8)
+		id[2] = byte(i >> 16)
+		tr.Observe(id, now)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tr.Snapshot(now)
+	}
+}
+
+func BenchmarkClientIdentityCopy(b *testing.B) {
+	now := time.Now()
+	path := filepath.Join(b.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 100000; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		id[1] = byte(i >> 8)
+		id[2] = byte(i >> 16)
+		tr.Observe(id, now)
+	}
+	if err := tr.Flush(); err != nil {
+		b.Fatal(err)
+	}
+	// Simulate 16 active clients observed since last flush out of 100k lifetime.
+	for i := 0; i < 16; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		tr.Observe(id, now.Add(2*time.Second))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = tr.collectDirty()
+	}
+}
+
+func BenchmarkClientIdentityObserveHotPath(b *testing.B) {
+	now := time.Now()
+	tr, err := loadClientIdentityTracker("", now)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var ids [256]connect.Id
+	for i := range ids {
+		ids[i][0] = byte(i)
+		ids[i][15] = byte(i * 7)
+		tr.Observe(ids[i], now)
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		idx := 0
+		for pb.Next() {
+			tr.Observe(ids[idx&255], now)
+			idx++
+		}
+	})
+}
+
+func BenchmarkClientIdentityObserveUnderLoad(b *testing.B) {
+	now := time.Now()
+	path := filepath.Join(b.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, now.Add(-48*time.Hour))
+	if err != nil {
+		b.Fatal(err)
+	}
+	// Populate 100k historical clients (>24h ago) + 256 active clients.
+	old := now.Add(-36 * time.Hour)
+	for i := 0; i < 100000; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		id[1] = byte(i >> 8)
+		id[2] = byte(i >> 16)
+		id[3] = 1
+		tr.Observe(id, old)
+	}
+	var active [256]connect.Id
+	for i := range active {
+		active[i][0] = byte(i)
+		active[i][15] = 9
+		tr.Observe(active[i], now)
+	}
+	if err := tr.Flush(); err != nil {
+		b.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := 0
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = tr.Snapshot(now.Add(time.Duration(tick) * time.Millisecond))
+				tick++
+				if tick%20 == 0 {
+					_ = tr.Flush()
+				}
+			}
+		}
+	}()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		idx := 0
+		for pb.Next() {
+			tr.Observe(active[idx&255], now)
+			idx++
+		}
+	})
+	b.StopTimer()
+	close(stop)
+	<-done
+}
+
+func BenchmarkClientIdentitySnapshot100kMixed(b *testing.B) {
+	now := time.Now()
+	tr, err := loadClientIdentityTracker("", now.Add(-48*time.Hour))
+	if err != nil {
+		b.Fatal(err)
+	}
+	old := now.Add(-36 * time.Hour)
+	for i := 0; i < 99500; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		id[1] = byte(i >> 8)
+		id[2] = byte(i >> 16)
+		id[3] = 1
+		tr.Observe(id, old)
+	}
+	for i := 0; i < 500; i++ {
+		var id connect.Id
+		id[0] = byte(i)
+		id[1] = byte(i >> 8)
+		id[3] = 2
+		tr.Observe(id, now.Add(-time.Duration(i)*time.Minute))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		tr.Snapshot(now.Add(time.Duration(i) * time.Second))
+	}
+}
+
+func TestClientIdentityResetKeepsActivityDuringIO(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "clients.json")
+	tr, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquirePendingOverridesLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- tr.Reset(now.Add(time.Second)) }()
+	deadline := time.Now().Add(time.Second)
+	for tr.flushMu.TryLock() {
+		tr.flushMu.Unlock()
+		if time.Now().After(deadline) {
+			lock()
+			t.Fatal("reset did not start")
+		}
+		runtime.Gosched()
+	}
+	tr.Observe(connect.Id{7}, now.Add(2*time.Second))
+	lock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := tr.Snapshot(now.Add(2 * time.Second)); got.Lifetime != 1 {
+		t.Fatalf("lost during reset: %+v", got)
+	}
+	if err := tr.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadClientIdentityTracker(path, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Snapshot(now.Add(2 * time.Second)); got.Lifetime != 1 {
+		t.Fatalf("lost on reload: %+v", got)
+	}
+}
+
+func TestClientIdentitySnapshotPrunesRecentAndFallsBackForOlderNow(t *testing.T) {
+	now := time.Unix(2000000, 0).UTC()
+	tr, err := loadClientIdentityTracker("", now.Add(-72*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Observe(connect.Id{1}, now.Add(-48*time.Hour))
+	tr.Observe(connect.Id{2}, now.Add(-30*time.Minute))
+	if got := tr.Snapshot(now); got.Lifetime != 2 || got.Day != 1 || got.Hour != 1 {
+		t.Fatalf("current snapshot = %+v", got)
+	}
+	// Querying an earlier point in time after recent pruning must fall back
+	// to the full lifetime map and still report exact historical counts.
+	past := now.Add(-47*time.Hour - 30*time.Minute)
+	if got := tr.Snapshot(past); got.Lifetime != 2 || got.Day != 1 || got.Hour != 1 {
+		t.Fatalf("historical snapshot = %+v", got)
+	}
+}
