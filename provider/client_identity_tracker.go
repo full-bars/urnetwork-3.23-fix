@@ -28,9 +28,9 @@ import (
 //     zero heap allocations, and never contend with Snapshot, Flush, or Reset.
 //   - Lifetime digests live in 256 shards as map[[32]byte]int64 (zero pointers for
 //     GC), paired with a per-shard recent (24h window) map and dirty delta map.
-//   - Snapshot reads an atomically published snapshot when current, and otherwise
-//     scans only the 24h recent map per shard (falling back to clients only if
-//     asked for a historical timestamp before recentFloor).
+//   - Snapshot caches the last computed counts for the same generation and
+//     timestamp, and otherwise scans only the 24h recent map per shard (falling
+//     back to clients only if asked for a historical timestamp before recentFloor).
 //   - Flush drains only per-shard dirty deltas instead of copying the lifetime set.
 const clientIdentityShardCount = 256
 
@@ -284,11 +284,6 @@ func (t *clientIdentityTracker) Snapshot(now time.Time) clientIdentityCounts {
 		return pub.counts
 	}
 	return t.computeAndPublishSnapshot(now, gen)
-}
-
-// PublishSnapshot recomputes and atomically publishes counts for now.
-func (t *clientIdentityTracker) PublishSnapshot(now time.Time) clientIdentityCounts {
-	return t.computeAndPublishSnapshot(now, t.generation.Load())
 }
 
 func (t *clientIdentityTracker) computeAndPublishSnapshot(now time.Time, gen uint64) clientIdentityCounts {
