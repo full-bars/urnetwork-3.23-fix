@@ -417,6 +417,9 @@ type LocalUserNatSettings struct {
 // this assumes transfer between the packet source and this is lossless and in order,
 // so the protocol stack implementations do not implement any retransmit logic
 type LocalUserNat struct {
+	// filled by an attaching provider (ip_security_nat_dial.go)
+	providerDialPolicy *providerNatDialPolicy
+
 	ctx       context.Context
 	cancel    context.CancelFunc
 	clientTag string
@@ -501,6 +504,8 @@ func NewLocalUserNat(ctx context.Context, clientTag string, bw *ProxyBandwidth, 
 		}
 	}
 
+	settings, providerDialPolicy := withProviderDialPolicy(settings)
+
 	numShards := runtime.NumCPU()
 	if numShards < 1 {
 		numShards = 1
@@ -518,16 +523,17 @@ func NewLocalUserNat(ctx context.Context, clientTag string, bw *ProxyBandwidth, 
 	}
 
 	localUserNat := &LocalUserNat{
-		ctx:              cancelCtx,
-		cancel:           cancel,
-		clientTag:        clientTag,
-		log:              log,
-		sendShards:       sendShards,
-		numShards:        numShards,
-		icmpFlowTracker:  newIcmpFlowTracker(),
-		settings:         settings,
-		bw:               bw,
-		receiveCallbacks: NewCallbackList[ReceivePacketFunction](),
+		providerDialPolicy: providerDialPolicy,
+		ctx:                cancelCtx,
+		cancel:             cancel,
+		clientTag:          clientTag,
+		log:                log,
+		sendShards:         sendShards,
+		numShards:          numShards,
+		icmpFlowTracker:    newIcmpFlowTracker(),
+		settings:           settings,
+		bw:                 bw,
+		receiveCallbacks:   NewCallbackList[ReceivePacketFunction](),
 	}
 
 	for i := 0; i < numShards; i++ {
@@ -1035,6 +1041,9 @@ func NewBufferId6(source TransferPath, sourceIp net.IP, sourcePort int, destinat
 }
 
 type UdpBufferSettings struct {
+	// the owning nat's provider-local slot (ip_security_nat_dial.go)
+	providerDialPolicy *providerNatDialPolicy
+
 	// nil resolves to the local user nat `Log`
 	Log Logger
 	// Shadow observes the socket default; mirror applies the first datagram's
@@ -1883,7 +1892,7 @@ func (self *UdpSequence) Close() {
 func (self *UdpSequence) openSocket() (net.Conn, error) {
 	self.log.V(2).Infof("[init]udp connect\n")
 	dialCtx, egressDial := self.egressTarget.dialContext(self.ctx)
-	socket, err := self.udpBufferSettings.DialContext(
+	socket, err := dialProviderNatDestination(self.udpBufferSettings.providerDialPolicy, &self.udpBufferSettings.ConnectSettings, self.provideMode,
 		dialCtx,
 		"udp",
 		self.IpPath().DestinationHostPort(),
@@ -2065,6 +2074,9 @@ func writeTcpHeader(tcp []byte, sourcePort, destinationPort uint16, seq, ackNumb
 }
 
 type TcpBufferSettings struct {
+	// the owning nat's provider-local slot (ip_security_nat_dial.go)
+	providerDialPolicy *providerNatDialPolicy
+
 	// nil resolves to the local user nat `Log`
 	Log Logger
 	// Shadow observes the socket default; mirror applies the first SYN's
@@ -2623,7 +2635,7 @@ func (self *TcpSequence) Run() {
 	self.log.V(2).Infof("[init]tcp connect\n")
 	dialCtx, egressDial := self.egressTarget.dialContext(self.ctx)
 	dialStart := time.Now()
-	socket, err := self.tcpBufferSettings.DialContext(
+	socket, err := dialProviderNatDestination(self.tcpBufferSettings.providerDialPolicy, &self.tcpBufferSettings.ConnectSettings, self.provideMode,
 		dialCtx,
 		"tcp",
 		self.IpPath().DestinationHostPort(),
@@ -3568,6 +3580,8 @@ type RemoteUserNatProvider struct {
 	bw                *ProxyBandwidth
 	localUserNatUnsub func()
 	clientUnsub       func()
+	// ends the guard's registration with the host's addresses
+	providerLocalCancel context.CancelFunc
 }
 
 func NewRemoteUserNatProviderWithDefaults(
@@ -3598,6 +3612,17 @@ func NewRemoteUserNatProvider(
 		securityPolicy: settings.EgressSecurityPolicyGenerator(client.Ctx(), DefaultSecurityPolicyStatsCollector()),
 		settings:       settings,
 		bw:             bw,
+	}
+
+	// the provider role's provider-local rule, in the packet policy and at the
+	// nat's socket. Installed before any receive callback. A custom policy
+	// keeps its own rules
+	if egress, ok := userNatProvider.securityPolicy.(*egressSecurityPolicy); ok {
+		guardCtx, guardCancel := context.WithCancel(client.Ctx())
+		guard := newProviderLocalGuard(guardCtx, nil, processProviderLocalNetworks)
+		egress.providerLocal = guard
+		localUserNat.providerDialPolicy.current.Store(guard)
+		userNatProvider.providerLocalCancel = guardCancel
 	}
 
 	localUserNatUnsub := localUserNat.AddReceivePacketCallback(userNatProvider.Receive)
@@ -3897,6 +3922,9 @@ func (self *RemoteUserNatProvider) Close() {
 	self.localUserNatUnsub()
 	// after the unsubscribes, so a late receive cannot recreate the cache
 	self.ingressFragments.close()
+	if self.providerLocalCancel != nil {
+		self.providerLocalCancel()
+	}
 }
 
 // deliverSmtpPolicyReset sends the synthesized reset for a rejected SMTP

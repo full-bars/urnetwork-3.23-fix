@@ -96,6 +96,38 @@ func parseIPv4(s string) []byte {
 	return b[:]
 }
 
+func TestCachedPublicIPPublishesBeforeUnlock(t *testing.T) {
+	result := make(chan bool, 1)
+	cachedIPMu.Lock()
+	oldFetch, oldPublish := fetchPublicIPFunc, cachePublishObservedPublicIP
+	oldIP, oldTime, oldRefresh := cachedIP, cachedIPTime, cachedIPRefresh
+	cachedIP, cachedIPTime, cachedIPRefresh = "", time.Time{}, false
+	fetchPublicIPFunc = func() string { return "203.0.113.5" }
+	cachePublishObservedPublicIP = func(string) {
+		unlocked := cachedIPMu.TryLock()
+		if unlocked {
+			cachedIPMu.Unlock()
+		}
+		result <- unlocked
+	}
+	cachedIPMu.Unlock()
+	t.Cleanup(func() {
+		cachedIPMu.Lock()
+		fetchPublicIPFunc, cachePublishObservedPublicIP = oldFetch, oldPublish
+		cachedIP, cachedIPTime, cachedIPRefresh = oldIP, oldTime, oldRefresh
+		cachedIPMu.Unlock()
+	})
+	getCachedPublicIP()
+	select {
+	case unlocked := <-result:
+		if unlocked {
+			t.Fatal("publication ran after the cache lock was released")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("publication did not run")
+	}
+}
+
 func TestParseIPv4_Valid(t *testing.T) {
 	cases := []string{
 		"66.249.75.83",

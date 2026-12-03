@@ -13,6 +13,7 @@ import (
 	mathrand "math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -5353,6 +5354,7 @@ func ipDetectionDisabled() bool {
 //     the external service when minting/renewing many proxy identities
 func resolvePublicIP() string {
 	if v := strings.TrimSpace(os.Getenv("URNETWORK_PUBLIC_IP")); v != "" {
+		publishObservedPublicIP(v)
 		return v
 	}
 	if ipDetectionDisabled() {
@@ -5371,11 +5373,12 @@ func resolvePublicIP() string {
 // (providerDescription) and serializing behind a blocking HTTP call to ip.me
 // stalls every proxy identity operation on the provider for up to 5s.
 var (
-	cachedIP        string
-	cachedIPTime    time.Time
-	cachedIPMu      sync.Mutex
-	cachedIPRefresh bool // true while a background fetchPublicIP() is in flight
-	ipCacheTTL      = 60 * time.Second
+	cachedIP                     string
+	cachedIPTime                 time.Time
+	cachedIPMu                   sync.Mutex
+	cachedIPRefresh              bool // true while a background fetchPublicIP() is in flight
+	ipCacheTTL                   = 60 * time.Second
+	cachePublishObservedPublicIP = publishObservedPublicIP
 )
 
 func getCachedPublicIP() string {
@@ -5399,9 +5402,11 @@ func getCachedPublicIP() string {
 	// just a theoretical one — an earlier test's in-flight background fetch
 	// and a later test's swap have raced under -race in CI.
 	var fetch func() string
+	var publish func(string)
 	if shouldFetch {
 		cachedIPRefresh = true
 		fetch = fetchPublicIPFunc
+		publish = cachePublishObservedPublicIP
 	}
 	cachedIPMu.Unlock()
 
@@ -5416,12 +5421,30 @@ func getCachedPublicIP() string {
 			if newIP != "" {
 				cachedIP = newIP
 				cachedIPTime = time.Now()
+				publish(newIP)
 			}
 			cachedIPRefresh = false
 			cachedIPMu.Unlock()
 		}()
 	}
 	return ip
+}
+
+// publishObservedPublicIP tells the provider-local guard which public address
+// this host is reachable from, so a client-named destination that resolves to
+// it — or to our own NAT gateway's address — is refused at dial (URN-01).
+// A gateway address never appears on an interface, so this is the only way the
+// guard learns it.
+func publishObservedPublicIP(value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return
+	}
+	connect.SetProviderObservedAddresses([]netip.Addr{addr})
 }
 
 // fetchPublicIPFunc is fetchPublicIP by default; tests override it to avoid

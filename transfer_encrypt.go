@@ -1550,6 +1550,9 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 		// established epoch swapped): the only promote path runs above
 		self.manager.peerIdentityChanged()
 	} else {
+		if firstIdentityFailure && e.cancel != nil {
+			e.cancel()
+		}
 		if self.manager != nil && firstIdentityFailure {
 			self.manager.notePqeIdentityFailed()
 		}
@@ -1841,6 +1844,7 @@ func (self *peerEncryptionSession) receivePeerIdentityProofForEpoch(payload []by
 	if e == nil {
 		return
 	}
+	malformed := false
 	stored, skipReason := func() (bool, string) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -1860,11 +1864,15 @@ func (self *peerEncryptionSession) receivePeerIdentityProofForEpoch(payload []by
 			// invalid shape; record as failed to keep the session
 			// from ever exposing its cipher.
 			e.identityFailed = true
+			malformed = true
 			return false, fmt.Sprintf("malformed sig length %d (expected %d)", len(payload), ed25519.SignatureSize)
 		}
 		e.pendingPeerIdentityProof = append([]byte(nil), payload...)
 		return true, ""
 	}()
+	if malformed && e.cancel != nil {
+		e.cancel()
+	}
 	if !stored {
 		// already have a proof in flight, in a final identity state, or marked
 		// failure because the payload was malformed.
@@ -1958,8 +1966,8 @@ func (self *peerEncryptionSession) optimisticallyDeliverHandshakeForEpoch(payloa
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		e := self.epoch
-		if self.role != sequenceTlsRoleServer || e == nil || e.transport == nil ||
-			!e.serverFlightSent || isClosed(e.handshakeDone) || e.epochId != epochId {
+		if self.role != sequenceTlsRoleServer || self.ctx.Err() != nil || e == nil || e.transport == nil ||
+			e.ctx.Err() != nil || e.identityFailed || !e.serverFlightSent || isClosed(e.handshakeDone) || e.epochId != epochId {
 			return nil
 		}
 		return e
@@ -3467,7 +3475,7 @@ func verifyPeerCertificateAgainstContract(peer []*x509.Certificate, expectedPems
 	if len(expectedPems) == 0 {
 		return true, nil
 	}
-	if len(peer) == 0 {
+	if len(peer) == 0 || peer[0] == nil {
 		return false, errors.New("peer presented no certificate but contract committed to a TLS identity")
 	}
 	expected, err := parsePemCertificates(expectedPems)
