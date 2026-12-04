@@ -42,6 +42,16 @@ jobs:
           )
           exit $status
 
+      # A leading slash resolves against the repository tree on a file view, so
+      # such a link works on the wiki and is dead in the repository.
+      - name: No root-relative links
+        run: |
+          files=$(ls docs/*.md README.md LOG_REFERENCE.md 2>/dev/null)
+          if grep -nE '\]\(/' $files; then
+            echo "::error::root-relative markdown link, use the full https://github.com/ URL"
+            exit 1
+          fi
+
   sync-wiki:
     needs: check-links
     runs-on: ubuntu-latest

@@ -1,7 +1,7 @@
 # Bittensor Head Tier (Optional and Advanced)
 
 > [!IMPORTANT]
-> **Most operators should not do this.** Not doing it costs you nothing. If you have signed the network wallet consent (see the [Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)), your nodes already earn in the pool. If you are not sure you want the head tier, you do not want it.
+> **Most operators should not do this.** Not doing it costs you nothing. If you have signed the network wallet consent (see the [Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)), your nodes already earn in the pool. If you are not sure you want the head tier, you do not want it.
 
 > [!NOTE]
 > Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against [upstream's notices](https://github.com/urfoundation/sn/tree/main/mainnet/notices/). The numbers on this page come from the approved mainnet policy ([`deploy/mainnet/policy-v1.yml`](https://github.com/urfoundation/sn/blob/main/deploy/mainnet/policy-v1.yml) in sn) and those notices. Upstream still changes this area often, so read [Current status](#current-status) before you spend anything.
@@ -66,11 +66,11 @@ _Live values · last changed 2026-12-04 09:11 UTC · refreshed automatically_
 
 ## Order of steps
 
-All commands below are in this build's `provider` program. Run them on your own computer, never on a mining node. Full flag details are on the [Fleet page](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet).
+All commands below are in this build's `provider` program. Run them on your own computer, never on a mining node. Full flag details are on the [Fleet page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet).
 
 0. **Keep the network consent signed.** It covers every node you do not bind, except a node with its own per-provider consent, which wins for that node.
 
-1. **Write the manifest.** This is the fleet file. This build has no `fleet init` command, so write it by hand. The fields are listed on the Fleet page under [The manifest](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet#the-manifest). In short: schema `urnetwork-fleet-manifest-v1`, chain 964 (mainnet), subnet 25, the coordinator address, the fleet id, the hotkey, a nonzero generation, and the members (`client_id` plus `client_key`, each used once). Then check it:
+1. **Write the manifest.** This is the fleet file. This build has no `fleet init` command, so write it by hand. The fields are listed on the Fleet page under [The manifest](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet#the-manifest). In short: schema `urnetwork-fleet-manifest-v1`, chain 964 (mainnet), subnet 25, the coordinator address, the fleet id, the hotkey, a nonzero generation, and the members (`client_id` plus `client_key`, each used once). Then check it:
    ```bash
    provider fleet manifest --manifest=<path>
    ```
@@ -148,7 +148,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 > As of upstream sn `6ba0e1fc` (2026-11-28):
 > - **Binding is open.** Upstream opened Top 200 binding on 2026-11-17 ([`mainnet/notices/2026-11-17-top200-binding-open.md`](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-17-top200-binding-open.md)). The commitment oracle now copies each final commitment to chain 964 by itself.
 > - **The chain runs runtime 497.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in [`mainnet/fleet-runtime-authority/`](https://github.com/urfoundation/sn/tree/main/mainnet/fleet-runtime-authority/). The runtime 497 document has the SHA-256 `12ed60d088a9402ea5edfeeb023ffa8f916c4f9f0dd12d98366fa27fe5b2b9f1`. Check the hash before you use it. A new runtime needs a new document before writes work again.
-> - **Fleet storage preparation is included.** On Linux, `provider fleet storage` (`request`, `plan`, `apply`) prepares the owner-local durable-volume declaration (`urnetwork-owner-local-volumes-v2`) required by mainnet writes. See [Fleet Storage Preparation](/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage). Live Top 200 writes against runtime 497 still require the matching reviewed runtime authority document. Reading with `fleet manifest` and `fleet status` is not affected.
+> - **Fleet storage preparation is included.** On Linux, `provider fleet storage` (`request`, `plan`, `apply`) prepares the owner-local durable-volume declaration (`urnetwork-owner-local-volumes-v2`) required by mainnet writes. See [Fleet Storage Preparation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage). Live Top 200 writes against runtime 497 still require the matching reviewed runtime authority document. Reading with `fleet manifest` and `fleet status` is not affected.
 > - **One client per provider install.** The provider keeps one `.provider.key` per state directory, and every proxy slot on it signs with that key, so one install can bind one member. A box that needs more members runs one install per member, each with its own `URNETWORK_STATE_DIR`. Per-slot keys are a design idea, not built.
 > - **Proxy slots count like any provider.** Upstream withdrew its [2026-11-19 notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-19-proxy-slots-show-no-unit.md) on 2026-11-21 ([`mainnet/notices/2026-11-21-proxy-slots-count-again.md`](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-21-proxy-slots-count-again.md)).
 

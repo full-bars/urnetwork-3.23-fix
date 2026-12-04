@@ -40,7 +40,7 @@ URN runs over UDP for performance, but it provides a reliable stream to the user
 
 ## 📏 How to measure it
 
-The provider exports counters for each part of this gap. See [Monitoring](/full-bars/urnetwork-3.23-fix/wiki/Monitoring) for how to reach the metrics endpoint.
+The provider exports counters for each part of this gap. See [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring) for how to reach the metrics endpoint.
 
 * Compare `urnet_transfer_send_bytes_total` (first sends and resends) with `urnet_transfer_acked_bytes_total`.
 * Read `urnet_socket_bytes_total` by `phase` to see the bytes spent on handshakes and other overhead.

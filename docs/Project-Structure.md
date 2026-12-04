@@ -27,7 +27,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `docker/scripts/` | Start-up and helper scripts baked into the Docker image. |
 | `scripts/` | Installers and uninstallers for Linux, FreeBSD, OpenBSD, macOS and Windows, plus test, logo generation (`generate_terminal_logo.py`) and release-check scripts. `scripts/pre-tag-check.sh` is the gate that runs before a tag. |
 | `.github/scripts/` | The CI, installer, release and blocklist sync helpers. |
-| `monitoring/` | The Prometheus and Grafana bundle. See [Monitoring](/full-bars/urnetwork-3.23-fix/wiki/Monitoring). |
+| `monitoring/` | The Prometheus and Grafana bundle. See [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring). |
 | `pelican/` | The Pelican game-server panel egg. |
 | `workers/` | Cloudflare Worker sources for the download and install web addresses. |
 | `docs/` | The documentation. The wiki-sync workflow copies `docs/*.md` and `LOG_REFERENCE.md` to the GitHub wiki on pushes to `main` that change `docs/**`, `LOG_REFERENCE.md` or `.github/workflows/wiki-sync.yml` (plus manual dispatch). `docs/guides/` and `docs/design/` are not copied. |
@@ -96,4 +96,4 @@ Everything in `docs/*.md` is copied to the [GitHub wiki](https://github.com/full
 
 ## The hub (removed)
 
-The fleet-hub dashboard (the `hub/` package and the `urnet-tools hub` commands) was removed in v3.23.0-fix.32.0 (FORK_CHANGES section 165). Fleet visibility is now the Prometheus `/metrics` endpoint (`urnet-tools metrics on`) with the [Monitoring bundle](/full-bars/urnetwork-3.23-fix/wiki/Monitoring).
+The fleet-hub dashboard (the `hub/` package and the `urnet-tools hub` commands) was removed in v3.23.0-fix.32.0 (FORK_CHANGES section 165). Fleet visibility is now the Prometheus `/metrics` endpoint (`urnet-tools metrics on`) with the [Monitoring bundle](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring).

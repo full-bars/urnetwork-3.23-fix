@@ -1,6 +1,6 @@
 # OpenBSD
 
-This page covers running the URnetwork provider and `urnet-tools` on OpenBSD (amd64 and arm64). For FreeBSD, see the [FreeBSD guide](/full-bars/urnetwork-3.23-fix/wiki/FreeBSD). For other platforms, see the [Installation Guide](/full-bars/urnetwork-3.23-fix/wiki/Installation).
+This page covers running the URnetwork provider and `urnet-tools` on OpenBSD (amd64 and arm64). For FreeBSD, see the [FreeBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD). For other platforms, see the [Installation Guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Installation).
 
 > [!IMPORTANT]
 > The OpenBSD installer, `rc.d` script and release assets are verified by reading the scripts and by cross-compiling. They have not been run on an OpenBSD host. The installer and the FreeBSD installer are different scripts: do not run one on the other's platform.

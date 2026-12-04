@@ -97,7 +97,7 @@ The provider maintains identity keys, cryptographic signing states, and cached J
 > - **Authentication selector (`AUTH=userpass|authcode`)**: `AUTH` is the preferred selector. `AUTH=authcode` uses `AUTHCODE` (or a trailing argument). `AUTH=userpass` uses `USER_AUTH` and `PASSWORD`. The older `BUILD=stable|nightly|jwt` stays fully supported (see [Legacy Variables](#-legacy-variables)).
 > - **vnStat retired**: the embedded vnStat traffic daemon, the CGI scripts and container port 8080 are removed. Provider containers open no inbound peer ports. They dial out only. The Prometheus metrics listener is on by default on ports 9100 to 9103, inside the container. For bandwidth and connection telemetry, use the built-in Prometheus metrics (`URNETWORK_METRICS`) with the Grafana stack.
 > - **Volume mount path**: mount the state volume at `/root/.urnetwork` (for example `-v urnetwork_data:/root/.urnetwork`). If it is unmounted or empty, startup logs a warning that a new identity is generated each time the container is recreated.
-> - **Payout wallet reminder**: To get paid on Bittensor SN25, sign one wallet consent from your own computer (`provider wallet sign <coldkey>`). Nothing changes in the container. See the [Bittensor Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).
+> - **Payout wallet reminder**: To get paid on Bittensor SN25, sign one wallet consent from your own computer (`provider wallet sign <coldkey>`). Nothing changes in the container. See the [Bittensor Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).
 
 ## 🏃 Quick Start (Docker Run)
 
@@ -292,7 +292,7 @@ docker exec -it <container> provider proxy summary
 
 ## ♻️ Hot-Restart
 
-Client JWTs are reused across restarts by default, and no environment variable is needed since v3.23.0-fix.26. The write path has been active since v25.15, so JWTs were already saved on every auth cycle. The read path now does the same. [Hot-Restart.md](/full-bars/urnetwork-3.23-fix/wiki/Hot-Restart) explains what is stored, how to inspect it and what mints a new identity.
+Client JWTs are reused across restarts by default, and no environment variable is needed since v3.23.0-fix.26. The write path has been active since v25.15, so JWTs were already saved on every auth cycle. The read path now does the same. [Hot-Restart.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Hot-Restart) explains what is stored, how to inspect it and what mints a new identity.
 
 **Disabling:**
 ```bash
@@ -450,13 +450,13 @@ For traffic telemetry, use the Prometheus `/metrics` endpoint. It is on by defau
 | `PASSWORD` | Required for `AUTH=userpass` | Account password. |
 | `HOST_HOSTNAME` | Optional | Host server name passed into the container for dashboard identification. |
 | `URNETWORK_NODE_NAME` | Optional | Custom label for webhook alerts and dashboard identification. |
-| `PROXY_URL` | Optional | Live proxy list URL, fetched and merged on interval (see [Proxy URL Sources](/full-bars/urnetwork-3.23-fix/wiki/Proxy-URL-Sources)). |
+| `PROXY_URL` | Optional | Live proxy list URL, fetched and merged on interval (see [Proxy URL Sources](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-URL-Sources)). |
 | `PROXY_FILE` | Optional | Path inside the container to a proxy file, one `ip:port:user:pass` per line, for example `/app/proxies.txt` on a mounted volume. `provide` reads it as the proxy source when no `--proxy_file` or `--file` flag is given. A file that is missing, empty or has no valid proxy stops startup. |
 | `URNETWORK_RAMLOGS` | Optional | Set to `1` to redirect logs to in-memory `/dev/shm/urnetwork.log`. |
 | `URNETWORK_PROFILE` | Optional | Hardware profile (`auto`, `lowmem`, `eco`, `turbo-v4`, `turbo-v8`). |
 | `TURBO` | Optional | Shorthand for turbo mode (`v4` or `v8`). |
 | `URNETWORK_METRICS` | Optional | Prometheus listen address (e.g. `:9100`). |
-| `ALL_OPERATORS` | Optional | Set to `1` to run `provide --all-operators`: one child provider per operator in the published list. The single `USER_AUTH`/`PASSWORD` login is skipped because each operator signs in on its own. See [Multi-Operator](/full-bars/urnetwork-3.23-fix/wiki/Multi-Operator). |
+| `ALL_OPERATORS` | Optional | Set to `1` to run `provide --all-operators`: one child provider per operator in the published list. The single `USER_AUTH`/`PASSWORD` login is skipped because each operator signs in on its own. See [Multi-Operator](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Operator). |
 | `AUTO_REGISTER` | Optional | With `ALL_OPERATORS=1`: add `--auto-register`, signing in to each operator with the hotkey. Requires `HOTKEY_SEED_FILE`. |
 | `HOTKEY_SEED_FILE` | Optional | With `ALL_OPERATORS=1`: path to the 32-byte hotkey seed used by `--auto-register`. Mount the file read-only. |
 | `ALLOW_CLIENT_REGISTRATION` | Optional | `auto`, `Y` or `N`. `Y` always adds `--allow-client-registration`; `N` never does; `auto` adds it only when `/root/.urnetwork` has neither `.provider.key` nor an `operators/` directory (a fresh identity). |
@@ -622,7 +622,7 @@ The egg ships with automated CI checks (`docker/scripts/test_pelican_gates.sh` f
 
 ## Letting the Thrash Watchdog Restart the Container's Provider
 
-The swap-thrash watchdog ([details](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container, the watchdog counts the container as a supervisor, the same as systemd and OpenRC. The provider therefore restarts with no extra switch. Self-heal is the only switch.
+The swap-thrash watchdog ([details](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog)) restarts the provider by exiting with status 75. Inside a container, the watchdog counts the container as a supervisor, the same as systemd and OpenRC. The provider therefore restarts with no extra switch. Self-heal is the only switch.
 
 ```yaml
 services:
@@ -643,4 +643,4 @@ Without a writable, persistent `~/.urnetwork`, the watchdog logs `persist-failed
 
 By default, Docker bridges only provide IPv4, so a container runs IPv4-only unless you use host networking, enable IPv6 on the default bridge, or attach a user-defined IPv6 network. That applies to any provider container, whether or not the extender role is enabled.
 
-See the [Docker IPv6 setup and verification steps](/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.
+See the [Docker IPv6 setup and verification steps](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.

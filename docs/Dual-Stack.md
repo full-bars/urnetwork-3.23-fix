@@ -85,7 +85,7 @@ Keep these points in mind:
 1. The proxy's resolver becomes authoritative. A proxy with broken DNS now fails where local IPv4 resolution used to save it.
 2. SOCKS5 never reports the upstream family. To prove that a proxy can use IPv6, you need a probe through it.
 
-The [Configuration](/full-bars/urnetwork-3.23-fix/wiki/Configuration) guide lists the setting and the `URNETWORK_PROXY_TARGET_FAMILY` startup default.
+The [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) guide lists the setting and the `URNETWORK_PROXY_TARGET_FAMILY` startup default.
 
 ## Providers without UDP or IPv6 are offered for the traffic they carry
 
@@ -116,7 +116,7 @@ A container has only the IPv6 that Docker gives it. The default Docker bridge is
 2. Enable IPv6 on the default bridge in `/etc/docker/daemon.json`, then restart Docker.
 3. Create a network with `docker network create --ipv6` and run the container on it.
 
-The [Docker section of the Extender guide](/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) has the `docker run` and Compose examples for all three. They apply to every provider container, with or without the extender role.
+The [Docker section of the Extender guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) has the `docker run` and Compose examples for all three. They apply to every provider container, with or without the extender role.
 
 Check the result from inside the container:
 

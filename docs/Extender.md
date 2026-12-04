@@ -275,7 +275,7 @@ URNETWORK_EXTENDER_ALLOWED_HOSTS='example.com,*.example.org'
 
 ## Docker
 
-The default run command in [Docker Deployment](/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment) publishes no ports, so the extender could not be reached.
+The default run command in [Docker Deployment](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment) publishes no ports, so the extender could not be reached.
 
 ### Check the host first
 
@@ -430,7 +430,7 @@ docker exec meso-extender ip -6 route show default
 docker exec meso-extender curl -6 -fsS https://api.bringyour.com/hello
 ```
 
-Then check the extender log lines with `docker logs meso-extender | grep 🌉` (if `URNETWORK_RAMLOGS=1` is set, read `/dev/shm/urnetwork.log` inside the container instead). Look for these lines from the [Log Message Reference](/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md):
+Then check the extender log lines with `docker logs meso-extender | grep 🌉` (if `URNETWORK_RAMLOGS=1` is set, read `/dev/shm/urnetwork.log` inside the container instead). Look for these lines from the [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md):
 
 - Startup:
   `🌉✅ [extender] activation started: this host now asks the platform to list it for IPv4 and IPv6. Each family is tried separately; results are logged as they happen.`
@@ -463,7 +463,7 @@ In every case:
 
 ## Reading the log
 
-Every extender line starts with a 🌉. A line that reports an outcome adds a mark: ✅ worked, ⛔ the platform refused, ❌ failed, ⚠️ a warning. `grep 🌉` finds all of them and `grep '🌉❌'` every failure. For the full list see the [Log Message Reference](/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md).
+Every extender line starts with a 🌉. A line that reports an outcome adds a mark: ✅ worked, ⛔ the platform refused, ❌ failed, ⚠️ a warning. `grep 🌉` finds all of them and `grep '🌉❌'` every failure. For the full list see the [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md).
 
 When the role starts:
 

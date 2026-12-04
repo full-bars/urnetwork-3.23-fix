@@ -5,7 +5,7 @@
 `fleet-custody/durable-volumes.json` (schema `urnetwork-owner-local-volumes-v2`) is the combined declaration. `provider fleet storage` prepares both journal directories and writes that declaration offline on Linux. It reads no signing keys and opens no network connections.
 
 > [!NOTE]
-> `urnetwork-owner-local-volumes-v2` is for mainnet `provider fleet` writes only. Claim daemons require the separate `urnetwork-durable-volumes-v2` schema and refuse an owner-local declaration. See [Bittensor Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes).
+> `urnetwork-owner-local-volumes-v2` is for mainnet `provider fleet` writes only. Claim daemons require the separate `urnetwork-durable-volumes-v2` schema and refuse an owner-local declaration. See [Bittensor Claim Daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes).
 
 ## Requirements
 
@@ -129,7 +129,7 @@ Every refusal leaves the journal directories untouched during preflight. Check t
 
 ## Related pages
 
-- [Bittensor Fleet](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet): full `provider fleet` lifecycle (`manifest`, `register`, `publish`, `bind`, `sign`, `status`, `revoke`).
-- [Bittensor Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier): overview and current mainnet status.
-- [Bittensor Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes): the separate `urnetwork-durable-volumes-v2` declaration used by claim daemons.
-- [Log Message Reference](/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference#fleet-storage): stdout JSON shapes, stderr hints and refusal format strings.
+- [Bittensor Fleet](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet): full `provider fleet` lifecycle (`manifest`, `register`, `publish`, `bind`, `sign`, `status`, `revoke`).
+- [Bittensor Head Tier](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier): overview and current mainnet status.
+- [Bittensor Claim Daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes): the separate `urnetwork-durable-volumes-v2` declaration used by claim daemons.
+- [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference#fleet-storage): stdout JSON shapes, stderr hints and refusal format strings.
