@@ -19,8 +19,10 @@ import (
 // takes one shard lock, so packets of different clients rarely wait on each
 // other.
 type clientIdentityTracker struct {
-	shards [clientIdentityShardCount]clientIdentityShard
-	found  atomic.Uint64
+	shards          [clientIdentityShardCount]clientIdentityShard
+	found           atomic.Uint64
+	resetGeneration atomic.Uint64
+	activeShardHook func(int)
 }
 
 const (
@@ -62,22 +64,33 @@ func (self *clientIdentityTracker) Found() uint64 {
 
 // Active counts the clients with a packet in the last hour and the last day.
 func (self *clientIdentityTracker) Active(now time.Time) (hour, day int) {
-	for i := range self.shards {
-		shard := &self.shards[i]
-		func() {
-			shard.stateLock.Lock()
-			defer shard.stateLock.Unlock()
-			for _, at := range shard.clientIdLastPacketTimes {
-				age := now.Sub(at)
-				if age < time.Hour {
-					hour++
+	for {
+		generation := self.resetGeneration.Load()
+		hour, day = 0, 0
+		for i := range self.shards {
+			shard := &self.shards[i]
+			func() {
+				shard.stateLock.Lock()
+				defer shard.stateLock.Unlock()
+				for _, at := range shard.clientIdLastPacketTimes {
+					age := now.Sub(at)
+					if age < time.Hour {
+						hour++
+					}
+					if age < clientIdentityRetention {
+						day++
+					}
 				}
-				if age < clientIdentityRetention {
-					day++
-				}
+			}()
+			if self.activeShardHook != nil {
+				self.activeShardHook(i)
 			}
-		}()
+		}
+		if generation == self.resetGeneration.Load() {
+			break
+		}
 	}
+
 	return hour, day
 }
 
@@ -113,5 +126,6 @@ func (self *clientIdentityTracker) Reset() uint64 {
 	for i := range self.shards {
 		self.shards[i].clientIdLastPacketTimes = nil
 	}
+	self.resetGeneration.Add(1)
 	return self.found.Load()
 }

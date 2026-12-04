@@ -147,3 +147,22 @@ func TestClientIdentityLatestPacketPreventsRediscovery(t *testing.T) {
 		t.Fatalf("found=%d, want 1", got)
 	}
 }
+
+func TestClientIdentityActiveDoesNotMixReset(t *testing.T) {
+	tr := &clientIdentityTracker{}
+	now := time.Now()
+	var old, newID connect.Id
+	old[len(old)-1] = 0
+	newID[len(newID)-1] = 1
+	tr.Observe(old, now)
+	tr.activeShardHook = func(i int) {
+		if i == 0 {
+			tr.activeShardHook = nil
+			tr.Reset()
+			tr.Observe(newID, now)
+		}
+	}
+	if h, d := tr.Active(now); h != 1 || d != 1 {
+		t.Fatalf("active mixed reset generations: hour=%d day=%d, want 1, 1", h, d)
+	}
+}
