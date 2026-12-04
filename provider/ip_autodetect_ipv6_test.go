@@ -386,6 +386,27 @@ func TestLogObservedIPv6OnlyReportsNewValues(t *testing.T) {
 	}
 }
 
+// An unparseable override must leave the guard set alone, as before.
+func TestResolvePublicIPInvalidEnvLeavesGuardAlone(t *testing.T) {
+	dir, cleanup := tempHome(t)
+	defer cleanup()
+	disableFile(t, dir, false)
+	os.Setenv("URNETWORK_PUBLIC_IP", "auto")
+	defer os.Unsetenv("URNETWORK_PUBLIC_IP")
+
+	guard := resetPublicIPCache(t,
+		func() string { return "" },
+		func() string { return "" },
+	)
+
+	if got := resolvePublicIP(); got != "auto" {
+		t.Fatalf("resolvePublicIP = %q, want the operator value verbatim", got)
+	}
+	if got := len(guard.all()); got != 0 {
+		t.Fatalf("guard published %d times for an unparseable override, want 0", got)
+	}
+}
+
 func TestParsePublicIPv6(t *testing.T) {
 	cases := []struct{ body, want string }{
 		{"2a02:6ea0:c035::11\n", "2a02:6ea0:c035::11"},

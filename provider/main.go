@@ -5485,7 +5485,11 @@ func observedPublicAddrs(values ...string) []netip.Addr {
 // A gateway address never appears on an interface, so this is the only way the
 // guard learns it.
 func publishObservedPublicIP(value string) {
-	publishProviderObservedAddrs(observedPublicAddrs(value))
+	addrs := observedPublicAddrs(value)
+	if len(addrs) == 0 {
+		return
+	}
+	publishProviderObservedAddrs(addrs)
 }
 
 var (
