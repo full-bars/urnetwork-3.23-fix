@@ -1421,8 +1421,10 @@ func TestMetricsCountersFlushBusyWhileAnotherProcessWrites(t *testing.T) {
 	defer release()
 
 	waits := 0
-	metricsPersistWait = func(time.Duration) { waits++ }
-	t.Cleanup(func() { metricsPersistWait = time.Sleep })
+	now := time.Time{}
+	metricsPersistNow = func() time.Time { return now }
+	metricsPersistWait = func(d time.Duration) { waits++; now = now.Add(d) }
+	t.Cleanup(func() { metricsPersistWait = time.Sleep; metricsPersistNow = time.Now })
 
 	if err := FlushMetricsCounters(); !errors.Is(err, errMetricsCountersBusy) {
 		t.Fatalf("flush error = %v, want errMetricsCountersBusy", err)
@@ -1678,5 +1680,30 @@ func TestMetricsCountersPendingSourceGetsRestoreAndCatchUp(t *testing.T) {
 	})
 	if got != 9 {
 		t.Fatalf("late source = %d, want 9 (4 restored plus the 5 the catch-up saw)", got)
+	}
+}
+
+func TestStatsFindingFinalWaitUsesElapsedTime(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	now := time.Time{}
+	waits := 0
+	metricsPersistNow = func() time.Time { return now }
+	metricsPersistWait = func(d time.Duration) { waits++; now = now.Add(metricsCounterFinalLockWait + d) }
+	t.Cleanup(func() { metricsPersistNow = time.Now; metricsPersistWait = time.Sleep })
+	if err := FlushMetricsCounters(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("got %v, want busy", err)
+	}
+	if waits != 1 {
+		t.Fatalf("waits = %d, want 1", waits)
 	}
 }

@@ -206,6 +206,7 @@ var (
 	// sleep in the bounded final wait.
 	metricsPersistWrite = writeFileAtomicFsync
 	metricsPersistWait  = time.Sleep
+	metricsPersistNow   = time.Now
 )
 
 // ResetMetricsPersistForTesting clears the in-memory persistence state so tests
@@ -399,14 +400,17 @@ func StopMetricsCounters() {
 // promoted child both write to one path, each counting its own traffic, and a
 // max would drop whichever side was smaller.
 func FlushMetricsCounters() error {
-	var waited time.Duration
+	deadline := metricsPersistNow().Add(metricsCounterFinalLockWait)
 	for {
 		err := flushMetricsCounters()
-		if !errors.Is(err, errMetricsCountersBusy) || waited >= metricsCounterFinalLockWait {
+		if !errors.Is(err, errMetricsCountersBusy) {
 			return err
 		}
-		metricsPersistWait(metricsCounterFinalLockStep)
-		waited += metricsCounterFinalLockStep
+		remaining := deadline.Sub(metricsPersistNow())
+		if remaining <= 0 {
+			return err
+		}
+		metricsPersistWait(min(metricsCounterFinalLockStep, remaining))
 	}
 }
 
