@@ -324,22 +324,22 @@ The Proxies panel shows a heatmap when the window has room. The count for the di
 
 Color uses a lit-on-dark palette across the default, neon and other color themes so live proxies stand out against dark slate dead cells by both lightness and hue. In the health layer (default):
 
-- up with UDP ok: `#87FB67` (xterm 256 `119`, ANSI 16 `10`), brightening slightly with throughput
-- up unchecked or unknown UDP: `#4C9A3A` (xterm 256 `71`, ANSI 16 `2`), brightening with throughput
-- up with no UDP (`no_relay` or `mismatch`): `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
-- connecting: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
-- dropped (degraded): `#007ACC` (xterm 256 `32`, ANSI 16 `6`)
-- parked: `#4B5563` (xterm 256 `240`, ANSI 16 `7` dim)
-- dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
+- up with UDP ok: ![#87FB67](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/87fb67.png) `#87FB67` (xterm 256 `119`, ANSI 16 `10`), brightening slightly with throughput
+- up unchecked or unknown UDP: ![#4C9A3A](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/4c9a3a.png) `#4C9A3A` (xterm 256 `71`, ANSI 16 `2`), brightening with throughput
+- up with no UDP (`no_relay` or `mismatch`): ![#EFF7BB](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/eff7bb.png) `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
+- connecting: ![#0099FF](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/0099ff.png) `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
+- dropped (degraded): ![#007ACC](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/007acc.png) `#007ACC` (xterm 256 `32`, ANSI 16 `6`)
+- parked: ![#4B5563](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/4b5563.png) `#4B5563` (xterm 256 `240`, ANSI 16 `7` dim)
+- dead: ![#1C232B](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/1c232b.png) `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
 
 Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 layer. A second press returns to the health layer. The choice lasts for the session only and is not saved in `top.conf`. In the IPv6 layer, the legend under the grid switches to IPv6 `yes`, `no`, `unknown` and `not probed` counts with the IPv6 UDP split in matching colors. The `m` heatmap style menu keeps working in every style. Hit testing and the per-proxy popup work in `Glow`, `Aurora` and `Blocks`. When a rendered cell represents several proxies, the popup lists the worst entries first. `Blocks` distributes the proxy pool across its tiles and shows the worst health and strongest activity in each tile. `Aurora` shows the worst surviving health when a group contains both dead and live proxies. The IPv6 layer and the `m` style menu work in every style:
 
-- IPv6 yes, UDP ok: `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
-- IPv6 yes, UDP unchecked or unknown: `#2F6F9F` (xterm 256 `25`, ANSI 16 `4`)
-- IPv6 yes, no UDP (`no` or `mismatch`): `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
-- IPv6 no: `#5B6674` (xterm 256 `242`, ANSI 16 `7`)
-- unknown or not probed: `#16324D` (xterm 256 `17`, ANSI 16 `6`)
-- dead: `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
+- IPv6 yes, UDP ok: ![#0099FF](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/0099ff.png) `#0099FF` (xterm 256 `33`, ANSI 16 `12`)
+- IPv6 yes, UDP unchecked or unknown: ![#2F6F9F](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/2f6f9f.png) `#2F6F9F` (xterm 256 `25`, ANSI 16 `4`)
+- IPv6 yes, no UDP (`no` or `mismatch`): ![#EFF7BB](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/eff7bb.png) `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
+- IPv6 no: ![#5B6674](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/5b6674.png) `#5B6674` (xterm 256 `242`, ANSI 16 `7`)
+- unknown or not probed: ![#16324D](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/16324d.png) `#16324D` (xterm 256 `17`, ANSI 16 `6`)
+- dead: ![#1C232B](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/1c232b.png) `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
 
 A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots column-major, filling each column from top to bottom before moving to the next column. When proxies outnumber dot positions, each dot shows the worst state of its group in the health layer (or the highest IPv6 capability in the IPv6 layer) and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity (`. : + * o - x` in the health layer; `6 v ! . ? x` in the IPv6 layer). Press `?` for the key.
 
