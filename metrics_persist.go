@@ -482,8 +482,9 @@ func flushMetricsCounters() error {
 		var prev metricsProxyCounters
 		if stored, ok := merged[key]; ok {
 			// Keep the durable total even if the file briefly sat below this
-			// process's baseline (an older writer, a restored backup).
-			prev = mergeProxyCounters2(stored, appliedProxies[key])
+			// process's stored base (an older writer, a restored backup).
+			// The applied live offset can include an earlier identity.
+			prev = mergeProxyCounters2(stored, base[key])
 		} else {
 			// The file has no entry for this identity. Start from its stored
 			// base, not from the live baseline: after a slot changes identity
