@@ -109,8 +109,9 @@ func TestLifetimeClientsResetDirectorySyncFailure(t *testing.T) {
 	if total, _ := lm.ClientTotal(6); total != 0 || !restarted {
 		t.Fatalf("after the reset: %d clients, restarted=%v; want 0 and restarted", total, restarted)
 	}
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 0 {
-		t.Fatalf("saved clients after the reset = %d, want 0", got)
+	saved, _, exists, err := readLifetimeMetricsFile(path)
+	if err != nil || !exists || saved.UniqueClients == nil || *saved.UniqueClients != 0 {
+		t.Fatalf("saved clients after the reset: count=%v exists=%v error=%v, want stored zero", saved.UniqueClients, exists, err)
 	}
 }
 
