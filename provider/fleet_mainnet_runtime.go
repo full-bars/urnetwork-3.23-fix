@@ -30,29 +30,117 @@ const fleetMainnetAuthorityLimit = 16 * 1024
 // Where published documents are listed: the sn repository's mainnet directory.
 // Every authority refusal names it so an operator knows where the next document
 // comes from.
-const fleetMainnetRuntimeAuthoritySource = "mainnet/fleet-runtime-authority in the sn repository lists each published document with its SHA-256"
+const fleetMainnetRuntimeAuthorityReadme = "https://github.com/urfoundation/sn/blob/main/mainnet/fleet-runtime-authority/README.md"
 
 // A mainnet fleet command refused for want of a usable reviewed document for
 // the chain's current runtime. The text is what an operator reads: the reason,
-// where published documents are listed, then the cause, which errors.Is still
-// reaches.
+// where published documents are listed, then the cause, which errors.Is and
+// errors.As still reach.
 type fleetRuntimeAuthorityError struct {
 	reason string
 	cause  error
 }
 
-// The cause goes last and indented, under the source line, as a terminal shows it.
-func (self *fleetRuntimeAuthorityError) Error() string {
-	message := self.reason + "\n  " + fleetMainnetRuntimeAuthoritySource
-	if self.cause != nil {
-		message += "\n  " + strings.ReplaceAll(self.cause.Error(), "\n", "\n  ")
+// The reason, the link, then the cause last and indented, as a terminal shows it.
+func fleetRuntimeAuthorityMessage(reason string, cause error) string {
+	message := reason + "\n  See " + fleetMainnetRuntimeAuthorityReadme
+	if cause != nil {
+		message += "\n  " + strings.ReplaceAll(cause.Error(), "\n", "\n  ")
 	}
 	return message
+}
+
+func (self *fleetRuntimeAuthorityError) Error() string {
+	return fleetRuntimeAuthorityMessage(self.reason, self.cause)
 }
 
 // Keeps the cause reachable for errors.Is.
 func (self *fleetRuntimeAuthorityError) Unwrap() error {
 	return self.cause
+}
+
+// The chain runs a runtime the document doesn't name, as after an upgrade.
+// Naming both runtimes is the only fact here: whether a document for the
+// chain's runtime exists is not something this build can know.
+type fleetRuntimeDocumentMismatchError struct {
+	Observed crv4.RuntimeVersionIdentity
+	Document []crv4.RuntimeVersionIdentity
+	cause    error
+}
+
+func (self *fleetRuntimeDocumentMismatchError) reason() string {
+	if len(self.Document) == 0 {
+		return fmt.Sprintf("the authority document does not name the chain's current runtime, %s %d: you need the document for runtime %s %d, passed with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>", self.Observed.SpecName, self.Observed.SpecVersion, self.Observed.SpecName, self.Observed.SpecVersion)
+	}
+	return fmt.Sprintf("the authority document is for runtime %s, but the chain runs runtime %s %d: you need the document for runtime %s %d, passed with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>", fleetRuntimeVersionList(self.Document), self.Observed.SpecName, self.Observed.SpecVersion, self.Observed.SpecName, self.Observed.SpecVersion)
+}
+
+func (self *fleetRuntimeDocumentMismatchError) Error() string {
+	return fleetRuntimeAuthorityMessage(self.reason(), self.cause)
+}
+
+func (self *fleetRuntimeDocumentMismatchError) Unwrap() error {
+	return self.cause
+}
+
+// The document and the chain agree, but the build's compiled consumed-interface
+// shapes do not reach the runtime. No document can change that; only a build.
+type fleetRuntimeBuildUnsupportedError struct {
+	Version crv4.RuntimeVersionIdentity
+	purpose crv4.FleetRuntimePurpose
+	cause   error
+}
+
+func (self *fleetRuntimeBuildUnsupportedError) reason() string {
+	return fmt.Sprintf("the authority document matches the chain's runtime, %s %d, but this build does not support that runtime for %s: you need a newer provider build, and a different authority document will not help", self.Version.SpecName, self.Version.SpecVersion, self.purpose)
+}
+
+func (self *fleetRuntimeBuildUnsupportedError) Error() string {
+	return fleetRuntimeAuthorityMessage(self.reason(), self.cause)
+}
+
+func (self *fleetRuntimeBuildUnsupportedError) Unwrap() error {
+	return self.cause
+}
+
+// Names the runtime versions a document covers, in document order, once each.
+func fleetRuntimeVersionList(versions []crv4.RuntimeVersionIdentity) string {
+	names := make([]string, 0, len(versions))
+	seen := map[crv4.RuntimeVersionIdentity]bool{}
+	for _, version := range versions {
+		if seen[version] {
+			continue
+		}
+		seen[version] = true
+		names = append(names, fmt.Sprintf("%s %d", version.SpecName, version.SpecVersion))
+	}
+	switch len(names) {
+	case 0:
+		return "no runtime"
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+// A runtime the document doesn't name is what a runtime upgrade looks like from
+// here. A refusal raised deeper already names both runtimes and the next step,
+// so it is re-rendered once at the command boundary: its reason first, then its
+// underlying cause, without repeating either through the dial wrappers. Other
+// errors, and testnet manifests, keep their own words.
+func explainFleetMainnetRuntimeRefusal(manifest *protocol.FleetManifest, err error) error {
+	if err == nil || manifest == nil || manifest.ChainID != 964 {
+		return err
+	}
+	var mismatch *fleetRuntimeDocumentMismatchError
+	if errors.As(err, &mismatch) {
+		return &fleetRuntimeAuthorityError{reason: mismatch.reason(), cause: mismatch.Unwrap()}
+	}
+	var unsupported *fleetRuntimeBuildUnsupportedError
+	if errors.As(err, &unsupported) {
+		return &fleetRuntimeAuthorityError{reason: unsupported.reason(), cause: unsupported.Unwrap()}
+	}
+	return err
 }
 
 // The review digest identifies the independent source-to-Wasm and consumed
@@ -222,6 +310,13 @@ func (self *fleetMainnetRuntimeAuthority) authenticateAtAttempt(ctx context.Cont
 	}
 	artifact, err := crv4.ReadRuntimeArtifactAtContext(ctx, chain, block, self.artifactIdentities()...)
 	if err != nil {
+		// The sn release this build links against returns no typed refusal for
+		// an unreviewed runtime, so re-read the version at the same immutable
+		// block to tell an upgrade from a missing document or a failed read. A
+		// failed re-read keeps the original error.
+		if observed, readErr := crv4.RuntimeVersionAtContext(ctx, chain, block); readErr == nil && !self.coversVersion(observed) {
+			return artifact, &fleetRuntimeDocumentMismatchError{Observed: observed, Document: self.artifactVersions(), cause: err}
+		}
 		return artifact, err
 	}
 	if artifact.CompatibilityProfile != "" || artifact.Metadata == nil {

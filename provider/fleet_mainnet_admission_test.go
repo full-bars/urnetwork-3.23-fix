@@ -26,7 +26,7 @@ func TestFleetMainnetCommandsRequireAuthorityBeforeSideEffects(t *testing.T) {
 		{name: "bind", run: fleetBind}, {name: "status", run: fleetStatus}, {name: "revoke", run: fleetRevoke},
 	} {
 		err := command.run(t.Context(), docopt.Opts{}, manifest)
-		if err == nil || !strings.Contains(err.Error(), "the fleet runtime authority document is required") || !strings.Contains(err.Error(), "--mainnet-runtime-authority-sha256=") || !strings.Contains(err.Error(), fleetMainnetRuntimeAuthoritySource) {
+		if err == nil || !strings.Contains(err.Error(), "the fleet runtime authority document is required") || !strings.Contains(err.Error(), "--mainnet-runtime-authority-sha256=") || !strings.Contains(err.Error(), fleetMainnetRuntimeAuthorityReadme) {
 			t.Errorf("%s reached another operation before refusing missing mainnet runtime authority: %v", command.name, err)
 		}
 	}
@@ -229,5 +229,26 @@ func TestFleetMainnetEvmUpgradeAtReceiptNeverRebroadcasts(t *testing.T) {
 	}
 	if fixture.count("eth_sendRawTransaction") != 1 || fixture.count("eth_getTransactionReceipt") != 1 {
 		t.Fatal("receipt refusal retried an uncertain transaction")
+	}
+}
+
+// A runtime the document doesn't name is refused with both runtimes, so the
+// operator knows which document to fetch; it never claims one is published.
+func TestFleetStatusNamesBothRuntimesWhenTheDocumentIsStale(t *testing.T) {
+	fixture := newFleetMainnetTestFixture(t)
+	fixture.stateLock.Lock()
+	fixture.version.SpecVersion++
+	fixture.stateLock.Unlock()
+	fixture.opts["status"] = true
+	err := fleetCommand(fixture.opts)
+	want := "the authority document is for runtime synthetic-subtensor 8001, but the chain runs runtime synthetic-subtensor 8002: you need the document for runtime synthetic-subtensor 8002, passed with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>\n  See " + fleetMainnetRuntimeAuthorityReadme + "\n"
+	if err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("status refusal does not name both runtimes: %v", err)
+	}
+	if strings.Count(err.Error(), fleetMainnetRuntimeAuthorityReadme) != 1 || strings.Contains(err.Error(), "is published") {
+		t.Fatalf("refusal repeats the link or claims a document is published: %v", err)
+	}
+	if fixture.count("eth_call") != 0 {
+		t.Fatal("refused status reached the coordinator")
 	}
 }

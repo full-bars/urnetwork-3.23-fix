@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/centrifuge/go-substrate-rpc-client/v4/types"
+	"github.com/centrifuge/go-substrate-rpc-client/v4/types/codec"
 	"github.com/urfoundation/sn/crv4"
 )
 
@@ -439,4 +440,80 @@ func TestFleetRuntimeCatalogWatchHonorsCallbackCancellation(t *testing.T) {
 
 func TestFleetRuntimeCatalogWatchRefusesProvisionalExecutionView(t *testing.T) {
 	testFleetCatalogReceiptWatch(t, "provisional")
+}
+
+// A catalog names every runtime it covers in one refusal, so an operator can
+// compare the document with the chain without opening either.
+func TestFleetRuntimeCatalogMismatchNamesDocumentAndChainRuntimes(t *testing.T) {
+	fixture := newFleetMainnetTestFixture(t)
+	writeFleetRuntimeCatalogFixture(t, fixture)
+	fixture.stateLock.Lock()
+	fixture.version.SpecVersion++
+	fixture.stateLock.Unlock()
+	fixture.opts["status"] = true
+	err := fleetCommand(fixture.opts)
+	prefix := "the authority document is for runtime synthetic-subtensor 8001 and synthetic-subtensor 8002, but the chain runs runtime synthetic-subtensor 8003: you need the document for runtime synthetic-subtensor 8003, passed with --mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<its SHA-256>\n  See " + fleetMainnetRuntimeAuthorityReadme + "\n"
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Fatalf("catalog refusal does not name both runtimes: %v", err)
+	}
+}
+
+// The document and the chain can agree on the runtime while the build cannot
+// consume it: that is a build problem, and a different document cannot fix it.
+func TestFleetRuntimeCatalogBuildUnsupportedNamesRuntimeAndBuild(t *testing.T) {
+	fixture := newFleetMainnetTestFixture(t)
+	metadata, _, err := crv4.DecodeRuntimeMetadata(fixture.metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	for _, pallet := range metadata.AsMetadataV14.Pallets {
+		if string(pallet.Name) == "Commitments" && pallet.HasCalls {
+			item := metadata.AsMetadataV14.EfficientLookup[pallet.Calls.Type.Int64()]
+			for i := range item.Def.Variant.Variants {
+				if string(item.Def.Variant.Variants[i].Name) == "set_commitment" {
+					item.Def.Variant.Variants[i].Index++
+					changed = true
+				}
+			}
+		}
+	}
+	if !changed {
+		t.Fatal("fixture did not alter the consumed write shape")
+	}
+	encoded, err := codec.EncodeToHex(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, metadataHash, err := crv4.DecodeRuntimeMetadata(encoded); err != nil {
+		t.Fatal(err)
+	} else {
+		fixture.metadata = encoded
+		writeFleetRuntimeCatalogFixture(t, fixture)
+		authority := reviseFleetRuntimeCatalogFixture(t, fixture, func(value *fleetMainnetRuntimeAuthority) {
+			value.RuntimeCatalog[1].Purposes = append(value.RuntimeCatalog[1].Purposes, crv4.FleetCommitmentWrite, crv4.FleetDispatchRead)
+			value.RuntimeCatalog[1].RuntimeMetadataHash = metadataHash
+		})
+		chain, err := crv4.DialChainContext(t.Context(), fixture.server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer chain.API.Client.Close()
+		if _, _, err = authority.finalizedFor(t.Context(), chain, crv4.FleetCommitmentWrite); err == nil {
+			t.Fatal("build without the runtime's consumed write shape admitted a write")
+		} else {
+			var unsupported *fleetRuntimeBuildUnsupportedError
+			if !errors.As(err, &unsupported) || unsupported.Version.SpecVersion != 8002 {
+				t.Fatalf("write refusal is not a typed build refusal: %v", err)
+			}
+		}
+		explained := explainFleetMainnetRuntimeRefusal(fixture.manifest, err)
+		want := "the authority document matches the chain's runtime, synthetic-subtensor 8002, but this build does not support that runtime for fleet-commitment-write-v1: you need a newer provider build, and a different authority document will not help\n  See " + fleetMainnetRuntimeAuthorityReadme + "\n"
+		if !strings.HasPrefix(explained.Error(), want) || !strings.Contains(explained.Error(), "consumed interface") {
+			t.Fatalf("build refusal does not name the runtime and the build: %v", explained)
+		}
+		if _, _, err = authority.finalizedFor(t.Context(), chain, crv4.FleetCommitmentRead); err != nil {
+			t.Fatalf("purpose-local build refusal stopped a readable capability: %v", err)
+		}
+	}
 }
