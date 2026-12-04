@@ -90,7 +90,7 @@ func TestUniqueClientsSaveNoClientRecord(t *testing.T) {
 	}
 	allowed := []string{
 		"pqe_opens", "clas_opens", "contracts_acquired", "contracts_denied", "proxies_recovered", "proxies_lost",
-		"billable_bytes", "moved_bytes", "traffic_epoch", "unique_clients",
+		"billable_bytes", "moved_bytes", "traffic_epoch", "unique_clients", "clients_epoch",
 		"saved_at", "since", "since_approx", "traffic_since", "traffic_since_approx", "clients_since",
 	}
 	for key := range saved {
