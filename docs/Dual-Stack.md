@@ -108,6 +108,29 @@ Apps from before these releases keep the old selection, so these providers gain 
 - A host that blocks UDP can carry UDP again. Fix the network and update the provider, because the notice says some older builds do not route UDP.
 - There is no setting to change. The provider's status in the apps shows how many of its checks failed only over HTTP/3 or only over IPv6, and what it is offered for.
 
+## Containers
+
+A container has only the IPv6 that Docker gives it. The default Docker bridge is IPv4 only, so a provider on it runs IPv4 only, even when the host has working IPv6. First make sure the host itself has a default IPv6 route, then pick one of these:
+
+1. Host networking (`--network host`) is the simplest. The container uses the host's addresses.
+2. Enable IPv6 on the default bridge in `/etc/docker/daemon.json`, then restart Docker.
+3. Create a network with `docker network create --ipv6` and run the container on it.
+
+The [Docker section of the Extender guide](/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) has the `docker run` and Compose examples for all three. They apply to every provider container, with or without the extender role.
+
+Check the result from inside the container:
+
+```sh
+docker exec <container> ip -6 addr show
+docker exec <container> ip -6 route show default
+docker exec <container> curl -6 -fsS https://api.bringyour.com/hello
+docker logs <container> 2>&1 | grep '\[ipv6\]'
+```
+
+With option 2 or 3 and a private (`fd00::/8`) subnet, the startup log can say `the v6 pin holds until a global v6 address appears (probe: v6-source-not-global)`. The check behind that line is stricter than the one the IPv6 connection uses. Read the later `[ipv6] family transports` line to see what the IPv6 connection does.
+
+A proxied identity reaches the platform through its proxy, so these settings do not change its path to the platform.
+
 ## What you need to do
 
 - **Today:** automatic, and no flag. Since `v3.23.0-fix.35.3` the provider keeps a
