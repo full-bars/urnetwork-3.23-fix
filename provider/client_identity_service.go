@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,7 +141,16 @@ var clientIdentityStoreNames = []string{
 // with any temporary file a crash left behind. It reports whether it removed
 // anything, and the first error other than a missing file.
 func removeClientIdentityStore(dir string) (removed bool, err error) {
-	paths, _ := filepath.Glob(filepath.Join(dir, ".client-identities-*"))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".client-identities-") {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
 	for _, name := range clientIdentityStoreNames {
 		paths = append(paths, filepath.Join(dir, name))
 	}
