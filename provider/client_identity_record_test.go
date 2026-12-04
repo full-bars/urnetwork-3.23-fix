@@ -20,9 +20,13 @@ import (
 func TestUniqueClientsSaveNoClientRecord(t *testing.T) {
 	setupLifetimeCollectorTest(t)
 	oldStore := lifetimeStore
+	oldTracker := currentClientIdentityTracker()
 	t.Cleanup(func() {
 		lifetimeStore = oldStore
 		connect.SetNATClientObserver(nil)
+		clientIdentityService.Lock()
+		clientIdentityService.tracker = oldTracker
+		clientIdentityService.Unlock()
 	})
 
 	serve := func(n int) (home string, size int64) {
