@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -370,6 +371,30 @@ func TestResolvePublicIPEnvWithDetectionDisabled(t *testing.T) {
 	}
 }
 
+// Turning lookups off must not make the guard forget an IPv6 address it
+// already learned.
+func TestResolvePublicIPEnvDisabledKeepsKnownIPv6(t *testing.T) {
+	dir, cleanup := tempHome(t)
+	defer cleanup()
+	disableFile(t, dir, true)
+	os.Setenv("URNETWORK_PUBLIC_IP", "203.0.113.5")
+	defer os.Unsetenv("URNETWORK_PUBLIC_IP")
+
+	guard := resetPublicIPCache(t,
+		func() string { return "" },
+		func() string { return "" },
+	)
+	cachedIPMu.Lock()
+	cachedIPv6 = "2a02:6ea0:c035::11"
+	cachedIPMu.Unlock()
+
+	resolvePublicIP()
+	want := []netip.Addr{netip.MustParseAddr("203.0.113.5"), netip.MustParseAddr("2a02:6ea0:c035::11")}
+	if got := guard.next(t); !slices.Equal(got, want) {
+		t.Fatalf("guard set = %v, want %v", got, want)
+	}
+}
+
 // The disable file stops every lookup, both families.
 func TestResolvePublicIPDisableSkipsLookups(t *testing.T) {
 	dir, cleanup := tempHome(t)
@@ -439,8 +464,20 @@ func TestResolvePublicIPInvalidEnvLeavesGuardAlone(t *testing.T) {
 	if got := resolvePublicIP(); got != "auto" {
 		t.Fatalf("resolvePublicIP = %q, want the operator value verbatim", got)
 	}
-	if got := len(guard.all()); got != 0 {
-		t.Fatalf("guard published %d times for an unparseable override, want 0", got)
+	// The background lookup publishes before it releases the lock that clears
+	// cachedIPRefresh, so after this loop any publish has been recorded.
+	for refreshing := true; refreshing; {
+		runtime.Gosched()
+		cachedIPMu.Lock()
+		refreshing = cachedIPRefresh
+		cachedIPMu.Unlock()
+	}
+	// The background lookup ends with a publish of an empty set, which the
+	// guard setter ignores. No published set may hold an address.
+	for _, addrs := range guard.all() {
+		if len(addrs) != 0 {
+			t.Fatalf("guard set %v published for an unparseable override, want none", addrs)
+		}
 	}
 }
 
@@ -502,5 +539,13 @@ func TestFetchPublicIPv6DialsIPv6Only(t *testing.T) {
 	}
 	if addr != "ip.me:443" {
 		t.Fatalf("dial address = %q, want ip.me:443", addr)
+	}
+}
+
+// Each lookup builds its own transport, so a kept connection would never be
+// reused or closed.
+func TestPublicIPv6TransportKeepsNoIdleConnection(t *testing.T) {
+	if !newPublicIPv6Transport(publicIPv6DialContext).DisableKeepAlives {
+		t.Fatal("the single use lookup transport keeps connections alive")
 	}
 }

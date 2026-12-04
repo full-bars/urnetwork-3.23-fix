@@ -5357,12 +5357,11 @@ func ipDetectionDisabled() bool {
 //     the external service when minting/renewing many proxy identities
 func resolvePublicIP() string {
 	if v := strings.TrimSpace(os.Getenv("URNETWORK_PUBLIC_IP")); v != "" {
-		if ipDetectionDisabled() {
-			publishObservedPublicIP(v)
-		} else {
-			// Docker sets the variable to the IPv4 address on every start, so
-			// the guard still has to learn the IPv6 address by lookup.
-			publishOverrideWithIPv6(v)
+		// Docker sets the variable to the IPv4 address on every start, so the
+		// guard keeps a known IPv6 address beside it and learns it by lookup
+		// unless lookups are turned off.
+		publishOverrideWithIPv6(v)
+		if !ipDetectionDisabled() {
 			refreshPublicIPs(v)
 		}
 		return v
@@ -5594,6 +5593,9 @@ func parsePublicIPv6(body []byte) string {
 func newPublicIPv6Transport(dialContext func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
 	return &http.Transport{
 		Proxy: nil,
+		// Each lookup builds its own transport, so nothing would reuse or
+		// close a kept connection.
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return dialContext(ctx, "tcp6", addr)
 		},
