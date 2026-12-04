@@ -141,8 +141,8 @@ func TestLifetimeClientsSurviveAnOlderWriter(t *testing.T) {
 	}
 	lm.CountClients(7)
 	lm.Flush()
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 5 {
-		t.Fatalf("saved clients = %d, want 5", got)
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 7 {
+		t.Fatalf("saved clients = %d, want 7", got)
 	}
 }
 

@@ -109,6 +109,15 @@ type persistedLifetimeMetrics struct {
 	ClientsSince  string  `json:"clients_since,omitempty"`
 }
 
+// clientsGeneration counts the client resets in the record. A record without
+// one has seen no reset.
+func (p persistedLifetimeMetrics) clientsGeneration() uint64 {
+	if p.ClientsEpoch == nil {
+		return 0
+	}
+	return *p.ClientsEpoch
+}
+
 // clientCount returns the saved client count and its start, or the caller's
 // own values for the fields the record does not carry.
 func (p persistedLifetimeMetrics) clientCount(fallback uint64, fallbackSince time.Time) (uint64, time.Time) {
@@ -557,13 +566,14 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	// whenever the generation changed or is missing after a reset.
 	clients, clientsSince := lm.clientsCommitted, lm.ClientsSince
 	clientEpoch := lm.clientsEpoch
-	knownEpoch := !exists || disk.ClientsEpoch != nil
+	knownEpoch := true
 	if exists {
-		clients, clientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
-		if disk.ClientsEpoch != nil && *disk.ClientsEpoch >= lm.clientsEpoch {
-			clientEpoch = *disk.ClientsEpoch
+		// A generation behind ours means an older writer dropped it after a
+		// reset. Keep our own saved count then.
+		if generation := disk.clientsGeneration(); generation >= lm.clientsEpoch {
+			clientEpoch = generation
+			clients, clientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
 		} else {
-			clients, clientsSince = lm.clientsCommitted, lm.ClientsSince
 			knownEpoch = false
 		}
 	}
@@ -777,15 +787,15 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			// A clean process has no clients of its own left to add, so it
 			// takes the saved count: a peer's clients, or its reset.
-			if disk.ClientsEpoch == nil || *disk.ClientsEpoch != lm.clientsEpoch {
+			if disk.clientsGeneration() != lm.clientsEpoch {
 				if found := foundClients(); found > lm.clientsSeen {
 					lm.clientsSeen = found
 				}
 			}
-			if disk.ClientsEpoch != nil && *disk.ClientsEpoch >= lm.clientsEpoch {
+			if generation := disk.clientsGeneration(); generation >= lm.clientsEpoch {
 				lm.UniqueClients, lm.ClientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
 				lm.clientsCommitted = lm.UniqueClients
-				lm.clientsEpoch = *disk.ClientsEpoch
+				lm.clientsEpoch = generation
 			} else {
 				lm.dirty = true
 			}
