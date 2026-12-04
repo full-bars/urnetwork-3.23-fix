@@ -48,12 +48,12 @@ If `systemctl --user status urnetwork.service` shows `code=killed, signal=PIPE` 
 | `urnet-tools hotswap` restarts instead of handing off | Unit is `Type=simple`, not `Type=notify` | Expected on any node installed before v3.23.0-fix.31.0. The update still applies via restart. See [HotSwap declines on an existing node](#5-hotswap-declines-on-an-existing-node). |
 | A setting from `urnet-tools set` seems not to apply | Change was queued, rejected, or applied only on restart | Check the provider log for `⚙️ [control]` / `❌ [control]`. See [Confirming a settings change](#6-confirming-a-settings-change). |
 | `status` shows a running PID but no control socket | Startup failure, or a second provider for the same OS user | The socket is the liveness signal, not the PID. Check the log for a startup error and `urnet-tools providers --all` for a collision. |
-| `[proxy][resources] warning` at startup | The memory limits are short for the pool (heap against `GOMEMLIMIT`, or footprint against the RAM the box gives the provider) | Advisory: the provider never changes limits. Lower the pool with `urnet-tools proxy trim <N>` or raise the limit. See the [Log Message Reference](/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md). |
+| `[proxy][resources] warning` at startup | The memory limits are short for the pool (heap against `GOMEMLIMIT`, or footprint against the RAM the box gives the provider) | Advisory: the provider never changes limits. Lower the pool with `urnet-tools proxy trim <N>` or raise the limit. See the [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md). |
 | `[proxy][resources] low memory headroom`, or kernel OOM kills | The box is short of memory. Connected clients drive memory, so this can happen with no change in the proxy count | Read the decisions with `urnet-tools autopilot log`. Lower the pool with `urnet-tools proxy trim <N>`, or let the provider cap itself after a kill with `urnet-tools set oom-cap on` (default is `shadow`: it logs only). |
 | `last restart: unclean` after a plain restart | Expected in 32.8: a plain `systemctl restart` reads `unclean`, the same as a crash | An in-place `urnet-tools update` reads `update`. A real crash also reads `unclean`. Telling a plain restart from a crash is tracked in [#707](https://github.com/full-bars/urnetwork-3.23-fix/issues/707). |
 | `last restart: unclean` after an update on a build older than 32.8 | Old builds read a version change as a crash | Fixed in 32.8: an upgrade reads `update`. |
 | Older update reports `read /proc/<pid>/exe: permission denied` | The provider's port-443 file capability can make its running image unreadable | On 35.5, run `urnet-tools self-update` before the provider update. Newer tools can verify via the control socket. See [Updater image verification and process dumpability](#8-updater-image-verification-and-process-dumpability). |
-| Update restarts instead of hotswapping, `low_memory` outcome | The box cannot hold two providers at once | Expected on a small box. See [HotSwap](/full-bars/urnetwork-3.23-fix/wiki/HotSwap). |
+| Update restarts instead of hotswapping, `low_memory` outcome | The box cannot hold two providers at once | Expected on a small box. See [HotSwap](https://github.com/full-bars/urnetwork-3.23-fix/wiki/HotSwap). |
 
 > [!NOTE]
 > **Discovery dedup fix (v3.23.0-fix.31.2).** Earlier versions could list duplicate providers. This happened when the same binary was registered under several paths, or when `urnet-tools providers` scanned overlapping install locations. Since v31.2, provider discovery removes duplicates by `(binary_path, uid)`, so `urnet-tools providers` and `urnet-tools providers --all` no longer show phantom entries. If you still see duplicates after you upgrade, re-install the provider with `curl -fSsL https://dl.fullbars.xyz/install.sh | sh` to refresh the registration.
@@ -95,7 +95,7 @@ Notes on exit 75:
 
 - Under systemd with `Restart=on-failure`, the unit restarts the provider. In a container, the start script restarts it after 5 seconds.
 - A planned restart is marked by a one-shot `thrash_exit.<pid>` file that the provider writes immediately before it exits. `provide --all-operators` uses the file to choose the operator log line, so it does not report a restart it asked for as a quarantine.
-- Both causes make the same supervisor changes and the same automatic sign-in decision. The marker only selects the wording. See [Swap-thrash watchdog](/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog).
+- Both causes make the same supervisor changes and the same automatic sign-in decision. The marker only selects the wording. See [Swap-thrash watchdog](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration#swap-thrash-watchdog).
 
 ### logs
 
@@ -154,7 +154,7 @@ The signaling layer is responsible for contract creation and connection handshak
 | :--- | :--- | :--- |
 | `oob err = Timeout` | The signaling response took >60s. | Check for network congestion or CPU starvation. |
 | `oob err = Invalid` | Authentication token (JWT) or credentials failed. | Verify your `<AUTH-CODE>` or email/pass. |
-| `exit could not create contract` | Repeated timeouts prevented contract initialization. | See [Performance Tuning](/full-bars/urnetwork-3.23-fix/wiki/High-Volume-Performance-Tuning). |
+| `exit could not create contract` | Repeated timeouts prevented contract initialization. | See [Performance Tuning](https://github.com/full-bars/urnetwork-3.23-fix/wiki/High-Volume-Performance-Tuning). |
 
 ## 4. Resource Exhaustion
 
@@ -217,7 +217,7 @@ The update prints `hotswap trigger unavailable (...); falling back to service re
 systemctl --user show urnetwork.service -p Type,NotifyAccess   # drop --user for a system unit
 ```
 
-**Fix**: nothing manual. Run `urnet-tools update` on a build that includes the migration fix. The first update converts the unit to `Type=notify` and restarts once. The updates after that hotswap (see [HotSwap](/full-bars/urnetwork-3.23-fix/wiki/HotSwap#which-update-hotswaps)).
+**Fix**: nothing manual. Run `urnet-tools update` on a build that includes the migration fix. The first update converts the unit to `Type=notify` and restarts once. The updates after that hotswap (see [HotSwap](https://github.com/full-bars/urnetwork-3.23-fix/wiki/HotSwap#which-update-hotswaps)).
 
 Two messages need a closer look:
 
@@ -280,7 +280,7 @@ These come from `provider claim`, `provider wallet challenge`, `provider wallet 
 | `<source> does not name a client (is it the network token?) ...` | The token is the network token. Claim needs a client token. |
 | `<source> has expired; let the provider renew it or pass a fresher --provider-jwt` | Start the provider so it renews the identity, or pass a newer token file. |
 | `No claimable epoch.` | The platform's own answer: there is nothing to claim for that epoch with that client. Try another identity that served traffic, or another `--epoch`. |
-| `subnet wallet not set: provider wallet set sends the unsigned network wallet request ...` | The unsigned request is refused by default, because the platform is moving to a signed wallet consent. Sign the consent once from your own computer with `provider wallet sign <coldkey>`. Then confirm with `provider wallet status` (see [Bittensor Quick Start](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)). A plain wallet link in the app or website is only a login proof and is not paid. The unsigned request (`--legacy-network-wallet`) is not paid either. `provide --wallet` prints this message and keeps providing. |
+| `subnet wallet not set: provider wallet set sends the unsigned network wallet request ...` | The unsigned request is refused by default, because the platform is moving to a signed wallet consent. Sign the consent once from your own computer with `provider wallet sign <coldkey>`. Then confirm with `provider wallet status` (see [Bittensor Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start)). A plain wallet link in the app or website is only a login proof and is not paid. The unsigned request (`--legacy-network-wallet`) is not paid either. `provide --wallet` prints this message and keeps providing. |
 | `wallet challenge: the server returned no message to sign` | The challenge request answered without the text to sign, so nothing was signed. Retry. If it repeats, the fault is on the server side. |
 | `wallet challenge: the message to sign is not the expected sign-in challenge; refusing to sign it` | The provider signs only the server's documented three-line sign-in challenge. A different message means the answer was not the expected shape, so nothing is signed. |
 | `wallet challenge: the message to sign does not carry the issued challenge; refusing to sign it` | The text did not contain the challenge the server issued for this request. Signing it would prove nothing, so nothing is signed. |
@@ -293,11 +293,11 @@ These come from `provider claim`, `provider wallet challenge`, `provider wallet 
 
 ### Hotkey, daemon and fleet messages
 
-These come from the hotkey delegation, the claim daemons and the fleet group. Their pages carry the full behavior: [Bittensor hotkey delegation](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation), [Bittensor claim daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons), [Bittensor fleet](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet).
+These come from the hotkey delegation, the claim daemons and the fleet group. Their pages carry the full behavior: [Bittensor hotkey delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation), [Bittensor claim daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons), [Bittensor fleet](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet).
 
 | Message | Meaning and fix |
 |---------|-----------------|
-| `wallet consent: --wallet-from-epoch=<n> is far beyond the current epoch <m>; ...` | The explicit consent interval would leave epochs unpaid. Use the default window, or set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1` to override deliberately. See [Wallet consent](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations). |
+| `wallet consent: --wallet-from-epoch=<n> is far beyond the current epoch <m>; ...` | The explicit consent interval would leave epochs unpaid. Use the default window, or set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1` to override deliberately. See [Wallet consent](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations). |
 | `claim-daemon: <reason>; driving retained signed work only` | The v1 daemon's claim credential is missing or no longer accepted. Fix the token; new claims pause while already signed entries still finish. |
 | `explicit durable-volume declaration and hash are required` | Pass `--durable-volumes` with `--durable-volumes-sha256`. Fleet mainnet writes and the claim daemons require a matching declaration. |
 | `fleet status does not match the canonical manifest` | The chain differs from the manifest (a missing publish or binding, or a newer generation). Re-run the write, then status again. |

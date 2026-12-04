@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,13 +15,8 @@ import (
 // bounded wait and still exits cleanly, and must say that the quiesce did not
 // complete.
 func TestHotswapDrainBoundedReloadQuiesce(t *testing.T) {
-	dir, counters, lp := setupLifetimeCollectorTest(t)
+	_, counters, lp := setupLifetimeCollectorTest(t)
 	if err := connect.RestoreMetricsCounters(counters); err != nil {
-		t.Fatal(err)
-	}
-	clientPath := filepath.Join(dir, "client_identities.json")
-	tracker, err := loadClientIdentityTracker(clientPath, time.Now())
-	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -35,9 +29,7 @@ func TestHotswapDrainBoundedReloadQuiesce(t *testing.T) {
 	hotswapReloadQuiesceTimeout = 100 * time.Millisecond
 	clientIdentityService.Lock()
 	oldTracker := clientIdentityService.tracker
-	oldClientDone := clientIdentityService.done
-	clientIdentityService.tracker = tracker
-	clientIdentityService.done = nil
+	clientIdentityService.tracker = &clientIdentityTracker{}
 	clientIdentityService.Unlock()
 
 	// Hold the reload slot for the whole drain, as a stalled reload does.
@@ -62,7 +54,6 @@ func TestHotswapDrainBoundedReloadQuiesce(t *testing.T) {
 		connect.SetNATClientObserver(nil)
 		clientIdentityService.Lock()
 		clientIdentityService.tracker = oldTracker
-		clientIdentityService.done = oldClientDone
 		clientIdentityService.Unlock()
 		lifetimeCollectorMu.Lock()
 		lifetimeCollectorDone = nil

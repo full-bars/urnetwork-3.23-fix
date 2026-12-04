@@ -18,12 +18,11 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Files changed**: `provider/lifetime_metrics.go`, `provider/metrics_persist.go`, `provider/hotswap.go`, `provider/control_socket.go`, `provider/node_snapshot.go`, `internal/urnettools/` (Now panel, reset rows), `docs/urnet-tools-go.md`, `docs/Monitoring.md`.
 
 **Behavior**:
-- **Saved totals**: `~/.urnetwork/lifetime_metrics.json` keeps billed and moved bytes. A provider that is stopped flushes them on exit, and a hot swap samples and flushes them before the new process takes over. A lost file does not clear the in-memory totals.
-- **Unique clients**: `~/.urnetwork/client_identities.json` counts distinct client IDs for all time, the last hour and the last day. Sharded tracker, writes at most every five minutes and on exit, reset ordering by generation, and a damaged store is recovered instead of recreated.
-- **Resets and audit**: traffic and unique-client resets come through the control socket, are recorded in the audit log, and the `urnet-tools top` menu resets them live.
-- **Stale writes**: a store written during a handoff cannot replace committed counters or revive traffic from an older reset. Restoring a lower store from a backup requires every provider process stopped first.
+- **Saved totals**: `~/.urnetwork/lifetime_metrics.json` keeps billed and moved bytes. A stopped provider flushes them on exit, a lost file does not clear the in-memory totals, and a hot swap samples and flushes them before the new process takes over.
+- **Unique clients**: the provider counts client IDs for all time, the last hour and the last day. The IDs stay in memory and are dropped 24 hours after their last packet; only the count is saved, in `~/.urnetwork/lifetime_metrics.json` (`unique_clients` and `clients_since`). A client is counted again when its traffic spans a restart or it comes back after 24 hours. The provider deletes the `client_identities.json` store that earlier builds of this change kept.
+- **Reset and recovery**: traffic and unique-client resets come through the control socket, are recorded in the audit log, and the `urnet-tools top` menu resets them live. A stale handoff write cannot replace committed counters, and restoring a lower store needs every provider process stopped.
 
-**How to Identify in New Upstream**: Search for `lifetimeMetricsPath`, `clientIdentityFlushInterval`, `loadClientIdentityTracker` and `clientIdentityTracker`.
+**How to Identify in New Upstream**: Search for `lifetimeMetricsPath`, `clientIdentityTracker` and `CountClients`.
 
 ---
 

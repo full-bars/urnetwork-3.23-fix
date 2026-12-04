@@ -1,6 +1,6 @@
 # Capture provider diagnostics
 
-Use `urnet-tools diag` to capture evidence from a running provider without restarting it. For setup, see [Installation](/full-bars/urnetwork-3.23-fix/wiki/Installation).
+Use `urnet-tools diag` to capture evidence from a running provider without restarting it. For setup, see [Installation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Installation).
 
 ```sh
 urnet-tools diag

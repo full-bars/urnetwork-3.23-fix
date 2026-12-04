@@ -393,6 +393,7 @@ func TestLifetimeMetrics_CorruptOrMissingFileKeepsMemoryTotals(t *testing.T) {
 			lm := loadLifetimeMetrics(p)
 			lm.Add(5, 0, 0, 0, 0, 0, 1000)
 			lm.AddMoved(2000)
+			lm.CountClients(6)
 			lm.Flush()
 			// Bump trafficEpoch so we verify it survives repair too.
 			if err := lm.ResetTraffic(); err != nil {
@@ -406,9 +407,13 @@ func TestLifetimeMetrics_CorruptOrMissingFileKeepsMemoryTotals(t *testing.T) {
 
 			lm.Add(1, 0, 0, 0, 0, 0, 1)
 			lm.AddMoved(2)
+			lm.CountClients(7)
 			lm.Flush()
 
 			reloaded := loadLifetimeMetrics(p)
+			if got := clientTotal(reloaded); got != 7 {
+				t.Fatalf("after %s repair: clients=%d, want 7", tc.name, got)
+			}
 			pqe, _, _, _, _, _, billed := reloaded.Snapshot()
 			gotBill, gotMoved := reloaded.TrafficTotals()
 			if pqe != 6 || billed != 1001 || gotBill != 1001 || gotMoved != 3002 {

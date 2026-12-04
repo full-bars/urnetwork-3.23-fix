@@ -1,6 +1,6 @@
 # 📦 Installation Guide
 
-This guide covers the Linux installer, user-level systemd service, post-install commands, and host optimization tools. Alpine Linux (OpenRC), FreeBSD and OpenBSD have their own pages: [OpenRC](/full-bars/urnetwork-3.23-fix/wiki/OpenRC), [FreeBSD](/full-bars/urnetwork-3.23-fix/wiki/FreeBSD) and [OpenBSD](/full-bars/urnetwork-3.23-fix/wiki/OpenBSD). OpenBSD has its own installer, described on its page.
+This guide covers the Linux installer, user-level systemd service, post-install commands, and host optimization tools. Alpine Linux (OpenRC), FreeBSD and OpenBSD have their own pages: [OpenRC](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenRC), [FreeBSD](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD) and [OpenBSD](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD). OpenBSD has its own installer, described on its page.
 
 ## 🚀 Quick Start
 
@@ -37,7 +37,7 @@ fetch -qo - https://install.fullbars.xyz | env SERVICE_USER_OVERRIDE=urnet sh -s
 | Linux with OpenRC (Alpine and friends) | the same Linux installer, which uses `rc-service` instead of `systemctl` |
 | macOS | `Provider_Install_Mac.sh` |
 | FreeBSD | `Provider_Install_FreeBSD.sh` |
-| OpenBSD | `Provider_Install_OpenBSD.sh`, also served as `https://dl.fullbars.xyz/install-openbsd.sh` (see the [OpenBSD guide](/full-bars/urnetwork-3.23-fix/wiki/OpenBSD)) |
+| OpenBSD | `Provider_Install_OpenBSD.sh`, also served as `https://dl.fullbars.xyz/install-openbsd.sh` (see the [OpenBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD)) |
 | Windows from Git Bash, MSYS or Cygwin | hands over to the PowerShell installer |
 
 Windows has no `sh`, so a normal PowerShell window uses that installer directly:
@@ -99,13 +99,13 @@ urnet-tools proxy refresh
 > **Path Formatting**
 > You can use either `~/proxies.txt` or `/home/you/proxies.txt`. Both syntaxes work.
 
-> Full proxy-loading walkthrough (including Windows): [Adding Proxies](/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies).
+> Full proxy-loading walkthrough (including Windows): [Adding Proxies](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies).
 
 ## 🧭 Other Platforms (Quick install)
 
 - **Alpine Linux (OpenRC):** the same install command, run from a root shell, installs a system service under `supervise-daemon`. See the [Alpine Linux (OpenRC) guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenRC).
 - **FreeBSD:** installs an `rc.d` service from the FreeBSD installer script. See the [FreeBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD).
-- **OpenBSD:** installs an `rc.d` service managed with `rcctl` from the OpenBSD installer script, using `ftp`, `doas` and `sha256` from the base system. See the [OpenBSD guide](/full-bars/urnetwork-3.23-fix/wiki/OpenBSD).
+- **OpenBSD:** installs an `rc.d` service managed with `rcctl` from the OpenBSD installer script, using `ftp`, `doas` and `sha256` from the base system. See the [OpenBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD).
 
 ## 🍎 macOS Installation
 
@@ -175,7 +175,7 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 
 ## 🛠️ Post-Install Commands
 
-The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 it is the **provider-aware Go binary**. On a machine with more than one provider, pass a target (`--unit`, `--user`, `--network`, `--network-id` or `--state-dir`) or the tool refuses to run. See [urnet-tools-go.md](/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
+The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 it is the **provider-aware Go binary**. On a machine with more than one provider, pass a target (`--unit`, `--user`, `--network`, `--network-id` or `--state-dir`) or the tool refuses to run. See [urnet-tools-go.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
 
 | Command | Description |
 | :--- | :--- |
@@ -289,7 +289,7 @@ urnet-tools session load C:\Users\You\backup.urnsession
 urnet-tools update
 ```
 
-> See [Adding Proxies](/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies) for per-OS proxy-loading instructions and the Windows `.txt.txt` extension trap.
+> See [Adding Proxies](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies) for per-OS proxy-loading instructions and the Windows `.txt.txt` extension trap.
 
 ### `urnet-tools` on Windows
 

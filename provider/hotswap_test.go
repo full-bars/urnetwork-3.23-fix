@@ -1321,16 +1321,13 @@ func TestHotSwapAbortedHandoffRecordsNoEntry(t *testing.T) {
 }
 
 func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
-	dir, counters, lp := setupLifetimeCollectorTest(t)
+	_, counters, lp := setupLifetimeCollectorTest(t)
 	if err := connect.RestoreMetricsCounters(counters); err != nil {
 		t.Fatal(err)
 	}
-	clientPath := filepath.Join(dir, "client_identities.json")
 	now := time.Now()
-	tracker, err := loadClientIdentityTracker(clientPath, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	useLifetimeStore(t, lp)
+	tracker := useClientIdentityTracker(t)
 
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
@@ -1342,29 +1339,16 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	defer childFile.Close()
 
 	origGetpid, origExec, origSpawn := getpidFunc, execInPlaceFunc, spawnCandidateFunc
-	oldStore := lifetimeStore
-	lifetimeStore = loadLifetimeMetrics(lp)
-	clientIdentityService.Lock()
-	oldTracker := clientIdentityService.tracker
-	oldClientDone := clientIdentityService.done
-	oldClientCancel := clientIdentityService.cancel
-	clientIdentityService.Unlock()
 	var cancel context.CancelFunc
-	var clientDone, collectorDone <-chan struct{}
+	var collectorDone <-chan struct{}
 	t.Cleanup(func() {
-		// Stop and join both samplers before restoring the globals they read:
+		// Stop and join the collector before restoring the globals it reads:
 		// a worker that outlived the restore would sample the next test's
 		// counters through this test's store.
-		stopLifetimeTestWorkers(cancel, collectorDone, clientDone)
+		stopLifetimeTestWorkers(cancel, collectorDone)
 		ResetHotSwapStateForTest()
 		getpidFunc, execInPlaceFunc, spawnCandidateFunc = origGetpid, origExec, origSpawn
-		lifetimeStore = oldStore
 		connect.SetNATClientObserver(nil)
-		clientIdentityService.Lock()
-		clientIdentityService.tracker = oldTracker
-		clientIdentityService.done = oldClientDone
-		clientIdentityService.cancel = oldClientCancel
-		clientIdentityService.Unlock()
 		lifetimeCollectorMu.Lock()
 		lifetimeCollectorDone = nil
 		lifetimeCollectorCancel = nil
@@ -1373,7 +1357,6 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	clientDone = startClientIdentityServiceWithTracker(ctx, tracker, make(chan time.Time))
 	startLifetimeCollector(ctx)
 	lifetimeCollectorMu.Lock()
 	collectorDone = lifetimeCollectorDone
@@ -1387,23 +1370,13 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	tracker.Observe(connect.Id{88}, now.Add(2*time.Second))
 
 	getpidFunc = func() int { return 1 }
-	var execBill, execMoved uint64
-	var execClients int
+	var execBill, execMoved, execClients uint64
 	var ctxErrAtExec error
-	var reloadErr error
 	execInPlaceFunc = func(exe string, args []string, env []string) error {
 		ctxErrAtExec = ctx.Err()
-		execBill, execMoved = loadLifetimeMetrics(lp).TrafficTotals()
-		if os.Getenv("TEST_FORCE_IDENTITY_RELOAD_ERROR") == "1" {
-			reloadErr = fmt.Errorf("forced identity reload failure")
-			return nil
-		}
-		reloaded, rerr := loadClientIdentityTracker(clientPath, now)
-		if rerr != nil {
-			reloadErr = rerr
-			return nil
-		}
-		execClients = reloaded.Snapshot(now.Add(5 * time.Second)).Lifetime
+		saved := loadLifetimeMetrics(lp)
+		execBill, execMoved = saved.TrafficTotals()
+		execClients = clientTotal(saved)
 		return nil
 	}
 	spawnCandidateFunc = func(exe string, args []string) (*HotswapParentSession, error) {
@@ -1426,22 +1399,7 @@ func TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush(t *testing.T) {
 	if execBill != 800 || execMoved != 1600 {
 		t.Fatalf("lifetime totals at exec = %d/%d, want 800/1600", execBill, execMoved)
 	}
-	if reloadErr != nil {
-		t.Fatalf("client identity reload at exec: %v", reloadErr)
-	}
 	if execClients != 1 {
-		t.Fatalf("client identities at exec = %d, want 1", execClients)
-	}
-}
-
-func TestHotSwapIdentityReloadErrorDiagnostic(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHotSwapParentPID1ExecveSamplesLifetimeBeforeFlush$")
-	cmd.Env = append(os.Environ(), "TEST_FORCE_IDENTITY_RELOAD_ERROR=1")
-	output, err := cmd.CombinedOutput()
-	if err == nil {
-		t.Fatal("expected the injected reload failure")
-	}
-	if !strings.Contains(string(output), "client identity reload at exec: forced identity reload failure") {
-		t.Fatalf("reload error not reported: %s", output)
+		t.Fatalf("clients at exec = %d, want 1", execClients)
 	}
 }

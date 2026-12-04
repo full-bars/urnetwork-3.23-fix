@@ -1573,8 +1573,9 @@ func waitForProxyWorkers(timeout time.Duration) bool {
 }
 
 // flushLifetimeAndClientsOnExit stops and waits (bounded) for the lifetime
-// collector and client identity service, drains any remaining process-local
-// proxy byte deltas retired during shutdown, and flushes both stores to disk.
+// collector, takes the process-local proxy byte deltas retired during shutdown
+// and the clients found since the collector's last sample, and flushes the
+// store to disk.
 func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 	collectorStopped := waitForLifetimeCollector(waitTimeout)
 	if !collectorStopped {
@@ -1587,7 +1588,10 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			tlog("[metrics] proxy workers did not stop within 2s before final bandwidth sample\n")
 		}
 	}
+	// Stop observations after the worker wait so the last count includes them.
+	connect.SetNATClientObserver(nil)
 	if lifetimeStore != nil {
+		found := foundClients()
 		deadline := time.Now().Add(waitTimeout)
 		sampled := false
 		for time.Until(deadline) > 0 {
@@ -1599,6 +1603,7 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 					if billable != 0 || moved != 0 {
 						lifetimeStore.dirty = true
 					}
+					lifetimeStore.countClientsLocked(found)
 					lifetimeStore.mu.Unlock()
 					sampled = true
 				}
@@ -1616,11 +1621,6 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			tlog("[metrics] lifetime store did not flush within %s before exit\n", waitTimeout)
 		}
 	}
-	connect.SetNATClientObserver(nil)
-	if !waitForClientIdentityService(waitTimeout) {
-		tlog("[clients] client identity service did not stop within %s before exit\n", waitTimeout)
-	}
-	flushClientIdentities()
 }
 
 func startLifetimeCollector(ctx context.Context) {
@@ -1714,6 +1714,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 			billableSum,
 		)
 		lifetimeStore.AddMoved(movedSum)
+		lifetimeStore.CountClients(foundClients())
 		lifetimeStore.trafficMu.Unlock()
 		if stopping {
 			lifetimeStore.Flush()
@@ -1781,6 +1782,8 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 				relayRx, relayTx = 0, 0
 			}
 		} else {
+			relayRx, relayTx = 0, 0
+			lastRelayLog = time.Time{}
 			// Idle tick: re-anchor per-proxy rate baselines so bytes moved
 			// during the idle window are not smeared into the next active
 			// tick's rate display.

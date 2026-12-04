@@ -249,7 +249,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
 		topMenuScan:          {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
 		topMenuResetLifetime: {"Reset saved billed and moved totals.", "Confirm with uppercase R.", ""},
-		topMenuResetClients:  {"Reset saved distinct client history.", "Confirm with uppercase R.", ""},
+		topMenuResetClients:  {"Reset the saved client count.", "Confirm with uppercase R.", ""},
 	}
 	const w = 46
 	h := topMenuRows + 9

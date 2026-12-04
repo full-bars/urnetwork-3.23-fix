@@ -1,14 +1,14 @@
 # Bittensor Fleet (Head Tier)
 
 > [!WARNING]
-> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) first, including its current status.
+> **Most operators can stop here.** This is the optional, advanced head tier. Not using it costs nothing, and a signed network consent already earns your nodes the pool share. Read [Bittensor Head Tier](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) first, including its current status.
 
 
 `provider fleet` drives the head-tier lifecycle for one fleet node from a single canonical manifest: the burned registration of the fleet hotkey, commitment publication, the dual-signed client and hotkey binding, local submission signing, status and revocation. It is the group a Top 200 head-tier operator runs.
 
 Read commands are safe to run anywhere. The write commands (`register`, `publish`, `bind`, `revoke`) and every seed file they read belong on a workstation or a locked-down host where possible, never a mining host: the fleet coldkey seed pays the registration burn, and the client and hotkey seeds sign bindings the whole fleet depends on.
 
-The rest of the Subnet 25 operations, including pool claims, wallet mapping and the claim daemons, are in [Bittensor operations](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations).
+The rest of the Subnet 25 operations, including pool claims, wallet mapping and the claim daemons, are in [Bittensor operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations).
 
 ## What the fleet group is and who runs it
 
@@ -137,7 +137,7 @@ provider fleet bind \
 Before anything is sent, the command walks `--rpc` endpoints in order, checks the reported chain id against the manifest `chain_id`, simulates the call and estimates gas. With `--dry-run` it stops there and prints the intent without sending; without it, the transaction is sent and waited on through mining and finality.
 
 > [!WARNING]
-> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. The oracle does this by itself, usually within minutes of the commitment becoming final. See [Head Tier: current status](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier#current-status).
+> On mainnet a bind reverts with `StaleCommitment()` until the commitment oracle has copied your published commitment to chain 964. The oracle does this by itself, usually within minutes of the commitment becoming final. See [Head Tier: current status](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier#current-status).
 
 ## sign
 
@@ -187,7 +187,7 @@ Mainnet fleet writes open their journals through an owner-local storage declarat
 provider fleet register --manifest=/path/to/fleet-manifest.json --hotkey_seed_file=/path/to/hotkey.seed --coldkey_seed_file=/path/to/coldkey.seed --substrate=<ws_url> --durable-volumes=/path/to/owner-local-volumes.json --durable-volumes-sha256=sha256:<declaration_sha256>
 ```
 
-A mainnet write also needs `--mainnet-runtime-authority=<path>` and `--mainnet-runtime-authority-sha256=<hex>`. The [Head Tier](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) guide shows the full command.
+A mainnet write also needs `--mainnet-runtime-authority=<path>` and `--mainnet-runtime-authority-sha256=<hex>`. The [Head Tier](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) guide shows the full command.
 
 The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` and lists the pre-provisioned state roots the journals may live under. Mainnet write commands never create, enroll or infer storage, and both flags must be given together. Without them a mainnet write fails early with `explicit durable-volume declaration and hash are required`.
 
@@ -195,10 +195,10 @@ The declaration uses the owner-local schema `urnetwork-owner-local-volumes-v2` a
 
 `provider fleet storage` prepares `fleet-mainnet-recovery/`, `fleet-native/` and `fleet-custody/durable-volumes.json` (schema `urnetwork-owner-local-volumes-v2`) offline on Linux (`ext4`, `xfs` or `btrfs`, with at least 128 MiB and 16,384 inodes available). `request`, `plan` and `apply` are its three steps. Each step prints one JSON document to stdout. `request` and `plan` print the next command to stderr, and `apply` prints the flags for later fleet writes.
 
-See [Fleet Storage Preparation](/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) for the full commands, flags, refusal messages and recovery steps.
+See [Fleet Storage Preparation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) for the full commands, flags, refusal messages and recovery steps.
 
 > [!NOTE]
-> This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
+> This is a different schema from the claim daemons' declaration (`urnetwork-durable-volumes-v2`, see [Claim Daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons#durable-volumes)). The daemons refuse an owner-local file, so you cannot reuse one declaration for both.
 
 ## Seed files
 
@@ -221,7 +221,7 @@ Mainnet fleet writes are crash-safe by retaining signed liabilities, not by trus
 
 ## bind-head and unbind-head
 
-`provider bind-head` and `provider unbind-head` are unchanged in this release: not removed, not renamed, kept beside the fleet group. They are the pre-fleet EVM-only path with their own grammar and `--key_file` flow; use the `provider fleet` group for new work. Their grammar is in [Bittensor operations](/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations#bind-head-and-unbind-head-old-head-tier-path).
+`provider bind-head` and `provider unbind-head` are unchanged in this release: not removed, not renamed, kept beside the fleet group. They are the pre-fleet EVM-only path with their own grammar and `--key_file` flow; use the `provider fleet` group for new work. Their grammar is in [Bittensor operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations#bind-head-and-unbind-head-old-head-tier-path).
 
 ## What to check after
 
