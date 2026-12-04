@@ -1462,13 +1462,17 @@ func TestMetricsCountersFinalFlushWaitsForTheLock(t *testing.T) {
 	releaseLock := func() { releaseOnce.Do(release) }
 	t.Cleanup(releaseLock)
 	waits := 0
-	metricsPersistWait = func(time.Duration) {
+	now := time.Time{}
+	previousNow, previousWait := metricsPersistNow, metricsPersistWait
+	metricsPersistNow = func() time.Time { return now }
+	metricsPersistWait = func(delay time.Duration) {
+		now = now.Add(delay)
 		waits++
 		if waits == 2 {
 			releaseLock()
 		}
 	}
-	t.Cleanup(func() { metricsPersistWait = time.Sleep })
+	t.Cleanup(func() { metricsPersistNow, metricsPersistWait = previousNow, previousWait })
 
 	if err := FlushMetricsCounters(); err != nil {
 		t.Fatalf("final flush: %v", err)
