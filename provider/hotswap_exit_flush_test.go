@@ -29,7 +29,13 @@ func TestHotswapDrainFlushesStoresWithoutCollectors(t *testing.T) {
 	oldCollDone := lifetimeCollectorDone
 	oldCollCancel := lifetimeCollectorCancel
 	lifetimeCollectorMu.Unlock()
+	drainCtx, endDrain := context.WithCancel(context.Background())
+	var drainDone <-chan struct{}
 	t.Cleanup(func() {
+		endDrain()
+		if drainDone != nil {
+			<-drainDone
+		}
 		ResetHotSwapStateForTest()
 		exitFunc = oldExit
 		connect.SetNATClientObserver(nil)
@@ -46,8 +52,10 @@ func TestHotswapDrainFlushesStoresWithoutCollectors(t *testing.T) {
 	lifetimeCollectorMu.Unlock()
 	tracker.Observe(connect.Id{3}, now)
 
-	drainCtx, endDrain := context.WithCancel(context.Background())
 	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid())
+	hotswapDrainMu.Lock()
+	drainDone = hotswapDrainDone
+	hotswapDrainMu.Unlock()
 	endDrain()
 	if !waitForHotswapDrain(5 * time.Second) {
 		t.Fatal("waitForHotswapDrain timed out")
