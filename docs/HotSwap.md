@@ -125,5 +125,5 @@ Loopback pprof is on by default at `127.0.0.1:6060` (turn it off with `urnet-too
 
 ## Related
 
-- [Troubleshooting: HotSwap declines on an existing node](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Troubleshooting#5-hotswap-declines-on-an-existing-node)
+- [Troubleshooting: HotSwap declines on an existing node](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Troubleshooting#hotswap-declines-on-an-existing-node)
 - [Monitoring: `urnet_hotswap_outcomes_total`](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring)
