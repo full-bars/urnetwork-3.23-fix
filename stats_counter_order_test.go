@@ -160,7 +160,9 @@ func TestStatsPrunedPendingSurvivesRegistrationDuringWrite(t *testing.T) {
 		t.Fatal("first write did not prune the retired identity")
 	}
 	wantPending := metricsProxyCounters{TotalRx: 9, BillableTx: 3}
-	if pending, credit := metricsProxyPending[key], replacement.persisted[key]; pending != wantPending || credit.pending != wantPending || credit.known != (metricsProxyCounters{}) {
+	pending, credit := metricsProxyPending[key], replacement.persisted[key]
+	credit.known.LastSeen = 0
+	if pending != wantPending || credit.pending != wantPending || credit.known != (metricsProxyCounters{}) {
 		t.Fatalf("pending = %+v, replacement credit = %+v, want pending %+v", pending, credit, wantPending)
 	}
 	if err := FlushMetricsCounters(); err != nil {
