@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -141,23 +142,26 @@ var clientIdentityStoreNames = []string{
 // anything, and the first error other than a missing file.
 func removeClientIdentityStore(dir string) (removed bool, err error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, ".client-identities-") || slices.Contains(clientIdentityStoreNames, name) {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+	if len(paths) == 0 {
+		return false, nil // nothing to remove, so leave no lock file behind
 	}
 	release, err := tryClientIdentityCleanupLock(filepath.Join(dir, "client_identities.json"))
 	if err != nil || release == nil {
 		return false, err
 	}
 	defer release()
-	var paths []string
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".client-identities-") {
-			paths = append(paths, filepath.Join(dir, entry.Name()))
-		}
-	}
-	for _, name := range clientIdentityStoreNames {
-		paths = append(paths, filepath.Join(dir, name))
-	}
 	for _, path := range paths {
 		switch removeErr := os.Remove(path); {
 		case removeErr == nil:

@@ -24,7 +24,10 @@ func TestReviewCleanupGlobMetacharacterDirectory(t *testing.T) {
 }
 
 func TestCleanupReportsDirectoryReadError(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing")
+	path := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := removeClientIdentityStore(path); err == nil {
 		t.Fatal("expected directory enumeration error")
 	}
