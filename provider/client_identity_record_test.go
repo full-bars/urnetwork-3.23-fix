@@ -56,6 +56,13 @@ func TestUniqueClientsSaveNoClientRecord(t *testing.T) {
 			if err != nil || !info.Mode().IsRegular() {
 				return err
 			}
+			rel, err := filepath.Rel(home, path)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains([]string{".urnetwork/lifetime_metrics.json", ".urnetwork/lifetime_metrics.json.lock"}, filepath.ToSlash(rel)) {
+				t.Fatalf("unexpected state file %s", rel)
+			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return err
@@ -70,6 +77,19 @@ func TestUniqueClientsSaveNoClientRecord(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(home, ".urnetwork", "lifetime_metrics.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved struct {
+			UniqueClients *uint64 `json:"unique_clients"`
+		}
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if saved.UniqueClients == nil || *saved.UniqueClients != uint64(n) {
+			t.Fatalf("saved client total = %v, want %d", saved.UniqueClients, n)
 		}
 		return home, size
 	}
