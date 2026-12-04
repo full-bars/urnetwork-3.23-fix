@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **A proxy command no longer exits 75.** `provider proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, OpenRC, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 75 or 78.
+
 - **Client record privacy.** Client IDs stay in memory; only an aggregate count is saved. Legacy per-client stores are removed with retries. Brien Colwell found and fixed the on-disk records.
 
 - **Direct peer connections torn down right after setup.** A late "waiting for an offer" message from the same peer could cancel a connection that had just been agreed. The connection now ignores it and still restarts for a peer that really restarted.

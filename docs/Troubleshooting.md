@@ -122,8 +122,22 @@ Notes on exit 75:
 | 60 | Provider is not currently running. |
 | 61 | Provider has not reached the 65-minute dead-confirmation threshold. |
 | 62 | Could not update the proxy source file. |
-| 63 | Could not acquire the proxy lock. |
-| 64 | Could not write the reload trigger. |
+
+### Proxy subcommand codes
+
+Codes 70 to 76 and 83 come from `proxy add-source`, `proxy remove-source`, `proxy trim` and `direct`. Their meaning differs per command, so read the message on the `FATAL` line. Each number is a per-command contract, and none of these is a supervisor code.
+
+| Code | `proxy add-source` | `proxy remove-source` | `proxy trim` | `direct` |
+|------|--------------------|-----------------------|--------------|----------|
+| 70 | No URL provided. | Not used. | The provider state could not be read, or the provider is not running. | Not used. |
+| 71 | The proxy lock could not be taken. | Not used. | The proxy trim cap could not be cleared. | Not used. |
+| 72 | `proxy_url.json` could not be read. | Not used. | The proxy trim cap could not be written. | The direct setting could not be changed. |
+| 73 | `proxy_url.json` could not be written. | Not used. | Not used. | Not used. |
+| 74 | Not used. | `proxy_url.json` could not be written. | Not used. | Not used. |
+| 76 | Not used. | `proxy_url.json` could not be read. | Not used. | Not used. |
+| 83 | Not used. | The proxy lock could not be taken. | Not used. | Not used. |
+
+Exit 75 never comes from a one-shot proxy command. It is reserved for the provider runtime; see [Exit 75](#exit-75).
 
 ---
 

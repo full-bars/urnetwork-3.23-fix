@@ -1902,3 +1902,14 @@ the fleet runtime authority document is not a reviewed document for this fleet m
 ## Proxy capability scan
 
 `[proxy][scan] started: N proxies, M workers` marks the start of a manual capability refresh. The completion line reports its reason, checked count and duration. Reasons include complete, deadline, deferred, partial, cancelled and panic. A deferred scan means resource pressure kept it paused through its wait window. A recovered-from-panic line identifies a check, pause or scan panic that the worker contained.
+
+## Fatal exits
+
+Every non-zero exit writes `FATAL [exit <code>]: <message>` to stderr and to the RAM log. `docs/Troubleshooting.md` lists every code and its per-command meaning.
+
+Two codes are a contract with whatever supervises the provider, and only the provider runtime may produce them:
+
+- `75` is a planned restart (the swap-thrash watchdog or the liveness self-exit) or a rejected network sign-in set aside for a fresh one. systemd, OpenRC, the container start scripts and `provide --all-operators` read it.
+- `78` is an expired or invalid token. The container start scripts delete the stale token and sign in again.
+
+A one-shot proxy subcommand never exits `75`. A `proxy remove-source` that cannot take the proxy lock exits `83`, because an operator script that classifies exits by number must not read a lock failure as a restart request.
