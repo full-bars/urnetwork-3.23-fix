@@ -185,7 +185,8 @@ var (
 	metricsProxyPending    = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
 	// Stored bytes already present in each live identity, independent of slot offsets.
-	metricsProxyKnown = map[string]metricsProxyCounters{}
+	metricsProxyKnown            = map[string]metricsProxyCounters{}
+	metricsProxyInheritedPending = map[string]metricsProxyCounters{}
 	// metricsCountersApplied and metricsExtrasApplied are the same baseline
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
@@ -227,6 +228,7 @@ func ResetMetricsPersistForTesting() {
 	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
 	metricsProxyKnown = map[string]metricsProxyCounters{}
+	metricsProxyInheritedPending = map[string]metricsProxyCounters{}
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
@@ -572,12 +574,14 @@ func flushMetricsCounters() error {
 	metricsPersistMu.Lock()
 	for key, saved := range pendingProxies {
 		metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
-		metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], saved)
+		creditInheritedProxyPending(key, saved)
 	}
 	for key, counters := range live {
 		if metricsProxyGeneration[key] != generation[key] {
 			// A retirement recorded this sample again while the write ran.
-			metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], subProxyCounters(counters, appliedProxies[key]))
+			saved := subProxyCounters(counters, appliedProxies[key])
+			metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
+			creditInheritedProxyPending(key, saved)
 			continue
 		}
 		metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], subProxyCounters(counters, appliedProxies[key]))
@@ -960,6 +964,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	}
 	metricsProxyApplied[key] = base
 	metricsProxyKnown[key] = known
+	metricsProxyInheritedPending[key] = metricsProxyPending[key]
 	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 	if !ok {
@@ -1201,6 +1206,15 @@ func cloneProxyCounters(in map[string]metricsProxyCounters) map[string]metricsPr
 		out[key] = counters
 	}
 	return out
+}
+
+// creditInheritedProxyPending advances only the saved counts the current record inherited. Caller holds metricsPersistMu.
+func creditInheritedProxyPending(key string, saved metricsProxyCounters) {
+	inherited := metricsProxyInheritedPending[key]
+	remaining := subProxyCounters(inherited, saved)
+	credit := subProxyCounters(inherited, remaining)
+	metricsProxyInheritedPending[key] = remaining
+	metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], credit)
 }
 
 func addProxyCounters(a, b metricsProxyCounters) metricsProxyCounters {
