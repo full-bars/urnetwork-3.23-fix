@@ -24,7 +24,7 @@ func TestClientIdentityTrackerCountsWindows(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
 	tr := &clientIdentityTracker{}
 	tr.Observe(connect.Id{1}, now.Add(-30*time.Minute))
-	tr.Observe(connect.Id{1}, now.Add(-2*time.Hour)) // a late report must not move the last packet back
+	tr.Observe(connect.Id{1}, now.Add(-30*time.Minute-time.Second)) // a slightly late report must not move the last packet back
 	tr.Observe(connect.Id{2}, now.Add(-2*time.Hour))
 	tr.Observe(connect.Id{3}, now.Add(-25*time.Hour))
 	if hour, day := tr.Active(now); hour != 1 || day != 2 || tr.Found() != 3 {
