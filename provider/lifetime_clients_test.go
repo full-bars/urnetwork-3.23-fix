@@ -30,8 +30,7 @@ func TestLifetimeClientsSurviveRestart(t *testing.T) {
 }
 
 // Two live processes (a hot swap) each add the clients they found. A reset in
-// one is not undone by the other, which adds only what it found since its own
-// last write.
+// one discards the other process's pending observations.
 func TestLifetimeClientsMergeAndReset(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	a, b := loadLifetimeMetrics(path), loadLifetimeMetrics(path)
@@ -50,8 +49,8 @@ func TestLifetimeClientsMergeAndReset(t *testing.T) {
 	_, resetSince := b.ClientTotal(20)
 	a.Flush()
 	reloaded := loadLifetimeMetrics(path)
-	if got := clientTotal(reloaded); got != 1 {
-		t.Fatalf("clients after the reset = %d, want the 1 client a had not saved", got)
+	if got := clientTotal(reloaded); got != 0 {
+		t.Fatalf("clients after the reset = %d, want 0", got)
 	}
 	if _, since := reloaded.ClientTotal(0); since.Unix() != resetSince.Unix() {
 		t.Fatalf("clients since %v after the reset, want %v", since, resetSince)
@@ -63,16 +62,16 @@ func TestLifetimeClientsMergeAndReset(t *testing.T) {
 	b.CountClients(21)
 	a.Flush()
 	b.Flush()
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 4 {
-		t.Fatalf("clients = %d, want 4", got)
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 3 {
+		t.Fatalf("clients = %d, want 3", got)
 	}
 
 	// A traffic reset leaves the client count alone.
 	if err := a.ResetTraffic(); err != nil {
 		t.Fatal(err)
 	}
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 4 {
-		t.Fatalf("the traffic reset changed the client count: %d, want 4", got)
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 3 {
+		t.Fatalf("the traffic reset changed the client count: %d, want 3", got)
 	}
 }
 
@@ -164,5 +163,19 @@ func TestLifetimeClientsResetRetriesDirectorySync(t *testing.T) {
 	lm.Flush()
 	if calls != 2 {
 		t.Fatalf("sync calls=%d, want 2", calls)
+	}
+}
+
+func TestReviewPeerResetDoesNotResurrectPendingClients(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "lifetime.json")
+	a, b := loadLifetimeMetrics(p), loadLifetimeMetrics(p)
+	a.CountClients(5)
+	if err := b.ResetClients(func() uint64 { return 0 }); err != nil {
+		t.Fatal(err)
+	}
+	a.Flush()
+	got := loadLifetimeMetrics(p).UniqueClients
+	if got != 0 {
+		t.Fatalf("pre-reset pending clients resurrected: got %d, want 0", got)
 	}
 }
