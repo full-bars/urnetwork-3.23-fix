@@ -142,3 +142,27 @@ func TestLifetimeClientsSurviveAnOlderWriter(t *testing.T) {
 		t.Fatalf("saved clients = %d, want 7", got)
 	}
 }
+
+func TestLifetimeClientsResetRetriesDirectorySync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	lm.CountClients(1)
+	lm.Flush()
+	original := lifetimeMetricsSyncDir
+	t.Cleanup(func() { lifetimeMetricsSyncDir = original })
+	calls := 0
+	lifetimeMetricsSyncDir = func(string) error {
+		calls++
+		if calls == 1 {
+			return errors.New("sync failed")
+		}
+		return nil
+	}
+	if err := lm.ResetClients(func() uint64 { return 1 }); err == nil {
+		t.Fatal("expected sync error")
+	}
+	lm.Flush()
+	if calls != 2 {
+		t.Fatalf("sync calls=%d, want 2", calls)
+	}
+}

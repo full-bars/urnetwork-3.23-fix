@@ -854,7 +854,7 @@ func (lm *lifetimeMetrics) ResetClients(restart func() uint64) error {
 		return err
 	}
 	lm.clientsSeen = restart()
-	lm.dirty = false
+	lm.dirty = syncErr != nil
 	lm.lastFlush = time.Now()
 	return err
 }
