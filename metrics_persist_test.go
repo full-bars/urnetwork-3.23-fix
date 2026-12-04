@@ -156,6 +156,7 @@ func resetMetricsPersist(t *testing.T) {
 	metricsProxyApplied = map[string]metricsProxyCounters{}
 	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
+	metricsProxyKnown = map[string]metricsProxyCounters{}
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()

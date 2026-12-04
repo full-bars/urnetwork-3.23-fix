@@ -184,6 +184,8 @@ var (
 	// Retired increments not yet saved by this process.
 	metricsProxyPending    = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
+	// Stored bytes already present in each live identity, independent of slot offsets.
+	metricsProxyKnown = map[string]metricsProxyCounters{}
 	// metricsCountersApplied and metricsExtrasApplied are the same baseline
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
@@ -224,6 +226,7 @@ func ResetMetricsPersistForTesting() {
 	metricsProxyApplied = map[string]metricsProxyCounters{}
 	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
+	metricsProxyKnown = map[string]metricsProxyCounters{}
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
@@ -576,6 +579,7 @@ func flushMetricsCounters() error {
 			metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], subProxyCounters(counters, appliedProxies[key]))
 			continue
 		}
+		metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], subProxyCounters(counters, appliedProxies[key]))
 		metricsProxyApplied[key] = counters
 	}
 	if proxies == nil {
@@ -949,6 +953,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 		metricsProxyApplied = map[string]metricsProxyCounters{}
 	}
 	metricsProxyApplied[key] = base
+	metricsProxyKnown[key] = base
 	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 	if !ok {
@@ -980,7 +985,8 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	}
 	metricsPersistMu.Lock()
 	applied := metricsProxyApplied[key]
-	delta := subProxyCounters(want, applied)
+	known := metricsProxyKnown[key]
+	delta := subProxyCounters(want, known)
 	if delta != (metricsProxyCounters{}) {
 		h.bw.TotalRx.Add(delta.TotalRx)
 		h.bw.TotalTx.Add(delta.TotalTx)
@@ -991,7 +997,8 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 		h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, delta.BillableRx)
 		h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, delta.BillableTx)
 	}
-	metricsProxyApplied[key] = mergeProxyCounters2(applied, want)
+	metricsProxyApplied[key] = addProxyCounters(applied, delta)
+	metricsProxyKnown[key] = mergeProxyCounters2(known, want)
 	metricsPersistMu.Unlock()
 }
 
