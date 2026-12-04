@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,6 +77,9 @@ func TestUniqueClientSnapshotAndGuardedReset(t *testing.T) {
 // The service forgets the clients without a packet in the last day on each
 // tick.
 func TestClientIdentityServicePrunesOnTick(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	old := currentClientIdentityTracker()
 	t.Cleanup(func() {
 		connect.SetNATClientObserver(nil)
@@ -127,5 +132,54 @@ func TestResetCommandsRecordAuditEntries(t *testing.T) {
 	}
 	if !seen["reset_lifetime_traffic"] || !seen["reset_unique_clients"] {
 		t.Fatalf("missing reset audit entries: %+v", entries)
+	}
+}
+
+func TestPruneTestDoesNotTouchCallerHome(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".urnetwork")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "client_identities.json")
+	if err := os.WriteFile(path, []byte("sentinel"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPruneHomeHelper$")
+	cmd.Env = append(os.Environ(), "PRUNE_TEST_HOME="+home)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("prune test: %v: %s", err, out)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("prune test removed caller's store: %v", err)
+	}
+}
+
+func TestPruneHomeHelper(t *testing.T) {
+	home := os.Getenv("PRUNE_TEST_HOME")
+	if home == "" {
+		t.Skip("helper subprocess")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	TestClientIdentityServicePrunesOnTick(t)
+}
+
+func TestUniqueClientSnapshotDoesNotSpanReset(t *testing.T) {
+	useLifetimeStore(t, filepath.Join(t.TempDir(), "lifetime.json"))
+	tracker := useClientIdentityTracker(t)
+	now := time.Unix(1000000, 0)
+	tracker.Observe(connect.Id{1}, now)
+	reset := false
+	snap := uniqueClientSnapshotWithHook(now, func() {
+		if !reset {
+			reset = true
+			if err := resetUniqueClients(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if snap.Lifetime != 0 || snap.Hour != 0 || snap.Day != 0 {
+		t.Fatalf("snapshot spans reset: %+v", snap)
 	}
 }

@@ -109,13 +109,25 @@ func foundClients() uint64 {
 // uniqueClientSnapshot reports the client counts for the node snapshot, or nil
 // when tracking is off.
 func uniqueClientSnapshot(now time.Time) *SnapshotUniqueClients {
+	return uniqueClientSnapshotWithHook(now, nil)
+}
+
+func uniqueClientSnapshotWithHook(now time.Time, afterActive func()) *SnapshotUniqueClients {
 	t := currentClientIdentityTracker()
 	if t == nil || lifetimeStore == nil {
 		return nil
 	}
-	hour, day := t.Active(now)
-	lifetime, since := lifetimeStore.ClientTotal(t.Found())
-	return &SnapshotUniqueClients{Lifetime: int(lifetime), Hour: hour, Day: day, Since: since}
+	for {
+		generation := t.resetGeneration.Load()
+		hour, day := t.Active(now)
+		if afterActive != nil {
+			afterActive()
+		}
+		lifetime, since := lifetimeStore.ClientTotal(t.Found())
+		if generation == t.resetGeneration.Load() {
+			return &SnapshotUniqueClients{Lifetime: int(lifetime), Hour: hour, Day: day, Since: since}
+		}
+	}
 }
 
 // resetUniqueClients saves a zero client count and makes the tracker forget
