@@ -162,6 +162,9 @@ func removeClientIdentityStore(dir string) (removed bool, err error) {
 	}
 	var paths []string
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		if name := entry.Name(); strings.HasPrefix(name, ".client-identities-") || slices.Contains(clientIdentityStoreNames, name) {
 			paths = append(paths, filepath.Join(dir, name))
 		}

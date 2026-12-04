@@ -32,3 +32,21 @@ func TestCleanupReportsDirectoryReadError(t *testing.T) {
 		t.Fatal("expected directory enumeration error")
 	}
 }
+
+func TestClientIdentityCleanupPreservesDirectories(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{".client-identities-backup", "client_identities.json"} {
+		path := filepath.Join(dir, name)
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := removeClientIdentityStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".client-identities-backup", "client_identities.json"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || !info.IsDir() {
+			t.Fatalf("directory %s removed: %v", name, err)
+		}
+	}
+}
