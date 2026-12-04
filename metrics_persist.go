@@ -293,7 +293,7 @@ func CatchUpMetricsCounters() error {
 	}
 	release, err := tryMetricsStoreLock(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+		return err
 	}
 	defer release()
 
@@ -432,7 +432,7 @@ func flushMetricsCounters() error {
 	}
 	release, err := tryMetricsStoreLock(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+		return err
 	}
 	defer release()
 

@@ -3,6 +3,7 @@
 package connect
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -27,6 +28,9 @@ func tryMetricsStoreLock(path string) (func(), error) {
 	overlapped := new(windows.Overlapped)
 	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, overlapped); err != nil {
 		_ = f.Close()
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+			return nil, fmt.Errorf("%w: %w", errMetricsCountersBusy, err)
+		}
 		return nil, fmt.Errorf("lock metrics store: %w", err)
 	}
 	return func() {

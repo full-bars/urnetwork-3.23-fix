@@ -3,6 +3,7 @@
 package connect
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -32,6 +33,9 @@ func tryMetricsStoreLock(path string) (func(), error) {
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return nil, fmt.Errorf("%w: %w", errMetricsCountersBusy, err)
+		}
 		return nil, fmt.Errorf("lock metrics store: %w", err)
 	}
 	return func() {
