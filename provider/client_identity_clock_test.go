@@ -31,4 +31,7 @@ func TestClientIdentityClockStepBackCountsActiveClient(t *testing.T) {
 	if hour, day := tr.Active(back); hour != 0 || day != 0 {
 		t.Fatalf("reset kept a future stamp: hour=%d day=%d", hour, day)
 	}
+	if hour, day := tr.Active(base); hour != 0 || day != 0 {
+		t.Fatalf("reset kept a timestamp visible at the original time: hour=%d day=%d", hour, day)
+	}
 }
