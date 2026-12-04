@@ -1109,14 +1109,20 @@ func readMetricsCountersFile(path string) (metricsCountersFile, error) {
 	if err != nil {
 		return file, err
 	}
-	if err := json.Unmarshal(data, &file); err != nil {
+	var header struct {
+		Version int `json:"version"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
 		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
-	if file.Version <= 0 {
+	if header.Version <= 0 {
 		return file, fmt.Errorf("%w: parse %s: missing schema version", errMetricsCountersInvalid, path)
 	}
-	if file.Version > metricsCountersVersion {
-		return file, fmt.Errorf("%w (file version %d, this build understands %d)", errMetricsCountersNewer, file.Version, metricsCountersVersion)
+	if header.Version > metricsCountersVersion {
+		return file, fmt.Errorf("%w (file version %d, this build understands %d)", errMetricsCountersNewer, header.Version, metricsCountersVersion)
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
 	return file, nil
 }

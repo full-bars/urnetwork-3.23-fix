@@ -830,7 +830,7 @@ func TestMetricsCountersFlushRefusesNewerSchema(t *testing.T) {
 	resetMetricsPersist(t)
 	path := testStorePath(t)
 
-	newer := []byte(`{"version":99,"future_field":{"x":1},"counters":{"contracts_acquired":7},"saved_at":"2026-10-20T00:00:00Z"}`)
+	newer := []byte(`{"version":99,"future_field":{"x":1},"counters":{"contracts_acquired":{"total":7}},"saved_at":"2026-10-20T00:00:00Z"}`)
 	if err := os.WriteFile(path, newer, 0o600); err != nil {
 		t.Fatal(err)
 	}
