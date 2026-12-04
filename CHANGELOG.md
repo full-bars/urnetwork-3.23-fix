@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **Client record privacy.** Client IDs stay in memory; only an aggregate count is saved. Legacy per-client stores are removed with retries. Brien Colwell found and fixed the on-disk records.
+
 - **Direct peer connections torn down right after setup.** A late "waiting for an offer" message from the same peer could cancel a connection that had just been agreed. The connection now ignores it and still restarts for a peer that really restarted.
 
 - **A late counter write in the same second.** An older provider process that wrote the lifetime store in the same second as its successor could be taken for a restored backup and roll the traffic total back. The store now dates its writes more finely and does not treat a whole second date from that second as older.
@@ -11,7 +13,6 @@
 - **Control connection family fallback.** A name lookup that times out no longer counts against IPv4 or IPv6, and Windows unreachable network and host errors now do.
 - **Proxy removal reports reload failures.** Removing proxies now writes the reload trigger immediately, so a failed write restores forgotten state for retry.
 - **Lifetime counters survive stale records.** A stale store written during a handoff no longer replaces committed counters or revives traffic from an older reset. A record written before the running process's own last save is still read as an explicit store, so a legacy file or an older backup keeps its totals. Restoring a lower lifetime store from a backup needs every provider process stopped first, because a running process can write the state it has already committed back over the restored file.
-- **Client identity reset recovery.** A reset retries clearing old identities if the data file could not be replaced after publishing its reset generation.
 - **A name that only IPv6 can serve, while IPv6 is demoted.** The demotion narrowed the name lookup to IPv4 records, the name was not found, and nothing cleared the demotion, so that one name stayed unreachable for up to six hours. A failure of that shape now clears the demotion and dials again without family restriction. A missing name, a resolver outage and a lookup timeout still do not.
 - **The provider-local dial guard at a reused NAT.** A provider that took over a NAT kept the previous provider's rule at the NAT's socket. A provider with its own security policy stored nothing, and closing a provider cleared nothing either, so the earlier rule went on refusing its traffic. The rule now follows the provider attached at the time, and a closing provider clears its own rule only.
 - **Provider-local destinations.** Traffic from other networks can no longer use a provider to reach the provider's own addresses, its links, or the service anycast addresses. The check runs on each packet, again before the NAT opens a connection, and on extender forwards. Traffic from the same network is not restricted. Until the provider has read the host addresses once, it drops traffic from other networks.

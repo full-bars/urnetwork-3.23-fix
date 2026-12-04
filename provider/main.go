@@ -1577,8 +1577,6 @@ func waitForProxyWorkers(timeout time.Duration) bool {
 // and the clients found since the collector's last sample, and flushes the
 // store to disk.
 func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
-	// No client is found after this, so the count taken below is the last one.
-	connect.SetNATClientObserver(nil)
 	collectorStopped := waitForLifetimeCollector(waitTimeout)
 	if !collectorStopped {
 		tlog("[metrics] lifetime collector did not stop within %s before exit\n", waitTimeout)
@@ -1590,6 +1588,8 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			tlog("[metrics] proxy workers did not stop within 2s before final bandwidth sample\n")
 		}
 	}
+	// Stop observations after the worker wait so the last count includes them.
+	connect.SetNATClientObserver(nil)
 	if lifetimeStore != nil {
 		found := foundClients()
 		deadline := time.Now().Add(waitTimeout)
@@ -1613,30 +1613,6 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 				break
 			}
 			time.Sleep(time.Millisecond)
-		}
-		if !sampled {
-			// The collector still holds trafficMu, so a sample or a reset is in
-			// flight. Waiting it out past the deadline would drop the final
-			// process-local bytes entirely, so take them under the store mutex
-			// alone: the deltas are consumed once either way, and the only cost
-			// is that a reset racing this sample could attribute them to the era
-			// that just ended.
-			retry := time.Now().Add(waitTimeout)
-			for time.Until(retry) > 0 {
-				if lifetimeStore.mu.TryLock() {
-					billable, moved := connect.TakeProxyBandwidthDeltas()
-					lifetimeStore.BillableBytes += billable
-					lifetimeStore.MovedBytes += moved
-					if billable != 0 || moved != 0 {
-						lifetimeStore.dirty = true
-					}
-					lifetimeStore.countClientsLocked(found)
-					lifetimeStore.mu.Unlock()
-					sampled = true
-					break
-				}
-				time.Sleep(time.Millisecond)
-			}
 		}
 		if !sampled {
 			tlog("[metrics] skipped final bandwidth sample: store is busy\n")
