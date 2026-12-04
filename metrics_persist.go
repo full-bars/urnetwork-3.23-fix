@@ -182,7 +182,8 @@ var (
 	// count the same bytes twice.
 	metricsProxyApplied = map[string]metricsProxyCounters{}
 	// Retired increments not yet saved by this process.
-	metricsProxyPending = map[string]metricsProxyCounters{}
+	metricsProxyPending    = map[string]metricsProxyCounters{}
+	metricsProxyGeneration = map[string]uint64{}
 	// metricsCountersApplied and metricsExtrasApplied are the same baseline
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
@@ -222,6 +223,7 @@ func ResetMetricsPersistForTesting() {
 	metricsProxyBase = map[string]metricsProxyCounters{}
 	metricsProxyApplied = map[string]metricsProxyCounters{}
 	metricsProxyPending = map[string]metricsProxyCounters{}
+	metricsProxyGeneration = map[string]uint64{}
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
@@ -442,21 +444,23 @@ func flushMetricsCounters() error {
 	}
 	defer release()
 
-	// Read the live registry BEFORE the baselines: a record is published under
-	// the registry lock only after its seed recorded the baseline, so every
-	// record in this snapshot already has its entry in the applied maps. Taken
-	// the other way round, a record seeded in the gap would have its stored
-	// total added twice.
+	// The registry and its baselines must describe the same publication.
 	now := time.Now()
-	totals, live := metricsCountersSnapshot()
-	extras := snapshotPersistentSources()
+	proxyHealthMu.Lock()
+	totals, live := metricsCountersSnapshotLocked()
 	metricsPersistMu.Lock()
 	base := cloneProxyCounters(metricsProxyBase)
 	appliedProxies := cloneProxyCounters(metricsProxyApplied)
 	pendingProxies := cloneProxyCounters(metricsProxyPending)
+	generation := make(map[string]uint64, len(metricsProxyGeneration))
+	for key, value := range metricsProxyGeneration {
+		generation[key] = value
+	}
 	appliedCounters := metricsCountersApplied
 	appliedExtras := cloneExtraSources(metricsExtrasApplied)
 	metricsPersistMu.Unlock()
+	proxyHealthMu.Unlock()
+	extras := snapshotPersistentSources()
 
 	prior, priorErr := readMetricsCountersFile(path)
 	if priorErr != nil && errors.Is(priorErr, errMetricsCountersNewer) {
@@ -562,16 +566,27 @@ func flushMetricsCounters() error {
 	// Record only the counts this process sampled. Any part of the merged
 	// store beyond these baselines still needs to reach a live counter at
 	// catch-up.
-	nextApplied := make(map[string]metricsProxyCounters, len(live))
-	for key, counters := range live {
-		nextApplied[key] = mergeProxyCounters2(appliedProxies[key], counters)
-	}
 	metricsPersistMu.Lock()
-	metricsProxyBase = proxies
-	metricsProxyApplied = nextApplied
 	for key, saved := range pendingProxies {
 		metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
 	}
+	for key, counters := range live {
+		if metricsProxyGeneration[key] != generation[key] {
+			// A retirement recorded this sample again while the write ran.
+			metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], subProxyCounters(counters, appliedProxies[key]))
+			continue
+		}
+		metricsProxyApplied[key] = counters
+	}
+	if proxies == nil {
+		proxies = make(map[string]metricsProxyCounters)
+	}
+	for key, current := range metricsProxyBase {
+		if metricsProxyGeneration[key] != generation[key] {
+			proxies[key] = mergeProxyCounters2(proxies[key], current)
+		}
+	}
+	metricsProxyBase = proxies
 	metricsCountersApplied = maxCounterTotals(appliedCounters, totals)
 	metricsExtrasApplied = mergeExtraSources(appliedExtras, extras)
 	metricsPersistMu.Unlock()
@@ -611,9 +626,15 @@ func withoutLastSeen(in map[string]metricsProxyCounters) map[string]metricsProxy
 // metricsCountersSnapshot returns the current totals and the live per-proxy
 // totals keyed by proxy identity.
 func metricsCountersSnapshot() (metricsCounterTotals, map[string]metricsProxyCounters) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	return metricsCountersSnapshotLocked()
+}
+
+func metricsCountersSnapshotLocked() (metricsCounterTotals, map[string]metricsProxyCounters) {
 	totals := snapshotCounterTotals()
 	proxies := map[string]metricsProxyCounters{}
-	for key, bw := range ProxyBandwidthSnapshotByKey() {
+	for key, bw := range proxyBandwidthSnapshotByKeyLocked() {
 		if bw == nil {
 			continue
 		}
@@ -928,6 +949,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 		metricsProxyApplied = map[string]metricsProxyCounters{}
 	}
 	metricsProxyApplied[key] = base
+	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 	if !ok {
 		return
@@ -1001,6 +1023,8 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	metricsProxyPending[oldKey] = addProxyCounters(metricsProxyPending[oldKey], subProxyCounters(live, metricsProxyApplied[oldKey]))
 	metricsProxyApplied[oldKey] = live
 	metricsProxyApplied[newKey] = live
+	metricsProxyGeneration[oldKey]++
+	metricsProxyGeneration[newKey]++
 	metricsPersistMu.Unlock()
 }
 
@@ -1028,6 +1052,7 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	metricsProxyBase[key] = base
 	metricsProxyPending[key] = addProxyCounters(metricsProxyPending[key], subProxyCounters(live, metricsProxyApplied[key]))
 	metricsProxyApplied[key] = live
+	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 }
 

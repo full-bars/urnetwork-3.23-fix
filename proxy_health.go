@@ -1108,6 +1108,10 @@ func ProxyBandwidthTrafficTotals() ProxyBandwidthTraffic {
 func ProxyBandwidthSnapshotByKey() map[string]*ProxyBandwidth {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
+	return proxyBandwidthSnapshotByKeyLocked()
+}
+
+func proxyBandwidthSnapshotByKeyLocked() map[string]*ProxyBandwidth {
 	bandwidth := make(map[string]*ProxyBandwidth)
 	for _, idx := range sortedIndicesLocked() {
 		h := proxyHealthByIndex[idx]
