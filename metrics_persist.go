@@ -293,6 +293,11 @@ func CatchUpMetricsCounters() error {
 	}
 	release, err := tryMetricsStoreLock(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, dirErr := os.Stat(filepath.Dir(path)); errors.Is(dirErr, fs.ErrNotExist) {
+				return nil
+			}
+		}
 		return err
 	}
 	defer release()

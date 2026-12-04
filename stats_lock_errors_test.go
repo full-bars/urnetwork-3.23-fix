@@ -3,6 +3,7 @@ package connect
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -34,5 +35,28 @@ func TestStatsFindingLockOpenErrorIsNotBusy(t *testing.T) {
 	}
 	if waits != 0 {
 		t.Fatalf("waits = %d, want 0", waits)
+	}
+}
+
+func TestStatsCatchUpWithMissingStoreDirectory(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := filepath.Join(t.TempDir(), "missing", "counters.json")
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch-up with missing directory: %v", err)
+	}
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := CatchUpMetricsCounters(); !IsMetricsCountersBusy(err) {
+		t.Fatalf("catch-up with held lock and missing file = %v, want busy", err)
 	}
 }
