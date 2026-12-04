@@ -118,8 +118,8 @@ func TestLifetimeClientsResetDirectorySyncFailure(t *testing.T) {
 }
 
 // An older build rewrites the record without the client fields. The count is
-// then unknown, so the process keeps its committed count but drops pending
-// observations until it has re-established the reset generation.
+// then unknown, so the process keeps its committed count and continues
+// counting observations in its current generation.
 func TestLifetimeClientsSurviveAnOlderWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	lm := loadLifetimeMetrics(path)
@@ -197,5 +197,64 @@ func TestPeerResetDropsUnsampledClients(t *testing.T) {
 	a.Flush()
 	if got := clientTotal(loadLifetimeMetrics(path)); got != 0 {
 		t.Fatalf("unsampled pre-reset clients = %d, want 0", got)
+	}
+}
+
+func TestLifetimeClientsOlderGenerationPreservesPending(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	tracker := useClientIdentityTracker(t)
+	if err := lm.ResetClients(tracker.Reset); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000000, 0)
+	for i := byte(1); i <= 5; i++ {
+		tracker.Observe(connect.Id{i}, now)
+	}
+	lm.CountClients(tracker.Found())
+	lm.Flush()
+	for i := byte(6); i <= 7; i++ {
+		tracker.Observe(connect.Id{i}, now)
+	}
+	blob, err := json.Marshal(persistedLifetimeMetrics{PQEOpens: 1, SavedAt: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lm.syncTrafficEpoch()
+	if total, _ := lm.ClientTotal(tracker.Found()); total != 7 {
+		t.Fatalf("total = %d, want 7", total)
+	}
+}
+
+func TestLifetimeClientsOlderGenerationPreservesPendingWhenDirty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	lm := loadLifetimeMetrics(path)
+	tracker := useClientIdentityTracker(t)
+	if err := lm.ResetClients(tracker.Reset); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000000, 0)
+	for i := byte(1); i <= 5; i++ {
+		tracker.Observe(connect.Id{i}, now)
+	}
+	lm.CountClients(tracker.Found())
+	lm.Flush()
+	for i := byte(6); i <= 7; i++ {
+		tracker.Observe(connect.Id{i}, now)
+	}
+	blob, err := json.Marshal(persistedLifetimeMetrics{PQEOpens: 1, SavedAt: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lm.Add(1, 0, 0, 0, 0, 0, 0)
+	lm.syncTrafficEpoch()
+	if total, _ := lm.ClientTotal(tracker.Found()); total != 7 {
+		t.Fatalf("total = %d, want 7", total)
 	}
 }

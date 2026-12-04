@@ -87,9 +87,8 @@ func TestCleanupLeavesACleanBoxAlone(t *testing.T) {
 	}
 }
 
-// After a reset, a rewrite without the generation cannot be ordered against it,
-// so pending clients are dropped and the saved count stays our own.
-func TestLifetimeClientsOlderWriterAfterResetDropsPending(t *testing.T) {
+// An older rewrite cannot replace our reset generation or discard local clients.
+func TestLifetimeClientsOlderWriterAfterResetKeepsPending(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	lm := loadLifetimeMetrics(path)
 	if err := lm.ResetClients(func() uint64 { return 0 }); err != nil {
@@ -100,7 +99,7 @@ func TestLifetimeClientsOlderWriterAfterResetDropsPending(t *testing.T) {
 	dropFields(t, path, "clients_epoch", "unique_clients", "clients_since")
 	lm.CountClients(7)
 	lm.Flush()
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 5 {
-		t.Fatalf("saved clients = %d, want 5", got)
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 7 {
+		t.Fatalf("saved clients = %d, want 7", got)
 	}
 }

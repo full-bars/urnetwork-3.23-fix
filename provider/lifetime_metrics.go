@@ -562,19 +562,16 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 		merged[6], merged[7] = 0, 0
 		diskEpoch++
 	}
-	// Pending observations cannot be dated relative to a peer reset. Drop them
-	// whenever the generation changed or is missing after a reset.
+	// Pending observations cannot be dated relative to a newer peer reset.
+	// An older generation cannot supersede the local baseline.
 	clients, clientsSince := lm.clientsCommitted, lm.ClientsSince
 	clientEpoch := lm.clientsEpoch
-	knownEpoch := true
 	if exists {
 		// A generation behind ours means an older writer dropped it after a
 		// reset. Keep our own saved count then.
 		if generation := disk.clientsGeneration(); generation >= lm.clientsEpoch {
 			clientEpoch = generation
 			clients, clientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
-		} else {
-			knownEpoch = false
 		}
 	}
 	if reset == lifetimeResetClients {
@@ -583,13 +580,13 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 		}
 		clientEpoch++
 		clients, clientsSince = 0, lm.ClientsSince
-	} else if knownEpoch && clientEpoch == lm.clientsEpoch && lm.UniqueClients >= lm.clientsCommitted {
+	} else if clientEpoch == lm.clientsEpoch && lm.UniqueClients >= lm.clientsCommitted {
 		clients += lm.UniqueClients - lm.clientsCommitted
 	}
 	// The tracker may also hold sightings the collector has not sampled yet.
 	// They cannot be ordered against a peer reset either.
 	clientBaseline := lm.clientsSeen
-	if reset != lifetimeResetClients && (!knownEpoch || clientEpoch != lm.clientsEpoch) {
+	if reset != lifetimeResetClients && clientEpoch > lm.clientsEpoch {
 		if found := foundClients(); found > clientBaseline {
 			clientBaseline = found
 		}
@@ -787,7 +784,7 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			// A clean process has no clients of its own left to add, so it
 			// takes the saved count: a peer's clients, or its reset.
-			if disk.clientsGeneration() != lm.clientsEpoch {
+			if disk.clientsGeneration() > lm.clientsEpoch {
 				if found := foundClients(); found > lm.clientsSeen {
 					lm.clientsSeen = found
 				}
