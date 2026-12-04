@@ -89,7 +89,7 @@ The [Configuration](/full-bars/urnetwork-3.23-fix/wiki/Configuration) guide list
 
 ## Providers without UDP or IPv6 are offered for the traffic they carry
 
-On 2026-11-13 the network operator announced a change to provider selection. It takes effect with the operator's next server release and the next app releases. The notice is on the operator's mainnet page, `ur.xyz/mainnet`.
+On 2026-11-13 the network operator announced a change to provider selection. It takes effect with the operator's next server release and the next app releases. Read the [full notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-13-providers-without-udp-or-ipv6.md).
 
 The operator's quality probe loads test sites through every provider about every 24 minutes and judges each provider on its checks of the last 8 hours. Where a site serves HTTP/3, the probe loads it over HTTPS (TCP) and over HTTP/3 (QUIC, which runs over UDP). Where a provider's connections prove IPv6, it loads the site over IPv6 as well. A check passes only when every load passes, and at least 4 in 5 checks must pass. So a provider that carried TCP and IPv4 well but no UDP, or whose IPv6 failed, failed its checks and clients were offered it rarely. On 2026-11-12 about 20,700 providers failed only because of their HTTP/3 loads.
 
