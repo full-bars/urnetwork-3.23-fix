@@ -177,7 +177,7 @@ Networked fleet lifecycle commands authenticate the native runtime before they s
 - Testnet (chain 945): the release runtime artifact is the default. `--provisional-runtime-compatibility=<profile>` with `--runtime-observation-dir=<path>` selects the explicit consumed-runtime profile (`urnetwork-subtensor-consumed-interface-v1`), with an absolute observation directory that receives the observations. The flags are presence-paired: giving one without a valid value for the other is refused.
 
 > [!WARNING]
-> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document. When a mainnet authority check refuses an input, the error names the exact flag or document to fix and where published documents are listed (`mainnet/fleet-runtime-authority`), with the underlying cause indented below.
+> Mainnet writes are refused without both mainnet authority flags and matching bytes, and the provisional testnet flags cannot be combined with them. No production genesis, source or runtime pin is shipped: the operator supplies the reviewed document. When a mainnet authority check refuses an input, the error names the exact flag or document to fix and where [upstream publishes authority documents](https://github.com/urfoundation/sn/tree/main/mainnet/fleet-runtime-authority), with the underlying cause indented below.
 
 ## Durable volumes for fleet writes
 
