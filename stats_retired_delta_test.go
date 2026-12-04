@@ -123,3 +123,51 @@ func TestStatsFindingReturnBeforeFlushCountsPendingOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsFindingReturnPendingCatchUpForeignBytes(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "finding-return-foreign"
+	put := func(n uint64) {
+		t.Helper()
+		file := metricsCountersFile{Version: metricsCountersVersion, Proxies: map[string]metricsProxyCounters{key: {TotalRx: n, LastSeen: 1 << 62}}}
+		blob, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, blob, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(100)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	registerTestProxyWithTraffic(t, 919016, key, 5, 0)
+	UnregisterProxy(919016)
+	bw := registerTestProxyWithTraffic(t, 919016, key, 0, 0)
+	put(103)
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	if got := bw.TotalRx.Load(); got != 108 {
+		t.Fatalf("catch-up = %d, want 108", got)
+	}
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := file.Proxies[key].TotalRx; got != 108 {
+		t.Fatalf("saved = %d, want 108", got)
+	}
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	if got := bw.TotalRx.Load(); got != 108 {
+		t.Fatalf("repeated catch-up = %d, want 108", got)
+	}
+}

@@ -572,6 +572,7 @@ func flushMetricsCounters() error {
 	metricsPersistMu.Lock()
 	for key, saved := range pendingProxies {
 		metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
+		metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], saved)
 	}
 	for key, counters := range live {
 		if metricsProxyGeneration[key] != generation[key] {
@@ -945,6 +946,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.seeded = true
 	metricsPersistMu.Lock()
 	base, ok := metricsProxyBase[key]
+	known := base
 	if pending, exists := metricsProxyPending[key]; exists {
 		base = addProxyCounters(base, pending)
 		ok = true
@@ -957,7 +959,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 		metricsProxyApplied = map[string]metricsProxyCounters{}
 	}
 	metricsProxyApplied[key] = base
-	metricsProxyKnown[key] = base
+	metricsProxyKnown[key] = known
 	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 	if !ok {
