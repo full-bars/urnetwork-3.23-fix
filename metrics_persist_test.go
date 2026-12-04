@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1456,11 +1457,14 @@ func TestMetricsCountersFinalFlushWaitsForTheLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold lock: %v", err)
 	}
+	var releaseOnce sync.Once
+	releaseLock := func() { releaseOnce.Do(release) }
+	t.Cleanup(releaseLock)
 	waits := 0
 	metricsPersistWait = func(time.Duration) {
 		waits++
 		if waits == 2 {
-			release()
+			releaseLock()
 		}
 	}
 	t.Cleanup(func() { metricsPersistWait = time.Sleep })
