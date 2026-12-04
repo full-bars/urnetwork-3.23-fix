@@ -1107,7 +1107,7 @@ A crash or hard kill loses at most the counts since the last 45-second write.
 ♾️ [lifetime] all-time: pqe_opens=50 clas_opens=0 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB
 ```
 
-Emitted on the earning tick once any total is non-zero. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 5-minute flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the existing live counters: a source counter restarting contributes zero for that tick rather than corrupting history; worst case (power loss) loses at most one throttle window of deltas. A corrupt state file resets stats rather than blocking the provider.
+Emitted on the earning tick once any total is non-zero. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 30-second flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the existing live counters: a source counter restarting contributes zero for that tick rather than corrupting history; worst case (power loss) loses at most one throttle window of deltas. A corrupt state file resets stats rather than blocking the provider.
 
 | Field | Meaning |
 |---|---|
