@@ -583,8 +583,16 @@ func flushMetricsCounters() error {
 	// Record only the counts this process sampled. Any part of the merged
 	// store beyond these baselines still needs to reach a live counter at
 	// catch-up.
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	currentRecords := proxyBandwidthRecordsByKeyLocked()
 	metricsPersistMu.Lock()
 	for key, saved := range sample.pending {
+		if _, kept := proxies[key]; !kept && currentRecords[key] != nil {
+			// The identity returned during the write. Retry its pending
+			// bytes now that retention will keep the live identity.
+			continue
+		}
 		remaining := subProxyCounters(metricsProxyPending[key], saved)
 		if remaining == (metricsProxyCounters{}) {
 			delete(metricsProxyPending, key)
@@ -594,9 +602,15 @@ func flushMetricsCounters() error {
 	}
 	for bw, identities := range sample.carried {
 		for key, saved := range identities {
+			_, kept := proxies[key]
+			if !kept && currentRecords[key] != nil {
+				continue
+			}
 			credit := bw.persisted[key]
 			credit.pending = subProxyCounters(credit.pending, saved)
-			credit.known = addProxyCounters(credit.known, saved)
+			if kept {
+				credit.known = addProxyCounters(credit.known, saved)
+			}
 			bw.persisted[key] = credit
 		}
 	}

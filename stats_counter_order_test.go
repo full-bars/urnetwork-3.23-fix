@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStatsCounterOrderings(t *testing.T) {
@@ -125,5 +126,57 @@ func TestStatsCounterOrderings(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestStatsPrunedPendingSurvivesRegistrationDuringWrite(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	const index, key = 919302, "returns-during-prune"
+	registerTestProxyWithTraffic(t, index, key, 9, 3)
+	UnregisterProxy(index)
+	metricsProxyBase[key] = metricsProxyCounters{LastSeen: time.Now().Add(-2 * metricsProxyRetention).Unix()}
+
+	var replacement *ProxyBandwidth
+	write := metricsPersistWrite
+	t.Cleanup(func() { metricsPersistWrite = write })
+	metricsPersistWrite = func(path string, data []byte, mode os.FileMode) error {
+		replacement = registerTestProxyWithTraffic(t, index, key, 2, 1)
+		return write(path, data, mode)
+	}
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	metricsPersistWrite = write
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := file.Proxies[key]; kept {
+		t.Fatal("first write did not prune the retired identity")
+	}
+	wantPending := metricsProxyCounters{TotalRx: 9, BillableTx: 3}
+	if pending, credit := metricsProxyPending[key], replacement.persisted[key]; pending != wantPending || credit.pending != wantPending || credit.known != (metricsProxyCounters{}) {
+		t.Fatalf("pending = %+v, replacement credit = %+v, want pending %+v", pending, credit, wantPending)
+	}
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	file, err = readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := addProxyCounters(wantPending, metricsProxyCounters{TotalRx: 2, BillableTx: 1})
+	got := file.Proxies[key]
+	got.LastSeen = 0
+	if got != want || replacement.TotalRx.Load() != want.TotalRx || replacement.BillableTx.Load() != want.BillableTx {
+		t.Fatalf("stored = %+v, live rx = %d, live billable tx = %d, want %+v", got, replacement.TotalRx.Load(), replacement.BillableTx.Load(), want)
 	}
 }
