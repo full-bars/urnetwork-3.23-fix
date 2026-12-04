@@ -9,7 +9,7 @@
 ## The short version
 
 - URnetwork is **Subnet 25 (SN25)** on Bittensor. Your nodes can earn the SN25 token (alpha, branded $UR) on top of normal URnetwork earnings.
-- You get paid by signing **one** consent with your Bittensor wallet (your coldkey). It says "pay every node on my URnetwork account to this coldkey". One signature covers all nodes on your URnetwork account, now and later. A hotkey that auto-registers creates a separate account, which this consent does not cover.
+- You get paid by signing **one** consent with your Bittensor wallet (your coldkey). It covers nodes on your URnetwork account, now and later. A per-provider consent takes precedence for its node. A hotkey that auto-registers creates a separate account, which this consent does not cover.
 - Check where you stand with `provider wallet status`. Words you do not know are in the [Glossary](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Glossary).
 
 ## Pool or head: which one am I?
@@ -126,7 +126,7 @@ Not necessarily. The older "connect wallet" link is only a login proof, and payo
 You probably ran the old unsigned path (`provide --wallet=`, `--legacy-network-wallet`). That sends an address without a signature, and without a signature nothing gets paid. Use `provider wallet sign`, which does open your wallet.
 
 ### What can the signature do?
-It covers every node on your URnetwork account. Your recovery phrase never leaves the wallet extension, which shows exactly what it signs. The signature cannot move your funds. It decides which wallet gets paid.
+It covers nodes on your URnetwork account, except where a per-provider consent takes precedence. Your recovery phrase never leaves the wallet extension, which shows exactly what it signs. The signature cannot move your funds. It decides which wallet gets paid.
 
 ### Do I need a UID to earn?
 No. Pool operators have no UID. Only head fleets hold a seat.
