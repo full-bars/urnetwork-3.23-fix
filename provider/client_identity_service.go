@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -29,7 +33,31 @@ func startClientIdentityService(ctx context.Context) {
 // startClientIdentityServiceWithTracker makes tracker the one the NAT path
 // reports to, and prunes it on each tick until ctx ends. A nil ticks uses a
 // ticker. The returned channel closes when the loop has stopped.
+//
+// It also deletes the client store that earlier builds kept, at the start and
+// on each tick: a hot swap from such a build can write the store again while
+// the old process drains.
 func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientIdentityTracker, ticks <-chan time.Time) chan struct{} {
+	dir := ""
+	if path := lifetimeMetricsPath(); path != "" {
+		dir = filepath.Dir(path)
+	}
+	failureLogged := false
+	removeOldStore := func() {
+		if dir == "" {
+			return
+		}
+		removed, err := removeClientIdentityStore(dir)
+		if removed {
+			tlog("[clients] removed client_identities.json: this build keeps no record of single clients on disk\n")
+		}
+		if err != nil && !failureLogged {
+			failureLogged = true
+			tlog("[clients] could not remove the client_identities.json store an earlier build kept: %v\n", err)
+		}
+	}
+	removeOldStore()
+
 	done := make(chan struct{})
 	clientIdentityService.Lock()
 	clientIdentityService.tracker = tracker
@@ -49,6 +77,7 @@ func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientI
 					now = time.Now()
 				}
 				tracker.Prune(now)
+				removeOldStore()
 			case <-ctx.Done():
 				connect.SetNATClientObserver(nil)
 				return
@@ -58,6 +87,8 @@ func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientI
 	return done
 }
 
+// currentClientIdentityTracker returns the tracker the NAT path reports to, or
+// nil before the service starts.
 func currentClientIdentityTracker() *clientIdentityTracker {
 	clientIdentityService.RLock()
 	defer clientIdentityService.RUnlock()
@@ -93,4 +124,34 @@ func resetUniqueClients() error {
 		return fmt.Errorf("unique client tracking unavailable")
 	}
 	return lifetimeStore.ResetClients(t.Reset)
+}
+
+// clientIdentityStoreNames are the files of the client store that earlier
+// builds kept in the state directory: a hashed id and a last packet time for
+// every client, a reset marker, a copy of a damaged store, and a lock file.
+var clientIdentityStoreNames = []string{
+	"client_identities.json",
+	"client_identities.json.generation",
+	"client_identities.json.corrupt",
+	"client_identities.json.lock",
+}
+
+// removeClientIdentityStore deletes the files of the old client store in dir,
+// with any temporary file a crash left behind. It reports whether it removed
+// anything, and the first error other than a missing file.
+func removeClientIdentityStore(dir string) (removed bool, err error) {
+	paths, _ := filepath.Glob(filepath.Join(dir, ".client-identities-*"))
+	for _, name := range clientIdentityStoreNames {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	for _, path := range paths {
+		switch removeErr := os.Remove(path); {
+		case removeErr == nil:
+			removed = true
+		case errors.Is(removeErr, fs.ErrNotExist):
+		case err == nil:
+			err = removeErr
+		}
+	}
+	return removed, err
 }
