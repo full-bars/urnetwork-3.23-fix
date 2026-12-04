@@ -533,3 +533,46 @@ func TestLifetimeCollectorPeerResetKeepsUntakenDeltas(t *testing.T) {
 		t.Fatalf("traffic = %d/%d, want 500/700", bill, moved)
 	}
 }
+
+func TestLifetimeCollectorRelayWindowAfterIdle(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	key := "10.9.9.9:1080"
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	old := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(lp)
+	t.Cleanup(func() { lifetimeStore = old })
+	ticks := make(chan time.Time)
+	times := make(chan time.Time)
+	nowFn := func() time.Time { return <-times }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	out := captureOutput(t, func() {
+		go runLifetimeCollectorWithDone(ctx, ticks, nowFn, done)
+		sample := func(sec int, clients int64, total uint64) {
+			ticks <- base
+			bw.Clients.Store(clients)
+			bw.TotalRx.Store(total)
+			for i := 0; i < 1; i++ {
+				times <- base.Add(time.Duration(sec) * time.Second)
+			}
+		}
+		sample(0, 0, 0)
+		sample(10, 1, 1000)
+		sample(20, 1, 2000)
+		sample(30, 0, 2000)
+		sample(3620, 0, 2000)
+		sample(3630, 1, 3000)
+		cancel()
+		times <- base.Add(3640 * time.Second)
+		<-done
+	})
+	if got := strings.Count(out, fmtRate(100)+" in"); got != 2 {
+		t.Fatalf("expected two 100-byte/s relay logs, got %d:\n%s", got, out)
+	}
+}
