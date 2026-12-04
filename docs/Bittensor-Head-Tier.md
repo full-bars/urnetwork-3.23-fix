@@ -108,7 +108,7 @@ All commands below are in this build's `provider` program. Run them on your own 
    provider fleet status --manifest=<path> --client_id=<hex> --substrate=<ws_url> --rpc=<rpc_url> [mainnet flags]
    ```
 
-6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. An expired binding returns the node to the pool.
+6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
 
 ## Leaving the head tier
 
@@ -119,7 +119,7 @@ provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<pa
   --rpc=<rpc_url> --relayer_key_file=<path> [--dry-run] [mainnet flags]
 ```
 
-Or let the binding run out at its `valid_to_epoch`. Either way the node goes back to the pool from the next epoch, and your network consent pays it again, unless the node has its own per-provider consent, which keeps paying to that consent instead. The burn is not refunded.
+Or let the binding run out at its `valid_to_epoch`. The node can return to the pool when it is eligible. A binding active at either epoch boundary can exclude it from that epoch’s pool payout. A per-provider consent takes precedence over the network consent. The burn is not refunded.
 
 ## What can go wrong
 
@@ -132,7 +132,7 @@ Or let the binding run out at its `valid_to_epoch`. Either way the node goes bac
 | `fleet status` says the commitment is untagged | It was published before the `urfleet1` format (2026-10-15) | Run `fleet publish` again. Old mirrored fleets keep binding only until about block 9,360,673. |
 | The manifest is refused | A client key or client id is used twice, or the file is not in canonical form | Give each member its own key, and copy the form `fleet manifest` prints. |
 | Your score is lower than your range count | Another fleet claims some of the same ranges, so they are split | Use ranges only you control. |
-| A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It earns in the pool until then. |
+| A node dropped out of the head | Its 12-epoch window lapsed | Bind it again. It can return to the pool when eligible. |
 
 ## Timing
 
