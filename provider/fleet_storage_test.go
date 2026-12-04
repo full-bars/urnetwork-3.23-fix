@@ -1842,10 +1842,12 @@ func TestFleetStorageKeepsItsAdviceOffStdout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedStdout, savedStderr, savedProcess := os.Stdout, os.Stderr, processStderr
+	// os.Stderr stays as it is: background loggers read it at any moment, so
+	// swapping it here is a data race.
+	savedStdout, savedProcess := os.Stdout, processStderr
 	var advice bytes.Buffer
-	os.Stdout, os.Stderr, processStderr = write, write, &advice
-	defer func() { os.Stdout, os.Stderr, processStderr = savedStdout, savedStderr, savedProcess }()
+	os.Stdout, processStderr = write, &advice
+	defer func() { os.Stdout, processStderr = savedStdout, savedProcess }()
 	commandErr := fleetCommand(opts)
 	if err := write.Close(); err != nil {
 		t.Fatal(err)
