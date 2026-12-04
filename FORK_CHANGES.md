@@ -4747,3 +4747,22 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 - Aurora preserves the worst surviving proxy state when a group has a minority of dead proxies.
 - Blocks partitions every proxy across its tiles, summarizes group health and activity, and exposes all represented proxies to popup hit testing. Popups refresh when a group changes and stale hit mappings clear when proxy data or provider selection resets.
+
+## 248. Proxy Subcommand Exit Codes, Fleet Runtime Refusals and the Troubleshooting Guide
+
+**Purpose**: Keep the supervisor exit contract to the provider runtime, name both runtimes when a mainnet fleet command refuses an authority document for the wrong one, and rebuild the operator documentation around symptoms.
+
+**Files Modified**: `provider/main.go`, `provider/fleet.go`, `provider/fleet_mainnet_runtime.go`, `provider/fleet_runtime_catalog.go`, `provider/fleet_mainnet_admission_test.go`, `provider/fleet_runtime_catalog_test.go`, `docs/Troubleshooting.md`, `docs/HotSwap.md`, `docs/urnet-tools-go.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md`, `docs/Bittensor-Operations.md`, `docs/Bittensor-Quick-Start.md`, `docs/Bittensor-Hotkey-Delegation.md`, `docs/Bittensor-Claim-Daemons.md`, `docs/Bittensor-Glossary.md`, `LOG_REFERENCE.md`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+
+**Files Added**: `provider/exit_codes_test.go`.
+
+**Changes**:
+- `provider proxy remove-source` exits 83, not 75, when it cannot take the proxy lock. 75 and 78 stay the supervisor contract (a planned restart or a rejected sign-in, and an expired or invalid token), and only the provider runtime produces them. A test fails if any other exit path uses 75 or 78.
+- A mainnet fleet command that refuses a runtime authority document for a runtime the document does not name reports the document's runtimes and the chain's runtime, then asks for the document for the chain's runtime with the path and SHA-256 flags. A document that matches the chain but that this build cannot consume asks for a newer build and says a different document will not help. A document whose bytes, digest or fields are wrong keeps its file error, and a testnet manifest keeps its own words.
+- `docs/Troubleshooting.md` is rebuilt around a symptom index, with per-command exit code tables. `LOG_REFERENCE.md` gains a Fatal exits section. The Bittensor pages are corrected against the live chain.
+
+**Impact**: An operator script can no longer read a proxy lock failure as a restart request. A mainnet fleet refusal says which runtime to fetch, or that a newer build is needed. Troubleshooting starts from the symptom.
+
+**How to Identify in New Upstream**: Search for the `83` in `proxyRemoveSource`, `fleetRuntimeDocumentMismatchError` and `fleetRuntimeBuildUnsupportedError`.
+
+**Status**: ✅ Shipped, pending next tagged release.
