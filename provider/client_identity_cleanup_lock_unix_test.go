@@ -21,6 +21,10 @@ func TestReviewCleanupDoesNotUnlinkLiveLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Flock(int(old.Fd()), unix.LOCK_UN)
+	store := filepath.Join(dir, "client_identities.json")
+	if err := os.WriteFile(store, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	tmp := filepath.Join(dir, ".client-identities-active")
 	if err := os.WriteFile(tmp, []byte("active"), 0600); err != nil {
 		t.Fatal(err)
@@ -28,8 +32,10 @@ func TestReviewCleanupDoesNotUnlinkLiveLock(t *testing.T) {
 	if _, err := removeClientIdentityStore(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(tmp); err != nil {
-		t.Fatalf("active temp removed: %v", err)
+	for _, name := range []string{store, tmp} {
+		if _, err := os.Stat(name); err != nil {
+			t.Fatalf("active file removed: %v", err)
+		}
 	}
 	newer, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -41,4 +47,18 @@ func TestReviewCleanupDoesNotUnlinkLiveLock(t *testing.T) {
 		t.Fatal("two legacy writers acquired distinct locks simultaneously")
 	}
 
+	if err := unix.Flock(int(old.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := removeClientIdentityStore(dir); err != nil || !removed {
+		t.Fatalf("retry: removed=%v err=%v", removed, err)
+	}
+	for _, name := range []string{store, tmp} {
+		if _, err := os.Stat(name); !os.IsNotExist(err) {
+			t.Fatalf("legacy file remains: %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("lock removed: %v", err)
+	}
 }
