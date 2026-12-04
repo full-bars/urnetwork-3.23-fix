@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 func TestLifetimeClientsSurviveRestart(t *testing.T) {
@@ -179,5 +181,21 @@ func TestReviewPeerResetDoesNotResurrectPendingClients(t *testing.T) {
 	got := loadLifetimeMetrics(p).UniqueClients
 	if got != 0 {
 		t.Fatalf("pre-reset pending clients resurrected: got %d, want 0", got)
+	}
+}
+
+func TestPeerResetDropsUnsampledClients(t *testing.T) {
+	tracker := useClientIdentityTracker(t)
+	path := filepath.Join(t.TempDir(), "lifetime.json")
+	a, b := loadLifetimeMetrics(path), loadLifetimeMetrics(path)
+	tracker.Observe(connect.Id{1}, time.Now())
+	if err := b.ResetClients(func() uint64 { return 0 }); err != nil {
+		t.Fatal(err)
+	}
+	a.syncTrafficEpoch()
+	a.CountClients(tracker.Found())
+	a.Flush()
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 0 {
+		t.Fatalf("unsampled pre-reset clients = %d, want 0", got)
 	}
 }

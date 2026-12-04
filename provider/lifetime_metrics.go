@@ -576,6 +576,14 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	} else if knownEpoch && clientEpoch == lm.clientsEpoch && lm.UniqueClients >= lm.clientsCommitted {
 		clients += lm.UniqueClients - lm.clientsCommitted
 	}
+	// The tracker may also hold sightings the collector has not sampled yet.
+	// They cannot be ordered against a peer reset either.
+	clientBaseline := lm.clientsSeen
+	if reset != lifetimeResetClients && (!knownEpoch || clientEpoch != lm.clientsEpoch) {
+		if found := foundClients(); found > clientBaseline {
+			clientBaseline = found
+		}
+	}
 	// Preserve the existing recorded start date when another process created
 	// the file, while keeping our pinned start for legacy files lacking one.
 	// A reset keeps the traffic start this process just wrote: that is the
@@ -618,6 +626,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 		lm.committed, lm.trafficEpoch = merged, diskEpoch
 		lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
 		lm.clientsEpoch = clientEpoch
+		lm.clientsSeen = clientBaseline
 		lm.lastDiskHash = diskHash
 		lm.hasDiskHash = true
 		// The skipped write leaves this process holding exactly the state the
@@ -665,6 +674,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	lm.committed, lm.trafficEpoch = merged, diskEpoch
 	lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
 	lm.clientsEpoch = clientEpoch
+	lm.clientsSeen = clientBaseline
 	lm.lastDiskHash = writeHash
 	lm.hasDiskHash = true
 	lm.lastSavedAt = savedAt
@@ -767,6 +777,11 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			// A clean process has no clients of its own left to add, so it
 			// takes the saved count: a peer's clients, or its reset.
+			if disk.ClientsEpoch == nil || *disk.ClientsEpoch != lm.clientsEpoch {
+				if found := foundClients(); found > lm.clientsSeen {
+					lm.clientsSeen = found
+				}
+			}
 			if disk.ClientsEpoch != nil && *disk.ClientsEpoch >= lm.clientsEpoch {
 				lm.UniqueClients, lm.ClientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
 				lm.clientsCommitted = lm.UniqueClients
