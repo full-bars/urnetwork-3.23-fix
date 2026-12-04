@@ -7321,7 +7321,10 @@ func proxyRemoveSource(opts docopt.Opts) {
 
 	release, err := acquireProxyLock()
 	if err != nil {
-		shmLogFatal(75, "could not acquire proxy lock: %v", err)
+		// 83, not 75: 75 is the supervisor's planned-restart and rejected
+		// sign-in code, which systemd, OpenRC, the container start scripts
+		// and provide --all-operators read.
+		shmLogFatal(83, "could not acquire proxy lock: %v", err)
 	}
 	defer release()
 
