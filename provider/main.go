@@ -5375,12 +5375,27 @@ func resolvePublicIP() string {
 // (providerDescription) and serializing behind a blocking HTTP call to ip.me
 // stalls every proxy identity operation on the provider for up to 5s.
 var (
-	cachedIP                     string
-	cachedIPTime                 time.Time
-	cachedIPMu                   sync.Mutex
-	cachedIPRefresh              bool // true while a background fetchPublicIP() is in flight
-	ipCacheTTL                   = 60 * time.Second
-	cachePublishObservedPublicIP = publishObservedPublicIP
+	// cachedIP is the public IPv4 address. It feeds the dashboard label and
+	// the provider-local guard.
+	cachedIP string
+	// cachedIPv6 is the public IPv6 address. It feeds the provider-local
+	// guard only, never the dashboard label.
+	cachedIPv6   string
+	cachedIPTime time.Time
+	cachedIPMu   sync.Mutex
+	// cachedIPRefresh is true while a background refresh is in flight.
+	cachedIPRefresh bool
+	ipCacheTTL      = 60 * time.Second
+
+	fetchPublicIPFunc   = fetchPublicIP
+	fetchPublicIPv6Func = fetchPublicIPv6
+
+	// publishProviderObservedAddrs is connect.SetProviderObservedAddresses.
+	// The setter replaces the whole set, so every caller passes every family
+	// it knows. Tests replace it to record the set.
+	publishProviderObservedAddrs = func(addrs []netip.Addr) {
+		connect.SetProviderObservedAddresses(addrs)
+	}
 )
 
 func getCachedPublicIP() string {
@@ -5394,21 +5409,23 @@ func getCachedPublicIP() string {
 	// makes every concurrent/later caller in the same refresh window skip
 	// spawning its own goroutine, so a burst of callers (e.g. every proxy
 	// on this provider hitting a cold or just-expired cache at once) issues
-	// exactly one outbound request to ip.me, not one per caller.
+	// exactly one outbound request per family, not one per caller.
 	shouldFetch := !fresh && !cachedIPRefresh
-	// Capture the fetch func here, under the lock, rather than reading the
-	// fetchPublicIPFunc package var from inside the goroutine below. Tests
-	// swap that var (also under cachedIPMu — see ip_autodetect_test.go) to
-	// avoid hitting the network; reading it unsynchronized from a goroutine
-	// that can easily outlive its triggering test is a real data race, not
-	// just a theoretical one — an earlier test's in-flight background fetch
-	// and a later test's swap have raced under -race in CI.
-	var fetch func() string
-	var publish func(string)
+	// Capture the funcs here, under the lock, rather than reading the
+	// package vars from inside the goroutine below. Tests swap them (also
+	// under cachedIPMu — see ip_autodetect_test.go) to avoid hitting the
+	// network; reading an unsynchronized var from a goroutine that can
+	// easily outlive its triggering test is a real data race, not just a
+	// theoretical one — an earlier test's in-flight background fetch and a
+	// later test's swap have raced under -race in CI.
+	var fetch4 func() string
+	var fetch6 func() string
+	var publish func([]netip.Addr)
 	if shouldFetch {
 		cachedIPRefresh = true
-		fetch = fetchPublicIPFunc
-		publish = cachePublishObservedPublicIP
+		fetch4 = fetchPublicIPFunc
+		fetch6 = fetchPublicIPv6Func
+		publish = publishProviderObservedAddrs
 	}
 	cachedIPMu.Unlock()
 
@@ -5418,18 +5435,48 @@ func getCachedPublicIP() string {
 
 	if shouldFetch {
 		go func() {
-			newIP := fetch()
+			ip4 := fetch4()
+			ip6 := fetch6()
 			cachedIPMu.Lock()
-			if newIP != "" {
-				cachedIP = newIP
-				cachedIPTime = time.Now()
-				publish(newIP)
+			if ip4 != "" {
+				cachedIP = ip4
 			}
+			if ip6 != "" {
+				cachedIPv6 = ip6
+			}
+			// The attempt time moves even when a lookup fails, so a host
+			// without an IPv6 route tries once per TTL, not once per
+			// caller. A family that was known earlier stays known until
+			// its own lookup returns a new value.
+			cachedIPTime = time.Now()
 			cachedIPRefresh = false
+			// One call carries both families: the setter replaces the whole
+			// set, so publishing them apart would drop the other one.
+			publish(observedPublicAddrs(cachedIP, cachedIPv6))
 			cachedIPMu.Unlock()
+			logObservedIPv6(ip6)
 		}()
 	}
 	return ip
+}
+
+// observedPublicAddrs returns the guard addresses for the public values this
+// host knows, skipping empty and unparseable ones. Every published set is
+// built this way so both families always travel together.
+func observedPublicAddrs(values ...string) []netip.Addr {
+	addrs := make([]netip.Addr, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(value)
+		if err != nil {
+			continue
+		}
+		addrs = append(addrs, addr)
+	}
+	return addrs
 }
 
 // publishObservedPublicIP tells the provider-local guard which public address
@@ -5438,20 +5485,88 @@ func getCachedPublicIP() string {
 // A gateway address never appears on an interface, so this is the only way the
 // guard learns it.
 func publishObservedPublicIP(value string) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return
-	}
-	addr, err := netip.ParseAddr(value)
-	if err != nil {
-		return
-	}
-	connect.SetProviderObservedAddresses([]netip.Addr{addr})
+	publishProviderObservedAddrs(observedPublicAddrs(value))
 }
 
-// fetchPublicIPFunc is fetchPublicIP by default; tests override it to avoid
-// depending on real network access.
-var fetchPublicIPFunc = fetchPublicIP
+var (
+	lastObservedIPv6Mu sync.Mutex
+	lastObservedIPv6   string
+)
+
+// logObservedIPv6 reports the public IPv6 address the guard learned, once per
+// value. It is a line of its own: the dashboard label stays IPv4. A host with
+// no IPv6 passes "" and logs nothing however often the refresh runs. Reports
+// whether it logged, so a test can hold the suppression to account.
+func logObservedIPv6(ipv6 string) bool {
+	if ipv6 == "" {
+		return false
+	}
+	lastObservedIPv6Mu.Lock()
+	defer lastObservedIPv6Mu.Unlock()
+	if ipv6 == lastObservedIPv6 {
+		return false
+	}
+	tlog("🛡️ [guard] observed public IPv6 %s\n", ipv6)
+	lastObservedIPv6 = ipv6
+	return true
+}
+
+// fetchPublicIPv6 retrieves the public IPv6 address from ip.me over IPv6 only.
+// A host without an IPv6 route gets "" rather than an IPv4 answer, which is
+// not an IPv6 egress. Uses the same 5 second timeout as fetchPublicIP.
+func fetchPublicIPv6() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 5 * time.Second, Transport: newPublicIPv6Transport(publicIPv6DialContext)}
+	return fetchPublicIPv6WithClient(ctx, client)
+}
+
+// fetchPublicIPv6WithClient performs the lookup. Split out so a test can stub
+// the response instead of reaching the network.
+func fetchPublicIPv6WithClient(ctx context.Context, client *http.Client) string {
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://ip.me", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return ""
+	}
+	return parsePublicIPv6(body)
+}
+
+// parsePublicIPv6 returns the trimmed address when the body holds an IPv6
+// address, else "". An IPv4 body means the service answered over IPv4.
+func parsePublicIPv6(body []byte) string {
+	ip := strings.TrimSpace(string(body))
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.To4() != nil {
+		return ""
+	}
+	return parsed.String()
+}
+
+// newPublicIPv6Transport returns a transport that dials IPv6 only. It uses no
+// proxy on purpose: a proxy would answer with its own address, not this host's
+// egress.
+func newPublicIPv6Transport(dialContext func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialContext(ctx, "tcp6", addr)
+		},
+	}
+}
+
+func publicIPv6DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, addr)
+}
 
 // fetchPublicIP retrieves the public IPv4 address from ip.me.
 // Uses a 5-second timeout context to avoid hanging at startup.
