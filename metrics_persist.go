@@ -181,6 +181,8 @@ var (
 	// increments instead of maxing one side away, and a repeated flush cannot
 	// count the same bytes twice.
 	metricsProxyApplied = map[string]metricsProxyCounters{}
+	// Retired increments not yet saved by this process.
+	metricsProxyPending = map[string]metricsProxyCounters{}
 	// metricsCountersApplied and metricsExtrasApplied are the same baseline
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
@@ -219,6 +221,7 @@ func ResetMetricsPersistForTesting() {
 	metricsRestored = false
 	metricsProxyBase = map[string]metricsProxyCounters{}
 	metricsProxyApplied = map[string]metricsProxyCounters{}
+	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
@@ -447,6 +450,7 @@ func flushMetricsCounters() error {
 	metricsPersistMu.Lock()
 	base := cloneProxyCounters(metricsProxyBase)
 	appliedProxies := cloneProxyCounters(metricsProxyApplied)
+	pendingProxies := cloneProxyCounters(metricsProxyPending)
 	appliedCounters := metricsCountersApplied
 	appliedExtras := cloneExtraSources(metricsExtrasApplied)
 	metricsPersistMu.Unlock()
@@ -496,6 +500,11 @@ func flushMetricsCounters() error {
 			continue
 		}
 		merged[key] = mergeProxyCounters2(merged[key], counters)
+	}
+	for key, pending := range pendingProxies {
+		value := addProxyCounters(merged[key], pending)
+		value.LastSeen = max(merged[key].LastSeen, base[key].LastSeen)
+		merged[key] = value
 	}
 	proxies := pruneProxyCounters(merged, live, now)
 
@@ -556,6 +565,9 @@ func flushMetricsCounters() error {
 	metricsPersistMu.Lock()
 	metricsProxyBase = proxies
 	metricsProxyApplied = nextApplied
+	for key, saved := range pendingProxies {
+		metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
+	}
 	metricsCountersApplied = maxCounterTotals(appliedCounters, totals)
 	metricsExtrasApplied = mergeExtraSources(appliedExtras, extras)
 	metricsPersistMu.Unlock()
@@ -979,9 +991,11 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	if metricsProxyApplied == nil {
 		metricsProxyApplied = map[string]metricsProxyCounters{}
 	}
-	retired := mergeProxyCounters2(metricsProxyBase[oldKey], live)
+	retired := metricsProxyBase[oldKey]
 	retired.LastSeen = time.Now().Unix()
 	metricsProxyBase[oldKey] = retired
+	metricsProxyPending[oldKey] = addProxyCounters(metricsProxyPending[oldKey], subProxyCounters(live, metricsProxyApplied[oldKey]))
+	metricsProxyApplied[oldKey] = live
 	metricsProxyApplied[newKey] = live
 	metricsPersistMu.Unlock()
 }
@@ -1006,12 +1020,10 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 		metricsProxyBase = map[string]metricsProxyCounters{}
 	}
 	base := metricsProxyBase[key]
-	base.TotalRx = max(base.TotalRx, live.TotalRx)
-	base.TotalTx = max(base.TotalTx, live.TotalTx)
-	base.BillableRx = max(base.BillableRx, live.BillableRx)
-	base.BillableTx = max(base.BillableTx, live.BillableTx)
 	base.LastSeen = time.Now().Unix()
 	metricsProxyBase[key] = base
+	metricsProxyPending[key] = addProxyCounters(metricsProxyPending[key], subProxyCounters(live, metricsProxyApplied[key]))
+	metricsProxyApplied[key] = live
 	metricsPersistMu.Unlock()
 }
 
