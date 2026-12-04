@@ -134,3 +134,16 @@ func BenchmarkClientIdentityActive100k(b *testing.B) {
 		tr.Active(now)
 	}
 }
+
+func TestClientIdentityLatestPacketPreventsRediscovery(t *testing.T) {
+	tr := &clientIdentityTracker{}
+	now := time.Unix(1000000, 0)
+	id := connect.Id{1}
+	tr.Observe(id, now)
+	tr.Observe(id, now.Add(900*time.Millisecond))
+	tr.Prune(now.Add(24*time.Hour + 100*time.Millisecond))
+	tr.Observe(id, now.Add(24*time.Hour+100*time.Millisecond))
+	if got := tr.Found(); got != 1 {
+		t.Fatalf("found=%d, want 1", got)
+	}
+}

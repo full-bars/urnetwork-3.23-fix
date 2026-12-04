@@ -28,10 +28,6 @@ const (
 
 	// clientIdentityRetention is the longest window reported.
 	clientIdentityRetention = 24 * time.Hour
-
-	// clientIdentityObservationInterval is how far a saved time may trail a
-	// client's last packet: Observe runs on the packet path.
-	clientIdentityObservationInterval = time.Second
 )
 
 // clientIdentityShard holds the clients whose ID ends in one byte value.
@@ -47,7 +43,7 @@ func (self *clientIdentityTracker) Observe(clientId connect.Id, at time.Time) {
 	shard.stateLock.Lock()
 	defer shard.stateLock.Unlock()
 	last, known := shard.clientIdLastPacketTimes[clientId]
-	if known && at.Sub(last) < clientIdentityObservationInterval {
+	if known && !at.After(last) {
 		return
 	}
 	if !known || at.Sub(last) >= clientIdentityRetention {
