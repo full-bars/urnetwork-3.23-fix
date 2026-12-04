@@ -4,6 +4,7 @@ package main
 
 import (
 	"golang.org/x/sys/unix"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -67,13 +68,13 @@ func TestConcurrentTrimAndReopenWarnings(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, err := trimRAMLogByRename(path, 10, 3)
-			reportTrimFailure(&warned, &when, path, err)
+			reportTrimFailure(io.Discard, &warned, &when, path, err)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
 			c := checkLogPaths(path, &f, &mu, "", nil, nil, false, func(string) {})
-			reportTrimFailure(&warned, &when, path, c.mainErr)
+			reportTrimFailure(io.Discard, &warned, &when, path, c.mainErr)
 		}()
 	}
 	close(start)

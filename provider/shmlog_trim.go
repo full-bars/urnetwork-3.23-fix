@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -93,11 +94,15 @@ func trimRAMLog(f *os.File, maxSize int64, ratio int64) error {
 	return nil
 }
 
-// reportTrimFailure writes a warning to the process's stderr, which is the
-// RAM log itself once the redirect is in place. Unlike the original sync.Once
-// approach, it re-emits after a 5-minute cooldown so a long-running daemon
-// does not permanently silence the warning.
-func reportTrimFailure(warned *bool, warnTime *time.Time, path string, err error) {
+// reportTrimFailure writes a warning to warnOut, which in production is the
+// process's stderr, the RAM log itself once the redirect is in place. Unlike
+// the original sync.Once approach, it re-emits after a 5-minute cooldown so a
+// long-running daemon does not permanently silence the warning.
+//
+// The writer is passed in rather than read from os.Stderr inside, so a test
+// can capture the warning without swapping the process global that glog reads
+// from its own goroutines.
+func reportTrimFailure(warnOut io.Writer, warned *bool, warnTime *time.Time, path string, err error) {
 	now := time.Now()
 	trimWarnMu.Lock()
 	if *warned && now.Sub(*warnTime) < 5*time.Minute {
@@ -107,7 +112,7 @@ func reportTrimFailure(warned *bool, warnTime *time.Time, path string, err error
 	*warned = true
 	*warnTime = now
 	trimWarnMu.Unlock()
-	fmt.Fprintf(os.Stderr, "[ramlogs] warning: cannot trim %s, leaving it oversized rather than losing history: %v\n", path, err)
+	fmt.Fprintf(warnOut, "[ramlogs] warning: cannot trim %s, leaving it oversized rather than losing history: %v\n", path, err)
 }
 
 // trimRAMLogByRename trims the log at path without anyone holding the writer's

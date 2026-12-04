@@ -370,12 +370,12 @@ func initSHMLogger() {
 						}
 						if err != nil {
 							fImpMu.Unlock()
-							reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, err)
+							reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, err)
 							continue
 						}
 					} else if err := rotateImportantLog(&fImp, impPath, impMax); err != nil {
 						fImpMu.Unlock()
-						reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, err)
+						reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, err)
 						continue
 					}
 					fImpMu.Unlock()
@@ -401,7 +401,7 @@ func initSHMLogger() {
 				if !pendingSwap {
 					trimmed, err := trimRAMLogByRename(shmLogPath, shmLogMaxSize, shmLogTrimRatio)
 					if err != nil {
-						reportTrimFailure(&mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
+						reportTrimFailure(os.Stderr, &mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
 						continue
 					}
 					if !trimmed {
@@ -410,7 +410,7 @@ func initSHMLogger() {
 					pendingSwap = true
 				}
 				if err := swapTrimmedLog(shmLogPath, &logFile, &fMu, func() (*os.File, error) { return openSafeLog(shmLogPath, 0644) }); err != nil {
-					reportTrimFailure(&mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
+					reportTrimFailure(os.Stderr, &mainTrimWarned, &mainTrimWarnTime, shmLogPath, err)
 					continue
 				}
 				pendingSwap = false
@@ -434,10 +434,10 @@ func initSHMLogger() {
 					}
 				})
 				if changes.mainErr != nil {
-					reportTrimFailure(&mainTrimWarned, &mainTrimWarnTime, shmLogPath, changes.mainErr)
+					reportTrimFailure(os.Stderr, &mainTrimWarned, &mainTrimWarnTime, shmLogPath, changes.mainErr)
 				}
 				if changes.importantErr != nil {
-					reportTrimFailure(&impTrimWarned, &impTrimWarnTime, impPath, changes.importantErr)
+					reportTrimFailure(os.Stderr, &impTrimWarned, &impTrimWarnTime, impPath, changes.importantErr)
 				}
 				// An fsync on an append-only descriptor is safe beside a
 				// concurrent write, so the sync reads the current descriptor

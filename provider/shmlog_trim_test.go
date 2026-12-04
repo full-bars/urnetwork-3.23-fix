@@ -222,14 +222,11 @@ func TestReportTrimFailureWarnsOnce(t *testing.T) {
 	}
 	defer r.Close()
 
-	realStderr := os.Stderr
-	os.Stderr = w
 	var warned bool
 	var warnTime time.Time
 	for i := 0; i < 5; i++ {
-		reportTrimFailure(&warned, &warnTime, "/dev/shm/test.log", fmt.Errorf("bad file descriptor"))
+		reportTrimFailure(w, &warned, &warnTime, "/dev/shm/test.log", fmt.Errorf("bad file descriptor"))
 	}
-	os.Stderr = realStderr
 	w.Close()
 
 	out, err := io.ReadAll(r)
