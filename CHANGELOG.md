@@ -6,6 +6,8 @@
 
 - **A proxy command no longer exits 75.** `provider proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, OpenRC, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 75 or 78.
 
+- **Summary lines once a minute.** The collector samples every 10 seconds for accurate totals, and the `[lifetime]` and `[relay]` lines inherited that rate. They print at most once a minute, and the relay rate covers the whole minute.
+
 - **Client record privacy.** Client IDs stay in memory; only an aggregate count is saved. Legacy per-client stores are removed with retries. Brien Colwell found and fixed the on-disk records.
 
 - **Direct peer connections torn down right after setup.** A late "waiting for an offer" message from the same peer could cancel a connection that had just been agreed. The connection now ignores it and still restarts for a peer that really restarted.
@@ -26,6 +28,7 @@
 
 ### Security
 
+- **Handshake lifetime and certificate checks.** The optimistic receive path no longer delivers a server flight from a session or an epoch that has closed, or from an epoch that failed its identity check. A contract that commits to a TLS identity refuses a peer chain that is empty or holds an empty certificate before it reads the chain.
 - **The provider-local rule is narrower.** A public IPv4 interface address is local as itself, whatever mask the interface reports, and a public IPv6 interface address with its `/64` only, whatever prefix the interface reports; the observed width defaults to `/64`. Before the first interface-address read the rule allows public destinations instead of dropping them, logging one warning and one recovery line, and a refusal no longer reports the consumer for abuse. The same-network bypass and the service anycast list are unchanged. This is deliberately narrower than upstream.
 
 - **The provider-local guard learns the public IPv6 address.** The public address lookup kept an IPv4 answer only, so a host that reached the lookup service over IPv6 reported no address and the guard never covered its IPv6 egress. A second lookup over IPv6 reports that address to the guard only, and the dashboard label keeps its IPv4 form. Both addresses are reported together, so a failed lookup for one family does not drop the other. The IPv6 lookup also runs when `URNETWORK_PUBLIC_IP` is set, as it is in Docker.

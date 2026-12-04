@@ -4766,3 +4766,17 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for the `83` in `proxyRemoveSource`, `fleetRuntimeDocumentMismatchError` and `fleetRuntimeBuildUnsupportedError`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## Handshake lifetime and certificate checks
+
+**Purpose**: Stop the optimistic handshake path from using a session or an epoch that has closed or failed its identity check, and refuse a peer certificate chain that is empty or starts with an empty certificate instead of reading it.
+
+**Files Modified**: `transfer_encrypt.go`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+
+**Changes**:
+- `optimisticallyDeliverHandshakeForEpoch` returns nil when the session context or the epoch context is closed, or when the epoch has failed its identity check.
+- `verifyPeerCertificateAgainstContract` refuses an empty chain, or a chain whose first certificate is nil, before it reads the chain.
+
+**How to Identify in New Upstream**: Search for `e.identityFailed` in `optimisticallyDeliverHandshakeForEpoch` and `peer[0] == nil` in `verifyPeerCertificateAgainstContract`.
+
+**Status**: ✅ Shipped, pending next tagged release.
