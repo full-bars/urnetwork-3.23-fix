@@ -438,7 +438,7 @@ The Now panel shows billed and moved bytes for the current provider process and,
 
 Only totals are saved, in `~/.urnetwork/lifetime_metrics.json`: bytes, a client count and the dates they began. Client IDs stay in memory, are dropped 24 hours after their last packet and are never written to disk. So `1h / 24h` start empty after a restart, and `uniq all` counts a client again when its traffic spans a restart, an update or a hot swap, or when it comes back after 24 hours without traffic.
 
-Press `m` to open the menu. The reset rows independently clear saved traffic totals and the unique-client count. Select a reset row, press `Enter`, then confirm with uppercase `R`. Resetting unique clients also clears the hourly and daily counts. During a hot swap, clients that the other provider process found shortly before the reset, and had not saved yet, are counted in the new total. A traffic reset reaches the other process within about a second, and what that process moves before then is not counted. The current process totals continue until the provider restarts.
+Press `m` to open the menu. The reset rows independently clear saved traffic totals and the unique-client count. Select a reset row, press `Enter`, then confirm with uppercase `R`. Resetting unique clients also clears the hourly and daily counts. During a hot swap, pending client observations from another process are dropped when it detects a reset, including observations that cannot be ordered against the reset. A traffic reset reaches the other process within about a second, and what that process moves before then is not counted. The current process totals continue until the provider restarts.
 
 ## Lingering for systemd user units
 
