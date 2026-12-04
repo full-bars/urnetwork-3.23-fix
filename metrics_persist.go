@@ -175,18 +175,10 @@ var (
 	// the seed for a freshly registered ProxyBandwidth and the value kept for
 	// an identity that is no longer live.
 	metricsProxyBase = map[string]metricsProxyCounters{}
-	// metricsProxyApplied is how much of the stored totals each identity's
-	// live record already holds, keyed by identity. A flush adds only the
-	// difference above it, so two writers of one store keep their own
-	// increments instead of maxing one side away, and a repeated flush cannot
-	// count the same bytes twice.
-	metricsProxyApplied = map[string]metricsProxyCounters{}
-	// Retired increments not yet saved by this process.
+	// Local increments queued for the next successful write.
 	metricsProxyPending    = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
-	// Stored bytes already present in each live identity, independent of slot offsets.
-	metricsProxyKnown            = map[string]metricsProxyCounters{}
-	metricsProxyInheritedPending = map[string]metricsProxyCounters{}
+	metricsProxyInFlight   *proxyFlushSample
 	// metricsCountersApplied and metricsExtrasApplied are the same baseline
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
@@ -224,11 +216,9 @@ func ResetMetricsPersistForTesting() {
 	metricsPersistPath = ""
 	metricsRestored = false
 	metricsProxyBase = map[string]metricsProxyCounters{}
-	metricsProxyApplied = map[string]metricsProxyCounters{}
 	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
-	metricsProxyKnown = map[string]metricsProxyCounters{}
-	metricsProxyInheritedPending = map[string]metricsProxyCounters{}
+	metricsProxyInFlight = nil
 	metricsCountersApplied = metricsCounterTotals{}
 	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
@@ -452,11 +442,30 @@ func flushMetricsCounters() error {
 	// The registry and its baselines must describe the same publication.
 	now := time.Now()
 	proxyHealthMu.Lock()
-	totals, live := metricsCountersSnapshotLocked()
+	records := proxyBandwidthRecordsByKeyLocked()
+	totals, live := snapshotMetricsCounters(records)
 	metricsPersistMu.Lock()
+	for key, bw := range records {
+		queueProxyCounters(key, bw, live[key])
+	}
 	base := cloneProxyCounters(metricsProxyBase)
-	appliedProxies := cloneProxyCounters(metricsProxyApplied)
-	pendingProxies := cloneProxyCounters(metricsProxyPending)
+	sample := &proxyFlushSample{
+		pending: cloneProxyCounters(metricsProxyPending),
+		carried: make(map[*ProxyBandwidth]map[string]metricsProxyCounters),
+	}
+	for _, health := range proxyHealthByIndex {
+		if bw := health.bw; bw != nil {
+			for key, credit := range bw.persisted {
+				sample.record(bw, key, credit.pending)
+			}
+		}
+	}
+	metricsProxyInFlight = sample
+	defer func() {
+		metricsPersistMu.Lock()
+		metricsProxyInFlight = nil
+		metricsPersistMu.Unlock()
+	}()
 	generation := make(map[string]uint64, len(metricsProxyGeneration))
 	for key, value := range metricsProxyGeneration {
 		generation[key] = value
@@ -487,7 +496,7 @@ func flushMetricsCounters() error {
 			merged[key] = counters
 		}
 	}
-	for key, counters := range live {
+	for key := range live {
 		var prev metricsProxyCounters
 		if stored, ok := merged[key]; ok {
 			// Keep the durable total even if the file briefly sat below this
@@ -501,7 +510,6 @@ func flushMetricsCounters() error {
 			// not be written under the new key.
 			prev = base[key]
 		}
-		prev = addProxyCounters(prev, subProxyCounters(counters, appliedProxies[key]))
 		prev.LastSeen = max(prev.LastSeen, now.Unix())
 		merged[key] = prev
 	}
@@ -514,7 +522,7 @@ func flushMetricsCounters() error {
 		}
 		merged[key] = mergeProxyCounters2(merged[key], counters)
 	}
-	for key, pending := range pendingProxies {
+	for key, pending := range sample.pending {
 		value := addProxyCounters(merged[key], pending)
 		value.LastSeen = max(merged[key].LastSeen, base[key].LastSeen)
 		merged[key] = value
@@ -562,8 +570,7 @@ func flushMetricsCounters() error {
 			return fmt.Errorf("marshal: %w", err)
 		}
 		if err := metricsPersistWrite(path, append(blob, '\n'), 0o600); err != nil {
-			// Leave the baselines where they were: the next attempt must add
-			// these increments again rather than treat them as saved.
+			// The sample remains pending for the next attempt.
 			return err
 		}
 	}
@@ -572,21 +579,23 @@ func flushMetricsCounters() error {
 	// store beyond these baselines still needs to reach a live counter at
 	// catch-up.
 	metricsPersistMu.Lock()
-	for key, saved := range pendingProxies {
-		metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
-		creditInheritedProxyPending(key, saved)
-	}
-	for key, counters := range live {
-		if metricsProxyGeneration[key] != generation[key] {
-			// A retirement recorded this sample again while the write ran.
-			saved := subProxyCounters(counters, appliedProxies[key])
-			metricsProxyPending[key] = subProxyCounters(metricsProxyPending[key], saved)
-			creditInheritedProxyPending(key, saved)
-			continue
+	for key, saved := range sample.pending {
+		remaining := subProxyCounters(metricsProxyPending[key], saved)
+		if remaining == (metricsProxyCounters{}) {
+			delete(metricsProxyPending, key)
+		} else {
+			metricsProxyPending[key] = remaining
 		}
-		metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], subProxyCounters(counters, appliedProxies[key]))
-		metricsProxyApplied[key] = counters
 	}
+	for bw, identities := range sample.carried {
+		for key, saved := range identities {
+			credit := bw.persisted[key]
+			credit.pending = subProxyCounters(credit.pending, saved)
+			credit.known = addProxyCounters(credit.known, saved)
+			bw.persisted[key] = credit
+		}
+	}
+	metricsProxyInFlight = nil
 	if proxies == nil {
 		proxies = make(map[string]metricsProxyCounters)
 	}
@@ -637,16 +646,14 @@ func withoutLastSeen(in map[string]metricsProxyCounters) map[string]metricsProxy
 func metricsCountersSnapshot() (metricsCounterTotals, map[string]metricsProxyCounters) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
-	return metricsCountersSnapshotLocked()
+	return snapshotMetricsCounters(proxyBandwidthRecordsByKeyLocked())
 }
 
-func metricsCountersSnapshotLocked() (metricsCounterTotals, map[string]metricsProxyCounters) {
+func snapshotMetricsCounters(records map[string]*ProxyBandwidth) (metricsCounterTotals, map[string]metricsProxyCounters) {
 	totals := snapshotCounterTotals()
-	proxies := map[string]metricsProxyCounters{}
-	for key, bw := range proxyBandwidthSnapshotByKeyLocked() {
-		if bw == nil {
-			continue
-		}
+	proxies := make(map[string]metricsProxyCounters, len(records))
+	for key, bw := range records {
+		bw.trafficMu.Lock()
 		proxies[key] = metricsProxyCounters{
 			TotalRx:    bw.TotalRx.Load(),
 			TotalTx:    bw.TotalTx.Load(),
@@ -654,6 +661,7 @@ func metricsCountersSnapshotLocked() (metricsCounterTotals, map[string]metricsPr
 			BillableTx: bw.BillableTx.Load(),
 			LastSeen:   time.Now().Unix(),
 		}
+		bw.trafficMu.Unlock()
 	}
 	return totals, proxies
 }
@@ -949,25 +957,18 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	// still happens once RegisterProxy supplies the identity.
 	bw.seeded = true
 	metricsPersistMu.Lock()
-	base, ok := metricsProxyBase[key]
-	known := base
-	if pending, exists := metricsProxyPending[key]; exists {
-		base = addProxyCounters(base, pending)
-		ok = true
+	known, ok := metricsProxyBase[key]
+	pending := metricsProxyPending[key]
+	base := addProxyCounters(known, pending)
+	bw.persisted = map[string]proxyCounterCredit{key: {known: known, pending: pending}}
+	if sample := metricsProxyInFlight; sample != nil {
+		sample.record(bw, key, sample.pending[key])
 	}
-	// The record starts at the stored totals, so they are counted already.
-	// Assigning (not merging) also clears the baseline of a predecessor whose
-	// entry the retention prune removed, so the new record's bytes count from
-	// zero instead of hiding under a stale total.
-	if metricsProxyApplied == nil {
-		metricsProxyApplied = map[string]metricsProxyCounters{}
-	}
-	metricsProxyApplied[key] = base
-	metricsProxyKnown[key] = known
-	metricsProxyInheritedPending[key] = metricsProxyPending[key]
+	// A replacement uses its own seed as its live baseline.
+	bw.persistedBaseline = base
 	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
-	if !ok {
+	if !ok && pending == (metricsProxyCounters{}) {
 		return
 	}
 	bw.TotalRx.Add(base.TotalRx)
@@ -995,9 +996,8 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 		return
 	}
 	metricsPersistMu.Lock()
-	applied := metricsProxyApplied[key]
-	known := metricsProxyKnown[key]
-	delta := subProxyCounters(want, known)
+	credit := h.bw.persisted[key]
+	delta := subProxyCounters(want, credit.known)
 	if delta != (metricsProxyCounters{}) {
 		h.bw.TotalRx.Add(delta.TotalRx)
 		h.bw.TotalTx.Add(delta.TotalTx)
@@ -1008,8 +1008,9 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 		h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, delta.BillableRx)
 		h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, delta.BillableTx)
 	}
-	metricsProxyApplied[key] = addProxyCounters(applied, delta)
-	metricsProxyKnown[key] = mergeProxyCounters2(known, want)
+	h.bw.persistedBaseline = addProxyCounters(h.bw.persistedBaseline, delta)
+	credit.known = mergeProxyCounters2(credit.known, want)
+	h.bw.persisted[key] = credit
 	metricsPersistMu.Unlock()
 }
 
@@ -1032,15 +1033,10 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	if metricsProxyBase == nil {
 		metricsProxyBase = map[string]metricsProxyCounters{}
 	}
-	if metricsProxyApplied == nil {
-		metricsProxyApplied = map[string]metricsProxyCounters{}
-	}
 	retired := metricsProxyBase[oldKey]
 	retired.LastSeen = time.Now().Unix()
 	metricsProxyBase[oldKey] = retired
-	metricsProxyPending[oldKey] = addProxyCounters(metricsProxyPending[oldKey], subProxyCounters(live, metricsProxyApplied[oldKey]))
-	metricsProxyApplied[oldKey] = live
-	metricsProxyApplied[newKey] = live
+	queueProxyCounters(oldKey, bw, live)
 	metricsProxyGeneration[oldKey]++
 	metricsProxyGeneration[newKey]++
 	metricsPersistMu.Unlock()
@@ -1068,8 +1064,7 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	base := metricsProxyBase[key]
 	base.LastSeen = time.Now().Unix()
 	metricsProxyBase[key] = base
-	metricsProxyPending[key] = addProxyCounters(metricsProxyPending[key], subProxyCounters(live, metricsProxyApplied[key]))
-	metricsProxyApplied[key] = live
+	queueProxyCounters(key, bw, live)
 	metricsProxyGeneration[key]++
 	metricsPersistMu.Unlock()
 }
@@ -1208,13 +1203,43 @@ func cloneProxyCounters(in map[string]metricsProxyCounters) map[string]metricsPr
 	return out
 }
 
-// creditInheritedProxyPending advances only the saved counts the current record inherited. Caller holds metricsPersistMu.
-func creditInheritedProxyPending(key string, saved metricsProxyCounters) {
-	inherited := metricsProxyInheritedPending[key]
-	remaining := subProxyCounters(inherited, saved)
-	credit := subProxyCounters(inherited, remaining)
-	metricsProxyInheritedPending[key] = remaining
-	metricsProxyKnown[key] = addProxyCounters(metricsProxyKnown[key], credit)
+// proxyCounterCredit records which contributions for one identity a bandwidth
+// record already carries. The live baseline separately includes traffic the
+// same record carried for other identities.
+type proxyCounterCredit struct {
+	known   metricsProxyCounters
+	pending metricsProxyCounters
+}
+
+// A flush saves one pending batch. Records seeded during the write inherit
+// this batch along with any newer pending traffic.
+type proxyFlushSample struct {
+	pending map[string]metricsProxyCounters
+	carried map[*ProxyBandwidth]map[string]metricsProxyCounters
+}
+
+func (s *proxyFlushSample) record(bw *ProxyBandwidth, key string, counts metricsProxyCounters) {
+	if counts == (metricsProxyCounters{}) {
+		return
+	}
+	if s.carried[bw] == nil {
+		s.carried[bw] = make(map[string]metricsProxyCounters)
+	}
+	s.carried[bw][key] = counts
+}
+
+// queueProxyCounters transfers uncounted live bytes to pending. Caller holds
+// metricsPersistMu and proxyHealthMu.
+func queueProxyCounters(key string, bw *ProxyBandwidth, live metricsProxyCounters) {
+	delta := subProxyCounters(live, bw.persistedBaseline)
+	bw.persistedBaseline = live
+	if delta == (metricsProxyCounters{}) {
+		return
+	}
+	metricsProxyPending[key] = addProxyCounters(metricsProxyPending[key], delta)
+	credit := bw.persisted[key]
+	credit.pending = addProxyCounters(credit.pending, delta)
+	bw.persisted[key] = credit
 }
 
 func addProxyCounters(a, b metricsProxyCounters) metricsProxyCounters {

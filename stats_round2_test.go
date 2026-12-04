@@ -67,8 +67,8 @@ func TestStatsRekeysDuringSave(t *testing.T) {
 				if !errors.Is(err, failed) {
 					t.Fatalf("flush: %v", err)
 				}
-				if metricsProxyKnown[key].TotalRx != 0 {
-					t.Fatalf("failed save marked bytes durable: %+v", metricsProxyKnown[key])
+				if replacement.persisted[key].known.TotalRx != 0 {
+					t.Fatalf("failed save marked bytes durable: %+v", replacement.persisted[key].known)
 				}
 				metricsPersistWrite = original
 				if err := FlushMetricsCounters(); err != nil {
