@@ -122,12 +122,9 @@ func (self *egressSecurityPolicy) inspect(provideMode protocol.ProvideMode, ipPa
 		return SecurityPolicyResultIncident, nil
 	}
 	if self.providerLocal != nil {
-		switch self.providerLocal.inspect(ipPath.DestinationIp) {
-		case providerLocalYes:
-			return SecurityPolicyResultIncident, nil
-		case providerLocalUnknown:
-			// not the consumer's doing, so a drop and not an incident: an
-			// incident reports the source for abuse once per packet
+		if self.providerLocal.inspect(ipPath.DestinationIp) == providerLocalYes {
+			// a drop and not an incident: the consumer did nothing wrong,
+			// and an incident reports the source for abuse once per packet
 			return SecurityPolicyResultDrop, nil
 		}
 	}

@@ -37,8 +37,7 @@ func assertProviderDialRefused(t *testing.T, err error, address string, reason S
 }
 
 // Every address the control receives: not public, provider-local (the host,
-// its links, the /56 around its IPv6 address, an observed address in both
-// forms, service anycast) and public.
+// its /64, an observed address in both forms, service anycast) and public.
 func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 	networks, _ := dialTestNetworks(t, false)
 	networks.setObservedAddresses([]netip.Addr{netip.MustParseAddr("203.0.113.77")})
@@ -62,7 +61,7 @@ func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 		{address: "not an address", reason: SecurityPolicyReasonNotPublic},
 		{address: "[2a01:4f8:c17:1234::10]:22", reason: SecurityPolicyReasonProviderLocal},
 		{address: "[2a01:4f8:c17:1234::1]:80", reason: SecurityPolicyReasonProviderLocal},
-		{address: "[2a01:4f8:c17:12ab::5]:443", reason: SecurityPolicyReasonProviderLocal},
+		{address: "[2a01:4f8:c17:1234:ffff:ffff:ffff:ffff]:443", reason: SecurityPolicyReasonProviderLocal},
 		{address: "198.51.100.20:8080", reason: SecurityPolicyReasonProviderLocal},
 		{address: "203.0.113.77:443", reason: SecurityPolicyReasonProviderLocal},
 		{address: "[::ffff:203.0.113.77]:443", reason: SecurityPolicyReasonProviderLocal},
@@ -74,6 +73,11 @@ func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 		{address: "[2001:1::3]:53", reason: SecurityPolicyReasonProviderLocal},
 		{address: "198.51.100.7:443", allowed: true},
 		{address: "[2001:4860:4860::8888]:443", allowed: true},
+		// neighbors the old widths made local: the address next to an
+		// interface /32, next to an observed address, and the next /64
+		{address: "198.51.100.21:443", allowed: true},
+		{address: "203.0.113.78:443", allowed: true},
+		{address: "[2a01:4f8:c17:12ab::5]:443", allowed: true},
 		// global anycast no network in front of a provider answers: as112
 		{address: "192.31.196.1:53", allowed: true},
 	} {
@@ -88,14 +92,17 @@ func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 	}
 }
 
-// With no successful read of this host's addresses, every otherwise public
-// address is refused as provider-local-unknown; the rules that need no read
-// still give their own reasons.
-func TestProviderDialControlFailsClosedBeforeTheFirstRead(t *testing.T) {
+// With no successful read of this host's addresses, an otherwise public
+// address is allowed: the guard is open before the first read. The addresses
+// that need no read still refuse (service anycast, an observed address, not
+// public), and a good read still ends the open state.
+func TestProviderDialControlAllowsBeforeTheFirstRead(t *testing.T) {
 	networks, fail := dialTestNetworks(t, true)
 	control := testProviderDialControl(networks)
 
-	assertProviderDialRefused(t, control("tcp4", "198.51.100.7:443", nil), "198.51.100.7:443", SecurityPolicyReasonProviderLocalUnknown)
+	if err := control("tcp4", "198.51.100.7:443", nil); err != nil {
+		t.Fatalf("a public address before the first read: %v", err)
+	}
 	assertProviderDialRefused(t, control("udp4", "192.0.0.9:5351", nil), "192.0.0.9:5351", SecurityPolicyReasonProviderLocal)
 	assertProviderDialRefused(t, control("tcp4", "10.0.0.1:443", nil), "10.0.0.1:443", SecurityPolicyReasonNotPublic)
 
@@ -107,6 +114,8 @@ func TestProviderDialControlFailsClosedBeforeTheFirstRead(t *testing.T) {
 	if networks.guarded() {
 		t.Fatal("the check kept its guard")
 	}
+	// and the interface address is local again
+	assertProviderDialRefused(t, control("tcp4", "198.51.100.20:443", nil), "198.51.100.20:443", SecurityPolicyReasonProviderLocal)
 }
 
 func dialTestNetworks(t *testing.T, failed bool) (*providerLocalNetworks, *atomic.Bool) {

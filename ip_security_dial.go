@@ -15,7 +15,9 @@ package connect
 // must be public unicast (§2.2.1) and not provider-local (§2.2.2). The
 // provider-local half reads the process snapshot under a guard held for the
 // check, so with no provider policy live the check reads this host's
-// addresses first, and with no successful read it fails closed.
+// addresses first. Before the first successful read it allows what the anycast
+// and observed addresses do not cover, the same rule the packet policy
+// applies.
 
 import (
 	"fmt"
@@ -30,7 +32,7 @@ import (
 type ProviderDialRefusedError struct {
 	// the address the socket was to connect to, as the dialer gave it
 	Address string
-	// not-public, provider-local or provider-local-unknown
+	// not-public or provider-local
 	Reason SecurityPolicyReason
 }
 
@@ -49,7 +51,9 @@ func ProviderDialControl(network string, address string, c syscall.RawConn) erro
 // inspectDial judges the address a socket is about to connect to, "ip:port" as
 // a dialer's control receives it, at the IPv6 width of settings. It holds a
 // guard for the check, so a check that is the only guard reads this host's
-// addresses first.
+// addresses first. Before the first read it refuses the addresses that need no
+// read (not public, service anycast, observed) and allows the rest, the same
+// rule the packet policy applies.
 func (self *providerLocalNetworks) inspectDial(address string, settings *ProviderLocalSecurityPolicySettings) error {
 	refuse := func(reason SecurityPolicyReason) error {
 		return &ProviderDialRefusedError{
@@ -68,12 +72,8 @@ func (self *providerLocalNetworks) inspectDial(address string, settings *Provide
 		networks:       self,
 		ipv6PrefixBits: settings.effectiveIpv6PrefixBits(),
 	}
-	switch guard.inspect(net.IP(addrPort.Addr().AsSlice())) {
-	case providerLocalYes:
+	if guard.inspect(net.IP(addrPort.Addr().AsSlice())) == providerLocalYes {
 		return refuse(SecurityPolicyReasonProviderLocal)
-	case providerLocalUnknown:
-		return refuse(SecurityPolicyReasonProviderLocalUnknown)
-	default:
-		return nil
 	}
+	return nil
 }

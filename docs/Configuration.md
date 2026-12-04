@@ -449,8 +449,8 @@ Window clients enable required post-quantum encryption when `PerformanceProfile.
 
 ## Provider-local security rule
 
-The provider role enforces a provider-local guard on egress traffic from remote clients, including NAT upstream dials and extender forward dials.
+The provider role enforces a provider-local guard on egress traffic from remote clients, including NAT upstream dials and extender forward dials. The rule is deliberately narrower than upstream: it refuses the host's own addresses and nothing wider.
 
-- **`provider-local`:** Refuses destinations that match this host's own public interface addresses, its local IPv6 prefix (default `/56`), platform-observed public addresses (including `URNETWORK_PUBLIC_IP` and the auto-detected public IP), or service anycast addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`).
-- **`provider-local-unknown`:** Drops traffic without logging an abuse incident when the provider has not yet completed its first interface-address read.
-- **Not refused:** Same-network (`Network` mode) traffic bypasses the guard so a user's own devices can reach their own LAN. The client role has no guard.
+- **`provider-local`:** Drops destinations that are this host's own public IPv4 interface addresses (each address alone, whatever mask the interface reports), the `/64` around each public IPv6 interface address (whatever prefix the interface reports; a `/56`, `/32` or `/0` widens nothing, and a `/128` still covers its `/64`), platform-observed public addresses (IPv4 exact, IPv6 at the configured width, default `/64`; includes `URNETWORK_PUBLIC_IP` and the auto-detected public IP), or service anycast addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`). A refusal drops the packet and does not report the consumer for abuse.
+- **Before the first read:** Until the provider completes its first interface-address read, only the observed and anycast addresses are refused; every other public destination is allowed. The provider logs one warning while the read is refused and one line when it succeeds.
+- **Not refused:** Neighbouring addresses outside the interface address or `/64` stay public. Same-network (`Network` mode) traffic bypasses the guard so a user's own devices can reach their own LAN. The client role has no guard.

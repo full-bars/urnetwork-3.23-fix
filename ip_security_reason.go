@@ -63,7 +63,9 @@ const (
 	// (ip_security_appstandard.go)
 	SecurityPolicyReasonAllowWhatsApp
 
-	// provider-local destinations and an unavailable local snapshot
+	// provider-local destinations, and the unavailable local snapshot that
+	// is retained for compatibility: the rule is open before the first read
+	// since 2026-12-03, so nothing produces the second reason
 	SecurityPolicyReasonProviderLocal
 	SecurityPolicyReasonProviderLocalUnknown
 

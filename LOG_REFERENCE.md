@@ -1648,11 +1648,23 @@ The egress policy inspects flows and decides each once. These lines report it wi
 | `dropped flow reason=... (N more since the last sample)` | A sample of dropped flows (`drop-encrypted` or `bittorrent`), at most one a minute; N counts the ones not shown. |
 | `since start (...) flows decided: ... \| packets: ...` | A cumulative summary, at most every five minutes. The five-minute throttle is checked every 4096 inspected packets, and again whenever a flow is counted, so a node with no traffic at all stays quiet but a flow that is still undecided can trigger the line. `flows decided` counts a flow once under the reason that settled it. `packets` counts every inspected packet under the reason it was handled with, including flows still undecided. `allow-privileged` is traffic to a privileged port (below 1024) that was allowed without signature inspection (BitTorrent checks on those ports are opt-in). `flows decided: none` with only `allow-privileged` packets means every inspected packet went to such a port, so the app-standard admits had nothing to do. |
 
-Reason names you will see: `allow-privileged`, `allow-gaming`, `allow-web-standard:tls\|dtls\|quic\|stun\|turn\|rtcp`, `allow-rtp`, `allow-http`, `allow-plaintext`, `allow-budget`, `allow-uninspected`, `allow-messaging`, `allow-app-standard:wireguard\|openvpn\|rtmp\|levin\|raknet\|ethereum-discv4\|ethereum-rlpx\|whatsapp`, `drop-encrypted`, `bittorrent`, `inspecting` (not decided yet), plus the address-policy reasons `network`, `not-public`, `provider-local`, `provider-local-unknown`, `cfaa-drop-ip`, `cfaa-drop-port` and `cfaa-allow`.
+Reason names you will see: `allow-privileged`, `allow-gaming`, `allow-web-standard:tls\|dtls\|quic\|stun\|turn\|rtcp`, `allow-rtp`, `allow-http`, `allow-plaintext`, `allow-budget`, `allow-uninspected`, `allow-messaging`, `allow-app-standard:wireguard\|openvpn\|rtmp\|levin\|raknet\|ethereum-discv4\|ethereum-rlpx\|whatsapp`, `drop-encrypted`, `bittorrent`, `inspecting` (not decided yet), plus the address-policy reasons `network`, `not-public`, `provider-local`, `cfaa-drop-ip`, `cfaa-drop-port` and `cfaa-allow`.
 
-- `provider-local`: refuses remote client traffic in the provider role (when not in `Network` mode) targeting the provider host's own public interface addresses, its local IPv6 prefix (default `/56`), platform-observed public addresses (including `URNETWORK_PUBLIC_IP`), or service anycast addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`).
-- `provider-local-unknown`: drops remote client traffic (without logging an abuse incident) when the provider has not yet completed its first interface-address read.
+- `provider-local`: drops remote client traffic in the provider role (when not in `Network` mode) targeting the provider host's own public IPv4 interface addresses, the `/64` around each public IPv6 interface address, platform-observed public addresses (including `URNETWORK_PUBLIC_IP`), or service anycast addresses (`192.0.0.9`, `192.0.0.10`, `2001:1::1`, `2001:1::2`, `2001:1::3`). The packet is dropped and the consumer is not reported for abuse.
+- `provider-local-unknown`: retained for compatibility and no longer produced. Before the first interface-address read the rule is open: only the observed and anycast addresses are refused and every other public destination is allowed.
 - Same-network (`Network` mode) traffic bypasses the guard, and the client role has no guard.
+
+The rule logs two lines when the platform refuses the interface-address read, and again when it recovers. Neither names an address, and the warning appears once per unread period:
+
+```text
+[security]provider local addresses unreadable, public destinations are allowed until a read succeeds: <error>
+[security]provider local addresses readable again, the provider local rule is enforced
+```
+
+| Message | Meaning |
+|---|---|
+| `[security]provider local addresses unreadable` | The platform refused the interface-address read, so the guard allows public destinations until a read succeeds. Only the observed and anycast addresses are refused meanwhile. |
+| `[security]provider local addresses readable again` | The read succeeded and the full rule applies again. |
 
 ---
 

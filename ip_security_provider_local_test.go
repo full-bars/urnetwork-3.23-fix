@@ -111,8 +111,8 @@ func TestProviderPacketPolicyRefusesOwnAddressForPublic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r != SecurityPolicyResultIncident {
-		t.Fatalf("public to own address: policy = %s, want incident", r)
+	if r != SecurityPolicyResultDrop {
+		t.Fatalf("public to own address: policy = %s, want drop", r)
 	}
 
 	providerLocalTestReceive(t, provider, protocol.ProvideMode_Public, providerLocalTestSyn(providerLocalTestOwn, 40003))
@@ -143,8 +143,9 @@ func TestProviderNatRefusesOwnAddressAtDial(t *testing.T) {
 }
 
 // until the host's addresses have been read once, a public relationship is
-// dropped without an abuse report, and the owner's own devices are unaffected
-func TestProviderUnreadHostDropsPublicOnly(t *testing.T) {
+// allowed, except the addresses that need no read (an observed address here),
+// and the owner's own devices are unaffected
+func TestProviderUnreadHostAllowsPublicOnly(t *testing.T) {
 	provider, _, _ := providerLocalTestProvider(t)
 	networks, _ := dialTestNetworks(t, true)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -161,7 +162,7 @@ func TestProviderUnreadHostDropsPublicOnly(t *testing.T) {
 		DestinationPort: 443,
 	}
 	for mode, want := range map[protocol.ProvideMode]SecurityPolicyResult{
-		protocol.ProvideMode_Public:  SecurityPolicyResultDrop,
+		protocol.ProvideMode_Public:  SecurityPolicyResultAllow,
 		protocol.ProvideMode_Network: SecurityPolicyResultAllow,
 	} {
 		r, err := egress.Inspect(mode, ipPath, nil)
@@ -169,6 +170,14 @@ func TestProviderUnreadHostDropsPublicOnly(t *testing.T) {
 			t.Errorf("mode %s: policy = %s err = %v, want %s", mode, r, err, want)
 		}
 	}
+	// the provider's own published address needs no interface read
+	networks.setObservedAddresses([]netip.Addr{netip.MustParseAddr(providerLocalTestOwn)})
+	own := *ipPath
+	own.DestinationIp = net.ParseIP(providerLocalTestOwn)
+	if r, _ := egress.Inspect(protocol.ProvideMode_Public, &own, nil); r != SecurityPolicyResultDrop {
+		t.Errorf("the observed own address before the first read: %s, want drop", r)
+	}
+	networks.setObservedAddresses(nil)
 }
 
 // the udp and icmp buffers carry the same slot as tcp, and each nat its own

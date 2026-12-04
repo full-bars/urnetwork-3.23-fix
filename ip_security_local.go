@@ -1,29 +1,36 @@
 package connect
 
+// Owner decision, 2026-12-03. The widths in this file, the allow on addresses
+// it has not read yet, and the refusal that reports no abuse are deliberate
+// and narrower than upstream. Do not take upstream's wider rule (an
+// interface's own prefix, a /56 default, a fail-closed unread state, an abuse
+// incident) in an upstream sync or port.
+//
 // The provider-local guard. A provider (exit) egresses remote clients'
 // traffic from its own host, so a destination that is that host, or that sits
 // on one of its links, reaches the provider's own services and LAN however
-// public its address looks: the host's global IPv6 address and the rest of
-// its delegated prefix, the router at <prefix>::1, a public IPv4 address bound
-// to an interface and the subnet around it. In the provider role such a
-// destination is not public: its packets are incidents with the reason
-// provider-local. The client role (the device's own egress) has no guard, and
-// a same-network relationship (ProvideMode_Network) bypasses it with the rest
-// of the public rules, so a user's own devices still reach their own LAN.
+// public its address looks: the host's global IPv6 address and its /64, the
+// router at that /64, a public IPv4 address bound to an interface. In the
+// provider role such a destination is not public: its packets are dropped
+// with the reason provider-local. The client role (the device's own egress)
+// has no guard, and a same-network relationship (ProvideMode_Network)
+// bypasses it with the rest of the public rules, so a user's own devices
+// still reach their own LAN.
 //
 // What is local:
-//   - every public address on every interface, up or down (physical,
-//     tun/utun, tailscale, docker, wireguard and the rest), with the interface
-//     prefix it is configured with;
-//   - around each IPv6 one, at least the prefix of
-//     ProviderLocalSecurityPolicySettings.Ipv6PrefixBits (default /56, a
-//     household's delegated prefix), even when the interface reports a /128
-//     (DHCPv6);
+//   - every public IPv4 address on every interface, up or down (physical,
+//     tun/utun, tailscale, docker, wireguard and the rest), as that address
+//     alone, whatever mask the interface reports;
+//   - the /64 around every public IPv6 interface address, even when the
+//     interface reports a /128 (DHCPv6), and never more than that whatever
+//     prefix the interface reports: a /56, a /32 or a /0 on a tunnel adds
+//     nothing outside the address's own /64;
 //   - every address the platform observes this host connecting from
 //     (SetProviderObservedAddresses): an IPv4 one as itself, an IPv6 one as
-//     the IPv6 prefix above. Behind a NAT that is the router's public address,
-//     which a consumer would otherwise reach by hairpin NAT, and in a
-//     container it is the host's;
+//     the prefix of ProviderLocalSecurityPolicySettings.Ipv6PrefixBits
+//     (default /64) around it. Behind a NAT that is the router's public
+//     address, which a consumer would otherwise reach by hairpin NAT, and in
+//     a container it is the host's;
 //   - the service anycast addresses (providerLocalAnycastAddrs), which the
 //     network in front of this host answers, snapshot or not.
 //
@@ -40,24 +47,22 @@ package connect
 // NetworkChanged. With no live guard the loop idles and reads nothing. The
 // process snapshot's loop starts with the package, so it belongs to no caller:
 // a provider built inside a test's synctest bubble cannot capture it. The
-// per-packet check loads the pointer and searches two small sorted tables; it
+// per-packet check loads the pointer and searches small sorted tables; it
 // never blocks, reads interfaces or allocates.
 //
-// Before the first read succeeds there is no snapshot, and the guard fails
-// closed: every otherwise public destination is a drop with the reason
-// provider-local-unknown. A drop and not an incident, because the consumer
-// did nothing wrong and an incident reports it for abuse once per packet.
-// Because a guard reads synchronously, a provider is in that state only while
-// the platform refuses the read, which the refresh loop retries every
-// interval and after every network change. A failed later read keeps the last
-// snapshot.
+// Before the first read succeeds the guard is open: every otherwise public
+// destination is allowed, except the service anycast addresses and the
+// platform-observed addresses, which need no read and stay local. A refused
+// read logs one warning for as long as it lasts, without naming any address,
+// and the first read after it logs one recovery line. The dial guard follows
+// the same rule. A refusal is a drop and not an incident: the consumer did
+// nothing wrong, and an incident reports it for abuse once per packet.
 
 import (
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/bits"
 	"net"
 	"net/netip"
 	"slices"
@@ -68,8 +73,9 @@ import (
 	"github.com/wlynxg/anet"
 )
 
-// The width of an IPv6 subnet (RFC 4291): the local prefix around an IPv6
-// address is never narrower.
+// The width of an IPv6 subnet (RFC 4291). An interface address is local with
+// its own /64 only: never wider, whatever prefix the interface reports, and
+// never narrower, so a /128 from DHCPv6 still covers the subnet.
 const ipv6SubnetBits = 64
 
 // The service anycast addresses: every anycast address the IANA
@@ -109,19 +115,18 @@ func isProviderLocalAnycastAddr(addr netip.Addr) bool {
 // has no guard.
 type ProviderLocalSecurityPolicySettings struct {
 	// Ipv6PrefixBits is the width, in bits, of the local prefix around each
-	// of this host's IPv6 addresses and each observed IPv6 address. An
-	// interface prefix wider than this is kept as the interface reports it.
-	// The default, 56, covers the /56 a household is commonly delegated, so
-	// the router's other subnets are local, not only the provider's own /64.
-	// Values outside 1 to 64 mean 64, the narrowest width that still covers
-	// a whole subnet, so a /128 (DHCPv6) never narrows the guard to the
-	// address itself.
+	// observed IPv6 address (SetProviderObservedAddresses). It does not
+	// widen an interface address: an interface address is local with its
+	// /64 only (see the file's header). The default, 64, covers a whole
+	// subnet. Values outside 1 to 64 mean 64, the narrowest width that
+	// still covers a subnet, so a configured width never narrows an
+	// observed address below it.
 	Ipv6PrefixBits int
 }
 
 func DefaultProviderLocalSecurityPolicySettings() *ProviderLocalSecurityPolicySettings {
 	return &ProviderLocalSecurityPolicySettings{
-		Ipv6PrefixBits: 56,
+		Ipv6PrefixBits: 64,
 	}
 }
 
@@ -174,9 +179,11 @@ var processProviderLocalNetworks = newProviderLocalNetworks(
 
 // SetProviderObservedAddresses replaces the public addresses the platform
 // observes this host connecting from. In the provider role each is local: an
-// IPv4 address as itself, an IPv6 address as the IPv6 local prefix around
-// it (default /56). An address that is not public unicast is ignored, and at
-// most 16 are kept, in order. It never waits on an interface read.
+// IPv4 address as itself, an IPv6 address as the local prefix around it at
+// the configured width (default /64). An address that is not public unicast
+// is ignored, and at most 16 are kept, in order. They count as soon as they
+// are set, before the first interface read. It never waits on an interface
+// read.
 func SetProviderObservedAddresses(addrs []netip.Addr) {
 	processProviderLocalNetworks.setObservedAddresses(addrs)
 }
@@ -192,6 +199,9 @@ type providerLocalNetworks struct {
 
 	// nil until the first read succeeds
 	snapshot atomic.Pointer[providerLocalSnapshot]
+	// the platform-observed addresses, published as soon as they are set so
+	// they are local before the first read. nil when there are none.
+	observedSnapshot atomic.Pointer[providerLocalSnapshot]
 	// a coalesced network-change wake for the refresh loop
 	networkChange chan struct{}
 	// a coalesced wake for the refresh loop when a guard comes or goes
@@ -202,11 +212,12 @@ type providerLocalNetworks struct {
 	readLock sync.Mutex
 
 	stateLock sync.Mutex
-	// the last successful read; read is false until there is one
-	read               bool
+	// the last successful read's interface addresses
 	interfaceAddresses []providerLocalAddress
 	observedAddresses  []netip.Addr
 	guardCount         int
+	// a warning was logged for the unread period in progress
+	readRefused bool
 	// closed when the read of the latest idle to active transition has ended
 	activation chan struct{}
 }
@@ -349,7 +360,9 @@ func (self *providerLocalNetworks) wake(change chan struct{}) {
 }
 
 // refresh reads the interface addresses and publishes a new snapshot. A
-// failed read keeps the last snapshot, or none.
+// failed read keeps the last snapshot, or none. A refusal is logged once per
+// unread period, without naming any address, and the read that ends the
+// period logs one recovery line.
 func (self *providerLocalNetworks) refresh() {
 	self.readLock.Lock()
 	defer self.readLock.Unlock()
@@ -357,7 +370,13 @@ func (self *providerLocalNetworks) refresh() {
 	netAddresses, err := self.readAddresses()
 	if err != nil {
 		if self.snapshot.Load() == nil {
-			loggerOrDefault(nil).Warningf("[security]provider local addresses unreadable, refusing public destinations until a read succeeds: %s\n", err)
+			self.stateLock.Lock()
+			warn := !self.readRefused
+			self.readRefused = true
+			self.stateLock.Unlock()
+			if warn {
+				loggerOrDefault(nil).Warningf("[security]provider local addresses unreadable, public destinations are allowed until a read succeeds: %s\n", err)
+			}
 		} else {
 			loggerOrDefault(nil).Infof("[security]provider local addresses unreadable, keeping the last read: %s\n", err)
 		}
@@ -371,15 +390,19 @@ func (self *providerLocalNetworks) refresh() {
 	}
 
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.read = true
 	self.interfaceAddresses = interfaceAddresses
-	self.snapshot.Store(newProviderLocalSnapshot(self.interfaceAddresses, self.observedAddresses))
+	self.snapshot.Store(newProviderLocalSnapshot(self.interfaceAddresses, nil))
+	recovered := self.readRefused
+	self.readRefused = false
+	self.stateLock.Unlock()
+	if recovered {
+		loggerOrDefault(nil).Infof("[security]provider local addresses readable again, the provider local rule is enforced\n")
+	}
 }
 
-// setObservedAddresses validates and keeps the observed addresses, then
-// republishes the snapshot from the last read. Before the first read it only
-// keeps them: an observed address alone must not end the fail-closed state.
+// setObservedAddresses validates and keeps the observed addresses, and
+// publishes them at once: they need no interface read, so they are local
+// before the first one succeeds.
 func (self *providerLocalNetworks) setObservedAddresses(addrs []netip.Addr) {
 	maxCount := max(0, self.settings.MaxObservedAddressCount)
 	observedAddresses := make([]netip.Addr, 0, min(len(addrs), maxCount))
@@ -400,16 +423,17 @@ func (self *providerLocalNetworks) setObservedAddresses(addrs []netip.Addr) {
 		return
 	}
 	self.observedAddresses = observedAddresses
-	if self.read {
-		self.snapshot.Store(newProviderLocalSnapshot(self.interfaceAddresses, self.observedAddresses))
+	if len(self.observedAddresses) == 0 {
+		self.observedSnapshot.Store(nil)
+	} else {
+		self.observedSnapshot.Store(newProviderLocalSnapshot(nil, self.observedAddresses))
 	}
 }
 
-// containsAddr reports whether addr is this host or on one of its links in
-// the current snapshot, at the default provider policy's IPv6 width, or a
-// service anycast address. Before the first read it reports false for all but
-// the anycast addresses: a caller that must fail closed uses a guard instead.
-// Not for the packet path: it allocates.
+// containsAddr reports whether addr is this host or on one of its links, at
+// the default provider policy's IPv6 width, or a service anycast address. It
+// needs no successful read: the observed addresses count as soon as they are
+// set. Not for the packet path: it allocates.
 func (self *providerLocalNetworks) containsAddr(addr netip.Addr) bool {
 	if !addr.IsValid() {
 		return false
@@ -417,11 +441,21 @@ func (self *providerLocalNetworks) containsAddr(addr netip.Addr) bool {
 	if isProviderLocalAnycastAddr(addr) {
 		return true
 	}
-	snapshot := self.snapshot.Load()
-	if snapshot == nil {
-		return false
+	ip := net.IP(addr.Unmap().AsSlice())
+	return self.containsIp(ip)
+}
+
+// containsIp is containsAddr for a net.IP, checking the interface snapshot
+// and the observed addresses.
+func (self *providerLocalNetworks) containsIp(ip net.IP) bool {
+	ipv6PrefixBits := DefaultProviderLocalSecurityPolicySettings().effectiveIpv6PrefixBits()
+	if snapshot := self.snapshot.Load(); snapshot != nil && snapshot.contains(ip, ipv6PrefixBits) {
+		return true
 	}
-	return snapshot.contains(net.IP(addr.Unmap().AsSlice()), DefaultProviderLocalSecurityPolicySettings().effectiveIpv6PrefixBits())
+	if snapshot := self.observedSnapshot.Load(); snapshot != nil && snapshot.contains(ip, ipv6PrefixBits) {
+		return true
+	}
+	return false
 }
 
 // hostProviderLocalAddresses reads every address of every interface, up or
@@ -481,24 +515,19 @@ func providerLocalAddressesByInterface(
 	return netAddresses, nil
 }
 
-// providerLocalAddress is one interface address and the prefix length of its
-// interface.
+// providerLocalAddress is one public interface address. The rule uses the
+// address alone or its /64, whatever mask the interface reports (see the
+// file's header), so the mask is not kept.
 type providerLocalAddress struct {
 	addr netip.Addr
-	// the address's own length when the platform reported no mask
-	bits int
 }
 
-// providerLocalAddressOf reads an interface address. A mask the platform did
-// not report keeps only the address. A non-canonical mask keeps its leading
-// ones, the widest prefix the mask could describe, so it never makes the
-// link smaller than it is.
+// providerLocalAddressOf reads an interface address, dropping its mask.
 func providerLocalAddressOf(netAddress net.Addr) (providerLocalAddress, bool) {
 	var ip net.IP
-	var mask net.IPMask
 	switch v := netAddress.(type) {
 	case *net.IPNet:
-		ip, mask = v.IP, v.Mask
+		ip = v.IP
 	case *net.IPAddr:
 		ip = v.IP
 	default:
@@ -508,23 +537,7 @@ func providerLocalAddressOf(netAddress net.Addr) (providerLocalAddress, bool) {
 	if !ok {
 		return providerLocalAddress{}, false
 	}
-	addr = addr.Unmap()
-	if addr.Is4() && len(mask) == net.IPv6len {
-		// a v4 mask in its 16-byte form
-		mask = mask[12:]
-	}
-	prefixBits := addr.BitLen()
-	if len(mask)*8 == addr.BitLen() {
-		prefixBits = 0
-		for _, b := range mask {
-			ones := bits.LeadingZeros8(^b)
-			prefixBits += ones
-			if ones < 8 {
-				break
-			}
-		}
-	}
-	return providerLocalAddress{addr: addr, bits: prefixBits}, true
+	return providerLocalAddress{addr: addr.Unmap()}, true
 }
 
 // providerLocalGuard is one provider policy's view of the snapshot.
@@ -556,36 +569,34 @@ const (
 	// this host, on one of its links, an observed address or a service
 	// anycast address
 	providerLocalYes
-	// no read of this host's addresses has succeeded yet
-	providerLocalUnknown
 )
 
 // inspect judges a destination the public rule admitted. It never blocks or
-// allocates.
+// allocates. Before the first read it still refuses the anycast addresses and
+// the observed addresses, which need no read, and allows everything else.
 func (self *providerLocalGuard) inspect(ip net.IP) providerLocalVerdict {
 	if addr, ok := netip.AddrFromSlice(ip); ok && isProviderLocalAnycastAddr(addr) {
 		return providerLocalYes
 	}
-	snapshot := self.networks.snapshot.Load()
-	if snapshot == nil {
-		return providerLocalUnknown
+	if snapshot := self.networks.snapshot.Load(); snapshot != nil && snapshot.contains(ip, self.ipv6PrefixBits) {
+		return providerLocalYes
 	}
-	if snapshot.contains(ip, self.ipv6PrefixBits) {
+	if snapshot := self.networks.observedSnapshot.Load(); snapshot != nil && snapshot.contains(ip, self.ipv6PrefixBits) {
 		return providerLocalYes
 	}
 	return providerLocalNo
 }
 
-// providerLocalSnapshot is an immutable view of this host's addresses.
+// providerLocalSnapshot is an immutable view of one set of addresses.
 type providerLocalSnapshot struct {
 	// sorted, disjoint and not adjacent
 	ipv4Ranges []providerLocalIpv4Range
-	// the upper 64 bits of each IPv6 anchor whose prefix is /64 or narrower
-	// (every address of a /64 or longer interface prefix, every observed
-	// address), sorted and distinct. The guard widens each to its IPv6 width.
-	ipv6Subnets []uint64
-	// the IPv6 interface prefixes wider than /64, masked
-	ipv6Prefixes []providerLocalIpv6Prefix
+	// the upper 64 bits of each interface address's /64, sorted and distinct.
+	// An interface address is local with its /64 only.
+	ipv6InterfaceSubnets []uint64
+	// the upper 64 bits of each observed IPv6 address, sorted and distinct.
+	// The guard widens each to its configured width.
+	ipv6ObservedSubnets []uint64
 }
 
 type providerLocalIpv4Range struct {
@@ -593,25 +604,18 @@ type providerLocalIpv4Range struct {
 	last  uint32
 }
 
-type providerLocalIpv6Prefix struct {
-	// the upper 64 bits, masked to bits
-	upper uint64
-	bits  int
-}
-
-// newProviderLocalSnapshot builds the tables from the public interface
-// addresses and the observed addresses.
+// newProviderLocalSnapshot builds the tables from a set of public interface
+// addresses and a set of observed addresses. An interface address is local as
+// itself (IPv4) or with its /64 (IPv6); an observed IPv4 address as itself and
+// an observed IPv6 address with its /64, which the guard widens to its
+// configured width.
 func newProviderLocalSnapshot(interfaceAddresses []providerLocalAddress, observedAddresses []netip.Addr) *providerLocalSnapshot {
 	snapshot := &providerLocalSnapshot{}
 	var ipv4Ranges []providerLocalIpv4Range
-	addIpv4 := func(addr netip.Addr, prefixBits int) {
-		hostMask := uint32(uint64(1)<<(32-prefixBits) - 1)
+	addIpv4 := func(addr netip.Addr) {
 		addr4 := addr.As4()
 		value := binary.BigEndian.Uint32(addr4[:])
-		ipv4Ranges = append(ipv4Ranges, providerLocalIpv4Range{
-			first: value &^ hostMask,
-			last:  value | hostMask,
-		})
+		ipv4Ranges = append(ipv4Ranges, providerLocalIpv4Range{first: value, last: value})
 	}
 	ipv6Upper := func(addr netip.Addr) uint64 {
 		addr16 := addr.As16()
@@ -621,23 +625,17 @@ func newProviderLocalSnapshot(interfaceAddresses []providerLocalAddress, observe
 		if !isPublicUnicastAddr(address.addr) {
 			continue
 		}
-		prefixBits := min(max(0, address.bits), address.addr.BitLen())
 		if address.addr.Is4() {
-			addIpv4(address.addr, prefixBits)
-		} else if ipv6SubnetBits <= prefixBits {
-			snapshot.ipv6Subnets = append(snapshot.ipv6Subnets, ipv6Upper(address.addr))
+			addIpv4(address.addr)
 		} else {
-			snapshot.ipv6Prefixes = append(snapshot.ipv6Prefixes, providerLocalIpv6Prefix{
-				upper: ipv6Upper(address.addr) &^ (uint64(1)<<(ipv6SubnetBits-prefixBits) - 1),
-				bits:  prefixBits,
-			})
+			snapshot.ipv6InterfaceSubnets = append(snapshot.ipv6InterfaceSubnets, ipv6Upper(address.addr))
 		}
 	}
 	for _, addr := range observedAddresses {
 		if addr.Is4() {
-			addIpv4(addr, 32)
+			addIpv4(addr)
 		} else {
-			snapshot.ipv6Subnets = append(snapshot.ipv6Subnets, ipv6Upper(addr))
+			snapshot.ipv6ObservedSubnets = append(snapshot.ipv6ObservedSubnets, ipv6Upper(addr))
 		}
 	}
 
@@ -659,25 +657,16 @@ func newProviderLocalSnapshot(interfaceAddresses []providerLocalAddress, observe
 			snapshot.ipv4Ranges = append(snapshot.ipv4Ranges, ipv4Range)
 		}
 	}
-	slices.Sort(snapshot.ipv6Subnets)
-	snapshot.ipv6Subnets = slices.Compact(snapshot.ipv6Subnets)
-	slices.SortFunc(snapshot.ipv6Prefixes, func(a providerLocalIpv6Prefix, b providerLocalIpv6Prefix) int {
-		switch {
-		case a.upper < b.upper:
-			return -1
-		case b.upper < a.upper:
-			return 1
-		default:
-			return a.bits - b.bits
-		}
-	})
-	snapshot.ipv6Prefixes = slices.Compact(snapshot.ipv6Prefixes)
+	slices.Sort(snapshot.ipv6InterfaceSubnets)
+	snapshot.ipv6InterfaceSubnets = slices.Compact(snapshot.ipv6InterfaceSubnets)
+	slices.Sort(snapshot.ipv6ObservedSubnets)
+	snapshot.ipv6ObservedSubnets = slices.Compact(snapshot.ipv6ObservedSubnets)
 	return snapshot
 }
 
 // contains reports whether ip is local, with an IPv4-mapped address judged as
-// its IPv4 address. ipv6PrefixBits must be 1 to 64. A malformed address is
-// local: the guard fails closed.
+// its IPv4 address. ipv6PrefixBits must be 1 to 64 and applies to observed
+// addresses only. A malformed address is local: the guard fails closed.
 func (self *providerLocalSnapshot) contains(ip net.IP, ipv6PrefixBits int) bool {
 	if ip4 := ip.To4(); ip4 != nil {
 		return self.containsIpv4(binary.BigEndian.Uint32(ip4))
@@ -685,7 +674,8 @@ func (self *providerLocalSnapshot) contains(ip net.IP, ipv6PrefixBits int) bool 
 	if len(ip) != net.IPv6len {
 		return true
 	}
-	return self.containsIpv6(binary.BigEndian.Uint64(ip[:8]), ipv6PrefixBits)
+	upper := binary.BigEndian.Uint64(ip[:8])
+	return self.containsIpv6Interface(upper) || self.containsIpv6Observed(upper, ipv6PrefixBits)
 }
 
 func (self *providerLocalSnapshot) containsIpv4(value uint32) bool {
@@ -702,31 +692,37 @@ func (self *providerLocalSnapshot) containsIpv4(value uint32) bool {
 	return i < len(self.ipv4Ranges) && self.ipv4Ranges[i].first <= value
 }
 
-func (self *providerLocalSnapshot) containsIpv6(upper uint64, ipv6PrefixBits int) bool {
-	// the anchors are sorted, so their prefixes at any one width are too
-	shift := uint(ipv6SubnetBits - ipv6PrefixBits)
-	target := upper >> shift
-	i, j := 0, len(self.ipv6Subnets)
+// containsIpv6Interface reports whether upper is the upper 64 bits of an
+// interface address's /64.
+func (self *providerLocalSnapshot) containsIpv6Interface(upper uint64) bool {
+	i, j := 0, len(self.ipv6InterfaceSubnets)
 	for i < j {
 		h := int(uint(i+j) >> 1)
-		if self.ipv6Subnets[h]>>shift < target {
+		if self.ipv6InterfaceSubnets[h] < upper {
 			i = h + 1
 		} else {
 			j = h
 		}
 	}
-	if i < len(self.ipv6Subnets) && self.ipv6Subnets[i]>>shift == target {
-		return true
-	}
-	for _, prefix := range self.ipv6Prefixes {
-		// the wider of the interface prefix and the guard's width; a shift
-		// of 64 compares nothing, which is right for a /0
-		prefixBits := min(prefix.bits, ipv6PrefixBits)
-		if (upper^prefix.upper)>>uint(ipv6SubnetBits-prefixBits) == 0 {
-			return true
+	return i < len(self.ipv6InterfaceSubnets) && self.ipv6InterfaceSubnets[i] == upper
+}
+
+// containsIpv6Observed reports whether upper is inside an observed address's
+// prefix at the guard's width.
+func (self *providerLocalSnapshot) containsIpv6Observed(upper uint64, ipv6PrefixBits int) bool {
+	// the anchors are sorted, so their prefixes at any one width are too
+	shift := uint(ipv6SubnetBits - ipv6PrefixBits)
+	target := upper >> shift
+	i, j := 0, len(self.ipv6ObservedSubnets)
+	for i < j {
+		h := int(uint(i+j) >> 1)
+		if self.ipv6ObservedSubnets[h]>>shift < target {
+			i = h + 1
+		} else {
+			j = h
 		}
 	}
-	return false
+	return i < len(self.ipv6ObservedSubnets) && self.ipv6ObservedSubnets[i]>>shift == target
 }
 
 // isPublicUnicastAddr applies this tree's public-address rule to a netip address.

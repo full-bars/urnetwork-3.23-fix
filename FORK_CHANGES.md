@@ -36,9 +36,9 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Files changed**: `ip_security.go`, `ip_security_reason.go`, `ip.go`, `ip_icmp.go`, `provider/main.go`.
 
 **Behavior**:
-- **Refused traffic**: Remote client traffic in the provider role (including NAT upstream dials and extender forward dials) targeting the host's public interface addresses, its local IPv6 prefix (default `/56`), observed public addresses (including `URNETWORK_PUBLIC_IP`), or service anycast addresses is refused with reason `provider-local`.
-- **Fail closed**: Before the first host interface-address read succeeds, the guard drops remote client traffic with reason `provider-local-unknown` (no abuse incident).
-- **Not refused**: Same-network (`Network` mode) traffic bypasses the guard so a user's own devices can reach their own LAN. The client role has no guard.
+- **Refused traffic**: Remote client traffic in the provider role (including NAT upstream dials and extender forward dials) targeting the host's public IPv4 interface addresses (each address alone), the `/64` around each public IPv6 interface address (whatever prefix the interface reports), observed public addresses (including `URNETWORK_PUBLIC_IP`, IPv4 exact and IPv6 at the configured width, default `/64`), or service anycast addresses is dropped with reason `provider-local` and no abuse report. The widths, the allow before the first read and the no-report refusal are an owner decision and deliberately narrower than upstream; do not widen them in a sync.
+- **Before the first read**: Until the first host interface-address read succeeds the guard is open: every otherwise public destination is allowed, and only the observed and anycast addresses, which need no read, are refused. The first refused read logs one warning without an address and the read that ends it logs one recovery line.
+- **Not refused**: Neighbouring addresses outside an interface address or its `/64` stay public. Same-network (`Network` mode) traffic bypasses the guard so a user's own devices can reach their own LAN. The client role has no guard.
 
 
 ---
