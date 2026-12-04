@@ -979,7 +979,9 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	if metricsProxyApplied == nil {
 		metricsProxyApplied = map[string]metricsProxyCounters{}
 	}
-	metricsProxyBase[oldKey] = mergeProxyCounters2(metricsProxyBase[oldKey], live)
+	retired := mergeProxyCounters2(metricsProxyBase[oldKey], live)
+	retired.LastSeen = time.Now().Unix()
+	metricsProxyBase[oldKey] = retired
 	metricsProxyApplied[newKey] = live
 	metricsPersistMu.Unlock()
 }
