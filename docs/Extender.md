@@ -275,9 +275,29 @@ URNETWORK_EXTENDER_ALLOWED_HOSTS='example.com,*.example.org'
 
 ## Docker
 
-The default run command in [Docker Deployment](/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment) publishes no ports, so the extender could not be reached. There are three ways to run it. Tested with Docker 26 on Debian 13.
+The default run command in [Docker Deployment](/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment) publishes no ports, so the extender could not be reached.
 
-**1. Host networking (simplest, IPv4 and IPv6).** The container uses the host's addresses and ports directly. Both families activated on the first try.
+### Check the host first
+
+Before configuring Docker for IPv6, verify that the host itself has working IPv6:
+
+```sh
+ip -6 addr show scope global
+ip -6 route show default
+curl -6 -fsS https://api.bringyour.com/hello
+```
+
+- `ip -6 addr show scope global` must show at least one global `inet6` address (not only `fe80::` link-local).
+- `ip -6 route show default` must print a default route.
+- `curl -6 -fsS https://api.bringyour.com/hello` must answer.
+
+If any of these fail, fix the host's IPv6 networking first. Docker cannot route IPv6 out if the host has no IPv6 route.
+
+### Three ways to run the container
+
+Tested with Docker 26 on Debian 13.
+
+**1. Host networking (simplest, IPv4 and IPv6).** The container uses the host's addresses and ports directly, with no Docker NAT or port mapping.
 
 ```sh
 docker run -d --name=urfix --pull=always --restart=unless-stopped \
@@ -287,53 +307,7 @@ docker run -d --name=urfix --pull=always --restart=unless-stopped \
   ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-**2. Published ports on the default bridge (IPv4 only).** The default Docker bridge has no IPv6, so only IPv4 activates.
-
-```sh
-docker run -d --name=urfix --pull=always --restart=unless-stopped \
-  --cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.ip_forward=1 \
-  -p 443:443 -p 443:443/udp -p 4053:4053/udp \
-  -e AUTH=authcode -e AUTHCODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
-  -v urnetwork_data:/root/.urnetwork \
-  ghcr.io/full-bars/urnetwork-3.23-fix:latest
-```
-
-**3. Published ports with IPv6 enabled on the bridge.** Turn on IPv6 in Docker's daemon config (`/etc/docker/daemon.json`), restart Docker, and run the same command as in (2). The container gets a private IPv6 address that Docker translates, and the platform could still reach it: both families activated on the first try.
-
-```json
-{
-  "ipv6": true,
-  "fixed-cidr-v6": "fd00:d0c:1::/64",
-  "ip6tables": true,
-  "experimental": true
-}
-```
-
-**Compose.** The following example publishes ports. Changing Docker's default bridge settings in (3) does not configure the separate network that Compose creates. For IPv6, enable IPv6 on the Compose network, configure routing and port publishing, and verify reachability from outside. The example below does not configure IPv6:
-
-```yaml
-services:
-  urnetwork:
-    image: ghcr.io/full-bars/urnetwork-3.23-fix:latest
-    restart: unless-stopped
-    cap_add: [NET_ADMIN, NET_RAW]
-    sysctls:
-      net.ipv4.ip_forward: "1"
-    ports:
-      - "443:443"
-      - "443:443/udp"
-      - "4053:4053/udp"
-    environment:
-      AUTH: authcode
-      AUTHCODE: "YOUR_AUTH_CODE_HERE"
-      HOST_HOSTNAME: my-host
-    volumes:
-      - urnetwork_data:/root/.urnetwork
-volumes:
-  urnetwork_data:
-```
-
-With host networking, drop `ports` and `sysctls` and add `network_mode: host`:
+Compose form:
 
 ```yaml
 services:
@@ -344,7 +318,7 @@ services:
     cap_add: [NET_ADMIN, NET_RAW]
     environment:
       AUTH: authcode
-      AUTHCODE: "YOUR_AUTH_CODE_HERE"
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
       HOST_HOSTNAME: my-host
     volumes:
       - urnetwork_data:/root/.urnetwork
@@ -352,7 +326,128 @@ volumes:
   urnetwork_data:
 ```
 
+**2. Published ports on the default bridge.** Without IPv6 enabled in the daemon config, the default Docker bridge has no IPv6 and only IPv4 activates. To enable IPv6 on the default bridge, edit `/etc/docker/daemon.json` and restart Docker:
+
+```json
+{
+  "ipv6": true,
+  "fixed-cidr-v6": "fd00:d0c:1::/64"
+}
+```
+
+`fd00:d0c:1::/64` is an example of a private (ULA) subnet. A routed prefix of your own also works. In current Docker Engine (27 and later), `ip6tables` is enabled by default and `"experimental": true` is no longer needed. Restart Docker after saving:
+
+```sh
+sudo systemctl restart docker
+```
+
+Then run the container with published ports:
+
+```sh
+docker run -d --name=urfix --pull=always --restart=unless-stopped \
+  --cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.ip_forward=1 \
+  -p 443:443 -p 443:443/udp -p 4053:4053/udp \
+  -e AUTH=authcode -e AUTHCODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
+  -v urnetwork_data:/root/.urnetwork \
+  ghcr.io/full-bars/urnetwork-3.23-fix:latest
+```
+
+Compose form. Compose normally creates its own network, which the daemon setting above does not change, so this example sets `network_mode: bridge` to use the default bridge. It gets IPv4 and IPv6, or IPv4 only if daemon IPv6 is off:
+
+```yaml
+services:
+  urnetwork:
+    image: ghcr.io/full-bars/urnetwork-3.23-fix:latest
+    restart: unless-stopped
+    network_mode: bridge
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "443:443"
+      - "443:443/udp"
+      - "4053:4053/udp"
+    environment:
+      AUTH: authcode
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
+      HOST_HOSTNAME: my-host
+    volumes:
+      - urnetwork_data:/root/.urnetwork
+volumes:
+  urnetwork_data:
+```
+
+**3. User-defined IPv6 network.** You can enable IPv6 on a custom bridge network without changing `/etc/docker/daemon.json`. Create the network with `--ipv6`. Docker then picks a private `/64` subnet, or you can pass your own with `--subnet`:
+
+```sh
+docker network create --ipv6 urnet-v6
+docker run -d --name=meso-extender --pull=always --restart=unless-stopped \
+  --network urnet-v6 --cap-add=NET_ADMIN --cap-add=NET_RAW --sysctl net.ipv4.ip_forward=1 \
+  -p 443:443 -p 443:443/udp -p 4053:4053/udp \
+  -e AUTH=authcode -e URNETWORK_AUTH_CODE='YOUR_AUTH_CODE_HERE' -e HOST_HOSTNAME=$(hostname) \
+  -v urnetwork_data:/root/.urnetwork \
+  ghcr.io/full-bars/urnetwork-3.23-fix:latest
+```
+
+Compose form with `enable_ipv6: true`:
+
+```yaml
+services:
+  urnetwork:
+    image: ghcr.io/full-bars/urnetwork-3.23-fix:latest
+    restart: unless-stopped
+    networks:
+      - urnet-v6
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "443:443"
+      - "443:443/udp"
+      - "4053:4053/udp"
+    environment:
+      AUTH: authcode
+      URNETWORK_AUTH_CODE: "YOUR_AUTH_CODE_HERE"
+      HOST_HOSTNAME: my-host
+    volumes:
+      - urnetwork_data:/root/.urnetwork
+networks:
+  urnet-v6:
+    enable_ipv6: true
+volumes:
+  urnetwork_data:
+```
+
 The published-port examples do not publish UDP 53. If you want it and the host port is free, add `-p 53:53/udp` to `docker run` or `"53:53/udp"` to the Compose ports list. Manage the host firewall yourself. Host networking uses the host's ports directly.
+
+### Check IPv6 inside the container and in the logs
+
+The image includes `ip` and `curl`. Check that the container has a non-link-local IPv6 address, a default IPv6 route, and can reach the platform over IPv6:
+
+```sh
+docker exec meso-extender ip -6 addr show
+docker exec meso-extender ip -6 route show default
+docker exec meso-extender curl -6 -fsS https://api.bringyour.com/hello
+```
+
+Then check the extender log lines with `docker logs meso-extender | grep 🌉` (if `URNETWORK_RAMLOGS=1` is set, read `/dev/shm/urnetwork.log` inside the container instead). Look for these lines from the [Log Message Reference](/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md):
+
+- Startup:
+  `🌉✅ [extender] activation started: this host now asks the platform to list it for IPv4 and IPv6. Each family is tried separately; results are logged as they happen.`
+- IPv6 activation succeeded:
+  `🌉✅ [extender] IPv4 is now activated on try 1. The platform can reach this host over IPv4.` (same format for `IPv6`)
+- IPv6 activation failed:
+  `🌉❌ [extender] IPv6 activation try 1 failed after 1.1s: <reason>`
+  `🌉❌ [extender] IPv6 failed for the first time. Check that inbound TCP 443 reaches this host and that it has a public IPv6 address.`
+- Periodic status (`[health][extender]`, every few minutes):
+  Look for `IPv6 ACTIVE` (or `IPv6 not active (failed): no public IPv6 address, next try 17:23`) in the `🌉❤️ [health][extender]` line.
+
+### Firewall and common failure causes
+
+- **Host firewall and cloud security groups.** Docker's `ip6tables` rules handle container NAT and port forwarding, not your cloud security group or host firewall input policy. Allow inbound TCP 443 (and optionally UDP 443 and UDP 4053) from `::/0` on the host firewall and in any cloud firewall panel.
+- **No IPv6 on the container interface.** `ip -6 addr show` inside the container shows only `::1` and `fe80::`. Check that `--network host`, `daemon.json` IPv6 settings (after restarting Docker), or `--network urnet-v6` (`enable_ipv6: true` in Compose) is active.
+- **No default IPv6 route or host IPv6 broken.** `curl -6 -fsS https://api.bringyour.com/hello` fails inside the container. Test the same command on the host first.
+- **`ip6tables` disabled or module missing.** If `ip6tables: false` is set in `/etc/docker/daemon.json`, Docker does not add IPv6 port-mapping or NAT rules. On hosts using legacy `iptables`, ensure the `ip6_tables` kernel module is loaded.
 
 ### Known limitations
 

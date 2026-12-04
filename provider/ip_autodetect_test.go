@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,13 +70,20 @@ func TestResolvePublicIP_DisableFileNotPresentAttemptsFetch(t *testing.T) {
 	os.Unsetenv("URNETWORK_PUBLIC_IP")
 	disableFile(t, dir, false) // file does not exist
 
-	// Without network, this should return "" (the fetch fails)
-	got := resolvePublicIP()
-	if got != "" {
-		// If network is available, we'd get a real IP — just verify it parses
-		if ip := parseIPv4(got); ip == nil {
-			t.Fatalf("expected valid IPv4 or empty, got %s", got)
-		}
+	var fetched int32
+	guard := resetPublicIPCache(t,
+		func() string { atomic.AddInt32(&fetched, 1); return "" },
+		func() string { atomic.AddInt32(&fetched, 1); return "" },
+	)
+
+	if got := resolvePublicIP(); got != "" {
+		t.Fatalf("expected empty string on a cold cache, got %s", got)
+	}
+	// The refresh publishes an empty set once both lookups have returned,
+	// which is the point where the attempt is complete.
+	guard.next(t)
+	if got := atomic.LoadInt32(&fetched); got != 2 {
+		t.Fatalf("lookups ran %d times, want one IPv4 and one IPv6 lookup", got)
 	}
 }
 
@@ -99,11 +107,12 @@ func parseIPv4(s string) []byte {
 func TestCachedPublicIPPublishesBeforeUnlock(t *testing.T) {
 	result := make(chan bool, 1)
 	cachedIPMu.Lock()
-	oldFetch, oldPublish := fetchPublicIPFunc, cachePublishObservedPublicIP
-	oldIP, oldTime, oldRefresh := cachedIP, cachedIPTime, cachedIPRefresh
-	cachedIP, cachedIPTime, cachedIPRefresh = "", time.Time{}, false
+	oldFetch, oldFetch6, oldPublish := fetchPublicIPFunc, fetchPublicIPv6Func, publishProviderObservedAddrs
+	oldIP, oldIP6, oldTime, oldRefresh := cachedIP, cachedIPv6, cachedIPTime, cachedIPRefresh
+	cachedIP, cachedIPv6, cachedIPTime, cachedIPRefresh = "", "", time.Time{}, false
 	fetchPublicIPFunc = func() string { return "203.0.113.5" }
-	cachePublishObservedPublicIP = func(string) {
+	fetchPublicIPv6Func = func() string { return "" }
+	publishProviderObservedAddrs = func([]netip.Addr) {
 		unlocked := cachedIPMu.TryLock()
 		if unlocked {
 			cachedIPMu.Unlock()
@@ -113,8 +122,8 @@ func TestCachedPublicIPPublishesBeforeUnlock(t *testing.T) {
 	cachedIPMu.Unlock()
 	t.Cleanup(func() {
 		cachedIPMu.Lock()
-		fetchPublicIPFunc, cachePublishObservedPublicIP = oldFetch, oldPublish
-		cachedIP, cachedIPTime, cachedIPRefresh = oldIP, oldTime, oldRefresh
+		fetchPublicIPFunc, fetchPublicIPv6Func, publishProviderObservedAddrs = oldFetch, oldFetch6, oldPublish
+		cachedIP, cachedIPv6, cachedIPTime, cachedIPRefresh = oldIP, oldIP6, oldTime, oldRefresh
 		cachedIPMu.Unlock()
 	})
 	getCachedPublicIP()
@@ -211,15 +220,18 @@ func TestGetCachedPublicIP_ConcurrentCallersShareOneFetch(t *testing.T) {
 	// which reads this same var to decide what to call.
 	cachedIPMu.Lock()
 	origFetch := fetchPublicIPFunc
+	origFetch6 := fetchPublicIPv6Func
 	fetchPublicIPFunc = func() string {
 		atomic.AddInt32(&fetchCount, 1)
 		<-release // hold the "in flight" window open so callers race for it
 		return "203.0.113.7"
 	}
+	fetchPublicIPv6Func = func() string { return "" }
 	cachedIPMu.Unlock()
 	defer func() {
 		cachedIPMu.Lock()
 		fetchPublicIPFunc = origFetch
+		fetchPublicIPv6Func = origFetch6
 		cachedIPMu.Unlock()
 	}()
 
