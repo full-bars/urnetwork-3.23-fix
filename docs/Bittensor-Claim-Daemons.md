@@ -4,7 +4,7 @@
 > **Most operators can stop here.** Claims are optional. Under settlement v2 anyone can send a claim, credit never expires, and you can claim whenever the balance is worth the gas. Daemons are only for people who want this automated. See the [Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).
 
 > [!NOTE]
-> Settlement v2 pays from epoch 4 (about 2026-10-30) on, as of upstream sn `6ba0e1fc` (2026-11-28). Epoch 3's funds were moved to the v2 vault and are paid with epoch 5. Earlier epochs are settlement v1, and v1 claims stay open for 8 epochs plus 1 epoch of grace, so keep the v1 daemon (or `--v1-config`) running until those are claimed.
+> Settlement v2 pays from epoch 4 (about 2026-10-30) on. Epoch 3's recovered funds were added to epoch 8 funding on December 3 and are allocated by epoch 3 usage. See the [recovery notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-10-31-epoch-3-payout-recovery.md). Earlier epochs are settlement v1, and v1 claims stay open for 8 epochs plus 1 epoch of grace, so keep the v1 daemon (or `--v1-config`) running until those are claimed.
 
 
 `provider claim-daemon` (v1) submits a pool's claims as epochs finalize. `provider claim-daemon-v2` (v2) works differently: it polls finalized account roots and claims once an account reaches the configured threshold, so it does not place one claim per epoch. Either one removes the need to run `provider claim` by hand, and claiming stays optional and not urgent. Each daemon reads one strict YAML config file, drives its own claim queue under the config's state directory, and reconciles already signed transactions after a restart. For the wider subnet workflow, see [Bittensor operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations).
@@ -161,7 +161,7 @@ Parsing never enrolls storage, infers a mount, or chooses a synthetic host. The 
 
 ## State directory and restart behavior
 
-`state_dir` must be an absolute, already clean path (no `..` or trailing slash); symlinked components are resolved to the physical directory. The daemon opens the directory with an exclusive lock, so it must already exist, be private (no group or other permissions) and be owned by the daemon user. A second daemon pointed at the same directory is refused, and a new owner refuses to read an existing queue entry that is not a private owned regular file.
+The config loader resolves a relative `state_dir` against the config file and cleans the path. Symlinked components are resolved to the physical directory. The daemon opens the directory with an exclusive lock, so it must already exist, be private (no group or other permissions) and be owned by the daemon user. A second daemon pointed at the same directory is refused, and a new owner refuses to read an existing queue entry that is not a private owned regular file.
 
 Progress is journaled under `state_dir` as the queue file (`claim-queue.json`). Every signed transaction is written with its exact raw bytes before broadcast, so already signed entries survive a restart: the next owner reconciles those bytes against the chain and never replaces them with a new transaction. An entry that was submitting when the process stopped is recovered as uncertain when signed bytes exist, or retried when they do not. Reconciling a signed entry needs no credential at all: only the RPC endpoints and the relayer key.
 

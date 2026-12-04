@@ -9,7 +9,7 @@ This page is for regular operators. You run URnetwork nodes and you may have hea
 
 - Your nodes keep running exactly as they are. **Do not change anything on your nodes.**
 - To get paid on SN25 you sign **one message** with your Bittensor wallet (your "coldkey"). You do it **once**, from **your own computer**. Never from a node.
-- That one signature covers every node on your URnetwork account, including nodes you add later. You do not renew it.
+- That signature covers nodes on your URnetwork account, including nodes you add later. A node with its own provider consent uses that consent instead. The default consent lasts 65,536 epochs.
 - A hotkey that auto-registers creates a separate account, which this consent does not cover.
 - Everything else in the Bittensor docs (hotkeys, claim daemons, fleets, multi-operator) is optional or advanced. Skipping it costs you nothing.
 
@@ -31,8 +31,8 @@ What the answer means:
 | You see | What it means | What to do |
 |---|---|---|
 | `network consent for the network: coldkey 5..., epochs N through M (generation G), in effect now` | Your consent for this coldkey is in effect. Payouts also depend on your earnings and claims, which this command does not check. | Nothing. You are done. |
-| The same line ending in `starts in 1 epoch(s)` | You are set up. Payouts to this coldkey start at the next epoch. | Nothing. Wait for the epoch to turn. |
-| The same line ending in `ended` | The consent's epoch range is over. This only happens if a shorter range was chosen on purpose. | Sign again (Step 2). |
+| The same line ending in `starts in 1 epoch(s)` | The consent starts next epoch. Earnings depend on eligible usage, and claims open after settlement. | Nothing. Wait for the epoch to turn. |
+| The same line ending in `ended` | The consent's epoch range is over. | Sign again (Step 2). |
 | `provider consent for client <id>: ...` | A consent for one single node. For that node it wins over the network consent. | Nothing, unless you meant to pay that node to the network coldkey. See [Changing your wallet](#changing-your-wallet). |
 | `login-proof wallet 5... for the network (NOT a consent: release settlement does not pay it)` followed by `no consent is stored` | You linked a wallet on the website or in the app the old way. It only proves who you are. Payouts do not use it. | Do Step 2. You already have a wallet, so skip making one. |
 | `no wallet is set for this network` | Nothing is stored. | Do Step 2. |
@@ -64,7 +64,7 @@ Good to know:
 
 - The consent starts at a **later** weekly payout period (an "epoch"), never the current one. Epochs before your first consent are not paid to it.
 - It covers 65,536 epochs (more than a thousand years). In practice you never renew it.
-- Leave the epoch range at its default. You can pick one with `--wallet-from-epoch` and `--wallet-through-epoch`, but a mistaken range cannot be undone, so a range that would leave epochs unpaid is refused unless you set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1`.
+- Leave the epoch range at its default. You can pick one with `--wallet-from-epoch` and `--wallet-through-epoch`, but a mistaken range cannot be undone. The tool refuses a shortened range or a start more than two epochs ahead unless you set `URNETWORK_WALLET_ALLOW_ODD_INTERVAL=1`. These checks cannot prevent every gap.
 - **No browser on that computer?** Run `provider wallet challenge <coldkey>` to print the exact message. It signs nothing. Sign the message somewhere else (for example btcli or a hardware wallet), then submit it within 5 minutes, because the challenge expires 300 seconds after it is issued:
   ```bash
   provider wallet set <coldkey> --message='<printed text>' --signature=0x<128 hex characters>
@@ -91,8 +91,8 @@ The step is the same for everyone. Nothing changes on the nodes.
 ## Changing your wallet
 
 - Sign again with the new coldkey, using the same Step 2. This makes a new generation of the consent.
-- A new consent must start at a **later** epoch than the one it replaces. Epochs already covered keep paying the old coldkey. Closed epochs are never rewritten.
-- There is no unsigned "remove wallet" button. A consent ends only when a new signed one replaces it, or at its last epoch. This means nobody, including a compromised server, can redirect your earnings without a signature from the new coldkey.
+- A new consent must start at a **later** epoch than the one it replaces. It replaces the old consent from its own start epoch. Closed epochs are never rewritten.
+- An active signed consent cannot be removed without a signed replacement. It ends when a new signed consent replaces it, or at its last epoch. The server also has a disconnect flow for wallets without an active signed consent. Whether your app offers it is not confirmed. This means nobody, including a compromised server, can redirect your earnings without a signature from the new coldkey.
 - A node with its own per-provider consent keeps paying to that consent until it is replaced or ends. Then the node falls back to the network consent from the next epoch.
 
 ## Troubleshooting
@@ -101,7 +101,7 @@ The step is the same for everyone. Nothing changes on the nodes.
 |---|---|
 | `wallet status` says you are not logged in | The node's saved login lives in `~/.urnetwork/jwt` (or under `URNETWORK_STATE_DIR` if set). The command must run as the same user that owns it. For Docker, check which user the container runs as. This is not confirmed for every setup. |
 | The message expired before you signed | Each message is valid for 5 minutes. Click **New message** on the page to get a fresh one. |
-| The signing page closed | The page closes after 15 minutes. It also closes a moment after you sign. Run `provider wallet status` to see whether the consent was stored. If it was not, run `provider wallet sign` again. |
+| The signing page closed | The page initially stops after 15 minutes. Some page actions extend that time. It also closes a moment after you sign. Run `provider wallet status` to see whether the consent was stored. If it was not, run `provider wallet sign` again. |
 | `signature_mismatch` | The signature came from a different account than the coldkey you named. Pick the same account in the extension, or leave out the address and choose it on the page. |
 | Refused because the account is not the network owner | Network consent needs the owner's login (the auth code from the website), not a single node's client login. Run `provider auth` on your own computer. |
 
@@ -111,7 +111,7 @@ The step is the same for everyone. Nothing changes on the nodes.
 |---|---|
 | `provide --wallet=<coldkey>` and Docker `--legacy-network-wallet` | Sends the old unsigned request. It is not a consent and payouts do not use it. Remove it from your setup. |
 | `provider wallet set <coldkey> --legacy-network-wallet` | Same thing. Unsigned, not paid. |
-| `provider wallet hotkey ...` | Only for people who sign in with a hotkey across several operators. Today there is one operator. |
+| `provider wallet hotkey ...` | For a hotkey-owned account that uses delegation. See [Hotkey Delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation). |
 | `provide --all-operators`, `provider operators` | Multi-operator mode. Today there is one operator. |
 | `provider fleet ...`, `bind-head`, `unbind-head` | Head tier only. See [the head tier page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier). |
 | `provider claim-daemon`, `claim-daemon-v2`, `provider snclaim` | Optional claim automation and a low-level tool. |

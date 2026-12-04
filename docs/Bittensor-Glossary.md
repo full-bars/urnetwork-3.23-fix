@@ -19,7 +19,7 @@ New to this? Start with the [Quick Start](https://github.com/full-bars/urnetwork
 | Pool tier | The default. Your nodes earn inside the operator's shared pool. |
 | Head tier / fleet / Top 200 | Optional. Your own subnet seat, paid directly, ranked by how many different IP ranges you cover. |
 | UID | A seat on the subnet. There are 256 in total. |
-| Epoch | A 7-day payout period (50,400 blocks). |
+| Epoch | A payout period of 50,400 blocks, about 7 days at 12 seconds per block. |
 | Tempo | A cycle of about 72 minutes in which the network pays seats. |
 | Claim | The transaction that moves your credited pool earnings to your coldkey. Anyone can send it, and the money always goes to your coldkey. |
 | Claim daemon | A background program that sends claims for you. Optional. |
