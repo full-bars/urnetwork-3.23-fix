@@ -95,3 +95,31 @@ func TestStatsFindingFoldDeltaAfterForeignWrite(t *testing.T) {
 		t.Fatalf("fold total = %d, want 115", got)
 	}
 }
+
+func TestStatsFindingReturnBeforeFlushCountsPendingOnce(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	key := "finding-return"
+	registerTestProxyWithTraffic(t, 919015, key, 10, 0)
+	UnregisterProxy(919015)
+	bw := registerTestProxyWithTraffic(t, 919015, key, 5, 0)
+	if got := bw.TotalRx.Load(); got != 15 {
+		t.Fatalf("returned live total = %d, want 15", got)
+	}
+	for i := 0; i < 2; i++ {
+		if err := FlushMetricsCounters(); err != nil {
+			t.Fatal(err)
+		}
+		file, err := readMetricsCountersFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := file.Proxies[key].TotalRx; got != 15 {
+			t.Fatalf("flush %d = %d, want 15", i, got)
+		}
+	}
+}

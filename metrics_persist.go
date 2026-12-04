@@ -945,6 +945,10 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.seeded = true
 	metricsPersistMu.Lock()
 	base, ok := metricsProxyBase[key]
+	if pending, exists := metricsProxyPending[key]; exists {
+		base = addProxyCounters(base, pending)
+		ok = true
+	}
 	// The record starts at the stored totals, so they are counted already.
 	// Assigning (not merging) also clears the baseline of a predecessor whose
 	// entry the retention prune removed, so the new record's bytes count from
