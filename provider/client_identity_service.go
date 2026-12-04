@@ -3,50 +3,42 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/urnetwork/connect"
 )
 
+// clientIdentityService holds the tracker that the NAT path reports clients to.
+// The tracker keeps client IDs in memory only; the lifetime store saves the
+// count.
 var clientIdentityService struct {
 	sync.RWMutex
 	tracker *clientIdentityTracker
-	done    chan struct{}
-	cancel  context.CancelFunc
 }
+
+// clientIdentityPruneInterval is how often the tracker forgets the clients that
+// had no packet in the last day.
+const clientIdentityPruneInterval = time.Minute
 
 // startClientIdentityService starts before the provider accepts traffic.
 func startClientIdentityService(ctx context.Context) {
-	path := lifetimeMetricsPath()
-	if path == "" {
-		tlog("[clients] unique client tracking unavailable: no state directory\n")
-		return
-	}
-	tracker, err := loadClientIdentityTracker(filepath.Join(filepath.Dir(path), "client_identities.json"), time.Now())
-	if err != nil {
-		tlog("[clients] unique client tracking unavailable: %v\n", err)
-		return
-	}
-	startClientIdentityServiceWithTracker(ctx, tracker, nil)
+	startClientIdentityServiceWithTracker(ctx, &clientIdentityTracker{}, nil)
 }
 
+// startClientIdentityServiceWithTracker makes tracker the one the NAT path
+// reports to, and prunes it on each tick until ctx ends. A nil ticks uses a
+// ticker. The returned channel closes when the loop has stopped.
 func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientIdentityTracker, ticks <-chan time.Time) chan struct{} {
-	svcCtx, svcCancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	clientIdentityService.Lock()
 	clientIdentityService.tracker = tracker
-	clientIdentityService.done = done
-	clientIdentityService.cancel = svcCancel
 	clientIdentityService.Unlock()
 	connect.SetNATClientObserver(tracker.Observe)
 	go func() {
 		defer close(done)
-		defer svcCancel()
-		var ticker *time.Ticker
 		if ticks == nil {
-			ticker = time.NewTicker(clientIdentitySyncInterval)
+			ticker := time.NewTicker(clientIdentityPruneInterval)
 			defer ticker.Stop()
 			ticks = ticker.C
 		}
@@ -56,42 +48,14 @@ func startClientIdentityServiceWithTracker(ctx context.Context, tracker *clientI
 				if now.IsZero() {
 					now = time.Now()
 				}
-				maybeFlushClientIdentities(now)
-			case <-svcCtx.Done():
+				tracker.Prune(now)
+			case <-ctx.Done():
 				connect.SetNATClientObserver(nil)
-				flushClientIdentities()
 				return
 			}
 		}
 	}()
 	return done
-}
-
-func waitForClientIdentityService(timeout time.Duration) bool {
-	clientIdentityService.RLock()
-	cancel := clientIdentityService.cancel
-	done := clientIdentityService.done
-	clientIdentityService.RUnlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done == nil {
-		return true
-	}
-	select {
-	case <-done:
-		return true
-	case <-time.After(timeout):
-		return false
-	}
-}
-
-func maybeFlushClientIdentities(now time.Time) {
-	if t := currentClientIdentityTracker(); t != nil {
-		if _, err := t.MaybeFlush(now); err != nil {
-			tlog("[clients] failed to save unique client history: %v\n", err)
-		}
-	}
 }
 
 func currentClientIdentityTracker() *clientIdentityTracker {
@@ -100,27 +64,33 @@ func currentClientIdentityTracker() *clientIdentityTracker {
 	return clientIdentityService.tracker
 }
 
+// foundClients is how many clients this process has found, or zero when
+// tracking is off.
+func foundClients() uint64 {
+	if t := currentClientIdentityTracker(); t != nil {
+		return t.Found()
+	}
+	return 0
+}
+
+// uniqueClientSnapshot reports the client counts for the node snapshot, or nil
+// when tracking is off.
 func uniqueClientSnapshot(now time.Time) *SnapshotUniqueClients {
 	t := currentClientIdentityTracker()
-	if t == nil {
+	if t == nil || lifetimeStore == nil {
 		return nil
 	}
-	c := t.Snapshot(now)
-	return &SnapshotUniqueClients{Lifetime: c.Lifetime, Hour: c.Hour, Day: c.Day, Since: c.Since}
+	hour, day := t.Active(now)
+	lifetime, since := lifetimeStore.ClientTotal(t.Found())
+	return &SnapshotUniqueClients{Lifetime: int(lifetime), Hour: hour, Day: day, Since: since}
 }
 
-func flushClientIdentities() {
-	if t := currentClientIdentityTracker(); t != nil {
-		if err := t.Flush(); err != nil {
-			tlog("[clients] failed to save unique client history: %v\n", err)
-		}
-	}
-}
-
+// resetUniqueClients saves a zero client count and makes the tracker forget
+// every client, so the ones still active are counted again.
 func resetUniqueClients() error {
 	t := currentClientIdentityTracker()
-	if t == nil {
+	if t == nil || lifetimeStore == nil {
 		return fmt.Errorf("unique client tracking unavailable")
 	}
-	return t.Reset(time.Now())
+	return lifetimeStore.ResetClients(t.Reset)
 }

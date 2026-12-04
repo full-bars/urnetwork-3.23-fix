@@ -302,8 +302,8 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 				tlog("⚠️ [hotswap] proxy reload still in flight after %s; draining without the quiesce\n", hotswapReloadQuiesceTimeout)
 			}
 		}
-		// The parent exits through os.Exit, so let the collector and client
-		// tracker take their final samples and persist them before terminating.
+		// The parent exits through os.Exit, so let the collector take its
+		// final sample, with the client count, and persist it before terminating.
 		flushLifetimeAndClientsOnExit(5 * time.Second)
 		isHotSwapDraining.Store(false)
 		if candidateDied {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,12 +9,10 @@ import (
 	"github.com/urnetwork/connect"
 )
 
-func TestUniqueClientSnapshotAndGuardedReset(t *testing.T) {
-	now := time.Now()
-	tracker, err := loadClientIdentityTracker(filepath.Join(t.TempDir(), "clients.json"), now.Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
+// useClientIdentityTracker installs a fresh tracker for the test.
+func useClientIdentityTracker(t *testing.T) *clientIdentityTracker {
+	t.Helper()
+	tracker := &clientIdentityTracker{}
 	clientIdentityService.Lock()
 	old := clientIdentityService.tracker
 	clientIdentityService.tracker = tracker
@@ -25,114 +22,94 @@ func TestUniqueClientSnapshotAndGuardedReset(t *testing.T) {
 		clientIdentityService.tracker = old
 		clientIdentityService.Unlock()
 	})
+	return tracker
+}
+
+// useLifetimeStore points the provider at the store for the test.
+func useLifetimeStore(t *testing.T, path string) {
+	t.Helper()
+	old := lifetimeStore
+	lifetimeStore = loadLifetimeMetrics(path)
+	t.Cleanup(func() { lifetimeStore = old })
+}
+
+// clientTotal is the client count the store holds.
+func clientTotal(lm *lifetimeMetrics) uint64 {
+	total, _ := lm.ClientTotal(0)
+	return total
+}
+
+func TestUniqueClientSnapshotAndGuardedReset(t *testing.T) {
+	useLifetimeStore(t, filepath.Join(t.TempDir(), "lifetime.json"))
+	tracker := useClientIdentityTracker(t)
+	now := time.Now()
 	tracker.Observe(connect.Id{1}, now)
 	tracker.Observe(connect.Id{1}, now)
 	tracker.Observe(connect.Id{2}, now.Add(-2*time.Hour))
-	s := uniqueClientSnapshot(now)
-	if s == nil || s.Lifetime != 2 || s.Hour != 1 || s.Day != 2 {
+	if s := uniqueClientSnapshot(now); s == nil || s.Lifetime != 2 || s.Hour != 1 || s.Day != 2 {
 		t.Fatalf("unexpected client counts: %+v", s)
+	}
+	lifetimeStore.CountClients(tracker.Found())
+	lifetimeStore.CountClients(tracker.Found())
+	if s := uniqueClientSnapshot(now); s.Lifetime != 2 {
+		t.Fatalf("counting twice changed the lifetime count: %+v", s)
 	}
 	if got := handleControlRequest(globalControlState, controlRequest{Cmd: "reset_unique_clients"}); got.OK {
 		t.Fatal("reset accepted without confirmation")
 	}
-	if got := uniqueClientSnapshot(now); got.Lifetime != 2 {
-		t.Fatalf("unconfirmed reset changed count: %+v", got)
+	if s := uniqueClientSnapshot(now); s.Lifetime != 2 {
+		t.Fatalf("unconfirmed reset changed the count: %+v", s)
 	}
 	if got := handleControlRequest(globalControlState, controlRequest{Cmd: "reset_unique_clients", Value: "RESET"}); !got.OK {
 		t.Fatalf("confirmed reset failed: %+v", got)
 	}
-	if got := uniqueClientSnapshot(time.Now()); got.Lifetime != 0 {
-		t.Fatalf("reset did not clear count: %+v", got)
+	if s := uniqueClientSnapshot(time.Now()); s.Lifetime != 0 || s.Hour != 0 || s.Day != 0 || s.Since.Before(now) {
+		t.Fatalf("reset did not clear the counts: %+v", s)
+	}
+	tracker.Observe(connect.Id{1}, time.Now())
+	if s := uniqueClientSnapshot(time.Now()); s.Lifetime != 1 || s.Hour != 1 {
+		t.Fatalf("counts after the reset: %+v", s)
 	}
 }
 
-func TestClientIdentityServiceRespectsIntervalAndFlushesOnShutdown(t *testing.T) {
-	t0 := time.Unix(2000000, 0).UTC()
-	path := filepath.Join(t.TempDir(), "clients.json")
-	tracker, err := loadClientIdentityTracker(path, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientIdentityService.Lock()
-	oldTracker := clientIdentityService.tracker
-	oldDone := clientIdentityService.done
-	oldCancel := clientIdentityService.cancel
-	clientIdentityService.Unlock()
+// The service forgets the clients without a packet in the last day on each
+// tick.
+func TestClientIdentityServicePrunesOnTick(t *testing.T) {
+	old := currentClientIdentityTracker()
 	t.Cleanup(func() {
 		connect.SetNATClientObserver(nil)
 		clientIdentityService.Lock()
-		clientIdentityService.tracker = oldTracker
-		clientIdentityService.done = oldDone
-		clientIdentityService.cancel = oldCancel
+		clientIdentityService.tracker = old
 		clientIdentityService.Unlock()
 	})
-
+	tracker := &clientIdentityTracker{}
 	ctx, cancel := context.WithCancel(context.Background())
 	ticks := make(chan time.Time)
 	done := startClientIdentityServiceWithTracker(ctx, tracker, ticks)
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("client identity service did not stop during cleanup")
-		}
-	})
-
-	tracker.Observe(connect.Id{9}, t0.Add(10*time.Second))
-	// Two short ticks inside the 5-minute flush window must not write disk.
-	ticks <- t0.Add(10 * time.Second)
-	ticks <- t0.Add(time.Minute)
-	// Synchronize by sending one more tick before checking disk.
-	ticks <- t0.Add(2 * time.Minute)
-
-	reloaded, err := loadClientIdentityTracker(path, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := reloaded.Snapshot(t0.Add(3 * time.Minute)).Lifetime; got != 0 {
-		t.Fatalf("disk lifetime during interval = %d, want 0", got)
+	t.Cleanup(func() { cancel(); <-done })
+	if currentClientIdentityTracker() != tracker {
+		t.Fatal("the service did not install its tracker")
 	}
 
-	// Shutdown must force an immediate flush even before the interval elapses.
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("client identity service did not stop on cancel")
-	}
-	reloaded, err = loadClientIdentityTracker(path, t0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := reloaded.Snapshot(t0.Add(3 * time.Minute)).Lifetime; got != 1 {
-		t.Fatalf("disk lifetime after shutdown = %d, want 1", got)
+	t0 := time.Unix(1_000_000, 0)
+	tracker.Observe(connect.Id{1}, t0)
+	tracker.Observe(connect.Id{2}, t0.Add(2*time.Hour))
+	// The second send returns only after the first prune has finished.
+	ticks <- t0.Add(25 * time.Hour)
+	ticks <- t0.Add(25 * time.Hour)
+	if held := heldClients(tracker); held != 1 || tracker.Found() != 2 {
+		t.Fatalf("held=%d found=%d after the prune, want 1 and 2", held, tracker.Found())
 	}
 }
 
 func TestResetCommandsRecordAuditEntries(t *testing.T) {
 	dir := t.TempDir()
-	now := time.Now()
-	tracker, err := loadClientIdentityTracker(filepath.Join(dir, "clients.json"), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldStore := lifetimeStore
-	lifetimeStore = loadLifetimeMetrics(filepath.Join(dir, "lifetime.json"))
-	clientIdentityService.Lock()
-	oldTracker := clientIdentityService.tracker
-	clientIdentityService.tracker = tracker
-	clientIdentityService.Unlock()
+	useLifetimeStore(t, filepath.Join(dir, "lifetime.json"))
+	useClientIdentityTracker(t)
 	oldRing := globalAuditRing
 	ring := &AuditRing{path: filepath.Join(dir, "audit.json")}
 	globalAuditRing = ring
-	t.Cleanup(func() {
-		lifetimeStore = oldStore
-		clientIdentityService.Lock()
-		clientIdentityService.tracker = oldTracker
-		clientIdentityService.Unlock()
-		globalAuditRing = oldRing
-	})
+	t.Cleanup(func() { globalAuditRing = oldRing })
 
 	if got := handleControlRequest(globalControlState, controlRequest{Cmd: "reset_lifetime_traffic", Value: "RESET"}); !got.OK {
 		t.Fatalf("reset_lifetime_traffic failed: %+v", got)
@@ -150,19 +127,5 @@ func TestResetCommandsRecordAuditEntries(t *testing.T) {
 	}
 	if !seen["reset_lifetime_traffic"] || !seen["reset_unique_clients"] {
 		t.Fatalf("missing reset audit entries: %+v", entries)
-	}
-}
-
-func TestClientIdentityResetDirectorySyncFailure(t *testing.T) {
-	tracker, err := loadClientIdentityTracker(filepath.Join(t.TempDir(), "clients.json"), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected := errors.New("directory sync failed")
-	original := clientIdentitySyncDir
-	clientIdentitySyncDir = func(string) error { return expected }
-	t.Cleanup(func() { clientIdentitySyncDir = original })
-	if err := tracker.Reset(time.Now()); !errors.Is(err, expected) {
-		t.Fatalf("reset error = %v, want %v", err, expected)
 	}
 }

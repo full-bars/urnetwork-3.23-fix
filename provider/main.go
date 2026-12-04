@@ -1573,9 +1573,12 @@ func waitForProxyWorkers(timeout time.Duration) bool {
 }
 
 // flushLifetimeAndClientsOnExit stops and waits (bounded) for the lifetime
-// collector and client identity service, drains any remaining process-local
-// proxy byte deltas retired during shutdown, and flushes both stores to disk.
+// collector, takes the process-local proxy byte deltas retired during shutdown
+// and the clients found since the collector's last sample, and flushes the
+// store to disk.
 func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
+	// No client is found after this, so the count taken below is the last one.
+	connect.SetNATClientObserver(nil)
 	collectorStopped := waitForLifetimeCollector(waitTimeout)
 	if !collectorStopped {
 		tlog("[metrics] lifetime collector did not stop within %s before exit\n", waitTimeout)
@@ -1588,6 +1591,7 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 		}
 	}
 	if lifetimeStore != nil {
+		found := foundClients()
 		deadline := time.Now().Add(waitTimeout)
 		sampled := false
 		for time.Until(deadline) > 0 {
@@ -1599,6 +1603,7 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 					if billable != 0 || moved != 0 {
 						lifetimeStore.dirty = true
 					}
+					lifetimeStore.countClientsLocked(found)
 					lifetimeStore.mu.Unlock()
 					sampled = true
 				}
@@ -1610,17 +1615,36 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			time.Sleep(time.Millisecond)
 		}
 		if !sampled {
+			// The collector still holds trafficMu, so a sample or a reset is in
+			// flight. Waiting it out past the deadline would drop the final
+			// process-local bytes entirely, so take them under the store mutex
+			// alone: the deltas are consumed once either way, and the only cost
+			// is that a reset racing this sample could attribute them to the era
+			// that just ended.
+			retry := time.Now().Add(waitTimeout)
+			for time.Until(retry) > 0 {
+				if lifetimeStore.mu.TryLock() {
+					billable, moved := connect.TakeProxyBandwidthDeltas()
+					lifetimeStore.BillableBytes += billable
+					lifetimeStore.MovedBytes += moved
+					if billable != 0 || moved != 0 {
+						lifetimeStore.dirty = true
+					}
+					lifetimeStore.countClientsLocked(found)
+					lifetimeStore.mu.Unlock()
+					sampled = true
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		if !sampled {
 			tlog("[metrics] skipped final bandwidth sample: store is busy\n")
 		}
 		if !lifetimeStore.FlushTimeout(time.Until(deadline)) {
 			tlog("[metrics] lifetime store did not flush within %s before exit\n", waitTimeout)
 		}
 	}
-	connect.SetNATClientObserver(nil)
-	if !waitForClientIdentityService(waitTimeout) {
-		tlog("[clients] client identity service did not stop within %s before exit\n", waitTimeout)
-	}
-	flushClientIdentities()
 }
 
 func startLifetimeCollector(ctx context.Context) {
@@ -1714,6 +1738,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 			billableSum,
 		)
 		lifetimeStore.AddMoved(movedSum)
+		lifetimeStore.CountClients(foundClients())
 		lifetimeStore.trafficMu.Unlock()
 		if stopping {
 			lifetimeStore.Flush()

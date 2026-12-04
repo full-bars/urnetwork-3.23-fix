@@ -61,6 +61,12 @@ type lifetimeMetrics struct {
 	TrafficSince       time.Time `json:"traffic_since,omitempty"`
 	TrafficSinceApprox bool      `json:"traffic_since_approx,omitempty"`
 
+	// UniqueClients is the number of clients served since ClientsSince. The
+	// count is all the store keeps about clients: their IDs stay in memory, in
+	// clientIdentityTracker. A client reset restarts both fields.
+	UniqueClients uint64    `json:"unique_clients"`
+	ClientsSince  time.Time `json:"clients_since,omitempty"`
+
 	path            string
 	dirty           bool
 	committed       [8]uint64
@@ -71,6 +77,9 @@ type lifetimeMetrics struct {
 	lastDiskHash    [32]byte
 	hasDiskHash     bool
 	uncertainCommit bool // rename succeeded but the directory sync failed
+
+	clientsCommitted uint64 // UniqueClients as of this process's last write
+	clientsSeen      uint64 // the tracker reading already added to UniqueClients
 }
 
 type persistedLifetimeMetrics struct {
@@ -92,6 +101,23 @@ type persistedLifetimeMetrics struct {
 	SinceApprox   bool    `json:"since_approx,omitempty"`
 	TrafficSince  string  `json:"traffic_since,omitempty"`
 	TrafficApprox bool    `json:"traffic_since_approx,omitempty"`
+	// The client fields came later still, and an older process drops them in
+	// the same way, so an absent count also reads as unknown.
+	UniqueClients *uint64 `json:"unique_clients,omitempty"`
+	ClientsSince  string  `json:"clients_since,omitempty"`
+}
+
+// clientCount returns the saved client count and its start, or the caller's
+// own values for the fields the record does not carry.
+func (p persistedLifetimeMetrics) clientCount(fallback uint64, fallbackSince time.Time) (uint64, time.Time) {
+	count, since := fallback, fallbackSince
+	if p.UniqueClients != nil {
+		count = *p.UniqueClients
+	}
+	if parsed, err := time.Parse(time.RFC3339, p.ClientsSince); err == nil && !parsed.IsZero() {
+		since = parsed
+	}
+	return count, since
 }
 
 // mergeTotals returns the persisted totals, substituting the caller's
@@ -173,8 +199,11 @@ func lifetimeTimeMatches(persisted string, at time.Time) bool {
 // holdsMerged reports whether the record on disk already carries exactly the
 // totals and dates a flush would write. Such a flush skips the write, so an
 // uncertain-commit retry a peer already completed costs one directory sync.
-func (p persistedLifetimeMetrics) holdsMerged(merged [8]uint64, epoch uint64, since time.Time, sinceApprox bool, trafficSince time.Time, trafficApprox bool) bool {
+func (p persistedLifetimeMetrics) holdsMerged(merged [8]uint64, epoch uint64, since time.Time, sinceApprox bool, trafficSince time.Time, trafficApprox bool, clients uint64, clientsSince time.Time) bool {
 	if p.MovedBytes == nil || *p.MovedBytes != merged[7] || p.TrafficEpoch == nil || *p.TrafficEpoch != epoch {
+		return false
+	}
+	if p.UniqueClients == nil || *p.UniqueClients != clients || !lifetimeTimeMatches(p.ClientsSince, clientsSince) {
 		return false
 	}
 	if p.PQEOpens != merged[0] || p.ClasOpens != merged[1] || p.ContractsUp != merged[2] || p.ContractsDeny != merged[3] ||
@@ -245,7 +274,7 @@ func lifetimeMetricsPath() string {
 // provider; these are operator-visible stats, not consensus state).
 func loadLifetimeMetrics(path string) *lifetimeMetrics {
 	now := time.Now()
-	lm := &lifetimeMetrics{path: path, flushEvery: 30 * time.Second, lastFlush: now, Since: now, TrafficSince: now}
+	lm := &lifetimeMetrics{path: path, flushEvery: 30 * time.Second, lastFlush: now, Since: now, TrafficSince: now, ClientsSince: now}
 	if path == "" {
 		return lm
 	}
@@ -291,6 +320,13 @@ func loadLifetimeMetrics(path string) *lifetimeMetrics {
 		lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, persisted.TrafficApprox
 	} else {
 		lm.TrafficSince, lm.TrafficSinceApprox = lm.Since, lm.SinceApprox
+	}
+	// A store from before the client count has no client history, so the count
+	// starts now. Save that start even if no client comes, as for Since above.
+	lm.UniqueClients, lm.ClientsSince = persisted.clientCount(0, lm.ClientsSince)
+	lm.clientsCommitted = lm.UniqueClients
+	if persisted.ClientsSince == "" {
+		lm.dirty = true
 	}
 	// Anchor the flush throttle to the last real save (not boot time), so a
 	// quick restart doesn't delay the first persistence of new deltas by a
@@ -409,7 +445,7 @@ func (lm *lifetimeMetrics) flushLocked(timeout time.Duration) bool {
 	if !lm.dirty || lm.path == "" {
 		return true
 	}
-	err := lm.writeMergedLockedTimeout(false, timeout)
+	err := lm.writeMergedLockedTimeout(lifetimeResetNone, timeout)
 	if err == nil {
 		lm.dirty = false
 		return true
@@ -417,8 +453,17 @@ func (lm *lifetimeMetrics) flushLocked(timeout time.Duration) bool {
 	return false
 }
 
-// writeLocked performs the locked delta-merge + atomic write. Caller holds mu.
-func (lm *lifetimeMetrics) writeLocked() error { return lm.writeMergedLocked(false) }
+// writeLocked performs the atomic temp+rename write. Caller holds mu.
+func (lm *lifetimeMetrics) writeLocked() error { return lm.writeMergedLocked(lifetimeResetNone) }
+
+// lifetimeReset says which totals a write clears, if any.
+type lifetimeReset int
+
+const (
+	lifetimeResetNone lifetimeReset = iota
+	lifetimeResetTraffic
+	lifetimeResetClients
+)
 
 func (lm *lifetimeMetrics) totalsLocked() [8]uint64 {
 	return [8]uint64{lm.PQEOpens, lm.ClasOpens, lm.ContractsUp, lm.ContractsDeny, lm.ProxiesRecov, lm.ProxiesLost, lm.BillableBytes, lm.MovedBytes}
@@ -431,12 +476,15 @@ func (lm *lifetimeMetrics) applyTotalsLocked(t [8]uint64) {
 
 // writeMergedLocked serializes writers across provider processes and merges only
 // deltas not previously saved by this process. Reset generations prevent an
-// older process from restoring traffic cleared by a newer one.
-func (lm *lifetimeMetrics) writeMergedLocked(reset bool) error {
+// older process from restoring traffic cleared by a newer one. The client count
+// needs no generation: a process only ever adds the clients it found since its
+// own last write, so a peer's write cannot bring back a count that a reset
+// cleared.
+func (lm *lifetimeMetrics) writeMergedLocked(reset lifetimeReset) error {
 	return lm.writeMergedLockedTimeout(reset, 0)
 }
 
-func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time.Duration) error {
+func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTimeout time.Duration) error {
 	if err := os.MkdirAll(filepath.Dir(lm.path), 0o700); err != nil {
 		return err
 	}
@@ -458,7 +506,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 	// The rename already committed these totals. A retry with no new local
 	// observations only needs the directory sync if the published bytes are
 	// still present. A replacement needs a merge against the committed floor.
-	if wasUncertain && !reset && lm.totalsLocked() == lm.committed {
+	if wasUncertain && reset == lifetimeResetNone && lm.totalsLocked() == lm.committed && lm.UniqueClients == lm.clientsCommitted {
 		if _, hash, exists, err := readLifetimeMetricsFile(lm.path); err == nil && exists && lm.hasDiskHash && hash == lm.lastDiskHash {
 			return nil
 		}
@@ -489,17 +537,31 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 	}
 	// Even across epochs, merge only this process's uncommitted bytes.
 	// They cannot be split at a peer reset, so attribute them to the new epoch.
+	resetTraffic := reset == lifetimeResetTraffic
 	for i := range merged {
-		if i >= 6 && reset {
+		// Untaken traffic cannot be split at a peer reset; keep it in the new epoch.
+		if i >= 6 && resetTraffic {
 			continue
 		}
 		if local[i] >= lm.committed[i] {
 			merged[i] += local[i] - lm.committed[i]
 		}
 	}
-	if reset {
+	if resetTraffic {
 		merged[6], merged[7] = 0, 0
 		diskEpoch++
+	}
+	// The client count merges the same way: what is on disk, plus the clients
+	// this process found since its last write. A client reset starts from zero
+	// at the start the caller set.
+	clients, clientsSince := lm.clientsCommitted, lm.ClientsSince
+	if exists {
+		clients, clientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
+	}
+	if reset == lifetimeResetClients {
+		clients, clientsSince = 0, lm.ClientsSince
+	} else if lm.UniqueClients >= lm.clientsCommitted {
+		clients += lm.UniqueClients - lm.clientsCommitted
 	}
 	// Preserve the existing recorded start date when another process created
 	// the file, while keeping our pinned start for legacy files lacking one.
@@ -511,7 +573,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 		if parsedSince, perr := time.Parse(time.RFC3339, disk.Since); perr == nil && !parsedSince.IsZero() {
 			since, sinceApprox = parsedSince, disk.SinceApprox
 		}
-		if !reset && !staleTraffic {
+		if !resetTraffic && !staleTraffic {
 			if parsed, perr := time.Parse(time.RFC3339, disk.TrafficSince); perr == nil && !parsed.IsZero() {
 				trafficSince, trafficApprox = parsed, disk.TrafficApprox
 			}
@@ -527,9 +589,13 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 	if !trafficSince.IsZero() {
 		trafficSinceValue = trafficSince.UTC().Format(time.RFC3339)
 	}
+	clientsSinceValue := ""
+	if !clientsSince.IsZero() {
+		clientsSinceValue = clientsSince.UTC().Format(time.RFC3339)
+	}
 	movedBytes, trafficEpoch := merged[7], diskEpoch
 	savedAt := time.Now().UTC()
-	if exists && disk.holdsMerged(merged, diskEpoch, since, sinceApprox, trafficSince, trafficApprox) {
+	if exists && disk.holdsMerged(merged, diskEpoch, since, sinceApprox, trafficSince, trafficApprox, clients, clientsSince) {
 		// The record on disk is already the merge. Rewriting it would only
 		// duplicate the bytes, and an uncertain-commit retry that a peer
 		// already completed keeps its single directory sync.
@@ -537,6 +603,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 		lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
 		lm.applyTotalsLocked(merged)
 		lm.committed, lm.trafficEpoch = merged, diskEpoch
+		lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
 		lm.lastDiskHash = diskHash
 		lm.hasDiskHash = true
 		// The skipped write leaves this process holding exactly the state the
@@ -563,6 +630,8 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 		SinceApprox:   sinceApprox,
 		TrafficSince:  trafficSinceValue,
 		TrafficApprox: trafficApprox,
+		UniqueClients: &clients,
+		ClientsSince:  clientsSinceValue,
 	}, "", " ")
 	if err != nil {
 		return err
@@ -579,6 +648,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset bool, lockTimeout time
 	lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
 	lm.applyTotalsLocked(merged)
 	lm.committed, lm.trafficEpoch = merged, diskEpoch
+	lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
 	lm.lastDiskHash = writeHash
 	lm.hasDiskHash = true
 	lm.lastSavedAt = savedAt
@@ -622,9 +692,8 @@ func (lm *lifetimeMetrics) TrafficTotals() (billable, moved uint64) {
 	return lm.BillableBytes, lm.MovedBytes
 }
 
-// syncTrafficEpoch observes resets and peer flushes (e.g. a draining hotswap
-// parent's final write) made by another live process. The caller holds
-// trafficMu, so the collector can sample untaken bytes into the current epoch.
+// syncTrafficEpoch observes peer resets, flushes and saved client counts. The caller
+// holds trafficMu, so the collector can sample bytes into the current epoch.
 func (lm *lifetimeMetrics) syncTrafficEpoch() {
 	if lm.path == "" {
 		return
@@ -639,7 +708,7 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 	defer lm.mu.Unlock()
 	if !lm.hasDiskHash || diskHash != lm.lastDiskHash {
 		if lm.dirty {
-			if lm.writeMergedLocked(false) != nil {
+			if lm.writeMergedLocked(lifetimeResetNone) != nil {
 				return
 			}
 			lm.dirty = false
@@ -680,6 +749,13 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			if parsed, perr := time.Parse(time.RFC3339, disk.TrafficSince); !staleTraffic && perr == nil && !parsed.IsZero() {
 				lm.TrafficSince, lm.TrafficSinceApprox = parsed, disk.TrafficApprox
 			}
+			// A clean process has no clients of its own left to add, so it
+			// takes the saved count: a peer's clients, or its reset.
+			lm.UniqueClients, lm.ClientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
+			lm.clientsCommitted = lm.UniqueClients
+			if disk.UniqueClients == nil {
+				lm.dirty = true
+			}
 			lm.lastDiskHash = hash
 			lm.hasDiskHash = true
 			// Only a record whose traffic state was adopted dates that state.
@@ -711,7 +787,7 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	// new totals. The other counters keep their own start.
 	prevTrafficSince, prevTrafficApprox := lm.TrafficSince, lm.TrafficSinceApprox
 	lm.TrafficSince, lm.TrafficSinceApprox = time.Now().UTC(), false
-	err := lm.writeMergedLocked(true)
+	err := lm.writeMergedLocked(lifetimeResetTraffic)
 	var syncErr *lifetimeDirectorySyncError
 	if err != nil && !errors.As(err, &syncErr) {
 		lm.TrafficSince, lm.TrafficSinceApprox = prevTrafficSince, prevTrafficApprox
@@ -722,6 +798,64 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	if lm.resetTrafficBaseline != nil {
 		lm.resetTrafficBaseline()
 	}
+	return err
+}
+
+// CountClients adds the clients found since the last count. found is the
+// tracker's running total, which starts at zero with the process.
+func (lm *lifetimeMetrics) CountClients(found uint64) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	lm.countClientsLocked(found)
+}
+
+// countClientsLocked is CountClients for a caller that holds mu.
+func (lm *lifetimeMetrics) countClientsLocked(found uint64) {
+	if found <= lm.clientsSeen {
+		return
+	}
+	lm.UniqueClients += found - lm.clientsSeen
+	lm.clientsSeen = found
+	lm.dirty = true
+}
+
+// ClientTotal returns the client count, including the clients found since the
+// last count, and when the count began. found is the tracker's running total.
+func (lm *lifetimeMetrics) ClientTotal(found uint64) (total uint64, since time.Time) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	total = lm.UniqueClients
+	if found > lm.clientsSeen {
+		total += found - lm.clientsSeen
+	}
+	return total, lm.ClientsSince
+}
+
+// ResetClients saves a zero client count, dated now, before it returns. Once
+// the zero is written, restart makes the tracker forget its clients and returns
+// the tracker's running total, which the new count starts from. restart runs
+// with the store locked, so no count can fall between the two. On failure
+// nothing changes. As with ResetTraffic, a failed directory sync still leaves
+// the reset in place, and the error is returned.
+func (lm *lifetimeMetrics) ResetClients(restart func() uint64) error {
+	lm.trafficMu.Lock()
+	defer lm.trafficMu.Unlock()
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	if lm.path == "" {
+		return os.ErrInvalid
+	}
+	prevClientsSince := lm.ClientsSince
+	lm.ClientsSince = time.Now().UTC()
+	err := lm.writeMergedLocked(lifetimeResetClients)
+	var syncErr *lifetimeDirectorySyncError
+	if err != nil && !errors.As(err, &syncErr) {
+		lm.ClientsSince = prevClientsSince
+		return err
+	}
+	lm.clientsSeen = restart()
+	lm.dirty = false
+	lm.lastFlush = time.Now()
 	return err
 }
 

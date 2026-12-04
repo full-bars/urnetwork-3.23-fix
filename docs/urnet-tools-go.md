@@ -374,6 +374,72 @@ Keyboard Mode: select text with your terminal. K for Mouse Mode
 
 Copying the screen with `c` works in either mode. The copy does not touch the terminal's mouse setting.
 
+Page 2 draws the mirrored transfer chart, with billable traffic above the center line and total traffic below it. Pages 3 and 4 draw billable and total traffic by direction, upload above the line and download below. Page 3 also draws the billable packet rate as a pink curve that scales on its own peak, so a packet rate and a byte rate each reach their own maximum. Page 5 draws the share of the last 60 seconds that each transport carried, with H1 and H1+ as separate segments. A page is left out of the strip when the provider reports nothing for it.
+
+The graphs show a fixed time scale of 10s, 1m, 5m or 15m and fill the plot from edge to edge whatever the terminal width. Press `w` for the next scale and `W` for the previous one. The choice is saved in `top.conf` as `graph.window`. A scale that is still collecting says how much it holds, for example `Billable, 15m (collecting 40s)`. The `t` key switches the history between the last 10m, 1h and 24h, and the longer two use binned snapshot history.
+
+The Now panel keeps the highest live, one minute and five minute rate it has seen since it started, for billable and for total traffic. A one or five minute peak counts only once its window is full, so the first minute cannot set a false one. The block is left out when the column has no rows to spare, and nothing about it is stored.
+
+`K` switches between mouse mode and keyboard mode, and the footer names the mode that is on. Keyboard mode leaves the terminal's own text selection alone. `--no-mouse` starts in keyboard mode. `c` copies the current screen to the clipboard and the message says which path ran.
+
+The logo draws as a splash when top starts, as a dim watermark in a graph that has no data yet, and in the About window on `A`. Turn it off with `--no-logo`, `URNET_NO_LOGO=1` or `ui.logo = off` in the top settings file. The same switches keep the artwork out of the version output, the help pages, the full status view and the installer welcome.
+
+## IPv4 / IPv6 split in the Now panel
+
+When the provider reports IP family counters and the terminal has rows to spare, the Now panel adds `ipv4` and `ipv6` rows under `billable` and `total`, and `live v4` and `live v6` rows under `billed` and `moved`. Each row aligns its figure under the row above it and shows that family's whole-number share at the right edge of the box. The share is omitted when both halves are zero or when the box is too narrow for a space before the percent. The rate rows read the snapshot family block and use the IPv4 and IPv6 palette colors. The byte rows are labelled live because they are the live proxies' sums, so their share is of those sums and not of the session total above; both halves come from the same live proxy counter reading so a proxy respawn keeps them on one baseline. On shorter terminals or when an extender box needs the height, the byte pairs drop first and the rate pairs drop next to keep Resources and Extender visible. Older providers omit the rows.
+
+## The Transports page
+
+Page 5 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar. It appears once the provider has answered with a transport block, and it stays out of the strip on a provider that predates the block.
+
+```
+last 60s
+▌████████████████████████████████████████████████████████████████████████████▐
+
+● H3 60%   ● H1 30%   ● H1+ 9%   ● whodis 1%
+
+unused ○ whodis pump
+
+transport      share                                               rate  conns
+H3               60%                                          1.0 MiB/s
+H1               30%                                        512.0 KiB/s     20
+H1+               9%                                        153.6 KiB/s      5
+whodis            1%                                         17.1 KiB/s
+whodis pump   unused                                              0 B/s
+H1 connections: 25, of them 5 on the H1+ carrier (20%)
+```
+
+The window is 60 seconds, the same window the Remote page draws. The page differences the newest transport counters against the newest reading a window back; a session shorter than a window uses the oldest reading it has, so the bar is live from the second poll and the caption names the span it covers.
+
+The bar is one row across the content width. Each kind takes a run of cells in proportion to the bytes it carried, by the largest remainder, so the runs add up to exactly the bar width and every kind that carried traffic keeps at least one cell. The first and last cells are half blocks, which rounds the ends. H1 and H1+ are separate carriers and separate segments. The colors are green for H3, light blue for H1, the URnetwork blue for H1+, pink for WhoDis and yellow for its pump. The mono and ASCII themes draw the bar in `#` cells and use `*` and `o` for the markers.
+
+The legend gives the whole percent of each kind that carried traffic. Whole percents add up to exactly 100, and the largest remainder takes the spare point where one is needed. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle`, draws the bar as empty cells and lists every kind in the footer.
+
+The table repeats the window per kind, with the payload as a rate over the span, and the live connection gauge. Only the two H1 carriers report a gauge. The line under the table splits the live H1 connections over the two carriers, because one total would hide which carrier carries the traffic. A counter that went down, for example when a proxy is removed, is skipped instead of read as negative traffic, so that kind shows as unused for the window.
+
+## IPv4 and IPv6 traffic
+
+Page 6 splits billable traffic by IP version. It uses the same mirrored layout as the direction pages, with two curves in each half:
+
+- IPv4 is drawn in the green the other pages use.
+- IPv6 is drawn in the URnetwork blue. The colorblind theme uses its accent, and a theme without colour tells the two apart by the `#` and `+` glyphs. A `*` marks a cell where the IPv4 and IPv6 curves overlap.
+
+Each half carries two series, so the legend, the corner averages and the peak label all name both figures, in the same order as the legend. The bold line under the box title is the window share, for example `IPv4 78%  IPv6 22%`. The two percentages are whole numbers and always add to 100, IPv6 taking the remainder. A window with no traffic reads `IPv4 0%  IPv6 0%  idle`.
+
+Press `s` on page 6 to switch between the combined view and a split view with one chart per family. In split view, IPv4 and IPv6 each get a title row and their own scale, so a small IPv6 flow fills its own chart height. The two charts stack vertically when the box is tall enough, move side by side on shorter wide screens, and fall back to the combined chart when the screen has too little room. The choice lasts for the current session only.
+
+The provider counts IPv6 traffic and derives IPv4 by subtraction, so both curves are real figures from the same second. The IPv6 counters start at zero on every provider start and are not persisted, so a provider that just restarted reads as IPv4 until new IPv6 traffic arrives.
+
+The page appears only when the provider reports the split. A provider that predates it keeps its pages and offers no IP family page.
+
+## Lifetime totals and unique clients
+
+The Now panel shows billed and moved bytes for the current provider process and, when available, their saved lifetime totals. On upgrade from an earlier build that persisted only billable bytes, lifetime moved starts at zero and can read lower than lifetime billed until new traffic accumulates. `clients` is the current client count. `uniq all` counts distinct source client IDs observed since tracking began, and `1h / 24h` counts distinct IDs with traffic during the last hour and day. These are network client IDs, not necessarily distinct people or devices. Counts start when the provider first records them, so earlier client history is not included.
+
+Only totals are saved, in `~/.urnetwork/lifetime_metrics.json`: bytes, a client count and the dates they began. Client IDs stay in memory, are dropped 24 hours after their last packet and are never written to disk. So `1h / 24h` start empty after a restart, and `uniq all` counts a client again when its traffic spans a restart, an update or a hot swap, or when it comes back after 24 hours without traffic.
+
+Press `m` to open the menu. The reset rows independently clear saved traffic totals and the unique-client count. Select a reset row, press `Enter`, then confirm with uppercase `R`. Resetting unique clients also clears the hourly and daily counts. During a hot swap, clients that the other provider process found shortly before the reset, and had not saved yet, are counted in the new total. A traffic reset reaches the other process within about a second, and what that process moves before then is not counted. The current process totals continue until the provider restarts.
+
 ## Lingering for systemd user units
 
 A provider that runs as a systemd user unit stops when the account logs out unless lingering is on for that user. Top checks this for every provider that runs as a user unit, at most every 30 seconds, and only on Linux.

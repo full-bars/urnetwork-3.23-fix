@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,14 +15,8 @@ import (
 // flush later) but never the lifetime totals. The exit flush must wait for the
 // workers whose slice this drain owns, the way the normal shutdown path does.
 func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
-	dir, counters, lp := setupLifetimeCollectorTest(t)
+	_, counters, lp := setupLifetimeCollectorTest(t)
 	if err := connect.RestoreMetricsCounters(counters); err != nil {
-		t.Fatal(err)
-	}
-	clientPath := filepath.Join(dir, "client_identities.json")
-	now := time.Now()
-	tracker, err := loadClientIdentityTracker(clientPath, now)
-	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -32,15 +25,11 @@ func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
 	oldExit := exitFunc
 	exited := make(chan int, 1)
 	exitFunc = func(code int) { exited <- code }
+	// The drain's exit flush counts the clients of whatever tracker the service
+	// holds, and the store is replaced above: keep both at their own values.
 	clientIdentityService.Lock()
 	oldTracker := clientIdentityService.tracker
-	oldClientDone := clientIdentityService.done
-	clientIdentityService.Unlock()
-	// The drain's exit flush flushes whatever tracker the service holds, and
-	// the store is replaced above: keep both at their own values.
-	clientIdentityService.Lock()
-	clientIdentityService.tracker = tracker
-	clientIdentityService.done = nil
+	clientIdentityService.tracker = &clientIdentityTracker{}
 	clientIdentityService.Unlock()
 
 	connect.RegisterProxy(77001, "10.9.9.9:1080", "10.9.9.9:1080")
@@ -81,7 +70,6 @@ func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
 		connect.SetNATClientObserver(nil)
 		clientIdentityService.Lock()
 		clientIdentityService.tracker = oldTracker
-		clientIdentityService.done = oldClientDone
 		clientIdentityService.Unlock()
 		lifetimeCollectorMu.Lock()
 		lifetimeCollectorDone = nil
