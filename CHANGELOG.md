@@ -39,6 +39,8 @@
 
 - **Claim store keys are redacted in claim errors.** A failed claim could print the whole store key, which carries the proxy user name, in the error text. The messages now print the redacted address, and the address then the user when the key has one.
 - **The cgroup task ceiling follows the process's own hierarchy.** On a hybrid cgroup host the provider read the pids limit from both hierarchies and reported the smaller one, so the snapshot could show a ceiling that did not apply to the provider. The limit now comes from the hierarchy the process belongs to.
+- **Identity reset recovery.** A reset retries clearing old identities when the data file could not be replaced after the reset generation was published, and it retries a failed directory sync.
+- **JWT lock retries stop at the deadline.** A retry loop slept past the shared deadline and tried again. It stops at the deadline now.
 
 ### Changed
 
