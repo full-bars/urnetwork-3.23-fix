@@ -352,13 +352,14 @@ docker run -d --name=urfix --pull=always --restart=unless-stopped \
   ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-Compose form (uses the default bridge with the daemon setting above for IPv4 and IPv6, or IPv4 only if daemon IPv6 is off):
+Compose form. Compose normally creates its own network, which the daemon setting above does not change, so this example sets `network_mode: bridge` to use the default bridge. It gets IPv4 and IPv6, or IPv4 only if daemon IPv6 is off:
 
 ```yaml
 services:
   urnetwork:
     image: ghcr.io/full-bars/urnetwork-3.23-fix:latest
     restart: unless-stopped
+    network_mode: bridge
     cap_add: [NET_ADMIN, NET_RAW]
     sysctls:
       net.ipv4.ip_forward: "1"
