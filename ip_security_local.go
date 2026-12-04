@@ -211,11 +211,9 @@ type providerLocalNetworks struct {
 	// Taken before stateLock.
 	readLock sync.Mutex
 
-	stateLock sync.Mutex
-	// the last successful read's interface addresses
-	interfaceAddresses []providerLocalAddress
-	observedAddresses  []netip.Addr
-	guardCount         int
+	stateLock         sync.Mutex
+	observedAddresses []netip.Addr
+	guardCount        int
 	// a warning was logged for the unread period in progress
 	readRefused bool
 	// closed when the read of the latest idle to active transition has ended
@@ -390,8 +388,7 @@ func (self *providerLocalNetworks) refresh() {
 	}
 
 	self.stateLock.Lock()
-	self.interfaceAddresses = interfaceAddresses
-	self.snapshot.Store(newProviderLocalSnapshot(self.interfaceAddresses, nil))
+	self.snapshot.Store(newProviderLocalSnapshot(interfaceAddresses, nil))
 	recovered := self.readRefused
 	self.readRefused = false
 	self.stateLock.Unlock()
