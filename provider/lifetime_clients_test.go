@@ -116,7 +116,8 @@ func TestLifetimeClientsResetDirectorySyncFailure(t *testing.T) {
 }
 
 // An older build rewrites the record without the client fields. The count is
-// then unknown, not zero, so the process keeps its own and writes it back.
+// then unknown, so the process keeps its committed count but drops pending
+// observations until it has re-established the reset generation.
 func TestLifetimeClientsSurviveAnOlderWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lifetime.json")
 	lm := loadLifetimeMetrics(path)
@@ -138,8 +139,8 @@ func TestLifetimeClientsSurviveAnOlderWriter(t *testing.T) {
 	}
 	lm.CountClients(7)
 	lm.Flush()
-	if got := clientTotal(loadLifetimeMetrics(path)); got != 7 {
-		t.Fatalf("saved clients = %d, want 7", got)
+	if got := clientTotal(loadLifetimeMetrics(path)); got != 5 {
+		t.Fatalf("saved clients = %d, want 5", got)
 	}
 }
 

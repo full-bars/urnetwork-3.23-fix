@@ -560,10 +560,11 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	knownEpoch := !exists || disk.ClientsEpoch != nil
 	if exists {
 		clients, clientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
-		if disk.ClientsEpoch != nil {
+		if disk.ClientsEpoch != nil && *disk.ClientsEpoch >= lm.clientsEpoch {
 			clientEpoch = *disk.ClientsEpoch
-		} else if lm.clientsEpoch != 0 {
-			clients = 0
+		} else {
+			clients, clientsSince = lm.clientsCommitted, lm.ClientsSince
+			knownEpoch = false
 		}
 	}
 	if reset == lifetimeResetClients {
@@ -766,9 +767,9 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			// A clean process has no clients of its own left to add, so it
 			// takes the saved count: a peer's clients, or its reset.
-			lm.UniqueClients, lm.ClientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
-			lm.clientsCommitted = lm.UniqueClients
-			if disk.ClientsEpoch != nil {
+			if disk.ClientsEpoch != nil && *disk.ClientsEpoch >= lm.clientsEpoch {
+				lm.UniqueClients, lm.ClientsSince = disk.clientCount(lm.clientsCommitted, lm.ClientsSince)
+				lm.clientsCommitted = lm.UniqueClients
 				lm.clientsEpoch = *disk.ClientsEpoch
 			} else {
 				lm.dirty = true
