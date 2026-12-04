@@ -329,6 +329,9 @@ func CatchUpMetricsCounters() error {
 	return nil
 }
 
+// IsMetricsCountersBusy reports transient contention on the counter store.
+func IsMetricsCountersBusy(err error) bool { return errors.Is(err, errMetricsCountersBusy) }
+
 // StartMetricsCounters starts the periodic flush. interval <= 0 selects
 // DefaultMetricsCountersFlushInterval. Calling it twice is a no-op, so a
 // process that restores and then takes over a hotswap cannot start two writers.

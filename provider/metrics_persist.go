@@ -191,10 +191,30 @@ func startMetricsCountersAfterTakeover(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		if err := connect.CatchUpMetricsCounters(); err != nil {
+		retry := time.NewTicker(100 * time.Millisecond)
+		defer retry.Stop()
+		if err := retryMetricsCatchUp(ctx, retry.C, connect.CatchUpMetricsCounters, connect.IsMetricsCountersBusy); err != nil && ctx.Err() == nil {
 			tlog("[metrics] delayed counter catch-up after takeover failed: %v\n", err)
 		}
 	})
+}
+
+// retryMetricsCatchUp retries only contention, until the store is available or the run ends.
+func retryMetricsCatchUp(ctx context.Context, retry <-chan time.Time, catchUp func() error, isBusy func(error) bool) error {
+	for {
+		err := catchUp()
+		if err == nil || !isBusy(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case _, ok := <-retry:
+			if !ok {
+				return err
+			}
+		}
+	}
 }
 
 // flushMetricsCountersOnExit stops the periodic writer and writes the final
