@@ -638,3 +638,9 @@ services:
 The start scripts (`start_stable.sh`, `start_nightly.sh`, `start_jwt.sh` and the provider loop of the Pelican egg) treat exit 75 as a planned restart. They wait 5 seconds, restart the provider and leave the JWT alone.
 
 Without a writable, persistent `~/.urnetwork`, the watchdog logs `persist-failed` and never exits. On runtimes that do not create `/.dockerenv` (Podman and Kubernetes), also set `URNETWORK_CONTAINER=1`.
+
+## IPv6
+
+By default, Docker bridges only provide IPv4, so a container runs IPv4-only unless you use host networking, enable IPv6 on the default bridge, or attach a user-defined IPv6 network. That applies to any provider container, whether or not the extender role is enabled.
+
+See the [Docker IPv6 setup and verification steps](/full-bars/urnetwork-3.23-fix/wiki/Extender#docker) in the Extender guide for host checks, `docker run` and Compose examples, container checks, and firewall notes.
