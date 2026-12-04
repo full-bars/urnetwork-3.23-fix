@@ -134,7 +134,6 @@ var clientIdentityStoreNames = []string{
 	"client_identities.json",
 	"client_identities.json.generation",
 	"client_identities.json.corrupt",
-	"client_identities.json.lock",
 }
 
 // removeClientIdentityStore deletes the files of the old client store in dir,
@@ -145,6 +144,11 @@ func removeClientIdentityStore(dir string) (removed bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	release, err := tryClientIdentityCleanupLock(filepath.Join(dir, "client_identities.json"))
+	if err != nil || release == nil {
+		return false, err
+	}
+	defer release()
 	var paths []string
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".client-identities-") {

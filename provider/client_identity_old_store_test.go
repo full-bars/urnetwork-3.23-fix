@@ -28,7 +28,6 @@ func TestClientIdentityServiceRemovesTheOldStore(t *testing.T) {
 		"client_identities.json",
 		"client_identities.json.generation",
 		"client_identities.json.corrupt",
-		"client_identities.json.lock",
 		".client-identities-12345",
 	}
 	write := func(names ...string) {
@@ -64,7 +63,7 @@ func TestClientIdentityServiceRemovesTheOldStore(t *testing.T) {
 	t.Cleanup(func() { cancel(); <-done })
 	gone("after the start")
 
-	write("client_identities.json", "client_identities.json.lock")
+	write("client_identities.json")
 	// The second send returns only after the first tick's work has finished.
 	ticks <- time.Now()
 	ticks <- time.Now()
