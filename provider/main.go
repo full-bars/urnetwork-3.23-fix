@@ -5350,13 +5350,21 @@ func ipDetectionDisabled() bool {
 
 // resolvePublicIP returns the public IP advertised by the provider for
 // dashboard identity. Priority:
-//  1. URNETWORK_PUBLIC_IP env var (operators running Docker/systemd can set this)
+//  1. URNETWORK_PUBLIC_IP env var (operators running Docker/systemd can set
+//     this). The IPv6 address is still looked up for the provider-local guard.
 //  2. ~/.urnetwork/disable_ip_autodetect file exists (operator opted out) → ""
 //  3. cached fetch from ip.me (5s timeout) — cached for 60s to avoid hammering
 //     the external service when minting/renewing many proxy identities
 func resolvePublicIP() string {
 	if v := strings.TrimSpace(os.Getenv("URNETWORK_PUBLIC_IP")); v != "" {
-		publishObservedPublicIP(v)
+		if ipDetectionDisabled() {
+			publishObservedPublicIP(v)
+		} else {
+			// Docker sets the variable to the IPv4 address on every start, so
+			// the guard still has to learn the IPv6 address by lookup.
+			publishOverrideWithIPv6(v)
+			refreshPublicIPs(v)
+		}
 		return v
 	}
 	if ipDetectionDisabled() {
@@ -5399,6 +5407,13 @@ var (
 )
 
 func getCachedPublicIP() string {
+	return refreshPublicIPs("")
+}
+
+// refreshPublicIPs returns the cached IPv4 address and starts a background
+// refresh when the cache is stale. With an operator override only the IPv6
+// address is looked up, and the override stands in for the IPv4 one.
+func refreshPublicIPs(override string) string {
 	cachedIPMu.Lock()
 	now := time.Now()
 	fresh := now.Sub(cachedIPTime) < ipCacheTTL
@@ -5435,7 +5450,10 @@ func getCachedPublicIP() string {
 
 	if shouldFetch {
 		go func() {
-			ip4 := fetch4()
+			ip4 := ""
+			if override == "" {
+				ip4 = fetch4()
+			}
 			ip6 := fetch6()
 			cachedIPMu.Lock()
 			if ip4 != "" {
@@ -5452,12 +5470,27 @@ func getCachedPublicIP() string {
 			cachedIPRefresh = false
 			// One call carries both families: the setter replaces the whole
 			// set, so publishing them apart would drop the other one.
-			publish(observedPublicAddrs(cachedIP, cachedIPv6))
+			own := cachedIP
+			if override != "" {
+				own = override
+			}
+			publish(observedPublicAddrs(own, cachedIPv6))
 			cachedIPMu.Unlock()
 			logObservedIPv6(ip6)
 		}()
 	}
 	return ip
+}
+
+// publishOverrideWithIPv6 publishes the operator's address together with the
+// IPv6 address known so far. It holds cachedIPMu so it cannot replace a newer
+// set from a refresh with an older one.
+func publishOverrideWithIPv6(override string) {
+	cachedIPMu.Lock()
+	defer cachedIPMu.Unlock()
+	if addrs := observedPublicAddrs(override, cachedIPv6); len(addrs) > 0 {
+		publishProviderObservedAddrs(addrs)
+	}
 }
 
 // observedPublicAddrs returns the guard addresses for the public values this

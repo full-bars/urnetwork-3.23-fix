@@ -305,31 +305,68 @@ func TestProviderDescriptionFallsBackWithoutIPv4(t *testing.T) {
 	}
 }
 
-// URNETWORK_PUBLIC_IP wins, as today: no lookup runs and the operator value is
-// what the guard receives.
-func TestResolvePublicIPEnvSkipsLookups(t *testing.T) {
+// URNETWORK_PUBLIC_IP still wins as the label and as the operator's address.
+// Docker sets it to the IPv4 address on every start, so the IPv6 lookup runs
+// beside it and the guard receives both.
+func TestResolvePublicIPEnvAddsDetectedIPv6(t *testing.T) {
 	dir, cleanup := tempHome(t)
 	defer cleanup()
 	disableFile(t, dir, false)
 	os.Setenv("URNETWORK_PUBLIC_IP", "203.0.113.5")
 	defer os.Unsetenv("URNETWORK_PUBLIC_IP")
 
-	var looked int32
+	var looked4 int32
 	guard := resetPublicIPCache(t,
-		func() string { atomic.AddInt32(&looked, 1); return "" },
-		func() string { atomic.AddInt32(&looked, 1); return "" },
+		func() string { atomic.AddInt32(&looked4, 1); return "198.51.100.1" },
+		func() string { return "2a02:6ea0:c035::11" },
 	)
+	own := netip.MustParseAddr("203.0.113.5")
+	both := []netip.Addr{own, netip.MustParseAddr("2a02:6ea0:c035::11")}
 
 	if got := resolvePublicIP(); got != "203.0.113.5" {
 		t.Fatalf("resolvePublicIP = %q, want the operator value", got)
 	}
-	if got := atomic.LoadInt32(&looked); got != 0 {
-		t.Fatalf("lookups ran %d times with URNETWORK_PUBLIC_IP set, want 0", got)
+	if got := guard.next(t); !slices.Equal(got, []netip.Addr{own}) {
+		t.Fatalf("first guard set = %v, want the operator value", got)
 	}
-	addrs := guard.next(t)
+	if got := guard.next(t); !slices.Equal(got, both) {
+		t.Fatalf("guard set after the lookup = %v, want %v", got, both)
+	}
+	if got := resolvePublicIP(); got != "203.0.113.5" {
+		t.Fatalf("resolvePublicIP = %q, want the operator value", got)
+	}
+	if got := guard.next(t); !slices.Equal(got, both) {
+		t.Fatalf("guard set on a later call = %v, want %v", got, both)
+	}
+	if got := atomic.LoadInt32(&looked4); got != 0 {
+		t.Fatalf("the IPv4 lookup ran %d times with URNETWORK_PUBLIC_IP set, want 0", got)
+	}
+}
+
+// The disable file stops the lookup beside an override too.
+func TestResolvePublicIPEnvWithDetectionDisabled(t *testing.T) {
+	dir, cleanup := tempHome(t)
+	defer cleanup()
+	disableFile(t, dir, true)
+	os.Setenv("URNETWORK_PUBLIC_IP", "203.0.113.5")
+	defer os.Unsetenv("URNETWORK_PUBLIC_IP")
+
+	var looked int32
+	guard := resetPublicIPCache(t,
+		func() string { atomic.AddInt32(&looked, 1); return "" },
+		func() string { atomic.AddInt32(&looked, 1); return "2a02:6ea0:c035::11" },
+	)
+
+	resolvePublicIP()
 	want := []netip.Addr{netip.MustParseAddr("203.0.113.5")}
-	if !slices.Equal(addrs, want) {
-		t.Fatalf("guard set = %v, want %v", addrs, want)
+	if got := guard.next(t); !slices.Equal(got, want) {
+		t.Fatalf("guard set = %v, want %v", got, want)
+	}
+	cachedIPMu.Lock()
+	refreshing := cachedIPRefresh
+	cachedIPMu.Unlock()
+	if refreshing || atomic.LoadInt32(&looked) != 0 {
+		t.Fatalf("a lookup ran with autodetect disabled")
 	}
 }
 

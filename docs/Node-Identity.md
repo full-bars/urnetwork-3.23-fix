@@ -139,4 +139,4 @@ The `ENABLE_IP_CHECKER` env var is a **separate** diagnostic that logs your full
 
 ## How Docker Handles It
 
-The Docker startup scripts (`start_stable.sh`, `pelican_panel.sh`) set `URNETWORK_PUBLIC_IP` on container startup via `curl -s --max-time 5 ip.me -4`. This env var takes priority in the provider, so Docker containers don't rely on the binary's autodetect. If you run the provider binary directly (systemd, bare metal), the binary fetches its own IP.
+The Docker startup scripts (`start_stable.sh`, `pelican_panel.sh`) set `URNETWORK_PUBLIC_IP` on container startup via `curl -s --max-time 5 ip.me -4`. This env var takes priority in the provider, so Docker containers don't rely on the binary's autodetect. If you run the provider binary directly (systemd, bare metal), the binary fetches its own IP. The provider still looks up the public IPv6 address in that case, for the provider-local security guard only. `urnet-tools ip-detect off` stops that lookup too.
