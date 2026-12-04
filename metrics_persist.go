@@ -64,6 +64,12 @@ const (
 	// operator checks for liveness, so an unchanged store is still refreshed
 	// this often.
 	metricsUnchangedRewriteAge = 24 * time.Hour
+
+	// metricsCounterFinalLockWait bounds how long a save with no later attempt
+	// waits for the other process to release the store. A periodic save has a
+	// later tick to retry; the shutdown and hotswap saves do not.
+	metricsCounterFinalLockWait = 250 * time.Millisecond
+	metricsCounterFinalLockStep = 10 * time.Millisecond
 )
 
 // modeCounters is one transport mode's cumulative totals. The lifecycle fields
@@ -146,9 +152,14 @@ type PersistentCounterSource struct {
 	Name     string
 	Snapshot func() map[string]uint64
 	Restore  func(map[string]uint64)
-	// Raise is the catch-up counterpart of Restore: it takes the source's
-	// counters to at least the stored values without adding them a second time.
-	// Optional; a source without it is only restored at startup.
+	// Add is the catch-up counterpart of Restore: it adds the counts another
+	// process stored after this one restored, and never replaces what this
+	// process has already counted. Optional but strongly preferred: a source
+	// without it falls back to Raise, which cannot keep both sides of a drain
+	// window.
+	Add func(map[string]uint64)
+	// Raise takes the source's counters to at least the given values. Used as
+	// the catch-up fallback for a source without Add.
 	Raise func(map[string]uint64)
 }
 
@@ -164,6 +175,16 @@ var (
 	// the seed for a freshly registered ProxyBandwidth and the value kept for
 	// an identity that is no longer live.
 	metricsProxyBase = map[string]metricsProxyCounters{}
+	// metricsProxyApplied is how much of the stored totals each identity's
+	// live record already holds, keyed by identity. A flush adds only the
+	// difference above it, so two writers of one store keep their own
+	// increments instead of maxing one side away, and a repeated flush cannot
+	// count the same bytes twice.
+	metricsProxyApplied = map[string]metricsProxyCounters{}
+	// metricsCountersApplied and metricsExtrasApplied are the same baseline
+	// for the process-global counters and for the registered sources.
+	metricsCountersApplied metricsCounterTotals
+	metricsExtrasApplied   = map[string]map[string]uint64{}
 	// metricsRestored makes Restore idempotent: the totals are added into the
 	// process atomics, so a second call would double them.
 	metricsRestored bool
@@ -175,10 +196,16 @@ var (
 	persistentSources   = map[string]PersistentCounterSource{}
 	// pendingSourceTotals holds counters loaded before their source registered.
 	pendingSourceTotals = map[string]map[string]uint64{}
-	// pendingSourceRaises is the same for a catch-up that arrived before the
-	// source registered: applied with Raise, never with Restore, so a late
-	// registration cannot double count.
-	pendingSourceRaises = map[string]map[string]uint64{}
+	// pendingSourceAdds holds catch-up deltas that arrived before their source
+	// registered. They are added on registration, after any pending restore,
+	// so a late registration loses neither side.
+	pendingSourceAdds = map[string]map[string]uint64{}
+
+	// metricsPersistWrite and metricsPersistWait are the store's write and
+	// pause. Tests replace them to inject a write failure and to avoid a real
+	// sleep in the bounded final wait.
+	metricsPersistWrite = writeFileAtomicFsync
+	metricsPersistWait  = time.Sleep
 )
 
 // ResetMetricsPersistForTesting clears the in-memory persistence state so tests
@@ -190,11 +217,14 @@ func ResetMetricsPersistForTesting() {
 	metricsPersistPath = ""
 	metricsRestored = false
 	metricsProxyBase = map[string]metricsProxyCounters{}
+	metricsProxyApplied = map[string]metricsProxyCounters{}
+	metricsCountersApplied = metricsCounterTotals{}
+	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
 	persistentSourcesMu.Lock()
 	persistentSources = map[string]PersistentCounterSource{}
 	pendingSourceTotals = map[string]map[string]uint64{}
-	pendingSourceRaises = map[string]map[string]uint64{}
+	pendingSourceAdds = map[string]map[string]uint64{}
 	persistentSourcesMu.Unlock()
 }
 
@@ -228,25 +258,44 @@ func RestoreMetricsCounters(path string) error {
 	seedMetricsCounters(file.Counters)
 	seedProxyBases(file.Proxies)
 	restoreSourceTotals(file.Extras)
+	// The stored totals have just been added to this process's counters, so
+	// they are the baseline a flush adds above and a catch-up imports above.
+	// Recording it here keeps a restart from counting its own seed again.
+	metricsPersistMu.Lock()
+	metricsCountersApplied = maxCounterTotals(metricsCountersApplied, counterSeedValues(file.Counters))
+	metricsExtrasApplied = mergeExtraSources(metricsExtrasApplied, file.Extras)
+	metricsPersistMu.Unlock()
 	return nil
 }
 
-// CatchUpMetricsCounters raises this process's counters to whatever another
-// process has already written to the store, and seeds any proxy identity the
-// store knows about whose record this process created without a base.
+// CatchUpMetricsCounters adds whatever another process has written to the
+// store since this one restored, and seeds any proxy identity the store knows
+// about whose record this process created without a base.
 //
 // A promoted HotSwap child restores at spawn time, before the parent's final
 // flush, so its in-memory totals can sit below what the parent wrote during
-// the drain. Calling this at takeover closes that gap: the child continues
-// from the parent's last write instead of from its own older snapshot. Every
-// value is raised, never lowered, so catching up twice is harmless.
+// the drain. Calling this at takeover closes that gap without discarding the
+// counts this process made in between: only the difference between the store
+// and this process's applied baseline is added, so catching up twice is
+// harmless.
 func CatchUpMetricsCounters() error {
+	metricsFlushMu.Lock()
+	defer metricsFlushMu.Unlock()
+
 	metricsPersistMu.Lock()
 	path := metricsPersistPath
+	appliedCounters := metricsCountersApplied
+	appliedExtras := cloneExtraSources(metricsExtrasApplied)
 	metricsPersistMu.Unlock()
 	if path == "" {
 		return nil
 	}
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+	}
+	defer release()
+
 	file, err := readMetricsCountersFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -254,7 +303,12 @@ func CatchUpMetricsCounters() error {
 		}
 		return err
 	}
-	catchUpCounterTotals(file.Counters)
+
+	// Add only the part of the store this process has not folded in yet. A
+	// raise to the stored value would drop the counts this process made
+	// between its restore and the takeover.
+	seedMetricsCounters(subCounterTotals(counterSeedValues(file.Counters), appliedCounters))
+
 	// Refresh the pre-process base as well: a proxy that has not registered yet
 	// in this process seeds from this map when it does, and the parent may have
 	// advanced its totals after this process restored at spawn time.
@@ -262,85 +316,13 @@ func CatchUpMetricsCounters() error {
 	for key, want := range file.Proxies {
 		catchUpProxyBandwidth(key, want)
 	}
-	raiseSourceTotals(file.Extras)
+	applySourceDeltas(subExtraSources(file.Extras, appliedExtras))
+
+	metricsPersistMu.Lock()
+	metricsCountersApplied = maxCounterTotals(metricsCountersApplied, counterSeedValues(file.Counters))
+	metricsExtrasApplied = mergeExtraSources(metricsExtrasApplied, file.Extras)
+	metricsPersistMu.Unlock()
 	return nil
-}
-
-// catchUpCounterTotals raises each counter to the stored value when the stored
-// value is ahead. The reads and adds are atomic, so a concurrent increment
-// only makes the final value slightly larger, never smaller.
-func catchUpCounterTotals(c metricsCounterTotals) {
-	raiseH1Carriers(&h1ModeStats, c.H1, c.H1WebSocket, c.H1Plus)
-	raiseModeCounters(&h1DirectStats, c.H1Direct)
-	raiseH3Family(&h3Counters, c.H3)
-	raiseH3Family(&h3DnsCounters, c.H3Dns)
-	raiseH3Family(&h3DnsPumpCounters, c.H3DnsPump)
-	raiseDatagramCounters(c.H3Datagram)
-
-	globalProm.initErrors()
-	for cat, v := range c.Errors {
-		if dst, ok := globalProm.errorsTotal[ErrorCategory(cat)]; ok {
-			raiseI64(dst, v)
-		}
-	}
-	raiseI64(&globalProm.contractsIn, c.ContractsAcquired)
-	raiseI64(&globalProm.contractsOut, c.ContractsDenied)
-	raiseI64(&dohFailureTotal, c.DohFailures)
-}
-
-func raiseModeCounters(s *transportModeStats, c modeCounters) {
-	raiseU64(&s.framesTx, c.FramesTx)
-	raiseU64(&s.framesRx, c.FramesRx)
-	raiseU64(&s.bytesTx, c.BytesTx)
-	raiseU64(&s.bytesRx, c.BytesRx)
-}
-
-// raiseH1Carriers raises the split H1 counters to at least the stored values.
-// A store written before the split has no halves: its H1 total is raised into
-// the websocket bucket, because nothing recorded which carrier carried it. The
-// totals stay consistent with the halves either way, and only the restored
-// part is attributed that way; traffic counted in this process is not.
-func raiseH1Carriers(s *h1CarrierCounters, total, webSocket, h1Plus modeCounters) {
-	if webSocket == (modeCounters{}) && h1Plus == (modeCounters{}) {
-		raiseU64ToSum(&s.webSocket.framesTx, &s.h1Plus.framesTx, total.FramesTx)
-		raiseU64ToSum(&s.webSocket.framesRx, &s.h1Plus.framesRx, total.FramesRx)
-		raiseU64ToSum(&s.webSocket.bytesTx, &s.h1Plus.bytesTx, total.BytesTx)
-		raiseU64ToSum(&s.webSocket.bytesRx, &s.h1Plus.bytesRx, total.BytesRx)
-		return
-	}
-	raiseModeCounters(&s.webSocket, webSocket)
-	raiseModeCounters(&s.h1Plus, h1Plus)
-}
-
-// raiseU64ToSum raises dst until dst+other reaches want, leaving other alone.
-func raiseU64ToSum(dst, other *atomic.Uint64, want uint64) {
-	if current := dst.Load() + other.Load(); current < want {
-		dst.Add(want - current)
-	}
-}
-
-func raiseH3Family(c *h3FamilyCounters, m modeCounters) {
-	raiseModeCounters(&c.transportModeStats, m)
-	raiseU64(&c.attempts, m.Attempts)
-	raiseU64(&c.connects, m.Connects)
-	raiseU64(&c.connectFailures, m.ConnectFailures)
-	raiseU64(&c.drops, m.Drops)
-}
-
-func raiseDatagramCounters(c datagramCounters) {
-	raiseU64(&h3DatagramOffered, c.Offered)
-	raiseU64(&h3DatagramAccepted, c.Accepted)
-	raiseU64(&h3DatagramDrops, c.RxDrops)
-	raiseU64(&h3DatagramStats.receivedMessageCount, c.RxMessages)
-	raiseU64(&h3DatagramStats.receivedMessageByteCount, c.RxBytes)
-	raiseU64(&h3DatagramStats.malformedFragmentCount, c.RxMalformed)
-	raiseU64(&h3DatagramStats.duplicateFragmentCount, c.RxDuplicate)
-	raiseU64(&h3DatagramStats.checksumFailureCount, c.RxChecksum)
-	raiseU64(&h3DatagramStats.sentMessageCount, c.TxMessages)
-	raiseU64(&h3DatagramStats.sentMessageByteCount, c.TxBytes)
-	raiseU64(&h3DatagramStats.streamSentMessageCount, c.TxStreamMessages)
-	raiseU64(&h3DatagramStats.sendErrorCount, c.TxErrors)
-	raiseU64(&h3DatagramBlackholes, c.Blackholes)
 }
 
 // StartMetricsCounters starts the periodic flush. interval <= 0 selects
@@ -372,7 +354,7 @@ func StartMetricsCounters(path string, interval time.Duration) {
 		for {
 			select {
 			case <-ticker.C:
-				err := FlushMetricsCounters()
+				err := flushMetricsCounters()
 				if err == nil {
 					lastErr = ""
 					continue
@@ -408,32 +390,62 @@ func StopMetricsCounters() {
 }
 
 // FlushMetricsCounters writes the current totals to the store atomically. It
-// is safe to call from the periodic writer and from the shutdown path.
+// is the save used at shutdown and at a HotSwap exit, where no later attempt
+// follows, so it waits a bounded time for the other process to release the
+// store and reports errMetricsCountersBusy when that time runs out.
 //
-// The write merges with whatever is already on disk using max() per series,
-// and the in-memory pre-process base keeps the higher of the two as well. That
-// is the multi-process guard: during a hotswap the draining parent and the
-// promoted child both flush to the same path, and a plain overwrite would let
-// the process that loaded the older snapshot push the file backwards. With the
-// merge no writer can lower a series, so the file only moves forward.
+// A flush adds this process's unsaved increments to the latest durable totals
+// instead of maxing whole series: during a hotswap the draining parent and the
+// promoted child both write to one path, each counting its own traffic, and a
+// max would drop whichever side was smaller.
 func FlushMetricsCounters() error {
+	var waited time.Duration
+	for {
+		err := flushMetricsCounters()
+		if !errors.Is(err, errMetricsCountersBusy) || waited >= metricsCounterFinalLockWait {
+			return err
+		}
+		metricsPersistWait(metricsCounterFinalLockStep)
+		waited += metricsCounterFinalLockStep
+	}
+}
+
+// flushMetricsCounters writes the totals once. It returns
+// errMetricsCountersBusy straight away when another process holds the store,
+// so the periodic writer skips its tick rather than queueing behind it.
+func flushMetricsCounters() error {
 	metricsFlushMu.Lock()
 	defer metricsFlushMu.Unlock()
 
 	metricsPersistMu.Lock()
 	path := metricsPersistPath
-	base := make(map[string]metricsProxyCounters, len(metricsProxyBase))
-	for k, v := range metricsProxyBase {
-		base[k] = v
-	}
 	metricsPersistMu.Unlock()
 	if path == "" {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errMetricsCountersBusy, err)
+	}
+	defer release()
 
+	// Read the live registry BEFORE the baselines: a record is published under
+	// the registry lock only after its seed recorded the baseline, so every
+	// record in this snapshot already has its entry in the applied maps. Taken
+	// the other way round, a record seeded in the gap would have its stored
+	// total added twice.
 	now := time.Now()
 	totals, live := metricsCountersSnapshot()
 	extras := snapshotPersistentSources()
+	metricsPersistMu.Lock()
+	base := cloneProxyCounters(metricsProxyBase)
+	appliedProxies := cloneProxyCounters(metricsProxyApplied)
+	appliedCounters := metricsCountersApplied
+	appliedExtras := cloneExtraSources(metricsExtrasApplied)
+	metricsPersistMu.Unlock()
 
 	prior, priorErr := readMetricsCountersFile(path)
 	if priorErr != nil && errors.Is(priorErr, errMetricsCountersNewer) {
@@ -442,52 +454,108 @@ func FlushMetricsCounters() error {
 		// alone and keep running from zero rather than corrupt the newer state.
 		return priorErr
 	}
-	if priorErr == nil {
-		totals = mergeCounterTotals(totals, prior.Counters)
-		base = mergeProxyMaps(base, prior.Proxies)
-		extras = mergeExtraSources(extras, prior.Extras)
+	if priorErr != nil && !errors.Is(priorErr, fs.ErrNotExist) && !errors.Is(priorErr, errMetricsCountersInvalid) {
+		// An unreadable store is not an absent one: overwriting it would lose
+		// whatever the previous writer put there.
+		return priorErr
 	}
-	base = mergeProxyMaps(base, live)
-	for k := range live {
-		entry := base[k]
-		entry.LastSeen = now.Unix()
-		base[k] = entry
-	}
-	proxies := pruneProxyCounters(base, live, now)
+	priorExists := priorErr == nil
 
-	// Keep the raised base in memory too, pruned the same way: a proxy that
-	// unregisters right after this flush must not seed its replacement below
-	// the total we just wrote, and the base must not grow for the life of a
-	// churning node. A fold that lands after the lock is taken applies to the
-	// replaced map, and one that landed before is already in it, so no folded
-	// total is lost either way.
-	metricsPersistMu.Lock()
-	pruned := pruneProxyCounters(mergeProxyMaps(metricsProxyBase, proxies), live, now)
-	if pruned == nil {
-		// Keep the base writable: a fold from UnregisterProxy writes into it,
-		// and prune returns nil for an empty set.
-		pruned = map[string]metricsProxyCounters{}
+	merged := make(map[string]metricsProxyCounters, len(prior.Proxies)+len(live)+len(base))
+	if priorExists {
+		for key, counters := range prior.Proxies {
+			merged[key] = counters
+		}
 	}
-	metricsProxyBase = pruned
-	metricsPersistMu.Unlock()
+	for key, counters := range live {
+		var prev metricsProxyCounters
+		if stored, ok := merged[key]; ok {
+			// Keep the durable total even if the file briefly sat below this
+			// process's baseline (an older writer, a restored backup).
+			prev = mergeProxyCounters2(stored, appliedProxies[key])
+		} else {
+			// The file has no entry for this identity. Start from its stored
+			// base, not from the live baseline: after a slot changes identity
+			// the baseline carries the previous identity's bytes, which must
+			// not be written under the new key.
+			prev = base[key]
+		}
+		prev = addProxyCounters(prev, subProxyCounters(counters, appliedProxies[key]))
+		prev.LastSeen = max(prev.LastSeen, now.Unix())
+		merged[key] = prev
+	}
+	// A folded identity is no longer live, so its final totals still have to
+	// reach the file. max, not add: the fold is this process's one
+	// contribution, and another writer may already hold it.
+	for key, counters := range base {
+		if _, ok := live[key]; ok {
+			continue
+		}
+		merged[key] = mergeProxyCounters2(merged[key], counters)
+	}
+	proxies := pruneProxyCounters(merged, live, now)
+
+	countersOut := totals
+	if priorExists {
+		countersOut = addCounterTotals(
+			maxCounterTotals(counterSeedValues(prior.Counters), appliedCounters),
+			subCounterTotals(totals, appliedCounters))
+	}
+	countersOut.Errors = mergeCounterErrors(totals.Errors, countersOut.Errors)
+
+	extrasOut := map[string]map[string]uint64{}
+	if priorExists {
+		for name, vals := range prior.Extras {
+			extrasOut[name] = mergeExtraCounters(nil, vals)
+		}
+	}
+	for name, vals := range extras {
+		if prev, ok := extrasOut[name]; ok {
+			extrasOut[name] = addExtraCounters(
+				mergeExtraCounters(prev, appliedExtras[name]),
+				subExtraCounters(vals, appliedExtras[name]))
+			continue
+		}
+		// The file has no entry for this source: this process's value is the
+		// continuation, including whatever it restored before the file moved.
+		extrasOut[name] = mergeExtraCounters(nil, vals)
+	}
 
 	file := metricsCountersFile{
 		Version:          metricsCountersVersion,
 		SavedAt:          now.UTC(),
 		PID:              os.Getpid(),
 		ProcessStartUnix: globalProm.startTime.Unix(),
-		Counters:         totals,
+		Counters:         countersOut,
 		Proxies:          proxies,
-		Extras:           extras,
+		Extras:           extrasOut,
 	}
-	if priorErr == nil && countersFileUnchanged(file, prior, now) {
-		return nil
+	if !priorExists || !countersFileUnchanged(file, prior, now) {
+		blob, err := json.MarshalIndent(file, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal: %w", err)
+		}
+		if err := metricsPersistWrite(path, append(blob, '\n'), 0o600); err != nil {
+			// Leave the baselines where they were: the next attempt must add
+			// these increments again rather than treat them as saved.
+			return err
+		}
 	}
-	blob, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal: %w", err)
+
+	// Record only the counts this process sampled. Any part of the merged
+	// store beyond these baselines still needs to reach a live counter at
+	// catch-up.
+	nextApplied := make(map[string]metricsProxyCounters, len(live))
+	for key, counters := range live {
+		nextApplied[key] = mergeProxyCounters2(appliedProxies[key], counters)
 	}
-	return writeFileAtomicFsync(path, append(blob, '\n'), 0o600)
+	metricsPersistMu.Lock()
+	metricsProxyBase = proxies
+	metricsProxyApplied = nextApplied
+	metricsCountersApplied = maxCounterTotals(appliedCounters, totals)
+	metricsExtrasApplied = mergeExtraSources(appliedExtras, extras)
+	metricsPersistMu.Unlock()
+	return nil
 }
 
 // countersFileUnchanged reports whether writing next would leave the store
@@ -553,17 +621,17 @@ func RegisterPersistentCounterSource(src PersistentCounterSource) {
 	if hasPending {
 		delete(pendingSourceTotals, src.Name)
 	}
-	pendingRaise, hasPendingRaise := pendingSourceRaises[src.Name]
-	if hasPendingRaise {
-		delete(pendingSourceRaises, src.Name)
+	pendingAdd, hasPendingAdd := pendingSourceAdds[src.Name]
+	if hasPendingAdd {
+		delete(pendingSourceAdds, src.Name)
 	}
 	persistentSourcesMu.Unlock()
 
 	if hasPending && src.Restore != nil {
 		src.Restore(pending)
 	}
-	if hasPendingRaise && src.Raise != nil {
-		src.Raise(pendingRaise)
+	if hasPendingAdd {
+		addSourceCounters(src, pendingAdd)
 	}
 }
 
@@ -607,23 +675,39 @@ func restoreSourceTotals(extras map[string]map[string]uint64) {
 	}
 }
 
-// raiseSourceTotals is restoreSourceTotals for a catch-up: each source is
-// raised to at least the stored values (never added), which is what makes
-// catching up twice harmless.
-func raiseSourceTotals(extras map[string]map[string]uint64) {
-	if len(extras) == 0 {
+// applySourceDeltas adds the part of the store each source has not folded in
+// yet. A raise to the absolute stored value would drop the counts the source
+// made between its restore and the takeover.
+func applySourceDeltas(deltas map[string]map[string]uint64) {
+	if len(deltas) == 0 {
 		return
 	}
-	for name, vals := range extras {
+	for name, vals := range deltas {
 		persistentSourcesMu.Lock()
 		src, ok := persistentSources[name]
 		if !ok {
-			pendingSourceRaises[name] = mergeExtraCounters(pendingSourceRaises[name], vals)
+			pendingSourceAdds[name] = addExtraCounters(pendingSourceAdds[name], vals)
 		}
 		persistentSourcesMu.Unlock()
-		if ok && src.Raise != nil {
-			src.Raise(vals)
+		if ok {
+			addSourceCounters(src, vals)
 		}
+	}
+}
+
+// addSourceCounters adds one catch-up delta to a source. A source with Add
+// takes the delta directly; one with only Raise is given the absolute target
+// the delta reaches, so the raise cannot lower anything either.
+func addSourceCounters(src PersistentCounterSource, vals map[string]uint64) {
+	if len(vals) == 0 {
+		return
+	}
+	if src.Add != nil {
+		src.Add(vals)
+		return
+	}
+	if src.Raise != nil && src.Snapshot != nil {
+		src.Raise(addExtraCounters(src.Snapshot(), vals))
 	}
 }
 
@@ -782,19 +866,8 @@ func addInt64Counter(dst *atomic.Int64, v uint64) {
 	}
 }
 
-// raiseU64 raises a counter to want when want is ahead of it and returns the
-// amount added, doing nothing otherwise. Used by CatchUpMetricsCounters, which
-// brings this process up to what another process has already written.
-func raiseU64(dst *atomic.Uint64, want uint64) uint64 {
-	if cur := dst.Load(); want > cur {
-		d := want - cur
-		dst.Add(d)
-		return d
-	}
-	return 0
-}
-
-// raiseI64 is raiseU64 for a signed counter; want above MaxInt64 saturates.
+// raiseI64 is the raise helper for the signed counters. A value already at or
+// above want is left alone; want above MaxInt64 saturates.
 func raiseI64(dst *atomic.Int64, want uint64) {
 	cur := dst.Load()
 	if cur < 0 {
@@ -827,6 +900,14 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.seeded = true
 	metricsPersistMu.Lock()
 	base, ok := metricsProxyBase[key]
+	// The record starts at the stored totals, so they are counted already.
+	// Assigning (not merging) also clears the baseline of a predecessor whose
+	// entry the retention prune removed, so the new record's bytes count from
+	// zero instead of hiding under a stale total.
+	if metricsProxyApplied == nil {
+		metricsProxyApplied = map[string]metricsProxyCounters{}
+	}
+	metricsProxyApplied[key] = base
 	metricsPersistMu.Unlock()
 	if !ok {
 		return
@@ -841,8 +922,13 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.inheritedBillableTx = saturatingAddUint64(bw.inheritedBillableTx, base.BillableTx)
 }
 
-// catchUpProxyBandwidth raises a live record to the totals the store has for
-// its identity. Caller does not hold proxyHealthMu.
+// catchUpProxyBandwidth adds the part of the stored totals a live record has
+// not folded in yet. Caller does not hold proxyHealthMu.
+//
+// The add, the inherited credit and the baseline advance happen under one
+// registry lock, so a seed that lands at the same time cannot have its base
+// added twice, and the bytes another process counted are not reported as this
+// slot's own traffic.
 func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
@@ -850,10 +936,48 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	if !ok || h.bw == nil {
 		return
 	}
-	h.bw.inheritedMovedRx = saturatingAddUint64(h.bw.inheritedMovedRx, raiseU64(&h.bw.TotalRx, want.TotalRx))
-	h.bw.inheritedMovedTx = saturatingAddUint64(h.bw.inheritedMovedTx, raiseU64(&h.bw.TotalTx, want.TotalTx))
-	h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, raiseU64(&h.bw.BillableRx, want.BillableRx))
-	h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, raiseU64(&h.bw.BillableTx, want.BillableTx))
+	metricsPersistMu.Lock()
+	applied := metricsProxyApplied[key]
+	delta := subProxyCounters(want, applied)
+	if delta != (metricsProxyCounters{}) {
+		h.bw.TotalRx.Add(delta.TotalRx)
+		h.bw.TotalTx.Add(delta.TotalTx)
+		h.bw.BillableRx.Add(delta.BillableRx)
+		h.bw.BillableTx.Add(delta.BillableTx)
+		h.bw.inheritedMovedRx = saturatingAddUint64(h.bw.inheritedMovedRx, delta.TotalRx)
+		h.bw.inheritedMovedTx = saturatingAddUint64(h.bw.inheritedMovedTx, delta.TotalTx)
+		h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, delta.BillableRx)
+		h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, delta.BillableTx)
+	}
+	metricsProxyApplied[key] = mergeProxyCounters2(applied, want)
+	metricsPersistMu.Unlock()
+}
+
+// rekeyProxyBandwidthLocked moves a slot's counters to a new identity. The
+// identity that leaves keeps what it counted in its stored base, and the new
+// identity's baseline starts at the counters the slot already holds, so the
+// old identity's bytes are not counted a second time under the new one.
+// Caller holds proxyHealthMu.
+func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
+	if oldKey == "" || newKey == "" || oldKey == newKey || bw == nil {
+		return
+	}
+	live := metricsProxyCounters{
+		TotalRx:    bw.TotalRx.Load(),
+		TotalTx:    bw.TotalTx.Load(),
+		BillableRx: bw.BillableRx.Load(),
+		BillableTx: bw.BillableTx.Load(),
+	}
+	metricsPersistMu.Lock()
+	if metricsProxyBase == nil {
+		metricsProxyBase = map[string]metricsProxyCounters{}
+	}
+	if metricsProxyApplied == nil {
+		metricsProxyApplied = map[string]metricsProxyCounters{}
+	}
+	metricsProxyBase[oldKey] = mergeProxyCounters2(metricsProxyBase[oldKey], live)
+	metricsProxyApplied[newKey] = live
+	metricsPersistMu.Unlock()
 }
 
 // foldProxyBandwidthLocked records the final totals of a proxy that is being
@@ -905,9 +1029,20 @@ func seedProxyBases(proxies map[string]metricsProxyCounters) {
 // schema. Reading stops there and the flush refuses to overwrite it.
 var errMetricsCountersNewer = errors.New("metrics counters: store written by a newer build")
 
+var (
+	// errMetricsCountersInvalid reports a store that cannot be parsed or
+	// carries no usable version. A flush may rebuild it from this process's
+	// counters; a read error is different and preserves the file.
+	errMetricsCountersInvalid = errors.New("metrics counters: invalid store")
+	// errMetricsCountersBusy reports that another process holds the store's
+	// lock, so the caller can retry or leave the write to a later attempt.
+	errMetricsCountersBusy = errors.New("metrics counters: store is locked")
+)
+
 // readMetricsCountersFile reads and validates the store. A missing file is
-// reported as fs.ErrNotExist and a newer schema as errMetricsCountersNewer, so
-// callers can tell "nothing yet" from "do not touch this".
+// reported as fs.ErrNotExist, a newer schema as errMetricsCountersNewer and an
+// unparsable one as errMetricsCountersInvalid, so callers can tell "nothing
+// yet" and "rebuild this" from "do not touch this".
 func readMetricsCountersFile(path string) (metricsCountersFile, error) {
 	var file metricsCountersFile
 	data, err := os.ReadFile(path)
@@ -915,10 +1050,10 @@ func readMetricsCountersFile(path string) (metricsCountersFile, error) {
 		return file, err
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return file, fmt.Errorf("parse: %w", err)
+		return file, fmt.Errorf("%w: parse %s: %v", errMetricsCountersInvalid, path, err)
 	}
 	if file.Version <= 0 {
-		return file, fmt.Errorf("missing schema version")
+		return file, fmt.Errorf("%w: parse %s: missing schema version", errMetricsCountersInvalid, path)
 	}
 	if file.Version > metricsCountersVersion {
 		return file, fmt.Errorf("%w (file version %d, this build understands %d)", errMetricsCountersNewer, file.Version, metricsCountersVersion)
@@ -988,6 +1123,252 @@ func removeStaleCounterTemps(dir string) {
 			_ = os.Remove(path)
 		}
 	}
+}
+
+// --- counter arithmetic ---
+
+// subFloor returns hi-lo, floored at zero, for two monotonic totals.
+func subFloor(hi, lo uint64) uint64 {
+	if hi <= lo {
+		return 0
+	}
+	return hi - lo
+}
+
+func cloneProxyCounters(in map[string]metricsProxyCounters) map[string]metricsProxyCounters {
+	out := make(map[string]metricsProxyCounters, len(in))
+	for key, counters := range in {
+		out[key] = counters
+	}
+	return out
+}
+
+func addProxyCounters(a, b metricsProxyCounters) metricsProxyCounters {
+	return metricsProxyCounters{
+		TotalRx:    saturatingAddUint64(a.TotalRx, b.TotalRx),
+		TotalTx:    saturatingAddUint64(a.TotalTx, b.TotalTx),
+		BillableRx: saturatingAddUint64(a.BillableRx, b.BillableRx),
+		BillableTx: saturatingAddUint64(a.BillableTx, b.BillableTx),
+	}
+}
+
+func subProxyCounters(hi, lo metricsProxyCounters) metricsProxyCounters {
+	return metricsProxyCounters{
+		TotalRx:    subFloor(hi.TotalRx, lo.TotalRx),
+		TotalTx:    subFloor(hi.TotalTx, lo.TotalTx),
+		BillableRx: subFloor(hi.BillableRx, lo.BillableRx),
+		BillableTx: subFloor(hi.BillableTx, lo.BillableTx),
+	}
+}
+
+func addModeCounters(a, b modeCounters) modeCounters {
+	return modeCounters{
+		FramesTx:        saturatingAddUint64(a.FramesTx, b.FramesTx),
+		FramesRx:        saturatingAddUint64(a.FramesRx, b.FramesRx),
+		BytesTx:         saturatingAddUint64(a.BytesTx, b.BytesTx),
+		BytesRx:         saturatingAddUint64(a.BytesRx, b.BytesRx),
+		Attempts:        saturatingAddUint64(a.Attempts, b.Attempts),
+		Connects:        saturatingAddUint64(a.Connects, b.Connects),
+		ConnectFailures: saturatingAddUint64(a.ConnectFailures, b.ConnectFailures),
+		Drops:           saturatingAddUint64(a.Drops, b.Drops),
+	}
+}
+
+func subModeCounters(hi, lo modeCounters) modeCounters {
+	return modeCounters{
+		FramesTx:        subFloor(hi.FramesTx, lo.FramesTx),
+		FramesRx:        subFloor(hi.FramesRx, lo.FramesRx),
+		BytesTx:         subFloor(hi.BytesTx, lo.BytesTx),
+		BytesRx:         subFloor(hi.BytesRx, lo.BytesRx),
+		Attempts:        subFloor(hi.Attempts, lo.Attempts),
+		Connects:        subFloor(hi.Connects, lo.Connects),
+		ConnectFailures: subFloor(hi.ConnectFailures, lo.ConnectFailures),
+		Drops:           subFloor(hi.Drops, lo.Drops),
+	}
+}
+
+func addDatagramCounters(a, b datagramCounters) datagramCounters {
+	return datagramCounters{
+		Offered:          saturatingAddUint64(a.Offered, b.Offered),
+		Accepted:         saturatingAddUint64(a.Accepted, b.Accepted),
+		RxDrops:          saturatingAddUint64(a.RxDrops, b.RxDrops),
+		RxMessages:       saturatingAddUint64(a.RxMessages, b.RxMessages),
+		RxBytes:          saturatingAddUint64(a.RxBytes, b.RxBytes),
+		RxMalformed:      saturatingAddUint64(a.RxMalformed, b.RxMalformed),
+		RxDuplicate:      saturatingAddUint64(a.RxDuplicate, b.RxDuplicate),
+		RxChecksum:       saturatingAddUint64(a.RxChecksum, b.RxChecksum),
+		TxMessages:       saturatingAddUint64(a.TxMessages, b.TxMessages),
+		TxBytes:          saturatingAddUint64(a.TxBytes, b.TxBytes),
+		TxStreamMessages: saturatingAddUint64(a.TxStreamMessages, b.TxStreamMessages),
+		TxErrors:         saturatingAddUint64(a.TxErrors, b.TxErrors),
+		Blackholes:       saturatingAddUint64(a.Blackholes, b.Blackholes),
+	}
+}
+
+func subDatagramCounters(hi, lo datagramCounters) datagramCounters {
+	return datagramCounters{
+		Offered:          subFloor(hi.Offered, lo.Offered),
+		Accepted:         subFloor(hi.Accepted, lo.Accepted),
+		RxDrops:          subFloor(hi.RxDrops, lo.RxDrops),
+		RxMessages:       subFloor(hi.RxMessages, lo.RxMessages),
+		RxBytes:          subFloor(hi.RxBytes, lo.RxBytes),
+		RxMalformed:      subFloor(hi.RxMalformed, lo.RxMalformed),
+		RxDuplicate:      subFloor(hi.RxDuplicate, lo.RxDuplicate),
+		RxChecksum:       subFloor(hi.RxChecksum, lo.RxChecksum),
+		TxMessages:       subFloor(hi.TxMessages, lo.TxMessages),
+		TxBytes:          subFloor(hi.TxBytes, lo.TxBytes),
+		TxStreamMessages: subFloor(hi.TxStreamMessages, lo.TxStreamMessages),
+		TxErrors:         subFloor(hi.TxErrors, lo.TxErrors),
+		Blackholes:       subFloor(hi.Blackholes, lo.Blackholes),
+	}
+}
+
+// counterSeedValues returns stored in the shape this process's counters take
+// after a restore. A store written before the H1 carrier split puts its H1
+// total in the websocket bucket, exactly as seedH1Carriers does, so the
+// baseline matches what was actually added.
+func counterSeedValues(stored metricsCounterTotals) metricsCounterTotals {
+	webSocket, h1Plus := stored.H1WebSocket, stored.H1Plus
+	if webSocket == (modeCounters{}) && h1Plus == (modeCounters{}) {
+		webSocket = stored.H1
+	}
+	h1 := webSocket
+	h1.FramesTx += h1Plus.FramesTx
+	h1.FramesRx += h1Plus.FramesRx
+	h1.BytesTx += h1Plus.BytesTx
+	h1.BytesRx += h1Plus.BytesRx
+	return metricsCounterTotals{
+		H1:                h1,
+		H1WebSocket:       webSocket,
+		H1Plus:            h1Plus,
+		H1Direct:          stored.H1Direct,
+		H3:                stored.H3,
+		H3Dns:             stored.H3Dns,
+		H3DnsPump:         stored.H3DnsPump,
+		H3Datagram:        stored.H3Datagram,
+		Errors:            stored.Errors,
+		ContractsAcquired: stored.ContractsAcquired,
+		ContractsDenied:   stored.ContractsDenied,
+		DohFailures:       stored.DohFailures,
+	}
+}
+
+func addCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
+	return metricsCounterTotals{
+		H1:                addModeCounters(a.H1, b.H1),
+		H1WebSocket:       addModeCounters(a.H1WebSocket, b.H1WebSocket),
+		H1Plus:            addModeCounters(a.H1Plus, b.H1Plus),
+		H1Direct:          addModeCounters(a.H1Direct, b.H1Direct),
+		H3:                addModeCounters(a.H3, b.H3),
+		H3Dns:             addModeCounters(a.H3Dns, b.H3Dns),
+		H3DnsPump:         addModeCounters(a.H3DnsPump, b.H3DnsPump),
+		H3Datagram:        addDatagramCounters(a.H3Datagram, b.H3Datagram),
+		Errors:            addExtraCounters(a.Errors, b.Errors),
+		ContractsAcquired: saturatingAddUint64(a.ContractsAcquired, b.ContractsAcquired),
+		ContractsDenied:   saturatingAddUint64(a.ContractsDenied, b.ContractsDenied),
+		DohFailures:       saturatingAddUint64(a.DohFailures, b.DohFailures),
+	}
+}
+
+func subCounterTotals(hi, lo metricsCounterTotals) metricsCounterTotals {
+	return metricsCounterTotals{
+		H1:                subModeCounters(hi.H1, lo.H1),
+		H1WebSocket:       subModeCounters(hi.H1WebSocket, lo.H1WebSocket),
+		H1Plus:            subModeCounters(hi.H1Plus, lo.H1Plus),
+		H1Direct:          subModeCounters(hi.H1Direct, lo.H1Direct),
+		H3:                subModeCounters(hi.H3, lo.H3),
+		H3Dns:             subModeCounters(hi.H3Dns, lo.H3Dns),
+		H3DnsPump:         subModeCounters(hi.H3DnsPump, lo.H3DnsPump),
+		H3Datagram:        subDatagramCounters(hi.H3Datagram, lo.H3Datagram),
+		Errors:            subExtraCounters(hi.Errors, lo.Errors),
+		ContractsAcquired: subFloor(hi.ContractsAcquired, lo.ContractsAcquired),
+		ContractsDenied:   subFloor(hi.ContractsDenied, lo.ContractsDenied),
+		DohFailures:       subFloor(hi.DohFailures, lo.DohFailures),
+	}
+}
+
+// maxCounterTotals keeps the larger of each field, including the H1 carrier
+// split. Unlike mergeCounterTotals it never drops the split, so a baseline
+// built from it does not push the next restore back into the legacy bucket.
+func maxCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
+	return metricsCounterTotals{
+		H1:                mergeModeCounters(a.H1, b.H1),
+		H1WebSocket:       mergeModeCounters(a.H1WebSocket, b.H1WebSocket),
+		H1Plus:            mergeModeCounters(a.H1Plus, b.H1Plus),
+		H1Direct:          mergeModeCounters(a.H1Direct, b.H1Direct),
+		H3:                mergeModeCounters(a.H3, b.H3),
+		H3Dns:             mergeModeCounters(a.H3Dns, b.H3Dns),
+		H3DnsPump:         mergeModeCounters(a.H3DnsPump, b.H3DnsPump),
+		H3Datagram:        mergeDatagramCounters(a.H3Datagram, b.H3Datagram),
+		Errors:            mergeExtraCounters(a.Errors, b.Errors),
+		ContractsAcquired: max(a.ContractsAcquired, b.ContractsAcquired),
+		ContractsDenied:   max(a.ContractsDenied, b.ContractsDenied),
+		DohFailures:       max(a.DohFailures, b.DohFailures),
+	}
+}
+
+func cloneExtraSources(in map[string]map[string]uint64) map[string]map[string]uint64 {
+	out := make(map[string]map[string]uint64, len(in))
+	for name, vals := range in {
+		if len(vals) == 0 {
+			continue
+		}
+		copied := make(map[string]uint64, len(vals))
+		for key, v := range vals {
+			copied[key] = v
+		}
+		out[name] = copied
+	}
+	return out
+}
+
+func addExtraCounters(a, b map[string]uint64) map[string]uint64 {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]uint64, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = saturatingAddUint64(out[k], v)
+	}
+	return out
+}
+
+func subExtraCounters(hi, lo map[string]uint64) map[string]uint64 {
+	var out map[string]uint64
+	for key, v := range hi {
+		d := subFloor(v, lo[key])
+		if d == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string]uint64{}
+		}
+		out[key] = d
+	}
+	return out
+}
+
+// subExtraSources returns, per source, only the counts stored is ahead of
+// applied on.
+func subExtraSources(stored, applied map[string]map[string]uint64) map[string]map[string]uint64 {
+	if len(stored) == 0 {
+		return nil
+	}
+	var out map[string]map[string]uint64
+	for name, vals := range stored {
+		delta := subExtraCounters(vals, applied[name])
+		if len(delta) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string]map[string]uint64{}
+		}
+		out[name] = delta
+	}
+	return out
 }
 
 // mergeCounterTotals takes the larger of each pair. Every field is a monotonic

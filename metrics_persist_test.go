@@ -152,10 +152,14 @@ func resetMetricsPersist(t *testing.T) {
 	metricsPersistPath = ""
 	metricsRestored = false
 	metricsProxyBase = map[string]metricsProxyCounters{}
+	metricsProxyApplied = map[string]metricsProxyCounters{}
+	metricsCountersApplied = metricsCounterTotals{}
+	metricsExtrasApplied = map[string]map[string]uint64{}
 	metricsPersistMu.Unlock()
 	persistentSourcesMu.Lock()
 	persistentSources = map[string]PersistentCounterSource{}
 	pendingSourceTotals = map[string]map[string]uint64{}
+	pendingSourceAdds = map[string]map[string]uint64{}
 	persistentSourcesMu.Unlock()
 }
 
@@ -907,23 +911,28 @@ func TestCatchUpMetricsCounters(t *testing.T) {
 	if err := CatchUpMetricsCounters(); err != nil {
 		t.Fatalf("catch up: %v", err)
 	}
-	if got := globalProm.contractsIn.Load(); got != 50 {
-		t.Errorf("contracts = %d, want 50", got)
+	// Catch-up adds the store's part to this process's own counts: the one
+	// contract and four frames counted here, plus the stored 50 and 900. A
+	// raise to the stored value would drop the local counts.
+	if got := globalProm.contractsIn.Load(); got != 51 {
+		t.Errorf("contracts = %d, want 51 (1 local plus 50 stored)", got)
 	}
-	if got := h1ModeStats.webSocket.framesTx.Load(); got != 900 {
-		t.Errorf("h1 frames = %d, want 900", got)
+	if got := h1ModeStats.webSocket.framesTx.Load(); got != 904 {
+		t.Errorf("h1 frames = %d, want 904 (4 local plus 900 stored)", got)
 	}
 	if got := h1ModeStats.webSocket.bytesTx.Load(); got != 9000 {
 		t.Errorf("h1 bytes = %d, want 9000", got)
 	}
-	if got := bw.TotalRx.Load(); got != 1234 {
-		t.Errorf("proxy rx = %d, want 1234", got)
+	if got := bw.TotalRx.Load(); got != 1244 {
+		t.Errorf("proxy rx = %d, want 1244 (10 local plus 1234 stored)", got)
 	}
-	if got := bw.BillableTx.Load(); got != 12 {
-		t.Errorf("proxy billable tx = %d, want 12", got)
+	if got := bw.BillableTx.Load(); got != 13 {
+		t.Errorf("proxy billable tx = %d, want 13 (1 local plus 12 stored)", got)
 	}
-	if raised["thing"] != 9 {
-		t.Errorf("source raise got %v, want thing=9", raised)
+	// The source has only Raise, so it is given the absolute target it would
+	// reach: its own 1 plus the stored 9.
+	if raised["thing"] != 10 {
+		t.Errorf("source raise got %v, want thing=10", raised)
 	}
 	// A stored identity that has not registered yet must still reach the base:
 	// the proxy seeds from it when the staggered launch gets there.
@@ -934,12 +943,13 @@ func TestCatchUpMetricsCounters(t *testing.T) {
 		t.Errorf("late-registered proxy rx = %d, want 500 from the store", got)
 	}
 
-	// Catch-up never lowers: a second call with the same store changes nothing.
+	// Catch-up never lowers, and a second call with the same store adds
+	// nothing: the baseline already covers the stored totals.
 	if err := CatchUpMetricsCounters(); err != nil {
 		t.Fatalf("second catch up: %v", err)
 	}
-	if got := bw.TotalRx.Load(); got != 1234 {
-		t.Errorf("proxy rx after a second catch-up = %d, want 1234", got)
+	if got := bw.TotalRx.Load(); got != 1244 {
+		t.Errorf("proxy rx after a second catch-up = %d, want 1244", got)
 	}
 }
 
@@ -1197,5 +1207,476 @@ func TestMetricsCountersFlushRecreatesAMissingStore(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("store was not recreated: %v", err)
+	}
+}
+
+// --- multi-writer and inter-process lock regressions ---
+
+// Two processes that restored the same store each counted their own traffic.
+// A flush must add both sides: a max merge would keep only the larger one and
+// quietly lose the other process's counts.
+func TestMetricsCountersConcurrentWriterKeepsBoth(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "203.0.113.9:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910991, key, 0, 0)
+	bw.TotalRx.Add(5)
+	for range 5 {
+		IncrContractAcquired()
+	}
+	extra := map[string]uint64{"x": 5}
+	RegisterPersistentCounterSource(PersistentCounterSource{
+		Name:     "race_test",
+		Snapshot: func() map[string]uint64 { return map[string]uint64{"x": extra["x"]} },
+		Restore:  func(vals map[string]uint64) { extra["x"] += vals["x"] },
+		Add:      func(vals map[string]uint64) { extra["x"] += vals["x"] },
+	})
+
+	// The other process wrote its own totals first.
+	foreign := metricsCountersFile{
+		Version:  metricsCountersVersion,
+		SavedAt:  time.Now().UTC(),
+		Counters: metricsCounterTotals{ContractsAcquired: 10},
+		Proxies: map[string]metricsProxyCounters{
+			key: {TotalRx: 10, LastSeen: time.Now().Unix()},
+		},
+		Extras: map[string]map[string]uint64{"race_test": {"x": 10}},
+	}
+	blob, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got := file.Proxies[key].TotalRx; got != 15 {
+		t.Errorf("proxy rx = %d, want 15 (10 from the other writer plus this process's 5)", got)
+	}
+	if got := file.Counters.ContractsAcquired; got != 15 {
+		t.Errorf("contracts = %d, want 15 (10 from the other writer plus this process's 5)", got)
+	}
+	if got := file.Extras["race_test"]["x"]; got != 15 {
+		t.Errorf("extras = %d, want 15 (10 from the other writer plus this process's 5)", got)
+	}
+	// A flush writes; it does not import the other side into live counters.
+	if extra["x"] != 5 {
+		t.Errorf("flush moved the other writer's bytes into the live source: x = %d, want 5", extra["x"])
+	}
+}
+
+// A catch-up adds only the stored part this process has not folded in yet. A
+// raise to the absolute stored value would drop the counts this process made
+// between its restore and the takeover.
+func TestMetricsCountersCatchUpKeepsOwnIncrements(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "203.0.113.10:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910992, key, 0, 0)
+	bw.TotalRx.Add(3)
+	for range 3 {
+		IncrContractAcquired()
+	}
+	extra := map[string]uint64{"x": 3}
+	RegisterPersistentCounterSource(PersistentCounterSource{
+		Name:     "catchup_test",
+		Snapshot: func() map[string]uint64 { return map[string]uint64{"x": extra["x"]} },
+		Restore:  func(vals map[string]uint64) { extra["x"] += vals["x"] },
+		Add:      func(vals map[string]uint64) { extra["x"] += vals["x"] },
+	})
+
+	foreign := metricsCountersFile{
+		Version:  metricsCountersVersion,
+		SavedAt:  time.Now().UTC(),
+		Counters: metricsCounterTotals{ContractsAcquired: 10},
+		Proxies: map[string]metricsProxyCounters{
+			key: {TotalRx: 10, LastSeen: time.Now().Unix()},
+		},
+		Extras: map[string]map[string]uint64{"catchup_test": {"x": 10}},
+	}
+	blob, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	if got := bw.TotalRx.Load(); got != 13 {
+		t.Errorf("proxy rx after catch-up = %d, want 13 (10 stored plus this process's 3)", got)
+	}
+	if got := globalProm.contractsIn.Load(); got != 13 {
+		t.Errorf("contracts after catch-up = %d, want 13", got)
+	}
+	if extra["x"] != 13 {
+		t.Errorf("source after catch-up = %d, want 13", extra["x"])
+	}
+}
+
+// The drain window is the case that matters: this process restored 10 and
+// counted 3 more, and the parent wrote 15 after the restore. The catch-up must
+// add the parent's five, not replace the 13 with 15.
+func TestMetricsCountersCatchUpImportsTheDrainWindow(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "203.0.113.13:1080"
+
+	seed := metricsCountersFile{
+		Version:  metricsCountersVersion,
+		SavedAt:  time.Now().UTC(),
+		Counters: metricsCounterTotals{ContractsAcquired: 10},
+		Proxies: map[string]metricsProxyCounters{
+			key: {TotalRx: 10, LastSeen: time.Now().Unix()},
+		},
+	}
+	blob, err := json.Marshal(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910993, key, 0, 0)
+	if got := bw.TotalRx.Load(); got != 10 {
+		t.Fatalf("seeded rx = %d, want 10", got)
+	}
+	bw.TotalRx.Add(3)
+	for range 3 {
+		IncrContractAcquired()
+	}
+
+	// The parent's final flush, after this process restored.
+	drained := metricsCountersFile{
+		Version:  metricsCountersVersion,
+		SavedAt:  time.Now().UTC(),
+		Counters: metricsCounterTotals{ContractsAcquired: 15},
+		Proxies: map[string]metricsProxyCounters{
+			key: {TotalRx: 15, LastSeen: time.Now().Unix()},
+		},
+	}
+	blob, err = json.Marshal(drained)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	if got := bw.TotalRx.Load(); got != 18 {
+		t.Errorf("proxy rx = %d, want 18 (15 stored plus this process's 3)", got)
+	}
+	if got := globalProm.contractsIn.Load(); got != 18 {
+		t.Errorf("contracts = %d, want 18", got)
+	}
+	// The imported five are another process's traffic, not this slot's, so
+	// the provider's delta accounting must not report them as local bytes:
+	// the seed's 10 and the imported 5 are both marked inherited.
+	if got := bw.inheritedMovedRx; got != 15 {
+		t.Errorf("inherited rx = %d, want 15 (seed 10 plus imported 5)", got)
+	}
+}
+
+// A flush must skip its attempt while another process holds the store, and the
+// final save waits only a bounded time before giving up.
+func TestMetricsCountersFlushBusyWhileAnotherProcessWrites(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	IncrContractAcquired()
+
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		t.Fatalf("hold lock: %v", err)
+	}
+	defer release()
+
+	waits := 0
+	metricsPersistWait = func(time.Duration) { waits++ }
+	t.Cleanup(func() { metricsPersistWait = time.Sleep })
+
+	if err := FlushMetricsCounters(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("flush error = %v, want errMetricsCountersBusy", err)
+	}
+	if want := int(metricsCounterFinalLockWait / metricsCounterFinalLockStep); waits != want {
+		t.Errorf("final save waited %d steps, want %d", waits, want)
+	}
+	if err := CatchUpMetricsCounters(); !errors.Is(err, errMetricsCountersBusy) {
+		t.Fatalf("catch-up error = %v, want errMetricsCountersBusy", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a blocked flush wrote the store anyway: %v", err)
+	}
+}
+
+// A final save retries, so a short write by the other process does not cost
+// the shutdown its counts.
+func TestMetricsCountersFinalFlushWaitsForTheLock(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	IncrContractAcquired()
+
+	release, err := tryMetricsStoreLock(path)
+	if err != nil {
+		t.Fatalf("hold lock: %v", err)
+	}
+	waits := 0
+	metricsPersistWait = func(time.Duration) {
+		waits++
+		if waits == 2 {
+			release()
+		}
+	}
+	t.Cleanup(func() { metricsPersistWait = time.Sleep })
+
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("final flush: %v", err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if file.Counters.ContractsAcquired != 1 || waits != 2 {
+		t.Fatalf("waits = %d, stored contracts = %d, want 2 and 1", waits, file.Counters.ContractsAcquired)
+	}
+}
+
+// A failed write must leave the increments unrecorded, so the next attempt
+// adds them again instead of treating them as saved.
+func TestMetricsCountersFailedWriteKeepsDelta(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "203.0.113.14:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910994, key, 0, 0)
+	bw.TotalRx.Add(5)
+	for range 5 {
+		IncrContractAcquired()
+	}
+	foreign := metricsCountersFile{
+		Version:  metricsCountersVersion,
+		SavedAt:  time.Now().UTC(),
+		Counters: metricsCounterTotals{ContractsAcquired: 10},
+		Proxies: map[string]metricsProxyCounters{
+			key: {TotalRx: 10, LastSeen: time.Now().Unix()},
+		},
+	}
+	blob, err := json.Marshal(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	write := metricsPersistWrite
+	failed := errors.New("injected write failure")
+	metricsPersistWrite = func(string, []byte, os.FileMode) error { return failed }
+	t.Cleanup(func() { metricsPersistWrite = write })
+	if err := FlushMetricsCounters(); !errors.Is(err, failed) {
+		t.Fatalf("flush error = %v, want %v", err, failed)
+	}
+	metricsPersistWrite = write
+
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("retry flush: %v", err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got := file.Proxies[key].TotalRx; got != 15 {
+		t.Errorf("proxy rx = %d, want 15 after the retry", got)
+	}
+	if got := file.Counters.ContractsAcquired; got != 15 {
+		t.Errorf("contracts = %d, want 15 after the retry", got)
+	}
+}
+
+// An unreadable store is not an absent one: the flush must report the read
+// error and leave the file alone, not rebuild it from this process's partial
+// counters.
+func TestMetricsCountersUnreadableStoreIsKept(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	IncrContractAcquired()
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("first flush: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("chmod store: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		t.Skip("a 0000 file is still readable here (running as root)")
+	}
+
+	err = FlushMetricsCounters()
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("flush over an unreadable store = %v, want a permission error", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("chmod back: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read store after flush: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Error("an unreadable store was overwritten")
+	}
+}
+
+// A catch-up after this process wrote its own flush must not add its own
+// bytes back.
+func TestMetricsCountersCatchUpAfterOwnFlushDoesNotDouble(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	key := "203.0.113.15:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910995, key, 5, 0)
+	for range 5 {
+		IncrContractAcquired()
+	}
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	if got := bw.TotalRx.Load(); got != 5 {
+		t.Errorf("proxy rx after catch-up = %d, want 5", got)
+	}
+	if got := globalProm.contractsIn.Load(); got != 5 {
+		t.Errorf("contracts after catch-up = %d, want 5", got)
+	}
+}
+
+// A slot that changes identity keeps its counters. The identity that leaves
+// must keep its bytes in the store, and the new identity must not count the
+// bytes already on the slot a second time.
+func TestMetricsCountersProxyRekeyKeepsBothIdentities(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	oldKey, newKey := "203.0.113.16:1080", "203.0.113.17:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 910996, oldKey, 10, 0)
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("first flush: %v", err)
+	}
+
+	RegisterProxy(910996, newKey, newKey)
+	bw.TotalRx.Add(5)
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got := file.Proxies[oldKey].TotalRx; got != 10 {
+		t.Errorf("old identity rx = %d, want 10", got)
+	}
+	if got := file.Proxies[newKey].TotalRx; got != 5 {
+		t.Errorf("new identity rx = %d, want 5 (the bytes counted after the rotation, not the slot's 15)", got)
+	}
+}
+
+// A source that registers after the restore and after a catch-up must receive
+// both: the stored totals held from the restore, then the delta the catch-up
+// saw. Applying only the first would lose the other process's part.
+func TestMetricsCountersPendingSourceGetsRestoreAndCatchUp(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+
+	writeExtras := func(x uint64) {
+		t.Helper()
+		file := metricsCountersFile{
+			Version: metricsCountersVersion,
+			SavedAt: time.Now().UTC(),
+			Extras:  map[string]map[string]uint64{"late": {"x": x}},
+		}
+		blob, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeExtras(4)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	writeExtras(9)
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+
+	var got uint64
+	RegisterPersistentCounterSource(PersistentCounterSource{
+		Name:     "late",
+		Snapshot: func() map[string]uint64 { return map[string]uint64{"x": got} },
+		Restore:  func(vals map[string]uint64) { got += vals["x"] },
+		Add:      func(vals map[string]uint64) { got += vals["x"] },
+	})
+	if got != 9 {
+		t.Fatalf("late source = %d, want 9 (4 restored plus the 5 the catch-up saw)", got)
 	}
 }

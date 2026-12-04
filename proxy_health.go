@@ -375,6 +375,11 @@ func RegisterProxy(index int, address, key string) {
 	if h.key != "" && h.key != key {
 		h.clientLimit = nil
 		delete(proxyHealthByKey, h.key)
+		// A slot that changed identity keeps its counters, so hand the
+		// identity that left its share and start the new identity's delta
+		// baseline at the counters already on the slot. Without this the
+		// old identity's bytes would be counted again under the new key.
+		rekeyProxyBandwidthLocked(h.key, key, h.bw)
 	}
 	h.address = safeProxyDisplayAddress(address)
 	h.key = key
