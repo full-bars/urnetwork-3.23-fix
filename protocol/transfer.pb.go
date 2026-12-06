@@ -316,6 +316,53 @@ func (EncryptedControlType) EnumDescriptor() ([]byte, []int) {
 	return file_transfer_proto_rawDescGZIP(), []int{4}
 }
 
+type ClientPostQuantumKeyKind int32
+
+const (
+	ClientPostQuantumKeyKind_ClientPostQuantumKeyNone ClientPostQuantumKeyKind = 0
+	// ML-DSA-87 (FIPS 204)
+	ClientPostQuantumKeyKind_ClientPostQuantumKeyMlDsa87 ClientPostQuantumKeyKind = 1
+)
+
+// Enum value maps for ClientPostQuantumKeyKind.
+var (
+	ClientPostQuantumKeyKind_name = map[int32]string{
+		0: "ClientPostQuantumKeyNone",
+		1: "ClientPostQuantumKeyMlDsa87",
+	}
+	ClientPostQuantumKeyKind_value = map[string]int32{
+		"ClientPostQuantumKeyNone":    0,
+		"ClientPostQuantumKeyMlDsa87": 1,
+	}
+)
+
+func (x ClientPostQuantumKeyKind) Enum() *ClientPostQuantumKeyKind {
+	p := new(ClientPostQuantumKeyKind)
+	*p = x
+	return p
+}
+
+func (x ClientPostQuantumKeyKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ClientPostQuantumKeyKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_transfer_proto_enumTypes[5].Descriptor()
+}
+
+func (ClientPostQuantumKeyKind) Type() protoreflect.EnumType {
+	return &file_transfer_proto_enumTypes[5]
+}
+
+func (x ClientPostQuantumKeyKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ClientPostQuantumKeyKind.Descriptor instead.
+func (ClientPostQuantumKeyKind) EnumDescriptor() ([]byte, []int) {
+	return file_transfer_proto_rawDescGZIP(), []int{5}
+}
+
 type TransferPath struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// ulid
@@ -2353,9 +2400,17 @@ func (x *EncryptedKey) GetClientKeySignedTlsCertificate() []byte {
 type ClientKey struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 32-byte Ed25519 public key.
-	PublicKey     []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PublicKey []byte `protobuf:"bytes,1,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	// Optional exact client-key history namespace; absent keeps the legacy
+	// operator-selected domain. A configured provider sends the same digest
+	// used by its original signed close reports on every key rotation.
+	HistoryDomainHash []byte `protobuf:"bytes,2,opt,name=history_domain_hash,json=historyDomainHash,proto3" json:"history_domain_hash,omitempty"`
+	// Optional post-quantum identity key beside the Ed25519 key, bound to it
+	// and to the client id (`client_post_quantum_key.go`). A platform that
+	// does not know the field ignores it and keeps the Ed25519 key as before.
+	PostQuantumKey *ClientPostQuantumKey `protobuf:"bytes,3,opt,name=post_quantum_key,json=postQuantumKey,proto3" json:"post_quantum_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ClientKey) Reset() {
@@ -2391,6 +2446,95 @@ func (*ClientKey) Descriptor() ([]byte, []int) {
 func (x *ClientKey) GetPublicKey() []byte {
 	if x != nil {
 		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *ClientKey) GetHistoryDomainHash() []byte {
+	if x != nil {
+		return x.HistoryDomainHash
+	}
+	return nil
+}
+
+func (x *ClientKey) GetPostQuantumKey() *ClientPostQuantumKey {
+	if x != nil {
+		return x.PostQuantumKey
+	}
+	return nil
+}
+
+// A client's post-quantum identity key. Its private half is derived from the
+// client's Ed25519 seed, so it never needs storage of its own. Both keys sign
+// one binding statement that names the client id and both public keys: the
+// Ed25519 signature says the current identity accepts the new key, and the
+// post-quantum signature proves the client holds it.
+type ClientPostQuantumKey struct {
+	state     protoimpl.MessageState   `protogen:"open.v1"`
+	Kind      ClientPostQuantumKeyKind `protobuf:"varint,1,opt,name=kind,proto3,enum=bringyour.ClientPostQuantumKeyKind" json:"kind,omitempty"`
+	PublicKey []byte                   `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	// the Ed25519 key's signature of the binding statement
+	Ed25519BindingSignature []byte `protobuf:"bytes,3,opt,name=ed25519_binding_signature,json=ed25519BindingSignature,proto3" json:"ed25519_binding_signature,omitempty"`
+	// the post-quantum key's signature of the binding statement
+	PostQuantumBindingSignature []byte `protobuf:"bytes,4,opt,name=post_quantum_binding_signature,json=postQuantumBindingSignature,proto3" json:"post_quantum_binding_signature,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *ClientPostQuantumKey) Reset() {
+	*x = ClientPostQuantumKey{}
+	mi := &file_transfer_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClientPostQuantumKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClientPostQuantumKey) ProtoMessage() {}
+
+func (x *ClientPostQuantumKey) ProtoReflect() protoreflect.Message {
+	mi := &file_transfer_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClientPostQuantumKey.ProtoReflect.Descriptor instead.
+func (*ClientPostQuantumKey) Descriptor() ([]byte, []int) {
+	return file_transfer_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *ClientPostQuantumKey) GetKind() ClientPostQuantumKeyKind {
+	if x != nil {
+		return x.Kind
+	}
+	return ClientPostQuantumKeyKind_ClientPostQuantumKeyNone
+}
+
+func (x *ClientPostQuantumKey) GetPublicKey() []byte {
+	if x != nil {
+		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *ClientPostQuantumKey) GetEd25519BindingSignature() []byte {
+	if x != nil {
+		return x.Ed25519BindingSignature
+	}
+	return nil
+}
+
+func (x *ClientPostQuantumKey) GetPostQuantumBindingSignature() []byte {
+	if x != nil {
+		return x.PostQuantumBindingSignature
 	}
 	return nil
 }
@@ -2449,7 +2593,7 @@ type EncryptedControl struct {
 
 func (x *EncryptedControl) Reset() {
 	*x = EncryptedControl{}
-	mi := &file_transfer_proto_msgTypes[28]
+	mi := &file_transfer_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2461,7 +2605,7 @@ func (x *EncryptedControl) String() string {
 func (*EncryptedControl) ProtoMessage() {}
 
 func (x *EncryptedControl) ProtoReflect() protoreflect.Message {
-	mi := &file_transfer_proto_msgTypes[28]
+	mi := &file_transfer_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2474,7 +2618,7 @@ func (x *EncryptedControl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptedControl.ProtoReflect.Descriptor instead.
 func (*EncryptedControl) Descriptor() ([]byte, []int) {
-	return file_transfer_proto_rawDescGZIP(), []int{28}
+	return file_transfer_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *EncryptedControl) GetControlType() EncryptedControlType {
@@ -2706,10 +2850,18 @@ const file_transfer_proto_rawDesc = "" +
 	"\vProvidePing\"\x90\x01\n" +
 	"\fEncryptedKey\x126\n" +
 	"\x17provide_tls_certificate\x18\x01 \x03(\fR\x15provideTlsCertificate\x12H\n" +
-	"!client_key_signed_tls_certificate\x18\x02 \x01(\fR\x1dclientKeySignedTlsCertificate\"*\n" +
+	"!client_key_signed_tls_certificate\x18\x02 \x01(\fR\x1dclientKeySignedTlsCertificate\"\xa5\x01\n" +
 	"\tClientKey\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x01 \x01(\fR\tpublicKey\"\xf7\x01\n" +
+	"public_key\x18\x01 \x01(\fR\tpublicKey\x12.\n" +
+	"\x13history_domain_hash\x18\x02 \x01(\fR\x11historyDomainHash\x12I\n" +
+	"\x10post_quantum_key\x18\x03 \x01(\v2\x1f.bringyour.ClientPostQuantumKeyR\x0epostQuantumKey\"\xef\x01\n" +
+	"\x14ClientPostQuantumKey\x127\n" +
+	"\x04kind\x18\x01 \x01(\x0e2#.bringyour.ClientPostQuantumKeyKindR\x04kind\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x02 \x01(\fR\tpublicKey\x12:\n" +
+	"\x19ed25519_binding_signature\x18\x03 \x01(\fR\x17ed25519BindingSignature\x12C\n" +
+	"\x1epost_quantum_binding_signature\x18\x04 \x01(\fR\x1bpostQuantumBindingSignature\"\xf7\x01\n" +
 	"\x10EncryptedControl\x12B\n" +
 	"\fcontrol_type\x18\x01 \x01(\x0e2\x1f.bringyour.EncryptedControlTypeR\vcontrolType\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12:\n" +
@@ -2746,7 +2898,10 @@ const file_transfer_proto_rawDesc = "" +
 	"\x14EncryptedControlType\x12\x18\n" +
 	"\x14EncryptedControlNone\x10\x00\x12\x1d\n" +
 	"\x19EncryptedControlHandshake\x10\x01\x12!\n" +
-	"\x1dEncryptedControlIdentityProof\x10\x02B'Z%github.com/urnetwork/connect/protocolb\x06proto3"
+	"\x1dEncryptedControlIdentityProof\x10\x02*Y\n" +
+	"\x18ClientPostQuantumKeyKind\x12\x1c\n" +
+	"\x18ClientPostQuantumKeyNone\x10\x00\x12\x1f\n" +
+	"\x1bClientPostQuantumKeyMlDsa87\x10\x01B'Z%github.com/urnetwork/connect/protocolb\x06proto3"
 
 var (
 	file_transfer_proto_rawDescOnce sync.Once
@@ -2760,77 +2915,81 @@ func file_transfer_proto_rawDescGZIP() []byte {
 	return file_transfer_proto_rawDescData
 }
 
-var file_transfer_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_transfer_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_transfer_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_transfer_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_transfer_proto_goTypes = []any{
 	(SequenceRole)(0),             // 0: bringyour.SequenceRole
 	(ProvideMode)(0),              // 1: bringyour.ProvideMode
 	(SignalType)(0),               // 2: bringyour.SignalType
 	(ContractError)(0),            // 3: bringyour.ContractError
 	(EncryptedControlType)(0),     // 4: bringyour.EncryptedControlType
-	(*TransferPath)(nil),          // 5: bringyour.TransferPath
-	(*TransferFrame)(nil),         // 6: bringyour.TransferFrame
-	(*FilteredTransferFrame)(nil), // 7: bringyour.FilteredTransferFrame
-	(*Pack)(nil),                  // 8: bringyour.Pack
-	(*FilteredPack)(nil),          // 9: bringyour.FilteredPack
-	(*Ack)(nil),                   // 10: bringyour.Ack
-	(*Tag)(nil),                   // 11: bringyour.Tag
-	(*Auth)(nil),                  // 12: bringyour.Auth
-	(*Provide)(nil),               // 13: bringyour.Provide
-	(*ProvideKey)(nil),            // 14: bringyour.ProvideKey
-	(*StreamOpen)(nil),            // 15: bringyour.StreamOpen
-	(*StreamClose)(nil),           // 16: bringyour.StreamClose
-	(*StreamReset)(nil),           // 17: bringyour.StreamReset
-	(*NetworkPeer)(nil),           // 18: bringyour.NetworkPeer
-	(*NetworkPeersReset)(nil),     // 19: bringyour.NetworkPeersReset
-	(*NetworkPeersUpdate)(nil),    // 20: bringyour.NetworkPeersUpdate
-	(*ExchangeSignals)(nil),       // 21: bringyour.ExchangeSignals
-	(*ExchangeSignal)(nil),        // 22: bringyour.ExchangeSignal
-	(*CreateContract)(nil),        // 23: bringyour.CreateContract
-	(*CreateContractResult)(nil),  // 24: bringyour.CreateContractResult
-	(*Contract)(nil),              // 25: bringyour.Contract
-	(*StoredContract)(nil),        // 26: bringyour.StoredContract
-	(*CloseContract)(nil),         // 27: bringyour.CloseContract
-	(*PeerAudit)(nil),             // 28: bringyour.PeerAudit
-	(*ControlPing)(nil),           // 29: bringyour.ControlPing
-	(*ProvidePing)(nil),           // 30: bringyour.ProvidePing
-	(*EncryptedKey)(nil),          // 31: bringyour.EncryptedKey
-	(*ClientKey)(nil),             // 32: bringyour.ClientKey
-	(*EncryptedControl)(nil),      // 33: bringyour.EncryptedControl
-	(*Frame)(nil),                 // 34: bringyour.Frame
-	(MessageType)(0),              // 35: bringyour.MessageType
+	(ClientPostQuantumKeyKind)(0), // 5: bringyour.ClientPostQuantumKeyKind
+	(*TransferPath)(nil),          // 6: bringyour.TransferPath
+	(*TransferFrame)(nil),         // 7: bringyour.TransferFrame
+	(*FilteredTransferFrame)(nil), // 8: bringyour.FilteredTransferFrame
+	(*Pack)(nil),                  // 9: bringyour.Pack
+	(*FilteredPack)(nil),          // 10: bringyour.FilteredPack
+	(*Ack)(nil),                   // 11: bringyour.Ack
+	(*Tag)(nil),                   // 12: bringyour.Tag
+	(*Auth)(nil),                  // 13: bringyour.Auth
+	(*Provide)(nil),               // 14: bringyour.Provide
+	(*ProvideKey)(nil),            // 15: bringyour.ProvideKey
+	(*StreamOpen)(nil),            // 16: bringyour.StreamOpen
+	(*StreamClose)(nil),           // 17: bringyour.StreamClose
+	(*StreamReset)(nil),           // 18: bringyour.StreamReset
+	(*NetworkPeer)(nil),           // 19: bringyour.NetworkPeer
+	(*NetworkPeersReset)(nil),     // 20: bringyour.NetworkPeersReset
+	(*NetworkPeersUpdate)(nil),    // 21: bringyour.NetworkPeersUpdate
+	(*ExchangeSignals)(nil),       // 22: bringyour.ExchangeSignals
+	(*ExchangeSignal)(nil),        // 23: bringyour.ExchangeSignal
+	(*CreateContract)(nil),        // 24: bringyour.CreateContract
+	(*CreateContractResult)(nil),  // 25: bringyour.CreateContractResult
+	(*Contract)(nil),              // 26: bringyour.Contract
+	(*StoredContract)(nil),        // 27: bringyour.StoredContract
+	(*CloseContract)(nil),         // 28: bringyour.CloseContract
+	(*PeerAudit)(nil),             // 29: bringyour.PeerAudit
+	(*ControlPing)(nil),           // 30: bringyour.ControlPing
+	(*ProvidePing)(nil),           // 31: bringyour.ProvidePing
+	(*EncryptedKey)(nil),          // 32: bringyour.EncryptedKey
+	(*ClientKey)(nil),             // 33: bringyour.ClientKey
+	(*ClientPostQuantumKey)(nil),  // 34: bringyour.ClientPostQuantumKey
+	(*EncryptedControl)(nil),      // 35: bringyour.EncryptedControl
+	(*Frame)(nil),                 // 36: bringyour.Frame
+	(MessageType)(0),              // 37: bringyour.MessageType
 }
 var file_transfer_proto_depIdxs = []int32{
-	5,  // 0: bringyour.TransferFrame.transfer_path:type_name -> bringyour.TransferPath
-	34, // 1: bringyour.TransferFrame.frame:type_name -> bringyour.Frame
-	35, // 2: bringyour.TransferFrame.message_type:type_name -> bringyour.MessageType
-	8,  // 3: bringyour.TransferFrame.pack:type_name -> bringyour.Pack
-	10, // 4: bringyour.TransferFrame.ack:type_name -> bringyour.Ack
+	6,  // 0: bringyour.TransferFrame.transfer_path:type_name -> bringyour.TransferPath
+	36, // 1: bringyour.TransferFrame.frame:type_name -> bringyour.Frame
+	37, // 2: bringyour.TransferFrame.message_type:type_name -> bringyour.MessageType
+	9,  // 3: bringyour.TransferFrame.pack:type_name -> bringyour.Pack
+	11, // 4: bringyour.TransferFrame.ack:type_name -> bringyour.Ack
 	0,  // 5: bringyour.TransferFrame.session_role:type_name -> bringyour.SequenceRole
-	5,  // 6: bringyour.FilteredTransferFrame.transfer_path:type_name -> bringyour.TransferPath
-	34, // 7: bringyour.Pack.frames:type_name -> bringyour.Frame
-	34, // 8: bringyour.Pack.contract_frame:type_name -> bringyour.Frame
-	11, // 9: bringyour.Pack.tag:type_name -> bringyour.Tag
-	34, // 10: bringyour.FilteredPack.contract_frame:type_name -> bringyour.Frame
-	11, // 11: bringyour.Ack.tag:type_name -> bringyour.Tag
-	14, // 12: bringyour.Provide.keys:type_name -> bringyour.ProvideKey
+	6,  // 6: bringyour.FilteredTransferFrame.transfer_path:type_name -> bringyour.TransferPath
+	36, // 7: bringyour.Pack.frames:type_name -> bringyour.Frame
+	36, // 8: bringyour.Pack.contract_frame:type_name -> bringyour.Frame
+	12, // 9: bringyour.Pack.tag:type_name -> bringyour.Tag
+	36, // 10: bringyour.FilteredPack.contract_frame:type_name -> bringyour.Frame
+	12, // 11: bringyour.Ack.tag:type_name -> bringyour.Tag
+	15, // 12: bringyour.Provide.keys:type_name -> bringyour.ProvideKey
 	1,  // 13: bringyour.ProvideKey.mode:type_name -> bringyour.ProvideMode
-	15, // 14: bringyour.StreamReset.streams:type_name -> bringyour.StreamOpen
+	16, // 14: bringyour.StreamReset.streams:type_name -> bringyour.StreamOpen
 	1,  // 15: bringyour.NetworkPeer.provide_modes:type_name -> bringyour.ProvideMode
-	18, // 16: bringyour.NetworkPeersUpdate.peers:type_name -> bringyour.NetworkPeer
-	22, // 17: bringyour.ExchangeSignals.signals:type_name -> bringyour.ExchangeSignal
+	19, // 16: bringyour.NetworkPeersUpdate.peers:type_name -> bringyour.NetworkPeer
+	23, // 17: bringyour.ExchangeSignals.signals:type_name -> bringyour.ExchangeSignal
 	2,  // 18: bringyour.ExchangeSignal.signal_type:type_name -> bringyour.SignalType
 	3,  // 19: bringyour.CreateContractResult.error:type_name -> bringyour.ContractError
-	25, // 20: bringyour.CreateContractResult.contract:type_name -> bringyour.Contract
-	23, // 21: bringyour.CreateContractResult.create_contract:type_name -> bringyour.CreateContract
+	26, // 20: bringyour.CreateContractResult.contract:type_name -> bringyour.Contract
+	24, // 21: bringyour.CreateContractResult.create_contract:type_name -> bringyour.CreateContract
 	1,  // 22: bringyour.Contract.provide_mode:type_name -> bringyour.ProvideMode
-	4,  // 23: bringyour.EncryptedControl.control_type:type_name -> bringyour.EncryptedControlType
-	0,  // 24: bringyour.EncryptedControl.session_role:type_name -> bringyour.SequenceRole
-	25, // [25:25] is the sub-list for method output_type
-	25, // [25:25] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	34, // 23: bringyour.ClientKey.post_quantum_key:type_name -> bringyour.ClientPostQuantumKey
+	5,  // 24: bringyour.ClientPostQuantumKey.kind:type_name -> bringyour.ClientPostQuantumKeyKind
+	4,  // 25: bringyour.EncryptedControl.control_type:type_name -> bringyour.EncryptedControlType
+	0,  // 26: bringyour.EncryptedControl.session_role:type_name -> bringyour.SequenceRole
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_transfer_proto_init() }
@@ -2850,14 +3009,14 @@ func file_transfer_proto_init() {
 	file_transfer_proto_msgTypes[18].OneofWrappers = []any{}
 	file_transfer_proto_msgTypes[19].OneofWrappers = []any{}
 	file_transfer_proto_msgTypes[21].OneofWrappers = []any{}
-	file_transfer_proto_msgTypes[28].OneofWrappers = []any{}
+	file_transfer_proto_msgTypes[29].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_transfer_proto_rawDesc), len(file_transfer_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   29,
+			NumEnums:      6,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
