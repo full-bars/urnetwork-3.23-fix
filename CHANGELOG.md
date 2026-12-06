@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Optional post-quantum client identity key in the protocol.** `ClientKey` gains a `post_quantum_key` field at 3, and the protocol defines the `ClientPostQuantumKey` message and the `ClientPostQuantumKeyKind` enum. No code reads or writes the field yet.
+
 ### Fixed
 
 - **A proxy command no longer exits 75.** `provider proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, OpenRC, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 75 or 78.

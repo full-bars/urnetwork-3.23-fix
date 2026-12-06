@@ -9,6 +9,25 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+
+## Post-quantum client identity key in the protocol
+
+**Purpose**: Carry an ML-DSA-87 identity key beside the Ed25519 key in the client key message, so peers can check both keys against one binding statement.
+
+**Files added**: `protocol/client_post_quantum_key.go`, `protocol/client_post_quantum_key_test.go`.
+
+**Files changed**: `protocol/transfer.proto`, `protocol/transfer.pb.go`.
+
+**Behavior**:
+- `ClientKey` gains `post_quantum_key` at field 3, and the protocol defines the `ClientPostQuantumKey` message and the `ClientPostQuantumKeyKind` enum. A peer or platform that does not know the field ignores it.
+- The private key is derived from the Ed25519 seed under its own HKDF-SHA-256 label, so a new seed changes both keys at once. The public key, the binding statement and its signatures have fixed widths.
+- `ClientKey` also gains `history_domain_hash` at field 2, which upstream defines and this fork did not carry until now. No code here sets it.
+- No code reads or writes `post_quantum_key` yet.
+
+**How to Identify in New Upstream**: Search for `ClientPostQuantumKeyKind` and `post_quantum_key`.
+
+---
+
 ## Lifetime traffic counters and unique clients
 
 **Purpose**: Keep billable and moved traffic totals, and distinct client counts, across a hot swap, a restart, a reboot and an update instead of starting at zero.
