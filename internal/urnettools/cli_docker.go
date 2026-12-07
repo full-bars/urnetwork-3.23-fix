@@ -966,7 +966,7 @@ func cmdDockerSession(args []string) error {
 // in-container urnet-tools proxy invocation.
 func cmdDockerProxy(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | remove-dead | scan | trim <N> | exclude | audit")
+		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | doctor | remove-dead | scan | trim <N> | exclude | audit")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -1117,6 +1117,9 @@ func cmdDockerProxy(args []string) error {
 		return containerExecByName(container, inner...)
 	case "traffic":
 		inner := append([]string{"urnet-tools", "proxy", "traffic"}, rest2...)
+		return containerExecByName(container, inner...)
+	case "doctor":
+		inner := append([]string{"urnet-tools", "proxy", "doctor"}, rest2...)
 		return containerExecByName(container, inner...)
 	case "summary":
 		inner := append([]string{"urnet-tools", "proxy", "summary"}, rest2...)

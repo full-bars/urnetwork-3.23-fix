@@ -1,0 +1,857 @@
+package urnettools
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+// proxyDoctorHomeDir resolves the home directory whose .urnetwork state
+// directory is inspected when no explicit provider target overrides it.
+// Tests override this var (or HOME) for deterministic fixture runs.
+var proxyDoctorHomeDir = os.UserHomeDir
+
+// proxyDoctorNow returns the current UTC time for header formatting and thrash
+// cap expiry checks. Tests override this var for deterministic output.
+var proxyDoctorNow = func() time.Time { return time.Now().UTC() }
+
+const doctorStage1PassBar = 0.6
+
+// Local tolerant decode structs so proxy doctor never depends on provider/
+// package changes from parallel branches (for example last_launch_error and
+// last_launch_at).
+
+type doctorProxyState struct {
+	Version   int                         `json:"version,omitempty"`
+	Source    string                      `json:"source"`
+	StartedAt time.Time                   `json:"started_at"`
+	NextID    int                         `json:"next_id"`
+	Proxies   map[string]doctorProxyEntry `json:"proxies"`
+}
+
+type doctorProxyEntry struct {
+	ID              int     `json:"id"`
+	Health          string  `json:"health"`
+	DownSince       string  `json:"down_since,omitempty"`
+	Source          string  `json:"source,omitempty"`
+	AuthFailures    int64   `json:"auth_failures,omitempty"`
+	Score           float64 `json:"score,omitempty"`
+	Graded          bool    `json:"graded,omitempty"`
+	LastLaunchError string  `json:"last_launch_error,omitempty"`
+	LastLaunchAt    string  `json:"last_launch_at,omitempty"`
+}
+
+type doctorProxyURLState struct {
+	Sources        []string                       `json:"sources"`
+	Cache          map[string]doctorProxyURLEntry `json:"cache"`
+	Blacklist      map[string]time.Time           `json:"blacklist,omitempty"`
+	TargetPoolSize int                            `json:"target_pool_size,omitempty"`
+}
+
+type doctorProxyURLEntry struct {
+	User       string    `json:"user,omitempty"`
+	Password   string    `json:"password,omitempty"`
+	ProbeOK    bool      `json:"probe_ok"`
+	ProbeFails int       `json:"probe_fails,omitempty"`
+	LastProbe  time.Time `json:"last_probe,omitempty"`
+	Score      float64   `json:"score,omitempty"`
+	Graded     bool      `json:"graded,omitempty"`
+}
+
+type doctorOOMCapState struct {
+	Cap        int     `json:"cap"`
+	Reductions []int64 `json:"reductions"`
+	SinceUnix  int64   `json:"since_unix"`
+}
+
+type doctorThrashCapState struct {
+	Cap         int     `json:"cap"`
+	SetUnix     int64   `json:"set_unix"`
+	ExpiresUnix int64   `json:"expires_unix"`
+	Restarts    []int64 `json:"restarts"`
+}
+
+// ProxyDoctorReport is the structured diagnostic summary printed by
+// `urnet-tools proxy doctor` (and emitted verbatim with --json).
+type ProxyDoctorReport struct {
+	Time              string            `json:"time"`
+	ProviderStartedAt string            `json:"provider_started_at"`
+	StateDir          string            `json:"state_dir"`
+	CacheCount        int               `json:"cache_count"`
+	RunningCount      int               `json:"running_count"`
+	UpCount           int               `json:"up_count"`
+	NotUpCount        int               `json:"not_up_count"`
+	BlacklistCount    int               `json:"blacklist_count"`
+	CachedNotRunning  int               `json:"cached_not_running_count"`
+	Caps              ProxyDoctorCaps   `json:"caps"`
+	CachedMissing     []ProxyDoctorItem `json:"cached_not_running"`
+	RunningNotUp      []ProxyDoctorItem `json:"running_not_up"`
+	Summary           string            `json:"summary"`
+	SummaryCounts     map[string]int    `json:"summary_counts"`
+	CapExplainsAll    bool              `json:"cap_explains_all"`
+	CapExplanation    string            `json:"cap_explanation,omitempty"`
+}
+
+// ProxyDoctorCaps records every pool cap read from disk and which one binds.
+type ProxyDoctorCaps struct {
+	OperatorTrim        int    `json:"operator_trim"`
+	OperatorTrimInvalid string `json:"operator_trim_invalid,omitempty"`
+	OOMCap              int    `json:"oom_cap"`
+	OOMMode             string `json:"oom_mode"`
+	ThrashCap           int    `json:"thrash_cap,omitempty"`
+	ThrashExpiresAt     string `json:"thrash_expires_at,omitempty"`
+	TargetPoolSize      int    `json:"target_pool_size"`
+	BindingCap          int    `json:"binding_cap"`
+	BindingSource       string `json:"binding_source"`
+}
+
+// ProxyDoctorItem describes one cached-but-not-running or running-but-not-up proxy.
+type ProxyDoctorItem struct {
+	Address      string `json:"address"`
+	State        string `json:"state"`
+	Reason       string `json:"reason"`
+	Health       string `json:"health,omitempty"`
+	Source       string `json:"source,omitempty"`
+	DownSince    string `json:"down_since,omitempty"`
+	AuthFailures int64  `json:"auth_failures,omitempty"`
+	LastLaunchAt string `json:"last_launch_at,omitempty"`
+}
+
+func cmdProxyDoctor(t Target, positionals []string) error {
+	return runProxyDoctor(os.Stdout, os.Stderr, t, positionals)
+}
+
+func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error {
+	jsonMode := false
+	var extra []string
+	for _, a := range positionals {
+		switch a {
+		case "--json", "-j", "--json=true":
+			jsonMode = true
+		default:
+			extra = append(extra, a)
+		}
+	}
+	if len(extra) > 0 {
+		return errUnexpectedPositional("proxy doctor", extra)
+	}
+
+	stateDir, procEnvVal, narrowedNote, err := resolveProxyDoctorStateDir(t)
+	if err != nil {
+		return err
+	}
+	if narrowedNote != "" {
+		if jsonMode {
+			fmt.Fprintln(errOut, narrowedNote)
+		} else {
+			fmt.Fprintln(out, narrowedNote)
+		}
+	}
+
+	report, err := buildProxyDoctorReport(stateDir, procEnvVal, proxyDoctorNow())
+	if err != nil {
+		return err
+	}
+
+	if jsonMode {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(report)
+	}
+	return writeProxyDoctorText(out, report)
+}
+
+func resolveProxyDoctorStateDir(t Target) (stateDir string, procOOMEnv string, narrowedNote string, err error) {
+	if t.StateDir != "" {
+		return t.StateDir, "", "", nil
+	}
+	hasSelector := t.Unit != "" || t.User != "" || t.Network != "" || t.NetworkID != "" || t.PID > 0
+	providers := Discover()
+	if hasSelector {
+		p, serr := selectTarget(providers, t)
+		if serr != nil {
+			return "", "", "", serr
+		}
+		return providerDoctorStateDir(p)
+	}
+	if len(providers) > 0 {
+		p, narrowed, serr := selectTargetOrSoleAccessible(providers, t, false)
+		if serr != nil {
+			return "", "", "", serr
+		}
+		var note string
+		if narrowed {
+			note = fmt.Sprintf("Note: %d providers found; only user=%s is accessible without root — showing its proxy doctor.", len(providers), p.User)
+			if !isPrivileged() {
+				note += " To inspect all of them: urnet-tools providers --all (as root)"
+			}
+		}
+		dir, envVal, _, derr := providerDoctorStateDir(p)
+		return dir, envVal, note, derr
+	}
+	home, herr := proxyDoctorHomeDir()
+	if herr != nil {
+		return "", "", "", fmt.Errorf("resolve home directory: %w", herr)
+	}
+	return filepath.Join(home, ".urnetwork"), "", "", nil
+}
+
+func providerDoctorStateDir(p Provider) (string, string, string, error) {
+	var procOOMEnv string
+	if p.PID > 0 {
+		if env := readEnviron(p.PID); env != nil {
+			procOOMEnv = env["URNETWORK_OOM_CAP"]
+		}
+	}
+	if p.StateDir != "" {
+		return p.StateDir, procOOMEnv, "", nil
+	}
+	if p.User != "" {
+		if home := homeForUser(p.User); home != "" {
+			return filepath.Join(home, ".urnetwork"), procOOMEnv, "", nil
+		}
+	}
+	home, err := proxyDoctorHomeDir()
+	if err != nil {
+		return "", "", "", fmt.Errorf("provider %s has no resolvable state dir: %w", providerLabel(p), err)
+	}
+	return filepath.Join(home, ".urnetwork"), procOOMEnv, "", nil
+}
+
+func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyDoctorReport, error) {
+	state, err := readDoctorProxyState(filepath.Join(stateDir, "proxy.state"))
+	if err != nil {
+		return nil, err
+	}
+	urlState, err := readDoctorProxyURLState(filepath.Join(stateDir, "proxy_url.json"))
+	if err != nil {
+		return nil, err
+	}
+
+	caps, err := readDoctorCaps(stateDir, procOOMEnv, urlState.TargetPoolSize, now)
+	if err != nil {
+		return nil, err
+	}
+
+	startedAt := "not recorded"
+	if !state.StartedAt.IsZero() {
+		startedAt = state.StartedAt.UTC().Format(time.RFC3339)
+	}
+
+	runningBareAddrs := make(map[string]bool, len(state.Proxies))
+	runningCount := 0
+	upCount := 0
+	runningURLCount := 0
+	runningNotUp := make([]ProxyDoctorItem, 0)
+
+	for key, entry := range state.Proxies {
+		if key == "direct" {
+			continue
+		}
+		addr, _ := connect.SplitProxyKey(key)
+		runningBareAddrs[addr] = true
+		runningCount++
+
+		isURL := entry.Source == "url"
+		if !isURL && entry.Source == "" {
+			if _, ok := urlState.Cache[addr]; ok {
+				isURL = true
+			}
+		}
+		if isURL {
+			runningURLCount++
+		}
+
+		if entry.Health == "up" {
+			upCount++
+			continue
+		}
+
+		itemState := entry.Health
+		if itemState == "" {
+			if entry.LastLaunchError != "" {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(entry.LastLaunchError)), "held") {
+					itemState = "held"
+				} else {
+					itemState = "failed"
+				}
+			} else {
+				itemState = "not yet launched"
+			}
+		}
+		reason := formatRunningNotUpReason(entry)
+		runningNotUp = append(runningNotUp, ProxyDoctorItem{
+			Address:      doctorMaskedAddress(key),
+			State:        itemState,
+			Reason:       reason,
+			Health:       entry.Health,
+			Source:       entry.Source,
+			DownSince:    entry.DownSince,
+			AuthFailures: entry.AuthFailures,
+			LastLaunchAt: entry.LastLaunchAt,
+		})
+	}
+	sortDoctorItems(runningNotUp)
+
+	// Classify cached URL proxies that are not present in proxy.state.
+	type cachedCandidate struct {
+		addr  string
+		entry doctorProxyURLEntry
+	}
+	var eligible []cachedCandidate
+	cachedMissing := make([]ProxyDoctorItem, 0)
+	summaryCounts := make(map[string]int)
+
+	for addr, entry := range urlState.Cache {
+		if isCachedProxyRunning(addr, entry, state, runningBareAddrs) {
+			continue
+		}
+		if blAt, ok := urlState.Blacklist[addr]; ok {
+			reason := "Blacklisted after repeated failures."
+			if !blAt.IsZero() {
+				reason = fmt.Sprintf("Blacklisted at %s after repeated failures.", blAt.UTC().Format(time.RFC3339))
+			}
+			cachedMissing = append(cachedMissing, ProxyDoctorItem{
+				Address: doctorMaskedAddress(addr),
+				State:   "blacklisted",
+				Reason:  reason,
+			})
+			summaryCounts["blacklisted"]++
+			continue
+		}
+		if isFailedURLCacheEntry(entry) {
+			cachedMissing = append(cachedMissing, ProxyDoctorItem{
+				Address: doctorMaskedAddress(addr),
+				State:   "failed",
+				Reason:  formatFailedURLCacheReason(entry),
+			})
+			summaryCounts["failed probe"]++
+			continue
+		}
+		eligible = append(eligible, cachedCandidate{addr: addr, entry: entry})
+	}
+
+	// Deterministic worst-first ordering (ungraded or lowest score first, then
+	// address) matching startupTrimSelection / selectWorstRunningProxies so the
+	// held subset is stable across runs.
+	sort.Slice(eligible, func(i, j int) bool {
+		ei, ej := eligible[i].entry, eligible[j].entry
+		if ei.Graded != ej.Graded {
+			return !ei.Graded
+		}
+		if ei.Score != ej.Score {
+			return ei.Score < ej.Score
+		}
+		return eligible[i].addr < eligible[j].addr
+	})
+
+	heldCount, heldCapVal, heldCapSource := computeHeldByCaps(len(eligible), runningCount, runningURLCount, caps)
+	heldBucketLabel := ""
+	heldReason := ""
+	if heldCount > 0 {
+		heldBucketLabel = fmt.Sprintf("held by %s %d", heldCapLabelForSummary(heldCapSource), heldCapVal)
+		heldReason = fmt.Sprintf("Held by %s %d.", heldCapLabelForReason(heldCapSource), heldCapVal)
+	}
+
+	for idx, c := range eligible {
+		if idx < heldCount {
+			cachedMissing = append(cachedMissing, ProxyDoctorItem{
+				Address: doctorMaskedAddress(c.addr),
+				State:   "held",
+				Reason:  heldReason,
+			})
+			summaryCounts[heldBucketLabel]++
+		} else {
+			cachedMissing = append(cachedMissing, ProxyDoctorItem{
+				Address: doctorMaskedAddress(c.addr),
+				State:   "not yet launched",
+				Reason:  "no reason recorded",
+			})
+			summaryCounts["no reason recorded"]++
+		}
+	}
+	sortDoctorItems(cachedMissing)
+
+	summary := formatDoctorSummary(runningCount, len(cachedMissing), summaryCounts, heldBucketLabel)
+	capExplainsAll := len(cachedMissing) > 0 && heldCount == len(cachedMissing)
+	capExplanation := ""
+	if capExplainsAll {
+		capExplanation = fmt.Sprintf("The %s of %d explains all %d missing proxies.", heldCapLabelForReason(heldCapSource), heldCapVal, len(cachedMissing))
+	}
+
+	return &ProxyDoctorReport{
+		Time:              now.UTC().Format(time.RFC3339),
+		ProviderStartedAt: startedAt,
+		StateDir:          stateDir,
+		CacheCount:        len(urlState.Cache),
+		RunningCount:      runningCount,
+		UpCount:           upCount,
+		NotUpCount:        runningCount - upCount,
+		BlacklistCount:    len(urlState.Blacklist),
+		CachedNotRunning:  len(cachedMissing),
+		Caps:              caps,
+		CachedMissing:     cachedMissing,
+		RunningNotUp:      runningNotUp,
+		Summary:           summary,
+		SummaryCounts:     summaryCounts,
+		CapExplainsAll:    capExplainsAll,
+		CapExplanation:    capExplanation,
+	}, nil
+}
+
+func readDoctorProxyState(path string) (*doctorProxyState, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &doctorProxyState{Proxies: map[string]doctorProxyEntry{}}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var s doctorProxyState
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if s.Proxies == nil {
+		s.Proxies = map[string]doctorProxyEntry{}
+	}
+	return &s, nil
+}
+
+func readDoctorProxyURLState(path string) (*doctorProxyURLState, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return &doctorProxyURLState{
+			Cache:     map[string]doctorProxyURLEntry{},
+			Blacklist: map[string]time.Time{},
+		}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	var s doctorProxyURLState
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if s.Cache == nil {
+		s.Cache = map[string]doctorProxyURLEntry{}
+	}
+	if s.Blacklist == nil {
+		s.Blacklist = map[string]time.Time{}
+	}
+	return &s, nil
+}
+
+func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, error) {
+	opTrim, opTrimRaw, err := readTrimFile(stateDir)
+	if err != nil {
+		return ProxyDoctorCaps{}, fmt.Errorf("read proxy_trim: %w", err)
+	}
+	var opTrimInvalid string
+	if opTrim < 0 {
+		opTrimInvalid = opTrimRaw
+		opTrim = 0
+	}
+
+	oomMode := resolveDoctorOOMCapMode(stateDir, procOOMEnv)
+	var oomSt doctorOOMCapState
+	readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt)
+
+	var thrashSt doctorThrashCapState
+	readDoctorOptionalJSON(filepath.Join(stateDir, "thrash_cap.json"), &thrashSt)
+	thrashCap := 0
+	thrashExpiresAt := ""
+	if thrashSt.Cap > 0 && thrashSt.ExpiresUnix > 0 && now.Unix() < thrashSt.ExpiresUnix {
+		thrashCap = thrashSt.Cap
+		thrashExpiresAt = time.Unix(thrashSt.ExpiresUnix, 0).UTC().Format(time.RFC3339)
+	}
+
+	// Compute the binding trim cap using the same precedence as
+	// provider/oom_cap.go effectiveTrimCapSource:
+	// OOM cap (only in "on" mode) vs active thrash cap (tighter wins),
+	// then tighter positive between auto and operator trim.
+	autoCap := 0
+	autoSource := ""
+	if oomMode == "on" && oomSt.Cap > 0 {
+		autoCap = oomSt.Cap
+		autoSource = "OOM cap"
+	}
+	if thrashCap > 0 && (autoCap == 0 || thrashCap < autoCap) {
+		autoCap = thrashCap
+		autoSource = "thrash cap"
+	}
+
+	bindingTrimCap := 0
+	bindingTrimSource := ""
+	switch {
+	case autoCap > 0 && (opTrim == 0 || autoCap < opTrim):
+		bindingTrimCap = autoCap
+		bindingTrimSource = autoSource
+	case opTrim > 0:
+		bindingTrimCap = opTrim
+		bindingTrimSource = "operator trim"
+	}
+
+	bindingCap := bindingTrimCap
+	bindingSource := bindingTrimSource
+	if targetPoolSize > 0 && (bindingCap == 0 || targetPoolSize < bindingCap) {
+		bindingCap = targetPoolSize
+		bindingSource = "target pool size"
+	}
+	if bindingCap == 0 {
+		bindingSource = "none"
+	}
+
+	return ProxyDoctorCaps{
+		OperatorTrim:        opTrim,
+		OperatorTrimInvalid: opTrimInvalid,
+		OOMCap:              oomSt.Cap,
+		OOMMode:             oomMode,
+		ThrashCap:           thrashCap,
+		ThrashExpiresAt:     thrashExpiresAt,
+		TargetPoolSize:      targetPoolSize,
+		BindingCap:          bindingCap,
+		BindingSource:       bindingSource,
+	}, nil
+}
+
+func readDoctorOptionalJSON(path string, dst any) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(b, dst)
+}
+
+func resolveDoctorOOMCapMode(stateDir, procOOMEnv string) string {
+	var sources []string
+	if v := os.Getenv("URNETWORK_OOM_CAP"); v != "" {
+		sources = append(sources, v)
+	}
+	if procOOMEnv != "" {
+		sources = append(sources, procOOMEnv)
+	}
+	if v := readPersistedControlKey(filepath.Join(stateDir, "provider_state.json"), "oom_cap"); v != "" {
+		sources = append(sources, v)
+	}
+	mode := "shadow"
+	for _, raw := range sources {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "off", "0", "false", "no":
+			return "off"
+		case "on", "1", "true", "yes":
+			mode = "on"
+		}
+	}
+	return mode
+}
+
+func readPersistedControlKey(path, key string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	var env struct {
+		Version int               `json:"version"`
+		Values  map[string]string `json:"values"`
+	}
+	if err := json.Unmarshal(b, &env); err == nil && env.Version > 0 {
+		return env.Values[key]
+	}
+	var flat map[string]string
+	if err := json.Unmarshal(b, &flat); err == nil {
+		return flat[key]
+	}
+	return ""
+}
+
+func isCachedProxyRunning(addr string, entry doctorProxyURLEntry, state *doctorProxyState, runningBareAddrs map[string]bool) bool {
+	if state == nil {
+		return false
+	}
+	if entry.User != "" {
+		if _, ok := state.Proxies[addr+"\x1f"+entry.User]; ok {
+			return true
+		}
+	}
+	if _, ok := state.Proxies[addr]; ok {
+		return true
+	}
+	if entry.User == "" && runningBareAddrs[addr] {
+		return true
+	}
+	return false
+}
+
+func isFailedURLCacheEntry(entry doctorProxyURLEntry) bool {
+	if entry.Graded && entry.Score < doctorStage1PassBar {
+		return true
+	}
+	if !entry.ProbeOK && (entry.ProbeFails > 0 || !entry.LastProbe.IsZero()) {
+		return true
+	}
+	return false
+}
+
+func formatFailedURLCacheReason(entry doctorProxyURLEntry) string {
+	if entry.Graded && entry.Score < doctorStage1PassBar {
+		return fmt.Sprintf("Failed stage-1 quality probe with score %.2f.", entry.Score)
+	}
+	if entry.ProbeFails > 0 {
+		return fmt.Sprintf("Failed %d reachability probe(s).", entry.ProbeFails)
+	}
+	return "Failed reachability probe."
+}
+
+func formatRunningNotUpReason(entry doctorProxyEntry) string {
+	if strings.TrimSpace(entry.LastLaunchError) != "" {
+		redacted := connect.RedactProxyCredentials(entry.LastLaunchError)
+		return sanitizeDoctorSentence(redacted)
+	}
+	switch {
+	case entry.AuthFailures > 0 && entry.DownSince != "":
+		return fmt.Sprintf("Down since %s with %d auth failure(s); no reason recorded.", entry.DownSince, entry.AuthFailures)
+	case entry.AuthFailures > 0:
+		return fmt.Sprintf("%d auth failure(s); no reason recorded.", entry.AuthFailures)
+	case entry.DownSince != "":
+		return fmt.Sprintf("Down since %s; no reason recorded.", entry.DownSince)
+	default:
+		return "no reason recorded"
+	}
+}
+
+func sanitizeDoctorSentence(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return "no reason recorded"
+	}
+	last := s[len(s)-1]
+	if last != '.' && last != '!' && last != '?' {
+		s += "."
+	}
+	return s
+}
+
+func doctorMaskedAddress(keyOrAddr string) string {
+	addr, _ := connect.SplitProxyKey(keyOrAddr)
+	if addr == "" || addr == "direct" {
+		return addr
+	}
+	if safe := connect.SafeProxyDisplayAddress(addr); safe != "<unparsable proxy address>" {
+		return safe
+	}
+	stripped := connect.RedactProxyCredentials(addr)
+	return connect.SafeProxyDisplayAddress(stripped)
+}
+
+func computeHeldByCaps(eligibleCount, runningNonDirect, runningURL int, caps ProxyDoctorCaps) (heldCount, capVal int, capSource string) {
+	if eligibleCount <= 0 {
+		return 0, 0, ""
+	}
+	trimCap, trimSource := activeTrimCapFromDoctor(caps)
+	openSlots := eligibleCount
+
+	if trimCap > 0 {
+		rem := trimCap - runningNonDirect
+		if rem < 0 {
+			rem = 0
+		}
+		if rem < openSlots {
+			openSlots = rem
+			capVal = trimCap
+			capSource = trimSource
+		}
+	}
+	if caps.TargetPoolSize > 0 {
+		rem := caps.TargetPoolSize - runningURL
+		if rem < 0 {
+			rem = 0
+		}
+		if rem < openSlots {
+			openSlots = rem
+			capVal = caps.TargetPoolSize
+			capSource = "target pool size"
+		}
+	}
+	heldCount = eligibleCount - openSlots
+	if heldCount <= 0 {
+		return 0, 0, ""
+	}
+	return heldCount, capVal, capSource
+}
+
+func activeTrimCapFromDoctor(caps ProxyDoctorCaps) (int, string) {
+	autoCap := 0
+	autoSource := ""
+	if caps.OOMMode == "on" && caps.OOMCap > 0 {
+		autoCap = caps.OOMCap
+		autoSource = "OOM cap"
+	}
+	if caps.ThrashCap > 0 && (autoCap == 0 || caps.ThrashCap < autoCap) {
+		autoCap = caps.ThrashCap
+		autoSource = "thrash cap"
+	}
+	switch {
+	case autoCap > 0 && (caps.OperatorTrim == 0 || autoCap < caps.OperatorTrim):
+		return autoCap, autoSource
+	case caps.OperatorTrim > 0:
+		return caps.OperatorTrim, "operator trim"
+	default:
+		return 0, ""
+	}
+}
+
+func heldCapLabelForSummary(source string) string {
+	switch source {
+	case "operator trim":
+		return "trim cap"
+	case "OOM cap":
+		return "OOM cap"
+	case "thrash cap":
+		return "thrash cap"
+	case "target pool size":
+		return "target pool size"
+	default:
+		return source
+	}
+}
+
+func heldCapLabelForReason(source string) string {
+	switch source {
+	case "operator trim":
+		return "operator trim cap"
+	case "OOM cap":
+		return "OOM cap"
+	case "thrash cap":
+		return "thrash cap"
+	case "target pool size":
+		return "target pool size"
+	default:
+		return source
+	}
+}
+
+func formatDoctorSummary(runningCount, cachedMissingCount int, counts map[string]int, heldBucketLabel string) string {
+	if cachedMissingCount == 0 {
+		return fmt.Sprintf("%d running, 0 cached but not running.", runningCount)
+	}
+	var order []string
+	if heldBucketLabel != "" {
+		order = append(order, heldBucketLabel)
+	}
+	order = append(order, "failed probe", "blacklisted", "no reason recorded")
+
+	var parts []string
+	seen := make(map[string]bool, len(order))
+	for _, k := range order {
+		if n := counts[k]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, k))
+		}
+		seen[k] = true
+	}
+	var extra []string
+	for k := range counts {
+		if !seen[k] && counts[k] > 0 {
+			extra = append(extra, k)
+		}
+	}
+	sort.Strings(extra)
+	for _, k := range extra {
+		parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
+	}
+	return fmt.Sprintf("%d running, %d cached but not running: %s.", runningCount, cachedMissingCount, strings.Join(parts, ", "))
+}
+
+func sortDoctorItems(items []ProxyDoctorItem) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Address != items[j].Address {
+			return items[i].Address < items[j].Address
+		}
+		if items[i].State != items[j].State {
+			return items[i].State < items[j].State
+		}
+		return items[i].Reason < items[j].Reason
+	})
+}
+
+func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
+	fmt.Fprintln(out, "Proxy Doctor")
+	fmt.Fprintf(out, "  Time:             %s\n", r.Time)
+	fmt.Fprintf(out, "  Provider started: %s\n", r.ProviderStartedAt)
+	fmt.Fprintf(out, "  State dir:        %s\n", r.StateDir)
+	fmt.Fprintf(out, "  Cached URLs:      %d\n", r.CacheCount)
+	fmt.Fprintf(out, "  Running proxies:  %d (%d up, %d not up)\n", r.RunningCount, r.UpCount, r.NotUpCount)
+	fmt.Fprintf(out, "  Blacklisted:      %d\n", r.BlacklistCount)
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Caps:")
+	if r.Caps.OperatorTrim > 0 {
+		fmt.Fprintf(out, "  Operator trim:    %d\n", r.Caps.OperatorTrim)
+	} else if r.Caps.OperatorTrimInvalid != "" {
+		fmt.Fprintf(out, "  Operator trim:    none (invalid proxy_trim %q, ignored)\n", r.Caps.OperatorTrimInvalid)
+	} else {
+		fmt.Fprintln(out, "  Operator trim:    none")
+	}
+
+	switch {
+	case r.Caps.OOMCap > 0 && r.Caps.OOMMode == "on":
+		fmt.Fprintf(out, "  OOM cap:          %d (mode: %s)\n", r.Caps.OOMCap, r.Caps.OOMMode)
+	case r.Caps.OOMCap > 0:
+		fmt.Fprintf(out, "  OOM cap:          %d (mode: %s, not enforced)\n", r.Caps.OOMCap, r.Caps.OOMMode)
+	default:
+		fmt.Fprintf(out, "  OOM cap:          none (mode: %s)\n", r.Caps.OOMMode)
+	}
+
+	if r.Caps.ThrashCap > 0 {
+		fmt.Fprintf(out, "  Thrash cap:       %d (active, expires %s)\n", r.Caps.ThrashCap, r.Caps.ThrashExpiresAt)
+	}
+
+	if r.Caps.TargetPoolSize > 0 {
+		fmt.Fprintf(out, "  TargetPoolSize:   %d\n", r.Caps.TargetPoolSize)
+	} else {
+		fmt.Fprintln(out, "  TargetPoolSize:   none")
+	}
+
+	if r.Caps.BindingCap > 0 {
+		fmt.Fprintf(out, "  Binding cap:      %d (%s)\n", r.Caps.BindingCap, r.Caps.BindingSource)
+	} else {
+		fmt.Fprintln(out, "  Binding cap:      no cap set")
+	}
+
+	fmt.Fprintln(out)
+	if len(r.CachedMissing) == 0 {
+		fmt.Fprintln(out, "Cached URL proxies not running: none")
+	} else {
+		fmt.Fprintf(out, "Cached URL proxies not running (%d):\n", len(r.CachedMissing))
+		for _, item := range r.CachedMissing {
+			fmt.Fprintf(out, "  %s  [%s]  %s\n", item.Address, item.State, item.Reason)
+		}
+	}
+
+	fmt.Fprintln(out)
+	if len(r.RunningNotUp) == 0 {
+		fmt.Fprintln(out, "Running proxies not up: none")
+	} else {
+		fmt.Fprintf(out, "Running proxies not up (%d):\n", len(r.RunningNotUp))
+		for _, item := range r.RunningNotUp {
+			fmt.Fprintf(out, "  %s  [%s]  %s\n", item.Address, item.State, item.Reason)
+		}
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, r.Summary)
+	if r.CapExplanation != "" {
+		fmt.Fprintln(out, r.CapExplanation)
+	}
+	return nil
+}
