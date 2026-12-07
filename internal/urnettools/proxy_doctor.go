@@ -110,6 +110,7 @@ type ProxyDoctorCaps struct {
 	OperatorTrimInvalid string `json:"operator_trim_invalid,omitempty"`
 	OOMCap              int    `json:"oom_cap"`
 	OOMMode             string `json:"oom_mode"`
+	OOMModeSource       string `json:"oom_mode_source,omitempty"`
 	SelfHeal            bool   `json:"self_heal_enabled"`
 	SelfHealSource      string `json:"self_heal_source,omitempty"`
 	ThrashCap           int    `json:"thrash_cap,omitempty"`
@@ -522,7 +523,7 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 		opTrim = 0
 	}
 
-	oomMode := resolveDoctorOOMCapMode(stateDir, procEnv)
+	oomMode, oomModeSource := resolveDoctorOOMCapMode(stateDir, procEnv)
 	selfHeal, selfHealSource := resolveDoctorSelfHeal(stateDir, procEnv)
 	var oomSt doctorOOMCapState
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
@@ -584,6 +585,7 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 		OperatorTrimInvalid: opTrimInvalid,
 		OOMCap:              oomSt.Cap,
 		OOMMode:             oomMode,
+		OOMModeSource:       oomModeSource,
 		SelfHeal:            selfHeal,
 		SelfHealSource:      selfHealSource,
 		ThrashCap:           thrashCap,
@@ -611,30 +613,35 @@ func readDoctorOptionalJSON(path string, dst any) error {
 	return nil
 }
 
-// resolveDoctorOOMCapMode reads the provider's OOM cap mode from the doctor's
-// environment, the provider process environment, then the control value the
-// provider persisted to provider_state.json. Any source saying off wins.
-func resolveDoctorOOMCapMode(stateDir string, procEnv map[string]string) string {
-	var sources []string
-	if v := os.Getenv("URNETWORK_OOM_CAP"); v != "" {
-		sources = append(sources, v)
+// resolveDoctorOOMCapMode mirrors provider/oom_cap.go oomCapMode: the running
+// provider's own environment, then the control value the provider persisted to
+// provider_state.json. The doctor's own shell environment is never a source,
+// because the provider only reads it at its own process start. Any source
+// saying off wins, else any saying on, else shadow (the provider default).
+func resolveDoctorOOMCapMode(stateDir string, procEnv map[string]string) (mode, source string) {
+	type capSource struct {
+		value string
+		label string
 	}
+	var sources []capSource
 	if v := strings.TrimSpace(procEnv["URNETWORK_OOM_CAP"]); v != "" {
-		sources = append(sources, v)
+		sources = append(sources, capSource{v, "provider env"})
 	}
 	if v := readPersistedControlKey(filepath.Join(stateDir, "provider_state.json"), "oom_cap"); v != "" {
-		sources = append(sources, v)
+		sources = append(sources, capSource{v, "provider state"})
 	}
-	mode := "shadow"
-	for _, raw := range sources {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
+	mode, source = "shadow", "provider default"
+	for _, s := range sources {
+		switch strings.ToLower(strings.TrimSpace(s.value)) {
 		case "off", "0", "false", "no":
-			return "off"
+			return "off", s.label
 		case "on", "1", "true", "yes":
-			mode = "on"
+			mode, source = "on", s.label
+		case "shadow":
+			mode, source = "shadow", s.label
 		}
 	}
-	return mode
+	return mode, source
 }
 
 // resolveDoctorSelfHeal mirrors provider/proxy_url_source.go
@@ -987,13 +994,17 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 		fmt.Fprintln(out, "  Operator trim:    none")
 	}
 
+	oomMode := r.Caps.OOMMode
+	if r.Caps.OOMModeSource == "provider default" {
+		oomMode += ", provider default"
+	}
 	switch {
 	case r.Caps.OOMCap > 0 && r.Caps.OOMMode == "on":
 		fmt.Fprintf(out, "  OOM cap:          %d (mode: %s)\n", r.Caps.OOMCap, r.Caps.OOMMode)
 	case r.Caps.OOMCap > 0:
-		fmt.Fprintf(out, "  OOM cap:          %d (mode: %s, not enforced)\n", r.Caps.OOMCap, r.Caps.OOMMode)
+		fmt.Fprintf(out, "  OOM cap:          %d (mode: %s, not enforced)\n", r.Caps.OOMCap, oomMode)
 	default:
-		fmt.Fprintf(out, "  OOM cap:          none (mode: %s)\n", r.Caps.OOMMode)
+		fmt.Fprintf(out, "  OOM cap:          none (mode: %s)\n", oomMode)
 	}
 
 	if r.Caps.ThrashCap > 0 {
