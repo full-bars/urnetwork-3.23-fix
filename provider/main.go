@@ -2596,6 +2596,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			}
 			liveHealth := connect.ProxyHealthByKey()
 			applyLiveProxyHealth(state, liveHealth)
+			applyProxyLaunchReasons(state)
 			if err := writeProxyState(state); err != nil {
 				tlog("[proxy] warn: state write failed: %v\n", err)
 			}
@@ -4056,6 +4057,14 @@ func provide(opts docopt.Opts) {
 		}()
 		if err != nil {
 			if proxySettings != nil {
+				// Record why this proxy is not running, for proxy.state. The
+				// reason is redacted and length-bounded; the give-up
+				// accounting below is untouched by it.
+				if launchCancelled(proxyCtx, err) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err), time.Now())
+				}
 				if isURLSourced {
 					deleteProxyCancelIfCurrent(&proxyCancelMu, proxyCancelMap, proxyCtx, proxySettings.Key())
 
@@ -4147,6 +4156,12 @@ func provide(opts docopt.Opts) {
 				fmt.Fprintf(os.Stderr, "[init] authentication failed after retries: %s\n", redactedErrorMessage(err))
 			}
 			return
+		}
+
+		// The proxy is authenticated and starting: whatever the last failure
+		// was, it is no longer why this proxy is down.
+		if proxySettings != nil {
+			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
 		}
 
 		identityKey := jwtStoreKey(proxySettings)
@@ -4635,13 +4650,21 @@ func provide(opts docopt.Opts) {
 	}
 	launchSettings := allProxySettings
 	resetTrimHeld()
-	if trimCap, terr := effectiveTrimCap(); terr == nil && trimCap > 0 && len(allProxySettings) > trimCap {
+	if trimCap, trimSource, terr := effectiveTrimCapSource(); terr == nil && trimCap > 0 && len(allProxySettings) > trimCap {
 		startupURLState, _ := readProxyURLState()
 		gradeFor := buildTrimGradeResolver(proxyState, startupURLState)
 		var held []*connect.ProxySettings
 		launchSettings, held = startupTrimSelection(allProxySettings, trimCap, proxyState.Proxies, gradeFor,
 			func(key string) float64 { return proxyEarningsScore(key, time.Now()) })
 		startupHeld(held)
+		// Say on each held entry why it is not running: a proxy the cap has
+		// held since startup has no entry in proxy.state at all, so the reason
+		// is the only thing that tells an operator it is parked rather than
+		// missing from the config.
+		holdReason := trimCapSentence("held", trimCap, trimSource)
+		for _, s := range held {
+			recordProxyLaunchHold(proxyState, s.Key(), holdReason, time.Now())
+		}
 		importantLogf("[proxy][trim] startup: cap=%d, launching %d of %d desired, holding %d worst-graded until the cap is raised\n",
 			trimCap, len(launchSettings), len(allProxySettings), len(held))
 	}
@@ -4749,6 +4772,7 @@ func provide(opts docopt.Opts) {
 
 	// Persist the initial state snapshot now that all IDs are resolved.
 	proxyState.NextID = currentProxyIDCounter()
+	applyProxyLaunchReasons(proxyState)
 	if err := writeProxyState(proxyState); err != nil {
 		tlog("[proxy] warning: could not write proxy.state: %v\n", err)
 	}
