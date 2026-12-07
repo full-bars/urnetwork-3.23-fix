@@ -26,6 +26,11 @@ func setupDoctorFixtureHome(t *testing.T) (homeDir, stateDir string) {
 	proxyDoctorHomeDir = os.UserHomeDir
 	t.Cleanup(func() { proxyDoctorHomeDir = origHome })
 
+	// Pin the zone so the header is deterministic on any test host.
+	origZone := proxyDoctorTimeZone
+	proxyDoctorTimeZone = func() string { return "Etc/UTC" }
+	t.Cleanup(func() { proxyDoctorTimeZone = origZone })
+
 	fixedNow := time.Date(2026, 12, 6, 22, 55, 0, 0, time.UTC)
 	origNow := proxyDoctorNow
 	proxyDoctorNow = func() time.Time { return fixedNow }
@@ -1017,5 +1022,30 @@ func TestProxyDoctor_ProviderNotRunningMarksStartStale(t *testing.T) {
 	}
 	if decoded.ProviderStartStale || decoded.ProviderRunning == nil || !*decoded.ProviderRunning {
 		t.Errorf("running provider must be reported running and current: %+v", decoded)
+	}
+}
+
+func TestProxyDoctor_TimeZoneLine(t *testing.T) {
+	setupDoctorFixtureHome(t)
+
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	const wantZone = "Time zone:        Etc/UTC (log times are local to this zone)"
+	if !strings.Contains(out, wantZone) {
+		t.Errorf("missing %q in output:\n%s", wantZone, out)
+	}
+
+	proxyDoctorTimeZone = func() string { return "" }
+	out, err = runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	if !strings.Contains(out, "Time zone:        zone unknown") {
+		t.Errorf("missing unknown-zone line in output:\n%s", out)
+	}
+	if got := strings.Count(out, "Time zone:"); got != 1 {
+		t.Errorf("expected exactly one time zone line, got %d:\n%s", got, out)
 	}
 }
