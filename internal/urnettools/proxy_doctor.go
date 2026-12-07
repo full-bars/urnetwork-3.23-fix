@@ -103,11 +103,15 @@ type ProxyDoctorReport struct {
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
+// SelfHeal gates the target pool size: the provider only enforces the target
+// while self-heal is on.
 type ProxyDoctorCaps struct {
 	OperatorTrim        int    `json:"operator_trim"`
 	OperatorTrimInvalid string `json:"operator_trim_invalid,omitempty"`
 	OOMCap              int    `json:"oom_cap"`
 	OOMMode             string `json:"oom_mode"`
+	SelfHeal            bool   `json:"self_heal_enabled"`
+	SelfHealSource      string `json:"self_heal_source,omitempty"`
 	ThrashCap           int    `json:"thrash_cap,omitempty"`
 	ThrashExpiresAt     string `json:"thrash_expires_at,omitempty"`
 	TargetPoolSize      int    `json:"target_pool_size"`
@@ -125,6 +129,15 @@ type ProxyDoctorItem struct {
 	DownSince    string `json:"down_since,omitempty"`
 	AuthFailures int64  `json:"auth_failures,omitempty"`
 	LastLaunchAt string `json:"last_launch_at,omitempty"`
+}
+
+// doctorTargetInfo is what the doctor learned about the provider it inspects.
+// procEnv is nil when no provider process was found or its environment could
+// not be read.
+type doctorTargetInfo struct {
+	stateDir string
+	procEnv  map[string]string
+	note     string
 }
 
 func cmdProxyDoctor(t Target, positionals []string) error {
@@ -146,19 +159,19 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 		return errUnexpectedPositional("proxy doctor", extra)
 	}
 
-	stateDir, procEnvVal, narrowedNote, err := resolveProxyDoctorStateDir(t)
+	target, err := resolveProxyDoctorTarget(t)
 	if err != nil {
 		return err
 	}
-	if narrowedNote != "" {
+	if target.note != "" {
 		if jsonMode {
-			fmt.Fprintln(errOut, narrowedNote)
+			fmt.Fprintln(errOut, target.note)
 		} else {
-			fmt.Fprintln(out, narrowedNote)
+			fmt.Fprintln(out, target.note)
 		}
 	}
 
-	report, err := buildProxyDoctorReport(stateDir, procEnvVal, proxyDoctorNow())
+	report, err := buildProxyDoctorReport(target, proxyDoctorNow())
 	if err != nil {
 		return err
 	}
@@ -171,23 +184,38 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 	return writeProxyDoctorText(out, report)
 }
 
-func resolveProxyDoctorStateDir(t Target) (stateDir string, procOOMEnv string, narrowedNote string, err error) {
+func resolveProxyDoctorTarget(t Target) (doctorTargetInfo, error) {
 	if t.StateDir != "" {
-		return t.StateDir, "", "", nil
+		info := doctorTargetInfo{stateDir: t.StateDir}
+		// An explicit state dir still uses the matching process's environment
+		// and running state when one is discovered; without one the files are
+		// all the doctor has.
+		for _, p := range Discover() {
+			if p.StateDir == "" || filepath.Clean(p.StateDir) != filepath.Clean(t.StateDir) {
+				continue
+			}
+			matched, merr := doctorTargetForProvider(p, "")
+			if merr != nil {
+				return doctorTargetInfo{}, merr
+			}
+			matched.stateDir = t.StateDir
+			return matched, nil
+		}
+		return info, nil
 	}
 	hasSelector := t.Unit != "" || t.User != "" || t.Network != "" || t.NetworkID != "" || t.PID > 0
 	providers := Discover()
 	if hasSelector {
 		p, serr := selectTarget(providers, t)
 		if serr != nil {
-			return "", "", "", serr
+			return doctorTargetInfo{}, serr
 		}
-		return providerDoctorStateDir(p)
+		return doctorTargetForProvider(p, "")
 	}
 	if len(providers) > 0 {
 		p, narrowed, serr := selectTargetOrSoleAccessible(providers, t, false)
 		if serr != nil {
-			return "", "", "", serr
+			return doctorTargetInfo{}, serr
 		}
 		var note string
 		if narrowed {
@@ -196,39 +224,45 @@ func resolveProxyDoctorStateDir(t Target) (stateDir string, procOOMEnv string, n
 				note += " To inspect all of them: urnet-tools providers --all (as root)"
 			}
 		}
-		dir, envVal, _, derr := providerDoctorStateDir(p)
-		return dir, envVal, note, derr
+		return doctorTargetForProvider(p, note)
 	}
 	home, herr := proxyDoctorHomeDir()
 	if herr != nil {
-		return "", "", "", fmt.Errorf("resolve home directory: %w", herr)
+		return doctorTargetInfo{}, fmt.Errorf("resolve home directory: %w", herr)
 	}
-	return filepath.Join(home, ".urnetwork"), "", "", nil
+	return doctorTargetInfo{stateDir: filepath.Join(home, ".urnetwork")}, nil
 }
 
-func providerDoctorStateDir(p Provider) (string, string, string, error) {
-	var procOOMEnv string
+func doctorTargetForProvider(p Provider, note string) (doctorTargetInfo, error) {
+	var env map[string]string
 	if p.PID > 0 {
-		if env := readEnviron(p.PID); env != nil {
-			procOOMEnv = env["URNETWORK_OOM_CAP"]
-		}
+		env = readEnviron(p.PID)
 	}
+	stateDir, err := providerDoctorStateDir(p)
+	if err != nil {
+		return doctorTargetInfo{}, err
+	}
+	return doctorTargetInfo{stateDir: stateDir, procEnv: env, note: note}, nil
+}
+
+func providerDoctorStateDir(p Provider) (string, error) {
 	if p.StateDir != "" {
-		return p.StateDir, procOOMEnv, "", nil
+		return p.StateDir, nil
 	}
 	if p.User != "" {
 		if home := homeForUser(p.User); home != "" {
-			return filepath.Join(home, ".urnetwork"), procOOMEnv, "", nil
+			return filepath.Join(home, ".urnetwork"), nil
 		}
 	}
 	home, err := proxyDoctorHomeDir()
 	if err != nil {
-		return "", "", "", fmt.Errorf("provider %s has no resolvable state dir: %w", providerLabel(p), err)
+		return "", fmt.Errorf("provider %s has no resolvable state dir: %w", providerLabel(p), err)
 	}
-	return filepath.Join(home, ".urnetwork"), procOOMEnv, "", nil
+	return filepath.Join(home, ".urnetwork"), nil
 }
 
-func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyDoctorReport, error) {
+func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDoctorReport, error) {
+	stateDir := target.stateDir
 	state, err := readDoctorProxyState(filepath.Join(stateDir, "proxy.state"))
 	if err != nil {
 		return nil, err
@@ -238,7 +272,7 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 		return nil, err
 	}
 
-	caps, warnings, err := readDoctorCaps(stateDir, procOOMEnv, urlState.TargetPoolSize, now)
+	caps, warnings, err := readDoctorCaps(stateDir, target.procEnv, urlState.TargetPoolSize, now)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +510,7 @@ func readDoctorProxyURLState(path string) (*doctorProxyURLState, error) {
 	return &s, nil
 }
 
-func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, []string, error) {
+func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, []string, error) {
 	var warnings []string
 	opTrim, opTrimRaw, err := readTrimFile(stateDir)
 	if err != nil {
@@ -488,7 +522,8 @@ func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Ti
 		opTrim = 0
 	}
 
-	oomMode := resolveDoctorOOMCapMode(stateDir, procOOMEnv)
+	oomMode := resolveDoctorOOMCapMode(stateDir, procEnv)
+	selfHeal, selfHealSource := resolveDoctorSelfHeal(stateDir, procEnv)
 	var oomSt doctorOOMCapState
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
 		warnings = append(warnings, err.Error())
@@ -533,7 +568,10 @@ func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Ti
 
 	bindingCap := bindingTrimCap
 	bindingSource := bindingTrimSource
-	if targetPoolSize > 0 && (bindingCap == 0 || targetPoolSize < bindingCap) {
+	// The provider only applies the AIMD target pool size while self-heal is
+	// on (resolveEffectiveProxyURLMax and runPoolController both gate on
+	// resolveSelfHealEnabled). Off by default, it is not a cap at all.
+	if selfHeal && targetPoolSize > 0 && (bindingCap == 0 || targetPoolSize < bindingCap) {
 		bindingCap = targetPoolSize
 		bindingSource = "target pool size"
 	}
@@ -546,6 +584,8 @@ func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Ti
 		OperatorTrimInvalid: opTrimInvalid,
 		OOMCap:              oomSt.Cap,
 		OOMMode:             oomMode,
+		SelfHeal:            selfHeal,
+		SelfHealSource:      selfHealSource,
 		ThrashCap:           thrashCap,
 		ThrashExpiresAt:     thrashExpiresAt,
 		TargetPoolSize:      targetPoolSize,
@@ -571,13 +611,16 @@ func readDoctorOptionalJSON(path string, dst any) error {
 	return nil
 }
 
-func resolveDoctorOOMCapMode(stateDir, procOOMEnv string) string {
+// resolveDoctorOOMCapMode reads the provider's OOM cap mode from the doctor's
+// environment, the provider process environment, then the control value the
+// provider persisted to provider_state.json. Any source saying off wins.
+func resolveDoctorOOMCapMode(stateDir string, procEnv map[string]string) string {
 	var sources []string
 	if v := os.Getenv("URNETWORK_OOM_CAP"); v != "" {
 		sources = append(sources, v)
 	}
-	if procOOMEnv != "" {
-		sources = append(sources, procOOMEnv)
+	if v := strings.TrimSpace(procEnv["URNETWORK_OOM_CAP"]); v != "" {
+		sources = append(sources, v)
 	}
 	if v := readPersistedControlKey(filepath.Join(stateDir, "provider_state.json"), "oom_cap"); v != "" {
 		sources = append(sources, v)
@@ -592,6 +635,25 @@ func resolveDoctorOOMCapMode(stateDir, procOOMEnv string) string {
 		}
 	}
 	return mode
+}
+
+// resolveDoctorSelfHeal mirrors provider/proxy_url_source.go
+// resolveSelfHealEnabled: the control value the provider persisted beats the
+// marker file, which beats the provider's startup environment. Self-heal is
+// off unless one of those sources turns it on — it is opt-in.
+func resolveDoctorSelfHeal(stateDir string, procEnv map[string]string) (enabled bool, source string) {
+	if v := readPersistedControlKey(filepath.Join(stateDir, "provider_state.json"), "proxy_self_heal"); v != "" {
+		return strings.EqualFold(strings.TrimSpace(v), "on"), "provider state"
+	}
+	if b, err := os.ReadFile(filepath.Join(stateDir, "proxy_self_heal")); err == nil {
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return strings.EqualFold(v, "on"), "marker file"
+		}
+	}
+	if v, ok := procEnv["URNETWORK_SELF_HEAL"]; ok {
+		return v == "1", "provider env"
+	}
+	return false, "provider default"
 }
 
 func readPersistedControlKey(path, key string) string {
@@ -777,7 +839,10 @@ func computeHeldByCaps(eligibleCount, runningNonDirect, runningURL int, caps Pro
 			capSource = trimSource
 		}
 	}
-	if caps.TargetPoolSize > 0 {
+	// The target pool size only binds while self-heal is on. With self-heal
+	// off the provider keeps admitting up to the configured ceiling and never
+	// sheds toward the AIMD target, so it holds nothing.
+	if caps.SelfHeal && caps.TargetPoolSize > 0 {
 		rem := caps.TargetPoolSize - runningURL
 		if rem < 0 {
 			rem = 0
@@ -935,8 +1000,21 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 		fmt.Fprintf(out, "  Thrash cap:       %d (active, expires %s)\n", r.Caps.ThrashCap, r.Caps.ThrashExpiresAt)
 	}
 
+	switch {
+	case r.Caps.SelfHeal:
+		fmt.Fprintln(out, "  Self-heal:        on")
+	case r.Caps.SelfHealSource == "provider default":
+		fmt.Fprintln(out, "  Self-heal:        off (provider default)")
+	default:
+		fmt.Fprintln(out, "  Self-heal:        off")
+	}
+
 	if r.Caps.TargetPoolSize > 0 {
-		fmt.Fprintf(out, "  TargetPoolSize:   %d\n", r.Caps.TargetPoolSize)
+		if r.Caps.SelfHeal {
+			fmt.Fprintf(out, "  TargetPoolSize:   %d\n", r.Caps.TargetPoolSize)
+		} else {
+			fmt.Fprintf(out, "  TargetPoolSize:   %d (not enforced, self-heal off)\n", r.Caps.TargetPoolSize)
+		}
 	} else {
 		fmt.Fprintln(out, "  TargetPoolSize:   none")
 	}

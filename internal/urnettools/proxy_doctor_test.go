@@ -298,9 +298,12 @@ func TestProxyDoctor_CapSources(t *testing.T) {
 		}
 	})
 
-	t.Run("target-pool-size-binds-when-tightest", func(t *testing.T) {
+	t.Run("target-pool-size-binds-when-self-heal-on", func(t *testing.T) {
 		_, stateDir := setupDoctorFixtureHome(t)
 		seedPool(t, stateDir, 15, 30)
+		if err := os.WriteFile(filepath.Join(stateDir, "proxy_self_heal"), []byte("on\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
 			"cache": func() map[string]any {
 				m := make(map[string]any, 30)
@@ -331,6 +334,12 @@ func TestProxyDoctor_CapSources(t *testing.T) {
 
 func TestProxyDoctor_LaunchReasonsAndRedaction(t *testing.T) {
 	_, stateDir := setupDoctorFixtureHome(t)
+
+	// The target pool size only binds with self-heal on; this test asserts it
+	// as the binding cap, so turn self-heal on.
+	if err := os.WriteFile(filepath.Join(stateDir, "proxy_self_heal"), []byte("on\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		secretURLToken = "FAKE_URL_SECRET_TOKEN_98765"
@@ -734,4 +743,129 @@ func TestProxyDoctor_StateDirOverrideAndReadOnlyAndFlagErrors(t *testing.T) {
 			t.Errorf("proxy doctor %v expected error, got nil", badArgs)
 		}
 	}
+}
+
+// stubDoctorProvider pins discovery to one provider for stateDir and stubs the
+// process-environment seam the doctor reads. A stopped provider has no PID, so
+// the environment is unreadable exactly as it is for a real stopped unit.
+func stubDoctorProvider(t *testing.T, stateDir string, running bool, env map[string]string) {
+	t.Helper()
+	pid := 0
+	if running {
+		pid = 4242
+	}
+	p := Provider{User: "fixture", StateDir: stateDir, PID: pid, Running: running}
+	stubDiscovery(t, []Provider{p}, nil)
+	origReadEnv := readEnviron
+	readEnviron = func(got int) map[string]string {
+		if running && got == pid {
+			return env
+		}
+		return nil
+	}
+	t.Cleanup(func() { readEnviron = origReadEnv })
+}
+
+// seedDoctorPool writes a pool of cached URL proxies, of which `running` are
+// launched and healthy, with an AIMD target_pool_size when target > 0.
+func seedDoctorPool(t *testing.T, stateDir string, running, cached, target int) {
+	t.Helper()
+	proxies := make(map[string]any, running)
+	cache := make(map[string]any, cached)
+	for i := 1; i <= cached; i++ {
+		addr := fmt.Sprintf("198.51.100.%d:1080", i)
+		cache[addr] = map[string]any{"probe_ok": true}
+		if i <= running {
+			proxies[addr] = map[string]any{"id": i, "health": "up", "source": "url"}
+		}
+	}
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies":    proxies,
+	})
+	urlState := map[string]any{"cache": cache}
+	if target > 0 {
+		urlState["target_pool_size"] = target
+	}
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), urlState)
+}
+
+func TestProxyDoctor_SelfHealGatesTargetPoolSize(t *testing.T) {
+	t.Run("off-by-default-not-enforced-and-holds-nothing", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedDoctorPool(t, stateDir, 15, 30, 15)
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, want := range []string{
+			"Self-heal:        off (provider default)",
+			"TargetPoolSize:   15 (not enforced, self-heal off)",
+			"Binding cap:      no cap set",
+			"15 running, 15 cached but not running: 15 no reason recorded.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in output:\n%s", want, out)
+			}
+		}
+		for _, unwanted := range []string{"held by target pool size", "explains all", "Binding cap:      15"} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("target pool size must not bind with self-heal off (%q):\n%s", unwanted, out)
+			}
+		}
+
+		jsonOut, err := runDoctorCapture(t, "--json")
+		if err != nil {
+			t.Fatalf("proxy doctor --json failed: %v", err)
+		}
+		var decoded ProxyDoctorReport
+		if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+			t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+		}
+		if decoded.Caps.SelfHeal || decoded.Caps.BindingCap != 0 || decoded.Caps.BindingSource != "none" {
+			t.Errorf("self-heal off must leave the target pool size unbound: %+v", decoded.Caps)
+		}
+	})
+
+	t.Run("on-from-marker-counts-as-a-binding-cap", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedDoctorPool(t, stateDir, 15, 30, 15)
+		if err := os.WriteFile(filepath.Join(stateDir, "proxy_self_heal"), []byte("on\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, want := range []string{
+			"Self-heal:        on",
+			"Binding cap:      15 (target pool size)",
+			"15 running, 15 cached but not running: 15 held by target pool size 15.",
+			"The target pool size of 15 explains all 15 missing proxies.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in output:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("on-from-provider-control-state-counts", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedDoctorPool(t, stateDir, 15, 30, 15)
+		writeDoctorJSON(t, filepath.Join(stateDir, "provider_state.json"), map[string]any{
+			"version": 2,
+			"values":  map[string]string{"proxy_self_heal": "on"},
+		})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		if !strings.Contains(out, "Self-heal:        on") || !strings.Contains(out, "Binding cap:      15 (target pool size)") {
+			t.Errorf("provider control state must enable self-heal:\n%s", out)
+		}
+	})
 }
