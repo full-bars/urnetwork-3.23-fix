@@ -1550,6 +1550,7 @@ func (r *ProxyReloader) reload() {
 					removedSet[addr] = true
 					trimShedSet[addr] = true
 					r.markTrimShed(addr)
+					recordProxyLaunchHold(r.state, addr, trimCapSentence("shed", trimCap, trimSource), time.Now())
 					shedCount++
 					// Do NOT delete from desiredSet: pruning against a trim-mutated
 					// set erases grade/health history. Mark a short
@@ -1581,6 +1582,7 @@ func (r *ProxyReloader) reload() {
 					// prune pass keeps this proxy's grade/health history.
 					// It re-enters the budget next cycle.
 					setTrimHeld(s.Key(), true)
+					recordProxyLaunchHold(r.state, s.Key(), trimCapSentence("held", trimCap, trimSource), time.Now())
 					dropped++
 					continue
 				}
@@ -1797,6 +1799,7 @@ func (r *ProxyReloader) reload() {
 		}
 	}
 	r.state.NextID = currentProxyIDCounter()
+	applyProxyLaunchReasons(r.state)
 	if err := writeProxyState(r.state); err != nil {
 		tlog("[proxy] warning: could not write proxy.state after reload: %v\n", err)
 	}
