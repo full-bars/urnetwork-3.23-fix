@@ -83,23 +83,25 @@ type doctorThrashCapState struct {
 // ProxyDoctorReport is the structured diagnostic summary printed by
 // `urnet-tools proxy doctor` (and emitted verbatim with --json).
 type ProxyDoctorReport struct {
-	Time              string            `json:"time"`
-	ProviderStartedAt string            `json:"provider_started_at"`
-	StateDir          string            `json:"state_dir"`
-	CacheCount        int               `json:"cache_count"`
-	RunningCount      int               `json:"running_count"`
-	UpCount           int               `json:"up_count"`
-	NotUpCount        int               `json:"not_up_count"`
-	BlacklistCount    int               `json:"blacklist_count"`
-	CachedNotRunning  int               `json:"cached_not_running_count"`
-	Caps              ProxyDoctorCaps   `json:"caps"`
-	CachedMissing     []ProxyDoctorItem `json:"cached_not_running"`
-	RunningNotUp      []ProxyDoctorItem `json:"running_not_up"`
-	Summary           string            `json:"summary"`
-	SummaryCounts     map[string]int    `json:"summary_counts"`
-	CapExplainsAll    bool              `json:"cap_explains_all"`
-	CapExplanation    string            `json:"cap_explanation,omitempty"`
-	Warnings          []string          `json:"warnings,omitempty"`
+	Time               string            `json:"time"`
+	ProviderStartedAt  string            `json:"provider_started_at"`
+	ProviderRunning    *bool             `json:"provider_running,omitempty"`
+	ProviderStartStale bool              `json:"provider_start_stale,omitempty"`
+	StateDir           string            `json:"state_dir"`
+	CacheCount         int               `json:"cache_count"`
+	RunningCount       int               `json:"running_count"`
+	UpCount            int               `json:"up_count"`
+	NotUpCount         int               `json:"not_up_count"`
+	BlacklistCount     int               `json:"blacklist_count"`
+	CachedNotRunning   int               `json:"cached_not_running_count"`
+	Caps               ProxyDoctorCaps   `json:"caps"`
+	CachedMissing      []ProxyDoctorItem `json:"cached_not_running"`
+	RunningNotUp       []ProxyDoctorItem `json:"running_not_up"`
+	Summary            string            `json:"summary"`
+	SummaryCounts      map[string]int    `json:"summary_counts"`
+	CapExplainsAll     bool              `json:"cap_explains_all"`
+	CapExplanation     string            `json:"cap_explanation,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty"`
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
@@ -134,10 +136,12 @@ type ProxyDoctorItem struct {
 
 // doctorTargetInfo is what the doctor learned about the provider it inspects.
 // procEnv is nil when no provider process was found or its environment could
-// not be read.
+// not be read. provider is nil when no provider was discovered at all (an
+// explicit --state-dir with no matching process, or nothing on the box).
 type doctorTargetInfo struct {
 	stateDir string
 	procEnv  map[string]string
+	provider *Provider
 	note     string
 }
 
@@ -243,7 +247,8 @@ func doctorTargetForProvider(p Provider, note string) (doctorTargetInfo, error) 
 	if err != nil {
 		return doctorTargetInfo{}, err
 	}
-	return doctorTargetInfo{stateDir: stateDir, procEnv: env, note: note}, nil
+	provider := p
+	return doctorTargetInfo{stateDir: stateDir, procEnv: env, provider: &provider, note: note}, nil
 }
 
 func providerDoctorStateDir(p Provider) (string, error) {
@@ -278,9 +283,21 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		return nil, err
 	}
 
+	// proxy.state keeps started_at after the provider stops, so the value is
+	// only current when a discovered provider is actually running.
 	startedAt := "not recorded"
 	if !state.StartedAt.IsZero() {
 		startedAt = state.StartedAt.UTC().Format(time.RFC3339)
+	}
+	var providerRunning *bool
+	providerStartStale := false
+	if target.provider != nil {
+		running := target.provider.Running
+		providerRunning = &running
+		providerStartStale = !running
+	}
+	if providerStartStale {
+		startedAt += " (stale: provider not running)"
 	}
 
 	runningBareAddrs := make(map[string]bool, len(state.Proxies))
@@ -449,23 +466,25 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	}
 
 	return &ProxyDoctorReport{
-		Time:              now.UTC().Format(time.RFC3339),
-		ProviderStartedAt: startedAt,
-		StateDir:          stateDir,
-		CacheCount:        len(urlState.Cache),
-		RunningCount:      runningCount,
-		UpCount:           upCount,
-		NotUpCount:        runningCount - upCount,
-		BlacklistCount:    len(urlState.Blacklist),
-		CachedNotRunning:  len(cachedMissing),
-		Caps:              caps,
-		CachedMissing:     cachedMissing,
-		RunningNotUp:      runningNotUp,
-		Summary:           summary,
-		SummaryCounts:     summaryCounts,
-		CapExplainsAll:    capExplainsAll,
-		CapExplanation:    capExplanation,
-		Warnings:          warnings,
+		Time:               now.UTC().Format(time.RFC3339),
+		ProviderStartedAt:  startedAt,
+		ProviderRunning:    providerRunning,
+		ProviderStartStale: providerStartStale,
+		StateDir:           stateDir,
+		CacheCount:         len(urlState.Cache),
+		RunningCount:       runningCount,
+		UpCount:            upCount,
+		NotUpCount:         runningCount - upCount,
+		BlacklistCount:     len(urlState.Blacklist),
+		CachedNotRunning:   len(cachedMissing),
+		Caps:               caps,
+		CachedMissing:      cachedMissing,
+		RunningNotUp:       runningNotUp,
+		Summary:            summary,
+		SummaryCounts:      summaryCounts,
+		CapExplainsAll:     capExplainsAll,
+		CapExplanation:     capExplanation,
+		Warnings:           warnings,
 	}, nil
 }
 

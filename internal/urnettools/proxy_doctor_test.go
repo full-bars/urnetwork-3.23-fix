@@ -967,3 +967,55 @@ func TestProxyDoctor_StaleOOMCapWarns(t *testing.T) {
 		t.Errorf("a 1-day-old OOM cap must not warn:\n%s", out)
 	}
 }
+
+func TestProxyDoctor_ProviderNotRunningMarksStartStale(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies":    map[string]any{},
+	})
+
+	stubDoctorProvider(t, stateDir, false, nil)
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	const wantStale = "Provider started: 2026-12-06T20:00:00Z (stale: provider not running)"
+	if !strings.Contains(out, wantStale) {
+		t.Errorf("missing %q in output:\n%s", wantStale, out)
+	}
+
+	jsonOut, err := runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+	var decoded ProxyDoctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if !decoded.ProviderStartStale || decoded.ProviderRunning == nil || *decoded.ProviderRunning {
+		t.Errorf("stopped provider must be reported stale and not running: %+v", decoded)
+	}
+
+	// A running provider keeps the same start time as current.
+	stubDoctorProvider(t, stateDir, true, nil)
+	out, err = runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	if !strings.Contains(out, "Provider started: 2026-12-06T20:00:00Z\n") || strings.Contains(out, "(stale") {
+		t.Errorf("running provider start time must not be marked stale:\n%s", out)
+	}
+	jsonOut, err = runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+	decoded = ProxyDoctorReport{}
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if decoded.ProviderStartStale || decoded.ProviderRunning == nil || !*decoded.ProviderRunning {
+		t.Errorf("running provider must be reported running and current: %+v", decoded)
+	}
+}
