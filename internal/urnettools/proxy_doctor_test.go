@@ -194,7 +194,12 @@ func TestProxyDoctor_CapSources(t *testing.T) {
 	t.Run("oom-cap-on-binds", func(t *testing.T) {
 		_, stateDir := setupDoctorFixtureHome(t)
 		seedPool(t, stateDir, 40, 60)
-		t.Setenv("URNETWORK_OOM_CAP", "on")
+		// The mode is the provider's persisted control value, never the
+		// doctor's own shell environment.
+		writeDoctorJSON(t, filepath.Join(stateDir, "provider_state.json"), map[string]any{
+			"version": 2,
+			"values":  map[string]string{"oom_cap": "on"},
+		})
 		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 40})
 
 		out, err := runDoctorCapture(t)
@@ -224,7 +229,7 @@ func TestProxyDoctor_CapSources(t *testing.T) {
 			t.Fatalf("proxy doctor failed: %v", err)
 		}
 		for _, w := range []string{
-			"OOM cap:          20 (mode: shadow, not enforced)",
+			"OOM cap:          20 (mode: shadow, provider default, not enforced)",
 			"Binding cap:      no cap set",
 			"20 running, 20 cached but not running: 20 no reason recorded.",
 		} {
@@ -237,9 +242,11 @@ func TestProxyDoctor_CapSources(t *testing.T) {
 		}
 	})
 
-	t.Run("oom-cap-off-persisted-beats-env-on", func(t *testing.T) {
+	t.Run("oom-cap-off-persisted-does-not-bind", func(t *testing.T) {
 		_, stateDir := setupDoctorFixtureHome(t)
 		seedPool(t, stateDir, 20, 30)
+		// A shell URNETWORK_OOM_CAP is not the provider's value; the persisted
+		// kill switch is what the provider honours.
 		t.Setenv("URNETWORK_OOM_CAP", "on")
 		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 20})
 		writeDoctorJSON(t, filepath.Join(stateDir, "provider_state.json"), map[string]any{
@@ -866,6 +873,53 @@ func TestProxyDoctor_SelfHealGatesTargetPoolSize(t *testing.T) {
 		}
 		if !strings.Contains(out, "Self-heal:        on") || !strings.Contains(out, "Binding cap:      15 (target pool size)") {
 			t.Errorf("provider control state must enable self-heal:\n%s", out)
+		}
+	})
+}
+
+func TestProxyDoctor_OOMModeFromProviderProcessEnv(t *testing.T) {
+	t.Run("shell-environment-is-ignored", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		stubDoctorProvider(t, stateDir, true, map[string]string{})
+		t.Setenv("URNETWORK_OOM_CAP", "on")
+		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 40})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, want := range []string{
+			"OOM cap:          40 (mode: shadow, provider default, not enforced)",
+			"Binding cap:      no cap set",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in output:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "mode: on") {
+			t.Errorf("the doctor's shell URNETWORK_OOM_CAP must be ignored:\n%s", out)
+		}
+	})
+
+	t.Run("provider-environment-is-used", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		stubDoctorProvider(t, stateDir, true, map[string]string{"URNETWORK_OOM_CAP": "on"})
+		t.Setenv("URNETWORK_OOM_CAP", "off")
+		seedDoctorPool(t, stateDir, 40, 60, 0)
+		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 40})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, want := range []string{
+			"OOM cap:          40 (mode: on)",
+			"Binding cap:      40 (OOM cap)",
+			"40 running, 20 cached but not running: 20 held by OOM cap 40.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q in output:\n%s", want, out)
+			}
 		}
 	})
 }
