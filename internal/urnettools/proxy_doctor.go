@@ -511,6 +511,11 @@ func readDoctorProxyURLState(path string) (*doctorProxyURLState, error) {
 	return &s, nil
 }
 
+// doctorOOMCapStaleAfter is how old a standing OOM cap may be before the
+// doctor warns that it cannot relax until the provider restarts. The cap only
+// relaxes inside oomCapDecide, which runs once per provider start.
+const doctorOOMCapStaleAfter = 7 * 24 * time.Hour
+
 func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, []string, error) {
 	var warnings []string
 	opTrim, opTrimRaw, err := readTrimFile(stateDir)
@@ -528,6 +533,13 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 	var oomSt doctorOOMCapState
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
 		warnings = append(warnings, err.Error())
+	}
+	if oomSt.Cap > 0 && oomSt.SinceUnix > 0 {
+		if age := now.Sub(time.Unix(oomSt.SinceUnix, 0)); age > doctorOOMCapStaleAfter {
+			warnings = append(warnings, fmt.Sprintf(
+				"OOM cap %d set %d days ago. It relaxes only when the provider starts.",
+				oomSt.Cap, int(age/(24*time.Hour))))
+		}
 	}
 
 	var thrashSt doctorThrashCapState
