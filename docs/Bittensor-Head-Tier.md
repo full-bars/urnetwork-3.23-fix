@@ -36,7 +36,7 @@ Operators with **many distinct, stable public IP ranges** that are not shared wi
 The live figures below are read from the chains by CI, so this page does not carry hand-maintained numbers. The bullets after the table explain what each figure means.
 
 <!-- BEGIN SN25 LIVE NUMBERS (generated) -->
-_Live values · last changed 2026-12-07 08:27 UTC · refreshed automatically_
+_Live values · last changed 2026-12-07 09:03 UTC · refreshed automatically_
 
 | | Value |
 |---|---|
@@ -48,7 +48,7 @@ _Live values · last changed 2026-12-07 08:27 UTC · refreshed automatically_
 | Tempo | 360 blocks (~72 minutes) |
 | Gas price, chain 964 | 5.0 gwei (a plain transfer of 21,000 gas costs ~$0.02) |
 | One node binding | 245,301 gas, about 0.001227 TAO (~$0.20) |
-| Commitment oracle | address set, balance 0.1351 TAO (~$21), 31 transactions sent |
+| Commitment oracle | address set, balance 0.1351 TAO (~$22), 31 transactions sent |
 | Coordinator | not paused |
 <!-- END SN25 LIVE NUMBERS (generated) -->
 
