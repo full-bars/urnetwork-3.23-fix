@@ -75,3 +75,48 @@ func TestCritLogRotatesAtTheLimitKeepingWholeLines(t *testing.T) {
 		t.Fatalf("the newest line must survive rotation, last = %.60q", last)
 	}
 }
+
+// events.log was about half blank lines in the field because half the callers
+// put a newline in the format and critLog added another. Whatever the caller
+// does, a written message must end with exactly one newline.
+func TestCritLogWritesExactlyOneTrailingNewline(t *testing.T) {
+	home := withTempHome(t)
+	critLog("[test] no newline")
+	critLog("[test] one newline\n")
+	critLog("[test] two newlines\n\n")
+
+	b, err := os.ReadFile(filepath.Join(home, ".urnetwork", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "\n\n") {
+		t.Fatalf("a written message left a blank line, got %q", string(b))
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	want := []string{"[test] no newline", "[test] one newline", "[test] two newlines"}
+	if len(lines) != len(want) {
+		t.Fatalf("got %d lines, want %d: %q", len(lines), len(want), string(b))
+	}
+	for i, suffix := range want {
+		if !strings.HasPrefix(lines[i], "20") || !strings.HasSuffix(lines[i], " "+suffix) {
+			t.Fatalf("line %d = %q, want the timestamp then %q", i, lines[i], suffix)
+		}
+	}
+}
+
+// Interior newlines belong to the message (panic stacks, goroutine dumps) and
+// must survive the tail trim untouched.
+func TestCritLogKeepsInteriorNewlines(t *testing.T) {
+	home := withTempHome(t)
+	critLog("[test] first\nsecond\n")
+	b, err := os.ReadFile(filepath.Join(home, ".urnetwork", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "\n\n") {
+		t.Fatalf("the tail trim must not leave a blank line, got %q", string(b))
+	}
+	if !strings.Contains(string(b), "[test] first\nsecond\n") {
+		t.Fatalf("the interior newline was lost, got %q", string(b))
+	}
+}
