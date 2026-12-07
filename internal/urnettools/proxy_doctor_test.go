@@ -1,0 +1,473 @@
+package urnettools
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func setupDoctorFixtureHome(t *testing.T) (homeDir, stateDir string) {
+	t.Helper()
+	homeDir = t.TempDir()
+	stateDir = filepath.Join(homeDir, ".urnetwork")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("URNETWORK_OOM_CAP", "")
+
+	origHome := proxyDoctorHomeDir
+	proxyDoctorHomeDir = os.UserHomeDir
+	t.Cleanup(func() { proxyDoctorHomeDir = origHome })
+
+	fixedNow := time.Date(2026, 12, 6, 22, 55, 0, 0, time.UTC)
+	origNow := proxyDoctorNow
+	proxyDoctorNow = func() time.Time { return fixedNow }
+	t.Cleanup(func() { proxyDoctorNow = origNow })
+
+	stubDiscovery(t, nil, nil)
+	return homeDir, stateDir
+}
+
+func writeDoctorJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runDoctorCapture(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var err error
+	out := captureStdout(t, func() {
+		err = Run(append([]string{"proxy", "doctor"}, args...))
+	})
+	return out, err
+}
+
+func TestProxyDoctor_NoCap_TolerantDecodeAndStoppedProvider(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	// Legacy-shaped proxy.state without last_launch_error or last_launch_at.
+	// Also verifies doctor works with a stopped provider (no running procs).
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies": map[string]any{
+			"192.0.2.1:1080": map[string]any{
+				"id":     1,
+				"health": "up",
+				"source": "url",
+			},
+			"192.0.2.2:1080": map[string]any{
+				"id":     2,
+				"health": "offline",
+				"source": "url",
+			},
+		},
+	})
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+		"sources": []string{"https://example.com/list.txt"},
+		"cache": map[string]any{
+			"192.0.2.1:1080": map[string]any{"probe_ok": true},
+			"192.0.2.2:1080": map[string]any{"probe_ok": true},
+			"192.0.2.3:1080": map[string]any{"probe_ok": true},
+			"192.0.2.4:1080": map[string]any{"probe_ok": false, "probe_fails": 3},
+			"192.0.2.5:1080": map[string]any{"probe_ok": false},
+		},
+		"blacklist": map[string]any{
+			"192.0.2.5:1080": "2026-12-06T21:00:00Z",
+		},
+	})
+
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+
+	wants := []string{
+		"Time:             2026-12-06T22:55:00Z",
+		"Provider started: 2026-12-06T20:00:00Z",
+		"Cached URLs:      5",
+		"Running proxies:  2 (1 up, 1 not up)",
+		"Blacklisted:      1",
+		"Binding cap:      no cap set",
+		"192.0.2.3:1080  [not yet launched]  no reason recorded",
+		"192.0.2.4:1080  [failed]  Failed 3 reachability probe(s).",
+		"192.0.2.5:1080  [blacklisted]  Blacklisted at 2026-12-06T21:00:00Z after repeated failures.",
+		"192.0.2.2:1080  [offline]  no reason recorded",
+		"2 running, 3 cached but not running: 1 failed probe, 1 blacklisted, 1 no reason recorded.",
+	}
+	for _, w := range wants {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in output:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "Thrash cap:") {
+		t.Errorf("inactive thrash cap must not be reported:\n%s", out)
+	}
+	if strings.Contains(out, "explains all") {
+		t.Errorf("must not claim cap explains missing proxies when no cap is set:\n%s", out)
+	}
+}
+
+func TestProxyDoctor_CapSources(t *testing.T) {
+	baseTime := time.Date(2026, 12, 6, 22, 55, 0, 0, time.UTC)
+
+	seedPool := func(t *testing.T, stateDir string, running, cached int) {
+		t.Helper()
+		proxies := make(map[string]any, running)
+		cache := make(map[string]any, cached)
+		for i := 1; i <= cached; i++ {
+			addr := fmt.Sprintf("198.51.100.%d:1080", i)
+			cache[addr] = map[string]any{"probe_ok": true}
+			if i <= running {
+				proxies[addr] = map[string]any{
+					"id":     i,
+					"health": "up",
+					"source": "url",
+				}
+			}
+		}
+		writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+			"version":    2,
+			"started_at": "2026-12-06T20:00:00Z",
+			"proxies":    proxies,
+		})
+		writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+			"cache": cache,
+		})
+	}
+
+	t.Run("operator-trim-explains-all", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 33, 99)
+		if err := os.WriteFile(filepath.Join(stateDir, "proxy_trim"), []byte("33\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, w := range []string{
+			"Operator trim:    33",
+			"Binding cap:      33 (operator trim)",
+			"33 running, 66 cached but not running: 66 held by trim cap 33.",
+			"The operator trim cap of 33 explains all 66 missing proxies.",
+		} {
+			if !strings.Contains(out, w) {
+				t.Errorf("missing %q in output:\n%s", w, out)
+			}
+		}
+	})
+
+	t.Run("operator-trim-partial-held-and-unrecorded", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 33, 99)
+		if err := os.WriteFile(filepath.Join(stateDir, "proxy_trim"), []byte("66\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		if !strings.Contains(out, "33 running, 66 cached but not running: 33 held by trim cap 66, 33 no reason recorded.") {
+			t.Errorf("unexpected summary:\n%s", out)
+		}
+		if strings.Contains(out, "explains all") {
+			t.Errorf("partial cap must not claim to explain all missing proxies:\n%s", out)
+		}
+	})
+
+	t.Run("oom-cap-on-binds", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 40, 60)
+		t.Setenv("URNETWORK_OOM_CAP", "on")
+		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 40})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, w := range []string{
+			"OOM cap:          40 (mode: on)",
+			"Binding cap:      40 (OOM cap)",
+			"40 running, 20 cached but not running: 20 held by OOM cap 40.",
+			"The OOM cap of 40 explains all 20 missing proxies.",
+		} {
+			if !strings.Contains(out, w) {
+				t.Errorf("missing %q in output:\n%s", w, out)
+			}
+		}
+	})
+
+	t.Run("oom-cap-shadow-must-not-bind", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 20, 40)
+		// Default mode (and explicit shadow) must not enforce oom_cap.json.
+		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 20})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, w := range []string{
+			"OOM cap:          20 (mode: shadow, not enforced)",
+			"Binding cap:      no cap set",
+			"20 running, 20 cached but not running: 20 no reason recorded.",
+		} {
+			if !strings.Contains(out, w) {
+				t.Errorf("missing %q in output:\n%s", w, out)
+			}
+		}
+		if strings.Contains(out, "held by OOM cap") || strings.Contains(out, "explains all") {
+			t.Errorf("shadow OOM cap must not hold or explain missing proxies:\n%s", out)
+		}
+	})
+
+	t.Run("oom-cap-off-persisted-beats-env-on", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 20, 30)
+		t.Setenv("URNETWORK_OOM_CAP", "on")
+		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 20})
+		writeDoctorJSON(t, filepath.Join(stateDir, "provider_state.json"), map[string]any{
+			"version": 2,
+			"values":  map[string]string{"oom_cap": "off"},
+		})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		if !strings.Contains(out, "OOM cap:          20 (mode: off, not enforced)") || !strings.Contains(out, "Binding cap:      no cap set") {
+			t.Errorf("off kill switch must prevent OOM cap from binding:\n%s", out)
+		}
+	})
+
+	t.Run("thrash-cap-active-binds-and-expired-omitted", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 25, 40)
+		writeDoctorJSON(t, filepath.Join(stateDir, "thrash_cap.json"), map[string]any{
+			"cap":          25,
+			"set_unix":     baseTime.Add(-1 * time.Hour).Unix(),
+			"expires_unix": baseTime.Add(23 * time.Hour).Unix(),
+		})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, w := range []string{
+			"Thrash cap:       25 (active, expires 2026-12-07T21:55:00Z)",
+			"Binding cap:      25 (thrash cap)",
+			"25 running, 15 cached but not running: 15 held by thrash cap 25.",
+			"The thrash cap of 25 explains all 15 missing proxies.",
+		} {
+			if !strings.Contains(out, w) {
+				t.Errorf("missing %q in output:\n%s", w, out)
+			}
+		}
+
+		// Expire the thrash cap and confirm it is neither reported nor binding.
+		writeDoctorJSON(t, filepath.Join(stateDir, "thrash_cap.json"), map[string]any{
+			"cap":          25,
+			"set_unix":     baseTime.Add(-25 * time.Hour).Unix(),
+			"expires_unix": baseTime.Add(-1 * time.Minute).Unix(),
+		})
+		outExpired, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor (expired thrash) failed: %v", err)
+		}
+		if strings.Contains(outExpired, "Thrash cap:") {
+			t.Errorf("expired thrash cap must not be reported:\n%s", outExpired)
+		}
+		if !strings.Contains(outExpired, "Binding cap:      no cap set") {
+			t.Errorf("expired thrash cap must not bind:\n%s", outExpired)
+		}
+	})
+
+	t.Run("target-pool-size-binds-when-tightest", func(t *testing.T) {
+		_, stateDir := setupDoctorFixtureHome(t)
+		seedPool(t, stateDir, 15, 30)
+		writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+			"cache": func() map[string]any {
+				m := make(map[string]any, 30)
+				for i := 1; i <= 30; i++ {
+					m[fmt.Sprintf("198.51.100.%d:1080", i)] = map[string]any{"probe_ok": true}
+				}
+				return m
+			}(),
+			"target_pool_size": 15,
+		})
+
+		out, err := runDoctorCapture(t)
+		if err != nil {
+			t.Fatalf("proxy doctor failed: %v", err)
+		}
+		for _, w := range []string{
+			"TargetPoolSize:   15",
+			"Binding cap:      15 (target pool size)",
+			"15 running, 15 cached but not running: 15 held by target pool size 15.",
+			"The target pool size of 15 explains all 15 missing proxies.",
+		} {
+			if !strings.Contains(out, w) {
+				t.Errorf("missing %q in output:\n%s", w, out)
+			}
+		}
+	})
+}
+
+func TestProxyDoctor_LaunchReasonsAndRedaction(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	const (
+		secretURLToken = "FAKE_URL_SECRET_TOKEN_98765"
+		secretSrcPass  = "FAKE_SRC_PASSWORD_11111"
+		secretSrcUser  = "fake_src_user_22222"
+		secretCacheUsr = "fake_cache_user_33333"
+		secretCachePwd = "FAKE_CACHE_PASSWORD_44444"
+		secretKeyUser  = "fake_key_user_55555"
+		secretKeyPwd   = "FAKE_KEY_PASSWORD_66666"
+		secretKeyPath  = "FAKE_PATH_SECRET_77777"
+		secretStateUsr = "fake_state_user_88888"
+		secretErrUser  = "fake_err_user_99999"
+		secretErrPwd   = "FAKE_ERR_PASSWORD_00000"
+	)
+
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T19:30:00Z",
+		"proxies": map[string]any{
+			"203.0.113.10:8080\x1f" + secretStateUsr: map[string]any{
+				"id":                1,
+				"health":            "dead",
+				"source":            "file",
+				"auth_failures":     4,
+				"last_launch_error": fmt.Sprintf("launch error: dial tcp http://%s:%s@203.0.113.10:8080: connection refused", secretErrUser, secretErrPwd),
+				"last_launch_at":    "2026-12-06T22:50:00Z",
+			},
+		},
+	})
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+		"sources": []string{
+			fmt.Sprintf("https://%s:%s@lists.example.com/token/%s/proxies.txt?key=%s", secretSrcUser, secretSrcPass, secretURLToken, secretURLToken),
+		},
+		"cache": map[string]any{
+			"198.51.100.20:1080": map[string]any{
+				"user":     secretCacheUsr,
+				"password": secretCachePwd,
+				"probe_ok": true,
+			},
+			fmt.Sprintf("http://%s:%s@198.51.100.21:1080/%s", secretKeyUser, secretKeyPwd, secretKeyPath): map[string]any{
+				"probe_ok":    false,
+				"probe_fails": 2,
+			},
+		},
+		"target_pool_size": 1,
+	})
+
+	textOut, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor text failed: %v", err)
+	}
+	jsonOut, err := runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+
+	secrets := []string{
+		secretURLToken, secretSrcPass, secretSrcUser,
+		secretCacheUsr, secretCachePwd,
+		secretKeyUser, secretKeyPwd, secretKeyPath,
+		secretStateUsr, secretErrUser, secretErrPwd,
+		"\x1f",
+	}
+	for _, output := range []string{textOut, jsonOut} {
+		for _, sec := range secrets {
+			if strings.Contains(output, sec) {
+				t.Errorf("secret %q leaked in output:\n%s", sec, output)
+			}
+		}
+	}
+
+	// Masked addresses and redacted launch reason must remain useful.
+	for _, want := range []string{
+		"198.51.100.20:1080",
+		"198.51.100.21:1080",
+		"203.0.113.10:8080",
+		"launch error: dial tcp http://203.0.113.10:8080: connection refused.",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("expected %q in text output:\n%s", want, textOut)
+		}
+	}
+
+	var decoded ProxyDoctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if decoded.CacheCount != 2 || decoded.RunningCount != 1 || decoded.NotUpCount != 1 {
+		t.Errorf("unexpected decoded counts: %+v", decoded)
+	}
+	if decoded.Caps.BindingCap != 1 || decoded.Caps.BindingSource != "target pool size" {
+		t.Errorf("unexpected binding cap in json: %+v", decoded.Caps)
+	}
+	if len(decoded.RunningNotUp) != 1 || decoded.RunningNotUp[0].LastLaunchAt != "2026-12-06T22:50:00Z" {
+		t.Errorf("unexpected running_not_up in json: %+v", decoded.RunningNotUp)
+	}
+}
+
+func TestProxyDoctor_StateDirOverrideAndReadOnlyAndFlagErrors(t *testing.T) {
+	homeDir, _ := setupDoctorFixtureHome(t)
+	customDir := filepath.Join(homeDir, "custom-state")
+	if err := os.MkdirAll(customDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	origState := []byte(`{"version":2,"started_at":"2026-12-06T18:00:00Z","proxies":{"192.0.2.9:1080":{"id":9,"health":"up"}}}`)
+	statePath := filepath.Join(customDir, "proxy.state")
+	if err := os.WriteFile(statePath, origState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	err := runProxyDoctor(&buf, &buf, Target{StateDir: customDir}, []string{"--json"})
+	if err != nil {
+		t.Fatalf("runProxyDoctor(--state-dir) failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), `"running_count": 1`) {
+		t.Errorf("expected running_count 1 from customDir, got:\n%s", buf.String())
+	}
+
+	// State files must remain untouched and no extra files created.
+	gotState, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(gotState, origState) {
+		t.Fatalf("proxy.state changed or unreadable: err=%v", err)
+	}
+	entries, err := os.ReadDir(customDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected files created in state dir: entries=%d err=%v", len(entries), err)
+	}
+
+	// Reject batch flags, unknown flags, and unexpected positional args.
+	for _, badArgs := range [][]string{
+		{"--all"},
+		{"--bogus"},
+		{"extra-arg"},
+	} {
+		if err := Run(append([]string{"proxy", "doctor"}, badArgs...)); err == nil {
+			t.Errorf("proxy doctor %v expected error, got nil", badArgs)
+		}
+	}
+}
