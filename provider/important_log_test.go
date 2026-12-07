@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestIsImportantLogLine(t *testing.T) {
 	important := []string{
@@ -49,6 +54,43 @@ func TestIsImportantLogLine(t *testing.T) {
 	for _, l := range noise {
 		if isImportantLogLine(l) {
 			t.Errorf("expected NOT important: %q", l)
+		}
+	}
+}
+
+// importantLogf feeds tlog, whose callers carry the newline in the format, and
+// critLog, which adds one. Both must come out with exactly one newline: the
+// double newline was the blank line after nearly every entry in events.log.
+func TestImportantLogfWritesOneLineWithOneNewline(t *testing.T) {
+	home := withTempHome(t)
+	old := importantLogHook
+	importantLogHook = nil
+	t.Cleanup(func() { importantLogHook = old })
+
+	// Both caller shapes: with the tlog newline and without it.
+	out := captureTlog(t, func() {
+		importantLogf("[test] important with newline\n")
+		importantLogf("[test] important without newline")
+	})
+	if strings.Contains(out, "\n\n") {
+		t.Fatalf("the ramlog line gained a blank line, got %q", out)
+	}
+
+	b, err := os.ReadFile(filepath.Join(home, ".urnetwork", "events.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "\n\n") {
+		t.Fatalf("events.log gained a blank line, got %q", string(b))
+	}
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	want := []string{"[test] important with newline", "[test] important without newline"}
+	if len(lines) != len(want) {
+		t.Fatalf("got %d lines, want %d: %q", len(lines), len(want), string(b))
+	}
+	for i, suffix := range want {
+		if !strings.HasPrefix(lines[i], "20") || !strings.HasSuffix(lines[i], " "+suffix) {
+			t.Fatalf("line %d = %q, want the timestamp then %q", i, lines[i], suffix)
 		}
 	}
 }
