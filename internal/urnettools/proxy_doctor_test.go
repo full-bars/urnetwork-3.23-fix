@@ -923,3 +923,47 @@ func TestProxyDoctor_OOMModeFromProviderProcessEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestProxyDoctor_StaleOOMCapWarns(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+	fixed := proxyDoctorNow()
+
+	writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{
+		"cap":        40,
+		"since_unix": fixed.Add(-8 * 24 * time.Hour).Unix(),
+	})
+
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	const wantWarning = "warning: OOM cap 40 set 8 days ago. It relaxes only when the provider starts."
+	if !strings.Contains(out, wantWarning) {
+		t.Errorf("missing %q in output:\n%s", wantWarning, out)
+	}
+
+	jsonOut, err := runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+	var decoded ProxyDoctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if len(decoded.Warnings) != 1 || decoded.Warnings[0] != strings.TrimPrefix(wantWarning, "warning: ") {
+		t.Errorf("expected exactly the stale OOM cap warning, got %+v", decoded.Warnings)
+	}
+
+	// A cap younger than the threshold must not warn.
+	writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{
+		"cap":        40,
+		"since_unix": fixed.Add(-24 * time.Hour).Unix(),
+	})
+	out, err = runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	if strings.Contains(out, "It relaxes only when the provider starts.") || strings.Contains(out, "warning:") {
+		t.Errorf("a 1-day-old OOM cap must not warn:\n%s", out)
+	}
+}
