@@ -429,6 +429,270 @@ func TestProxyDoctor_LaunchReasonsAndRedaction(t *testing.T) {
 	}
 }
 
+func TestProxyDoctor_HeldPlaceholdersAreCachedNotRunning(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	// The provider records a cap-held or shed proxy as a state entry with an
+	// empty health and a last launch error. Neither was launched.
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies": map[string]any{
+			"192.0.2.10:1080": map[string]any{
+				"id":     1,
+				"health": "up",
+				"source": "url",
+			},
+			"192.0.2.11:1080": map[string]any{
+				"id":                2,
+				"health":            "",
+				"source":            "url",
+				"last_launch_error": "  held by trim cap 33  ",
+				"last_launch_at":    "2026-12-06T21:55:00Z",
+			},
+			"192.0.2.12:1080": map[string]any{
+				"id":                3,
+				"health":            "",
+				"source":            "url",
+				"last_launch_error": "Shed by trim cap 33",
+				"last_launch_at":    "2026-12-06T21:56:00Z",
+			},
+		},
+	})
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+		"cache": map[string]any{
+			"192.0.2.10:1080": map[string]any{"probe_ok": true},
+			"192.0.2.11:1080": map[string]any{"probe_ok": true},
+			"192.0.2.12:1080": map[string]any{"probe_ok": true},
+		},
+	})
+
+	textOut, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	for _, want := range []string{
+		"Running proxies:  1 (1 up, 0 not up)",
+		"Running proxies not up: none",
+		"Cached URL proxies not running (2):",
+		"192.0.2.11:1080  [held]  Held by trim cap 33.",
+		"192.0.2.12:1080  [held]  Shed by trim cap 33.",
+		"1 running, 2 cached but not running: 1 held by trim cap 33, 1 shed by trim cap 33.",
+		"Recorded cap holds explain all 2 missing proxies.",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("missing %q in output:\n%s", want, textOut)
+		}
+	}
+	for _, unwanted := range []string{"[failed]", "no reason recorded", "warning:"} {
+		if strings.Contains(textOut, unwanted) {
+			t.Errorf("unexpected %q in output:\n%s", unwanted, textOut)
+		}
+	}
+
+	jsonOut, err := runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+	var decoded ProxyDoctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if decoded.RunningCount != 1 || decoded.UpCount != 1 || decoded.NotUpCount != 0 {
+		t.Errorf("placeholders must not count as running: %+v", decoded)
+	}
+	if decoded.CacheCount != 3 || decoded.CachedNotRunning != 2 {
+		t.Errorf("unexpected cache counts: %+v", decoded)
+	}
+	if len(decoded.RunningNotUp) != 0 {
+		t.Errorf("placeholders must not appear in running_not_up: %+v", decoded.RunningNotUp)
+	}
+	if !decoded.CapExplainsAll {
+		t.Errorf("recorded holds should explain every missing proxy: %+v", decoded)
+	}
+	if decoded.CapExplanation != "Recorded cap holds explain all 2 missing proxies." {
+		t.Errorf("unexpected cap explanation: %q", decoded.CapExplanation)
+	}
+	if len(decoded.CachedMissing) != 2 {
+		t.Fatalf("unexpected cached_not_running: %+v", decoded.CachedMissing)
+	}
+	heldReasons := map[string]string{}
+	for _, item := range decoded.CachedMissing {
+		heldReasons[item.Address] = item.State + "|" + item.Reason
+	}
+	for addr, want := range map[string]string{
+		"192.0.2.11:1080": "held|Held by trim cap 33.",
+		"192.0.2.12:1080": "held|Shed by trim cap 33.",
+	} {
+		if got := heldReasons[addr]; got != want {
+			t.Errorf("placeholder %s: got %q, want %q", addr, got, want)
+		}
+	}
+}
+
+func TestProxyDoctor_NonHeldEmptyHealthStaysRunning(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies": map[string]any{
+			"192.0.2.30:1080": map[string]any{
+				"id":                1,
+				"health":            "",
+				"source":            "url",
+				"last_launch_error": "launch error: dial tcp 192.0.2.30:1080: connection refused",
+			},
+		},
+	})
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+		"cache": map[string]any{
+			"192.0.2.30:1080": map[string]any{"probe_ok": true},
+		},
+	})
+
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	for _, want := range []string{
+		"Running proxies:  1 (0 up, 1 not up)",
+		"192.0.2.30:1080  [failed]  launch error: dial tcp 192.0.2.30:1080: connection refused.",
+		"1 running, 0 cached but not running.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+func TestProxyDoctor_HeldPlaceholdersDoNotFillCap(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	// One running proxy, two recorded holds and two cached proxies that were
+	// never launched. A trim cap of 3 leaves two free slots, so the unlaunched
+	// pair must not be reported as held by the cap.
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies": map[string]any{
+			"192.0.2.50:1080": map[string]any{"id": 1, "health": "up", "source": "url"},
+			"192.0.2.51:1080": map[string]any{
+				"id": 2, "health": "", "source": "url",
+				"last_launch_error": "held by trim cap 3",
+			},
+			"192.0.2.52:1080": map[string]any{
+				"id": 3, "health": "", "source": "url",
+				"last_launch_error": "shed by trim cap 3",
+			},
+		},
+	})
+	cache := map[string]any{
+		"192.0.2.50:1080": map[string]any{"probe_ok": true},
+		"192.0.2.51:1080": map[string]any{"probe_ok": true},
+		"192.0.2.52:1080": map[string]any{"probe_ok": true},
+		"192.0.2.53:1080": map[string]any{"probe_ok": true},
+		"192.0.2.54:1080": map[string]any{"probe_ok": true},
+	}
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{"cache": cache})
+	if err := os.WriteFile(filepath.Join(stateDir, "proxy_trim"), []byte("3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("proxy doctor failed: %v", err)
+	}
+	for _, want := range []string{
+		"Running proxies:  1 (1 up, 0 not up)",
+		"Binding cap:      3 (operator trim)",
+		"192.0.2.53:1080  [not yet launched]  no reason recorded",
+		"192.0.2.54:1080  [not yet launched]  no reason recorded",
+		"1 running, 4 cached but not running: 1 held by trim cap 3, 1 shed by trim cap 3, 2 no reason recorded.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "explains all") {
+		t.Errorf("placeholders must not consume cap slots for unlaunched proxies:\n%s", out)
+	}
+}
+
+func TestProxyDoctor_CorruptCapFilesWarn(t *testing.T) {
+	_, stateDir := setupDoctorFixtureHome(t)
+
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy.state"), map[string]any{
+		"version":    2,
+		"started_at": "2026-12-06T20:00:00Z",
+		"proxies": map[string]any{
+			"192.0.2.40:1080": map[string]any{
+				"id":     1,
+				"health": "up",
+				"source": "url",
+			},
+		},
+	})
+	writeDoctorJSON(t, filepath.Join(stateDir, "proxy_url.json"), map[string]any{
+		"cache": map[string]any{
+			"192.0.2.40:1080": map[string]any{"probe_ok": true},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(stateDir, "oom_cap.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	textOut, err := runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("corrupt oom_cap.json must not stop the report: %v", err)
+	}
+	if got := strings.Count(textOut, "warning: "); got != 1 {
+		t.Errorf("expected 1 warning line, got %d:\n%s", got, textOut)
+	}
+	for _, want := range []string{
+		"Running proxies:  1 (1 up, 0 not up)",
+		"1 running, 0 cached but not running.",
+		"warning: ",
+		"oom_cap.json",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("missing %q in output:\n%s", want, textOut)
+		}
+	}
+
+	jsonOut, err := runDoctorCapture(t, "--json")
+	if err != nil {
+		t.Fatalf("proxy doctor --json failed: %v", err)
+	}
+	var decoded ProxyDoctorReport
+	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
+	}
+	if len(decoded.Warnings) != 1 || !strings.Contains(decoded.Warnings[0], "oom_cap.json") {
+		t.Errorf("expected one oom_cap.json warning in json, got %+v", decoded.Warnings)
+	}
+	if decoded.RunningCount != 1 {
+		t.Errorf("report must still be built with a corrupt cap file: %+v", decoded)
+	}
+
+	// A corrupt thrash cap is reported too, alongside the oom cap.
+	if err := os.WriteFile(filepath.Join(stateDir, "thrash_cap.json"), []byte("{oops"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	textOut, err = runDoctorCapture(t)
+	if err != nil {
+		t.Fatalf("corrupt thrash_cap.json must not stop the report: %v", err)
+	}
+	if got := strings.Count(textOut, "warning: "); got != 2 {
+		t.Errorf("expected 2 warning lines, got %d:\n%s", got, textOut)
+	}
+	for _, want := range []string{"oom_cap.json", "thrash_cap.json"} {
+		if !strings.Contains(textOut, "warning: ") || !strings.Contains(textOut, want) {
+			t.Errorf("missing warning for %q in output:\n%s", want, textOut)
+		}
+	}
+}
+
 func TestProxyDoctor_StateDirOverrideAndReadOnlyAndFlagErrors(t *testing.T) {
 	homeDir, _ := setupDoctorFixtureHome(t)
 	customDir := filepath.Join(homeDir, "custom-state")

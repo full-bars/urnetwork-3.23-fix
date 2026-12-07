@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/urnetwork/connect"
 )
@@ -98,6 +99,7 @@ type ProxyDoctorReport struct {
 	SummaryCounts     map[string]int    `json:"summary_counts"`
 	CapExplainsAll    bool              `json:"cap_explains_all"`
 	CapExplanation    string            `json:"cap_explanation,omitempty"`
+	Warnings          []string          `json:"warnings,omitempty"`
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
@@ -189,7 +191,7 @@ func resolveProxyDoctorStateDir(t Target) (stateDir string, procOOMEnv string, n
 		}
 		var note string
 		if narrowed {
-			note = fmt.Sprintf("Note: %d providers found; only user=%s is accessible without root — showing its proxy doctor.", len(providers), p.User)
+			note = fmt.Sprintf("Note: %d providers found; only user=%s is accessible without root; showing its proxy doctor.", len(providers), p.User)
 			if !isPrivileged() {
 				note += " To inspect all of them: urnet-tools providers --all (as root)"
 			}
@@ -236,7 +238,7 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 		return nil, err
 	}
 
-	caps, err := readDoctorCaps(stateDir, procOOMEnv, urlState.TargetPoolSize, now)
+	caps, warnings, err := readDoctorCaps(stateDir, procOOMEnv, urlState.TargetPoolSize, now)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +256,12 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 
 	for key, entry := range state.Proxies {
 		if key == "direct" {
+			continue
+		}
+		// A trim-cap placeholder records a cached proxy that a cap holds (or
+		// shed); the provider never launched it, so it is cached but not
+		// running and must stay out of every running count.
+		if isDoctorHeldPlaceholder(entry) {
 			continue
 		}
 		addr, _ := connect.SplitProxyKey(key)
@@ -278,7 +286,7 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 		itemState := entry.Health
 		if itemState == "" {
 			if entry.LastLaunchError != "" {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(entry.LastLaunchError)), "held") {
+				if doctorHeldReasonPrefix(entry.LastLaunchError) != "" {
 					itemState = "held"
 				} else {
 					itemState = "failed"
@@ -309,9 +317,23 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 	var eligible []cachedCandidate
 	cachedMissing := make([]ProxyDoctorItem, 0)
 	summaryCounts := make(map[string]int)
+	recordedHeldCount := 0
 
 	for addr, entry := range urlState.Cache {
 		if isCachedProxyRunning(addr, entry, state, runningBareAddrs) {
+			continue
+		}
+		// The state entry records a cap hold for this cached proxy, so report
+		// it as held with the provider's own reason instead of "no reason
+		// recorded" or a failure bucket.
+		if heldEntry, ok := doctorStateEntryForCache(addr, entry, state); ok && isDoctorHeldPlaceholder(heldEntry) {
+			cachedMissing = append(cachedMissing, ProxyDoctorItem{
+				Address: doctorMaskedAddress(addr),
+				State:   "held",
+				Reason:  formatDoctorHeldPlaceholderReason(heldEntry),
+			})
+			summaryCounts[doctorHeldPlaceholderBucket(heldEntry)]++
+			recordedHeldCount++
 			continue
 		}
 		if blAt, ok := urlState.Blacklist[addr]; ok {
@@ -381,10 +403,14 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 	sortDoctorItems(cachedMissing)
 
 	summary := formatDoctorSummary(runningCount, len(cachedMissing), summaryCounts, heldBucketLabel)
-	capExplainsAll := len(cachedMissing) > 0 && heldCount == len(cachedMissing)
+	capExplainsAll := len(cachedMissing) > 0 && heldCount+recordedHeldCount == len(cachedMissing)
 	capExplanation := ""
 	if capExplainsAll {
-		capExplanation = fmt.Sprintf("The %s of %d explains all %d missing proxies.", heldCapLabelForReason(heldCapSource), heldCapVal, len(cachedMissing))
+		if heldCapVal > 0 {
+			capExplanation = fmt.Sprintf("The %s of %d explains all %d missing proxies.", heldCapLabelForReason(heldCapSource), heldCapVal, len(cachedMissing))
+		} else {
+			capExplanation = fmt.Sprintf("Recorded cap holds explain all %d missing proxies.", len(cachedMissing))
+		}
 	}
 
 	return &ProxyDoctorReport{
@@ -404,6 +430,7 @@ func buildProxyDoctorReport(stateDir, procOOMEnv string, now time.Time) (*ProxyD
 		SummaryCounts:     summaryCounts,
 		CapExplainsAll:    capExplainsAll,
 		CapExplanation:    capExplanation,
+		Warnings:          warnings,
 	}, nil
 }
 
@@ -449,10 +476,11 @@ func readDoctorProxyURLState(path string) (*doctorProxyURLState, error) {
 	return &s, nil
 }
 
-func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, error) {
+func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Time) (ProxyDoctorCaps, []string, error) {
+	var warnings []string
 	opTrim, opTrimRaw, err := readTrimFile(stateDir)
 	if err != nil {
-		return ProxyDoctorCaps{}, fmt.Errorf("read proxy_trim: %w", err)
+		return ProxyDoctorCaps{}, nil, fmt.Errorf("read proxy_trim: %w", err)
 	}
 	var opTrimInvalid string
 	if opTrim < 0 {
@@ -462,10 +490,14 @@ func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Ti
 
 	oomMode := resolveDoctorOOMCapMode(stateDir, procOOMEnv)
 	var oomSt doctorOOMCapState
-	readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt)
+	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
+		warnings = append(warnings, err.Error())
+	}
 
 	var thrashSt doctorThrashCapState
-	readDoctorOptionalJSON(filepath.Join(stateDir, "thrash_cap.json"), &thrashSt)
+	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "thrash_cap.json"), &thrashSt); err != nil {
+		warnings = append(warnings, err.Error())
+	}
 	thrashCap := 0
 	thrashExpiresAt := ""
 	if thrashSt.Cap > 0 && thrashSt.ExpiresUnix > 0 && now.Unix() < thrashSt.ExpiresUnix {
@@ -519,15 +551,24 @@ func readDoctorCaps(stateDir, procOOMEnv string, targetPoolSize int, now time.Ti
 		TargetPoolSize:      targetPoolSize,
 		BindingCap:          bindingCap,
 		BindingSource:       bindingSource,
-	}, nil
+	}, warnings, nil
 }
 
-func readDoctorOptionalJSON(path string, dst any) {
+// readDoctorOptionalJSON decodes an optional state file into dst. A missing
+// file is normal and stays silent; any other read or parse failure is returned
+// so the doctor can report it as a warning instead of hiding a corrupt file.
+func readDoctorOptionalJSON(path string, dst any) error {
 	b, err := os.ReadFile(path)
-	if err != nil {
-		return
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	_ = json.Unmarshal(b, dst)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := json.Unmarshal(b, dst); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	return nil
 }
 
 func resolveDoctorOOMCapMode(stateDir, procOOMEnv string) string {
@@ -572,22 +613,86 @@ func readPersistedControlKey(path, key string) string {
 	return ""
 }
 
+// doctorStateEntryForCache returns the proxy.state entry that a cache address
+// resolves to, using the same key precedence as isCachedProxyRunning: the
+// user-scoped key first, then the bare address.
+func doctorStateEntryForCache(addr string, entry doctorProxyURLEntry, state *doctorProxyState) (doctorProxyEntry, bool) {
+	if state == nil {
+		return doctorProxyEntry{}, false
+	}
+	if entry.User != "" {
+		if e, ok := state.Proxies[addr+"\x1f"+entry.User]; ok {
+			return e, true
+		}
+	}
+	e, ok := state.Proxies[addr]
+	return e, ok
+}
+
 func isCachedProxyRunning(addr string, entry doctorProxyURLEntry, state *doctorProxyState, runningBareAddrs map[string]bool) bool {
 	if state == nil {
 		return false
 	}
-	if entry.User != "" {
-		if _, ok := state.Proxies[addr+"\x1f"+entry.User]; ok {
-			return true
-		}
-	}
-	if _, ok := state.Proxies[addr]; ok {
-		return true
+	// A trim-cap placeholder is present in proxy.state but was never launched,
+	// so it must not mark its cached address as running.
+	if e, ok := doctorStateEntryForCache(addr, entry, state); ok {
+		return !isDoctorHeldPlaceholder(e)
 	}
 	if entry.User == "" && runningBareAddrs[addr] {
 		return true
 	}
 	return false
+}
+
+// doctorHeldReasonPrefix returns the cap-hold prefix recorded by the provider
+// ("held by" or "shed by", case-insensitive after trimming) or "" for any other
+// launch error.
+func doctorHeldReasonPrefix(errText string) string {
+	s := strings.ToLower(strings.TrimSpace(errText))
+	for _, prefix := range []string{"held by", "shed by"} {
+		if s == prefix || strings.HasPrefix(s, prefix+" ") {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// isDoctorHeldPlaceholder reports whether a proxy.state entry is a trim-cap
+// placeholder: the provider records a proxy it never launched with an empty
+// health and a last launch error such as "held by trim cap 33" or
+// "shed by trim cap 33".
+func isDoctorHeldPlaceholder(entry doctorProxyEntry) bool {
+	if strings.TrimSpace(entry.Health) != "" {
+		return false
+	}
+	return doctorHeldReasonPrefix(entry.LastLaunchError) != ""
+}
+
+// formatDoctorHeldPlaceholderReason renders the recorded hold as a sentence,
+// keeping the provider's verb: "Held by ..." or "Shed by ...".
+func formatDoctorHeldPlaceholderReason(entry doctorProxyEntry) string {
+	reason := sanitizeDoctorSentence(connect.RedactProxyCredentials(entry.LastLaunchError))
+	r := []rune(reason)
+	if len(r) == 0 {
+		return reason
+	}
+	r[0] = unicode.ToUpper(r[0])
+	return string(r)
+}
+
+// doctorHeldPlaceholderBucket labels a recorded hold for the summary line,
+// keeping held and shed apart.
+func doctorHeldPlaceholderBucket(entry doctorProxyEntry) string {
+	reason := strings.TrimSuffix(formatDoctorHeldPlaceholderReason(entry), ".")
+	prefix := doctorHeldReasonPrefix(reason)
+	if prefix == "" {
+		return "held"
+	}
+	rest := strings.TrimSpace(reason[len(prefix):])
+	if rest == "" {
+		return "held"
+	}
+	return prefix + " " + rest
 }
 
 func isFailedURLCacheEntry(entry doctorProxyURLEntry) bool {
@@ -741,6 +846,10 @@ func heldCapLabelForReason(source string) string {
 	}
 }
 
+func isDoctorHeldBucketLabel(label string) bool {
+	return strings.HasPrefix(label, "held by ") || strings.HasPrefix(label, "shed by ")
+}
+
 func formatDoctorSummary(runningCount, cachedMissingCount int, counts map[string]int, heldBucketLabel string) string {
 	if cachedMissingCount == 0 {
 		return fmt.Sprintf("%d running, 0 cached but not running.", runningCount)
@@ -749,6 +858,16 @@ func formatDoctorSummary(runningCount, cachedMissingCount int, counts map[string
 	if heldBucketLabel != "" {
 		order = append(order, heldBucketLabel)
 	}
+	// Recorded hold buckets (from proxy.state placeholders) sit next to the
+	// computed cap bucket, before the failure buckets.
+	var recordedHeld []string
+	for k, n := range counts {
+		if k != heldBucketLabel && n > 0 && isDoctorHeldBucketLabel(k) {
+			recordedHeld = append(recordedHeld, k)
+		}
+	}
+	sort.Strings(recordedHeld)
+	order = append(order, recordedHeld...)
 	order = append(order, "failed probe", "blacklisted", "no reason recorded")
 
 	var parts []string
@@ -852,6 +971,12 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintln(out, r.Summary)
 	if r.CapExplanation != "" {
 		fmt.Fprintln(out, r.CapExplanation)
+	}
+	if len(r.Warnings) > 0 {
+		fmt.Fprintln(out)
+		for _, w := range r.Warnings {
+			fmt.Fprintf(out, "warning: %s\n", w)
+		}
 	}
 	return nil
 }
