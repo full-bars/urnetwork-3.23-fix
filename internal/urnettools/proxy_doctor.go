@@ -84,6 +84,7 @@ type doctorThrashCapState struct {
 // `urnet-tools proxy doctor` (and emitted verbatim with --json).
 type ProxyDoctorReport struct {
 	Time               string            `json:"time"`
+	TimeZone           string            `json:"time_zone"`
 	ProviderStartedAt  string            `json:"provider_started_at"`
 	ProviderRunning    *bool             `json:"provider_running,omitempty"`
 	ProviderStartStale bool              `json:"provider_start_stale,omitempty"`
@@ -467,6 +468,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 
 	return &ProxyDoctorReport{
 		Time:               now.UTC().Format(time.RFC3339),
+		TimeZone:           proxyDoctorTimeZone(),
 		ProviderStartedAt:  startedAt,
 		ProviderRunning:    providerRunning,
 		ProviderStartStale: providerStartStale,
@@ -692,6 +694,29 @@ func resolveDoctorSelfHeal(stateDir string, procEnv map[string]string) (enabled 
 		return v == "1", "provider env"
 	}
 	return false, "provider default"
+}
+
+// proxyDoctorTimeZone reports the box time zone so a reader can line provider
+// log times up with this report. Tests override it for deterministic output.
+var proxyDoctorTimeZone = detectDoctorTimeZone
+
+// detectDoctorTimeZone prefers the TZ setting, then the distro timezone file,
+// then the zoneinfo target of /etc/localtime. Returns "" when none is readable.
+func detectDoctorTimeZone() string {
+	if v := strings.TrimSpace(os.Getenv("TZ")); v != "" {
+		return strings.TrimPrefix(v, ":")
+	}
+	if b, err := os.ReadFile("/etc/timezone"); err == nil {
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return v
+		}
+	}
+	if link, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.Index(link, "zoneinfo/"); i >= 0 {
+			return link[i+len("zoneinfo/"):]
+		}
+	}
+	return ""
 }
 
 func readPersistedControlKey(path, key string) string {
@@ -1009,6 +1034,11 @@ func sortDoctorItems(items []ProxyDoctorItem) {
 func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintln(out, "Proxy Doctor")
 	fmt.Fprintf(out, "  Time:             %s\n", r.Time)
+	if r.TimeZone == "" {
+		fmt.Fprintln(out, "  Time zone:        zone unknown")
+	} else {
+		fmt.Fprintf(out, "  Time zone:        %s (log times are local to this zone)\n", r.TimeZone)
+	}
 	fmt.Fprintf(out, "  Provider started: %s\n", r.ProviderStartedAt)
 	fmt.Fprintf(out, "  State dir:        %s\n", r.StateDir)
 	fmt.Fprintf(out, "  Cached URLs:      %d\n", r.CacheCount)
