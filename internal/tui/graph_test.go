@@ -559,3 +559,30 @@ func TestGraphBucketAveragesIgnoreMissing(t *testing.T) {
 		t.Fatalf("empty bucket = %v", got)
 	}
 }
+
+func TestDrawGraphMirroredIdleIsAThinMiddleLine(t *testing.T) {
+	b := New(20, 7)
+	DrawGraph(b, Graph{Samples: make([]float64, 20), Max: 100, Format: RateShort, Mirror: true}, false)
+	lines := strings.Split(b.String(), "\n")
+	for y, l := range lines {
+		has := strings.ContainsAny(l, "⠶")
+		if (y == 3) != has {
+			t.Fatalf("row %d: idle line misplaced:\n%s", y, b.String())
+		}
+	}
+}
+
+func TestDrawGraphMirroredFillsBothWays(t *testing.T) {
+	b := New(20, 7)
+	s := make([]float64, 20)
+	for i := range s {
+		s[i] = 100
+	}
+	DrawGraph(b, Graph{Samples: s, Max: 100, Format: RateShort, Mirror: true}, false)
+	lines := strings.Split(b.String(), "\n")
+	for _, y := range []int{0, 6} {
+		if !strings.Contains(lines[y], "⣿") {
+			t.Fatalf("row %d not filled:\n%s", y, b.String())
+		}
+	}
+}

@@ -2,21 +2,21 @@
  [1 Overview] [2 Remote]
 ╭ Billable, 10m ─────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │40 MiB/s┤                                                           ││billable  38.2 MiB/s        │
-│        │                                                           ││ 1m avg   41.0 MiB/s        │
-│        │        ⢀⣠⣶⣿⣶⣄⡀                 ⣀⣤⣾⣷⣦⣄                 ⢀⣠⣴⣿││ 5m avg   35.7 MiB/s        │
-│20 MiB/s┤     ⣀⣤⣾⣿⣿⣿⣿⣿⣿⣿⣷⣤⣀           ⣠⣴⣿⣿⣿⣿⣿⣿⣿⣿⣶⣄⡀          ⢀⣤⣶⣿⣿⣿⣿││total     64.1 MiB/s        │
-│        │  ⣠⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿╭ Menu ──────────────────────────────────────╮m avg   82.0 MiB/s        │
-│        │⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│▸ Theme             ◂ default ▸             │m avg   71.3 MiB/s        │
-│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  Graph style       ◂ braille ▸             │lled    45.0 GiB          │
+│        │     ⢀⣀⣤⣤⣶⣾⣿⣷⣶⣤⣄⣀⡀           ⢀⣀⣤⣴⣶⣾⣿⣶⣦⣤⣄⣀            ⣀⣠⣤⣶⣶⣿││ 1m avg   41.0 MiB/s        │
+│        │⣠⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣶⣤⣄⣀⣤⣴⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶⣦⣤⣀⣠⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿││ 5m avg   35.7 MiB/s        │
+│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿││total     64.1 MiB/s        │
+│        │⠙⠛⠻⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿╭ Menu ──────────────────────────────────────╮m avg   82.0 MiB/s        │
+│        │     ⠈⠉⠛⠛⠿⢿⣿⡿⠿⠛⠋⠉│▸ Theme             ◂ default ▸             │m avg   71.3 MiB/s        │
+│40 MiB/s┤                 │  Graph style       ◂ braille ▸             │lled    45.0 GiB          │
 ╰──────────────────────────│  Dot fade time     ◂ 5 s ▸                 │ifetime 256.0 TiB         │
 ╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ved     90.0 GiB          │
-│60 MiB/s┤                 │  Capability scan   ◂ press Enter ▸         │ients   212               │
-│        │           ⣀⡀    │  Reset traffic     ◂ confirm ▸             │ssions  200 pqe / 12 cl   │
-│        │       ⢀⣠⣶⣿⣿⣿⣶⣄⡀ │  Reset clients     ◂ confirm ▸             │essure  ██▊░░░░░░░░░░ 0.21│
-│30 MiB/s┤    ⢀⣤⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣶│  The colors of the whole dashboard.        │                          │
-│        │ ⣀⣠⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │                          │
-│        │⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │──────────────────────────╯
-│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │esources ─────────────────╮
+│60 MiB/s┤           ⢀     │  Capability scan   ◂ press Enter ▸         │ients   212               │
+│        │     ⣀⣠⣤⣶⣶⣿⣿⣿⣷⣶⣤⣄│  Reset traffic     ◂ confirm ▸             │ssions  200 pqe / 12 cl   │
+│        │⣠⣤⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  Reset clients     ◂ confirm ▸             │essure  ██▊░░░░░░░░░░ 0.21│
+│   0 B/s┤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│  The colors of the whole dashboard.        │                          │
+│        │⠙⠛⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│                                            │                          │
+│        │     ⠉⠙⠛⠿⠿⣿⣿⣿⡿⠿⠛⠋│                                            │──────────────────────────╯
+│60 MiB/s┤           ⠈     │                                            │esources ─────────────────╮
 ╰──────────────────────────│  ok warn bad accent graph dim              │ap  ████▌░░░░░ 1.8/4.0 GiB│
 ╭ Proxies ─────────────────│                                            │s   ░░░░░░░░░░░░ 310/65536│
 │up         ███████████████│ ↑↓ select   ←→ change   Esc close          │s   2.1 GiB               │

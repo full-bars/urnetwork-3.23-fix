@@ -128,6 +128,12 @@ type Graph struct {
 	// Symbols is the glyph style. A DrawGraph call with ascii set draws GraphTTY
 	// whatever this says: the terminal cannot show anything else.
 	Symbols GraphSymbols
+	// Mirror draws the graph like btop's mirrored graphs: a thin line along the
+	// middle row when idle, growing up and down from it as the value rises. The
+	// axis shows the top value on both the first and the last row and zero on
+	// the middle row. It needs the braille style and at least three rows,
+	// otherwise the graph is drawn the usual way.
+	Mirror bool
 }
 
 // DrawGraph draws g into b and returns the value at the top of the axis (zero
@@ -174,12 +180,21 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 		shown = 0
 	}
 
+	mirror := g.Mirror && !ascii && g.Symbols == GraphBraille && h >= 3
+
 	// Axis labels on the top and bottom rows, and the middle when tall enough.
 	labels := map[int]string{h - 1: format(0)}
 	if !flat {
 		labels[0] = format(top)
 		if h >= 5 {
 			labels[(h-1)/2] = format(top / 2)
+		}
+	}
+	if mirror {
+		labels = map[int]string{(h - 1) / 2: format(0)}
+		if !flat {
+			labels[0] = format(top)
+			labels[h-1] = format(top)
 		}
 	}
 	axis := 0
@@ -248,6 +263,10 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 		drawGraphCells(b.Sub(Rect{X: x0, Y: 0, W: plotW, H: h}), cols, 1, top, g.Style, sparkBlocks)
 		return shown
 	}
+	if mirror {
+		drawGraphMirrored(b.Sub(Rect{X: x0, Y: 0, W: plotW, H: h}), cols, top, g.Style)
+		return shown
+	}
 	dots := 4 * h
 	heights := make([]int, len(cols)) // dots per column, -1 for no sample
 	for i, v := range cols {
@@ -274,6 +293,44 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 		}
 	}
 	return shown
+}
+
+// drawGraphMirrored draws braille columns that grow from the middle of the plot
+// both up and down. A column of value v fills v/top of the half height on each
+// side, and a zero still draws the thinnest line (one dot each side of the
+// middle), so an idle graph reads as a line and "no sample yet" stays blank.
+func drawGraphMirrored(b *Buffer, cols []float64, top float64, st Style) {
+	w, h := b.Width(), b.Height()
+	dots := 4 * h
+	half := dots / 2
+	lo := make([]int, len(cols)) // first filled dot row from the top, -1 for no sample
+	hi := make([]int, len(cols)) // one past the last filled dot row
+	for i, v := range cols {
+		lo[i], hi[i] = -1, -1
+		if math.IsNaN(v) {
+			continue
+		}
+		k := min(max(int(math.Round(v/top*float64(half))), 1), half)
+		lo[i], hi[i] = half-k, half+k
+	}
+	for cx := 0; cx < w && 2*cx+1 < len(cols); cx++ {
+		for row := 0; row < h; row++ {
+			var mask rune
+			for k := 0; k < 4; k++ {
+				d := row*4 + k // dot row from the top
+				bit := 3 - k   // brailleLeft is listed bottom row first
+				if d >= lo[2*cx] && d < hi[2*cx] {
+					mask |= brailleLeft[bit]
+				}
+				if d >= lo[2*cx+1] && d < hi[2*cx+1] {
+					mask |= brailleRight[bit]
+				}
+			}
+			if mask != 0 {
+				b.Set(cx, row, Cell{Rune: 0x2800 + mask, Style: st})
+			}
+		}
+	}
 }
 
 // plotColumns lays samples onto exactly n columns: averaged into buckets when
