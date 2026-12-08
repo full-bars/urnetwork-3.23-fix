@@ -17,25 +17,47 @@ import (
 // the hedge that opens them never ran (2026-12-03). So a request made to serve
 // another is made under untracedContext.
 
-// The context without the client trace it carries, if any: its other values,
-// its deadline and its cancel are ctx's. A trace set under it traces as usual.
-func untracedContext(ctx context.Context) context.Context {
-	if httptrace.ContextClientTrace(ctx) == nil {
-		return ctx
-	}
-	return &clientTraceFilterContext{Context: ctx}
+// Capture httptrace's opaque key through its public lookup rather than naming
+// a private standard-library type.
+type traceKeyRecorder struct {
+	context.Context
+	key any
 }
 
-// Hides the client trace of its parent, by the trace's type, since its key is
-// httptrace's own.
+func (self *traceKeyRecorder) Value(key any) any {
+	self.key = key
+	return nil
+}
+
+var clientTraceContextKey = func() any {
+	probe := &traceKeyRecorder{Context: context.Background()}
+	httptrace.ContextClientTrace(probe)
+	return probe.key
+}()
+
+// The context without the client's HTTP or network trace. Its other values,
+// deadline and cancellation remain the parent's. A new child trace works as
+// usual. Always install the sentinel: a custom parent may expose a network
+// trace even if it hides its HTTP trace.
+func untracedContext(ctx context.Context) context.Context {
+	masked := &clientTraceFilterContext{Context: ctx}
+	// WithClientTrace installs the standard library's own network trace,
+	// shadowing the parent's private nettrace key. A new trace avoids sharing
+	// hooks that WithClientTrace can mutate during composition.
+	sentinel := httptrace.WithClientTrace(masked, &httptrace.ClientTrace{
+		ConnectStart: func(string, string) {},
+	})
+	return &clientTraceFilterContext{Context: sentinel}
+}
+
+// Mask exactly the key used by httptrace, leaving other context values alone.
 type clientTraceFilterContext struct {
 	context.Context
 }
 
 func (self *clientTraceFilterContext) Value(key any) any {
-	value := self.Context.Value(key)
-	if _, ok := value.(*httptrace.ClientTrace); ok {
+	if key == clientTraceContextKey {
 		return nil
 	}
-	return value
+	return self.Context.Value(key)
 }

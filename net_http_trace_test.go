@@ -11,13 +11,13 @@ import (
 )
 
 // Only the trace is hidden: the deadline, the cancel and its cause, and every
-// other value are the parent's, a context without a trace is itself, and a
+// other value are the parent's, a context without a trace keeps its values, and a
 // trace set under it traces alone, without the one it hides.
 func TestUntracedContextHidesOnlyTheTrace(t *testing.T) {
 	type valueKey struct{}
 	parent := context.WithValue(context.Background(), valueKey{}, "value")
-	if untracedContext(parent) != parent {
-		t.Error("a context without a trace was wrapped")
+	if untracedContext(parent).Value(valueKey{}) != "value" {
+		t.Error("a context without a trace lost its value")
 	}
 	deadline := time.Now().Add(time.Hour)
 	deadlineCtx, deadlineCancel := context.WithDeadline(parent, deadline)
