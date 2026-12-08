@@ -124,6 +124,8 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 
 		DohSettings: DefaultDohSettings(),
 
+		HttpRateLimitSettings: DefaultHttpRateLimitSettings(),
+
 		HelloRetryTimeout: 5 * time.Second,
 
 		MinNextConnectDelay: 100 * time.Millisecond,
@@ -189,6 +191,12 @@ type ClientStrategySettings struct {
 	InternalDohDomains []string
 
 	HelloRetryTimeout time.Duration
+
+	// HttpRateLimitSettings tunes the limit that the requests with one
+	// credential to one route share after the server refused one of them for
+	// its rate, a 429 (net_http_rate_limit.go). The limit is the process's,
+	// whichever strategy sends the request. Nil takes the defaults.
+	HttpRateLimitSettings *HttpRateLimitSettings
 
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
@@ -1952,6 +1960,11 @@ type HttpStatusError struct {
 	StatusCode int
 	Status     string
 	Body       []byte
+	// The wait the response's Retry-After asked for, from when it arrived,
+	// held to HttpRateLimitSettings.MaxRetryAfter. Zero when it had none, or
+	// none readable. A 429 holds the next request with the same credential to
+	// the same route at least this long (net_http_rate_limit.go).
+	RetryAfter time.Duration
 }
 
 func (self *HttpStatusError) Error() string {
@@ -1979,6 +1992,14 @@ func httpErrorFromResponse(status string, bodyBytes []byte) error {
 		}
 	}
 	return &HttpStatusError{StatusCode: statusCode, Status: status, Body: bodyBytes}
+}
+
+// httpStatusErrorFromResponse is httpErrorFromResponse for a response in hand:
+// it also carries the response's Retry-After.
+func httpStatusErrorFromResponse(settings *HttpRateLimitSettings, response *http.Response, bodyBytes []byte) *HttpStatusError {
+	statusErr := httpErrorFromResponse(response.Status, bodyBytes).(*HttpStatusError)
+	statusErr.RetryAfter = httpResponseRetryAfter(settings, response.Header)
+	return statusErr
 }
 
 func HttpPostWithStrategyRaw(
@@ -2010,6 +2031,13 @@ func HttpPostWithStrategyRaw(
 		return nil, err
 	}
 
+	// after a refusal of the credential on this route, wait for its turn
+	rateLimitSettings := clientStrategy.settings.HttpRateLimitSettings
+	rateLimitTicket, err := processHttpRateLimits.admit(ctx, rateLimitSettings, byJwt, request.Method, request.URL)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := clientStrategy.HttpSerial(request, helloRequest)
 	if err != nil {
 		return nil, err
@@ -2017,9 +2045,11 @@ func HttpPostWithStrategyRaw(
 
 	if http.StatusOK != r.response.StatusCode {
 		// the response body is the error message
-		err = httpErrorFromResponse(r.response.Status, r.bodyBytes)
-		return nil, err
+		statusErr := httpStatusErrorFromResponse(rateLimitSettings, r.response, r.bodyBytes)
+		processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, statusErr)
+		return nil, statusErr
 	}
+	processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, nil)
 
 	return r.bodyBytes, nil
 }
@@ -2126,6 +2156,13 @@ func HttpGetWithStrategyRaw(
 		request.Header.Add("Authorization", auth)
 	}
 
+	// after a refusal of the credential on this route, wait for its turn
+	rateLimitSettings := clientStrategy.settings.HttpRateLimitSettings
+	rateLimitTicket, err := processHttpRateLimits.admit(ctx, rateLimitSettings, byJwt, request.Method, request.URL)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := clientStrategy.HttpParallel(request)
 	if err != nil {
 		return nil, err
@@ -2133,9 +2170,11 @@ func HttpGetWithStrategyRaw(
 
 	if http.StatusOK != r.response.StatusCode {
 		// the response body is the error message
-		err = httpErrorFromResponse(r.response.Status, r.bodyBytes)
-		return nil, err
+		statusErr := httpStatusErrorFromResponse(rateLimitSettings, r.response, r.bodyBytes)
+		processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, statusErr)
+		return nil, statusErr
 	}
+	processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, nil)
 
 	return r.bodyBytes, nil
 }
