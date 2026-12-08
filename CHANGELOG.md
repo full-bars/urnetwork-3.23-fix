@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **The overview graphs in `urnet-tools top` are mirrored.** An idle graph is a thin line on the middle row and a busy one grows up and down from it, like btop. The axis shows the top value on the first and last row and zero on the middle row. It applies to the braille style at three rows or more.
 - **The provider-local rule covers the provider's own subnet width.** A public IPv4 interface address is local as itself, and its interface subnet is local whole only when it is `/28` or narrower, such as a static block or a point-to-point uplink. A wider public subnet is a shared segment, so a neighbor on it stays reachable. A public IPv6 interface address is local with the `/56` around it (default width, never narrower than its `/64`), and an IPv6 interface prefix wider than that is kept as reported down to `/48`. A wider one (an ISP prefix on a tunnel, a bogus mask) adds only the `/56`. The observed-address width also defaults to `/56`. A refusal is still a drop that reports no abuse, and the rule still allows public destinations before the first interface read.
 
 ### Added
@@ -37,7 +38,7 @@
 ### Security
 
 - **Handshake lifetime and certificate checks.** The optimistic receive path no longer delivers a server flight from a session or an epoch that has closed, or from an epoch that failed its identity check. A contract that commits to a TLS identity refuses a peer chain that is empty or holds an empty certificate before it reads the chain.
-- **The provider-local rule is narrower.** A public IPv4 interface address is local as itself, whatever mask the interface reports, and a public IPv6 interface address with its `/64` only, whatever prefix the interface reports; the observed width defaults to `/64`. Before the first interface-address read the rule allows public destinations instead of dropping them, logging one warning and one recovery line, and a refusal no longer reports the consumer for abuse. The same-network bypass and the service anycast list are unchanged. This is deliberately narrower than upstream.
+- **The provider-local rule is narrower.** A public IPv4 interface address is local as itself and a public IPv6 interface address with the `/56` around it (the entry under Changed has the final widths). Before the first interface-address read the rule allows public destinations instead of dropping them, logging one warning and one recovery line, and a refusal no longer reports the consumer for abuse. The same-network bypass and the service anycast list are unchanged. This is deliberately narrower than upstream.
 
 - **The provider-local guard learns the public IPv6 address.** The public address lookup kept an IPv4 answer only, so a host that reached the lookup service over IPv6 reported no address and the guard never covered its IPv6 egress. A second lookup over IPv6 reports that address to the guard only, and the dashboard label keeps its IPv4 form. Both addresses are reported together, so a failed lookup for one family does not drop the other. The IPv6 lookup also runs when `URNETWORK_PUBLIC_IP` is set, as it is in Docker.
 
