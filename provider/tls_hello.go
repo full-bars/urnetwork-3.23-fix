@@ -42,7 +42,13 @@ func canonicalTlsHelloValue(value string) (string, bool) {
 func resolveTlsHello(state *controlState) bool {
 	if state != nil {
 		if v, ok := state.get("tls_hello"); ok {
-			return strings.EqualFold(v, "on")
+			// every ingest path (the socket, the pending file and a persisted
+			// state file) can hold any spelling, so the stored value is read
+			// through the same vocabulary. An unknown value follows the
+			// environment, as an unset key does.
+			if canonical, ok := canonicalTlsHelloValue(v); ok {
+				return canonical == "on"
+			}
 		}
 	}
 	return tlsHelloChromeEnv()

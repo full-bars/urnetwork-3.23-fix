@@ -268,3 +268,34 @@ func TestTlsHelloStartupEnvironmentTakesTheNames(t *testing.T) {
 		}
 	}
 }
+
+// A stored tls_hello value can reach the state through the pending file or a
+// persisted state file with any spelling, not only the on|off the socket
+// stores. The resolver reads every spelling the same way, and an unknown value
+// follows the environment.
+func TestTlsHelloResolvesEveryStoredSpelling(t *testing.T) {
+	for _, c := range []struct {
+		env    string
+		stored string
+		want   bool
+	}{
+		{"", "chrome", true},
+		{"go", "chrome", true},
+		{"", "go", false},
+		{"chrome", "go", false},
+		{"", "on", true},
+		{"", "off", false},
+		{"", "CHROME", true},
+		{"", " Go ", false},
+		// an unknown stored value follows the environment
+		{"", "nonsense", true},
+		{"go", "nonsense", false},
+	} {
+		t.Setenv("URNETWORK_TLS_HELLO", c.env)
+		state := newControlState()
+		state.values["tls_hello"] = c.stored
+		if got := resolveTlsHello(state); got != c.want {
+			t.Errorf("env=%q stored=%q: resolveTlsHello = %v, want %v", c.env, c.stored, got, c.want)
+		}
+	}
+}
