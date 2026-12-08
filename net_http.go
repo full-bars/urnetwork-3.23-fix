@@ -721,6 +721,9 @@ func (self *ClientStrategy) dialerWeights() map[*clientDialer]float32 {
 	// directory normalizes over the extenders weighed here, so with no point
 	// for this client or the platform every factor is 1. The directory is an
 	// external object, read with no lock held.
+	if self.settings == nil || self.settings.ExtenderDirectory == nil {
+		return weights
+	}
 	if directory := self.settings.ExtenderDirectory; directory != nil {
 		ips := []netip.Addr{}
 		for dialer, ip := range extenderDialerIps {
