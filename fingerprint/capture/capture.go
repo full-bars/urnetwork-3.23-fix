@@ -27,15 +27,27 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/connect/fingerprint"
 )
+
+// errDrift is the capture differing from the committed golden. The process
+// exits 3 for it, so a scheduled job can tell drift from a failed capture.
+var errDrift = errors.New("the capture drifted from the committed golden")
+
+// chromeBinary is a local Chrome to run in place of the Docker image. It is the
+// full browser of a Chrome for Testing build, as the scheduled drift job uses.
+var chromeBinary string
 
 func main() {
 	synthetic := flag.Bool("synthetic", false, "regenerate the synthetic golden from uTLS (no Docker)")
@@ -44,11 +56,15 @@ func main() {
 	goldenDir := flag.String("golden-dir", "fingerprint/testdata/fingerprints", "directory to write goldens into")
 	captureQuic := flag.Bool("quic", false, "also capture the QUIC Initial (forces Chrome onto h3)")
 	timeout := flag.Duration("timeout", 60*time.Second, "how long to wait for Chrome to connect")
+	flag.StringVar(&chromeBinary, "chrome-binary", "", "run this local Chrome binary instead of the Docker image (a Chrome for Testing build)")
 	failOnDrift := flag.Bool("fail-on-drift", false, "exit non-zero when the capture differs from the committed golden (the scheduled drift job sets it)")
 	flag.Parse()
 
 	if err := run(*synthetic, *chromeImage, *chromeVersion, *goldenDir, *captureQuic, *timeout, *failOnDrift); err != nil {
 		fmt.Fprintf(os.Stderr, "capture: %s\n", err)
+		if errors.Is(err, errDrift) {
+			os.Exit(3)
+		}
 		os.Exit(1)
 	}
 }
@@ -136,6 +152,9 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 		return err
 	}
 	fmt.Printf("wrote real golden %s (%d bytes, Chrome %s)\n", path, len(captured.Message), chromeVersion)
+	if err := writeCaptureMeta(strings.TrimSuffix(path, ".bin")+".meta.json", chromeImage, chromeVersion, captured, timeout); err != nil {
+		return err
+	}
 
 	// diff the real capture against the committed real golden, so the
 	// owner sees exactly where the parrot trails real Chrome.
@@ -154,7 +173,7 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 	drifts := fingerprint.Diff(golden.Fingerprint, got, opts)
 	fmt.Println(fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
 	if failOnDrift && len(drifts) != 0 {
-		return fmt.Errorf("%d field(s) drifted from the committed golden", len(drifts))
+		return fmt.Errorf("%w: %d field(s)", errDrift, len(drifts))
 	}
 	return nil
 }
@@ -197,29 +216,82 @@ func captureQuicInitial(chromeImage string, chromeVersion string, goldenDir stri
 	return nil
 }
 
+// writeCaptureMeta records where a capture came from: the exact browser
+// version, the platform, how it was run and the shape of the hello. A drift
+// report needs it, because a major version alone does not say which build it was.
+func writeCaptureMeta(path string, chromeImage string, chromeVersion string, captured fingerprint.CapturedClientHello, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var versionCmd *exec.Cmd
+	source := "real Chromium headless shell in Docker (" + chromeImage + "), captured at the local fingerprint endpoint"
+	browser := chromeImage
+	if chromeBinary != "" {
+		versionCmd = exec.CommandContext(ctx, chromeBinary, "--version")
+		source = "real Chrome from a local binary, captured at the local fingerprint endpoint"
+		browser = chromeBinary
+	} else {
+		versionCmd = exec.CommandContext(ctx, "docker", "run", "--rm", "--entrypoint", "/headless-shell/headless-shell", chromeImage, "--version")
+	}
+	browserVersion := "unknown"
+	if out, err := versionCmd.Output(); err == nil {
+		browserVersion = strings.TrimSpace(string(out))
+	}
+	meta := map[string]any{
+		"chrome_version":  chromeVersion,
+		"browser_version": browserVersion,
+		"capture_date":    time.Now().UTC().Format("2006-01-02"),
+		"source":          source,
+		"browser":         browser,
+		"platform":        runtime.GOOS + "/" + runtime.GOARCH,
+		"server_name":     fingerprint.ServerName,
+		"record_count":    captured.RecordCount,
+		"message_bytes":   len(captured.Message),
+		"synthetic":       false,
+	}
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
 // runDockerChrome runs headless Chrome from a pinned image against url, mapping
 // the endpoint name to the host loopback. forceQuic adds the flags that make
 // Chrome speak h3 to the endpoint. it trusts the endpoint with
 // --ignore-certificate-errors, which does not alter the ClientHello or the
 // Initial (it is a post-handshake policy).
 func runDockerChrome(ctx context.Context, chromeImage string, port int, url string, forceQuic bool) error {
-	args := []string{
-		// the image's own entrypoint starts a remote-debugging server and
-		// ignores the url, so the browser binary runs directly. --dump-dom
-		// makes it load the page and exit.
-		"run", "--rm", "--network", "host", "--entrypoint", "/headless-shell/headless-shell", chromeImage,
+	// --dump-dom makes the browser load the page and exit. --ignore-certificate-errors
+	// and the host rule point it at the local endpoint.
+	flags := []string{
 		"--headless=new", "--no-sandbox", "--disable-gpu", "--dump-dom",
 		"--ignore-certificate-errors",
 		fmt.Sprintf("--host-resolver-rules=MAP %s 127.0.0.1", fingerprint.ServerName),
 	}
 	if forceQuic {
-		args = append(args,
+		flags = append(flags,
 			"--enable-quic",
 			fmt.Sprintf("--origin-to-force-quic-on=%s:%d", fingerprint.ServerName, port),
 		)
 	}
-	args = append(args, url)
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	flags = append(flags, url)
+
+	var cmd *exec.Cmd
+	if chromeBinary != "" {
+		// a local browser gets a fresh profile, so no earlier visit leaves a
+		// session behind that would change the first flight.
+		profile, err := os.MkdirTemp("", "chrome-capture-profile-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(profile)
+		cmd = exec.CommandContext(ctx, chromeBinary, append([]string{"--user-data-dir=" + profile}, flags...)...)
+	} else {
+		// the image's own entrypoint starts a remote-debugging server and
+		// ignores the url, so the browser binary runs directly.
+		args := []string{"run", "--rm", "--network", "host", "--entrypoint", "/headless-shell/headless-shell", chromeImage}
+		cmd = exec.CommandContext(ctx, "docker", append(args, flags...)...)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	// Chrome exits on its own after loading; the capture happens at the
