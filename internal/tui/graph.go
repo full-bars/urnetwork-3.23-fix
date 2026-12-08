@@ -296,13 +296,19 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 }
 
 // drawGraphMirrored draws braille columns that grow from the middle of the plot
-// both up and down. A column of value v fills v/top of the half height on each
-// side, and a zero still draws the thinnest line (one dot each side of the
-// middle), so an idle graph reads as a line and "no sample yet" stays blank.
+// both up and down. A column of value v fills v/top of the room on each side of
+// the middle row. A zero still draws the baseline (two dots in the middle row),
+// so an idle graph reads as a line and "no sample yet" stays blank.
 func drawGraphMirrored(b *Buffer, cols []float64, top float64, st Style) {
 	w, h := b.Width(), b.Height()
 	dots := 4 * h
-	half := dots / 2
+	// The baseline is the two middle dot rows of the labelled middle cell row,
+	// which is row (h-1)/2. At an odd height that is the exact centre. At an
+	// even height the centre falls between two cell rows, so the baseline sits
+	// in the upper one and the lower side has one cell row more room.
+	mid := (h - 1) / 2
+	baseTop, baseBot := 4*mid+1, 4*mid+3
+	up, down := baseTop, dots-baseBot
 	lo := make([]int, len(cols)) // first filled dot row from the top, -1 for no sample
 	hi := make([]int, len(cols)) // one past the last filled dot row
 	for i, v := range cols {
@@ -310,8 +316,9 @@ func drawGraphMirrored(b *Buffer, cols []float64, top float64, st Style) {
 		if math.IsNaN(v) {
 			continue
 		}
-		k := min(max(int(math.Round(v/top*float64(half))), 1), half)
-		lo[i], hi[i] = half-k, half+k
+		f := min(max(v/top, 0), 1)
+		lo[i] = baseTop - int(math.Round(f*float64(up)))
+		hi[i] = baseBot + int(math.Round(f*float64(down)))
 	}
 	for cx := 0; cx < w && 2*cx+1 < len(cols); cx++ {
 		for row := 0; row < h; row++ {

@@ -586,3 +586,29 @@ func TestDrawGraphMirroredFillsBothWays(t *testing.T) {
 		}
 	}
 }
+
+func TestDrawGraphMirroredEvenHeightKeepsTheIdleLineOnOneRow(t *testing.T) {
+	for _, h := range []int{4, 6, 8} {
+		b := New(20, h)
+		DrawGraph(b, Graph{Samples: make([]float64, 20), Max: 100, Format: RateShort, Mirror: true}, false)
+		lines := strings.Split(b.String(), "\n")
+		for y, l := range lines {
+			has := strings.ContainsAny(l, "⠶")
+			if (y == (h-1)/2) != has {
+				t.Fatalf("h=%d row %d: idle line misplaced:\n%s", h, y, b.String())
+			}
+		}
+		s := make([]float64, 20)
+		for i := range s {
+			s[i] = 100
+		}
+		b = New(20, h)
+		DrawGraph(b, Graph{Samples: s, Max: 100, Format: RateShort, Mirror: true}, false)
+		lines = strings.Split(b.String(), "\n")
+		for _, y := range []int{0, h - 1} {
+			if !strings.Contains(lines[y], "⣿") {
+				t.Fatalf("h=%d row %d not filled at full scale:\n%s", h, y, b.String())
+			}
+		}
+	}
+}
