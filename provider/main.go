@@ -3368,6 +3368,7 @@ func provide(opts docopt.Opts) {
 	// (e.g. `urnet-tools set` on a freshly-installed box) before opening the
 	// socket for new commands. This must run in the normal startup path —
 	// not just the HotSwap candidate path (see merge in hotswap branch).
+	queueMergedAt := time.Now()
 	mergePendingOverrides(globalControlState)
 	applyPersistedRuntimeTuning(globalControlState)
 	initPersistentErrors()
@@ -3394,6 +3395,11 @@ func provide(opts docopt.Opts) {
 		if err != nil {
 			tlog("[control] failed to start control socket, urnet-tools will fall back to file-based overrides: %s\n", err)
 		} else {
+			// A command can arrive after the merge above consumed the queue
+			// but before this listener bound: urnet-tools then finds no
+			// socket and queues the op. Read the queue again now that the
+			// socket answers.
+			applyQueueOnceControlSocketListens(globalControlState, queueMergedAt)
 			// The hotswap commit point quiesces this socket so no command
 			// accepted after the audit flush can be lost in the parent's
 			// memory mid-handoff. The wrapper nils the closure on the way
@@ -4377,6 +4383,10 @@ func provide(opts docopt.Opts) {
 					setQuiesceHook(nil)
 				} else {
 					cleanupControlSocket = cleanup
+					// The merge above ran while the parent still held the socket,
+					// so a command queued since then is not applied. Read the
+					// queue again now that this process answers it.
+					applyQueueOnceControlSocketListens(globalControlState, time.Time{})
 					// Same nil-out wrapper as the parent path: quiesce once,
 					// then this process's socket is no longer ours to remove.
 					setQuiesceHook(func() {

@@ -148,6 +148,21 @@ func mergePendingOverrides(state *controlState) {
 	}
 }
 
+// applyQueueOnceControlSocketListens reads the queue again after the control
+// socket has bound. A command sent after the startup merge consumed the queue
+// but before the listener existed finds no socket, so urnet-tools queues it and
+// reports success; without this it would wait for the next restart. The same
+// lock, validation and logging as the startup merge apply, and the hotswap
+// successor calls it too, where the gap can be the whole parent drain budget.
+// mergedAt is the time of the startup merge, for the log line; a zero value
+// skips the line.
+func applyQueueOnceControlSocketListens(state *controlState, mergedAt time.Time) {
+	mergePendingOverrides(state)
+	if !mergedAt.IsZero() {
+		tlog("[control] control socket listening %s after the queue merge\n", time.Since(mergedAt).Round(time.Millisecond))
+	}
+}
+
 // pendingOverridesRejectedFile holds the queued ops the merge refused. It sits
 // beside pending_overrides.json in the state dir, and is a plain JSON array a
 // person can read and edit: op, key, value, the reason the provider refused it,
