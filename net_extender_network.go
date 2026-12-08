@@ -1477,8 +1477,9 @@ func (self *extenderReadSchedule) ClearBackoff() {
 // continent is an operator that cannot place this client, which leaves
 // whatever the dns inference said; an empty country leaves the last one, stale.
 // A hint that cannot be had makes the country stale, so the network country
-// the host reports stands in for it (SpoofCountryCode). Reports whether the
-// fetch completed.
+// the host reports stands in for it (SpoofCountryCode). The answer's two
+// points go with its country, for the path weight (SetLocationHint, EXTENDER.md
+// E8). Reports whether the fetch completed.
 func (self *ExtenderNetworkClient) refreshHint() bool {
 	hint := self.settings.Hint
 	if hint == nil {
@@ -1498,7 +1499,8 @@ func (self *ExtenderNetworkClient) refreshHint() bool {
 	if result == nil {
 		result = &ExtenderHintResult{}
 	}
-	if countryCode := NormalizeSpoofCountryCode(result.CountryCode); self.directory.SetCountryHint(countryCode) {
+	countryCode := NormalizeSpoofCountryCode(result.CountryCode)
+	if self.directory.SetLocationHint(countryCode, result.Coordinates, result.PlatformCoordinates) {
 		self.log.Infof("🌉 [extender]country hint %s (operator)\n", countryCode)
 	}
 	continentCode := strings.ToUpper(strings.TrimSpace(result.ContinentCode))

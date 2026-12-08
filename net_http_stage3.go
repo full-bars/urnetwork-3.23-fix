@@ -35,10 +35,12 @@ func (self *ClientStrategy) dialerInfo(dialer *clientDialer) *DialerInfo {
 func (self *ClientStrategy) H3ExtenderConfig() *ExtenderConfig { return nil }
 
 // ExtenderDirectory is the directory of discovered extenders (E1,
-// net_extender_directory.go). The strategy does not draw candidates from it
-// yet: the extender strategy rework is a later phase, so this returns nil and
-// the platform transport reports no in-use addresses.
-func (self *ClientStrategy) ExtenderDirectory() *ExtenderDirectory { return nil }
+// net_extender_directory.go) the strategy was given, nil when it has none. The
+// strategy does not draw candidates from it yet: the extender strategy rework
+// is a later phase. It reads the path weight of its extender dialers from it.
+func (self *ClientStrategy) ExtenderDirectory() *ExtenderDirectory {
+	return self.settings.ExtenderDirectory
+}
 
 // ConnectSettings is the connect settings the strategy dials with.
 func (self *ClientStrategy) ConnectSettings() *ConnectSettings {

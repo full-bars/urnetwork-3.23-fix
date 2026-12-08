@@ -138,6 +138,11 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 type ClientStrategySettings struct {
 	Log Logger
 
+	// ExtenderDirectory is the directory of discovered extenders (E1). The
+	// strategy reads each extender dialer's path weight from it (E8). Nil
+	// disables that, which is what a direct or url-only strategy wants.
+	ExtenderDirectory *ExtenderDirectory
+
 	// expose consistent ips
 	// if true, enables ech
 	ExposeServerIps bool
@@ -669,30 +674,68 @@ func (self *ClientStrategy) NextReconnectTime() (time.Time, func()) {
 }
 
 func (self *ClientStrategy) dialerWeights() map[*clientDialer]float32 {
-	self.mutex.Lock()
-	defer self.mutex.Unlock()
+	// the address of each extender dialer weighed, which reads its path weight
+	extenderDialerIps := map[*clientDialer]netip.Addr{}
+	weights := func() map[*clientDialer]float32 {
+		self.mutex.Lock()
+		defer self.mutex.Unlock()
 
-	weights := map[*clientDialer]float32{}
+		weights := map[*clientDialer]float32{}
 
-	if len(self.extenderIpSecrets) == 0 {
-		if SmartDialerEnabled() {
-			// Measured-cost preference: score each dialer without the
-			// fixed-baseline latency factor, then scale by its measured cost
-			// relative to the fastest dialer that works on this network.
-			for dialer, _ := range self.dialers {
-				weights[dialer] = dialer.weightWithoutLatency()
+		if len(self.extenderIpSecrets) == 0 {
+			if SmartDialerEnabled() {
+				// Measured-cost preference: score each dialer without the
+				// fixed-baseline latency factor, then scale by its measured cost
+				// relative to the fastest dialer that works on this network.
+				for dialer, _ := range self.dialers {
+					weights[dialer] = dialer.weightWithoutLatency()
+				}
+				applySmartDialerWeights(weights)
+			} else {
+				for dialer, _ := range self.dialers {
+					w := dialer.Weight()
+					weights[dialer] = w
+				}
 			}
-			applySmartDialerWeights(weights)
+			for dialer := range weights {
+				if dialer.extenderConfig != nil {
+					extenderDialerIps[dialer] = dialer.extenderConfig.Ip
+				}
+			}
 		} else {
 			for dialer, _ := range self.dialers {
-				w := dialer.Weight()
-				weights[dialer] = w
+				if dialer.IsExtender() {
+					weights[dialer] = 1.0
+					extenderDialerIps[dialer] = dialer.extenderConfig.Ip
+				}
 			}
 		}
-	} else {
-		for dialer, _ := range self.dialers {
-			if dialer.IsExtender() {
-				weights[dialer] = 1.0
+		return weights
+	}()
+
+	// The path weight (EXTENDER.md E8): each extender dialer's weight times
+	// how close its extender lies to this client's own path to the platform.
+	// It multiplies the weight the dialer has delivered here, because the two
+	// are independent reasons: a dialer that delivers and lies on the path
+	// leads, and one that fails stays near its floor wherever it lies. The
+	// directory normalizes over the extenders weighed here, so with no point
+	// for this client or the platform every factor is 1. The directory is an
+	// external object, read with no lock held.
+	if directory := self.settings.ExtenderDirectory; directory != nil {
+		ips := []netip.Addr{}
+		for dialer, ip := range extenderDialerIps {
+			if _, ok := weights[dialer]; ok {
+				ips = append(ips, ip)
+			}
+		}
+		if 0 < len(ips) {
+			pathWeights := directory.PathWeights(ips)
+			for dialer, ip := range extenderDialerIps {
+				if _, ok := weights[dialer]; ok {
+					if pathWeight, ok := pathWeights[ip.Unmap()]; ok {
+						weights[dialer] *= pathWeight
+					}
+				}
 			}
 		}
 	}
