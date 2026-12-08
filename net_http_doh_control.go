@@ -12,8 +12,9 @@ package connect
 //
 // Only `https://<ip literal>/<path>` urls are accepted. A server named by an
 // ip needs no name resolution of its own, so naming one never brings back a
-// plaintext bootstrap, and the DoH client verifies the server's certificate
-// against that ip (an IP SAN), as it does for the defaults. A server can make
+// plaintext bootstrap, and the DoH client dials a server of a known operator
+// under the operator's name (DohTlsServerName) and verifies the certificate
+// against that name. Any other ip is verified as an address (an IP SAN). A server can make
 // a lookup fail but cannot redirect a connection: the api and connect tls is
 // still verified against the original name, and an extender record must
 // verify under the root keys.

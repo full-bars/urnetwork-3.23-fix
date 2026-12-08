@@ -69,7 +69,11 @@ func DefaultDohSettings() *DohSettings {
 		MaxConcurrentResolutions:    64,
 		// staggered hedge: a slow/dead primary fires one redundant server per
 		// 750ms wave instead of all at once; a winning answer stops the rest.
-		DohServerStagger:    750 * time.Millisecond,
+		DohServerStagger: 750 * time.Millisecond,
+		// a named handshake through a working path has the server's hello in
+		// well under a second, so one that has not after 4s is a dropped
+		// name, and the nameless retry still has as long
+		NamedTlsTimeout:     4 * time.Second,
 		DnsResolverSettings: DefaultDnsResolverSettings(),
 	}
 }
@@ -83,7 +87,8 @@ func DefaultDohSettings() *DohSettings {
 // the remote doh servers are queried in parallel and the first server to return records wins
 // (see dohQueryWithClientResult). each server is tagged with the format it speaks: Cloudflare and
 // Google use the JSON API (application/dns-json, ?name=&type=); Quad9 and OpenDNS speak RFC 8484
-// wire-format on :443 — both are supported. each must present an IP-SAN cert (these do). Quad9's
+// wire-format on :443 — both are supported. a server addressed by ip is dialed under the name its operator serves DoH under, and its
+// certificate is verified against that name (DohTlsServerName). Quad9's
 // JSON :5053 endpoint is retired / port-blocked, so it is queried as wire.
 // https://developers.google.com/speed/public-dns/docs/doh/json
 func DefaultDnsResolverSettings() *DnsResolverSettings {
@@ -97,7 +102,7 @@ func DefaultDnsResolverSettings() *DnsResolverSettings {
 			{Url: "https://208.67.222.222/dns-query", Format: DohFormatWire}, // OpenDNS (RFC 8484)
 		},
 		// the same operators over IPv6. Used only when the host has global IPv6
-		// (IpVersion 0, see defaultDohIpVersion); each presents an IP-SAN cert.
+		// (IpVersion 0, see defaultDohIpVersion); each is dialed under its operator's name.
 		RemoteDohServersIpv6: []DohServer{
 			{Url: "https://[2606:4700:4700::1111]/dns-query", Format: DohFormatJson}, // Cloudflare
 			{Url: "https://[2001:4860:4860::8888]/resolve", Format: DohFormatJson},   // Google
@@ -148,6 +153,16 @@ type DohSettings struct {
 	// bandwidth and parallel streams on the shared h2 connection). 0 fans out to all servers at
 	// once (the old behavior). A winning server's answer stops further launches regardless.
 	DohServerStagger time.Duration
+	// How long, of TlsTimeout, the handshake under an operator's name may run
+	// before the dial of that server's address retries without a name
+	// (DohTlsServerName): a named handshake that has not had the server's
+	// hello by then ends, and the nameless retry, its tcp dial included, gets
+	// what is left of TlsTimeout, so the two together never outlast it. A
+	// censor that drops a named handshake, rather than resetting it, is met
+	// this way. Zero or negative, or not below TlsTimeout, gives the named
+	// handshake all of TlsTimeout, and only a reset, an end of stream or a
+	// refusal before the server's hello leads to the retry.
+	NamedTlsTimeout time.Duration
 	// ServerStatsSeed, when set, pre-loads the per-server success scores (url -> score, clamped
 	// to dohSeedMaxScore) at construction so the weighted fan-out order starts from the last
 	// session's experience instead of uniform-random. The cache's scores() exports the live
@@ -227,6 +242,12 @@ func httpClientWithSettings(settings *DohSettings) *http.Client {
 	return httpClientWithDialer(settings, settings.DialContext)
 }
 
+// httpClientWithDialer builds a DoH HTTP client over the given dialer, with
+// counts of its own for the named handshakes of its dials.
+func httpClientWithDialer(settings *DohSettings, dialContext DialContextFunction) *http.Client {
+	return httpClientWithDialerCounts(settings, dialContext, &dohTlsNameCounts{})
+}
+
 // defaultMaxConcurrentHttpRequests bounds a resolver transport's connections per
 // origin when DohSettings.MaxConcurrentHttpRequests is 0 (upstream's floor).
 const defaultMaxConcurrentHttpRequests = 16
@@ -240,10 +261,13 @@ func maxConcurrentHttpRequests(settings *DohSettings) int {
 
 // httpClientWithDialer builds a DoH HTTP client over the given dialer. Remote DoH
 // uses the tun dialer (settings.DialContext); local DoH uses the host dialer.
-func httpClientWithDialer(settings *DohSettings, dialContext DialContextFunction) *http.Client {
+// Every https dial makes its own tls handshake, under the name the server's
+// operator serves DoH under (DohTlsServerName): net/http would hand an ip
+// addressed server no name at all, and verify it against the address.
+func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFunction, tlsNameCounts *dohTlsNameCounts) *http.Client {
 	tr := &http.Transport{
-		DialContext:         dialContext,
-		TLSHandshakeTimeout: settings.TlsTimeout,
+		// plain http urls only: every https dial is DialTLSContext's, below
+		DialContext: dialContext,
 		// keep the (typically single) DoH connection pooled across bursts so lookups don't
 		// re-pay a TCP+TLS handshake over the tunnel
 		IdleConnTimeout: 5 * time.Minute,
@@ -290,6 +314,106 @@ func httpClientWithDialer(settings *DohSettings, dialContext DialContextFunction
 	}
 	h2tr.ReadIdleTimeout = 30 * time.Second
 	h2tr.PingTimeout = 15 * time.Second
+	// The tcp dial, then the tls handshake under the server's name
+	// (DohTlsServerName), unless the caller's tls config names one itself.
+	// The config is cloned at each dial, after ConfigureTransports put h2 in
+	// its offer, and the transport takes h2 from the negotiated protocol of
+	// the *tls.Conn returned. The handshake is bounded by TlsTimeout, as the
+	// transport bounds its own (TLSHandshakeTimeout, which a DialTLSContext
+	// replaces). Zero or negative leaves it to the dial's context.
+	//
+	// An address that a known operator serves is dialed under the operator's
+	// name first, for NamedTlsTimeout of TlsTimeout. When that handshake ends
+	// before the server's hello, with no certificate seen, the same address is
+	// dialed once more without a name, its certificate verified against the
+	// address, inside what is left of TlsTimeout (net_http_doh_tls_name.go).
+	log := loggerOrDefault(settings.Log)
+	tr.DialTLSContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			host = address
+		}
+		handshakeCtx := ctx
+		if 0 < settings.TlsTimeout {
+			var handshakeCancel context.CancelFunc
+			handshakeCtx, handshakeCancel = context.WithTimeout(ctx, settings.TlsTimeout)
+			defer handshakeCancel()
+		}
+		// one handshake over conn under serverName, and whether the server's
+		// first record was a ServerHello
+		handshake := func(attemptCtx context.Context, conn net.Conn, serverName string) (*tls.Conn, bool, error) {
+			config := tr.TLSClientConfig.Clone()
+			config.ServerName = serverName
+			watch := &dohServerHelloWatch{Conn: conn}
+			tlsConn := tls.Client(watch, config)
+			if err := tlsConn.HandshakeContext(attemptCtx); err != nil {
+				conn.Close()
+				return nil, watch.serverHello(), err
+			}
+			return tlsConn, true, nil
+		}
+
+		tlsServerName, operatorServed := DohTlsServerName(host)
+		callerServerName := tr.TLSClientConfig.ServerName
+		if callerServerName != "" || !operatorServed || tlsServerName == host {
+			// one handshake: under the caller's name, the url's host name, or
+			// by an address no known operator serves
+			serverName := callerServerName
+			if serverName == "" {
+				serverName = tlsServerName
+			}
+			conn, err := dialContext(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			tlsConn, _, err := handshake(handshakeCtx, conn, serverName)
+			if err != nil {
+				return nil, err
+			}
+			return tlsConn, nil
+		}
+
+		namedCtx := handshakeCtx
+		if 0 < settings.NamedTlsTimeout && (settings.TlsTimeout <= 0 || settings.NamedTlsTimeout < settings.TlsTimeout) {
+			var namedCancel context.CancelFunc
+			namedCtx, namedCancel = context.WithTimeout(handshakeCtx, settings.NamedTlsTimeout)
+			defer namedCancel()
+		}
+		conn, err := dialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tlsConn, serverHello, namedErr := handshake(namedCtx, conn, tlsServerName)
+		if namedErr == nil {
+			tlsNameCounts.named.Add(1)
+			return tlsConn, nil
+		}
+		// the server answered under the name (a certificate that does not
+		// verify for the name above all), or no time is left: no retry
+		var certificateErr *tls.CertificateVerificationError
+		if serverHello || errors.As(namedErr, &certificateErr) || handshakeCtx.Err() != nil {
+			return nil, namedErr
+		}
+		tlsNameCounts.namelessRetries.Add(1)
+		retryErr := func() error {
+			// the retry's tcp dial is inside the handshake timer too
+			retryConn, err := dialContext(handshakeCtx, network, address)
+			if err != nil {
+				return err
+			}
+			// an address as the server name sends none, and verifies the
+			// certificate against the address
+			tlsConn, _, err = handshake(handshakeCtx, retryConn, host)
+			return err
+		}()
+		if retryErr != nil {
+			log.Infof("[doh]tls %s: the handshake under %s ended before the server's hello (%v), and the retry without a name failed (%v)", host, tlsServerName, namedErr, retryErr)
+			return nil, fmt.Errorf("without a server name, after the handshake under %s ended before the server's hello (%v): %w", tlsServerName, namedErr, retryErr)
+		}
+		tlsNameCounts.nameless.Add(1)
+		log.Infof("[doh]tls %s: the handshake under %s ended before the server's hello (%v); answered without a name", host, tlsServerName, namedErr)
+		return tlsConn, nil
+	}
 	httpClient := &http.Client{
 		Timeout:   settings.RequestTimeout,
 		Transport: tr,
@@ -322,6 +446,10 @@ type DohCache struct {
 	bootstrapLookupIP func(context.Context, string, string) ([]net.IP, error)
 	settings          *DohSettings
 	log               Logger
+
+	// the named handshakes of both paths' dials, and their nameless retries
+	// (net_http_doh_tls_name.go)
+	tlsNameCounts *dohTlsNameCounts
 
 	// remoteDnsNext and localDnsNext rotate the plain-dns server pick for a
 	// dial that carries no per-lookup attempt counter (see dnsResolverAddrPick).
@@ -536,10 +664,14 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	stats := newServerStats()
 	stats.seed(settings.ServerStatsSeed)
 
+	// one count of the named handshakes and their nameless retries for both
+	// paths (net_http_doh_tls_name.go)
+	tlsNameCounts := &dohTlsNameCounts{}
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &DohCache{
-		httpClient:            httpClientWithDialer(settings, wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext)),
-		localHttpClient:       httpClientWithDialer(settings, wrapDohDial(settings.Log, dohPathHost, settings.NetDialer().DialContext)),
+		httpClient:            httpClientWithDialerCounts(settings, wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext), tlsNameCounts),
+		localHttpClient:       httpClientWithDialerCounts(settings, wrapDohDial(settings.Log, dohPathHost, settings.NetDialer().DialContext), tlsNameCounts),
+		tlsNameCounts:         tlsNameCounts,
 		remoteResolver:        remoteResolver,
 		localResolver:         localResolver,
 		bootstrapLookupIP:     newBootstrapPlainDnsLookup(settings, netDialer),
