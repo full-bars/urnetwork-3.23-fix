@@ -30,7 +30,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pion/transport/v4"
+	"github.com/pion/transport/v5"
 )
 
 // peerConnectionResolveNet gives one peer generation an independently
