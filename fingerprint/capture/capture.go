@@ -285,7 +285,14 @@ func runDockerChrome(ctx context.Context, chromeImage string, port int, url stri
 			return err
 		}
 		defer os.RemoveAll(profile)
-		cmd = exec.CommandContext(ctx, chromeBinary, append([]string{"--user-data-dir=" + profile}, flags...)...)
+		profileArg := profile
+		if strings.HasSuffix(strings.ToLower(chromeBinary), ".exe") {
+			// a Windows browser started from WSL reads its profile as a Windows path
+			if out, err := exec.Command("wslpath", "-w", profile).Output(); err == nil {
+				profileArg = strings.TrimSpace(string(out))
+			}
+		}
+		cmd = exec.CommandContext(ctx, chromeBinary, append([]string{"--user-data-dir=" + profileArg}, flags...)...)
 	} else {
 		// the image's own entrypoint starts a remote-debugging server and
 		// ignores the url, so the browser binary runs directly.
