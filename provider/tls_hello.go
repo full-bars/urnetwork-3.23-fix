@@ -1,21 +1,40 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
+
+	"github.com/urnetwork/connect"
 )
 
-// tlsHelloChromeEnv reports whether the operator asked for the Chrome tls
-// client hello at startup with URNETWORK_TLS_HELLO. It is OFF unless the
-// variable is on, 1, true or yes. This is only the startup default for the
-// runtime gate: the tls_hello control key overrides it and can be changed
-// without a restart (see resolveTlsHello).
+// tlsHelloChromeEnv reports whether new connections present the Chrome tls
+// client hello when the tls_hello control key has not been set. The default is
+// chrome. URNETWORK_TLS_HELLO changes it at startup: go, off, 0, false or no
+// keep Go's own hello, and chrome, on, 1, true or yes (or any other value)
+// leave the default. This is only the startup default for the runtime gate: the
+// tls_hello control key overrides it and can be changed without a restart (see
+// resolveTlsHello).
 func tlsHelloChromeEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
-	case "on", "1", "true", "yes":
-		return true
+	case "go", "off", "0", "false", "no":
+		return false
 	}
-	return false
+	return true
+}
+
+// canonicalTlsHelloValue maps the spellings of the tls_hello setting to the
+// stored on|off value: chrome and on present the Chrome hello, go and off
+// present Go's own hello. urnet-tools does the same before it sends a value
+// (internal/urnettools/control_client.go).
+func canonicalTlsHelloValue(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "chrome", "on":
+		return "on", true
+	case "go", "off":
+		return "off", true
+	}
+	return "", false
 }
 
 // resolveTlsHello is whether new connections should present the Chrome hello:
@@ -26,7 +45,13 @@ func tlsHelloChromeEnv() bool {
 func resolveTlsHello(state *controlState) bool {
 	if state != nil {
 		if v, ok := state.get("tls_hello"); ok {
-			return strings.EqualFold(v, "on")
+			// every ingest path (the socket, the pending file and a persisted
+			// state file) can hold any spelling, so the stored value is read
+			// through the same vocabulary. An unknown value follows the
+			// environment, as an unset key does.
+			if canonical, ok := canonicalTlsHelloValue(v); ok {
+				return canonical == "on"
+			}
 		}
 	}
 	return tlsHelloChromeEnv()
@@ -37,4 +62,53 @@ func resolveTlsHello(state *controlState) bool {
 // the raw spelling it arrived with.
 func resolveTlsHelloName(state *controlState) string {
 	return onOff(resolveTlsHello(state))
+}
+
+// initTlsHelloForCommand sets the hello gate for a provider command that does
+// not go through provide(), such as auth, claim, claim-daemon and wallet. Their
+// first dials to the platform would otherwise present Go's hello, because the
+// library default is Go's and only provide() replays the setting. A stored
+// value from the state file wins over the environment default, and a state file
+// that cannot be read follows the environment default.
+func initTlsHelloForCommand() {
+	state, err := loadControlState()
+	if err != nil {
+		state = nil
+	}
+	replayPendingTlsHello(state)
+	connect.SetTlsClientHelloChrome(resolveTlsHello(state))
+}
+
+// replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
+// no provider was running (pending_overrides.json) to the in-memory state, so
+// a `set tls-hello go` made on a stopped or fresh node holds for auth and claim
+// too. It reads the file and leaves it in place: provide() still merges and
+// removes it later.
+func replayPendingTlsHello(state *controlState) {
+	if state == nil {
+		return
+	}
+	path, err := pendingOverridesPath()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var ops []pendingOp
+	if json.Unmarshal(data, &ops) != nil {
+		return
+	}
+	for _, op := range ops {
+		if op.Key != "tls_hello" {
+			continue
+		}
+		switch op.Op {
+		case "set":
+			state.setWithValue(op.Key, op.Value, SourcePending)
+		case "clear":
+			state.clear(op.Key)
+		}
+	}
 }

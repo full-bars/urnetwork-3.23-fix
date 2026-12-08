@@ -211,6 +211,20 @@ func canonicalControlKey(key string) (string, bool) {
 	return c, ok
 }
 
+// canonicalTlsHelloValue maps the spellings of the tls-hello setting to the
+// stored on|off value: chrome and on present the Chrome hello, go and off
+// present Go's own hello. The provider's control socket does the same, so a
+// raw socket client gets the same answer.
+func canonicalTlsHelloValue(value string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "chrome", "on":
+		return "on", true
+	case "go", "off":
+		return "off", true
+	}
+	return "", false
+}
+
 // validateControlValue validates values before sending to the socket or
 // queueing to pending_overrides.json.
 func validateControlValue(canonicalKey, value string) error {
@@ -266,11 +280,15 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "tls_hello", "extender_udp443", "extender_udp4053", "extender_udp53", "proxy_ipv6_probe":
+	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "proxy_ipv6_probe":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:
 			return fmt.Errorf("%s: must be on or off (got %q)", canonicalKey, value)
+		}
+	case "tls_hello":
+		if _, ok := canonicalTlsHelloValue(value); !ok {
+			return fmt.Errorf("tls-hello: must be go or chrome (on and off also work: on is chrome, off is go), got %q", value)
 		}
 	case "h3":
 		// must match parseH3Mode in the provider: a positive proxy count or a word
@@ -606,6 +624,10 @@ func applyControlOverride(p Provider, op, key, value string, dryRun bool) (bool,
 		if err := validateControlValue(canonicalKey, value); err != nil {
 			return false, false, err
 		}
+	}
+	if op == "set" && canonicalKey == "tls_hello" {
+		// the stored and sent value stays on|off, so an older provider accepts it
+		value, _ = canonicalTlsHelloValue(value)
 	}
 
 	if dryRun {

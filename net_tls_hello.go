@@ -50,11 +50,18 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	utls "github.com/refraction-networking/utls"
+
+	"github.com/urnetwork/glog"
 )
 
 // The values of `ConnectSettings.TlsClientHelloFingerprint`.
@@ -67,6 +74,48 @@ const (
 // rather than `utls.HelloChrome_Auto`, so a uTLS upgrade changes the hello
 // only with a change here (a test fails when Auto moves past it).
 var chromeClientHelloId = utls.HelloChrome_133
+
+// The signature algorithms the Chrome hello offers: a GREASE value, then the
+// classic list that the uTLS Chrome 133 profile already carries. A captured
+// Chromium 159 also offers the three ML-DSA schemes (0x0904 to 0x0906) right
+// after the GREASE value. They are left out on purpose. uTLS cannot verify an
+// ML-DSA signature, so a server that picked one would fail the dial. The
+// conformance tests state this one deviation (`chromeOmittedSignatureSchemes`).
+var chromeSignatureAlgorithms = []utls.SignatureScheme{
+	utls.ECDSAWithP256AndSHA256,
+	utls.PSSWithSHA256,
+	utls.PKCS1WithSHA256,
+	utls.ECDSAWithP384AndSHA384,
+	utls.PSSWithSHA384,
+	utls.PKCS1WithSHA384,
+	utls.PSSWithSHA512,
+	utls.PKCS1WithSHA512,
+}
+
+// The trust anchors extension (type 0xca34, the IANA temporary registration of
+// the trust anchor identifiers draft) that desktop Chrome sends: a list of 28
+// relative OIDs for the roots and intermediates its root program names. A
+// Windows Chrome 158, a Linux Google Chrome 158 and a macOS Chrome 156 send the
+// same 186 bytes, a two-byte list length and the list. The bytes are a copy of
+// that capture, and the weekly drift check compares a current Chrome's list
+// with it. The provider verifies with its own roots, so a server that shortened
+// its chain because of this list could fail the dial. The platform and the DoH
+// resolvers tested on 2026-12-08 sent the same chain with and without it.
+const chromeTrustAnchorsHex = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+
+func chromeTrustAnchorsPayload() []byte {
+	payload, err := hex.DecodeString(chromeTrustAnchorsHex)
+	if err != nil {
+		panic(err)
+	}
+	return payload
+}
+
+// A GREASE value (RFC 8701): one of 0x0a0a, 0x1a1a, ... 0xfafa.
+func chromeGreaseValue() uint16 {
+	nibble := uint16(rand.IntN(16))
+	return nibble<<12 | 0x0a00 | nibble<<4 | 0x0a
+}
 
 // Whether a dial path presents the Chrome hello: the fingerprint selects it, the
 // configuration is one it carries exactly, and a path that offers h2 has a
@@ -100,6 +149,12 @@ func chromeClientHelloApplies(fingerprint string, config *tls.Config, readsTlsCo
 // The profile shuffles its extensions on every call, as Chrome does per
 // connection.
 func chromeClientHelloSpec(nextProtos []string) (*utls.ClientHelloSpec, error) {
+	return chromeClientHelloSpecWith(nextProtos, true)
+}
+
+// The Chrome hello spec, with or without the trust anchors extension. The
+// retry after a failed certificate check sends it without.
+func chromeClientHelloSpecWith(nextProtos []string, trustAnchors bool) (*utls.ClientHelloSpec, error) {
 	spec, err := utls.UTLSIdToSpec(chromeClientHelloId)
 	if err != nil {
 		return nil, err
@@ -108,6 +163,11 @@ func chromeClientHelloSpec(nextProtos []string) (*utls.ClientHelloSpec, error) {
 	extensions := make([]utls.TLSExtension, 0, len(spec.Extensions)+1)
 	for _, extension := range spec.Extensions {
 		switch extension := extension.(type) {
+		case *utls.SignatureAlgorithmsExtension:
+			schemes := make([]utls.SignatureScheme, 0, len(chromeSignatureAlgorithms)+1)
+			schemes = append(schemes, utls.SignatureScheme(chromeGreaseValue()))
+			schemes = append(schemes, chromeSignatureAlgorithms...)
+			extension.SupportedSignatureAlgorithms = schemes
 		case *utls.ALPNExtension:
 			if len(nextProtos) == 0 {
 				continue
@@ -119,6 +179,13 @@ func chromeClientHelloSpec(nextProtos []string) (*utls.ClientHelloSpec, error) {
 			}
 		}
 		extensions = append(extensions, extension)
+	}
+	// the trust anchors extension goes at a random place between the opening
+	// and the closing grease, as Chrome's shuffled order puts it. Each spec gets
+	// its own copy of the payload.
+	if trustAnchors && 1 < len(extensions) {
+		position := 1 + rand.IntN(len(extensions)-1)
+		extensions = slices.Insert(extensions, position, utls.TLSExtension(&utls.GenericExtension{Id: 0xca34, Data: chromeTrustAnchorsPayload()}))
 	}
 	// last, after the closing grease, as Chrome sends it; omitted while the
 	// session cache holds no ticket for the server (`utls.Config.OmitEmptyPsk`)
@@ -295,7 +362,11 @@ func (self *clientTlsHandshaker) handshake(ctx context.Context, conn net.Conn, c
 		}
 		return tlsConn, nil
 	}
-	spec, err := chromeClientHelloSpec(config.NextProtos)
+	trustAnchors := !trustAnchorsSuppressed(ctx)
+	if trace := trustAnchorTraceFrom(ctx); trace != nil && trustAnchors {
+		trace.sent.Store(true)
+	}
+	spec, err := chromeClientHelloSpecWith(config.NextProtos, trustAnchors)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -318,17 +389,25 @@ func (self *clientTlsHandshaker) handshake(ctx context.Context, conn net.Conn, c
 		uconn.Close()
 		// crypto/tls's type where it has one, so a refused certificate or a
 		// peer that does not speak tls reads the same whichever hello was sent
-		switch handshakeErr := err.(type) {
-		case *utls.CertificateVerificationError:
-			return nil, &tls.CertificateVerificationError{
-				UnverifiedCertificates: handshakeErr.UnverifiedCertificates,
-				Err:                    handshakeErr.Err,
+		var certErr *utls.CertificateVerificationError
+		var headerErr utls.RecordHeaderError
+		if errors.As(err, &certErr) {
+			// only an issuer the root pool lacks is what a server acting on the
+			// extension causes, so an expired or mismatched certificate is
+			// returned as it is and never retried
+			var unknownAuthority x509.UnknownAuthorityError
+			if trace := trustAnchorTraceFrom(ctx); trace != nil && trustAnchors && errors.As(certErr.Err, &unknownAuthority) {
+				trace.certFailed.Store(true)
 			}
-		case utls.RecordHeaderError:
+			return nil, &tls.CertificateVerificationError{
+				UnverifiedCertificates: certErr.UnverifiedCertificates,
+				Err:                    certErr.Err,
+			}
+		} else if errors.As(err, &headerErr) {
 			return nil, tls.RecordHeaderError{
-				Msg:          handshakeErr.Msg,
-				RecordHeader: handshakeErr.RecordHeader,
-				Conn:         handshakeErr.Conn,
+				Msg:          headerErr.Msg,
+				RecordHeader: headerErr.RecordHeader,
+				Conn:         headerErr.Conn,
 			}
 		}
 		return nil, err
@@ -351,4 +430,51 @@ func (self *clientTlsHandshaker) handshake(ctx context.Context, conn net.Conn, c
 	uconn.Extensions = nil
 	uconn.HandshakeState.State13.KeyShareKeys = nil
 	return &chromeTlsConn{UConn: uconn}, nil
+}
+
+// The trust anchors extension (0xca34) advertises issuers the dial's own root
+// pool may not hold, so a server that acts on it could send a chain that ends
+// at one of them and fail the check. A dial that failed its certificate check
+// after sending the extension is made once more, on a new connection, without
+// it.
+type trustAnchorContextKey struct{}
+type trustAnchorTraceKey struct{}
+
+type trustAnchorTrace struct {
+	sent atomic.Bool
+	// a handshake that sent the extension failed its certificate check. The
+	// dial can return another error than that one: the family fallback
+	// returns the first attempt's timeout when the other family then fails.
+	certFailed atomic.Bool
+}
+
+func trustAnchorsSuppressed(ctx context.Context) bool {
+	suppressed, _ := ctx.Value(trustAnchorContextKey{}).(bool)
+	return suppressed
+}
+
+func trustAnchorTraceFrom(ctx context.Context) *trustAnchorTrace {
+	trace, _ := ctx.Value(trustAnchorTraceKey{}).(*trustAnchorTrace)
+	return trace
+}
+
+// Runs dial, and runs it once more without the trust anchors extension when the
+// first run sent it and failed the certificate check. A refusal by a server
+// that never saw the extension is not retried.
+func dialRetryingWithoutTrustAnchors(
+	ctx context.Context,
+	dial func(ctx context.Context) (net.Conn, error),
+) (net.Conn, error) {
+	trace := &trustAnchorTrace{}
+	conn, err := dial(context.WithValue(ctx, trustAnchorTraceKey{}, trace))
+	if err == nil || ctx.Err() != nil || !trace.sent.Load() || !trace.certFailed.Load() {
+		return conn, err
+	}
+	glog.Infof("[tls]the certificate check failed after the trust anchors extension, dialing again without it (the first dial returned: %s)\n", err)
+	retryConn, retryErr := dial(context.WithValue(ctx, trustAnchorContextKey{}, true))
+	if retryErr != nil && ctx.Err() != nil {
+		// the budget ran out during the retry: the first error says more
+		return nil, err
+	}
+	return retryConn, retryErr
 }

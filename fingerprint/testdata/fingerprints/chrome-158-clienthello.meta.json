@@ -1,0 +1,13 @@
+{
+  "browser": "google-chrome-stable official .deb, unpacked and not installed",
+  "browser_version": "Google Chrome 158.0.8127.107",
+  "capture_date": "2026-12-08",
+  "chrome_version": "158",
+  "message_bytes": 2015,
+  "platform": "linux/amd64",
+  "record_count": 1,
+  "server_name": "endpoint.example",
+  "source": "real Google Chrome for Linux (desktop build, headless=new, fresh profile), captured at the local fingerprint endpoint",
+  "synthetic": false,
+  "command": "fingerprint/capture/capture.sh -chrome-binary <unpacked chrome> -chrome-version 158"
+}

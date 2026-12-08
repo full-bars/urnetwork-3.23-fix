@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -366,6 +367,13 @@ func providerExtraMetrics() string {
 	fmt.Fprintf(&b, "# HELP urnet_info Provider identity: the version label, value always 1.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_info gauge\n")
 	fmt.Fprintf(&b, "urnet_info{version=%s} 1\n", connect.PrometheusLabelValue(proxyVersion))
+	// The TLS ClientHello new connections present and the Chrome release the
+	// Chrome profile follows. A mode change or a binary upgrade starts a new
+	// series, and nothing else varies, so the cardinality stays at one.
+	tlsHello, tlsHelloChromeVersion := connect.TlsClientHelloInfo()
+	fmt.Fprintf(&b, "# HELP urnet_tls_hello_info The TLS ClientHello new connections present (hello: chrome or go) and the Chrome release the Chrome profile follows (chrome_version), value always 1.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_tls_hello_info gauge\n")
+	fmt.Fprintf(&b, "urnet_tls_hello_info{hello=%s,chrome_version=%s} 1\n", connect.PrometheusLabelValue(tlsHello), connect.PrometheusLabelValue(strconv.Itoa(tlsHelloChromeVersion)))
 
 	// --- Startup diagnostics (crash/restart/upgrade) ---
 	startupDiag.mu.Lock()

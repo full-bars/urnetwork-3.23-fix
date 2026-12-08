@@ -385,6 +385,10 @@ func validateControlValue(key, value string) error {
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
 		}
+	case "tls_hello":
+		if _, ok := canonicalTlsHelloValue(value); !ok {
+			return fmt.Errorf("tls_hello: must be go or chrome (on and off also work: on is chrome, off is go), got %q", value)
+		}
 	case "extender_discovery":
 		if !validExtenderDiscoveryMode(value) {
 			return fmt.Errorf("extender_discovery: must be off, on or feed-only (got %q)", value)
@@ -430,7 +434,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("%s: must be off, count or drop (got %q)", key, value)
 		}
-	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "tls_hello", "proxy_ipv6_probe":
+	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -787,6 +791,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// than persisting garbage that breaks on next restart.
 		if err := validateControlValue(req.Key, req.Value); err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
+		}
+		// tls_hello is stored as on|off whatever the spelling (chrome is on, go is
+		// off), so the state file and older readers see one vocabulary.
+		if req.Key == "tls_hello" {
+			req.Value, _ = canonicalTlsHelloValue(req.Value)
 		}
 		// Canonicalize profile aliases — v4/v8 pass validation but must
 		// be stored as turbo-v4/turbo-v8 so startup code understands them.

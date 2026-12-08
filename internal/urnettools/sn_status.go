@@ -67,6 +67,14 @@ type snStatusAPI interface {
 
 // newSnStatusAPI is a seam for testing; overridden in tests to inject a mock.
 var newSnStatusAPI = func(_ context.Context, apiUrl string, byJwt string) snStatusAPI {
+	// this command runs outside the provider, so the hello follows
+	// URNETWORK_TLS_HELLO and the Chrome default
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
+	case "go", "off", "0", "false", "no":
+		connect.SetTlsClientHelloChrome(false)
+	default:
+		connect.SetTlsClientHelloChrome(true)
+	}
 	strategy := connect.NewClientStrategyWithDefaults(context.Background())
 	api := connect.NewBringYourApi(context.Background(), strategy, apiUrl)
 	api.SetByJwt(byJwt)

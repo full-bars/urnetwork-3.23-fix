@@ -251,3 +251,68 @@ func TestFormatDriftNamesGoldenVersionAndField(t *testing.T) {
 		t.Errorf("drift message does not name the drifted field: %s", message)
 	}
 }
+
+// The trust anchors payload is compared, not only its presence, and a tolerated
+// extension is set aside only with the payload that was expected for it.
+func TestDiffTrustAnchorsPayloadAndTolerance(t *testing.T) {
+	golden, err := LoadGolden(GoldenChrome158)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := DiffOptions{
+		ExpectedServerName:        ServerName,
+		ExpectedAlpnProtocols:     golden.Fingerprint.AlpnProtocols,
+		ExpectApplicationSettings: len(golden.Fingerprint.AlpsProtocols) != 0,
+	}
+	clone := func() *ClientHelloFingerprint {
+		c := *golden.Fingerprint
+		c.ExtensionTypes = append([]uint16(nil), golden.Fingerprint.ExtensionTypes...)
+		c.ExtensionPayloads = map[uint16][]byte{}
+		for k, v := range golden.Fingerprint.ExtensionPayloads {
+			c.ExtensionPayloads[k] = append([]byte(nil), v...)
+		}
+		return &c
+	}
+	if drifts := Diff(golden.Fingerprint, clone(), options); len(drifts) != 0 {
+		t.Fatalf("the golden drifts from itself: %s", FormatDrift(GoldenChrome158, drifts))
+	}
+
+	changed := clone()
+	changed.ExtensionPayloads[0xca34][5] ^= 0x01
+	if drifts := Diff(golden.Fingerprint, changed, options); len(drifts) != 1 || drifts[0].Field != "extension_payload.trust_anchors" {
+		t.Fatalf("a changed trust anchors payload did not drift on its own: %v", drifts)
+	}
+
+	withPadding := clone()
+	withPadding.ExtensionTypes = insertBeforeClosingGrease(withPadding.ExtensionTypes, 0x12e0)
+	withPadding.ExtensionPayloads[0x12e0] = []byte{0, 0}
+	if drifts := Diff(golden.Fingerprint, withPadding, options); len(drifts) != 1 || drifts[0].Field != "extension_set" {
+		t.Fatalf("an extra extension did not drift the set: %v", drifts)
+	}
+	tolerant := options
+	tolerant.TolerateExtensions = map[uint16][]byte{0x12e0: {0, 0}}
+	if drifts := Diff(golden.Fingerprint, withPadding, tolerant); len(drifts) != 0 {
+		t.Fatalf("the tolerated padding request drifted: %s", FormatDrift(GoldenChrome158, drifts))
+	}
+	withPadding.ExtensionPayloads[0x12e0] = []byte{0, 7}
+	if drifts := Diff(golden.Fingerprint, withPadding, tolerant); len(drifts) != 1 || drifts[0].Field != "extension_set" {
+		t.Fatalf("a changed padding request was tolerated: %v", drifts)
+	}
+	other := clone()
+	other.ExtensionTypes = insertBeforeClosingGrease(other.ExtensionTypes, 0x7777)
+	other.ExtensionPayloads[0x7777] = []byte{1}
+	if drifts := Diff(golden.Fingerprint, other, tolerant); len(drifts) != 1 || drifts[0].Field != "extension_set" {
+		t.Fatalf("an unrelated extension was tolerated: %v", drifts)
+	}
+}
+
+// insertBeforeClosingGrease adds an extension type where Chrome would shuffle
+// it in: before the grease that closes the list, ahead of any pre_shared_key.
+func insertBeforeClosingGrease(types []uint16, extensionType uint16) []uint16 {
+	for i := len(types) - 1; 0 <= i; i -= 1 {
+		if IsGrease(types[i]) {
+			return slices.Insert(slices.Clone(types), i, extensionType)
+		}
+	}
+	return append(slices.Clone(types), extensionType)
+}

@@ -22,6 +22,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 
 	utls "github.com/refraction-networking/utls"
 )
@@ -65,6 +66,21 @@ var GoldenChrome133Synthetic = GoldenRef{
 	CaptureDate:   "2026-10-07",
 	Source:        "synthetic, uTLS v1.8.2 HelloChrome_133 via fingerprint.GenerateChromeHello (NOT real Chrome)",
 	Synthetic:     true,
+}
+
+// GoldenChrome158 is the committed real-browser golden: the first flight of
+// Google Chrome 158.0.8127.107 for Linux (the official desktop build, run with
+// a fresh profile against the local endpoint by `capture.sh`). A Windows
+// Chrome 158 and a macOS Chrome 156 send the same extension set and the same
+// trust anchors payload, so the golden follows desktop Chrome and not the
+// headless shell or a Chrome for Testing build. Layer A gates connect's hello
+// against it. Its meta file records the build.
+var GoldenChrome158 = GoldenRef{
+	Path:          "testdata/fingerprints/chrome-158-clienthello.bin",
+	ChromeVersion: "158",
+	CaptureDate:   "2026-12-08",
+	Source:        "Google Chrome 158.0.8127.107 for Linux, official desktop build, captured at the endpoint",
+	Synthetic:     false,
 }
 
 // Golden is a loaded golden: its provenance, its raw ClientHello handshake
@@ -132,4 +148,26 @@ func WriteGoldenFile(path string, raw []byte) error {
 		return fmt.Errorf("write golden %s: %w", path, err)
 	}
 	return nil
+}
+
+// ChromeOmittedSignatureSchemes are the ML-DSA signature schemes (0x0904 to
+// 0x0906) that desktop Chrome offers and connect's Chrome hello leaves out. uTLS
+// cannot verify an ML-DSA signature, so a server that picked one would fail the
+// dial. It is the one deliberate deviation from the golden.
+var ChromeOmittedSignatureSchemes = []uint16{0x0904, 0x0905, 0x0906}
+
+// LoadGoldenWithout loads a golden with some signature schemes removed from its
+// list: the hello connect is expected to send when it deliberately leaves them
+// out.
+func LoadGoldenWithout(ref GoldenRef, omitted []uint16) (*Golden, error) {
+	golden, err := LoadGolden(ref)
+	if err != nil {
+		return nil, err
+	}
+	expected := *golden.Fingerprint
+	expected.SignatureAlgorithms = slices.DeleteFunc(slices.Clone(golden.Fingerprint.SignatureAlgorithms), func(scheme uint16) bool {
+		return slices.Contains(omitted, scheme)
+	})
+	golden.Fingerprint = &expected
+	return golden, nil
 }

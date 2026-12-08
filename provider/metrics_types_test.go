@@ -47,3 +47,21 @@ func TestUrnetInfoHasOnlyStableLabels(t *testing.T) {
 		t.Fatalf("urnet_info = %q, want only a version label and value 1", line)
 	}
 }
+
+// The TLS hello info series has two stable labels and the value 1.
+func TestTlsHelloInfoHasTheHelloAndTheChromeVersion(t *testing.T) {
+	out := providerExtraMetrics()
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "urnet_tls_hello_info{") {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatal("urnet_tls_hello_info sample not found")
+	}
+	if !regexp.MustCompile(`^urnet_tls_hello_info\{hello="(chrome|go)",chrome_version="[0-9]+"\} 1$`).MatchString(line) {
+		t.Fatalf("urnet_tls_hello_info = %q, want a hello, a chrome_version and value 1", line)
+	}
+}

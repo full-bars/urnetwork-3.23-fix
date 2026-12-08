@@ -32,6 +32,7 @@ package fingerprint
 // set.
 
 import (
+	"bytes"
 	"crypto/tls"
 	"fmt"
 	"slices"
@@ -78,7 +79,18 @@ type DiffOptions struct {
 	// (the fragmenting resilient dialer reshapes records on purpose; its
 	// reassembled hello is what is compared instead).
 	ExpectRecordCount int
+	// extensions that the candidate may send beyond the golden, by type with the
+	// payload that is expected. A matching extension is set aside before the
+	// extension set is compared, and one with a different payload still drifts.
+	// The scheduled drift job uses it for the padding request that a Chrome for
+	// Testing build adds and a desktop Chrome does not send.
+	TolerateExtensions map[uint16][]byte
 }
+
+// the trust anchors extension (trust_anchors, an IANA temporary registration).
+// Desktop Chrome sends it with a list of identifiers that comes from its root
+// program, so its payload is compared and not only its presence.
+const extensionTrustAnchors uint16 = 0xca34
 
 // the extension types that are dial-path fields, checked on their own rather
 // than as part of the parrot extension set.
@@ -114,8 +126,8 @@ func Diff(golden *ClientHelloFingerprint, got *ClientHelloFingerprint, opts Diff
 	if !sliceContains(got.KeyShareGroups, groupX25519Mlkem768) {
 		add("key_share_groups.X25519MLKEM768", "present", "absent")
 	}
-	if !slices.Equal(golden.SignatureAlgorithms, got.SignatureAlgorithms) {
-		add("signature_algorithms", formatUint16s(golden.SignatureAlgorithms), formatUint16s(got.SignatureAlgorithms))
+	if want, gotValue := normalizeGrease(golden.SignatureAlgorithms), normalizeGrease(got.SignatureAlgorithms); !slices.Equal(want, gotValue) {
+		add("signature_algorithms", formatUint16s(want), formatUint16s(gotValue))
 	}
 	if want, gotValue := normalizeGrease(golden.SupportedVersions), normalizeGrease(got.SupportedVersions); !slices.Equal(want, gotValue) {
 		add("supported_versions", formatUint16s(want), formatUint16s(gotValue))
@@ -123,8 +135,20 @@ func Diff(golden *ClientHelloFingerprint, got *ClientHelloFingerprint, opts Diff
 
 	// the extension set, grease and dial-path extensions set aside. Chrome
 	// shuffles the order, so the set is what carries the parrot signal.
-	if want, gotValue := parrotExtensionSet(golden.ExtensionTypes), parrotExtensionSet(got.ExtensionTypes); !slices.Equal(want, gotValue) {
+	gotTypes := got.ExtensionTypes
+	for tolerated, payload := range opts.TolerateExtensions {
+		if sliceContains(gotTypes, tolerated) && bytes.Equal(got.ExtensionPayloads[tolerated], payload) {
+			gotTypes = slices.DeleteFunc(slices.Clone(gotTypes), func(extensionType uint16) bool { return extensionType == tolerated })
+		}
+	}
+	if want, gotValue := parrotExtensionSet(golden.ExtensionTypes), parrotExtensionSet(gotTypes); !slices.Equal(want, gotValue) {
 		add("extension_set", formatUint16s(want), formatUint16s(gotValue))
+	}
+	// the trust anchors payload, when both hellos send it
+	if want, ok := golden.ExtensionPayloads[extensionTrustAnchors]; ok {
+		if gotPayload, ok := got.ExtensionPayloads[extensionTrustAnchors]; ok && !bytes.Equal(want, gotPayload) {
+			add("extension_payload.trust_anchors", fmt.Sprintf("%x", want), fmt.Sprintf("%x", gotPayload))
+		}
 	}
 	// the grease structure of the extension list: grease opens it and closes
 	// it before any pre_shared_key. a moved grease slot fails here even though

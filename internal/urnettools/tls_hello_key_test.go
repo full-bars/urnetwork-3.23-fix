@@ -18,12 +18,12 @@ func TestTlsHelloKeyIsReachable(t *testing.T) {
 			t.Fatalf("canonicalControlKey(%q) = %q, %v; want tls_hello", alias, canonical, ok)
 		}
 	}
-	for _, good := range []string{"on", "off", "ON", "Off"} {
+	for _, good := range []string{"on", "off", "ON", "Off", "go", "chrome"} {
 		if err := validateControlValue("tls_hello", good); err != nil {
 			t.Errorf("tls_hello=%q must be accepted: %v", good, err)
 		}
 	}
-	for _, bad := range []string{"", "maybe", "1", "true", "yes", "chrome", "go"} {
+	for _, bad := range []string{"", "maybe", "1", "true", "yes", "firefox"} {
 		if err := validateControlValue("tls_hello", bad); err == nil {
 			t.Errorf("tls_hello=%q must be rejected", bad)
 		}

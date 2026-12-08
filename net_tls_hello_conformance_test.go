@@ -59,6 +59,40 @@ func fingerprintEndpointAuthority(endpoint *fingerprint.Endpoint) string {
 // nextProtos should present: its alpn, alps only beside an offered h2, no
 // first-contact ticket, and -- for a dialer that does not reshape records --
 // the single record Chrome sends.
+// loadConformanceGolden is the real-Chrome golden without the deliberate
+// deviation (the omitted ML-DSA schemes), the hello connect is expected to send.
+func loadConformanceGolden() (*fingerprint.Golden, error) {
+	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome158, fingerprint.ChromeOmittedSignatureSchemes)
+}
+
+// Against the raw golden, connect's hello may differ in the signature
+// algorithms and only by the omitted ML-DSA schemes. Any other drift, or a
+// different signature list, fails here.
+func TestChromeHelloDeviatesFromTheGoldenOnlyByTheOmittedSchemes(t *testing.T) {
+	connect.SetTlsHelloGateForTest(t, true)
+	raw, err := fingerprint.LoadGolden(fingerprint.GoldenChrome158)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := fingerprint.NewEndpoint(fingerprint.EndpointOptions{Handler: connect.TlsHelloConformanceHandlerForTest()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.Close()
+	_, webSocketHello := captureDialerHellos(t, endpoint, connect.TlsHelloConformanceDialersForTest()[0], fingerprintEndpointSettings(t, endpoint))
+
+	drifts := fingerprint.Diff(raw.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, true))
+	if len(drifts) != 1 || drifts[0].Field != "signature_algorithms" {
+		t.Fatalf("want the signature algorithms as the only drift from the raw golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
+	}
+	omitted := slices.DeleteFunc(slices.Clone(raw.Fingerprint.SignatureAlgorithms), func(scheme uint16) bool {
+		return !slices.Contains(fingerprint.ChromeOmittedSignatureSchemes, scheme)
+	})
+	if !slices.Equal(omitted, fingerprint.ChromeOmittedSignatureSchemes) {
+		t.Fatalf("the golden no longer offers exactly the omitted schemes: %04x", omitted)
+	}
+}
+
 func diffOptionsForPath(nextProtos []string, expectSingleRecord bool) fingerprint.DiffOptions {
 	opts := fingerprint.DiffOptions{
 		ExpectedServerName:        fingerprint.ServerName,
@@ -105,7 +139,7 @@ func TestConnectDialersPresentChromeGoldenFingerprint(t *testing.T) {
 	// the runtime gate, not a strategy default, is what asks for the parrot:
 	// the default connect settings present Go's hello until it is switched on
 	connect.SetTlsHelloGateForTest(t, true)
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome133Synthetic)
+	golden, err := loadConformanceGolden()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +154,14 @@ func TestConnectDialersPresentChromeGoldenFingerprint(t *testing.T) {
 		expectSingleRecord := !testDialer.Fragment
 		// the websocket path presents the Chrome hello on any toolchain.
 		if drifts := fingerprint.Diff(golden.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, expectSingleRecord)); len(drifts) != 0 {
-			t.Errorf("%s websocket path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome133Synthetic, drifts))
+			t.Errorf("%s websocket path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 		}
 		// the api path offers h2, which presents the Chrome hello only where
 		// net/http reads the negotiated protocol off the uTLS connection
 		// (net_tls_hello_go127.go); before go 1.27 it keeps Go's hello there.
 		if connect.TlsHelloConformanceHttpStateForTest {
 			if drifts := fingerprint.Diff(golden.Fingerprint, apiHello, diffOptionsForPath(conformanceHttpNextProtos, expectSingleRecord)); len(drifts) != 0 {
-				t.Errorf("%s api path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome133Synthetic, drifts))
+				t.Errorf("%s api path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 			}
 		}
 	}
@@ -140,7 +174,7 @@ func TestConnectDialersPresentChromeGoldenFingerprint(t *testing.T) {
 // the fields. this is the fail-before to the test above's pass-after.
 func TestConformanceGateCatchesGoHelloRevert(t *testing.T) {
 	connect.SetTlsHelloGateForTest(t, false)
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome133Synthetic)
+	golden, err := loadConformanceGolden()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +207,7 @@ func TestConformanceGateCatchesGoHelloRevert(t *testing.T) {
 // rather than passing a now-wrong comparison.
 func TestConformanceGateCatchesStaleGolden(t *testing.T) {
 	connect.SetTlsHelloGateForTest(t, true)
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome133Synthetic)
+	golden, err := loadConformanceGolden()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +230,7 @@ func TestConformanceGateCatchesStaleGolden(t *testing.T) {
 		t.Fatal("connect's hello did not drift from a stale golden missing the pq key share")
 	}
 	if drifts := fingerprint.Diff(golden.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, true)); len(drifts) != 0 {
-		t.Fatalf("connect's hello drifted from the correct golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome133Synthetic, drifts))
+		t.Fatalf("connect's hello drifted from the correct golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 	}
 }
 
@@ -246,4 +280,11 @@ func TestExtenderCamouflageHelloConformance(t *testing.T) {
 // check needing root, not a hermetic go test (fingerprint/README.md).
 func TestEgressSynTtlConformance(t *testing.T) {
 	t.Skip("waits on the IPREAL egress implementation; syn/ttl is a Layer-B, root-only kernel capture, not a hermetic go test (fingerprint/README.md)")
+}
+
+// The Chrome release the status reports is the one the committed golden holds.
+func TestChromeReferenceVersionMatchesTheGolden(t *testing.T) {
+	if got, want := fmt.Sprint(connect.ChromeClientHelloReferenceVersion), fingerprint.GoldenChrome158.ChromeVersion; got != want {
+		t.Fatalf("ChromeClientHelloReferenceVersion = %s, the golden is chrome-%s", got, want)
+	}
 }
