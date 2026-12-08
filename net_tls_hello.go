@@ -50,7 +50,9 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -387,20 +389,25 @@ func (self *clientTlsHandshaker) handshake(ctx context.Context, conn net.Conn, c
 		uconn.Close()
 		// crypto/tls's type where it has one, so a refused certificate or a
 		// peer that does not speak tls reads the same whichever hello was sent
-		switch handshakeErr := err.(type) {
-		case *utls.CertificateVerificationError:
-			if trace := trustAnchorTraceFrom(ctx); trace != nil && trustAnchors {
+		var certErr *utls.CertificateVerificationError
+		var headerErr utls.RecordHeaderError
+		if errors.As(err, &certErr) {
+			// only an issuer the root pool lacks is what a server acting on the
+			// extension causes, so an expired or mismatched certificate is
+			// returned as it is and never retried
+			var unknownAuthority x509.UnknownAuthorityError
+			if trace := trustAnchorTraceFrom(ctx); trace != nil && trustAnchors && errors.As(certErr.Err, &unknownAuthority) {
 				trace.certFailed.Store(true)
 			}
 			return nil, &tls.CertificateVerificationError{
-				UnverifiedCertificates: handshakeErr.UnverifiedCertificates,
-				Err:                    handshakeErr.Err,
+				UnverifiedCertificates: certErr.UnverifiedCertificates,
+				Err:                    certErr.Err,
 			}
-		case utls.RecordHeaderError:
+		} else if errors.As(err, &headerErr) {
 			return nil, tls.RecordHeaderError{
-				Msg:          handshakeErr.Msg,
-				RecordHeader: handshakeErr.RecordHeader,
-				Conn:         handshakeErr.Conn,
+				Msg:          headerErr.Msg,
+				RecordHeader: headerErr.RecordHeader,
+				Conn:         headerErr.Conn,
 			}
 		}
 		return nil, err
@@ -464,5 +471,10 @@ func dialRetryingWithoutTrustAnchors(
 		return conn, err
 	}
 	glog.Infof("[tls]the certificate check failed after the trust anchors extension, dialing again without it (the first dial returned: %s)\n", err)
-	return dial(context.WithValue(ctx, trustAnchorContextKey{}, true))
+	retryConn, retryErr := dial(context.WithValue(ctx, trustAnchorContextKey{}, true))
+	if retryErr != nil && ctx.Err() != nil {
+		// the budget ran out during the retry: the first error says more
+		return nil, err
+	}
+	return retryConn, retryErr
 }

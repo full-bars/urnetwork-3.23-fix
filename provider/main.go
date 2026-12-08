@@ -1035,6 +1035,10 @@ func main() {
 		panic(err)
 	}
 
+	// Every command that dials the platform presents the hello the setting
+	// names, not only provide(): auth, claim and wallet run before it.
+	initTlsHelloForCommand()
+
 	// Support auth code via environment variable for Docker/dash-prefixed tokens.
 	// An explicit CLI positional argument takes precedence over the env var.
 	if cur, _ := opts.String("<auth_code>"); cur == "" {

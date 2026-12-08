@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"strings"
+
+	"github.com/urnetwork/connect"
 )
 
 // tlsHelloChromeEnv reports whether new connections present the Chrome tls
@@ -59,4 +61,18 @@ func resolveTlsHello(state *controlState) bool {
 // the raw spelling it arrived with.
 func resolveTlsHelloName(state *controlState) string {
 	return onOff(resolveTlsHello(state))
+}
+
+// initTlsHelloForCommand sets the hello gate for a provider command that does
+// not go through provide(), such as auth, claim, claim-daemon and wallet. Their
+// first dials to the platform would otherwise present Go's hello, because the
+// library default is Go's and only provide() replays the setting. A stored
+// value from the state file wins over the environment default, and a state file
+// that cannot be read follows the environment default.
+func initTlsHelloForCommand() {
+	state, err := loadControlState()
+	if err != nil {
+		state = nil
+	}
+	connect.SetTlsClientHelloChrome(resolveTlsHello(state))
 }

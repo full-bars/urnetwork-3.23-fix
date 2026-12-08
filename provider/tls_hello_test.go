@@ -299,3 +299,37 @@ func TestTlsHelloResolvesEveryStoredSpelling(t *testing.T) {
 		}
 	}
 }
+
+// A provider command that does not go through provide() (auth, claim, wallet)
+// sets the gate from the stored value, then from the environment default.
+func TestInitTlsHelloForCommandFollowsTheStoredValueThenTheEnvironment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("URNETWORK_TLS_HELLO", "")
+	t.Cleanup(connect.ResetTlsClientHelloGate)
+
+	connect.SetTlsClientHelloChrome(false)
+	initTlsHelloForCommand()
+	if !connect.TlsClientHelloChrome() {
+		t.Fatal("no state file and no environment value: want the Chrome hello")
+	}
+
+	t.Setenv("URNETWORK_TLS_HELLO", "go")
+	initTlsHelloForCommand()
+	if connect.TlsClientHelloChrome() {
+		t.Fatal("URNETWORK_TLS_HELLO=go: want Go's hello")
+	}
+
+	// a stored on beats an environment that says go
+	state := newControlState()
+	if err := state.set("tls_hello", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.persist(); err != nil {
+		t.Fatal(err)
+	}
+	initTlsHelloForCommand()
+	if !connect.TlsClientHelloChrome() {
+		t.Fatal("a stored on with URNETWORK_TLS_HELLO=go: want the Chrome hello")
+	}
+}
