@@ -274,7 +274,7 @@ The rule covers these destinations:
 
 An address outside these ranges is not refused. Traffic in `Network` mode (a user's own devices) bypasses the rule, and the client role has no rule.
 
-Until the first read of the interface addresses succeeds, the rule allows public destinations. The provider logs `provider local addresses unreadable` once while the read fails, and `provider local addresses readable again` when it recovers. Neither line names an address. See the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference) and [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) for the full rule.
+Until the first read of the interface addresses succeeds, the rule allows public destinations. The provider logs `[security]provider local addresses unreadable` once while the read fails, and `[security]provider local addresses readable again` when it recovers. Neither line names an address. See the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference) and [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) for the full rule.
 
 ---
 
