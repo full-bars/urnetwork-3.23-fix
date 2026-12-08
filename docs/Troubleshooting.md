@@ -253,7 +253,7 @@ Docker bridges provide only IPv4 by default, so a container runs IPv4-only unles
 
 ### Connections fail since the Chrome TLS hello became the default
 
-New connections present a Chrome TLS hello. A proxy, firewall or middlebox that mishandles a large hello can refuse it. Run `urnet-tools status` and read the `tls hello` row to see the mode in force. To return to Go's own hello without a restart, run `urnet-tools set tls-hello go`, or set `URNETWORK_TLS_HELLO=go` in the provider's environment. Open connections keep the hello they made, and new ones follow the change.
+New connections present a Chrome TLS hello. A proxy, firewall or middlebox that mishandles a large hello can refuse it. Run `urnet-tools status` and read the `tls hello` row to see the mode in force. To return to Go's own hello without a restart, run `urnet-tools set tls-hello go`. Open connections keep the hello they made, and new ones follow the change. Setting `URNETWORK_TLS_HELLO=go` in the provider's environment also works, but it is read at startup, so restart the provider afterwards. A stored `tls-hello` setting wins over the environment value.
 
 
 ### Egress interface pin failures
