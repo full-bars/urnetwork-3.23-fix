@@ -58,6 +58,7 @@ type RegionalControlDohServer struct {
 	Name        string
 	DohUrlIpv4  string
 	DohUrlIpv6  string
+	Format      DohFormat
 }
 
 // the presets of the bootstrap DoH setting. Each was checked to answer RFC
@@ -78,12 +79,12 @@ type RegionalControlDohServer struct {
 // domestic resolver sees the control names it is asked, and only a user who
 // declares Russia as the connection region asks it.
 var regionalControlDohServers = []*RegionalControlDohServer{
-	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.5.5.5/dns-query"},
-	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.6.6.6/dns-query"},
-	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://1.12.12.12/dns-query"},
-	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://120.53.53.53/dns-query"},
-	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.8/dns-query"},
-	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.1/dns-query"},
+	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.5.5.5/dns-query", Format: DohFormatWire},
+	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.6.6.6/dns-query", Format: DohFormatWire},
+	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://1.12.12.12/dns-query", Format: DohFormatWire},
+	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://120.53.53.53/dns-query", Format: DohFormatWire},
+	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.8/dns-query", Format: DohFormatWire},
+	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.1/dns-query", Format: DohFormatWire},
 }
 
 // The bootstrap DoH server urls recommended for a country, v4 and v6, or none

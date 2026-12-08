@@ -69,16 +69,16 @@ func familySiblings(ipv4 []string, ipv6 []string, known [][2]string) map[string]
 		knownOf[pair[0]] = pair[1]
 		knownOf[pair[1]] = pair[0]
 	}
-	present6 := map[string]bool{}
+	present6 := map[string]string{}
 	for _, entry := range ipv6 {
-		present6[entry] = true
+		present6[controlDohServerKey(entry)] = entry
 	}
 	unknown4 := []string{}
 	for _, entry := range ipv4 {
-		if partner, ok := knownOf[entry]; ok {
-			if present6[partner] && partner != entry {
-				siblings[entry] = partner
-				siblings[partner] = entry
+		if partner, ok := knownOf[controlDohServerKey(entry)]; ok {
+			if actual, present := present6[partner]; present && actual != entry {
+				siblings[entry] = actual
+				siblings[actual] = entry
 			}
 			continue
 		}
@@ -86,7 +86,7 @@ func familySiblings(ipv4 []string, ipv6 []string, known [][2]string) map[string]
 	}
 	unknown6 := []string{}
 	for _, entry := range ipv6 {
-		if _, ok := knownOf[entry]; !ok {
+		if _, ok := knownOf[controlDohServerKey(entry)]; !ok {
 			unknown6 = append(unknown6, entry)
 		}
 	}
@@ -142,7 +142,7 @@ func dualStackList(ipv4 []string, ipv6 []string, known [][2]string) []string {
 		}
 	}
 	for _, entry := range ipv6 {
-		if !inTable[entry] {
+		if !inTable[controlDohServerKey(entry)] {
 			emit(entry)
 		}
 	}
@@ -156,7 +156,9 @@ func dohServerSiblings(rs *DnsResolverSettings) map[string]string {
 	if rs == nil {
 		return siblings
 	}
+	maps.Copy(siblings, familySiblings(dohServerUrls(rs.RemoteDohServersIpv4), dohServerUrls(rs.RemoteDohServersIpv6), knownDohUrlPairs))
 	maps.Copy(siblings, familySiblings(rs.RemoteDohUrlsIpv4, rs.RemoteDohUrlsIpv6, knownDohUrlPairs))
+	maps.Copy(siblings, familySiblings(dohServerUrls(rs.LocalDohServersIpv4), dohServerUrls(rs.LocalDohServersIpv6), knownDohUrlPairs))
 	maps.Copy(siblings, familySiblings(rs.LocalDohUrlsIpv4, rs.LocalDohUrlsIpv6, knownDohUrlPairs))
 	return siblings
 }

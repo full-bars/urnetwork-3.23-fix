@@ -156,8 +156,8 @@ type DohSettings struct {
 	// How long, of TlsTimeout, the handshake under an operator's name may run
 	// before the dial of that server's address retries without a name
 	// (DohTlsServerName): a named handshake that has not had the server's
-	// hello by then ends, and the nameless retry, its tcp dial included, gets
-	// what is left of TlsTimeout, so the two together never outlast it. A
+	// hello by then ends, and the nameless retry handshake gets what is left
+	// of TlsTimeout. TCP dialing occurs outside the handshake budget. A
 	// censor that drops a named handshake, rather than resetting it, is met
 	// this way. Zero or negative, or not below TlsTimeout, gives the named
 	// handshake all of TlsTimeout, and only a reset, an end of stream or a
