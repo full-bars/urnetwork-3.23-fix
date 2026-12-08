@@ -121,9 +121,9 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 	}
 	fmt.Printf("wrote real golden %s (%d bytes, Chrome %s)\n", path, len(captures[0].Message), chromeVersion)
 
-	// diff the real capture against the committed synthetic golden, so the
+	// diff the real capture against the committed real golden, so the
 	// owner sees exactly where the parrot trails real Chrome.
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome133Synthetic)
+	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome159)
 	if err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 		ExpectApplicationSettings: len(got.AlpsProtocols) != 0,
 	}
 	drifts := fingerprint.Diff(golden.Fingerprint, got, opts)
-	fmt.Println(fingerprint.FormatDrift(fingerprint.GoldenChrome133Synthetic, drifts))
+	fmt.Println(fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
 	return nil
 }
 
@@ -181,8 +181,11 @@ func captureQuicInitial(chromeImage string, chromeVersion string, goldenDir stri
 // Initial (it is a post-handshake policy).
 func runDockerChrome(ctx context.Context, chromeImage string, port int, url string, forceQuic bool) error {
 	args := []string{
-		"run", "--rm", "--network", "host", chromeImage,
-		"--headless=new", "--no-sandbox", "--disable-gpu",
+		// the image's own entrypoint starts a remote-debugging server and
+		// ignores the url, so the browser binary runs directly. --dump-dom
+		// makes it load the page and exit.
+		"run", "--rm", "--network", "host", "--entrypoint", "/headless-shell/headless-shell", chromeImage,
+		"--headless=new", "--no-sandbox", "--disable-gpu", "--dump-dom",
 		"--ignore-certificate-errors",
 		fmt.Sprintf("--host-resolver-rules=MAP %s 127.0.0.1", fingerprint.ServerName),
 	}

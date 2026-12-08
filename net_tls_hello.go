@@ -50,6 +50,7 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"math/rand/v2"
 	"net"
 	"slices"
 	"sync"
@@ -67,6 +68,29 @@ const (
 // rather than `utls.HelloChrome_Auto`, so a uTLS upgrade changes the hello
 // only with a change here (a test fails when Auto moves past it).
 var chromeClientHelloId = utls.HelloChrome_133
+
+// The signature algorithms the Chrome hello offers: a GREASE value, then the
+// classic list that the uTLS Chrome 133 profile already carries. A captured
+// Chromium 159 also offers the three ML-DSA schemes (0x0904 to 0x0906) right
+// after the GREASE value. They are left out on purpose. uTLS cannot verify an
+// ML-DSA signature, so a server that picked one would fail the dial. The
+// conformance tests state this one deviation (`chromeOmittedSignatureSchemes`).
+var chromeSignatureAlgorithms = []utls.SignatureScheme{
+	utls.ECDSAWithP256AndSHA256,
+	utls.PSSWithSHA256,
+	utls.PKCS1WithSHA256,
+	utls.ECDSAWithP384AndSHA384,
+	utls.PSSWithSHA384,
+	utls.PKCS1WithSHA384,
+	utls.PSSWithSHA512,
+	utls.PKCS1WithSHA512,
+}
+
+// A GREASE value (RFC 8701): one of 0x0a0a, 0x1a1a, ... 0xfafa.
+func chromeGreaseValue() uint16 {
+	nibble := uint16(rand.IntN(16))
+	return nibble<<12 | 0x0a00 | nibble<<4 | 0x0a
+}
 
 // Whether a dial path presents the Chrome hello: the fingerprint selects it, the
 // configuration is one it carries exactly, and a path that offers h2 has a
@@ -108,6 +132,11 @@ func chromeClientHelloSpec(nextProtos []string) (*utls.ClientHelloSpec, error) {
 	extensions := make([]utls.TLSExtension, 0, len(spec.Extensions)+1)
 	for _, extension := range spec.Extensions {
 		switch extension := extension.(type) {
+		case *utls.SignatureAlgorithmsExtension:
+			schemes := make([]utls.SignatureScheme, 0, len(chromeSignatureAlgorithms)+1)
+			schemes = append(schemes, utls.SignatureScheme(chromeGreaseValue()))
+			schemes = append(schemes, chromeSignatureAlgorithms...)
+			extension.SupportedSignatureAlgorithms = schemes
 		case *utls.ALPNExtension:
 			if len(nextProtos) == 0 {
 				continue

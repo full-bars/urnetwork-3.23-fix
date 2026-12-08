@@ -114,8 +114,8 @@ func Diff(golden *ClientHelloFingerprint, got *ClientHelloFingerprint, opts Diff
 	if !sliceContains(got.KeyShareGroups, groupX25519Mlkem768) {
 		add("key_share_groups.X25519MLKEM768", "present", "absent")
 	}
-	if !slices.Equal(golden.SignatureAlgorithms, got.SignatureAlgorithms) {
-		add("signature_algorithms", formatUint16s(golden.SignatureAlgorithms), formatUint16s(got.SignatureAlgorithms))
+	if want, gotValue := normalizeGrease(golden.SignatureAlgorithms), normalizeGrease(got.SignatureAlgorithms); !slices.Equal(want, gotValue) {
+		add("signature_algorithms", formatUint16s(want), formatUint16s(gotValue))
 	}
 	if want, gotValue := normalizeGrease(golden.SupportedVersions), normalizeGrease(got.SupportedVersions); !slices.Equal(want, gotValue) {
 		add("supported_versions", formatUint16s(want), formatUint16s(gotValue))

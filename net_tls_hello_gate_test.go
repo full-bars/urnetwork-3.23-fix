@@ -109,6 +109,10 @@ func TestTlsClientHelloGateSetReportsPrevious(t *testing.T) {
 	}
 }
 
+func loadConformanceGolden() (*fingerprint.Golden, error) {
+	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome159, fingerprint.Chrome159OmittedSignatureSchemes)
+}
+
 // The gate is read on every dial, by both the normal and the resilient dialers:
 // with the strategy's base set to Go's hello, a dial with the gate off presents
 // Go's hello, the gate flips, and the next dial presents the committed Chrome
@@ -116,7 +120,7 @@ func TestTlsClientHelloGateSetReportsPrevious(t *testing.T) {
 // base that asks for Chrome, which is what makes `tls_hello off` a real kill
 // switch and not only a fallback.
 func TestTlsClientHelloGateReadPerDial(t *testing.T) {
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome133Synthetic)
+	golden, err := loadConformanceGolden()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +155,7 @@ func TestTlsClientHelloGateReadPerDial(t *testing.T) {
 				t.Fatalf("both dials presented the same cipher suites %v: the gate was not read per dial", goHello.CipherSuites)
 			}
 			if drifts := fingerprint.Diff(golden.Fingerprint, chromeHello, diffOptions); len(drifts) != 0 {
-				t.Errorf("gate on: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome133Synthetic, drifts))
+				t.Errorf("gate on: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
 			}
 			drifts := fingerprint.Diff(golden.Fingerprint, goHello, diffOptions)
 			if len(drifts) == 0 {
