@@ -1,0 +1,68 @@
+package urnettools
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// rejectedPendingOverridesFile is where the provider keeps the queued
+// overrides it refused at startup, beside pending_overrides.json. It is a
+// plain JSON array a person can read: op, key, value, reason, and when.
+const rejectedPendingOverridesFile = "pending_overrides.rejected.json"
+
+// rejectedPendingOverrideEntry mirrors the provider's own record.
+type rejectedPendingOverrideEntry struct {
+	Op     string `json:"op"`
+	Key    string `json:"key"`
+	Value  string `json:"value,omitempty"`
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+// readRejectedPendingOverrides reads the provider's record of queued overrides
+// it refused. It takes no lock and writes nothing: the provider replaces the
+// file with a rename, so a reader sees either the old or the new list.
+func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntry {
+	if stateDir == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(stateDir, rejectedPendingOverridesFile))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var entries []rejectedPendingOverrideEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil
+	}
+	return entries
+}
+
+// printRejectedOverridesWarning prints one line when the provider refused a
+// queued override at startup. The operator queued it and was told the queue
+// accepted it, so the reason has to be visible without hunting for the file.
+func printRejectedOverridesWarning(p Provider) {
+	entries := readRejectedPendingOverrides(p.StateDir)
+	if len(entries) == 0 {
+		return
+	}
+	plural := "s"
+	if len(entries) == 1 {
+		plural = ""
+	}
+	fmt.Printf("⚠ %d queued override%s rejected at startup; see %s\n",
+		len(entries), plural, filepath.Join(p.StateDir, rejectedPendingOverridesFile))
+	const show = 3
+	for i, e := range entries {
+		if i == show {
+			fmt.Printf("  ... and %d more\n", len(entries)-show)
+			break
+		}
+		key := e.Key
+		if key == "" {
+			key = "(no key)"
+		}
+		fmt.Printf("  %s %s: %s\n", e.Op, key, e.Reason)
+	}
+}
