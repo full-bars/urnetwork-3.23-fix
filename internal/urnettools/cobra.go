@@ -191,6 +191,7 @@ func buildRootCmd() *cobra.Command {
 		newHotswapCmd(),
 		newFastAuthCmd(),
 		newSetCmd(),
+		newUnsetCmd(),
 		newAuthCmd(),
 		newChooseNetworkCmd(),
 		newWalletCmd(),
@@ -621,6 +622,29 @@ func newSetCmd() *cobra.Command {
 			}
 			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 				return cmdSet(rest, force, dryRun)
+			})
+		},
+	}
+}
+
+func newUnsetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unset <key>",
+		Short: "clear a runtime override back to the startup default",
+		Long: "Clear one runtime override so the provider follows its unit and code default again.\n" +
+			"Use this where off is itself a value: `set tls-hello off` means Go's TLS hello,\n" +
+			"`set h3 off` means H1 only, and `set oom-cap off` turns the cap off, so none of\n" +
+			"them can mean \"not set\". With the provider up the clear applies live; with it\n" +
+			"stopped the clear is queued and applies on the next start. Run 'set help' to\n" +
+			"list keys.",
+		Example:            "  urnet-tools unset tls-hello\n  urnet-tools unset gomemlimit --unit urnetwork-native.service",
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasHelpFlag(args) {
+				return cmd.Help()
+			}
+			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
+				return cmdUnset(rest, force, dryRun)
 			})
 		},
 	}

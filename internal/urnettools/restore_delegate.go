@@ -314,6 +314,8 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
+              Where off is a value (tls-hello, h3, baseline, oom-cap), go
+              back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
 Available keys:
@@ -384,6 +386,78 @@ func cmdSet(args []string, force, dryRun bool) error {
 		return nil // dry-run or declined: confirmGate printed the audit line
 	}
 	return applySetOverride(p, key, rest[1], dryRun)
+}
+
+// cmdUnset clears a runtime override: `urnet-tools unset <key> [target]`.
+//
+// It exists because `set <key> off` cannot mean "go back to the startup
+// default" for the keys where off is a real value: `tls-hello off` selects Go's
+// own TLS hello, `h3 off` is H1 only, and so are baseline and oom-cap. `unset`
+// drops the key instead, so the box follows its unit and the code default
+// again. The provider applies the clear live over the control socket, or the
+// command queues a clear for the next start when no provider is listening.
+func cmdUnset(args []string, force, dryRun bool) error {
+	t, rest, err := parseTargetFlags(args)
+	if err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return fmt.Errorf("unset requires a key: `urnet-tools unset <key>` (run 'set help' for the list)")
+	}
+	if len(rest) > 1 {
+		return fmt.Errorf("unset takes one key and no value (got %v)", rest)
+	}
+	key := rest[0]
+	canonicalKey, ok := canonicalControlKey(key)
+	if !ok {
+		return fmt.Errorf("unknown key %q (see 'urnet-tools set help')", key)
+	}
+	p, err := selectTarget(Discover(), t)
+	if err != nil {
+		return err
+	}
+	if p.StateDir == "" {
+		return fmt.Errorf("provider %s has no resolvable state dir", providerLabel(p))
+	}
+	if !dryRun {
+		if elevated, err := maybeElevateForCrossUser("unset", p, args, force, dryRun); elevated {
+			return err
+		}
+	}
+	ok, err = confirmGate(fmt.Sprintf("unset %s on %s", key, providerLabel(p)), p, force, dryRun)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil // dry-run or declined: confirmGate printed the audit line
+	}
+	return applyUnsetOverride(p, key, canonicalKey, dryRun)
+}
+
+// applyUnsetOverride clears one key on a resolved provider, live over the
+// control socket or queued when the provider is stopped.
+func applyUnsetOverride(p Provider, key, canonicalKey string, dryRun bool) error {
+	if canonicalKey == "fast_auth" {
+		return setFastAuthMarker(p, false, dryRun)
+	}
+	if dryRun {
+		fmt.Printf("[dry-run] would clear %s for %s and revert to startup default\n", key, providerLabel(p))
+		return nil
+	}
+	appliedLive, needsRestart, err := applyControlOverride(p, "clear", canonicalKey, "", false)
+	if err != nil {
+		return err
+	}
+	switch {
+	case appliedLive && needsRestart:
+		fmt.Printf("%s cleared for %s (persisted; takes effect at the next start)\n", key, providerLabel(p))
+		fmt.Printf("  ⚠ %s requires a restart to take effect\n", key)
+	case appliedLive:
+		fmt.Printf("%s cleared for %s (applied live via control socket)\n", key, providerLabel(p))
+	default:
+		fmt.Printf("%s cleared for %s (provider not running; queued in pending_overrides.json, takes effect on next start)\n", key, providerLabel(p))
+	}
+	return nil
 }
 
 // applySetOverride writes, clears, or shows the runtime override for one key
