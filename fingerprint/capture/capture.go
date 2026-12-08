@@ -27,6 +27,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -35,6 +36,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +51,31 @@ var errDrift = errors.New("the capture drifted from the committed golden")
 // full browser of a Chrome for Testing build, as the scheduled drift job uses.
 var chromeBinary string
 
+// tolerated is the extensions that the capture may send beyond the golden, by
+// type with the payload expected for each (-tolerate-extension 12e0=0000).
+var tolerated = map[uint16][]byte{}
+
+type toleratedFlag struct{}
+
+func (toleratedFlag) String() string { return "" }
+
+func (toleratedFlag) Set(value string) error {
+	typeText, payloadText, ok := strings.Cut(value, "=")
+	if !ok {
+		return fmt.Errorf("want TYPE=HEXPAYLOAD, got %q", value)
+	}
+	extensionType, err := strconv.ParseUint(typeText, 16, 16)
+	if err != nil {
+		return err
+	}
+	payload, err := hex.DecodeString(payloadText)
+	if err != nil {
+		return err
+	}
+	tolerated[uint16(extensionType)] = payload
+	return nil
+}
+
 func main() {
 	synthetic := flag.Bool("synthetic", false, "regenerate the synthetic golden from uTLS (no Docker)")
 	chromeImage := flag.String("chrome-image", "chromedp/headless-shell:stable", "pinned headless Chrome Docker image")
@@ -57,6 +84,7 @@ func main() {
 	captureQuic := flag.Bool("quic", false, "also capture the QUIC Initial (forces Chrome onto h3)")
 	timeout := flag.Duration("timeout", 60*time.Second, "how long to wait for Chrome to connect")
 	flag.StringVar(&chromeBinary, "chrome-binary", "", "run this local Chrome binary instead of the Docker image (a Chrome for Testing build)")
+	flag.Var(toleratedFlag{}, "tolerate-extension", "an extension the capture may send beyond the golden, as TYPE=HEXPAYLOAD in hex (repeatable). The payload must match, so a changed one still drifts")
 	failOnDrift := flag.Bool("fail-on-drift", false, "exit non-zero when the capture differs from the committed golden (the scheduled drift job sets it)")
 	flag.Parse()
 
@@ -158,7 +186,7 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 
 	// diff the real capture against the committed real golden, so the
 	// owner sees exactly where the parrot trails real Chrome.
-	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome159)
+	golden, err := fingerprint.LoadGolden(fingerprint.GoldenChrome158)
 	if err != nil {
 		return err
 	}
@@ -169,9 +197,10 @@ func captureTlsClientHello(chromeImage string, chromeVersion string, goldenDir s
 		ExpectedAlpnProtocols:     golden.Fingerprint.AlpnProtocols,
 		ExpectApplicationSettings: len(golden.Fingerprint.AlpsProtocols) != 0,
 		ExpectRecordCount:         1,
+		TolerateExtensions:        tolerated,
 	}
 	drifts := fingerprint.Diff(golden.Fingerprint, got, opts)
-	fmt.Println(fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+	fmt.Println(fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 	if failOnDrift && len(drifts) != 0 {
 		return fmt.Errorf("%w: %d field(s)", errDrift, len(drifts))
 	}

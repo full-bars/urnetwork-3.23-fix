@@ -68,19 +68,18 @@ var GoldenChrome133Synthetic = GoldenRef{
 	Synthetic:     true,
 }
 
-// GoldenChrome159 is a committed real-browser golden: the first flight of a
-// Chromium 159.0.8154.59 headless shell on Linux (the chromedp/headless-shell
-// :stable image, run against the local endpoint by `capture.sh`). It is a
-// browser capture, and it is not the desktop Chrome Stable build: on
-// 2026-12-08 desktop Stable was 158, and a headless shell can differ from a
-// headed browser. Against uTLS's Chrome 133 profile it differs in the signature
-// algorithms only (a GREASE value and the three ML-DSA schemes). Layer A gates
-// connect's hello against it.
-var GoldenChrome159 = GoldenRef{
-	Path:          "testdata/fingerprints/chrome-159-clienthello.bin",
-	ChromeVersion: "159",
+// GoldenChrome158 is the committed real-browser golden: the first flight of
+// Google Chrome 158.0.8127.107 for Linux (the official desktop build, run with
+// a fresh profile against the local endpoint by `capture.sh`). A Windows
+// Chrome 158 and a macOS Chrome 156 send the same extension set and the same
+// trust anchors payload, so the golden follows desktop Chrome and not the
+// headless shell or a Chrome for Testing build. Layer A gates connect's hello
+// against it. Its meta file records the build.
+var GoldenChrome158 = GoldenRef{
+	Path:          "testdata/fingerprints/chrome-158-clienthello.bin",
+	ChromeVersion: "158",
 	CaptureDate:   "2026-12-08",
-	Source:        "Chromium 159.0.8154.59 headless shell on Linux (chromedp/headless-shell:stable), captured at the endpoint (not desktop Stable)",
+	Source:        "Google Chrome 158.0.8127.107 for Linux, official desktop build, captured at the endpoint",
 	Synthetic:     false,
 }
 
@@ -151,11 +150,11 @@ func WriteGoldenFile(path string, raw []byte) error {
 	return nil
 }
 
-// Chrome159OmittedSignatureSchemes are the ML-DSA signature schemes (0x0904 to
-// 0x0906) that Chromium 159 offers and connect's Chrome hello leaves out. uTLS
+// ChromeOmittedSignatureSchemes are the ML-DSA signature schemes (0x0904 to
+// 0x0906) that desktop Chrome offers and connect's Chrome hello leaves out. uTLS
 // cannot verify an ML-DSA signature, so a server that picked one would fail the
 // dial. It is the one deliberate deviation from the golden.
-var Chrome159OmittedSignatureSchemes = []uint16{0x0904, 0x0905, 0x0906}
+var ChromeOmittedSignatureSchemes = []uint16{0x0904, 0x0905, 0x0906}
 
 // LoadGoldenWithout loads a golden with some signature schemes removed from its
 // list: the hello connect is expected to send when it deliberately leaves them

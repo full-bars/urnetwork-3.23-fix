@@ -110,7 +110,7 @@ func TestTlsClientHelloGateSetReportsPrevious(t *testing.T) {
 }
 
 func loadConformanceGolden() (*fingerprint.Golden, error) {
-	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome159, fingerprint.Chrome159OmittedSignatureSchemes)
+	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome158, fingerprint.ChromeOmittedSignatureSchemes)
 }
 
 // The gate is read on every dial, by both the normal and the resilient dialers:
@@ -155,7 +155,7 @@ func TestTlsClientHelloGateReadPerDial(t *testing.T) {
 				t.Fatalf("both dials presented the same cipher suites %v: the gate was not read per dial", goHello.CipherSuites)
 			}
 			if drifts := fingerprint.Diff(golden.Fingerprint, chromeHello, diffOptions); len(drifts) != 0 {
-				t.Errorf("gate on: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+				t.Errorf("gate on: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 			}
 			drifts := fingerprint.Diff(golden.Fingerprint, goHello, diffOptions)
 			if len(drifts) == 0 {

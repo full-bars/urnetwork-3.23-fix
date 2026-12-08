@@ -62,7 +62,7 @@ func fingerprintEndpointAuthority(endpoint *fingerprint.Endpoint) string {
 // loadConformanceGolden is the real-Chrome golden without the deliberate
 // deviation (the omitted ML-DSA schemes), the hello connect is expected to send.
 func loadConformanceGolden() (*fingerprint.Golden, error) {
-	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome159, fingerprint.Chrome159OmittedSignatureSchemes)
+	return fingerprint.LoadGoldenWithout(fingerprint.GoldenChrome158, fingerprint.ChromeOmittedSignatureSchemes)
 }
 
 // Against the raw golden, connect's hello may differ in the signature
@@ -70,7 +70,7 @@ func loadConformanceGolden() (*fingerprint.Golden, error) {
 // different signature list, fails here.
 func TestChromeHelloDeviatesFromTheGoldenOnlyByTheOmittedSchemes(t *testing.T) {
 	connect.SetTlsHelloGateForTest(t, true)
-	raw, err := fingerprint.LoadGolden(fingerprint.GoldenChrome159)
+	raw, err := fingerprint.LoadGolden(fingerprint.GoldenChrome158)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,12 +83,12 @@ func TestChromeHelloDeviatesFromTheGoldenOnlyByTheOmittedSchemes(t *testing.T) {
 
 	drifts := fingerprint.Diff(raw.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, true))
 	if len(drifts) != 1 || drifts[0].Field != "signature_algorithms" {
-		t.Fatalf("want the signature algorithms as the only drift from the raw golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+		t.Fatalf("want the signature algorithms as the only drift from the raw golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 	}
 	omitted := slices.DeleteFunc(slices.Clone(raw.Fingerprint.SignatureAlgorithms), func(scheme uint16) bool {
-		return !slices.Contains(fingerprint.Chrome159OmittedSignatureSchemes, scheme)
+		return !slices.Contains(fingerprint.ChromeOmittedSignatureSchemes, scheme)
 	})
-	if !slices.Equal(omitted, fingerprint.Chrome159OmittedSignatureSchemes) {
+	if !slices.Equal(omitted, fingerprint.ChromeOmittedSignatureSchemes) {
 		t.Fatalf("the golden no longer offers exactly the omitted schemes: %04x", omitted)
 	}
 }
@@ -154,14 +154,14 @@ func TestConnectDialersPresentChromeGoldenFingerprint(t *testing.T) {
 		expectSingleRecord := !testDialer.Fragment
 		// the websocket path presents the Chrome hello on any toolchain.
 		if drifts := fingerprint.Diff(golden.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, expectSingleRecord)); len(drifts) != 0 {
-			t.Errorf("%s websocket path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+			t.Errorf("%s websocket path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 		}
 		// the api path offers h2, which presents the Chrome hello only where
 		// net/http reads the negotiated protocol off the uTLS connection
 		// (net_tls_hello_go127.go); before go 1.27 it keeps Go's hello there.
 		if connect.TlsHelloConformanceHttpStateForTest {
 			if drifts := fingerprint.Diff(golden.Fingerprint, apiHello, diffOptionsForPath(conformanceHttpNextProtos, expectSingleRecord)); len(drifts) != 0 {
-				t.Errorf("%s api path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+				t.Errorf("%s api path: %s", testDialer.Description, fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 			}
 		}
 	}
@@ -230,7 +230,7 @@ func TestConformanceGateCatchesStaleGolden(t *testing.T) {
 		t.Fatal("connect's hello did not drift from a stale golden missing the pq key share")
 	}
 	if drifts := fingerprint.Diff(golden.Fingerprint, webSocketHello, diffOptionsForPath(conformanceWebSocketNextProtos, true)); len(drifts) != 0 {
-		t.Fatalf("connect's hello drifted from the correct golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome159, drifts))
+		t.Fatalf("connect's hello drifted from the correct golden: %s", fingerprint.FormatDrift(fingerprint.GoldenChrome158, drifts))
 	}
 }
 
@@ -284,7 +284,7 @@ func TestEgressSynTtlConformance(t *testing.T) {
 
 // The Chrome release the status reports is the one the committed golden holds.
 func TestChromeReferenceVersionMatchesTheGolden(t *testing.T) {
-	if got, want := fmt.Sprint(connect.ChromeClientHelloReferenceVersion), fingerprint.GoldenChrome159.ChromeVersion; got != want {
+	if got, want := fmt.Sprint(connect.ChromeClientHelloReferenceVersion), fingerprint.GoldenChrome158.ChromeVersion; got != want {
 		t.Fatalf("ChromeClientHelloReferenceVersion = %s, the golden is chrome-%s", got, want)
 	}
 }

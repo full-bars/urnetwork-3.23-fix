@@ -66,7 +66,7 @@ func TlsClientHelloChrome() bool {
 // hello is switched on. It is the profile's age, not the version of a browser:
 // the profile is uTLS's Chrome 133 with the fields where the capture differs.
 // A test keeps it in step with the committed golden.
-const ChromeClientHelloReferenceVersion = 159
+const ChromeClientHelloReferenceVersion = 158
 
 // TlsClientHelloInfo reports the hello new connections present now, "chrome" or
 // "go", and the Chrome release the Chrome profile follows. An unset gate reads

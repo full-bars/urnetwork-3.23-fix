@@ -50,6 +50,7 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"math/rand/v2"
 	"net"
 	"slices"
@@ -84,6 +85,25 @@ var chromeSignatureAlgorithms = []utls.SignatureScheme{
 	utls.PKCS1WithSHA384,
 	utls.PSSWithSHA512,
 	utls.PKCS1WithSHA512,
+}
+
+// The trust anchors extension (type 0xca34, the IANA temporary registration of
+// the trust anchor identifiers draft) that desktop Chrome sends: a list of 28
+// relative OIDs for the roots and intermediates its root program names. A
+// Windows Chrome 158, a Linux Google Chrome 158 and a macOS Chrome 156 send the
+// same 186 bytes, a two-byte list length and the list. The bytes are a copy of
+// that capture, and the weekly drift check compares a current Chrome's list
+// with it. The provider verifies with its own roots, so a server that shortened
+// its chain because of this list could fail the dial. The platform and the DoH
+// resolvers tested on 2026-12-08 sent the same chain with and without it.
+const chromeTrustAnchorsHex = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+
+func chromeTrustAnchorsPayload() []byte {
+	payload, err := hex.DecodeString(chromeTrustAnchorsHex)
+	if err != nil {
+		panic(err)
+	}
+	return payload
 }
 
 // A GREASE value (RFC 8701): one of 0x0a0a, 0x1a1a, ... 0xfafa.
@@ -148,6 +168,13 @@ func chromeClientHelloSpec(nextProtos []string) (*utls.ClientHelloSpec, error) {
 			}
 		}
 		extensions = append(extensions, extension)
+	}
+	// the trust anchors extension goes at a random place between the opening
+	// and the closing grease, as Chrome's shuffled order puts it. Each spec gets
+	// its own copy of the payload.
+	if 1 < len(extensions) {
+		position := 1 + rand.IntN(len(extensions)-1)
+		extensions = slices.Insert(extensions, position, utls.TLSExtension(&utls.GenericExtension{Id: 0xca34, Data: chromeTrustAnchorsPayload()}))
 	}
 	// last, after the closing grease, as Chrome sends it; omitted while the
 	// session cache holds no ticket for the server (`utls.Config.OmitEmptyPsk`)

@@ -3,7 +3,11 @@ name: Chrome hello drift
 # Captures the first TLS flight of the current Chrome for Testing Stable build
 # and compares it with the committed golden (fingerprint/testdata/fingerprints).
 # The Chrome hello that providers present follows that golden, so a drift means
-# the profile is falling behind the browser it copies.
+# the profile is falling behind the browser it copies. The golden is a desktop
+# Google Chrome. A Chrome for Testing build also sends extension 0x12e0 with the
+# payload 0000 (a request for no handshake padding), which desktop Chrome does
+# not send, so exactly that extension and payload are tolerated. Any other
+# difference, and a changed payload, counts as drift.
 #
 # Three samples are taken. Drift is reported only when every sample drifts, so a
 # one-off capture glitch opens nothing. A failed capture fails the job and opens
@@ -58,6 +62,7 @@ jobs:
             go run -tags fingerprint_capture ./fingerprint/capture \
               -chrome-binary "${{ steps.chrome.outputs.binary }}" \
               -chrome-version "${{ steps.chrome.outputs.major }}" \
+              -tolerate-extension 12e0=0000 \
               -golden-dir "$dir" -fail-on-drift > "$RUNNER_TEMP/sample-$sample.txt" 2>&1
             code=$?
             echo "sample $sample exit $code"
