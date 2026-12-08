@@ -311,7 +311,7 @@ func testShippedIpAddressedDohUrls(t *testing.T) []string {
 	addResolver(DefaultDohSettings().DnsResolverSettings)
 	addResolver(builtInDohServerSettings(nil).DnsResolverSettings)
 	addResolver(internalDohSettings(nil, []string{"api.example.test"}).DnsResolverSettings)
-	for _, countryCode := range []string{"", "cn"} {
+	for _, countryCode := range []string{"", "cn", "ru"} {
 		dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls(countryCode)
 		addResolver(ControlDohSettings(dohUrlsIpv4, dohUrlsIpv6).DnsResolverSettings)
 	}
@@ -506,6 +506,20 @@ func TestDohOperatorTlsNamesAreWellFormed(t *testing.T) {
 		wantOk := err != nil
 		if tlsServerName != wantName || ok != wantOk {
 			t.Errorf("DohTlsServerName(%q) = %q %t, want %q %t", host, tlsServerName, ok, wantName, wantOk)
+		}
+	}
+}
+
+// The ru presets are named under Yandex.DNS's DoH name.
+func TestDohRuBootstrapPresetsAreNamedV4(t *testing.T) {
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls("ru")
+	if len(dohUrlsIpv4) == 0 || len(dohUrlsIpv6) != 0 {
+		t.Fatalf("ru presets v4 %v v6 %v, want v4 only", dohUrlsIpv4, dohUrlsIpv6)
+	}
+	for _, dohUrl := range dohUrlsIpv4 {
+		tlsServerName, ok := DohTlsServerName(testDohUrlAddr(dohUrl).String())
+		if !ok || tlsServerName != "common.dot.dns.yandex.net" {
+			t.Errorf("%s: dial name %q %t, want Yandex.DNS's", dohUrl, tlsServerName, ok)
 		}
 	}
 }

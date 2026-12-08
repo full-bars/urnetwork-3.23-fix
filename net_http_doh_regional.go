@@ -63,13 +63,27 @@ type RegionalControlDohServer struct {
 // the presets of the bootstrap DoH setting. Each was checked to answer RFC
 // 8484 wire format (an application/dns-message GET and POST) with a
 // certificate whose SAN carries the url's ip, which is what the DoH client
-// verifies (2026-10-04). Alidns's v6 endpoints present a certificate without
-// their v6 addresses and DNSPod serves no v6 DoH, so the cn presets are v4.
+// verifies (2026-10-04), and again under its operator's DoH name, which the DoH
+// client sends and verifies the certificate against (dohOperatorTlsNames).
+// Alidns's v6 endpoints present a certificate without their v6 addresses and
+// DNSPod serves no v6 DoH, so the cn presets are v4.
+//
+// ru's are Yandex.DNS's unfiltered service, the operator of ru's first plain
+// resolver, at both of its v4 addresses (answering RFC 8484 GET and POST with
+// the name and without it). Until now ru had plain resolvers only, which a
+// control-name lookup reaches last (BootstrapPlainDnsReserve), so a Russian
+// network that black-holes the default DoH servers left it nothing encrypted
+// to ask first. Its v6 endpoints answer under the name, but the certificate
+// names none of its v6 addresses, so as with Alidns the ru presets are v4. A
+// domestic resolver sees the control names it is asked, and only a user who
+// declares Russia as the connection region asks it.
 var regionalControlDohServers = []*RegionalControlDohServer{
 	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.5.5.5/dns-query"},
 	{CountryCode: "cn", Name: "Alidns", DohUrlIpv4: "https://223.6.6.6/dns-query"},
 	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://1.12.12.12/dns-query"},
 	{CountryCode: "cn", Name: "DNSPod/Tencent", DohUrlIpv4: "https://120.53.53.53/dns-query"},
+	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.8/dns-query"},
+	{CountryCode: "ru", Name: "Yandex.DNS", DohUrlIpv4: "https://77.88.8.1/dns-query"},
 }
 
 // The bootstrap DoH server urls recommended for a country, v4 and v6, or none

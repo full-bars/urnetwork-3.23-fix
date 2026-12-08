@@ -75,6 +75,10 @@ var dohOperatorTlsNames = []*dohOperatorTlsName{
 	{tlsServerName: "dns.alidns.com", addrs: []string{"223.5.5.5", "223.6.6.6"}},
 	// DNSPod, a cn bootstrap preset
 	{tlsServerName: "doh.pub", addrs: []string{"1.12.12.12", "120.53.53.53"}},
+	// Yandex.DNS's unfiltered service, a ru bootstrap preset at its v4
+	// addresses. Its v6 addresses answer under the name too, but its
+	// certificate names none of them.
+	{tlsServerName: "common.dot.dns.yandex.net", addrs: []string{"77.88.8.8", "77.88.8.1", "2a02:6b8::feed:ff", "2a02:6b8:0:1::feed:ff"}},
 }
 
 // By address, unmapped, the name its operator serves DoH under

@@ -205,8 +205,8 @@ func TestControlDohSettingsPutsTheNamedServersFirst(t *testing.T) {
 	}
 }
 
-// The cn presets are the checked v4 servers, read by the same rule a user's
-// url is, and a country without a recommendation has none.
+// The cn and ru presets are the checked v4 servers, read by the same rule a
+// user's url is, and a country without a recommendation has none.
 func TestRegionalControlDohUrls(t *testing.T) {
 	expected := []string{
 		"https://223.5.5.5/dns-query",
@@ -222,6 +222,14 @@ func TestRegionalControlDohUrls(t *testing.T) {
 		if len(dohUrlsIpv6) != 0 {
 			t.Fatalf("%q v6 = %v, expected none", countryCode, dohUrlsIpv6)
 		}
+	}
+	expectedRu := []string{
+		"https://77.88.8.8/dns-query",
+		"https://77.88.8.1/dns-query",
+	}
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls("RU")
+	if !slices.Equal(dohUrlsIpv4, expectedRu) || len(dohUrlsIpv6) != 0 {
+		t.Fatalf("ru = %v %v, expected %v and no v6", dohUrlsIpv4, dohUrlsIpv6, expectedRu)
 	}
 	for _, server := range regionalControlDohServers {
 		for _, dohUrl := range []string{server.DohUrlIpv4, server.DohUrlIpv6} {
@@ -240,9 +248,30 @@ func TestRegionalControlDohUrls(t *testing.T) {
 			}
 		}
 	}
-	for _, countryCode := range []string{"us", "", "ru"} {
+	for _, countryCode := range []string{"us", "", "ir"} {
 		if dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls(countryCode); 0 < len(dohUrlsIpv4)+len(dohUrlsIpv6) {
 			t.Fatalf("%q = %v %v, expected no preset", countryCode, dohUrlsIpv4, dohUrlsIpv6)
+		}
+	}
+}
+
+// A control-name lookup under the ru presets asks Yandex.DNS ahead of every
+// default server, and the presets are seeded as the best performers, so a
+// Russian network that black-holes the defaults still reaches an encrypted
+// server first.
+func TestRuControlDohSettingsLeadWithThePresets(t *testing.T) {
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls("ru")
+	if len(dohUrlsIpv4) == 0 {
+		t.Fatal("ru has no bootstrap DoH preset")
+	}
+	settings := ControlDohSettings(dohUrlsIpv4, dohUrlsIpv6)
+	resolver := settings.DnsResolverSettings
+	if !slices.Equal(resolver.RemoteDohUrlsIpv4[:len(dohUrlsIpv4)], dohUrlsIpv4) {
+		t.Fatalf("remote v4 urls %v, want the ru presets %v first", resolver.RemoteDohUrlsIpv4, dohUrlsIpv4)
+	}
+	for _, dohUrl := range dohUrlsIpv4 {
+		if settings.ServerStatsSeed[dohUrl] != dohSeedMaxScore {
+			t.Errorf("%s is not seeded as a best performer", dohUrl)
 		}
 	}
 }
