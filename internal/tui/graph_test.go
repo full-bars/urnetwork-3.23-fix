@@ -559,3 +559,113 @@ func TestGraphBucketAveragesIgnoreMissing(t *testing.T) {
 		t.Fatalf("empty bucket = %v", got)
 	}
 }
+
+func TestDrawGraphMirroredIdleIsAThinMiddleLine(t *testing.T) {
+	b := New(20, 7)
+	DrawGraph(b, Graph{Samples: make([]float64, 20), Max: 100, Format: RateShort, Mirror: true}, false)
+	lines := strings.Split(b.String(), "\n")
+	for y, l := range lines {
+		has := strings.ContainsAny(l, "⠶")
+		if (y == 3) != has {
+			t.Fatalf("row %d: idle line misplaced:\n%s", y, b.String())
+		}
+	}
+}
+
+func TestDrawGraphMirroredFillsBothWays(t *testing.T) {
+	b := New(20, 7)
+	s := make([]float64, 20)
+	for i := range s {
+		s[i] = 100
+	}
+	DrawGraph(b, Graph{Samples: s, Max: 100, Format: RateShort, Mirror: true}, false)
+	lines := strings.Split(b.String(), "\n")
+	for _, y := range []int{0, 6} {
+		if !strings.Contains(lines[y], "⣿") {
+			t.Fatalf("row %d not filled:\n%s", y, b.String())
+		}
+	}
+}
+
+func TestDrawGraphMirroredEvenHeightKeepsTheIdleLineOnOneRow(t *testing.T) {
+	for _, h := range []int{4, 6, 8} {
+		b := New(20, h)
+		DrawGraph(b, Graph{Samples: make([]float64, 20), Max: 100, Format: RateShort, Mirror: true}, false)
+		lines := strings.Split(b.String(), "\n")
+		for y, l := range lines {
+			has := strings.ContainsAny(l, "⠶")
+			if (y == (h-1)/2) != has {
+				t.Fatalf("h=%d row %d: idle line misplaced:\n%s", h, y, b.String())
+			}
+		}
+		s := make([]float64, 20)
+		for i := range s {
+			s[i] = 100
+		}
+		b = New(20, h)
+		DrawGraph(b, Graph{Samples: s, Max: 100, Format: RateShort, Mirror: true}, false)
+		lines = strings.Split(b.String(), "\n")
+		for _, y := range []int{0, h - 1} {
+			if !strings.Contains(lines[y], "⣿") {
+				t.Fatalf("h=%d row %d not filled at full scale:\n%s", h, y, b.String())
+			}
+		}
+	}
+}
+
+// mirroredDotRange returns the first and last filled dot row (from the top) of
+// the left dot column of cell column x, or -1 and -1 when nothing is drawn.
+func mirroredDotRange(b *Buffer, x int) (first, last int) {
+	first, last = -1, -1
+	for row := 0; row < b.Height(); row++ {
+		mask := b.Cell(x, row).Rune - 0x2800
+		if mask < 0 || mask > 0xFF {
+			continue
+		}
+		for k := 0; k < 4; k++ {
+			if mask&brailleLeft[3-k] != 0 {
+				d := row*4 + k
+				if first < 0 {
+					first = d
+				}
+				last = d
+			}
+		}
+	}
+	return first, last
+}
+
+func TestDrawGraphMirroredIdleLineStaysInTheMiddleRowAtEveryHeight(t *testing.T) {
+	for h := 3; h <= 9; h++ {
+		b := New(1, h)
+		drawGraphMirrored(b, []float64{0, 0}, 100, Style{})
+		first, last := mirroredDotRange(b, 0)
+		mid := (h - 1) / 2
+		if first < 4*mid || last >= 4*(mid+1) {
+			t.Fatalf("h=%d: idle dots %d..%d leave middle row %d:\n%s", h, first, last, mid, b.String())
+		}
+	}
+}
+
+func TestDrawGraphMirroredPartialValuesFillTheirShareOfEachSide(t *testing.T) {
+	for _, h := range []int{5, 6, 7, 8} {
+		mid := (h - 1) / 2
+		baseTop, baseBot := 4*mid+1, 4*mid+3
+		up, down := baseTop, 4*h-baseBot
+		prevUp, prevDown := 0, 0
+		for _, f := range []float64{0.25, 0.5, 0.75, 1} {
+			b := New(1, h)
+			drawGraphMirrored(b, []float64{f * 100, f * 100}, 100, Style{})
+			first, last := mirroredDotRange(b, 0)
+			gotUp, gotDown := baseTop-first, last+1-baseBot
+			wantUp, wantDown := int(f*float64(up)+0.5), int(f*float64(down)+0.5)
+			if gotUp != wantUp || gotDown != wantDown {
+				t.Fatalf("h=%d f=%v: above %d below %d, want %d and %d:\n%s", h, f, gotUp, gotDown, wantUp, wantDown, b.String())
+			}
+			if gotUp <= prevUp || gotDown <= prevDown {
+				t.Fatalf("h=%d f=%v: a larger value did not grow both sides", h, f)
+			}
+			prevUp, prevDown = gotUp, gotDown
+		}
+	}
+}

@@ -4,19 +4,19 @@
 │40 Mi│ h                toggle Proxies heatmap between health and IPv6                      │     │
 │     │ p                show or hide the page tabs                                          │     │
 │     │ s                page 6: switch between one combined chart and one chart per family  │     │
-│20 Mi│ +  -             change refresh interval, down to 100ms                              │     │
+│   0 │ +  -             change refresh interval, down to 100ms                              │     │
 │     │ w  W             graph time scale: 10s, 1m, 5m, 15m                                  │     │
 │     │ r                show or hide the mirrored Remote transfer chart                     │     │
-│   0 │ u                switch units between GiB (binary) and GB (decimal)                  │     │
+│40 Mi│ u                switch units between GiB (binary) and GB (decimal)                  │     │
 ╰─────│ m                menu: color theme, graph style and heatmap style                    │     │
 ╭ Tota│ S                start a UDP and IPv6 capability scan on the selected provider       │     │
 │60 Mi│ K                mouse mode, or keyboard mode to select text                         │     │
 │     │ c                copy the screen to the clipboard                                    │cl   │
 │     │ t                cycle graph history: 10m, 1h, 24h                                   │ 0.21│
-│30 Mi│ o                show all providers      g  list where goroutines are parked         │     │
+│   0 │ o                show all providers      g  list where goroutines are parked         │     │
 │     │ a / i / v        alerts / resource gauges / carriers                                 │     │
 │     │ L                enable lingering for the provider's user                            │─────╯
-│   0 │ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)    │─────╮
+│60 Mi│ billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)    │─────╮
 ╰─────│ A                about: logo, version and build    ?  show or hide this help         │0 GiB│
 ╭ Prox│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.             │65536│
 │up   │ Connecting/dropped blue, parked dim. Green brightness is throughput.                 │     │
