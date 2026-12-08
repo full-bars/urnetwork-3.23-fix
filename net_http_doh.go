@@ -333,11 +333,13 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		if err != nil {
 			host = address
 		}
-		handshakeCtx := ctx
-		if 0 < settings.TlsTimeout {
-			var handshakeCancel context.CancelFunc
-			handshakeCtx, handshakeCancel = context.WithTimeout(ctx, settings.TlsTimeout)
-			defer handshakeCancel()
+		// the handshake timers start after the tcp dial, so a slow dial does not
+		// spend the time a handshake needs
+		handshakeBound := func() (context.Context, context.CancelFunc) {
+			if 0 < settings.TlsTimeout {
+				return context.WithTimeout(ctx, settings.TlsTimeout)
+			}
+			return context.WithCancel(ctx)
 		}
 		// one handshake over conn under serverName, and whether the server's
 		// first record was a ServerHello
@@ -366,6 +368,8 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 			if err != nil {
 				return nil, err
 			}
+			handshakeCtx, handshakeCancel := handshakeBound()
+			defer handshakeCancel()
 			tlsConn, _, err := handshake(handshakeCtx, conn, serverName)
 			if err != nil {
 				return nil, err
@@ -373,17 +377,21 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 			return tlsConn, nil
 		}
 
+		conn, err := dialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		handshakeCtx, handshakeCancel := handshakeBound()
+		defer handshakeCancel()
 		namedCtx := handshakeCtx
 		if 0 < settings.NamedTlsTimeout && (settings.TlsTimeout <= 0 || settings.NamedTlsTimeout < settings.TlsTimeout) {
 			var namedCancel context.CancelFunc
 			namedCtx, namedCancel = context.WithTimeout(handshakeCtx, settings.NamedTlsTimeout)
 			defer namedCancel()
 		}
-		conn, err := dialContext(ctx, network, address)
-		if err != nil {
-			return nil, err
-		}
+		namedStart := time.Now()
 		tlsConn, serverHello, namedErr := handshake(namedCtx, conn, tlsServerName)
+		namedSpent := time.Since(namedStart)
 		if namedErr == nil {
 			tlsNameCounts.named.Add(1)
 			return tlsConn, nil
@@ -396,14 +404,20 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		}
 		tlsNameCounts.namelessRetries.Add(1)
 		retryErr := func() error {
-			// the retry's tcp dial is inside the handshake timer too
-			retryConn, err := dialContext(handshakeCtx, network, address)
+			retryConn, err := dialContext(ctx, network, address)
 			if err != nil {
 				return err
 			}
-			// an address as the server name sends none, and verifies the
+			// both handshakes share TlsTimeout, and neither counts its dial.
+			// An address as the server name sends none, and verifies the
 			// certificate against the address
-			tlsConn, _, err = handshake(handshakeCtx, retryConn, host)
+			retryCtx, retryCancel := handshakeBound()
+			if 0 < settings.TlsTimeout {
+				retryCancel()
+				retryCtx, retryCancel = context.WithTimeout(ctx, max(settings.TlsTimeout-namedSpent, time.Millisecond))
+			}
+			defer retryCancel()
+			tlsConn, _, err = handshake(retryCtx, retryConn, host)
 			return err
 		}()
 		if retryErr != nil {

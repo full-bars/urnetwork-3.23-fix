@@ -204,3 +204,73 @@ func TestDohDialRetriesOnceWithoutANameInsideTheHandshakeBound(t *testing.T) {
 		}
 	})
 }
+
+// The handshake timers start after the tcp dial. A dial that takes longer than
+// NamedTlsTimeout must not spend the time the named handshake needs.
+func TestDohDialHandshakeTimersStartAfterTheDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const dialTime = 5 * time.Second
+		dohUrl := testShippedIpAddressedDohUrls(t)[0]
+		settings := DefaultDohSettings()
+		settings.Log = NewNoopLogger()
+		settings.RequestTimeout = time.Hour
+		settings.TlsTimeout = 8 * time.Second
+		settings.NamedTlsTimeout = 4 * time.Second
+		settings.DnsResolverSettings = &DnsResolverSettings{EnableRemoteDoh: true}
+		server := []DohServer{{Url: dohUrl, Format: DohFormatWire}}
+		if testDohUrlAddr(dohUrl).Is6() {
+			settings.DnsResolverSettings.RemoteDohServersIpv6 = server
+		} else {
+			settings.DnsResolverSettings.RemoteDohServersIpv4 = server
+		}
+		var stateLock sync.Mutex
+		var hellos []time.Duration
+		release := make(chan struct{})
+		startTime := time.Now()
+		serverConfig := &tls.Config{
+			GetConfigForClient: func(clientHello *tls.ClientHelloInfo) (*tls.Config, error) {
+				stateLock.Lock()
+				hellos = append(hellos, time.Since(startTime))
+				stateLock.Unlock()
+				<-release
+				return nil, errors.New("released")
+			},
+		}
+		peers := make(chan net.Conn, 8)
+		settings.DialContextSettings = &DialContextSettings{
+			DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
+				select {
+				case <-time.After(dialTime):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				client, peer := net.Pipe()
+				peers <- peer
+				go tls.Server(peer, serverConfig).Handshake()
+				return client, nil
+			},
+		}
+		cache := NewDohCache(settings)
+		defer cache.Close()
+		defer func() {
+			close(release)
+			close(peers)
+			for peer := range peers {
+				peer.Close()
+			}
+			synctest.Wait()
+		}()
+		recordType := "A"
+		if testDohUrlAddr(dohUrl).Is6() {
+			recordType = "AAAA"
+		}
+		cache.Query(context.Background(), recordType, "slowdial.example")
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		// the named hello goes out when the dial ends. The nameless retry waits
+		// for the rest of the named timeout, then dials for 5s again.
+		if len(hellos) != 2 || hellos[0] != dialTime || hellos[1] != dialTime+settings.NamedTlsTimeout+dialTime {
+			t.Errorf("hellos at %v, want the named one at %v and the nameless one at %v", hellos, dialTime, dialTime+settings.NamedTlsTimeout+dialTime)
+		}
+	})
+}
