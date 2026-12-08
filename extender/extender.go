@@ -1426,6 +1426,9 @@ func (self *ExtenderServer) serveQuicCarrier(
 		// accept the version 2 Initial a client past the filters sends first,
 		// and version 1 from an older client (A13)
 		Versions: self.settings.QuicVersionPolicy.Versions(),
+		// the size every QUIC path carries: quic-go's own 1280 doesn't fit a
+		// path with IPv6's least MTU, and the certificate flight is this size
+		InitialPacketSize: connect.H3InitialPacketByteCount,
 	}
 	// a subnet past its refusals is refused on its Initial packet, before the
 	// handshake (A12)
