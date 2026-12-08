@@ -308,10 +308,21 @@ func TestHttpRateLimitConsecutiveRefusalsBackOff(t *testing.T) {
 // a request without a credential are not held.
 func TestHttpRateLimitConcurrentCallersShareTheLimit(t *testing.T) {
 	clock := newRateLimitTestClock()
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	// released on any exit, so a failed run cannot leave the gated handler
+	// blocking the server's cleanup until the test binary times out
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseProbe) }) }
+	defer release()
 	server := newRateLimitTestServer(t, func(count int, w http.ResponseWriter) {
 		if count == 1 {
 			rateLimitTestRefuse(w, 3)
 			return
+		}
+		if count == 5 {
+			close(probeStarted)
+			<-releaseProbe
 		}
 		fmt.Fprint(w, "ok")
 	})
@@ -353,17 +364,19 @@ func TestHttpRateLimitConcurrentCallersShareTheLimit(t *testing.T) {
 		server.nextRequest(t)
 	}
 
-	// each end of a wait sends one request, and the rest wait 3 s more
-	for sentCount := 1; sentCount <= callerCount; sentCount += 1 {
-		clock.Advance(3 * time.Second)
-		if request := server.nextRequest(t); request != "POST /network/register-client-v1" {
-			t.Fatalf("unexpected request %s", request)
+	// The first probe is alone until its response; its success releases the
+	// remaining waiters without another clock advance.
+	clock.Advance(3 * time.Second)
+	server.nextRequest(t)
+	<-probeStarted
+	for i := 0; i < callerCount-1; i++ {
+		if wait := clock.nextWait(t, server); wait != 3*time.Second {
+			t.Fatalf("a waiting caller waits %s, want 3s", wait)
 		}
-		for i := 0; i < callerCount-sentCount; i += 1 {
-			if wait := clock.nextWait(t, server); wait != 3*time.Second {
-				t.Fatalf("a waiting caller waits %s for the next turn, want 3s", wait)
-			}
-		}
+	}
+	release()
+	for i := 1; i < callerCount; i++ {
+		server.nextRequest(t)
 	}
 	for _, result := range results {
 		if r := rateLimitTestAwait(t, result); r.err != nil {

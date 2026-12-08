@@ -33,8 +33,8 @@ package connect
 // waiting requests go one at a time, each the server's last Retry-After (at
 // least MinBackoff) after the one before, rather than all at once into the
 // next refusal. An answer other than a refusal, to a request sent after the
-// last refusal, ends the run of refusals, and once no request waits the limit
-// is gone and requests go as they would without it. A request that would wait
+// last refusal, ends the run of refusals, removes the limit and wakes its
+// waiters. Each waiter checks for a new limit before it proceeds. A request that would wait
 // longer than MaxWait, or past its context's deadline, is refused at once with
 // an HttpRateLimitedError and is not sent.
 //
@@ -163,8 +163,8 @@ func (self *HttpRateLimitedError) Unwrap() error {
 // no copy of a credential.
 type httpRateLimitKey [sha256.Size]byte
 
-// One limit. Guarded by its registry's stateLock. A request with a waitCount
-// share keeps its limit: neither an answer nor an expiry drops it.
+// One limit. Guarded by its registry's stateLock. A counted waiter owns a
+// reference even after recovery removes the limit from the registry.
 type httpRateLimit struct {
 	// Refusals in a row, each of a request sent under the generation the last
 	// counted refusal took from its registry, or the refusal that started the
@@ -172,12 +172,16 @@ type httpRateLimit struct {
 	// again nor ends the run.
 	refusalCount int
 	generation   uint64
+	// Changes on every observed 429, including a late response to an older request.
+	refusalEpoch uint64
 	// no request is sent before this
 	notBefore time.Time
 	// while requests wait, each goes this long after the one before
 	spacing time.Duration
 	// the requests waiting for their turn
 	waitCount int
+	// Closed when recovery releases this particular limit.
+	released chan struct{}
 	// The last write. A clock that reads earlier is another clock (a test's,
 	// or a synctest bubble's, which starts in 2000) and finds the limit gone.
 	updateTime time.Time
@@ -212,8 +216,9 @@ type httpRateLimitTicket struct {
 	host   string
 	path   string
 	// whether a limit admitted the request, and the limit's generation then
-	limited    bool
-	generation uint64
+	limited      bool
+	generation   uint64
+	refusalEpoch uint64
 }
 
 func (self *httpRateLimitTicket) key() httpRateLimitKey {
@@ -251,26 +256,43 @@ func (self *httpRateLimits) admit(
 	key := ticket.key()
 	startTime := settings.now()
 	// whether this request is counted in its limit's waitCount
-	waiting := false
+	var waiting *httpRateLimit
+	var lastWaited *httpRateLimit
+	waited := false
 	for {
-		wait, err := func() (time.Duration, error) {
+		var released <-chan struct{}
+		turn, err := func() (time.Time, error) {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 
 			limit := self.keyLimits[key]
-			if waiting {
-				// a counted wait keeps its limit
-				waiting = false
-				if limit != nil {
-					limit.waitCount -= 1
-				}
+			if waiting != nil {
+				waiting.waitCount -= 1
+				waiting = nil
 			}
-			if limit == nil {
-				return 0, nil
+			if err := ctx.Err(); err != nil {
+				return time.Time{}, err
 			}
 			now := settings.now()
+			if waited && now.After(startTime.Add(settings.MaxWait)) {
+				// The wait budget applies even if the old limit recovered. If a
+				// new limit exists, report that refusal rather than the old one.
+				// A released limit holds no turn any more, so it asks for no delay:
+				// a new request can proceed now. Its refusal is context only.
+				refusalLimit := limit
+				retryAfter := time.Duration(0)
+				if refusalLimit == nil {
+					refusalLimit = lastWaited
+				} else {
+					retryAfter = max(refusalLimit.notBefore.Sub(now), 0)
+				}
+				return time.Time{}, &HttpRateLimitedError{RetryAfter: retryAfter, Refusal: refusalLimit.refusal}
+			}
+			if limit == nil {
+				return time.Time{}, nil
+			}
 			if self.expireWithLock(key, limit, now, settings) {
-				return 0, nil
+				return time.Time{}, nil
 			}
 			if !now.Before(limit.notBefore) {
 				// the next waiting request goes one spacing later
@@ -278,36 +300,46 @@ func (self *httpRateLimits) admit(
 				limit.updateTime = now
 				ticket.limited = true
 				ticket.generation = limit.generation
-				return 0, nil
+				ticket.refusalEpoch = limit.refusalEpoch
+				return time.Time{}, nil
 			}
 			endTime := startTime.Add(settings.MaxWait)
 			if deadline, ok := ctx.Deadline(); ok && deadline.Before(endTime) {
 				endTime = deadline
 			}
 			if endTime.Before(limit.notBefore) {
-				return 0, &HttpRateLimitedError{
+				return time.Time{}, &HttpRateLimitedError{
 					RetryAfter: limit.notBefore.Sub(now),
 					Refusal:    limit.refusal,
 				}
 			}
 			limit.waitCount += 1
-			waiting = true
-			return limit.notBefore.Sub(now), nil
+			waiting = limit
+			lastWaited = limit
+			waited = true
+			released = limit.released
+			return limit.notBefore, nil
 		}()
-		if err != nil || !waiting {
+		if err != nil || waiting == nil {
 			return ticket, err
+		}
+		// The scheduler may have delayed us after reading notBefore. Count
+		// that time against the turn before creating a relative timer.
+		wait := turn.Sub(settings.now())
+		if wait <= 0 {
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			func() {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
-				if limit := self.keyLimits[key]; limit != nil {
-					limit.waitCount -= 1
-				}
+				waiting.waitCount -= 1
+				waiting = nil
 			}()
 			return ticket, ctx.Err()
 		case <-settings.after(wait):
+		case <-released:
 		}
 	}
 }
@@ -315,8 +347,8 @@ func (self *httpRateLimits) admit(
 // Records the answer to an admitted request. statusErr is the answer when it
 // is not a 200, nil for a 200. A refusal (a 429) starts or extends the limit,
 // with the wait statusErr.RetryAfter asks for. Any other answer, to a request
-// sent after the last refusal counted, ends the run of refusals, and the limit
-// itself once no request waits. A request without an answer records nothing.
+// sent after the last refusal counted, ends the run of refusals and wakes
+// its waiting requests. A request without an answer records nothing.
 func (self *httpRateLimits) record(
 	ticket httpRateLimitTicket,
 	settings *HttpRateLimitSettings,
@@ -344,12 +376,10 @@ func (self *httpRateLimits) record(
 		if limit == nil {
 			return
 		}
-		if ticket.limited && ticket.generation == limit.generation {
-			limit.refusalCount = 0
-		}
-		if limit.refusalCount == 0 && limit.waitCount == 0 {
+		if ticket.limited && ticket.generation == limit.generation && ticket.refusalEpoch == limit.refusalEpoch {
 			delete(self.keyLimits, key)
 			self.limitCount.Store(int64(len(self.keyLimits)))
+			close(limit.released)
 		}
 		return
 	}
@@ -360,10 +390,11 @@ func (self *httpRateLimits) record(
 		for otherKey, otherLimit := range self.keyLimits {
 			self.expireWithLock(otherKey, otherLimit, now, settings)
 		}
-		limit = &httpRateLimit{}
+		limit = &httpRateLimit{released: make(chan struct{})}
 		self.keyLimits[key] = limit
 		self.limitCount.Store(int64(len(self.keyLimits)))
 	}
+	limit.refusalEpoch++
 	if limit.generation == 0 || ticket.limited && ticket.generation == limit.generation {
 		self.generation += 1
 		limit.generation = self.generation
@@ -380,7 +411,7 @@ func (self *httpRateLimits) record(
 	if notBefore := now.Add(wait); limit.notBefore.Before(notBefore) {
 		limit.notBefore = notBefore
 	}
-	limit.spacing = min(max(statusErr.RetryAfter, settings.MinBackoff), settings.MaxBackoff)
+	limit.spacing = max(statusErr.RetryAfter, settings.MinBackoff)
 	limit.updateTime = now
 	limit.refusal = statusErr
 }
