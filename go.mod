@@ -149,3 +149,7 @@ replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./third_party/go-sub
 replace gopkg.in/natefinch/npipe.v2 => ./third_party/npipe
 
 replace github.com/libp2p/go-yamux/v5 => ./third_party/go-yamux
+
+// pion/sctp v1.12.2 plus a small cwnd-limited slow-start patch. See
+// sctp/URNETWORK.md for what differs from the upstream release.
+replace github.com/pion/sctp => ./sctp
