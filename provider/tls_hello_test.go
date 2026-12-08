@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	connect "github.com/urnetwork/connect"
@@ -24,14 +25,14 @@ func TestTlsHelloKeyIsLive(t *testing.T) {
 // on-ish spellings the on|off env vars tolerate (URNETWORK_TLS_HELLO=1 is a
 // startup convenience, not a value the socket persists).
 func TestTlsHelloValidation(t *testing.T) {
-	for _, good := range []string{"on", "off", "ON", "Off", "oFf"} {
+	for _, good := range []string{"on", "off", "ON", "Off", "oFf", "chrome", "go", "Chrome", "GO", " go "} {
 		if err := validateControlValue("tls_hello", good); err != nil {
 			t.Errorf("validateControlValue(tls_hello, %q) = %v, want accepted", good, err)
 		}
 	}
-	for _, bad := range []string{"", "maybe", "1", "true", "yes", "0", "on ", " on", "chrome", "go"} {
+	for _, bad := range []string{"", "maybe", "1", "true", "yes", "0", "firefox", "go chrome"} {
 		if err := validateControlValue("tls_hello", bad); err == nil {
-			t.Errorf("validateControlValue(tls_hello, %q) accepted a value that is not on or off", bad)
+			t.Errorf("validateControlValue(tls_hello, %q) accepted a value that is not go, chrome, on or off", bad)
 		}
 	}
 }
@@ -168,5 +169,85 @@ func TestTlsHelloControlSocketSetAndClear(t *testing.T) {
 	}
 	if _, ok := state.get("tls_hello"); ok {
 		t.Fatal("clear left the key in the persisted state")
+	}
+}
+
+// chrome and go are the plain names of the two hellos. on and off are the
+// older spellings of the same setting: on is the Chrome hello and off is Go's.
+// The state always holds on or off, so an older reader of the state file and a
+// downgrade see the vocabulary they know.
+func TestTlsHelloNamesMapToOnAndOff(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"chrome", "on"}, {"Chrome", "on"}, {" CHROME ", "on"}, {"on", "on"}, {"ON", "on"},
+		{"go", "off"}, {"Go", "off"}, {" go ", "off"}, {"off", "off"}, {"OFF", "off"},
+	} {
+		got, ok := canonicalTlsHelloValue(tc.value)
+		if !ok || got != tc.want {
+			t.Errorf("canonicalTlsHelloValue(%q) = %q, %v, want %q", tc.value, got, ok, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "maybe", "1", "firefox"} {
+		if got, ok := canonicalTlsHelloValue(bad); ok {
+			t.Errorf("canonicalTlsHelloValue(%q) = %q, want it rejected", bad, got)
+		}
+	}
+}
+
+func TestTlsHelloControlSocketSetsByName(t *testing.T) {
+	withTempHome(t)
+	oldState := globalControlState
+	t.Cleanup(func() {
+		globalControlState = oldState
+		connect.SetTlsClientHelloChrome(false)
+	})
+	state := newControlState()
+	globalControlState = state
+	t.Setenv("URNETWORK_TLS_HELLO", "go")
+
+	resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "tls_hello", Value: "chrome"})
+	if !resp.OK || resp.NeedsRestart {
+		t.Fatalf("set chrome: ok=%v needs_restart=%v error=%q", resp.OK, resp.NeedsRestart, resp.Error)
+	}
+	if !connect.TlsClientHelloChrome() {
+		t.Fatal("set chrome did not turn the Chrome hello on")
+	}
+	if v, ok := state.get("tls_hello"); !ok || v != "on" {
+		t.Fatalf("set chrome persisted %q, %v, want on", v, ok)
+	}
+
+	resp = handleControlRequest(state, controlRequest{Cmd: "set", Key: "tls_hello", Value: "Go"})
+	if !resp.OK || resp.NeedsRestart {
+		t.Fatalf("set Go: ok=%v needs_restart=%v error=%q", resp.OK, resp.NeedsRestart, resp.Error)
+	}
+	if connect.TlsClientHelloChrome() {
+		t.Fatal("set Go left the Chrome hello on")
+	}
+	if v, ok := state.get("tls_hello"); !ok || v != "off" {
+		t.Fatalf("set Go persisted %q, %v, want off", v, ok)
+	}
+
+	resp = handleControlRequest(state, controlRequest{Cmd: "set", Key: "tls_hello", Value: "firefox"})
+	if resp.OK {
+		t.Fatal("set firefox was accepted")
+	}
+	if !strings.Contains(resp.Error, "go or chrome") {
+		t.Fatalf("the error does not name the choices: %q", resp.Error)
+	}
+}
+
+func TestTlsHelloStartupEnvironmentTakesTheNames(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"", false}, {"go", false}, {"off", false}, {"chrome", true}, {"Chrome", true}, {"on", true}, {"1", true}, {"true", true}, {"yes", true},
+	} {
+		t.Setenv("URNETWORK_TLS_HELLO", tc.value)
+		if got := tlsHelloChromeEnv(); got != tc.want {
+			t.Errorf("URNETWORK_TLS_HELLO=%q: chrome=%v, want %v", tc.value, got, tc.want)
+		}
 	}
 }

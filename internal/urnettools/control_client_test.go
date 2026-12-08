@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -519,4 +520,44 @@ func TestValidateH3Values(t *testing.T) {
 			t.Fatalf("h3=%q must be rejected", bad)
 		}
 	}
+}
+
+// chrome and go are the plain names of the two hellos, and on and off are the
+// older spellings (on is chrome, off is go). The tool sends on or off whichever
+// name was typed, so a provider from before the names still accepts it.
+func TestTlsHelloNamesValidateAndMapToOnAndOff(t *testing.T) {
+	for _, good := range []string{"go", "chrome", "on", "off", "Chrome", "GO"} {
+		if err := validateControlValue("tls_hello", good); err != nil {
+			t.Errorf("validateControlValue(tls_hello, %q) = %v, want accepted", good, err)
+		}
+	}
+	for _, bad := range []string{"", "firefox", "1", "true"} {
+		if err := validateControlValue("tls_hello", bad); err == nil {
+			t.Errorf("validateControlValue(tls_hello, %q) accepted a value that is not go, chrome, on or off", bad)
+		}
+	}
+	for value, want := range map[string]string{"chrome": "on", "Chrome": "on", "on": "on", "go": "off", "GO": "off", "off": "off"} {
+		got, ok := canonicalTlsHelloValue(value)
+		if !ok || got != want {
+			t.Errorf("canonicalTlsHelloValue(%q) = %q, %v, want %q", value, got, ok, want)
+		}
+	}
+	if err := validateControlValue("tls_hello", "firefox"); err == nil || !strings.Contains(err.Error(), "go or chrome") {
+		t.Errorf("the error does not name the choices: %v", err)
+	}
+}
+
+func TestTlsHelloHelpNamesBothHellos(t *testing.T) {
+	for _, line := range strings.Split(strings.Join(setKeyHelps, "\n"), "\n") {
+		if !strings.Contains(line, "tls-hello") {
+			continue
+		}
+		for _, want := range []string{"go|chrome", "Go's own hello", "Chrome browser hello", "on is chrome", "off is go"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("the tls-hello help line does not say %q: %s", want, line)
+			}
+		}
+		return
+	}
+	t.Fatal("no tls-hello help line")
 }
