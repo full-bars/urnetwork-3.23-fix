@@ -511,13 +511,15 @@ func formatSets(p Provider, want string) error {
 		if !ok {
 			return fmt.Errorf("unknown key %q (see 'urnet-tools set help')", want)
 		}
-		val, _, found, err := queryControlOverride(p, canonicalKey)
+		val, source, found, err := queryControlOverride(p, canonicalKey)
 		if err != nil {
 			return err
 		}
 		if found {
 			if canonicalKey == "fast_auth" {
 				fmt.Printf("fast-auth: on for %s\n", providerLabel(p))
+			} else if label := overrideSourceLabel(source); label != "" {
+				fmt.Printf("%s: %s (%s)\n", want, val, label)
 			} else {
 				fmt.Printf("%s: %s\n", want, val)
 			}
@@ -573,13 +575,16 @@ func formatSets(p Provider, want string) error {
 	}
 
 	for _, item := range orderedKeys {
-		val, _, isFound, err := queryControlOverride(p, item.canonicalKey)
+		val, source, isFound, err := queryControlOverride(p, item.canonicalKey)
 		if err != nil || !isFound {
 			continue
 		}
 		found++
+		label := overrideSourceLabel(source)
 		if item.canonicalKey == "fast_auth" {
 			fmt.Printf("  %-32s %s\n", item.cliName, "on")
+		} else if label != "" {
+			fmt.Printf("  %-32s %s (%s)\n", item.cliName, val, label)
 		} else {
 			fmt.Printf("  %-32s %s\n", item.cliName, val)
 		}
