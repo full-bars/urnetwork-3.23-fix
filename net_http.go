@@ -334,8 +334,10 @@ func newNormalDialTlsContext(
 		// one retry over the other address family when the handshake
 		// hits its own timeout after the connect succeeded
 		// (control_family_dial.go)
-		return dialControlTlsWithFamilyFallback(
-			ctx, &settings.ConnectSettings, network, addr, settings.DialContext, handshake)
+		return dialRetryingWithoutTrustAnchors(ctx, func(ctx context.Context) (net.Conn, error) {
+			return dialControlTlsWithFamilyFallback(
+				ctx, &settings.ConnectSettings, network, addr, settings.DialContext, handshake)
+		})
 	}
 }
 

@@ -167,8 +167,10 @@ func newResilientDialTlsContext(
 		// classification and no strike, until serialEval's whole budget was
 		// gone -- the exact stall this feature exists to remove, and with
 		// nothing recorded to show for it.
-		return dialControlTlsWithFamilyFallback(
-			ctx, connectSettings, "tcp", addr, connectSettings.DialContext, handshake)
+		return dialRetryingWithoutTrustAnchors(ctx, func(ctx context.Context) (net.Conn, error) {
+			return dialControlTlsWithFamilyFallback(
+				ctx, connectSettings, "tcp", addr, connectSettings.DialContext, handshake)
+		})
 	}
 }
 
