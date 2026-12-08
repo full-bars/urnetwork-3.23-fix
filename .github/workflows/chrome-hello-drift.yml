@@ -54,17 +54,24 @@ jobs:
         id: capture
         run: |
           set -uo pipefail
+          # go run turns every nonzero exit of the program into exit 1, so build
+          # the tool and run the binary to see exit 3 (drift) as 3
+          go build -tags fingerprint_capture -o "$RUNNER_TEMP/capture" ./fingerprint/capture || { echo "the capture tool did not build"; exit 1; }
           drifted=0
           : > "$RUNNER_TEMP/report.txt"
           for sample in 1 2 3; do
             dir="$RUNNER_TEMP/golden-$sample"
             mkdir -p "$dir"
-            go run -tags fingerprint_capture ./fingerprint/capture \
+            # an if keeps the shell's errexit from stopping the step on a drift exit
+            if "$RUNNER_TEMP/capture" \
               -chrome-binary "${{ steps.chrome.outputs.binary }}" \
               -chrome-version "${{ steps.chrome.outputs.major }}" \
               -tolerate-extension 12e0=0000 \
-              -golden-dir "$dir" -fail-on-drift > "$RUNNER_TEMP/sample-$sample.txt" 2>&1
-            code=$?
+              -golden-dir "$dir" -fail-on-drift > "$RUNNER_TEMP/sample-$sample.txt" 2>&1; then
+              code=0
+            else
+              code=$?
+            fi
             echo "sample $sample exit $code"
             case "$code" in
               0) ;;
