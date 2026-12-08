@@ -43,6 +43,10 @@ type pendingOp struct {
 // we read but before we delete can never be dropped: urnet-tools blocks on
 // the flock until after we've renamed the file away, then writes a fresh
 // queue that the next startup consumes.
+// pendingOverridesAfterReadHook is nil in production. Tests set it to queue an
+// op between the merge's read and its delete, the window the lock closes.
+var pendingOverridesAfterReadHook func()
+
 func mergePendingOverrides(state *controlState) {
 	path, err := pendingOverridesPath()
 	if err != nil {
@@ -77,6 +81,9 @@ func mergePendingOverrides(state *controlState) {
 	if err := json.Unmarshal(data, &ops); err != nil {
 		tlog("[control] pending_overrides.json is malformed, leaving it in place for inspection: %s\n", err)
 		return
+	}
+	if pendingOverridesAfterReadHook != nil {
+		pendingOverridesAfterReadHook()
 	}
 
 	// Taking txMu across the whole apply+persist+delete makes this one logical
