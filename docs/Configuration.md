@@ -159,7 +159,8 @@ cat ~/.urnetwork/events.log
 | :--- | :--- |
 | `~/.urnetwork/provider.sock` | Unix domain socket, owner-only `0600`. The live control plane `urnet-tools` talks to. |
 | `~/.urnetwork/provider_state.json` | Persisted runtime state. The provider is its single writer (atomic temp file + rename). |
-| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded, merged atomically on the next start, then removed. |
+| `~/.urnetwork/pending_overrides.json` | Queue for changes made while the provider is stopped. Flock-guarded (the provider takes the same lock when it consumes the queue, so a change written during the merge cannot be lost), merged atomically on the next start, then removed. |
+| `~/.urnetwork/pending_overrides.rejected.json` | Queued changes the provider refused when it read the queue: a plain JSON list of `op`, `key`, `value`, `reason` and `at`, newest 50 kept. It is never deleted automatically. Fix the value, run the command again, then remove the file. `urnet-tools status` shows a warning row while it holds entries. |
 
 ```bash
 urnet-tools set                     # list current overrides
@@ -190,7 +191,7 @@ urnet-tools set proxy-url-refresh off # clear it
 > The smart dialer is off by default in this release. The plan is to turn it on by default in a later release once it has had more testing, so enabling it on a few nodes now is what gets it there.
 
 > [!NOTE]
-> The Chrome TLS ClientHello is the default: a box that never sets `tls_hello` presents it. A box goes back to Go's hello without a restart: `urnet-tools set tls-hello go` persists a value that beats `URNETWORK_TLS_HELLO=chrome`, and a socket `clear` drops the key so the box follows its unit's variable again (the CLI's `go` and `off` are real values for this key, as `off` is for `h3`, `baseline` and `oom_cap`).
+> The Chrome TLS ClientHello is the default: a box that never sets `tls_hello` presents it. A box goes back to Go's hello without a restart: `urnet-tools set tls-hello go` persists a value that beats `URNETWORK_TLS_HELLO=chrome`. Because `go` and `off` are real values for this key, as `off` is for `h3`, `baseline` and `oom_cap`, `off` cannot mean "not set". Use `urnet-tools unset tls-hello` for that: it drops the key so the box follows its unit's variable and the code default again, live when the provider runs and queued when it does not.
 
 Read every capacity decision with `urnet-tools autopilot log [limit]`. The log lines these settings produce are described in the [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md) and the [smart dialer section](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md#-smart-dialer-and-give-up-lines).
 

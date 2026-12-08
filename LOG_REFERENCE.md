@@ -168,6 +168,22 @@ operator most needs the log to explain why their setting did not take:
 | `rejected` | Validation refused the value. Nothing changed. |
 | `failed to persist, rolled back` | The write failed and the in-memory value was reverted, so the log and the daemon agree. |
 | `persisted but live apply failed` | Stored, but the running process could not adopt it. It takes effect on the next restart. |
+
+Queued changes, made while no provider was listening, log at the next start:
+
+```
+⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
+[control] rejected queued override (key="gogc" op="set"): gogc: must be a non-negative percentage. Kept in pending_overrides.rejected.json
+[control] control socket listening 8ms after the queue merge
+```
+
+| Line | Meaning |
+|---|---|
+| `applied <n> queued override(s) from pending_overrides.json: <list>` | The start took these settings from the queue. Each key is named. |
+| `rejected queued override (key=<k> op=<set\|clear>)` | The provider refused that entry. The value, the reason and the time are also appended to `pending_overrides.rejected.json`, and `urnet-tools status` shows a warning row for it. |
+| `failed to acquire pending_overrides.json lock, skipping merge` | The provider could not take the client's lock, normally a permission problem on the state dir. The queue is left for the next start. |
+| `control socket listening <duration> after the queue merge` | The window in which a change sent by `urnet-tools` is queued instead of applied live. The provider reads the queue again when the socket starts listening, so such a change still applies at once. |
+| `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection. |
 | `🔒 rejected connection` | A peer that does not own this provider tried to use the control socket. |
 
 > [!NOTE]
