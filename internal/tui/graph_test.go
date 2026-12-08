@@ -612,3 +612,60 @@ func TestDrawGraphMirroredEvenHeightKeepsTheIdleLineOnOneRow(t *testing.T) {
 		}
 	}
 }
+
+// mirroredDotRange returns the first and last filled dot row (from the top) of
+// the left dot column of cell column x, or -1 and -1 when nothing is drawn.
+func mirroredDotRange(b *Buffer, x int) (first, last int) {
+	first, last = -1, -1
+	for row := 0; row < b.Height(); row++ {
+		mask := b.Cell(x, row).Rune - 0x2800
+		if mask < 0 || mask > 0xFF {
+			continue
+		}
+		for k := 0; k < 4; k++ {
+			if mask&brailleLeft[3-k] != 0 {
+				d := row*4 + k
+				if first < 0 {
+					first = d
+				}
+				last = d
+			}
+		}
+	}
+	return first, last
+}
+
+func TestDrawGraphMirroredIdleLineStaysInTheMiddleRowAtEveryHeight(t *testing.T) {
+	for h := 3; h <= 9; h++ {
+		b := New(1, h)
+		drawGraphMirrored(b, []float64{0, 0}, 100, Style{})
+		first, last := mirroredDotRange(b, 0)
+		mid := (h - 1) / 2
+		if first < 4*mid || last >= 4*(mid+1) {
+			t.Fatalf("h=%d: idle dots %d..%d leave middle row %d:\n%s", h, first, last, mid, b.String())
+		}
+	}
+}
+
+func TestDrawGraphMirroredPartialValuesFillTheirShareOfEachSide(t *testing.T) {
+	for _, h := range []int{5, 6, 7, 8} {
+		mid := (h - 1) / 2
+		baseTop, baseBot := 4*mid+1, 4*mid+3
+		up, down := baseTop, 4*h-baseBot
+		prevUp, prevDown := 0, 0
+		for _, f := range []float64{0.25, 0.5, 0.75, 1} {
+			b := New(1, h)
+			drawGraphMirrored(b, []float64{f * 100, f * 100}, 100, Style{})
+			first, last := mirroredDotRange(b, 0)
+			gotUp, gotDown := baseTop-first, last+1-baseBot
+			wantUp, wantDown := int(f*float64(up)+0.5), int(f*float64(down)+0.5)
+			if gotUp != wantUp || gotDown != wantDown {
+				t.Fatalf("h=%d f=%v: above %d below %d, want %d and %d:\n%s", h, f, gotUp, gotDown, wantUp, wantDown, b.String())
+			}
+			if gotUp <= prevUp || gotDown <= prevDown {
+				t.Fatalf("h=%d f=%v: a larger value did not grow both sides", h, f)
+			}
+			prevUp, prevDown = gotUp, gotDown
+		}
+	}
+}
