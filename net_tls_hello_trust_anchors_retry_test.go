@@ -38,15 +38,18 @@ func TestChromeHelloSpecOmitsTheTrustAnchorsOnRequest(t *testing.T) {
 }
 
 func TestDialRetriesWithoutTrustAnchorsAfterACertificateFailure(t *testing.T) {
-	verifyErr := &tls.CertificateVerificationError{Err: errors.New("unknown authority")}
+	timeoutErr := errors.New("first attempt timed out")
 	otherErr := errors.New("connection reset")
 
-	run := func(firstSends bool, firstErr error) (calls int, suppressedOnRetry bool, err error) {
+	// run makes a dial whose first call sends the extension and fails its
+	// certificate check as told, and returns the error the dial reports
+	run := func(sends, certFailed bool, firstErr error) (calls int, suppressedOnRetry bool, err error) {
 		_, err = dialRetryingWithoutTrustAnchors(context.Background(), func(ctx context.Context) (net.Conn, error) {
 			calls += 1
 			if calls == 1 {
-				if trace := trustAnchorTraceFrom(ctx); firstSends && trace != nil {
-					trace.sent.Store(true)
+				if trace := trustAnchorTraceFrom(ctx); trace != nil {
+					trace.sent.Store(sends)
+					trace.certFailed.Store(certFailed)
 				}
 				return nil, firstErr
 			}
@@ -56,13 +59,18 @@ func TestDialRetriesWithoutTrustAnchorsAfterACertificateFailure(t *testing.T) {
 		return
 	}
 
-	if calls, suppressed, err := run(true, verifyErr); calls != 2 || !suppressed || err != nil {
+	if calls, suppressed, err := run(true, true, &tls.CertificateVerificationError{Err: errors.New("unknown authority")}); calls != 2 || !suppressed || err != nil {
 		t.Fatalf("sent and failed the check: calls=%d suppressed=%v err=%v, want 2 true nil", calls, suppressed, err)
 	}
-	if calls, _, err := run(false, verifyErr); calls != 1 || err == nil {
+	// the family fallback reports the first attempt's timeout when the other
+	// family failed the check
+	if calls, suppressed, err := run(true, true, timeoutErr); calls != 2 || !suppressed || err != nil {
+		t.Fatalf("the check failed behind a timeout: calls=%d suppressed=%v err=%v, want 2 true nil", calls, suppressed, err)
+	}
+	if calls, _, err := run(false, false, otherErr); calls != 1 || !errors.Is(err, otherErr) {
 		t.Fatalf("a hello that carried no extension: calls=%d err=%v, want one call and the error", calls, err)
 	}
-	if calls, _, err := run(true, otherErr); calls != 1 || !errors.Is(err, otherErr) {
+	if calls, _, err := run(true, false, otherErr); calls != 1 || !errors.Is(err, otherErr) {
 		t.Fatalf("another error: calls=%d err=%v, want one call and the error", calls, err)
 	}
 
@@ -72,10 +80,11 @@ func TestDialRetriesWithoutTrustAnchorsAfterACertificateFailure(t *testing.T) {
 		calls += 1
 		if trace := trustAnchorTraceFrom(ctx); trace != nil {
 			trace.sent.Store(true)
+			trace.certFailed.Store(true)
 		}
-		return nil, verifyErr
+		return nil, otherErr
 	})
-	if calls != 2 || !errors.Is(err, verifyErr) {
+	if calls != 2 || !errors.Is(err, otherErr) {
 		t.Fatalf("a retry that fails again: calls=%d err=%v, want 2 and the error", calls, err)
 	}
 
@@ -85,8 +94,9 @@ func TestDialRetriesWithoutTrustAnchorsAfterACertificateFailure(t *testing.T) {
 	_, _ = dialRetryingWithoutTrustAnchors(ctx, func(ctx context.Context) (net.Conn, error) {
 		calls += 1
 		trustAnchorTraceFrom(ctx).sent.Store(true)
+		trustAnchorTraceFrom(ctx).certFailed.Store(true)
 		cancel()
-		return nil, verifyErr
+		return nil, otherErr
 	})
 	if calls != 1 {
 		t.Fatalf("a cancelled dial made %d calls, want 1", calls)

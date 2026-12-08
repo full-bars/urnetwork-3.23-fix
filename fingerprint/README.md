@@ -140,11 +140,11 @@ golden with the browser's major version.
 ./fingerprint/capture/capture.sh --chrome-version <version> --chrome-binary <path to chrome>
 
 # 3. Also capture the QUIC Initial golden (forces Chrome onto h3).
-./fingerprint/capture/capture.sh --chrome-version <version> --quic
+./fingerprint/capture/capture.sh --chrome-version <version> --chrome-binary <path to chrome> --quic
 
 # 4. The Linux SYN / IP TTL (JA4T) layer (root): capture the first SYN with
 #    tcpdump and read its IP TTL + TCP options. Linux profile ONLY.
-sudo ./fingerprint/capture/capture.sh --chrome-version <version> --syn
+sudo ./fingerprint/capture/capture.sh --chrome-version <version> --chrome-binary <path to chrome> --syn
 ```
 
 Then, in Layer A, point the gate at the new real golden (add a `GoldenRef` for

@@ -647,6 +647,9 @@ func renderStatusBase(p Provider) error {
 	if openrcActive() && openrcServiceInstalled() && p.Unit == "" && (p.PID == 0 || providerSupervisedByOpenRCFn(p)) {
 		_ = renderOpenRCStatus()
 	} else if err := renderSystemctlStatus(p); err == nil {
+		if text := tlsHelloStatusText(p); text != "" {
+			fmt.Printf("tls hello: %s\n", text)
+		}
 		return nil
 	} else if p.Unit != "" {
 		// Weird: unit set but systemctl failed; surface it.
@@ -675,7 +678,24 @@ func renderStatusTable(p Provider) error {
 	// the provider's is actually bound (a stopped/startup-failed provider has a
 	// pid but no reachable socket).
 	fmt.Fprintf(w, "control-socket:	%v\n", controlSocketReachable(p))
+	if text := tlsHelloStatusText(p); text != "" {
+		fmt.Fprintf(w, "tls-hello:	%s\n", text)
+	}
 	return w.Flush()
+}
+
+// The hello new connections present, read live from the running provider, as
+// the one text every status view shows. Empty for a stopped provider or one that
+// predates the field.
+func tlsHelloStatusText(p Provider) string {
+	if !p.Running {
+		return ""
+	}
+	internals, err := fetchInternals(p)
+	if err != nil || internals.TlsHello == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s (the Chrome profile follows Chrome %d)", internals.TlsHello.Hello, internals.TlsHello.ChromeVersion)
 }
 
 // renderStatusPanel prints a compact status summary with a header bar,
@@ -711,10 +731,8 @@ func renderStatusPanel(p Provider) {
 	}
 	// The hello new connections present, read live from the running provider.
 	// A stopped provider, or one that predates the field, adds no row.
-	if p.Running {
-		if internals, err := fetchInternals(p); err == nil && internals.TlsHello != nil {
-			rows = append(rows, row{"tls hello", fmt.Sprintf("%s (the Chrome profile follows Chrome %d)", internals.TlsHello.Hello, internals.TlsHello.ChromeVersion)})
-		}
+	if text := tlsHelloStatusText(p); text != "" {
+		rows = append(rows, row{"tls hello", text})
 	}
 
 	keyW := 0
