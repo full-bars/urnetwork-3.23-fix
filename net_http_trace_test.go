@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -83,5 +85,50 @@ func TestDohLookupReportsNothingToTheTraceItRunsUnder(t *testing.T) {
 	dohQueryWireRaw(traced, httpClient, "https://doh.example/dns-query", 1, "api.example")
 	if seenTrace != nil {
 		t.Error("the raw wire query ran under the caller's trace")
+	}
+}
+
+// A dial under the context hides the network trace too. WithClientTrace stores
+// a second, private trace beside the HTTP one, and the dialer reads that one,
+// so a context that hides only the HTTP trace still reports the dial to the
+// caller's connection hooks. The first dial is the control: it must reach the
+// hooks, or this test could not see a leak.
+func TestUntracedContextHidesTheNetworkTraceOnARealDial(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+
+	var connectStarts, connectDones atomic.Int32
+	traced := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+		ConnectStart: func(string, string) { connectStarts.Add(1) },
+		ConnectDone:  func(string, string, error) { connectDones.Add(1) },
+	})
+	dial := func(ctx context.Context) {
+		t.Helper()
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+
+	dial(traced)
+	if connectStarts.Load() != 1 || connectDones.Load() != 1 {
+		t.Fatalf("the control dial reached the connection hooks %d and %d times, want 1 and 1", connectStarts.Load(), connectDones.Load())
+	}
+	dial(untracedContext(traced))
+	if connectStarts.Load() != 1 || connectDones.Load() != 1 {
+		t.Errorf("a dial under the untraced context reached the caller's connection hooks: %d starts, %d dones", connectStarts.Load(), connectDones.Load())
 	}
 }
