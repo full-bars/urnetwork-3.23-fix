@@ -50,6 +50,7 @@ Performance & Tuning:
   ramlogs <on|off>        Log to a RAM buffer with zero disk I/O
   optimize                Apply host OS and kernel network limits
   set [<k> [<v>|off]]     Show or change runtime tuning overrides
+  unset <key>             Clear a runtime override back to the unit and code default
   get [key]               Show the value of a runtime override (alias: show)
   fast-auth [on|off]      Bypass the auth rate limiter without restart
   config [--json]         Show all provider settings with source and age
