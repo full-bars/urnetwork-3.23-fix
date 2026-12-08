@@ -5,17 +5,19 @@ import (
 	"strings"
 )
 
-// tlsHelloChromeEnv reports whether the operator asked for the Chrome tls
-// client hello at startup with URNETWORK_TLS_HELLO (go or chrome). It is go unless the
-// variable is chrome, on, 1, true or yes. This is only the startup default for the
-// runtime gate: the tls_hello control key overrides it and can be changed
-// without a restart (see resolveTlsHello).
+// tlsHelloChromeEnv reports whether new connections present the Chrome tls
+// client hello when the tls_hello control key has not been set. The default is
+// chrome. URNETWORK_TLS_HELLO changes it at startup: go, off, 0, false or no
+// keep Go's own hello, and chrome, on, 1, true or yes (or any other value)
+// leave the default. This is only the startup default for the runtime gate: the
+// tls_hello control key overrides it and can be changed without a restart (see
+// resolveTlsHello).
 func tlsHelloChromeEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_TLS_HELLO"))) {
-	case "chrome", "on", "1", "true", "yes":
-		return true
+	case "go", "off", "0", "false", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // canonicalTlsHelloValue maps the spellings of the tls_hello setting to the

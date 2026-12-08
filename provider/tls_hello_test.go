@@ -39,7 +39,8 @@ func TestTlsHelloValidation(t *testing.T) {
 
 // A set applies at once, in both directions, and a clear hands the decision
 // back to URNETWORK_TLS_HELLO: a box whose environment asks for the Chrome
-// hello follows it again, and one without the variable goes back to Go's hello.
+// hello follows it again, one that asks for Go's hello keeps it, and one
+// without the variable goes to the default, the Chrome hello.
 func TestTlsHelloAppliesLiveAndClearsToEnv(t *testing.T) {
 	oldState := globalControlState
 	t.Cleanup(func() {
@@ -57,13 +58,19 @@ func TestTlsHelloAppliesLiveAndClearsToEnv(t *testing.T) {
 		t.Fatalf("set off: err=%v chrome=%v", err, connect.TlsClientHelloChrome())
 	}
 
-	t.Setenv("URNETWORK_TLS_HELLO", "on")
+	t.Setenv("URNETWORK_TLS_HELLO", "chrome")
+	connect.SetTlsClientHelloChrome(false)
 	if err := applyLiveDefault("tls_hello"); err != nil || !connect.TlsClientHelloChrome() {
-		t.Fatalf("clear with URNETWORK_TLS_HELLO=on: err=%v chrome=%v", err, connect.TlsClientHelloChrome())
+		t.Fatalf("clear with URNETWORK_TLS_HELLO=chrome: err=%v chrome=%v", err, connect.TlsClientHelloChrome())
+	}
+	t.Setenv("URNETWORK_TLS_HELLO", "go")
+	if err := applyLiveDefault("tls_hello"); err != nil || connect.TlsClientHelloChrome() {
+		t.Fatalf("clear with URNETWORK_TLS_HELLO=go: err=%v chrome=%v", err, connect.TlsClientHelloChrome())
 	}
 	t.Setenv("URNETWORK_TLS_HELLO", "")
-	if err := applyLiveDefault("tls_hello"); err != nil || connect.TlsClientHelloChrome() {
-		t.Fatalf("clear with URNETWORK_TLS_HELLO unset: err=%v chrome=%v", err, connect.TlsClientHelloChrome())
+	connect.SetTlsClientHelloChrome(false)
+	if err := applyLiveDefault("tls_hello"); err != nil || !connect.TlsClientHelloChrome() {
+		t.Fatalf("clear with URNETWORK_TLS_HELLO unset: err=%v chrome=%v, want the Chrome default", err, connect.TlsClientHelloChrome())
 	}
 }
 
@@ -89,17 +96,25 @@ func TestTlsHelloStartupReplay(t *testing.T) {
 		t.Fatal("unset key with URNETWORK_TLS_HELLO=on: the gate must follow the environment at startup")
 	}
 
-	// unset key, environment off: the gate must go back off, not stay where the
-	// previous replay left it
-	t.Setenv("URNETWORK_TLS_HELLO", "")
+	// unset key, environment go: the gate must go back to Go's hello, not stay
+	// where the previous replay left it
+	t.Setenv("URNETWORK_TLS_HELLO", "go")
 	connect.SetTlsClientHelloChrome(true)
 	applyPersistedRuntimeTuning(state)
 	if connect.TlsClientHelloChrome() {
-		t.Fatal("unset key with URNETWORK_TLS_HELLO unset: the gate must return to Go's hello at startup")
+		t.Fatal("unset key with URNETWORK_TLS_HELLO=go: the gate must return to Go's hello at startup")
+	}
+
+	// unset key, no environment: the default is the Chrome hello
+	t.Setenv("URNETWORK_TLS_HELLO", "")
+	connect.SetTlsClientHelloChrome(false)
+	applyPersistedRuntimeTuning(state)
+	if !connect.TlsClientHelloChrome() {
+		t.Fatal("unset key and no URNETWORK_TLS_HELLO: the gate must start on the Chrome default")
 	}
 
 	// a persisted on is replayed even with the environment asking for Go's hello
-	t.Setenv("URNETWORK_TLS_HELLO", "")
+	t.Setenv("URNETWORK_TLS_HELLO", "go")
 	if err := state.set("tls_hello", "on"); err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +258,9 @@ func TestTlsHelloStartupEnvironmentTakesTheNames(t *testing.T) {
 		value string
 		want  bool
 	}{
-		{"", false}, {"go", false}, {"off", false}, {"chrome", true}, {"Chrome", true}, {"on", true}, {"1", true}, {"true", true}, {"yes", true},
+		// the default is chrome, and only go, off, 0, false and no keep Go's hello
+		{"", true}, {"chrome", true}, {"Chrome", true}, {"on", true}, {"1", true}, {"true", true}, {"yes", true}, {"unknown", true},
+		{"go", false}, {"GO", false}, {"off", false}, {"0", false}, {"false", false}, {"no", false},
 	} {
 		t.Setenv("URNETWORK_TLS_HELLO", tc.value)
 		if got := tlsHelloChromeEnv(); got != tc.want {
