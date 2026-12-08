@@ -1631,7 +1631,7 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	params.Add("type", recordType)
 	requestUrl := fmt.Sprintf("%s?%s", dohUrl, params.Encode())
 
-	request, err := http.NewRequestWithContext(ctx, "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
 	if err != nil {
 		return result
 	}
@@ -1748,7 +1748,7 @@ func dohQueryWire(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	}
 	requestUrl := fmt.Sprintf("%s?dns=%s", dohUrl, base64.RawURLEncoding.EncodeToString(wire))
 
-	request, err := http.NewRequestWithContext(ctx, "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
 	if err != nil {
 		return result
 	}
@@ -1788,7 +1788,7 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 	}
 	requestUrl := fmt.Sprintf("%s?dns=%s", dohUrl, base64.RawURLEncoding.EncodeToString(wire))
 
-	request, err := http.NewRequestWithContext(ctx, "GET", requestUrl, nil)
+	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
 	if err != nil {
 		return nil, false
 	}
