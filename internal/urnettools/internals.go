@@ -39,6 +39,10 @@ type NodeInternals struct {
 	// that never attempted H3 reports none, and top draws no transport rows.
 	Transport *NodeTransportStats `json:"transport,omitempty"`
 
+	// TlsHello is the TLS ClientHello new connections present now, absent from
+	// a provider that predates the field.
+	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
+
 	// SigpipeRisk indicates whether the provider's unit is not protected against
 	// SIGPIPE restarts. Set by the model off the render path.
 	SigpipeRisk bool `json:"-"`
@@ -185,4 +189,10 @@ func fetchGoroutines(p Provider) (*GoroutineGroups, error) {
 		return nil, fmt.Errorf("%w: provider returned no goroutines", errSnapshotUnavailable)
 	}
 	return resp.Goroutines, nil
+}
+
+// NodeTlsHello mirrors the provider's block of the same name.
+type NodeTlsHello struct {
+	Hello         string `json:"hello"`
+	ChromeVersion int    `json:"chrome_version"`
 }

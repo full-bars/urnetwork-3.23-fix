@@ -318,6 +318,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `urnet_info` | gauge | `version` | Always 1; carries the provider version |
+| `urnet_tls_hello_info` | gauge | `hello`, `chrome_version` | Always 1. `hello` is the TLS ClientHello new connections present (`chrome` or `go`). `chrome_version` is the Chrome release the Chrome profile follows, which shows how old the profile is |
 | `urnet_uptime_seconds` | gauge | | Uptime of the current provider process |
 | `urnet_process_start_time_seconds` | gauge | | Unix time the current provider process started |
 | `urnet_billable_bytes_total` | counter | `direction` | Billable bytes, all proxies, persisted across restarts |

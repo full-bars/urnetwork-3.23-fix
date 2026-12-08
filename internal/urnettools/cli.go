@@ -709,6 +709,13 @@ func renderStatusPanel(p Provider) {
 		{"network id", orDash(p.NetworkID)},
 		{"jwt expires", exp},
 	}
+	// The hello new connections present, read live from the running provider.
+	// A stopped provider, or one that predates the field, adds no row.
+	if p.Running {
+		if internals, err := fetchInternals(p); err == nil && internals.TlsHello != nil {
+			rows = append(rows, row{"tls hello", fmt.Sprintf("%s (the Chrome profile follows Chrome %d)", internals.TlsHello.Hello, internals.TlsHello.ChromeVersion)})
+		}
+	}
 
 	keyW := 0
 	for _, r := range rows {

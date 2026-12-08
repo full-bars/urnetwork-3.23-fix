@@ -61,6 +61,24 @@ func TlsClientHelloChrome() bool {
 	return tlsHelloGate.Load() == tlsHelloChrome
 }
 
+// ChromeClientHelloReferenceVersion is the Chrome release whose captured hello
+// the Chrome profile follows (fingerprint/testdata/fingerprints), whichever
+// hello is switched on. It is the profile's age, not the version of a browser:
+// the profile is uTLS's Chrome 133 with the fields where the capture differs.
+// A test keeps it in step with the committed golden.
+const ChromeClientHelloReferenceVersion = 159
+
+// TlsClientHelloInfo reports the hello new connections present now, "chrome" or
+// "go", and the Chrome release the Chrome profile follows. An unset gate reads
+// "go", as `TlsClientHelloChrome` does: the provider sets the gate at startup.
+func TlsClientHelloInfo() (hello string, chromeVersion int) {
+	hello = TlsClientHelloFingerprintGo
+	if TlsClientHelloChrome() {
+		hello = TlsClientHelloFingerprintChrome
+	}
+	return hello, ChromeClientHelloReferenceVersion
+}
+
 // tlsClientHelloFingerprint is the fingerprint a dial presents: the gate when
 // it has been set, otherwise the strategy's base.
 func tlsClientHelloFingerprint(base string) string {

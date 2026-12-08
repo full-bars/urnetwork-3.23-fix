@@ -75,6 +75,10 @@ type NodeInternals struct {
 	// once H3 has been attempted. A box that never ran H3 has no split to show
 	// and no rows are drawn for it.
 	Transport *NodeTransportStats `json:"transport,omitempty"`
+
+	// TlsHello is the TLS ClientHello new connections present now and the
+	// Chrome release the Chrome profile follows.
+	TlsHello *NodeTlsHello `json:"tls_hello,omitempty"`
 }
 
 // NodeTransportStats is the per-mode transport read for `urnet-tools top`:
@@ -275,6 +279,9 @@ func (c *internalsCollector) Get(now time.Time) *NodeInternals {
 	// The transport split is read on every rebuild: the atomics are cheap and
 	// the reply has to move with the counters while H3 carries traffic.
 	out.Transport = nodeTransportStats()
+	// the hello is a live control key, so it is read on every rebuild too
+	tlsHello, tlsHelloChromeVersion := connect.TlsClientHelloInfo()
+	out.TlsHello = &NodeTlsHello{Hello: tlsHello, ChromeVersion: tlsHelloChromeVersion}
 	switch {
 	case c.base == nil:
 		c.base = raw
@@ -498,4 +505,12 @@ func (c *goroutineCollector) Get(now time.Time) *GoroutineGroups {
 	g.AtUnixNano = now.UnixNano()
 	c.cached, c.cachedAt = &g, now
 	return c.cached
+}
+
+// NodeTlsHello is the TLS ClientHello setting: Hello is "chrome" or "go" (the
+// hello new connections present, open ones keep theirs) and ChromeVersion is
+// the Chrome release the Chrome profile follows, which shows its age.
+type NodeTlsHello struct {
+	Hello         string `json:"hello"`
+	ChromeVersion int    `json:"chrome_version"`
 }

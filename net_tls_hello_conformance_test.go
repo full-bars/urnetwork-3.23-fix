@@ -281,3 +281,10 @@ func TestExtenderCamouflageHelloConformance(t *testing.T) {
 func TestEgressSynTtlConformance(t *testing.T) {
 	t.Skip("waits on the IPREAL egress implementation; syn/ttl is a Layer-B, root-only kernel capture, not a hermetic go test (fingerprint/README.md)")
 }
+
+// The Chrome release the status reports is the one the committed golden holds.
+func TestChromeReferenceVersionMatchesTheGolden(t *testing.T) {
+	if got, want := fmt.Sprint(connect.ChromeClientHelloReferenceVersion), fingerprint.GoldenChrome159.ChromeVersion; got != want {
+		t.Fatalf("ChromeClientHelloReferenceVersion = %s, the golden is chrome-%s", got, want)
+	}
+}
