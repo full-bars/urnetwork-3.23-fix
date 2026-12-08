@@ -21,7 +21,9 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 | Proxies are dead, degraded or never come up | [Proxies](#proxies) |
 | `connect: could not pin the socket ...` on Windows or macOS | [Egress interface pin failures](#egress-interface-pin-failures) |
 | No IPv6 inside a container | [Network and IPv6](#network-and-ipv6) |
+| A client cannot reach an address next to the provider | [A destination next to the provider is refused](#a-destination-next-to-the-provider-is-refused) |
 | `urnet-tools hotswap` restarts instead of handing off | [HotSwap declines on an existing node](#hotswap-declines-on-an-existing-node) |
+| Lifetime totals or unique client counts look wrong | [Lifetime totals and unique client counts](#lifetime-totals-and-unique-client-counts) |
 | `urnet-tools update` reports `read /proc/<pid>/exe: permission denied` | [Updater image verification and process dumpability](#updater-image-verification-and-process-dumpability) |
 | `urnet-tools set` succeeds but nothing changes | [Confirming a settings change](#confirming-a-settings-change) |
 | `status` shows a PID but no control socket | [Confirming a settings change](#confirming-a-settings-change) |
@@ -259,6 +261,21 @@ The provider has no setting that selects an egress interface. An embedding appli
 
 These platform paths were read from the code. They were not tested on a Windows or macOS host.
 
+### A destination next to the provider is refused
+
+The provider refuses traffic from remote clients to its own addresses. This keeps other networks off the host's own network. A refusal drops the packet with the reason `provider-local`. It does not report the client for abuse.
+
+The rule covers these destinations:
+
+- Each public IPv4 interface address of the host.
+- The whole IPv4 interface subnet, when it is `/28` or narrower. A wider public subnet is a shared segment, so a neighbor on it stays reachable.
+- The `/56` around each public IPv6 interface address. The width is never narrower than the `/64`. An interface prefix that is wider than `/56` is kept as reported, down to `/48`.
+- The public addresses that the platform sees for the provider (including `URNETWORK_PUBLIC_IP`), and the service anycast addresses.
+
+An address outside these ranges is not refused. Traffic in `Network` mode (a user's own devices) bypasses the rule, and the client role has no rule.
+
+Until the first read of the interface addresses succeeds, the rule allows public destinations. The provider logs `provider local addresses unreadable` once while the read fails, and `provider local addresses readable again` when it recovers. Neither line names an address. See the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference) and [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) for the full rule.
+
 ---
 
 ## Updates and restarts
@@ -357,6 +374,20 @@ If `status` shows a PID but no socket, look in the log for a startup error.
 
 > [!NOTE]
 > `profile` and `ramlogs` are set through the socket but need a restart, which `urnet-tools` does for you. Reads with `get` are not logged.
+
+### Lifetime totals and unique client counts
+
+`urnet-tools top` shows saved lifetime totals and unique client counts. The provider saves them in `~/.urnetwork/lifetime_metrics.json`. These cases look wrong but are normal:
+
+- **Lifetime moved reads lower than lifetime billed after an update.** An older build saved only billable bytes. The lifetime moved total starts at zero and grows with new traffic.
+- **The 1 hour and 24 hour client counts are empty after a restart.** The provider keeps client IDs in memory only. It drops an ID 24 hours after its last packet, and it never writes IDs to disk.
+- **`uniq all` counts a client again.** This happens when the client's traffic spans a restart, an update or a hot swap, or when the client comes back after 24 hours without traffic.
+
+To restore a lower lifetime store from a backup, stop every provider process first. A running process writes back the totals it already committed.
+
+To clear the totals, press `m` in `urnet-tools top`, select a reset row, press `Enter`, then press uppercase `R`. A reset is recorded in the audit log.
+
+An older build from the main branch kept a record of each client in `~/.urnetwork/client_identities.json`. This build removes that file at startup, or later if an older process writes it again, and logs `[clients] removed client_identities.json`. See [urnet-tools](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-Go#lifetime-totals-and-unique-clients) for the dashboard rows.
 
 ---
 

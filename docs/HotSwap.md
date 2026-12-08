@@ -75,6 +75,10 @@ systemctl --user show urnetwork.service -p Type,NotifyAccess   # drop --user for
 
 The cumulative `urnet_*_total` counters live in `~/.urnetwork/metrics_counters.json`. The new process restores the stored totals but does not write while the old one is still serving. At takeover it catches up to whatever the old process wrote, and then starts the periodic write. The old process writes its final totals at the end of its drain, and the new one catches up again once the drain window has passed. If the new process dies during the drain, the old process writes its totals before it exits for the supervisor. A scrape therefore continues the series across the swap; see [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring) for the dashboards' restart gate.
 
+## Lifetime totals across a swap
+
+The lifetime totals and the unique client count live in `~/.urnetwork/lifetime_metrics.json`. Before the old process hands over, it takes a last sample and saves the store. The new process then starts from those totals. In the in-place Docker swap, the process saves them before it runs `exec`, so the bytes since the last 10 second sample are not lost. See [urnet-tools](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-Go#lifetime-totals-and-unique-clients) for how the dashboard shows them.
+
 ## What you will see
 
 `urnet-tools update` prints the download, the checksum check, the binary swap, then:

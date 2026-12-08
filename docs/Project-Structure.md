@@ -50,7 +50,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Hot swap and restarts | `hotswap*.go`, `restart_reason.go`, `systemd_status.go`, `dup_linux_*.go` | Replace the running binary without a gap, and record why a restart happened. |
 | Self-protection | `thrash_*.go`, `mempressure*.go`, `memory_headroom.go`, `oom_cap.go`, `resource_*.go`, `liveness_*.go`, `loop_supervisor.go`, `incident_capture.go`, `client_limit_hold.go`, `pool_health.go` | Watch memory and swap, shrink the proxy count before the box falls over, exit cleanly for a supervised restart, and capture evidence when something stalls. |
 | Transport choices | `h3*.go`, `h1plus_metrics.go`, `family_transport.go`, `smart_dialer_probe.go`, `socks5_udp.go`, `ssrf_guard.go`, `direct.go` | Pick HTTP/3 or HTTP/1, the IPv4 and IPv6 families, and direct (no proxy) providing. |
-| Logs, metrics and status | `shmlog_*.go`, `critlog.go`, `important_log*.go`, `tlog.go`, `metrics_*.go`, `lifetime_metrics.go`, `node_snapshot*.go`, `baseline.go`, `enforcement_log.go`, `hourly_pulse.go`, `earn_tracker.go`, `verdict_feed.go` | RAM logs, the critical event log, the Prometheus endpoint, the status snapshot that `urnet-tools status` and `top` read, and the local behaviour record. |
+| Logs, metrics and status | `shmlog_*.go`, `critlog.go`, `important_log*.go`, `tlog.go`, `metrics_*.go`, `lifetime_metrics.go`, `client_identity_*.go`, `node_snapshot*.go`, `baseline.go`, `enforcement_log.go`, `hourly_pulse.go`, `earn_tracker.go`, `verdict_feed.go` | RAM logs, the critical event log, the Prometheus endpoint, the status snapshot that `urnet-tools status` and `top` read, the saved lifetime totals and the in-memory unique client counts, and the local behaviour record. |
 | DNS and disk | `doh_cache.go`, `disk_bench_metrics.go` | Persistent DNS-over-HTTPS cache and disk speed checks. |
 | Bittensor Subnet 25 | `sn*.go`, `snclaim_cmd.go`, `bt_*.go`, `claim_*.go`, `fleet*.go`, `storage_preparation_unix.go`, `hotkey_wallet.go`, `wallet_*`, `operator_clientauth.go` | Network wallet consent, claims and claim daemons, fleet registration, offline mainnet fleet storage preparation, epoch 8 late-binding reporting, hotkey delegation and multi-operator provide. The operator guides are the `docs/Bittensor-*.md` pages. |
 
@@ -79,10 +79,10 @@ The Go files in the repo root are one package. Names start with the topic.
 
 | Prefix | What it does |
 | :--- | :--- |
-| `transfer*.go`, `p2p_source_controls.go` | Contracts, the send and receive queues, encryption (including `transfer_encrypt_cancellation.go` and post-quantum provide capability), P2P source policy controls, routing and round-trip timing. |
+| `transfer*.go`, `p2p_source_controls.go` | Contracts, the send and receive queues, encryption (including `transfer_encrypt_cancellation.go` and post-quantum provide capability and client key registration in `transfer_key_registration.go`), P2P source policy controls, routing and round-trip timing. |
 | `transport*.go` | Connecting to the platform: HTTP/1, HTTP/1+ (`transport_h1plus.go`), HTTP/3 and its datagram lane (`transport_h3_*.go`), WebRTC peer-to-peer, `Retry-After` and connection-cap backoff (`transport_retry_after.go`), and the pluggable tunnel (`transport_pt*.go`). `transport_family*.go` runs separate IPv4 and IPv6 transports. |
 | `reconnect_*.go`, `govern_*.go`, `governor_*.go` | Limits that stop reconnect storms and record what the governors enforced. |
-| `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists and traffic classification). |
+| `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists, traffic classification and the provider-local rule in `ip_security_local.go`, `ip_security_dial.go` and `ip_security_nat_dial.go`). |
 | `net*.go` | HTTP, DNS-over-HTTPS (`net_http_doh*.go`, including `net_http_doh_bootstrap.go` plain DNS fallback), the smart dialer and resilient connections. |
 | `proxy_health.go`, `proxy_scout_score.go`, `proxy_target_family.go` | Proxy health scoring shared with the provider. |
 | `routing_class*.go`, `socket_bytes.go`, `platform_*.go`, `stun_*.go` | Traffic classes, byte accounting, platform limits and STUN checks. |
