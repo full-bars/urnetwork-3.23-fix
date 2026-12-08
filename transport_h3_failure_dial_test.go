@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/netip"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -310,6 +311,10 @@ func TestH3DialCancelInEachPhase(t *testing.T) {
 		after time.Duration
 		// the platform accepted a connection, which the cancel closes
 		accepted bool
+		// a token longer than one packet buffer. quic-go returns a write at
+		// once while the frame fits in that buffer, so only a longer frame
+		// leaves the write blocked on the peer's receive credit
+		longAuth bool
 	}
 	holdAuth := func(peer *h3FakePeer, conn *quic.Conn) {
 		_, authBytes := peer.readAuth(conn)
@@ -325,13 +330,18 @@ func TestH3DialCancelInEachPhase(t *testing.T) {
 		{what: "the auth write blocked", peer: h3FakePeerConfig{
 			quicConfig: &quic.Config{InitialStreamReceiveWindow: 8, MaxStreamReceiveWindow: 8, InitialPacketSize: H3InitialPacketByteCount},
 			serve:      func(_ *h3FakePeer, conn *quic.Conn) { <-conn.Context().Done() },
-		}, after: time.Second, accepted: true},
+		}, after: time.Second, accepted: true, longAuth: true},
 		{what: "connected", after: time.Second, accepted: true},
 	} {
 		h3FailureTest(t, func(t *testing.T, network *h3FakeNetwork, authority *h3FailureAuthority) {
 			peer := newH3FakePeer(t, network, authority, c.peer)
 			network.setRule(c.rule)
-			fixture := newH3FailureFixture(t, network, authority, []netip.AddrPort{h3FailurePlatformV4})
+			fixture, startTransport := newHeldH3FailureFixture(t, network, authority, []netip.AddrPort{h3FailurePlatformV4})
+			if c.longAuth {
+				// well over the 1452 byte packet buffer of quic-go
+				fixture.byJwt = strings.Repeat("a", 4096)
+			}
+			startTransport()
 			time.Sleep(c.after)
 			synctest.Wait()
 			publishCount := fixture.publishCount.Load()
@@ -354,8 +364,10 @@ func TestH3DialCancelInEachPhase(t *testing.T) {
 			if len(sockets) != 1 || !sockets[0].isClosed() {
 				t.Errorf("%s: sockets = %d, want one, closed", c.what, len(sockets))
 			}
-			if fixture.publishCount.Load() != fixture.withdrawCount.Load() {
-				t.Errorf("%s: published %d, withdrawn %d", c.what, fixture.publishCount.Load(), fixture.withdrawCount.Load())
+			// the close itself publishes nothing, and what was published is
+			// withdrawn: zero of each for a canceled dial, one of each once connected
+			if fixture.publishCount.Load() != wantPublished || fixture.withdrawCount.Load() != wantPublished {
+				t.Errorf("%s: published %d, withdrawn %d, want %d of each", c.what, fixture.publishCount.Load(), fixture.withdrawCount.Load(), wantPublished)
 			}
 			network.setRule(nil)
 			time.Sleep(h3FailureLatency)

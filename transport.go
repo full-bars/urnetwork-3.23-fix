@@ -3328,7 +3328,8 @@ func (self *PlatformTransport) runH3(
 				}
 			}()
 			// the auth exchange below waits on its stream's deadlines alone, so
-			// a close, a kick or a hold ends it through the connection
+			// a cancel of attemptCtx ends it through the connection. a kick or a
+			// hold does not
 			stopCancelClose := context.AfterFunc(attemptCtx, func() {
 				conn.CloseWithError(0, "")
 			})

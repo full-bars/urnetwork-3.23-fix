@@ -341,6 +341,10 @@ func (self *h3FakeSocket) Close() error {
 	defer self.stateLock.Unlock()
 	if !self.closed {
 		self.closed = true
+		// the descriptor of a closed endpoint is not held until the test ends.
+		// The cleanup in newH3FakeSocket closes it again for an endpoint that is
+		// never closed
+		self.idle.Close()
 		self.notifyWithLock()
 	}
 	return nil
@@ -698,6 +702,9 @@ type h3FailureFixture struct {
 	transport *PlatformTransport
 	routes    *RouteManager
 	cancel    context.CancelFunc
+	// the token the transport authenticates with. A test sets it before it
+	// starts the transport, and an empty one is a short synthetic token.
+	byJwt string
 	// how often a carrier was published and withdrawn, and when last
 	publishCount  atomic.Int64
 	withdrawCount atomic.Int64
@@ -786,12 +793,16 @@ func newHeldH3FailureFixture(
 	strategySettings.MaxNextConnectDelay = 0
 	strategy := NewClientStrategy(ctx, strategySettings)
 	start := func() {
+		byJwt := fixture.byJwt
+		if byJwt == "" {
+			byJwt = "synthetic-test-token"
+		}
 		fixture.transport = NewPlatformTransportWithTargetMode(
 			ctx,
 			strategy,
 			fixture.routes,
 			"wss://"+h3FailureServerName,
-			&ClientAuth{ByJwt: "synthetic-test-token", InstanceId: NewId(), AppVersion: "h3-failure"},
+			&ClientAuth{ByJwt: byJwt, InstanceId: NewId(), AppVersion: "h3-failure"},
 			TransportModeH3,
 			settings,
 		)
