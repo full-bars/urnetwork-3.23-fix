@@ -44,7 +44,7 @@ jobs:
           url=$(jq -r '.channels.Stable.downloads.chrome[] | select(.platform=="linux64") | .url' <<<"$json")
           # the feed is outside data: accept only a plain version and a Google download URL
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
-          [[ "$url" =~ ^https://[A-Za-z0-9./_-]+$ ]]
+          [[ "$url" =~ ^https://(storage\.googleapis\.com|edgedl\.me\.gvt1\.com)/chrome-for-testing-public/[A-Za-z0-9./_-]+\.zip$ ]]
           mkdir -p "$RUNNER_TEMP/chrome"
           curl -fsS -o "$RUNNER_TEMP/chrome.zip" "$url"
           unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP/chrome"
@@ -105,7 +105,7 @@ jobs:
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo '~~~~'
-            { grep -v '^\[' "$RUNNER_TEMP/report.txt" || true; } | tail -n 40 | sed 's/~~~~/~~~/g'
+            { grep -v '^\[' "$RUNNER_TEMP/report.txt" || true; } | tail -n 40 | tr '~' '-'
             echo '~~~~'
             echo
             echo "Review the differing fields. If Chrome changed them, update the Chrome hello profile and recapture the golden with fingerprint/capture/capture.sh."
