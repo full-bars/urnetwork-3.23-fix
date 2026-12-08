@@ -2,7 +2,9 @@ package connect
 
 import (
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -12,8 +14,8 @@ import (
 
 // What a decode53 socket does with a failure that is not its end (EXTENDER.md G2).
 // An extender's dns carrier serves every client on one socket, so a datagram it
-// cannot write, or a read that fails for a moment, costs that datagram. On
-// 2026-11-01 one such write would end the translation, and the extender's whole
+// cannot write, or a read that fails for a moment, costs that datagram. Before
+// 2026-11-02 one such write would end the translation, and the extender's whole
 // server with it.
 
 // A socket whose next writes and reads answer scripted errors.
@@ -90,6 +92,16 @@ func newDnsCarrierFailingFixture(
 	prepare func(conn *dnsCarrierFailingConn),
 ) *dnsCarrierFailingFixture {
 	t.Helper()
+	return newDnsCarrierFailingFixtureWithSettings(t, mode, prepare, nil)
+}
+
+func newDnsCarrierFailingFixtureWithSettings(
+	t *testing.T,
+	mode PacketTranslationMode,
+	prepare func(conn *dnsCarrierFailingConn),
+	configure func(settings *PacketTranslationSettings),
+) *dnsCarrierFailingFixture {
+	t.Helper()
 	tld := []byte("pt.example.")
 	network := newMemoryPacketNetwork()
 	conn := &dnsCarrierFailingConn{
@@ -100,7 +112,11 @@ func newDnsCarrierFailingFixture(
 	}
 	peer := network.listen(dnsCarrierTestAddr("192.0.2.10", 1053))
 	t.Cleanup(func() { peer.Close() })
-	translation, err := NewPacketTranslation(t.Context(), mode, conn, dnsCarrierTestSettings(tld))
+	settings := dnsCarrierTestSettings(tld)
+	if configure != nil {
+		configure(settings)
+	}
+	translation, err := NewPacketTranslation(t.Context(), mode, conn, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,3 +322,35 @@ func TestPacketTranslationClientEndsOnAReadFailure(t *testing.T) {
 	})
 	fixture.waitEnded(t)
 }
+
+// A logger that keeps every line, whatever its level.
+type dnsCarrierLogLines struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+func (self *dnsCarrierLogLines) add(format string, args ...any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, fmt.Sprintf(format, args...))
+}
+
+func (self *dnsCarrierLogLines) all() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
+}
+
+func (self *dnsCarrierLogLines) Info(args ...any)                    { self.add("%v", args) }
+func (self *dnsCarrierLogLines) Infof(format string, args ...any)    { self.add(format, args...) }
+func (self *dnsCarrierLogLines) Warningf(format string, args ...any) { self.add(format, args...) }
+func (self *dnsCarrierLogLines) Errorf(format string, args ...any)   { self.add(format, args...) }
+func (self *dnsCarrierLogLines) V(level int32) Verbose               { return dnsCarrierLogVerbose{self} }
+
+type dnsCarrierLogVerbose struct {
+	log *dnsCarrierLogLines
+}
+
+func (self dnsCarrierLogVerbose) Enabled() bool                    { return true }
+func (self dnsCarrierLogVerbose) Info(args ...any)                 { self.log.Info(args...) }
+func (self dnsCarrierLogVerbose) Infof(format string, args ...any) { self.log.Infof(format, args...) }

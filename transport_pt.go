@@ -168,6 +168,8 @@ type packetTranslation struct {
 	// they retried, at most a line an interval
 	writeDropLog *logThrottle
 	readRetryLog *logThrottle
+	// what any mode did of a fragment it dropped, at most a line an interval
+	combineDropLog *logThrottle
 	// the first failure that ended a server mode (EndError)
 	endError atomic.Pointer[error]
 
@@ -250,6 +252,7 @@ func NewPacketTranslationWithPrefix(
 		forward:              make(chan *packet, settings.SequenceBufferSize),
 		writeDropLog:         newLogThrottle(packetTranslationErrorLogInterval),
 		readRetryLog:         newLogThrottle(packetTranslationErrorLogInterval),
+		combineDropLog:       newLogThrottle(packetTranslationErrorLogInterval),
 		readDeadlineMonitor:  NewMonitor(),
 		writeDeadlineMonitor: NewMonitor(),
 	}
@@ -764,18 +767,16 @@ func (self *packetTranslation) decodeDns() {
 
 				out, limit, err := dnsCombineQueue.Combine(r.addr, r.header, r.data)
 				resetExpiry()
-				if err != nil {
-					// drop the packet
+				if err != nil || limit {
+					// drop the fragment, which is anyone's to send, so one line an
+					// interval says as much as one a fragment
 					MessagePoolReturn(r.data)
-					self.log.Errorf("[pt]combine err = %s\n", err)
-					continue
-				}
-
-				if limit {
-					// drop the packet
-					MessagePoolReturn(r.data)
-					// fmt.Printf("PACKET READ ONE DROP LIMIT\n")
-					self.log.Errorf("[pt]combine limit\n")
+					if allowed, suppressed := self.combineDropLog.Allow(time.Now()); allowed {
+						if err == nil {
+							err = errors.New("over a limit")
+						}
+						self.log.Errorf("[pt]dropped a fragment, %d more since the last line: %s\n", suppressed, err)
+					}
 					continue
 				}
 
