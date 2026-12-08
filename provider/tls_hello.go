@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 
@@ -74,5 +75,40 @@ func initTlsHelloForCommand() {
 	if err != nil {
 		state = nil
 	}
+	replayPendingTlsHello(state)
 	connect.SetTlsClientHelloChrome(resolveTlsHello(state))
+}
+
+// replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
+// no provider was running (pending_overrides.json) to the in-memory state, so
+// a `set tls-hello go` made on a stopped or fresh node holds for auth and claim
+// too. It reads the file and leaves it in place: provide() still merges and
+// removes it later.
+func replayPendingTlsHello(state *controlState) {
+	if state == nil {
+		return
+	}
+	path, err := pendingOverridesPath()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var ops []pendingOp
+	if json.Unmarshal(data, &ops) != nil {
+		return
+	}
+	for _, op := range ops {
+		if op.Key != "tls_hello" {
+			continue
+		}
+		switch op.Op {
+		case "set":
+			state.setWithValue(op.Key, op.Value, SourcePending)
+		case "clear":
+			state.clear(op.Key)
+		}
+	}
 }

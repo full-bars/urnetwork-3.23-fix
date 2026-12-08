@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -330,5 +332,26 @@ func TestInitTlsHelloForCommandFollowsTheStoredValueThenTheEnvironment(t *testin
 	initTlsHelloForCommand()
 	if !connect.TlsClientHelloChrome() {
 		t.Fatal("a stored on with URNETWORK_TLS_HELLO=go: want the Chrome hello")
+	}
+}
+
+// A `set tls-hello go` queued while no provider runs holds for auth and claim.
+func TestInitTlsHelloForCommandReadsThePendingQueue(t *testing.T) {
+	home := withTempHome(t)
+	t.Setenv("URNETWORK_TLS_HELLO", "")
+	t.Cleanup(connect.ResetTlsClientHelloGate)
+	path := filepath.Join(home, ".urnetwork", "pending_overrides.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[{"op":"set","key":"tls_hello","value":"off"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initTlsHelloForCommand()
+	if connect.TlsClientHelloChrome() {
+		t.Fatal("a queued tls_hello off: want Go's hello")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the queue must stay for provide() to merge: %v", err)
 	}
 }
