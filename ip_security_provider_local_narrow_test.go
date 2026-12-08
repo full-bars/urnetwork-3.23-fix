@@ -1,10 +1,11 @@
 package connect
 
-// The narrowed provider-local rule (owner decision, 2026-12-03): an interface
-// IPv4 address is local as itself, an interface IPv6 address with its /64
-// only, the width setting applies to observed addresses, and before the first
-// interface read the rule allows what the anycast and observed addresses do
-// not cover. A provider-local refusal is a drop that reports no abuse.
+// The provider-local rule (owner decisions, 2026-12-03 and 2026-12-08): an
+// interface IPv4 address is local as itself and its prefix only when it is /28
+// or narrower, an interface IPv6 address with the /56 around it (a wider
+// interface prefix only down to /48), and before the first interface read the
+// rule allows what the anycast and observed addresses do not cover. A
+// provider-local refusal is a drop that reports no abuse.
 
 import (
 	"context"
@@ -66,18 +67,24 @@ func providerLocalNarrowVerdictName(verdict providerLocalVerdict) string {
 	return "no"
 }
 
-// An interface IPv4 address is local as itself whatever mask the interface
-// reports, and an interface IPv6 address with its /64 only, whatever prefix
-// the interface reports: a /56, a /32 or a /0 widens nothing, and a /128 still
-// covers its /64.
+// The width an interface address adds. An IPv4 address is local as itself,
+// and its interface prefix is local whole only when it is /28 or narrower. An
+// IPv6 address is local with the /56 around it, never narrower than its /64
+// even for a /128. An IPv6 interface prefix wider than /56 is kept as reported
+// down to /48, and a wider one (a /40, a /0) adds only the /56.
 func TestProviderLocalInterfaceWidths(t *testing.T) {
 	networks := providerLocalNarrowNetworks(t,
 		"198.51.100.20/29",
+		"93.184.216.34/28",
+		"93.184.220.34/27",
 		"203.0.113.10/16",
 		"2a01:4f8:c17:1234::10/64",
 		"2a02:8070:aa00:1::7/128",
 		"2a03:2000::5/40",
 		"2a04:2000::5/0",
+		"2a05:2000:aa00::1/48",
+		"2a06:2000:aa00::1/47",
+		"2a07:2000:aa00:1::1/52",
 	)
 	guard := providerLocalNarrowGuard(t, networks, DefaultProviderLocalSecurityPolicySettings().Ipv6PrefixBits)
 
@@ -85,50 +92,72 @@ func TestProviderLocalInterfaceWidths(t *testing.T) {
 		literal string
 		want    providerLocalVerdict
 	}{
-		// each ipv4 address is itself and nothing around it
+		// a /29 is local whole
 		{"198.51.100.20", providerLocalYes},
-		{"198.51.100.16", providerLocalNo},
-		{"198.51.100.21", providerLocalNo},
-		{"198.51.100.23", providerLocalNo},
+		{"198.51.100.16", providerLocalYes},
+		{"198.51.100.23", providerLocalYes},
+		{"198.51.100.15", providerLocalNo},
+		{"198.51.100.24", providerLocalNo},
+		// a /28 is the widest whole prefix
+		{"93.184.216.32", providerLocalYes},
+		{"93.184.216.47", providerLocalYes},
+		{"93.184.216.31", providerLocalNo},
+		{"93.184.216.48", providerLocalNo},
+		// a /27 and a /16 add the address only
+		{"93.184.220.34", providerLocalYes},
+		{"93.184.220.33", providerLocalNo},
+		{"93.184.220.35", providerLocalNo},
 		{"203.0.113.10", providerLocalYes},
 		{"203.0.113.11", providerLocalNo},
 		{"203.0.112.255", providerLocalNo},
 		{"::ffff:203.0.113.10", providerLocalYes},
-		// a /64 interface address covers its own /64
+		// a /64 interface address covers the /56 around it
 		{"2a01:4f8:c17:1234::10", providerLocalYes},
-		{"2a01:4f8:c17:1234::1", providerLocalYes},
-		{"2a01:4f8:c17:1234:ffff:ffff:ffff:ffff", providerLocalYes},
-		{"2a01:4f8:c17:1235::1", providerLocalNo},
-		{"2a01:4f8:c17:12ab::5", providerLocalNo},
-		// a /128 still covers its /64, and no more
+		{"2a01:4f8:c17:12ab::5", providerLocalYes},
+		{"2a01:4f8:c17:12ff:ffff:ffff:ffff:ffff", providerLocalYes},
+		{"2a01:4f8:c17:1300::1", providerLocalNo},
+		{"2a01:4f8:c17:11ff::1", providerLocalNo},
+		// a /128 covers the /56 as well
 		{"2a02:8070:aa00:1::7", providerLocalYes},
-		{"2a02:8070:aa00:1:ffff:ffff:ffff:ffff", providerLocalYes},
-		{"2a02:8070:aa00:ff::1", providerLocalNo},
-		// a /40 interface prefix narrows to its /64
+		{"2a02:8070:aa00:ff::1", providerLocalYes},
+		{"2a02:8070:aa00:100::1", providerLocalNo},
+		// a /40 interface prefix is wider than /48 and adds only the /56
 		{"2a03:2000::5", providerLocalYes},
-		{"2a03:2000::ffff", providerLocalYes},
-		{"2a03:2000:0:1::1", providerLocalNo},
+		{"2a03:2000:0:ff::1", providerLocalYes},
+		{"2a03:2000:0:100::1", providerLocalNo},
 		{"2a03:2000:ff:ffff::1", providerLocalNo},
-		// a /0 interface prefix narrows to its /64, not the world
+		// a /0 interface prefix adds only the /56, not the world
 		{"2a04:2000::5", providerLocalYes},
-		{"2a04:2000:0:1::1", providerLocalNo},
+		{"2a04:2000:0:ff::1", providerLocalYes},
+		{"2a04:2000:0:100::1", providerLocalNo},
 		{"2a04:9999::1", providerLocalNo},
 		{"2001:4860:4860::8888", providerLocalNo},
 		{"8.8.8.8", providerLocalNo},
+		// a /48 interface prefix is kept as reported
+		{"2a05:2000:aa00:ffff::1", providerLocalYes},
+		{"2a05:2000:aa01::1", providerLocalNo},
+		// a /47 is wider than the cap and adds only the /56
+		{"2a06:2000:aa00:ff::1", providerLocalYes},
+		{"2a06:2000:aa00:100::1", providerLocalNo},
+		{"2a06:2000:aa01::1", providerLocalNo},
+		// a /52 is within the cap and local as reported
+		{"2a07:2000:aa00:fff::1", providerLocalYes},
+		{"2a07:2000:aa00:1000::1", providerLocalNo},
 	} {
 		assertProviderLocalNarrow(t, guard, c.literal, c.want)
 	}
-	// the configured width does not widen an interface address
-	narrowGuard := providerLocalNarrowGuard(t, networks, 32)
-	assertProviderLocalNarrow(t, narrowGuard, "2a03:2000:ff:ffff::1", providerLocalNo)
+	// a configured width of 64 narrows the /56 around an address to its /64
+	narrowGuard := providerLocalNarrowGuard(t, networks, 64)
+	assertProviderLocalNarrow(t, narrowGuard, "2a01:4f8:c17:1234::99", providerLocalYes)
 	assertProviderLocalNarrow(t, narrowGuard, "2a01:4f8:c17:12ab::5", providerLocalNo)
+	assertProviderLocalNarrow(t, narrowGuard, "2a03:2000:0:1::1", providerLocalNo)
 }
 
-// The width setting: the default is /64, values outside 1 to 64 mean 64, and
+// The width setting: the default is /56, values outside 1 to 64 mean 64, and
 // the width applies to an observed IPv6 address.
 func TestProviderLocalIpv6PrefixBitsNarrowed(t *testing.T) {
-	if bits := DefaultProviderLocalSecurityPolicySettings().Ipv6PrefixBits; bits != 64 {
-		t.Fatalf("default Ipv6PrefixBits = %d, want 64", bits)
+	if bits := DefaultProviderLocalSecurityPolicySettings().Ipv6PrefixBits; bits != 56 {
+		t.Fatalf("default Ipv6PrefixBits = %d, want 56", bits)
 	}
 	for _, c := range []struct{ setting, want int }{
 		{64, 64}, {56, 56}, {1, 1}, {0, 64}, {-8, 64}, {65, 64}, {128, 64},

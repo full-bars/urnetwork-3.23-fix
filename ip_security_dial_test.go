@@ -37,7 +37,7 @@ func assertProviderDialRefused(t *testing.T, err error, address string, reason S
 }
 
 // Every address the control receives: not public, provider-local (the host,
-// its /64, an observed address in both forms, service anycast) and public.
+// its /56, an observed address in both forms, service anycast) and public.
 func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 	networks, _ := dialTestNetworks(t, false)
 	networks.setObservedAddresses([]netip.Addr{netip.MustParseAddr("203.0.113.77")})
@@ -73,11 +73,14 @@ func TestProviderDialControlRefusesNonPublicAndLocalAddresses(t *testing.T) {
 		{address: "[2001:1::3]:53", reason: SecurityPolicyReasonProviderLocal},
 		{address: "198.51.100.7:443", allowed: true},
 		{address: "[2001:4860:4860::8888]:443", allowed: true},
+		// the /56 around an interface IPv6 address is local
+		{address: "[2a01:4f8:c17:12ab::5]:443", reason: SecurityPolicyReasonProviderLocal},
+		{address: "[2a01:4f8:c17:12ff:ffff:ffff:ffff:ffff]:443", reason: SecurityPolicyReasonProviderLocal},
 		// neighbors the old widths made local: the address next to an
-		// interface /32, next to an observed address, and the next /64
+		// interface /32, next to an observed address, and the next /56
 		{address: "198.51.100.21:443", allowed: true},
 		{address: "203.0.113.78:443", allowed: true},
-		{address: "[2a01:4f8:c17:12ab::5]:443", allowed: true},
+		{address: "[2a01:4f8:c17:1300::5]:443", allowed: true},
 		// global anycast no network in front of a provider answers: as112
 		{address: "192.31.196.1:53", allowed: true},
 	} {

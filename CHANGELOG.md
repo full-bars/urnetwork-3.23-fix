@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **The provider-local rule covers the provider's own subnet width.** A public IPv4 interface address is local as itself, and its interface subnet is local whole only when it is `/28` or narrower, such as a static block or a point-to-point uplink. A wider public subnet is a shared segment, so a neighbor on it stays reachable. A public IPv6 interface address is local with the `/56` around it (default width, never narrower than its `/64`), and an IPv6 interface prefix wider than that is kept as reported down to `/48`. A wider one (an ISP prefix on a tunnel, a bogus mask) adds only the `/56`. The observed-address width also defaults to `/56`. A refusal is still a drop that reports no abuse, and the rule still allows public destinations before the first interface read.
+
 ### Added
 
 - **Optional post-quantum client identity key in the protocol.** `ClientKey` gains a `post_quantum_key` field at 3, and the protocol defines the `ClientPostQuantumKey` message and the `ClientPostQuantumKeyKind` enum. No code reads or writes the field yet.
