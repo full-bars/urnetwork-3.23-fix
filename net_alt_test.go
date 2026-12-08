@@ -53,6 +53,24 @@ func TestAltUrlFromPlatformUrl(t *testing.T) {
 			altUrl:      "ws://alt.example.com:443",
 		},
 		{
+			// port 80 is the default of ws and http
+			platformUrl: "ws://connect.example.com:80",
+			altUrl:      "ws://alt.example.com",
+		},
+		{
+			platformUrl: "http://connect-v6.example.com:80",
+			altUrl:      "http://alt-v6.example.com",
+		},
+		{
+			// and a port that is not the default of its scheme stays
+			platformUrl: "wss://connect.example.com:80",
+			altUrl:      "wss://alt.example.com:80",
+		},
+		{
+			platformUrl: "https://connect.example.com:80",
+			altUrl:      "https://alt.example.com:80",
+		},
+		{
 			// a non-default port is the destination, so it is kept
 			platformUrl: "https://connect.example.com:8443",
 			altUrl:      "https://alt.example.com:8443",

@@ -75,8 +75,11 @@ func AltUrlFromPlatformUrl(platformUrl string) string {
 	if parsedUrl, err := url.Parse(strings.TrimSpace(platformUrl)); err == nil && parsedUrl.Scheme != "" {
 		scheme = parsedUrl.Scheme
 	}
-	// The platform's default TLS port is not an explicit DNS-carrier port.
-	if port == 443 && (scheme == "wss" || scheme == "https") {
+	// The default port of the platform url's scheme is not an explicit
+	// DNS-carrier port: 443 for wss and https, 80 for ws and http. A port that
+	// is not the default of its scheme stays, such as 443 on ws.
+	if (port == 443 && (scheme == "wss" || scheme == "https")) ||
+		(port == 80 && (scheme == "ws" || scheme == "http")) {
 		port = 0
 	}
 	if 0 < port {

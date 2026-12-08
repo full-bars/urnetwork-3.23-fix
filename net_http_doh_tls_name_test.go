@@ -563,8 +563,8 @@ func TestDohDialTlsHandshakeEndsAtTlsTimeout(t *testing.T) {
 		if len(addrs) != 0 {
 			t.Errorf("a stalled server answered %v", addrs)
 		}
-		// the named handshake ends at NamedTlsTimeout, and the nameless retry
-		// takes what is left of TlsTimeout
+		// this address has no operator name in dohOperatorTlsNames, so the dial
+		// sends no server name and runs one handshake, which ends at TlsTimeout
 		if elapsed := time.Since(startTime); elapsed != tlsTimeout {
 			t.Errorf("a stalled handshake ended after %v, want at TlsTimeout %v", elapsed, tlsTimeout)
 		}
