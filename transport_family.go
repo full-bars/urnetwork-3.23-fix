@@ -1448,6 +1448,21 @@ type FamilyPlatformTransportGroup struct {
 	lastConnected bool
 }
 
+// familyPlatformAltUrl preserves explicit overrides while deriving the alt
+// name that matches each pinned platform family.
+func familyPlatformAltUrl(platformUrl, platformUrlFamily, altUrl string) string {
+	if altUrl == "" {
+		return ""
+	}
+	if AltUrlFromPlatformUrl(platformUrl) != altUrl {
+		return altUrl
+	}
+	if altUrlFamily := AltUrlFromPlatformUrl(platformUrlFamily); altUrlFamily != "" {
+		return altUrlFamily
+	}
+	return altUrl
+}
+
 // NewFamilyPlatformTransportGroup starts the group. platformUrlV4 and
 // platformUrlV6 are the family urls (empty disables that pinned transport);
 // platformUrl is the family-agnostic url the standby dials with the caller's
@@ -1494,18 +1509,6 @@ func NewFamilyPlatformTransportGroup(
 	// that is not the one the label rule derives from the family-agnostic
 	// platform url was set explicitly, and an override is passed through to
 	// every transport unchanged.
-	familyAltUrl := func(platformUrlFamily string) string {
-		if settings.AltUrl == "" {
-			return ""
-		}
-		if AltUrlFromPlatformUrl(platformUrl) != settings.AltUrl {
-			return settings.AltUrl
-		}
-		if altUrlFamily := AltUrlFromPlatformUrl(platformUrlFamily); altUrlFamily != "" {
-			return altUrlFamily
-		}
-		return settings.AltUrl
-	}
 	startStack := groupSettings.Stack
 	if startStack == "" {
 		startStack = FamilyStackDual
@@ -1519,7 +1522,7 @@ func NewFamilyPlatformTransportGroup(
 		// a family the starting stack excludes never dials, not even once
 		copied.StartDisabled = (ipFamily == 4 && !wantV4) || (ipFamily == 6 && !wantV6)
 		copied.PlatformTransportBudgetPriority = PlatformTransportBudgetPriorityBackground
-		copied.AltUrl = familyAltUrl(platformUrlFamily)
+		copied.AltUrl = familyPlatformAltUrl(platformUrl, platformUrlFamily, settings.AltUrl)
 		return &copied
 	}
 	if platformUrlV4 != "" {

@@ -51,7 +51,7 @@ const (
 
 // AltUrlFromPlatformUrl derives the alt url of one space from its platform
 // url by the label rule of L3. The result carries the platform url's scheme
-// and explicit port and nothing below the host, since only the host is dialed.
+// and non-default port and nothing below the host, since only the host is dialed.
 // "" when there is no `connect` service label to replace.
 func AltUrlFromPlatformUrl(platformUrl string) string {
 	hostName, port := altUrlHostPort(platformUrl)
@@ -74,6 +74,10 @@ func AltUrlFromPlatformUrl(platformUrl string) string {
 	scheme := "https"
 	if parsedUrl, err := url.Parse(strings.TrimSpace(platformUrl)); err == nil && parsedUrl.Scheme != "" {
 		scheme = parsedUrl.Scheme
+	}
+	// The platform's default TLS port is not an explicit DNS-carrier port.
+	if port == 443 && (scheme == "wss" || scheme == "https") {
+		port = 0
 	}
 	if 0 < port {
 		return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(altHostName, strconv.Itoa(port)))

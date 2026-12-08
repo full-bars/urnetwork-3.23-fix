@@ -41,7 +41,19 @@ func TestAltUrlFromPlatformUrl(t *testing.T) {
 			altUrl:      "https://alt.space.example",
 		},
 		{
-			// an explicit port is the destination, so it is kept
+			platformUrl: "wss://connect.example.com:443",
+			altUrl:      "wss://alt.example.com",
+		},
+		{
+			platformUrl: "https://connect-v4.example.com:443",
+			altUrl:      "https://alt-v4.example.com",
+		},
+		{
+			platformUrl: "ws://connect.example.com:443",
+			altUrl:      "ws://alt.example.com:443",
+		},
+		{
+			// a non-default port is the destination, so it is kept
 			platformUrl: "https://connect.example.com:8443",
 			altUrl:      "https://alt.example.com:8443",
 		},
@@ -77,6 +89,19 @@ func TestAltUrlFromPlatformUrl(t *testing.T) {
 		if altUrl := AltUrlFromPlatformUrl(c.platformUrl); altUrl != c.altUrl {
 			t.Errorf("AltUrlFromPlatformUrl(%q) = %q, expected %q", c.platformUrl, altUrl, c.altUrl)
 		}
+	}
+}
+
+func TestDerivedAltDefaultTLSPortUsesDNSCarrierPorts(t *testing.T) {
+	derived := AltUrlFromPlatformUrl("wss://connect.example.com:443")
+	host, port := altUrlHostPort(derived)
+	if host != "alt.example.com" || !slices.Equal(altDnsPorts(port, 0), []int{53, 4053}) {
+		t.Fatalf("derived alt %q: host %q, DNS ports %v", derived, host, altDnsPorts(port, 0))
+	}
+	// An explicitly configured alt port remains a carrier override.
+	_, explicitPort := altUrlHostPort("wss://alt.example.com:443")
+	if got := altDnsPorts(explicitPort, 0); !slices.Equal(got, []int{443}) {
+		t.Fatalf("explicit alt DNS ports %v, want [443]", got)
 	}
 }
 

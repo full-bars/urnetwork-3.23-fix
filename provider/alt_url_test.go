@@ -28,6 +28,7 @@ func TestApplyProviderAltUrlDerivesTheAltOfTheConnectUrl(t *testing.T) {
 		want       string
 	}{
 		{"wss://connect.bringyour.com", "wss://alt.bringyour.com"},
+		{"wss://connect.bringyour.com:443", "wss://alt.bringyour.com"},
 		{"wss://connect-v4.bringyour.com", "wss://alt-v4.bringyour.com"},
 		{"wss://g2-connect.example.net:8443", "wss://g2-alt.example.net:8443"},
 		// no service label, or no host name to derive from
