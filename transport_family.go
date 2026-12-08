@@ -993,10 +993,12 @@ const platformH3FamilyRaceStagger = 250 * time.Millisecond
 // resolveControlUDPAddrs is the multi-address form of resolveControlUDPAddr.
 // It applies the same protected-domain, custom-resolver and egress-bound
 // policy, then returns every usable address for the requested family, or for
-// both families interleaved v6 first when ipFamily is 0. The process-wide Force
-// and demotion narrow a family-agnostic request exactly as controlDialNetwork
-// does for a stream dial; a pinned request bypasses a demotion and errors on
-// a contradicting Force.
+// both families interleaved v6 first when ipFamily is 0. The addresses of a
+// family come in an order drawn for this answer, as a resolved stream dial's
+// do (orderResolvedDialAddrs). The process-wide Force and demotion narrow a
+// family-agnostic request exactly as controlDialNetwork does for a stream
+// dial; a pinned request bypasses a demotion and errors on a contradicting
+// Force.
 func (self *ClientStrategy) resolveControlUDPAddrs(ctx context.Context, address string, ipFamily int) ([]*net.UDPAddr, error) {
 	host, portStr, err := net.SplitHostPort(address)
 	if err != nil {
@@ -1071,6 +1073,13 @@ func (self *ClientStrategy) resolveControlUDPAddrs(ctx context.Context, address 
 			}
 			addrs = append(addrs, addr)
 		}
+		// the resolver's order is the answer's or a sort of it, so it is
+		// drawn for this answer, as the internal DoH answer above already is
+		// (orderResolvedDialAddrs); orderControlIPAddrs keeps it within each
+		// family
+		dialAddrRandomFromContext(ctx).Shuffle(len(addrs), func(i int, j int) {
+			addrs[i], addrs[j] = addrs[j], addrs[i]
+		})
 	}
 
 	// the network may have been narrowed by the pin, a Force or a demotion
@@ -1105,7 +1114,8 @@ func ipAddrFamily(addr net.IPAddr) int {
 }
 
 // orderControlIPAddrs dedupes and interleaves the families v6 first, so a
-// dead family costs one stagger and never the whole attempt.
+// dead family costs one stagger and never the whole attempt. Each family keeps
+// the order it came in.
 func orderControlIPAddrs(addrs []net.IPAddr) []net.IPAddr {
 	ipv4 := []net.IPAddr{}
 	ipv6 := []net.IPAddr{}
@@ -1438,6 +1448,21 @@ type FamilyPlatformTransportGroup struct {
 	lastConnected bool
 }
 
+// familyPlatformAltUrl preserves explicit overrides while deriving the alt
+// name that matches each pinned platform family.
+func familyPlatformAltUrl(platformUrl, platformUrlFamily, altUrl string) string {
+	if altUrl == "" {
+		return ""
+	}
+	if AltUrlFromPlatformUrl(platformUrl) != altUrl {
+		return altUrl
+	}
+	if altUrlFamily := AltUrlFromPlatformUrl(platformUrlFamily); altUrlFamily != "" {
+		return altUrlFamily
+	}
+	return altUrl
+}
+
 // NewFamilyPlatformTransportGroup starts the group. platformUrlV4 and
 // platformUrlV6 are the family urls (empty disables that pinned transport);
 // platformUrl is the family-agnostic url the standby dials with the caller's
@@ -1484,18 +1509,6 @@ func NewFamilyPlatformTransportGroup(
 	// that is not the one the label rule derives from the family-agnostic
 	// platform url was set explicitly, and an override is passed through to
 	// every transport unchanged.
-	familyAltUrl := func(platformUrlFamily string) string {
-		if settings.AltUrl == "" {
-			return ""
-		}
-		if AltUrlFromPlatformUrl(platformUrl) != settings.AltUrl {
-			return settings.AltUrl
-		}
-		if altUrlFamily := AltUrlFromPlatformUrl(platformUrlFamily); altUrlFamily != "" {
-			return altUrlFamily
-		}
-		return settings.AltUrl
-	}
 	startStack := groupSettings.Stack
 	if startStack == "" {
 		startStack = FamilyStackDual
@@ -1509,7 +1522,7 @@ func NewFamilyPlatformTransportGroup(
 		// a family the starting stack excludes never dials, not even once
 		copied.StartDisabled = (ipFamily == 4 && !wantV4) || (ipFamily == 6 && !wantV6)
 		copied.PlatformTransportBudgetPriority = PlatformTransportBudgetPriorityBackground
-		copied.AltUrl = familyAltUrl(platformUrlFamily)
+		copied.AltUrl = familyPlatformAltUrl(platformUrl, platformUrlFamily, settings.AltUrl)
 		return &copied
 	}
 	if platformUrlV4 != "" {

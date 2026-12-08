@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"golang.org/x/time/rate"
 )
 
@@ -343,5 +345,32 @@ func TestAuthRateLimiter_LogLinesStateTheRateOnce(t *testing.T) {
 	})
 	if n := strings.Count(increase, "6.00"); n != 1 {
 		t.Fatalf("the increase line must state the new rate once, got %d:\n%s", n, increase)
+	}
+}
+
+// A request the connect library holds back during a 429 Retry-After wait never
+// reached the API. Its refusal carries the old 429 text, but it must not cut
+// the rate a second time.
+func TestAuthRateLimiter_NotSentRefusalDoesNotCut(t *testing.T) {
+	refused := &connect.HttpStatusError{StatusCode: 429, Status: "429 Too Many Requests", Body: []byte("slow down")}
+	notSent := &connect.HttpRateLimitedError{RetryAfter: 5 * time.Second, Refusal: refused}
+	wrapped := fmt.Errorf("auth: %w", notSent)
+
+	l := newAuthRateLimiter(1, 10, 15)
+	l.lastAdjustedAt = time.Now().Add(-authRateAdjustCooldown - time.Second)
+	l.ReportResult(wrapped)
+	if got := l.CurrentRate(); got != 10 {
+		t.Fatalf("a not-sent refusal cut the rate to %v, want it left at 10", got)
+	}
+
+	l.ReportResultForProxy(wrapped, true)
+	if got := l.CurrentRate(); got != 10 {
+		t.Fatalf("a not-sent refusal through a proxy cut the rate to %v, want 10", got)
+	}
+
+	// the 429 the server itself sent still cuts
+	l.ReportResult(refused)
+	if got := l.CurrentRate(); got != 5 {
+		t.Fatalf("the server's own 429 left the rate at %v, want 5", got)
 	}
 }

@@ -155,18 +155,13 @@ func TestControlDohSettingsPutsTheNamedServersFirst(t *testing.T) {
 		[]string{"https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"},
 		[]string{"https://[2400:3200::1]/dns-query"},
 	)
-	expectedIpv4 := []string{"https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"}
-	for _, dohUrl := range defaults.RemoteDohUrlsIpv4 {
-		if dohUrl != "https://1.1.1.1/dns-query" {
-			expectedIpv4 = append(expectedIpv4, dohUrl)
-		}
+	servers4 := remoteDohServers(settings, 4)
+	if servers4[0].Url != "https://223.5.5.5/dns-query" || servers4[1].Url != "https://1.1.1.1/dns-query" {
+		t.Fatalf("v4 named servers not first: %v", servers4)
 	}
-	if !slices.Equal(settings.DnsResolverSettings.RemoteDohUrlsIpv4, expectedIpv4) {
-		t.Fatalf("v4 servers = %v, expected %v", settings.DnsResolverSettings.RemoteDohUrlsIpv4, expectedIpv4)
-	}
-	expectedIpv6 := append([]string{"https://[2400:3200::1]/dns-query"}, defaults.RemoteDohUrlsIpv6...)
-	if !slices.Equal(settings.DnsResolverSettings.RemoteDohUrlsIpv6, expectedIpv6) {
-		t.Fatalf("v6 servers = %v, expected %v", settings.DnsResolverSettings.RemoteDohUrlsIpv6, expectedIpv6)
+	servers6 := remoteDohServers(settings, 6)
+	if servers6[0].Url != "https://[2400:3200::1]/dns-query" {
+		t.Fatalf("v6 named server not first: %v", servers6)
 	}
 	for _, dohUrl := range []string{"https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query", "https://[2400:3200::1]/dns-query"} {
 		if score := settings.ServerStatsSeed[dohUrl]; score != dohSeedMaxScore {
@@ -182,7 +177,7 @@ func TestControlDohSettingsPutsTheNamedServersFirst(t *testing.T) {
 	stats.seed(settings.ServerStatsSeed)
 	namedFirstCount := 0
 	for range 400 {
-		ordered := stats.order(remoteDohUrls(settings, 4))
+		ordered := stats.order(urlsForServers(remoteDohServers(settings, 4)))
 		if ordered[0] == "https://223.5.5.5/dns-query" || ordered[0] == "https://1.1.1.1/dns-query" {
 			namedFirstCount += 1
 		}
@@ -205,8 +200,8 @@ func TestControlDohSettingsPutsTheNamedServersFirst(t *testing.T) {
 	}
 }
 
-// The cn presets are the checked v4 servers, read by the same rule a user's
-// url is, and a country without a recommendation has none.
+// The cn and ru presets are the checked v4 servers, read by the same rule a
+// user's url is, and a country without a recommendation has none.
 func TestRegionalControlDohUrls(t *testing.T) {
 	expected := []string{
 		"https://223.5.5.5/dns-query",
@@ -222,6 +217,14 @@ func TestRegionalControlDohUrls(t *testing.T) {
 		if len(dohUrlsIpv6) != 0 {
 			t.Fatalf("%q v6 = %v, expected none", countryCode, dohUrlsIpv6)
 		}
+	}
+	expectedRu := []string{
+		"https://77.88.8.8/dns-query",
+		"https://77.88.8.1/dns-query",
+	}
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls("RU")
+	if !slices.Equal(dohUrlsIpv4, expectedRu) || len(dohUrlsIpv6) != 0 {
+		t.Fatalf("ru = %v %v, expected %v and no v6", dohUrlsIpv4, dohUrlsIpv6, expectedRu)
 	}
 	for _, server := range regionalControlDohServers {
 		for _, dohUrl := range []string{server.DohUrlIpv4, server.DohUrlIpv6} {
@@ -240,9 +243,32 @@ func TestRegionalControlDohUrls(t *testing.T) {
 			}
 		}
 	}
-	for _, countryCode := range []string{"us", "", "ru"} {
+	for _, countryCode := range []string{"us", "", "ir"} {
 		if dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls(countryCode); 0 < len(dohUrlsIpv4)+len(dohUrlsIpv6) {
 			t.Fatalf("%q = %v %v, expected no preset", countryCode, dohUrlsIpv4, dohUrlsIpv6)
+		}
+	}
+}
+
+// A control-name lookup under the ru presets asks Yandex.DNS ahead of every
+// default server, and the presets are seeded as the best performers, so a
+// Russian network that black-holes the defaults still reaches an encrypted
+// server first.
+func TestRuControlDohSettingsLeadWithThePresets(t *testing.T) {
+	dohUrlsIpv4, dohUrlsIpv6 := RegionalControlDohUrls("ru")
+	if len(dohUrlsIpv4) == 0 {
+		t.Fatal("ru has no bootstrap DoH preset")
+	}
+	settings := ControlDohSettings(dohUrlsIpv4, dohUrlsIpv6)
+	servers := remoteDohServers(settings, 4)
+	for i, dohUrl := range dohUrlsIpv4 {
+		if servers[i].Url != dohUrl || servers[i].Format != DohFormatWire {
+			t.Fatalf("remote v4 servers %v, want wire preset %s at %d", servers, dohUrl, i)
+		}
+	}
+	for _, dohUrl := range dohUrlsIpv4 {
+		if settings.ServerStatsSeed[dohUrl] != dohSeedMaxScore {
+			t.Errorf("%s is not seeded as a best performer", dohUrl)
 		}
 	}
 }

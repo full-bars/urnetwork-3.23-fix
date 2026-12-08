@@ -12,8 +12,9 @@ package connect
 //
 // Only `https://<ip literal>/<path>` urls are accepted. A server named by an
 // ip needs no name resolution of its own, so naming one never brings back a
-// plaintext bootstrap, and the DoH client verifies the server's certificate
-// against that ip (an IP SAN), as it does for the defaults. A server can make
+// plaintext bootstrap, and the DoH client dials a server of a known operator
+// under the operator's name (DohTlsServerName) and verifies the certificate
+// against that name. Any other ip is verified as an address (an IP SAN). A server can make
 // a lookup fail but cannot redirect a connection: the api and connect tls is
 // still verified against the original name, and an extender record must
 // verify under the root keys.
@@ -146,13 +147,69 @@ func ControlDohSettings(dohUrlsIpv4 []string, dohUrlsIpv6 []string) *DohSettings
 		return settings
 	}
 	resolverSettings := settings.DnsResolverSettings
-	resolverSettings.RemoteDohUrlsIpv4 = controlDohUrlsFirst(dohUrlsIpv4, resolverSettings.RemoteDohUrlsIpv4)
-	resolverSettings.RemoteDohUrlsIpv6 = controlDohUrlsFirst(dohUrlsIpv6, resolverSettings.RemoteDohUrlsIpv6)
+	resolverSettings.RemoteDohServersIpv4, resolverSettings.RemoteDohUrlsIpv4 = controlDohNamedServers(dohUrlsIpv4, resolverSettings.RemoteDohServersIpv4, resolverSettings.RemoteDohUrlsIpv4)
+	resolverSettings.RemoteDohServersIpv6, resolverSettings.RemoteDohUrlsIpv6 = controlDohNamedServers(dohUrlsIpv6, resolverSettings.RemoteDohServersIpv6, resolverSettings.RemoteDohUrlsIpv6)
 	settings.ServerStatsSeed = map[string]float64{}
 	for _, dohUrl := range slices.Concat(dohUrlsIpv4, dohUrlsIpv6) {
 		settings.ServerStatsSeed[dohUrl] = dohSeedMaxScore
 	}
 	return settings
+}
+
+// A URL with the explicit HTTPS default port identifies the same server. Keep
+// the original URL for dialing and seeding; use this only for matching.
+func controlDohServerKey(raw string) string {
+	u, err := url.Parse(raw)
+	if err == nil && strings.EqualFold(u.Scheme, "https") && u.Port() == "443" {
+		u.Host = strings.TrimSuffix(u.Host, ":443")
+		return u.String()
+	}
+	return raw
+}
+
+// Preserve the legacy JSON format for arbitrary operator URLs while selecting
+// the format recorded for each regional preset.
+func controlDohNamedServers(named []string, defaults []DohServer, defaultUrls []string) ([]DohServer, []string) {
+	presetFormats := map[string]DohFormat{}
+	for _, preset := range regionalControlDohServers {
+		for _, u := range []string{preset.DohUrlIpv4, preset.DohUrlIpv6} {
+			if u != "" {
+				presetFormats[controlDohServerKey(u)] = preset.Format
+			}
+		}
+	}
+	var servers []DohServer
+	var legacy []string
+	seen := map[string]bool{}
+	for _, u := range named {
+		key := controlDohServerKey(u)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if format, ok := presetFormats[key]; ok {
+			servers = append(servers, DohServer{Url: u, Format: format})
+		} else if i := slices.IndexFunc(defaults, func(server DohServer) bool { return controlDohServerKey(server.Url) == key }); i >= 0 {
+			servers = append(servers, DohServer{Url: u, Format: defaults[i].Format})
+		} else {
+			servers = append(servers, DohServer{Url: u, Format: DohFormatJson})
+		}
+	}
+	for _, server := range defaults {
+		key := controlDohServerKey(server.Url)
+		if !seen[key] {
+			servers = append(servers, server)
+			seen[key] = true
+		}
+	}
+	for _, u := range defaultUrls {
+		key := controlDohServerKey(u)
+		if !seen[key] {
+			legacy = append(legacy, u)
+			seen[key] = true
+		}
+	}
+	return servers, legacy
 }
 
 // The named urls, then the defaults that are not among them.
@@ -181,6 +238,10 @@ func builtInDohServerSettings(settings *DohSettings) *DohSettings {
 		copied.DnsResolverSettings = defaultResolverSettings
 	} else {
 		resolverSettings := *settings.DnsResolverSettings
+		resolverSettings.RemoteDohServersIpv4 = defaultResolverSettings.RemoteDohServersIpv4
+		resolverSettings.RemoteDohServersIpv6 = defaultResolverSettings.RemoteDohServersIpv6
+		resolverSettings.LocalDohServersIpv4 = defaultResolverSettings.LocalDohServersIpv4
+		resolverSettings.LocalDohServersIpv6 = defaultResolverSettings.LocalDohServersIpv6
 		resolverSettings.RemoteDohUrlsIpv4 = defaultResolverSettings.RemoteDohUrlsIpv4
 		resolverSettings.RemoteDohUrlsIpv6 = defaultResolverSettings.RemoteDohUrlsIpv6
 		resolverSettings.LocalDohUrlsIpv4 = defaultResolverSettings.LocalDohUrlsIpv4

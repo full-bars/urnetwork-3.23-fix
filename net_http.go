@@ -124,6 +124,8 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 
 		DohSettings: DefaultDohSettings(),
 
+		HttpRateLimitSettings: DefaultHttpRateLimitSettings(),
+
 		HelloRetryTimeout: 5 * time.Second,
 
 		MinNextConnectDelay: 100 * time.Millisecond,
@@ -135,6 +137,11 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 
 type ClientStrategySettings struct {
 	Log Logger
+
+	// ExtenderDirectory is the directory of discovered extenders (E1). The
+	// strategy reads each extender dialer's path weight from it (E8). Nil
+	// disables that, which is what a direct or url-only strategy wants.
+	ExtenderDirectory *ExtenderDirectory
 
 	// expose consistent ips
 	// if true, enables ech
@@ -189,6 +196,12 @@ type ClientStrategySettings struct {
 	InternalDohDomains []string
 
 	HelloRetryTimeout time.Duration
+
+	// HttpRateLimitSettings tunes the limit that the requests with one
+	// credential to one route share after the server refused one of them for
+	// its rate, a 429 (net_http_rate_limit.go). The limit is the process's,
+	// whichever strategy sends the request. Nil takes the defaults.
+	HttpRateLimitSettings *HttpRateLimitSettings
 
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
@@ -661,30 +674,71 @@ func (self *ClientStrategy) NextReconnectTime() (time.Time, func()) {
 }
 
 func (self *ClientStrategy) dialerWeights() map[*clientDialer]float32 {
-	self.mutex.Lock()
-	defer self.mutex.Unlock()
+	// the address of each extender dialer weighed, which reads its path weight
+	extenderDialerIps := map[*clientDialer]netip.Addr{}
+	weights := func() map[*clientDialer]float32 {
+		self.mutex.Lock()
+		defer self.mutex.Unlock()
 
-	weights := map[*clientDialer]float32{}
+		weights := map[*clientDialer]float32{}
 
-	if len(self.extenderIpSecrets) == 0 {
-		if SmartDialerEnabled() {
-			// Measured-cost preference: score each dialer without the
-			// fixed-baseline latency factor, then scale by its measured cost
-			// relative to the fastest dialer that works on this network.
-			for dialer, _ := range self.dialers {
-				weights[dialer] = dialer.weightWithoutLatency()
+		if len(self.extenderIpSecrets) == 0 {
+			if SmartDialerEnabled() {
+				// Measured-cost preference: score each dialer without the
+				// fixed-baseline latency factor, then scale by its measured cost
+				// relative to the fastest dialer that works on this network.
+				for dialer, _ := range self.dialers {
+					weights[dialer] = dialer.weightWithoutLatency()
+				}
+				applySmartDialerWeights(weights)
+			} else {
+				for dialer, _ := range self.dialers {
+					w := dialer.Weight()
+					weights[dialer] = w
+				}
 			}
-			applySmartDialerWeights(weights)
+			for dialer := range weights {
+				if dialer.extenderConfig != nil {
+					extenderDialerIps[dialer] = dialer.extenderConfig.Ip
+				}
+			}
 		} else {
 			for dialer, _ := range self.dialers {
-				w := dialer.Weight()
-				weights[dialer] = w
+				if dialer.IsExtender() {
+					weights[dialer] = 1.0
+					extenderDialerIps[dialer] = dialer.extenderConfig.Ip
+				}
 			}
 		}
-	} else {
-		for dialer, _ := range self.dialers {
-			if dialer.IsExtender() {
-				weights[dialer] = 1.0
+		return weights
+	}()
+
+	// The path weight (EXTENDER.md E8): each extender dialer's weight times
+	// how close its extender lies to this client's own path to the platform.
+	// It multiplies the weight the dialer has delivered here, because the two
+	// are independent reasons: a dialer that delivers and lies on the path
+	// leads, and one that fails stays near its floor wherever it lies. The
+	// directory normalizes over the extenders weighed here, so with no point
+	// for this client or the platform every factor is 1. The directory is an
+	// external object, read with no lock held.
+	if self.settings == nil || self.settings.ExtenderDirectory == nil {
+		return weights
+	}
+	if directory := self.settings.ExtenderDirectory; directory != nil {
+		ips := []netip.Addr{}
+		for dialer, ip := range extenderDialerIps {
+			if _, ok := weights[dialer]; ok {
+				ips = append(ips, ip)
+			}
+		}
+		if 0 < len(ips) {
+			pathWeights := directory.PathWeights(ips)
+			for dialer, ip := range extenderDialerIps {
+				if _, ok := weights[dialer]; ok {
+					if pathWeight, ok := pathWeights[ip.Unmap()]; ok {
+						weights[dialer] *= pathWeight
+					}
+				}
 			}
 		}
 	}
@@ -1952,6 +2006,11 @@ type HttpStatusError struct {
 	StatusCode int
 	Status     string
 	Body       []byte
+	// The wait the response's Retry-After asked for, from when it arrived,
+	// held to HttpRateLimitSettings.MaxRetryAfter. Zero when it had none, or
+	// none readable. A 429 holds the next request with the same credential to
+	// the same route at least this long (net_http_rate_limit.go).
+	RetryAfter time.Duration
 }
 
 func (self *HttpStatusError) Error() string {
@@ -1979,6 +2038,14 @@ func httpErrorFromResponse(status string, bodyBytes []byte) error {
 		}
 	}
 	return &HttpStatusError{StatusCode: statusCode, Status: status, Body: bodyBytes}
+}
+
+// httpStatusErrorFromResponse is httpErrorFromResponse for a response in hand:
+// it also carries the response's Retry-After.
+func httpStatusErrorFromResponse(settings *HttpRateLimitSettings, response *http.Response, bodyBytes []byte) *HttpStatusError {
+	statusErr := httpErrorFromResponse(response.Status, bodyBytes).(*HttpStatusError)
+	statusErr.RetryAfter = httpResponseRetryAfter(settings, response.Header)
+	return statusErr
 }
 
 func HttpPostWithStrategyRaw(
@@ -2010,6 +2077,13 @@ func HttpPostWithStrategyRaw(
 		return nil, err
 	}
 
+	// after a refusal of the credential on this route, wait for its turn
+	rateLimitSettings := clientStrategy.settings.HttpRateLimitSettings
+	rateLimitTicket, err := processHttpRateLimits.admit(ctx, rateLimitSettings, byJwt, request.Method, request.URL)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := clientStrategy.HttpSerial(request, helloRequest)
 	if err != nil {
 		return nil, err
@@ -2017,9 +2091,11 @@ func HttpPostWithStrategyRaw(
 
 	if http.StatusOK != r.response.StatusCode {
 		// the response body is the error message
-		err = httpErrorFromResponse(r.response.Status, r.bodyBytes)
-		return nil, err
+		statusErr := httpStatusErrorFromResponse(rateLimitSettings, r.response, r.bodyBytes)
+		processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, statusErr)
+		return nil, statusErr
 	}
+	processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, nil)
 
 	return r.bodyBytes, nil
 }
@@ -2126,6 +2202,13 @@ func HttpGetWithStrategyRaw(
 		request.Header.Add("Authorization", auth)
 	}
 
+	// after a refusal of the credential on this route, wait for its turn
+	rateLimitSettings := clientStrategy.settings.HttpRateLimitSettings
+	rateLimitTicket, err := processHttpRateLimits.admit(ctx, rateLimitSettings, byJwt, request.Method, request.URL)
+	if err != nil {
+		return nil, err
+	}
+
 	r, err := clientStrategy.HttpParallel(request)
 	if err != nil {
 		return nil, err
@@ -2133,9 +2216,11 @@ func HttpGetWithStrategyRaw(
 
 	if http.StatusOK != r.response.StatusCode {
 		// the response body is the error message
-		err = httpErrorFromResponse(r.response.Status, r.bodyBytes)
-		return nil, err
+		statusErr := httpStatusErrorFromResponse(rateLimitSettings, r.response, r.bodyBytes)
+		processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, statusErr)
+		return nil, statusErr
 	}
+	processHttpRateLimits.record(rateLimitTicket, rateLimitSettings, nil)
 
 	return r.bodyBytes, nil
 }

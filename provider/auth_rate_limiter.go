@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"golang.org/x/time/rate"
 )
 
@@ -145,6 +146,9 @@ func (a *authRateLimiter) ReportResult(err error) {
 		a.recordSuccessAndMaybeIncrease()
 		return
 	}
+	if isNotSentRateLimited(err) {
+		return
+	}
 	if isRateLimitedError(err) {
 		a.decrease("429 received")
 		return
@@ -193,6 +197,9 @@ func (a *authRateLimiter) ReportResultForProxy(err error, proxyHasSucceeded bool
 		// mixed in.
 		a.decayUnprovenOverloadStreak()
 		a.recordSuccessAndMaybeIncrease()
+		return
+	}
+	if isNotSentRateLimited(err) {
 		return
 	}
 	if isRateLimitedError(err) {
@@ -324,6 +331,17 @@ func (a *authRateLimiter) recordSuccessAndMaybeIncrease() {
 // tests.
 func (a *authRateLimiter) CurrentRate() float64 {
 	return float64(a.limiter.Limit())
+}
+
+// isNotSentRateLimited reports whether err is the connect library's own
+// refusal to send a request while the process holds a 429 Retry-After wait for
+// the same credential and route (net_http_rate_limit.go). The API was not
+// asked, so the result says nothing new about its load. The 429 that started
+// the wait already cut the rate once, and cutting again for every request the
+// library holds back would stack a second back-off on the first.
+func isNotSentRateLimited(err error) bool {
+	var notSent *connect.HttpRateLimitedError
+	return errors.As(err, &notSent)
 }
 
 func isRateLimitedError(err error) bool {

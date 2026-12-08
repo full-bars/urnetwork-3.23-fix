@@ -314,6 +314,13 @@ func (self *BringYourApi) RemoveNetworkClientSync(removeNetworkClient *RemoveNet
 	)
 }
 
+// LocationCoordinates is a wgs84 point. Zero is a valid coordinate. Absence
+// is a nil *LocationCoordinates, never (0, 0).
+type LocationCoordinates struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
 type ProviderSpec struct {
 	LocationId      *Id  `json:"location_id,omitempty"`
 	LocationGroupId *Id  `json:"location_group_id,omitempty"`

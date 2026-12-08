@@ -4207,7 +4207,9 @@ func provide(opts docopt.Opts) {
 		} else if isNative {
 			bw = connect.RegisterProxyBandwidth(0)
 		}
-		platformSettings := platformTransportSettingsFor(proxySettings, isNative)
+		// the identity's settings, with its fallback carriers pointed at the alt
+		// service of the platform's space (alt_url.go)
+		platformSettings := providerPlatformTransportSettings(proxySettings, isNative, connectUrl)
 		// the native identity's transports keep per-family counters and write the
 		// [ipv6] connect / session lines (connect/transport_family_stats.go)
 		platformSettings.FamilyEvents = isNative && proxySettings == nil
