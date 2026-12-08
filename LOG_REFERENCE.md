@@ -461,13 +461,15 @@ With `h3_datagram` on and a server that accepted the offer, the line also carrie
 
 ## 🧬 TLS ClientHello (`tls_hello` key, `URNETWORK_TLS_HELLO`)
 
-Which ClientHello the normal and resilient dialers present is a control key. It is Chrome's hello by default; `urnet-tools set tls-hello go` switches new connections to Go's own hello, and `chrome` switches them back. The switch logs one line per change, and nothing else: a hello is not a connection event, so there is no start, drop or failure line of its own.
+Which ClientHello the normal and resilient dialers present is a control key. It is Chrome's hello by default; `urnet-tools set tls-hello go` switches new connections to Go's own hello, and `chrome` switches them back. The switch logs one line per change. A hello is not a connection event, so it has no start or drop line of its own. The only other line is the retry below.
 
 ```
-⚙️ [control] applied tls_hello=on (was off)
+⚙️ [control] applied tls_hello=on (was off) — new connections present the Chrome hello; open ones keep theirs
+[tls]the certificate check failed after the trust anchors extension, dialing again without it (the first dial returned: <error>)
 ```
 
 - `⚙️ [control] applied tls_hello=<on|off> (was <old>)` is the control-socket confirmation when the `tls_hello` key is applied live. `was off` on a first `on` is expected: an unset gate presents Go's hello, so it reads as off.
+- `[tls]the certificate check failed after the trust anchors extension, dialing again without it (...)` means a server answered the Chrome hello with a chain that ends at an issuer the root pool does not hold. The dial runs once more on a new connection without that extension. A server that fails the check on the second dial returns the certificate error as usual.
 - It applies to new connections only. A connection already open keeps the handshake it made, so changing the key neither drops a session nor re-handshakes one; the next dial of each path follows the new value. Nothing is counted as a drop.
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
 - The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello go` (or `off`) is a real value, not a clear, so a box that was switched to Go's hello keeps it across a restart, even when its unit sets `URNETWORK_TLS_HELLO=chrome`. Only a socket `clear` returns it to the environment setting.

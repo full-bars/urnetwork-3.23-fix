@@ -42,7 +42,9 @@ jobs:
           json=$(curl -fsS https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
           version=$(jq -r '.channels.Stable.version' <<<"$json")
           url=$(jq -r '.channels.Stable.downloads.chrome[] | select(.platform=="linux64") | .url' <<<"$json")
-          test -n "$version" && test -n "$url"
+          # the feed is outside data: accept only a plain version and a Google download URL
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+          [[ "$url" =~ ^https://[A-Za-z0-9./_-]+$ ]]
           mkdir -p "$RUNNER_TEMP/chrome"
           curl -fsS -o "$RUNNER_TEMP/chrome.zip" "$url"
           unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP/chrome"
@@ -52,6 +54,9 @@ jobs:
 
       - name: Capture three samples and compare
         id: capture
+        env:
+          CHROME_BINARY: ${{ steps.chrome.outputs.binary }}
+          CHROME_MAJOR: ${{ steps.chrome.outputs.major }}
         run: |
           set -uo pipefail
           # go run turns every nonzero exit of the program into exit 1, so build
@@ -64,8 +69,8 @@ jobs:
             mkdir -p "$dir"
             # an if keeps the shell's errexit from stopping the step on a drift exit
             if "$RUNNER_TEMP/capture" \
-              -chrome-binary "${{ steps.chrome.outputs.binary }}" \
-              -chrome-version "${{ steps.chrome.outputs.major }}" \
+              -chrome-binary "$CHROME_BINARY" \
+              -chrome-version "$CHROME_MAJOR" \
               -tolerate-extension 12e0=0000 \
               -golden-dir "$dir" -fail-on-drift > "$RUNNER_TEMP/sample-$sample.txt" 2>&1; then
               code=0
@@ -90,17 +95,18 @@ jobs:
         if: steps.capture.outputs.drift == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHROME_VERSION: ${{ steps.chrome.outputs.version }}
         run: |
           set -euo pipefail
           title="Chrome TLS hello drift"
           {
-            echo "The TLS hello of Chrome ${{ steps.chrome.outputs.version }} (Chrome for Testing Stable, Linux) differs from the committed golden in all three samples."
+            echo "The TLS hello of Chrome ${CHROME_VERSION} (Chrome for Testing Stable, Linux) differs from the committed golden in all three samples."
             echo
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
-            echo '```'
-            grep -v '^\[' "$RUNNER_TEMP/report.txt" | tail -n 40
-            echo '```'
+            echo '~~~~'
+            { grep -v '^\[' "$RUNNER_TEMP/report.txt" || true; } | tail -n 40 | sed 's/~~~~/~~~/g'
+            echo '~~~~'
             echo
             echo "Review the differing fields. If Chrome changed them, update the Chrome hello profile and recapture the golden with fingerprint/capture/capture.sh."
           } > "$RUNNER_TEMP/issue.md"
