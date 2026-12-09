@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -32,5 +33,22 @@ func TestTriageG1FifoClaimDoesNotBlockThePlan(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("planControlOverlay blocked opening a FIFO under a claim name")
+	}
+}
+
+func TestTriageG1ClaimDirectoryDoesNotBlockFreshQueue(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, controlQueueFile), []byte(`[{"op":"set","key":"node_name","value":"fresh"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := planControlOverlay(dir, nil)
+	if plan.StopErr != nil {
+		t.Fatalf("claim directory stopped fresh queue planning: %v", plan.StopErr)
+	}
+	if len(plan.Batches) != 1 || plan.Batches[0].Claim != nil || len(plan.Batches[0].Ops) != 1 {
+		t.Fatalf("fresh queue plan = %+v, want its single batch", plan.Batches)
 	}
 }

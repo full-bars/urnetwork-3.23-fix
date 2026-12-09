@@ -162,6 +162,12 @@ func scanControlClaimDir(dir string) (controlClaimDirScan, error) {
 		if !strings.HasPrefix(name, controlClaimPrefix) {
 			continue
 		}
+		if entry.IsDir() {
+			// A directory in the claim namespace is not a batch. Report and
+			// skip it before the planner tries to read it as a claim file.
+			scan.Invalid = append(scan.Invalid, name)
+			continue
+		}
 		rest := strings.TrimPrefix(name, controlClaimPrefix)
 		parts := strings.Split(rest, ".")
 		claim, ok := parseControlClaimName(dir, name, parts)
@@ -371,7 +377,14 @@ func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverla
 			return plan
 		}
 		claim := claim
-		plan.Batches = append(plan.Batches, controlPlannedBatch{Claim: &claim, Ops: ops, Landed: landed})
+		if landed {
+			// The receipt is enough to plan past a landed claim. Keep its
+			// identity, not its decoded payload; the drain rereads one such file
+			// at a time only if it needs to retry refusal archiving.
+			plan.Batches = append(plan.Batches, controlPlannedBatch{Claim: &claim, Landed: true})
+			continue
+		}
+		plan.Batches = append(plan.Batches, controlPlannedBatch{Claim: &claim, Ops: ops})
 	}
 	queuePath := filepath.Join(dir, controlQueueFile)
 	data, err := readRegularControlFile(queuePath)
