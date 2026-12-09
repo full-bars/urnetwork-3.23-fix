@@ -132,74 +132,63 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 	state.pruneClaimReceipts(dir)
 
 	var appliedAll []mergedPendingOverride
-	claims, err := listControlClaims(dir)
-	if err != nil {
-		tlog("[control] cannot read the claimed queue files in %s, leaving the queue in place: %s\n", dir, err)
+	plan := planControlOverlay(dir, state.claimReceipts())
+	if plan.StopErr != nil {
+		tlog("[control] %s, leaving %s in place for inspection\n", plan.StopErr, filepath.Base(plan.StopPath))
 		return nil
 	}
-	for _, claim := range claims {
-		done, err := state.claimLanded(claim)
-		if err != nil {
-			// Fail safe: a file without a matching receipt is never applied a
-			// second time on the strength of its sequence alone.
-			tlog("[control] %s\n", err)
-			return appliedAll
-		}
-		if done {
-			if err := state.dropClaimedFile(claim); err != nil {
-				tlog("[control] could not remove the claimed queue file %s whose receipt is already persisted: %s\n", claim.Path, err)
-				continue
+	// The old merge queued an op between its read and its delete; the plan is
+	// that read, so the hook fires here, before anything is claimed.
+	if pendingOverridesAfterReadHook != nil && planHasFreshQueue(plan) {
+		pendingOverridesAfterReadHook()
+	}
+	for _, batch := range plan.Batches {
+		if batch.Claim == nil {
+			claim, err := claimControlQueue(path, state.claimReceipts())
+			if err != nil {
+				tlog("[control] failed to claim pending_overrides.json, leaving it in place to retry next start: %s\n", err)
+				return appliedAll
 			}
-			tlog("[control] removed the claimed queue file %s, already applied\n", claim.Path)
+			tlog("[control] claimed %s as %s\n", filepath.Base(path), filepath.Base(claim.Path))
+			if err := runControlClaimStageHook(controlClaimAfterClaim, claim); err != nil {
+				tlog("[control] left the claimed queue file %s in place: %s\n", claim.Path, err)
+				return appliedAll
+			}
+			applied, ok := state.finalizeControlClaim(claim, batch.Ops)
+			appliedAll = append(appliedAll, applied...)
+			if ok {
+				// Nothing is left to replay from this queue.
+				state.clearQueueStuck()
+			}
 			continue
 		}
-		ops, err := readControlClaimOps(claim.Path)
-		if err != nil {
-			tlog("[control] claimed queue file %s is malformed, leaving it in place for inspection: %s\n", claim.Path, err)
-			return appliedAll
+		if batch.Landed {
+			if err := state.dropClaimedFile(*batch.Claim); err != nil {
+				tlog("[control] could not remove the claimed queue file %s whose receipt is already persisted: %s\n", batch.Claim.Path, err)
+				continue
+			}
+			tlog("[control] removed the claimed queue file %s, already applied\n", batch.Claim.Path)
+			continue
 		}
-		applied, ok := state.finalizeControlClaim(&claim, ops)
+		applied, ok := state.finalizeControlClaim(batch.Claim, batch.Ops)
 		appliedAll = append(appliedAll, applied...)
 		if !ok {
 			return appliedAll
 		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			tlog("[control] failed to read pending_overrides.json, leaving it in place: %s\n", err)
-			return appliedAll
-		}
+	if !planHasFreshQueue(plan) {
 		// Nothing is left to replay: every claimed batch is committed or
 		// receipted, and there is no fresh queue. A mark from an earlier
 		// failed batch no longer describes this state directory.
 		state.clearQueueStuck()
-		return appliedAll
 	}
-	var ops []pendingOp
-	if err := json.Unmarshal(data, &ops); err != nil {
-		tlog("[control] pending_overrides.json is malformed, leaving it in place for inspection: %s\n", err)
-		return appliedAll
-	}
-	if pendingOverridesAfterReadHook != nil {
-		pendingOverridesAfterReadHook()
-	}
-	claim, err := claimControlQueue(path, state.claimReceipts())
-	if err != nil {
-		tlog("[control] failed to claim pending_overrides.json, leaving it in place to retry next start: %s\n", err)
-		return appliedAll
-	}
-	tlog("[control] claimed %s as %s\n", filepath.Base(path), filepath.Base(claim.Path))
-	if err := runControlClaimStageHook(controlClaimAfterClaim, claim); err != nil {
-		tlog("[control] left the claimed queue file %s in place: %s\n", claim.Path, err)
-		return appliedAll
-	}
-	applied, ok := state.finalizeControlClaim(claim, ops)
-	if ok {
-		// Nothing is left to replay from this queue.
-		state.clearQueueStuck()
-	}
-	return append(appliedAll, applied...)
+	return appliedAll
+}
+
+// planHasFreshQueue reports whether the plan ends with the fresh queue, which is
+// the batch the merge has to claim.
+func planHasFreshQueue(plan controlOverlayPlan) bool {
+	return len(plan.Batches) > 0 && plan.Batches[len(plan.Batches)-1].Claim == nil
 }
 
 // finalizeControlClaim commits one claimed batch: it applies the ops under
