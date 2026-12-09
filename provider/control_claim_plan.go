@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,6 +18,56 @@ type controlClaimFile struct {
 	Path string
 	Seq  uint64
 	ID   string
+}
+
+// claimControlQueue is called with the queue lock held. It only claims after
+// every older file has been finalized; callers must drain those files first.
+// Rename preserves the original queue's owner and mode.
+func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*controlClaimFile, error) {
+	dir := filepath.Dir(queuePath)
+	claims, err := listControlClaims(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(claims) != 0 {
+		return nil, fmt.Errorf("older claimed queue files remain in %s", dir)
+	}
+	var seq uint64
+	if applied != nil {
+		seq = applied.HighWater
+		for _, receipt := range applied.Receipts {
+			if receipt.Seq > seq {
+				seq = receipt.Seq
+			}
+		}
+	}
+	if seq == math.MaxUint64 {
+		return nil, fmt.Errorf("claimed queue sequence exhausted in %s", dir)
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	claim := &controlClaimFile{Seq: seq + 1, ID: hex.EncodeToString(id[:])}
+	claim.Path = filepath.Join(dir, fmt.Sprintf("%s%020d.%s", controlClaimPrefix, claim.Seq, claim.ID))
+	if err := os.Rename(queuePath, claim.Path); err != nil {
+		return nil, err
+	}
+	if err := syncControlClaimDir(dir); err != nil {
+		// The rename has happened even if durability could not be confirmed.
+		// Return the claim so the caller can leave it in place for recovery.
+		return claim, err
+	}
+	return claim, nil
+}
+
+func syncControlClaimDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 // listControlClaims orders claims by their durable sequence, never by their

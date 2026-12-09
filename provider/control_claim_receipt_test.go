@@ -39,6 +39,41 @@ func TestControlClaimInventoryAndReceipts(t *testing.T) {
 	}
 }
 
+func TestClaimControlQueuePreservesModeAndBlocksOlderClaims(t *testing.T) {
+	dir := t.TempDir()
+	queue := filepath.Join(dir, "pending_overrides.json")
+	if err := os.WriteFile(queue, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := claimControlQueue(queue, &controlAppliedClaims{HighWater: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.Seq != 4 {
+		t.Fatalf("sequence = %d, want 4", claim.Seq)
+	}
+	after, err := os.Stat(claim.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() || !os.SameFile(before, after) {
+		t.Fatal("claim did not preserve the original file and mode")
+	}
+	if err := os.WriteFile(queue, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimControlQueue(queue, nil); err == nil {
+		t.Fatal("claimed a new batch while an older one remained")
+	}
+	if _, err := os.Stat(queue); err != nil {
+		t.Fatalf("fresh queue was changed: %v", err)
+	}
+}
+
 func TestControlClaimReceiptsSurvivePersistAndReload(t *testing.T) {
 	withTempHome(t)
 	state := newControlState()
