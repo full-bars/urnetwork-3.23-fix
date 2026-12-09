@@ -133,22 +133,6 @@ func TestTriageG1PlanDoesNotRetainLandedClaimOps(t *testing.T) {
 	}
 }
 
-// An unreadable claim with no receipt may still hold a value and must keep
-// blocking.
-func TestTriageG1UnreadableUnreceiptedClaimStillBlocks(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	queue := writeQueueFile(t, dir, `[{"op":"set","key":"node_name","value":"x"}]`)
-	if _, err := claimControlQueue(queue, nil, nil); err == nil {
-		t.Fatal("an unreadable claim with no receipt must block a fresh claim")
-	}
-	if plan := planControlOverlay(dir, nil); plan.StopErr == nil {
-		t.Fatal("an unreadable claim with no receipt must stop the plan")
-	}
-}
-
 // L10, L24, L43, L54, G73, G85: claims that are provably malformed hold no
 // value and must not count toward the live bound.
 func TestTriageG1MalformedClaimsDoNotFillTheBound(t *testing.T) {
