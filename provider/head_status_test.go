@@ -252,3 +252,22 @@ func TestMainUsageHeadStatus(t *testing.T) {
 		t.Fatalf("head-status lost an input: %+v", opts)
 	}
 }
+
+func TestHeadStatusEndpointsOrder(t *testing.T) {
+	flagged := []string{"https://flag.example"}
+	if got := headStatusEndpoints(flagged, "https://env.example"); len(got) != 1 || got[0] != "https://flag.example" {
+		t.Fatalf("a flag must win over the environment: %v", got)
+	}
+	got := headStatusEndpoints(nil, " https://a.example, ,https://b.example ")
+	if len(got) != 2 || got[0] != "https://a.example" || got[1] != "https://b.example" {
+		t.Fatalf("the environment list was not split in order: %v", got)
+	}
+	got = headStatusEndpoints(nil, "")
+	if len(got) != len(HeadStatusDefaultEndpoints) || got[0] != HeadStatusDefaultEndpoints[0] {
+		t.Fatalf("an empty environment must give the defaults: %v", got)
+	}
+	got[0] = "changed"
+	if HeadStatusDefaultEndpoints[0] == "changed" {
+		t.Fatal("the defaults list was handed out without a copy")
+	}
+}

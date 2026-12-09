@@ -8253,7 +8253,7 @@ Usage:
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
         [-v...]
-    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<ws_url>...] [--rpc=<rpc_url>...] [--json]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<url>...] [--rpc=<url>...] [--json]
         [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [-v...]

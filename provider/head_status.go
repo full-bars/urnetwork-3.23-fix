@@ -261,12 +261,10 @@ func headStatusCmd(opts docopt.Opts, stdout io.Writer) int {
 		return 1
 	}
 	if len(fleetOpts(opts, "--substrate")) == 0 {
-		fmt.Fprintln(stdout, "head-status needs --substrate to read the chain, for example --substrate=<ws_url>.")
-		return 1
+		opts["--substrate"] = headStatusEndpoints(nil, os.Getenv(EnvSubstrateRpc))
 	}
 	if len(fleetOpts(opts, "--rpc")) == 0 {
-		fmt.Fprintln(stdout, "head-status needs --rpc to read the coordinator, for example --rpc=<rpc_url>.")
-		return 1
+		opts["--rpc"] = headStatusEndpoints(nil, os.Getenv(EnvEvmRpc))
 	}
 	state, err := readHeadStatusState(context.Background(), opts, manifest, clientID)
 	if err != nil {
@@ -374,4 +372,17 @@ func readHeadStatusState(ctx context.Context, opts docopt.Opts, manifest *protoc
 		state.CurrentEpochRead = true
 	}
 	return state, nil
+}
+
+// headStatusEndpoints picks the chain endpoints to read: the flag values when
+// given, otherwise the comma separated environment value, otherwise the
+// built-in public mainnet list.
+func headStatusEndpoints(flagValues []string, envValue string) []string {
+	if len(flagValues) > 0 {
+		return flagValues
+	}
+	if fromEnv := parseEnvEndpoints(envValue); len(fromEnv) > 0 {
+		return fromEnv
+	}
+	return append([]string(nil), HeadStatusDefaultEndpoints...)
 }
