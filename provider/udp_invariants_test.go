@@ -35,7 +35,7 @@ func TestUDPInvariantGateTransitions(t *testing.T) {
 				return proxyUDPResult{Status: tc.next}
 			})
 			store.entries[settings.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: tc.initial}, at: now.Add(-2 * proxyUDPLazyTTL)}
-			conn, err := dialProxiedUdp(context.Background(), settings, store, "udp", "192.0.2.1:53")
+			conn, err := testSlotUdp(t, settings, store).dialUdp(context.Background(), "udp", "192.0.2.1:53")
 			if conn != nil {
 				conn.Close()
 			}
@@ -55,7 +55,7 @@ func TestUDPInvariantWrongIdentityCannotRefuse(t *testing.T) {
 	other := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
 	store := stubUdpCheckStore(proxyUDPOK)
 	store.entries[other.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPNoRelay}, at: time.Now()}
-	conn, err := dialProxiedUdp(context.Background(), settings, store, "udp", "192.0.2.1:53")
+	conn, err := testSlotUdp(t, settings, store).dialUdp(context.Background(), "udp", "192.0.2.1:53")
 	if err != nil {
 		t.Fatalf("another identity refused this flow: %v", err)
 	}
@@ -85,19 +85,31 @@ func TestUDPInvariantNoFallbackDial(t *testing.T) {
 				direct.Add(1)
 				return nil, errors.New("unexpected direct dial")
 			}}
-			installProxiedUdpEgress(cs, settings, stubUdpCheckStore(tc.status))
+			installProxiedUdpEgress(cs, testSlotUdp(t, settings, stubUdpCheckStore(tc.status)))
 			ctx, cancel := context.WithCancel(context.Background())
 			if tc.cancel {
 				cancel()
 			}
 			defer cancel()
 			conn, err := cs.DialContext(ctx, tc.network, tc.address)
-			if conn != nil {
+			if tc.refuse {
+				// a refused association surfaces on the flow's first datagram: the
+				// dial itself never contacts the proxy
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				if _, writeErr := conn.Write([]byte("ping")); writeErr == nil {
+					t.Fatal("a flow whose proxy refused the association carried a datagram")
+				}
 				conn.Close()
-				t.Fatal("unexpected connection")
-			}
-			if err == nil {
-				t.Fatal("expected failure")
+			} else {
+				if conn != nil {
+					conn.Close()
+					t.Fatal("unexpected connection")
+				}
+				if err == nil {
+					t.Fatal("expected failure")
+				}
 			}
 			if n := direct.Load(); n != 0 {
 				t.Fatalf("direct dial count=%d", n)

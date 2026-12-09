@@ -31,7 +31,7 @@ func TestUDPInvariantIdleClosesFlowAt120Seconds(t *testing.T) {
 	warm := connect.MessagePoolCopy([]byte("warm"))
 	connect.MessagePoolReturn(warm)
 	synctest.Test(t, func(t *testing.T) {
-		settings := proxiedIdentityNatSettings(&connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}, stubUdpCheckStore(proxyUDPOK))
+		settings := proxiedIdentityNatSettings(t, &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}, stubUdpCheckStore(proxyUDPOK))
 		if settings.UdpBufferSettings.IdleTimeout != 120*time.Second {
 			t.Fatalf("idle timeout = %s", settings.UdpBufferSettings.IdleTimeout)
 		}

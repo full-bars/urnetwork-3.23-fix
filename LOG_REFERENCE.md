@@ -360,6 +360,8 @@ The provider checks whether a proxy relays UDP and whether its UDP and TCP exits
 [proxy][udp] proxy[12] (198.51.100.7:1080) udp exits from 203.0.113.9 but tcp from 198.51.100.7; h3 and client udp not used for this proxy
 [proxy][udp] proxy[12] (198.51.100.7:1080) no udp relay (socks5: udp not supported); h3 and client udp not used for this proxy, tcp only
 [proxy][udp] proxy[12] (198.51.100.7:1080) client udp refused: no-relay (40 since the last line for this proxy)
+- **A proxy slot carries UDP.** `[proxy][udp] proxy[12] (198.51.100.7:1080) udp goes through the proxy (SOCKS5 UDP ASSOCIATE)` prints when a passing check lets the slot carry its exit's UDP through the proxy.
+- **A proxy slot is TCP only.** `[proxy][udp] proxy[12] (198.51.100.7:1080) tcp only, no udp: <cause> (the proxy is checked again in 10s)` prints when a failed check or a dropped association opens the circuit, with the cause and when the slot asks again. The slot carries flows optimistically until its first check answers, up to a small cap of unproven flows, and closes every association of the slot when the circuit opens. Each failed check takes one step of the ladder, so the wait in this line is the wait until the next probe. A slot that carries UDP checks its proxy again after about 30 minutes (jittered), and the line prints again if that check fails. The ladder goes back to 10 seconds only after the slot has carried UDP for 10 minutes. There is no permanent refusal: a refusal that names the command is asked again after about 30 minutes, doubling to three hours.
 [proxy][udp] proxy[12] (198.51.100.7:1080) udp relay works (exit 198.51.100.7) but the tcp exit could not be learned (timeout); h3 and client udp allowed, checking again soon
 ```
 

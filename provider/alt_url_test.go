@@ -65,19 +65,19 @@ func TestProviderPlatformTransportSettingsCarryTheAltUrl(t *testing.T) {
 	t.Setenv("URNETWORK_ALT", "")
 	proxied := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1080"}
 	for name, settings := range map[string]*connect.PlatformTransportSettings{
-		"direct":  providerPlatformTransportSettings(nil, true, "wss://connect.bringyour.com"),
-		"proxied": providerPlatformTransportSettings(proxied, false, "wss://connect.bringyour.com"),
+		"direct":  providerPlatformTransportSettings(nil, true, "wss://connect.bringyour.com", nil),
+		"proxied": providerPlatformTransportSettings(proxied, false, "wss://connect.bringyour.com", nil),
 	} {
 		if settings.AltUrl != "wss://alt.bringyour.com" {
 			t.Fatalf("%s identity: alt url %q", name, settings.AltUrl)
 		}
 	}
 	// the h3 mode policy is unchanged by the alt url
-	if providerPlatformTransportSettings(proxied, false, "wss://connect.bringyour.com").EnableH3 {
+	if providerPlatformTransportSettings(proxied, false, "wss://connect.bringyour.com", nil).EnableH3 {
 		t.Fatal("a proxied identity was eligible for H3")
 	}
 	t.Setenv("URNETWORK_ALT", "off")
-	if got := providerPlatformTransportSettings(nil, true, "wss://connect.bringyour.com").AltUrl; got != "" {
+	if got := providerPlatformTransportSettings(nil, true, "wss://connect.bringyour.com", nil).AltUrl; got != "" {
 		t.Fatalf("URNETWORK_ALT=off: alt url %q", got)
 	}
 }
