@@ -204,6 +204,47 @@ func TestCliParseErrorIsShort(t *testing.T) {
 	}
 }
 
+// A command typed without its required flags names them, from the usage line,
+// and keeps the exit non-zero. The full reference stays one flag away.
+func TestCliParseErrorNamesMissingFlags(t *testing.T) {
+	message := cliParseError([]string{"fleet", "status"}, []string{"fleet", "status"})
+	for _, want := range []string{`"provider fleet status" needs --manifest, --client_id, --substrate and --rpc.`, "provider fleet status --manifest=<path>", "Run `provider --help` for every command."} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("missing %q:\n%s", want, message)
+		}
+	}
+	// a flag the user did give is not named again
+	message = cliParseError([]string{"fleet", "status", "--manifest=m.json"}, []string{"fleet", "status", "--manifest=m.json"})
+	if !strings.Contains(message, `"provider fleet status" needs --client_id, --substrate and --rpc.`) {
+		t.Fatalf("given flag named again:\n%s", message)
+	}
+	// the flags are named for a subcommand too
+	message = cliParseError([]string{"fleet", "bind"}, []string{"fleet", "bind"})
+	if !strings.Contains(message, `"provider fleet bind" needs --manifest, --client_id, --client_seed_file, --hotkey_seed_file`) {
+		t.Fatalf("flags not named for a subcommand:\n%s", message)
+	}
+	// a positional argument falls back to the usage form, which shows it better
+	message = cliParseError([]string{"wallet", "set"}, []string{"wallet", "set"})
+	if !strings.Contains(message, "needs more") || !strings.Contains(message, "provider wallet set <coldkey_ss58>") {
+		t.Fatalf("positional argument named as a flag:\n%s", message)
+	}
+	if lines := strings.Count(message, "\n"); 6 < lines {
+		t.Fatalf("missing-flag message is %d lines:\n%s", lines, message)
+	}
+}
+
+// The usage form is parsed as written: options in [ ] are never required, and
+// options in the required part are named without their value.
+func TestRequiredUsageWords(t *testing.T) {
+	form := "    provider fleet bind --manifest=<path> --client_id=<hex> [--dry-run] [--a=<x> | --b=<y>]\n        [-v...]"
+	if got := joinWords(missingRequiredWords(form, []string{"fleet", "bind"})); got != "--manifest and --client_id" {
+		t.Fatalf("required words = %q", got)
+	}
+	if words := missingRequiredWords("    provider provide", []string{"provide"}); len(words) != 0 {
+		t.Fatalf("provide requires %v", words)
+	}
+}
+
 // Every command in the usage has a summary, so a new command cannot ship
 // with an empty help page.
 func TestCliEveryCommandHasHelp(t *testing.T) {
