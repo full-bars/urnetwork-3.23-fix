@@ -799,6 +799,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: "key is required"}
 		}
 		if !controlKeys[req.Key] {
+			tlog("❌ [control] set %s=%s rejected: unknown control key\n", req.Key, req.Value)
 			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
 		}
 		// Validate before touching state — reject bad values at the
