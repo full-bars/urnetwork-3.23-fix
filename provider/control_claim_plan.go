@@ -40,9 +40,20 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 		return nil, err
 	}
 	claims := scan.Claims
-	if len(claims) >= maxLiveControlClaims {
-		return nil, fmt.Errorf("%d claimed queue files are already live in %s, at the bound of %d",
-			len(claims), dir, maxLiveControlClaims)
+	// Only a claim that could still apply counts toward the bound. A receipted
+	// file is kept only until its refusals are archived; it cannot replay, so it
+	// must not stop new claims, or a permanently broken archive would wedge the
+	// queue after a few refused batches.
+	live := 0
+	for _, claim := range claims {
+		landed, err := claimApplied(claim, applied)
+		if err != nil || !landed {
+			live++
+		}
+	}
+	if live >= maxLiveControlClaims {
+		return nil, fmt.Errorf("%d unapplied claimed queue files are already live in %s, at the bound of %d",
+			live, dir, maxLiveControlClaims)
 	}
 	for _, older := range claims {
 		blocks, err := controlClaimBlocksFreshClaim(older, applied)

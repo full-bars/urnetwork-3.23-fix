@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,6 +53,29 @@ func TestMalformedClaimDoesNotWedgeTheQueue(t *testing.T) {
 		if v, ok := restarted.get("node_name"); !ok || v != "x" {
 			t.Fatalf("restart %d: claimed node_name=x never applied (%q %v)", i, v, ok)
 		}
+	}
+}
+
+// A receipted claimed file is kept only until its refusals are archived, so it
+// cannot replay. It must not count toward the bound of live claims, or a
+// permanently broken archive would stop new batches after a few refusals.
+func TestClaimBoundIgnoresReceiptedClaims(t *testing.T) {
+	_, dir := queueTestHome(t)
+	queue := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
+	receipts := &controlAppliedClaims{HighWater: maxLiveControlClaims}
+	for seq := 1; seq <= maxLiveControlClaims; seq++ {
+		id := fmt.Sprintf("%032x", seq)
+		if err := os.WriteFile(controlClaimPath(dir, uint64(seq), id), []byte("[]"), 0o600); err != nil {
+			t.Fatalf("write claim %d: %v", seq, err)
+		}
+		receipts.Receipts = append(receipts.Receipts, controlClaimReceipt{Seq: uint64(seq), ID: id})
+	}
+	claim, err := claimControlQueue(queue, receipts)
+	if err != nil {
+		t.Fatalf("a receipted claimed file stopped a new claim: %v", err)
+	}
+	if claim.Seq != maxLiveControlClaims+1 {
+		t.Fatalf("new claim sequence = %d, want %d", claim.Seq, maxLiveControlClaims+1)
 	}
 }
 
