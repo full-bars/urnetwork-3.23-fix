@@ -148,13 +148,5 @@ func missingCommandRefs(content string, sets map[string]map[string]bool) []strin
 	return missing
 }
 
-// usageCommands returns the first word after the binary name on each docopt
-// usage line.
-func usageCommands(usage string, binary string) map[string]bool {
-	line := regexp.MustCompile(`(?m)^\s*` + binary + ` ([a-z][a-z0-9_-]*)`)
-	out := map[string]bool{}
-	for _, match := range line.FindAllStringSubmatch(usage, -1) {
-		out[match[1]] = true
-	}
-	return out
-}
+// usageCommands (the first word after the binary name on each usage line) is
+// defined in cli_front.go and shared with the friendly front.
