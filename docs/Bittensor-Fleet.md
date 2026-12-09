@@ -164,7 +164,7 @@ It prints the manifest commitment, the native commitment with its block and fina
 `head-status` is the plain-language check: is this node in the head tier, and is the binding still good? It reads the same chain state as `fleet status` and answers four questions in short sentences:
 
 ```bash
-provider head-status --manifest=/path/to/fleet-manifest.json --substrate=<ws_url> --rpc=<evm_rpc_url>
+provider head-status --manifest=/path/to/fleet-manifest.json
 ```
 
 - Is this node in the head tier now?
@@ -173,6 +173,12 @@ provider head-status --manifest=/path/to/fleet-manifest.json --substrate=<ws_url
 - For this node: not bound, starting in N epochs, in effect now with N epochs left before renewal, or ended at epoch N.
 
 It ends with one next step, such as `Not bound yet. Run provider fleet bind.` or `Re-sign soon. Run provider fleet bind with a later --valid_to_epoch.` It only reads, and `--json` prints the same answer for scripts. `--client_id` is optional: without it the command reads the client id from the jwt `provider auth` wrote in the state directory. Without `--manifest` it answers that the device is not in the head tier and that an ordinary pool operator has nothing to do, without touching a chain.
+
+Both endpoint flags are optional. Without them, `head-status` reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` when they are set (comma separated, tried in order), and otherwise the public mainnet endpoints `https://archive.chain.opentensor.ai`, then `https://lite.chain.opentensor.ai`. Set the flags or the variables to read through your own node:
+
+```bash
+provider head-status --manifest=/path/to/fleet-manifest.json --substrate=wss://my-node --rpc=https://my-node-rpc
+```
 
 ## revoke
 

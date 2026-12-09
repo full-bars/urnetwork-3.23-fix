@@ -4834,3 +4834,20 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `e.identityFailed` in `optimisticallyDeliverHandshakeForEpoch` and `peer[0] == nil` in `verifyPeerCertificateAgainstContract`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## head-status default endpoints
+
+**Purpose**: Let `provider head-status` answer with no endpoint flags, so a first check works on a fresh host and behind a filtered network.
+
+**Files Modified**: `provider/head_status.go`, `provider/head_status_test.go`, `provider/main.go`, `CHANGELOG.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md` and `FORK_CHANGES.md`.
+
+**Files Added**: `provider/head_status_defaults.go`.
+
+**Changes**:
+- `--substrate` and `--rpc` still win when given. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints `https://archive.chain.opentensor.ai` then `https://lite.chain.opentensor.ai`.
+- The usage line says `--substrate=<url>` and `--rpc=<url>`, because the read takes an https JSON-RPC endpoint as well as a ws one.
+- The register, publish, bind, sign and revoke commands still take their endpoints explicitly.
+
+**How to Identify in New Upstream**: Search for `HeadStatusDefaultEndpoints` and `headStatusEndpoints`.
+
+**Status**: ✅ Shipped, pending next tagged release.
