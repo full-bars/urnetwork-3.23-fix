@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/internal/urnettools"
 
 	"github.com/urfoundation/sn/merkle"
 	"github.com/urfoundation/sn/miner/onchain"
@@ -785,6 +786,29 @@ func unbindHead(opts docopt.Opts) {
 	fmt.Printf("submit with: provider unbind-head --manifest=<file> --effective_epoch=%d --client_id=0x%x --rpc=<rpc_url> --key_file=<evm_key_file>\n", effective, clientID)
 }
 
+// SnStatusOutput is the --json document and the source of the banner lines.
+type SnStatusOutput struct {
+	LeaderboardRank   int     `json:"leaderboard_rank"`
+	LeaderboardPublic bool    `json:"leaderboard_public"`
+	NetMibCount       float64 `json:"net_mib_count"`
+	Top200Eligible    bool    `json:"top200_eligible"`
+	TierDescription   string  `json:"tier_description"`
+	ColdkeySs58       string  `json:"coldkey_ss58,omitempty"`
+	ColdkeyHex        string  `json:"coldkey_hex,omitempty"`
+	// where the coldkey above came from: consent, login-proof or claim
+	ColdkeySource   string `json:"coldkey_source,omitempty"`
+	ColdkeyNote     string `json:"coldkey_note,omitempty"`
+	CurrentEpoch    uint64 `json:"current_epoch,omitempty"`
+	StartBlock      uint64 `json:"start_block,omitempty"`
+	FinalizeBlock   uint64 `json:"finalize_block,omitempty"`
+	ClaimableFrom   string `json:"claimable_from,omitempty"`
+	ContractAddress string `json:"contract_address,omitempty"`
+	ChainID         uint64 `json:"chain_id,omitempty"`
+	PayoutShareBps  int    `json:"payout_share_bps,omitempty"`
+	ClaimEpoch      uint64 `json:"claim_epoch,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
 // snStatusCmd implements `provider sn-status [--json]`.
 func snStatusCmd(opts docopt.Opts) {
 	apiUrl, err := resolveApiUrl(opts)
@@ -809,28 +833,9 @@ func snStatusCmd(opts docopt.Opts) {
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 	api.SetByJwt(byJwt)
 
-	type SnStatusOutput struct {
-		LeaderboardRank   int     `json:"leaderboard_rank"`
-		LeaderboardPublic bool    `json:"leaderboard_public"`
-		NetMibCount       float64 `json:"net_mib_count"`
-		Top200Eligible    bool    `json:"top200_eligible"`
-		TierDescription   string  `json:"tier_description"`
-		ColdkeySs58       string  `json:"coldkey_ss58,omitempty"`
-		ColdkeyHex        string  `json:"coldkey_hex,omitempty"`
-		CurrentEpoch      uint64  `json:"current_epoch,omitempty"`
-		StartBlock        uint64  `json:"start_block,omitempty"`
-		FinalizeBlock     uint64  `json:"finalize_block,omitempty"`
-		ClaimableFrom     string  `json:"claimable_from,omitempty"`
-		ContractAddress   string  `json:"contract_address,omitempty"`
-		ChainID           uint64  `json:"chain_id,omitempty"`
-		PayoutShareBps    int     `json:"payout_share_bps,omitempty"`
-		ClaimEpoch        uint64  `json:"claim_epoch,omitempty"`
-		Error             string  `json:"error,omitempty"`
-	}
-
 	out := SnStatusOutput{}
-
 	var errs []string
+	epochKnown := false
 
 	rankingRes, err := api.NetworkGetRankingSync()
 	if err != nil {
@@ -864,6 +869,7 @@ func snStatusCmd(opts docopt.Opts) {
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("subnet epoch: %v", err))
 	} else if epochRes != nil {
+		epochKnown = true
 		out.CurrentEpoch = uint64(epochRes.Epoch)
 		out.StartBlock = uint64(epochRes.StartBlock)
 		out.FinalizeBlock = uint64(epochRes.FinalizeBlock)
@@ -885,6 +891,7 @@ func snStatusCmd(opts docopt.Opts) {
 
 		if epochRes.Epoch > 0 {
 			targetEpoch := uint64(epochRes.Epoch - 1)
+			coldkeyBeforeClaim := out.ColdkeySs58
 			if claimRes, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{Epoch: targetEpoch}); err == nil && claimRes != nil {
 				out.ClaimEpoch = claimRes.Epoch
 				out.PayoutShareBps = claimRes.ShareBps
@@ -899,6 +906,30 @@ func snStatusCmd(opts docopt.Opts) {
 						out.ColdkeySs58 = encoded
 					}
 				}
+				if coldkeyBeforeClaim == "" && out.ColdkeySs58 != "" {
+					out.ColdkeySource = "claim"
+					out.ColdkeyNote = fmt.Sprintf("previous epoch claim, epoch %d", claimRes.Epoch)
+				}
+			}
+		}
+	}
+
+	// The wallet consent is the only source that knows the paying coldkey
+	// before the first payout: the previous claim is empty until then. A
+	// consent in effect outranks it; a login-proof wallet fills in only when
+	// nothing else named a coldkey.
+	if len(errs) < 2 {
+		walletRes, walletErr := api.SnGetWalletSync()
+		switch {
+		case walletErr != nil:
+			errs = append(errs, fmt.Sprintf("wallet consent: %v", walletErr))
+		case walletRes == nil:
+			errs = append(errs, "wallet consent: the platform returned no answer")
+		case walletRes.Error != nil && walletRes.Error.Message != "":
+			errs = append(errs, fmt.Sprintf("wallet consent: %s", snPlain(walletRes.Error.Message)))
+		default:
+			if payee := urnettools.SnPayeeAt(walletRes, out.CurrentEpoch, epochKnown); payee != nil {
+				applySnStatusPayee(&out, payee)
 			}
 		}
 	}
@@ -948,10 +979,16 @@ func snStatusCmd(opts docopt.Opts) {
 		if out.ColdkeyHex != "" {
 			fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[90m%s\x1b[0m\n", out.ColdkeyHex)
 		}
+		if out.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", out.ColdkeyNote)
+		}
 	} else if out.ColdkeyHex != "" {
 		fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[33m%s\x1b[0m\n", out.ColdkeyHex)
+		if out.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", out.ColdkeyNote)
+		}
 	} else {
-		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90m(Not configured — register with 'provider wallet set <coldkey>')\x1b[0m\n")
+		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90m(Not configured. Register with 'provider wallet sign <coldkey_ss58>')\x1b[0m\n")
 	}
 
 	if out.CurrentEpoch > 0 {
@@ -975,4 +1012,21 @@ func snStatusCmd(opts docopt.Opts) {
 		fmt.Printf("  \x1b[33;1mWarning:\x1b[0m          \x1b[33m%s\x1b[0m\n", out.Error)
 	}
 	fmt.Println("\x1b[1m════════════════════════════════════════════════════════════════════════════════\x1b[0m")
+}
+
+// applySnStatusPayee sets the coldkey from the wallet consent. A consent
+// outranks the previous claim because it is what the server pays now; a
+// login-proof wallet fills in only when no other source named a coldkey, and
+// is labelled so it cannot pass for a payee.
+func applySnStatusPayee(out *SnStatusOutput, payee *urnettools.SnPayee) {
+	if payee.Kind != urnettools.SnPayeeKindConsent && out.ColdkeySs58 != "" {
+		return
+	}
+	out.ColdkeySs58 = payee.ColdkeySs58
+	out.ColdkeyHex = ""
+	if pubkey, err := ss58.DecodeWithPrefix(payee.ColdkeySs58, ss58.BittensorPrefix); err == nil {
+		out.ColdkeyHex = fmt.Sprintf("0x%x", pubkey)
+	}
+	out.ColdkeySource = payee.Kind
+	out.ColdkeyNote = payee.Describe()
 }
