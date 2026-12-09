@@ -14,6 +14,7 @@ func preparePendingQueue(t *testing.T) (*controlState, string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir() reads this on Windows
 	dir := filepath.Join(home, ".urnetwork")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("mkdir state dir: %v", err)
