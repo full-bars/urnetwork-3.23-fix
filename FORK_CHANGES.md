@@ -10,6 +10,41 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 ---
 
 
+## Provider share limiter
+
+**Purpose**: Let a provider owner cap the speed the device shares at.
+
+**Files added**: `provider_share_limiter.go`, `provider_share_limiter_test.go`, `ip_provider_share_limit_test.go`.
+
+**Files changed**: `ip.go`.
+
+**Behavior**:
+- `RemoteUserNatProviderSettings.ShareLimiter`, when set, paces every return the provider sends to the limiter's byte rate. The rate is a token bucket kept as a theoretical arrival time, with a burst of 200 ms of the rate and a 64 KiB floor. A rate change fills the bucket and releases every wait in flight.
+- The wait runs in `RemoteUserNatProvider.Receive`, on the nat's socket reader for that flow, so a paced TCP flow slows through flow control and a paced datagram flow drops what its buffer refuses. A wait that the client's close ends sends nothing.
+- Nil does not pace, and nothing in this repository sets a rate yet, so a provider that does not opt in behaves as before.
+
+**How to Identify in New Upstream**: Search for `ProviderShareLimiter` and `ShareLimiter`.
+
+---
+
+
+## Word sum for NAT transport checksums
+
+**Purpose**: Keep the provider's per-packet checksum cost down on every return it sends.
+
+**Files added**: `ip_transport_checksum_test.go`.
+
+**Files changed**: `ip.go`.
+
+**Behavior**:
+- `transportChecksum` sums the segment four bytes at a time into a 64-bit accumulator and folds the carry once at the end, instead of one add per two bytes. The checksum is the same one the byte walk gives, and the test checks it against an independent byte-wise oracle for IPv4 and IPv6, TCP, UDP and ICMPv6, odd tails and MTU-size packets.
+- No dependency is added. This fork carries no gvisor checkout, so the word sum is kept in `ip.go` rather than importing `gvisor.dev/gvisor/pkg/tcpip/checksum`.
+
+**How to Identify in New Upstream**: Search for `checksumWords` and `transportChecksum`.
+
+---
+
+
 ## Post-quantum client identity key in the protocol
 
 **Purpose**: Carry an ML-DSA-87 identity key beside the Ed25519 key in the client key message, so peers can check both keys against one binding statement.
@@ -125,7 +160,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Behavior**:
 - **Data set version** (`ip_blocker.go`, `blocker/main.go`): the blocker reads one immutable data set through an atomic pointer. Each data set has a version, its generation time. The generated table sets `blockerEmbeddedVersion` from `init`. The generator stamps `blockerGeneratedVersion`, and `-version-unix` fixes it.
-- **Signed network update** (`ip_blocker_update.go`): `BlockerUpdater` can replace the embedded data set with a verified update. It refuses a file over 2 MiB, a signature that does not verify against the compiled key, a version that is not newer, and a version more than 48 hours in the future. On any error it keeps the current data. The compiled key is empty, so `NewBlockerUpdater` returns nil and nothing is fetched. Nothing in this repository calls it.
+- **Signed network update** (`ip_blocker_update.go`): `BlockerUpdater` can replace the embedded data set with a verified update. It refuses a file over 2 MiB, a signature that does not verify against the compiled key, a version that is not newer, and a version more than 48 hours in the future. On any error it keeps the current data. The public half of the production key is compiled in, so an app that builds the updater fetches the signed list about once a day. Nothing in this repository builds it yet.
 - **Update payload and signer** (`blocker/main.go`, `blocker/sign`): the generator writes the unsigned payload with `-update-out`, and `blocker/sign` signs it from a key file.
 - **Local test difference**: the "another blocker" case in `TestBlockerUpdaterInert` uses a small local stand-in blocker, because the upstream test helper is not in this repository.
 

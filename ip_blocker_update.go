@@ -1,12 +1,13 @@
 package connect
 
 // Network updates of the blocker's data set (connect issue 80, "update new
-// lists from the network"). Each nightly release publishes the data set it
-// generated as one signed file. While a blocker is enabled, its updater checks
+// lists from the network"). The block-list release, which the owner runs by
+// hand, publishes a newly generated data set as one signed file. While a
+// blocker is enabled, its updater checks
 // for a newer file about once a day, verifies it against a key compiled into
 // connect, caches it in the app's storage directory and swaps it in. The
 // embedded data set (ip_blocker_block.go) stays the fallback. The design, the
-// publish channel and the key steps are in blocker/README.md.
+// publish channel and the key steps are in docs/Blocklist-Sync.md.
 //
 // The file, format v1. Integers are big endian.
 //
@@ -25,9 +26,10 @@ package connect
 // Every device fetches the same whole file, so a check names no host and the
 // server learns nothing about what a device looks up.
 //
-// With no production key compiled in (blockerUpdatePublicKeyHex empty),
-// DefaultBlockerUpdateSettings trusts no key and NewBlockerUpdater returns
-// nil: nothing is fetched or read.
+// With the production key below, an app that builds an updater with
+// DefaultBlockerUpdateSettings verifies every file against it. An empty or
+// malformed key trusts nothing and NewBlockerUpdater returns nil, so nothing
+// is fetched or read.
 
 import (
 	"context"
@@ -47,11 +49,11 @@ import (
 	"time"
 )
 
-// The public half of the production signing key:
-// the 32 byte Ed25519 public key as 64 hex characters. Empty until the owner
-// makes the key pair (blocker/README.md, "Signing key"). The value is public;
-// the private half never leaves the build host.
-const blockerUpdatePublicKeyHex = ""
+// The public half of the production signing key: the 32 byte Ed25519 public
+// key as 64 hex characters (docs/Blocklist-Sync.md, "Data set version and
+// signed updates"). The value is public; the private half stays with the
+// block-list release.
+const blockerUpdatePublicKeyHex = "33eac5c3d7e9f81b2f46e2e9015fa1f12e0fdcd2ba32938ef3ebbb0954d95b3f"
 
 const blockerUpdateMagic = "URBLKUP1"
 

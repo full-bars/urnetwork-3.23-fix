@@ -288,12 +288,47 @@ func checksumFinish(sum uint32) uint16 {
 	return ^uint16(sum)
 }
 
+// Computes the transport checksum with the ipv4 or ipv6 pseudo header.
+// The two pseudo headers sum identically for transport lengths that fit in 16
+// bits. The segment is summed a word at a time into a wide accumulator, and
+// the complement is taken only after the segment is added.
 func transportChecksum(protocol ipProtocolNumber, packetSourceIp net.IP, packetDestinationIp net.IP, transport []byte) uint16 {
 	sum := checksumAdd(0, packetSourceIp)
 	sum = checksumAdd(sum, packetDestinationIp)
 	sum += uint32(protocol)
 	sum += uint32(len(transport))
-	return checksumFinish(checksumAdd(sum, transport))
+	return ^checksumWords(transport, ^checksumFinish(sum))
+}
+
+// The one's complement sum of b added to initial, four bytes per step instead
+// of two, returned without its complement. initial must be a folded sum.
+//
+// A 32 bit word is added whole because 2^16 is 1 modulo 0xffff, so the carry
+// out of each word folds back the same way when the sum is folded at the end
+// (RFC 1071 section 1.2.C). The accumulator is 64 bits and a transport is at
+// most 65535 bytes, so it cannot overflow.
+func checksumWords(b []byte, initial uint16) uint16 {
+	sum := uint64(initial)
+	for len(b) >= 8 {
+		sum += uint64(binary.BigEndian.Uint32(b))
+		sum += uint64(binary.BigEndian.Uint32(b[4:]))
+		b = b[8:]
+	}
+	for len(b) >= 4 {
+		sum += uint64(binary.BigEndian.Uint32(b))
+		b = b[4:]
+	}
+	if len(b) >= 2 {
+		sum += uint64(binary.BigEndian.Uint16(b))
+		b = b[2:]
+	}
+	if len(b) == 1 {
+		sum += uint64(b[0]) << 8
+	}
+	for 0xffff < sum {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return uint16(sum)
 }
 
 func writeIpv4Header(packet []byte, ipProtocol ipProtocolNumber, packetSourceIp net.IP, packetDestinationIp net.IP) {
@@ -3550,6 +3585,12 @@ type RemoteUserNatProviderSettings struct {
 	ProtocolVersion int
 
 	EgressSecurityPolicyGenerator func(context.Context, *SecurityPolicyStatsCollector) SecurityPolicy
+
+	// ShareLimiter, when set, paces every return the provider sends to the
+	// clients it serves to the limiter's rate, the owner's maximum sharing
+	// speed (provider_share_limiter.go). The owner keeps the limiter and
+	// changes its rate in place. Nil does not pace.
+	ShareLimiter *ProviderShareLimiter
 }
 
 // providerIngressFragmentMaxRetainedBytes bounds the in-flight fragment bytes
@@ -3700,6 +3741,14 @@ func (self *RemoteUserNatProvider) Receive(
 	if self.client.ClientId() == source.SourceId {
 		// locally generated traffic should use a separate local user nat
 		self.client.log.V(2).Infof("drop remote user nat provider s packet ->%s\n", source.SourceId)
+		return
+	}
+
+	// The owner's sharing speed. This runs on the nat's socket reader for
+	// this flow, never on a shared receive callback, so the wait slows only
+	// what this flow returns. A wait that the client's close ends sends
+	// nothing, as a canceled send does.
+	if self.settings != nil && !self.settings.ShareLimiter.Wait(self.client.Ctx(), ByteCount(len(packet))) {
 		return
 	}
 
