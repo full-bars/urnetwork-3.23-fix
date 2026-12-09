@@ -569,20 +569,29 @@ saves the values with a receipt in `provider_state.json` and deletes the claimed
 file, so a restart, a hot swap or a kill at any point neither repeats nor loses
 a batch. The claim takes a sequence one past the highest of the receipts, the
 claimed names on disk and the superseded-key records, so an older record cannot
-drop a newer queued value. This holds across a process crash. A power cut is not
-covered. The queue and the live socket are ordered by that same lock: a
+drop a newer queued value. This holds across a process crash and does not hold
+for a power loss. After a power loss that undoes the removal of a claimed file,
+the file can come back without its receipt. The provider replays nothing from it
+and stops applying queued changes at that file, and the log names it. Remove
+that file to continue. The queue and the live socket are ordered by that same lock: a
 socket `set`, `clear` or `proxy audit on|off` first applies the older queued
 changes, then the one you just sent, so the newer value is the one the next start
-keeps. A queued value is checked by the same rules and the same 4 KiB limit as a
+keeps. An older queued value for the same key is applied first and then replaced
+by your value. Only a same-key value the drain could not commit is dropped when
+the socket command lands. A queued value is checked by the same rules and the same 4 KiB limit as a
 socket `set`, and a refused op is archived in `pending_overrides.rejected.json`
-with its reason. The provider never stops for the queue. It refuses a change
-only when it cannot lock the queue or list the claimed override files. The error
+with its reason. The provider never stops for the queue. The queue refuses
+a change for its own reasons only when it cannot lock the queue, cannot rewrite a
+queue file it could not apply, or cannot list the claimed override files.
+Validation and a failed save refuse a change as before. The error
 names the queue file and the state directory, and the change is not applied.
 Check that the provider user can read and write the state directory, and that
 the process has a free file descriptor. A queued change the drain cannot commit
 stays on disk and is retried on the next start (or the next command), and a
 queued value for a key a newer socket command wrote is superseded rather than
-replayed. A claimed file that cannot be read as a list of changes is left in
+replayed. If the provider is killed while a socket command is being saved, after
+the queued value for its key was dropped and before the new value was saved, both
+values are lost and the command is not acknowledged. Queue the value again. A claimed file that cannot be read as a list of changes is left in
 place for inspection and reported once per start. `get`, `status` and the other
 read commands always answer.
 
