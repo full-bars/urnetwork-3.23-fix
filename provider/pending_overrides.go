@@ -113,12 +113,47 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 	state.txMu.Lock()
 	defer state.txMu.Unlock()
 
-	applied := 0
+	appliedOps, appliedDesc, rejected := applyPendingControlOps(state, ops)
+	applied := len(appliedOps)
+	if applied > 0 {
+		if err := state.persist(); err != nil {
+			tlog("[control] applied %d pending override(s) in memory but failed to persist; leaving pending_overrides.json in place to retry next start: %s\n", applied, err)
+			return appliedOps
+		}
+		tlog("⚙️ [control] applied %d queued override(s) from pending_overrides.json: %s\n",
+			applied, strings.Join(appliedDesc, ", "))
+	}
+
+	// Keep every refused op. The operator saw a success from `urnet-tools set`
+	// and would otherwise have no trace of a value the provider threw away.
+	if err := recordRejectedPendingOverrides(path, rejected); err != nil {
+		// The queue is the only remaining copy of those refusals, so it must
+		// not be deleted. Rewrite it to hold just the refused ops: the ones
+		// this merge already committed must not be replayed by the retry.
+		if rerr := rewritePendingOverrides(path, rejected); rerr != nil {
+			tlog("[control] could not keep the refused overrides in pending_overrides.json either, leaving the queue untouched: %s\n", rerr)
+			// The queue still holds ops this merge applied, so a newer socket
+			// write would be replayed over by them on the next start. Record
+			// it: every later mutation retries this rewrite and is refused
+			// until it works.
+			state.markQueueStuck(path, rejected, ops)
+		}
+		return appliedOps
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		tlog("[control] applied pending overrides but failed to remove pending_overrides.json: %s\n", err)
+	} else {
+		// Nothing is left to replay, so a mark from an earlier failed merge
+		// no longer describes this queue.
+		state.clearQueueStuck()
+	}
+	return appliedOps
+}
+
+// applyPendingControlOps applies a batch in order while the caller holds txMu.
+// It reports live effects for the caller to run after releasing txMu.
+func applyPendingControlOps(state *controlState, ops []pendingOp) ([]mergedPendingOverride, []string, []rejectedPendingOverride) {
 	var appliedOps []mergedPendingOverride
-	// Name each key that lands, not just the count: an operator who ran
-	// `urnet-tools set` while the provider was stopped needs to see THEIR
-	// setting registered on the next start, and "applied 3 override(s)"
-	// does not tell them which three.
 	var appliedDesc []string
 	var rejected []rejectedPendingOverride
 	for _, op := range ops {
@@ -164,42 +199,8 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 		} else {
 			appliedDesc = append(appliedDesc, op.Key+"="+op.Value)
 		}
-		applied++
 	}
-
-	if applied > 0 {
-		if err := state.persist(); err != nil {
-			tlog("[control] applied %d pending override(s) in memory but failed to persist; leaving pending_overrides.json in place to retry next start: %s\n", applied, err)
-			return appliedOps
-		}
-		tlog("⚙️ [control] applied %d queued override(s) from pending_overrides.json: %s\n",
-			applied, strings.Join(appliedDesc, ", "))
-	}
-
-	// Keep every refused op. The operator saw a success from `urnet-tools set`
-	// and would otherwise have no trace of a value the provider threw away.
-	if err := recordRejectedPendingOverrides(path, rejected); err != nil {
-		// The queue is the only remaining copy of those refusals, so it must
-		// not be deleted. Rewrite it to hold just the refused ops: the ones
-		// this merge already committed must not be replayed by the retry.
-		if rerr := rewritePendingOverrides(path, rejected); rerr != nil {
-			tlog("[control] could not keep the refused overrides in pending_overrides.json either, leaving the queue untouched: %s\n", rerr)
-			// The queue still holds ops this merge applied, so a newer socket
-			// write would be replayed over by them on the next start. Record
-			// it: every later mutation retries this rewrite and is refused
-			// until it works.
-			state.markQueueStuck(path, rejected, ops)
-		}
-		return appliedOps
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		tlog("[control] applied pending overrides but failed to remove pending_overrides.json: %s\n", err)
-	} else {
-		// Nothing is left to replay, so a mark from an earlier failed merge
-		// no longer describes this queue.
-		state.clearQueueStuck()
-	}
-	return appliedOps
+	return appliedOps, appliedDesc, rejected
 }
 
 // rewritePendingOverrides replaces the queue with the ops the merge refused, so
