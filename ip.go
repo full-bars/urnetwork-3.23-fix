@@ -3749,7 +3749,6 @@ func (self *RemoteUserNatProvider) Receive(
 	// what this flow returns. A wait that the client's close ends sends
 	// nothing, as a canceled send does.
 	if self.settings != nil && !self.settings.ShareLimiter.Wait(self.client.Ctx(), ByteCount(len(packet))) {
-		self.client.log.V(2).Infof("drop remote user nat provider s packet ->%s = the share limit waited past the close\n", source.SourceId)
 		return
 	}
 
