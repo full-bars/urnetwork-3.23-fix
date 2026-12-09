@@ -84,6 +84,8 @@ provider claim --store-client=direct --epoch=<epoch>
 
 To submit it yourself, add `--rpc=<rpc_url> --key_file=<path>`. Add `--dry-run` to check without sending. `provider snclaim` is a low-level tool that takes the calldata (`provider snclaim --help` lists its commands, including `v2 status`, `v2 claim` and `v2 check`).
 
+When the epoch is not final yet, `provider claim` says so in plain words. It names the epoch, its finalize block and the date that block is expected at 12 seconds a block, then the time from now. The block number is exact and the date is an estimate. Run the command again after that time.
+
 ## bind-head and unbind-head (old head-tier path)
 
 `provider bind-head` and `provider unbind-head` are the head-tier path from before the `provider fleet` group. They are still in the binary, with their own `--key_file` flow, but **do not use them for new work**. Use `provider fleet` ([Fleet](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet)). Their grammar is in `provider --help`:
@@ -108,8 +110,11 @@ Look for the `Wallet consent` line. A green line with your address and "in effec
   Provider:         urnetwork.service (State: /var/lib/urnetwork)
   Wallet consent:   5... (epochs N through M, in effect now)
   Subnet Epoch:     #<epoch>
+  Claimable From:   about <date> UTC
   Contract:         0x... (Chain ID: 964)
 ```
+
+When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. If that read fails, the line is left out and nothing else changes. The JSON document has the same value as `claimable_from`.
 
 > [!NOTE]
 > The "Global Rank" and tier lines on this screen are the URnetwork **bandwidth leaderboard**. They are **not** head-tier eligibility and have nothing to do with the Top 200 seats. Ignore them for Bittensor purposes. Trust the `Wallet consent` line over the `Coldkey (SS58)` line.

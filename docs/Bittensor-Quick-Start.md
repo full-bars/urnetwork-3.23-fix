@@ -113,7 +113,7 @@ The step is the same for everyone. Nothing changes on the nodes.
 | `provider wallet set <coldkey> --legacy-network-wallet` | Same thing. Unsigned, not paid. |
 | `provider wallet hotkey ...` | For a hotkey-owned account that uses delegation. See [Hotkey Delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation). |
 | `provide --all-operators`, `provider operators` | Multi-operator mode. Today there is one operator. |
-| `provider fleet ...`, `bind-head`, `unbind-head` | Head tier only. See [the head tier page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier). |
+| `provider fleet ...`, `bind-head`, `unbind-head` | Head tier only. See [the head tier page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier). `provider head-status` answers whether this node is in that tier. |
 | `provider claim-daemon`, `claim-daemon-v2`, `provider snclaim` | Optional claim automation and a low-level tool. |
 | `provider claim` | Optional manual claim. |
 | `sn-status` | Optional dashboard. |

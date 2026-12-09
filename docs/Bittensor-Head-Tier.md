@@ -107,8 +107,13 @@ All commands below are in this build's `provider` program. Run them on your own 
    ```bash
    provider fleet status --manifest=<path> --client_id=<hex> --substrate=<ws_url> --rpc=<rpc_url> [mainnet flags]
    ```
+   For a plain answer instead of chain fields, run the same check in words:
+   ```bash
+   provider head-status --manifest=<path> --substrate=<ws_url> --rpc=<rpc_url>
+   ```
+   It says whether this node is in the head tier now, whether the seat is registered and with which UID, whether the commitment is this manifest generation, and how many epochs the binding has left. It ends with the one next step.
 
-6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
+6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. `provider head-status` prints the epochs left before renewal, so run it now and then. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
 
 ## Leaving the head tier
 
