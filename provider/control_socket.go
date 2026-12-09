@@ -825,6 +825,14 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// queued op.
 		state.beginMutation()
 		defer state.endMutation()
+		// A queue the last merge could not finalize still holds ops that
+		// merge applied, so this write could be replayed over on the next
+		// start. Retry the refused-only rewrite once and refuse the command
+		// if it still fails, before anything is applied or persisted.
+		if err := state.resolveStuckQueue(); err != nil {
+			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			return controlResponse{OK: false, Error: err.Error()}
+		}
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -906,6 +914,12 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		state.beginMutation()
 		defer state.endMutation()
+		// Same gate as "set": a change behind a queue the merge could not
+		// finalize could be replayed over on the next start.
+		if err := state.resolveStuckQueue(); err != nil {
+			tlog("❌ [control] clear %s refused: %s\n", req.Key, err)
+			return controlResponse{OK: false, Error: err.Error()}
+		}
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -1004,6 +1018,12 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// the mutation mark holds it against a listen-time merge.
 			state.beginMutation()
 			defer state.endMutation()
+			// Same gate as "set": the audit switch is a mutation and a later
+			// write behind an unfinalized queue could be replayed over.
+			if err := state.resolveStuckQueue(); err != nil {
+				tlog("❌ [control] audit %s refused: %s\n", req.Action, err)
+				return controlResponse{OK: false, Error: err.Error()}
+			}
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")

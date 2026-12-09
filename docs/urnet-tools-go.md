@@ -563,7 +563,11 @@ urnet-tools set proxy-url-refresh off
 **When the provider is stopped**, the change is written to
 `~/.urnetwork/pending_overrides.json` instead (flock-guarded, so the CLI and the
 installer's shell helpers cannot lose each other's writes) and merged atomically
-on the next start.
+on the next start. If the provider cannot save that queue when it starts, `set`,
+`clear` and `proxy audit on|off` are refused with an error that names the queue
+file and the state directory, and the change is not applied, until the queue can
+be written again. `get`, `status` and the other read commands keep answering, and
+the provider keeps serving.
 
 **Confirming the change registered.** The CLI's exit code only tells you the
 request was accepted. The provider logs the change itself, which is the

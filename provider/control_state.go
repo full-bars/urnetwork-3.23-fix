@@ -70,6 +70,16 @@ type controlState struct {
 	// order these, because the socket transaction can finish before the merge
 	// reads the queue.
 	serveGate sync.RWMutex
+	// queueStuckMu guards queueStuck. It is separate from mu because the
+	// recovery retry writes files and must not hold the value lock while it
+	// does.
+	queueStuckMu sync.Mutex
+	// queueStuck is set when the merge can neither archive the ops it refused
+	// nor rewrite the queue down to just them. The queue then still holds ops
+	// the merge applied, so the next start would replay them over any newer
+	// acknowledged write. Socket mutations retry the rewrite once and are
+	// refused until it works; reads are never blocked.
+	queueStuck *stuckControlQueue
 	// shutdownFn, when non-nil, triggers the same graceful shutdown path
 	// as SIGTERM: cancel the main context so all goroutines drain, then
 	// the deferred flushRetentionEvents / cleanupControlSocket run. Set by
@@ -104,6 +114,75 @@ func (s *controlState) beginMutation() { s.serveGate.RLock() }
 
 // endMutation releases the mutation mark.
 func (s *controlState) endMutation() { s.serveGate.RUnlock() }
+
+// stuckControlQueue is a queue the merge could not finalize: the file a
+// refusal names, and the refused ops the retry writes back into it. The ops
+// this merge already applied stay in the queue until that write lands.
+type stuckControlQueue struct {
+	queuePath string
+	rejected  []rejectedPendingOverride
+}
+
+// markQueueStuck records a queue the merge could not finalize. Every socket
+// mutation from then on retries the refused-only rewrite before it changes
+// anything, because the queue still holds ops the merge applied and the next
+// start would replay them over the newer write.
+func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride) {
+	if len(rejected) == 0 {
+		return
+	}
+	s.queueStuckMu.Lock()
+	defer s.queueStuckMu.Unlock()
+	s.queueStuck = &stuckControlQueue{queuePath: queuePath, rejected: rejected}
+}
+
+// clearQueueStuck drops the mark once the queue no longer holds applied ops.
+func (s *controlState) clearQueueStuck() {
+	s.queueStuckMu.Lock()
+	defer s.queueStuckMu.Unlock()
+	s.queueStuck = nil
+}
+
+// resolveStuckQueue is the mutation class's gate on a queue the merge could
+// not finalize. It retries the refused-only rewrite once, under the same
+// cross-process lock the merge and urnet-tools take, and clears the condition
+// when that works: the queue then holds only the refused ops and a later
+// write cannot be replayed over. A non-nil error names the queue file and the
+// state directory, and the caller must refuse its command without applying or
+// persisting anything. Reads never call this, so get, status and diag keep
+// answering while the queue is stuck.
+func (s *controlState) resolveStuckQueue() error {
+	s.queueStuckMu.Lock()
+	stuck := s.queueStuck
+	s.queueStuckMu.Unlock()
+	if stuck == nil {
+		return nil
+	}
+	err := rewriteStuckPendingOverrides(stuck)
+	if err != nil {
+		tlog("❌ [control] the queue %s in %s still cannot be saved, refusing the change: %s\n",
+			stuck.queuePath, filepath.Dir(stuck.queuePath), err)
+		return fmt.Errorf("the control queue %s in state directory %s holds overrides this process already applied and cannot be rewritten (%v); the change was refused and not applied. Fix the state directory and repeat the command",
+			stuck.queuePath, filepath.Dir(stuck.queuePath), err)
+	}
+	s.clearQueueStuck()
+	tlog("⚙️ [control] saved the refused overrides in %s and cleared the stuck queue\n", stuck.queuePath)
+	return nil
+}
+
+// rewriteStuckPendingOverrides performs the recovery write: the queue is
+// replaced with just the refused ops. It takes the queue's cross-process lock
+// because a client that queued during a discovery race could append here, and
+// the rename would otherwise drop its op. It is a var so a test can prove the
+// gate retries exactly once per mutation.
+var rewriteStuckPendingOverrides = func(stuck *stuckControlQueue) error {
+	release, err := acquirePendingOverridesLock(stuck.queuePath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return rewritePendingOverrides(stuck.queuePath, stuck.rejected)
+}
 
 // lifetimeContext returns the run context for control commands. Callers that
 // have no socket (tests, direct entry points) get nil and fall back to their

@@ -189,6 +189,7 @@ Queued changes, made while no provider was listening, log at the next start:
 | `carrier live apply failed` | The extender role could not be replaced after the setting changed. The stored value still applies on the next start. |
 | `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection, and the refused ops stay in the queue for the next start. |
 | `not appending to pending_overrides.rejected.json: the archive cannot be read` | The archive could not be read, so it was left untouched rather than overwritten, and the refused ops stay in the queue for the next start. |
+| `the queue <file> in <state dir> still cannot be saved, refusing the change` | The merge could not save the override queue at all, so `set`, `clear` and the `proxy audit` switch are refused, naming the queue file and the state directory, until the refused-only rewrite works. Reads keep answering and the provider keeps serving. |
 | `🔒 rejected connection` | A peer that does not own this provider tried to use the control socket. |
 
 > [!NOTE]

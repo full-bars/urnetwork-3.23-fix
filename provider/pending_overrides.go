@@ -183,11 +183,20 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 		// this merge already committed must not be replayed by the retry.
 		if rerr := rewritePendingOverrides(path, rejected); rerr != nil {
 			tlog("[control] could not keep the refused overrides in pending_overrides.json either, leaving the queue untouched: %s\n", rerr)
+			// The queue still holds ops this merge applied, so a newer socket
+			// write would be replayed over by them on the next start. Record
+			// it: every later mutation retries this rewrite and is refused
+			// until it works.
+			state.markQueueStuck(path, rejected)
 		}
 		return appliedOps
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		tlog("[control] applied pending overrides but failed to remove pending_overrides.json: %s\n", err)
+	} else {
+		// Nothing is left to replay, so a mark from an earlier failed merge
+		// no longer describes this queue.
+		state.clearQueueStuck()
 	}
 	return appliedOps
 }
