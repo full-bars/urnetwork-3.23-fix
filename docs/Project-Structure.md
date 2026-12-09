@@ -71,7 +71,7 @@ The `provider` binary authenticates with the platform, starts one connection per
 | Diagnostics | `diag.go` in the tool, `provider/diag_bundle.go` | Capture profiles and diagnostic summaries through the provider control socket. |
 | Subnet 25 | `wallet.go`, `sn_status.go` | Wallet consent and `sn-status`. |
 
-The tests (`*_test.go`) sit next to the code they check.
+The tests (`*_test.go`) sit next to the code they check. A check that fails once and passes on a re-run is a flaky test. See [Known Flaky Tests](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Known-Flaky-Tests) for the list, the cause where it is known, and how to re-run one.
 
 ## The core network stack (repo root)
 
