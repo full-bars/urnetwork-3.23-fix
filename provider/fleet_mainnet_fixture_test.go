@@ -59,6 +59,8 @@ type fleetMainnetTestFixture struct {
 	nativeSigned string
 	// Extrinsics that landed in earlier blocks, by block number.
 	nativeLanded map[uint64]string
+	// The coordinator's current epoch, as currentEpoch() reports it.
+	currentEpoch uint64
 	// System.Events key and the one-success-event value nativeWebsocket built.
 	nativeEventsKey, nativeEvents string
 	finalizedNumber               uint64
@@ -97,6 +99,7 @@ func newFleetMainnetTestFixture(t *testing.T) *fleetMainnetTestFixture {
 	self := &fleetMainnetTestFixture{genesis: types.Hash{0x51}, metadata: codec.HexEncodeToString(raw), code: (types.Hash{0x54}).Hex(), calls: map[string]int{}, storage: map[string]string{}, evmChainId: 964,
 		nativeBodyOverrides: map[uint64]any{}, nativeBodyReads: map[uint64]int{}}
 	self.finalizedNumber, self.evmNonce, self.evmBlockNumber = 100, 1, 102
+	self.currentEpoch = 15
 	self.nativeReceiptNumber, self.nativeThrough = 102, 104
 	self.stateLock.Lock()
 	err = self.rebuildNativeBlocksWithLock()
@@ -308,6 +311,13 @@ func newFleetMainnetTestFixture(t *testing.T) *fleetMainnetTestFixture {
 					return
 				}
 				result = hexutilTest(encoded)
+			} else if strings.HasPrefix(data, hexutilTest(stCoordinator.PackCurrentEpoch()[:4])) {
+				encoded, err := contractAbi.Methods["currentEpoch"].Outputs.Pack(new(big.Int).SetUint64(self.currentEpoch))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				result = hexutilTest(encoded)
 			} else if strings.HasPrefix(data, hexutilTest(stCoordinator.PackFleetRevokeDigest(self.manifest.Members[0].ClientID, 2, 15)[:4])) {
 				digest, err := (protocol.FleetRevoke{ChainID: 964, Netuid: 25, Coordinator: self.manifest.Coordinator, ClientID: self.manifest.Members[0].ClientID, Generation: 2, EffectiveEpoch: 15}).Digest()
 				if err != nil {
@@ -424,4 +434,25 @@ func (self *fleetMainnetTestFixture) count(method string) int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.calls[method]
+}
+
+// putStorage adds one decoded value under one storage key, for a test that
+// reads a key the shared fixture does not fill.
+func (self *fleetMainnetTestFixture) putStorage(t *testing.T, pallet, name string, value any, args ...[]byte) {
+	t.Helper()
+	metadata, _, err := crv4.DecodeRuntimeMetadata(self.metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := types.CreateStorageKey(metadata, pallet, name, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := codec.EncodeToHex(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.storage[key.Hex()] = encoded
 }

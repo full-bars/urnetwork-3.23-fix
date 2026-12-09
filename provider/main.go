@@ -1022,17 +1022,13 @@ func main() {
 		initSHMLoggerWithHandover()
 	}
 
-	usage := fmt.Sprintf(mainUsage(), DefaultApiUrl, DefaultConnectUrl)
-
-	// Allow `provider help` as a friendlier alias for --help
-	if len(os.Args) == 2 && os.Args[1] == "help" {
-		os.Args[1] = "--help"
-	}
-
-	opts, err := parseProviderArgs(usage, os.Args[1:])
-
-	if err != nil {
-		panic(err)
+	// The friendly front answers a bare invocation, `help`, `--version` and an
+	// unknown command itself, and a usage error prints one short message
+	// instead of the whole reference. Every existing invocation still parses
+	// exactly as before, and --help keeps printing the complete reference.
+	opts, done, code := runCliParse(os.Args[1:], os.Stdout, os.Stderr)
+	if done {
+		os.Exit(code)
 	}
 
 	// Every command that dials the platform presents the hello the setting
@@ -1094,6 +1090,8 @@ func main() {
 		}
 	} else if snStatus, _ := opts.Bool("sn-status"); snStatus {
 		snStatusCmd(opts)
+	} else if headStatus, _ := opts.Bool("head-status"); headStatus {
+		os.Exit(headStatusCmd(opts, os.Stdout))
 	} else if operators, _ := opts.Bool("operators"); operators {
 		operatorsCmd(opts)
 	} else if claim_, _ := opts.Bool("claim"); claim_ {
@@ -8254,6 +8252,10 @@ Usage:
     provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<path> --effective_epoch=<e> --rpc=<rpc_url>... --relayer_key_file=<path> [--dry-run]
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
+        [-v...]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<url>...] [--rpc=<url>...] [--json]
+        [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
+        [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [-v...]
     provider proxy auth add [<key>] <proxy_user> <proxy_password> [-f]
     provider proxy auth remove [<key>] [--all]

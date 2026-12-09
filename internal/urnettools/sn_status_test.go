@@ -22,6 +22,8 @@ type mockSnStatusAPI struct {
 	wallet  *connect.SnGetWalletResult
 	// Track calls for assertions
 	byJwt string
+	// how many times the wallet route was read
+	walletCalls int
 }
 
 func (m *mockSnStatusAPI) SetByJwt(jwt string) { m.byJwt = jwt }
@@ -44,6 +46,7 @@ func (m *mockSnStatusAPI) SnPoolClaimSync(args *connect.SnPoolClaimArgs) (*conne
 	return m.claim, nil
 }
 func (m *mockSnStatusAPI) SnGetWalletSync() (*connect.SnGetWalletResult, error) {
+	m.walletCalls += 1
 	if m.wallet == nil {
 		return nil, fmt.Errorf("wallet: 500 Internal Server Error")
 	}

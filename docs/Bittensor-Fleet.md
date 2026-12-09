@@ -159,6 +159,27 @@ provider fleet status --manifest=/path/to/fleet-manifest.json --client_id=<clien
 
 It prints the manifest commitment, the native commitment with its block and finality, the coordinator address, and the client's generation, epoch window, cleaned counter and UID. It also prints a `counts_from_epoch` line. For mainnet bindings signed to start at epoch 9, `status` checks the `FleetBound` event over the one-time epoch 8 late-binding window (blocks 9,600,028 through 9,615,060 on chain 964). The epoch 8 result is conditional on the client having no other binding in force for epoch 8, and `status` prints a conditional fallback when the `FleetBound` event cannot be read. `fleet bind` prints its own `fleet binding landed in block ...` or `fleet binding counts from epoch ...` line after finality, with the same condition when the landing block falls inside the window. A mismatch exits 1 with `fleet status does not match the canonical manifest`, which is the fastest way to tell whether a publish or a binding landed as intended.
 
+## head-status
+
+`head-status` is the plain-language check: is this node in the head tier, and is the binding still good? It reads the same chain state as `fleet status` and answers four questions in short sentences:
+
+```bash
+provider head-status --manifest=/path/to/fleet-manifest.json
+```
+
+- Is this node in the head tier now?
+- Is the fleet seat registered, and with which UID?
+- Is the commitment published, and is it this manifest generation?
+- For this node: not bound, starting in N epochs, in effect now with N epochs left before renewal, or ended at epoch N.
+
+It ends with one next step, such as `Not bound yet. Run provider fleet bind.` or `Re-sign soon. Run provider fleet bind with a later --valid_to_epoch.` It only reads, and `--json` prints the same answer for scripts. `--client_id` is optional: without it the command reads the client id from the jwt `provider auth` wrote in the state directory. Without `--manifest` it answers that the device is not in the head tier and that an ordinary pool operator has nothing to do, without touching a chain.
+
+Both endpoint flags are optional. Without them, `head-status` reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` when they are set (comma separated, tried in order), and otherwise the public mainnet endpoints `https://lite.chain.opentensor.ai`, then `https://entrypoint-finney.opentensor.ai`, then `https://archive.chain.opentensor.ai`. Set the flags or the variables to read through your own node:
+
+```bash
+provider head-status --manifest=/path/to/fleet-manifest.json --substrate=wss://my-node --rpc=https://my-node-rpc
+```
+
 ## revoke
 
 `revoke` ends one member's binding at a future epoch. The command reads the revocation digest from the coordinator, checks it against the locally built signing domain, signs with the member's `--client_seed_file`, and relays through `--relayer_key_file`:
