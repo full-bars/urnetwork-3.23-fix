@@ -661,15 +661,29 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 			self.fail(self.setupErr)
 			return
 		}
+		// the endpoint may have been closed while the association was being set
+		// up: publish under the lock, and close the new association instead of
+		// keeping one nothing can ever close. Its control connection, its socket
+		// and its watcher would otherwise live on the proxy until it dropped them
+		self.stateLock.Lock()
+		if self.closed {
+			self.stateLock.Unlock()
+			packetConn.Close()
+			self.setupErr = net.ErrClosed
+			return
+		}
 		self.packetConn = packetConn
 		// the deadlines set while the association was being set up
 		if !readDeadline.IsZero() {
-			self.packetConn.SetReadDeadline(readDeadline)
+			packetConn.SetReadDeadline(readDeadline)
 		}
 		if !writeDeadline.IsZero() {
-			self.packetConn.SetWriteDeadline(writeDeadline)
+			packetConn.SetWriteDeadline(writeDeadline)
 		}
+		self.stateLock.Unlock()
 	})
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	return self.packetConn, self.setupErr
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -258,6 +259,47 @@ func TestProxySlotUdpProbeGapsMatchTheLoggedRetry(t *testing.T) {
 	}
 	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
 		t.Fatalf("mode = %s, want tcp-only", mode)
+	}
+}
+
+// An endpoint closed while its association is still being set up must not keep
+// that association: nothing would ever close it again, so it would hold the
+// proxy's control connection, its socket and its watcher until the proxy
+// dropped them.
+func TestProxySlotUdpSetupCloseDoesNotLeakTheAssociation(t *testing.T) {
+	server := startFakeSocks5(t, "", "", false)
+	server.stallAssociate = make(chan struct{})
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	endpoint := newSlotUdpEndpoint(context.Background(), proxySettings, 5*time.Second, nil, nil)
+
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := endpoint.WriteTo([]byte("ping"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+		writeErr <- err
+	}()
+	// the association is in flight: the proxy has not answered ASSOCIATE yet
+	select {
+	case <-server.associateStalled:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the setup never reached the proxy")
+	}
+	if err := endpoint.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	close(server.stallAssociate)
+
+	if err := <-writeErr; !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("write after close = %v, want net.ErrClosed", err)
+	}
+	// the association the setup opened must be gone: its control connection is
+	// closed, so the proxy sees it end
+	select {
+	case <-server.associationEnded:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the proxy still holds the association after the endpoint closed")
+	}
+	if associations := server.associations.Load(); associations != 0 {
+		t.Fatalf("open associations = %d, want 0", associations)
 	}
 }
 
