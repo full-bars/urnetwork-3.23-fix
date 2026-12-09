@@ -156,7 +156,7 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 | Command | What it does |
 |---|---|
 | `config [--json]` | Show every provider setting with the source it came from (`socket`, `env`, `pending`, `legacy`, `default`). The provider is the single source of truth; this is what it actually believes. |
-| `set <key> <value>` | Set a runtime setting over the control socket. Prints `⚠ <key> requires a restart to take effect` when the provider reports the key has no live effect. Queued to `pending_overrides.json` when the provider is down. |
+| `set <key> <value>` | Set a runtime setting over the control socket. Prints `⚠ <key> requires a restart to take effect` when the provider reports the key has no live effect. Queued to `pending_overrides.json` when the provider is down, and applied once at the next start. |
 | `set <key>` | Show one setting's current value. Reads are not logged at the provider, because `status` polls them on every invocation. |
 | `set <key> off` | Clear a runtime setting and restore its default. Same queueing behavior. For `tls-hello`, `h3`, `baseline`, `oom-cap`, `proxy-ipv6-probe`, `proxy-udp-ipv6` and `proxy-dualstack`, `off` is a stored value and does not clear the override. See each key's description. |
 | `history [limit]` | Show the provider's command audit trail from its 1000-entry circular ring. Defaults to the last 50, maximum 100. |
@@ -563,11 +563,16 @@ urnet-tools set proxy-url-refresh off
 **When the provider is stopped**, the change is written to
 `~/.urnetwork/pending_overrides.json` instead (flock-guarded, so the CLI and the
 installer's shell helpers cannot lose each other's writes) and merged atomically
-on the next start. The queue and the live socket are ordered by that same lock: a
+on the next start. The provider applies each queued batch exactly once. It
+renames the file to `pending_overrides.claimed.<seq>.<id>`, applies the batch,
+saves the values with a receipt in `provider_state.json` and deletes the claimed
+file, so a restart, a hot swap or a kill at any point neither repeats nor loses
+a batch. This holds across a process crash. A power cut is not covered. The
+queue and the live socket are ordered by that same lock: a
 socket `set`, `clear` or `proxy audit on|off` first applies the older queued
 changes, then the one you just sent, so the newer value is the one the next start
-keeps. The provider never refuses a change because of the queue and never stops
-for it: a queued change it cannot commit stays on disk and is retried on the next
+keeps. The provider never stops for the queue, and it refuses a change only when it
+cannot lock or rewrite the state directory: a queued change it cannot commit stays on disk and is retried on the next
 start (or the next command), and a queued value for a key a newer socket command
 wrote is superseded rather than replayed. A claimed file that cannot be read as a
 list of changes is left in place for inspection and reported once per start;
