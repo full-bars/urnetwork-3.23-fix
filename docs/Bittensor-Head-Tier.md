@@ -36,19 +36,19 @@ Operators with **many distinct, stable public IP ranges** that are not shared wi
 The live figures below are read from the chains by CI, so this page does not carry hand-maintained numbers. The bullets after the table explain what each figure means.
 
 <!-- BEGIN SN25 LIVE NUMBERS (generated) -->
-_Live values · last changed 2026-12-09 05:53 UTC · refreshed automatically_
+_Live values · last changed 2026-12-09 21:15 UTC · refreshed automatically_
 
 | | Value |
 |---|---|
-| Fleet seat registration burn | 0.0005 TAO (~$0.07) |
+| Fleet seat registration burn | 0.000532 TAO (~$0.08) |
 | Burn floor | 0.0005 TAO (~$0.07) |
 | Seats in use | 256 of 256 |
 | Registration open | yes |
 | Immunity after registering | 21,600 blocks (~3.0 days) |
 | Tempo | 360 blocks (~72 minutes) |
-| Gas price, chain 964 | 5.0 gwei (a plain transfer of 21,000 gas costs ~$0.02) |
-| One node binding | 245,301 gas, about 0.001227 TAO (~$0.18) |
-| Commitment oracle | address set, balance 0.1325 TAO (~$20), 38 transactions sent |
+| Gas price, chain 964 | 5.1 gwei (a plain transfer of 21,000 gas costs ~$0.02) |
+| One node binding | 245,301 gas, about 0.001244 TAO (~$0.18) |
+| Commitment oracle | address set, balance 0.1320 TAO (~$20), 39 transactions sent |
 | Coordinator | not paused |
 <!-- END SN25 LIVE NUMBERS (generated) -->
 
