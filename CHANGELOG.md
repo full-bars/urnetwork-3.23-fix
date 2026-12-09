@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- **A queued change can no longer replay over a newer socket change.** A socket `set`, `clear` or `proxy audit on|off` applies the queued backlog first, under the queue's lock, and keeps the lock through its own save, so the acknowledged value is always the newer one. The order is recorded in `provider_state.json`, so a crash between the two, a claimed file that cannot be committed, a refusal archive that cannot be written and a claim file that cannot be read for a moment each leave the acknowledged value in place. A claim file that is not a list of changes is reported once per start and skipped, and a change is never refused because of the queue.
+
 - **A proxy command no longer exits 75.** `provider proxy remove-source` exited 75 when it could not take the proxy lock. Exit 75 is the supervisor contract for a planned restart or a rejected sign-in, and systemd, OpenRC, the container start scripts and `provide --all-operators` read it. The command exits 83 now, so an operator script can no longer read a lock failure as a restart request. The other proxy subcommand codes keep their per-command meanings, and a test fails if any other exit path uses 75 or 78.
 
 - **Summary lines once a minute.** The collector samples every 10 seconds for accurate totals, and the `[lifetime]` and `[relay]` lines inherited that rate. They print at most once a minute, and the relay rate covers the whole minute.
