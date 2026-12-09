@@ -64,3 +64,50 @@ func TestPrintRejectedOverridesWarningCapsList(t *testing.T) {
 		t.Fatalf("missing remainder line: %q", out)
 	}
 }
+
+// The provider's archive holds at most 50 short entries. A file far past that is
+// not the provider's, and reading it whole would let a stray writer exhaust the
+// memory of a status command.
+func TestReadRejectedPendingOverridesRefusesAnOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	entry := `{"op":"set","key":"h3","reason":"` + strings.Repeat("x", 1000) + `","at":"t"}`
+	body := "[" + strings.Repeat(entry+",", 6000) + entry + "]"
+	if err := os.WriteFile(filepath.Join(dir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRejectedPendingOverrides(dir); got != nil {
+		t.Fatalf("read %d entries from a %d byte file", len(got), len(body))
+	}
+}
+
+func TestReadStoredControlValueRefusesAnOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	body := `{"version":2,"values":{"node_name":"x"},"pad":"` + strings.Repeat("y", 40<<20) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, providerStateFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, ok, err := readStoredControlValue(dir, "node_name")
+	if ok {
+		t.Fatalf("read %q from a %d byte state file", v, len(body))
+	}
+	if err == nil {
+		t.Fatalf("a %d byte state file read as a clean miss, want an error", len(body))
+	}
+}
+
+// A refusal reason can echo the queued value, and the file is plain JSON, so an
+// escape sequence in it must not reach the terminal.
+func TestPrintRejectedOverridesWarningDropsTerminalControls(t *testing.T) {
+	dir := t.TempDir()
+	body := `[{"op":"se\u001b[2Jt","key":"h\u001b[2J3","reason":"bad \u001b[2Jvalue","at":"t"}]`
+	if err := os.WriteFile(filepath.Join(dir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() { printRejectedOverridesWarning(Provider{StateDir: dir}) })
+	if strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("status output carries an escape sequence: %q", out)
+	}
+	if !strings.Contains(out, "bad") {
+		t.Fatalf("the reason is missing from %q", out)
+	}
+}

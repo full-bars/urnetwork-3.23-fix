@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 )
 
@@ -32,7 +31,7 @@ func readStoredControlValue(stateDir, key string) (string, bool, error) {
 	if stateDir == "" || key == "" {
 		return "", false, nil
 	}
-	data, err := os.ReadFile(filepath.Join(stateDir, providerStateFile))
+	data, err := readFileCapped(filepath.Join(stateDir, providerStateFile), maxProviderStateReadBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", false, nil
