@@ -10,6 +10,25 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 ---
 
 
+## Signed operator list and bound hotkey sign-ins
+
+**Purpose**: a client sends an operator's credentials to the endpoints the published operator list names, so the list is signed by the subnet owner's key and each operator's endpoints are pinned.
+
+**Files added**: `provider/operatorlist/` (`list.go`, `signature.go`, `pin.go`, `refresh.go` and their tests), `provider/hotkeyauth/`, `provider/bt_operators_signing_test.go`.
+
+**Files changed**: `provider/bt_operators.go`, `provider/bt_operators_supervisor.go`, `provider/hotkey_wallet.go`, their tests, `docs/Multi-Operator.md`.
+
+**Behavior**:
+- A list ends with `# serial: <n>` and `# signature: 0x…`; the signature is an EIP-191 personal signature by `0x16C372dbBb24cd8473345ab13971E40814C8658F` over one line naming the deployment, the serial and every operator with both endpoints.
+- The provider takes a list only when it verifies and its serial is higher than the list held. An unsigned list, another key's signature, an edit after signing and an older serial are refused and logged once, and the last good list stays in use as `operators.yml`.
+- Every endpoint must be the operator's domain or a name under it. Each operator's endpoints are pinned in `operators/<domain>/operator-endpoints.json` at first use; a signed list may move them, an unsigned cache cannot, and that operator is left out.
+- Hotkey sign-ins send the operator's domain and sign only a challenge reading `Challenge: <token> for <domain>` under the operator's domain.
+- These packages are carried in the fork rather than imported from `github.com/urfoundation/sn`: the module pin moves on its own schedule and the signature check must not wait for it. Keep them in step with sn `operatorlist` and `hotkeyauth` when the module is bumped.
+
+**How to Identify in New Upstream**: Search for `operatorlist.ParseSigned`, `WithSignature`, `CheckPin`, `RefusedError`, and `hotkeyauth.ParseChallenge`.
+
+---
+
 ## Provider share limiter
 
 **Purpose**: Let a provider owner cap the speed the device shares at.

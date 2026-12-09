@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Security
+
+- **The operator list is signed, and hotkey sign-ins are bound to an operator.** A list anyone who can change the list host could write could redirect `provide --all-operators` and `provider auth --operator` to their own endpoints. The subnet owner's key signs the list over one line naming every operator and its endpoints, at a serial, and the provider refuses an unsigned list, one signed by another key, one changed after signing, and one older than the list it holds, keeping the last good list. Every endpoint must be under its operator's domain, each operator's endpoints are pinned at first use, and an unsigned list cannot move them. Hotkey sign-ins name the operator and sign only a challenge bound to it. `provider operators` prints the list's serial. The list and sign-in code is carried in the fork at `provider/operatorlist` and `provider/hotkeyauth`, so the signature check does not wait for the sn module pin.
+
 ### Changed
 
 - **The overview graphs in `urnet-tools top` are mirrored.** An idle graph is a thin line on the middle row and a busy one grows up and down from it, like btop. The axis shows the top value on the first and last row and zero on the middle row. It applies to the braille style at three rows or more.

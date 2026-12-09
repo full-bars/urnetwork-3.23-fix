@@ -33,8 +33,8 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urfoundation/sn/crv4"
-	"github.com/urfoundation/sn/operatorlist"
 	"github.com/urfoundation/sn/protocol"
+	"github.com/urnetwork/connect/provider/operatorlist"
 )
 
 // A synthetic network JWT with a marker that keeps every operator's token

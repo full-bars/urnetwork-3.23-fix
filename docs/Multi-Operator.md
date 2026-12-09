@@ -38,7 +38,15 @@ The network token the supervisor watches is `operators/<domain>/.urnetwork/jwt`.
 
 The list is fetched from `--operators-url`: https, or http only for a literal loopback host. Omitted, the built-in default list is used.
 
-The last good copy is kept as `operators.yml` in the provider state directory, so the commands work while the list host is unreachable; `provider operators` falls back to it when a fetch fails, and a running supervisor keeps the current list.
+A client sends an operator's credentials to the endpoints the list names, so the list is signed. It ends with two comment lines, `# serial: <n>` and `# signature: 0x…`, which readers from before signed lists skip. The signature is an EIP-191 personal signature by the subnet owner's key over one line naming the deployment, the serial and every operator with both endpoints; the serial orders lists.
+
+A list is taken only when its signature verifies and its serial is higher than the list already held. An unsigned list, a list signed by another key, a list changed after signing, and an older list are refused, the refusal is printed once, and the last good list stays in use. Every endpoint must be the operator's domain or a name under it, and each operator's endpoints are pinned in its own directory (`operators/<domain>/operator-endpoints.json`) at first use: a signed list may move them, and an unsigned list cannot. An operator whose endpoints an unsigned list moves is left out, and none of its credentials are sent.
+
+A list cached by a build from before signed lists stays in use, unsigned, until a signed list arrives; it can keep serving and cannot move an operator's pinned endpoints. A fresh install has no such cache and serves no operator until a signed list is published.
+
+The hotkey sign-in is bound to the operator: the challenge request names it, the challenge reads `Challenge: <token> for <domain>`, and the hotkey signs only a challenge naming that operator under that operator's domain. A server that does not bind its challenges issues one without an operator, and the sign-in is refused with a message saying so.
+
+The last good copy is kept as `operators.yml` in the provider state directory, so the commands work while the list host is unreachable; `provider operators` falls back to it when a fetch fails, and a running supervisor keeps the current list. The command prints the list's signature state: `signature: serial <n>, signed by the subnet owner's key`, or `signature: none; this is the list cached before operator lists were signed, kept until a signed list arrives`.
 
 The list is size-bounded: 1 to 64 KiB, 1 to 256 operators, one strict YAML document with the `urnetwork-operators-v1` schema. Its digest is printed so two boxes can tell which list they follow.
 

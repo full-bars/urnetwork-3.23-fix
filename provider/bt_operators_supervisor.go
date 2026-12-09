@@ -51,8 +51,8 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urfoundation/sn/crv4"
-	"github.com/urfoundation/sn/hotkeyauth"
-	"github.com/urfoundation/sn/operatorlist"
+	"github.com/urnetwork/connect/provider/hotkeyauth"
+	"github.com/urnetwork/connect/provider/operatorlist"
 )
 
 const operatorRestartMinimumDelay = 30 * time.Second
@@ -239,7 +239,8 @@ func (self *operatorSupervisor) Run(ctx context.Context, list operatorListSource
 	}
 }
 
-// Marks which operators are listed and logs what changed.
+// Marks which operators are listed and logs what changed. An operator whose
+// pinned endpoints the list cannot move is left out.
 func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 	if snapshot == nil {
 		fmt.Fprintln(self.log, "waiting for the operator list")
@@ -253,9 +254,21 @@ func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 	if snapshot.Cached {
 		source = "cached"
 	}
-	fmt.Fprintf(self.log, "operator list %s (%s): %d operators\n", snapshot.Sha256, source, len(snapshot.List.Operators))
+	signature := fmt.Sprintf("signed, serial %d", snapshot.Serial)
+	if !snapshot.Signed {
+		signature = "unsigned, cached before operator lists were signed"
+	}
+	fmt.Fprintf(self.log, "operator list %s (%s, %s): %d operators\n", snapshot.Sha256, source, signature, len(snapshot.List.Operators))
 	listed := map[string]bool{}
 	for _, operator := range snapshot.List.Operators {
+		previous, err := operatorlist.CheckPin(self.settings.baseStateDir, operator, snapshot.Signed)
+		if err != nil {
+			fmt.Fprintf(self.log, "operator %s is left out: %v\n", operator.Domain, err)
+			continue
+		}
+		if previous != nil {
+			fmt.Fprintf(self.log, "operator %s moved by the signed operator list (serial %d): api %s to %s, connect %s to %s\n", operator.Domain, snapshot.Serial, previous.ApiUrl, operator.ApiUrl, previous.ConnectUrl, operator.ConnectUrl)
+		}
 		listed[operator.Domain] = true
 		state, ok := self.operators[operator.Domain]
 		switch {
@@ -376,6 +389,7 @@ func (self *operatorSupervisor) checkCredentials(requestCtx context.Context, dom
 	state.signingIn = true
 	self.signInCount++
 	apiUrl := state.operator.ApiUrl
+	operator := state.operator.Domain
 	if quarantined {
 		fmt.Fprintf(self.log, "operator %s: signing in again with the hotkey after %d rejected network sign-ins in a row\n", domain, quarantine.Consecutive)
 	} else {
@@ -383,7 +397,7 @@ func (self *operatorSupervisor) checkCredentials(requestCtx context.Context, dom
 	}
 	go func() {
 		result := operatorSignIn{domain: domain}
-		network, err := self.hooks.signIn(requestCtx, hotkeyauth.Settings{ApiUrl: apiUrl, Hotkey: self.settings.hotkey})
+		network, err := self.hooks.signIn(requestCtx, hotkeyauth.Settings{ApiUrl: apiUrl, Operator: operator, Hotkey: self.settings.hotkey})
 		if err == nil {
 			result.created = network.Created
 			err = persistOperatorJwt(jwtPath, network.ByJwt)

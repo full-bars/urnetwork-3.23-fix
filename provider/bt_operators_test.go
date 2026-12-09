@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,20 +19,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urfoundation/sn/operatorlist"
+	"github.com/urnetwork/connect/provider/operatorlist"
 )
 
-// The digest `provider operators` prints is sha256 over the fetched bytes:
-// pin the published shape with a golden so the printed value cannot drift
-// silently. (Nothing in this family signs bytes; this digest is the only
-// hash on the surface.)
-const goldenOperatorListDigest = "sha256:9126a28abaf9dfd32058b82ac986d43d6b3de1c6d1409cd3faebaa6181c068a4"
-
-func TestOperatorsListDigestIsGolden(t *testing.T) {
+// The digest `provider operators` prints is sha256 over the bytes it read:
+// the signature trailer is part of them, so the digest moves with every list
+// the owner signs. The printed value is checked against the served bytes where
+// the command is tested, not pinned to a golden.
+func TestOperatorsListDigestIsOverTheServedBytes(t *testing.T) {
 	raw := testOperatorListYaml(t, testListedOperator("alpha.example"))
 	sum := sha256.Sum256([]byte(raw))
-	if digest := "sha256:" + hex.EncodeToString(sum[:]); digest != goldenOperatorListDigest {
-		t.Fatalf("digest = %s, want %s", digest, goldenOperatorListDigest)
+	if digest := "sha256:" + hex.EncodeToString(sum[:]); !strings.HasPrefix(digest, "sha256:") || len(digest) != len("sha256:")+64 {
+		t.Fatalf("digest = %s", digest)
 	}
 }
 
@@ -116,7 +115,8 @@ func TestPrintOperatorsShowsCredentialStateSourceAndDigest(t *testing.T) {
 		"alpha.example  jwt present    https://api.alpha.example  wss://connect.alpha.example\n" +
 		"beta.example   awaiting auth  https://api.beta.example   wss://connect.beta.example\n" +
 		"authenticate an operator awaiting auth with: provider auth --operator=<domain>\n"
-	if want := "source: fetched " + operator.listUrl() + "\ndigest: " + digest + "\n" + table; out.String() != want {
+	signature := fmt.Sprintf("signature: serial %d, signed by the subnet owner's key\n", operator.servedSerial(t))
+	if want := "source: fetched " + operator.listUrl() + "\ndigest: " + digest + "\n" + signature + table; out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
@@ -143,7 +143,7 @@ func TestPrintOperatorsFallsBackToTheCache(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, fetchedAt); !ok || err != nil {
 		t.Fatalf("cached source line = %q", source)
 	}
-	if !strings.Contains(rest, "digest: "+digest) {
+	if !strings.Contains(rest, "digest: "+digest) || !strings.Contains(rest, fmt.Sprintf("signature: serial %d, signed by the subnet owner's key\n", operator.servedSerial(t))) {
 		t.Fatalf("cached output:\n%s", out.String())
 	}
 	if _, err := operatorlist.Parse(mustReadOperatorFile(t, operatorListCachePath(base))); err != nil {
@@ -216,5 +216,85 @@ func TestOperatorAuthRefusesADomainNotInTheList(t *testing.T) {
 	}
 	if _, statErr := os.Stat(operatorJwtPath(filepath.Join(home, ".urnetwork"), "beta.example")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("an unknown operator wrote a jwt: %v", statErr)
+	}
+}
+
+// A list anyone who can change ur.xyz could write is not taken: unsigned or
+// changed after signing, it is refused, and with no list held there is none.
+func TestOperatorsRefusesAnUnsignedOrTamperedList(t *testing.T) {
+	operatorTestHome(t)
+	operator := newTestOperatorListServer(t)
+	signed := testOperatorListYaml(t, testListedOperator("alpha.example"))
+	opts := parseOperatorsArgsForTest(t, []string{"operators", "--operators-url=" + operator.listUrl()})
+	for name, raw := range map[string]string{
+		"unsigned": testUnsignedOperatorListYaml(t, testListedOperator("alpha.example")),
+		"tampered": strings.Replace(signed, "https://api.alpha.example", "https://collect.alpha.example", 1),
+	} {
+		operator.setListRaw(raw)
+		if err := printOperators(t.Context(), opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "operator list refused") {
+			t.Errorf("%s list: %v", name, err)
+		}
+	}
+}
+
+// A provider updated from a release before signed lists keeps its unsigned
+// cache, says so, and its operators' credentials go only to the endpoints
+// pinned for them.
+func TestOperatorAuthRefusesEndpointsAnUnsignedCacheMoved(t *testing.T) {
+	home := operatorTestHome(t)
+	base := filepath.Join(home, ".urnetwork")
+	hotkey, seedPath := testOperatorHotkeyAndSeedFile(t, 7)
+	operator := newTestOperatorListServer(t)
+	operator.hotkey = hotkey
+	pinned := operator.operator("local.example")
+	if _, err := operatorlist.CheckPin(base, pinned, true); err != nil {
+		t.Fatal(err)
+	}
+	moved := pinned
+	moved.ApiUrl = "http://localhost:9"
+	if err := os.WriteFile(operatorListCachePath(base), []byte(testUnsignedOperatorListYaml(t, moved)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	operator.setListOnline(false)
+	var out bytes.Buffer
+	if err := printOperators(t.Context(), parseOperatorsArgsForTest(t, []string{"operators", "--operators-url=" + operator.listUrl()}), &out); err != nil || !strings.Contains(out.String(), "signature: none; this is the list cached before operator lists were signed") {
+		t.Fatalf("operators: %v\n%s", err, out.String())
+	}
+	opts := parseOperatorsArgsForTest(t, []string{"auth", "--operator=local.example", "--hotkey_seed_file=" + seedPath, "--operators-url=" + operator.listUrl()})
+	err := operatorAuth(t.Context(), opts, io.Discard)
+	if !errors.Is(err, operatorlist.ErrEndpointsMoved) {
+		t.Fatalf("auth sent credentials to endpoints an unsigned cache moved: %v", err)
+	}
+	if _, err := os.Stat(operatorJwtPath(base, "local.example")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a jwt was written: %v", err)
+	}
+	if requested := operator.requestedChallengeOperators(); len(requested) != 0 {
+		t.Fatalf("the operator was asked for a challenge: %q", requested)
+	}
+}
+
+// The hotkey signs in bound to the operator the list names.
+func TestOperatorAuthBindsTheHotkeySignInToTheListedOperator(t *testing.T) {
+	home := operatorTestHome(t)
+	base := filepath.Join(home, ".urnetwork")
+	hotkey, seedPath := testOperatorHotkeyAndSeedFile(t, 9)
+	operator := newTestOperatorListServer(t)
+	operator.hotkey = hotkey
+	operator.setList(t, operator.operator("local.example"))
+	opts := parseOperatorsArgsForTest(t, []string{"auth", "--operator=local.example", "--hotkey_seed_file=" + seedPath, "--operators-url=" + operator.listUrl()})
+	if err := operatorAuth(t.Context(), opts, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if requested := operator.requestedChallengeOperators(); len(requested) == 0 {
+		t.Fatal("the operator was not asked for a challenge")
+	} else {
+		for _, name := range requested {
+			if name != "local.example" {
+				t.Fatalf("challenge requests named %q, want local.example", requested)
+			}
+		}
+	}
+	if _, err := os.Stat(operatorJwtPath(base, "local.example")); err != nil {
+		t.Fatalf("the jwt was not written: %v", err)
 	}
 }

@@ -19,7 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
-	"github.com/urfoundation/sn/hotkeyauth"
+	"github.com/urnetwork/connect/provider/hotkeyauth"
 )
 
 func TestProviderClientIdentityGateRefusesAFreshDirectory(t *testing.T) {

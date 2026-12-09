@@ -40,9 +40,9 @@ import (
 	"github.com/docopt/docopt-go"
 
 	"github.com/urfoundation/sn/crv4"
-	"github.com/urfoundation/sn/operatorlist"
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/ss58"
+	"github.com/urnetwork/connect/provider/operatorlist"
 
 	"github.com/urnetwork/connect/hotkeywallet"
 )
@@ -112,11 +112,18 @@ func hotkeyWalletOperatorStatePresent(base string) bool {
 // Every authenticated operator of the list, each with its own jwt and api url,
 // and the domains of the listed operators that have no jwt yet. The list is
 // the only source: the operators directory is never scanned, so a delisted
-// operator is never written and an unlisted one is never guessed.
-func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string) {
+// operator is never written and an unlisted one is never guessed. An operator
+// whose pinned endpoints the list cannot move (operatorlist.CheckPin) gets
+// none of its credentials sent.
+func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string, []error) {
 	var targets []hotkeyWalletTarget
 	var awaiting []string
+	var leftOut []error
 	for _, operator := range snapshot.List.Operators {
+		if _, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
+			leftOut = append(leftOut, fmt.Errorf("operator %s: left out: %w", operator.Domain, err))
+			continue
+		}
 		byJwt, err := readOperatorJwt(operatorJwtPath(base, operator.Domain))
 		if err != nil {
 			awaiting = append(awaiting, operator.Domain)
@@ -124,7 +131,7 @@ func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkey
 		}
 		targets = append(targets, hotkeyWalletTarget{domain: operator.Domain, apiUrl: operator.ApiUrl, byJwt: byJwt})
 	}
-	return targets, awaiting
+	return targets, awaiting, leftOut
 }
 
 // The targets of one wallet hotkey command. A pre-operator install (no
@@ -144,7 +151,10 @@ func hotkeyWalletTargetsFromOpts(ctx context.Context, opts docopt.Opts, base str
 	if err != nil {
 		return nil, nil, err
 	}
-	targets, awaiting := hotkeyWalletTargets(snapshot, base)
+	targets, awaiting, leftOut := hotkeyWalletTargets(snapshot, base)
+	for _, err := range leftOut {
+		operatorListLog(err.Error())
+	}
 	return targets, awaiting, nil
 }
 
