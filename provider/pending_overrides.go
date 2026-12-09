@@ -269,7 +269,13 @@ type controlMutationDrain struct {
 	Unapplied []controlUnappliedQueuedOp
 	// FreshClaimFailed is set when the queue file itself could not be claimed.
 	FreshClaimFailed bool
-	release          func()
+	// freshQueueChanged is set when the drain rewrote the fresh queue file to
+	// drop the ops for the mutation's keys. freshQueueBackup and
+	// freshQueueExisted keep the bytes so a failed persist can put them back.
+	freshQueueChanged bool
+	freshQueueExisted bool
+	freshQueueBackup  []byte
+	release           func()
 }
 
 // beginQueueDrain takes the control queue's cross-process lock and drains the
@@ -296,23 +302,64 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 		return nil, fmt.Errorf("cannot lock the control queue %s in state directory %s: %w", path, dir, err)
 	}
 	drain := s.drainControlQueue(path)
-	// A queued op the drain left in the queue file itself has no claim seq to
-	// be ordered by, so it is superseded by rewriting the file without the ops
-	// for the keys this mutation writes.
-	if changed, err := supersedeFreshQueueOps(path, keys); err != nil {
+	// Keep the bytes the rewrite is about to remove: if this mutation's own
+	// persist fails, the queued value it superseded must come back. A mutation
+	// nobody acknowledged must not take a queued value with it.
+	backup, existed := readControlQueueFile(path)
+	changed, err := supersedeFreshQueueOps(path, keys)
+	if err != nil {
 		release()
 		return nil, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
-	} else if changed {
+	}
+	if changed {
 		tlog("[control] dropped the queued override(s) for the key(s) this change writes from %s: the socket value is newer\n", filepath.Base(path))
 	}
 	return &controlMutationDrain{
-		QueuePath:        path,
-		Dir:              dir,
-		Effects:          drain.Effects,
-		Unapplied:        drain.Unapplied,
-		FreshClaimFailed: drain.FreshClaimFailed,
-		release:          release,
+		QueuePath:         path,
+		Dir:               dir,
+		Effects:           drain.Effects,
+		Unapplied:         drain.Unapplied,
+		FreshClaimFailed:  drain.FreshClaimFailed,
+		freshQueueChanged: changed,
+		freshQueueExisted: existed,
+		freshQueueBackup:  backup,
+		release:           release,
 	}, nil
+}
+
+// readControlQueueFile returns the fresh queue file's bytes, the restore point
+// a mutation whose own persist fails needs.
+func readControlQueueFile(path string) ([]byte, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// restoreFreshQueue puts the fresh queue file back the way the drain found it.
+// The drain removed the queued ops for the mutation's keys before the mutation
+// persisted; if that persist fails the mutation never happened, so the queued
+// value must not be lost. The caller still holds the queue lock.
+func (d *controlMutationDrain) restoreFreshQueue() {
+	if !d.freshQueueChanged {
+		return
+	}
+	if !d.freshQueueExisted {
+		if err := os.Remove(d.QueuePath); err != nil && !os.IsNotExist(err) {
+			tlog("[control] could not clear %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
+		}
+		return
+	}
+	tmp := d.QueuePath + ".restore.tmp"
+	if err := os.WriteFile(tmp, d.freshQueueBackup, 0o600); err != nil {
+		tlog("[control] could not restore the queued overrides in %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
+		return
+	}
+	if err := os.Rename(tmp, d.QueuePath); err != nil {
+		os.Remove(tmp)
+		tlog("[control] could not restore the queued overrides in %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
+	}
 }
 
 // supersedeFreshQueueOps removes the queued ops for keys from the queue file.
