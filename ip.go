@@ -3585,6 +3585,12 @@ type RemoteUserNatProviderSettings struct {
 	ProtocolVersion int
 
 	EgressSecurityPolicyGenerator func(context.Context, *SecurityPolicyStatsCollector) SecurityPolicy
+
+	// ShareLimiter, when set, paces every return the provider sends to the
+	// clients it serves to the limiter's rate, the owner's maximum sharing
+	// speed (provider_share_limiter.go). The owner keeps the limiter and
+	// changes its rate in place. Nil does not pace.
+	ShareLimiter *ProviderShareLimiter
 }
 
 // providerIngressFragmentMaxRetainedBytes bounds the in-flight fragment bytes
@@ -3735,6 +3741,15 @@ func (self *RemoteUserNatProvider) Receive(
 	if self.client.ClientId() == source.SourceId {
 		// locally generated traffic should use a separate local user nat
 		self.client.log.V(2).Infof("drop remote user nat provider s packet ->%s\n", source.SourceId)
+		return
+	}
+
+	// The owner's sharing speed. This runs on the nat's socket reader for
+	// this flow, never on a shared receive callback, so the wait slows only
+	// what this flow returns. A wait that the client's close ends sends
+	// nothing, as a canceled send does.
+	if self.settings != nil && !self.settings.ShareLimiter.Wait(self.client.Ctx(), ByteCount(len(packet))) {
+		self.client.log.V(2).Infof("drop remote user nat provider s packet ->%s = the share limit waited past the close\n", source.SourceId)
 		return
 	}
 

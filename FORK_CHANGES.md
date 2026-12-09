@@ -10,6 +10,24 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 ---
 
 
+## Provider share limiter
+
+**Purpose**: Let a provider owner cap the speed the device shares at.
+
+**Files added**: `provider_share_limiter.go`, `provider_share_limiter_test.go`, `ip_provider_share_limit_test.go`.
+
+**Files changed**: `ip.go`.
+
+**Behavior**:
+- `RemoteUserNatProviderSettings.ShareLimiter`, when set, paces every return the provider sends to the limiter's byte rate. The rate is a token bucket kept as a theoretical arrival time, with a burst of 200 ms of the rate and a 64 KiB floor. A rate change fills the bucket and releases every wait in flight.
+- The wait runs in `RemoteUserNatProvider.Receive`, on the nat's socket reader for that flow, so a paced TCP flow slows through flow control and a paced datagram flow drops what its buffer refuses. A wait that the client's close ends sends nothing.
+- Nil does not pace, and nothing in this repository sets a rate yet, so a provider that does not opt in behaves as before.
+
+**How to Identify in New Upstream**: Search for `ProviderShareLimiter` and `ShareLimiter`.
+
+---
+
+
 ## Word sum for NAT transport checksums
 
 **Purpose**: Keep the provider's per-packet checksum cost down on every return it sends.
