@@ -132,6 +132,39 @@ type proxySlotUdpSettings struct {
 	OptimisticFlowCap int
 	// The bound of an unproven flow's association setup.
 	OptimisticSetupTimeout time.Duration
+	// The run loop's timer. nil is time.After. A test replaces it so the waits
+	// run on an injected clock, with no sleeps.
+	After func(time.Duration) <-chan time.Time
+	// The run loop's clock. nil is time.Now. A test replaces it with its
+	// injected clock.
+	Now func() time.Time
+	// The spread of a wait. nil is proxySlotUdpJitter. A test replaces it with
+	// the identity.
+	Jitter func(time.Duration) time.Duration
+}
+
+// after is the run loop's timer, real time unless a test replaced it.
+func (self *proxySlotUdpSettings) after(d time.Duration) <-chan time.Time {
+	if self.After != nil {
+		return self.After(d)
+	}
+	return time.After(d)
+}
+
+// now is the run loop's clock, real time unless a test replaced it.
+func (self *proxySlotUdpSettings) now() time.Time {
+	if self.Now != nil {
+		return self.Now()
+	}
+	return time.Now()
+}
+
+// jitter spreads a wait, by proxySlotUdpJitter unless a test replaced it.
+func (self *proxySlotUdpSettings) jitter(d time.Duration) time.Duration {
+	if self.Jitter != nil {
+		return self.Jitter(d)
+	}
+	return proxySlotUdpJitter(d)
 }
 
 func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
@@ -177,7 +210,7 @@ func (self *proxySlotUdpBackoff) next(notSupported bool) time.Duration {
 			self.transient = min(2*timeout, self.settings.ReprobeMaxTimeout)
 		}
 	}
-	return proxySlotUdpJitter(timeout)
+	return self.settings.jitter(timeout)
 }
 
 // reset starts both ladders again from the short end, for a slot that carries
@@ -438,7 +471,7 @@ func (self *proxySlotUdp) run() {
 		select {
 		case <-self.ctx.Done():
 			return false
-		case <-time.After(timeout):
+		case <-self.settings.after(timeout):
 			return true
 		}
 	}
@@ -473,7 +506,7 @@ func (self *proxySlotUdp) run() {
 	}
 
 	// the first check starts at slot start, spread across the fleet
-	if firstProbeWait := proxySlotUdpJitter(self.settings.FirstProbeJitter); 0 < firstProbeWait {
+	if firstProbeWait := self.settings.jitter(self.settings.FirstProbeJitter); 0 < firstProbeWait {
 		if !wait(firstProbeWait) {
 			return
 		}
@@ -488,7 +521,7 @@ func (self *proxySlotUdp) run() {
 			checkCtx = withForceCheck(self.ctx)
 		}
 		force = true
-		result := self.store.Check(checkCtx, self.proxySettings, time.Now())
+		result := self.store.Check(checkCtx, self.proxySettings, self.settings.now())
 		if self.ctx.Err() != nil {
 			return
 		}

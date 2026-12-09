@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,109 @@ func testProxySlotUdpSettings() *proxySlotUdpSettings {
 	}
 }
 
+// udpTestTimer is one wait the run loop asked for. The test fires it by hand, so
+// the loop advances only when the test says so.
+type udpTestTimer struct {
+	d       time.Duration
+	fire    chan time.Time
+	release chan struct{}
+}
+
+// udpTestClock is a slot run loop's clock, driven by the test: every wait parks
+// until the test fires it, and the test reads what the loop asked for. No test
+// sleeps on a real timer, and a re-probe or a backoff step happens only when the
+// test lets it.
+type udpTestClock struct {
+	mu       sync.Mutex
+	now      time.Time
+	timers   chan *udpTestTimer
+	stop     chan struct{}
+	stopOnce sync.Once
+}
+
+func newUdpTestClock(t *testing.T) *udpTestClock {
+	t.Helper()
+	clock := &udpTestClock{
+		now:    time.Date(2026, time.December, 9, 0, 0, 0, 0, time.UTC),
+		timers: make(chan *udpTestTimer, 64),
+		stop:   make(chan struct{}),
+	}
+	t.Cleanup(clock.close)
+	return clock
+}
+
+// close releases every wait still parked, so a slot that ends leaves no
+// goroutine behind.
+func (self *udpTestClock) close() {
+	self.stopOnce.Do(func() { close(self.stop) })
+}
+
+// After is the run loop's timer. It hands the timer to the test and waits for
+// the test to fire it.
+func (self *udpTestClock) After(d time.Duration) <-chan time.Time {
+	timer := &udpTestTimer{d: d, fire: make(chan time.Time, 1), release: make(chan struct{})}
+	select {
+	case self.timers <- timer:
+	case <-self.stop:
+		return timer.fire
+	}
+	go func() {
+		select {
+		case <-timer.release:
+		case <-self.stop:
+			return
+		}
+		self.mu.Lock()
+		self.now = self.now.Add(timer.d)
+		now := self.now
+		self.mu.Unlock()
+		timer.fire <- now
+	}()
+	return timer.fire
+}
+
+// Now is the injected clock the run loop reads.
+func (self *udpTestClock) Now() time.Time {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	return self.now
+}
+
+// advance moves the injected clock without firing a wait, for a stretch the run
+// loop measures but does not sleep through.
+func (self *udpTestClock) advance(d time.Duration) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	self.now = self.now.Add(d)
+}
+
+// nextWait is the next wait the run loop registered.
+func (self *udpTestClock) nextWait(t *testing.T) *udpTestTimer {
+	t.Helper()
+	select {
+	case timer := <-self.timers:
+		return timer
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the run loop registered no wait")
+		return nil
+	}
+}
+
+// fire lets one wait end, so the loop runs on.
+func (self *udpTestClock) fire(timer *udpTestTimer) {
+	close(timer.release)
+}
+
+// clockSlotUdpSettings wires a test clock into a slot's pacing: the waits fire
+// only when the test does, and the jitter is the identity so a wait is exactly
+// the ladder's value.
+func clockSlotUdpSettings(clock *udpTestClock, settings *proxySlotUdpSettings) *proxySlotUdpSettings {
+	settings.After = clock.After
+	settings.Now = clock.Now
+	settings.Jitter = func(d time.Duration) time.Duration { return d }
+	return settings
+}
+
 // testSlotUdp is a slot udp manager for a test, with its verdict settled before
 // it is returned: the check starts at slot start, so the helper waits for the
 // optimistic window to end.
@@ -37,10 +141,23 @@ func testSlotUdp(t *testing.T, proxySettings *connect.ProxySettings, store *prox
 // newTestSlotUdp is a slot udp manager whose first check has not answered yet.
 func newTestSlotUdp(t *testing.T, proxySettings *connect.ProxySettings, store *proxyUDPCheckStore) *proxySlotUdp {
 	t.Helper()
+	return newTestSlotUdpWithSettings(t, proxySettings, store, testProxySlotUdpSettings(), nil)
+}
+
+// newTestSlotUdpWithSettings is a slot udp manager with its own pacing and its
+// own report sink.
+func newTestSlotUdpWithSettings(
+	t *testing.T,
+	proxySettings *connect.ProxySettings,
+	store *proxyUDPCheckStore,
+	settings *proxySlotUdpSettings,
+	report func(proxySlotUdpMode, error, time.Duration),
+) *proxySlotUdp {
+	t.Helper()
 	if proxySettings == nil {
 		return nil
 	}
-	slotUdp := newProxySlotUdp(context.Background(), proxySettings, testProxySlotUdpSettings(), store, nil)
+	slotUdp := newProxySlotUdp(context.Background(), proxySettings, settings, store, report)
 	t.Cleanup(slotUdp.close)
 	return slotUdp
 }
@@ -58,6 +175,34 @@ func waitSlotUdpChecked(t *testing.T, slotUdp *proxySlotUdp) (proxySlotUdpMode, 
 			t.Fatalf("the slot's udp check never finished")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// slotUdpReport is one change of what a slot carries, as the operator sees it.
+type slotUdpReport struct {
+	mode  proxySlotUdpMode
+	cause error
+	retry time.Duration
+}
+
+// recordingReport collects a slot's reports, so a test asserts on them without
+// a log capture.
+func recordingReport() (func(proxySlotUdpMode, error, time.Duration), <-chan slotUdpReport) {
+	reports := make(chan slotUdpReport, 64)
+	return func(mode proxySlotUdpMode, cause error, retry time.Duration) {
+		reports <- slotUdpReport{mode: mode, cause: cause, retry: retry}
+	}, reports
+}
+
+// nextReport is the next report the slot made.
+func nextSlotUdpReport(t *testing.T, reports <-chan slotUdpReport) slotUdpReport {
+	t.Helper()
+	select {
+	case report := <-reports:
+		return report
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the slot made no report")
+		return slotUdpReport{}
 	}
 }
 

@@ -524,7 +524,10 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	slotUdp := newTestSlotUdp(t, proxySettings, checkStore)
+	// the run loop's waits fire only when this test allows them, so a slow host
+	// cannot run a second probe before the assertion
+	clock := newUdpTestClock(t)
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, checkStore, clockSlotUdpSettings(clock, testProxySlotUdpSettings()), nil)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	// no answer yet: the flow is carried
@@ -593,7 +596,10 @@ func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	slotUdp := newTestSlotUdp(t, proxySettings, checkStore)
+	// the run loop's waits fire only when this test allows them, so the one
+	// check stays the one check even on a slow host
+	clock := newUdpTestClock(t)
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, checkStore, clockSlotUdpSettings(clock, testProxySlotUdpSettings()), nil)
 	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
 
 	const flowCount = 50
