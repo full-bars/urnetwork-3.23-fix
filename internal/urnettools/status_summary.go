@@ -314,7 +314,7 @@ func collectStatusData(p Provider) statusData {
 	// was told it was accepted, so status must say it never applied.
 	if n := len(readRejectedPendingOverrides(p.StateDir)); n > 0 {
 		rows = append(rows, statusRow{"Rejected overrides", statusWarn,
-			fmt.Sprintf("%d queued override(s) rejected; see %s", n, rejectedPendingOverridesFile)})
+			fmt.Sprintf("%d at startup; see %s", n, rejectedPendingOverridesFile)})
 	}
 	updateState := checkStatusUpdateFn(p.StateDir)
 	d := statusData{Provider: p, Snapshot: snap, Rows: rows, Update: updateState}
