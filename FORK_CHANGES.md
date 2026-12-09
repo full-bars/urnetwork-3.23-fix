@@ -4844,7 +4844,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Files Added**: `provider/head_status_defaults.go`.
 
 **Changes**:
-- `--substrate` and `--rpc` still win when given. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints `https://archive.chain.opentensor.ai` then `https://lite.chain.opentensor.ai`.
+- `--substrate` and `--rpc` still win when given. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints `https://lite.chain.opentensor.ai`, then `https://entrypoint-finney.opentensor.ai`, then `https://archive.chain.opentensor.ai`.
 - The usage line says `--substrate=<url>` and `--rpc=<url>`, because the read takes an https JSON-RPC endpoint as well as a ws one.
 - The register, publish, bind, sign and revoke commands still take their endpoints explicitly.
 

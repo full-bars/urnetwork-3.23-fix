@@ -266,6 +266,15 @@ func TestHeadStatusEndpointsOrder(t *testing.T) {
 	if len(got) != len(HeadStatusDefaultEndpoints) || got[0] != HeadStatusDefaultEndpoints[0] {
 		t.Fatalf("an empty environment must give the defaults: %v", got)
 	}
+	want := []string{"https://lite.chain.opentensor.ai", "https://entrypoint-finney.opentensor.ai", "https://archive.chain.opentensor.ai"}
+	if len(got) != len(want) {
+		t.Fatalf("the default list changed: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("the default order must be lite, entrypoint-finney, archive: %v", got)
+		}
+	}
 	got[0] = "changed"
 	if HeadStatusDefaultEndpoints[0] == "changed" {
 		t.Fatal("the defaults list was handed out without a copy")

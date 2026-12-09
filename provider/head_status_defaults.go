@@ -8,12 +8,16 @@ import "strings"
 
 // HeadStatusDefaultEndpoints are the public Bittensor mainnet endpoints that
 // head-status tries, in order, when no flag or environment variable names one.
-// Both answered eth_chainId with 0x3c4 (964) and system_chain with "Bittensor"
-// over https on 2026-12-09. The native (substrate) read goes through the same
-// JSON-RPC client as the EVM read, so one list serves both.
+// All three answered eth_chainId with 0x3c4 (964) and system_chain with
+// "Bittensor" over https on 2026-12-09. The native (substrate) read goes
+// through the same JSON-RPC client as the EVM read, so one list serves both.
+// The order puts current nodes first: lite and entrypoint-finney held the
+// chain head, while archive kept full history but trailed the head by minutes
+// to hours, which would show a stale status.
 var HeadStatusDefaultEndpoints = []string{
-	"https://archive.chain.opentensor.ai",
 	"https://lite.chain.opentensor.ai",
+	"https://entrypoint-finney.opentensor.ai",
+	"https://archive.chain.opentensor.ai",
 }
 
 // These env vars let operators set defaults without flags.
