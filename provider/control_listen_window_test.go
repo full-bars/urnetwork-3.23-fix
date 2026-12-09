@@ -3,25 +3,36 @@ package main
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// shortControlHome points HOME at a short directory. Unix socket paths are
+// capped near 108 bytes, and a deep TMPDIR can make t.TempDir() too long.
+// Windows uses its system temp folder because it has no /tmp directory.
+func shortControlHome(t *testing.T) string {
+	t.Helper()
+	base := "/tmp"
+	if runtime.GOOS == "windows" {
+		base = ""
+	}
+	dir, err := os.MkdirTemp(base, "ctrlq")
+	if err != nil {
+		t.Fatalf("short temp dir: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	return dir
+}
 
 // TestControlSocketStartAppliesQueueQueuedBeforeListen covers the window
 // between the startup merge and the control socket listening. A set sent there
 // finds no socket, so urnet-tools queues it and reports success; without the
 // second read the provider would not apply it until the next restart.
 func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
-	// A unix socket path is capped near 108 bytes, and the default scratch
-	// TMPDIR is deeper than that: use a short base for this one test.
-	short, err := os.MkdirTemp("/tmp", "ctrlq")
-	if err != nil {
-		t.Fatalf("short temp dir: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(short) })
-	t.Setenv("HOME", short)
-	t.Setenv("USERPROFILE", short)
-	home := short
+	home := shortControlHome(t)
 	state := newControlState()
 	path := writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-7"}]`)
 
@@ -47,7 +58,7 @@ func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
 // every startup logs its own ("control socket listening <d> after the queue
 // merge") so a slow host shows the real gap.
 func TestMergeToListenWindowMeasurement(t *testing.T) {
-	home := withTempHome(t)
+	home := shortControlHome(t)
 	state := newControlState()
 	writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-7"}]`)
 
