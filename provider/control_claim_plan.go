@@ -35,10 +35,11 @@ var controlClaimRename = os.Rename
 // Rename preserves the original queue's owner and mode.
 func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*controlClaimFile, error) {
 	dir := filepath.Dir(queuePath)
-	claims, err := listControlClaims(dir)
+	scan, err := scanControlClaimDir(dir)
 	if err != nil {
 		return nil, err
 	}
+	claims := scan.Claims
 	if len(claims) >= maxLiveControlClaims {
 		return nil, fmt.Errorf("%d claimed queue files are already live in %s, at the bound of %d",
 			len(claims), dir, maxLiveControlClaims)
@@ -60,6 +61,13 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 				seq = receipt.Seq
 			}
 		}
+	}
+	// A name on disk carries its sequence even when the rest of it is not a
+	// claimed file this provider wrote. Taking the maximum over every name is
+	// what keeps a malformed or stray file from being reused as a new claim's
+	// sequence, which would make two files share a sequence and wedge the queue.
+	if scan.Highest > seq {
+		seq = scan.Highest
 	}
 	if seq == math.MaxUint64 {
 		return nil, fmt.Errorf("claimed queue sequence exhausted in %s", dir)
@@ -90,40 +98,101 @@ func syncControlClaimDir(dir string) error {
 	return f.Sync()
 }
 
-// listControlClaims orders claims by their durable sequence, never by their
-// random IDs. A malformed name is an error rather than an invisible batch.
-func listControlClaims(dir string) ([]controlClaimFile, error) {
+// controlClaimDirScan is one read of the claim namespace. Claims are the names
+// that parse completely, in sequence order. Invalid names carry the claim
+// prefix but do not parse: they are reported by the caller and skipped, never
+// allowed to wedge the queue. Highest is the highest sequence any name carries,
+// valid or not, so a stray or truncated name can never cause a duplicate
+// sequence later.
+type controlClaimDirScan struct {
+	Claims  []controlClaimFile
+	Invalid []string
+	Highest uint64
+}
+
+// scanControlClaimDir reads the claim namespace once. It never fails on a name
+// it cannot parse: a hand-made or truncated name is the operator's file, not a
+// reason to stop applying every later batch.
+func scanControlClaimDir(dir string) (controlClaimDirScan, error) {
 	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return controlClaimDirScan{}, err
+	}
+	var scan controlClaimDirScan
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, controlClaimPrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(name, controlClaimPrefix)
+		parts := strings.Split(rest, ".")
+		if seq, ok := leadingClaimSeq(parts[0]); ok && seq > scan.Highest {
+			scan.Highest = seq
+		}
+		claim, ok := parseControlClaimName(dir, name, parts)
+		if !ok {
+			scan.Invalid = append(scan.Invalid, name)
+			continue
+		}
+		scan.Claims = append(scan.Claims, claim)
+	}
+	sort.Slice(scan.Claims, func(i, j int) bool {
+		if scan.Claims[i].Seq != scan.Claims[j].Seq {
+			return scan.Claims[i].Seq < scan.Claims[j].Seq
+		}
+		return scan.Claims[i].ID < scan.Claims[j].ID
+	})
+	return scan, nil
+}
+
+// leadingClaimSeq parses the sequence prefix of a claim name, accepting a run
+// of digits of any length. A name this provider wrote carries twenty zero-padded
+// digits; a hand-made name may carry fewer, and its number still must not be
+// reused.
+func leadingClaimSeq(s string) (uint64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+	}
+	seq, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return seq, true
+}
+
+// parseControlClaimName validates one name against the exact claimed-file
+// grammar. Invalid means the caller reports the name once and plans around it.
+func parseControlClaimName(dir, name string, parts []string) (controlClaimFile, bool) {
+	if len(parts) != 2 || len(parts[0]) != 20 || len(parts[1]) != 32 {
+		return controlClaimFile{}, false
+	}
+	seq, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil || seq == 0 || fmt.Sprintf("%020d", seq) != parts[0] {
+		return controlClaimFile{}, false
+	}
+	for _, c := range parts[1] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return controlClaimFile{}, false
+		}
+	}
+	return controlClaimFile{Path: filepath.Join(dir, name), Seq: seq, ID: parts[1]}, true
+}
+
+// listControlClaims orders claims by their durable sequence, never by their
+// random IDs. A name that does not parse is skipped (and reported by the plan),
+// not returned as an error: a stray name with the claim prefix must not stop
+// every later batch from applying.
+func listControlClaims(dir string) ([]controlClaimFile, error) {
+	scan, err := scanControlClaimDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	var claims []controlClaimFile
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), controlClaimPrefix) {
-			continue
-		}
-		parts := strings.Split(strings.TrimPrefix(entry.Name(), controlClaimPrefix), ".")
-		if len(parts) != 2 || len(parts[0]) != 20 || len(parts[1]) != 32 {
-			return nil, fmt.Errorf("invalid claimed queue name %q", entry.Name())
-		}
-		seq, err := strconv.ParseUint(parts[0], 10, 64)
-		if err != nil || seq == 0 || fmt.Sprintf("%020d", seq) != parts[0] {
-			return nil, fmt.Errorf("invalid claimed queue sequence in %q", entry.Name())
-		}
-		for _, c := range parts[1] {
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-				return nil, fmt.Errorf("invalid claimed queue ID in %q", entry.Name())
-			}
-		}
-		claims = append(claims, controlClaimFile{Path: filepath.Join(dir, entry.Name()), Seq: seq, ID: parts[1]})
-	}
-	sort.Slice(claims, func(i, j int) bool { return claims[i].Seq < claims[j].Seq })
-	for i := 1; i < len(claims); i++ {
-		if claims[i-1].Seq == claims[i].Seq {
-			return nil, fmt.Errorf("duplicate claimed queue sequence %d", claims[i].Seq)
-		}
-	}
-	return claims, nil
+	return scan.Claims, nil
 }
 
 // claimApplied requires the matching ID even below the high-water mark. A
@@ -202,6 +271,10 @@ type controlOverlayPlan struct {
 	// passed over: they hold no applicable value, so later batches are still
 	// planned in sequence order.
 	Skipped []controlSkippedClaim
+	// Invalid holds names in the claim namespace that do not parse as a
+	// claimed file. They are reported and ignored: they hold no batch this
+	// provider wrote, and they must not stop the queue.
+	Invalid []string
 	// StopErr is set when the plan could not be completed: the file in
 	// StopPath is left in place by the caller. Everything in Batches before
 	// it is still in order.
@@ -223,13 +296,14 @@ const controlQueueFile = "pending_overrides.json"
 // older one is how a value gets replayed out of order.
 func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverlayPlan {
 	var plan controlOverlayPlan
-	claims, err := listControlClaims(dir)
+	scan, err := scanControlClaimDir(dir)
 	if err != nil {
 		plan.StopErr = err
 		plan.StopPath = dir
 		return plan
 	}
-	for _, claim := range claims {
+	plan.Invalid = scan.Invalid
+	for _, claim := range scan.Claims {
 		ops, err := readControlClaimOps(claim.Path)
 		if err != nil {
 			if isMalformedControlClaimErr(err) {

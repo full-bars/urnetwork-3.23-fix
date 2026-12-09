@@ -177,6 +177,14 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 
 	var drain controlDrain
 	plan := planControlOverlay(dir, s.claimReceipts())
+	for _, name := range plan.Invalid {
+		// A name in the claim namespace that does not parse is not a batch
+		// this provider wrote: report it once and plan around it rather than
+		// letting a hand-made or truncated name stop the queue.
+		s.noticeQueueProblemOnce(filepath.Join(dir, name),
+			"[control] ignoring %s in %s: its name is not a claimed queue file, and it holds no batch this provider can apply\n",
+			name, dir)
+	}
 	for _, skipped := range plan.Skipped {
 		// Provably malformed, so it can never apply; it stays for inspection
 		// and is reported once per process rather than once per drain.
