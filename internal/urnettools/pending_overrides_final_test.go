@@ -83,7 +83,7 @@ func TestReadStoredControlValueDoesNotBlockOnAFifo(t *testing.T) {
 	dir := t.TempDir()
 	plantFifo(t, dir, providerStateFile)
 	var err error
-	within(t, "readStoredControlValue", func() { _, _, err = readStoredControlValue(dir, "node_name") })
+	within(t, "readStoredControlValue", func() { _, _, err = readStoredControlValue(Provider{StateDir: dir}, "node_name") })
 	if err == nil {
 		t.Fatal("a FIFO state file read as a clean miss, want an error")
 	}
@@ -94,7 +94,7 @@ func TestReadStoredControlValueReportsACorruptFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, providerStateFile), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := readStoredControlValue(dir, "node_name"); err == nil {
+	if _, _, err := readStoredControlValue(Provider{StateDir: dir}, "node_name"); err == nil {
 		t.Fatal("a corrupt state file read as a clean miss, want an error")
 	}
 }

@@ -668,7 +668,12 @@ func formatSets(p Provider, want string) error {
 
 	for _, item := range orderedKeys {
 		val, source, isFound, err := queryControlOverride(p, item.canonicalKey)
-		if err != nil || !isFound {
+		if err != nil {
+			// Not "no overrides": a state file that cannot be read has told us
+			// nothing about the list.
+			return err
+		}
+		if !isFound {
 			continue
 		}
 		found++

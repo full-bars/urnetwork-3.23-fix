@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
 )
 
 // providerStateFile is the provider's own record of every setting changed over
@@ -18,7 +17,9 @@ const providerStateFile = "provider_state.json"
 // readStoredControlValue returns value for key from the provider's persisted
 // control state, when that state holds it. It is read-only and takes no lock:
 // the provider replaces the file with a rename, so a reader sees either the
-// whole old file or the whole new one.
+// whole old file or the whole new one. It reads through the pinned state
+// directory handle, which refuses a symlink, a FIFO or anything else that is not
+// a regular file, checked on the opened descriptor.
 //
 // This answers the question a stopped provider cannot: `urnet-tools get` used
 // to look only at the socket, the queue and the legacy files, so a value set
@@ -27,11 +28,11 @@ const providerStateFile = "provider_state.json"
 //
 // An empty value counts as not set: the set path refuses empty values, so one
 // here would be a leftover, not a setting.
-func readStoredControlValue(stateDir, key string) (string, bool, error) {
-	if stateDir == "" || key == "" {
+func readStoredControlValue(p Provider, key string) (string, bool, error) {
+	if p.StateDir == "" || key == "" {
 		return "", false, nil
 	}
-	data, err := readFileCapped(filepath.Join(stateDir, providerStateFile), maxProviderStateReadBytes)
+	data, err := readProviderStateFile(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", false, nil
@@ -55,6 +56,16 @@ func readStoredControlValue(stateDir, key string) (string, bool, error) {
 	}
 	v, ok := flat[key]
 	return v, ok && v != "", nil
+}
+
+// readProviderStateFile returns the bytes of p's provider_state.json.
+func readProviderStateFile(p Provider) ([]byte, error) {
+	h, err := openProviderStateDir(p)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	return h.readFile(providerStateFile, maxProviderStateReadBytes)
 }
 
 // overrideSourceLabel names, in the words an operator reads, where a value
