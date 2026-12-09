@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func readRejectedFile(t *testing.T, home string) []rejectedPendingOverride {
@@ -105,6 +107,39 @@ func TestRecordRejectedPendingOverridesLeavesUnreadableFile(t *testing.T) {
 	}
 	if string(got) != string(bad) {
 		t.Fatalf("unreadable file was rewritten: %q", got)
+	}
+}
+
+// A refused op whose reason is a value echo can be cut at the byte cap leaking
+// half a rune. The file is hand-read, so the cut has to land on a rune
+// boundary: with a 3-byte rune straddling byte 200, the kept prefix must be
+// valid UTF-8 and stop before that rune.
+func TestRecordRejectedPendingOverridesTruncatesReasonOnRuneBoundary(t *testing.T) {
+	dir := t.TempDir()
+	// 199 ASCII bytes, then a 3-byte rune whose bytes occupy 199..201, so a
+	// 200-byte cut would keep its first two bytes and no more.
+	reason := strings.Repeat("a", maxRejectedPendingReasonBytes-1) + "€" + strings.Repeat("z", 40)
+	recordRejectedPendingOverrides(filepath.Join(dir, "pending_overrides.json"), []rejectedPendingOverride{{Op: "set", Key: "x", Reason: reason}})
+	data, err := os.ReadFile(filepath.Join(dir, pendingOverridesRejectedFile))
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	var got []rejectedPendingOverride
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("entries = %d, want 1", len(got))
+	}
+	stored := strings.TrimSuffix(got[0].Reason, "...")
+	if !utf8.ValidString(stored) {
+		t.Fatalf("kept reason is not valid UTF-8: %q", stored)
+	}
+	if len(stored) > maxRejectedPendingReasonBytes {
+		t.Fatalf("kept reason is %d bytes, over the %d cap", len(stored), maxRejectedPendingReasonBytes)
+	}
+	if want := strings.Repeat("a", maxRejectedPendingReasonBytes-1); stored != want {
+		t.Fatalf("kept reason = %q, want the 199 ASCII bytes before the rune", stored)
 	}
 }
 
