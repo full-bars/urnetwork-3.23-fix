@@ -576,6 +576,17 @@ func setFastAuthMarker(p Provider, on bool, dryRun bool) error {
 	return nil
 }
 
+// fastAuthDisplayValue renders the answer for fast-auth. A live socket or a
+// stored value carries the setting itself: only "on" bypasses the limiter, and
+// a stored "off" must not read as on. The legacy marker has no value to read;
+// its existence is the state, so it answers "on".
+func fastAuthDisplayValue(val, source string) string {
+	if source == "legacy" {
+		return "on"
+	}
+	return val
+}
+
 // formatSets prints active runtime overrides from the provider's control state.
 // When want is non-empty it prints only that one setting's status; otherwise it
 // lists every override in canonical key order.
@@ -591,13 +602,13 @@ func formatSets(p Provider, want string) error {
 		}
 		if found {
 			if canonicalKey == "fast_auth" {
-				// fast-auth answers "on" whatever the stored value is, but it
-				// still has to say where the answer came from: a value queued
-				// for a stopped provider used to print exactly like a live one.
+				// The answer is the value the provider holds, with its source:
+				// a value queued for a stopped provider used to print exactly
+				// like a live one, and a stored "off" used to read as on.
 				if label := overrideSourceLabel(source); label != "" {
-					fmt.Printf("fast-auth: on for %s (%s)\n", providerLabel(p), label)
+					fmt.Printf("fast-auth: %s for %s (%s)\n", fastAuthDisplayValue(val, source), providerLabel(p), label)
 				} else {
-					fmt.Printf("fast-auth: on for %s\n", providerLabel(p))
+					fmt.Printf("fast-auth: %s for %s\n", fastAuthDisplayValue(val, source), providerLabel(p))
 				}
 			} else if label := overrideSourceLabel(source); label != "" {
 				fmt.Printf("%s: %s (%s)\n", want, val, label)
@@ -664,9 +675,9 @@ func formatSets(p Provider, want string) error {
 		label := overrideSourceLabel(source)
 		if item.canonicalKey == "fast_auth" {
 			if label != "" {
-				fmt.Printf("  %-32s %s (%s)\n", item.cliName, "on", label)
+				fmt.Printf("  %-32s %s (%s)\n", item.cliName, fastAuthDisplayValue(val, source), label)
 			} else {
-				fmt.Printf("  %-32s %s\n", item.cliName, "on")
+				fmt.Printf("  %-32s %s\n", item.cliName, fastAuthDisplayValue(val, source))
 			}
 		} else if label != "" {
 			fmt.Printf("  %-32s %s (%s)\n", item.cliName, val, label)
