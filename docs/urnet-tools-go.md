@@ -563,11 +563,15 @@ urnet-tools set proxy-url-refresh off
 **When the provider is stopped**, the change is written to
 `~/.urnetwork/pending_overrides.json` instead (flock-guarded, so the CLI and the
 installer's shell helpers cannot lose each other's writes) and merged atomically
-on the next start. If the provider cannot save that queue when it starts, `set`,
-`clear` and `proxy audit on|off` are refused with an error that names the queue
-file and the state directory, and the change is not applied, until the queue can
-be written again. `get`, `status` and the other read commands keep answering, and
-the provider keeps serving.
+on the next start. The queue and the live socket are ordered by that same lock: a
+socket `set`, `clear` or `proxy audit on|off` first applies the older queued
+changes, then the one you just sent, so the newer value is the one the next start
+keeps. The provider never refuses a change because of the queue and never stops
+for it: a queued change it cannot commit stays on disk and is retried on the next
+start (or the next command), and a queued value for a key a newer socket command
+wrote is superseded rather than replayed. A claimed file that cannot be read as a
+list of changes is left in place for inspection and reported once per start;
+`get`, `status` and the other read commands always answer.
 
 **Confirming the change registered.** The CLI's exit code only tells you the
 request was accepted. The provider logs the change itself, which is the
@@ -576,7 +580,7 @@ authoritative confirmation:
 ```text
 ⚙️ [control] set proxy-url-refresh=5m (was unset)
 ⚙️ [control] cleared proxy-url-refresh (was 5m)
-⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
+⚙️ [control] applied 2 queued override(s) from pending_overrides.claimed.00000000000000000001.4f1c0a9e7d2b4c6f8a0e2d4b6c8a0e2d: profile=v8, cleared gogc
 ```
 
 Rejected changes log too, so a setting that did not take explains itself:

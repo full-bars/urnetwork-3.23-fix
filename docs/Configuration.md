@@ -200,7 +200,7 @@ change, which is the authoritative signal rather than the CLI's exit code:
 
 ```text
 ⚙️ [control] set proxy-url-refresh=5m (was unset)
-⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
+⚙️ [control] applied 2 queued override(s) from pending_overrides.claimed.00000000000000000001.4f1c0a9e7d2b4c6f8a0e2d4b6c8a0e2d: profile=v8, cleared gogc
 ❌ [control] set gogc=abc rejected: ...
 ```
 

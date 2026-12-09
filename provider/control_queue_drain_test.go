@@ -112,6 +112,8 @@ func TestSocketClearDrainsTheQueueFirst(t *testing.T) {
 func TestSocketAuditSwitchDrainsTheQueueFirst(t *testing.T) {
 	_, dir := queueTestHome(t)
 	path := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_audit","value":"off"}]`)
+	// The live audit switch is process-wide; a stub keeps it out of later tests.
+	stubLiveSideEffect(t)
 
 	state := newControlState()
 	resp := handleControlRequest(state, controlRequest{Cmd: "audit", Action: "on"})

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -28,7 +29,9 @@ type controlClaimFile struct {
 var controlClaimRename = os.Rename
 
 // claimControlQueue is called with the queue lock held. It only claims after
-// every older file has been finalized; callers must drain those files first.
+// every older file has been finalized or proven unusable; callers must drain
+// those files first. A claimed file that is provably malformed does not block a
+// new claim: it can never be applied, so it holds nothing that could reorder.
 // Rename preserves the original queue's owner and mode.
 func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*controlClaimFile, error) {
 	dir := filepath.Dir(queuePath)
@@ -40,8 +43,14 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 		return nil, fmt.Errorf("%d claimed queue files are already live in %s, at the bound of %d",
 			len(claims), dir, maxLiveControlClaims)
 	}
-	if len(claims) != 0 {
-		return nil, fmt.Errorf("older claimed queue files remain in %s", dir)
+	for _, older := range claims {
+		blocks, err := controlClaimBlocksFreshClaim(older, applied)
+		if err != nil {
+			return nil, err
+		}
+		if blocks {
+			return nil, fmt.Errorf("older claimed queue files remain in %s", dir)
+		}
 	}
 	var seq uint64
 	if applied != nil {
@@ -137,6 +146,25 @@ func claimApplied(claim controlClaimFile, applied *controlAppliedClaims) (bool, 
 	return false, nil
 }
 
+// controlClaimBlocksFreshClaim reports whether an older claimed file stops a
+// new batch from being claimed. A file that parses and is not receipted could
+// still apply, so it blocks. A file that is provably malformed holds no value
+// and does not block. A file that cannot be read at all is not provable either
+// way, so it blocks and the caller gets the read error.
+func controlClaimBlocksFreshClaim(claim controlClaimFile, applied *controlAppliedClaims) (bool, error) {
+	if _, err := readControlClaimOps(claim.Path); err != nil {
+		if isMalformedControlClaimErr(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	landed, err := claimApplied(claim, applied)
+	if err != nil {
+		return true, nil
+	}
+	return !landed, nil
+}
+
 // controlPlannedBatch is one batch a start would apply, as the read-only
 // planner found it: a claimed file with its ops, or the fresh queue (Claim nil).
 type controlPlannedBatch struct {
@@ -147,11 +175,33 @@ type controlPlannedBatch struct {
 	Landed bool
 }
 
+// controlSkippedClaim is a claimed file the planner passed over because it is
+// provably malformed: it does not parse as a list of overrides, so it can never
+// be applied and it holds no value that could replay over a newer write. It
+// stays on disk for inspection; later batches are applied in order past it.
+type controlSkippedClaim struct {
+	Path string
+	Err  error
+}
+
+// isMalformedControlClaimErr reports whether an unreadable claimed file is
+// provably malformed (a JSON syntax or type error) rather than unprovable (an
+// I/O error, where the contents cannot be judged at all).
+func isMalformedControlClaimErr(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
 // controlOverlayPlan is what the queue and the claimed files hold, in the order
 // a start applies them, computed without renaming, persisting or deleting
 // anything. The merge executes the plan; the startup env seed folds it.
 type controlOverlayPlan struct {
 	Batches []controlPlannedBatch
+	// Skipped holds the claimed files that are provably malformed and were
+	// passed over: they hold no applicable value, so later batches are still
+	// planned in sequence order.
+	Skipped []controlSkippedClaim
 	// StopErr is set when the plan could not be completed: the file in
 	// StopPath is left in place by the caller. Everything in Batches before
 	// it is still in order.
@@ -182,6 +232,12 @@ func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverla
 	for _, claim := range claims {
 		ops, err := readControlClaimOps(claim.Path)
 		if err != nil {
+			if isMalformedControlClaimErr(err) {
+				// Provably malformed: it can never be applied, so it holds no
+				// value that could replay. Leave it and plan past it.
+				plan.Skipped = append(plan.Skipped, controlSkippedClaim{Path: claim.Path, Err: err})
+				continue
+			}
 			plan.StopErr = err
 			plan.StopPath = claim.Path
 			return plan

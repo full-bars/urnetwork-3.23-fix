@@ -33,6 +33,8 @@ func TestSocketSetLandsWhileAClaimedBatchCannotCommit(t *testing.T) {
 	writeQueueFile(t, dir,
 		`[{"op":"set","key":"proxy_url_max","value":"7"},{"op":"set","key":"not-a-real-key","value":"x"}]`)
 	plantArchiveWriteFailure(t, dir)
+	// The live audit switch is process-wide; a stub keeps it out of later tests.
+	stubLiveSideEffect(t)
 
 	state := newControlState()
 	mergePendingOverrides(state)
@@ -93,6 +95,8 @@ func TestSocketMutationsLandWhileAClaimedBatchCannotCommit(t *testing.T) {
 	writeQueueFile(t, dir,
 		`[{"op":"set","key":"proxy_url_max","value":"7"},{"op":"set","key":"not-a-real-key","value":"x"}]`)
 	plantArchiveWriteFailure(t, dir)
+	// The live audit switch is process-wide; a stub keeps it out of later tests.
+	stubLiveSideEffect(t)
 
 	state := newControlState()
 	mergePendingOverrides(state)
