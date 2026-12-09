@@ -316,8 +316,20 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 	if err != nil {
 		return nil, fmt.Errorf("cannot lock the control queue %s in state directory %s: %w", path, dir, err)
 	}
+	// The claim namespace is the proof that nothing older can replay over this
+	// mutation. List it under the queue lock, before the drain writes anything:
+	// a directory this process cannot list means the mutation cannot prove that
+	// no older unapplied claim survives, so it must be refused rather than
+	// acknowledged with no record at all. Only this process changes the
+	// namespace while it holds the lock, so this listing still covers every
+	// claim the drain leaves behind; a batch the drain itself claims and cannot
+	// commit is recorded exactly in Unapplied.
+	seqBound, hasClaim, err := s.claimSeqBound(dir)
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("the control queue %s in state directory %s cannot settle this change: the claimed override files cannot be listed, so nothing older can be proven gone: %w", path, dir, err)
+	}
 	drain := s.drainControlQueue(path)
-	seqBound, hasClaim := s.claimSeqBound(dir)
 	// Keep the bytes the rewrite is about to remove: if this mutation's own
 	// persist fails, the queued value it superseded must come back. A mutation
 	// nobody acknowledged must not take a queued value with it.

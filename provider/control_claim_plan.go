@@ -598,7 +598,12 @@ func controlKeySupersededSeen(list []supersededKeyOp, claim controlClaimFile, ke
 // the high-water mark, every receipt, and every on-disk name (malformed ones
 // included). hasClaim reports whether a surviving claimed file is at or below
 // it, so the caller knows a record has something to cover.
-func (s *controlState) claimSeqBound(dir string) (bound uint64, hasClaim bool) {
+//
+// A directory it cannot list is an error, not an empty namespace: the caller
+// needs the listing as proof that nothing older survives. ReadDir needs a file
+// descriptor, so a busy provider can hit EMFILE, and EACCES or an NFS hiccup can
+// fail it too; one retry keeps a transient failure from refusing a write.
+func (s *controlState) claimSeqBound(dir string) (bound uint64, hasClaim bool, err error) {
 	if receipts := s.claimReceipts(); receipts != nil {
 		bound = receipts.HighWater
 		for _, receipt := range receipts.Receipts {
@@ -609,12 +614,15 @@ func (s *controlState) claimSeqBound(dir string) (bound uint64, hasClaim bool) {
 	}
 	scan, err := scanControlClaimDir(dir)
 	if err != nil {
-		return bound, false
+		scan, err = scanControlClaimDir(dir)
+	}
+	if err != nil {
+		return bound, false, err
 	}
 	if scan.Highest > bound {
 		bound = scan.Highest
 	}
-	return bound, len(scan.Claims) > 0
+	return bound, len(scan.Claims) > 0, nil
 }
 
 // supersedeUnappliedOps records, under the lock, every op the drain could not
