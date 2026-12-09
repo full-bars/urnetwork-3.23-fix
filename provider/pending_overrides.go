@@ -362,15 +362,19 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 	// Keep the bytes the rewrite is about to remove: if this mutation's own
 	// persist fails, the queued value it superseded must come back. A mutation
 	// nobody acknowledged must not take a queued value with it.
+	//
+	// From here on, older claimed batches may already have committed: their
+	// values and receipts are durable and no later drain replays them. A
+	// refusal therefore hands back the effects with the queue lock still held,
+	// and the caller runs them through refuse().
+	refused := &controlMutationDrain{Effects: drain.Effects, release: release}
 	backup, existed, err := readControlQueueFile(path)
 	if err != nil {
-		release()
-		return &controlMutationDrain{Effects: drain.Effects}, fmt.Errorf("the control queue %s in state directory %s cannot be read safely: %w", path, dir, err)
+		return refused, fmt.Errorf("the control queue %s in state directory %s cannot be read safely: %w", path, dir, err)
 	}
 	changed, err := supersedeFreshQueueOps(path, keys)
 	if err != nil {
-		release()
-		return &controlMutationDrain{Effects: drain.Effects}, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
+		return refused, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
 	}
 	if changed {
 		tlog("[control] dropped the queued override(s) for the key(s) this change writes from %s: the socket value is newer\n", filepath.Base(path))
@@ -390,10 +394,16 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 	}, nil
 }
 
+// controlQueueBackupRead is a variable so a test can fail this one read, which
+// sits between two other reads of the same file.
+var controlQueueBackupRead = readRegularControlFile
+
 // readControlQueueFile returns the fresh queue file's bytes, the restore point
-// a mutation whose own persist fails needs.
+// a mutation whose own persist fails needs. Only a missing file means there is
+// no queue: any other read error is returned, because a restore that believed
+// there had been no queue would delete it.
 func readControlQueueFile(path string) ([]byte, bool, error) {
-	data, err := readRegularControlFile(path)
+	data, err := controlQueueBackupRead(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
@@ -479,6 +489,24 @@ func (d *controlMutationDrain) supersede(s *controlState, key string) int {
 		tlog("[control] %s supersedes %d unapplied queued override(s) for the same key\n", key, recorded)
 	}
 	return recorded
+}
+
+// refuse ends a drain whose mutation is being refused. The live effects of the
+// batches the drain committed run first, under the queue lock, so no later
+// change of the same key can apply before them. The carrier restart waits for
+// the lock to go, because it can take seconds. It accepts a nil drain: a
+// refusal that happened before anything was drained has nothing to run.
+func (d *controlMutationDrain) refuse(state *controlState) {
+	if d == nil {
+		return
+	}
+	restart := applyMergedOverrideEffectsDeferringRestart(state, d.Effects)
+	d.finish()
+	if restart {
+		if err := restartExtenderCarriers(); err != nil {
+			tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+		}
+	}
 }
 
 // finish releases the queue lock once the mutation's value is durable. It is
@@ -799,6 +827,17 @@ var controlLiveEffectHook func(op mergedPendingOverride)
 // whole body, so this runs after it returns: a carrier restart drains roles
 // and must not happen under that lock.
 func applyMergedOverrideEffects(state *controlState, ops []mergedPendingOverride) {
+	if !applyMergedOverrideEffectsDeferringRestart(state, ops) {
+		return
+	}
+	if err := restartExtenderCarriers(); err != nil {
+		tlog("⚠️ [control] carrier live apply failed: %s\n", err)
+	}
+}
+
+// applyMergedOverrideEffectsDeferringRestart runs every live part of the ops
+// except the carrier restart, and reports whether one is owed.
+func applyMergedOverrideEffectsDeferringRestart(state *controlState, ops []mergedPendingOverride) bool {
 	restartCarrier := false
 	for _, op := range ops {
 		if controlLiveEffectHook != nil {
@@ -821,12 +860,7 @@ func applyMergedOverrideEffects(state *controlState, ops []mergedPendingOverride
 			restartCarrier = true
 		}
 	}
-	if !restartCarrier {
-		return
-	}
-	if err := restartExtenderCarriers(); err != nil {
-		tlog("⚠️ [control] carrier live apply failed: %s\n", err)
-	}
+	return restartCarrier
 }
 
 // restartExtenderCarriers replaces the running extender role after a queued
