@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -102,19 +103,18 @@ func TestMergePendingOverrides_ClaimFailureLeavesFileForRetry(t *testing.T) {
 	path := writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-1"}]`)
 	s := newControlState()
 
-	dir := filepath.Join(home, ".urnetwork")
 	// The pending-overrides lock file persists across invocations (created on
 	// first acquire, never removed), mirroring urnet-tools' own lock. Pre-create
 	// it so the merge gets past lock acquisition and exercises the claim-failure
-	// path rather than failing to create the lock in a now-read-only dir.
+	// path. Inject the rename error below so this check works for root and
+	// unprivileged test runners alike.
 	lockPath := path + ".lock"
 	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
 		t.Fatalf("pre-create lock file: %v", err)
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	previousRename := controlClaimRename
+	controlClaimRename = func(_, _ string) error { return errors.New("forced claim failure") }
+	t.Cleanup(func() { controlClaimRename = previousRename })
 
 	mergePendingOverrides(s)
 
