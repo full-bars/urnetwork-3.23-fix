@@ -200,11 +200,14 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 	if plan.StopErr != nil {
 		// Unprovable: it may hold a value, so nothing newer is applied over it.
 		// It never blocks a socket mutation or the provider, only the queue.
+		// Everything the plan found before the stop is older and still in
+		// order, so it is applied below: a stop at the fresh queue cannot
+		// reorder an older claimed batch, and the seed folds those batches too,
+		// so the read-only path and the merge agree.
 		s.noticeQueueProblemOnce(plan.StopPath,
 			"[control] %s, leaving %s in place for inspection\n",
 			plan.StopErr, filepath.Base(plan.StopPath))
 		drain.Stopped = true
-		return drain
 	}
 	// The old merge queued an op between its read and its delete; the plan is
 	// that read, so the hook fires here, before anything is claimed.
