@@ -217,8 +217,9 @@ func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverla
 
 // controlOverlayValues folds a plan onto a copy of values, in plan order, and
 // returns the effective overlay. It applies nothing: a batch the receipts prove
-// landed contributes nothing, and a set or clear only changes the copy.
-func controlOverlayValues(values map[string]string, plan controlOverlayPlan) map[string]string {
+// landed contributes nothing, a queued op a later socket write superseded
+// contributes nothing, and a set or clear only changes the copy.
+func controlOverlayValues(values map[string]string, plan controlOverlayPlan, superseded []supersededControlOp) map[string]string {
 	out := make(map[string]string, len(values))
 	for k, v := range values {
 		out[k] = v
@@ -227,7 +228,10 @@ func controlOverlayValues(values map[string]string, plan controlOverlayPlan) map
 		if batch.Landed {
 			continue
 		}
-		for _, op := range batch.Ops {
+		for i, op := range batch.Ops {
+			if batch.Claim != nil && controlSupersededSeen(superseded, *batch.Claim, i) {
+				continue
+			}
 			switch op.Op {
 			case "set":
 				out[op.Key] = op.Value
@@ -286,6 +290,7 @@ func (s *controlState) dropClaimedFile(claim controlClaimFile) error {
 		return err
 	}
 	s.dropClaimReceipt(claim.Seq, claim.ID)
+	s.dropSupersededOps(claim)
 	return nil
 }
 
@@ -296,9 +301,10 @@ func (s *controlState) dropClaimedFile(claim controlClaimFile) error {
 // not commit either (a later start would then refuse to apply the surviving
 // file).
 type controlValuesSnapshot struct {
-	values map[string]string
-	meta   map[string]configMeta
-	claims *controlAppliedClaims
+	values     map[string]string
+	meta       map[string]configMeta
+	claims     *controlAppliedClaims
+	superseded []supersededControlOp
 }
 
 // snapshotValues copies values, meta and receipts under the read lock. The
@@ -323,6 +329,7 @@ func (s *controlState) snapshotValues() controlValuesSnapshot {
 			Receipts:  append([]controlClaimReceipt(nil), s.appliedClaims.Receipts...),
 		}
 	}
+	snap.superseded = append([]supersededControlOp(nil), s.superseded...)
 	return snap
 }
 
@@ -336,6 +343,91 @@ func (s *controlState) restoreValues(snap controlValuesSnapshot) {
 	s.values = snap.values
 	s.meta = snap.meta
 	s.appliedClaims = snap.claims
+	s.superseded = snap.superseded
+}
+
+// opSuperseded reports whether a socket mutation that persisted a value after
+// this op was read wrote the same key, so the op must not be applied.
+func (s *controlState) opSuperseded(claim controlClaimFile, index int) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, op := range s.superseded {
+		if op.Seq == claim.Seq && op.ID == claim.ID && op.Index == index {
+			return true
+		}
+	}
+	return false
+}
+
+// supersedeUnappliedOps records, under the lock, every op the drain could not
+// commit whose key this mutation is about to write. The record is durable with
+// the mutation's own persist: the acknowledged value and the proof that the
+// older queued op for that key is dead land in the same envelope, so a crash
+// between them cannot resurrect the op.
+func (s *controlState) supersedeUnappliedOps(keys map[string]bool, unapplied []controlUnappliedQueuedOp) (recorded int) {
+	if len(unapplied) == 0 || len(keys) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, queued := range unapplied {
+		if queued.Claim == nil || !keys[queued.Op.Key] {
+			// The fresh queue is superseded by rewriting the file (the
+			// caller does that before this); only a claimed batch can outlive
+			// the write with a (seq, index) identity.
+			continue
+		}
+		if controlSupersededSeen(s.superseded, *queued.Claim, queued.Index) {
+			continue
+		}
+		s.superseded = append(s.superseded, supersededControlOp{
+			Seq:   queued.Claim.Seq,
+			ID:    queued.Claim.ID,
+			Index: queued.Index,
+			Key:   queued.Op.Key,
+		})
+		recorded++
+	}
+	return recorded
+}
+
+func controlSupersededSeen(list []supersededControlOp, claim controlClaimFile, index int) bool {
+	for _, op := range list {
+		if op.Seq == claim.Seq && op.ID == claim.ID && op.Index == index {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneSupersededOps forgets the records whose claimed file is gone: nothing
+// can replay from a file that no longer exists, and the batch's receipt (or its
+// removal) is the durable proof that it landed.
+func (s *controlState) pruneSupersededOps(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.superseded[:0]
+	for _, op := range s.superseded {
+		if _, err := os.Stat(controlClaimPath(dir, op.Seq, op.ID)); err == nil {
+			kept = append(kept, op)
+		}
+	}
+	s.superseded = kept
+}
+
+// dropSupersededOps forgets every record for one claimed file, called when the
+// file is removed after its batch committed.
+func (s *controlState) dropSupersededOps(claim controlClaimFile) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.superseded[:0]
+	for _, op := range s.superseded {
+		if op.Seq == claim.Seq && op.ID == claim.ID {
+			continue
+		}
+		kept = append(kept, op)
+	}
+	s.superseded = kept
 }
 
 // claimReceipts returns a copy of the receipts for the claim sequence

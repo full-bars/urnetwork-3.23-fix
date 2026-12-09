@@ -67,7 +67,7 @@ func TestControlOverlayPlanIsReadOnlyAndAgreesWithTheSeed(t *testing.T) {
 		before[name] = data
 	}
 
-	overlay := controlOverlayValues(values, planControlOverlay(dir, applied))
+	overlay := controlOverlayValues(values, planControlOverlay(dir, applied), nil)
 	want := map[string]string{
 		"proxy_url_max": "11",
 		"node_name":     "nyc",
@@ -108,7 +108,7 @@ func TestControlOverlayPlanIsReadOnlyAndAgreesWithTheSeed(t *testing.T) {
 func TestControlOverlayPlanAgreesWithTheMerge(t *testing.T) {
 	_, dir := controlOverlayFixture(t)
 	values, applied := controlOverlayFixtureEnvelope(t, dir)
-	overlay := controlOverlayValues(values, planControlOverlay(dir, applied))
+	overlay := controlOverlayValues(values, planControlOverlay(dir, applied), nil)
 
 	state, err := loadControlState()
 	if err != nil {

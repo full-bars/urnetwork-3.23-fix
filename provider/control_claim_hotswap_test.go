@@ -54,26 +54,33 @@ func TestHotSwapReloadKeepsClaimReceipts(t *testing.T) {
 		t.Fatalf("replaceAllWithMeta dropped the receipts: %+v", live.appliedClaims)
 	}
 
-	// A socket mutation after the reload persists the successor's whole
-	// envelope, receipts included.
-	if resp := handleControlRequest(live, controlRequest{Cmd: "set", Key: "node_name", Value: "nyc-1"}); !resp.OK {
-		t.Fatalf("set after the reload was refused: %+v", resp)
+	// A persist after the reload writes the successor's whole envelope,
+	// receipts included: that is the half of the handoff a crash between two
+	// persists would expose.
+	if err := successor.persist(); err != nil {
+		t.Fatalf("persist: %v", err)
 	}
 	reloaded, err := loadControlState()
 	if err != nil {
 		t.Fatalf("loadControlState: %v", err)
 	}
 	if reloaded.appliedClaims == nil || len(reloaded.appliedClaims.Receipts) != 1 {
-		t.Fatalf("receipts after a socket persist = %+v, want the claim receipt", reloaded.appliedClaims)
+		t.Fatalf("receipts after a persist = %+v, want the claim receipt", reloaded.appliedClaims)
 	}
 
-	// The next merge removes the receipted file instead of replaying it, and
-	// the value stays the one the batch committed.
-	if applied := mergePendingOverrides(reloaded); len(applied) != 0 {
-		t.Fatalf("the successor replayed the receipted batch: %+v", applied)
+	// A socket mutation now drains the receipted file itself: it is removed
+	// without its ops being applied again, and the committed value stays.
+	if resp := handleControlRequest(reloaded, controlRequest{Cmd: "set", Key: "node_name", Value: "nyc-1"}); !resp.OK {
+		t.Fatalf("set after the reload was refused: %+v", resp)
 	}
 	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
-		t.Fatalf("receipted claimed file survived the successor's merge: %v", err)
+		t.Fatalf("the socket mutation left the receipted claimed file on disk: %v", err)
+	}
+
+	// The next merge has nothing to replay, and the values are the ones the
+	// batches committed.
+	if applied := mergePendingOverrides(reloaded); len(applied) != 0 {
+		t.Fatalf("the successor replayed the receipted batch: %+v", applied)
 	}
 	if v, ok := reloaded.get("proxy_url_max"); !ok || v != "7" {
 		t.Fatalf("value after the successor's merge = %q (%v), want 7", v, ok)

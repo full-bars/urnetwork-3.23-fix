@@ -124,18 +124,63 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 		return nil
 	}
 	defer release()
+	return state.drainControlQueue(path).Effects
+}
+
+// controlUnappliedQueuedOp is one op a drain left on disk: the batch it sits in
+// (Claim nil for the fresh queue) and its index inside that batch. It is what a
+// socket mutation uses to tell whether a queued value survives its own write.
+type controlUnappliedQueuedOp struct {
+	Claim *controlClaimFile
+	Index int
+	Op    pendingOp
+}
+
+// controlDrain is what one pass over the queue did: the live effects it
+// collected for the caller to run after releasing txMu, and the ops it could
+// not commit. Nothing in a drain renames, applies or deletes anything the plan
+// did not name.
+type controlDrain struct {
+	Effects   []mergedPendingOverride
+	Unapplied []controlUnappliedQueuedOp
+	// FreshClaimFailed is set when the fresh queue itself could not be claimed,
+	// so its ops are still in pending_overrides.json rather than in a claim.
+	FreshClaimFailed bool
+}
+
+// recordUnapplied keeps every op of a batch the drain could not commit.
+func (d *controlDrain) recordUnapplied(claim *controlClaimFile, ops []pendingOp) {
+	for i, op := range ops {
+		d.Unapplied = append(d.Unapplied, controlUnappliedQueuedOp{Claim: claim, Index: i, Op: op})
+	}
+}
+
+// drainControlQueue executes the overlay plan under the queue lock the caller
+// holds. It is the one code path that consumes the queue: the startup merge and
+// every control socket mutation call it, so a socket write can never be ordered
+// differently from a start.
+//
+// A batch it cannot commit stops the drain: its claimed file stays on disk and
+// no newer batch is applied over it, because applying a newer value over an
+// uncommitted older one is how a queued value gets reordered. The caller still
+// proceeds with its own write (a mutation is never refused because the queue
+// could not be settled); the unapplied ops are returned so it can supersede
+// them durably.
+func (s *controlState) drainControlQueue(path string) controlDrain {
+	dir := filepath.Dir(path)
 
 	// Forget the receipts of claimed files that are already gone, so the
 	// envelope stays bounded by the live claims rather than growing with every
 	// batch this state directory has ever applied. The prune does not persist;
 	// the next persist writes the shortened list.
-	state.pruneClaimReceipts(dir)
+	s.pruneClaimReceipts(dir)
+	s.pruneSupersededOps(dir)
 
-	var appliedAll []mergedPendingOverride
-	plan := planControlOverlay(dir, state.claimReceipts())
+	var drain controlDrain
+	plan := planControlOverlay(dir, s.claimReceipts())
 	if plan.StopErr != nil {
 		tlog("[control] %s, leaving %s in place for inspection\n", plan.StopErr, filepath.Base(plan.StopPath))
-		return nil
+		return drain
 	}
 	// The old merge queued an op between its read and its delete; the plan is
 	// that read, so the hook fires here, before anything is claimed.
@@ -144,45 +189,167 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 	}
 	for _, batch := range plan.Batches {
 		if batch.Claim == nil {
-			claim, err := claimControlQueue(path, state.claimReceipts())
+			claim, err := claimControlQueue(path, s.claimReceipts())
 			if err != nil {
 				tlog("[control] failed to claim pending_overrides.json, leaving it in place to retry next start: %s\n", err)
-				return appliedAll
+				drain.FreshClaimFailed = true
+				drain.recordUnapplied(nil, batch.Ops)
+				return drain
 			}
 			tlog("[control] claimed %s as %s\n", filepath.Base(path), filepath.Base(claim.Path))
 			if err := runControlClaimStageHook(controlClaimAfterClaim, claim); err != nil {
 				tlog("[control] left the claimed queue file %s in place: %s\n", claim.Path, err)
-				return appliedAll
+				drain.recordUnapplied(claim, batch.Ops)
+				return drain
 			}
-			applied, ok := state.finalizeControlClaim(claim, batch.Ops)
-			appliedAll = append(appliedAll, applied...)
-			if ok {
-				// Nothing is left to replay from this queue.
-				state.clearQueueStuck()
+			applied, ok := s.finalizeControlClaim(claim, batch.Ops)
+			drain.Effects = append(drain.Effects, applied...)
+			if !ok {
+				drain.recordUnapplied(claim, batch.Ops)
+				return drain
 			}
+			// Nothing is left to replay from this queue.
+			s.clearQueueStuck()
 			continue
 		}
 		if batch.Landed {
-			if err := state.dropClaimedFile(*batch.Claim); err != nil {
+			if err := s.dropClaimedFile(*batch.Claim); err != nil {
 				tlog("[control] could not remove the claimed queue file %s whose receipt is already persisted: %s\n", batch.Claim.Path, err)
 				continue
 			}
 			tlog("[control] removed the claimed queue file %s, already applied\n", batch.Claim.Path)
 			continue
 		}
-		applied, ok := state.finalizeControlClaim(batch.Claim, batch.Ops)
-		appliedAll = append(appliedAll, applied...)
+		applied, ok := s.finalizeControlClaim(batch.Claim, batch.Ops)
+		drain.Effects = append(drain.Effects, applied...)
 		if !ok {
-			return appliedAll
+			drain.recordUnapplied(batch.Claim, batch.Ops)
+			return drain
 		}
 	}
 	if !planHasFreshQueue(plan) {
 		// Nothing is left to replay: every claimed batch is committed or
 		// receipted, and there is no fresh queue. A mark from an earlier
 		// failed batch no longer describes this state directory.
-		state.clearQueueStuck()
+		s.clearQueueStuck()
 	}
-	return appliedAll
+	return drain
+}
+
+// controlMutationDrain is the queue side of one socket mutation: the queue lock
+// held from the final drain through the caller's persist, the live effects the
+// drain applied, and the ops it could not commit. The lock must be released
+// only after the mutation's own persist, so the queue and the state file record
+// the same order every other process sees.
+type controlMutationDrain struct {
+	QueuePath string
+	Dir       string
+	Effects   []mergedPendingOverride
+	Unapplied []controlUnappliedQueuedOp
+	// FreshClaimFailed is set when the queue file itself could not be claimed.
+	FreshClaimFailed bool
+	release          func()
+}
+
+// beginQueueDrain takes the control queue's cross-process lock and drains the
+// backlog, so the socket write that follows is newer than every queued value.
+// The keys are the ones the mutation is about to write: a queued op for one of
+// them that the drain could not commit is dropped from the queue file (the
+// socket value supersedes it by key), which is safe because the drain's failure
+// means nothing newer than the queue was written yet.
+//
+// The caller must call finish after its own persist, and must run Effects
+// outside txMu, before its own live effect: a drained value must never take
+// effect over the newer value this command writes.
+func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDrain, error) {
+	path, err := pendingOverridesPath()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("cannot prepare state directory %s: %w", dir, err)
+	}
+	release, err := acquirePendingOverridesLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock the control queue %s in state directory %s: %w", path, dir, err)
+	}
+	drain := s.drainControlQueue(path)
+	// A queued op the drain left in the queue file itself has no claim seq to
+	// be ordered by, so it is superseded by rewriting the file without the ops
+	// for the keys this mutation writes.
+	if changed, err := supersedeFreshQueueOps(path, keys); err != nil {
+		release()
+		return nil, fmt.Errorf("the control queue %s in state directory %s holds overrides this process could not settle or rewrite: %w", path, dir, err)
+	} else if changed {
+		tlog("[control] dropped the queued override(s) for the key(s) this change writes from %s: the socket value is newer\n", filepath.Base(path))
+	}
+	return &controlMutationDrain{
+		QueuePath:        path,
+		Dir:              dir,
+		Effects:          drain.Effects,
+		Unapplied:        drain.Unapplied,
+		FreshClaimFailed: drain.FreshClaimFailed,
+		release:          release,
+	}, nil
+}
+
+// supersedeFreshQueueOps removes the queued ops for keys from the queue file.
+// The caller holds the queue lock. A missing or malformed file is left alone:
+// neither can be applied at a later start (a malformed queue never parses), so
+// neither can replay over the mutation. It reports whether the file changed.
+func supersedeFreshQueueOps(path string, keys map[string]bool) (bool, error) {
+	if len(keys) == 0 {
+		return false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	var ops []pendingOp
+	if err := json.Unmarshal(data, &ops); err != nil {
+		// Unparseable: the planner never applies it, so it cannot replay.
+		return false, nil
+	}
+	kept := make([]pendingOp, 0, len(ops))
+	for _, op := range ops {
+		if keys[op.Key] {
+			continue
+		}
+		kept = append(kept, op)
+	}
+	if len(kept) == len(ops) {
+		return false, nil
+	}
+	if len(kept) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		return true, nil
+	}
+	return true, writePendingOverridesFile(path, kept)
+}
+
+// supersede records, under txMu and with the mutation's own persist, the queued
+// ops in a claimed batch that could not be committed and that this key write
+// overrides. It returns how many records were added.
+func (d *controlMutationDrain) supersede(s *controlState, key string) int {
+	recorded := s.supersedeUnappliedOps(map[string]bool{key: true}, d.Unapplied)
+	if recorded > 0 {
+		tlog("[control] %s supersedes %d unapplied queued override(s) for the same key\n", key, recorded)
+	}
+	return recorded
+}
+
+// finish releases the queue lock once the mutation's value is durable.
+func (d *controlMutationDrain) finish() {
+	if d.release != nil {
+		d.release()
+		d.release = nil
+	}
 }
 
 // planHasFreshQueue reports whether the plan ends with the fresh queue, which is
@@ -207,7 +374,7 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	// Name each key that lands, not just the count: an operator who ran
 	// `urnet-tools set` while the provider was stopped needs to see THEIR
 	// setting registered on the next start.
-	appliedOps, appliedDesc, rejected := applyPendingControlOps(s, ops, claim.ID)
+	appliedOps, appliedDesc, rejected := applyPendingControlOps(s, ops, claim)
 	if err := runControlClaimStageHook(controlClaimAfterApply, claim); err != nil {
 		tlog("[control] stopped after applying the claimed queue file %s; nothing was persisted: %s\n", claim.Path, err)
 		s.markClaimStuck(claim, ops, rejected)
@@ -260,34 +427,62 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 }
 
 // applyPendingControlOps applies a batch in order while the caller holds txMu.
-// It reports live effects for the caller to run after releasing txMu. claimID is
-// the claimed file this batch came from ("" for a batch read straight from the
-// queue): it is stamped on every refusal with the op's index, so the archive can
-// tell a retry of the same batch from a new one.
-func applyPendingControlOps(state *controlState, ops []pendingOp, claimID string) ([]mergedPendingOverride, []string, []rejectedPendingOverride) {
+// It reports live effects for the caller to run after releasing txMu. claim is
+// the claimed file this batch came from: its id and the op's index are stamped
+// on every refusal, so the archive can tell a retry of the same batch from a
+// new one, and they are what a supersession record names.
+func applyPendingControlOps(state *controlState, ops []pendingOp, claim *controlClaimFile) ([]mergedPendingOverride, []string, []rejectedPendingOverride) {
 	var appliedOps []mergedPendingOverride
 	var appliedDesc []string
 	var rejected []rejectedPendingOverride
+	claimID := ""
+	if claim != nil {
+		claimID = claim.ID
+	}
 	for i, op := range ops {
+		// Validate first, then whether a later socket write supersedes the op.
+		// An invalid op is refused and archived even when its key was written
+		// later: the operator's record of the value they queued must survive
+		// the supersession, and an invalid op could never apply anyway.
+		var applyErr error
+		switch op.Op {
+		case "set":
+			// setWithValue refuses an unknown key below; checking it here too
+			// keeps an invalid op archivable when a later write superseded it.
+			if !controlKeys[op.Key] {
+				applyErr = fmt.Errorf("unknown control key %q", op.Key)
+			}
+		case "clear":
+			if !controlKeys[op.Key] {
+				applyErr = fmt.Errorf("unknown control key %q", op.Key)
+			}
+		default:
+			applyErr = fmt.Errorf("unknown op %q", op.Op)
+		}
+		if applyErr == nil && claim != nil && state.opSuperseded(*claim, i) {
+			// A socket mutation that persisted after this batch was read wrote
+			// this key. Applying the queued value now would replay it over the
+			// acknowledged one.
+			tlog("[control] skipped queued override (key=%q op=%q) from %s: a later socket write changed the same key\n",
+				op.Key, op.Op, filepath.Base(claim.Path))
+			continue
+		}
 		// The old value decides whether the op flips the extender carriers,
 		// exactly as the socket's set/clear computes it, so read it before
 		// the op lands.
 		oldValue, _, hadOld := state.getWithMeta(op.Key)
 		restartCarrier := false
-		var applyErr error
-		switch op.Op {
-		case "set":
-			applyErr = state.setWithValue(op.Key, op.Value, SourcePending)
-			if applyErr == nil {
-				restartCarrier = carrierChangeOnSet(op.Key, op.Value, oldValue, hadOld)
+		if applyErr == nil {
+			switch op.Op {
+			case "set":
+				if applyErr = state.setWithValue(op.Key, op.Value, SourcePending); applyErr == nil {
+					restartCarrier = carrierChangeOnSet(op.Key, op.Value, oldValue, hadOld)
+				}
+			case "clear":
+				if applyErr = state.clear(op.Key); applyErr == nil {
+					restartCarrier = carrierChangeOnClear(op.Key, oldValue, hadOld)
+				}
 			}
-		case "clear":
-			applyErr = state.clear(op.Key)
-			if applyErr == nil {
-				restartCarrier = carrierChangeOnClear(op.Key, oldValue, hadOld)
-			}
-		default:
-			applyErr = fmt.Errorf("unknown op %q", op.Op)
 		}
 		if applyErr != nil {
 			tlog("[control] rejected queued override (key=%q op=%q): %s. Kept in %s\n", op.Key, op.Op, applyErr, pendingOverridesRejectedFile)

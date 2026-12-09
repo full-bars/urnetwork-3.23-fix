@@ -20,6 +20,16 @@ func queueTestHome(t *testing.T) (home, dir string) {
 	return home, dir
 }
 
+// writeQueueFile writes the fresh queue body into dir and returns its path.
+func writeQueueFile(t *testing.T, dir, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, controlQueueFile)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("write queue: %v", err)
+	}
+	return path
+}
+
 // onlyClaimPath returns the one claimed batch left in dir. It fails when there
 // is none or more than one, which is itself the invariant under test: a merge
 // never leaves two live claims behind.
