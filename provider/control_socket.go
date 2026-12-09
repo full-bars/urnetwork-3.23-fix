@@ -1346,12 +1346,12 @@ var applyLiveSideEffect = func(key, value string) error {
 				importantLogf("%s\n", line)
 			}
 		} else if effectiveMode == oomCapOn {
-			if cap, source, err := effectiveTrimCapSource(); err == nil && (source == trimCapOOM || source == trimCapThrash) {
+			if cap, source, err := effectiveTrimCapSourceFor(effectiveMode); err == nil && (source == trimCapOOM || source == trimCapThrash) {
 				running := runningProxyCountForPressure()
 				shed := max(0, running-cap)
 				importantLogf("[oomcap] mode on: enforcing automatic cap %d (%s), this sheds about %d of %d running proxies on the next reload\n",
 					cap, source, shed, running)
-			} else if autoCap, autoSource := automaticTrimCapSource(); autoCap > 0 {
+			} else if autoCap, autoSource := automaticTrimCapSourceFor(effectiveMode); autoCap > 0 {
 				// An operator cap tighter than the automatic one masks it in
 				// the effective source, but the automatic cap still stands;
 				// claiming none is standing here would be false.
