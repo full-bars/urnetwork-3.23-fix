@@ -1090,6 +1090,8 @@ func main() {
 		}
 	} else if snStatus, _ := opts.Bool("sn-status"); snStatus {
 		snStatusCmd(opts)
+	} else if headStatus, _ := opts.Bool("head-status"); headStatus {
+		os.Exit(headStatusCmd(opts, os.Stdout))
 	} else if operators, _ := opts.Bool("operators"); operators {
 		operatorsCmd(opts)
 	} else if claim_, _ := opts.Bool("claim"); claim_ {
@@ -8250,6 +8252,10 @@ Usage:
     provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<path> --effective_epoch=<e> --rpc=<rpc_url>... --relayer_key_file=<path> [--dry-run]
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
+        [-v...]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<ws_url>...] [--rpc=<rpc_url>...] [--json]
+        [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
+        [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [-v...]
     provider proxy auth add [<key>] <proxy_user> <proxy_password> [-f]
     provider proxy auth remove [<key>] [--all]
