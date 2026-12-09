@@ -123,6 +123,11 @@ func (self *ProviderShareLimiter) Wait(ctx context.Context, byteCount ByteCount)
 		if self.byteRate <= 0 {
 			return 0, 0, nil
 		}
+		// a send whose client has ended is not sent, whether or not the bucket
+		// holds its bytes, and nothing is reserved for it
+		if ctx.Err() != nil {
+			return -1, 0, nil
+		}
 		now := self.now()
 		reserved := self.byteDurationWithLock(byteCount)
 		self.arrivalTime = self.arrivalTime.Add(reserved)
@@ -133,6 +138,10 @@ func (self *ProviderShareLimiter) Wait(ctx context.Context, byteCount ByteCount)
 		burst := self.byteDurationWithLock(self.burstByteCountWithLock())
 		return self.arrivalTime.Sub(now.Add(burst)), reserved, self.rateChange
 	}()
+	if delay < 0 && rateChange == nil {
+		// the context had ended before the bucket was asked
+		return false
+	}
 	if delay <= 0 {
 		return true
 	}
@@ -168,7 +177,11 @@ func (self *ProviderShareLimiter) byteDurationWithLock(byteCount ByteCount) time
 func (self *ProviderShareLimiter) burstByteCountWithLock() ByteCount {
 	burst := self.settings.MinBurstByteCount
 	if 0 < self.settings.BurstDuration {
-		rateBurst := ByteCount(int64(self.byteRate) * int64(self.settings.BurstDuration) / int64(time.Second))
+		// whole seconds first, so a large rate and a long burst cannot overflow
+		burstSeconds := int64(self.settings.BurstDuration / time.Second)
+		burstRemainder := int64(self.settings.BurstDuration % time.Second)
+		rate := int64(self.byteRate)
+		rateBurst := ByteCount(rate*burstSeconds + rate*burstRemainder/int64(time.Second))
 		burst = max(burst, rateBurst)
 	}
 	return burst

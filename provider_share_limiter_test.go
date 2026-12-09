@@ -225,3 +225,41 @@ func TestProviderShareLimiterForgivesDebtOnRateChange(t *testing.T) {
 	}
 	requireProviderShareLimiterNoWait(t, clock)
 }
+
+// A long burst at a high rate is the configured size, not an overflowed one.
+func TestProviderShareLimiterBurstDoesNotOverflow(t *testing.T) {
+	clock := newProviderShareLimiterTestClock(t)
+	settings := DefaultProviderShareLimiterSettings()
+	settings.BurstDuration = 10 * time.Second
+	limiter := newProviderShareLimiterWithClock(settings, clock.now, clock.after)
+	limiter.SetByteRate(1000 * 1000 * 1000)
+	limiter.stateLock.Lock()
+	burst := limiter.burstByteCountWithLock()
+	limiter.stateLock.Unlock()
+	if want := ByteCount(10 * 1000 * 1000 * 1000); burst != want {
+		t.Fatalf("burst = %d, want %d", burst, want)
+	}
+}
+
+// A wait that starts after the client's context has ended sends nothing, even
+// when the bucket holds the bytes, and keeps nothing reserved.
+func TestProviderShareLimiterEndedContextSendsNothing(t *testing.T) {
+	clock := newProviderShareLimiterTestClock(t)
+	limiter := newProviderShareLimiterForTest(clock, 1000*1000)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if limiter.Wait(ctx, 1000) {
+		t.Fatal("a wait with an ended context reported its bytes sendable")
+	}
+	requireProviderShareLimiterNoWait(t, clock)
+	// nothing was reserved: the whole 200 ms burst is still free
+	if !limiter.Wait(context.Background(), 64*1024) {
+		t.Fatal("the burst was charged for a send that never happened")
+	}
+	requireProviderShareLimiterNoWait(t, clock)
+	// an unlimited limiter still returns true, as its doc comment says
+	unlimited := newProviderShareLimiterForTest(clock, 0)
+	if !unlimited.Wait(ctx, 1000) {
+		t.Fatal("an unlimited limiter refused a send")
+	}
+}
