@@ -14,6 +14,7 @@ import (
 )
 
 const controlClaimPrefix = "pending_overrides.claimed."
+const maxLiveControlClaims = 8
 
 type controlClaimFile struct {
 	Path string
@@ -29,6 +30,10 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 	claims, err := listControlClaims(dir)
 	if err != nil {
 		return nil, err
+	}
+	if len(claims) >= maxLiveControlClaims {
+		return nil, fmt.Errorf("%d claimed queue files are already live in %s, at the bound of %d",
+			len(claims), dir, maxLiveControlClaims)
 	}
 	if len(claims) != 0 {
 		return nil, fmt.Errorf("older claimed queue files remain in %s", dir)
@@ -148,12 +153,32 @@ func readControlClaimOps(path string) ([]pendingOp, error) {
 }
 
 // removeControlClaim deletes a claimed file once its batch is committed or
-// proven receipted. A missing file is success: the delete may already have
-// happened before a crash.
-func removeControlClaim(path string) error {
+// proven receipted, then syncs the directory so the delete is durable. A missing
+// file is success: the delete may already have happened before a crash. The
+// directory sync is not fatal - the file is gone either way, and the next start
+// only has to find no file.
+func removeControlClaim(dir, path string) error {
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// Best effort: the delete has happened, and the next start only has to
+	// find no file. A failed sync is worth a line, not a refusal.
+	if err := syncControlClaimDir(dir); err != nil {
+		tlog("[control] removed the claimed queue file %s but could not sync %s: %s\n", path, dir, err)
+	}
+	return nil
+}
+
+// dropClaimedFile removes a committed or receipted claimed file and forgets its
+// receipt: once the file is gone nothing can be replayed from it, and the
+// high-water mark keeps the sequence monotonic without it. A receipt is only
+// ever dropped for a file that is gone, so a file that survives keeps the
+// receipt that proves it landed.
+func (s *controlState) dropClaimedFile(claim controlClaimFile) error {
+	if err := removeControlClaim(filepath.Dir(claim.Path), claim.Path); err != nil {
+		return err
+	}
+	s.dropClaimReceipt(claim.Seq, claim.ID)
 	return nil
 }
 

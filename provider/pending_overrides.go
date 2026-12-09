@@ -89,6 +89,10 @@ const (
 	controlClaimAfterApply   = "after-apply"
 	controlClaimAfterArchive = "after-archive"
 	controlClaimAfterPersist = "after-persist"
+	// controlClaimBeforeDelete stops the commit after the receipt is durable
+	// and before the claimed file is removed: the state a failed delete leaves
+	// behind.
+	controlClaimBeforeDelete = "before-delete"
 )
 
 func runControlClaimStageHook(stage string, claim *controlClaimFile) error {
@@ -121,6 +125,12 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 	}
 	defer release()
 
+	// Forget the receipts of claimed files that are already gone, so the
+	// envelope stays bounded by the live claims rather than growing with every
+	// batch this state directory has ever applied. The prune does not persist;
+	// the next persist writes the shortened list.
+	state.pruneClaimReceipts(dir)
+
 	var appliedAll []mergedPendingOverride
 	claims, err := listControlClaims(dir)
 	if err != nil {
@@ -136,7 +146,7 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 			return appliedAll
 		}
 		if done {
-			if err := removeControlClaim(claim.Path); err != nil {
+			if err := state.dropClaimedFile(claim); err != nil {
 				tlog("[control] could not remove the claimed queue file %s whose receipt is already persisted: %s\n", claim.Path, err)
 				continue
 			}
@@ -250,7 +260,11 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	// The receipt is durable now, so the file is only cleanup: a failed
 	// delete leaves a receipted file the next merge removes without replaying
 	// it.
-	if err := removeControlClaim(claim.Path); err != nil {
+	if err := runControlClaimStageHook(controlClaimBeforeDelete, claim); err != nil {
+		tlog("[control] applied queued overrides but left the claimed queue file %s in place; its receipt stops a replay and the next merge removes it: %s\n", claim.Path, err)
+		return appliedOps, true
+	}
+	if err := s.dropClaimedFile(*claim); err != nil {
 		tlog("[control] applied queued overrides but could not remove the claimed queue file %s; its receipt stops a replay and the next merge removes it: %s\n", claim.Path, err)
 	}
 	return appliedOps, true
