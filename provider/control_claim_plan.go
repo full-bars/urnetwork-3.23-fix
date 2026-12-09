@@ -22,6 +22,11 @@ type controlClaimFile struct {
 	ID   string
 }
 
+// controlClaimRename is the claim's rename. It is a variable so a test can fail
+// the one step that makes the batch durable, which is the failure a filesystem
+// cannot be asked for on every platform.
+var controlClaimRename = os.Rename
+
 // claimControlQueue is called with the queue lock held. It only claims after
 // every older file has been finalized; callers must drain those files first.
 // Rename preserves the original queue's owner and mode.
@@ -56,7 +61,7 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 	}
 	claim := &controlClaimFile{Seq: seq + 1, ID: hex.EncodeToString(id[:])}
 	claim.Path = filepath.Join(dir, fmt.Sprintf("%s%020d.%s", controlClaimPrefix, claim.Seq, claim.ID))
-	if err := os.Rename(queuePath, claim.Path); err != nil {
+	if err := controlClaimRename(queuePath, claim.Path); err != nil {
 		return nil, err
 	}
 	if err := syncControlClaimDir(dir); err != nil {
