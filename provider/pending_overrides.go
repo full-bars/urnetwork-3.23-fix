@@ -641,6 +641,11 @@ func startControlSocketAndMergeQueue(ctx context.Context, state *controlState, m
 	return cleanup, nil
 }
 
+// controlLiveEffectHook is nil in production. Tests set it to record the live
+// effects a merge hands back: it is called once per applied op, in plan order,
+// before that op's live part runs.
+var controlLiveEffectHook func(op mergedPendingOverride)
+
 // applyMergedOverrideEffects gives each op the merge just applied the same
 // live part the socket's set or clear runs after it persists: the live side
 // effect for a live key, the runtime default for a cleared one, and the
@@ -652,6 +657,9 @@ func startControlSocketAndMergeQueue(ctx context.Context, state *controlState, m
 func applyMergedOverrideEffects(state *controlState, ops []mergedPendingOverride) {
 	restartCarrier := false
 	for _, op := range ops {
+		if controlLiveEffectHook != nil {
+			controlLiveEffectHook(op)
+		}
 		if liveEffectKeys[op.Key] {
 			var err error
 			if op.Op == "clear" {
