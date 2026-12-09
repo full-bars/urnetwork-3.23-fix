@@ -92,6 +92,30 @@ func oomCapMode() oomCapModeKind {
 	return mode
 }
 
+// oomCapModeWithValue combines the environment with one explicit control value
+// instead of reading the live control state. A listen-time merge applies a
+// whole queue before it runs the live effects, so reading the state there gives
+// the LAST op's value to every op's effect: a queued off-then-on would run the
+// off effect under the final on and never forget the standing cap, which two
+// socket commands do clear. The per-op value is the state that op lands under.
+func oomCapModeWithValue(value string) oomCapModeKind {
+	sources := []string{os.Getenv("URNETWORK_OOM_CAP"), value}
+	mode := oomCapShadow
+	for _, v := range sources {
+		m, ok := parseOOMCapMode(v)
+		if !ok {
+			continue
+		}
+		if m == oomCapOff {
+			return oomCapOff
+		}
+		if m == oomCapOn {
+			mode = oomCapOn
+		}
+	}
+	return mode
+}
+
 // trimCapOperator and trimCapOOM name the source of the binding cap.
 const (
 	trimCapOperator = "operator"
