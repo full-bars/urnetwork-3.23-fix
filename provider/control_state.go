@@ -131,19 +131,40 @@ func (s *controlState) beginMutation() { s.serveGate.RLock() }
 // endMutation releases the mutation mark.
 func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 
-// stuckControlQueue is a queue the merge could not finalize: the file a
+// stuckControlQueue is a batch the merge could not finalize: the file a
 // refusal names, the refused ops the retry writes back into it, and the head of
 // the file the merge read (how many ops, and their hash) so the retry can tell
 // those apart from a command a client appended after the read. The ops this
 // merge already applied stay in the queue until that write lands.
 type stuckControlQueue struct {
 	queuePath string
-	rejected  []rejectedPendingOverride
+	// claim is the claimed queue file a failed batch left behind, with the ops
+	// it holds. The retry finalizes exactly that batch: the archive, the
+	// receipt and the persist are one transaction, so a command must not be
+	// acknowledged while an older batch is uncommitted.
+	claim    *controlClaimFile
+	ops      []pendingOp
+	rejected []rejectedPendingOverride
 	// consumed is how many ops at the head of the queue the merge read, and
 	// consumedHash is those ops. The retry drops exactly them, so a command
 	// appended after the merge read survives the recovery write.
 	consumed     int
 	consumedHash [sha256.Size]byte
+}
+
+// markClaimStuck records a claimed batch the merge could not finalize. Every
+// socket mutation from then on retries the batch before it changes anything,
+// because the batch holds the operator's queued values and a newer
+// acknowledged write would be replayed over by it on the next start.
+func (s *controlState) markClaimStuck(claim *controlClaimFile, ops []pendingOp, rejected []rejectedPendingOverride) {
+	s.queueStuckMu.Lock()
+	defer s.queueStuckMu.Unlock()
+	s.queueStuck = &stuckControlQueue{
+		queuePath: claim.Path,
+		claim:     claim,
+		ops:       ops,
+		rejected:  rejected,
+	}
 }
 
 // markQueueStuck records a queue the merge could not finalize. Every socket
@@ -186,6 +207,19 @@ func (s *controlState) resolveStuckQueue() error {
 	stuck := s.queueStuck
 	s.queueStuckMu.Unlock()
 	if stuck == nil {
+		return nil
+	}
+	if stuck.claim != nil {
+		applied, ok := s.finalizeControlClaim(stuck.claim, stuck.ops)
+		if !ok {
+			tlog("❌ [control] the claimed queue file %s in %s still cannot be saved, refusing the change\n",
+				stuck.queuePath, filepath.Dir(stuck.queuePath))
+			return fmt.Errorf("the control queue file %s in state directory %s holds overrides this process already applied and cannot be saved (%d refused); the change was refused and not applied. Fix the state directory and repeat the command",
+				stuck.queuePath, filepath.Dir(stuck.queuePath), len(stuck.rejected))
+		}
+		s.clearQueueStuck()
+		tlog("⚙️ [control] saved the queued overrides in %s and cleared the stuck queue\n", stuck.queuePath)
+		applyMergedOverrideEffects(s, applied)
 		return nil
 	}
 	err := rewriteStuckPendingOverrides(stuck)

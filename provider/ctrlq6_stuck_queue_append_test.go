@@ -3,13 +3,14 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
 )
 
-// appendQueuedOpToFile appends ops to pending_overrides.json the way
-// urnet-tools does when the control socket is unreachable: read the file,
-// append, re-encode, all under the queue's cross-process lock.
+// appendQueuedOpToFile appends ops to a queue file the way urnet-tools does
+// when the control socket is unreachable: read the file, append, re-encode, all
+// under the queue's cross-process lock. A missing file is an empty queue, which
+// is exactly what the client sees after the merge claimed the last one.
 func appendQueuedOpToFile(t *testing.T, path string, ops ...pendingOp) {
 	t.Helper()
 	release, err := acquirePendingOverridesLock(path)
@@ -17,13 +18,13 @@ func appendQueuedOpToFile(t *testing.T, path string, ops ...pendingOp) {
 		t.Fatalf("lock queue: %v", err)
 	}
 	defer release()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read queue: %v", err)
-	}
 	var existing []pendingOp
-	if err := json.Unmarshal(data, &existing); err != nil {
-		t.Fatalf("parse queue: %v", err)
+	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+		if err := json.Unmarshal(data, &existing); err != nil {
+			t.Fatalf("parse queue: %v", err)
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read queue: %v", err)
 	}
 	encoded, err := json.MarshalIndent(append(existing, ops...), "", "  ")
 	if err != nil {
@@ -34,122 +35,99 @@ func appendQueuedOpToFile(t *testing.T, path string, ops ...pendingOp) {
 	}
 }
 
-// The merge marks a queue stuck when it can neither archive its refusals nor
-// rewrite the queue down to them. A CLI command whose socket write got ENOENT
-// can still append to that queue, and the recovery write used to replace the
-// file with the refused ops alone, silently dropping the acknowledged queued
-// command. The retry must re-read the queue and keep everything the merge did
-// not apply: the refused ops plus the appended command.
+// A CLI command whose socket write got ENOENT appends to the queue after the
+// merge has already claimed the file. The claim is gone from that path, so the
+// append starts a fresh queue that the next read applies after the batch that
+// came before it, in order. Nothing the merge applied is in that file, so it
+// cannot be replayed over a newer acknowledged value.
 func TestStuckQueueRetryKeepsACommandAppendedAfterTheMerge(t *testing.T) {
-	home := withTempHome(t)
-	path := writePendingOverrides(t, home, `[
-		{"op":"set","key":"proxy_url_max","value":"7"},
-		{"op":"set","key":"not-a-real-key","value":"x"}
-	]`)
-	plantQueueWriteFailures(t, home, path)
+	home, dir := queueTestHome(t)
+	path := writePendingOverrides(t, home, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
 
 	state := newControlState()
 	mergePendingOverrides(state)
 	if v, ok := state.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("merge did not apply the valid op: %q %v", v, ok)
+		t.Fatalf("merge did not apply the queued op: %q %v", v, ok)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the queue was not claimed: %v", err)
 	}
 
 	// urnet-tools could not reach the socket, so it queued its command after
-	// the merge read the file. The merge never saw this op.
+	// the merge claimed the file. The merge never saw this op.
 	appendQueuedOpToFile(t, path, pendingOp{Op: "set", Key: "proxy_url_max", Value: "13"})
-	if ops := readQueuedOps(t, path); len(ops) != 3 {
-		t.Fatalf("queue after the append = %+v, want the two merged ops plus the new one", ops)
+	if ops := readPendingQueue(t, path); len(ops) != 1 {
+		t.Fatalf("queue after the append = %+v, want only the new op", ops)
 	}
 
-	// The state dir is still unwritable: the mutation is refused and the
-	// appended command stays in the queue, untouched.
-	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "ramlogs", Value: "off"}); resp.OK {
-		t.Fatal("set was accepted while the queue could not be saved")
+	// The next read applies the newer batch on top, in sequence order, and
+	// leaves nothing behind.
+	mergePendingOverrides(state)
+	if v, ok := state.get("proxy_url_max"); !ok || v != "13" {
+		t.Fatalf("proxy_url_max after the second read = %q (%v), want 13", v, ok)
 	}
-	ops := readQueuedOps(t, path)
-	if len(ops) != 3 || ops[2].Key != "proxy_url_max" || ops[2].Value != "13" {
-		t.Fatalf("queue while the retry keeps failing = %+v, want the appended command still in it", ops)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the appended queue was not claimed: %v", err)
 	}
-
-	// Fix the state dir. The next mutation retries and recovers: the refused
-	// op and the appended command stay queued, the op the merge applied goes.
-	clearQueueWriteFailures(t, home, path)
-	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "ramlogs", Value: "off"}); !resp.OK {
-		t.Fatalf("set after the state dir recovered was refused: %+v", resp)
-	}
-	ops = readQueuedOps(t, path)
-	if len(ops) != 2 {
-		t.Fatalf("queue after recovery = %+v, want the refused op and the appended command", ops)
-	}
-	if ops[0].Op != "set" || ops[0].Key != "not-a-real-key" {
-		t.Fatalf("queue after recovery starts with %+v, want the refused op", ops[0])
-	}
-	if ops[1].Op != "set" || ops[1].Key != "proxy_url_max" || ops[1].Value != "13" {
-		t.Fatalf("queue after recovery = %+v, want the appended command last", ops)
-	}
-	for _, op := range ops {
-		if op.Key == "proxy_url_max" && op.Value == "7" {
-			t.Fatalf("recovery kept the op the merge already applied: %+v", ops)
-		}
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 0 {
+		t.Fatalf("claimed files after both batches = %+v (err %v), want none", claims, err)
 	}
 
-	// A later start runs the queue and applies the appended command, not the
-	// value this process had already committed.
+	// A restart lands on the last acknowledged value and replays nothing.
 	restarted, err := loadControlState()
 	if err != nil {
 		t.Fatalf("loadControlState: %v", err)
 	}
 	mergePendingOverrides(restarted)
 	if v, ok := restarted.get("proxy_url_max"); !ok || v != "13" {
-		t.Fatalf("restart proxy_url_max = %q (%v), want the appended 13", v, ok)
+		t.Fatalf("restart proxy_url_max = %q (%v), want the acknowledged 13", v, ok)
 	}
 }
 
-// If the queue head is not the ops the merge consumed, the applied ops cannot
-// be told apart from new ones. The retry must refuse rather than guess, and
-// leave the file untouched: dropping the wrong op loses an acknowledged
-// setting, and rewriting a file another writer owns is worse than a refusal
-// that names it.
-func TestStuckQueueRetryLeavesTheQueueAloneWhenItsHeadChanged(t *testing.T) {
-	home := withTempHome(t)
-	path := writePendingOverrides(t, home, `[
-		{"op":"set","key":"proxy_url_max","value":"7"},
-		{"op":"set","key":"not-a-real-key","value":"x"}
-	]`)
-	plantQueueWriteFailures(t, home, path)
+// A claimed file at or below the receipt high-water mark without a matching
+// receipt cannot be told apart from a file whose value was already committed
+// under a different id. The merge must leave it alone and say so rather than
+// replay it, and it must not claim a newer batch on top of it either: the next
+// read has to see the same backlog in the same order.
+func TestMergeLeavesAClaimWithoutAReceipt(t *testing.T) {
+	home, dir := queueTestHome(t)
+	const idA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const idB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	claimPath := controlClaimPath(dir, 1, idA)
+	if err := os.WriteFile(claimPath, []byte(`[{"op":"set","key":"proxy_url_max","value":"7"}]`), 0o600); err != nil {
+		t.Fatalf("write claimed file: %v", err)
+	}
+	writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-1"}]`)
 
 	state := newControlState()
+	state.appliedClaims = &controlAppliedClaims{HighWater: 1, Receipts: []controlClaimReceipt{{Seq: 1, ID: idB}}}
 	mergePendingOverrides(state)
-	if v, ok := state.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("merge did not apply the valid op: %q %v", v, ok)
+
+	if v, ok := state.get("proxy_url_max"); ok {
+		t.Fatalf("a claim without a matching receipt was replayed as %q", v)
+	}
+	if _, err := os.Stat(claimPath); err != nil {
+		t.Fatalf("the unmatched claimed file was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pending_overrides.json")); err != nil {
+		t.Fatalf("a newer batch was claimed on top of the backlog: %v", err)
+	}
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 1 {
+		t.Fatalf("claimed files = %+v (err %v), want the one unmatched file", claims, err)
 	}
 
-	// Something other than a pure append replaced the queue after the merge
-	// read it, so its head no longer matches what this process consumed.
-	foreign := `[{"op":"set","key":"proxy_url_max","value":"21"}]`
-	if err := os.WriteFile(path, []byte(foreign), 0o600); err != nil {
-		t.Fatalf("replace queue: %v", err)
+	// With the receipt that proves the batch landed, the next read removes it
+	// without applying it again, and only then claims the fresh queue.
+	state.dropClaimReceipt(1, idB)
+	state.recordClaimReceipt(1, idA)
+	mergePendingOverrides(state)
+	if v, ok := state.get("proxy_url_max"); ok {
+		t.Fatalf("a receipted claim was replayed as %q", v)
 	}
-	clearQueueWriteFailures(t, home, path)
-
-	resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "ramlogs", Value: "off"})
-	if resp.OK {
-		t.Fatal("set was accepted although the queue head no longer matched the merge")
+	if v, ok := state.get("node_name"); !ok || v != "nyc-1" {
+		t.Fatalf("fresh queue after the receipted claim = %q (%v), want nyc-1", v, ok)
 	}
-	if !strings.Contains(resp.Error, path) || !strings.Contains(resp.Error, "changed since the merge read it") {
-		t.Fatalf("refusal %q does not say the queue changed under the merge", resp.Error)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read queue: %v", err)
-	}
-	if string(data) != foreign {
-		t.Fatalf("queue was rewritten despite the head mismatch: %s", data)
-	}
-	if v, ok := state.get("ramlogs"); ok {
-		t.Fatalf("refused set reached the state as %q", v)
-	}
-	if v, ok := state.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("live value after the refusal = %q (%v), want 7", v, ok)
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 0 {
+		t.Fatalf("claimed files after the receipted clean-up = %+v (err %v), want none", claims, err)
 	}
 }
