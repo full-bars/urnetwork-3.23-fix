@@ -567,16 +567,24 @@ on the next start. The provider applies each queued batch exactly once. It
 renames the file to `pending_overrides.claimed.<seq>.<id>`, applies the batch,
 saves the values with a receipt in `provider_state.json` and deletes the claimed
 file, so a restart, a hot swap or a kill at any point neither repeats nor loses
-a batch. This holds across a process crash. A power cut is not covered. The
-queue and the live socket are ordered by that same lock: a
+a batch. The claim takes a sequence one past the highest of the receipts, the
+claimed names on disk and the superseded-key records, so an older record cannot
+drop a newer queued value. This holds across a process crash. A power cut is not
+covered. The queue and the live socket are ordered by that same lock: a
 socket `set`, `clear` or `proxy audit on|off` first applies the older queued
 changes, then the one you just sent, so the newer value is the one the next start
-keeps. The provider never stops for the queue, and it refuses a change only when it
-cannot lock or rewrite the state directory: a queued change it cannot commit stays on disk and is retried on the next
-start (or the next command), and a queued value for a key a newer socket command
-wrote is superseded rather than replayed. A claimed file that cannot be read as a
-list of changes is left in place for inspection and reported once per start;
-`get`, `status` and the other read commands always answer.
+keeps. A queued value is checked by the same rules and the same 4 KiB limit as a
+socket `set`, and a refused op is archived in `pending_overrides.rejected.json`
+with its reason. The provider never stops for the queue. It refuses a change
+only when it cannot lock the queue or list the claimed override files. The error
+names the queue file and the state directory, and the change is not applied.
+Check that the provider user can read and write the state directory, and that
+the process has a free file descriptor. A queued change the drain cannot commit
+stays on disk and is retried on the next start (or the next command), and a
+queued value for a key a newer socket command wrote is superseded rather than
+replayed. A claimed file that cannot be read as a list of changes is left in
+place for inspection and reported once per start. `get`, `status` and the other
+read commands always answer.
 
 **Confirming the change registered.** The CLI's exit code only tells you the
 request was accepted. The provider logs the change itself, which is the
