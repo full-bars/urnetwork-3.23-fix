@@ -486,6 +486,19 @@ var restartExtenderCarriers = func() error {
 	return globalExtenderManager.RestartCarriers()
 }
 
+// archivedClaimOpSeen reports whether the archive already holds the refusal for
+// this op of this claimed batch. The pair (claim id, index) is the identity: the
+// id is unique to one claimed file and the index pins the op inside it, so a
+// retried batch cannot archive the same refusal twice.
+func archivedClaimOpSeen(archive []rejectedPendingOverride, claimID string, index int) bool {
+	for _, entry := range archive {
+		if entry.ClaimID == claimID && entry.Index == index {
+			return true
+		}
+	}
+	return false
+}
+
 // pendingOverridesRejectedFile holds the queued ops the merge refused. It sits
 // beside pending_overrides.json in the state dir, and is a plain JSON array a
 // person can read and edit: op, key, value, the reason the provider refused it,
@@ -564,6 +577,11 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 		return fmt.Errorf("read %s: %w", pendingOverridesRejectedFile, err)
 	}
 	for _, r := range rejected {
+		if r.ClaimID != "" && archivedClaimOpSeen(existing, r.ClaimID, r.Index) {
+			// A retry of the same claimed batch (the archive landed, the
+			// persist did not) must not append its refusals a second time.
+			continue
+		}
 		if len(r.Reason) > maxRejectedPendingReasonBytes {
 			r.Reason = truncatePendingReasonBytes(r.Reason, maxRejectedPendingReasonBytes) + "..."
 		}
