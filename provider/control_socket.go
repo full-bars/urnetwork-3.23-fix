@@ -798,6 +798,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		if !controlKeys[req.Key] {
+			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
+		}
 		// Validate before touching state — reject bad values at the
 		// socket so the operator sees the error immediately, rather
 		// than persisting garbage that breaks on next restart.

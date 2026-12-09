@@ -247,6 +247,12 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 			continue
 		}
 		if batch.Landed {
+			if batch.ReadErr != nil {
+				s.noticeQueueProblemOnce(batch.Claim.Path,
+					"[control] keeping the claimed queue file %s: it is already applied but cannot be read to archive its refusals: %s\n",
+					batch.Claim.Path, batch.ReadErr)
+				continue
+			}
 			// A landed file kept because its refusals were not archived is
 			// removed only once they are. Its receipt proves the values landed,
 			// so no op is applied again here.

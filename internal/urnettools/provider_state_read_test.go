@@ -88,3 +88,21 @@ func TestQueryControlOverrideQueuedClearHidesStored(t *testing.T) {
 		t.Fatalf("got (%q, found=%v, err=%v), want a clean miss", val, found, err)
 	}
 }
+
+// L2: a provider_state.json that cannot be read is an error, not "not set".
+func TestQueryControlOverrideReportsAnUnreadableStoredState(t *testing.T) {
+	dir := t.TempDir()
+	// A directory under the state file name fails every read, for every user.
+	if err := os.Mkdir(filepath.Join(dir, providerStateFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, found, err := queryControlOverride(Provider{StateDir: dir}, "node_name")
+	if err == nil {
+		t.Fatalf("an unreadable provider_state.json was reported as unset (found=%v)", found)
+	}
+	// A missing file stays a clean miss.
+	_, _, found, err = queryControlOverride(Provider{StateDir: t.TempDir()}, "node_name")
+	if err != nil || found {
+		t.Fatalf("missing state: found=%v err=%v", found, err)
+	}
+}

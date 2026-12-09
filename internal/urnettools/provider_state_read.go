@@ -2,6 +2,9 @@ package urnettools
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -25,13 +28,19 @@ const providerStateFile = "provider_state.json"
 //
 // An empty value counts as not set: the set path refuses empty values, so one
 // here would be a leftover, not a setting.
-func readStoredControlValue(stateDir, key string) (string, bool) {
+func readStoredControlValue(stateDir, key string) (string, bool, error) {
 	if stateDir == "" || key == "" {
-		return "", false
+		return "", false, nil
 	}
 	data, err := os.ReadFile(filepath.Join(stateDir, providerStateFile))
-	if err != nil || len(data) == 0 {
-		return "", false
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("read %s: %w", providerStateFile, err)
+	}
+	if len(data) == 0 {
+		return "", false, nil
 	}
 	var envelope struct {
 		Version int               `json:"version"`
@@ -39,14 +48,14 @@ func readStoredControlValue(stateDir, key string) (string, bool) {
 	}
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
 		v, ok := envelope.Values[key]
-		return v, ok && v != ""
+		return v, ok && v != "", nil
 	}
 	var flat map[string]string
 	if err := json.Unmarshal(data, &flat); err != nil {
-		return "", false
+		return "", false, nil
 	}
 	v, ok := flat[key]
-	return v, ok && v != ""
+	return v, ok && v != "", nil
 }
 
 // overrideSourceLabel names, in the words an operator reads, where a value
