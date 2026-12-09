@@ -232,9 +232,8 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	}
 	s.recordClaimReceipt(claim.Seq, claim.ID)
 	if err := s.persist(); err != nil {
-		// Never leave values in memory that a later persist could write
-		// without the receipt that proves this batch landed.
-		s.dropClaimReceipt(claim.Seq, claim.ID)
+		// Never leave values or a receipt in memory that a later persist
+		// could write without the other half of the pair.
 		s.restoreValues(before)
 		tlog("[control] applied %d queued override(s) in memory but failed to persist, rolled the values back and left the claimed queue file %s in place to retry next start: %s\n", len(appliedOps), claim.Path, err)
 		s.markClaimStuck(claim, ops, rejected)

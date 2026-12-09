@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -74,5 +76,71 @@ func TestMergeReturnsLiveEffectsWithoutRunningThem(t *testing.T) {
 	}
 	if restarts != 1 {
 		t.Fatalf("carrier restarts = %d, want 1", restarts)
+	}
+}
+
+// A failed persist must leave nothing of the batch in memory: if the values
+// stayed, the next persist (a socket set, or the periodic write) would commit
+// them without the receipt that proves the claimed batch landed, and the next
+// start would apply the file again on top of the newer acknowledged value.
+func TestMergeFailedPersistRollsBackValuesAndReceipts(t *testing.T) {
+	home, dir := queueTestHome(t)
+	writePendingOverrides(t, home, `[{"op":"set","key":"proxy_url_max","value":"7"}]`)
+	// A directory where provider_state.json belongs makes persist's rename
+	// fail deterministically, without depending on permissions the test user
+	// may bypass.
+	statePathAsDir := filepath.Join(dir, "provider_state.json")
+	if err := os.Mkdir(statePathAsDir, 0o700); err != nil {
+		t.Fatalf("plant state path directory: %v", err)
+	}
+
+	state := newControlState()
+	if applied := mergePendingOverrides(state); len(applied) != 0 {
+		t.Fatalf("a batch that could not be persisted reported %+v as applied", applied)
+	}
+	if v, ok := state.get("proxy_url_max"); ok {
+		t.Fatalf("failed persist left the value in memory as %q", v)
+	}
+	if receipts := state.claimReceipts(); receipts != nil && len(receipts.Receipts) != 0 {
+		t.Fatalf("failed persist left the receipt in memory: %+v", receipts)
+	}
+	claims, err := listControlClaims(dir)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("claimed files after the failed persist = %+v (err %v), want the batch kept", claims, err)
+	}
+
+	// Clear the obstruction and persist the rolled-back state: it must carry
+	// neither the batch's value nor a receipt for it.
+	if err := os.Remove(statePathAsDir); err != nil {
+		t.Fatalf("remove planted state path: %v", err)
+	}
+	if err := state.persist(); err != nil {
+		t.Fatalf("persist after the rollback: %v", err)
+	}
+	reloaded, err := loadControlState()
+	if err != nil {
+		t.Fatalf("loadControlState: %v", err)
+	}
+	if v, ok := reloaded.get("proxy_url_max"); ok {
+		t.Fatalf("the rolled-back value was committed by a later persist: %q", v)
+	}
+	if reloaded.appliedClaims != nil && len(reloaded.appliedClaims.Receipts) != 0 {
+		t.Fatalf("a receipt was committed without its values: %+v", reloaded.appliedClaims)
+	}
+
+	// The claimed file is still the record of the batch, so the next read
+	// applies it and commits value and receipt together.
+	if applied := mergePendingOverrides(state); len(applied) != 1 || applied[0].Value != "7" {
+		t.Fatalf("retry applied %+v, want the queued op", applied)
+	}
+	reloaded, err = loadControlState()
+	if err != nil {
+		t.Fatalf("loadControlState: %v", err)
+	}
+	if v, ok := reloaded.get("proxy_url_max"); !ok || v != "7" {
+		t.Fatalf("value after the retry = %q (%v), want 7", v, ok)
+	}
+	if reloaded.appliedClaims == nil || len(reloaded.appliedClaims.Receipts) != 1 {
+		t.Fatalf("receipt after the retry = %+v, want one", reloaded.appliedClaims)
 	}
 }
