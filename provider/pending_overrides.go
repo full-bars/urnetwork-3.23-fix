@@ -214,6 +214,15 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 	if pendingOverridesAfterReadHook != nil && planHasFreshQueue(plan) {
 		pendingOverridesAfterReadHook()
 	}
+	// A permanent archive failure used to cost one attempt and one log line per
+	// kept file on every drain. Probe the archive once under the queue lock:
+	// when it cannot be used, every refused batch is still committed and kept,
+	// and one notice says why, however many files there are.
+	archiveErr := checkRejectedOverridesArchive(dir)
+	if archiveErr != nil {
+		s.noticeQueueProblemOnce(filepath.Join(dir, pendingOverridesRejectedFile),
+			"[control] keeping the claimed override files whose refusals are not archived yet: %s\n", archiveErr)
+	}
 	for _, batch := range plan.Batches {
 		if batch.Claim == nil {
 			claim, err := claimControlQueue(path, s.claimReceipts(), s.supersededSnapshot().keys)
@@ -229,7 +238,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 				drain.recordUnapplied(claim, batch.Ops)
 				return drain
 			}
-			applied, ok := s.finalizeControlClaim(claim, batch.Ops)
+			applied, ok := s.finalizeControlClaim(claim, batch.Ops, archiveErr)
 			drain.Effects = append(drain.Effects, applied...)
 			if !ok {
 				drain.recordUnapplied(claim, batch.Ops)
@@ -242,6 +251,12 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 			// removed only once they are. Its receipt proves the values landed,
 			// so no op is applied again here.
 			if refusals := pendingClaimRefusals(batch.Claim, batch.Ops); len(refusals) > 0 {
+				if archiveErr != nil {
+					// The drain's one notice already names the archive; an
+					// attempt per kept file cannot succeed and only grows the
+					// log with the number of files.
+					continue
+				}
 				if err := recordRejectedPendingOverrides(batch.Claim.Path, refusals); err != nil {
 					s.noticeQueueProblemOnce(batch.Claim.Path+"#refusals",
 						"[control] keeping the claimed queue file %s: its refusals are not archived yet: %s\n",
@@ -256,7 +271,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 			tlog("[control] removed the claimed queue file %s, already applied\n", batch.Claim.Path)
 			continue
 		}
-		applied, ok := s.finalizeControlClaim(batch.Claim, batch.Ops)
+		applied, ok := s.finalizeControlClaim(batch.Claim, batch.Ops, archiveErr)
 		drain.Effects = append(drain.Effects, applied...)
 		if !ok {
 			drain.recordUnapplied(batch.Claim, batch.Ops)
@@ -468,7 +483,7 @@ func planHasFreshQueue(plan controlOverlayPlan) bool {
 // memory, its claimed file stays on disk and the caller must not apply a newer
 // batch. A socket mutation that lands afterwards supersedes the ops for the keys
 // it writes, so nothing replays over it.
-func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendingOp) ([]mergedPendingOverride, bool) {
+func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendingOp, archiveErr error) ([]mergedPendingOverride, bool) {
 	s.txMu.Lock()
 	defer s.txMu.Unlock()
 	before := s.snapshotValues()
@@ -486,7 +501,12 @@ func (s *controlState) finalizeControlClaim(claim *controlClaimFile, ops []pendi
 	// an entry it already wrote.
 	archiveFailed := false
 	if len(rejected) > 0 {
-		if err := recordRejectedPendingOverrides(claim.Path, rejected); err != nil {
+		if archiveErr != nil {
+			// The drain probed the archive once and it cannot be used, so
+			// this batch is committed and kept without a second attempt and
+			// without a second line: every kept file shares the one notice.
+			archiveFailed = true
+		} else if err := recordRejectedPendingOverrides(claim.Path, rejected); err != nil {
 			// The archive is the operator's record of a refusal, never a reason
 			// to hold back a value a command queued. A permanently unwritable
 			// or malformed archive (a directory at its path, an unparseable
@@ -839,6 +859,24 @@ type rejectedPendingOverride struct {
 	At      string `json:"at"`
 	ClaimID string `json:"claim_id,omitempty"`
 	Index   int    `json:"index,omitempty"`
+}
+
+// checkRejectedOverridesArchive reports whether the refusal archive can be read
+// as a list of rejected overrides. recordRejectedPendingOverrides makes the same
+// check before appending; the drain probes it once so a permanently broken
+// archive costs one attempt and one line per drain, not one per kept file.
+func checkRejectedOverridesArchive(dir string) error {
+	data, err := os.ReadFile(filepath.Join(dir, pendingOverridesRejectedFile))
+	switch {
+	case err == nil && len(data) > 0:
+		var existing []rejectedPendingOverride
+		if uerr := json.Unmarshal(data, &existing); uerr != nil {
+			return fmt.Errorf("%s is not readable as a list of rejected overrides: %w", pendingOverridesRejectedFile, uerr)
+		}
+	case err != nil && !os.IsNotExist(err):
+		return fmt.Errorf("read %s: %w", pendingOverridesRejectedFile, err)
+	}
+	return nil
 }
 
 // recordRejectedPendingOverrides appends the ops this merge refused to
