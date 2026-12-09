@@ -262,6 +262,68 @@ func TestProxySlotUdpProbeGapsMatchTheLoggedRetry(t *testing.T) {
 	}
 }
 
+// A failure that lands while the slot is optimistic is answered by the check
+// that passes right after it: the slot carries udp, says so, and the stale
+// failure must not be reported as a fresh opening or spend a ladder step.
+func TestProxySlotUdpPassAfterAnOptimisticFailureIsNotReportedTcpOnly(t *testing.T) {
+	clock := newUdpTestClock(t)
+	release := make(chan struct{})
+	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return proxyUDPResult{Status: proxyUDPUnknown, Err: ctx.Err()}
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	server := startFakeSocks5(t, "", "", false)
+	echo, _ := startEchoUdp(t)
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
+	sink, reports := recordingReport()
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, checkStore, clockSlotUdpSettings(clock, testProxySlotUdpSettings()), sink)
+	udpSettings := proxiedUdpSettingsWithSlotUdp(t, proxySettings, slotUdp)
+
+	// optimistic: the flow is carried and its association is up
+	conn, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())
+	if err != nil {
+		t.Fatalf("an optimistic flow was refused: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	// the association fails while the first check is still in flight
+	slotUdp.endpointFailed(errors.New("the proxy dropped the association"))
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s after an association failure, want tcp-only", mode)
+	}
+
+	// the check passes: the slot carries udp again, and that is the whole of it
+	close(release)
+	reported := nextSlotUdpReport(t, reports)
+	if reported.mode != proxySlotUdpEnabled {
+		t.Fatalf("reported %s (%v), want udp", reported.mode, reported.cause)
+	}
+	select {
+	case stale := <-reports:
+		t.Fatalf("a failure from the optimistic window was reported after the pass: %s (%v)", stale.mode, stale.cause)
+	case <-time.After(250 * time.Millisecond):
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpEnabled {
+		t.Fatalf("mode = %s, want udp", mode)
+	}
+
+	// and no ladder step was spent on it: the next real failure takes the first
+	slotUdp.endpointFailed(errors.New("the proxy dropped the association again"))
+	reported = nextSlotUdpReport(t, reports)
+	if reported.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("reported %s, want tcp-only", reported.mode)
+	}
+	if reported.retry != 10*time.Millisecond {
+		t.Fatalf("the next failure waits %s, want the first ladder step 10ms", reported.retry)
+	}
+}
+
 // An endpoint closed while its association is still being set up must not keep
 // that association: nothing would ever close it again, so it would hold the
 // proxy's control connection, its socket and its watcher until the proxy

@@ -438,6 +438,33 @@ func (self *proxySlotUdp) setTcpOnly(cause error) []*slotUdpEndpoint {
 	return endpoints
 }
 
+// setEnabled publishes a passing check, reporting whether the mode changed. A
+// failure recorded while the slot was optimistic is answered by this pass, so it
+// is dropped: reporting it afterwards would tell the operator tcp only while the
+// slot carries udp, and would spend a ladder step on a failure that is already
+// history. The drain runs under the lock, so a failure that lands after this
+// pass is still delivered.
+func (self *proxySlotUdp) setEnabled(verdict proxyUDPStatus) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for {
+		select {
+		case <-self.failures:
+			continue
+		default:
+		}
+		break
+	}
+	self.verdict = verdict
+	// every flow carried so far is proven by the check
+	clear(self.unproven)
+	if self.mode == proxySlotUdpEnabled {
+		return false
+	}
+	self.mode = proxySlotUdpEnabled
+	return true
+}
+
 // setMode sets the mode a check came to, reporting whether it changed.
 func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus, cause error) bool {
 	self.stateLock.Lock()
@@ -481,7 +508,7 @@ func (self *proxySlotUdp) run() {
 	// second step here would log 10 s and wait 20 s.
 	applyVerdict := func(result proxyUDPResult, retry time.Duration) {
 		if proxyUDPAllowsUdp(result.Status) {
-			changed := self.setMode(proxySlotUdpEnabled, result.Status, nil)
+			changed := self.setEnabled(result.Status)
 			backoff.reset()
 			if changed {
 				self.notify(proxySlotUdpEnabled, nil, 0)
