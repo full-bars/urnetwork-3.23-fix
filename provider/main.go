@@ -4352,7 +4352,7 @@ func provide(opts docopt.Opts) {
 					// swapping the pointer out from under them is an
 					// unsynchronized race distinct from anything s.mu
 					// protects.
-					globalControlState.replaceAllWithMeta(reloaded.values, reloaded.meta)
+					globalControlState.replaceAllWithMeta(reloaded.values, reloaded.meta, reloaded.appliedClaims)
 				}
 				mergePendingOverrides(globalControlState)
 				applyPersistedRuntimeTuning(globalControlState)

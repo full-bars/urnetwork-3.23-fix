@@ -435,13 +435,17 @@ func (s *controlState) replaceAll(values map[string]string) {
 	s.passthroughMeta = map[string]configMeta{}
 }
 
-// replaceAllWithMeta swaps both values and meta under the write lock.
-// Used by the HotSwap path when a full v2 reload is available.
-func (s *controlState) replaceAllWithMeta(values map[string]string, meta map[string]configMeta) {
+// replaceAllWithMeta swaps values, meta and the queue claim receipts under the
+// write lock. Used by the HotSwap path when a full v2 reload is available. The
+// receipts have to travel with the values: a successor that adopted the values
+// without them would see a receipted claimed file it cannot prove landed, and
+// either replay it over a newer acknowledged value or leave it in place forever.
+func (s *controlState) replaceAllWithMeta(values map[string]string, meta map[string]configMeta, claims *controlAppliedClaims) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.values = values
 	s.meta = meta
+	s.appliedClaims = claims
 	// Preserve passthrough maps — loadControlState already loaded them
 	// from disk; resetting here would drop forward-compatible keys.
 }
