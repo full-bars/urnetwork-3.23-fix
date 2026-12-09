@@ -10,6 +10,23 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 ---
 
 
+## Word sum for NAT transport checksums
+
+**Purpose**: Keep the provider's per-packet checksum cost down on every return it sends.
+
+**Files added**: `ip_transport_checksum_test.go`.
+
+**Files changed**: `ip.go`.
+
+**Behavior**:
+- `transportChecksum` sums the segment four bytes at a time into a 64-bit accumulator and folds the carry once at the end, instead of one add per two bytes. The checksum is the same one the byte walk gives, and the test checks it against an independent byte-wise oracle for IPv4 and IPv6, TCP, UDP and ICMPv6, odd tails and MTU-size packets.
+- No dependency is added. This fork carries no gvisor checkout, so the word sum is kept in `ip.go` rather than importing `gvisor.dev/gvisor/pkg/tcpip/checksum`.
+
+**How to Identify in New Upstream**: Search for `checksumWords` and `transportChecksum`.
+
+---
+
+
 ## Post-quantum client identity key in the protocol
 
 **Purpose**: Carry an ML-DSA-87 identity key beside the Ed25519 key in the client key message, so peers can check both keys against one binding statement.
