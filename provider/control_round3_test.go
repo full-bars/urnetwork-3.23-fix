@@ -7,8 +7,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/connect"
 )
 
 func stubRound3LiveSideEffect(t *testing.T) {
@@ -219,5 +222,27 @@ func TestRejectedRound3ArchiveKeepsAnOrdinaryValueWhole(t *testing.T) {
 	}
 	if !strings.Contains(string(data), fmt.Sprintf("%q", value)) {
 		t.Fatal("a value inside the set limit was cut")
+	}
+}
+
+// The short aliases name the same tiers everywhere, the buffer sizing included.
+// A queued "set profile v4" is stored as written, so the startup env can hold it.
+func TestTurboProfileAliasSizesTheProvider(t *testing.T) {
+	previousGC := debug.SetGCPercent(100)
+	t.Cleanup(func() { debug.SetGCPercent(previousGC) })
+	t.Setenv("GOGC", "100")
+	size := func(profile string) (uint32, int) {
+		t.Setenv("URNETWORK_PROFILE", profile)
+		client := connect.DefaultClientSettings()
+		nat := connect.DefaultLocalUserNatSettings()
+		applyTurboSettings(client, nat)
+		return uint32(nat.TcpBufferSettings.MaxWindowSize), nat.SequenceBufferSize
+	}
+	for alias, canonical := range map[string]string{"v4": "turbo-v4", "v8": "turbo-v8", " TURBO-V4 ": "turbo-v4"} {
+		wantWindow, wantDepth := size(canonical)
+		window, depth := size(alias)
+		if window != wantWindow || depth != wantDepth {
+			t.Errorf("profile %q sized window=%d depth=%d, want %q's %d and %d", alias, window, depth, canonical, wantWindow, wantDepth)
+		}
 	}
 }

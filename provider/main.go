@@ -380,8 +380,22 @@ var effectiveRAMLimit = func() (int64, bool) {
 	return connect.EffectiveRAMLimitKnown()
 }
 
+// effectiveProfile is URNETWORK_PROFILE under its canonical name. The control
+// socket stores v4 and v8 as turbo-v4 and turbo-v8, but an env var or a queued
+// value can still carry the short alias.
+func effectiveProfile() string {
+	profile := strings.ToLower(strings.TrimSpace(os.Getenv("URNETWORK_PROFILE")))
+	switch profile {
+	case "v4":
+		return "turbo-v4"
+	case "v8":
+		return "turbo-v8"
+	}
+	return profile
+}
+
 func applyTurboSettings(clientSettings *connect.ClientSettings, localUserNatSettings *connect.LocalUserNatSettings) {
-	profile := os.Getenv("URNETWORK_PROFILE")
+	profile := effectiveProfile()
 	var windowSize uint32
 	var queueBytes connect.ByteCount
 	switch profile {
@@ -3369,7 +3383,7 @@ func provide(opts docopt.Opts) {
 	// socket for new commands. This must run in the normal startup path —
 	// not just the HotSwap candidate path (see merge in hotswap branch).
 	queueMergedAt := time.Now()
-	mergePendingOverrides(globalControlState)
+	mergePendingOverridesAtStartup(globalControlState)
 	applyPersistedRuntimeTuning(globalControlState)
 	initPersistentErrors()
 	// Restore the cumulative /metrics counters (traffic, transports,
@@ -3601,9 +3615,7 @@ func provide(opts docopt.Opts) {
 		applyLowmodeSettings(clientSettings, localUserNatSettings)
 		applyTurboSettings(clientSettings, localUserNatSettings)
 
-		profile := os.Getenv("URNETWORK_PROFILE")
-
-		applyTurboMemoryLimit(profile, maxMemory)
+		applyTurboMemoryLimit(effectiveProfile(), maxMemory)
 		applyEcoSettings(maxMemory)
 		ensureMemoryLimit(maxMemory)
 		// First proxy goroutine: the tier/profile limits are in place now, so
@@ -4354,7 +4366,7 @@ func provide(opts docopt.Opts) {
 					// protects.
 					globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
 				}
-				mergePendingOverrides(globalControlState)
+				mergePendingOverridesAtStartup(globalControlState)
 				applyPersistedRuntimeTuning(globalControlState)
 
 				// The parent flushed its final audit entries before the
@@ -4516,7 +4528,7 @@ func provide(opts docopt.Opts) {
 		<-ctx.Done()
 	}()
 
-	if profile := os.Getenv("URNETWORK_PROFILE"); profile == "turbo-v4" || profile == "turbo-v8" {
+	if profile := effectiveProfile(); profile == "turbo-v4" || profile == "turbo-v8" {
 		var windowMiB, queueMiB uint32
 		switch profile {
 		case "turbo-v4":

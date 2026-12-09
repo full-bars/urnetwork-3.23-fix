@@ -54,3 +54,35 @@ func TestListenTimeOomCapOffThenOnForgetsTheStandingCap(t *testing.T) {
 		t.Fatalf("a queued off then on must forget the standing cap 800 the way two socket commands do; cap is %d", st.Cap)
 	}
 }
+
+// The startup merge runs no live effects: the replays that follow it read the
+// final stored values. The reset an off performs is not in any stored value, so
+// the startup path has to run it itself.
+func TestStartupMergeOomCapOffThenOnForgetsTheStandingCap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		queue string
+		want  int
+	}{
+		"off then on":    {`[{"op":"set","key":"oom_cap","value":"off"},{"op":"set","key":"oom_cap","value":"on"}]`, 0},
+		"off then clear": {`[{"op":"set","key":"oom_cap","value":"off"},{"op":"clear","key":"oom_cap"}]`, 0},
+		"on only":        {`[{"op":"set","key":"oom_cap","value":"on"}]`, 800},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dir := queueTestHome(t)
+			t.Setenv("URNETWORK_OOM_CAP", "")
+			statePath := filepath.Join(dir, "oom_cap.json")
+			if err := oomWriteJSON(statePath, oomCapState{Cap: 800, Reductions: []int64{1000}}); err != nil {
+				t.Fatal(err)
+			}
+			writeQueueFile(t, dir, tc.queue)
+			mergePendingOverridesAtStartup(newControlState())
+			var st oomCapState
+			if !oomReadJSON(statePath, &st) {
+				t.Fatal("oom_cap.json must stay readable")
+			}
+			if st.Cap != tc.want {
+				t.Fatalf("standing cap = %d, want %d", st.Cap, tc.want)
+			}
+		})
+	}
+}

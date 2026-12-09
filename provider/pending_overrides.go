@@ -1040,3 +1040,22 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 	}
 	return nil
 }
+
+// mergePendingOverridesAtStartup is the merge of a normal start and of a
+// HotSwap takeover. It runs no live effects in general: the replay that follows
+// it (applyPersistedRuntimeTuning) and the later readers of the state all see
+// the final stored values.
+//
+// The one effect a final value cannot reproduce is the reset an oom_cap off
+// performs: it forgets the standing automatic cap, so a queued off followed by
+// on or a clear has to run it here, in queue order, before the start decision
+// reads the cap.
+func mergePendingOverridesAtStartup(state *controlState) {
+	for _, op := range mergePendingOverrides(state) {
+		if op.Op == "set" && op.Key == "oom_cap" && oomCapModeWithValue(op.Value) == oomCapOff {
+			for _, line := range oomCapResetOnOff() {
+				importantLogf("%s\n", line)
+			}
+		}
+	}
+}
