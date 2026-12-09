@@ -267,21 +267,25 @@ func claim(opts docopt.Opts) {
 
 	epoch := uint64(0)
 	epochNote := ""
+	var epochStatus *snEpochStatus
 	if epochStr, epochErr := opts.String("--epoch"); epochErr == nil && epochStr != "" {
 		epoch, err = strconv.ParseUint(epochStr, 10, 64)
 		if err != nil {
 			panic(fmt.Errorf("bad --epoch %q: %s", epochStr, err))
 		}
 	} else {
-		epochResult, err := api.SnEpochSync()
+		epochStatus, err = readSnEpochStatus(ctx, clientStrategy, apiUrl, credential.ByJwt)
 		if err != nil {
 			panic(err)
 		}
-		if epochResult.Epoch == 0 {
+		if epochStatus == nil || epochStatus.Epoch <= 0 {
+			for _, line := range noFinishedEpochLines() {
+				fmt.Println(line)
+			}
 			panic(fmt.Errorf("current epoch is 0; no finalized epoch to claim yet"))
 		}
-		epoch = epochResult.Epoch - 1
-		epochNote = fmt.Sprintf(" (last finalized; current epoch is %d. Use --epoch to override)", epochResult.Epoch)
+		epoch = uint64(epochStatus.Epoch) - 1
+		epochNote = fmt.Sprintf(" (newest claimable epoch; current epoch is %d. Use --epoch to override)", epochStatus.Epoch)
 	}
 
 	poolClaim, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{
@@ -293,6 +297,8 @@ func claim(opts docopt.Opts) {
 	}
 
 	if poolClaim.Error != nil {
+		// say when the claim can open, when the epoch is not final yet
+		printClaimWait(ctx, int64(epoch), epochStatus, rpcUrls)
 		// a platform refusal is an answer, not a crash: no goroutine trace
 		fmt.Printf("claim: the platform refused: %s\n", poolClaim.Error.Message)
 		os.Exit(1)
@@ -814,6 +820,7 @@ func snStatusCmd(opts docopt.Opts) {
 		CurrentEpoch      uint64  `json:"current_epoch,omitempty"`
 		StartBlock        uint64  `json:"start_block,omitempty"`
 		FinalizeBlock     uint64  `json:"finalize_block,omitempty"`
+		ClaimableFrom     string  `json:"claimable_from,omitempty"`
 		ContractAddress   string  `json:"contract_address,omitempty"`
 		ChainID           uint64  `json:"chain_id,omitempty"`
 		PayoutShareBps    int     `json:"payout_share_bps,omitempty"`
@@ -853,18 +860,31 @@ func snStatusCmd(opts docopt.Opts) {
 		}
 	}
 
-	epochRes, err := api.SnEpochSync()
+	epochRes, err := readSnEpochStatus(ctx, clientStrategy, apiUrl, byJwt)
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("subnet epoch: %v", err))
 	} else if epochRes != nil {
-		out.CurrentEpoch = epochRes.Epoch
-		out.StartBlock = epochRes.StartBlock
-		out.FinalizeBlock = epochRes.FinalizeBlock
+		out.CurrentEpoch = uint64(epochRes.Epoch)
+		out.StartBlock = uint64(epochRes.StartBlock)
+		out.FinalizeBlock = uint64(epochRes.FinalizeBlock)
 		out.ContractAddress = epochRes.ContractAddress
-		out.ChainID = epochRes.ChainId
+		out.ChainID = uint64(epochRes.ChainID)
+
+		// Date this epoch's payout, from the settlement endpoint the epoch
+		// route publishes. A read that fails leaves the date out; the block
+		// numbers above are still exact.
+		if 0 < out.FinalizeBlock && epochRes.RpcUrl != "" {
+			now := time.Now()
+			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			currentBlock := claimBlockNumber(readCtx, nil, epochRes.RpcUrl, out.ChainID)
+			cancel()
+			if open, ok := claimOpenTime(out.FinalizeBlock, currentBlock, now); ok && open.After(now) {
+				out.ClaimableFrom = open.UTC().Format(time.RFC3339)
+			}
+		}
 
 		if epochRes.Epoch > 0 {
-			targetEpoch := epochRes.Epoch - 1
+			targetEpoch := uint64(epochRes.Epoch - 1)
 			if claimRes, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{Epoch: targetEpoch}); err == nil && claimRes != nil {
 				out.ClaimEpoch = claimRes.Epoch
 				out.PayoutShareBps = claimRes.ShareBps
@@ -937,6 +957,12 @@ func snStatusCmd(opts docopt.Opts) {
 	if out.CurrentEpoch > 0 {
 		fmt.Printf("  \x1b[1mSubnet Epoch:\x1b[0m     #%d (Start: #%d, Finalize: #%d)\n",
 			out.CurrentEpoch, out.StartBlock, out.FinalizeBlock)
+		if out.ClaimableFrom != "" {
+			claimableFrom, err := time.Parse(time.RFC3339, out.ClaimableFrom)
+			if err == nil {
+				fmt.Printf("  \x1b[1mClaimable From:\x1b[0m  about %s UTC\n", claimableFrom.UTC().Format("2006-01-02 15:04"))
+			}
+		}
 	}
 	if out.ContractAddress != "" {
 		fmt.Printf("  \x1b[1mContract:\x1b[0m         %s (Chain ID: %d)\n", out.ContractAddress, out.ChainID)
