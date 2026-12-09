@@ -277,7 +277,7 @@ func newStatusCmd() *cobra.Command {
 			return cmdStatus(rest)
 		})
 	}),
-		"Show a provider: the service status, an update and health line, the live\nmetrics and the extender block. With several providers and no target, it prints\none row per provider. Use --summary for a one-screen overview.",
+		"Show a provider: the service status, an update and health line, the live\nmetrics and the extender block. A queued command the provider refused at start\nshows as a warning row and is kept in pending_overrides.rejected.json. With\nseveral providers and no target, it prints one row per provider. Use --summary\nfor a one-screen overview.",
 		"  urnet-tools status\n  urnet-tools status --live\n  urnet-tools status --brief && echo healthy\n  urnet-tools status --network mynetwork --json-summary",
 		helpFlag{name: "brief", usage: "one line: ok, warn, bad or unreachable (exit 0 to 3)"},
 		helpFlag{name: "live", short: "l", usage: "refresh until Ctrl-C"},
@@ -579,7 +579,7 @@ func newGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "get [key]",
 		Short:              "show the current value of a runtime override",
-		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. This command is read-only and accepts\nat most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
+		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. With the provider stopped it reads the\nqueued commands and the saved settings, and labels the answer (queued) or\n(stored). This command is read-only and accepts at most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
 		Example:            "  urnet-tools get gomemlimit\n  urnet-tools get --unit urnetwork-native.service\n  urnet-tools show gomemlimit",
 		Aliases:            []string{"show"},
 		DisableFlagParsing: true,
