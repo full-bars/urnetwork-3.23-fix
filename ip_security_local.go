@@ -92,9 +92,11 @@ import (
 	"github.com/wlynxg/anet"
 )
 
-// The width of an IPv6 subnet (RFC 4291). An interface address is local with
-// its own /64 only: never wider, whatever prefix the interface reports, and
-// never narrower, so a /128 from DHCPv6 still covers the subnet.
+// The width of an IPv6 subnet (RFC 4291), and the narrowest prefix the guard
+// uses around an address. ProviderLocalSecurityPolicySettings.Ipv6PrefixBits
+// sets the width, 56 by default, and a value outside 1 to 64 means 64. So a
+// /128 from DHCPv6 still covers the whole /64 subnet and never only the
+// address itself.
 const ipv6SubnetBits = 64
 
 // The service anycast addresses: every anycast address the IANA
