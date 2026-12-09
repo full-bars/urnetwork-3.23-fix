@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mainnet fleet commands run on chain runtime 499.** Subtensor enacted runtime 499 on Finney on 2026-12-08. The fleet path takes the chain's runtime and transaction version from the authority document, so the upgrade needs no build change: fetch `runtime-499.json` from the sn repository's `mainnet/fleet-runtime-authority/`, check its SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`, and pass it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Until then a command refuses and names both the document's runtime and the chain's runtime.
+
 ### Changed
 
 - **The overview graphs in `urnet-tools top` are mirrored.** An idle graph is a thin line on the middle row and a busy one grows up and down from it, like btop. The axis shows the top value on the first and last row and zero on the middle row. It applies to the braille style at three rows or more.
