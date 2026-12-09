@@ -7,8 +7,23 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Latest published release**: v3.23.0-fix.36.1 (see [releases/v3.23.0-fix.36.1.md](releases/v3.23.0-fix.36.1.md))
 
 
+
 ---
 
+## Chain runtime 499
+
+**Purpose**: Keep mainnet fleet commands working after Subtensor enacted runtime 499 on Finney on 2026-12-08.
+
+**Files changed**: `provider/fleet_runtime_499_test.go` (new). No production code change: the fleet mainnet path selects the chain's runtime and transaction version from the reviewed authority document, never from a compiled spec-version table.
+
+**Behavior**:
+- The operator fetches `mainnet/fleet-runtime-authority/runtime-499.json` from the sn repository (SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`) and passes it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`.
+- A 499 document admits a chain at `node-subtensor/499/2/1`; the 498 document refuses it and names both runtimes. The test `provider/fleet_runtime_499_test.go` pins both outcomes against the local synthetic chain fixture.
+- Signing takes the transaction version from the bound artifact, so fleet writes sign at transaction version 2 as the runtime requires.
+
+**How to Identify in New Upstream**: Search for `fleetMainnetRuntimeAuthority` and `authenticateFor`.
+
+---
 
 ## Provider share limiter
 

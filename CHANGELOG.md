@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mainnet fleet commands run on chain runtime 499.** Subtensor enacted runtime 499 on Finney on 2026-12-08. The fleet path takes the chain's runtime and transaction version from the authority document, so the upgrade needs no build change: fetch `runtime-499.json` from the sn repository's `mainnet/fleet-runtime-authority/`, check its SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`, and pass it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Until then a command refuses and names both the document's runtime and the chain's runtime.
+
 ### Changed
 
 - **The provider command line has a friendly front.** A bare `provider` prints a one-screen overview instead of a panic with the whole reference. An unknown command names the nearest one, `provider help <command>` prints that command's summary, usage forms, options and examples, and a usage error prints one short message: a command typed without its required flags names them, from its usage line. `provider --help` and `provider help` still print the complete reference, and every existing invocation parses as before.
