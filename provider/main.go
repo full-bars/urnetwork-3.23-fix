@@ -3391,15 +3391,16 @@ func provide(opts docopt.Opts) {
 	var cleanupControlSocket func()
 	if !isHotSwapCandidate {
 		var err error
-		cleanupControlSocket, err = startControlSocket(ctx, globalControlState)
+		// A command can arrive after the merge above consumed the queue but
+		// before this listener bound: urnet-tools then finds no socket and
+		// queues the op. The helper reads the queue again now that the socket
+		// answers, with socket mutations held back until that read and its
+		// live effects are done, so an older queued op cannot overwrite a
+		// change acknowledged in between.
+		cleanupControlSocket, err = startControlSocketAndMergeQueue(ctx, globalControlState, queueMergedAt)
 		if err != nil {
 			tlog("[control] failed to start control socket, urnet-tools will fall back to file-based overrides: %s\n", err)
 		} else {
-			// A command can arrive after the merge above consumed the queue
-			// but before this listener bound: urnet-tools then finds no
-			// socket and queues the op. Read the queue again now that the
-			// socket answers.
-			applyQueueOnceControlSocketListens(globalControlState, queueMergedAt)
 			// The hotswap commit point quiesces this socket so no command
 			// accepted after the audit flush can be lost in the parent's
 			// memory mid-handoff. The wrapper nils the closure on the way
@@ -4375,18 +4376,17 @@ func provide(opts docopt.Opts) {
 				// the store's writer.
 				startMetricsCountersAfterTakeover(ctx)
 
-				// Bind control socket now that the parent yielded its listener
-				if cleanup, err := startControlSocket(ctx, globalControlState); err != nil {
+				// Bind control socket now that the parent yielded its listener.
+				// The helper merges the queue again after the bind with socket
+				// mutations held back, so a command queued while the parent
+				// still held the socket cannot be overwritten by an older op.
+				if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
 					tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
 					// Do not carry the parent's socket closer into the hotswap
 					// commit point: this process never bound that socket.
 					setQuiesceHook(nil)
 				} else {
 					cleanupControlSocket = cleanup
-					// The merge above ran while the parent still held the socket,
-					// so a command queued since then is not applied. Read the
-					// queue again now that this process answers it.
-					applyQueueOnceControlSocketListens(globalControlState, time.Time{})
 					// Same nil-out wrapper as the parent path: quiesce once,
 					// then this process's socket is no longer ours to remove.
 					setQuiesceHook(func() {

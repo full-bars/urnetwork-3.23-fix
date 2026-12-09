@@ -813,6 +813,11 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// keeping memory and disk from disagreeing about what's "set". Hold
 		// txMu across the whole get-old -> set -> persist -> rollback unit so
 		// concurrent connections can't interleave (see controlState.txMu).
+		// beginMutation also keeps this out of a listen-time merge, which
+		// would otherwise overwrite this acknowledged write with an older
+		// queued op.
+		state.beginMutation()
+		defer state.endMutation()
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -892,6 +897,8 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		state.beginMutation()
+		defer state.endMutation()
 		state.txMu.Lock()
 		restartCarrier := false
 		persistFailed := false
@@ -986,7 +993,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// Same persist-then-commit transaction as "set": apply, persist,
 			// roll back memory on failure so disk and memory never disagree
 			// about whether audit is on. The in-memory override alone made
-			// `proxy audit on` revert to observe mode on every restart.
+			// `proxy audit on` revert to observe mode on every restart, and
+			// the mutation mark holds it against a listen-time merge.
+			state.beginMutation()
+			defer state.endMutation()
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")

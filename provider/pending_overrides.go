@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -233,6 +234,33 @@ func applyQueueOnceControlSocketListens(state *controlState, mergedAt time.Time)
 	if !mergedAt.IsZero() {
 		tlog("[control] control socket listening %s after the queue merge\n", time.Since(mergedAt).Round(time.Millisecond))
 	}
+}
+
+// controlSocketBoundHook is nil in production. Tests set it to act in the gap
+// between the control socket accepting and the listen-time queue merge, which
+// is where a socket mutation used to overtake the queued backlog.
+var controlSocketBoundHook func(path string)
+
+// startControlSocketAndMergeQueue binds the control socket and then merges the
+// override queue again. Both the startup path and the hotswap takeover use it
+// so the ordering is one code path: socket mutations are held back from before
+// the bind until that merge and its live effects have finished, because a set
+// or clear acknowledged in between would be overwritten by the older queued op.
+func startControlSocketAndMergeQueue(ctx context.Context, state *controlState, mergedAt time.Time) (func(), error) {
+	releaseMutations := state.holdMutations()
+	cleanup, err := startControlSocket(ctx, state)
+	if err != nil {
+		releaseMutations()
+		return nil, err
+	}
+	if controlSocketBoundHook != nil {
+		if path, perr := controlSocketPath(); perr == nil {
+			controlSocketBoundHook(path)
+		}
+	}
+	applyQueueOnceControlSocketListens(state, mergedAt)
+	releaseMutations()
+	return cleanup, nil
 }
 
 // applyMergedOverrideEffects gives each op the merge just applied the same

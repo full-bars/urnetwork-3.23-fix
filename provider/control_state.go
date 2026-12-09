@@ -61,6 +61,15 @@ type controlState struct {
 	// clears B). txMu makes the get-old → set/clear → persist → rollback unit
 	// atomic for this state.
 	txMu sync.Mutex
+	// serveGate holds socket mutations back until the listen-time queue merge
+	// and the live effects it starts have finished. A set or clear served
+	// between the listener binding and that merge used to be acknowledged and
+	// persisted and then overwritten by the older queued op, and the queued
+	// op's live effects could run after the newer change. Socket mutations
+	// take it for reading; the merge holds it for writing. txMu alone cannot
+	// order these, because the socket transaction can finish before the merge
+	// reads the queue.
+	serveGate sync.RWMutex
 	// shutdownFn, when non-nil, triggers the same graceful shutdown path
 	// as SIGTERM: cancel the main context so all goroutines drain, then
 	// the deferred flushRetentionEvents / cleanupControlSocket run. Set by
@@ -80,6 +89,21 @@ func (s *controlState) setLifetimeContext(ctx context.Context) {
 	defer s.mu.Unlock()
 	s.lifetimeCtx = ctx
 }
+
+// holdMutations blocks socket mutations until the returned function is
+// called. The listen-time merge holds it across the bind, the merge and the
+// live effects, so no set or clear can land in the middle of the backlog.
+func (s *controlState) holdMutations() func() {
+	s.serveGate.Lock()
+	return s.serveGate.Unlock
+}
+
+// beginMutation marks one socket mutation (set, clear, audit switch) as in
+// progress, waiting out a listen-time merge and its live effects.
+func (s *controlState) beginMutation() { s.serveGate.RLock() }
+
+// endMutation releases the mutation mark.
+func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 
 // lifetimeContext returns the run context for control commands. Callers that
 // have no socket (tests, direct entry points) get nil and fall back to their
