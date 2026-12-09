@@ -176,11 +176,43 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 
 	// Keep every refused op. The operator saw a success from `urnet-tools set`
 	// and would otherwise have no trace of a value the provider threw away.
-	recordRejectedPendingOverrides(path, rejected)
+	if err := recordRejectedPendingOverrides(path, rejected); err != nil {
+		// The queue is the only remaining copy of those refusals, so it must
+		// not be deleted. Rewrite it to hold just the refused ops: the ones
+		// this merge already committed must not be replayed by the retry.
+		if rerr := rewritePendingOverrides(path, rejected); rerr != nil {
+			tlog("[control] could not keep the refused overrides in pending_overrides.json either, leaving the queue untouched: %s\n", rerr)
+		}
+		return appliedOps
+	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		tlog("[control] applied pending overrides but failed to remove pending_overrides.json: %s\n", err)
 	}
 	return appliedOps
+}
+
+// rewritePendingOverrides replaces the queue with the ops the merge refused, so
+// a start that could not record them in pending_overrides.rejected.json still
+// retries exactly those. The caller holds the queue lock; the write is
+// temp-file-and-rename.
+func rewritePendingOverrides(queuePath string, rejected []rejectedPendingOverride) error {
+	ops := make([]pendingOp, 0, len(rejected))
+	for _, r := range rejected {
+		ops = append(ops, pendingOp{Op: r.Op, Key: r.Key, Value: r.Value})
+	}
+	encoded, err := json.MarshalIndent(ops, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := queuePath + ".retry.tmp"
+	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, queuePath); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // applyQueueOnceControlSocketListens reads the queue again after the control
@@ -295,19 +327,29 @@ type rejectedPendingOverride struct {
 // maxRejectedPendingOverrides entries. The caller already holds the queue lock,
 // so no second lock is needed; the write is temp-file-and-rename so a reader
 // never sees a half-written file.
-func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPendingOverride) {
+//
+// A failure is returned, not only logged: the caller still holds the queue and
+// has to keep the refused ops there, or the refusal exists nowhere. An archive
+// that cannot be read counts as a failure too — overwriting it would lose the
+// earlier rejections, so only a missing file is empty history.
+func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPendingOverride) error {
 	if len(rejected) == 0 {
-		return
+		return nil
 	}
 	path := filepath.Join(filepath.Dir(queuePath), pendingOverridesRejectedFile)
 	var existing []rejectedPendingOverride
-	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-		if err := json.Unmarshal(data, &existing); err != nil {
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil && len(data) > 0:
+		if uerr := json.Unmarshal(data, &existing); uerr != nil {
 			// Never overwrite a file we cannot read: it may hold entries an
 			// operator still needs. Say so and leave it alone.
-			tlog("[control] not appending to %s: it is not readable as a list of rejected overrides: %s\n", pendingOverridesRejectedFile, err)
-			return
+			tlog("[control] not appending to %s: it is not readable as a list of rejected overrides: %s\n", pendingOverridesRejectedFile, uerr)
+			return fmt.Errorf("%s is not readable as a list of rejected overrides: %w", pendingOverridesRejectedFile, uerr)
 		}
+	case err != nil && !os.IsNotExist(err):
+		tlog("[control] not appending to %s: the archive cannot be read: %s\n", pendingOverridesRejectedFile, err)
+		return fmt.Errorf("read %s: %w", pendingOverridesRejectedFile, err)
 	}
 	for _, r := range rejected {
 		if len(r.Reason) > maxRejectedPendingReasonBytes {
@@ -321,15 +363,17 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 	encoded, err := json.MarshalIndent(existing, "", "  ")
 	if err != nil {
 		tlog("[control] failed to encode %s: %s\n", pendingOverridesRejectedFile, err)
-		return
+		return fmt.Errorf("encode %s: %w", pendingOverridesRejectedFile, err)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
 		tlog("[control] failed to write %s: %s\n", pendingOverridesRejectedFile, err)
-		return
+		return fmt.Errorf("write %s: %w", pendingOverridesRejectedFile, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		tlog("[control] failed to replace %s: %s\n", pendingOverridesRejectedFile, err)
+		return fmt.Errorf("replace %s: %w", pendingOverridesRejectedFile, err)
 	}
+	return nil
 }
