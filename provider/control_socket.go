@@ -1648,6 +1648,15 @@ func startEnvMetrics(hotSwapCandidate bool) {
 	if hotSwapCandidate {
 		return
 	}
+	if metricsServer != nil {
+		// A queued clear applied by the listen-time merge starts the listener
+		// before this runs. With "auto" a second bind would take the next free
+		// port, and serveMetrics would overwrite the ownership pointers, leaving
+		// the first listener serving with nothing left to stop it; with an
+		// explicit address the bind would just fail. The running listener
+		// already uses the address this env asks for, so keep it.
+		return
+	}
 	tlog("[metrics] enabling Prometheus /metrics on %s\n", addr)
 	ln, err := listenMetrics(0)
 	if err != nil {
