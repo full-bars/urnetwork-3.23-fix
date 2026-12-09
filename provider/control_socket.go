@@ -524,11 +524,6 @@ var liveDefaults = map[string]string{
 	// runtime treats as unlimited.
 	"gomemlimit": "0",
 	"gogc":       "100",
-	// Without an entry here, clearing metrics called applyLiveDefault, which
-	// returned nil without touching the listener: the endpoint kept serving
-	// while the CLI reported success and no restart needed. That is the
-	// control an operator reaches for when scraping goes wrong.
-	"metrics": "off",
 	// The extender role is on unless an operator turned it off.
 	"extender": "on",
 	// Clearing an explicit address goes back to auto, rebinding a running
@@ -595,6 +590,18 @@ func applyLiveDefault(key string, scoped ...*controlState) error {
 		// on default), which is what a restart would use. The key is already
 		// cleared in state here.
 		return applyLiveSideEffect(key, proxyIPv6ProbeReplayValue(state))
+	}
+	if key == "metrics" {
+		// A clear must land on what a start with no override would do, and
+		// that is ON: the endpoint is on unless URNETWORK_METRICS turns it off
+		// (see metricsEnabledByState). A flat "off" here stopped the listener
+		// for a node whose next start would bring it back, while the CLI
+		// reported the change as the default.
+		value := "on"
+		if metricsDisabledByEnv() {
+			value = "off"
+		}
+		return applyLiveSideEffect(key, value)
 	}
 	def, ok := liveDefaults[key]
 	if !ok {
