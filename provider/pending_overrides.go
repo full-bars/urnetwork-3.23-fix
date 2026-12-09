@@ -460,7 +460,9 @@ func (d *controlMutationDrain) supersede(s *controlState, key string) int {
 	return recorded
 }
 
-// finish releases the queue lock once the mutation's value is durable.
+// finish releases the queue lock once the mutation's value is durable. It is
+// idempotent, so a caller releases the lock as soon as its persist lands and
+// leaves the deferred call to cover the refusal and rollback paths.
 func (d *controlMutationDrain) finish() {
 	if d.release != nil {
 		d.release()

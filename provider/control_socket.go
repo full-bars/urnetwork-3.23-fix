@@ -895,6 +895,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
 		}
+		// The write is durable, so the queue lock has done its job. Release it
+		// before the live apply and the carrier restart: a role restart listens
+		// on tcp and udp and can take seconds, and a second mutation would wait
+		// on the queue lock for that whole time. The ordering the lock
+		// protects, that this value is newer than every queued one, is already
+		// on disk.
+		drain.finish()
 		// Only a key classified live may take effect in this process. A
 		// restart-required key must not be half-applied here: the response
 		// below tells the operator the change waits for a restart, so an
@@ -987,6 +994,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
 		}
+		// Same as "set": the write is durable, so release the queue lock before
+		// the live default apply or the carrier restart can hold it for
+		// seconds.
+		drain.finish()
 		// For live-applied keys, reapply the runtime default immediately
 		// instead of requiring a restart. For non-live keys, the cleared
 		// value takes effect on next restart.
@@ -1077,6 +1088,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
 			}
+			// The audit switch is durable, so the queue lock can go before the
+			// live apply starts or stops the auditor.
+			drain.finish()
 			if err := applyLiveSideEffect("proxy_audit", val); err != nil {
 				tlog("⚠️ [control] audit %s persisted but live apply failed: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "persisted, but failed to apply live: " + err.Error()}
