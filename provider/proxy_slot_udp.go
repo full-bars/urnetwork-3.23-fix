@@ -42,6 +42,11 @@ import (
 //     gain udp later and asking again costs one TCP connection. Both waits carry
 //     jitter. A restart, or a proxy settings change that relaunches the slot,
 //     starts the schedule again from the short end.
+//   - a passing check does not restart the failure ladder by itself. The ladder
+//     goes back to the short end only after the slot has carried udp for a
+//     stable stretch (ten minutes), so a proxy that reaps an association every
+//     minute and passes the re-check backs off instead of retrying at 10 s
+//     forever.
 //   - an association that fails to set up or drops opens the circuit too: it is
 //     the same evidence a failed check gives, and it arrives sooner.
 //
@@ -74,6 +79,10 @@ const (
 	// when its answer would otherwise be stale: a proxy that keeps its control
 	// connections up but stops relaying datagrams is demoted without a restart
 	proxySlotUdpRecheckTimeout = 30 * time.Minute
+	// how long a slot must carry udp before the failure ladder goes back to the
+	// short end. A proxy that reaps an association and passes the re-check
+	// would otherwise retry at the short step forever
+	proxySlotUdpStableTimeout = 10 * time.Minute
 )
 
 // errProxySlotUdpTcpOnly is the endpoint error of a slot whose circuit is open:
@@ -141,6 +150,9 @@ type proxySlotUdpSettings struct {
 	OptimisticSetupTimeout time.Duration
 	// How long a passing verdict holds before the slot checks the proxy again.
 	RecheckTimeout time.Duration
+	// How long the slot must carry udp before the failure ladder goes back to
+	// the short end.
+	StableTimeout time.Duration
 	// The run loop's timer. nil is time.After. A test replaces it so the waits
 	// run on an injected clock, with no sleeps.
 	After func(time.Duration) <-chan time.Time
@@ -186,6 +198,7 @@ func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
 		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
 		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
 		RecheckTimeout:                proxySlotUdpRecheckTimeout,
+		StableTimeout:                 proxySlotUdpStableTimeout,
 	}
 }
 
@@ -223,8 +236,8 @@ func (self *proxySlotUdpBackoff) next(notSupported bool) time.Duration {
 	return self.settings.jitter(timeout)
 }
 
-// reset starts both ladders again from the short end, for a slot that carries
-// udp again.
+// reset starts both ladders again from the short end, once a slot has carried
+// udp for a stable stretch.
 func (self *proxySlotUdpBackoff) reset() {
 	self.transient = self.settings.ReprobeTimeout
 	self.notSupported = self.settings.NotSupportedReprobeTimeout
@@ -506,7 +519,6 @@ func (self *proxySlotUdp) run() {
 	applyVerdict := func(result proxyUDPResult, retry time.Duration) {
 		if proxyUDPAllowsUdp(result.Status) {
 			changed := self.setEnabled(result.Status)
-			backoff.reset()
 			if changed {
 				self.notify(proxySlotUdpEnabled, nil, 0)
 			}
@@ -576,13 +588,20 @@ func (self *proxySlotUdp) carry(backoff *proxySlotUdpBackoff) bool {
 	// up but stops relaying datagrams, instead of carrying into nothing for the
 	// life of the slot
 	recheck := self.settings.after(self.settings.jitter(self.settings.RecheckTimeout))
+	carriedAt := self.settings.now()
 	select {
 	case <-self.ctx.Done():
 		return false
 	case <-recheck:
 		return true
 	case cause := <-self.failures:
-		// endpointFailed opened the circuit
+		// endpointFailed opened the circuit. The ladder goes back to the short
+		// end only after the slot carried udp for a stable stretch: otherwise a
+		// proxy that reaps an association every minute passes the re-check and
+		// retries at the short step forever
+		if self.settings.StableTimeout <= self.settings.now().Sub(carriedAt) {
+			backoff.reset()
+		}
 		timeout := backoff.next(false)
 		self.notify(proxySlotUdpTcpOnly, cause, timeout)
 		return self.sleep(timeout)

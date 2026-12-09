@@ -24,6 +24,7 @@ func testProxySlotUdpSettings() *proxySlotUdpSettings {
 		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
 		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
 		RecheckTimeout:                proxySlotUdpRecheckTimeout,
+		StableTimeout:                 proxySlotUdpStableTimeout,
 	}
 }
 
@@ -113,6 +114,20 @@ func (self *udpTestClock) nextWait(t *testing.T) *udpTestTimer {
 		t.Fatalf("the run loop registered no wait")
 		return nil
 	}
+}
+
+// nextWaitOf is the next wait of duration want. A wait the loop left behind,
+// because an association failure interrupted it, is skipped: the loop is not
+// selecting on it any more, and firing it would wake nothing.
+func (self *udpTestClock) nextWaitOf(t *testing.T, want time.Duration) *udpTestTimer {
+	t.Helper()
+	for i := 0; i < 16; i += 1 {
+		if timer := self.nextWait(t); timer.d == want {
+			return timer
+		}
+	}
+	t.Fatalf("the run loop registered no wait of %s", want)
+	return nil
 }
 
 // fire lets one wait end, so the loop runs on.
@@ -260,6 +275,61 @@ func TestProxySlotUdpProbeGapsMatchTheLoggedRetry(t *testing.T) {
 	}
 	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
 		t.Fatalf("mode = %s, want tcp-only", mode)
+	}
+}
+
+// A proxy that reaps an association and passes the re-check must not retry at
+// the short step forever: the ladder only restarts after a stable stretch of
+// carrying udp.
+func TestProxySlotUdpLadderSurvivesAReapedAssociation(t *testing.T) {
+	clock := newUdpTestClock(t)
+	settings := clockSlotUdpSettings(clock, &proxySlotUdpSettings{
+		ReprobeTimeout:                10 * time.Second,
+		ReprobeMaxTimeout:             30 * time.Minute,
+		NotSupportedReprobeTimeout:    30 * time.Minute,
+		NotSupportedReprobeMaxTimeout: 3 * time.Hour,
+		FirstProbeJitter:              0,
+		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
+		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+		RecheckTimeout:                proxySlotUdpRecheckTimeout,
+		StableTimeout:                 proxySlotUdpStableTimeout,
+	})
+	// the proxy always carries udp when asked, and reaps its associations
+	// between the checks
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	sink, reports := recordingReport()
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, store, settings, sink)
+
+	if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+		t.Fatalf("reported %s, want udp", reported.mode)
+	}
+	// each reaped association opens the circuit, the re-check passes, and the
+	// next failure must take the next step of the ladder, not the first again
+	for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
+		slotUdp.endpointFailed(errors.New("the proxy reaped the association"))
+		reported := nextSlotUdpReport(t, reports)
+		if reported.mode != proxySlotUdpTcpOnly {
+			t.Fatalf("reap %d reported %s, want tcp-only", i, reported.mode)
+		}
+		if reported.retry != want {
+			t.Fatalf("reap %d retries in %s, want %s", i, reported.retry, want)
+		}
+		timer := clock.nextWaitOf(t, want)
+		clock.fire(timer)
+		if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+			t.Fatalf("the re-check after reap %d reported %s, want udp", i, reported.mode)
+		}
+	}
+
+	// after a stable stretch of carrying udp the ladder starts over
+	clock.advance(proxySlotUdpStableTimeout)
+	slotUdp.endpointFailed(errors.New("the proxy reaped the association once more"))
+	reported := nextSlotUdpReport(t, reports)
+	if reported.retry != 10*time.Second {
+		t.Fatalf("after a stable stretch the next failure retries in %s, want 10s", reported.retry)
 	}
 }
 
