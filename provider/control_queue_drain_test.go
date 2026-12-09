@@ -83,7 +83,7 @@ func TestSocketSetDrainsAClaimedFileBeforeItApplies(t *testing.T) {
 // clears, so the restart does not resurrect it.
 func TestSocketClearDrainsTheQueueFirst(t *testing.T) {
 	_, dir := queueTestHome(t)
-	path := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_refresh","value":"900"}]`)
+	path := writeQueueFile(t, dir, `[{"op":"set","key":"proxy_url_refresh","value":"900s"}]`)
 
 	state := newControlState()
 	resp := handleControlRequest(state, controlRequest{Cmd: "clear", Key: "proxy_url_refresh"})

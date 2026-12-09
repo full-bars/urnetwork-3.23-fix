@@ -276,7 +276,7 @@ func handleControlConn(conn net.Conn, state *controlState) {
 			continue
 		}
 		// 5. Max value size: 4 KiB for set values.
-		if req.Cmd == "set" && len(req.Value) > 4*1024 {
+		if req.Cmd == "set" && len(req.Value) > maxControlSetValue {
 			enc.Encode(controlResponse{OK: false, Error: "value too large (max 4 KiB)"})
 			continue
 		}
@@ -371,6 +371,11 @@ var liveEffectKeys = map[string]bool{
 func needsRestart(key string) bool {
 	return !liveEffectKeys[key]
 }
+
+// maxControlSetValue is the largest accepted "set" value. The same bound
+// applies to a value read from the queued overrides, so a value that could not
+// be set over the socket cannot land through the queue either.
+const maxControlSetValue = 4 * 1024
 
 // validateControlValue validates a value server-side before persisting.
 // Mirrors the client-side validation in internal/urnettools/control_client.go

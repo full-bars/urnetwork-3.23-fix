@@ -637,13 +637,25 @@ func applyPendingControlOps(state *controlState, ops []pendingOp, claim *control
 	return appliedOps, appliedDesc, rejected
 }
 
-// validateQueuedControlOp is the queue's validation, the same key and op
+// validateQueuedControlOp is the queue's validation, the same key, op and value
 // grammar the socket enforces before it persists. Shared with the refusal
 // builder so a claimed file kept for an unarchived refusal can recompute that
 // refusal on a later drain without re-applying the batch.
 func validateQueuedControlOp(op pendingOp) error {
 	switch op.Op {
-	case "set", "clear":
+	case "set":
+		// The socket's set path checks the value before it persists; the queue
+		// has to hold to the same grammar, or a value that only the queue
+		// accepted would be reported by get as set while its reader quietly
+		// fell back to the default.
+		if !controlKeys[op.Key] {
+			return fmt.Errorf("unknown control key %q", op.Key)
+		}
+		if len(op.Value) > maxControlSetValue {
+			return fmt.Errorf("value too large (max %d bytes)", maxControlSetValue)
+		}
+		return validateControlValue(op.Key, op.Value)
+	case "clear":
 		if !controlKeys[op.Key] {
 			return fmt.Errorf("unknown control key %q", op.Key)
 		}
