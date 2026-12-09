@@ -42,6 +42,7 @@ func seedEnvFromControlState() {
 	values := map[string]string{}
 	var applied *controlAppliedClaims
 	var superseded []supersededControlOp
+	var supersededKeys []supersededKeyOp
 
 	if data, err := os.ReadFile(mustControlStatePath()); err == nil {
 		// Try v2 envelope first (detected by "version" field), then
@@ -53,6 +54,7 @@ func seedEnvFromControlState() {
 			values = envelope.Values
 			applied = envelope.AppliedClaims
 			superseded = envelope.Superseded
+			supersededKeys = envelope.SupersededKeys
 		} else {
 			// Decode into a temporary map first: json.Unmarshal can populate
 			// fields decoded before a later UnmarshalTypeError, so unmarshaling
@@ -75,7 +77,7 @@ func seedEnvFromControlState() {
 	// nothing here renames, persists or deletes: the merge still owns the file
 	// lifecycle once the process is providing.
 	if dir, err := controlStateDir(); err == nil {
-		values = controlOverlayValues(values, planControlOverlay(dir, applied), superseded)
+		values = controlOverlayValues(values, planControlOverlay(dir, applied), superseded, supersededKeys)
 	}
 
 	if profile, ok := values["profile"]; ok && profile != "" {

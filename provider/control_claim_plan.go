@@ -365,7 +365,7 @@ func planControlOverlay(dir string, applied *controlAppliedClaims) controlOverla
 // returns the effective overlay. It applies nothing: a batch the receipts prove
 // landed contributes nothing, a queued op a later socket write superseded
 // contributes nothing, and a set or clear only changes the copy.
-func controlOverlayValues(values map[string]string, plan controlOverlayPlan, superseded []supersededControlOp) map[string]string {
+func controlOverlayValues(values map[string]string, plan controlOverlayPlan, superseded []supersededControlOp, supersededKeys []supersededKeyOp) map[string]string {
 	out := make(map[string]string, len(values))
 	for k, v := range values {
 		out[k] = v
@@ -375,7 +375,8 @@ func controlOverlayValues(values map[string]string, plan controlOverlayPlan, sup
 			continue
 		}
 		for i, op := range batch.Ops {
-			if batch.Claim != nil && controlSupersededSeen(superseded, *batch.Claim, i) {
+			if batch.Claim != nil && (controlSupersededSeen(superseded, *batch.Claim, i) ||
+				controlKeySupersededSeen(supersededKeys, *batch.Claim, op.Key)) {
 				continue
 			}
 			switch op.Op {
@@ -447,10 +448,11 @@ func (s *controlState) dropClaimedFile(claim controlClaimFile) error {
 // not commit either (a later start would then refuse to apply the surviving
 // file).
 type controlValuesSnapshot struct {
-	values     map[string]string
-	meta       map[string]configMeta
-	claims     *controlAppliedClaims
-	superseded []supersededControlOp
+	values         map[string]string
+	meta           map[string]configMeta
+	claims         *controlAppliedClaims
+	superseded     []supersededControlOp
+	supersededKeys []supersededKeyOp
 }
 
 // snapshotValues copies values, meta and receipts under the read lock. The
@@ -476,6 +478,7 @@ func (s *controlState) snapshotValues() controlValuesSnapshot {
 		}
 	}
 	snap.superseded = append([]supersededControlOp(nil), s.superseded...)
+	snap.supersededKeys = append([]supersededKeyOp(nil), s.supersededKeys...)
 	return snap
 }
 
@@ -490,19 +493,117 @@ func (s *controlState) restoreValues(snap controlValuesSnapshot) {
 	s.meta = snap.meta
 	s.appliedClaims = snap.claims
 	s.superseded = snap.superseded
+	s.supersededKeys = snap.supersededKeys
 }
 
 // opSuperseded reports whether a socket mutation that persisted a value after
-// this op was read wrote the same key, so the op must not be applied.
-func (s *controlState) opSuperseded(claim controlClaimFile, index int) bool {
+// this op was read wrote the same key, so the op must not be applied. It checks
+// the exact (seq, id, index) records and the key-and-sequence records; the
+// latter covers a claimed file that could not be read when the write landed.
+func (s *controlState) opSuperseded(claim controlClaimFile, index int, op pendingOp) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, op := range s.superseded {
-		if op.Seq == claim.Seq && op.ID == claim.ID && op.Index == index {
+	for _, record := range s.superseded {
+		if record.Seq == claim.Seq && record.ID == claim.ID && record.Index == index {
+			return true
+		}
+	}
+	for _, record := range s.supersededKeys {
+		if record.Key == op.Key && claim.Seq <= record.Seq {
 			return true
 		}
 	}
 	return false
+}
+
+// supersedeKeysBySeq records that each key was written after every claim up to
+// bound. Unlike the (seq, id, index) records it needs no readable claim file:
+// any op for a key in a claim at or below the bound is dead on replay.
+func (s *controlState) supersedeKeysBySeq(keys map[string]bool, bound uint64) (recorded int) {
+	if len(keys) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range keys {
+		found := false
+		for i := range s.supersededKeys {
+			if s.supersededKeys[i].Key != key {
+				continue
+			}
+			if bound > s.supersededKeys[i].Seq {
+				s.supersededKeys[i].Seq = bound
+			}
+			found = true
+			break
+		}
+		if !found {
+			s.supersededKeys = append(s.supersededKeys, supersededKeyOp{Key: key, Seq: bound})
+			recorded++
+		}
+	}
+	return recorded
+}
+
+// pruneSupersededKeys forgets records no surviving claimed file can still need:
+// a record for sequence S is useful only while a claim at or below S exists,
+// and a file that is gone can never replay. A directory it cannot read keeps
+// every record.
+func (s *controlState) pruneSupersededKeys(dir string) {
+	scan, err := scanControlClaimDir(dir)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.supersededKeys[:0]
+	for _, record := range s.supersededKeys {
+		needed := false
+		for _, claim := range scan.Claims {
+			if claim.Seq <= record.Seq {
+				needed = true
+				break
+			}
+		}
+		if needed {
+			kept = append(kept, record)
+		}
+	}
+	s.supersededKeys = kept
+}
+
+// controlKeySupersededSeen reports whether a key in a claimed batch is dead
+// because a socket write recorded it after the batch's sequence.
+func controlKeySupersededSeen(list []supersededKeyOp, claim controlClaimFile, key string) bool {
+	for _, record := range list {
+		if record.Key == key && claim.Seq <= record.Seq {
+			return true
+		}
+	}
+	return false
+}
+
+// claimSeqBound returns the highest claim sequence that exists or could exist:
+// the high-water mark, every receipt, and every on-disk name (malformed ones
+// included). hasClaim reports whether a surviving claimed file is at or below
+// it, so the caller knows a record has something to cover.
+func (s *controlState) claimSeqBound(dir string) (bound uint64, hasClaim bool) {
+	if receipts := s.claimReceipts(); receipts != nil {
+		bound = receipts.HighWater
+		for _, receipt := range receipts.Receipts {
+			if receipt.Seq > bound {
+				bound = receipt.Seq
+			}
+		}
+	}
+	scan, err := scanControlClaimDir(dir)
+	if err != nil {
+		return bound, false
+	}
+	if scan.Highest > bound {
+		bound = scan.Highest
+	}
+	return bound, len(scan.Claims) > 0
 }
 
 // supersedeUnappliedOps records, under the lock, every op the drain could not
@@ -561,20 +662,32 @@ func (s *controlState) pruneSupersededOps(dir string) {
 	s.superseded = kept
 }
 
-// supersededSnapshot copies the supersession records so a mutation whose own
-// persist fails can put them back: a record that outlived a value nobody wrote
-// would drop the queued op without a replacement.
-func (s *controlState) supersededSnapshot() []supersededControlOp {
+// controlSupersededSnapshot is the supersession lists as a mutation found them,
+// kept so a failed persist can drop the records the mutation's own persist never
+// wrote: a record that outlived a value nobody wrote would drop the queued op
+// without a replacement.
+type controlSupersededSnapshot struct {
+	ops  []supersededControlOp
+	keys []supersededKeyOp
+}
+
+// supersededSnapshot copies the supersession lists so a mutation whose own
+// persist fails can put them back.
+func (s *controlState) supersededSnapshot() controlSupersededSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]supersededControlOp(nil), s.superseded...)
+	return controlSupersededSnapshot{
+		ops:  append([]supersededControlOp(nil), s.superseded...),
+		keys: append([]supersededKeyOp(nil), s.supersededKeys...),
+	}
 }
 
 // restoreSuperseded puts the records back the way a failed persist found them.
-func (s *controlState) restoreSuperseded(list []supersededControlOp) {
+func (s *controlState) restoreSuperseded(snap controlSupersededSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.superseded = list
+	s.superseded = snap.ops
+	s.supersededKeys = snap.keys
 }
 
 // dropSupersededOps forgets every record for one claimed file, called when the

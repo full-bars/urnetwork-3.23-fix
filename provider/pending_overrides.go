@@ -145,6 +145,10 @@ type controlDrain struct {
 	// FreshClaimFailed is set when the fresh queue itself could not be claimed,
 	// so its ops are still in pending_overrides.json rather than in a claim.
 	FreshClaimFailed bool
+	// Stopped is set when the plan could not be completed (an unreadable or
+	// unprovable claim, a malformed fresh queue). A mutation records a
+	// key-and-sequence supersession so an op the stop hid cannot replay.
+	Stopped bool
 }
 
 // recordUnapplied keeps every op of a batch the drain could not commit.
@@ -174,6 +178,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 	// the next persist writes the shortened list.
 	s.pruneClaimReceipts(dir)
 	s.pruneSupersededOps(dir)
+	s.pruneSupersededKeys(dir)
 
 	var drain controlDrain
 	plan := planControlOverlay(dir, s.claimReceipts())
@@ -198,6 +203,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 		s.noticeQueueProblemOnce(plan.StopPath,
 			"[control] %s, leaving %s in place for inspection\n",
 			plan.StopErr, filepath.Base(plan.StopPath))
+		drain.Stopped = true
 		return drain
 	}
 	// The old merge queued an op between its read and its delete; the plan is
@@ -275,6 +281,12 @@ type controlMutationDrain struct {
 	freshQueueChanged bool
 	freshQueueExisted bool
 	freshQueueBackup  []byte
+	// SeqBound is the highest claim sequence that exists or could exist when
+	// the drain ran. NeedsSupersession is set when a surviving claim could
+	// still replay an op this mutation writes, including one the drain could
+	// not read.
+	SeqBound          uint64
+	NeedsSupersession bool
 	release           func()
 }
 
@@ -302,6 +314,7 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 		return nil, fmt.Errorf("cannot lock the control queue %s in state directory %s: %w", path, dir, err)
 	}
 	drain := s.drainControlQueue(path)
+	seqBound, hasClaim := s.claimSeqBound(dir)
 	// Keep the bytes the rewrite is about to remove: if this mutation's own
 	// persist fails, the queued value it superseded must come back. A mutation
 	// nobody acknowledged must not take a queued value with it.
@@ -323,6 +336,8 @@ func (s *controlState) beginQueueDrain(keys map[string]bool) (*controlMutationDr
 		freshQueueChanged: changed,
 		freshQueueExisted: existed,
 		freshQueueBackup:  backup,
+		SeqBound:          seqBound,
+		NeedsSupersession: hasClaim && (len(drain.Unapplied) > 0 || drain.Stopped),
 		release:           release,
 	}, nil
 }
@@ -406,6 +421,9 @@ func supersedeFreshQueueOps(path string, keys map[string]bool) (bool, error) {
 // overrides. It returns how many records were added.
 func (d *controlMutationDrain) supersede(s *controlState, key string) int {
 	recorded := s.supersedeUnappliedOps(map[string]bool{key: true}, d.Unapplied)
+	if d.NeedsSupersession {
+		recorded += s.supersedeKeysBySeq(map[string]bool{key: true}, d.SeqBound)
+	}
 	if recorded > 0 {
 		tlog("[control] %s supersedes %d unapplied queued override(s) for the same key\n", key, recorded)
 	}
@@ -531,7 +549,7 @@ func applyPendingControlOps(state *controlState, ops []pendingOp, claim *control
 		// value domains stay the socket's, as they were before the queue
 		// carried claimed batches.
 		applyErr := validateQueuedControlOp(op)
-		if applyErr == nil && claim != nil && state.opSuperseded(*claim, i) {
+		if applyErr == nil && claim != nil && state.opSuperseded(*claim, i, op) {
 			// A socket mutation that persisted after this batch was read wrote
 			// this key. Applying the queued value now would replay it over the
 			// acknowledged one.

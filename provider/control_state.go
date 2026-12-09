@@ -53,6 +53,18 @@ type supersededControlOp struct {
 	Key   string `json:"key"`
 }
 
+// supersededKeyOp records that a socket mutation wrote Key after every claimed
+// batch up to sequence Seq, without needing to read or list that batch's ops.
+// Any op for Key in a claimed file whose sequence is at or below Seq is dead on
+// replay, even when the file could not be read when the mutation ran. This is
+// the durable supersession that covers a transient read error and a rename the
+// drain misreported as failed; the (seq, id, index) records stay for the exact
+// ops a drain did read.
+type supersededKeyOp struct {
+	Key string `json:"key"`
+	Seq uint64 `json:"seq"`
+}
+
 // controlStateEnvelope is the v2 on-disk format for provider_state.json.
 // It wraps the values map with a version tag and per-key metadata.
 type controlStateEnvelope struct {
@@ -63,6 +75,10 @@ type controlStateEnvelope struct {
 	// Superseded keeps the queued ops a later socket write overrode, so a
 	// claimed batch that lands after that write cannot replay them.
 	Superseded []supersededControlOp `json:"superseded_claims,omitempty"`
+	// SupersededKeys records a key written after every claim up to Seq. It
+	// needs no readable claim file, so it covers a read error and a rename the
+	// drain could not list when the write landed.
+	SupersededKeys []supersededKeyOp `json:"superseded_keys,omitempty"`
 }
 
 // controlQueueNotice reports a persistent queue problem. It is tlog in
@@ -104,6 +120,9 @@ type controlState struct {
 	// persisted with the values, so a claimed batch that survives a failed
 	// commit cannot replay them at the next start.
 	superseded []supersededControlOp
+	// supersededKeys holds a key written after every claim up to a sequence.
+	// It is the supersession that needs no readable claim file.
+	supersededKeys []supersededKeyOp
 	// queueNoticeMu guards queueNotices, the queue files already reported to
 	// the log in this process.
 	queueNoticeMu sync.Mutex
@@ -396,11 +415,12 @@ func (s *controlState) snapshotV2() controlStateEnvelope {
 			Receipts: append([]controlClaimReceipt(nil), s.appliedClaims.Receipts...)}
 	}
 	return controlStateEnvelope{
-		Version:       2,
-		Values:        vals,
-		Meta:          meta,
-		AppliedClaims: claims,
-		Superseded:    append([]supersededControlOp(nil), s.superseded...),
+		Version:        2,
+		Values:         vals,
+		Meta:           meta,
+		AppliedClaims:  claims,
+		Superseded:     append([]supersededControlOp(nil), s.superseded...),
+		SupersededKeys: append([]supersededKeyOp(nil), s.supersededKeys...),
 	}
 }
 
@@ -505,6 +525,7 @@ func loadControlState() (*controlState, error) {
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
 		s.appliedClaims = envelope.AppliedClaims
 		s.superseded = envelope.Superseded
+		s.supersededKeys = envelope.SupersededKeys
 		for k, v := range envelope.Values {
 			if controlKeys[k] {
 				s.values[k] = v
