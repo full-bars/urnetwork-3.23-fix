@@ -31,10 +31,10 @@ import (
 //     same answer the h3 factory uses. ok and unknown are allowed (the relay is
 //     the proxy either way, and unknown is checked again sooner); no-relay and
 //     exit-mismatch are refused at once. The slot runs the check in the
-//     background (proxy_slot_udp.go): a flow never waits for the proxy, the
-//     first flow of a proxy with no verdict is refused at once and starts the
-//     check, and a failing proxy is checked again after 10 s, doubling to
-//     30 minutes
+//     background (proxy_slot_udp.go): a flow never waits for the proxy, and
+//     until the first answer the slot is optimistic, carrying flows up to a
+//     small cap with a short setup bound. A proxy that fails its check opens its
+//     circuit and is checked again after 10 s, doubling to 30 minutes
 //   - a refused or failed flow is an error, never a socket on the host. A host
 //     socket would put the identity's udp at the box's own address instead of
 //     the proxy's exit. A dial error makes the nat answer the client with an
