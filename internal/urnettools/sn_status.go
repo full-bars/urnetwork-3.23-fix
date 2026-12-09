@@ -25,15 +25,18 @@ type SnStatusInfo struct {
 	NetMibCount       float64 `json:"net_mib_count"`
 	ColdkeySs58       string  `json:"coldkey_ss58,omitempty"`
 	ColdkeyHex        string  `json:"coldkey_hex,omitempty"`
-	Top200Eligible    bool    `json:"top200_eligible"`
-	TierDescription   string  `json:"tier_description"`
-	CurrentEpoch      uint64  `json:"current_epoch,omitempty"`
-	StartBlock        uint64  `json:"start_block,omitempty"`
-	FinalizeBlock     uint64  `json:"finalize_block,omitempty"`
-	ContractAddress   string  `json:"contract_address,omitempty"`
-	ChainID           uint64  `json:"chain_id,omitempty"`
-	PayoutShareBps    int     `json:"payout_share_bps,omitempty"`
-	ClaimEpoch        uint64  `json:"claim_epoch,omitempty"`
+	// where the coldkey above came from: consent, login-proof, file or claim
+	ColdkeySource   string `json:"coldkey_source,omitempty"`
+	ColdkeyNote     string `json:"coldkey_note,omitempty"`
+	Top200Eligible  bool   `json:"top200_eligible"`
+	TierDescription string `json:"tier_description"`
+	CurrentEpoch    uint64 `json:"current_epoch,omitempty"`
+	StartBlock      uint64 `json:"start_block,omitempty"`
+	FinalizeBlock   uint64 `json:"finalize_block,omitempty"`
+	ContractAddress string `json:"contract_address,omitempty"`
+	ChainID         uint64 `json:"chain_id,omitempty"`
+	PayoutShareBps  int    `json:"payout_share_bps,omitempty"`
+	ClaimEpoch      uint64 `json:"claim_epoch,omitempty"`
 	// the network wallet consent as the platform reports it (the same read as
 	// `provider wallet status`): what release settlement actually pays
 	WalletConsent *SnWalletConsentSummary `json:"wallet_consent,omitempty"`
@@ -199,12 +202,16 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 		NetworkID:    p.NetworkID,
 	}
 
-	// Check local coldkey cache if available
+	// Check local coldkey cache if available. Nothing in the tree writes this
+	// file, so it can only be an explicit pin; a wallet consent below still
+	// outranks it, because the consent is what the server pays.
 	for _, fn := range []string{"coldkey", ".coldkey"} {
 		if ckBytes, err := os.ReadFile(filepath.Join(stateDir, fn)); err == nil {
 			trimmed := strings.TrimSpace(string(ckBytes))
 			if trimmed != "" {
 				info.ColdkeySs58 = trimmed
+				info.ColdkeySource = "file"
+				info.ColdkeyNote = "local state file"
 				if pubkey, err := ss58.DecodeWithPrefix(trimmed, ss58.BittensorPrefix); err == nil {
 					info.ColdkeyHex = fmt.Sprintf("0x%x", pubkey)
 				}
@@ -214,6 +221,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	}
 
 	var errs []string
+	epochKnown := false
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 
 	// 1. Fetch Network Ranking
@@ -250,6 +258,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("subnet epoch: %v", err))
 	} else if epochRes != nil {
+		epochKnown = true
 		info.CurrentEpoch = epochRes.Epoch
 		info.StartBlock = epochRes.StartBlock
 		info.FinalizeBlock = epochRes.FinalizeBlock
@@ -259,6 +268,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 		// 3. Fetch Payout Claim for latest finalized epoch (current - 1 if current > 0)
 		if epochRes.Epoch > 0 {
 			targetEpoch := epochRes.Epoch - 1
+			coldkeyBeforeClaim := info.ColdkeySs58
 			if claimRes, err := api.SnPoolClaimSync(&connect.SnPoolClaimArgs{Epoch: targetEpoch}); err == nil && claimRes != nil {
 				info.ClaimEpoch = claimRes.Epoch
 				info.PayoutShareBps = claimRes.ShareBps
@@ -273,6 +283,10 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 						info.ColdkeySs58 = encoded
 					}
 				}
+				if coldkeyBeforeClaim == "" && info.ColdkeySs58 != "" {
+					info.ColdkeySource = "claim"
+					info.ColdkeyNote = fmt.Sprintf("previous epoch claim, epoch %d", claimRes.Epoch)
+				}
 			}
 		}
 	}
@@ -280,42 +294,33 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	// Network wallet consent: the same GET /sn/wallet read as the provider's
 	// `wallet status`, so this shows what release settlement actually pays,
 	// apart from any legacy login-proof wallet. A failure here degrades the
-	// wallet section only; it never feeds the ranking/epoch error tally.
-	if walletRes, walletErr := api.SnGetWalletSync(); walletErr != nil {
-		info.WalletConsentUnavailable = walletErr.Error()
-	} else if walletRes != nil && walletRes.Error != nil && walletRes.Error.Message != "" {
-		info.WalletConsentUnavailable = walletRes.Error.Message
-	} else if walletRes != nil {
-		entries := walletRes.Wallets
-		if len(entries) == 0 && walletRes.Wallet != nil {
-			entries = []*connect.SnWalletEntry{walletRes.Wallet}
-		}
-		for _, entry := range entries {
-			if entry.ConsentScope == "" {
-				// a login-proof wallet is not a consent
-				if entry.ColdkeySs58 != "" {
+	// wallet section only; it never feeds the ranking/epoch error tally. With
+	// both core reads failed there is nothing left to show, so the wallet is
+	// not queried at all.
+	if len(errs) < 2 {
+		if walletRes, walletErr := api.SnGetWalletSync(); walletErr != nil {
+			info.WalletConsentUnavailable = walletErr.Error()
+		} else if walletRes != nil && walletRes.Error != nil && walletRes.Error.Message != "" {
+			info.WalletConsentUnavailable = walletRes.Error.Message
+		} else if walletRes != nil {
+			for _, entry := range snWalletEntries(walletRes) {
+				if entry != nil && entry.ConsentScope == "" && entry.ColdkeySs58 != "" {
+					// a login-proof wallet is not a consent
 					info.WalletLoginProofColdkeys = append(info.WalletLoginProofColdkeys, entry.ColdkeySs58)
 				}
-				continue
 			}
-			consent := &SnWalletConsentSummary{
-				ColdkeySs58:       entry.ColdkeySs58,
-				FromEpoch:         entry.FromEpoch,
-				ThroughEpoch:      entry.ThroughEpoch,
-				MappingGeneration: entry.MappingGeneration,
-			}
-			if info.CurrentEpoch > 0 && entry.FromEpoch > 0 {
-				switch {
-				case int64(info.CurrentEpoch) < entry.FromEpoch:
-					consent.State = fmt.Sprintf("starts in %d epoch(s)", entry.FromEpoch-int64(info.CurrentEpoch))
-				case entry.ThroughEpoch > 0 && int64(info.CurrentEpoch) > entry.ThroughEpoch:
-					consent.State = "ended"
-				default:
-					consent.State = "in effect now"
+			if payee := SnPayeeAt(walletRes, info.CurrentEpoch, epochKnown); payee != nil {
+				applySnStatusPayee(info, payee)
+				if payee.Kind == SnPayeeKindConsent {
+					info.WalletConsent = &SnWalletConsentSummary{
+						ColdkeySs58:       payee.ColdkeySs58,
+						FromEpoch:         payee.FromEpoch,
+						ThroughEpoch:      payee.ThroughEpoch,
+						MappingGeneration: payee.MappingGeneration,
+						State:             snPayeeState(payee),
+					}
 				}
 			}
-			// the newest consent entry wins
-			info.WalletConsent = consent
 		}
 	}
 
@@ -330,6 +335,38 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	}
 
 	return info, nil
+}
+
+// applySnStatusPayee sets the coldkey from the wallet consent. A consent
+// outranks the local file and the previous claim because it is what the server
+// pays now; a login-proof wallet fills in only when nothing else named a
+// coldkey, and is labelled so it cannot pass for a payee.
+func applySnStatusPayee(info *SnStatusInfo, payee *SnPayee) {
+	if payee.Kind != SnPayeeKindConsent && info.ColdkeySs58 != "" {
+		return
+	}
+	info.ColdkeySs58 = payee.ColdkeySs58
+	info.ColdkeyHex = ""
+	if pubkey, err := ss58.DecodeWithPrefix(payee.ColdkeySs58, ss58.BittensorPrefix); err == nil {
+		info.ColdkeyHex = fmt.Sprintf("0x%x", pubkey)
+	}
+	info.ColdkeySource = payee.Kind
+	info.ColdkeyNote = payee.Describe()
+}
+
+// snPayeeState says where the current epoch sits in the consent's window.
+func snPayeeState(payee *SnPayee) string {
+	if !payee.EpochKnown || payee.FromEpoch <= 0 {
+		return ""
+	}
+	switch {
+	case int64(payee.Epoch) < payee.FromEpoch:
+		return fmt.Sprintf("starts in %d epoch(s)", payee.FromEpoch-int64(payee.Epoch))
+	case payee.ThroughEpoch > 0 && int64(payee.Epoch) > payee.ThroughEpoch:
+		return "ended"
+	default:
+		return "in effect now"
+	}
 }
 
 func renderSnStatusDashboard(s *SnStatusInfo) {
@@ -376,22 +413,23 @@ func renderSnStatusDashboard(s *SnStatusInfo) {
 		fmt.Printf("  \x1b[1mNet Bandwidth:\x1b[0m    0.00 MiB\n")
 	}
 
-	// Coldkey. The local cache may be absent while the platform still holds
-	// the consent; the consent's coldkey is what release settlement pays, so
-	// it is preferred when there is nothing local.
-	coldkey := s.ColdkeySs58
-	if coldkey == "" && s.WalletConsent != nil {
-		coldkey = s.WalletConsent.ColdkeySs58
-	}
-	if coldkey != "" {
-		fmt.Printf("  \x1b[1mColdkey (SS58):\x1b[0m   \x1b[33m%s\x1b[0m\n", coldkey)
+	// Coldkey. The value is already resolved by FetchSnStatus: the wallet
+	// consent pays, so it outranks the local file and the previous claim.
+	if s.ColdkeySs58 != "" {
+		fmt.Printf("  \x1b[1mColdkey (SS58):\x1b[0m   \x1b[33m%s\x1b[0m\n", s.ColdkeySs58)
 		if s.ColdkeyHex != "" {
 			fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[90m%s\x1b[0m\n", s.ColdkeyHex)
 		}
+		if s.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", s.ColdkeyNote)
+		}
 	} else if s.ColdkeyHex != "" {
 		fmt.Printf("  \x1b[1mColdkey (Hex):\x1b[0m    \x1b[33m%s\x1b[0m\n", s.ColdkeyHex)
+		if s.ColdkeyNote != "" {
+			fmt.Printf("  \x1b[1mColdkey source:\x1b[0m   \x1b[90m%s\x1b[0m\n", s.ColdkeyNote)
+		}
 	} else {
-		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90mno network wallet found; sign the consent with 'urnet-tools wallet sign'\x1b[0m\n")
+		fmt.Printf("  \x1b[1mColdkey:\x1b[0m          \x1b[90m(Not configured. Register with 'provider wallet sign <coldkey_ss58>')\x1b[0m\n")
 	}
 
 	// Wallet consent, apart from any legacy login-proof wallet
