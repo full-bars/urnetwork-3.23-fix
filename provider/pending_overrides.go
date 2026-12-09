@@ -898,6 +898,33 @@ const maxRejectedPendingOverrides = 50
 // from dominating a hand-read file.
 const maxRejectedPendingReasonBytes = 200
 
+// maxRejectedPendingKeyBytes and maxRejectedPendingOpBytes bound the other two
+// strings a queue file controls. Every real key and op is far shorter. A value
+// is kept up to maxControlSetValue, the most the socket would accept. Together
+// these keep a full archive, even with every byte escaped to six, well inside
+// the 4 MiB urnet-tools reads.
+const (
+	maxRejectedPendingKeyBytes = 256
+	maxRejectedPendingOpBytes  = 32
+)
+
+// boundRejectedPendingOverride cuts the strings of one archive entry to their
+// limits. Applying it twice changes nothing.
+func boundRejectedPendingOverride(r rejectedPendingOverride) rejectedPendingOverride {
+	cut := func(s string, max int) string {
+		const mark = "..."
+		if len(s) <= max+len(mark) {
+			return s
+		}
+		return truncatePendingReasonBytes(s, max) + mark
+	}
+	r.Op = cut(r.Op, maxRejectedPendingOpBytes)
+	r.Key = cut(r.Key, maxRejectedPendingKeyBytes)
+	r.Value = cut(r.Value, maxControlSetValue)
+	r.Reason = cut(r.Reason, maxRejectedPendingReasonBytes)
+	return r
+}
+
 // truncatePendingReasonBytes shortens s to at most max bytes without splitting
 // a UTF-8 rune. The reason is the provider's own validation message, which can
 // echo the value an operator wrote; a cut inside a multi-byte rune leaves
@@ -987,13 +1014,14 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 			// persist did not) must not append its refusals a second time.
 			continue
 		}
-		if len(r.Reason) > maxRejectedPendingReasonBytes {
-			r.Reason = truncatePendingReasonBytes(r.Reason, maxRejectedPendingReasonBytes) + "..."
-		}
 		existing = append(existing, r)
 	}
 	if len(existing) > maxRejectedPendingOverrides {
 		existing = existing[len(existing)-maxRejectedPendingOverrides:]
+	}
+	// Every retained entry is bounded, including ones an earlier build wrote.
+	for i := range existing {
+		existing[i] = boundRejectedPendingOverride(existing[i])
 	}
 	encoded, err := json.MarshalIndent(existing, "", "  ")
 	if err != nil {

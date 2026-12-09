@@ -20,11 +20,13 @@ import (
 const controlClaimPrefix = "pending_overrides.claimed."
 const maxLiveControlClaims = 8
 
-// maxStrayClaimReservation is the first sequence number a name that is not a
-// claimed file cannot reserve. It is far above any number the provider issues.
+// maxStrayClaimReservation is the first sequence number a file that is not a
+// usable claim cannot reserve. It is far above any number the provider issues.
 const maxStrayClaimReservation = uint64(1) << 62
 
-var controlClaimStat = os.Stat
+// controlClaimStat looks at the directory entry itself: a symlink under a claim
+// name is present even when its target is not.
+var controlClaimStat = os.Lstat
 
 type controlClaimFile struct {
 	Path string
@@ -174,7 +176,12 @@ func scanControlClaimDir(dir string) (controlClaimDirScan, error) {
 		parts := strings.Split(rest, ".")
 		claim, ok := parseControlClaimName(dir, name, parts)
 		seq, hasSeq := leadingClaimSeq(parts[0])
-		if hasSeq && seq > scan.Highest && (ok || seq < maxStrayClaimReservation) {
+		// Below maxStrayClaimReservation every number is reserved. This
+		// provider never issues a larger one, so there only a claim that could
+		// still apply reserves it: neither a stray name such as
+		// ...claimed.18446744073709551615.bad nor a well-formed name over a
+		// truncated file may exhaust the counter.
+		if hasSeq && seq > scan.Highest && (seq < maxStrayClaimReservation || ok && !isMalformedControlClaim(claim.Path)) {
 			scan.Highest = seq
 		}
 		if !ok {
@@ -311,6 +318,13 @@ func isMalformedControlClaimErr(err error) bool {
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
+// isMalformedControlClaim reports whether the file at path is provably not a
+// batch. A file that cannot be read is not proven either way.
+func isMalformedControlClaim(path string) bool {
+	_, err := readControlClaimOps(path)
+	return err != nil && isMalformedControlClaimErr(err)
 }
 
 // controlOverlayPlan is what the queue and the claimed files hold, in the order
