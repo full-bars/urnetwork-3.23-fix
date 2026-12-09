@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -187,7 +188,7 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 			// write would be replayed over by them on the next start. Record
 			// it: every later mutation retries this rewrite and is refused
 			// until it works.
-			state.markQueueStuck(path, rejected)
+			state.markQueueStuck(path, rejected, ops)
 		}
 		return appliedOps
 	}
@@ -203,12 +204,70 @@ func mergePendingOverrides(state *controlState) []mergedPendingOverride {
 
 // rewritePendingOverrides replaces the queue with the ops the merge refused, so
 // a start that could not record them in pending_overrides.rejected.json still
-// retries exactly those. The caller holds the queue lock; the write is
+// retries exactly those. Only the merge calls this, and it holds the lock for
+// its whole body, so no command can have been appended since its read; the
+// mutation gate uses keptStuckQueueOps instead. The write is
 // temp-file-and-rename.
 func rewritePendingOverrides(queuePath string, rejected []rejectedPendingOverride) error {
 	ops := make([]pendingOp, 0, len(rejected))
 	for _, r := range rejected {
 		ops = append(ops, pendingOp{Op: r.Op, Key: r.Key, Value: r.Value})
+	}
+	return writePendingOverridesFile(queuePath, ops)
+}
+
+// pendingOpsHash is the identity of a run of queued ops: the merge records it
+// for the head of the queue it consumed, and the recovery retry checks it
+// before dropping that head, so an op appended after the merge read is never
+// mistaken for one the merge already applied. The ops are hashed after parsing,
+// so a re-encoded file with the same ops still matches.
+func pendingOpsHash(ops []pendingOp) [sha256.Size]byte {
+	encoded, err := json.Marshal(ops)
+	if err != nil {
+		// Every field is a string, so Marshal cannot fail; a zero hash then
+		// matches the empty head and the retry keeps the whole file.
+		return [sha256.Size]byte{}
+	}
+	return sha256.Sum256(encoded)
+}
+
+// keptStuckQueueOps re-reads the queue for the recovery write and returns every
+// op it must keep: the refused ops, then anything a client appended after the
+// merge read the file. It drops the head the merge consumed, and only when that
+// head still holds exactly the ops the merge read. If the file changed
+// underneath (a hand edit, or a second process), nothing is dropped: an error
+// says so and the caller leaves the queue alone, because the applied ops can no
+// longer be told apart from new ones. The caller holds the queue lock.
+func keptStuckQueueOps(stuck *stuckControlQueue) ([]pendingOp, error) {
+	kept := make([]pendingOp, 0, len(stuck.rejected))
+	for _, r := range stuck.rejected {
+		kept = append(kept, pendingOp{Op: r.Op, Key: r.Key, Value: r.Value})
+	}
+	data, err := os.ReadFile(stuck.queuePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// The queue was removed after the merge failed to finalize it, so
+			// the refused ops are all that is left to save.
+			return kept, nil
+		}
+		return nil, err
+	}
+	var ops []pendingOp
+	if err := json.Unmarshal(data, &ops); err != nil {
+		return nil, fmt.Errorf("%s is not readable as a list of overrides (%w); left untouched", stuck.queuePath, err)
+	}
+	if len(ops) < stuck.consumed || pendingOpsHash(ops[:stuck.consumed]) != stuck.consumedHash {
+		return nil, fmt.Errorf("%s changed since the merge read it: it does not start with the %d override(s) this process consumed, so the ones it applied cannot be told apart from newer ones; left untouched", stuck.queuePath, stuck.consumed)
+	}
+	return append(kept, ops[stuck.consumed:]...), nil
+}
+
+// writePendingOverridesFile replaces the queue file with ops. The caller holds the
+// queue's cross-process lock; the write is temp-file-and-rename so a reader
+// never sees a half-written queue.
+func writePendingOverridesFile(queuePath string, ops []pendingOp) error {
+	if ops == nil {
+		ops = []pendingOp{}
 	}
 	encoded, err := json.MarshalIndent(ops, "", "  ")
 	if err != nil {

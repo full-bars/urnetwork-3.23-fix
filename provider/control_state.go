@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -116,24 +117,37 @@ func (s *controlState) beginMutation() { s.serveGate.RLock() }
 func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 
 // stuckControlQueue is a queue the merge could not finalize: the file a
-// refusal names, and the refused ops the retry writes back into it. The ops
-// this merge already applied stay in the queue until that write lands.
+// refusal names, the refused ops the retry writes back into it, and the head of
+// the file the merge read (how many ops, and their hash) so the retry can tell
+// those apart from a command a client appended after the read. The ops this
+// merge already applied stay in the queue until that write lands.
 type stuckControlQueue struct {
 	queuePath string
 	rejected  []rejectedPendingOverride
+	// consumed is how many ops at the head of the queue the merge read, and
+	// consumedHash is those ops. The retry drops exactly them, so a command
+	// appended after the merge read survives the recovery write.
+	consumed     int
+	consumedHash [sha256.Size]byte
 }
 
 // markQueueStuck records a queue the merge could not finalize. Every socket
-// mutation from then on retries the refused-only rewrite before it changes
+// mutation from then on retries the recovery rewrite before it changes
 // anything, because the queue still holds ops the merge applied and the next
-// start would replay them over the newer write.
-func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride) {
+// start would replay them over the newer write. consumed is the whole queue
+// the merge read.
+func (s *controlState) markQueueStuck(queuePath string, rejected []rejectedPendingOverride, consumed []pendingOp) {
 	if len(rejected) == 0 {
 		return
 	}
 	s.queueStuckMu.Lock()
 	defer s.queueStuckMu.Unlock()
-	s.queueStuck = &stuckControlQueue{queuePath: queuePath, rejected: rejected}
+	s.queueStuck = &stuckControlQueue{
+		queuePath:    queuePath,
+		rejected:     rejected,
+		consumed:     len(consumed),
+		consumedHash: pendingOpsHash(consumed),
+	}
 }
 
 // clearQueueStuck drops the mark once the queue no longer holds applied ops.
@@ -144,12 +158,13 @@ func (s *controlState) clearQueueStuck() {
 }
 
 // resolveStuckQueue is the mutation class's gate on a queue the merge could
-// not finalize. It retries the refused-only rewrite once, under the same
+// not finalize. It retries the recovery rewrite once, under the same
 // cross-process lock the merge and urnet-tools take, and clears the condition
-// when that works: the queue then holds only the refused ops and a later
-// write cannot be replayed over. A non-nil error names the queue file and the
-// state directory, and the caller must refuse its command without applying or
-// persisting anything. Reads never call this, so get, status and diag keep
+// when that works: the queue then holds the refused ops plus anything queued
+// after the merge read it, and none of the ops this process applied, so a
+// later write cannot be replayed over. A non-nil error names the queue file and
+// the state directory, and the caller must refuse its command without applying
+// or persisting anything. Reads never call this, so get, status and diag keep
 // answering while the queue is stuck.
 func (s *controlState) resolveStuckQueue() error {
 	s.queueStuckMu.Lock()
@@ -170,18 +185,27 @@ func (s *controlState) resolveStuckQueue() error {
 	return nil
 }
 
-// rewriteStuckPendingOverrides performs the recovery write: the queue is
-// replaced with just the refused ops. It takes the queue's cross-process lock
-// because a client that queued during a discovery race could append here, and
-// the rename would otherwise drop its op. It is a var so a test can prove the
-// gate retries exactly once per mutation.
+// rewriteStuckPendingOverrides performs the recovery write. It takes the
+// queue's cross-process lock and re-reads the file first, because a client
+// whose socket command got ENOENT can append to the queue after the merge read
+// it and writing the refused ops alone would drop that command. The write keeps
+// the refused ops and every op after the head the merge consumed, and drops
+// only that head, which the merge already applied. It is a var so a test can
+// prove the gate retries exactly once per mutation.
 var rewriteStuckPendingOverrides = func(stuck *stuckControlQueue) error {
 	release, err := acquirePendingOverridesLock(stuck.queuePath)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return rewritePendingOverrides(stuck.queuePath, stuck.rejected)
+	kept, err := keptStuckQueueOps(stuck)
+	if err != nil {
+		return err
+	}
+	if appended := len(kept) - len(stuck.rejected); appended > 0 {
+		tlog("[control] kept %d override(s) queued in %s after the merge read it\n", appended, stuck.queuePath)
+	}
+	return writePendingOverridesFile(stuck.queuePath, kept)
 }
 
 // lifetimeContext returns the run context for control commands. Callers that
