@@ -36,6 +36,24 @@ func TestTriageG1FifoClaimDoesNotBlockThePlan(t *testing.T) {
 	}
 }
 
+func TestTriageG1UnreadableUnreceiptedFifoStillBlocks(t *testing.T) {
+	dir := t.TempDir()
+	fifo := controlClaimPath(dir, 1, triageG1ID)
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	queue := filepath.Join(dir, controlQueueFile)
+	if err := os.WriteFile(queue, []byte(`[{"op":"set","key":"node_name","value":"x"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimControlQueue(queue, nil, nil); err == nil {
+		t.Fatal("an unreadable claim with no receipt must block a fresh claim")
+	}
+	if plan := planControlOverlay(dir, nil); plan.StopErr == nil {
+		t.Fatal("an unreadable claim with no receipt must stop the plan")
+	}
+}
+
 func TestTriageG1ClaimDirectoryDoesNotBlockFreshQueue(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.Mkdir(controlClaimPath(dir, 1, triageG1ID), 0o700); err != nil {

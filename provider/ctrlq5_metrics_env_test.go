@@ -20,18 +20,25 @@ func TestQueuedClearThenEnvStartLeavesOneMetricsListener(t *testing.T) {
 	firstPort := stubMetricsAuto(t, noTailscale)
 	// The bug needs a second free auto port for the second bind to succeed;
 	// stubMetricsAuto leaves one, so add one the same way it is chosen.
-	_, secondPortStr, err := net.SplitHostPort(freeLoopbackAddr(t))
-	if err != nil {
-		t.Fatalf("second free port: %v", err)
-	}
-	secondPort, err := strconv.Atoi(secondPortStr)
-	if err != nil {
-		t.Fatalf("second free port: %v", err)
+	var secondPort int
+	for secondPort == firstPort {
+		_, secondPortStr, err := net.SplitHostPort(freeLoopbackAddr(t))
+		if err != nil {
+			t.Fatalf("second free port: %v", err)
+		}
+		secondPort, err = strconv.Atoi(secondPortStr)
+		if err != nil {
+			t.Fatalf("second free port: %v", err)
+		}
 	}
 	metricsAutoPorts = append(metricsAutoPorts, secondPort)
 	t.Setenv("URNETWORK_METRICS", "auto")
+	var replacedListener net.Listener
 	t.Cleanup(func() {
 		_ = applyMetricsLive("off")
+		if replacedListener != nil {
+			_ = replacedListener.Close()
+		}
 		ClearCoordinatorClosers()
 	})
 
@@ -48,6 +55,7 @@ func TestQueuedClearThenEnvStartLeavesOneMetricsListener(t *testing.T) {
 		t.Fatalf("queued clear serves %d addresses, want 1: %v", len(addrs), addrs)
 	}
 
+	replacedListener = metricsListener
 	startEnvMetrics(false)
 
 	if metricsServer != cleared {

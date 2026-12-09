@@ -2,11 +2,38 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func tryFileLock(queue string) (func(), error) {
+	timer := time.NewTimer(500 * time.Millisecond)
+	defer timer.Stop()
+	type result struct {
+		release func()
+		err     error
+	}
+	ready := make(chan result, 1)
+	go func() {
+		release, err := acquirePendingOverridesLock(queue)
+		ready <- result{release: release, err: err}
+	}()
+	select {
+	case got := <-ready:
+		return got.release, got.err
+	case <-timer.C:
+		go func() {
+			got := <-ready
+			if got.release != nil {
+				got.release()
+			}
+		}()
+		return nil, fmt.Errorf("queue lock is held")
+	}
+}
 
 // appendQueuedOpLikeClient appends one op the way urnet-tools'
 // queuePendingOverrideIn does: read, append, write a temp file, rename it into
@@ -44,7 +71,13 @@ func TestMergePendingOverridesKeepsOpQueuedDuringMerge(t *testing.T) {
 	path := writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-1"}]`)
 
 	appended := make(chan error, 1)
+	queueLockBlocked := false
 	pendingOverridesAfterReadHook = func() {
+		if release, err := tryFileLock(path); err != nil {
+			queueLockBlocked = true
+		} else {
+			release()
+		}
 		go func() {
 			appended <- appendQueuedOpLikeClient(path, pendingOp{Op: "set", Key: "gomemlimit", Value: "1GiB"})
 		}()
@@ -61,6 +94,9 @@ func TestMergePendingOverridesKeepsOpQueuedDuringMerge(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the append queued during the merge never completed")
+	}
+	if !queueLockBlocked {
+		t.Fatal("second queue lock acquisition succeeded while merge was paused")
 	}
 
 	if v, ok := state.get("node_name"); !ok || v != "nyc-1" {
@@ -85,5 +121,19 @@ func TestMergePendingOverridesKeepsOpQueuedDuringMerge(t *testing.T) {
 	mergePendingOverrides(state)
 	if v, ok := state.get("gomemlimit"); !ok || v != "1GiB" {
 		t.Fatalf("queued op was not applied on the next read: %q %v", v, ok)
+	}
+}
+
+func TestBeginQueueDrainRejectsUnreadableQueueEvenWithNoSupersededKeys(t *testing.T) {
+	home := withTempHome(t)
+	queue := filepath.Join(home, ".urnetwork", controlQueueFile)
+	if err := os.MkdirAll(filepath.Dir(queue), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(queue, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newControlState().beginQueueDrain(map[string]bool{}); err == nil {
+		t.Fatal("beginQueueDrain accepted an unreadable existing queue")
 	}
 }

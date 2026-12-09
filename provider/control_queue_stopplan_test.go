@@ -23,6 +23,9 @@ func TestSeedAndMergeAgreeOnAStoppedPlan(t *testing.T) {
 	mergePendingOverrides(state)
 	merged, _ := state.get("profile")
 	seeded := os.Getenv("URNETWORK_PROFILE")
+	if merged != "lowmem" {
+		t.Fatalf("merge profile = %q, want lowmem", merged)
+	}
 	if merged != seeded {
 		t.Fatalf("seed URNETWORK_PROFILE=%q but merge profile=%q", seeded, merged)
 	}
