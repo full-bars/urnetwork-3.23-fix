@@ -33,7 +33,7 @@ var controlClaimRename = os.Rename
 // those files first. A claimed file that is provably malformed does not block a
 // new claim: it can never be applied, so it holds nothing that could reorder.
 // Rename preserves the original queue's owner and mode.
-func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*controlClaimFile, error) {
+func claimControlQueue(queuePath string, applied *controlAppliedClaims, supersededKeys []supersededKeyOp) (*controlClaimFile, error) {
 	dir := filepath.Dir(queuePath)
 	scan, err := scanControlClaimDir(dir)
 	if err != nil {
@@ -79,6 +79,17 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 	// sequence, which would make two files share a sequence and wedge the queue.
 	if scan.Highest > seq {
 		seq = scan.Highest
+	}
+	// A key record at sequence S says a socket write superseded every claim at
+	// or below S. The file that carried S can be gone (malformed and deleted by
+	// hand, or a landed file removed once its refusals were archived), so the
+	// record is the only trace of S. Reusing S for a new claim would make the
+	// record declare that claim dead on replay, and the newer queued value it
+	// carries would be dropped. Take the maximum over the records as well.
+	for _, record := range supersededKeys {
+		if record.Seq > seq {
+			seq = record.Seq
+		}
 	}
 	if seq == math.MaxUint64 {
 		return nil, fmt.Errorf("claimed queue sequence exhausted in %s", dir)

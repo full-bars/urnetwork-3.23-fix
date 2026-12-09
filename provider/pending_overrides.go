@@ -216,7 +216,7 @@ func (s *controlState) drainControlQueue(path string) controlDrain {
 	}
 	for _, batch := range plan.Batches {
 		if batch.Claim == nil {
-			claim, err := claimControlQueue(path, s.claimReceipts())
+			claim, err := claimControlQueue(path, s.claimReceipts(), s.supersededSnapshot().keys)
 			if err != nil {
 				tlog("[control] failed to claim pending_overrides.json, leaving it in place to retry next start: %s\n", err)
 				drain.FreshClaimFailed = true

@@ -49,7 +49,7 @@ func TestClaimControlQueuePreservesModeAndBlocksOlderClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claim, err := claimControlQueue(queue, &controlAppliedClaims{HighWater: 3})
+	claim, err := claimControlQueue(queue, &controlAppliedClaims{HighWater: 3}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestClaimControlQueuePreservesModeAndBlocksOlderClaims(t *testing.T) {
 	if err := os.WriteFile(queue, []byte("[]"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimControlQueue(queue, nil); err == nil {
+	if _, err := claimControlQueue(queue, nil, nil); err == nil {
 		t.Fatal("claimed a new batch while an older one remained")
 	}
 	if _, err := os.Stat(queue); err != nil {

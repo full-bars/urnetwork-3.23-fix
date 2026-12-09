@@ -70,7 +70,7 @@ func TestClaimBoundIgnoresReceiptedClaims(t *testing.T) {
 		}
 		receipts.Receipts = append(receipts.Receipts, controlClaimReceipt{Seq: uint64(seq), ID: id})
 	}
-	claim, err := claimControlQueue(queue, receipts)
+	claim, err := claimControlQueue(queue, receipts, nil)
 	if err != nil {
 		t.Fatalf("a receipted claimed file stopped a new claim: %v", err)
 	}
