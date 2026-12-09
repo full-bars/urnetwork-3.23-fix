@@ -29,23 +29,23 @@ func TestH3NeverEligibleForAProxiedIdentity(t *testing.T) {
 
 	for _, env := range []string{"on", ""} {
 		t.Setenv("URNETWORK_H3", env)
-		if platformTransportSettingsFor(proxied, false).EnableH3 {
+		if platformTransportSettingsFor(proxied, false, nil).EnableH3 {
 			t.Fatal("a proxied identity was eligible for H3")
 		}
-		if platformTransportSettingsFor(proxied, true).EnableH3 {
+		if platformTransportSettingsFor(proxied, true, nil).EnableH3 {
 			t.Fatal("an identity with proxy settings was eligible even though flagged native")
 		}
-		if platformTransportSettingsFor(nil, false).EnableH3 {
+		if platformTransportSettingsFor(nil, false, nil).EnableH3 {
 			t.Fatal("a non-native identity without proxy settings was eligible")
 		}
 		// the beside-H1 auxiliary is the direct identity's opt-in (h3 on)
-		if got := platformTransportSettingsFor(nil, true).EnableH3; got != (env == "on") {
+		if got := platformTransportSettingsFor(nil, true, nil).EnableH3; got != (env == "on") {
 			t.Fatalf("URNETWORK_H3=%q: direct EnableH3=%v", env, got)
 		}
 		for _, settings := range []*connect.PlatformTransportSettings{
-			platformTransportSettingsFor(proxied, false),
-			platformTransportSettingsFor(proxied, true),
-			platformTransportSettingsFor(nil, false),
+			platformTransportSettingsFor(proxied, false, nil),
+			platformTransportSettingsFor(proxied, true, nil),
+			platformTransportSettingsFor(nil, false, nil),
 		} {
 			if len(settings.ModePreferences) != 1 || settings.ModePreferences[connect.TransportModeH1] != 1 {
 				t.Fatalf("a proxied identity must stay on H1 only, got %v", settings.ModePreferences)
@@ -66,8 +66,8 @@ func TestPlatformTransportSettingsAreTheDefaultsExceptEligibility(t *testing.T) 
 		got  *connect.PlatformTransportSettings
 		h3   bool
 	}{
-		{"proxied", platformTransportSettingsFor(proxied, false), false},
-		{"direct", platformTransportSettingsFor(nil, true), false},
+		{"proxied", platformTransportSettingsFor(proxied, false, nil), false},
+		{"direct", platformTransportSettingsFor(nil, true, nil), false},
 	} {
 		if c.got.EnableH3 != c.h3 || c.got.H3Port != want.H3Port ||
 			c.got.ReconnectTimeout != want.ReconnectTimeout || c.got.PingTimeout != want.PingTimeout ||

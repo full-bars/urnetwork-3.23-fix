@@ -7,6 +7,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Latest published release**: v3.23.0-fix.36.1 (see [releases/v3.23.0-fix.36.1.md](releases/v3.23.0-fix.36.1.md))
 
 
+
+## Proxy slot UDP check runs from slot start, with an optimistic window
+
+**Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now checks from slot start, carries flows optimistically until the first answer, and opens the circuit the moment a check or an association fails.
+
+**Files changed**: `provider/proxy_slot_udp.go` (new), `provider/socks5_udp.go`, `provider/proxy_udp_egress.go`, `provider/h3_direct.go`, `provider/alt_url.go`, `provider/main.go`.
+
+**Tests changed**: `provider/proxy_slot_udp_test.go` (new), `provider/proxy_udp_egress_test.go`, `provider/udp_invariants_test.go`, `provider/udp_invariants_timeout_test.go`, `provider/h3_direct_test.go`, `provider/h3_mode_test.go`, `provider/h3_proxy_set_test.go`, `provider/alt_url_test.go`.
+
+**Behavior** (owner decisions, 2026-12-09):
+- **Quick first probe, jittered.** The first check starts at slot start, spread by up to five seconds, so a fleet of hundreds does not probe at one instant. The checks stay bounded by the store's own concurrency limit.
+- **Optimistic window.** Until the first answer the slot carries flows, each association bounded at three seconds, up to four unproven flows per proxy. Past the cap a flow is refused at once. Each unproven flow holds a TCP connection on the proxy, which is what the cap bounds.
+- **Circuit open and close.** A failed check, or an association that fails to set up or drops, makes the slot TCP only at once and closes every association of the slot. Nothing falls back to a socket on this host.
+- **No permanent refusal.** Transient failures wait 10 seconds doubling to 30 minutes; a refusal that names the command or its address type (SOCKS5 reply 0x07 or 0x08) waits 30 minutes doubling to three hours. Both carry jitter. A restart, or a proxy settings change that relaunches the slot, starts the schedule again.
+- **Seams.** The slot manager is both the H3PacketConnFactory the identity's QUIC uses and the datagram dial the exit nat's udp flows take. The direct slot gets neither.
+
 ---
 
 

@@ -48,6 +48,67 @@ const (
 	socks5UdpReplyBufferSize = 65535
 )
 
+// A reply other than success to UDP ASSOCIATE (RFC 1928 section 6). Typed so
+// the slot can tell a refusal that holds for the proxy settings (the command or
+// its address type is not supported, the proxy's rules do not allow it) from a
+// failure that may pass later (proxy_slot_udp.go).
+type socks5ReplyError struct {
+	Reply byte
+}
+
+func (self *socks5ReplyError) Error() string {
+	reason := ""
+	switch self.Reply {
+	case 0x01:
+		reason = "general failure"
+	case 0x02:
+		reason = "not allowed by the proxy's rules"
+	case 0x03:
+		reason = "network unreachable"
+	case 0x04:
+		reason = "host unreachable"
+	case 0x05:
+		reason = "connection refused"
+	case 0x06:
+		reason = "ttl expired"
+	case 0x07:
+		reason = "command not supported"
+	case 0x08:
+		reason = "address type not supported"
+	default:
+		reason = fmt.Sprintf("reply %d", self.Reply)
+	}
+	return "socks5: the proxy refused UDP ASSOCIATE (" + reason + ")"
+}
+
+var (
+	errSocks5NoAcceptableMethod = errors.New("socks5: no acceptable authentication method")
+	errSocks5AuthRejected       = errors.New("socks5: authentication failed")
+	errSocks5CredentialsMissing = errors.New("socks5: the proxy requires credentials")
+	errSocks5CredentialsInvalid = errors.New("socks5: credentials too long")
+	errSocks5UdpAssociationLost = errors.New("socks5: the proxy closed the udp association")
+)
+
+// socks5UdpRefusalHolds is whether asking the proxy again gets the same answer:
+// a reply that names the command, the address type or the proxy's rules, or
+// credentials it refuses. A silent relay, a timeout or a dropped association
+// may pass later.
+func socks5UdpRefusalHolds(err error) bool {
+	var replyErr *socks5ReplyError
+	if errors.As(err, &replyErr) {
+		switch replyErr.Reply {
+		case 0x02, 0x07, 0x08:
+			return true
+		default:
+			return false
+		}
+	}
+	return errors.Is(err, errSocks5NoAcceptableMethod) ||
+		errors.Is(err, errSocks5AuthRejected) ||
+		errors.Is(err, errSocks5CredentialsMissing) ||
+		errors.Is(err, errSocks5CredentialsInvalid)
+}
+
 // encodeSocks5UdpHeader is the header a datagram to addr carries on its way to
 // the relay: RSV RSV FRAG ATYP DST.ADDR DST.PORT.
 func encodeSocks5UdpHeader(addr *net.UDPAddr) []byte {
@@ -131,10 +192,10 @@ func socks5UdpAssociate(conn net.Conn, auth *proxy.Auth) (int, error) {
 	case 0x00:
 	case 0x02:
 		if auth == nil || auth.User == "" {
-			return 0, errors.New("socks5: the proxy requires credentials")
+			return 0, errSocks5CredentialsMissing
 		}
 		if len(auth.User) > 255 || len(auth.Password) > 255 {
-			return 0, errors.New("socks5: credentials too long")
+			return 0, errSocks5CredentialsInvalid
 		}
 		request := []byte{1, byte(len(auth.User))}
 		request = append(request, auth.User...)
@@ -148,10 +209,10 @@ func socks5UdpAssociate(conn net.Conn, auth *proxy.Auth) (int, error) {
 			return 0, err
 		}
 		if status[1] != 0 {
-			return 0, errors.New("socks5: authentication failed")
+			return 0, errSocks5AuthRejected
 		}
 	default:
-		return 0, fmt.Errorf("socks5: no acceptable authentication method (%d)", choice[1])
+		return 0, errSocks5NoAcceptableMethod
 	}
 
 	// the client address is unknown until the first datagram, so it is left
@@ -165,7 +226,7 @@ func socks5UdpAssociate(conn net.Conn, auth *proxy.Auth) (int, error) {
 		return 0, err
 	}
 	if head[1] != 0 {
-		return 0, fmt.Errorf("socks5: the proxy refused UDP ASSOCIATE (reply %d)", head[1])
+		return 0, &socks5ReplyError{Reply: head[1]}
 	}
 	var addressLength int
 	switch head[3] {
@@ -199,6 +260,12 @@ func socks5UdpAssociate(conn net.Conn, auth *proxy.Auth) (int, error) {
 // dialSocks5UDP opens a UDP association on the proxy and returns a packet conn
 // whose datagrams are relayed by it.
 func dialSocks5UDP(ctx context.Context, proxyNetwork string, proxyAddress string, auth *proxy.Auth) (net.PacketConn, error) {
+	return dialSocks5UDPNotify(ctx, proxyNetwork, proxyAddress, auth, nil)
+}
+
+// dialSocks5UDPNotify is dialSocks5UDP that also tells onFailure once when the
+// proxy closes the association. A conn the caller closes is not a failure.
+func dialSocks5UDPNotify(ctx context.Context, proxyNetwork string, proxyAddress string, auth *proxy.Auth, onFailure func(error)) (net.PacketConn, error) {
 	if proxyNetwork == "" {
 		proxyNetwork = "tcp"
 	}
@@ -252,7 +319,11 @@ func dialSocks5UDP(ctx context.Context, proxyNetwork string, proxyAddress string
 	go func() {
 		// the association lives as long as the control connection
 		io.Copy(io.Discard, control)
+		ownerClosed := pc.isClosed()
 		pc.Close()
+		if onFailure != nil && !ownerClosed {
+			onFailure(errSocks5UdpAssociationLost)
+		}
 	}()
 	return pc, nil
 }
@@ -331,6 +402,17 @@ func (self *socks5PacketConn) Close() error {
 		self.control.Close()
 	})
 	return err
+}
+
+// isClosed is whether the conn was closed, by its owner or by the proxy's end
+// of the association.
+func (self *socks5PacketConn) isClosed() bool {
+	select {
+	case <-self.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 func (self *socks5PacketConn) LocalAddr() net.Addr           { return self.local.LocalAddr() }

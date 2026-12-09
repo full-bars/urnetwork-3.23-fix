@@ -30,9 +30,11 @@ import (
 //   - the relay is gated on the per-proxy udp check (proxy_udp_check.go), the
 //     same answer the h3 factory uses. ok and unknown are allowed (the relay is
 //     the proxy either way, and unknown is checked again sooner); no-relay and
-//     exit-mismatch are refused at once. The check runs detached from the
-//     flow, so its result is remembered even when the flow that started it
-//     gives up waiting
+//     exit-mismatch are refused at once. The slot runs the check in the
+//     background (proxy_slot_udp.go): a flow never waits for the proxy, the
+//     first flow of a proxy with no verdict is refused at once and starts the
+//     check, and a failing proxy is checked again after 10 s, doubling to
+//     30 minutes
 //   - a refused or failed flow is an error, never a socket on the host. A host
 //     socket would put the identity's udp at the box's own address instead of
 //     the proxy's exit. A dial error makes the nat answer the client with an
@@ -42,9 +44,12 @@ import (
 //     is refused at once through every other proxy, because a v6 datagram sent
 //     through a relay without an ipv6 exit would vanish instead of failing fast
 //   - the association lives exactly as long as the flow: closing the conn
-//     closes the relay socket and the association's control connection. Each
+//     closes the relay socket and the association's control connection, and it
+//     is set up on the flow's first datagram, not when the flow is dialed. Each
 //     flow holds a tcp connection on the proxy, so proxied identities close
-//     idle udp flows sooner than the nat default (proxiedUdpFlowIdleTimeout)
+//     idle udp flows sooner than the nat default (proxiedUdpFlowIdleTimeout).
+//     An association that fails to set up or drops makes the whole slot tcp
+//     only (proxy_slot_udp.go)
 //   - bytes are counted by the nat the same way as a direct socket (trackDirect
 //     wraps the returned conn with the identity's bandwidth counters)
 //
@@ -55,12 +60,8 @@ import (
 // today; enabling it for proxied identities would dial each flow twice.
 
 const (
-	// how long a flow waits for the identity's udp check before it is dialed
-	// as unknown. The check is shared and runs at most once per identity, but a
-	// host with many identities queues behind a bounded number of check slots
-	proxiedUdpCheckWait = 20 * time.Second
 	// the connect and handshake bound of one association, as the tcp path
-	// bounds its proxy dials. The flow context itself has no deadline
+	// bounds its proxy dials. The flow's first datagram starts it
 	proxiedUdpRelayDialTimeout = 15 * time.Second
 	// read and idle timeout of a proxied identity's udp flows. The nat ends a
 	// flow when either direction is silent this long (read timeout for
@@ -82,25 +83,25 @@ var (
 // applyIdentityNatConnectSettings gives an identity's local user nat the
 // identity's connect settings, so client tcp and udp egress the way the
 // identity does. For a proxied identity tcp keeps the proxy's CONNECT path and
-// udp goes through the proxy's udp relay.
-func applyIdentityNatConnectSettings(localUserNatSettings *connect.LocalUserNatSettings, connectSettings connect.ConnectSettings, proxySettings *connect.ProxySettings, checkStore *proxyUDPCheckStore) {
+// udp goes through the proxy's udp relay. slotUdp is the slot's udp manager
+// (proxy_slot_udp.go); nil is a direct identity, whose settings are untouched.
+func applyIdentityNatConnectSettings(localUserNatSettings *connect.LocalUserNatSettings, connectSettings connect.ConnectSettings, slotUdp *proxySlotUdp) {
 	localUserNatSettings.TcpBufferSettings.ConnectSettings = connectSettings
 	localUserNatSettings.UdpBufferSettings.ConnectSettings = connectSettings
-	if proxySettings == nil {
+	if slotUdp == nil {
 		return
 	}
-	installProxiedUdpEgress(&localUserNatSettings.UdpBufferSettings.ConnectSettings, proxySettings, checkStore)
+	installProxiedUdpEgress(&localUserNatSettings.UdpBufferSettings.ConnectSettings, slotUdp)
 	udpBufferSettings := localUserNatSettings.UdpBufferSettings
 	udpBufferSettings.ReadTimeout = min(udpBufferSettings.ReadTimeout, proxiedUdpFlowIdleTimeout)
 	udpBufferSettings.IdleTimeout = min(udpBufferSettings.IdleTimeout, proxiedUdpFlowIdleTimeout)
 }
 
-// installProxiedUdpEgress points the udp dials of connectSettings at the udp
-// relay of proxySettings, gated by checkStore. Non-udp dials keep the dialer
-// connectSettings had. A nil proxySettings (the direct identity) leaves the
-// settings untouched.
-func installProxiedUdpEgress(connectSettings *connect.ConnectSettings, proxySettings *connect.ProxySettings, checkStore *proxyUDPCheckStore) {
-	if proxySettings == nil {
+// installProxiedUdpEgress points the udp dials of connectSettings at the slot's
+// udp manager. Non-udp dials keep the dialer connectSettings had. A nil slotUdp
+// (the direct identity) leaves the settings untouched.
+func installProxiedUdpEgress(connectSettings *connect.ConnectSettings, slotUdp *proxySlotUdp) {
+	if slotUdp == nil {
 		return
 	}
 	// the dialer a non-udp dial would have used, resolved now so the closure
@@ -122,7 +123,7 @@ func installProxiedUdpEgress(connectSettings *connect.ConnectSettings, proxySett
 		DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
 			switch network {
 			case "udp", "udp4", "udp6":
-				return dialProxiedUdp(ctx, proxySettings, checkStore, network, addr)
+				return slotUdp.dialUdp(ctx, network, addr)
 			default:
 				return otherDialContext(ctx, network, addr)
 			}
@@ -130,69 +131,27 @@ func installProxiedUdpEgress(connectSettings *connect.ConnectSettings, proxySett
 	}
 }
 
-// dialProxiedUdp opens one udp association on the proxy for one flow to addr.
-func dialProxiedUdp(ctx context.Context, proxySettings *connect.ProxySettings, checkStore *proxyUDPCheckStore, network string, addr string) (net.Conn, error) {
-	destination, err := proxiedUdpDestination(network, addr)
-	if err != nil {
-		return nil, err
+// proxiedUdpRelayDialError names a failed association without echoing the
+// address the dialer was given. The underlying net error carries that address
+// verbatim (userinfo and token path included) and this message reaches operator
+// logs.
+func proxiedUdpRelayDialError(proxySettings *connect.ProxySettings, err error) error {
+	if ctxErr := proxySettingsContextErr(err); ctxErr != nil {
+		return ctxErr
 	}
-	// an ipv6 destination goes through this proxy only when its measured result
-	// says the relay carries ipv6 datagrams. Nothing is probed here: the sweep
-	// fills the result, and an unknown or missing one refuses at once
-	if destination.IP.To4() == nil && !checkStore.ipv6UDPAllowed(proxySettings.Key(), time.Now()) {
-		proxiedUdpRefusals.note(proxySettings, proxiedUdpRefusalIpv6)
-		return nil, errProxiedUdpIpv6Refused
-	}
+	return fmt.Errorf("proxy udp through %s: relay dial failed: %s", udpProxyIdentity(proxySettings), dialFailureClass(err))
+}
 
-	// the check runs detached so a result is remembered for the identity even
-	// when this flow stops waiting
-	checkRun := checkStore.checkDetached(proxySettings, time.Now())
-	var result proxyUDPResult
-	select {
-	case <-checkRun.done:
-		result = checkRun.result
-	case <-time.After(proxiedUdpCheckWait):
-		result = proxyUDPResult{Status: proxyUDPUnknown}
-	case <-ctx.Done():
-		return nil, ctx.Err()
+// proxySettingsContextErr is the context error an association's dial ended
+// with, if any, so a canceled flow joins its own cancellation.
+func proxySettingsContextErr(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
-	switch result.Status {
-	case proxyUDPNoRelay:
-		proxiedUdpRefusals.note(proxySettings, proxiedUdpRefusalNoRelay)
-		return nil, errProxiedUdpNoRelay
-	case proxyUDPExitMismatch:
-		proxiedUdpRefusals.note(proxySettings, proxiedUdpRefusalExitMismatch)
-		return nil, errProxiedUdpExitMismatch
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
 	}
-	// the wait above can outlast the first decision: a concurrent sweep may
-	// have changed the measurement, so an ipv6 destination is decided again
-	// from the current result before the association opens
-	if destination.IP.To4() == nil && !checkStore.ipv6UDPAllowed(proxySettings.Key(), time.Now()) {
-		proxiedUdpRefusals.note(proxySettings, proxiedUdpRefusalIpv6)
-		return nil, errProxiedUdpIpv6Refused
-	}
-
-	relayed, err := func() (net.PacketConn, error) {
-		relayCtx, cancel := context.WithTimeout(ctx, proxiedUdpRelayDialTimeout)
-		defer cancel()
-		return dialSocks5UDP(relayCtx, proxySettings.Network, proxySettings.Address, proxySettings.Auth)
-	}()
-	if err != nil {
-		// as in the h3 factory: the dial error embeds the address the dialer
-		// was given, so it is classified, not wrapped
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		proxiedUdpRefusals.note(proxySettings, proxiedUdpRefusalAssociation)
-		return nil, fmt.Errorf("proxy udp through %s: relay dial failed: %s", udpProxyIdentity(proxySettings), dialFailureClass(err))
-	}
-	return &proxiedUdpConn{
-		relayed:     relayed,
-		destination: destination,
-		onReply: func() {
-			checkStore.noteFlowReply(proxySettings.Key(), time.Now())
-		},
-	}, nil
+	return nil
 }
 
 // proxiedUdpDestination parses a flow's destination. The nat always dials an

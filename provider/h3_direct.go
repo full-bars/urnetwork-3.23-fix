@@ -58,7 +58,7 @@ func h3Eligible(proxySettings *connect.ProxySettings, isNative bool) bool {
 // off, and is the only one that can be the beside-H1 auxiliary (EnableH3). A
 // proxied identity gets them only when the setting admits it, and then its QUIC
 // is relayed through its proxy (H3PacketConnFactory), never opened on the host.
-func platformTransportSettingsFor(proxySettings *connect.ProxySettings, isNative bool) *connect.PlatformTransportSettings {
+func platformTransportSettingsFor(proxySettings *connect.ProxySettings, isNative bool, slotUdp *proxySlotUdp) *connect.PlatformTransportSettings {
 	settings := connect.DefaultPlatformTransportSettings()
 	applyProviderDialBackoff(settings)
 	setting := resolveH3Mode(globalControlState, currentProxyResolution())
@@ -68,7 +68,15 @@ func platformTransportSettingsFor(proxySettings *connect.ProxySettings, isNative
 		proxyEligible = h3ProxyEligible(setting, proxySettings.Key())
 		recordH3Launch(proxySettings.Key(), proxyEligible)
 		if proxyEligible {
-			settings.H3PacketConnFactory = newH3PacketConnFactory(proxySettings)
+			if slotUdp != nil {
+				// the slot's own udp manager: the same verdict, and the same
+				// background check, that its exit's udp uses (proxy_slot_udp.go)
+				settings.H3PacketConnFactory = slotUdp.packetConnFactory()
+			} else {
+				// no slot manager (a caller with no slot lifetime): the
+				// factory checks the proxy at dial time instead
+				settings.H3PacketConnFactory = newH3PacketConnFactory(proxySettings)
+			}
 		}
 	}
 	settings.ModePreferences = h3ModePreferences(setting, direct, proxyEligible)

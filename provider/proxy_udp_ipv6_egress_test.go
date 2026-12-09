@@ -113,7 +113,7 @@ func TestProxiedIdentityUdpRefusesIpv6WhenTheProxyIsNotMeasured(t *testing.T) {
 		proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 		store := stubUdpCheckStore(proxyUDPOK)
 		storeWithEntry(store, proxySettings, proxyUDPOK, time.Now(), ipv6)
-		natSettings := proxiedIdentityNatSettings(proxySettings, store)
+		natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
 		conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "[2001:db8::1]:443")
 		if conn != nil {
 			conn.Close()
@@ -153,7 +153,7 @@ func TestProxiedIdentityUdpRelaysIpv6ThroughAMeasuredProxy(t *testing.T) {
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 	store := stubUdpCheckStore(proxyUDPOK)
 	storeWithEntry(store, proxySettings, proxyUDPOK, time.Now(), measuredIPv6(proxyIPv6Yes, "yes", time.Now().Add(-time.Hour), 12*time.Hour))
-	natSettings := proxiedIdentityNatSettings(proxySettings, store)
+	natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
 
 	destination := echo.LocalAddr().String()
 	conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", destination)
@@ -198,7 +198,7 @@ func TestProxiedIdentityUdpRechecksIpv6AfterTheCheckWait(t *testing.T) {
 	})
 	staleUDP := time.Now().Add(-time.Hour)
 	storeWithEntry(store, proxySettings, proxyUDPOK, staleUDP, measuredIPv6(proxyIPv6Yes, "yes", time.Now().Add(-time.Hour), 12*time.Hour))
-	natSettings := proxiedIdentityNatSettings(proxySettings, store)
+	natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
 	conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "[2001:db8::1]:443")
 	if conn != nil {
 		conn.Close()
