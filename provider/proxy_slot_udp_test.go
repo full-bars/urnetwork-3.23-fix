@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +205,59 @@ func nextSlotUdpReport(t *testing.T, reports <-chan slotUdpReport) slotUdpReport
 	case <-time.After(5 * time.Second):
 		t.Fatalf("the slot made no report")
 		return slotUdpReport{}
+	}
+}
+
+// Each failed check takes one ladder step, and the wait between probes is the
+// value the operator was told. Two steps per failure would log 10 s and wait
+// 20 s, which the ladder test alone cannot see: it never measures a gap.
+func TestProxySlotUdpProbeGapsMatchTheLoggedRetry(t *testing.T) {
+	clock := newUdpTestClock(t)
+	settings := clockSlotUdpSettings(clock, &proxySlotUdpSettings{
+		ReprobeTimeout:                10 * time.Second,
+		ReprobeMaxTimeout:             30 * time.Minute,
+		NotSupportedReprobeTimeout:    30 * time.Minute,
+		NotSupportedReprobeMaxTimeout: 3 * time.Hour,
+		FirstProbeJitter:              0,
+		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
+		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+	})
+
+	var checks atomic.Int64
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		// ten transient failures, then a proxy that refuses the command
+		if checks.Add(1) <= 10 {
+			return proxyUDPResult{Status: proxyUDPNoRelay, Err: errors.New("the relay did not answer")}
+		}
+		return proxyUDPResult{Status: proxyUDPNoRelay, Err: &socks5ReplyError{Reply: 0x07}}
+	})
+	report, reports := recordingReport()
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, store, settings, report)
+
+	wantGaps := []time.Duration{
+		10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		160 * time.Second, 320 * time.Second, 640 * time.Second, 1280 * time.Second,
+		30 * time.Minute, 30 * time.Minute,
+		30 * time.Minute, time.Hour, 2 * time.Hour, 3 * time.Hour,
+	}
+	for i, want := range wantGaps {
+		// the failure is reported before the loop waits
+		report := nextSlotUdpReport(t, reports)
+		if report.mode != proxySlotUdpTcpOnly {
+			t.Fatalf("failure %d reported %s, want tcp-only", i, report.mode)
+		}
+		timer := clock.nextWait(t)
+		if timer.d != want {
+			t.Fatalf("failure %d waited %s, want %s", i, timer.d, want)
+		}
+		if report.retry != timer.d {
+			t.Fatalf("failure %d logged retry %s but waited %s", i, report.retry, timer.d)
+		}
+		clock.fire(timer)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s, want tcp-only", mode)
 	}
 }
 

@@ -476,13 +476,14 @@ func (self *proxySlotUdp) run() {
 		}
 	}
 
-	// applyVerdict is what a check's answer means for the slot. announce is
-	// false for a check that repeats the verdict the slot already had.
-	applyVerdict := func(result proxyUDPResult, announce bool) {
+	// applyVerdict is what a check's answer means for the slot. retry is the
+	// ladder step a failure already took, for the report and the wait alike: a
+	// second step here would log 10 s and wait 20 s.
+	applyVerdict := func(result proxyUDPResult, retry time.Duration) {
 		if proxyUDPAllowsUdp(result.Status) {
 			changed := self.setMode(proxySlotUdpEnabled, result.Status, nil)
 			backoff.reset()
-			if announce || changed {
+			if changed {
 				self.notify(proxySlotUdpEnabled, nil, 0)
 			}
 			return
@@ -493,16 +494,13 @@ func (self *proxySlotUdp) run() {
 		for _, endpoint := range endpoints {
 			endpoint.Close()
 		}
-		timeout := backoff.next(socks5UdpRefusalHolds(result.Err))
 		// a verdict restored from the persisted state carries no error
 		cause := result.Err
 		if cause == nil {
 			cause = errProxySlotUdpTcpOnly
 		}
-		changed := self.setMode(proxySlotUdpTcpOnly, result.Status, cause)
-		if announce || changed {
-			self.notify(proxySlotUdpTcpOnly, cause, timeout)
-		}
+		self.setMode(proxySlotUdpTcpOnly, result.Status, cause)
+		self.notify(proxySlotUdpTcpOnly, cause, retry)
 	}
 
 	// the first check starts at slot start, spread across the fleet
@@ -525,26 +523,29 @@ func (self *proxySlotUdp) run() {
 		if self.ctx.Err() != nil {
 			return
 		}
-		applyVerdict(result, true)
-		if proxyUDPAllowsUdp(result.Status) {
-			// udp is carried: wait for the slot to end, or for an association
-			// to fail and open the circuit
-			var cause error
-			select {
-			case <-self.ctx.Done():
-				return
-			case cause = <-self.failures:
-			}
-			// endpointFailed opened the circuit
-			timeout := backoff.next(false)
-			self.notify(proxySlotUdpTcpOnly, cause, timeout)
-			if !wait(timeout) {
+		if !proxyUDPAllowsUdp(result.Status) {
+			// one ladder step per failure, for both the report and the wait
+			retry := backoff.next(socks5UdpRefusalHolds(result.Err))
+			applyVerdict(result, retry)
+			// the circuit is open: wait out this failure's ladder step
+			if !wait(retry) {
 				return
 			}
 			continue
 		}
-		// the circuit is open: wait out this failure's ladder step
-		if !wait(backoff.next(socks5UdpRefusalHolds(result.Err))) {
+		applyVerdict(result, 0)
+		// udp is carried: wait for the slot to end, or for an association
+		// to fail and open the circuit
+		var cause error
+		select {
+		case <-self.ctx.Done():
+			return
+		case cause = <-self.failures:
+		}
+		// endpointFailed opened the circuit
+		timeout := backoff.next(false)
+		self.notify(proxySlotUdpTcpOnly, cause, timeout)
+		if !wait(timeout) {
 			return
 		}
 	}
