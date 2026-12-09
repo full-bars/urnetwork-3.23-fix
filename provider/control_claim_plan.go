@@ -82,9 +82,14 @@ func claimControlQueue(queuePath string, applied *controlAppliedClaims) (*contro
 		return nil, err
 	}
 	if err := syncControlClaimDir(dir); err != nil {
-		// The rename has happened even if durability could not be confirmed.
-		// Return the claim so the caller can leave it in place for recovery.
-		return claim, err
+		// The rename has already made the batch recoverable: the file exists
+		// under its claimed name, so the next start applies it. A directory
+		// fsync that fails (EACCES, or a platform where it always does) must
+		// not report the claim as failed, or the caller treats a renamed claim
+		// as an unclaimed queue and an older queued value replays over the
+		// newer socket write that was acknowledged in the meantime.
+		tlog("[control] claimed %s as %s but could not sync %s: %s\n",
+			filepath.Base(queuePath), filepath.Base(claim.Path), dir, err)
 	}
 	return claim, nil
 }
