@@ -29,10 +29,12 @@ import (
 //     unproven flows may be in flight per proxy (each holds a TCP connection on
 //     the proxy). Past that cap a flow is refused at once, so a proxy that
 //     stalls costs a few connections, not one per flow.
-//   - a check that passes makes the slot carry udp. A check that fails opens the
-//     circuit: the slot is tcp only at once, every association of the slot is
-//     closed, and the next check waits on the backoff below. Nothing here ever
-//     falls back to a socket of this host.
+//   - a check that passes makes the slot carry udp, and the verdict is checked
+//     again when it would go stale (the store's 30 minute reuse window), so a
+//     relay that quietly stops carrying datagrams is demoted without a restart.
+//     A check that fails opens the circuit: the slot is tcp only at once, every
+//     association of the slot is closed, and the next check waits on the backoff
+//     below. Nothing here ever falls back to a socket of this host.
 //   - there is no permanent refusal memory. Every failure is retried: a
 //     transient failure waits 10 s doubling to 30 minutes, and a refusal that
 //     names the command or its address type (SOCKS5 reply 0x07 or 0x08) starts
@@ -67,6 +69,11 @@ const (
 	// the bound of an unproven flow's association setup. A proxy that stalls
 	// costs this much per flow, not the full relay bound
 	proxySlotUdpOptimisticSetupTimeout = 3 * time.Second
+	// how long a passing verdict holds before the slot checks the proxy again.
+	// It is the store's own lazy reuse window, so the slot re-checks exactly
+	// when its answer would otherwise be stale: a proxy that keeps its control
+	// connections up but stops relaying datagrams is demoted without a restart
+	proxySlotUdpRecheckTimeout = 30 * time.Minute
 )
 
 // errProxySlotUdpTcpOnly is the endpoint error of a slot whose circuit is open:
@@ -132,6 +139,8 @@ type proxySlotUdpSettings struct {
 	OptimisticFlowCap int
 	// The bound of an unproven flow's association setup.
 	OptimisticSetupTimeout time.Duration
+	// How long a passing verdict holds before the slot checks the proxy again.
+	RecheckTimeout time.Duration
 	// The run loop's timer. nil is time.After. A test replaces it so the waits
 	// run on an injected clock, with no sleeps.
 	After func(time.Duration) <-chan time.Time
@@ -176,6 +185,7 @@ func defaultProxySlotUdpSettings() *proxySlotUdpSettings {
 		FirstProbeJitter:              proxySlotUdpFirstProbeJitter,
 		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
 		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+		RecheckTimeout:                proxySlotUdpRecheckTimeout,
 	}
 }
 
@@ -489,19 +499,6 @@ func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus,
 func (self *proxySlotUdp) run() {
 	defer close(self.done)
 	backoff := newProxySlotUdpBackoff(self.settings)
-	// false when the slot ends
-	wait := func(timeout time.Duration) bool {
-		if timeout <= 0 {
-			<-self.ctx.Done()
-			return false
-		}
-		select {
-		case <-self.ctx.Done():
-			return false
-		case <-self.settings.after(timeout):
-			return true
-		}
-	}
 
 	// applyVerdict is what a check's answer means for the slot. retry is the
 	// ladder step a failure already took, for the report and the wait alike: a
@@ -532,7 +529,7 @@ func (self *proxySlotUdp) run() {
 
 	// the first check starts at slot start, spread across the fleet
 	if firstProbeWait := self.settings.jitter(self.settings.FirstProbeJitter); 0 < firstProbeWait {
-		if !wait(firstProbeWait) {
+		if !self.sleep(firstProbeWait) {
 			return
 		}
 	}
@@ -555,26 +552,54 @@ func (self *proxySlotUdp) run() {
 			retry := backoff.next(socks5UdpRefusalHolds(result.Err))
 			applyVerdict(result, retry)
 			// the circuit is open: wait out this failure's ladder step
-			if !wait(retry) {
+			if !self.sleep(retry) {
 				return
 			}
 			continue
 		}
 		applyVerdict(result, 0)
-		// udp is carried: wait for the slot to end, or for an association
-		// to fail and open the circuit
-		var cause error
-		select {
-		case <-self.ctx.Done():
+		// udp is carried: wait for the slot to end, an association to fail, or
+		// the verdict to age out and want a fresh check
+		if !self.carry(backoff) {
 			return
-		case cause = <-self.failures:
 		}
+	}
+}
+
+// carry waits while the slot carries udp. It reports false when the slot ends,
+// and true when the run loop should check the proxy again: the passing verdict
+// aged out at the store's TTL, or an association failed and its ladder step is
+// waited out.
+func (self *proxySlotUdp) carry(backoff *proxySlotUdpBackoff) bool {
+	// a passing verdict holds for the store's lazy reuse window. Checking again
+	// when it would be stale demotes a proxy that keeps its control connections
+	// up but stops relaying datagrams, instead of carrying into nothing for the
+	// life of the slot
+	recheck := self.settings.after(self.settings.jitter(self.settings.RecheckTimeout))
+	select {
+	case <-self.ctx.Done():
+		return false
+	case <-recheck:
+		return true
+	case cause := <-self.failures:
 		// endpointFailed opened the circuit
 		timeout := backoff.next(false)
 		self.notify(proxySlotUdpTcpOnly, cause, timeout)
-		if !wait(timeout) {
-			return
-		}
+		return self.sleep(timeout)
+	}
+}
+
+// sleep waits out a duration, and reports false when the slot ends first.
+func (self *proxySlotUdp) sleep(timeout time.Duration) bool {
+	if timeout <= 0 {
+		<-self.ctx.Done()
+		return false
+	}
+	select {
+	case <-self.ctx.Done():
+		return false
+	case <-self.settings.after(timeout):
+		return true
 	}
 }
 

@@ -23,6 +23,7 @@ func testProxySlotUdpSettings() *proxySlotUdpSettings {
 		FirstProbeJitter:              0,
 		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
 		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+		RecheckTimeout:                proxySlotUdpRecheckTimeout,
 	}
 }
 
@@ -256,6 +257,45 @@ func TestProxySlotUdpProbeGapsMatchTheLoggedRetry(t *testing.T) {
 			t.Fatalf("failure %d logged retry %s but waited %s", i, report.retry, timer.d)
 		}
 		clock.fire(timer)
+	}
+	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
+		t.Fatalf("mode = %s, want tcp-only", mode)
+	}
+}
+
+// A slot that carries udp checks its proxy again when the passing verdict would
+// go stale, so a relay that quietly stops relaying is demoted without a restart.
+func TestProxySlotUdpRechecksWhileCarrying(t *testing.T) {
+	clock := newUdpTestClock(t)
+	var checks atomic.Int64
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		// the first check passes, then the relay goes silent while the proxy's
+		// control connections stay up
+		if checks.Add(1) == 1 {
+			return proxyUDPResult{Status: proxyUDPOK}
+		}
+		return proxyUDPResult{Status: proxyUDPNoRelay, Err: errors.New("the relay stopped answering")}
+	})
+	sink, reports := recordingReport()
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, store, clockSlotUdpSettings(clock, testProxySlotUdpSettings()), sink)
+
+	if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+		t.Fatalf("reported %s, want udp", reported.mode)
+	}
+	// carrying udp: the next check is the store's window away
+	timer := clock.nextWait(t)
+	if timer.d != proxySlotUdpRecheckTimeout {
+		t.Fatalf("re-check waits %s, want %s", timer.d, proxySlotUdpRecheckTimeout)
+	}
+	clock.fire(timer)
+
+	reported := nextSlotUdpReport(t, reports)
+	if reported.mode != proxySlotUdpTcpOnly {
+		t.Fatalf("reported %s after the relay went silent, want tcp-only", reported.mode)
+	}
+	if checks.Load() != 2 {
+		t.Fatalf("checks = %d, want the first and the re-check", checks.Load())
 	}
 	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
 		t.Fatalf("mode = %s, want tcp-only", mode)
