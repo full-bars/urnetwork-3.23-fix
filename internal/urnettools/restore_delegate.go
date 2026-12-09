@@ -591,7 +591,14 @@ func formatSets(p Provider, want string) error {
 		}
 		if found {
 			if canonicalKey == "fast_auth" {
-				fmt.Printf("fast-auth: on for %s\n", providerLabel(p))
+				// fast-auth answers "on" whatever the stored value is, but it
+				// still has to say where the answer came from: a value queued
+				// for a stopped provider used to print exactly like a live one.
+				if label := overrideSourceLabel(source); label != "" {
+					fmt.Printf("fast-auth: on for %s (%s)\n", providerLabel(p), label)
+				} else {
+					fmt.Printf("fast-auth: on for %s\n", providerLabel(p))
+				}
 			} else if label := overrideSourceLabel(source); label != "" {
 				fmt.Printf("%s: %s (%s)\n", want, val, label)
 			} else {
@@ -656,7 +663,11 @@ func formatSets(p Provider, want string) error {
 		found++
 		label := overrideSourceLabel(source)
 		if item.canonicalKey == "fast_auth" {
-			fmt.Printf("  %-32s %s\n", item.cliName, "on")
+			if label != "" {
+				fmt.Printf("  %-32s %s (%s)\n", item.cliName, "on", label)
+			} else {
+				fmt.Printf("  %-32s %s\n", item.cliName, "on")
+			}
 		} else if label != "" {
 			fmt.Printf("  %-32s %s (%s)\n", item.cliName, val, label)
 		} else {
