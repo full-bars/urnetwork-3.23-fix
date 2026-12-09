@@ -175,6 +175,8 @@ Queued changes, made while no provider was listening, log at the next start:
 ⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
 [control] rejected queued override (key="gogc" op="set"): gogc: must be a non-negative percentage. Kept in pending_overrides.rejected.json
 [control] control socket listening 8ms after the queue merge
+⚠️ [control] queued set gomemlimit: live apply failed, takes effect on restart: ...
+⚠️ [control] carrier live apply failed: ...
 ```
 
 | Line | Meaning |
@@ -182,7 +184,9 @@ Queued changes, made while no provider was listening, log at the next start:
 | `applied <n> queued override(s) from pending_overrides.json: <list>` | The start took these settings from the queue. Each key is named. |
 | `rejected queued override (key=<k> op=<set\|clear>)` | The provider refused that entry. The value, the reason and the time are also appended to `pending_overrides.rejected.json`, and `urnet-tools status` shows a warning row for it. |
 | `failed to acquire pending_overrides.json lock, skipping merge` | The provider could not take the client's lock, normally a permission problem on the state dir. The queue is left for the next start. |
-| `control socket listening <duration> after the queue merge` | The window in which a change sent by `urnet-tools` is queued instead of applied live. The provider reads the queue again when the socket starts listening, so such a change still applies at once. |
+| `control socket listening <duration> after the queue merge` | The window in which a change sent by `urnet-tools` is queued instead of applied live. The provider reads the queue again when the socket starts listening, and applies each setting the way the socket itself would: a live key (the tuning knobs, `/metrics`, the extender carriers and the rest of the live set) takes effect then, and a restart-only key is stored for the next start. |
+| `queued <set\|clear> <key>: live apply failed, takes effect on restart` | The re-read at listen time stored the setting, but the running process could not adopt its live part. The value is persisted, so the next restart applies it. |
+| `carrier live apply failed` | The extender role could not be replaced after the setting changed. The stored value still applies on the next start. |
 | `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection. |
 | `🔒 rejected connection` | A peer that does not own this provider tried to use the control socket. |
 

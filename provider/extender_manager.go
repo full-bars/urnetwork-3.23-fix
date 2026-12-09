@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -121,6 +122,25 @@ func isExtenderCarrierKey(key string) bool {
 		return true
 	}
 	return false
+}
+
+// carrierChangeOnSet reports whether storing value for key flips whether the
+// extender carriers should be running. A carrier key is on unless it is
+// exactly "off", so an unset key counts as on. The control socket's set and the
+// queued-override merge both decide the restart from this one function.
+func carrierChangeOnSet(key, value, oldValue string, hadOld bool) bool {
+	if !isExtenderCarrierKey(key) {
+		return false
+	}
+	oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
+	return oldOn != !strings.EqualFold(value, "off")
+}
+
+// carrierChangeOnClear reports whether clearing key flips whether the extender
+// carriers should be running. Clearing a key that was "off" returns it to the
+// on default, so the role has to come back; any other clear changes nothing.
+func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
+	return isExtenderCarrierKey(key) && hadOld && strings.EqualFold(oldValue, "off")
 }
 
 // RestartCarriers replaces only an active role. It must run after the control

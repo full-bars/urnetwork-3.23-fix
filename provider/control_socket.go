@@ -841,8 +841,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
-			oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
-			restartCarrier = oldOn != !strings.EqualFold(req.Value, "off")
+			restartCarrier = carrierChangeOnSet(req.Key, req.Value, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
@@ -920,8 +919,8 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s rejected: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
-		if isExtenderCarrierKey(req.Key) && hadOld && strings.EqualFold(oldValue, "off") {
-			restartCarrier = true
+		if isExtenderCarrierKey(req.Key) {
+			restartCarrier = carrierChangeOnClear(req.Key, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
@@ -1211,7 +1210,9 @@ func dialControlSocket(req controlRequest) (controlResponse, error) {
 // node wedged after a clear had nothing tying the symptom to the setting.
 var controlApplyLog = func(format string, args ...any) { tlog(format, args...) }
 
-func applyLiveSideEffect(key, value string) error {
+// A var rather than a func so the listen-time queue apply can be proven to run
+// exactly what a socket set runs, with the value it stored.
+var applyLiveSideEffect = func(key, value string) error {
 	switch key {
 	case "p2p_source_binding":
 		return connect.SetP2PSourceBinding(value)
