@@ -51,7 +51,7 @@ func readStoredControlValue(stateDir, key string) (string, bool, error) {
 	}
 	var flat map[string]string
 	if err := json.Unmarshal(data, &flat); err != nil {
-		return "", false, nil
+		return "", false, fmt.Errorf("parse %s: %w", providerStateFile, err)
 	}
 	v, ok := flat[key]
 	return v, ok && v != "", nil

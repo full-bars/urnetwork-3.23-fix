@@ -75,7 +75,7 @@ func TestReadRejectedPendingOverridesRefusesAnOversizedFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readRejectedPendingOverrides(dir); got != nil {
+	if got := readRejectedPendingOverrides(Provider{StateDir: dir}); got != nil {
 		t.Fatalf("read %d entries from a %d byte file", len(got), len(body))
 	}
 }

@@ -312,7 +312,7 @@ func collectStatusData(p Provider) statusData {
 	}
 	// A refused queued override is a warning row: the operator queued it and
 	// was told it was accepted, so status must say it never applied.
-	if n := len(readRejectedPendingOverrides(p.StateDir)); n > 0 {
+	if n := len(readRejectedPendingOverrides(p)); n > 0 {
 		rows = append(rows, statusRow{"Rejected overrides", statusWarn,
 			fmt.Sprintf("%d at startup; see %s", n, rejectedPendingOverridesFile)})
 	}

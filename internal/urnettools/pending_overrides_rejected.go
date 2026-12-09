@@ -6,17 +6,25 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 const maxRejectedFileBytes = 4 << 20
 const maxProviderStateReadBytes = 32 << 20
 
 func readFileCapped(path string, max int64) ([]byte, error) {
-	f, err := os.Open(path)
+	// O_NONBLOCK so a FIFO cannot hold the open, then refuse anything that is
+	// not a regular file before the first read.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return nil, err
@@ -44,11 +52,18 @@ type rejectedPendingOverrideEntry struct {
 // readRejectedPendingOverrides reads the provider's record of queued overrides
 // it refused. It takes no lock and writes nothing: the provider replaces the
 // file with a rename, so a reader sees either the old or the new list.
-func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntry {
-	if stateDir == "" {
+func readRejectedPendingOverrides(p Provider) []rejectedPendingOverrideEntry {
+	if p.StateDir == "" {
 		return nil
 	}
-	data, err := readFileCapped(filepath.Join(stateDir, rejectedPendingOverridesFile), maxRejectedFileBytes)
+	// Use the same pinned state-directory handle as other state reads. This
+	// refuses a swapped state directory and symlink/FIFO archive entries.
+	h, err := openProviderStateDir(p)
+	if err != nil {
+		return nil
+	}
+	defer h.Close()
+	data, err := h.readFile(rejectedPendingOverridesFile, maxRejectedFileBytes)
 	if err != nil || len(data) == 0 {
 		return nil
 	}
@@ -63,7 +78,7 @@ func readRejectedPendingOverrides(stateDir string) []rejectedPendingOverrideEntr
 // queued override at startup. The operator queued it and was told the queue
 // accepted it, so the reason has to be visible without hunting for the file.
 func printRejectedOverridesWarning(p Provider) {
-	entries := readRejectedPendingOverrides(p.StateDir)
+	entries := readRejectedPendingOverrides(p)
 	if len(entries) == 0 {
 		return
 	}
