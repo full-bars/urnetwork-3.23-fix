@@ -9,8 +9,8 @@ import (
 
 // Ordering between a queued value and a socket write is decided by the queue
 // lock and recorded durably. Queue write then socket write: the socket value is
-// newer, so the restart keeps it even though the batch could not be committed
-// when the write landed.
+// newer, so the restart keeps it. The queued value for another key still
+// applies, and a refused op does not, even when its archive cannot be written.
 func TestSocketWriteAfterAQueueWriteWinsOnRestart(t *testing.T) {
 	_, dir := queueTestHome(t)
 	writeQueueFile(t, dir,
@@ -19,17 +19,24 @@ func TestSocketWriteAfterAQueueWriteWinsOnRestart(t *testing.T) {
 
 	state := newControlState()
 	mergePendingOverrides(state)
+	// The archive cannot be written, but the valid ops still commit with their
+	// receipt: the refusal is logged and cannot hold the batch.
+	if v, ok := state.get("proxy_url_max"); !ok || v != "5" {
+		t.Fatalf("merge proxy_url_max = %q (%v), want the queued 5", v, ok)
+	}
 	if v, ok := state.get("node_name"); !ok || v != "queued-1" {
 		t.Fatalf("merge did not apply the queued ops: %q %v", v, ok)
 	}
-	claimPath := onlyClaimPath(t, dir)
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 1 {
+		t.Fatalf("claims after the commit = %+v (err %v), want the one kept for its refusal", claims, err)
+	}
 
 	if resp := handleControlRequest(state, controlRequest{Cmd: "set", Key: "proxy_url_max", Value: "7"}); !resp.OK {
-		t.Fatalf("set over a claimed batch was refused: %+v", resp)
+		t.Fatalf("set after the queued batch was refused: %+v", resp)
 	}
 
 	// Restart: the socket value is newer than the queued 5, and the queued op
-	// for the other key still applies.
+	// for the other key is still on disk.
 	restarted, err := loadControlState()
 	if err != nil {
 		t.Fatalf("loadControlState: %v", err)
@@ -42,18 +49,18 @@ func TestSocketWriteAfterAQueueWriteWinsOnRestart(t *testing.T) {
 		t.Fatalf("restart dropped the queued op for the other key: %q (%v)", v, ok)
 	}
 
-	// Once the batch can commit, the superseded op still does not land, and
-	// the record is pruned with the file.
+	// Once the archive can be written, the kept file's refusal lands and the
+	// file is removed. Its value never replays: the receipt proved it landed.
 	clearArchiveWriteFailure(t, dir)
 	mergePendingOverrides(restarted)
 	if v, ok := restarted.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("the committed batch replayed the superseded op: %q (%v)", v, ok)
+		t.Fatalf("the archived batch replayed a value: %q (%v)", v, ok)
 	}
-	if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
-		t.Fatalf("claimed file survived the commit: %v", err)
+	if claims, err := listControlClaims(dir); err != nil || len(claims) != 0 {
+		t.Fatalf("claims after the archive = %+v (err %v), want none", claims, err)
 	}
-	if len(restarted.superseded) != 0 {
-		t.Fatalf("supersession records outlived their claimed file: %+v", restarted.superseded)
+	if recorded := readRejectedArchive(t, dir); len(recorded) != 1 || recorded[0].Value != "x" {
+		t.Fatalf("archive = %+v, want the one refused op", recorded)
 	}
 }
 

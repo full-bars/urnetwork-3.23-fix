@@ -210,26 +210,30 @@ func TestControlClaimCrashAndFailureMatrix(t *testing.T) {
 		if len(applied) != 1 {
 			t.Fatalf("applied before the failed archive = %+v, want the valid op", applied)
 		}
-		claimPath := onlyClaimPath(t, dir)
+		// The archive is a record, not a gate: the batch still commits with its
+		// receipt and the claimed file stays until its refusal is archived, so
+		// a permanently unwritable archive cannot wedge the queue.
+		wantValue(t, state, "proxy_url_max", "7")
+		if claims, err := listControlClaims(dir); err != nil || len(claims) != 1 {
+			t.Fatalf("claims after the commit = %+v (err %v), want the one kept for its refusal", claims, err)
+		}
 		reloaded, err := loadControlState()
 		if err != nil {
 			t.Fatalf("loadControlState: %v", err)
 		}
-		if _, ok := reloaded.get("proxy_url_max"); ok {
-			t.Fatal("a batch whose refusal could not be archived was persisted")
+		wantValue(t, reloaded, "proxy_url_max", "7")
+		if reloaded.appliedClaims == nil || len(reloaded.appliedClaims.Receipts) != 1 {
+			t.Fatalf("receipts after the commit = %+v, want one", reloaded.appliedClaims)
 		}
 
 		clearArchiveWriteFailure(t, dir)
-		state, applied = restart(t)
-		if len(applied) != 1 {
-			t.Fatalf("restart applied %+v, want the valid op", applied)
+		_, applied = restart(t)
+		if len(applied) != 0 {
+			t.Fatalf("restart replayed %+v", applied)
 		}
-		wantValue(t, state, "proxy_url_max", "7")
-		if recorded := readRejectedArchive(t, dir); len(recorded) != 1 {
-			t.Fatalf("archive after the restart = %+v, want the single entry", recorded)
-		}
-		if _, err := os.Stat(claimPath); !os.IsNotExist(err) {
-			t.Fatalf("the claimed file survived the restart commit: %v", err)
+		wantNoClaims(t, dir)
+		if recorded := readRejectedArchive(t, dir); len(recorded) != 1 || recorded[0].Key != "not-a-real-key" {
+			t.Fatalf("archive after the restart = %+v, want the single refusal", recorded)
 		}
 	})
 
