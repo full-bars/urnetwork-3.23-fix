@@ -471,6 +471,22 @@ func (s *controlState) pruneSupersededOps(dir string) {
 	s.superseded = kept
 }
 
+// supersededSnapshot copies the supersession records so a mutation whose own
+// persist fails can put them back: a record that outlived a value nobody wrote
+// would drop the queued op without a replacement.
+func (s *controlState) supersededSnapshot() []supersededControlOp {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]supersededControlOp(nil), s.superseded...)
+}
+
+// restoreSuperseded puts the records back the way a failed persist found them.
+func (s *controlState) restoreSuperseded(list []supersededControlOp) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.superseded = list
+}
+
 // dropSupersededOps forgets every record for one claimed file, called when the
 // file is removed after its batch committed.
 func (s *controlState) dropSupersededOps(claim controlClaimFile) {

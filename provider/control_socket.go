@@ -838,6 +838,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		defer drain.finish()
 		applyMergedOverrideEffects(state, drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
 		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
@@ -870,6 +871,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			// The supersession records must not outlive a value nobody wrote:
+			// a later persist would drop the queued op with no replacement.
+			state.restoreSuperseded(supersededBefore)
 			// Restore both value and meta to preserve provenance.
 			state.mu.Lock()
 			if hadOld {
@@ -930,6 +934,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		defer drain.finish()
 		applyMergedOverrideEffects(state, drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
 		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
@@ -962,6 +967,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			state.restoreSuperseded(supersededBefore)
 			// Restore both value and meta to preserve provenance.
 			if hadOld {
 				state.mu.Lock()
@@ -1040,6 +1046,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			applyMergedOverrideEffects(state, drain.Effects)
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
+			supersededBefore := state.supersededSnapshot()
 			drain.supersede(state, "proxy_audit")
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")
 			if err := state.set("proxy_audit", val); err != nil {
@@ -1047,6 +1054,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				return controlResponse{OK: false, Error: err.Error()}
 			}
 			if err := state.persist(); err != nil {
+				state.restoreSuperseded(supersededBefore)
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
