@@ -318,7 +318,7 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 // Nothing is dialed here; the endpoint sets its association up on first use.
 func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, error) {
 	self.stateLock.Lock()
-	if self.closed {
+	if self.closed || self.ctx.Err() != nil {
 		self.stateLock.Unlock()
 		return nil, errProxySlotUdpTcpOnly
 	}
@@ -343,9 +343,7 @@ func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, e
 		delete(self.unproven, endpoint)
 	})
 	// the slot ending ends every endpoint it handed out
-	endpoint.stopContextClose = context.AfterFunc(self.ctx, func() {
-		endpoint.Close()
-	})
+	endpoint.holdUntil(self.ctx)
 	self.endpoints[endpoint] = true
 	if mode == proxySlotUdpOptimistic {
 		self.unproven[endpoint] = true
@@ -425,8 +423,8 @@ func (self *proxySlotUdp) noteRefusal(verdict proxyUDPStatus) {
 
 // One of the slot's associations failed to set up or dropped: the circuit
 // opens at once, with every association closed, and the run loop checks again.
-func (self *proxySlotUdp) endpointFailed(cause error) {
-	endpoints := self.setTcpOnly(cause)
+func (self *proxySlotUdp) endpointFailed(failed *slotUdpEndpoint, cause error) {
+	endpoints := self.setTcpOnly(failed, cause)
 	if endpoints == nil {
 		return
 	}
@@ -441,11 +439,16 @@ func (self *proxySlotUdp) endpointFailed(cause error) {
 }
 
 // setTcpOnly opens the circuit, returning its endpoints to close, or nil when
-// it was already open.
-func (self *proxySlotUdp) setTcpOnly(cause error) []*slotUdpEndpoint {
+// it was already open. A failure reported by an endpoint the slot no longer
+// holds is stale: that association was closed by an earlier opening, so it
+// says nothing about the circuit now. failed is nil for a failed check.
+func (self *proxySlotUdp) setTcpOnly(failed *slotUdpEndpoint, cause error) []*slotUdpEndpoint {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.mode == proxySlotUdpTcpOnly {
+		return nil
+	}
+	if failed != nil && !self.endpoints[failed] {
 		return nil
 	}
 	self.mode = proxySlotUdpTcpOnly
@@ -526,7 +529,7 @@ func (self *proxySlotUdp) run() {
 		}
 		// a failed check opens the circuit, and every association it carried
 		// goes with it
-		endpoints := self.setTcpOnly(result.Err)
+		endpoints := self.setTcpOnly(nil, result.Err)
 		for _, endpoint := range endpoints {
 			endpoint.Close()
 		}
@@ -669,7 +672,7 @@ type slotUdpEndpoint struct {
 	setupTimeout time.Duration
 	// told once when the association fails to set up or drops, not when the
 	// endpoint is closed on purpose; nil for none
-	onFailure func(error)
+	onFailure func(*slotUdpEndpoint, error)
 	// told once when the endpoint closes, for any reason; nil for none
 	onClose func()
 
@@ -683,12 +686,15 @@ type slotUdpEndpoint struct {
 	writeDeadline time.Time
 
 	closeOnce sync.Once
+	// cancels a setup that is still dialing, so closing the endpoint ends it
+	// at once; nil outside a setup
+	cancelSetup context.CancelFunc
 	// withdraws the close that the slot ending starts, so a closed endpoint is
 	// not held by the slot's context; nil until it is set
 	stopContextClose func() bool
 }
 
-func newSlotUdpEndpoint(ctx context.Context, proxySettings *connect.ProxySettings, setupTimeout time.Duration, onFailure func(error), onClose func()) *slotUdpEndpoint {
+func newSlotUdpEndpoint(ctx context.Context, proxySettings *connect.ProxySettings, setupTimeout time.Duration, onFailure func(*slotUdpEndpoint, error), onClose func()) *slotUdpEndpoint {
 	if setupTimeout <= 0 {
 		setupTimeout = proxiedUdpRelayDialTimeout
 	}
@@ -718,6 +724,14 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 		// path bounds its proxy dials
 		ctx, cancel := context.WithTimeout(self.ctx, self.setupTimeout)
 		defer cancel()
+		self.stateLock.Lock()
+		if self.closed {
+			self.stateLock.Unlock()
+			self.setupErr = net.ErrClosed
+			return
+		}
+		self.cancelSetup = cancel
+		self.stateLock.Unlock()
 		packetConn, err := dialSocks5UDPNotify(
 			ctx,
 			self.proxySettings.Network,
@@ -726,6 +740,14 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 			self.fail,
 		)
 		if err != nil {
+			self.stateLock.Lock()
+			closed := self.closed
+			self.stateLock.Unlock()
+			if closed {
+				// the endpoint closed during the dial: not the proxy's failure
+				self.setupErr = net.ErrClosed
+				return
+			}
 			// the raw error carries the address the dialer was given, which a
 			// malformed proxy entry can make the userinfo-bearing text itself
 			self.setupErr = proxiedUdpRelayDialError(self.proxySettings, err)
@@ -767,7 +789,7 @@ func (self *slotUdpEndpoint) fail(err error) {
 	if closed || self.ctx.Err() != nil || self.onFailure == nil {
 		return
 	}
-	self.onFailure(err)
+	self.onFailure(self, err)
 }
 
 func (self *slotUdpEndpoint) ReadFrom(p []byte) (int, net.Addr, error) {
@@ -786,6 +808,22 @@ func (self *slotUdpEndpoint) WriteTo(p []byte, addr net.Addr) (int, error) {
 	return packetConn.WriteTo(p, addr)
 }
 
+// holdUntil closes the endpoint when ctx ends. The stop function is kept under
+// the endpoint's lock, the lock Close reads it with.
+func (self *slotUdpEndpoint) holdUntil(ctx context.Context) {
+	stop := context.AfterFunc(ctx, func() {
+		self.Close()
+	})
+	self.stateLock.Lock()
+	if self.closed {
+		self.stateLock.Unlock()
+		stop()
+		return
+	}
+	self.stopContextClose = stop
+	self.stateLock.Unlock()
+}
+
 func (self *slotUdpEndpoint) Close() error {
 	self.closeOnce.Do(func() {
 		self.stateLock.Lock()
@@ -793,9 +831,14 @@ func (self *slotUdpEndpoint) Close() error {
 		packetConn := self.packetConn
 		stopContextClose := self.stopContextClose
 		self.stopContextClose = nil
+		cancelSetup := self.cancelSetup
+		self.cancelSetup = nil
 		self.stateLock.Unlock()
 		if stopContextClose != nil {
 			stopContextClose()
+		}
+		if cancelSetup != nil {
+			cancelSetup()
 		}
 		if packetConn != nil {
 			packetConn.Close()

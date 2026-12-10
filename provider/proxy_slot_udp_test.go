@@ -309,7 +309,7 @@ func TestProxySlotUdpLadderSurvivesAReapedAssociation(t *testing.T) {
 	// each reaped association opens the circuit, the re-check passes, and the
 	// next failure must take the next step of the ladder, not the first again
 	for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
-		slotUdp.endpointFailed(errors.New("the proxy reaped the association"))
+		slotUdp.endpointFailed(nil, errors.New("the proxy reaped the association"))
 		reported := nextSlotUdpReport(t, reports)
 		if reported.mode != proxySlotUdpTcpOnly {
 			t.Fatalf("reap %d reported %s, want tcp-only", i, reported.mode)
@@ -326,7 +326,7 @@ func TestProxySlotUdpLadderSurvivesAReapedAssociation(t *testing.T) {
 
 	// after a stable stretch of carrying udp the ladder starts over
 	clock.advance(proxySlotUdpStableTimeout)
-	slotUdp.endpointFailed(errors.New("the proxy reaped the association once more"))
+	slotUdp.endpointFailed(nil, errors.New("the proxy reaped the association once more"))
 	reported := nextSlotUdpReport(t, reports)
 	if reported.retry != 10*time.Second {
 		t.Fatalf("after a stable stretch the next failure retries in %s, want 10s", reported.retry)
@@ -403,7 +403,7 @@ func TestProxySlotUdpPassAfterAnOptimisticFailureIsNotReportedTcpOnly(t *testing
 		t.Fatalf("write: %v", err)
 	}
 	// the association fails while the first check is still in flight
-	slotUdp.endpointFailed(errors.New("the proxy dropped the association"))
+	slotUdp.endpointFailed(nil, errors.New("the proxy dropped the association"))
 	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly {
 		t.Fatalf("mode = %s after an association failure, want tcp-only", mode)
 	}
@@ -424,7 +424,7 @@ func TestProxySlotUdpPassAfterAnOptimisticFailureIsNotReportedTcpOnly(t *testing
 	}
 
 	// and no ladder step was spent on it: the next real failure takes the first
-	slotUdp.endpointFailed(errors.New("the proxy dropped the association again"))
+	slotUdp.endpointFailed(nil, errors.New("the proxy dropped the association again"))
 	reported = nextSlotUdpReport(t, reports)
 	if reported.mode != proxySlotUdpTcpOnly {
 		t.Fatalf("reported %s, want tcp-only", reported.mode)
