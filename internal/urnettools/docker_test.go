@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -252,6 +253,9 @@ func TestDockerProxyExcludeKeepsRemoveFlag(t *testing.T) {
 }
 
 func TestDockerProxyScanForwarding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the docker stub is a POSIX shell script")
+	}
 	dir := t.TempDir()
 	fake := filepath.Join(dir, "docker")
 	log := filepath.Join(dir, "args")
@@ -277,6 +281,9 @@ func TestDockerProxyScanForwarding(t *testing.T) {
 }
 
 func TestDockerDelegatedCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the docker stub is a POSIX shell script")
+	}
 	cases := []struct {
 		name string
 		args []string
