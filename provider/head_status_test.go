@@ -174,7 +174,8 @@ func TestHeadStatusWithoutManifest(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &document); err != nil {
 		t.Fatalf("not JSON: %v\n%s", err, out.String())
 	}
-	if document["head_tier"] != false || document["next"] == "" {
+	next, nextIsString := document["next"].(string)
+	if document["head_tier"] != false || !nextIsString || next == "" {
 		t.Fatalf("document = %v", document)
 	}
 }

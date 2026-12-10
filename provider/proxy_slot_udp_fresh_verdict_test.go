@@ -74,7 +74,7 @@ func TestProxySlotUdpFirstCheckProbesAfterAFailureDuringTheWait(t *testing.T) {
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.10:1080"}
 	// a pass the store still holds fresh
 	store.entries[proxySettings.Key()] = &proxyUDPCheckEntry{
-		at:     time.Now(),
+		at:     clock.Now(),
 		result: proxyUDPResult{Status: proxyUDPOK},
 	}
 	sink, reports := recordingReport()

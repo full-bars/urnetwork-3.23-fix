@@ -100,6 +100,9 @@ func newH1UpgradeSettingsPeer(t *testing.T, answerDelay time.Duration) (address 
 // always has; without the probe the dial waits the answer out and takes the
 // h1+ connection. Both are decided by the dial's context settings alone.
 func TestH1UpgradeProbeGivesUpASlowAnswerAndNoProbeWaits(t *testing.T) {
+	if !H1PlusAvailable() {
+		t.Skip("h1+ is not available here")
+	}
 	const answerDelay = 600 * time.Millisecond
 	address := newH1UpgradeSettingsPeer(t, answerDelay)
 	dialer := &websocket.Dialer{

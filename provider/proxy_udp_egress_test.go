@@ -515,7 +515,8 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseProbe)
+	// runs before the slot closes, which waits for a probe that is still held
+	defer releaseProbe()
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
 		<-release
@@ -555,6 +556,8 @@ func TestProxiedIdentityUdpOptimisticWindowClosesOnAFailedCheck(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := conn.Read(make([]byte, 64)); err == nil {
 		t.Fatalf("a flow survived the circuit opening")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("the flow was still open at the read deadline: %v", err)
 	}
 	if _, err := udpSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String()); !errors.Is(err, errProxiedUdpNoRelay) {
 		t.Fatalf("err = %v, want the remembered no-relay", err)
@@ -587,7 +590,8 @@ func TestProxiedIdentityUdpOptimisticBurstIsCapped(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseProbe)
+	// runs before the slot closes, which waits for a probe that is still held
+	defer releaseProbe()
 	checkStore := newProxyUDPCheckStore(func(ctx context.Context, _ *connect.ProxySettings) proxyUDPResult {
 		probes.Add(1)
 		<-release
