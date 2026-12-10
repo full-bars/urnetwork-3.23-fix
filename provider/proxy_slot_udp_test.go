@@ -333,6 +333,58 @@ func TestProxySlotUdpLadderSurvivesAReapedAssociation(t *testing.T) {
 	}
 }
 
+// A slot that carried udp until its periodic check came due has had a stable
+// stretch, so the old ladder is over: a probe that fails at that check retries
+// at the short step.
+func TestProxySlotUdpPeriodicCheckEndsTheLadderAfterAStableStretch(t *testing.T) {
+	clock := newUdpTestClock(t)
+	settings := clockSlotUdpSettings(clock, &proxySlotUdpSettings{
+		ReprobeTimeout:                10 * time.Second,
+		ReprobeMaxTimeout:             30 * time.Minute,
+		NotSupportedReprobeTimeout:    30 * time.Minute,
+		NotSupportedReprobeMaxTimeout: 3 * time.Hour,
+		FirstProbeJitter:              0,
+		OptimisticFlowCap:             proxySlotUdpOptimisticFlowCap,
+		OptimisticSetupTimeout:        proxySlotUdpOptimisticSetupTimeout,
+		RecheckTimeout:                proxySlotUdpRecheckTimeout,
+		StableTimeout:                 proxySlotUdpStableTimeout,
+	})
+	var failing atomic.Bool
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		if failing.Load() {
+			return proxyUDPResult{Status: proxyUDPNoRelay, Err: errors.New("the relay stopped answering")}
+		}
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	sink, reports := recordingReport()
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, store, settings, sink)
+
+	if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+		t.Fatalf("reported %s, want udp", reported.mode)
+	}
+	// two quick reaps advance the ladder to the 40 second step
+	for i, want := range []time.Duration{10 * time.Second, 20 * time.Second} {
+		slotUdp.endpointFailed(nil, errors.New("the proxy reaped the association"))
+		if reported := nextSlotUdpReport(t, reports); reported.retry != want {
+			t.Fatalf("reap %d retries in %s, want %s", i, reported.retry, want)
+		}
+		clock.fire(clock.nextWaitOf(t, want))
+		if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+			t.Fatalf("the re-check after reap %d reported %s, want udp", i, reported.mode)
+		}
+	}
+	// the slot carries udp until the periodic check, then the relay is dead
+	timer := clock.nextWaitOf(t, proxySlotUdpRecheckTimeout)
+	failing.Store(true)
+	clock.advance(proxySlotUdpRecheckTimeout)
+	clock.fire(timer)
+	reported := nextSlotUdpReport(t, reports)
+	if reported.mode != proxySlotUdpTcpOnly || reported.retry != 10*time.Second {
+		t.Fatalf("the failed periodic check reported %s retry %s, want tcp-only at the short step", reported.mode, reported.retry)
+	}
+}
+
 // A slot that carries udp checks its proxy again when the passing verdict would
 // go stale, so a relay that quietly stops relaying is demoted without a restart.
 func TestProxySlotUdpRechecksWhileCarrying(t *testing.T) {

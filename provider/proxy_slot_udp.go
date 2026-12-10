@@ -622,6 +622,12 @@ func (self *proxySlotUdp) carry(backoff *proxySlotUdpBackoff) bool {
 	case <-self.ctx.Done():
 		return false
 	case <-recheck:
+		// the slot carried udp until the check came due: a stable stretch
+		// ends the old ladder here, so a probe that fails now or a drop soon
+		// after starts from the short step
+		if self.settings.StableTimeout <= self.settings.now().Sub(carriedAt) {
+			backoff.reset()
+		}
 		return true
 	case cause := <-self.failures:
 		// endpointFailed opened the circuit. The ladder goes back to the short
@@ -919,6 +925,25 @@ func (self *slotUdpEndpoint) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
+// proxySlotUdpLogCause is the part of a failure the operator log may carry.
+// A raw dial error can quote the proxy address, so only the slot's own
+// reasons and the SOCKS5 replies are written as they are, and every other
+// error is written as its failure class. The raw error still picks the retry
+// ladder.
+func proxySlotUdpLogCause(cause error) string {
+	var replyErr *socks5ReplyError
+	switch {
+	case cause == nil:
+		return "unknown"
+	case errors.Is(cause, errProxySlotUdpTcpOnly), errors.Is(cause, errProxySlotUdpOptimisticCap), errors.Is(cause, errSocks5NoAcceptableMethod):
+		return cause.Error()
+	case errors.As(cause, &replyErr):
+		return replyErr.Error()
+	default:
+		return proxyUDPFailureClass(cause)
+	}
+}
+
 // reportProxySlotUdp tells the person running the provider what a proxy slot
 // carries now. The proxy's address names the slot; its credentials are never
 // written.
@@ -931,6 +956,6 @@ func reportProxySlotUdp(proxySettings *connect.ProxySettings, mode proxySlotUdpM
 		if 0 < retry {
 			next = fmt.Sprintf("the proxy is checked again in %s", retry)
 		}
-		tlog("[proxy][udp] %s tcp only, no udp: %v (%s)\n", udpProxyIdentity(proxySettings), cause, next)
+		tlog("[proxy][udp] %s tcp only, no udp: %s (%s)\n", udpProxyIdentity(proxySettings), proxySlotUdpLogCause(cause), next)
 	}
 }

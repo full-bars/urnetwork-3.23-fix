@@ -624,6 +624,8 @@ func TestIsLongRunningSubcommand(t *testing.T) {
 	}{
 		{[]string{"provider", "provide"}, true},
 		{[]string{"provider", "auth-provide"}, true},
+		{[]string{"provider", "start"}, true},
+		{[]string{"provider", "start", "--help"}, false},
 		{[]string{"provider", "provide", "--port=8080"}, true},
 		{[]string{"provider", "proxy", "remove-dead", "--preview"}, false},
 		{[]string{"provider", "proxy", "summary"}, false},

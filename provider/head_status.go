@@ -219,11 +219,16 @@ func parseHeadClientID(value string) ([16]byte, error) {
 }
 
 // headStatusClientID is --client_id when given, else this device's client id
-// from the jwt `provider auth` wrote.
+// from the client jwt store, else from the jwt `provider auth` wrote.
 func headStatusClientID(opts docopt.Opts) ([16]byte, string, error) {
 	if value := fleetOpt(opts, "--client_id"); value != "" {
 		id, err := parseHeadClientID(value)
 		return id, value, err
+	}
+	// the provider's own identity is in the client jwt store: the network jwt
+	// in the state directory names the network and carries no client id
+	if id, err := providerClientId16(); err == nil {
+		return id, headClientIDHex(id), nil
 	}
 	byJwt, err := readNetworkJwt()
 	if err != nil {
