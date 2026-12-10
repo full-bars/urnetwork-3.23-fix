@@ -5,11 +5,18 @@ echo "======================================"
 echo " URnetwork Provider Install Test Suite"
 echo "======================================"
 
+# Each run works in its own temporary directory, so two runs at the same time do not share files.
+URNET_TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/urnet-provider-test.XXXXXX")"
+trap 'rm -rf "$URNET_TEST_TMP"' EXIT
+URNET_LIB="$URNET_TEST_TMP/urnet_provider_lib.sh"
+URNET_JSON_ERR="$URNET_TEST_TMP/urnet_json_err"
+export URNET_TEST_TMP URNET_LIB URNET_JSON_ERR
+
 # Create a sourceable version of the script by removing everything from the main case block onwards
-sed '/^case "$operation" in/,$d' scripts/Provider_Install_Linux.sh > /tmp/urnet_provider_lib.sh
+sed '/^case "$operation" in/,$d' scripts/Provider_Install_Linux.sh > "$URNET_LIB"
 
 # Source the functions
-source /tmp/urnet_provider_lib.sh
+source "$URNET_LIB"
 
 # --- TEST UTILS ---
 FAILS=0
@@ -234,12 +241,12 @@ test_pending_overrides_valid_json() {
         return
     fi
 
-    if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d) == 4, d' "$file" 2>/tmp/urnet_json_err; then
+    if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d) == 4, d' "$file" 2>"$URNET_JSON_ERR"; then
         echo "✅ PASS: pending_overrides.json queued by queue_pending_override/queue_pending_clear is valid JSON"
     else
         echo "❌ FAIL: pending_overrides.json is not valid JSON"
         cat "$file"
-        cat /tmp/urnet_json_err
+        cat "$URNET_JSON_ERR"
         FAILS=$((FAILS + 1))
     fi
     rm -rf "$home"
@@ -258,12 +265,12 @@ test_pending_overrides_append_to_empty_array() {
 ]'; do
         printf '%s\n' "$shape" > "$file"
         queue_pending_override "ramlogs" "on" "$home"
-        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d) == 1 and d[0]["key"] == "ramlogs", d' "$file" 2>/tmp/urnet_json_err; then
+        if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert len(d) == 1 and d[0]["key"] == "ramlogs", d' "$file" 2>"$URNET_JSON_ERR"; then
             echo "✅ PASS: appending to an empty pending_overrides.json array ($(printf '%s' "$shape" | tr '\n' ' ')) stays valid JSON"
         else
             echo "❌ FAIL: appending to an empty array ($(printf '%s' "$shape" | tr '\n' ' ')) produced invalid JSON"
             cat "$file"
-            cat /tmp/urnet_json_err
+            cat "$URNET_JSON_ERR"
             FAILS=$((FAILS + 1))
         fi
     done
@@ -454,7 +461,7 @@ test_openrc_staged_script_and_nonroot_output() {
     me="$(id -un)"
     out="$(
         PT_INSTALL="$tmpd/install" PT_ME="$me" PT_INITD="$tmpd/init.d-urnetwork" bash -c '
-            . /tmp/urnet_provider_lib.sh
+            . "$URNET_LIB"
             install_path="$PT_INSTALL"
             mkdir -p "$install_path"
             openrc_user="$PT_ME"
@@ -498,7 +505,7 @@ test_openrc_uninstall_missing_dir_still_tears_down_service() {
     me="$(id -un)"
     out="$(
         PT_MISSING="$tmpd/missing" PT_ME="$me" PT_INITD="$tmpd/init.d-urnetwork" bash -c '
-            . /tmp/urnet_provider_lib.sh
+            . "$URNET_LIB"
             install_path="$PT_MISSING"
             install_path_explicit=1
             openrc_user="$PT_ME"
@@ -553,7 +560,7 @@ WGETEOF
     chmod +x "$fakebin/wget"
 
     WGET_ARGV_LOG="$tmpd/argv.log" PATH="$fakebin:$PATH" bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         wget_retry_download "https://example.invalid/x.tar.gz" "'"$tmpd"'/out.bin"
     ' >/dev/null 2>&1
 
@@ -581,7 +588,7 @@ WGETEOF
     chmod +x "$tmpd/wget"
 
     out="$(PATH="$tmpd:$PATH" bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         FORCE_IPV4=1
         wget_common_opts
     ' 2>/dev/null)"
@@ -596,7 +603,7 @@ exit 0
 WGETEOF
     chmod +x "$tmpd/wget"
     out="$(PATH="$tmpd:$PATH" bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         FORCE_IPV4=1
         wget_common_opts
     ' 2>/dev/null)"
@@ -619,7 +626,7 @@ WGETEOF
     chmod +x "$fakebin/wget"
 
     count="$(WGET_COUNT_FILE="$tmpd/count" PATH="$fakebin:$PATH" bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         wget_retry_download "https://example.invalid/x" "'"$tmpd"'/out.bin" || echo FAILED
     ' 2>/dev/null)"
     assert_eq "3" "$(cat "$tmpd/count" | wc -l | tr -d ' ')" "exactly 3 attempts before giving up"
@@ -640,7 +647,7 @@ test_openrc_sudo_finalizes_before_start() {
     printf 'existing stdout\n' > "$tmpd/log/urnetwork.log"
     printf '#!/bin/sh\nexit 0\n' > "$tmpd/home/install/bin/urnet-tools"
     sed -e "s|/var/log|$tmpd/log|g" -e "s|/etc/logrotate.d|$tmpd/logrotate|g" \
-        /tmp/urnet_provider_lib.sh > "$tmpd/lib.sh"
+        "$URNET_LIB" > "$tmpd/lib.sh"
     out="$(PT_ROOT="$tmpd" bash -c '
         . "$PT_ROOT/lib.sh"
         install_path="$PT_ROOT/home/install"
@@ -697,7 +704,7 @@ test_openrc_root_path_uses_staged_root_tool() {
     mkdir -p "$tmpd/libexec"
     printf '#!/bin/sh\nexit 0\n' > "$tmpd/libexec/urnet-tools"
     out="$(PT_ROOT="$tmpd" bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=1
         id() { if [ "$1" = -u ]; then echo 0; else return 0; fi; }
         openrc_root_tool_dir="$PT_ROOT/libexec"
@@ -717,7 +724,7 @@ test_openrc_root_path_uses_staged_root_tool
 test_root_path_keeps_install_tree_off_openrc() {
     local out
     out="$(bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=0
         id() { if [ "$1" = -u ]; then echo 0; else return 0; fi; }
         openrc_root_tool_dir=/usr/local/libexec/urnetwork
@@ -737,7 +744,7 @@ test_root_path_keeps_install_tree_off_openrc
 test_openrc_install_tree_is_root_owned_location() {
     local out
     out="$(bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=1
         has_systemd=0
         install_path_explicit=0
@@ -760,7 +767,7 @@ test_openrc_install_tree_is_root_owned_location
 test_openrc_install_path_respects_explicit_choice() {
     local out
     out="$(bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=1
         has_systemd=0
         install_path_explicit=1
@@ -775,7 +782,7 @@ test_openrc_install_path_respects_explicit_choice() {
         "an explicit --install path is not overridden on OpenRC"
 
     out="$(bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=1
         has_systemd=0
         install_path_explicit=0
@@ -804,7 +811,7 @@ test_openrc_refuses_symlinked_state_dir() {
     # letting `set -e` end the whole suite at this assignment.
     rc=0
     out="$(PT_ROOT="$tmpd" bash -c '
-            . /tmp/urnet_provider_lib.sh
+            . "$URNET_LIB"
             install_path="$PT_ROOT/home/install"
             openrc_home="$PT_ROOT/home"
             openrc_user=testuser
@@ -838,7 +845,7 @@ test_openrc_follows_inhome_state_dir_symlink() {
     printf '#!/bin/sh\nexit 0\n' > "$tmpd/home/install/bin/urnet-tools"
     ln -s "$tmpd/home/statedata" "$tmpd/home/.urnetwork"
     out="$(PT_ROOT="$tmpd" bash -c '
-            . /tmp/urnet_provider_lib.sh
+            . "$URNET_LIB"
             install_path="$PT_ROOT/home/install"
             openrc_home="$PT_ROOT/home"
             openrc_user=testuser
@@ -862,7 +869,7 @@ test_openrc_follows_inhome_state_dir_symlink
 test_service_restart_systemd_fallback() {
     local out
     out="$(bash -c '
-        . /tmp/urnet_provider_lib.sh
+        . "$URNET_LIB"
         has_openrc=0
         systemctl() { echo "systemctl $*"; }
         urnetwork_service_restart
@@ -876,7 +883,7 @@ test_json_parser_package_commands_use_sudo() {
     tmpd="$(mktemp -d)"
     for distro in arch debian fedora alpine opensuse; do
         printf 'ID=%s\n' "$distro" > "$tmpd/os-release"
-        sed "s|/etc/os-release|$tmpd/os-release|g" /tmp/urnet_provider_lib.sh > "$tmpd/lib.sh"
+        sed "s|/etc/os-release|$tmpd/os-release|g" "$URNET_LIB" > "$tmpd/lib.sh"
         calls="$(PT_LIB="$tmpd/lib.sh" bash -c '
             . "$PT_LIB"
             id() { echo 1000; }
