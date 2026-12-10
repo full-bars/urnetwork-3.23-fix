@@ -38,7 +38,7 @@ RUN GOOS=linux GOARCH=$TARGETARCH CGO_ENABLED=0 \
     -o urnet-tools-go ./cmd/urnet-tools/
 
 # --- Final Stage ---
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Keep license paths consistent with release archives.
 COPY LICENSE THIRD_PARTY_LICENSES.md /usr/share/doc/urnetwork/LICENSES/
