@@ -27,12 +27,80 @@ type configMeta struct {
 	SetAt  time.Time `json:"set_at,omitempty"`
 }
 
+// controlClaimReceipt identifies a claimed queue file whose effects have been
+// persisted. Sequence numbers establish ordering; IDs prevent a different
+// file with the same sequence from being mistaken for an applied claim.
+type controlClaimReceipt struct {
+	Seq uint64 `json:"seq"`
+	ID  string `json:"id"`
+}
+
+type controlAppliedClaims struct {
+	HighWater uint64                `json:"high_water"`
+	Receipts  []controlClaimReceipt `json:"receipts,omitempty"`
+}
+
+// supersededControlOp records that a socket mutation persisted a value after op
+// Index of the claimed batch (Seq, ID) was read but not committed, and wrote the
+// same key. The op must never be applied later: its batch may still be on disk
+// and would otherwise replay the older value over the acknowledged one. The
+// pair (seq, index) is the op's identity, so the record survives restarts, retries
+// and a refused archive without needing the queue lock.
+type supersededControlOp struct {
+	Seq   uint64 `json:"seq"`
+	ID    string `json:"id"`
+	Index int    `json:"index"`
+	Key   string `json:"key"`
+}
+
+// supersededKeyOp records that a socket mutation wrote Key after every claimed
+// batch up to sequence Seq, without needing to read or list that batch's ops.
+// Any op for Key in a claimed file whose sequence is at or below Seq is dead on
+// replay, even when the file could not be read when the mutation ran. This is
+// the durable supersession that covers a transient read error and a rename the
+// drain misreported as failed; the (seq, id, index) records stay for the exact
+// ops a drain did read.
+type supersededKeyOp struct {
+	Key string `json:"key"`
+	Seq uint64 `json:"seq"`
+}
+
 // controlStateEnvelope is the v2 on-disk format for provider_state.json.
 // It wraps the values map with a version tag and per-key metadata.
 type controlStateEnvelope struct {
-	Version int                   `json:"version"`
-	Values  map[string]string     `json:"values"`
-	Meta    map[string]configMeta `json:"meta,omitempty"`
+	Version       int                   `json:"version"`
+	Values        map[string]string     `json:"values"`
+	Meta          map[string]configMeta `json:"meta,omitempty"`
+	AppliedClaims *controlAppliedClaims `json:"applied_claims,omitempty"`
+	// Superseded keeps the queued ops a later socket write overrode, so a
+	// claimed batch that lands after that write cannot replay them.
+	Superseded []supersededControlOp `json:"superseded_claims,omitempty"`
+	// SupersededKeys records a key written after every claim up to Seq. It
+	// needs no readable claim file, so it covers a read error and a rename the
+	// drain could not list when the write landed.
+	SupersededKeys []supersededKeyOp `json:"superseded_keys,omitempty"`
+}
+
+// controlQueueNotice reports a persistent queue problem. It is tlog in
+// production and a var so a test can count the lines.
+var controlQueueNotice = tlog
+
+// noticeQueueProblemOnce reports one queue problem per file per process. The
+// same malformed or unprovable file is seen by every drain (each socket
+// mutation runs one), and a line per mutation would drown the log; the restart
+// is the unit an operator cares about.
+func (s *controlState) noticeQueueProblemOnce(path, format string, args ...any) {
+	s.queueNoticeMu.Lock()
+	if s.queueNotices == nil {
+		s.queueNotices = map[string]bool{}
+	}
+	if s.queueNotices[path] {
+		s.queueNoticeMu.Unlock()
+		return
+	}
+	s.queueNotices[path] = true
+	s.queueNoticeMu.Unlock()
+	controlQueueNotice(format, args...)
 }
 
 // controlState is the provider's own in-memory record of every runtime
@@ -44,9 +112,21 @@ type controlStateEnvelope struct {
 // file apply. All access goes through this type's methods, which hold mu for
 // their whole body.
 type controlState struct {
-	mu     sync.RWMutex
-	values map[string]string
-	meta   map[string]configMeta
+	mu            sync.RWMutex
+	values        map[string]string
+	meta          map[string]configMeta
+	appliedClaims *controlAppliedClaims
+	// superseded holds the queued ops a socket mutation wrote over. They are
+	// persisted with the values, so a claimed batch that survives a failed
+	// commit cannot replay them at the next start.
+	superseded []supersededControlOp
+	// supersededKeys holds a key written after every claim up to a sequence.
+	// It is the supersession that needs no readable claim file.
+	supersededKeys []supersededKeyOp
+	// queueNoticeMu guards queueNotices, the queue files already reported to
+	// the log in this process.
+	queueNoticeMu sync.Mutex
+	queueNotices  map[string]bool
 	// passthrough preserves unrecognized keys from v2 envelopes across
 	// load -> persist round-trips so a rollback doesn't drop them.
 	passthroughValues map[string]string
@@ -61,6 +141,15 @@ type controlState struct {
 	// clears B). txMu makes the get-old → set/clear → persist → rollback unit
 	// atomic for this state.
 	txMu sync.Mutex
+	// serveGate holds socket mutations back until the listen-time queue merge
+	// and the live effects it starts have finished. A set or clear served
+	// between the listener binding and that merge used to be acknowledged and
+	// persisted and then overwritten by the older queued op, and the queued
+	// op's live effects could run after the newer change. Socket mutations
+	// take it for reading; the merge holds it for writing. txMu alone cannot
+	// order these, because the socket transaction can finish before the merge
+	// reads the queue.
+	serveGate sync.RWMutex
 	// shutdownFn, when non-nil, triggers the same graceful shutdown path
 	// as SIGTERM: cancel the main context so all goroutines drain, then
 	// the deferred flushRetentionEvents / cleanupControlSocket run. Set by
@@ -80,6 +169,21 @@ func (s *controlState) setLifetimeContext(ctx context.Context) {
 	defer s.mu.Unlock()
 	s.lifetimeCtx = ctx
 }
+
+// holdMutations blocks socket mutations until the returned function is
+// called. The listen-time merge holds it across the bind, the merge and the
+// live effects, so no set or clear can land in the middle of the backlog.
+func (s *controlState) holdMutations() func() {
+	s.serveGate.Lock()
+	return s.serveGate.Unlock
+}
+
+// beginMutation marks one socket mutation (set, clear, audit switch) as in
+// progress, waiting out a listen-time merge and its live effects.
+func (s *controlState) beginMutation() { s.serveGate.RLock() }
+
+// endMutation releases the mutation mark.
+func (s *controlState) endMutation() { s.serveGate.RUnlock() }
 
 // lifetimeContext returns the run context for control commands. Callers that
 // have no socket (tests, direct entry points) get nil and fall back to their
@@ -259,13 +363,21 @@ func (s *controlState) replaceAll(values map[string]string) {
 	s.passthroughMeta = map[string]configMeta{}
 }
 
-// replaceAllWithMeta swaps both values and meta under the write lock.
-// Used by the HotSwap path when a full v2 reload is available.
-func (s *controlState) replaceAllWithMeta(values map[string]string, meta map[string]configMeta) {
+// replaceAllWithMetaAndClaims swaps values, meta, the queue claim receipts and
+// the supersession records under the write lock. Used by the HotSwap path when a
+// full v2 reload is available. The receipts travel with the values: a reloaded
+// state without them would see a claimed file it cannot prove landed and either
+// replay it over a newer acknowledged value or leave it in place forever. The
+// supersession records travel too: without them the promoted candidate would
+// replay a queued op a socket write already superseded.
+func (s *controlState) replaceAllWithMetaAndClaims(values map[string]string, meta map[string]configMeta, claims *controlAppliedClaims, superseded []supersededControlOp, supersededKeys []supersededKeyOp) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.values = values
 	s.meta = meta
+	s.appliedClaims = claims
+	s.superseded = append([]supersededControlOp(nil), superseded...)
+	s.supersededKeys = append([]supersededKeyOp(nil), supersededKeys...)
 	// Preserve passthrough maps — loadControlState already loaded them
 	// from disk; resetting here would drop forward-compatible keys.
 }
@@ -301,10 +413,18 @@ func (s *controlState) snapshotV2() controlStateEnvelope {
 	for k, m := range s.passthroughMeta {
 		meta[k] = m
 	}
+	var claims *controlAppliedClaims
+	if s.appliedClaims != nil {
+		claims = &controlAppliedClaims{HighWater: s.appliedClaims.HighWater,
+			Receipts: append([]controlClaimReceipt(nil), s.appliedClaims.Receipts...)}
+	}
 	return controlStateEnvelope{
-		Version: 2,
-		Values:  vals,
-		Meta:    meta,
+		Version:        2,
+		Values:         vals,
+		Meta:           meta,
+		AppliedClaims:  claims,
+		Superseded:     append([]supersededControlOp(nil), s.superseded...),
+		SupersededKeys: append([]supersededKeyOp(nil), s.supersededKeys...),
 	}
 }
 
@@ -407,6 +527,9 @@ func loadControlState() (*controlState, error) {
 	// Try v2 envelope first (detected by "version" field).
 	var envelope controlStateEnvelope
 	if err := json.Unmarshal(data, &envelope); err == nil && envelope.Version > 0 {
+		s.appliedClaims = envelope.AppliedClaims
+		s.superseded = envelope.Superseded
+		s.supersededKeys = envelope.SupersededKeys
 		for k, v := range envelope.Values {
 			if controlKeys[k] {
 				s.values[k] = v

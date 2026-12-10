@@ -92,6 +92,30 @@ func oomCapMode() oomCapModeKind {
 	return mode
 }
 
+// oomCapModeWithValue combines the environment with one explicit control value
+// instead of reading the live control state. A listen-time merge applies a
+// whole queue before it runs the live effects, so reading the state there gives
+// the LAST op's value to every op's effect: a queued off-then-on would run the
+// off effect under the final on and never forget the standing cap, which two
+// socket commands do clear. The per-op value is the state that op lands under.
+func oomCapModeWithValue(value string) oomCapModeKind {
+	sources := []string{os.Getenv("URNETWORK_OOM_CAP"), value}
+	mode := oomCapShadow
+	for _, v := range sources {
+		m, ok := parseOOMCapMode(v)
+		if !ok {
+			continue
+		}
+		if m == oomCapOff {
+			return oomCapOff
+		}
+		if m == oomCapOn {
+			mode = oomCapOn
+		}
+	}
+	return mode
+}
+
 // trimCapOperator and trimCapOOM name the source of the binding cap.
 const (
 	trimCapOperator = "operator"
@@ -104,9 +128,18 @@ const (
 // must not claim "no automatic cap" while an operator cap merely masks one
 // reads this instead of re-deriving the pair.
 func automaticTrimCapSource() (int, string) {
+	return automaticTrimCapSourceFor(oomCapMode())
+}
+
+// automaticTrimCapSourceFor is automaticTrimCapSource under a mode the caller
+// supplies instead of the live state. A listen-time merge applies a whole queue
+// before it runs any effect, so the live state holds the last op's mode; an
+// earlier op's report has to use the mode that op landed under, or an on-then-
+// shadow queue reports no automatic cap while the cap still stands.
+func automaticTrimCapSourceFor(mode oomCapModeKind) (int, string) {
 	auto := 0
 	autoSource := ""
-	if oomCapMode() == oomCapOn {
+	if mode == oomCapOn {
 		var st oomCapState
 		if dir, derr := oomCapDir(); derr == nil {
 			oomReadJSON(filepath.Join(dir, "oom_cap.json"), &st)
@@ -141,7 +174,14 @@ func automaticTrimCapSource() (int, string) {
 // memory. Here the operator cap reads as 0, says so once, and the automatic cap
 // still applies.
 func effectiveTrimCapSource() (int, string, error) {
-	auto, autoSource := automaticTrimCapSource()
+	return effectiveTrimCapSourceFor(oomCapMode())
+}
+
+// effectiveTrimCapSourceFor is effectiveTrimCapSource under a mode the caller
+// supplies instead of the live state, for the same reason as
+// automaticTrimCapSourceFor.
+func effectiveTrimCapSourceFor(mode oomCapModeKind) (int, string, error) {
+	auto, autoSource := automaticTrimCapSourceFor(mode)
 	operator, err := readTrimTarget()
 	if err != nil {
 		// Same shape as the invalid-value warning in readTrimTarget: the ramlog

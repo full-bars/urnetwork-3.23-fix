@@ -1,8 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/urnetwork/connect"
@@ -92,23 +92,16 @@ func replayPendingTlsHello(state *controlState) {
 	if err != nil {
 		return
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
+	snap := state.snapshotValues()
+	plan := planControlOverlay(filepath.Dir(path), snap.claims)
+	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
+	if value, ok := overlay["tls_hello"]; ok {
+		if stored, exists := snap.values["tls_hello"]; !exists || stored != value {
+			state.setWithValue("tls_hello", value, SourcePending)
+		}
 		return
 	}
-	var ops []pendingOp
-	if json.Unmarshal(data, &ops) != nil {
-		return
-	}
-	for _, op := range ops {
-		if op.Key != "tls_hello" {
-			continue
-		}
-		switch op.Op {
-		case "set":
-			state.setWithValue(op.Key, op.Value, SourcePending)
-		case "clear":
-			state.clear(op.Key)
-		}
+	if _, exists := snap.values["tls_hello"]; exists {
+		state.clear("tls_hello")
 	}
 }

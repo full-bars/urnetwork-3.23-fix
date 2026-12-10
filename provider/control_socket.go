@@ -276,7 +276,7 @@ func handleControlConn(conn net.Conn, state *controlState) {
 			continue
 		}
 		// 5. Max value size: 4 KiB for set values.
-		if req.Cmd == "set" && len(req.Value) > 4*1024 {
+		if req.Cmd == "set" && len(req.Value) > maxControlSetValue {
 			enc.Encode(controlResponse{OK: false, Error: "value too large (max 4 KiB)"})
 			continue
 		}
@@ -371,6 +371,11 @@ var liveEffectKeys = map[string]bool{
 func needsRestart(key string) bool {
 	return !liveEffectKeys[key]
 }
+
+// maxControlSetValue is the largest accepted "set" value. The same bound
+// applies to a value read from the queued overrides, so a value that could not
+// be set over the socket cannot land through the queue either.
+const maxControlSetValue = 4 * 1024
 
 // validateControlValue validates a value server-side before persisting.
 // Mirrors the client-side validation in internal/urnettools/control_client.go
@@ -524,11 +529,6 @@ var liveDefaults = map[string]string{
 	// runtime treats as unlimited.
 	"gomemlimit": "0",
 	"gogc":       "100",
-	// Without an entry here, clearing metrics called applyLiveDefault, which
-	// returned nil without touching the listener: the endpoint kept serving
-	// while the CLI reported success and no restart needed. That is the
-	// control an operator reaches for when scraping goes wrong.
-	"metrics": "off",
 	// The extender role is on unless an operator turned it off.
 	"extender": "on",
 	// Clearing an explicit address goes back to auto, rebinding a running
@@ -595,6 +595,18 @@ func applyLiveDefault(key string, scoped ...*controlState) error {
 		// on default), which is what a restart would use. The key is already
 		// cleared in state here.
 		return applyLiveSideEffect(key, proxyIPv6ProbeReplayValue(state))
+	}
+	if key == "metrics" {
+		// A clear must land on what a start with no override would do, and
+		// that is ON: the endpoint is on unless URNETWORK_METRICS turns it off
+		// (see metricsEnabledByState). A flat "off" here stopped the listener
+		// for a node whose next start would bring it back, while the CLI
+		// reported the change as the default.
+		value := "on"
+		if metricsDisabledByEnv() {
+			value = "off"
+		}
+		return applyLiveSideEffect(key, value)
 	}
 	def, ok := liveDefaults[key]
 	if !ok {
@@ -786,6 +798,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		if !controlKeys[req.Key] {
+			tlog("❌ [control] set %s=%s rejected: unknown control key\n", req.Key, req.Value)
+			return controlResponse{OK: false, Error: fmt.Sprintf("unknown control key %q", req.Key)}
+		}
 		// Validate before touching state — reject bad values at the
 		// socket so the operator sees the error immediately, rather
 		// than persisting garbage that breaks on next restart.
@@ -813,7 +829,27 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// keeping memory and disk from disagreeing about what's "set". Hold
 		// txMu across the whole get-old -> set -> persist -> rollback unit so
 		// concurrent connections can't interleave (see controlState.txMu).
+		// beginMutation also keeps this out of a listen-time merge, which
+		// would otherwise overwrite this acknowledged write with an older
+		// queued op.
+		state.beginMutation()
+		defer state.endMutation()
+		// Drain the queued backlog under the queue lock before this write, and
+		// keep the lock through the persist: a queued value is then always
+		// older than the value this command acknowledges. The drain's live
+		// effects run in plan order, outside txMu, and before this command's
+		// own, so a drained value can never take effect over the newer one.
+		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
+		if err != nil {
+			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			drain.refuse(state)
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		defer drain.finish()
+		applyMergedOverrideEffects(state, drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
+		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
 		defer func() {
@@ -841,11 +877,16 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
-			oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
-			restartCarrier = oldOn != !strings.EqualFold(req.Value, "off")
+			restartCarrier = carrierChangeOnSet(req.Key, req.Value, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			// The supersession records must not outlive a value nobody wrote:
+			// a later persist would drop the queued op with no replacement.
+			// The fresh queue rewrite is undone for the same reason: the
+			// queued value it removed is still the operator's newest.
+			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			// Restore both value and meta to preserve provenance.
 			state.mu.Lock()
 			if hadOld {
@@ -859,6 +900,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
 		}
+		// The write is durable, so the queue lock has done its job. Release it
+		// before the live apply and the carrier restart: a role restart listens
+		// on tcp and udp and can take seconds, and a second mutation would wait
+		// on the queue lock for that whole time. The ordering the lock
+		// protects, that this value is newer than every queued one, is already
+		// on disk.
+		drain.finish()
 		// Only a key classified live may take effect in this process. A
 		// restart-required key must not be half-applied here: the response
 		// below tells the operator the change waits for a restart, so an
@@ -893,7 +941,22 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if req.Key == "" {
 			return controlResponse{OK: false, Error: "key is required"}
 		}
+		state.beginMutation()
+		defer state.endMutation()
+		// Same drain as "set": the queued backlog lands under this lock before
+		// the clear, so a queued value cannot be replayed over it on the next
+		// start.
+		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
+		if err != nil {
+			tlog("❌ [control] clear %s refused: %s\n", req.Key, err)
+			drain.refuse(state)
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		defer drain.finish()
+		applyMergedOverrideEffects(state, drain.Effects)
 		state.txMu.Lock()
+		supersededBefore := state.supersededSnapshot()
+		drain.supersede(state, req.Key)
 		restartCarrier := false
 		persistFailed := false
 		defer func() {
@@ -920,11 +983,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s rejected: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
-		if isExtenderCarrierKey(req.Key) && hadOld && strings.EqualFold(oldValue, "off") {
-			restartCarrier = true
+		if isExtenderCarrierKey(req.Key) {
+			restartCarrier = carrierChangeOnClear(req.Key, oldValue, hadOld)
 		}
 		if err := state.persist(); err != nil {
 			persistFailed = true
+			state.restoreSuperseded(supersededBefore)
+			drain.restoreFreshQueue()
 			// Restore both value and meta to preserve provenance.
 			if hadOld {
 				state.mu.Lock()
@@ -935,6 +1000,10 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
 			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
 		}
+		// Same as "set": the write is durable, so release the queue lock before
+		// the live default apply or the carrier restart can hold it for
+		// seconds.
+		drain.finish()
 		// For live-applied keys, reapply the runtime default immediately
 		// instead of requiring a restart. For non-live keys, the cleared
 		// value takes effect on next restart.
@@ -987,15 +1056,33 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// Same persist-then-commit transaction as "set": apply, persist,
 			// roll back memory on failure so disk and memory never disagree
 			// about whether audit is on. The in-memory override alone made
-			// `proxy audit on` revert to observe mode on every restart.
+			// `proxy audit on` revert to observe mode on every restart, and
+			// the mutation mark holds it against a listen-time merge.
+			state.beginMutation()
+			defer state.endMutation()
+			// Same drain as "set": the audit switch is a mutation, and a queued
+			// value it does not drain would be replayed over it on the next
+			// start.
+			drain, err := state.beginQueueDrain(map[string]bool{"proxy_audit": true})
+			if err != nil {
+				tlog("❌ [control] audit %s refused: %s\n", req.Action, err)
+				drain.refuse(state)
+				return controlResponse{OK: false, Error: err.Error()}
+			}
+			defer drain.finish()
+			applyMergedOverrideEffects(state, drain.Effects)
 			state.txMu.Lock()
 			defer state.txMu.Unlock()
+			supersededBefore := state.supersededSnapshot()
+			drain.supersede(state, "proxy_audit")
 			oldValue, oldMeta, hadOld := state.getWithMeta("proxy_audit")
 			if err := state.set("proxy_audit", val); err != nil {
 				tlog("❌ [control] audit %s rejected: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: err.Error()}
 			}
 			if err := state.persist(); err != nil {
+				state.restoreSuperseded(supersededBefore)
+				drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
@@ -1008,6 +1095,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
 			}
+			// The audit switch is durable, so the queue lock can go before the
+			// live apply starts or stops the auditor.
+			drain.finish()
 			if err := applyLiveSideEffect("proxy_audit", val); err != nil {
 				tlog("⚠️ [control] audit %s persisted but live apply failed: %s\n", req.Action, err)
 				return controlResponse{OK: false, Error: "persisted, but failed to apply live: " + err.Error()}
@@ -1211,7 +1301,9 @@ func dialControlSocket(req controlRequest) (controlResponse, error) {
 // node wedged after a clear had nothing tying the symptom to the setting.
 var controlApplyLog = func(format string, args ...any) { tlog(format, args...) }
 
-func applyLiveSideEffect(key, value string) error {
+// A var rather than a func so the listen-time queue apply can be proven to run
+// exactly what a socket set runs, with the value it stored.
+var applyLiveSideEffect = func(key, value string) error {
 	switch key {
 	case "p2p_source_binding":
 		return connect.SetP2PSourceBinding(value)
@@ -1286,7 +1378,11 @@ func applyLiveSideEffect(key, value string) error {
 		// EFFECTIVE mode, and call out the mismatch when the requested value did
 		// not actually take.
 		requested := strings.ToLower(value)
-		effective := oomCapModeName(oomCapMode())
+		// Use the value this op landed under, not the live state: a queue is
+		// merged whole before its effects run, so the state already holds the
+		// last op and an earlier off would read the later on as its own mode.
+		effectiveMode := oomCapModeWithValue(value)
+		effective := oomCapModeName(effectiveMode)
 		if effective == requested {
 			importantLogf("✓ [oomcap] mode set to %s via control socket (the automatic cap applies on the next reload)\n", requested)
 		} else {
@@ -1303,13 +1399,13 @@ func applyLiveSideEffect(key, value string) error {
 			for _, line := range oomCapResetOnOff() {
 				importantLogf("%s\n", line)
 			}
-		} else if oomCapMode() == oomCapOn {
-			if cap, source, err := effectiveTrimCapSource(); err == nil && (source == trimCapOOM || source == trimCapThrash) {
+		} else if effectiveMode == oomCapOn {
+			if cap, source, err := effectiveTrimCapSourceFor(effectiveMode); err == nil && (source == trimCapOOM || source == trimCapThrash) {
 				running := runningProxyCountForPressure()
 				shed := max(0, running-cap)
-				importantLogf("[oomcap] mode on: enforcing automatic cap %d (%s), this sheds about %d of %d running proxies on the next reload\n",
+				importantLogf("[oomcap] mode on: automatic cap %d (%s) would shed about %d of %d running proxies on the next reload if this mode is still in force\n",
 					cap, source, shed, running)
-			} else if autoCap, autoSource := automaticTrimCapSource(); autoCap > 0 {
+			} else if autoCap, autoSource := automaticTrimCapSourceFor(effectiveMode); autoCap > 0 {
 				// An operator cap tighter than the automatic one masks it in
 				// the effective source, but the automatic cap still stands;
 				// claiming none is standing here would be false.
@@ -1604,6 +1700,15 @@ func startEnvMetrics(hotSwapCandidate bool) {
 		return
 	}
 	if hotSwapCandidate {
+		return
+	}
+	if metricsServer != nil {
+		// A queued clear applied by the listen-time merge starts the listener
+		// before this runs. With "auto" a second bind would take the next free
+		// port, and serveMetrics would overwrite the ownership pointers, leaving
+		// the first listener serving with nothing left to stop it; with an
+		// explicit address the bind would just fail. The running listener
+		// already uses the address this env asks for, so keep it.
 		return
 	}
 	tlog("[metrics] enabling Prometheus /metrics on %s\n", addr)

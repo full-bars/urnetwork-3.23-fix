@@ -314,6 +314,8 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
+              Where off is a value (tls-hello, h3, baseline, oom-cap), go
+              back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
 Available keys:
@@ -384,6 +386,78 @@ func cmdSet(args []string, force, dryRun bool) error {
 		return nil // dry-run or declined: confirmGate printed the audit line
 	}
 	return applySetOverride(p, key, rest[1], dryRun)
+}
+
+// cmdUnset clears a runtime override: `urnet-tools unset <key> [target]`.
+//
+// It exists because `set <key> off` cannot mean "go back to the startup
+// default" for the keys where off is a real value: `tls-hello off` selects Go's
+// own TLS hello, `h3 off` is H1 only, and so are baseline and oom-cap. `unset`
+// drops the key instead, so the box follows its unit and the code default
+// again. The provider applies the clear live over the control socket, or the
+// command queues a clear for the next start when no provider is listening.
+func cmdUnset(args []string, force, dryRun bool) error {
+	t, rest, err := parseTargetFlags(args)
+	if err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return fmt.Errorf("unset requires a key: `urnet-tools unset <key>` (run 'set help' for the list)")
+	}
+	if len(rest) > 1 {
+		return fmt.Errorf("unset takes one key and no value (got %v)", rest)
+	}
+	key := rest[0]
+	canonicalKey, ok := canonicalControlKey(key)
+	if !ok {
+		return fmt.Errorf("unknown key %q (see 'urnet-tools set help')", key)
+	}
+	p, err := selectTarget(Discover(), t)
+	if err != nil {
+		return err
+	}
+	if p.StateDir == "" {
+		return fmt.Errorf("provider %s has no resolvable state dir", providerLabel(p))
+	}
+	if !dryRun {
+		if elevated, err := maybeElevateForCrossUser("unset", p, args, force, dryRun); elevated {
+			return err
+		}
+	}
+	ok, err = confirmGate(fmt.Sprintf("unset %s on %s", key, providerLabel(p)), p, force, dryRun)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil // dry-run or declined: confirmGate printed the audit line
+	}
+	return applyUnsetOverride(p, key, canonicalKey, dryRun)
+}
+
+// applyUnsetOverride clears one key on a resolved provider, live over the
+// control socket or queued when the provider is stopped.
+func applyUnsetOverride(p Provider, key, canonicalKey string, dryRun bool) error {
+	if canonicalKey == "fast_auth" {
+		return setFastAuthMarker(p, false, dryRun)
+	}
+	if dryRun {
+		fmt.Printf("[dry-run] would clear %s for %s and revert to startup default\n", key, providerLabel(p))
+		return nil
+	}
+	appliedLive, needsRestart, err := applyControlOverride(p, "clear", canonicalKey, "", false)
+	if err != nil {
+		return err
+	}
+	switch {
+	case appliedLive && needsRestart:
+		fmt.Printf("%s cleared for %s (persisted; takes effect at the next start)\n", key, providerLabel(p))
+		fmt.Printf("  ⚠ %s requires a restart to take effect\n", key)
+	case appliedLive:
+		fmt.Printf("%s cleared for %s (applied live via control socket)\n", key, providerLabel(p))
+	default:
+		fmt.Printf("%s cleared for %s (provider not running; queued in pending_overrides.json, takes effect on next start)\n", key, providerLabel(p))
+	}
+	return nil
 }
 
 // applySetOverride writes, clears, or shows the runtime override for one key
@@ -502,6 +576,17 @@ func setFastAuthMarker(p Provider, on bool, dryRun bool) error {
 	return nil
 }
 
+// fastAuthDisplayValue renders the answer for fast-auth. A live socket or a
+// stored value carries the setting itself: only "on" bypasses the limiter, and
+// a stored "off" must not read as on. The legacy marker has no value to read;
+// its existence is the state, so it answers "on".
+func fastAuthDisplayValue(val, source string) string {
+	if source == "legacy" {
+		return "on"
+	}
+	return val
+}
+
 // formatSets prints active runtime overrides from the provider's control state.
 // When want is non-empty it prints only that one setting's status; otherwise it
 // lists every override in canonical key order.
@@ -511,13 +596,22 @@ func formatSets(p Provider, want string) error {
 		if !ok {
 			return fmt.Errorf("unknown key %q (see 'urnet-tools set help')", want)
 		}
-		val, _, found, err := queryControlOverride(p, canonicalKey)
+		val, source, found, err := queryControlOverride(p, canonicalKey)
 		if err != nil {
 			return err
 		}
 		if found {
 			if canonicalKey == "fast_auth" {
-				fmt.Printf("fast-auth: on for %s\n", providerLabel(p))
+				// The answer is the value the provider holds, with its source:
+				// a value queued for a stopped provider used to print exactly
+				// like a live one, and a stored "off" used to read as on.
+				if label := overrideSourceLabel(source); label != "" {
+					fmt.Printf("fast-auth: %s for %s (%s)\n", fastAuthDisplayValue(val, source), providerLabel(p), label)
+				} else {
+					fmt.Printf("fast-auth: %s for %s\n", fastAuthDisplayValue(val, source), providerLabel(p))
+				}
+			} else if label := overrideSourceLabel(source); label != "" {
+				fmt.Printf("%s: %s (%s)\n", want, val, label)
 			} else {
 				fmt.Printf("%s: %s\n", want, val)
 			}
@@ -573,13 +667,25 @@ func formatSets(p Provider, want string) error {
 	}
 
 	for _, item := range orderedKeys {
-		val, _, isFound, err := queryControlOverride(p, item.canonicalKey)
-		if err != nil || !isFound {
+		val, source, isFound, err := queryControlOverride(p, item.canonicalKey)
+		if err != nil {
+			// Not "no overrides": a state file that cannot be read has told us
+			// nothing about the list.
+			return err
+		}
+		if !isFound {
 			continue
 		}
 		found++
+		label := overrideSourceLabel(source)
 		if item.canonicalKey == "fast_auth" {
-			fmt.Printf("  %-32s %s\n", item.cliName, "on")
+			if label != "" {
+				fmt.Printf("  %-32s %s (%s)\n", item.cliName, fastAuthDisplayValue(val, source), label)
+			} else {
+				fmt.Printf("  %-32s %s\n", item.cliName, fastAuthDisplayValue(val, source))
+			}
+		} else if label != "" {
+			fmt.Printf("  %-32s %s (%s)\n", item.cliName, val, label)
 		} else {
 			fmt.Printf("  %-32s %s\n", item.cliName, val)
 		}
