@@ -65,7 +65,7 @@ func printRejectedOverridesWarning(p Provider) {
 		plural = ""
 	}
 	fmt.Printf("⚠ %d queued override%s rejected at startup; see %s\n",
-		len(entries), plural, filepath.Join(p.StateDir, rejectedPendingOverridesFile))
+		len(entries), plural, sanitizeTerminalText(filepath.Join(p.StateDir, rejectedPendingOverridesFile), 0))
 	const show = 3
 	for i, e := range entries {
 		if i == show {

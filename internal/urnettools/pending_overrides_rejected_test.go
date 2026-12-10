@@ -3,6 +3,7 @@ package urnettools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -109,5 +110,29 @@ func TestPrintRejectedOverridesWarningDropsTerminalControls(t *testing.T) {
 	}
 	if !strings.Contains(out, "bad") {
 		t.Fatalf("the reason is missing from %q", out)
+	}
+}
+
+// The state directory comes from discovering another process, so its name must
+// not reach the terminal raw. The path is not cut short either: the operator
+// needs the file name at its end.
+func TestPrintRejectedOverridesWarningSanitizesTheArchivePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow control characters in a file name")
+	}
+	dir := filepath.Join(t.TempDir(), "state\x1b[2J", strings.Repeat("d", 200))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `[{"op":"set","key":"h3","reason":"bad","at":"t"}]`
+	if err := os.WriteFile(filepath.Join(dir, rejectedPendingOverridesFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() { printRejectedOverridesWarning(Provider{StateDir: dir}) })
+	if strings.ContainsRune(out, 0x1b) {
+		t.Fatalf("status output carries an escape sequence: %q", out)
+	}
+	if want := strings.Repeat("d", 200) + "/" + rejectedPendingOverridesFile; !strings.Contains(out, want) {
+		t.Fatalf("the archive path is cut or missing in %q", out)
 	}
 }
