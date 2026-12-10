@@ -100,9 +100,7 @@ func clientLimitHoldWithContext(ctx context.Context, clientId connect.Id, now ti
 		} else {
 			entry = &clientLimitHoldEntry{
 				b: connect.NewClientLimitBackoffWithPersistence(func(st connect.ClientLimitStatus) {
-					if err := persistClientLimitHold(clientId.String(), st, time.Now(), proxyKeys...); err != nil {
-						tlog("⚠️ [client-limit] could not persist the hold before publishing: %v\n", err)
-					}
+					persistNewClientLimitHold(key, st, proxyKeys)
 				}),
 				refs: 1,
 				stop: make(chan struct{}),
@@ -181,22 +179,67 @@ func runClientLimitHoldPersistWatcher(clientId string, b *connect.ClientLimitBac
 // the saved JWT is replaced. Only client IDs are used to restore a transport.
 const clientLimitProxyKeyPrefix = "proxy:"
 
+// persistNewClientLimitHold publishes the source guard before the live hold.
+// If the data write fails, the lock itself guards removal until a retry
+// succeeds or the hold expires.
+func persistNewClientLimitHold(clientId string, st connect.ClientLimitStatus, proxyKeys []string) {
+	path, release, err := acquireClientLimitHoldLock(acquireJWTStoreLock)
+	if err != nil {
+		tlog("⚠️ [client-limit] could not lock the hold store: %v\n", err)
+		return
+	}
+	write := func() error {
+		return writeClientLimitHoldLocked(path, clientId, st, time.Now(), proxyKeys)
+	}
+	if err := write(); err != nil {
+		tlog("⚠️ [client-limit] could not persist the hold, pausing source cleanup: %v\n", err)
+		go retryClientLimitHoldWrite(st.RetryTime, write, release)
+		return
+	}
+	release()
+}
+
+func retryClientLimitHoldWrite(until time.Time, write func() error, release func()) {
+	defer release()
+	expiry := time.NewTimer(time.Until(until))
+	defer expiry.Stop()
+	retry := time.NewTicker(time.Second)
+	defer retry.Stop()
+	for {
+		select {
+		case <-expiry.C:
+			return
+		case <-retry.C:
+			if !time.Now().Before(until) || write() == nil {
+				return
+			}
+		}
+	}
+}
+
 // persistClientLimitHold updates the hold file atomically under its store lock.
 func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys ...string) error {
-	path, err := clientLimitHoldPath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-
-	release, err := acquireJWTStoreLock(path)
+	path, release, err := acquireClientLimitHoldLock(acquireJWTStoreLock)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return writeClientLimitHoldLocked(path, clientId, st, now, proxyKeys)
+}
 
+func acquireClientLimitHoldLock(acquire func(string) (func(), error)) (string, func(), error) {
+	path, err := clientLimitHoldPath()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", nil, err
+	}
+	release, err := acquire(path)
+	return path, release, err
+}
+
+func writeClientLimitHoldLocked(path, clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys []string) error {
 	file, err := readClientLimitHoldFileForUpdate(path)
 	if err != nil {
 		return err
@@ -212,16 +255,13 @@ func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now t
 	if st.Exceeded {
 		retryUnix := st.RetryTime.Unix()
 		file[clientId] = max(file[clientId], retryUnix)
+		// Round up source protection through the live expiry's fractional second.
+		if st.RetryTime.Nanosecond() != 0 {
+			retryUnix++
+		}
 		for _, key := range proxyKeys {
 			key = clientLimitProxyKeyPrefix + key
-			// The file stores seconds. Round up source protection so it
-			// lasts through the fractional second of the live expiry.
-			until := st.RetryTime.Round(0).Truncate(time.Second)
-			if until.Before(st.RetryTime) {
-				file[key] = max(file[key], retryUnix+1)
-			} else {
-				file[key] = max(file[key], retryUnix)
-			}
+			file[key] = max(file[key], retryUnix)
 		}
 	} else {
 		delete(file, clientId)
@@ -234,14 +274,9 @@ func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now t
 // changes in the same cross-process transaction. Callers release it only
 // after the source mutation and before signalling reload.
 func lockProxyPlatformHolds() (map[string]bool, func(), error) {
-	path, err := clientLimitHoldPath()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, nil, err
-	}
-	release, err := acquireJWTStoreLockTimeout(path, 2*time.Second)
+	path, release, err := acquireClientLimitHoldLock(func(path string) (func(), error) {
+		return acquireJWTStoreLockTimeout(path, 2*time.Second)
+	})
 	if err != nil {
 		return nil, nil, err
 	}
