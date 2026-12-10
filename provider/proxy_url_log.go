@@ -292,6 +292,12 @@ func hiddenSourceLabel(raw string, index, total int) string {
 	return label
 }
 
+// sourceHostIsDotless reports a host with no dot that is not an IPv6 literal.
+// A credential with an unescaped slash (TOKEN/x@host) parses as such a host.
+func sourceHostIsDotless(host string) bool {
+	return !strings.HasPrefix(host, "[") && !strings.Contains(host, ".")
+}
+
 func sourceHostHasPort(host string) bool {
 	if strings.HasPrefix(host, "[") {
 		end := strings.LastIndexByte(host, ']')
@@ -323,7 +329,7 @@ func urlSourceLabels(urls []string) []string {
 			label = label[:cut]
 		}
 		if u, err := url.Parse(label); err == nil && u.Host != "" {
-			if u.User == nil && sourceHostHasPort(u.Host) && strings.Contains(u.EscapedPath(), "@") {
+			if u.User == nil && (sourceHostHasPort(u.Host) || sourceHostIsDotless(u.Host)) && strings.Contains(u.EscapedPath(), "@") {
 				// No userinfo was parsed but the path holds an '@': a password with an
 				// unescaped slash (user:12345/ss@host) parses as a host and a path.
 				// The "host" may be the start of the credential, so show neither.

@@ -559,3 +559,14 @@ func TestURLSourceLabelsAtSignsAndPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestURLSourceLabelsHideADotlessHostWithAnAtSignInThePath(t *testing.T) {
+	urls := []string{"https://TOKEN/x@host/list", "https://localhost/@team/list", "https://example.com/@team/list"}
+	want := []string{"source 1 of 3 (https)", "source 2 of 3 (https)", "example.com/@team/list"}
+	got := urlSourceLabels(urls)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("label[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
