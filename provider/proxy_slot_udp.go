@@ -727,8 +727,6 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 	self.setupOnce.Do(func() {
 		self.stateLock.Lock()
 		closed := self.closed
-		readDeadline := self.readDeadline
-		writeDeadline := self.writeDeadline
 		self.stateLock.Unlock()
 		if closed {
 			self.setupErr = net.ErrClosed
@@ -780,12 +778,13 @@ func (self *slotUdpEndpoint) setup() (net.PacketConn, error) {
 			return
 		}
 		self.packetConn = packetConn
-		// the deadlines set while the association was being set up
-		if !readDeadline.IsZero() {
-			packetConn.SetReadDeadline(readDeadline)
+		// the deadlines set while the association was being set up, read under
+		// the same lock so a later SetDeadline cannot be overtaken
+		if !self.readDeadline.IsZero() {
+			packetConn.SetReadDeadline(self.readDeadline)
 		}
-		if !writeDeadline.IsZero() {
-			packetConn.SetWriteDeadline(writeDeadline)
+		if !self.writeDeadline.IsZero() {
+			packetConn.SetWriteDeadline(self.writeDeadline)
 		}
 		self.stateLock.Unlock()
 	})
