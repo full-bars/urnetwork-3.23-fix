@@ -4,6 +4,8 @@
 
 ### Added
 
+- **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
+
 - **`urtop` and `urlogs` work with `urnet-docker`.** Invoking `urnet-docker` as `urtop` or `urlogs` dispatches to `top` or `logs`. `scripts/install-urnet-docker.sh` creates those symlinks beside `urnet-docker`, skips any existing link that points elsewhere, and supports `--uninstall` removing only links that point at `urnet-docker`.
 - **`urlogs` opens provider logs.** The Linux installer and `urnet-tools update` create the link beside `urtop`.
 
