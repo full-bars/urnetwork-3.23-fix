@@ -300,6 +300,15 @@ jobs:
           chmod +x docker/scripts/test_urnet_tools_dispatch_wrapper.sh
           ./docker/scripts/test_urnet_tools_dispatch_wrapper.sh
 
+      - name: Docker offline shell tests
+        run: |
+          bash docker/scripts/test_provider_env.sh
+          bash docker/scripts/test_jwt_auth_env.sh
+          bash docker/scripts/test_jwt_local_validate.sh
+          bash docker/scripts/test_nightly_tarball_extract.sh
+          bash docker/scripts/test_urnet_tools_status.sh
+          bash scripts/test_install_urnet_docker.sh
+
       - name: Pelican egg checks (JSON validity, var contract, updater disabled)
         run: |
           # The egg is a user-facing surface: a malformed import or a variable
