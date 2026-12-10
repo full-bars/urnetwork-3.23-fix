@@ -76,3 +76,31 @@ func TestURLCleanupRechecksPlatformHoldAfterLiveSnapshot(t *testing.T) {
 		t.Fatal("held address was removed from URL cache")
 	}
 }
+
+func TestURLRemovalProtectsAnyHeldIdentityAtAddress(t *testing.T) {
+	withTempHome(t)
+	const addr = "4.4.4.4:1080"
+	const other = "5.5.5.5:1080"
+	if err := writeProxyURLState(&ProxyURLState{Cache: map[string]ProxyURLEntry{addr: {}, other: {}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	status := connect.ClientLimitStatus{Exceeded: true, RetryTime: now.Add(time.Hour)}
+	if err := persistClientLimitHold(connect.NewId().String(), status, now, identityKey(addr, "held")); err != nil {
+		t.Fatal(err)
+	}
+	candidates := map[string][]string{"url": {identityKey(addr, "dead"), other}}
+	if err := removeDeadProxies(&ProxyState{}, candidates); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readProxyURLState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.Cache[addr]; !ok {
+		t.Fatal("cleanup removed the address of a different held identity")
+	}
+	if _, ok := state.Cache[other]; ok {
+		t.Fatal("cleanup kept the unrelated dead address")
+	}
+}

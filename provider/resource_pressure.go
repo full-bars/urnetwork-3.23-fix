@@ -1682,19 +1682,14 @@ func shedPoolToTarget(target int) {
 	}
 
 	shed := selectURLProxiesToShed(state, traffic, earnings, excess)
-	for _, addr := range shed {
-		if state.Proxies[addr].Health == "up" {
-			tlog("🧯 [proxy][pressure] shedding HEALTHY proxy %s (last resort, pool over target)\n", proxyKeyDisplay(addr))
-		}
-		// Backoff readers (URL source, rotation, reconnect) still read the
-		// wall clock; the stamp moves to the seam with them in a later phase.
-		applyShedBackoff(addr, time.Now())
-	}
-	if err := shedProxiesFromSources(state, map[string][]string{"url": shed}); err != nil {
-		tlog("⚠️ [proxy][pressure] warn: shed failed: %v\n", err)
+	candidates := map[string][]string{"url": shed}
+	if err := shedProxiesFromSources(state, candidates); err != nil {
+		tlog("🧯 [proxy][pressure] warn: shed failed: %v\n", err)
 		return
 	}
-	tlog("🧯 [proxy][pressure] shed %d url proxies to reach target %d\n", len(shed), target)
+	if count := len(candidates["url"]); count > 0 {
+		tlog("🧯 [proxy][pressure] shed %d url proxies to reach target %d\n", count, target)
+	}
 }
 
 // paidRunningCount is how many of the running proxies are paid or file

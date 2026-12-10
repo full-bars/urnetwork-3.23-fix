@@ -431,6 +431,16 @@ func countProxyRemovalCandidates(bySource map[string][]string) int {
 	return count
 }
 
+// heldProxyAddresses projects held identity keys onto the address-keyed URL cache.
+func heldProxyAddresses(held map[string]bool) map[string]bool {
+	addresses := make(map[string]bool, len(held))
+	for key := range held {
+		address, _ := connect.SplitProxyKey(key)
+		addresses[address] = true
+	}
+	return addresses
+}
+
 // removeProxiesAndReload filters protected identities out of addrsBySource
 // before changing their sources.
 func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string, forget bool) error {
@@ -453,8 +463,13 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 
 	// Candidates may have been chosen before a hold was published. Filter
 	// under the same lock the publisher uses, and keep it through removal.
+	heldAddresses := heldProxyAddresses(held)
 	for source, keys := range addrsBySource {
 		addrsBySource[source] = slices.DeleteFunc(keys, func(key string) bool {
+			if source == "url" {
+				address, _ := connect.SplitProxyKey(key)
+				return heldAddresses[address]
+			}
 			return held[key]
 		})
 	}
@@ -469,6 +484,14 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 	if forget {
 		if forgotten, err = forgetProxyStateEntries(state.Source, addrsBySource); err != nil {
 			return fmt.Errorf("could not update proxy.state: %w", err)
+		}
+	} else {
+		now := time.Now()
+		for _, key := range addrsBySource["url"] {
+			if state.Proxies[key].Health == "up" {
+				tlog("🧯 [proxy][pressure] shedding HEALTHY proxy %s (last resort, pool over target)\n", proxyKeyDisplay(key))
+			}
+			applyShedBackoff(key, now)
 		}
 	}
 
@@ -502,6 +525,19 @@ func evictProxyURLAddress(address string) error {
 	}
 	defer release()
 
+	held, releaseHolds, err := lockProxyPlatformHolds()
+	if err != nil {
+		return fmt.Errorf("could not check platform holds: %w", err)
+	}
+	defer func() {
+		if releaseHolds != nil {
+			releaseHolds()
+		}
+	}()
+	if heldProxyAddresses(held)[address] {
+		return fmt.Errorf("address has a client identity held by the platform")
+	}
+
 	state, err := readProxyURLState()
 	if err != nil {
 		return fmt.Errorf("could not read proxy_url.json: %w", err)
@@ -516,6 +552,9 @@ func evictProxyURLAddress(address string) error {
 	if err := writeProxyURLState(state); err != nil {
 		return fmt.Errorf("could not write proxy_url.json: %w", err)
 	}
+
+	releaseHolds()
+	releaseHolds = nil
 
 	// Release the lock before the trigger (deferred release is idempotent).
 	release()
@@ -1270,6 +1309,14 @@ func runURLProxyReaperOnce(ctx context.Context, apiHost string, apiPort uint16) 
 		}
 		defer release()
 
+		held, releaseHolds, err := lockProxyPlatformHolds()
+		if err != nil {
+			tlog("[proxy][url] reaper: could not check platform holds: %v\n", err)
+			return
+		}
+		defer releaseHolds()
+		heldAddresses := heldProxyAddresses(held)
+
 		state, err := readProxyURLState()
 		if err != nil {
 			return
@@ -1298,11 +1345,14 @@ func runURLProxyReaperOnce(ctx context.Context, apiHost string, apiPort uint16) 
 			if entry.LastProbe.After(r.lastProbe) {
 				continue // updated by a concurrent fetch or another reaper cycle
 			}
+			if heldAddresses[r.addr] && r.result != probeAPIReachable {
+				continue
+			}
 			// A failed API probe means nothing while the backend is failing (the
 			// API stage fails through every proxy), and nothing for a proxy that is
 			// still connecting or parked waiting its turn under the attempt budget.
 			// Demoting or blacklisting then, with a 24h cooldown, would empty the
-			// pool just when it is needed. A hostile TLS result is still acted on.
+			// pool just when it is needed. The outage guard does not cover TLS failures.
 			if (r.result == probeSocks5Only || r.result == probeDead) &&
 				(frozen || proxyHeldOrConnecting(entry, r.addr, liveHealth)) {
 				heldBack++
