@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 // The chain's runtime is named by the authority document, not by a compiled
 // spec-version table, so runtime 499 is admitted by its document alone and the
 // runtime 498 document refuses it by name.
