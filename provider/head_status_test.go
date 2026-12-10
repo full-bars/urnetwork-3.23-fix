@@ -272,7 +272,7 @@ func TestHeadStatusIgnoresABindingOfAnotherSeat(t *testing.T) {
 	if report.HeadTier || !report.BindingSeatMismatch {
 		t.Fatalf("a binding of another seat reported the head tier: %+v", report)
 	}
-	if report.Next != "The binding names another fleet seat than the registered one. Run `provider fleet bind`." {
+	if report.Next != "The binding names another fleet seat than the registered one. Publish a manifest of a higher generation with `provider fleet publish`, then run `provider fleet bind`." {
 		t.Fatalf("next = %q", report.Next)
 	}
 	read.Binding.UID = read.UID

@@ -152,7 +152,7 @@ func headStatusNext(report headStatusReport) string {
 	case report.BindingStale:
 		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
 	case report.BindingSeatMismatch:
-		return "The binding names another fleet seat than the registered one. Run `provider fleet bind`."
+		return "The binding names another fleet seat than the registered one. Publish a manifest of a higher generation with `provider fleet publish`, then run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
 		return "Not bound yet. Run `provider fleet bind`."
 	case report.BindingState == headBindingStarts:
@@ -232,7 +232,7 @@ func headStatusClientID(opts docopt.Opts) ([16]byte, string, error) {
 	}
 	// the provider's own identity is in the client jwt store: the network jwt
 	// in the state directory names the network and carries no client id
-	if id, err := providerClientId16(); err == nil {
+	if id, err := headStatusStoreClientID(); err == nil {
 		return id, headClientIDHex(id), nil
 	}
 	byJwt, err := readNetworkJwt()
@@ -403,4 +403,24 @@ func headStatusEndpoints(flagValues []string, envValue string) []string {
 		return fromEnv
 	}
 	return append([]string(nil), HeadStatusDefaultEndpoints...)
+}
+
+// headStatusStoreClientID reads the direct identity's client id from the
+// client jwt store file without loading the store. Loading logs to stdout and
+// writes a snapshot, and a read-only command with --json must do neither.
+func headStatusStoreClientID() ([16]byte, error) {
+	var out [16]byte
+	data, err := os.ReadFile(globalClientJWTStore.path)
+	if err != nil {
+		return out, err
+	}
+	var entries map[string]clientJWTEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return out, err
+	}
+	entry, ok := entries["direct"]
+	if !ok {
+		return out, errors.New("no direct client id in the client jwt store")
+	}
+	return parseHeadClientID(entry.ClientID)
 }
