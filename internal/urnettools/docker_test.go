@@ -275,3 +275,92 @@ func TestDockerProxyScanForwarding(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestDockerDelegatedCommands(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "show-ip",
+			args: []string{"show-ip", "--unit", "urnet-beta", "status"},
+			want: "exec\nurnet-beta\nurnet-tools\nshow-ip\nstatus\n",
+		},
+		{
+			name: "history",
+			args: []string{"history", "--unit", "urnet-beta", "20"},
+			want: "exec\nurnet-beta\nurnet-tools\nhistory\n20\n",
+		},
+		{
+			name: "metrics",
+			args: []string{"metrics", "--unit", "urnet-beta", "status"},
+			want: "exec\nurnet-beta\nurnet-tools\nmetrics\nstatus\n",
+		},
+		{
+			name: "config",
+			args: []string{"config", "--unit", "urnet-beta", "--json"},
+			want: "exec\nurnet-beta\nurnet-tools\nconfig\n--json\n",
+		},
+		{
+			name: "diag",
+			args: []string{"diag", "--unit", "urnet-beta"},
+			want: "exec\nurnet-beta\nurnet-tools\ndiag\n",
+		},
+	}
+
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\ncase $1 in\nps) printf 'id|urnet-alpha|urnetwork:latest|running\\nid2|urnet-beta|urnetwork:latest|running\\n';;\ninspect) :;;\nexec) if [ \"$3\" = urnet-tools ]; then printf '%s\\n' \"$@\" > \"$DELEGATE_TEST_LOG\"; else printf 'header.e30.sig'; fi;;\n*) exit 1;;\nesac\n"
+	if err := os.WriteFile(fake, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	old := testDockerBin
+	testDockerBin = fake
+	t.Cleanup(func() { testDockerBin = old })
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			log := filepath.Join(dir, tc.name+".log")
+			t.Setenv("DELEGATE_TEST_LOG", log)
+			if err := RunDocker(tc.args); err != nil {
+				t.Fatalf("RunDocker(%v): %v", tc.args, err)
+			}
+			got, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("read log: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got %q, want %q", string(got), tc.want)
+			}
+		})
+	}
+}
+
+func TestDockerUnsupportedCommandRefusals(t *testing.T) {
+	cases := []struct {
+		cmd          string
+		wantContains string
+	}{
+		{"reinstall", "urnet-docker update --unit"},
+		{"uninstall", "docker rm"},
+		{"auto-start", "--restart"},
+		{"auto-update", "BUILD=nightly"},
+		{"wallet", "urnet-tools wallet"},
+		{"hotswap", "urnet-docker update --unit"},
+		{"extender", "urnet-docker set extender"},
+		{"ramlogs", "RAMLOGS=true"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.cmd, func(t *testing.T) {
+			err := RunDocker([]string{tc.cmd})
+			if err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.cmd)
+			}
+			if !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("error for %q = %q, want substring %q", tc.cmd, err.Error(), tc.wantContains)
+			}
+		})
+	}
+}

@@ -165,6 +165,8 @@ Provider:
   metrics [status|on|off|listen <ip:port|auto>]
                             Prometheus endpoint
   history [limit]           provider command audit trail
+  config [--json]           provider settings with source and age
+  diag                      capture a diagnostic profile bundle
   logs [N]                  recent provider logs
   version                   provider version
 
@@ -271,7 +273,7 @@ done
 
 route=wrapper
 case "$command" in
-    help|top|direct|usage|sn-status|rename|show-ip|history|metrics)
+    help|top|direct|usage|sn-status|rename|show-ip|history|metrics|diag|config)
         route=go
         ;;
     proxy)

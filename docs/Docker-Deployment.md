@@ -34,14 +34,16 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste`, `proxy audit` and `proxy scan` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
+`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `show-ip`, `history`, `metrics`, `config`, `diag`, `proxy paste`, `proxy audit` and `proxy scan` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
 Inside the container, `urnet-tools` routes these commands to the Go client:
 
 - `top`
 - `direct` (and its `on`, `off` and `status` actions)
-- `usage`, `sn-status`, `rename`, `show-ip`, `history` and `metrics`
+- `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `config` and `diag`
 - `proxy paste`, `proxy audit` and `proxy scan`
+
+Host-only commands that do not apply inside a container (`reinstall`, `uninstall`, `auto-start`, `auto-update`, `wallet`, `hotswap`, `extender` and `ramlogs`) return a clear refusal in `urnet-docker` that names the Docker alternative to use instead.
 
 Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves. `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
 

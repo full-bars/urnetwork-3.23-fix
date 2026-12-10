@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -100,6 +101,11 @@ Config & Automation:
   rename <name>             Set dashboard display name inside a container
   self-heal [on|off]        Toggle proxy load gate and dead-proxy cleanup
   direct [on|off]           Toggle providing on the direct IP
+  show-ip [on|off|status]   Toggle public IP on the dashboard label
+  metrics [action]          Manage the Prometheus metrics endpoint
+  history [limit]           Show the provider command audit trail
+  config [--json]           Show all provider settings with source and age
+  diag                      Capture a diagnostic profile bundle inside a container
   usage [graph[s] <view>]   Show billable vs control traffic and time-series graphs
   session save|load <file>  Export or import encrypted identity and proxy state
   help <command>            Show help for a command
@@ -169,6 +175,35 @@ func buildDockerRootCmd() *cobra.Command {
 		newDockerExecCmd(),
 		newDockerDirectCmd(),
 		newDockerUsageCmd(),
+		newDockerShowIPCmd(),
+		newDockerHistoryCmd(),
+		newDockerMetricsCmd(),
+		newDockerConfigCmd(),
+		newDockerDiagCmd(),
+		newDockerUnsupportedCmd("reinstall", nil,
+			"not supported for containers",
+			"reinstall does not apply to Docker containers. Pull the new image and recreate the container, or run 'urnet-docker update --unit <container>' to update the provider binary in place."),
+		newDockerUnsupportedCmd("uninstall", nil,
+			"not supported for containers",
+			"uninstall does not apply to Docker containers. Remove the container with 'docker rm -f <container>', or run 'install-urnet-docker.sh --uninstall' to remove the host urnet-docker binary."),
+		newDockerUnsupportedCmd("auto-start", []string{"autostart"},
+			"not supported for containers",
+			"auto-start does not apply to Docker containers. Set a Docker restart policy such as '--restart unless-stopped' (or 'restart: unless-stopped' in Docker Compose)."),
+		newDockerUnsupportedCmd("auto-update", []string{"autoupdate"},
+			"not supported for containers",
+			"auto-update does not apply to Docker containers. Use BUILD=nightly for automatic in-container updates, Watchtower or Compose for image updates, or run 'urnet-docker update --unit <container>'."),
+		newDockerUnsupportedCmd("wallet", nil,
+			"not supported for containers",
+			"wallet does not run inside a container. Run 'urnet-tools wallet' on your workstation where the coldkey or browser wallet lives."),
+		newDockerUnsupportedCmd("hotswap", []string{"hot-swap"},
+			"not supported for containers",
+			"hotswap is not supported in a single-container deployment. Use 'urnet-docker update --unit <container>' to update the provider binary in place or 'urnet-docker restart --unit <container>' to restart the container."),
+		newDockerUnsupportedCmd("extender", nil,
+			"not supported directly in urnet-docker",
+			"extender is not supported directly in urnet-docker. Use 'urnet-docker set extender on|off --unit <container>' with the required container port mappings and NET_BIND_SERVICE capability."),
+		newDockerUnsupportedCmd("ramlogs", nil,
+			"configured via container environment",
+			"ramlogs cannot be toggled live in a container. Set '-e RAMLOGS=true' when creating the container (or 'RAMLOGS: \"true\"' in Docker Compose) and read logs with 'urnet-docker logs --unit <container>'."),
 	)
 	for _, sub := range rootCmd.Commands() {
 		sub.SetHelpTemplate(perCommandHelpTemplate)
@@ -472,4 +507,61 @@ func newDockerUsageCmd() *cobra.Command {
 	}),
 		"Show aggregate traffic usage inside the targeted container as summary cards\n(billable vs control traffic) or as day, hour, or month time-series graphs.\nReads persistent usage history so lifetime totals survive restarts and updates.\nDelegates to 'urnet-tools usage' inside the container.",
 		"  urnet-docker usage --unit mynetwork-provider\n  urnet-docker usage graphs --unit mynetwork-provider\n  urnet-docker usage graph day --unit mynetwork-provider\n  urnet-docker usage graph month --unit mynetwork-provider")
+}
+
+func newDockerShowIPCmd() *cobra.Command {
+	return withHelp(newCobraCmd("show-ip", "toggle public IP on the dashboard label", nil, func(cmd *cobra.Command, args []string) error {
+		return cmdDockerDelegate("show-ip", args)
+	}),
+		"Show or toggle whether the provider reports its public IP on the dashboard\nlabel inside the targeted container. Delegates to 'urnet-tools show-ip' inside\nthe container.",
+		"  urnet-docker show-ip status --unit mynetwork-provider\n  urnet-docker show-ip on --unit mynetwork-provider\n  urnet-docker show-ip off --unit mynetwork-provider")
+}
+
+func newDockerHistoryCmd() *cobra.Command {
+	return withHelp(newCobraCmd("history", "show the provider command audit trail", nil, func(cmd *cobra.Command, args []string) error {
+		return cmdDockerDelegate("history", args)
+	}),
+		"Show recent provider command history inside the targeted container. Delegates\nto 'urnet-tools history' inside the container.",
+		"  urnet-docker history --unit mynetwork-provider\n  urnet-docker history 50 --unit mynetwork-provider")
+}
+
+func newDockerMetricsCmd() *cobra.Command {
+	return withHelp(newCobraCmd("metrics", "manage the Prometheus metrics endpoint", nil, func(cmd *cobra.Command, args []string) error {
+		return cmdDockerDelegate("metrics", args)
+	}),
+		"Inspect or configure the Prometheus metrics endpoint inside the targeted\ncontainer. Delegates to 'urnet-tools metrics' inside the container.",
+		"  urnet-docker metrics status --unit mynetwork-provider\n  urnet-docker metrics on --unit mynetwork-provider\n  urnet-docker metrics listen 0.0.0.0:9100 --unit mynetwork-provider")
+}
+
+func newDockerConfigCmd() *cobra.Command {
+	return withHelp(newCobraCmd("config", "show all provider settings with source and age", nil, func(cmd *cobra.Command, args []string) error {
+		return cmdDockerDelegate("config", args)
+	}),
+		"Show all provider settings with their source and age from the control socket\ninside the targeted container. Pass --json (or -j) for raw JSON output.\nDelegates to 'urnet-tools config' inside the container.",
+		"  urnet-docker config --unit mynetwork-provider\n  urnet-docker config --json --unit mynetwork-provider")
+}
+
+func newDockerDiagCmd() *cobra.Command {
+	return withHelp(newCobraCmd("diag", "capture a diagnostic profile bundle inside a container", nil, func(cmd *cobra.Command, args []string) error {
+		return cmdDockerDelegate("diag", args)
+	}),
+		"Ask the running provider inside the targeted container to write a profile\nbundle (heap, goroutines, 30s CPU profile, and summary) into its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
+		"  urnet-docker diag --unit mynetwork-provider")
+}
+
+func newDockerUnsupportedCmd(name string, aliases []string, short, message string) *cobra.Command {
+	return &cobra.Command{
+		Use:                name,
+		Aliases:            aliases,
+		Short:              short,
+		Long:               message,
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if hasHelpFlag(args) {
+				return cmd.Help()
+			}
+			return errors.New(message)
+		},
+	}
 }

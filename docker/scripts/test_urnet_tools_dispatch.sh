@@ -98,6 +98,11 @@ t "top routes to Go" bash -c 'eq "$(run top)" "go
 t "direct routes to Go" bash -c 'eq "$(run direct status)" "go
 <direct>
 <status>"'
+t "diag routes to Go" bash -c 'eq "$(run diag)" "go
+<diag>"'
+t "config routes to Go" bash -c 'eq "$(run config --json)" "go
+<config>
+<--json>"'
 t "usage routes to Go" bash -c 'eq "$(run usage 24h)" "go
 <usage>
 <24h>"'

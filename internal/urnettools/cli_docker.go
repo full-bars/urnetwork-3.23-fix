@@ -1152,10 +1152,13 @@ func dockerCopyInto(container, hostFile, destPath string) error {
 
 // cmdDockerSnStatus queries Subnet 25 telemetry inside the targeted container.
 func cmdDockerSnStatus(args []string) error {
+	return cmdDockerDelegate("sn-status", args)
+}
+
+// cmdDockerDelegate resolves the target container while preserving pass-through
+// flags for the in-container command, then runs `urnet-tools <subcmd> ...`.
+func cmdDockerDelegate(subcmd string, args []string) error {
 	providers := DiscoverDocker()
-	// Lenient parse so pass-through flags for the container command
-	// (auth: --api_url=/--source; session: --allow-different-account/-f/-n;
-	// sn-status: --json) survive and are forwarded to the container command.
 	t, rest, err := parseTargetFlagsLenient(args)
 	if err != nil {
 		return err
@@ -1165,6 +1168,6 @@ func cmdDockerSnStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	inner := append([]string{"urnet-tools", "sn-status"}, rest...)
+	inner := append([]string{"urnet-tools", subcmd}, rest...)
 	return containerExecByName(p.Unit, inner...)
 }
