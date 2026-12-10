@@ -2,6 +2,13 @@
 
 This page keeps the copy-paste Docker examples from the README in one place. Use either `docker run` or Docker Compose, depending on how you prefer to manage containers.
 
+## Supported Architectures
+
+The published Docker image (`ghcr.io/full-bars/urnetwork-3.23-fix`) supports `linux/amd64` and `linux/arm64` only.
+
+- **`linux/arm/v6`** is not built because `.github/workflows/release.yml` ships no ARMv6 provider binary.
+- **`linux/arm/v7` (arm32)** is not built as a Docker image. Although `.github/workflows/release.yml` publishes standalone `linux/arm` (`GOARM=7,softfloat`) provider and tool binaries (`urnetwork-provider-<tag>-linux-arm.tar.gz`, `urnet-tools-linux-arm`, and `urnet-docker-linux-arm`), `Dockerfile` does not map `TARGETVARIANT` to `GOARM` and the container runtime scripts (`provider_common.sh`, `pelican_panel.sh`, `urnet-tools.sh`, and `start_update.sh`) support `amd64` and `arm64` only. Operators on 32-bit ARMv7 Linux hosts should use the native Linux installer (`scripts/Provider_Install_Linux.sh`).
+
 ## 🛠️ Managing Containers with `urnet-docker`
 
 > [!IMPORTANT]

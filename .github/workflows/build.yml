@@ -542,6 +542,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          # Published images target linux/amd64 and linux/arm64 only.
+          # release.yml ships no linux/arm/v6 binary, and the container scripts
+          # and Dockerfile support amd64 and arm64 only.
           platforms: linux/amd64,linux/arm64
           build-args: |
             VERSION=${{ steps.version.outputs.VERSION }}
@@ -579,6 +582,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          # Published images target linux/amd64 and linux/arm64 only.
+          # release.yml ships no linux/arm/v6 binary, and the container scripts
+          # and Dockerfile support amd64 and arm64 only.
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}

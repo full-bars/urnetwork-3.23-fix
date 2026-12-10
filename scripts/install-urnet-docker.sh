@@ -56,8 +56,10 @@ done
 TOOL="${TOOL:-urnet-docker}"
 
 # --- arch detection (Go names) ---
-# The release matrix builds tool assets for amd64 and arm64 only; a 32-bit
-# x86 host has no asset to fetch, so reject it explicitly rather than
+# The Docker image and installer support amd64 and arm64 hosts only. Although
+# release.yml also publishes urnet-docker-linux-arm (GOARM=7,softfloat),
+# 32-bit x86 and 32-bit ARM hosts are not supported by the Docker image.
+# A 32-bit x86 host has no asset to fetch, so reject it explicitly rather than
 # mapping to "386" and failing later with a misleading missing-asset error
 # (verified 2026-08-12 review).
 case "$(uname -m 2>/dev/null)" in
