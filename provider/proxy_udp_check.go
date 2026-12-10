@@ -1288,13 +1288,13 @@ func (self *proxyUDPCheckStore) detailFor(key string, now time.Time) proxyUDPDet
 }
 
 // freshResult is the remembered result of one identity when it is complete
-// and still inside its lifetime. It never starts a check and never waits for
-// one.
+// and still inside the window the slot's first check reuses it for. It never
+// starts a check and never waits for one.
 func (self *proxyUDPCheckStore) freshResult(key string, now time.Time) (proxyUDPResult, bool) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 	entry := self.cachedEntryLocked(key)
-	if entry == nil || entry.done != nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPTTL(entry.result.Status) {
+	if entry == nil || entry.done != nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPLazyRecheckTTL(entry.result.Status) {
 		return proxyUDPResult{}, false
 	}
 	return entry.result, true
