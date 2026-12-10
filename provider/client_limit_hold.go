@@ -64,7 +64,7 @@ func clientLimitHoldFor(clientId connect.Id, now time.Time) *connect.ClientLimit
 // its persist watcher. The caller holds one reference until ctx ends; when the
 // last reference goes the watcher stops, the standing hold is flushed to disk
 // and the entry is removed, so a replacement restores it.
-func clientLimitHoldWithContext(ctx context.Context, clientId connect.Id, now time.Time) *connect.ClientLimitBackoff {
+func clientLimitHoldWithContext(ctx context.Context, clientId connect.Id, now time.Time, proxyKeys ...string) *connect.ClientLimitBackoff {
 	key := clientId.String()
 
 	// The hold file is read before the registry lock is taken, so 500 proxies
@@ -97,7 +97,11 @@ func clientLimitHoldWithContext(ctx context.Context, clientId connect.Id, now ti
 			entry.refs += 1
 		} else {
 			entry = &clientLimitHoldEntry{
-				b:    connect.NewClientLimitBackoff(),
+				b: connect.NewClientLimitBackoffWithPersistence(func(st connect.ClientLimitStatus) {
+					if err := persistClientLimitHold(clientId.String(), st, time.Now(), proxyKeys...); err != nil {
+						tlog("⚠️ [client-limit] could not persist the hold before publishing: %v\n", err)
+					}
+				}),
 				refs: 1,
 				stop: make(chan struct{}),
 			}
@@ -171,10 +175,12 @@ func runClientLimitHoldPersistWatcher(clientId string, b *connect.ClientLimitBac
 	}
 }
 
-// persistClientLimitHold persists the hold status of clientId to client_limit_hold.json.
-// Under JWT store lock: prunes expired entries, updates clientId (keeping max retry time
-// if already exceeded, or deleting if not exceeded), and writes atomically.
-func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now time.Time) error {
+// Proxy keys also track the source identity so cleanup can find holds after
+// the saved JWT is replaced. Only client IDs are used to restore a transport.
+const clientLimitProxyKeyPrefix = "proxy:"
+
+// persistClientLimitHold updates the hold file atomically under its store lock.
+func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now time.Time, proxyKeys ...string) error {
 	path, err := clientLimitHoldPath()
 	if err != nil {
 		return err
@@ -203,10 +209,18 @@ func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now t
 
 	if st.Exceeded {
 		retryUnix := st.RetryTime.Unix()
-		if existing, ok := file[clientId]; ok && existing > retryUnix {
-			retryUnix = existing
+		file[clientId] = max(file[clientId], retryUnix)
+		for _, key := range proxyKeys {
+			key = clientLimitProxyKeyPrefix + key
+			// The file stores seconds. Round up source protection so it
+			// lasts through the fractional second of the live expiry.
+			until := st.RetryTime.Round(0).Truncate(time.Second)
+			if until.Before(st.RetryTime) {
+				file[key] = max(file[key], retryUnix+1)
+			} else {
+				file[key] = max(file[key], retryUnix)
+			}
 		}
-		file[clientId] = retryUnix
 	} else {
 		delete(file, clientId)
 	}

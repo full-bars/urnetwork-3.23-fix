@@ -4259,7 +4259,7 @@ func provide(opts docopt.Opts) {
 			tlog("[t]h3 eligible for the direct identity, currently %s (urnet-tools set h3 on|off or URNETWORK_H3): H3 runs beside H1 and falls back to H1 quietly\n",
 				onOff(resolveH3Setting(globalControlState, currentProxyResolution())))
 		}
-		platformSettings.ClientLimitBackoff = clientLimitHoldWithContext(proxyCtx, clientId, time.Now())
+		platformSettings.ClientLimitBackoff = clientLimitHoldWithContext(proxyCtx, clientId, time.Now(), jwtStoreKey(proxySettings))
 		// The platform refusing the credential (revoked, expired, rejected) is the
 		// signal to renew it now: the transport holds the refused JWT for minutes,
 		// and only a new one ends the hold early. Nonblocking, as the engine requires.

@@ -1158,3 +1158,19 @@ func TestPlatformTransportHoldClosesLiveH1AndH3(t *testing.T) {
 		t.Fatal("expected backoff status Exceeded to be true")
 	}
 }
+
+func TestClientLimitBackoffPersistsBeforePublishing(t *testing.T) {
+	var backoff *ClientLimitBackoff
+	var recorded ClientLimitStatus
+	backoff = NewClientLimitBackoffWithPersistence(func(status ClientLimitStatus) {
+		if backoff.Status().Exceeded {
+			t.Fatal("hold was published before persistence")
+		}
+		recorded = status
+	})
+	t.Cleanup(backoff.Reset)
+	retry, held := backoff.noteExceeded(backoff.dialResetGeneration())
+	if !held || !recorded.Exceeded || !recorded.RetryTime.Equal(retry) || backoff.Status() != recorded {
+		t.Fatalf("persisted %+v, published %+v, retry %v", recorded, backoff.Status(), retry)
+	}
+}

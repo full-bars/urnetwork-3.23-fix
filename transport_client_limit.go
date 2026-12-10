@@ -115,7 +115,8 @@ type ClientLimitStatus struct {
 // ClientLimitBackoff is the client limit hold shared by the platform
 // transports of one client. See the file header.
 type ClientLimitBackoff struct {
-	status *MonitorValue[ClientLimitStatus]
+	status  *MonitorValue[ClientLimitStatus]
+	persist func(ClientLimitStatus)
 
 	stateLock sync.Mutex
 	// stops the expiry of the hold in force; nil while none is armed
@@ -135,9 +136,17 @@ type ClientLimitBackoff struct {
 
 // NewClientLimitBackoff returns a hold that is not in force.
 func NewClientLimitBackoff() *ClientLimitBackoff {
+	return NewClientLimitBackoffWithPersistence(nil)
+}
+
+// NewClientLimitBackoffWithPersistence records a new or extended hold before
+// publishing it to transports. The callback must not call back into methods
+// that acquire the backoff's state lock.
+func NewClientLimitBackoffWithPersistence(persist func(ClientLimitStatus)) *ClientLimitBackoff {
 	return &ClientLimitBackoff{
-		status: NewMonitorValue(ClientLimitStatus{}),
-		now:    time.Now,
+		persist: persist,
+		status:  NewMonitorValue(ClientLimitStatus{}),
+		now:     time.Now,
 		afterFunc: func(timeout time.Duration, f func()) func() bool {
 			return time.AfterFunc(timeout, f).Stop
 		},
@@ -185,11 +194,12 @@ func (self *ClientLimitBackoff) noteExceeded(resetGeneration uint64) (retryTime 
 		// a second close inside the hold never shortens it
 		return current.RetryTime, true
 	}
-	self.status.Set(ClientLimitStatus{
-		Exceeded:  true,
-		RetryTime: retryTime,
-	})
-	self.armExpireWithLock(retryTime.Sub(now))
+	status := ClientLimitStatus{Exceeded: true, RetryTime: retryTime}
+	if self.persist != nil {
+		self.persist(status)
+	}
+	self.status.Set(status)
+	self.armExpireWithLock(retryTime.Sub(self.now()))
 	return retryTime, true
 }
 
