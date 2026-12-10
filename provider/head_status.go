@@ -282,9 +282,15 @@ func headStatusCmd(opts docopt.Opts, stdout io.Writer) int {
 	}
 	if len(fleetOpts(opts, "--substrate")) == 0 {
 		opts["--substrate"] = headStatusEndpoints(nil, os.Getenv(EnvSubstrateRpc))
+		if len(fleetOpts(opts, "--substrate")) == 0 {
+			return headStatusFail(stdout, jsonMode, "head-status: %s holds no usable endpoint. Set it to a comma separated list or unset it.", EnvSubstrateRpc)
+		}
 	}
 	if len(fleetOpts(opts, "--rpc")) == 0 {
 		opts["--rpc"] = headStatusEndpoints(nil, os.Getenv(EnvEvmRpc))
+		if len(fleetOpts(opts, "--rpc")) == 0 {
+			return headStatusFail(stdout, jsonMode, "head-status: %s holds no usable endpoint. Set it to a comma separated list or unset it.", EnvEvmRpc)
+		}
 	}
 	state, err := readHeadStatusState(context.Background(), opts, manifest, clientID)
 	if err != nil {
@@ -404,6 +410,11 @@ func headStatusEndpoints(flagValues []string, envValue string) []string {
 	if fromEnv := parseEnvEndpoints(envValue); len(fromEnv) > 0 {
 		return fromEnv
 	}
+	if strings.TrimSpace(envValue) != "" {
+		// a value that names no endpoint is a configuration mistake, so the
+		// caller reports it. Only an empty value falls back to the public list.
+		return nil
+	}
 	return append([]string(nil), HeadStatusDefaultEndpoints...)
 }
 
@@ -420,7 +431,8 @@ func headStatusStoreClientID() ([16]byte, error) {
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return out, err
 	}
-	entry, ok := entries["direct"]
+	// the same stale rule the store applies when it loads
+	entry, ok := pruneStaleEntries(entries)["direct"]
 	if !ok {
 		return out, errors.New("no direct client id in the client jwt store")
 	}

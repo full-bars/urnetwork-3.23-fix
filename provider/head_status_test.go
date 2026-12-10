@@ -295,3 +295,14 @@ func TestHeadStatusFlagsABindingNewerThanTheManifest(t *testing.T) {
 		t.Fatalf("next = %q", report.Next)
 	}
 }
+
+// An environment value that names no endpoint is not the empty value, so it
+// does not fall back to the public list.
+func TestHeadStatusEndpointsRejectsAnEnvValueWithNoEndpoint(t *testing.T) {
+	if got := headStatusEndpoints(nil, " , "); len(got) != 0 {
+		t.Fatalf("a value with no endpoint fell back to %v", got)
+	}
+	if got := headStatusEndpoints(nil, ""); len(got) == 0 {
+		t.Fatal("an empty value must keep the public list")
+	}
+}
