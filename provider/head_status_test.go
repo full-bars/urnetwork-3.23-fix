@@ -303,6 +303,9 @@ func TestHeadStatusEndpointsRejectsAnEnvValueWithNoEndpoint(t *testing.T) {
 	if got := headStatusEndpoints(nil, " , "); len(got) != 0 {
 		t.Fatalf("a value with no endpoint fell back to %v", got)
 	}
+	if got := headStatusEndpoints(nil, "   "); len(got) != 0 {
+		t.Fatalf("a whitespace only value fell back to %v", got)
+	}
 	if got := headStatusEndpoints(nil, ""); len(got) == 0 {
 		t.Fatal("an empty value must keep the public list")
 	}
@@ -318,5 +321,20 @@ func TestHeadStatusNamesANewerBindingBeforeAnOutOfDateCommitment(t *testing.T) {
 	report := newHeadStatusReport("0x59", read)
 	if !strings.Contains(report.Next, "newer manifest generation") {
 		t.Fatalf("next = %q", report.Next)
+	}
+}
+
+// A binding for another manifest generation is not "not yet": waiting for its
+// start epoch would not make it count.
+func TestHeadStatusDoesNotTellOperatorsToWaitForAStaleBinding(t *testing.T) {
+	read := headStatusTestRead()
+	read.CurrentEpoch = 5
+	read.ManifestGeneration = read.Binding.Generation + 1
+	report := newHeadStatusReport("0x59", read)
+	if report.BindingState != headBindingStarts || !report.BindingStale {
+		t.Fatalf("report = %+v", report)
+	}
+	if lines := strings.Join(headStatusLines(report), "\n"); strings.Contains(lines, "not yet") {
+		t.Fatalf("a stale binding was shown as not yet:\n%s", lines)
 	}
 }

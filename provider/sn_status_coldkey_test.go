@@ -103,3 +103,24 @@ func TestSnStatusOutputJSONNamesTheColdkeySource(t *testing.T) {
 		}
 	}
 }
+
+func TestSnStatusPayeeOutOfEffectConsentKeepsTheKnownColdkey(t *testing.T) {
+	out := SnStatusOutput{
+		ColdkeySs58:   snStatusConsentBob,
+		ColdkeySource: "claim",
+		ColdkeyNote:   "previous epoch claim, epoch 9",
+	}
+	applySnStatusPayee(&out, &urnettools.SnPayee{
+		ColdkeySs58:  snStatusConsentAlice,
+		Kind:         urnettools.SnPayeeKindConsent,
+		ConsentScope: "network",
+		FromEpoch:    5,
+		ThroughEpoch: 8,
+		InEffect:     false,
+		Epoch:        10,
+		EpochKnown:   true,
+	})
+	if out.ColdkeySs58 != snStatusConsentBob || out.ColdkeySource != "claim" {
+		t.Fatalf("an out of effect consent replaced the claim: %+v", out)
+	}
+}

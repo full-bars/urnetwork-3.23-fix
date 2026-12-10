@@ -182,7 +182,7 @@ func headStatusLines(report headStatusReport) []string {
 	}
 	if report.HeadTier {
 		lines = append(lines, "Head tier:   yes. This node earns in the head tier now.")
-	} else if report.BindingState == headBindingStarts {
+	} else if report.BindingState == headBindingStarts && !report.BindingStale && !report.BindingNewer && !report.BindingSeatMismatch {
 		lines = append(lines, "Head tier:   not yet. The binding takes effect at a later epoch.")
 	} else {
 		lines = append(lines, "Head tier:   no.")
@@ -410,7 +410,7 @@ func headStatusEndpoints(flagValues []string, envValue string) []string {
 	if fromEnv := parseEnvEndpoints(envValue); len(fromEnv) > 0 {
 		return fromEnv
 	}
-	if strings.TrimSpace(envValue) != "" {
+	if envValue != "" {
 		// a value that names no endpoint is a configuration mistake, so the
 		// caller reports it. Only an empty value falls back to the public list.
 		return nil

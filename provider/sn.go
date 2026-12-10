@@ -1021,7 +1021,8 @@ func snStatusCmd(opts docopt.Opts) {
 // login-proof wallet fills in only when no other source named a coldkey, and
 // is labelled so it cannot pass for a payee.
 func applySnStatusPayee(out *SnStatusOutput, payee *urnettools.SnPayee) {
-	if payee.Kind != urnettools.SnPayeeKindConsent && out.ColdkeySs58 != "" {
+	// a consent whose window does not cover the epoch keeps the known coldkey
+	if (payee.Kind != urnettools.SnPayeeKindConsent || !payee.InEffect) && out.ColdkeySs58 != "" {
 		return
 	}
 	out.ColdkeySs58 = payee.ColdkeySs58
