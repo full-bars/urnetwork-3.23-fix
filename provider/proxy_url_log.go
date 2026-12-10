@@ -264,13 +264,13 @@ func unparseableSourceLabel(label string) string {
 	// unescaped slash (user:pa/ss@host), so the authority cannot be trusted to be
 	// a host at all.
 	if !strings.Contains(authority, "@") && strings.Contains(tail, "@") {
-		return urlLabelUnparseable
+		return ""
 	}
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
 		authority = authority[at+1:]
 	}
 	if authority == "" {
-		return urlLabelUnparseable
+		return ""
 	}
 	return authority
 }
@@ -279,8 +279,26 @@ func unparseableSourceLabel(label string) string {
 // the slashes after it.
 var urlSchemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]*:/+`)
 
-// urlLabelUnparseable stands in for a source URL that cannot be safely shown.
-const urlLabelUnparseable = "[unparseable source]"
+// hiddenSourceLabel identifies a source without exposing its authority or path.
+func hiddenSourceLabel(raw string, index, total int) string {
+	scheme := "url"
+	if prefix := urlSchemePrefix.FindString(raw); prefix != "" {
+		scheme = prefix[:strings.IndexByte(prefix, ':')]
+	}
+	label := fmt.Sprintf("source %d of %d (%s)", index+1, total, scheme)
+	if len(label) > urlSourceLabelMax {
+		label = label[:urlSourceLabelMax-3] + "..."
+	}
+	return label
+}
+
+func sourceHostHasPort(host string) bool {
+	if strings.HasPrefix(host, "[") {
+		end := strings.LastIndexByte(host, ']')
+		return end >= 0 && strings.HasPrefix(host[end+1:], ":")
+	}
+	return strings.Contains(host, ":")
+}
 
 // urlSourceLabels names each source by host and path only. Source URLs often
 // carry an API token in the query string or credentials in the userinfo, and a
@@ -299,24 +317,26 @@ func urlSourceLabels(urls []string) []string {
 			// real sources carry a token in the query string after a normal
 			// userinfo, so only distrust a cut that precedes the '@'.
 			if at := strings.IndexByte(label, '@'); at >= 0 && cut < at {
-				label = urlLabelUnparseable
-				seen[label]++
-				labels[i] = label
+				labels[i] = hiddenSourceLabel(raw, i, len(urls))
 				continue
 			}
 			label = label[:cut]
 		}
 		if u, err := url.Parse(label); err == nil && u.Host != "" {
-			if u.User == nil && strings.Contains(u.EscapedPath(), "@") {
+			if u.User == nil && sourceHostHasPort(u.Host) && strings.Contains(u.EscapedPath(), "@") {
 				// No userinfo was parsed but the path holds an '@': a password with an
 				// unescaped slash (user:12345/ss@host) parses as a host and a path.
 				// The "host" may be the start of the credential, so show neither.
-				label = urlLabelUnparseable
+				label = ""
 			} else {
 				label = u.Host + redactSourcePath(strings.TrimSuffix(u.EscapedPath(), "/"))
 			}
 		} else {
 			label = unparseableSourceLabel(label)
+		}
+		if label == "" {
+			labels[i] = hiddenSourceLabel(raw, i, len(urls))
+			continue
 		}
 		if len(label) > urlSourceLabelMax {
 			label = label[:urlSourceLabelMax-3] + "..."

@@ -490,7 +490,7 @@ func TestURLLabelUnparseableWithSlashInUserinfoLeaksNothing(t *testing.T) {
 				t.Errorf("label(%q) = %q leaks %q", raw, got, leak)
 			}
 		}
-		if got != "[unparseable source]" {
+		if got != "source 1 of 1 (https)" {
 			t.Errorf("label(%q) = %q, want the placeholder", raw, got)
 		}
 	}
@@ -533,8 +533,8 @@ func TestURLLabelHostlessAndSchemelessURLsNeverLeakTheirPath(t *testing.T) {
 		{"https:///h.example/token/SECRET/list", "h.example"},
 		{"h.example/token/SECRET/list", "h.example"},
 		{"user:pw@h.example/token/SECRET/list", "h.example"},
-		{"user:pa/ss@h.example/token/SECRET", "[unparseable source]"},
-		{"https://user:pa?ss@h.example/token/SECRET", "[unparseable source]"},
+		{"user:pa/ss@h.example/token/SECRET", "source 1 of 1 (url)"},
+		{"https://user:pa?ss@h.example/token/SECRET", "source 1 of 1 (https)"},
 		{"user:pw@h.example/token/SECRET?x=y", "h.example"},
 		{"not a url at all", "not a url at all"},
 	}
@@ -545,6 +545,17 @@ func TestURLLabelHostlessAndSchemelessURLsNeverLeakTheirPath(t *testing.T) {
 		}
 		if strings.Contains(got, "SECRET") || strings.Contains(got, "pw@") {
 			t.Errorf("label(%q) = %q leaks", tc.raw, got)
+		}
+	}
+}
+
+func TestURLSourceLabelsAtSignsAndPositions(t *testing.T) {
+	urls := []string{"https://example.com/lists/@team/list?secret=foo", "https://user:12345/ss@host/list", "https://user.name:12345/ss@host/list", "https://[2001:db8::1]/@team/list", "https://example.com/list?secret=x@y"}
+	want := []string{"example.com/lists/@team/list", "source 2 of 5 (https)", "source 3 of 5 (https)", "[2001:db8::1]/@team/list", "source 5 of 5 (https)"}
+	got := urlSourceLabels(urls)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("label[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
 }
