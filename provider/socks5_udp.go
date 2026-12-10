@@ -94,6 +94,10 @@ var (
 // credentials it refuses. A silent relay, a timeout or a dropped association
 // may pass later.
 func socks5UdpRefusalHolds(err error) bool {
+	var relayRefusal *proxiedUdpRelayRefusal
+	if errors.As(err, &relayRefusal) {
+		return true
+	}
 	var replyErr *socks5ReplyError
 	if errors.As(err, &replyErr) {
 		switch replyErr.Reply {

@@ -317,21 +317,30 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 // carried optimistically up to the cap; once the circuit opens it is refused.
 // Nothing is dialed here; the endpoint sets its association up on first use.
 func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, error) {
+	packetConn, _, err := self.admit(ctx)
+	return packetConn, err
+}
+
+// admit is openPacketConn that also returns the verdict of the same locked
+// decision that refused or admitted the endpoint, so a refusal is named for
+// the state that caused it and not for an earlier read.
+func (self *proxySlotUdp) admit(ctx context.Context) (net.PacketConn, proxyUDPStatus, error) {
 	self.stateLock.Lock()
+	verdict := self.verdict
 	if self.closed || self.ctx.Err() != nil {
 		self.stateLock.Unlock()
-		return nil, errProxySlotUdpTcpOnly
+		return nil, verdict, errProxySlotUdpTcpOnly
 	}
 	mode := self.mode
 	setupTimeout := time.Duration(0)
 	switch mode {
 	case proxySlotUdpTcpOnly:
 		self.stateLock.Unlock()
-		return nil, errProxySlotUdpTcpOnly
+		return nil, verdict, errProxySlotUdpTcpOnly
 	case proxySlotUdpOptimistic:
 		if cap := self.settings.OptimisticFlowCap; 0 < cap && cap <= len(self.unproven) {
 			self.stateLock.Unlock()
-			return nil, errProxySlotUdpOptimisticCap
+			return nil, verdict, errProxySlotUdpOptimisticCap
 		}
 		setupTimeout = self.settings.OptimisticSetupTimeout
 	}
@@ -349,7 +358,7 @@ func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, e
 		self.unproven[endpoint] = true
 	}
 	self.stateLock.Unlock()
-	return endpoint, nil
+	return endpoint, verdict, nil
 }
 
 // packetConnFactory is the slot's packet endpoint as the provider carrier's
@@ -376,16 +385,13 @@ func (self *proxySlotUdp) dialUdp(ctx context.Context, network string, addr stri
 		proxiedUdpRefusals.note(self.proxySettings, proxiedUdpRefusalIpv6)
 		return nil, errProxiedUdpIpv6Refused
 	}
-	mode, verdict := self.currentMode()
-	packetConn, err := self.openPacketConn(ctx)
+	packetConn, verdict, err := self.admit(ctx)
 	if err != nil {
-		switch {
-		case errors.Is(err, errProxySlotUdpOptimisticCap):
+		if errors.Is(err, errProxySlotUdpOptimisticCap) {
 			// a proxy with no answer yet and its cap full: refused, never queued
 			return nil, err
-		case mode == proxySlotUdpTcpOnly:
-			self.noteRefusal(verdict)
 		}
+		self.noteRefusal(verdict)
 		return nil, self.refusalError(verdict, err)
 	}
 	return &proxiedUdpConn{
@@ -443,18 +449,27 @@ func (self *proxySlotUdp) endpointFailed(failed *slotUdpEndpoint, cause error) {
 // holds is stale: that association was closed by an earlier opening, so it
 // says nothing about the circuit now. failed is nil for a failed check.
 func (self *proxySlotUdp) setTcpOnly(failed *slotUdpEndpoint, cause error) []*slotUdpEndpoint {
+	return self.openCircuit(failed, cause, nil)
+}
+
+// openCircuit is setTcpOnly that can publish the check's verdict with the
+// mode, in one step, so a flow never sees tcp-only with the old verdict.
+func (self *proxySlotUdp) openCircuit(failed *slotUdpEndpoint, cause error, verdict *proxyUDPStatus) []*slotUdpEndpoint {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.mode == proxySlotUdpTcpOnly {
-		return nil
-	}
 	if failed != nil && !self.endpoints[failed] {
 		return nil
 	}
-	self.mode = proxySlotUdpTcpOnly
+	if verdict != nil {
+		self.verdict = *verdict
+	}
 	if cause != nil {
 		self.lastCause = cause
 	}
+	if self.mode == proxySlotUdpTcpOnly {
+		return nil
+	}
+	self.mode = proxySlotUdpTcpOnly
 	endpoints := make([]*slotUdpEndpoint, 0, len(self.endpoints))
 	for endpoint := range self.endpoints {
 		endpoints = append(endpoints, endpoint)
@@ -529,16 +544,15 @@ func (self *proxySlotUdp) run() {
 		}
 		// a failed check opens the circuit, and every association it carried
 		// goes with it
-		endpoints := self.setTcpOnly(nil, result.Err)
-		for _, endpoint := range endpoints {
-			endpoint.Close()
-		}
 		// a verdict restored from the persisted state carries no error
 		cause := result.Err
 		if cause == nil {
 			cause = errProxySlotUdpTcpOnly
 		}
-		self.setMode(proxySlotUdpTcpOnly, result.Status, cause)
+		verdict := result.Status
+		for _, endpoint := range self.openCircuit(nil, cause, &verdict) {
+			endpoint.Close()
+		}
 		self.notify(proxySlotUdpTcpOnly, cause, retry)
 	}
 
@@ -605,7 +619,7 @@ func (self *proxySlotUdp) carry(backoff *proxySlotUdpBackoff) bool {
 		if self.settings.StableTimeout <= self.settings.now().Sub(carriedAt) {
 			backoff.reset()
 		}
-		timeout := backoff.next(false)
+		timeout := backoff.next(socks5UdpRefusalHolds(cause))
 		self.notify(proxySlotUdpTcpOnly, cause, timeout)
 		return self.sleep(timeout)
 	}

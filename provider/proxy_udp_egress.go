@@ -139,8 +139,23 @@ func proxiedUdpRelayDialError(proxySettings *connect.ProxySettings, err error) e
 	if ctxErr := proxySettingsContextErr(err); ctxErr != nil {
 		return ctxErr
 	}
-	return fmt.Errorf("proxy udp through %s: relay dial failed: %s", udpProxyIdentity(proxySettings), dialFailureClass(err))
+	sanitized := fmt.Errorf("proxy udp through %s: relay dial failed: %s", udpProxyIdentity(proxySettings), dialFailureClass(err))
+	if socks5UdpRefusalHolds(err) {
+		// the sanitized text has dropped the reply, so the class travels
+		// beside it for the retry ladder
+		return &proxiedUdpRelayRefusal{error: sanitized}
+	}
+	return sanitized
 }
+
+// proxiedUdpRelayRefusal is a sanitized relay dial error whose raw cause was a
+// refusal that asking again does not change, so the slot retries on the long
+// ladder.
+type proxiedUdpRelayRefusal struct {
+	error
+}
+
+func (self *proxiedUdpRelayRefusal) Unwrap() error { return self.error }
 
 // proxySettingsContextErr is the context error an association's dial ended
 // with, if any, so a canceled flow joins its own cancellation.

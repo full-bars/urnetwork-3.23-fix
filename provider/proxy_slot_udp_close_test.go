@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,5 +100,35 @@ func TestProxySlotUdpAdmitsNothingAfterItsContextEnds(t *testing.T) {
 	if packetConn, err := slotUdp.openPacketConn(context.Background()); err == nil {
 		packetConn.Close()
 		t.Fatalf("an endpoint was admitted after the slot's context ended")
+	}
+}
+
+// The circuit opens with the check's verdict in one step, so no flow sees
+// tcp-only with the verdict still unknown.
+func TestProxySlotUdpOpensTheCircuitWithItsVerdict(t *testing.T) {
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	slotUdp := newTestSlotUdp(t, proxySettings, globalProxyUDPCheck)
+	verdict := proxyUDPNoRelay
+	slotUdp.openCircuit(nil, errors.New("no relay"), &verdict)
+	mode, got := slotUdp.currentMode()
+	if mode != proxySlotUdpTcpOnly || got != proxyUDPNoRelay {
+		t.Fatalf("mode = %v, verdict = %v", mode, got)
+	}
+}
+
+// A proxy that refuses the ASSOCIATE command for good sends the slot to the
+// long ladder, although the relay dial error is sanitized before the slot
+// sees it.
+func TestProxiedUdpRelayDialErrorKeepsARefusalClass(t *testing.T) {
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}
+	refused := proxiedUdpRelayDialError(proxySettings, &socks5ReplyError{Reply: 0x07})
+	if !socks5UdpRefusalHolds(refused) {
+		t.Fatalf("a command-not-supported reply lost its class: %v", refused)
+	}
+	if strings.Contains(refused.Error(), "7") && strings.Contains(refused.Error(), "reply") {
+		t.Fatalf("the raw reply leaked into %q", refused.Error())
+	}
+	if socks5UdpRefusalHolds(proxiedUdpRelayDialError(proxySettings, &socks5ReplyError{Reply: 0x05})) {
+		t.Fatalf("a connection-refused reply was treated as a standing refusal")
 	}
 }
