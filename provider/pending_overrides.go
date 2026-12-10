@@ -904,12 +904,16 @@ const maxRejectedPendingReasonBytes = 200
 
 // maxRejectedPendingKeyBytes and maxRejectedPendingOpBytes bound the other two
 // strings a queue file controls. Every real key and op is far shorter. A value
-// is kept up to maxControlSetValue, the most the socket would accept. Together
-// these keep a full archive, even with every byte escaped to six, well inside
-// the 4 MiB urnet-tools reads.
+// is kept up to maxControlSetValue, the most the socket would accept. The
+// timestamp and claim id are read back from the archive on every rewrite; the
+// ones the provider writes are 20 and 32 bytes. Together these keep a full
+// archive, even with every byte escaped to six, well inside the 4 MiB
+// urnet-tools reads.
 const (
-	maxRejectedPendingKeyBytes = 256
-	maxRejectedPendingOpBytes  = 32
+	maxRejectedPendingKeyBytes     = 256
+	maxRejectedPendingOpBytes      = 32
+	maxRejectedPendingAtBytes      = 64
+	maxRejectedPendingClaimIDBytes = 64
 )
 
 // boundRejectedPendingOverride cuts the strings of one archive entry to their
@@ -926,6 +930,8 @@ func boundRejectedPendingOverride(r rejectedPendingOverride) rejectedPendingOver
 	r.Key = cut(r.Key, maxRejectedPendingKeyBytes)
 	r.Value = cut(r.Value, maxControlSetValue)
 	r.Reason = cut(r.Reason, maxRejectedPendingReasonBytes)
+	r.At = cut(r.At, maxRejectedPendingAtBytes)
+	r.ClaimID = cut(r.ClaimID, maxRejectedPendingClaimIDBytes)
 	return r
 }
 
