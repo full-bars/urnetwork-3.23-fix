@@ -53,7 +53,7 @@ func TestApplyUnsetOverrideAppliesLive(t *testing.T) {
 	srv := startMockControlServer(t, filepath.Join(dir, "provider.sock"))
 	t.Cleanup(func() { srv.listener.Close() })
 	p := Provider{StateDir: dir, StateHome: dir, Running: true, PID: os.Getpid()}
-	srv.values["tls_hello"] = "go"
+	srv.setValue("tls_hello", "go")
 
 	out := captureStdout(t, func() {
 		if err := applyUnsetOverride(p, "tls-hello", "tls_hello", false); err != nil {

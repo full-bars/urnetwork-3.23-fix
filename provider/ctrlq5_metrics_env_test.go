@@ -20,7 +20,7 @@ func TestQueuedClearThenEnvStartLeavesOneMetricsListener(t *testing.T) {
 	firstPort := stubMetricsAuto(t, noTailscale)
 	// The bug needs a second free auto port for the second bind to succeed;
 	// stubMetricsAuto leaves one, so add one the same way it is chosen.
-	var secondPort int
+	secondPort := firstPort
 	for secondPort == firstPort {
 		_, secondPortStr, err := net.SplitHostPort(freeLoopbackAddr(t))
 		if err != nil {
@@ -30,6 +30,9 @@ func TestQueuedClearThenEnvStartLeavesOneMetricsListener(t *testing.T) {
 		if err != nil {
 			t.Fatalf("second free port: %v", err)
 		}
+	}
+	if secondPort == 0 || secondPort == firstPort {
+		t.Fatalf("second auto port = %d, want a free port other than %d", secondPort, firstPort)
 	}
 	metricsAutoPorts = append(metricsAutoPorts, secondPort)
 	t.Setenv("URNETWORK_METRICS", "auto")

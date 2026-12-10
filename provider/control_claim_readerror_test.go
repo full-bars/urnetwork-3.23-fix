@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -13,6 +14,9 @@ import (
 func TestTransientClaimReadErrorDoesNotReorder(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("needs a non-root user for the EACCES on the claim file")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not deny a read on Windows")
 	}
 	_, dir := queueTestHome(t)
 	stubLiveSideEffect(t)

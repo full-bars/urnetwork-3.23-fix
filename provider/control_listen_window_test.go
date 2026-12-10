@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // shortControlHome points HOME at a short directory. Unix socket paths are
@@ -36,7 +38,10 @@ func TestControlSocketStartAppliesQueueQueuedBeforeListen(t *testing.T) {
 	state := newControlState()
 	path := writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-7"}]`)
 
-	cleanup, err := startControlSocket(context.Background(), state)
+	// The socket's shutdown waiter runs until its context ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	cleanup, err := startControlSocket(ctx, state)
 	if err != nil {
 		t.Fatalf("startControlSocket: %v", err)
 	}
@@ -62,15 +67,23 @@ func TestMergeToListenWindowMeasurement(t *testing.T) {
 	state := newControlState()
 	writePendingOverrides(t, home, `[{"op":"set","key":"node_name","value":"nyc-7"}]`)
 
+	// The tuning replay changes a process-wide TLS flag, so put it back.
+	tlsBefore := connect.TlsClientHelloChrome()
+	t.Cleanup(func() { connect.SetTlsClientHelloChrome(tlsBefore) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	// The startup sequence between the two points, in provide()'s order. The
+	// clock starts once the merge has consumed the queue.
+	mergePendingOverridesAtStartup(state)
 	start := time.Now()
 	queueMergedAt := start
-	mergePendingOverrides(state)
 	applyPersistedRuntimeTuning(state)
 	initPersistentErrors()
 	initMetricsCountersPersistence(false)
 	initAuditRing()
 	recordProcessStart(false, false)
-	cleanup, err := startControlSocket(context.Background(), state)
+	cleanup, err := startControlSocket(ctx, state)
 	if err != nil {
 		t.Fatalf("startControlSocket: %v", err)
 	}
