@@ -70,6 +70,12 @@ func TestMergeToListenWindowMeasurement(t *testing.T) {
 	// The tuning replay changes a process-wide TLS flag, so put it back.
 	tlsBefore := connect.TlsClientHelloChrome()
 	t.Cleanup(func() { connect.SetTlsClientHelloChrome(tlsBefore) })
+	// So does the h3 replay, which records the setting it applied.
+	h3Before, rankingBefore := h3AppliedSetting.Load(), h3RankingValue.Load()
+	t.Cleanup(func() {
+		h3AppliedSetting.Store(h3Before)
+		h3RankingValue.Store(rankingBefore)
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
