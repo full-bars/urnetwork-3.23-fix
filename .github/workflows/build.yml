@@ -307,6 +307,7 @@ jobs:
           bash docker/scripts/test_jwt_local_validate.sh
           bash docker/scripts/test_nightly_tarball_extract.sh
           bash docker/scripts/test_urnet_tools_status.sh
+          bash docker/scripts/test_healthcheck.sh
           bash scripts/test_install_urnet_docker.sh
 
       - name: Pelican egg checks (JSON validity, var contract, updater disabled)

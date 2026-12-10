@@ -34,7 +34,7 @@ RUN GOOS=linux GOARCH=$TARGETARCH CGO_ENABLED=0 \
     -o urnet-tools-go ./cmd/urnet-tools/
 
 # --- Final Stage ---
-FROM alpine:latest
+FROM alpine:3.24
 
 # Keep license paths consistent with release archives.
 COPY LICENSE THIRD_PARTY_LICENSES.md /usr/share/doc/urnetwork/LICENSES/
@@ -85,5 +85,11 @@ RUN ln -sf /app/urnetwork_${TARGETARCH}_stable /usr/local/bin/provider
 # Under Pelican the panel writes $URNETWORK_STATE_DIR anyway; keeping the
 # VOLUME declaration at /root/.urnetwork preserves default-Docker behavior.
 VOLUME ["/root/.urnetwork"]
+
+# Local readiness probe: passes while the provider process is alive.
+# 3 retries at 30s intervals tolerates planned exit 75 restarts (5s delay)
+# and hot swaps without marking the container unhealthy.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/app/healthcheck.sh"]
 
 ENTRYPOINT ["/app/entrypoint.sh"]
