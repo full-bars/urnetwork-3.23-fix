@@ -335,3 +335,16 @@ func TestCliCommandHelpLayout(t *testing.T) {
 		t.Fatalf("fleet register does not explain its --coldkey_seed_file:\n%s", stdout)
 	}
 }
+
+// A value that starts with a dash and follows a bare value option is the
+// option's value. The parse error never prints it, because it can be a password.
+func TestCliParseErrorNeverPrintsAnOptionValue(t *testing.T) {
+	args := []string{"auth", "--password", "-hunter2", "--bogus"}
+	message := cliParseError(args, args)
+	if strings.Contains(message, "hunter2") {
+		t.Fatalf("the error printed an option value:\n%s", message)
+	}
+	if !strings.Contains(message, "--bogus") {
+		t.Fatalf("the unknown option was not reported:\n%s", message)
+	}
+}
