@@ -23,7 +23,13 @@ concurrency:
 
 jobs:
   freebsd-runtime:
-    name: urnet-tools + provider on FreeBSD (real kernel)
+    name: urnet-tools + provider on FreeBSD ${{ matrix.release }} (real kernel)
+    # FreeBSD supports the current and the previous stable branch, so both are
+    # checked. They run in parallel on separate runners.
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["14.5", "15.1"]
     # The action boots a QEMU VM on the runner. runs-on stays ubuntu-latest
     # even for other arches — that is the action's documented requirement.
     runs-on: ubuntu-latest
@@ -76,7 +82,7 @@ jobs:
         # would silently alter what this job verifies. Bump deliberately.
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1
         with:
-          release: "14.5"
+          release: ${{ matrix.release }}
           mem: 4096
           cpu: 2
           sync: rsync
@@ -407,7 +413,7 @@ jobs:
         id: gotest
         uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1
         with:
-          release: "14.5"
+          release: ${{ matrix.release }}
           mem: 6144
           cpu: 2
           sync: rsync
