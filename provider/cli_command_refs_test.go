@@ -36,6 +36,11 @@ func TestDocumentedCliCommandsExist(t *testing.T) {
 	// main), so it is deliberately absent from the usage text. Everything else
 	// the docs name has to be a usage command.
 	sets["provider"]["help"] = true
+	// the friendly command names are rewritten before docopt is consulted (see
+	// cliAliases), so they are absent from the usage text too
+	for _, alias := range cliAliases {
+		sets["provider"][alias.words[0]] = true
+	}
 	// `provider consent for client <id>` is a line `provider wallet status`
 	// prints, quoted in the Bittensor Quick Start. It is output, not a command.
 	sets["provider"]["consent"] = true
