@@ -4881,3 +4881,65 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `HeadStatusDefaultEndpoints` and `headStatusEndpoints`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## Queued settings apply exactly once
+
+**Purpose**: A restart, a hot swap or a kill must not apply a queued setting twice, lose it, or replay it over a newer socket command.
+
+**Files Modified**: `provider/pending_overrides.go`, `provider/control_claim_plan.go`, `provider/control_socket.go`, `provider/control_state.go`, `internal/urnettools/pending_overrides_rejected.go`, `internal/urnettools/provider_state_read.go`.
+
+**Changes**:
+- The provider renames the queue to a claimed file, applies it, saves the values with a receipt in `provider_state.json` and deletes the file. At most 8 claimed files stay live.
+- A socket `set`, `clear` or `proxy audit` applies the queued backlog first under the queue lock.
+- A refused value is archived in `pending_overrides.rejected.json`, and `urnet-tools status` warns about it. `urnet-tools unset` clears a key, and `get` reads a stored value while the provider is stopped.
+- The guarantee covers a process crash and does not cover a power loss.
+
+**How to Identify in New Upstream**: Search for `claimControlQueue` and `beginQueueDrain`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Friendly command line, head-status and claim dates
+
+**Purpose**: Let an operator find a command, and answer "am I in the head tier" and "when can I claim" in plain words.
+
+**Files Modified**: `provider/cli_front.go`, `provider/head_status.go`, `provider/sn_wait.go`, `provider/sn.go`, `internal/urnettools/sn_payee.go`, `internal/urnettools/sn_status.go`.
+
+**Changes**:
+- Short names `start`, `login` and `network`, `provider help <command>`, and short usage errors that never print an option's value.
+- `provider head-status` is read only. A claim that is not open yet says when it can open.
+- `sn-status` shows the coldkey from the wallet consent and an estimated claim date.
+
+**How to Identify in New Upstream**: Search for `cliAliases`, `headStatusCmd`, `claimWaitLines` and `SnPayeeAt`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Chrome TLS ClientHello by default
+
+**Purpose**: A Go TLS hello names the Go runtime, which a network that filters by fingerprint can single out.
+
+**Files Modified**: `net_tls_hello.go`, `provider/tls_hello.go`, `fingerprint/`.
+
+**Changes**:
+- New connections of the normal and resilient dialers present a Chrome hello with the trust anchors extension. `tls-hello` takes `go` and `chrome`.
+- A dial that fails its certificate check after sending the extension is made once more without it.
+- A weekly workflow compares the hello with a current Chrome.
+
+**How to Identify in New Upstream**: Search for `URNETWORK_TLS_HELLO` and the trust anchors extension `0xca34`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Alt carriers, rate limits, DoH names and extender paths
+
+**Purpose**: Help providers on filtered, slow or rate limited networks.
+
+**Files Modified**: `provider/alt_url.go`, `net_http_rate_limit.go`, `net_http_doh.go`, `net_http_doh_tls_name.go`, `net_http_doh_regional.go`, `net_extender_path_weight.go`, `transport_pt.go`, `extender/extender.go`.
+
+**Changes**:
+- The fallback carriers connect to the `alt.` service. `URNETWORK_ALT=off` keeps the platform host.
+- A 429 holds every request with the same credential, method, host and path.
+- DoH resolvers addressed by IP are dialed under their operator's name, with one retry without a name. Russia has bootstrap presets.
+- The extender directory orders candidates by path weight. A failed write on the DNS carrier drops one datagram. The QUIC Initial is 1200 bytes.
+
+**How to Identify in New Upstream**: Search for `applyProviderAltUrl`, `HttpRateLimitSettings`, `DohTlsServerName` and `PathWeights`.
+
+**Status**: ✅ Shipped, pending next tagged release.
