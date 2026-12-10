@@ -51,11 +51,18 @@ var (
 // the freshly-built ProxyHealthReport.
 func writeUsageHistory(dir string, r connect.ProxyHealthReport, now time.Time) {
 	var billableRx, billableTx, totalRx, totalTx uint64
-	for _, bw := range r.Bandwidth {
+	var directRx, directTx, directBillableRx, directBillableTx uint64
+	for key, bw := range r.Bandwidth {
 		billableRx += bw.BillableRx.Load()
 		billableTx += bw.BillableTx.Load()
 		totalRx += bw.TotalRx.Load()
 		totalTx += bw.TotalTx.Load()
+		if isDirectAddr(key) {
+			directRx += bw.TotalRx.Load()
+			directTx += bw.TotalTx.Load()
+			directBillableRx += bw.BillableRx.Load()
+			directBillableTx += bw.BillableTx.Load()
+		}
 	}
 
 	hour := now.Unix() / 3600
@@ -67,13 +74,18 @@ func writeUsageHistory(dir string, r connect.ProxyHealthReport, now time.Time) {
 	usageHistoryLastHour = hour
 
 	row := struct {
-		TS         time.Time `json:"ts"`
-		RX         uint64    `json:"rx"`
-		TX         uint64    `json:"tx"`
-		BillableRX uint64    `json:"billable_rx"`
-		BillableTX uint64    `json:"billable_tx"`
+		TS               time.Time `json:"ts"`
+		RX               uint64    `json:"rx"`
+		TX               uint64    `json:"tx"`
+		BillableRX       uint64    `json:"billable_rx"`
+		BillableTX       uint64    `json:"billable_tx"`
+		DirectRX         uint64    `json:"direct_rx"`
+		DirectTX         uint64    `json:"direct_tx"`
+		DirectBillableRX uint64    `json:"direct_billable_rx"`
+		DirectBillableTX uint64    `json:"direct_billable_tx"`
 	}{
 		TS: now.UTC(), RX: totalRx, TX: totalTx, BillableRX: billableRx, BillableTX: billableTx,
+		DirectRX: directRx, DirectTX: directTx, DirectBillableRX: directBillableRx, DirectBillableTX: directBillableTx,
 	}
 	b, err := json.Marshal(row)
 	if err != nil {
