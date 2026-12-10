@@ -295,3 +295,21 @@ func TestHeadStatusNeedsSeatAndCommitment(t *testing.T) {
 		t.Fatalf("a stale commitment reported the head tier: %+v", report)
 	}
 }
+
+// A binding signed for an earlier manifest generation is not the head tier of
+// the manifest the command read.
+func TestHeadStatusIgnoresABindingOfAnotherGeneration(t *testing.T) {
+	read := headStatusTestRead()
+	read.ManifestGeneration = read.Binding.Generation + 1
+	report := newHeadStatusReport("0x59", read)
+	if report.HeadTier || !report.BindingStale {
+		t.Fatalf("a stale binding reported the head tier: %+v", report)
+	}
+	if report.Next != "The binding was signed for an earlier manifest generation. Run `provider fleet bind`." {
+		t.Fatalf("next = %q", report.Next)
+	}
+	read.ManifestGeneration = read.Binding.Generation
+	if report := newHeadStatusReport("0x59", read); !report.HeadTier || report.BindingStale {
+		t.Fatalf("a binding of this generation lost the head tier: %+v", report)
+	}
+}

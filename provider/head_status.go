@@ -49,6 +49,8 @@ type headStatusRead struct {
 	Binding             headStatusBinding
 	CurrentEpoch        uint64
 	CurrentEpochRead    bool
+	// the generation of the manifest the command read, 0 when not known
+	ManifestGeneration uint64
 }
 
 // headStatusReport is the answer, as the JSON document and the source of the
@@ -56,6 +58,7 @@ type headStatusRead struct {
 type headStatusReport struct {
 	ClientID            string  `json:"client_id,omitempty"`
 	HeadTier            bool    `json:"head_tier"`
+	BindingStale        bool    `json:"binding_stale,omitempty"`
 	ManifestMember      bool    `json:"manifest_member"`
 	SeatRegistered      bool    `json:"seat_registered"`
 	UID                 *uint16 `json:"uid,omitempty"`
@@ -105,7 +108,9 @@ func newHeadStatusReport(clientID string, state headStatusRead) headStatusReport
 	if stateName == headBindingNow {
 		report.EpochsRemaining = &remaining
 	}
-	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent
+	// a binding signed for an earlier manifest generation does not put the node in the head tier of this one
+	report.BindingStale = state.Binding.Present && state.ManifestGeneration != 0 && state.Binding.Generation != state.ManifestGeneration
+	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent && !report.BindingStale
 	report.CurrentEpoch = state.CurrentEpoch
 	report.Next = headStatusNext(report)
 	return report
@@ -141,6 +146,8 @@ func headStatusNext(report headStatusReport) string {
 		return "The fleet seat is not registered. Run `provider fleet register`."
 	case !report.CommitmentCurrent:
 		return "The commitment on chain is not this manifest generation. Run `provider fleet publish`."
+	case report.BindingStale:
+		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
 		return "Not bound yet. Run `provider fleet bind`."
 	case report.BindingState == headBindingStarts:
@@ -272,6 +279,7 @@ func headStatusCmd(opts docopt.Opts, stdout io.Writer) int {
 		return 1
 	}
 	state.ManifestMember = headManifestMember(manifest, clientID)
+	state.ManifestGeneration = manifest.Generation
 	report := newHeadStatusReport(headClientIDHex(clientID), state)
 	if jsonMode {
 		return writeHeadStatusJSON(stdout, report)
