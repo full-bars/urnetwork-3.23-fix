@@ -580,7 +580,8 @@ keeps. An older queued value for the same key is applied first and then replaced
 by your value. Only a same-key value the drain could not commit is dropped when
 the socket command lands. A queued value is checked by the same rules and the same 4 KiB limit as a
 socket `set`, and a refused op is archived in `pending_overrides.rejected.json`
-with its reason. The provider never stops for the queue. The queue refuses
+with its reason (the newest 50 are kept, and if the archive cannot be written
+the claimed file stays until it can). The provider never stops for the queue. The queue refuses
 a change for its own reasons only when it cannot lock the queue, cannot rewrite a
 queue file it could not apply, or cannot list the claimed override files.
 Validation and a failed save refuse a change as before. The error
