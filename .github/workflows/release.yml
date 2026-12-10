@@ -21,15 +21,15 @@ jobs:
       GOARM: '7,softfloat'
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27.4'
 
       - name: Cache Go module download
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/go/pkg/mod
           key: ${{ runner.os }}-gomod-${{ hashFiles('go.sum') }}
@@ -37,7 +37,7 @@ jobs:
             ${{ runner.os }}-gomod-
 
       - name: Cache Go build cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/go-build
           key: ${{ runner.os }}-gobuild-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('go.sum') }}
@@ -98,19 +98,19 @@ jobs:
           done
 
       - name: Upload provider artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: provider-${{ matrix.goos }}-${{ matrix.goarch }}
           path: bin/${{ matrix.goos }}/${{ matrix.goarch }}/provider
 
       - name: Upload urnet-tools artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: urnet-tools-${{ matrix.goos }}-${{ matrix.goarch }}
           path: bin/${{ matrix.goos }}/${{ matrix.goarch }}/urnet-tools
 
       - name: Upload urnet-docker artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: urnet-docker-${{ matrix.goos }}-${{ matrix.goarch }}
           path: bin/${{ matrix.goos }}/${{ matrix.goarch }}/urnet-docker
@@ -123,7 +123,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
 
       # ───────────────────────── RELEASE GATE (installer tier) ────────────────
@@ -175,175 +175,175 @@ jobs:
           fi
           echo "installer tier green in run $run_id; release gate open"
       - name: Download provider linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-amd64
           path: release_tmp/linux/amd64/
 
       - name: Download provider linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-arm
           path: release_tmp/linux/arm/
 
       - name: Download provider linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-arm64
           path: release_tmp/linux/arm64/
 
       - name: Download provider darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-darwin-amd64
           path: release_tmp/darwin/amd64/
 
       - name: Download provider darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-darwin-arm64
           path: release_tmp/darwin/arm64/
 
       - name: Download provider windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-windows-amd64
           path: release_tmp/windows/amd64/
 
       - name: Download provider windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-windows-arm64
           path: release_tmp/windows/arm64/
 
       - name: Download provider freebsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-freebsd-amd64
           path: release_tmp/freebsd/amd64/
 
       - name: Download provider freebsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-freebsd-arm64
           path: release_tmp/freebsd/arm64/
 
       - name: Download provider openbsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-openbsd-amd64
           path: release_tmp/openbsd/amd64/
 
       - name: Download provider openbsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-openbsd-arm64
           path: release_tmp/openbsd/arm64/
 
       - name: Download urnet-tools linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-amd64
           path: tool_tmp/linux/amd64/
 
       - name: Download urnet-tools linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-arm
           path: tool_tmp/linux/arm/
 
       - name: Download urnet-tools linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-arm64
           path: tool_tmp/linux/arm64/
 
       - name: Download urnet-tools darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-darwin-amd64
           path: tool_tmp/darwin/amd64/
 
       - name: Download urnet-tools darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-darwin-arm64
           path: tool_tmp/darwin/arm64/
 
       - name: Download urnet-tools windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-windows-amd64
           path: tool_tmp/windows/amd64/
 
       - name: Download urnet-tools windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-windows-arm64
           path: tool_tmp/windows/arm64/
 
       - name: Download urnet-tools freebsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-freebsd-amd64
           path: tool_tmp/freebsd/amd64/
 
       - name: Download urnet-tools freebsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-freebsd-arm64
           path: tool_tmp/freebsd/arm64/
 
       - name: Download urnet-tools openbsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-openbsd-amd64
           path: tool_tmp/openbsd/amd64/
 
       - name: Download urnet-tools openbsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-openbsd-arm64
           path: tool_tmp/openbsd/arm64/
 
       - name: Download urnet-docker linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-amd64
           path: tool_tmp/linux/amd64/
 
       - name: Download urnet-docker linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-arm
           path: tool_tmp/linux/arm/
 
       - name: Download urnet-docker linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-arm64
           path: tool_tmp/linux/arm64/
 
       - name: Download urnet-docker darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-darwin-amd64
           path: tool_tmp/darwin/amd64/
 
       - name: Download urnet-docker darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-darwin-arm64
           path: tool_tmp/darwin/arm64/
 
       - name: Download urnet-docker windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-windows-amd64
           path: tool_tmp/windows/amd64/
 
       - name: Download urnet-docker windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-windows-arm64
           path: tool_tmp/windows/arm64/
@@ -532,7 +532,7 @@ jobs:
           bash .github/scripts/clamav-scan.sh clamav_stage/
 
       - name: Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
@@ -602,155 +602,155 @@ jobs:
       contents: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Download the same 20 binaries the release ships. (Same download
       # steps as create-release; duplicated here so this job is independent.)
       - name: Download provider linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-amd64
           path: release_tmp/linux/amd64/
       - name: Download provider linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-arm
           path: release_tmp/linux/arm/
 
       - name: Download provider linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-linux-arm64
           path: release_tmp/linux/arm64/
       - name: Download provider darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-darwin-amd64
           path: release_tmp/darwin/amd64/
       - name: Download provider darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-darwin-arm64
           path: release_tmp/darwin/arm64/
       - name: Download provider windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-windows-amd64
           path: release_tmp/windows/amd64/
       - name: Download provider windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-windows-arm64
           path: release_tmp/windows/arm64/
       - name: Download urnet-tools linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-amd64
           path: release_tmp/linux/amd64/
       - name: Download urnet-tools linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-arm
           path: release_tmp/linux/arm/
 
       - name: Download urnet-tools linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-linux-arm64
           path: release_tmp/linux/arm64/
       - name: Download urnet-tools darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-darwin-amd64
           path: release_tmp/darwin/amd64/
       - name: Download urnet-tools darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-darwin-arm64
           path: release_tmp/darwin/arm64/
       - name: Download urnet-tools windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-windows-amd64
           path: release_tmp/windows/amd64/
       - name: Download urnet-tools windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-windows-arm64
           path: release_tmp/windows/arm64/
       - name: Download urnet-docker linux amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-amd64
           path: release_tmp/linux/amd64/
       - name: Download urnet-docker linux arm artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-arm
           path: release_tmp/linux/arm/
 
       - name: Download urnet-docker linux arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-linux-arm64
           path: release_tmp/linux/arm64/
       - name: Download urnet-docker darwin amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-darwin-amd64
           path: release_tmp/darwin/amd64/
       - name: Download urnet-docker darwin arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-darwin-arm64
           path: release_tmp/darwin/arm64/
       - name: Download urnet-docker windows amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-windows-amd64
           path: release_tmp/windows/amd64/
       - name: Download urnet-docker windows arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-docker-windows-arm64
           path: release_tmp/windows/arm64/
       - name: Download provider freebsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-freebsd-amd64
           path: release_tmp/freebsd/amd64/
       - name: Download provider freebsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-freebsd-arm64
           path: release_tmp/freebsd/arm64/
       - name: Download urnet-tools freebsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-freebsd-amd64
           path: release_tmp/freebsd/amd64/
       - name: Download urnet-tools freebsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-freebsd-arm64
           path: release_tmp/freebsd/arm64/
       - name: Download provider openbsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-openbsd-amd64
           path: release_tmp/openbsd/amd64/
       - name: Download provider openbsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: provider-openbsd-arm64
           path: release_tmp/openbsd/arm64/
       - name: Download urnet-tools openbsd amd64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-openbsd-amd64
           path: release_tmp/openbsd/amd64/
       - name: Download urnet-tools openbsd arm64 artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: urnet-tools-openbsd-arm64
           path: release_tmp/openbsd/arm64/
@@ -860,7 +860,7 @@ jobs:
 
       - name: Upload defender-submissions artifact
         if: always() && startsWith(github.ref, 'refs/tags/') && hashFiles('defender-submissions-*/**') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: defender-submissions-${{ github.ref_name }}
           path: defender-submissions-*
