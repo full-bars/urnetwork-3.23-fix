@@ -362,7 +362,13 @@ case "$operation" in
     status)
         echo "URNetwork Provider (Docker)"
         [ -x /usr/local/bin/provider ] && /usr/local/bin/provider -v || echo "provider binary not found"
-        echo "Status: Running"
+        if ! command -v pgrep >/dev/null 2>&1; then
+            echo "Status: Unknown (pgrep unavailable)"
+        elif pgrep -f '^/app/urnetwork_[^ ]* (auth-)?provide([[:space:]]|$)' >/dev/null 2>&1; then
+            echo "Status: Running"
+        else
+            echo "Status: Stopped"
+        fi
         ;;
     self-heal)
         file="$HOME/.urnetwork/proxy_self_heal"
