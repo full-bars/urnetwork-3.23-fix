@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **An error message no longer prints an option's value.** `provider auth --password -secret --bogus` named `-secret` as an unknown option, and so echoed a password that starts with a dash. The word after an option that takes a value is skipped when the command names the unknown option.
+- **`provider head-status` says "head tier: yes" only for a binding that counts.** The seat must be registered, the commitment must be this manifest generation, and the binding must be signed for this generation. A missing flag typed before the command word is no longer reported as missing.
+- **A stale proxy association no longer turns UDP off.** A failure reported by an association that the slot had already closed left the slot TCP only after a later check had passed. A closed endpoint now also ends a pending SOCKS5 ASSOCIATE at once. The slot publishes a failed check's verdict together with TCP only, and a proxy that refuses UDP for good keeps the long retry steps.
+
 - **Mainnet fleet commands run on chain runtime 499.** Subtensor enacted runtime 499 on Finney on 2026-12-08. The fleet path takes the chain's runtime and transaction version from the authority document, so the upgrade needs no build change: fetch `runtime-499.json` from the sn repository's `mainnet/fleet-runtime-authority/`, check its SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`, and pass it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Until then a command refuses and names both the document's runtime and the chain's runtime.
 
 ### Changed
