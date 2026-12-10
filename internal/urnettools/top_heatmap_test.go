@@ -407,3 +407,17 @@ func TestTopProxyGridSmallGoldens(t *testing.T) {
 		}
 	}
 }
+
+func TestTopCompactShowsPlatformHold(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.snap = &NodeSnapshot{}
+	m.snap.Proxies.Held = 9
+	b := tui.New(100, 2)
+	m.drawProxies(b)
+	got := b.String()
+	for _, want := range []string{"0 dropped", "9 held by the platform"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("top is missing %q:\n%s", want, got)
+		}
+	}
+}

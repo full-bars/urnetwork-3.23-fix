@@ -234,11 +234,14 @@ type SnapshotSessions struct {
 }
 
 type SnapshotProxies struct {
-	Up         int  `json:"up"`
-	Degraded   int  `json:"degraded"`
-	Connecting int  `json:"connecting"`
-	Dead       int  `json:"dead"`
-	Parked     *int `json:"parked,omitempty"`
+	Held         int   `json:"held,omitempty"`
+	HeldUntilMin int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax int64 `json:"held_until_max,omitempty"`
+	Up           int   `json:"up"`
+	Degraded     int   `json:"degraded"`
+	Connecting   int   `json:"connecting"`
+	Dead         int   `json:"dead"`
+	Parked       *int  `json:"parked,omitempty"`
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped".
 	TrimReported  bool   `json:"trim_reported,omitempty"`

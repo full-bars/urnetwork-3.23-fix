@@ -134,12 +134,16 @@ func formatStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	// "Down" is the total of the two down buckets. Name them inline (dropped =
 	// was up, now down; never-up = never connected) so the sum is obvious and
 	// the word "degraded" is not reused for a hard gone state.
-	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d)\n", r.Up, down, len(r.Degraded), len(r.Dead))
+	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held))
 	fmt.Fprintf(&b, " Lifetime Recovered: %d | Lifetime Lost: %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
 	fmt.Fprintf(&b, "| STATUS   | PROXY ID         | IP ADDRESS                              | AUTH ERRS  |\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
+	for _, held := range r.Held {
+		p, ip := parseProxyString(held.Entry)
+		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | until %s |\n", "HELD", p, ip, held.Until.Local().Format("15:04"))
+	}
 	for _, s := range r.Dead {
 		p, ip := parseProxyString(s)
 		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "NEVER UP", p, ip, "")

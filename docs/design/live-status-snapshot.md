@@ -38,7 +38,7 @@ A new file, `provider/node_snapshot.go`, defines `NodeSnapshot` and a collector 
 | Identity | schema version, provider version, previous version, start time, uptime |
 | Earning | billable rate now, 1 minute average, 5 minute average, active clients, active sessions (classical and PQE) |
 | Lifecycle | restart reason, whether the last shutdown was clean |
-| Health | proxies by status (up, dropped, connecting, dead), recent auth failures, pressure score |
+| Health | proxies by status (up, dropped, held by the platform, connecting, dead), recent auth failures, pressure score |
 | Resources | heap in use, memory limit, RSS, goroutines, open file descriptors, descriptor limit |
 | Restart safety | `busy` (derived from the 1 minute rate against the idle threshold) and whether config changes are waiting for a restart |
 

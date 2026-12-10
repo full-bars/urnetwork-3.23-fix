@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite golden files")
@@ -335,5 +336,20 @@ func TestLiveBlockShowsTrimCap(t *testing.T) {
 	uncapped := &NodeSnapshot{State: "flowing", Proxies: SnapshotProxies{Up: 10, Configured: 10}}
 	if out := renderLiveBlock(uncapped, liveOpts{}, ""); strings.Contains(out, "trim") {
 		t.Errorf("uncapped block should not carry a trim row:\n%s", out)
+	}
+}
+
+func TestRenderLivePlatformHold(t *testing.T) {
+	s := &NodeSnapshot{}
+	from := time.Date(2030, 1, 2, 10, 37, 0, 0, time.Local)
+	to := from.Add(8 * time.Minute)
+	s.Proxies.Held = 9
+	s.Proxies.HeldUntilMin = from.Unix()
+	s.Proxies.HeldUntilMax = to.Unix()
+	got := renderLiveBlock(s, liveOpts{Width: 120}, "")
+	for _, want := range []string{"0 dropped", "9 held by the platform", "9, retry between 10:37 and 10:45"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("status is missing %q:\n%s", want, got)
+		}
 	}
 }

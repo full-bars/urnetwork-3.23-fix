@@ -4260,6 +4260,11 @@ func provide(opts docopt.Opts) {
 				onOff(resolveH3Setting(globalControlState, currentProxyResolution())))
 		}
 		platformSettings.ClientLimitBackoff = clientLimitHoldWithContext(proxyCtx, clientId, time.Now(), jwtStoreKey(proxySettings))
+		if proxySettings != nil {
+			connect.SetProxyClientLimitBackoff(proxySettings.Index, proxySettings.Key(), platformSettings.ClientLimitBackoff)
+		} else if isNative {
+			connect.SetProxyClientLimitBackoff(0, "direct", platformSettings.ClientLimitBackoff)
+		}
 		// The platform refusing the credential (revoked, expired, rejected) is the
 		// signal to renew it now: the transport holds the refused JWT for minutes,
 		// and only a new one ends the hold early. Nonblocking, as the engine requires.
@@ -7785,6 +7790,9 @@ type removeDeadOptions struct {
 // tests feed a state with a backdated StartedAt + explicit Health verdicts).
 func collectRemoveDeadCandidates(state *ProxyState, o removeDeadOptions, uptime time.Duration) (dead, inactive, degraded, authFailing []removedProxy) {
 	for addr, e := range state.Proxies {
+		if e.Health == "held" {
+			continue
+		}
 		// Resolve the effective source for untagged entries (pre-source-tagging).
 		effectiveSource := e.Source
 		if effectiveSource == "" {

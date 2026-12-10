@@ -8,6 +8,10 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 > [!WARNING]
 > Some fixes below restart the provider or remove proxies. Those commands are marked. A restart also destroys the evidence of a stuck or slow provider, so [capture diagnostics](#a-provider-is-stuck-slow-or-uses-too-much-memory) first.
 
+## Proxies show held by the platform
+
+The platform has reached its limit on concurrent clients, and these identities retry at the times shown in status.
+
 ## Symptom index
 
 | What you see | Go to |

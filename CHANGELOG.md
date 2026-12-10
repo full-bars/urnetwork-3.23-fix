@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- Status shows identities held by the platform and their retry times separately from dropped proxies.
+
 - **URL source labels show safe paths containing `@`.** Ambiguous sources use distinct position labels, and credentials remain hidden.
 
 - **An error message no longer prints an option's value.** `provider auth --password -secret --bogus` named `-secret` as an unknown option, and so echoed a password that starts with a dash. The word after an option that takes a value is skipped when the command names the unknown option.

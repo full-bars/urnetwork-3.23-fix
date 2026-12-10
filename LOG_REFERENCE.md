@@ -998,6 +998,8 @@ In addition to the main `[health]` line, when running with a proxy list the prov
 [health][proxies] failing (degraded): proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
 
+Held identities wait for the platform limit on concurrent clients and appear separately from dropped proxies in the health report.
+
 | Field | Meaning |
 |---|---|
 | `up` | Current number of up proxies (`up` agrees with `proxies=N`). |

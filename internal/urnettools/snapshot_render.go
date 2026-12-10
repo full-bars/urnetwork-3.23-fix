@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/urnetwork/connect/internal/tui"
@@ -277,10 +278,16 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		fmt.Sprintf("%d connecting", s.Proxies.Connecting),
 		fmt.Sprintf("%d dead", s.Proxies.Dead),
 	}}
-	if n := s.Proxies.Up + s.Proxies.Degraded + s.Proxies.Connecting + s.Proxies.Dead; n > 0 {
+	if s.Proxies.Held > 0 {
+		proxyRow.segs = append(proxyRow.segs, fmt.Sprintf("%d held by the platform", s.Proxies.Held))
+	}
+	if n := s.Proxies.Up + s.Proxies.Degraded + s.Proxies.Connecting + s.Proxies.Dead + s.Proxies.Held; n > 0 {
 		proxyRow = withMeter(proxyRow, o.meter(float64(s.Proxies.Up)/float64(n), true))
 	}
 	emit(proxyRow)
+	if s.Proxies.Held > 0 && s.Proxies.HeldUntilMin > 0 && s.Proxies.HeldUntilMax > 0 {
+		emit(liveRow{label: "held by the platform", segs: []string{fmt.Sprintf("%d, retry between %s and %s", s.Proxies.Held, time.Unix(s.Proxies.HeldUntilMin, 0).Local().Format("15:04"), time.Unix(s.Proxies.HeldUntilMax, 0).Local().Format("15:04"))}})
+	}
 
 	// UDP coverage of online proxies (up or degraded). Older providers may
 	// omit it.

@@ -53,7 +53,7 @@ func ProxyCells(now time.Time) []ProxyCellRaw {
 		h := proxyHealthByIndex[idx]
 		c := ProxyCellRaw{Index: idx, Addr: h.address, Key: h.key, Registration: ProxyCellRegistration{health: h, revision: h.cellRevision}}
 		switch {
-		case h.parked:
+		case h.parked || !h.clientLimitUntil(now).IsZero():
 			// Parked is its own state, checked before connectingActive: a
 			// parked proxy still reads connecting to that predicate, and the
 			// grid must tell "resting under the attempt budget" from "trying

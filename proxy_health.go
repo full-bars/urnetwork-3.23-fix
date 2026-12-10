@@ -227,6 +227,7 @@ type ProxyFailureCounters struct {
 // proxyHealth tracks one proxy's platform-transport liveness for the
 // [health][proxies] report. See docs/design/dead-proxy-health-report.md.
 type proxyHealth struct {
+	clientLimit     *ClientLimitBackoff
 	address         string // dial target, for operator-facing display only
 	key             string // identity: address, or address+user for a shared-gateway proxy — see ProxySettings.Key()
 	cellRevision    uint64 // changes whenever this slot changes identity
@@ -291,8 +292,15 @@ type ProxyEvent struct {
 	After   time.Duration
 }
 
+// HeldProxy identifies a platform-held proxy and its retry time.
+type HeldProxy struct {
+	Entry string
+	Until time.Time
+}
+
 // ProxyHealthReport is the full per-heartbeat result.
 type ProxyHealthReport struct {
+	Held     []HeldProxy
 	Up       int
 	Dead     []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
 	Degraded []string
@@ -359,6 +367,7 @@ func RegisterProxy(index int, address, key string) {
 		h.cellRevision++
 	}
 	if h.key != "" && h.key != key {
+		h.clientLimit = nil
 		delete(proxyHealthByKey, h.key)
 	}
 	h.address = safeProxyDisplayAddress(address)
@@ -370,6 +379,25 @@ func RegisterProxy(index int, address, key string) {
 	// including a seeded one: the identity that just changed is a rotation in
 	// the same slot, and its byte counters belong to the slot.
 	seedProxyBandwidthLocked(key, h.bw)
+}
+
+// SetProxyClientLimitBackoff links the live identity hold to its health record.
+func SetProxyClientLimitBackoff(index int, key string, backoff *ClientLimitBackoff) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	if h := proxyHealthByIndex[index]; h != nil && h.key == key {
+		h.clientLimit = backoff
+	}
+}
+
+func (h *proxyHealth) clientLimitUntil(now time.Time) time.Time {
+	if h.clientLimit != nil {
+		status := h.clientLimit.Status()
+		if status.Exceeded && status.RetryTime.After(now) {
+			return status.RetryTime
+		}
+	}
+	return time.Time{}
 }
 
 // RegisterProxyBandwidth securely retrieves or initializes the proxyBandwidth.
@@ -726,6 +754,12 @@ func ProxyHealthSnapshotExcluding(held map[string]bool) (up int, dead []string, 
 // same health counts. Online means up or degraded, excluding held identities and
 // the direct connection. The bool reports whether any proxied identity exists.
 func ProxyHealthSnapshotWithIdentities(held map[string]bool) (up int, dead []string, degraded []string, bandwidth map[string]*ProxyBandwidth, connecting []string, online []string, proxied bool) {
+	up, dead, degraded, bandwidth, connecting, online, proxied, _ = ProxyHealthSnapshotWithPlatformHolds(held)
+	return
+}
+
+// ProxyHealthSnapshotWithPlatformHolds captures hold counts with the health snapshot.
+func ProxyHealthSnapshotWithPlatformHolds(held map[string]bool) (up int, dead []string, degraded []string, bandwidth map[string]*ProxyBandwidth, connecting []string, online []string, proxied bool, platformHeld []HeldProxy) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	now := time.Now()
@@ -734,7 +768,11 @@ func ProxyHealthSnapshotWithIdentities(held map[string]bool) (up int, dead []str
 		h := proxyHealthByIndex[idx]
 		isProxy := h.key != "" && h.key != "direct"
 		proxied = proxied || isProxy
-		if held[h.key] {
+		until := h.clientLimitUntil(now)
+		if held[h.key] || !until.IsZero() {
+			if !held[h.key] && !until.IsZero() {
+				platformHeld = append(platformHeld, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
+			}
 			if h.bw != nil {
 				bandwidth[formatProxyEntry(idx, h.address)] = proxyBandwidthSnapshot(h.bw)
 			}
@@ -770,7 +808,7 @@ func ProxyHealthSnapshotWithIdentities(held map[string]bool) (up int, dead []str
 			bandwidth[formatProxyEntry(idx, h.address)] = pb
 		}
 	}
-	return up, dead, degraded, bandwidth, connecting, online, proxied
+	return up, dead, degraded, bandwidth, connecting, online, proxied, platformHeld
 }
 
 func takeProxyBandwidthDeltaLocked(bw *ProxyBandwidth) (billable, moved uint64) {
@@ -1071,8 +1109,11 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 
 	for _, idx := range sortedIndicesLocked() {
 		h := proxyHealthByIndex[idx]
+		until := h.clientLimitUntil(now)
 
 		switch {
+		case !until.IsZero():
+			r.Held = append(r.Held, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
 		case h.currentlyUp:
 			r.Up++
 		case h.connectingActive(now):
@@ -1100,7 +1141,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 				}
 				r.Recovered = append(r.Recovered, ev)
 				proxyLifetimeRecovered++
-			case !h.currentlyUp && h.lastSeenUp:
+			case !h.currentlyUp && h.lastSeenUp && until.IsZero():
 				r.NewlyDegraded = append(r.NewlyDegraded, ProxyEvent{Index: idx, Address: h.address})
 				proxyLifetimeLost++
 			}
@@ -1108,7 +1149,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 
 		// Only mark as "newly dead" if the proxy was NOT connecting
 		// (never got a chance = still trying = not dead)
-		if confirmDead && !h.currentlyUp && !h.everUp && !h.connectingActive(now) && !h.deadLogged {
+		if confirmDead && until.IsZero() && !h.currentlyUp && !h.everUp && !h.connectingActive(now) && !h.deadLogged {
 			r.NewlyDead = append(r.NewlyDead, ProxyEvent{Index: idx, Address: h.address})
 			h.deadLogged = true
 		}
@@ -1144,6 +1185,8 @@ func ProxyHealthByKey() map[string]ProxyHealthStatus {
 	for _, h := range proxyHealthByIndex {
 		health := "dead"
 		switch {
+		case !h.clientLimitUntil(now).IsZero():
+			health = "held"
 		case h.currentlyUp:
 			health = "up"
 		case h.connectingActive(now):
@@ -1215,7 +1258,8 @@ func IsDegraded(key string) bool {
 	if !ok {
 		return false
 	}
-	return h.everUp && !h.currentlyUp && !h.downSince.IsZero() && !h.connectingActive(time.Now())
+	now := time.Now()
+	return h.clientLimitUntil(now).IsZero() && h.everUp && !h.currentlyUp && !h.downSince.IsZero() && !h.connectingActive(now)
 }
 
 func DegradedProxies() []DegradedProxyEntry {
@@ -1225,7 +1269,7 @@ func DegradedProxies() []DegradedProxyEntry {
 	now := time.Now()
 	var result []DegradedProxyEntry
 	for idx, h := range proxyHealthByIndex {
-		if h.everUp && !h.currentlyUp && !h.downSince.IsZero() && !h.connectingActive(now) {
+		if h.clientLimitUntil(now).IsZero() && h.everUp && !h.currentlyUp && !h.downSince.IsZero() && !h.connectingActive(now) {
 			entry := DegradedProxyEntry{
 				Index:   idx,
 				Address: h.address,

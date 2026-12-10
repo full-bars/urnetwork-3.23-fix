@@ -60,6 +60,9 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		v := s.Proxies
 		proxy.Level = statusOK
 		proxy.Text = fmt.Sprintf("%d up, %d degraded, %d connecting, %d dead", v.Up, v.Degraded, v.Connecting, v.Dead)
+		if v.Held > 0 {
+			proxy.Text += fmt.Sprintf(", %d held by the platform", v.Held)
+		}
 		if v.Parked != nil {
 			proxy.Text += fmt.Sprintf(", %d parked", *v.Parked)
 		}

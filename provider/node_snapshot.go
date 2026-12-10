@@ -292,15 +292,18 @@ type SnapshotSessions struct {
 }
 
 type SnapshotProxies struct {
-	UDP        *SnapshotProxyUDP         `json:"udp,omitempty"`
-	IPv6       *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
-	Scan       *SnapshotProxyScan        `json:"scan,omitempty"`
-	Direct     *SnapshotDirectCapability `json:"direct,omitempty"`
-	Up         int                       `json:"up"`
-	Degraded   int                       `json:"degraded"`
-	Connecting int                       `json:"connecting"`
-	Dead       int                       `json:"dead"`
-	Parked     int                       `json:"parked,omitempty"`
+	UDP          *SnapshotProxyUDP         `json:"udp,omitempty"`
+	IPv6         *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
+	Scan         *SnapshotProxyScan        `json:"scan,omitempty"`
+	Direct       *SnapshotDirectCapability `json:"direct,omitempty"`
+	Up           int                       `json:"up"`
+	Degraded     int                       `json:"degraded"`
+	Connecting   int                       `json:"connecting"`
+	Dead         int                       `json:"dead"`
+	Parked       int                       `json:"parked,omitempty"`
+	Held         int                       `json:"held,omitempty"`
+	HeldUntilMin int64                     `json:"held_until_min,omitempty"`
+	HeldUntilMax int64                     `json:"held_until_max,omitempty"`
 	// Configured is the pool size before the trim cap; TrimCap is the
 	// effective cap on running proxies (0 = none) and TrimCapSource says who
 	// set it (operator, oomcap, thrashcap). Omitted before the first trim
@@ -858,7 +861,7 @@ type stateInputs struct {
 }
 
 func (p SnapshotProxies) total() int {
-	return p.Up + p.Degraded + p.Connecting + p.Dead
+	return p.Up + p.Degraded + p.Connecting + p.Dead + p.Held
 }
 
 // deriveSnapshotState returns starting, degraded, idle or flowing, checked in
@@ -1323,12 +1326,22 @@ func productionSnapshotSources() snapshotSources {
 		},
 		pool: func() (SnapshotProxies, int64) {
 			held := trimHeldSnapshot()
-			up, dead, degraded, bw, connecting, online, proxied := connect.ProxyHealthSnapshotWithIdentities(held)
+			up, dead, degraded, bw, connecting, online, proxied, platformHolds := connect.ProxyHealthSnapshotWithPlatformHolds(held)
 			var clients int64
 			for _, p := range bw {
 				clients += p.Clients.Load()
 			}
 			sp := SnapshotProxies{Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
+			for _, hold := range platformHolds {
+				sp.Held++
+				until := hold.Until.Unix()
+				if sp.HeldUntilMin == 0 || until < sp.HeldUntilMin {
+					sp.HeldUntilMin = until
+				}
+				if until > sp.HeldUntilMax {
+					sp.HeldUntilMax = until
+				}
+			}
 			if proxied {
 				sp.UDP = globalProxyUDPCheck.coverage(online, time.Now())
 				sp.IPv6 = globalProxyUDPCheck.ipv6Coverage(online, time.Now())
