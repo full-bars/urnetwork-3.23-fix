@@ -16,7 +16,7 @@ A fork of the **UrNetwork Connect** provider, tuned for people who run many prox
 3. **Add proxies (optional).** `urnet-tools proxy add ~/proxies.txt`, then `urnet-tools proxy refresh`. See [Adding Proxies](docs/Adding-Proxies.md).
 4. **Check that it works.** Run `urnet-tools status`. It shows a one-screen health summary (version, update check, proxies, UDP coverage, extender, unit, resources). For continuous refresh, run `urnet-tools status --live` (or `urnet-tools top`). Run `urnet-tools logs` to watch it start.
 5. **Get paid on Bittensor (optional).** Sign one wallet message, once, from your own computer. Your nodes do not change. See the [Bittensor Quick Start](docs/Bittensor-Quick-Start.md).
-6. **Update.** Run `urnet-tools update`. It asks before it changes anything. Docker users run `urnet-docker update` on the host.
+6. **Update.** Run `urnet-tools update`. It asks before it changes anything. Docker users run `urnet-docker update --unit <container>` on the host to update the provider.
 
 If something looks wrong, start with [Troubleshooting](docs/Troubleshooting.md). If you would rather follow a guide, pick one from the next section.
 
