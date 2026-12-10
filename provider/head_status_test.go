@@ -262,3 +262,21 @@ func TestHeadStatusIgnoresABindingOfAnotherGeneration(t *testing.T) {
 		t.Fatalf("a binding of this generation lost the head tier: %+v", report)
 	}
 }
+
+// A binding that names another fleet seat than the registered one does not put
+// the node in the head tier.
+func TestHeadStatusIgnoresABindingOfAnotherSeat(t *testing.T) {
+	read := headStatusTestRead()
+	read.Binding.UID = read.UID + 1
+	report := newHeadStatusReport("0x59", read)
+	if report.HeadTier || !report.BindingSeatMismatch {
+		t.Fatalf("a binding of another seat reported the head tier: %+v", report)
+	}
+	if report.Next != "The binding names another fleet seat than the registered one. Run `provider fleet bind`." {
+		t.Fatalf("next = %q", report.Next)
+	}
+	read.Binding.UID = read.UID
+	if report := newHeadStatusReport("0x59", read); !report.HeadTier || report.BindingSeatMismatch {
+		t.Fatalf("a binding of the registered seat lost the head tier: %+v", report)
+	}
+}

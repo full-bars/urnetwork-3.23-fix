@@ -59,6 +59,7 @@ type headStatusReport struct {
 	ClientID            string  `json:"client_id,omitempty"`
 	HeadTier            bool    `json:"head_tier"`
 	BindingStale        bool    `json:"binding_stale,omitempty"`
+	BindingSeatMismatch bool    `json:"binding_seat_mismatch,omitempty"`
 	ManifestMember      bool    `json:"manifest_member"`
 	SeatRegistered      bool    `json:"seat_registered"`
 	UID                 *uint16 `json:"uid,omitempty"`
@@ -110,7 +111,9 @@ func newHeadStatusReport(clientID string, state headStatusRead) headStatusReport
 	}
 	// a binding signed for an earlier manifest generation does not put the node in the head tier of this one
 	report.BindingStale = state.Binding.Present && state.ManifestGeneration != 0 && state.Binding.Generation != state.ManifestGeneration
-	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent && !report.BindingStale
+	// a binding that names another fleet seat than the registered one is not honored either
+	report.BindingSeatMismatch = state.Binding.Present && state.SeatRegistered && state.Binding.UID != state.UID
+	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent && !report.BindingStale && !report.BindingSeatMismatch
 	report.CurrentEpoch = state.CurrentEpoch
 	report.Next = headStatusNext(report)
 	return report
@@ -148,6 +151,8 @@ func headStatusNext(report headStatusReport) string {
 		return "The commitment on chain is not this manifest generation. Run `provider fleet publish`."
 	case report.BindingStale:
 		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
+	case report.BindingSeatMismatch:
+		return "The binding names another fleet seat than the registered one. Run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
 		return "Not bound yet. Run `provider fleet bind`."
 	case report.BindingState == headBindingStarts:
