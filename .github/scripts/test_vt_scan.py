@@ -209,6 +209,11 @@ class VTScanTest(unittest.TestCase):
         self.assertEqual(rows[0]["label"], "linux/amd64/provider")
         self.assertIn("**Result: PASS**", summary)
 
+    def test_label_names_every_release_platform(self):
+        p = self.make_file("release_tmp/openbsd/arm64/provider", 64)
+        proc, rows, _ = self.run_scan([p])
+        self.assertEqual(rows[0]["label"], "openbsd/arm64/provider")
+
     def test_unknown_small_file_uploads_and_scans(self):
         p = self.make_file("release_tmp/linux/arm64/urnet-tools", 256)
         self.stub.unknown_stats = {"malicious": 0, "suspicious": 0, "harmless": 0,

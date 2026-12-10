@@ -188,7 +188,7 @@ def sha256_of(path: str) -> str:
 def label_for(path: str) -> str:
     """`release_tmp/linux/amd64/provider` -> `linux/amd64/provider`."""
     parts = os.path.normpath(path).split(os.sep)
-    if len(parts) >= 3 and parts[-3] in ("linux", "darwin", "windows", "freebsd"):
+    if len(parts) >= 3 and parts[-3] in ("linux", "darwin", "windows", "freebsd", "openbsd"):
         return "/".join(parts[-3:])
     return os.path.basename(path)
 
