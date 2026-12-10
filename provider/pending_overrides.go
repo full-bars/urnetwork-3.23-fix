@@ -146,13 +146,17 @@ type controlDrain struct {
 	// so its ops are still in pending_overrides.json rather than in a claim.
 	FreshClaimFailed bool
 	// Stopped is set when the plan could not be completed (an unreadable or
-	// unprovable claim, a malformed fresh queue). A mutation records a
-	// key-and-sequence supersession so an op the stop hid cannot replay.
+	// unprovable claim, a malformed fresh queue) or the drain gave up on a
+	// batch. A mutation records a key-and-sequence supersession so an op the
+	// stop hid cannot replay.
 	Stopped bool
 }
 
-// recordUnapplied keeps every op of a batch the drain could not commit.
+// recordUnapplied keeps every op of a batch the drain could not commit, and
+// marks the drain as stopped there. The batch can hold no ops while newer claims
+// behind it were never looked at, so the op count cannot say that.
 func (d *controlDrain) recordUnapplied(claim *controlClaimFile, ops []pendingOp) {
+	d.Stopped = true
 	for i, op := range ops {
 		d.Unapplied = append(d.Unapplied, controlUnappliedQueuedOp{Claim: claim, Index: i, Op: op})
 	}
