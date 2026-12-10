@@ -189,10 +189,17 @@ func forgetH3Launch(key string) {
 // h3ProxiesToRelaunch is the running proxies whose launch eligibility differs
 // from what the setting says now, sorted for a stable order.
 func h3ProxiesToRelaunch(setting h3Setting) []string {
+	// copy the launch record and decide outside the mutex: the eligibility
+	// read takes the proxy UDP store's lock, and a verdict that excludes H3
+	// takes this mutex while it holds the store's lock
 	h3LaunchMutex.Lock()
-	defer h3LaunchMutex.Unlock()
-	var keys []string
+	launchedByKey := make(map[string]bool, len(h3LaunchEligible))
 	for key, launched := range h3LaunchEligible {
+		launchedByKey[key] = launched
+	}
+	h3LaunchMutex.Unlock()
+	var keys []string
+	for key, launched := range launchedByKey {
 		if launched != h3ProxyEligible(setting, key) {
 			keys = append(keys, key)
 		}
