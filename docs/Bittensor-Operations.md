@@ -97,18 +97,18 @@ provider unbind-head --manifest=<file> --effective_epoch=<n> [--client_id=<hex16
 
 ## Check head-tier status
 
-Run `provider head-status --manifest=<file>` to check a fleet member. See the [fleet command guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet#head-status) for flags and endpoint order. `provider head-status` reports `<VAR> holds no usable endpoint` when an endpoint variable contains only spaces. The public list applies when the variable is unset or empty. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again.
+Run `provider head-status --manifest=<file>` to check a fleet member. See the [fleet command guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet#head-status) for flags and endpoint order. If you omit an endpoint flag, `provider head-status` reports `<VAR> holds no usable endpoint` when the corresponding variable contains only spaces. It uses the public list when that variable is unset or empty. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again.
 
 ## The status dashboard (`sn-status`)
 
 Optional. It is a read-only summary:
 
 ```bash
-urnet-tools sn-status          # systemd installs; in Docker: docker exec <container> provider sn-status
+urnet-tools sn-status
 urnet-tools sn-status --json
 ```
 
-Look for the `Wallet consent` line. A green line with your address and "in effect now" is what you want. Example shape, with placeholder values:
+In Docker, run `docker exec <container> urnet-tools sn-status` for the same dashboard. Look for the `Wallet consent` line. A green line with your address and "in effect now" is what you want. Example shape, with placeholder values:
 
 ```text
   Provider:         urnetwork.service (State: /var/lib/urnetwork)

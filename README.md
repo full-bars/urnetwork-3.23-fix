@@ -281,12 +281,12 @@ See [Docker Deployment](docs/Docker-Deployment.md) for Docker Compose, email/pas
 | Lifetime traffic and unique clients | None | The provider saves billed and moved totals and counts of unique clients (all time, 1 hour, 24 hours) across restarts, updates and hot swaps. `urnet-tools top` shows them. No file records which clients used the provider |
 | Crash diagnostics | Journal-only, logs lost on restart | Optional RAM logs (`URNETWORK_RAMLOGS=1`) plus a disk-based critical event log and panic hooks |
 | Custom API/connect backend | One-off `--api_url`/`--connect_url` flags only, re-passed on every invocation | `choose_network` saves the URLs to disk, and flags still override them for one call |
-| Runtime settings | Edit systemd drop-ins by hand, then restart | Live control socket (`~/.urnetwork/provider.sock`). Changes apply without a restart. When the provider is stopped, they wait in `pending_overrides.json` and apply once at the next start. A claimed queue file the provider cannot apply can hold a new queue back, so check the log after a start (see `LOG_REFERENCE.md`) |
+| Runtime settings | Edit systemd drop-ins by hand, then restart | The control socket (`~/.urnetwork/provider.sock`) applies live settings without a restart. Changes queued in `pending_overrides.json` while the provider is stopped apply once when the provider reads the queue at startup. The provider stores restart-only settings when it accepts them. A claimed queue file the provider cannot apply can hold a new queue back, so check the log after a start (see `LOG_REFERENCE.md`) |
 | Binary upgrade | Stop, swap, start (20–60 s of downtime) | HotSwap handoff to a verified candidate, with automatic rollback: no gap where no provider process is running, though proxy connections still ramp back over about 30 s (requires a `Type=notify` unit, which `urnet-tools update` sets up; see [docs/HotSwap.md](docs/HotSwap.md)) |
 | Node identity on the dashboard | Hostname only | `rename` sets the display label and `show-ip` appends the public IP, both without a restart |
 | Multi-provider boxes | One provider per host, no targeting | One provider per OS user, with `providers` / `providers --all` inventory and cross-user `sudo` self-elevation |
 | Session migration | None | `session save` / `session load` exports identity + proxy state as an encrypted bundle for cross-machine transfer |
-| Subnet 25 telemetry | None | `sn-status` command with STSubnet operations guide, wallet registration, and head-fleet tiering docs |
+| Subnet 25 telemetry | None | `sn-status` shows Subnet 25 status. See [Bittensor Operations](docs/Bittensor-Operations.md) for wallet consent and head-tier guidance. |
 | Subnet 25 claims | Network token only | `provider claim` takes an explicit client credential (`--store-client`, `--provider-jwt` or `--legacy-coldkey`), and a failed renewal no longer replaces a client identity |
 | Bittensor command families | None | `provider fleet` (storage request/plan/apply, manifest, register, publish, bind, sign, status, revoke), `provider head-status` (read-only head-tier check in plain words), `provider wallet hotkey` (challenge, set, status), `provider claim-daemon` and `provider claim-daemon-v2`, `provider operators`, and `provider provide --all-operators`. See `docs/Bittensor-Operations.md` and `docs/Bittensor-Fleet.md` |
 | Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it, and self-heal is the one switch) |
@@ -383,11 +383,11 @@ The `monitoring/` bundle runs Prometheus and Grafana with a ready-made fleet das
 - [Bittensor Quick Start](docs/Bittensor-Quick-Start.md) · [Bittensor Operations](docs/Bittensor-Operations.md) · [Head Tier](docs/Bittensor-Head-Tier.md) · [Glossary](docs/Bittensor-Glossary.md)
 - [Bittensor Claim Daemons](docs/Bittensor-Claim-Daemons.md) · [Bittensor Fleet](docs/Bittensor-Fleet.md) · [Fleet Storage](docs/Fleet-Storage.md) · [Bittensor Hotkey Delegation](docs/Bittensor-Hotkey-Delegation.md) · [Multi-Operator](docs/Multi-Operator.md)
 - [Changelog](CHANGELOG.md)
+- [CI checks](.github/CI.md)
 
 **Wiki:**
 
 - [Online GitHub Wiki](https://github.com/full-bars/urnetwork-3.23-fix/wiki)
-- [CI and Release Process](https://github.com/full-bars/urnetwork-3.23-fix/wiki/CI-and-Release-Process)
 - [Bittensor Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start) · [Bittensor Operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations) · [Head Tier](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) · [Glossary](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Glossary)
 - [Bittensor Claim Daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons) · [Bittensor Fleet](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet) · [Fleet Storage](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) · [Bittensor Hotkey Delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation) · [Multi-Operator](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Operator)
 

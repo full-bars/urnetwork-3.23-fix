@@ -4836,7 +4836,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Purpose**: Keep the supervisor exit contract to the provider runtime, name both runtimes when a mainnet fleet command refuses an authority document for the wrong one, and rebuild the operator documentation around symptoms.
 
-**Files Modified**: `provider/main.go`, `provider/fleet.go`, `provider/fleet_mainnet_runtime.go`, `provider/fleet_runtime_catalog.go`, `provider/fleet_mainnet_admission_test.go`, `provider/fleet_runtime_catalog_test.go`, `docs/Troubleshooting.md`, `docs/HotSwap.md`, `docs/urnet-tools-go.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md`, `docs/Bittensor-Operations.md`, `docs/Bittensor-Quick-Start.md`, `docs/Bittensor-Hotkey-Delegation.md`, `docs/Bittensor-Claim-Daemons.md`, `docs/Bittensor-Glossary.md`, `LOG_REFERENCE.md`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+**Files Modified**: `provider/main.go`, `provider/fleet.go`, `provider/fleet_mainnet_runtime.go`, `provider/fleet_runtime_catalog.go`, `provider/fleet_mainnet_admission_test.go`, `provider/fleet_runtime_catalog_test.go`, `docs/Troubleshooting.md`, `docs/HotSwap.md`, `docs/urnet-tools-go.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md`, `docs/Bittensor-Operations.md`, `docs/Bittensor-Quick-Start.md`, `docs/Bittensor-Hotkey-Delegation.md`, `docs/Bittensor-Claim-Daemons.md`, `docs/Bittensor-Glossary.md`, `LOG_REFERENCE.md`, `CHANGELOG.md`, `releases/v3.23.0-fix.37.0.md`.
 
 **Files Added**: `provider/exit_codes_test.go`.
 
@@ -4855,7 +4855,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Purpose**: Stop the optimistic handshake path from using a session or an epoch that has closed or failed its identity check, and refuse a peer certificate chain that is empty or starts with an empty certificate instead of reading it.
 
-**Files Modified**: `transfer_encrypt.go`, `CHANGELOG.md`, `releases/next-2026-12.md`.
+**Files Modified**: `transfer_encrypt.go`, `CHANGELOG.md`, `releases/v3.23.0-fix.37.0.md`.
 
 **Changes**:
 - `optimisticallyDeliverHandshakeForEpoch` returns nil when the session context or the epoch context is closed, or when the epoch has failed its identity check.
@@ -4875,7 +4875,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Changes**:
 - `--substrate` and `--rpc` still win when given. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints `https://lite.chain.opentensor.ai`, then `https://entrypoint-finney.opentensor.ai`, then `https://archive.chain.opentensor.ai`.
-- `provider head-status` reports `<VAR> holds no usable endpoint` when an endpoint variable contains only spaces. The public list applies when the variable is unset or empty.
+- If you omit an endpoint flag, `provider head-status` reports `<VAR> holds no usable endpoint` when the corresponding variable contains only spaces. It uses the public list when that variable is unset or empty.
 - The usage line says `--substrate=<url>` and `--rpc=<url>`, because the read takes an https JSON-RPC endpoint as well as a ws one.
 - The register, publish, bind, sign and revoke commands still take their endpoints explicitly.
 

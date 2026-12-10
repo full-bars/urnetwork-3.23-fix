@@ -5,7 +5,7 @@
 ### Fixed
 
 - **An error message no longer prints an option's value.** `provider auth --password -secret --bogus` named `-secret` as an unknown option, and so echoed a password that starts with a dash. The word after an option that takes a value is skipped when the command names the unknown option.
-- **`provider head-status` says "head tier: yes" only for a binding that counts.** The seat must be registered, the commitment must be this manifest generation, and the binding must be signed for this generation. The binding must name the registered seat. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again. `provider head-status` reports `<VAR> holds no usable endpoint` when an endpoint variable contains only spaces. The public list applies when the variable is unset or empty. The command accepts required flags before its name.
+- **`provider head-status` says "head tier: yes" only for a binding that counts.** The seat must be registered, the commitment must be this manifest generation, and the binding must be signed for this generation. The binding must name the registered seat. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again. If you omit an endpoint flag, `provider head-status` reports `<VAR> holds no usable endpoint` when the corresponding variable contains only spaces. It uses the public list when that variable is unset or empty. The command accepts required flags before its name.
 - **A stale proxy association no longer turns UDP off.** A failure reported by an association that the slot had already closed left the slot TCP only after a later check had passed. A closed endpoint now also ends a pending SOCKS5 ASSOCIATE at once. The slot publishes a failed check's verdict together with TCP only, and a proxy that refuses UDP for good keeps the long retry steps. The slot reports a UDP association failure as it opens the circuit, and the first check probes the proxy again if a failure came in while it waited.
 - **Mainnet fleet commands run on chain runtime 499.** Subtensor enacted runtime 499 on Finney on 2026-12-08. The fleet path takes the chain's runtime and transaction version from the authority document, so the upgrade needs no build change: fetch `runtime-499.json` from the sn repository's `mainnet/fleet-runtime-authority/`, check its SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`, and pass it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Until then a command refuses and names both the document's runtime and the chain's runtime.
 - **A proxy slot's UDP decision no longer holds up its flows, and a dead relay opens the circuit** (`provider/proxy_slot_udp.go`). Each proxy slot checks its proxy at slot start, spread by a small jitter so a fleet does not probe at one instant. Until the first answer it carries flows optimistically, with a short association bound and a small cap on unproven flows per proxy; past the cap a flow is refused at once. A check that fails, and an association that fails or drops, open the circuit: the slot is TCP only at once, every association of the slot is closed, and nothing ever falls back to a socket on the host. The slot asks again on a backoff: 10 seconds doubling to 30 minutes for a transient failure, and 30 minutes doubling to three hours for a refusal that names the command or its address type. Each failure takes one step, so the wait between probes is the wait the log line names. A slot that carries UDP checks its proxy again every 30 minutes (jittered), so a relay that stops answering is demoted without a restart, and the ladder goes back to 10 seconds only after the slot has carried UDP for 10 minutes, so a proxy that reaps an association every minute backs off instead of retrying at 10 seconds forever. There is no permanent refusal memory, and a restart starts the schedule again.
@@ -34,7 +34,7 @@
 - **`sn-status` shows the coldkey that pays.** It read the coldkey only from a state file that nothing writes and from the previous epoch's claim, so a provider that had signed a wallet consent but had no payout yet printed "Not configured". The consent can supply a coldkey before the first payout. A failed wallet read produces a warning. `provider sn-status` keeps the coldkey from the last claim when the wallet consent window does not cover the epoch.
 - **`urnet-tools get` shows a saved value while the provider is stopped.** It said "not set, using startup default" while the next start used the saved value. The answer now says whether it is queued or stored, and `fast-auth` prints the stored value instead of `on`.
 - **A queued command the provider refuses is kept.** It goes to `pending_overrides.rejected.json` with the reason and the time, and `urnet-tools status` shows a warning row.
-- **The provider checks the queue again during startup.** It reads the queue again when its control socket starts listening, including on a hot swap takeover. The provider applies an accepted live setting as soon as it reads it from the startup queue. It stores an accepted restart-only setting for the next start. A setting written after that second read stays queued until the next start.
+- **The provider checks the queue again during startup.** It reads the queue again when its control socket starts listening, including on a hot swap takeover. The provider applies an accepted live setting as soon as it reads it from the startup queue. It stores an accepted restart-only setting for the next start. If a live change fails, the provider logs the error and keeps the saved value for the next start. A setting written after that second read stays queued until the next start.
 - **`URNETWORK_PROFILE=v4` and `v8` get the turbo sizes.** The short names did not match, so the window and queue sizes stayed at their defaults.
 - **DoH resolvers addressed by IP are dialed under their operator's name.** A dial without a TLS server name is reset or garbled by proxies and filters that route by name, so every lookup through them failed. If the named handshake ends before the server answers, the provider tries once without a name.
 - **The CN and RU DoH presets are queried in wire format.** Yandex.DNS answers a JSON query with a 404.
@@ -651,7 +651,7 @@ _Release candidate: the v2026 engine transplant plus the post-slice fixes. Notes
 
 ## [v3.23.0-fix.33.2]
 
-_Docker-only patch: the v33.1 image could not be built; the provider and urnet-tools binaries are identical to v33.1. Notes: `releases/v3.23.0-fix.33.2.md`._
+_This patch lets the v33.1 Docker image build. It uses the same provider and urnet-tools binaries as v33.1._
 
 ### Fixed
 
@@ -1656,18 +1656,10 @@ _Pre-release tag._
 
 **Periodic A-F grade summary + grades.log history** (#346): every 5 minutes (configurable via `proxy_grades.json interval_sec`) the provider logs a running tier snapshot — per-source A-F breakdown, changes vs the previous round, median/p95/min score stats, next-probe countdown — and per-proxy tier changes emit delta lines into the important buffer and a durable per-day history at `~/.urnetwork/grades/` (retention default 7 days).
 
-**Provider-aware `urnet-tools` rewritten in Go** (#345): the fleet ops tool is now a single Go codebase (`urnet-tools` for process/systemd, `urnet-docker` for containers) that discovers real running providers, identifies each by its JWT network identity, refuses ambiguous targets with an inventory table, and gates destructive ops behind a confirm prompt. All 25 legacy subcommands dispatch with verified parity.
-
 ### Breaking Changes
 
 - **`urnet-tools` is now a Go binary** (#345): drop-in at the same path; operators on multi-provider boxes must now specify a target (`--unit` / `--user` / `--network` / `--network-id` / `--state-dir`) — the tool refuses to guess.
 
-
-### Added
-
-**A-F letter-grade proxy quality tiers** (#343): Every URL-source proxy that survives the stage-1 gate is assigned a letter grade (A >= 0.9, B >= 0.8, C >= 0.7, D >= 0.6, F < 0.6). Best-overall cache eviction keeps the highest-tier proxies when the cache is full; all sources' candidates pool into a single A-to-F admission funnel (best-first up to the cap); the fetch cycle probes only new addresses while the reaper's stale sweep refreshes cached grades; a per-cycle A-F grade breakdown is logged. Cross-source duplicates are probed once per cycle; the eviction tie-break uses the grade score. Seven review passes (two external review rounds plus independent passes) closed the fetch-logging phantom lines, cross-source duplicate probing, reaper-refresh herd, and eviction-tie-break gaps. Needs a fleet deploy.
-
-**Read-only grading for paid/file-list proxies** (#344): Proxies from `--proxy_file` / the internal config bypass the URL admission gate by construction and were previously invisible to the quality system. A background sweep now grades every non-URL proxy the box serves with the same stage-1 table probe on the same 1-3h stale cadence, persisting Score/Graded/Failed/LastGraded into `proxy.state` (omitempty — same field shape as the URL store). Read-only by construction: only the grade fields are written; admission, eviction, give-up, and cleanup never read them, so a graded F keeps serving exactly as it did before. `proxy_probe.json enabled=false` skips the sweep entirely. Needs a fleet deploy.
 
 ### Changed
 
@@ -1964,7 +1956,7 @@ Platform toggles updated:
 - Network ID safety gate on load prevents cross-account identity transfer
 - Temp files `0600`, cleaned up on both success and error paths
 
-### Added
+### Diagnostics
 
 **Critical event log** (#242): New `~/.urnetwork/events.log` on disk (not RAM) — 1MB capped, auto-rotating file that survives restarts. Captures STARTUP, SIGNAL, PROVIDER EXIT, PANIC, and FATAL events. Provides a permanent forensic trail even when `/dev/shm` logs are wiped by a restart.
 

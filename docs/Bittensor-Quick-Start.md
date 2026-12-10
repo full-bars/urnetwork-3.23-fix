@@ -86,7 +86,7 @@ The step is the same for everyone. Nothing changes on the nodes.
 
 1. Run `provider wallet status` again and match the result to the table in Step 1. The `receipt` line appears only when the platform returns a mapping hash, so a missing receipt is not a failure.
 2. Your nodes just need to be healthy and carrying traffic. Nothing Bittensor-specific runs on a node.
-3. Optional dashboard: `urnet-tools sn-status` (Docker: `docker exec <container> provider sn-status`). Look for the green `Wallet consent` line. The "Global Rank" lines there are the URnetwork bandwidth leaderboard. They do **not** say whether you qualify for anything on Bittensor.
+3. Optional dashboard: `urnet-tools sn-status` (Docker: `docker exec <container> urnet-tools sn-status`). Look for the green `Wallet consent` line. The "Global Rank" lines there are the URnetwork bandwidth leaderboard. They do **not** say whether you qualify for anything on Bittensor.
 
 ## Changing your wallet
 
@@ -113,7 +113,7 @@ The step is the same for everyone. Nothing changes on the nodes.
 | `provider wallet set <coldkey> --legacy-network-wallet` | Same thing. Unsigned, not paid. |
 | `provider wallet hotkey ...` | For a hotkey-owned account that uses delegation. See [Hotkey Delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation). |
 | `provide --all-operators`, `provider operators` | Multi-operator mode. Today there is one operator. |
-| `provider fleet ...`, `bind-head`, `unbind-head` | Head tier only. See [the head tier page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier). `provider head-status` answers whether this node is in that tier. It needs the fleet manifest and the node's client ID. |
+| `provider fleet ...`, `bind-head`, `unbind-head` | Head tier only. See [the head tier page](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier). `provider head-status` answers whether this node is in that tier. Pass the fleet manifest. The command uses the saved client ID unless you pass `--client_id`. |
 | `provider claim-daemon`, `claim-daemon-v2`, `provider snclaim` | Optional claim automation and a low-level tool. |
 | `provider claim` | Optional manual claim. |
 | `sn-status` | Optional dashboard. |

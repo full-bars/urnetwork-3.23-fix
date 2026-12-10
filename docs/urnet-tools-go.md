@@ -1,6 +1,6 @@
 # urnet-tools (Go) — Provider-Aware Fleet Ops
 
-> Applies to v3.23.0-fix.27.0+ (updated through v3.23.0-fix.34.2). The legacy shell tool (POSIX `Provider_Install_Linux.sh` + Windows `urnet-tools.ps1`) is replaced by a single provider-aware Go binary. Subcommand names and usage are preserved and expanded; what changed is **how the tool decides which provider it operates on**.
+> The Go tool first shipped in v3.23.0-fix.27.0. This guide covers the commands in the current source tree.
 
 ## Why this exists
 
@@ -47,7 +47,7 @@ Both are cross-compiled from one Go source — the shell↔PowerShell drift is g
 | `auth <code> [target] [-f]` | Authenticate provider with an auth code. `-f` forces overwrite of existing JWT. Drops privileges to run as target user when called by root. |
 | `direct [on\|off\|status] [target]` | Toggle or report direct/local IP providing state. Taking effect immediately via reload. Available across `provider` and `urnet-tools`. In Docker, `urnet-docker direct <state>` and `urnet-tools direct <state>` inside the container both run it. |
 | `show-ip [on\|off\|status] [target]` | Control whether the provider appends its public IP to the dashboard label set by `rename`. Renamed from `ip-detect` in v3.23.0-fix.31.0, which is kept as an alias. This is about what the dashboard shows, not which address the provider serves on; for that see `direct`. |
-| `sn-status [--json] [target]` | Query and display Subnet 25 mining & node telemetry (v3.23.0-fix.30.9+): global rank, top-200 tier eligibility, net bandwidth provided, the paying coldkey (SS58/Hex) and where it came from, the date the current epoch can be claimed (an estimate), the network wallet consent (apart from any legacy login-proof wallet; with none it says to sign one with `urnet-tools wallet sign`), current subnet epoch blocks, and finalized epoch pool payout share. Available across `urnet-tools` and `provider`. In Docker, `urnet-docker sn-status` and `urnet-tools sn-status` inside the container both run it. |
+| `sn-status [--json] [target]` | The command shows the URnetwork bandwidth rank, bandwidth provided, the coldkey and its source, the network wallet consent, Subnet 25 epoch blocks, an estimated claim date and the finalized epoch pool payout share. See [Bittensor Operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations#the-status-dashboard-sn-status) for coldkey precedence. In Docker, run `urnet-docker sn-status` or run `urnet-tools sn-status` inside the container. |
 | `usage [graphs\|graph <view>] [target]` | Display traffic & billing accounting: billable relay bytes vs control-plane protocol overhead, with rolling time-series summaries. Available with `urnet-tools`. In Docker, `urnet-docker usage` and `urnet-tools usage` inside the container both run it. |
 | `choose-network <api> <connect> [target]` | Point provider to custom API and WebSocket signaling endpoints. Use `--reset` to restore default bringyour endpoints. |
 | `fast-auth [on\|off\|status] [target]` | Toggle or check `~/.urnetwork/fast_auth` marker to bypass auth rate limiter. Confirm-gated. |
@@ -340,7 +340,8 @@ Press `h` to toggle the Proxies heatmap between the health layer and the IPv6 la
 - IPv6 yes, no UDP (`no` or `mismatch`): ![#EFF7BB](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/eff7bb.png) `#EFF7BB` (xterm 256 `229`, ANSI 16 `11`)
 - IPv6 no: ![#5B6674](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/5b6674.png) `#5B6674` (xterm 256 `242`, ANSI 16 `7`)
 - unknown or not probed: ![#16324D](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/16324d.png) `#16324D` (xterm 256 `17`, ANSI 16 `6`)
-- dead: ![#1C232B](https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/docs/images/swatches/1c232b.png) `#1C232B` (xterm 256 `235`, ANSI 16 `8`)
+
+Dead proxies use the same color in both layers.
 
 A bright dot that fades shows recent traffic. The `m` menu item `Dot fade time` (key `proxy.afterglow_seconds`, 1 to 60 seconds) sets how long a dot takes to fade out after its proxy's traffic drops, and the menu says so under the item. At 10 s a dot that carried traffic dims over ten seconds. A proxy that carries steady traffic stays lit at any setting, so the setting only changes dots with bursty traffic. Each dot represents one proxy. Dense cells stack upper and lower dots column-major, filling each column from top to bottom before moving to the next column. When proxies outnumber dot positions, each dot shows the worst state of its group in the health layer (or the highest IPv6 capability in the IPv6 layer) and the popup lists the worst entries first. The mono theme uses block shapes without color. The colorblind theme shows the worst state style for a dense cell. The ASCII theme uses symbols for state and activity (`. : + * o - x` in the health layer; `6 v ! . ? x` in the IPv6 layer). Press `?` for the key.
 
