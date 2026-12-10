@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // notifyRecorder stands up a real unixgram socket and points NOTIFY_SOCKET at
@@ -38,14 +40,12 @@ func readDatagram(t *testing.T, l *net.UnixConn) string {
 func resetProxyCounters(t *testing.T) {
 	t.Helper()
 	proxiesConfigured.Store(0)
-	proxiesAuthenticated.Store(0)
 	// The proxy audit feeds these every tick, so other tests leave them set.
 	proxiesParked.Store(0)
 	proxyAuditPaused.Store(false)
 	resetProxyResolutionStatus()
 	t.Cleanup(func() {
 		proxiesConfigured.Store(0)
-		proxiesAuthenticated.Store(0)
 		proxiesParked.Store(0)
 		proxyAuditPaused.Store(false)
 		resetProxyResolutionStatus()
@@ -58,7 +58,6 @@ func TestNotifySystemdReadyIndependentOfProxyAuth(t *testing.T) {
 	l := notifyRecorder(t)
 	resetProxyCounters(t)
 	proxiesConfigured.Store(5)
-	proxiesAuthenticated.Store(0)
 
 	if err := notifySystemdReady(); err != nil {
 		t.Fatalf("notifySystemdReady with 0 authenticated proxies: %v", err)
@@ -128,8 +127,7 @@ func TestSystemdStatusLine(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			proxiesConfigured.Store(tc.total)
-			proxiesAuthenticated.Store(tc.live)
-			if got := systemdStatusLine(); got != tc.want {
+			if got := formatSystemdStatusLine(tc.live, proxiesConfigured.Load()); got != tc.want {
 				t.Errorf("systemdStatusLine() = %q, want %q", got, tc.want)
 			}
 		})
@@ -177,7 +175,6 @@ func TestSystemdStatusLineResolutionStates(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			proxiesConfigured.Store(0)
-			proxiesAuthenticated.Store(0)
 			setProxyResolutionStatus(tc.status, tc.reason)
 			if got := systemdStatusLine(); got != tc.want {
 				t.Errorf("systemdStatusLine() = %q, want %q", got, tc.want)
@@ -190,7 +187,6 @@ func TestSystemdStatusLineResolutionStates(t *testing.T) {
 // must reflect it immediately.
 func TestSystemdStatusLineReloadUpdatesTotal(t *testing.T) {
 	resetProxyCounters(t)
-	t.Cleanup(func() { proxiesConfigured.Store(0); proxiesAuthenticated.Store(0) })
 
 	setConfiguredProxyCount(0)
 	if got, want := systemdStatusLine(), "starting: resolving proxies"; got != want {
@@ -198,34 +194,15 @@ func TestSystemdStatusLineReloadUpdatesTotal(t *testing.T) {
 	}
 
 	setConfiguredProxyCount(5)
-	proxiesAuthenticated.Store(3)
-	if got, want := systemdStatusLine(), "degraded: 3/5 proxies authenticated (60%), retrying"; got != want {
+	if got, want := formatSystemdStatusLine(3, proxiesConfigured.Load()), "degraded: 3/5 proxies authenticated (60%), retrying"; got != want {
 		t.Errorf("after setConfiguredProxyCount(5): got %q, want %q", got, want)
 	}
 
 	setConfiguredProxyCount(2)
 	// Auth exceeds new configured count — line shows degraded (live < total is
 	// not the case here, but live > total is nonsensical; the line still renders).
-	proxiesAuthenticated.Store(3)
-	if got := systemdStatusLine(); got == "" {
+	if got := formatSystemdStatusLine(3, proxiesConfigured.Load()); got == "" {
 		t.Errorf("status line must never be empty")
-	}
-}
-
-// An unbalanced proxyWentDown must clamp at zero rather than render a
-// negative count in systemctl status.
-func TestProxyWentDownClampsAtZero(t *testing.T) {
-	t.Setenv("NOTIFY_SOCKET", "")
-	resetProxyCounters(t)
-	proxiesConfigured.Store(2)
-
-	proxyWentDown()
-	if got := proxiesAuthenticated.Load(); got != 0 {
-		t.Errorf("authenticated count after unbalanced down = %d, want 0", got)
-	}
-	proxyBecameLive()
-	if got := systemdStatusLine(); got != "degraded: 1/2 proxies authenticated (50%), retrying" {
-		t.Errorf("after clamp then live, got %q", got)
 	}
 }
 
@@ -263,11 +240,62 @@ func TestSystemdStatusLineCountsProxyAuditParksAsIntentional(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			proxiesConfigured.Store(tc.total)
-			proxiesAuthenticated.Store(tc.live)
 			setProxyAuditSystemdState(int(tc.parked), tc.paused)
-			if got := systemdStatusLine(); got != tc.want {
+			if got := formatSystemdStatusLine(tc.live, proxiesConfigured.Load()); got != tc.want {
 				t.Errorf("systemdStatusLine() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSystemdStatusAfterProxyTransportDrop(t *testing.T) {
+	resetProxyCounters(t)
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	proxiesConfigured.Store(2)
+	connect.NoteLiveProxyHealth(directProxyKey, "up", time.Time{})
+	connect.NoteLiveProxyHealth("proxy-a", "up", time.Time{})
+	connect.NoteLiveProxyHealth("proxy-b", "recently_offline", time.Time{})
+
+	if got, want := systemdStatusLine(), "degraded: 1/2 proxies authenticated (50%), retrying"; got != want {
+		t.Fatalf("status after transport drop = %q, want %q", got, want)
+	}
+}
+
+func TestSystemdProxyStatusAfterHotSwap(t *testing.T) {
+	resetProxyCounters(t)
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	systemdProxyStatusRetired.Store(false)
+	t.Cleanup(func() { systemdProxyStatusRetired.Store(false) })
+	proxiesConfigured.Store(1)
+	connect.NoteLiveProxyHealth("proxy-a", "up", time.Time{})
+
+	var unitStatus string
+	send := func(line string) error {
+		unitStatus = line
+		return nil
+	}
+	publishSystemdProxyStatus(send)
+	want := "active: 1/1 proxies authenticated (100%)"
+	if unitStatus != want {
+		t.Fatalf("unit status before takeover = %q, want %q", unitStatus, want)
+	}
+
+	systemdProxyStatusRetired.Store(true)
+	connect.NoteLiveProxyHealth("proxy-a", "recently_offline", time.Time{})
+	publishSystemdProxyStatus(send)
+	if unitStatus != want {
+		t.Fatalf("retired parent overwrote unit status with %q", unitStatus)
+	}
+
+	// The candidate has fresh process state and owns the next publication.
+	systemdProxyStatusRetired.Store(false)
+	connect.ResetProxyHealthForTesting()
+	connect.NoteLiveProxyHealth("proxy-a", "up", time.Time{})
+	unitStatus = "critical: 0/1 proxies authenticated (0%), retrying"
+	publishSystemdProxyStatus(send)
+	if unitStatus != want {
+		t.Fatalf("candidate refresh left unit status at %q, want %q", unitStatus, want)
 	}
 }

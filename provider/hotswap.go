@@ -852,6 +852,9 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		return err
 	}
 
+	// The candidate owns the unit status once it acknowledges takeover.
+	systemdProxyStatusRetired.Store(true)
+
 	// Yield the live coordinator session: the candidate has confirmed
 	// active takeover, so there is no window where neither process holds it.
 	yieldCoordinatorSession()
@@ -875,6 +878,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 
 // ResetHotSwapStateForTest resets draining state and closers for test isolation.
 func ResetHotSwapStateForTest() {
+	systemdProxyStatusRetired.Store(false)
 	isHotSwapDraining.Store(false)
 	hotswapDrainMu.Lock()
 	hotswapDrainDone = nil

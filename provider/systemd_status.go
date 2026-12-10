@@ -1,25 +1,24 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
-// Proxy liveness counters, maintained solely to populate systemd's STATUS=
-// line. They are deliberately not a source of truth for anything else: no
-// control-flow decision reads them, so a transient miscount degrades an
-// operator-facing string and nothing more.
-//
-// These exist because READY=1 no longer carries health (see
-// notifySystemdReady). Splitting the two is what lets the unit reach "active"
-// promptly while still telling an operator, honestly and continuously,
-// whether any traffic can actually flow.
+// Systemd reports configured proxies and reads live authentication from the
+// transport health registry. READY is sent separately during startup.
 var (
-	proxiesConfigured    atomic.Int64
-	proxiesAuthenticated atomic.Int64
+	proxiesConfigured atomic.Int64
+
+	// The parent stops publishing as soon as the candidate acknowledges takeover.
+	systemdProxyStatusRetired atomic.Bool
 
 	// proxiesParked is how many configured proxies the proxy audit engine is
 	// deliberately holding out, and proxyAuditPaused is whether it is unable to
@@ -128,29 +127,22 @@ func setProxyAuditSystemdState(parked int, paused bool) {
 	}
 }
 
-// proxyBecameLive/proxyWentDown bracket a proxy's live transport. Both report
-// immediately so `systemctl status` tracks reality rather than lagging until
-// the next event.
-func proxyBecameLive() {
-	proxiesAuthenticated.Add(1)
-	reportProxyStatusToSystemd()
-}
-
-func proxyWentDown() {
-	if proxiesAuthenticated.Add(-1) < 0 {
-		// Clamp rather than let an unbalanced pair drive the count negative
-		// and render as nonsense in systemctl status.
-		proxiesAuthenticated.Store(0)
-	}
-	reportProxyStatusToSystemd()
-}
-
-// systemdStatusLine renders the current state. Split out from the send so it
-// can be asserted directly in tests without a NOTIFY_SOCKET.
+// systemdStatusLine counts live proxy identities. The direct identity has no
+// entry in the configured proxy list.
 func systemdStatusLine() string {
-	live := proxiesAuthenticated.Load()
 	total := proxiesConfigured.Load()
+	var live int64
+	if total > 0 {
+		for key, status := range connect.ProxyHealthByKey() {
+			if key != "" && key != directProxyKey && status.Health == "up" {
+				live++
+			}
+		}
+	}
+	return formatSystemdStatusLine(live, total)
+}
 
+func formatSystemdStatusLine(live, total int64) string {
 	switch {
 	case total == 0:
 		switch proxyResolutionStatus.Load() {
@@ -233,7 +225,34 @@ func systemdStatusLine() string {
 // discarded on purpose: this is cosmetic reporting, and a provider must never
 // fail or stall because a status datagram did not land.
 func reportProxyStatusToSystemd() {
-	_ = notifySystemdStatus(systemdStatusLine())
+	if os.Getenv("NOTIFY_SOCKET") != "" {
+		publishSystemdProxyStatus(notifySystemdStatus)
+	}
+}
+
+func publishSystemdProxyStatus(send func(string) error) {
+	if systemdProxyStatusRetired.Load() {
+		return
+	}
+	line := systemdStatusLine()
+	if !systemdProxyStatusRetired.Load() {
+		_ = send(line)
+	}
+}
+
+// A periodic refresh picks up transport changes during the lifetime of a worker
+// and restores the live line after a handoff from an older parent.
+func runSystemdProxyStatus(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reportProxyStatusToSystemd()
+		}
+	}
 }
 
 // proxySourceWarningRateLimiter ensures that when a proxy source fails, the
