@@ -180,7 +180,7 @@ The installation includes the `urnet-tools` suite for management. Since v3.23.0-
 | Command | Description |
 | :--- | :--- |
 | `urnet-tools status` | Check service health and uptime. |
-| `urnet-tools logs` | Stream logs, automatically detecting RAM vs disk logging. |
+| `urnet-tools logs` (or `urlogs` on Linux) | Stream logs, automatically detecting RAM vs disk logging. |
 | `urnet-tools auto on` | Enable Smart Auto. Recommended for most hosts. |
 | `urnet-tools optimize` | Full host optimization for many-proxy deployments and high-volume traffic. Add `-f` to skip prompts. |
 | `urnet-tools turbo v4` | Enable Turbo V4 mode. |

@@ -27,6 +27,8 @@ func TestArgsForInvocation(t *testing.T) {
 		{"urnet-tools", []string{"status"}, []string{"status"}},
 		{"/usr/local/bin/urnet-tools", nil, []string{}},
 		{"urtop", nil, []string{"top"}},
+		{"urlogs", []string{"all"}, []string{"logs", "all"}},
+		{`C:\tools\urlogs.exe`, []string{"--help"}, []string{"logs", "--help"}},
 		{"/usr/local/bin/urtop", []string{"--network", "x"}, []string{"top", "--network", "x"}},
 		{`C:\tools\urtop.exe`, []string{"--interval", "2s"}, []string{"top", "--interval", "2s"}},
 		{"URTOP.EXE", nil, []string{"top"}},

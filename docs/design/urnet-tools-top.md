@@ -75,7 +75,7 @@ Recommendation: the internal renderer, as `internal/tui`, with the widgets `top`
 - **Terminal handling:** raw mode through `x/term`, alternate screen, and cursor restored on every exit path including panic and `SIGTERM`. A terminal left in raw mode is the classic TUI failure, so restore is tested explicitly.
 - **Colour:** truecolor where advertised, then 256, then 16, then none. `NO_COLOR` and `TERM=dumb` give a plain layout that draws the graph and bars in ASCII characters instead of braille and colour.
 - **Too small:** below a minimum size, a single-panel compact view instead of a broken layout.
-- **`urtop`:** a third symlink beside the existing `urnet-tools` and `urnetwork` links (`link_tools_into_dir` in the installer); the tool checks its own executable name and behaves as `top`. `urnet-tools update` repairs the link on older installs, as it already does for the PATH links.
+- **`urtop`:** a symlink beside the existing `urnet-tools` and `urnetwork` links (`link_tools_into_dir` in the installer); the tool checks its own executable name and behaves as `top`. `urnet-tools update` repairs the link on older installs, as it already does for the PATH links. The `urlogs` link starts the logs command in the same way.
 - **Multiple providers and containers:** `tab` cycles through what `Discover()` finds. Container providers reuse the same path `urnet-docker` already uses to reach a container's socket.
 
 ## Testing

@@ -35,7 +35,7 @@ Core Commands:
   status                  Show provider service status and live metrics
   top [--interval D]      Open a live full-screen provider view (also: urtop)
   diag                    Capture heap, goroutine, and CPU profiles
-  logs [target] [N]       Show recent logs and follow (default 250 lines)
+  logs [target] [N]       Show recent logs and follow (also: urlogs)
   dashboard               Print provider state, settings, proxy sources, and warnings
   history [limit]         Show the provider command audit trail
   autopilot log [limit]   Show recorded capacity decisions (OOM cap and trim)

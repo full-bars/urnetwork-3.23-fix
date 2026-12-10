@@ -22,12 +22,12 @@ func mkInstall(t *testing.T) string {
 func TestLinkToolsIntoDirCreatesAndIsIdempotent(t *testing.T) {
 	src, dir := mkInstall(t), filepath.Join(t.TempDir(), "bin")
 	changed, err := linkToolsIntoDir(dir, src)
-	if err != nil || len(changed) != 3 {
+	if err != nil || len(changed) != 4 {
 		t.Fatalf("first run: changed=%v err=%v", changed, err)
 	}
 	// urtop is not a binary of its own: it is a name urnet-tools answers to, so
 	// it points at the urnet-tools binary.
-	for link, target := range map[string]string{"urnet-tools": "urnet-tools", "urnetwork": "urnetwork", "urtop": "urnet-tools"} {
+	for link, target := range map[string]string{"urnet-tools": "urnet-tools", "urnetwork": "urnetwork", "urtop": "urnet-tools", "urlogs": "urnet-tools"} {
 		if got, _ := os.Readlink(filepath.Join(dir, link)); got != filepath.Join(src, target) {
 			t.Fatalf("%s -> %q, want %q", link, got, filepath.Join(src, target))
 		}
@@ -55,8 +55,8 @@ func TestLinkToolsIntoDirNeverClobbersAndRepointsStale(t *testing.T) {
 	if got, _ := os.Readlink(filepath.Join(dir, "urnetwork")); got != filepath.Join(src, "urnetwork") {
 		t.Fatalf("stale link not repointed: %q", got)
 	}
-	if len(changed) != 2 || changed[0] != "urnetwork" || changed[1] != "urtop" {
-		t.Fatalf("changed = %v, want urnetwork (repointed) and urtop (new); urnet-tools is not ours", changed)
+	if len(changed) != 3 || changed[0] != "urnetwork" || changed[1] != "urtop" || changed[2] != "urlogs" {
+		t.Fatalf("changed = %v, want urnetwork (repointed), urtop and urlogs (new)", changed)
 	}
 }
 
@@ -71,8 +71,8 @@ func TestLinkToolsIntoDirAddsUrtopToAnOlderInstall(t *testing.T) {
 		}
 	}
 	changed, err := linkToolsIntoDir(dir, src)
-	if err != nil || len(changed) != 1 || changed[0] != "urtop" {
-		t.Fatalf("an older install should gain only urtop: changed=%v err=%v", changed, err)
+	if err != nil || len(changed) != 2 || changed[0] != "urtop" || changed[1] != "urlogs" {
+		t.Fatalf("an older install should gain urtop and urlogs: changed=%v err=%v", changed, err)
 	}
 
 	// A urtop left pointing at an old install path is repointed at urnet-tools.
@@ -112,5 +112,31 @@ func TestEnsureToolOnPathIgnoresNonToolBinaries(t *testing.T) {
 	ensureToolOnPath()
 	if _, err := os.Stat(filepath.Join(home, ".local")); err == nil {
 		t.Fatal("ensureToolOnPath created files for a non-urnet-tools executable")
+	}
+}
+
+func TestLinkToolsIntoDirPreservesRealUrlLogs(t *testing.T) {
+	src, dir := mkInstall(t), t.TempDir()
+	path := filepath.Join(dir, "urlogs")
+	if err := os.Symlink("/nonexistent/urnet-tools", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkToolsIntoDir(dir, src); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.Readlink(path); got != filepath.Join(src, "urnet-tools") {
+		t.Fatalf("stale link: %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("theirs"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := linkToolsIntoDir(dir, src); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "theirs" {
+		t.Fatalf("real file overwritten: %q", got)
 	}
 }

@@ -35,10 +35,8 @@ func main() {
 	}
 }
 
-// argsForInvocation makes the binary behave as `urnet-tools top` when it is
-// started under the name urtop (a link the installer creates beside
-// urnet-tools). It reads the name it was invoked as, not the resolved
-// executable path: os.Executable follows the link back to urnet-tools.
+// argsForInvocation maps the installer links urtop and urlogs to commands.
+// It reads the invocation name because os.Executable follows the link.
 func argsForInvocation(argv0 string, args []string) []string {
 	// Split on both separators by hand: filepath.Base only knows the host's,
 	// and a Windows path must be handled the same when tested elsewhere.
@@ -47,8 +45,11 @@ func argsForInvocation(argv0 string, args []string) []string {
 		name = name[i+1:]
 	}
 	name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	if name == "urtop" {
+	switch name {
+	case "urtop":
 		return append([]string{"top"}, args...)
+	case "urlogs":
+		return append([]string{"logs"}, args...)
 	}
 	return append([]string{}, args...)
 }

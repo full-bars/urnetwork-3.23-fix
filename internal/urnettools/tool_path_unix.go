@@ -22,6 +22,7 @@ var toolLinks = []toolLink{
 	{"urnet-tools", "urnet-tools"},
 	{"urnetwork", "urnetwork"},
 	{"urtop", "urnet-tools"},
+	{"urlogs", "urnet-tools"},
 }
 
 // linkToolsIntoDir symlinks each tool that exists in srcDir into dir, creating

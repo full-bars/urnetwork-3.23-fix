@@ -2,7 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`urlogs` opens provider logs.** The Linux installer and `urnet-tools update` create the link beside `urtop`.
+
 ### Fixed
+
+- **URL source labels show safe paths containing `@`.** Ambiguous sources use distinct position labels, and credentials remain hidden.
 
 - **An error message no longer prints an option's value.** `provider auth --password -secret --bogus` named `-secret` as an unknown option, and so echoed a password that starts with a dash. The word after an option that takes a value is skipped when the command names the unknown option.
 - **`provider head-status` says "head tier: yes" only for a binding that counts.** The seat must be registered, the commitment must be this manifest generation, and the binding must be signed for this generation. The binding must name the registered seat. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again. If you omit an endpoint flag, `provider head-status` reports `<VAR> holds no usable endpoint` when the corresponding variable contains only spaces. It uses the public list when that variable is unset or empty. The command accepts required flags before its name.
