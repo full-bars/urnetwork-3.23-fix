@@ -54,10 +54,10 @@ jobs:
       GAUNTLET_PW: ${{ secrets.GAUNTLET_PW }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.4"
 
@@ -199,10 +199,10 @@ jobs:
       GAUNTLET_PW: ${{ secrets.GAUNTLET_PW }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.4"
 

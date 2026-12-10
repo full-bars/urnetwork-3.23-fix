@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Install opencode CLI
         run: npm install -g opencode-ai >/dev/null 2>&1 || echo "opencode install failed (falling back to DeepSeek API)"
       - name: Monitor critical file changes
@@ -248,7 +248,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Monitor all upstream PRs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -298,7 +298,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Install opencode CLI
         run: npm install -g opencode-ai >/dev/null 2>&1 || echo "opencode install failed (falling back to DeepSeek API)"
       - name: Monitor upstream commits to main
@@ -503,7 +503,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Detect sibling-fork commits to critical files not yet ported
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -599,7 +599,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Install opencode CLI
         run: npm install -g opencode-ai >/dev/null 2>&1 || echo "opencode install failed (falling back to DeepSeek API)"
       - name: Watch urnetwork/build for new releases
@@ -881,7 +881,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo (for helper script)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Install opencode CLI
         run: npm install -g opencode-ai >/dev/null 2>&1 || echo "opencode install failed (falling back to DeepSeek API)"
       - name: Watch urfoundation/sn for provider-relevant changes

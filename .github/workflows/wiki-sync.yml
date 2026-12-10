@@ -17,7 +17,7 @@ jobs:
   check-links:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # A relative "page.md" link inside the wiki resolves to a raw file and
       # shows the operator unformatted markdown, which is how a rendered guide
       # turns into a wall of text. Wiki pages are linked by page name.
@@ -59,13 +59,13 @@ jobs:
       contents: write
     steps:
       - name: Checkout main repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: main-repo
           persist-credentials: false
 
       - name: Checkout wiki repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}.wiki
           path: wiki-repo

@@ -45,7 +45,7 @@ jobs:
           - binarch: arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # Nothing here runs an authenticated git command, so the checkout
           # token must not stay in .git/config where a later step (or the
@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.4"
 
@@ -161,7 +161,7 @@ jobs:
         # The runner is amd64; the arm64 matrix leg runs an arm64 container,
         # which needs binfmt_misc registration to execute under the kernel.
         # amd64 is a no-op pass-through.
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Install and exercise the service on a stripped Alpine
         # `docker run` on the HOST runner, deliberately NOT the `container:`
@@ -191,7 +191,7 @@ jobs:
 
       - name: Upload the smoke log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openrc-smoke-${{ matrix.binarch }}
           path: /tmp/openrc-smoke.log
@@ -218,7 +218,7 @@ jobs:
         goos: [windows, darwin]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # Nothing here runs an authenticated git command, so the checkout
           # token must not stay in .git/config where a later step (or the
@@ -226,7 +226,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.27.4"
 
@@ -241,7 +241,7 @@ jobs:
     name: Installer shell lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: dash + bash + shellcheck
