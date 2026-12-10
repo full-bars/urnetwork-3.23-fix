@@ -34,6 +34,13 @@ type fakeSocks5 struct {
 	// associations that are open right now
 	accepts      atomic.Int64
 	associations atomic.Int64
+	// associateStalled is told when an association is about to write its reply,
+	// and stallAssociate, when set, is waited on first: a test holds the setup
+	// in flight and closes the endpoint under it
+	associateStalled chan struct{}
+	stallAssociate   chan struct{}
+	// associationEnded is told when an association's control connection ends
+	associationEnded chan struct{}
 
 	mu        sync.Mutex
 	relayPort int
@@ -48,12 +55,14 @@ func startFakeSocks5(t *testing.T, user, password string, refuseUDP bool) *fakeS
 		t.Fatal(err)
 	}
 	server := &fakeSocks5{
-		listener:  listener,
-		user:      user,
-		password:  password,
-		refuseUDP: refuseUDP,
-		relayOnce: make(chan struct{}),
-		dropAssoc: make(chan struct{}),
+		listener:         listener,
+		user:             user,
+		password:         password,
+		refuseUDP:        refuseUDP,
+		associateStalled: make(chan struct{}, 4),
+		associationEnded: make(chan struct{}, 8),
+		relayOnce:        make(chan struct{}),
+		dropAssoc:        make(chan struct{}),
 	}
 	t.Cleanup(func() { listener.Close() })
 	go func() {
@@ -152,7 +161,15 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 	}
 	defer relay.Close()
 	self.associations.Add(1)
-	defer self.associations.Add(-1)
+	defer func() {
+		self.associations.Add(-1)
+		// a test that does not listen for the end must not hold this
+		// association's control connection and socket open
+		select {
+		case self.associationEnded <- struct{}{}:
+		default:
+		}
+	}()
 	port := relay.LocalAddr().(*net.UDPAddr).Port
 	self.mu.Lock()
 	self.relayPort = port
@@ -162,6 +179,10 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 		copy(reply[4:8], ip4)
 	}
 	binary.BigEndian.PutUint16(reply[8:], uint16(port))
+	if self.stallAssociate != nil {
+		self.associateStalled <- struct{}{}
+		<-self.stallAssociate
+	}
 	conn.Write(reply)
 	select {
 	case <-self.relayOnce:

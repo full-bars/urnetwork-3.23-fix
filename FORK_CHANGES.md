@@ -7,8 +7,38 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Latest published release**: v3.23.0-fix.36.1 (see [releases/v3.23.0-fix.36.1.md](releases/v3.23.0-fix.36.1.md))
 
 
+
+## Proxy slot UDP check runs from slot start, with an optimistic window
+
+**Purpose**: A proxy slot's UDP verdict used to be produced by the flow that needed it, inside the NAT's UDP buffer mutex, and a relay that died after the verdict kept failing every flow for up to 30 minutes. The slot now checks from slot start, carries flows optimistically until the first answer, and opens the circuit the moment a check or an association fails.
+
+**Files changed**: `provider/proxy_slot_udp.go` (new), `provider/socks5_udp.go`, `provider/proxy_udp_egress.go`, `provider/h3_direct.go`, `provider/alt_url.go`, `provider/main.go`.
+
+**Tests changed**: `provider/proxy_slot_udp_test.go` (new), `provider/proxy_udp_egress_test.go`, `provider/udp_invariants_test.go`, `provider/udp_invariants_timeout_test.go`, `provider/h3_direct_test.go`, `provider/h3_mode_test.go`, `provider/h3_proxy_set_test.go`, `provider/alt_url_test.go`.
+
+**Behavior** (owner decisions, 2026-12-09):
+- **Quick first probe, jittered.** The first check starts at slot start, spread by up to five seconds, so a fleet of hundreds does not probe at one instant. The checks stay bounded by the store's own concurrency limit.
+- **Optimistic window.** Until the first answer the slot carries flows, each association bounded at three seconds, up to four unproven flows per proxy. Past the cap a flow is refused at once. Each unproven flow holds a TCP connection on the proxy, which is what the cap bounds.
+- **Circuit open and close.** A failed check, or an association that fails to set up or drops, makes the slot TCP only at once and closes every association of the slot. Nothing falls back to a socket on this host.
+- **No permanent refusal.** Transient failures wait 10 seconds doubling to 30 minutes; a refusal that names the command or its address type (SOCKS5 reply 0x07 or 0x08) waits 30 minutes doubling to three hours. Both carry jitter. A restart, or a proxy settings change that relaunches the slot, starts the schedule again.
+- **Seams.** The slot manager is both the H3PacketConnFactory the identity's QUIC uses and the datagram dial the exit nat's udp flows take. The direct slot gets neither.
+
 ---
 
+## Chain runtime 499
+
+**Purpose**: Keep mainnet fleet commands working after Subtensor enacted runtime 499 on Finney on 2026-12-08.
+
+**Files changed**: `provider/fleet_runtime_499_test.go` (new). No production code change: the fleet mainnet path selects the chain's runtime and transaction version from the reviewed authority document, never from a compiled spec-version table.
+
+**Behavior**:
+- The operator fetches `mainnet/fleet-runtime-authority/runtime-499.json` from the sn repository (SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`) and passes it with `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`.
+- A 499 document admits a chain at `node-subtensor/499/2/1`; the 498 document refuses it and names both runtimes. The test `provider/fleet_runtime_499_test.go` pins both outcomes against the local synthetic chain fixture.
+- Signing takes the transaction version from the bound artifact, so fleet writes sign at transaction version 2 as the runtime requires.
+
+**How to Identify in New Upstream**: Search for `fleetMainnetRuntimeAuthority` and `authenticateFor`.
+
+---
 
 ## Provider share limiter
 
@@ -4832,5 +4862,84 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 - `verifyPeerCertificateAgainstContract` refuses an empty chain, or a chain whose first certificate is nil, before it reads the chain.
 
 **How to Identify in New Upstream**: Search for `e.identityFailed` in `optimisticallyDeliverHandshakeForEpoch` and `peer[0] == nil` in `verifyPeerCertificateAgainstContract`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## head-status default endpoints
+
+**Purpose**: Let `provider head-status` answer with no endpoint flags, so a first check works on a fresh host and behind a filtered network.
+
+**Files Modified**: `provider/head_status.go`, `provider/head_status_test.go`, `provider/main.go`, `CHANGELOG.md`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md` and `FORK_CHANGES.md`.
+
+**Files Added**: `provider/head_status_defaults.go`.
+
+**Changes**:
+- `--substrate` and `--rpc` still win when given. Without them the command reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints `https://lite.chain.opentensor.ai`, then `https://entrypoint-finney.opentensor.ai`, then `https://archive.chain.opentensor.ai`.
+- The usage line says `--substrate=<url>` and `--rpc=<url>`, because the read takes an https JSON-RPC endpoint as well as a ws one.
+- The register, publish, bind, sign and revoke commands still take their endpoints explicitly.
+
+**How to Identify in New Upstream**: Search for `HeadStatusDefaultEndpoints` and `headStatusEndpoints`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Queued settings apply exactly once
+
+**Purpose**: A restart, a hot swap or a kill must not apply a queued setting twice, lose it, or replay it over a newer socket command.
+
+**Files Modified**: `provider/pending_overrides.go`, `provider/control_claim_plan.go`, `provider/control_socket.go`, `provider/control_state.go`, `internal/urnettools/pending_overrides_rejected.go`, `internal/urnettools/provider_state_read.go`.
+
+**Changes**:
+- The provider renames the queue to a claimed file, applies it, saves the values with a receipt in `provider_state.json` and deletes the file. At most 8 claimed files stay live.
+- A socket `set`, `clear` or `proxy audit` applies the queued backlog first under the queue lock.
+- A refused value is archived in `pending_overrides.rejected.json`, and `urnet-tools status` warns about it. `urnet-tools unset` clears a key, and `get` reads a stored value while the provider is stopped.
+- The guarantee covers a process crash and does not cover a power loss.
+
+**How to Identify in New Upstream**: Search for `claimControlQueue` and `beginQueueDrain`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Friendly command line, head-status and claim dates
+
+**Purpose**: Let an operator find a command, and answer "am I in the head tier" and "when can I claim" in plain words.
+
+**Files Modified**: `provider/cli_front.go`, `provider/head_status.go`, `provider/sn_wait.go`, `provider/sn.go`, `internal/urnettools/sn_payee.go`, `internal/urnettools/sn_status.go`.
+
+**Changes**:
+- Short names `start`, `login` and `network`, `provider help <command>`, and short usage errors that never print an option's value.
+- `provider head-status` is read only. A claim that is not open yet says when it can open.
+- `sn-status` shows the coldkey from the wallet consent and an estimated claim date.
+
+**How to Identify in New Upstream**: Search for `cliAliases`, `headStatusCmd`, `claimWaitLines` and `SnPayeeAt`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Chrome TLS ClientHello by default
+
+**Purpose**: A Go TLS hello names the Go runtime, which a network that filters by fingerprint can single out.
+
+**Files Modified**: `net_tls_hello.go`, `provider/tls_hello.go`, `fingerprint/`.
+
+**Changes**:
+- New connections of the normal and resilient dialers present a Chrome hello with the trust anchors extension. `tls-hello` takes `go` and `chrome`.
+- A dial that fails its certificate check after sending the extension is made once more without it.
+- A weekly workflow compares the hello with a current Chrome.
+
+**How to Identify in New Upstream**: Search for `URNETWORK_TLS_HELLO` and the trust anchors extension `0xca34`.
+
+**Status**: ✅ Shipped, pending next tagged release.
+
+## Alt carriers, rate limits, DoH names and extender paths
+
+**Purpose**: Help providers on filtered, slow or rate limited networks.
+
+**Files Modified**: `provider/alt_url.go`, `net_http_rate_limit.go`, `net_http_doh.go`, `net_http_doh_tls_name.go`, `net_http_doh_regional.go`, `net_extender_path_weight.go`, `transport_pt.go`, `extender/extender.go`.
+
+**Changes**:
+- The fallback carriers connect to the `alt.` service. `URNETWORK_ALT=off` keeps the platform host.
+- A 429 holds every request with the same credential, method, host and path.
+- DoH resolvers addressed by IP are dialed under their operator's name, with one retry without a name. Russia has bootstrap presets.
+- The extender directory orders candidates by path weight. A failed write on the DNS carrier drops one datagram. The QUIC Initial is 1200 bytes.
+
+**How to Identify in New Upstream**: Search for `applyProviderAltUrl`, `HttpRateLimitSettings`, `DohTlsServerName` and `PathWeights`.
 
 **Status**: ✅ Shipped, pending next tagged release.

@@ -275,7 +275,8 @@ func isLongRunningSubcommand() bool {
 	if len(os.Args) < 2 {
 		return false
 	}
-	if os.Args[1] != "provide" && os.Args[1] != "auth-provide" {
+	// `start` is the friendly alias of `provide`, rewritten only after this runs
+	if os.Args[1] != "provide" && os.Args[1] != "auth-provide" && os.Args[1] != "start" {
 		return false
 	}
 	for _, arg := range os.Args[2:] {
@@ -1036,17 +1037,13 @@ func main() {
 		initSHMLoggerWithHandover()
 	}
 
-	usage := fmt.Sprintf(mainUsage(), DefaultApiUrl, DefaultConnectUrl)
-
-	// Allow `provider help` as a friendlier alias for --help
-	if len(os.Args) == 2 && os.Args[1] == "help" {
-		os.Args[1] = "--help"
-	}
-
-	opts, err := parseProviderArgs(usage, os.Args[1:])
-
-	if err != nil {
-		panic(err)
+	// The friendly front answers a bare invocation, `help`, `--version` and an
+	// unknown command itself, and a usage error prints one short message
+	// instead of the whole reference. Every existing invocation still parses
+	// exactly as before, and --help keeps printing the complete reference.
+	opts, done, code := runCliParse(os.Args[1:], os.Stdout, os.Stderr)
+	if done {
+		os.Exit(code)
 	}
 
 	// Every command that dials the platform presents the hello the setting
@@ -1108,6 +1105,8 @@ func main() {
 		}
 	} else if snStatus, _ := opts.Bool("sn-status"); snStatus {
 		snStatusCmd(opts)
+	} else if headStatus, _ := opts.Bool("head-status"); headStatus {
+		os.Exit(headStatusCmd(opts, os.Stdout))
 	} else if operators, _ := opts.Bool("operators"); operators {
 		operatorsCmd(opts)
 	} else if claim_, _ := opts.Bool("claim"); claim_ {
@@ -3584,6 +3583,17 @@ func provide(opts docopt.Opts) {
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
 		clientStrategySettings := connect.DefaultClientStrategySettings()
 		clientStrategySettings.ProxySettings = proxySettings
+		// the slot's udp: its proxy's relay while the proxy carries udp, and
+		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
+		// proxied slot, so the direct slot keeps its own sockets and the
+		// extender role it alone can hold.
+		var slotUdp *proxySlotUdp
+		if proxySettings != nil {
+			slotUdp = newProxySlotUdp(proxyCtx, proxySettings, nil, globalProxyUDPCheck, func(mode proxySlotUdpMode, cause error, retry time.Duration) {
+				reportProxySlotUdp(proxySettings, mode, cause, retry)
+			})
+			defer slotUdp.close()
+		}
 		clientSettings := connect.DefaultClientSettings()
 		applyIdentityPeerSettings(clientSettings, proxySettings)
 		if clientSettings.ContractManagerSettings != nil {
@@ -3624,7 +3634,7 @@ func provide(opts docopt.Opts) {
 		// (before the first launch) it saw no limit at all on every auto, eco,
 		// turbo and default node, because the tier code sets GOMEMLIMIT here.
 		resourceConfigWarningsOnce()
-		applyIdentityNatConnectSettings(localUserNatSettings, clientStrategySettings.ConnectSettings, proxySettings, globalProxyUDPCheck)
+		applyIdentityNatConnectSettings(localUserNatSettings, clientStrategySettings.ConnectSettings, slotUdp)
 		remoteUserNatProviderSettings := connect.DefaultRemoteUserNatProviderSettings()
 
 		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
@@ -4232,7 +4242,7 @@ func provide(opts docopt.Opts) {
 		}
 		// the identity's settings, with its fallback carriers pointed at the alt
 		// service of the platform's space (alt_url.go)
-		platformSettings := providerPlatformTransportSettings(proxySettings, isNative, connectUrl)
+		platformSettings := providerPlatformTransportSettings(proxySettings, isNative, connectUrl, slotUdp)
 		// the native identity's transports keep per-family counters and write the
 		// [ipv6] connect / session lines (connect/transport_family_stats.go)
 		platformSettings.FamilyEvents = isNative && proxySettings == nil
@@ -8276,6 +8286,10 @@ Usage:
     provider fleet revoke --manifest=<path> --client_id=<hex> --client_seed_file=<path> --effective_epoch=<e> --rpc=<rpc_url>... --relayer_key_file=<path> [--dry-run]
         [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [--durable-volumes=<path> --durable-volumes-sha256=<hash>]
+        [-v...]
+    provider head-status [--manifest=<path>] [--client_id=<hex>] [--substrate=<url>...] [--rpc=<url>...] [--json]
+        [--provisional-runtime-compatibility=<profile> --runtime-observation-dir=<path>]
+        [--mainnet-runtime-authority=<path> --mainnet-runtime-authority-sha256=<hex>]
         [-v...]
     provider proxy auth add [<key>] <proxy_user> <proxy_password> [-f]
     provider proxy auth remove [<key>] [--all]

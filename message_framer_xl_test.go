@@ -3,6 +3,7 @@ package connect
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"sync"
 	"testing"
@@ -519,7 +522,28 @@ func TestFramerXlCancellationUnblocksWrite(t *testing.T) {
 	}
 }
 
+// framerXlAllocIsolatedEnv marks the child run of
+// TestFramerXlStorageDoesNotAllocate, which measures in a process where that
+// test is the only one.
+const framerXlAllocIsolatedEnv = "URNETWORK_FRAMER_XL_ALLOC_ISOLATED"
+
 func TestFramerXlStorageDoesNotAllocate(t *testing.T) {
+	if os.Getenv(framerXlAllocIsolatedEnv) == "" {
+		// testing.AllocsPerRun counts every allocation in the process, not
+		// only the ones the measured function makes, so a goroutine another
+		// test in this package left running is counted here: that is how this
+		// test once measured one allocation for a path that makes none. Run it
+		// again as the only test in a fresh process and keep the exact count
+		// there, so nothing but the framer can allocate in the window.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFramerXlStorageDoesNotAllocate$", "-test.count=1", "-test.timeout=120s", "-test.v")
+		command.Env = append(os.Environ(), framerXlAllocIsolatedEnv+"=1")
+		if out, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("isolated allocation check failed: %v (context: %v)\n%s", err, ctx.Err(), out)
+		}
+		return
+	}
 	f := NewFramerXl(DefaultFramerXlSettings(framerXlTestRPCLimit))
 	for _, messages := range [][][]byte{
 		{nil},

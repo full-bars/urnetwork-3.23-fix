@@ -47,8 +47,8 @@ func applyProviderAltUrl(settings *connect.PlatformTransportSettings, connectUrl
 // providerPlatformTransportSettings is the platform transport settings of an
 // identity as the provider runs it: the h3 mode policy of
 // platformTransportSettingsFor, and the alt url of applyProviderAltUrl.
-func providerPlatformTransportSettings(proxySettings *connect.ProxySettings, isNative bool, connectUrl string) *connect.PlatformTransportSettings {
-	settings := platformTransportSettingsFor(proxySettings, isNative)
+func providerPlatformTransportSettings(proxySettings *connect.ProxySettings, isNative bool, connectUrl string, slotUdp *proxySlotUdp) *connect.PlatformTransportSettings {
+	settings := platformTransportSettingsFor(proxySettings, isNative, slotUdp)
 	applyProviderAltUrl(settings, connectUrl)
 	return settings
 }

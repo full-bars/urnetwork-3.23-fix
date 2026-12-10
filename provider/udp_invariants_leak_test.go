@@ -23,7 +23,7 @@ func TestUDPInvariantNoLeakedFlowsOrSocks(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	echo, _ := startEchoUdp(t)
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	natSettings := proxiedIdentityNatSettings(proxySettings, stubUdpCheckStore(proxyUDPOK))
+	natSettings := proxiedIdentityNatSettings(t, proxySettings, stubUdpCheckStore(proxyUDPOK))
 
 	// warm up, then wait for the one association to close
 	warm, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", echo.LocalAddr().String())

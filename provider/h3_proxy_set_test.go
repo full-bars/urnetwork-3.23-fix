@@ -143,12 +143,12 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 		h3RankingValue.Store(nil)
 	})
 	state.set("h3", "direct")
-	s := platformTransportSettingsFor(proxied, false)
+	s := platformTransportSettingsFor(proxied, false, nil)
 	if s.H3PacketConnFactory != nil || len(s.ModePreferences) != 1 {
 		t.Fatalf("direct: a proxy stays on H1 with no factory, got %v", s.ModePreferences)
 	}
 	state.set("h3", "all")
-	s = platformTransportSettingsFor(proxied, false)
+	s = platformTransportSettingsFor(proxied, false, nil)
 	if s.H3PacketConnFactory == nil {
 		t.Fatal("all: a proxy's QUIC must go through its relay, which needs the factory")
 	}
@@ -159,7 +159,7 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 		t.Fatalf("all: a proxy gets the fallbacks, got %v", s.ModePreferences)
 	}
 	state.set("h3", "off")
-	if s = platformTransportSettingsFor(proxied, false); s.H3PacketConnFactory != nil || len(s.ModePreferences) != 1 {
+	if s = platformTransportSettingsFor(proxied, false, nil); s.H3PacketConnFactory != nil || len(s.ModePreferences) != 1 {
 		t.Fatal("off: H1 only")
 	}
 }

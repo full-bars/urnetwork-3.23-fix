@@ -1287,6 +1287,21 @@ func (self *proxyUDPCheckStore) detailFor(key string, now time.Time) proxyUDPDet
 	return detail
 }
 
+// freshResult is the remembered result of one identity when it is complete
+// and still inside the window the slot's first check reuses it for. It never
+// starts a check and never waits for one.
+func (self *proxyUDPCheckStore) freshResult(key string, now time.Time) (proxyUDPResult, bool) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	entry := self.cachedEntryLocked(key)
+	// a running recheck keeps the previous result and its time, so a fresh
+	// rejection still counts while it runs. A first-ever probe has no time.
+	if entry == nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPLazyRecheckTTL(entry.result.Status) {
+		return proxyUDPResult{}, false
+	}
+	return entry.result, true
+}
+
 // statusFor reads the cached UDP result of one identity without starting a
 // check, for the hover detail. It uses the same rules as coverage: a missing,
 // in-flight or expired result is unchecked.

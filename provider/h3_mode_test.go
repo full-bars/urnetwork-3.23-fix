@@ -36,7 +36,7 @@ func TestParseH3Mode(t *testing.T) {
 // fallback behind H1, and no identity is the beside-H1 auxiliary.
 func TestDirectIdentityDefaultsToAutomaticFallbacks(t *testing.T) {
 	t.Setenv("URNETWORK_H3", "")
-	settings := platformTransportSettingsFor(nil, true)
+	settings := platformTransportSettingsFor(nil, true, nil)
 	if settings.EnableH3 {
 		t.Fatal("the beside-H1 auxiliary must stay opt-in")
 	}

@@ -107,8 +107,13 @@ All commands below are in this build's `provider` program. Run them on your own 
    ```bash
    provider fleet status --manifest=<path> --client_id=<hex> --substrate=<ws_url> --rpc=<rpc_url> [mainnet flags]
    ```
+   For a plain answer instead of chain fields, run the same check in words:
+   ```bash
+   provider head-status --manifest=<path> --client_id=<hex> [mainnet flags]
+   ```
+   Pass the node's own `--client_id`, so the command checks the binding of that node. Without it the command uses the identity in the state directory of the machine you run it on. On mainnet it also needs the reviewed runtime authority document and its hash (`--mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<hex>`), like `fleet status`. Unlike `fleet status`, it needs no endpoint flags: without them it reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints. It says whether this node is in the head tier now, whether the seat is registered and with which UID, whether the commitment is this manifest generation, and how many epochs the binding has left. It ends with the one next step.
 
-6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
+6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. `provider head-status` prints the epochs left before renewal, so run it now and then. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
 
 ## Leaving the head tier
 
@@ -148,7 +153,7 @@ Or let the binding run out at its `valid_to_epoch`. The node can return to the p
 > [!WARNING]
 > As of upstream sn `6ba0e1fc` (2026-11-28):
 > - **Binding is open.** Upstream opened Top 200 binding on 2026-11-17 ([`mainnet/notices/2026-11-17-top200-binding-open.md`](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-17-top200-binding-open.md)). The commitment oracle now copies each final commitment to chain 964 by itself.
-> - **Runtime authority documents.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in [`mainnet/fleet-runtime-authority/`](https://github.com/urfoundation/sn/tree/main/mainnet/fleet-runtime-authority/). Upstream published the runtime 498 document with SHA-256 `2e7608700cad1080f38031802fd1ecbb0ebe8b9297c6b598155d1296aebd64ba`. Use the document for the current chain runtime. Check the hash before you use it. A new runtime needs a document for that runtime; if your build predates the runtime, install a newer build, because a new document alone will not help.
+> - **Runtime authority documents.** Mainnet writes need the reviewed fleet runtime authority document for the chain's runtime. Upstream publishes them in [`mainnet/fleet-runtime-authority/`](https://github.com/urfoundation/sn/tree/main/mainnet/fleet-runtime-authority/). Upstream published the runtime 499 document with SHA-256 `21ee32adcdbcd8a4ecca649cab9152183dd7ef184eeecae8ab0cca84d769cbb7`. Use the document for the current chain runtime, and check the hash before you use it. The fleet path reads the runtime and its transaction version from the document, so runtime 499 needs the 499 document and no newer build. A new runtime still needs a document for that runtime.
 > - **Fleet storage preparation is included.** On Linux, `provider fleet storage` (`request`, `plan`, `apply`) prepares the owner-local durable-volume declaration (`urnetwork-owner-local-volumes-v2`) required by mainnet writes. See [Fleet Storage Preparation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage). Mainnet fleet writes and `fleet status` require a reviewed authority document that matches the current runtime. `fleet manifest` reads offline.
 > - **One client per provider install.** The provider keeps one `.provider.key` per state directory, and every proxy slot on it signs with that key, so one install can bind one member. A box that needs more members runs one install per member, each with its own `URNETWORK_STATE_DIR`. Per-slot keys are a design idea, not built.
 > - **Proxy slots count like any provider.** Upstream withdrew its [2026-11-19 notice](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-19-proxy-slots-show-no-unit.md) on 2026-11-21 ([`mainnet/notices/2026-11-21-proxy-slots-count-again.md`](https://github.com/urfoundation/sn/blob/main/mainnet/notices/2026-11-21-proxy-slots-count-again.md)).

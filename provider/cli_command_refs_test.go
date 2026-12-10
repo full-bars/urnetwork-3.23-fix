@@ -36,6 +36,11 @@ func TestDocumentedCliCommandsExist(t *testing.T) {
 	// main), so it is deliberately absent from the usage text. Everything else
 	// the docs name has to be a usage command.
 	sets["provider"]["help"] = true
+	// the friendly command names are rewritten before docopt is consulted (see
+	// cliAliases), so they are absent from the usage text too
+	for _, alias := range cliAliases {
+		sets["provider"][alias.words[0]] = true
+	}
 	// `provider consent for client <id>` is a line `provider wallet status`
 	// prints, quoted in the Bittensor Quick Start. It is output, not a command.
 	sets["provider"]["consent"] = true
@@ -148,13 +153,5 @@ func missingCommandRefs(content string, sets map[string]map[string]bool) []strin
 	return missing
 }
 
-// usageCommands returns the first word after the binary name on each docopt
-// usage line.
-func usageCommands(usage string, binary string) map[string]bool {
-	line := regexp.MustCompile(`(?m)^\s*` + binary + ` ([a-z][a-z0-9_-]*)`)
-	out := map[string]bool{}
-	for _, match := range line.FindAllStringSubmatch(usage, -1) {
-		out[match[1]] = true
-	}
-	return out
-}
+// usageCommands (the first word after the binary name on each usage line) is
+// defined in cli_front.go and shared with the friendly front.

@@ -28,20 +28,19 @@ func TestUDPInvariantCheckTimeoutNeverFallsBack(t *testing.T) {
 		direct.Add(1)
 		return nil, errors.New("unexpected host dial")
 	}}
-	installProxiedUdpEgress(cs, &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}, store)
+	slotUdp := newTestSlotUdp(t, &connect.ProxySettings{Network: "tcp", Address: "127.0.0.1:1"}, store)
+	installProxiedUdpEgress(cs, slotUdp)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
+	// no answer yet: the flow is carried optimistically, and the check runs
 	conn, err := cs.DialContext(ctx, "udp", "192.0.2.1:53")
-	if conn != nil {
-		conn.Close()
-		t.Fatal("timed-out check returned a connection")
+	if err != nil {
+		t.Fatalf("an optimistic flow was refused: %v", err)
 	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want deadline", err)
-	}
+	conn.Close()
 	select {
 	case <-started:
-	default:
+	case <-time.After(5 * time.Second):
 		t.Fatal("check was not started")
 	}
 	if direct.Load() != 0 {
@@ -49,12 +48,16 @@ func TestUDPInvariantCheckTimeoutNeverFallsBack(t *testing.T) {
 	}
 }
 
-func TestUDPInvariantCheckWaitLimitNeverFallsBack(t *testing.T) {
+func TestUDPInvariantCheckRunsApartFromTheFlow(t *testing.T) {
 	server := startFakeSocks5(t, "", "", false)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
-		close(started)
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
 		<-release
 		return proxyUDPResult{Status: proxyUDPNoRelay}
 	})
@@ -65,25 +68,23 @@ func TestUDPInvariantCheckWaitLimitNeverFallsBack(t *testing.T) {
 		direct.Add(1)
 		return nil, errors.New("unexpected host dial")
 	}}
-	installProxiedUdpEgress(cs, proxySettingsFor(server), store)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	start := time.Now()
-	conn, err := cs.DialContext(ctx, "udp", "192.0.2.1:53")
+	slotUdp := newTestSlotUdp(t, proxySettingsFor(server), store)
+	installProxiedUdpEgress(cs, slotUdp)
+	conn, err := cs.DialContext(context.Background(), "udp", "192.0.2.1:53")
 	if err != nil {
-		t.Fatalf("relay dial after check wait: %v", err)
+		t.Fatalf("an optimistic flow was refused: %v", err)
 	}
-	defer conn.Close()
-	if time.Since(start) < proxiedUdpCheckWait {
-		t.Fatal("dial did not wait for the check limit")
-	}
+	conn.Close()
 	select {
 	case <-started:
-	default:
-		t.Fatal("check was not started")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the flow never asked for the check")
 	}
-	if server.associations.Load() != 1 || direct.Load() != 0 {
-		t.Fatalf("associations=%d host dials=%d", server.associations.Load(), direct.Load())
+	if direct.Load() != 0 {
+		t.Fatalf("host dials = %d", direct.Load())
+	}
+	if server.accepts.Load() != 0 {
+		t.Fatalf("the dial connected to the proxy %d times, want none", server.accepts.Load())
 	}
 }
 
@@ -100,7 +101,7 @@ func TestUDPInvariantSilentRelayNeverFallsBack(t *testing.T) {
 		direct.Add(1)
 		return nil, errors.New("unexpected host dial")
 	}}
-	installProxiedUdpEgress(cs, proxySettingsFor(server), stubUdpCheckStore(proxyUDPOK))
+	installProxiedUdpEgress(cs, testSlotUdp(t, proxySettingsFor(server), stubUdpCheckStore(proxyUDPOK)))
 	conn, err := cs.DialContext(context.Background(), "udp", destination.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -164,14 +165,17 @@ func TestUDPInvariantSilentHandshakeTimeoutNeverFallsBack(t *testing.T) {
 		return nil, errors.New("unexpected host dial")
 	}}
 	settings := &connect.ProxySettings{Network: "tcp", Address: listener.Addr().String()}
-	installProxiedUdpEgress(cs, settings, stubUdpCheckStore(proxyUDPOK))
+	installProxiedUdpEgress(cs, testSlotUdp(t, settings, stubUdpCheckStore(proxyUDPOK)))
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	conn, err := cs.DialContext(ctx, "udp", "192.0.2.1:53")
-	if conn != nil {
-		conn.Close()
-		t.Fatal("silent proxy returned a connection")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
 	}
+	// the association is set up on the first datagram, and the flow's own
+	// deadline bounds it
+	_, err = conn.Write([]byte("ping"))
+	conn.Close()
 	if err == nil || (!errors.Is(err, context.DeadlineExceeded) && !strings.HasSuffix(err.Error(), "relay dial failed: timed out")) {
 		t.Fatalf("error = %v, want a timeout", err)
 	}

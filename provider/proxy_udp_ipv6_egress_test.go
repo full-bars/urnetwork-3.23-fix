@@ -113,7 +113,10 @@ func TestProxiedIdentityUdpRefusesIpv6WhenTheProxyIsNotMeasured(t *testing.T) {
 		proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 		store := stubUdpCheckStore(proxyUDPOK)
 		storeWithEntry(store, proxySettings, proxyUDPOK, time.Now(), ipv6)
-		natSettings := proxiedIdentityNatSettings(proxySettings, store)
+		natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
+		// the refusal counters are process wide and keyed by the proxy address,
+		// which the OS can hand to a later run of a test in the same process
+		refusedBefore := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6)
 		conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "[2001:db8::1]:443")
 		if conn != nil {
 			conn.Close()
@@ -121,7 +124,7 @@ func TestProxiedIdentityUdpRefusesIpv6WhenTheProxyIsNotMeasured(t *testing.T) {
 		if !errors.Is(err, errProxiedUdpIpv6Refused) {
 			t.Fatalf("err = %v, want the ipv6 refusal for %+v", err, ipv6)
 		}
-		if proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6) != 1 {
+		if got := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6); got != refusedBefore+1 {
 			t.Fatal("the ipv6 refusal was not counted")
 		}
 		if got := server.accepts.Load(); got != 0 {
@@ -153,9 +156,12 @@ func TestProxiedIdentityUdpRelaysIpv6ThroughAMeasuredProxy(t *testing.T) {
 	proxySettings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
 	store := stubUdpCheckStore(proxyUDPOK)
 	storeWithEntry(store, proxySettings, proxyUDPOK, time.Now(), measuredIPv6(proxyIPv6Yes, "yes", time.Now().Add(-time.Hour), 12*time.Hour))
-	natSettings := proxiedIdentityNatSettings(proxySettings, store)
+	natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
 
 	destination := echo.LocalAddr().String()
+	// the refusal counters are process wide and keyed by the proxy address,
+	// which the OS can hand to a later run of a test in the same process
+	refusedBefore := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6)
 	conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", destination)
 	if err != nil {
 		t.Fatalf("a measured proxy refused an ipv6 flow: %v", err)
@@ -173,7 +179,7 @@ func TestProxiedIdentityUdpRelaysIpv6ThroughAMeasuredProxy(t *testing.T) {
 	if got := string(buf[:n]); got != "echo:ping" {
 		t.Fatalf("reply = %q", got)
 	}
-	if proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6) != 0 {
+	if got := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6); got != refusedBefore {
 		t.Fatal("a measured proxy counted an ipv6 refusal")
 	}
 	if got := server.accepts.Load(); got != 1 {
@@ -198,7 +204,10 @@ func TestProxiedIdentityUdpRechecksIpv6AfterTheCheckWait(t *testing.T) {
 	})
 	staleUDP := time.Now().Add(-time.Hour)
 	storeWithEntry(store, proxySettings, proxyUDPOK, staleUDP, measuredIPv6(proxyIPv6Yes, "yes", time.Now().Add(-time.Hour), 12*time.Hour))
-	natSettings := proxiedIdentityNatSettings(proxySettings, store)
+	natSettings := proxiedIdentityNatSettings(t, proxySettings, store)
+	// the refusal counters are process wide and keyed by the proxy address,
+	// which the OS can hand to a later run of a test in the same process
+	refusedBefore := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6)
 	conn, err := natSettings.UdpBufferSettings.DialContext(context.Background(), "udp", "[2001:db8::1]:443")
 	if conn != nil {
 		conn.Close()
@@ -206,7 +215,7 @@ func TestProxiedIdentityUdpRechecksIpv6AfterTheCheckWait(t *testing.T) {
 	if !errors.Is(err, errProxiedUdpIpv6Refused) {
 		t.Fatalf("err = %v, want the ipv6 refusal after the recheck", err)
 	}
-	if proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6) != 1 {
+	if got := proxiedUdpRefusals.count(proxySettings, proxiedUdpRefusalIpv6); got != refusedBefore+1 {
 		t.Fatal("the refusal was not counted once")
 	}
 	if got := server.accepts.Load(); got != 0 {

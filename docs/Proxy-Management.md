@@ -14,14 +14,16 @@ This is a financial incentive. A connection that fails the UDP check does not qu
 
 ### What the provider checks
 
-The provider checks the relay when an identity needs HTTP/3 or client UDP. Background sweeps also check online proxies across paid and URL proxy sources. The provider remembers results and checks again later. The check reports one of four states:
+Each proxy slot checks its proxy's UDP relay when it starts. Background sweeps also check online proxies across paid and URL proxy sources. The provider remembers results and checks again later. The check reports one of four states:
 
 - `ok` means the relay answers and its exit address matches the TCP exit address.
 - `no-relay` means the proxy refuses UDP ASSOCIATE or the relay does not answer. `top` and `status` show it as `no UDP`.
 - `exit-mismatch` means the relay answers but its exit address differs from the TCP exit address.
 - `unknown` means the check has no confirmed result. The relay may still be tried.
 
-For `ok` and `unknown`, the provider allows HTTP/3 and client UDP. For `no-relay` and `exit-mismatch`, it refuses both and uses TCP. A check still running after 20 seconds is treated as unknown and the relay attempt is allowed.
+For `ok` and `unknown`, the provider allows HTTP/3 and client UDP. For `no-relay` and `exit-mismatch`, it refuses both and uses TCP.
+
+Until the first check answers, a slot carries UDP on trust, with at most 4 flows. A failed check, or a UDP connection that fails or drops, makes the slot TCP only at once. The slot then asks again: after 10 seconds, doubling to 30 minutes. A proxy that refuses the UDP command is asked again after 30 minutes, doubling to 3 hours. A slot that carries UDP checks again about every 30 minutes. The provider never sends a proxy's UDP from the host's own address.
 
 Proxies are never rejected or graded down for lacking UDP. Only client UDP and QUIC flows are refused through a proxy proven not to relay (`no-relay` or `exit-mismatch`).
 
@@ -43,7 +45,7 @@ Choose a SOCKS5 proxy that relays UDP and uses the same exit address for UDP and
 
 ### Seeing the result
 
-Search the provider logs for `[proxy][udp]`. Each line names the proxy and gives the relay result. A new line appears when the result changes. A proxy that has not tried HTTP/3 or client UDP yet may have no result.
+Search the provider logs for `[proxy][udp]`. Each line names the proxy and gives the relay result. A new line appears when the result changes. A slot also prints `udp goes through the proxy` or `tcp only, no udp` when what it carries changes.
 
 ### Testing a proxy by hand
 

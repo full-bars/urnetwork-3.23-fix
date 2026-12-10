@@ -77,7 +77,7 @@ The cumulative `urnet_*_total` counters live in `~/.urnetwork/metrics_counters.j
 
 ## Lifetime totals across a swap
 
-The lifetime totals and the unique client count live in `~/.urnetwork/lifetime_metrics.json`. Before the old process hands over, it takes a last sample and saves the store. The new process then starts from those totals. In the in-place Docker swap, the process saves them before it runs `exec`, so the bytes since the last 10 second sample are not lost. See [urnet-tools](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-Go#lifetime-totals-and-unique-clients) for how the dashboard shows them.
+The lifetime totals and the unique client count live in `~/.urnetwork/lifetime_metrics.json`. Before the old process hands over, it takes a last sample and saves the store. The new process then starts from those totals. In the in-place Docker swap, the process saves them before it runs `exec`, so the bytes since the last 10 second sample are not lost. See [urnet-tools](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go#lifetime-totals-and-unique-clients) for how the dashboard shows them.
 
 ## What you will see
 
