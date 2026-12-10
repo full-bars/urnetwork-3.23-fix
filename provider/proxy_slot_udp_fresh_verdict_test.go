@@ -36,3 +36,24 @@ func TestProxySlotUdpStartsTcpOnlyOnAFreshRejection(t *testing.T) {
 		t.Fatalf("a proxy with no result started the slot as mode %v", mode)
 	}
 }
+
+// A fresh rejection stays in effect while a recheck of the same proxy runs.
+func TestProxySlotUdpStartsTcpOnlyWhileARecheckRuns(t *testing.T) {
+	rejected := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.9:1080"}
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	store.entries[rejected.Key()] = &proxyUDPCheckEntry{
+		at:     time.Now(),
+		result: proxyUDPResult{Status: proxyUDPExitMismatch},
+		done:   make(chan struct{}),
+	}
+	settings := testProxySlotUdpSettings()
+	settings.FirstProbeJitter = time.Hour
+	settings.After = func(time.Duration) <-chan time.Time { return nil }
+
+	slotUdp := newTestSlotUdpWithSettings(t, rejected, store, settings, nil)
+	if mode, verdict := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly || verdict != proxyUDPExitMismatch {
+		t.Fatalf("a rejection under a running recheck started the slot as mode %v verdict %v", mode, verdict)
+	}
+}

@@ -59,6 +59,7 @@ type headStatusReport struct {
 	ClientID            string  `json:"client_id,omitempty"`
 	HeadTier            bool    `json:"head_tier"`
 	BindingStale        bool    `json:"binding_stale,omitempty"`
+	BindingNewer        bool    `json:"binding_newer,omitempty"`
 	BindingSeatMismatch bool    `json:"binding_seat_mismatch,omitempty"`
 	ManifestMember      bool    `json:"manifest_member"`
 	SeatRegistered      bool    `json:"seat_registered"`
@@ -110,10 +111,12 @@ func newHeadStatusReport(clientID string, state headStatusRead) headStatusReport
 		report.EpochsRemaining = &remaining
 	}
 	// a binding signed for an earlier manifest generation does not put the node in the head tier of this one
-	report.BindingStale = state.Binding.Present && state.ManifestGeneration != 0 && state.Binding.Generation != state.ManifestGeneration
+	report.BindingStale = state.Binding.Present && state.ManifestGeneration != 0 && state.Binding.Generation < state.ManifestGeneration
+	// a binding of a newer generation than the manifest file means the file is out of date
+	report.BindingNewer = state.Binding.Present && state.ManifestGeneration != 0 && state.Binding.Generation > state.ManifestGeneration
 	// a binding that names another fleet seat than the registered one is not honored either
 	report.BindingSeatMismatch = state.Binding.Present && state.SeatRegistered && state.Binding.UID != state.UID
-	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent && !report.BindingStale && !report.BindingSeatMismatch
+	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent && !report.BindingStale && !report.BindingNewer && !report.BindingSeatMismatch
 	report.CurrentEpoch = state.CurrentEpoch
 	report.Next = headStatusNext(report)
 	return report
@@ -151,6 +154,8 @@ func headStatusNext(report headStatusReport) string {
 		return "The commitment on chain is not this manifest generation. Run `provider fleet publish`."
 	case report.BindingStale:
 		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
+	case report.BindingNewer:
+		return "The chain holds a binding for a newer manifest generation than this manifest file. Get the current manifest file and run this command again."
 	case report.BindingSeatMismatch:
 		return "The binding names another fleet seat than the registered one. Publish a manifest of a higher generation with `provider fleet publish`, then run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
@@ -270,12 +275,10 @@ func headStatusCmd(opts docopt.Opts, stdout io.Writer) int {
 	}
 	manifest, err := loadFleetManifest(manifestPath)
 	if err != nil {
-		fmt.Fprintf(stdout, "head-status: the manifest could not be read: %v\n", err)
-		return 1
+		return headStatusFail(stdout, jsonMode, "head-status: the manifest could not be read: %v", err)
 	}
 	if clientErr != nil {
-		fmt.Fprintf(stdout, "head-status: %v. Run `provider auth` first, or pass --client_id=<hex>.\n", clientErr)
-		return 1
+		return headStatusFail(stdout, jsonMode, "head-status: %v. Run `provider auth` first, or pass --client_id=<hex>.", clientErr)
 	}
 	if len(fleetOpts(opts, "--substrate")) == 0 {
 		opts["--substrate"] = headStatusEndpoints(nil, os.Getenv(EnvSubstrateRpc))
@@ -285,8 +288,7 @@ func headStatusCmd(opts docopt.Opts, stdout io.Writer) int {
 	}
 	state, err := readHeadStatusState(context.Background(), opts, manifest, clientID)
 	if err != nil {
-		fmt.Fprintf(stdout, "head-status could not read the chain: %v\n", err)
-		return 1
+		return headStatusFail(stdout, jsonMode, "head-status could not read the chain: %v", err)
 	}
 	state.ManifestMember = headManifestMember(manifest, clientID)
 	state.ManifestGeneration = manifest.Generation
@@ -423,4 +425,15 @@ func headStatusStoreClientID() ([16]byte, error) {
 		return out, errors.New("no direct client id in the client jwt store")
 	}
 	return parseHeadClientID(entry.ClientID)
+}
+
+// headStatusFail reports a failure on stderr, so a script that reads stdout as
+// JSON never receives prose. With --json it also prints {"error": ...}.
+func headStatusFail(stdout io.Writer, jsonMode bool, format string, args ...any) int {
+	message := fmt.Sprintf(format, args...)
+	fmt.Fprintln(os.Stderr, message)
+	if jsonMode {
+		_ = json.NewEncoder(stdout).Encode(map[string]string{"error": message})
+	}
+	return 1
 }

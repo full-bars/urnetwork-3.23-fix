@@ -1294,7 +1294,9 @@ func (self *proxyUDPCheckStore) freshResult(key string, now time.Time) (proxyUDP
 	self.mu.Lock()
 	defer self.mu.Unlock()
 	entry := self.cachedEntryLocked(key)
-	if entry == nil || entry.done != nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPLazyRecheckTTL(entry.result.Status) {
+	// a running recheck keeps the previous result and its time, so a fresh
+	// rejection still counts while it runs. A first-ever probe has no time.
+	if entry == nil || entry.at.IsZero() || now.Sub(entry.at) >= proxyUDPLazyRecheckTTL(entry.result.Status) {
 		return proxyUDPResult{}, false
 	}
 	return entry.result, true

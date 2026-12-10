@@ -1179,7 +1179,7 @@ A provider that stops or hands over in a hot swap saves the lifetime totals firs
 [metrics] lifetime store did not flush within 5s before exit
 ```
 
-Each line means the saved totals can be a few seconds short. No action is needed unless it prints at every stop. In that case, check the disk.
+Each line means the last write did not finish. The saved totals are short by what the store gained since its last successful save, which is a few seconds when earlier writes worked. If this line prints at every stop, or write errors came before it, check the disk and compare the saved totals with what you expect.
 
 ---
 

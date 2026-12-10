@@ -280,3 +280,18 @@ func TestHeadStatusIgnoresABindingOfAnotherSeat(t *testing.T) {
 		t.Fatalf("a binding of the registered seat lost the head tier: %+v", report)
 	}
 }
+
+// A binding of a newer generation than the manifest file points at an out of
+// date file, so the report does not call the binding earlier and does not claim
+// the head tier.
+func TestHeadStatusFlagsABindingNewerThanTheManifest(t *testing.T) {
+	read := headStatusTestRead()
+	read.ManifestGeneration = read.Binding.Generation - 1
+	report := newHeadStatusReport("0x59", read)
+	if report.HeadTier || report.BindingStale || !report.BindingNewer {
+		t.Fatalf("a newer binding was reported wrongly: %+v", report)
+	}
+	if !strings.Contains(report.Next, "newer manifest generation") {
+		t.Fatalf("next = %q", report.Next)
+	}
+}
