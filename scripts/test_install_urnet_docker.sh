@@ -292,6 +292,61 @@ test_path_note_logic() {
 }
 test_path_note_logic
 
+# --- TEST 10: urtop and urlogs shortcut creation, coexistence, and uninstall ---
+test_shortcut_links_and_uninstall() {
+    local tmpdir
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "$tmpdir"' RETURN
+
+    # Fresh install creates urtop and urlogs pointing to urnet-docker.
+    mkdir -p "$tmpdir/fresh"
+    touch "$tmpdir/fresh/urnet-docker"
+    local out
+    out=$(bash -c "
+        uname() { case \"\$1\" in -m) echo 'x86_64';; -s) echo 'Linux';; esac; }
+        id() { echo '1000'; }
+        source \"$LIB_FILE\"
+        install_shortcut_links '$tmpdir/fresh' 'urnet-docker'
+    " 2>&1)
+    assert_eq "urnet-docker" "$(readlink "$tmpdir/fresh/urtop" 2>/dev/null || true)" "fresh install links urtop to urnet-docker"
+    assert_eq "urnet-docker" "$(readlink "$tmpdir/fresh/urlogs" 2>/dev/null || true)" "fresh install links urlogs to urnet-docker"
+
+    # Existing links pointing elsewhere (e.g. systemd urnet-tools) are preserved with a note.
+    mkdir -p "$tmpdir/coexist"
+    touch "$tmpdir/coexist/urnet-docker" "$tmpdir/coexist/urnet-tools"
+    ln -s "urnet-tools" "$tmpdir/coexist/urtop"
+    ln -s "/usr/local/bin/urnet-tools" "$tmpdir/coexist/urlogs"
+    out=$(bash -c "
+        uname() { case \"\$1\" in -m) echo 'x86_64';; -s) echo 'Linux';; esac; }
+        id() { echo '1000'; }
+        source \"$LIB_FILE\"
+        install_shortcut_links '$tmpdir/coexist' 'urnet-docker'
+    " 2>&1)
+    assert_eq "urnet-tools" "$(readlink "$tmpdir/coexist/urtop" 2>/dev/null || true)" "existing urtop link to urnet-tools is preserved"
+    assert_eq "/usr/local/bin/urnet-tools" "$(readlink "$tmpdir/coexist/urlogs" 2>/dev/null || true)" "existing urlogs link to urnet-tools is preserved"
+    if case "$out" in *"keeping existing"*"urtop"*) true;; *) false;; esac; then
+        echo "✅ PASS: coexistence prints a note when skipping existing urtop"
+    else
+        echo "❌ FAIL: coexistence did not print a note for urtop: $out"
+        FAILS=$((FAILS + 1))
+    fi
+
+    # Uninstall removes urnet-docker and only links pointing at urnet-docker.
+    mkdir -p "$tmpdir/uninstall"
+    touch "$tmpdir/uninstall/urnet-docker"
+    ln -s "urnet-docker" "$tmpdir/uninstall/urtop"
+    ln -s "urnet-tools" "$tmpdir/uninstall/urlogs"
+    PREFIX="$tmpdir/uninstall" sh scripts/install-urnet-docker.sh --uninstall >/dev/null 2>&1
+    if [ ! -e "$tmpdir/uninstall/urnet-docker" ] && [ ! -L "$tmpdir/uninstall/urtop" ]; then
+        echo "✅ PASS: uninstall removes urnet-docker and its own urtop link"
+    else
+        echo "❌ FAIL: uninstall did not remove urnet-docker or its urtop link"
+        FAILS=$((FAILS + 1))
+    fi
+    assert_eq "urnet-tools" "$(readlink "$tmpdir/uninstall/urlogs" 2>/dev/null || true)" "uninstall preserves urlogs link pointing at urnet-tools"
+}
+test_shortcut_links_and_uninstall
+
 echo "======================================"
 if [ $FAILS -eq 0 ]; then
     echo "🎉 All tests passed!"
