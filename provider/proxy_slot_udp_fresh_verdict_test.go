@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,5 +57,36 @@ func TestProxySlotUdpStartsTcpOnlyWhileARecheckRuns(t *testing.T) {
 	slotUdp := newTestSlotUdpWithSettings(t, rejected, store, settings, nil)
 	if mode, verdict := slotUdp.currentMode(); mode != proxySlotUdpTcpOnly || verdict != proxyUDPExitMismatch {
 		t.Fatalf("a rejection under a running recheck started the slot as mode %v verdict %v", mode, verdict)
+	}
+}
+
+// A failure that lands while the first check waits is not undone by a cached
+// pass: the first check asks the proxy again.
+func TestProxySlotUdpFirstCheckProbesAfterAFailureDuringTheWait(t *testing.T) {
+	clock := newUdpTestClock(t)
+	settings := clockSlotUdpSettings(clock, testProxySlotUdpSettings())
+	settings.FirstProbeJitter = 5 * time.Second
+	var probes atomic.Int32
+	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+		probes.Add(1)
+		return proxyUDPResult{Status: proxyUDPOK}
+	})
+	proxySettings := &connect.ProxySettings{Network: "tcp", Address: "198.51.100.10:1080"}
+	// a pass the store still holds fresh
+	store.entries[proxySettings.Key()] = &proxyUDPCheckEntry{
+		at:     time.Now(),
+		result: proxyUDPResult{Status: proxyUDPOK},
+	}
+	sink, reports := recordingReport()
+	slotUdp := newTestSlotUdpWithSettings(t, proxySettings, store, settings, sink)
+
+	first := clock.nextWaitOf(t, 5*time.Second)
+	slotUdp.endpointFailed(nil, errors.New("the proxy reaped the association"))
+	clock.fire(first)
+	if reported := nextSlotUdpReport(t, reports); reported.mode != proxySlotUdpEnabled {
+		t.Fatalf("reported %s, want udp after a fresh probe", reported.mode)
+	}
+	if probes.Load() != 1 {
+		t.Fatalf("the first check made %d probes after a failure, want 1", probes.Load())
 	}
 }

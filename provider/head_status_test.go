@@ -306,3 +306,16 @@ func TestHeadStatusEndpointsRejectsAnEnvValueWithNoEndpoint(t *testing.T) {
 		t.Fatal("an empty value must keep the public list")
 	}
 }
+
+// A manifest file older than the chain makes the commitment look out of date as
+// well, so the newer binding is named first and the operator is not told to
+// publish an older manifest.
+func TestHeadStatusNamesANewerBindingBeforeAnOutOfDateCommitment(t *testing.T) {
+	read := headStatusTestRead()
+	read.ManifestGeneration = read.Binding.Generation - 1
+	read.CommitmentCurrent = false
+	report := newHeadStatusReport("0x59", read)
+	if !strings.Contains(report.Next, "newer manifest generation") {
+		t.Fatalf("next = %q", report.Next)
+	}
+}

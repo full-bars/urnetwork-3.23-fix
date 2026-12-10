@@ -442,17 +442,24 @@ func (self *proxySlotUdp) noteRefusal(verdict proxyUDPStatus) {
 // One of the slot's associations failed to set up or dropped: the circuit
 // opens at once, with every association closed, and the run loop checks again.
 func (self *proxySlotUdp) endpointFailed(failed *slotUdpEndpoint, cause error) {
-	endpoints := self.setTcpOnly(failed, cause)
+	// the failure is published with the opening, under the lock, so a check
+	// that passes in between cannot close the circuit and leave the event
+	// behind: setEnabled either runs before the opening or answers it
+	self.stateLock.Lock()
+	endpoints := self.openCircuitLocked(failed, cause, nil)
+	if endpoints != nil {
+		select {
+		case self.failures <- cause:
+		default:
+		}
+	}
+	self.stateLock.Unlock()
 	if endpoints == nil {
 		return
 	}
 	proxiedUdpRefusals.note(self.proxySettings, proxiedUdpRefusalAssociation)
 	for _, endpoint := range endpoints {
 		endpoint.Close()
-	}
-	select {
-	case self.failures <- cause:
-	default:
 	}
 }
 
@@ -469,6 +476,11 @@ func (self *proxySlotUdp) setTcpOnly(failed *slotUdpEndpoint, cause error) []*sl
 func (self *proxySlotUdp) openCircuit(failed *slotUdpEndpoint, cause error, verdict *proxyUDPStatus) []*slotUdpEndpoint {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	return self.openCircuitLocked(failed, cause, verdict)
+}
+
+// openCircuitLocked is openCircuit for a caller that holds stateLock.
+func (self *proxySlotUdp) openCircuitLocked(failed *slotUdpEndpoint, cause error, verdict *proxyUDPStatus) []*slotUdpEndpoint {
 	if failed != nil && !self.endpoints[failed] {
 		return nil
 	}
@@ -580,7 +592,9 @@ func (self *proxySlotUdp) run() {
 	for {
 		// the check runs in this goroutine, never in a flow's
 		checkCtx := self.ctx
-		if force {
+		// a failure already waiting means the relay failed after the last
+		// answer the store holds, so a cached pass must not stand
+		if force || len(self.failures) > 0 {
 			checkCtx = withForceCheck(self.ctx)
 		}
 		force = true

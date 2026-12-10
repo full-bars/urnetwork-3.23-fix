@@ -150,12 +150,12 @@ func headStatusNext(report headStatusReport) string {
 		return "This node is not a member of the fleet manifest. Nothing to do for this node."
 	case !report.SeatRegistered:
 		return "The fleet seat is not registered. Run `provider fleet register`."
+	case report.BindingNewer:
+		return "The chain holds a binding for a newer manifest generation than this manifest file. Get the current manifest file and run this command again."
 	case !report.CommitmentCurrent:
 		return "The commitment on chain is not this manifest generation. Run `provider fleet publish`."
 	case report.BindingStale:
 		return "The binding was signed for an earlier manifest generation. Run `provider fleet bind`."
-	case report.BindingNewer:
-		return "The chain holds a binding for a newer manifest generation than this manifest file. Get the current manifest file and run this command again."
 	case report.BindingSeatMismatch:
 		return "The binding names another fleet seat than the registered one. Publish a manifest of a higher generation with `provider fleet publish`, then run `provider fleet bind`."
 	case report.BindingState == headBindingNone:
