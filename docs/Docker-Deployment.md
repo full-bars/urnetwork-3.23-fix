@@ -25,7 +25,7 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste` and `proxy audit` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
+`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `proxy paste`, `proxy audit` and `proxy scan` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
 Inside the container, `urnet-tools` routes these commands to the Go client:
 
@@ -48,6 +48,7 @@ urnet-docker status --unit urfix                # status of one container
 urnet-docker proxy add --unit urfix ~/p.txt     # add proxies from host (or URL)
 urnet-docker proxy paste --unit urfix < p.txt   # stream raw proxies from stdin
 urnet-docker proxy trim --unit urfix 500        # hold running proxies at cap (A-F worst first)
+urnet-docker proxy scan --unit urfix            # scan proxies in the container
 urnet-docker proxy refresh --unit urfix         # reload proxies without restart
 urnet-docker restart --unit urfix               # restart a container
 urnet-docker logs --unit urfix 100              # stream logs (RAMLOGS-aware)

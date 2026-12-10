@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -247,5 +248,30 @@ func TestDockerProxyExcludeKeepsRemoveFlag(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rest, []string{"1.2.3.4", "--remove"}) {
 		t.Fatalf("rest = %q, want the pattern and --remove", rest)
+	}
+}
+
+func TestDockerProxyScanForwarding(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "docker")
+	log := filepath.Join(dir, "args")
+	script := "#!/bin/sh\ncase $1 in\nps) printf 'id|urnet-alpha|urnetwork:latest|running\\nid2|urnet-beta|urnetwork:latest|running\\n';;\ninspect) :;;\nexec) if [ \"$3\" = urnet-tools ]; then printf '%s\\n' \"$@\" > \"$SCAN_TEST_LOG\"; else printf 'header.e30.sig'; fi;;\n*) exit 1;;\nesac\n"
+	if err := os.WriteFile(fake, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	old := testDockerBin
+	testDockerBin = fake
+	t.Cleanup(func() { testDockerBin = old })
+	t.Setenv("SCAN_TEST_LOG", log)
+	if err := cmdDockerProxy([]string{"scan", "--unit", "urnet-beta", "--timeout", "5s"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "exec\nurnet-beta\nurnet-tools\nproxy\nscan\n--timeout\n5s\n"
+	if string(got) != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

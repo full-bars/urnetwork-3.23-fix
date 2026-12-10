@@ -84,6 +84,7 @@ Proxy Management (inside the container):
   proxy trim <N>                  Hold running proxies at N, shedding worst first
   proxy add-source <url>          Add a URL proxy source
   proxy remove-source <url>       Remove a URL proxy source
+  proxy scan                      Scan proxies in a container
   proxy health                    Show dead or degraded proxies
   proxy traffic                   Show live bandwidth and client session load
   proxy summary                   Show proxy summary (sources, health, counts)
@@ -376,6 +377,7 @@ func newDockerProxyCmd() *cobra.Command {
 		dockerProxySub("refresh", "refresh [target]", "hot-reload proxy sources", "Re-fetch URL proxy sources and hot-reload proxies in the targeted container.",
 			"  urnet-docker proxy refresh --unit mynetwork-provider"),
 		dockerProxySub("remove-dead", "remove-dead [target]", "prune dead or degraded proxies", "Remove dead and degraded proxies from the provider in the targeted container.", "  urnet-docker proxy remove-dead --unit mynetwork-provider"),
+		dockerProxySub("scan", "scan [flags] [target]", "scan proxies", "Scan proxies inside the targeted container.", "  urnet-docker proxy scan --unit mynetwork-provider"),
 		dockerProxySub("health", "health [target]", "show proxy health and live event log", "Show proxy health and stream the live health event log for the targeted\ncontainer.", "  urnet-docker proxy health --unit mynetwork-provider"),
 		dockerProxySub("traffic", "traffic [target]", "show live bandwidth and client load", "Show live bandwidth and client session load for the targeted container.", "  urnet-docker proxy traffic --unit mynetwork-provider"),
 		dockerProxySub("summary", "summary [target]", "show proxy activity and performance summary", "Show a per-proxy activity and performance summary for the targeted container.", "  urnet-docker proxy summary --unit mynetwork-provider"),
