@@ -136,11 +136,16 @@ func TestExtenderCarrierRestartEffectiveAndPersistFailure(t *testing.T) {
 			}
 		}
 	}
-	// A regular file in place of the state directory fails for any user, including root.
-	if err := os.RemoveAll(filepath.Join(home, ".urnetwork")); err != nil {
+	// A directory where the state file belongs fails the persist for any user,
+	// including root, and only at the persist: the queue drain has already
+	// settled by then, which is the path a rollback and a carrier restore exist
+	// for. A broken state directory instead refuses earlier, before the live
+	// role is touched, so it cannot exercise the restore.
+	statePath := filepath.Join(home, ".urnetwork", "provider_state.json")
+	if err := os.Remove(statePath); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, ".urnetwork"), []byte("block"), 0600); err != nil {
+	if err := os.Mkdir(statePath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// A replacement can capture a temporary value while a write is in progress.

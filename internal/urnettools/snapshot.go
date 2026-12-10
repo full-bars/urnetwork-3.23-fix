@@ -432,6 +432,13 @@ func pressureSummaryLine(stateDir string) string {
 // terminal -- the read is already no-follow, this is content hygiene) and
 // the result is capped at 200 runes with an ellipsis.
 func sanitizeSummary(s string) string {
+	return sanitizeTerminalText(s, 200)
+}
+
+// sanitizeTerminalText drops escape sequences and control characters. A
+// maxRunes above zero also cuts the text there; a path is passed with zero so
+// its file name survives.
+func sanitizeTerminalText(s string, maxRunes int) string {
 	runes := []rune(s)
 	var b strings.Builder
 	n := 0
@@ -447,7 +454,7 @@ func sanitizeSummary(s string) string {
 		if r < 32 || r == 127 || (r >= 128 && r < 160) {
 			continue
 		}
-		if n >= 200 {
+		if maxRunes > 0 && n >= maxRunes {
 			b.WriteString("...")
 			break
 		}

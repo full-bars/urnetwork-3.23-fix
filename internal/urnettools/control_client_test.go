@@ -53,6 +53,13 @@ func startMockControlServer(t *testing.T, sockPath string) *mockControlServer {
 	return s
 }
 
+// setValue seeds a value under the lock the connection handlers take.
+func (s *mockControlServer) setValue(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.values[key] = value
+}
+
 func (s *mockControlServer) handleConn(conn net.Conn) {
 	defer conn.Close()
 	scanner := bufio.NewScanner(conn)

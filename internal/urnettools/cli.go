@@ -598,6 +598,7 @@ func cmdStatus(args []string) error {
 			return err
 		}
 		printStatusVerdict(p, plainMode)
+		printRejectedOverridesWarning(p)
 		printLiveBlock(p, plainMode)
 		printExtenderBlock(p)
 		return nil

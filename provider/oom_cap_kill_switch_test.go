@@ -112,10 +112,10 @@ func TestOOMCapLiveApplyOnNamesTheCapAndTheShed(t *testing.T) {
 	applyLiveSideEffect("oom_cap", "on")
 
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "enforcing automatic cap 500 (oomcap)") {
+	if !strings.Contains(joined, "automatic cap 500 (oomcap)") {
 		t.Fatalf("live apply on must name the cap in force and its source, got %q", joined)
 	}
-	if !strings.Contains(joined, "sheds about 0 of") {
+	if !strings.Contains(joined, "would shed about 0 of") {
 		t.Fatalf("live apply on must report the shed count, got %q", joined)
 	}
 }
@@ -221,7 +221,7 @@ func TestOOMCapLiveApplyOnOperatorCapEqualToAutomaticNamesBoth(t *testing.T) {
 	applyLiveSideEffect("oom_cap", "on")
 
 	joined := strings.Join(lines, "\n")
-	if strings.Contains(joined, "enforcing automatic cap") {
+	if strings.Contains(joined, "would shed about") {
 		t.Fatalf("a tie must report the operator source as effective, got:\n%s", joined)
 	}
 	if !strings.Contains(joined, "automatic cap 300 (oomcap) is standing") {

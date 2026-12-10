@@ -156,7 +156,7 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 | Command | What it does |
 |---|---|
 | `config [--json]` | Show every provider setting with the source it came from (`socket`, `env`, `pending`, `legacy`, `default`). The provider is the single source of truth; this is what it actually believes. |
-| `set <key> <value>` | Set a runtime setting over the control socket. Prints `⚠ <key> requires a restart to take effect` when the provider reports the key has no live effect. Queued to `pending_overrides.json` when the provider is down. |
+| `set <key> <value>` | Set a runtime setting over the control socket. Prints `⚠ <key> requires a restart to take effect` when the provider reports the key has no live effect. Queued to `pending_overrides.json` when the provider is down, and applied once at the next start. |
 | `set <key>` | Show one setting's current value. Reads are not logged at the provider, because `status` polls them on every invocation. |
 | `set <key> off` | Clear a runtime setting and restore its default. Same queueing behavior. For `tls-hello`, `h3`, `baseline`, `oom-cap`, `proxy-ipv6-probe`, `proxy-udp-ipv6` and `proxy-dualstack`, `off` is a stored value and does not clear the override. See each key's description. |
 | `history [limit]` | Show the provider's command audit trail from its 1000-entry circular ring. Defaults to the last 50, maximum 100. |
@@ -563,7 +563,38 @@ urnet-tools set proxy-url-refresh off
 **When the provider is stopped**, the change is written to
 `~/.urnetwork/pending_overrides.json` instead (flock-guarded, so the CLI and the
 installer's shell helpers cannot lose each other's writes) and merged atomically
-on the next start.
+on the next start. The provider applies each queued batch exactly once. It
+renames the file to `pending_overrides.claimed.<seq>.<id>`, applies the batch,
+saves the values with a receipt in `provider_state.json` and deletes the claimed
+file, so a restart, a hot swap or a kill at any point neither repeats nor loses
+a batch. The claim takes a sequence one past the highest of the receipts, the
+claimed names on disk and the superseded-key records, so an older record cannot
+drop a newer queued value. This holds across a process crash and does not hold
+for a power loss. After a power loss that undoes the removal of a claimed file,
+the file can come back without its receipt. The provider replays nothing from it
+and stops applying queued changes at that file, and the log names it. Remove
+that file to continue. The queue and the live socket are ordered by that same lock: a
+socket `set`, `clear` or `proxy audit on|off` first applies the older queued
+changes, then the one you just sent, so the newer value is the one the next start
+keeps. An older queued value for the same key is applied first and then replaced
+by your value. Only a same-key value the drain could not commit is dropped when
+the socket command lands. A queued value is checked by the same rules and the same 4 KiB limit as a
+socket `set`, and a refused op is archived in `pending_overrides.rejected.json`
+with its reason (the newest 50 are kept, and if the archive cannot be written
+the claimed file stays until it can). The provider never stops for the queue. The queue refuses
+a change for its own reasons only when it cannot lock the queue, cannot rewrite a
+queue file it could not apply, or cannot list the claimed override files.
+Validation and a failed save refuse a change as before. The error
+names the queue file and the state directory, and the change is not applied.
+Check that the provider user can read and write the state directory, and that
+the process has a free file descriptor. A queued change the drain cannot commit
+stays on disk and is retried on the next start (or the next command), and a
+queued value for a key a newer socket command wrote is superseded rather than
+replayed. If the provider is killed while a socket command is being saved, after
+the queued value for its key was dropped and before the new value was saved, both
+values are lost and the command is not acknowledged. Queue the value again. A claimed file that cannot be read as a list of changes is left in
+place for inspection and reported once per start. `get`, `status` and the other
+read commands always answer.
 
 **Confirming the change registered.** The CLI's exit code only tells you the
 request was accepted. The provider logs the change itself, which is the
@@ -572,7 +603,7 @@ authoritative confirmation:
 ```text
 ⚙️ [control] set proxy-url-refresh=5m (was unset)
 ⚙️ [control] cleared proxy-url-refresh (was 5m)
-⚙️ [control] applied 2 queued override(s) from pending_overrides.json: profile=v8, cleared gogc
+⚙️ [control] applied 2 queued override(s) from pending_overrides.claimed.00000000000000000001.4f1c0a9e7d2b4c6f8a0e2d4b6c8a0e2d: profile=v8, cleared gogc
 ```
 
 Rejected changes log too, so a setting that did not take explains itself:

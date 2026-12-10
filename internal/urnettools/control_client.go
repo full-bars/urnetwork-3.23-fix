@@ -704,6 +704,19 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		}
 	}
 
+	// Then the provider's own persisted record. A value set live is written to
+	// provider_state.json BEFORE the socket replies, so it is what the next
+	// start will use even while no provider runs to answer for it. Read only,
+	// and no lock: the provider is the file's only writer and replaces it with
+	// a rename, so a reader sees the old or the new file, never a torn one.
+	v, ok, stateErr := readStoredControlValue(p, canonicalKey)
+	if stateErr != nil {
+		return "", "", false, stateErr
+	}
+	if ok {
+		return v, "stored", true, nil
+	}
+
 	// Check legacy files
 	legacyFiles := map[string]string{
 		"node_name":                   "node_name",
