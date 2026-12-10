@@ -199,7 +199,7 @@ Queued changes log at the next start:
 | `applied <n> queued override(s) in memory but failed to persist, rolled the values back and left the claimed queue file <file> in place to retry next start: <error>` | The state file could not be written. The values and the receipt were reverted together, so nothing is half applied, and the next drain applies the claimed file. |
 | `rejected queued override (key=<k> op=<set\|clear>)` | The provider refused that entry. The queue applies the same key, value and 4 KiB rules as a socket `set`, so a value the socket refuses does not land through the queue. The line prints before the archive write. The provider then appends the value, the reason (cut at 200 bytes on a character boundary) and the time to `pending_overrides.rejected.json`, which keeps the newest 50 entries, and `urnet-tools status` shows a warning row while the archive holds entries. If the write fails, the claimed file stays for a later retry and `status` cannot report that refusal. |
 | `failed to acquire pending_overrides.json lock, skipping merge` | The provider could not take the client's lock, normally a permission problem on the state dir. The queue is left for the next start. |
-| `control socket listening <duration> after the queue merge` | The whole startup span, not just the gap after the merge: the clock starts just before the startup merge and stops once the socket is bound and the second queue read and its live effects have run, so the number includes the startup merge and the second read. An op written to the queue before that second read is applied there only when the provider takes the queue lock and accepts the command: a live key (the tuning knobs, `/metrics`, the extender carriers and the rest of the live set) takes effect then, and a restart-only key is stored for the next start. If the provider cannot take the lock it logs `failed to acquire pending_overrides.json lock, skipping merge` and leaves the queue for the next start. A command it refuses logs `rejected queued override (key=<k> op=<set\|clear>)` and is then archived in `pending_overrides.rejected.json` (see that line above for a failed archive write). The listening line still prints in both cases, so its duration does not mean the queue was read. The tool only queues while discovery sees no running provider, and a change sent while discovery sees the provider running but before its socket answers is refused with an error, not queued. When discovery reports the provider stopped and the socket dial fails, the tool queues the change, and the second read applies it only if that write lands before the read. The tool can pause before it takes the queue lock, so the provider can finish the second read first; the change then stays queued until a later start, and the tool does not try the socket again after it queues. |
+| `control socket listening <duration> after the queue merge` | The whole startup span, not just the gap after the merge: the clock starts just before the startup merge and stops once the socket is bound and the second queue read and its live effects have run, so the number includes the startup merge and the second read. The provider must take the queue lock and accept the command. The provider applies an accepted live setting as soon as it reads it from the startup queue. It stores an accepted restart-only setting for the next start. If the provider cannot take the lock it logs `failed to acquire pending_overrides.json lock, skipping merge` and leaves the queue for the next start. A command it refuses logs `rejected queued override (key=<k> op=<set\|clear>)` and is then archived in `pending_overrides.rejected.json` (see that line above for a failed archive write). The listening line still prints in both cases, so its duration does not mean the queue was read. The tool only queues while discovery sees no running provider, and a change sent while discovery sees the provider running but before its socket answers is refused with an error, not queued. When discovery reports the provider stopped and the socket dial fails, the tool queues the change, and the second read applies it only if that write lands before the read. The tool can pause before it takes the queue lock, so the provider can finish the second read first; the change then stays queued until a later start, and the tool does not try the socket again after it queues. |
 | `queued <set\|clear> <key>: live apply failed, takes effect on restart` | The re-read at listen time stored the setting, but the running process could not adopt its live part. The value is persisted, so the next restart applies it. |
 | `carrier live apply failed` | The extender role could not be replaced after the setting changed. The stored value still applies on the next start. |
 | `not appending to pending_overrides.rejected.json: it is not readable as a list of rejected overrides` | That file was left untouched for inspection. The batch still applies, and the claimed file stays until the refusals can be archived. |
@@ -2087,14 +2087,16 @@ Binding:     in effect now, epoch 12 to 20. 5 epochs left before renewal.
 Next:        Nothing to do. Re-sign before epoch 20.
 ```
 
-Without `--manifest` the command prints `Head tier:   no. This node has no fleet manifest.` and exits 0. The `Next:` line is the one action to take.
+Without `--manifest` the command prints `Head tier:   no. This node has no fleet manifest.` and exits 0. The `Next:` line gives the next action. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again.
 
 | `Next:` line | Action |
 |---|---|
 | `This node is not a member of the fleet manifest.` | None for this node. |
 | `The fleet seat is not registered.` | Run `provider fleet register`. |
+| `The chain holds a binding for a newer manifest generation than this manifest file.` | Get the current manifest file and run the command again. |
 | `The commitment on chain is not this manifest generation.` | Run `provider fleet publish`. |
 | `The binding was signed for an earlier manifest generation.` / `Not bound yet.` | Run `provider fleet bind`. |
+| `The binding names another fleet seat than the registered one.` | Publish a higher manifest generation with `provider fleet publish`, then run `provider fleet bind`. |
 | `Nothing to do until epoch N.` | Wait. The binding starts at epoch N. |
 | `The binding has ended.` | Run `provider fleet bind` to rejoin. |
 | `Re-sign soon.` | Run `provider fleet bind` with a later `--valid_to_epoch`. It shows when 2 epochs or fewer are left. |
@@ -2102,8 +2104,11 @@ Without `--manifest` the command prints `Head tier:   no. This node has no fleet
 | Error | Action |
 |---|---|
 | `head-status: the manifest could not be read: <error>` | Check the `--manifest` path. |
-| `head-status: <reason>. Run `provider auth` first, or pass --client_id=<hex>.` | Sign in, or pass the client id. |
+| `head-status: <reason>. Run `provider auth` first, or pass --client_id=<hex>.` | Sign in or pass the client ID. |
+| `head-status: <VAR> holds no usable endpoint.` | Set the variable to a comma-separated endpoint list or unset it to use the public list. |
 | `head-status could not read the chain: <error>` | Check the endpoints and the runtime authority flags, then run it again. |
+
+`provider head-status` reports `<VAR> holds no usable endpoint` when an endpoint variable contains only spaces. The public list applies when the variable is unset or empty.
 
 ### `provider claim` before the epoch is final
 
@@ -2116,7 +2121,7 @@ claim: the platform refused: <message>
 
 Wait until the date and run `provider claim` again. The block number is exact and the date is an estimate at 12 seconds a block. The date line is left out when the current block cannot be read. When no epoch has finished, the command prints `No epoch has finished yet, so there is nothing to claim.`
 
-`sn-status` prints `Claimable From:  about <date> UTC` under `Subnet Epoch` when it can read the current block.
+`sn-status` prints `Claimable From:  about <date> UTC` under `Subnet Epoch` when it can read the current block and the estimated date is still ahead. `provider sn-status` keeps the coldkey from the last claim when the wallet consent window does not cover the epoch.
 
 ---
 

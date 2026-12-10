@@ -95,6 +95,10 @@ provider bind-head --manifest=<file> --hotkey_seed_file=<file> --valid_from_epoc
 provider unbind-head --manifest=<file> --effective_epoch=<n> [--client_id=<hex16>] [--client_seed_file=<file>] [--rpc=<rpc_url>]... [--key_file=<key_file>] [--dry-run]
 ```
 
+## Check head-tier status
+
+Run `provider head-status --manifest=<file>` to check a fleet member. See the [fleet command guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet#head-status) for flags and endpoint order. `provider head-status` reports `<VAR> holds no usable endpoint` when an endpoint variable contains only spaces. The public list applies when the variable is unset or empty. A binding for an earlier or newer manifest generation or for a seat other than the registered one shows `Head tier:   no.` even if its first epoch is still ahead. If the chain holds a newer binding for this member of a registered fleet, `Next:` names the newer manifest generation and tells you to get the current manifest file and run the command again.
+
 ## The status dashboard (`sn-status`)
 
 Optional. It is a read-only summary:
@@ -117,7 +121,7 @@ Look for the `Wallet consent` line. A green line with your address and "in effec
 When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. The line is also left out when the block read fails or the estimated date has already passed, and nothing else changes. The JSON document has the same value as `claimable_from`.
 
 > [!NOTE]
-> The "Global Rank" and tier lines on this screen are the URnetwork **bandwidth leaderboard**. They are **not** head-tier eligibility and have nothing to do with the Top 200 seats. Ignore them for Bittensor purposes. The `Coldkey source` line says where the coldkey came from. A wallet consent in effect replaces a coldkey from an earlier claim. A login-proof wallet appears only when nothing else names a coldkey, and it is not paid.
+> The "Global Rank" and tier lines on this screen are the URnetwork **bandwidth leaderboard**. They are **not** head-tier eligibility and have nothing to do with the Top 200 seats. Ignore them for Bittensor purposes. The `Coldkey source` line says where the coldkey came from. A wallet consent in effect takes priority over the last claim. `provider sn-status` keeps the coldkey from the last claim when the wallet consent window does not cover the epoch. The Go `urnet-tools sn-status` command still gives consent priority even outside its window. In both commands, a login-proof wallet fills in only when another source has supplied no coldkey.
 
 ## FAQ
 
