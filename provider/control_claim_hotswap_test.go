@@ -75,8 +75,17 @@ func TestHotSwapReloadKeepsClaimReceipts(t *testing.T) {
 		t.Fatalf("receipts after a persist = %+v, want the claim receipt", reloaded.appliedClaims)
 	}
 
+	// A value written after the batch landed. A replay of the claimed file
+	// would put its 7 back.
+	if err := reloaded.setWithValue("proxy_url_max", "8", SourcePending); err != nil {
+		t.Fatalf("set the newer value: %v", err)
+	}
+	if err := reloaded.persist(); err != nil {
+		t.Fatalf("persist the newer value: %v", err)
+	}
+
 	// A socket mutation now drains the receipted file itself: it is removed
-	// without its ops being applied again, and the committed value stays.
+	// without its ops being applied again, and the newer value stays.
 	if resp := handleControlRequest(reloaded, controlRequest{Cmd: "set", Key: "node_name", Value: "nyc-1"}); !resp.OK {
 		t.Fatalf("set after the reload was refused: %+v", resp)
 	}
@@ -84,13 +93,12 @@ func TestHotSwapReloadKeepsClaimReceipts(t *testing.T) {
 		t.Fatalf("the socket mutation left the receipted claimed file on disk: %v", err)
 	}
 
-	// The next merge has nothing to replay, and the values are the ones the
-	// batches committed.
+	// The next merge has nothing to replay, and the newer values stay.
 	if applied := mergePendingOverrides(reloaded); len(applied) != 0 {
 		t.Fatalf("the successor replayed the receipted batch: %+v", applied)
 	}
-	if v, ok := reloaded.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("value after the successor's merge = %q (%v), want 7", v, ok)
+	if v, ok := reloaded.get("proxy_url_max"); !ok || v != "8" {
+		t.Fatalf("value after the successor's merge = %q (%v), want 8", v, ok)
 	}
 	if v, ok := reloaded.get("node_name"); !ok || v != "nyc-1" {
 		t.Fatalf("node_name after the successor's merge = %q (%v), want nyc-1", v, ok)
@@ -104,8 +112,8 @@ func TestHotSwapReloadKeepsClaimReceipts(t *testing.T) {
 	if applied := mergePendingOverrides(second); len(applied) != 0 {
 		t.Fatalf("second restart replayed %+v", applied)
 	}
-	if v, ok := second.get("proxy_url_max"); !ok || v != "7" {
-		t.Fatalf("second restart proxy_url_max = %q (%v), want 7", v, ok)
+	if v, ok := second.get("proxy_url_max"); !ok || v != "8" {
+		t.Fatalf("second restart proxy_url_max = %q (%v), want 8", v, ok)
 	}
 }
 

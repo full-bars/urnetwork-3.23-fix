@@ -12,7 +12,8 @@ import (
 // a persisted envelope with one batch already receipted, two claimed files (the
 // first receipted, the second not) and a fresh queue. The effective overlay is
 // proxy_url_max=11 from the queue, node_name=nyc from the late claim, gogc
-// cleared by it, and profile kept from the envelope.
+// cleared by it, and profile kept from the envelope: only the receipted claim
+// also sets it, so a replay of that claim would show.
 func controlOverlayFixture(t *testing.T) (home, dir string) {
 	t.Helper()
 	home, dir = queueTestHome(t)
@@ -22,7 +23,7 @@ func controlOverlayFixture(t *testing.T) (home, dir string) {
 		t.Fatalf("write state: %v", err)
 	}
 	if err := os.WriteFile(controlClaimPath(dir, 1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-		[]byte(`[{"op":"set","key":"proxy_url_max","value":"9"}]`), 0o600); err != nil {
+		[]byte(`[{"op":"set","key":"proxy_url_max","value":"9"},{"op":"set","key":"profile","value":"eco"}]`), 0o600); err != nil {
 		t.Fatalf("write receipted claim: %v", err)
 	}
 	if err := os.WriteFile(controlClaimPath(dir, 2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
@@ -129,6 +130,9 @@ func TestControlOverlayPlanAgreesWithTheMerge(t *testing.T) {
 		t.Fatalf("the plan cleared gogc but the merge kept %q", v)
 	}
 	// The receipted batch contributed nothing and its file is gone.
+	if v, ok := state.get("profile"); !ok || v != "lowmem" {
+		t.Fatalf("profile = %q (%v), want the persisted lowmem, not the receipted eco", v, ok)
+	}
 	if v, ok := state.get("proxy_url_max"); !ok || v != "11" {
 		t.Fatalf("proxy_url_max = %q (%v), want the queue's 11, not the receipted 9", v, ok)
 	}
