@@ -114,7 +114,7 @@ Look for the `Wallet consent` line. A green line with your address and "in effec
   Contract:         0x... (Chain ID: 964)
 ```
 
-When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. If that read fails, the line is left out and nothing else changes. The JSON document has the same value as `claimable_from`.
+When the epoch route publishes a settlement rpc url, `sn-status` also dates the current epoch's payout: under `Subnet Epoch` it prints `Claimable From: about <date>`. The block numbers are exact and the date is an estimate at 12 seconds a block. The line is also left out when the block read fails or the estimated date has already passed, and nothing else changes. The JSON document has the same value as `claimable_from`.
 
 > [!NOTE]
 > The "Global Rank" and tier lines on this screen are the URnetwork **bandwidth leaderboard**. They are **not** head-tier eligibility and have nothing to do with the Top 200 seats. Ignore them for Bittensor purposes. The `Coldkey source` line says where the coldkey came from. A wallet consent in effect replaces a coldkey from an earlier claim. A login-proof wallet appears only when nothing else names a coldkey, and it is not paid.
