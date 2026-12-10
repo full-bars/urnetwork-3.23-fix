@@ -11,6 +11,10 @@ import (
 // cmdUsageGraph renders a time-series bar chart from usage history for the
 // targeted provider. view ∈ {day, hour, month, ""} — "" defaults to all three.
 func cmdUsageGraph(targetArgs []string, view string) error {
+	return cmdUsageGraphMode(targetArgs, view, false)
+}
+
+func cmdUsageGraphMode(targetArgs []string, view string, direct bool) error {
 	p, _, err := resolveTargetUsage(targetArgs)
 	if err != nil {
 		return err
@@ -20,8 +24,21 @@ func cmdUsageGraph(targetArgs []string, view string) error {
 		fmt.Fprintf(os.Stderr, "warning: %v\n", histErr)
 	}
 	if len(snaps) == 0 {
+		if direct {
+			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			return nil
+		}
 		fmt.Printf("No usage history yet for %s.\n", providerLabel(p))
 		return nil
+	}
+
+	if direct {
+		snaps = directSnapshots(snaps)
+		if len(snaps) == 0 {
+			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			return nil
+		}
+		fmt.Printf("Direct usage tracked since %s\n", snaps[0].TS.UTC().Format(time.RFC3339))
 	}
 
 	switch view {

@@ -17,11 +17,34 @@ import (
 // instead of starting over, so a drop in a row means a proxy left the pool, not
 // a restart. billable_rx/tx are the cumulative billable share.
 type usageSnapshot struct {
-	TS         time.Time `json:"ts"`
-	RX         uint64    `json:"rx"`
-	TX         uint64    `json:"tx"`
-	BillableRX uint64    `json:"billable_rx"`
-	BillableTX uint64    `json:"billable_tx"`
+	TS               time.Time `json:"ts"`
+	RX               uint64    `json:"rx"`
+	TX               uint64    `json:"tx"`
+	BillableRX       uint64    `json:"billable_rx"`
+	BillableTX       uint64    `json:"billable_tx"`
+	DirectRX         *uint64   `json:"direct_rx"`
+	DirectTX         *uint64   `json:"direct_tx"`
+	DirectBillableRX *uint64   `json:"direct_billable_rx"`
+	DirectBillableTX *uint64   `json:"direct_billable_tx"`
+}
+
+// directSnapshots projects tracked rows into the existing reset-aware calculations.
+// The first tracked row is a baseline because its earlier traffic is unknown.
+func directSnapshots(snaps []usageSnapshot) []usageSnapshot {
+	var out []usageSnapshot
+	var base, prev usageSnapshot
+	for _, s := range orderChronological(snaps) {
+		if s.DirectRX == nil || s.DirectTX == nil || s.DirectBillableRX == nil || s.DirectBillableTX == nil {
+			continue
+		}
+		cur := usageSnapshot{TS: s.TS, RX: *s.DirectRX, TX: *s.DirectTX, BillableRX: *s.DirectBillableRX, BillableTX: *s.DirectBillableTX}
+		if len(out) == 0 || cur.RX < prev.RX || cur.TX < prev.TX || cur.BillableRX < prev.BillableRX || cur.BillableTX < prev.BillableTX {
+			base = cur
+		}
+		out = append(out, usageSnapshot{TS: cur.TS, RX: satSub(cur.RX, base.RX), TX: satSub(cur.TX, base.TX), BillableRX: satSub(cur.BillableRX, base.BillableRX), BillableTX: satSub(cur.BillableTX, base.BillableTX)})
+		prev = cur
+	}
+	return out
 }
 
 // usageAggregates sums snapshots over a window.

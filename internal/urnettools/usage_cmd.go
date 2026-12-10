@@ -22,7 +22,8 @@ func newUsageCmd() *cobra.Command {
 			"usage_history.jsonl so lifetime totals survive restarts and updates.\n\n" +
 			"  urnet-tools usage            # summary cards (default)\n" +
 			"  urnet-tools usage graphs     # all three time-series\n" +
-			"  urnet-tools usage graph day  # single view: day | hour | month",
+			"  urnet-tools usage graph day  # single view: day | hour | month\n" +
+			"  urnet-tools usage direct [graphs|graph day|hour|month]  # direct traffic",
 		Example:            "  urnet-tools usage\n  urnet-tools usage graphs --unit mynetwork-provider\n  urnet-tools usage graph month --network mynetwork",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,9 +52,17 @@ func resolveTargetUsage(args []string) (Provider, []string, error) {
 
 // cmdUsage dispatches `usage` / `usage graph[s] <view>`.
 func cmdUsage(args []string) error {
+	direct := false
+	for i, a := range args {
+		if a == "direct" {
+			direct = true
+			args = append(append([]string{}, args[:i]...), args[i+1:]...)
+			break
+		}
+	}
 	if len(args) == 0 {
 		// Bare `usage` — cards.
-		return cmdUsageCards(nil)
+		return cmdUsageCardsMode(nil, direct)
 	}
 
 	// Scan for the subcommand (graph/graphs) regardless of flag position.
@@ -65,19 +74,19 @@ func cmdUsage(args []string) error {
 			// token (e.g. --unit) as a view. Drop only the subcommand
 			// token itself -- flags before AND after it (e.g.
 			// `usage graphs --unit X`) must still reach target parsing.
-			return cmdUsageGraph(usageGraphsArgs(args, i), "")
+			return cmdUsageGraphMode(usageGraphsArgs(args, i), "", direct)
 		case "graph":
 			// `usage graph <view>`: consume exactly one non-flag token as
 			// the view; flags before/after still route to target parsing.
 			targetArgs, view := usageGraphArgs(args, i)
-			return cmdUsageGraph(targetArgs, view)
+			return cmdUsageGraphMode(targetArgs, view, direct)
 		case "-h", "--help":
 			return fmt.Errorf("usage: show aggregate usage (billable vs control)\n\n  urnet-tools usage\n  urnet-tools usage graphs\n  urnet-tools usage graph day|hour|month")
 		}
 	}
 
 	// No subcommand found — treat all args as target flags and show cards.
-	return cmdUsageCards(args)
+	return cmdUsageCardsMode(args, direct)
 }
 
 // usageGraphsArgs computes the target-flag args for `usage graphs`: args
@@ -102,7 +111,9 @@ func usageGraphArgs(args []string, i int) (targetArgs []string, view string) {
 }
 
 // cmdUsageCards renders the summary cards for a targeted provider.
-func cmdUsageCards(targetArgs []string) error {
+func cmdUsageCards(targetArgs []string) error { return cmdUsageCardsMode(targetArgs, false) }
+
+func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	p, _, err := resolveTargetUsage(targetArgs)
 	if err != nil {
 		return err
@@ -113,9 +124,23 @@ func cmdUsageCards(targetArgs []string) error {
 		fmt.Fprintf(os.Stderr, "warning: %v\n", histErr)
 	}
 	if len(snaps) == 0 {
+		if direct {
+			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			return nil
+		}
 		fmt.Printf("No usage history yet for %s (state dir %s).\n", providerLabel(p), stateDir)
 		fmt.Println("The provider writes an aggregate snapshot each hour; check back after it has run.")
 		return nil
+	}
+
+	directSnaps := directSnapshots(snaps)
+	if direct {
+		if len(directSnaps) == 0 {
+			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			return nil
+		}
+		snaps = directSnaps
+		fmt.Printf("Direct usage tracked since %s\n", snaps[0].TS.UTC().Format(time.RFC3339))
 	}
 
 	// The reference (latest) snapshot gives "since start" (cumulative-per-process,
@@ -132,10 +157,19 @@ func cmdUsageCards(targetArgs []string) error {
 
 	fmt.Printf("URN usage — %s (%s)\n", providerLabel(p), p.netLabel())
 	fmt.Println()
+	if direct {
+		fmt.Println("Figures cover tracked history only.")
+	}
 	renderUsageCard("LIFETIME", lifetime)
-	renderUsageCard("LAST 30D", month)
-	renderUsageCard("LAST 7D", week)
-	renderUsageCard("LAST 24H", day)
+	title := func(label string, span time.Duration) string {
+		if direct && snaps[0].TS.After(now.Add(-span)) {
+			return "SINCE " + snaps[0].TS.UTC().Format(time.RFC3339)
+		}
+		return label
+	}
+	renderUsageCard(title("LAST 30D", 30*24*time.Hour), month)
+	renderUsageCard(title("LAST 7D", 7*24*time.Hour), week)
+	renderUsageCard(title("LAST 24H", 24*time.Hour), day)
 	renderUsageCard("SINCE START", sinceStart)
 	fmt.Println()
 	fmt.Printf("  Lifetime billable share: %.1f%% of %s total\n",
@@ -147,6 +181,13 @@ func cmdUsageCards(targetArgs []string) error {
 			fmt.Fprintf(os.Stderr, "warning: %s: billable (%s) > total (%s) — independent counters (ip.go vs net.go) disagree; control traffic floored to 0\n",
 				title, fmtBytes(agg.Billable()), fmtBytes(agg.Total()))
 		}
+	}
+	if !direct && len(directSnaps) == 0 {
+		fmt.Println("  Of which direct: unavailable. Direct tracking starts with this provider version.")
+	}
+	if !direct && len(directSnaps) > 0 {
+		d := usageLifetime(directSnaps)
+		fmt.Printf("  Of which direct since %s: billable %s, total %s\n", directSnaps[0].TS.UTC().Format(time.RFC3339), fmtBytes(d.Billable()), fmtBytes(d.Total()))
 	}
 	fmt.Printf("  Updated with latest hourly snapshot %s\n", ref.TS.UTC().Format(time.RFC3339))
 	return nil
