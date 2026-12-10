@@ -7983,7 +7983,12 @@ func proxyRemoveDead(opts docopt.Opts) {
 		shmLogFatal(62, "%v", err)
 	}
 
-	fmt.Printf("Removed %d proxies. Reload triggered.\n", len(toRemove))
+	removed := countProxyRemovalCandidates(addrsBySource)
+	if removed == 0 {
+		fmt.Println("Nothing to remove after checking platform holds.")
+		return
+	}
+	fmt.Printf("Removed %d proxies. Reload triggered.\n", removed)
 }
 
 // removeKeysFromFile deletes the lines of a --proxy_file source whose proxy

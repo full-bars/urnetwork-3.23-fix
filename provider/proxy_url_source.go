@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -422,12 +423,44 @@ func notifyProxyReload() error {
 	return doWriteReloadTrigger(reloadPath)
 }
 
+func countProxyRemovalCandidates(bySource map[string][]string) int {
+	count := 0
+	for _, keys := range bySource {
+		count += len(keys)
+	}
+	return count
+}
+
+// removeProxiesAndReload filters protected identities out of addrsBySource
+// before changing their sources.
 func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string, forget bool) error {
 	release, err := acquireProxyLockWithRetry()
 	if err != nil {
 		return fmt.Errorf("could not acquire proxy lock: %w", err)
 	}
 	defer release()
+
+	held, releaseHolds, err := lockProxyPlatformHolds()
+	if err != nil {
+		return fmt.Errorf("could not check platform holds: %w", err)
+	}
+	// The hold lock must be released before reload or recovery takes other locks.
+	defer func() {
+		if releaseHolds != nil {
+			releaseHolds()
+		}
+	}()
+
+	// Candidates may have been chosen before a hold was published. Filter
+	// under the same lock the publisher uses, and keep it through removal.
+	for source, keys := range addrsBySource {
+		addrsBySource[source] = slices.DeleteFunc(keys, func(key string) bool {
+			return held[key]
+		})
+	}
+	if countProxyRemovalCandidates(addrsBySource) == 0 {
+		return nil
+	}
 
 	if err := removeProxiesLocked(state, addrsBySource); err != nil {
 		return err
@@ -438,6 +471,9 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 			return fmt.Errorf("could not update proxy.state: %w", err)
 		}
 	}
+
+	releaseHolds()
+	releaseHolds = nil
 
 	// Release the lock before writing the reload trigger so the running
 	// provider's reload() can acquire it. The deferred release is a no-op
@@ -1873,7 +1909,11 @@ func runProxyURLCleanupOnce(scope string) (removed int) {
 	uptime := time.Since(state.StartedAt)
 
 	addrsBySource := map[string][]string{}
+	liveHealth := liveProxyHealthByKey()
 	for addr, e := range state.Proxies {
+		if liveHealth[addr].Health == "held" {
+			continue
+		}
 		// Skip untagged entries (pre-source-tagging)
 		if e.Source == "" {
 			continue
@@ -1923,6 +1963,10 @@ func runProxyURLCleanupOnce(scope string) (removed int) {
 
 	if err := removeDeadProxies(state, addrsBySource); err != nil {
 		tlog("[proxy][cleanup] warning: %v\n", err)
+		return 0
+	}
+	removed = countProxyRemovalCandidates(addrsBySource)
+	if removed == 0 {
 		return 0
 	}
 	tlog("[proxy][cleanup] automatically removed %d dead/inactive/degraded proxies (scope=%s, degraded_threshold=%s)\n", removed, scope, degradedThreshold)

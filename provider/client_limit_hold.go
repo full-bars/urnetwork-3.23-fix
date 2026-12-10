@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -226,6 +228,77 @@ func persistClientLimitHold(clientId string, st connect.ClientLimitStatus, now t
 	}
 
 	return oomWriteJSONLocked(path, file)
+}
+
+// lockProxyPlatformHolds keeps hold publication and destructive source
+// changes in the same cross-process transaction. Callers release it only
+// after the source mutation and before signalling reload.
+func lockProxyPlatformHolds() (map[string]bool, func(), error) {
+	path, err := clientLimitHoldPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, nil, err
+	}
+	release, err := acquireJWTStoreLockTimeout(path, 2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	held, err := readProxyPlatformHolds(path, time.Now())
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return held, release, nil
+}
+
+func readProxyPlatformHolds(path string, now time.Time) (map[string]bool, error) {
+	held := make(map[string]bool)
+	var file clientLimitHoldFile
+	if err := readOptionalHoldJSON(path, &file); err != nil {
+		return nil, err
+	}
+
+	legacy := make(map[string]bool)
+	for key, expiry := range file {
+		if expiry <= now.Unix() {
+			continue
+		}
+		if identity, ok := strings.CutPrefix(key, clientLimitProxyKeyPrefix); ok {
+			held[identity] = true
+		} else {
+			legacy[key] = true
+		}
+	}
+	if len(legacy) > 0 {
+		// Old hold files saved only client IDs. The JWT store maps them to
+		// their source keys. New holds also record the key with the hold.
+		var clients map[string]clientJWTEntry
+		if err := readOptionalHoldJSON(filepath.Join(filepath.Dir(path), ".client_jwts.json"), &clients); err != nil {
+			return nil, err
+		}
+		for key, client := range clients {
+			if legacy[client.ClientID] {
+				held[key] = true
+			}
+		}
+	}
+	return held, nil
+}
+
+func readOptionalHoldJSON(path string, value any) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err == nil {
+		err = json.Unmarshal(data, value)
+	}
+	if err != nil {
+		return fmt.Errorf("could not read %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 // readClientLimitHoldFileForUpdate reads the hold file for a read-modify-write.
