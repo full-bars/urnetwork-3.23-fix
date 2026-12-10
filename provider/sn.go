@@ -881,7 +881,9 @@ func snStatusCmd(opts docopt.Opts) {
 		// numbers above are still exact.
 		if 0 < out.FinalizeBlock && epochRes.RpcUrl != "" {
 			now := time.Now()
-			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			// the date is optional, so a slow settlement endpoint must not
+			// hold up the claim and wallet reads that follow
+			readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			currentBlock := claimBlockNumber(readCtx, nil, epochRes.RpcUrl, out.ChainID)
 			cancel()
 			if open, ok := claimOpenTime(out.FinalizeBlock, currentBlock, now); ok && open.After(now) {

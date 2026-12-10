@@ -454,7 +454,7 @@ func cliParseErrorFor(all []string) string {
 	// A command typed on its own whose usage line names required flags is a
 	// missing-flag error, so name the flags instead of printing the shape.
 	if len(forms) == 1 && onlyOptionArgs(args[len(words):]) {
-		if missing := missingRequiredWords(forms[0], args); 0 < len(missing) {
+		if missing := missingRequiredWords(forms[0], all); 0 < len(missing) {
 			var b strings.Builder
 			fmt.Fprintf(&b, "%q needs %s.\n", command, joinWords(missing))
 			fmt.Fprintf(&b, "  Usage:\n")

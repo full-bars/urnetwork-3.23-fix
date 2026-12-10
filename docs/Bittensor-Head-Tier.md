@@ -109,9 +109,9 @@ All commands below are in this build's `provider` program. Run them on your own 
    ```
    For a plain answer instead of chain fields, run the same check in words:
    ```bash
-   provider head-status --manifest=<path>
+   provider head-status --manifest=<path> --client_id=<hex> [mainnet flags]
    ```
-   Unlike `fleet status`, it needs no endpoint flags: without them it reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints. It says whether this node is in the head tier now, whether the seat is registered and with which UID, whether the commitment is this manifest generation, and how many epochs the binding has left. It ends with the one next step.
+   Pass the node's own `--client_id`, so the command checks the binding of that node. Without it the command uses the identity in the state directory of the machine you run it on. On mainnet it also needs the reviewed runtime authority document and its hash (`--mainnet-runtime-authority=<absolute path> --mainnet-runtime-authority-sha256=<hex>`), like `fleet status`. Unlike `fleet status`, it needs no endpoint flags: without them it reads `URNETWORK_SUBSTRATE` and `URNETWORK_RPC` (comma separated), and otherwise the public mainnet endpoints. It says whether this node is in the head tier now, whether the seat is registered and with which UID, whether the commitment is this manifest generation, and how many epochs the binding has left. It ends with the one next step.
 
 6. **Rebind before the recorded `valid_to_epoch`,** with a few days of margin. `provider head-status` prints the epochs left before renewal, so run it now and then. Put the date in your calendar when you bind. After a binding expires, the node can return to the pool when it is eligible.
 

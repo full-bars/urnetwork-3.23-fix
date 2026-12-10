@@ -218,6 +218,11 @@ func TestCliParseErrorNamesMissingFlags(t *testing.T) {
 	if !strings.Contains(message, `"provider fleet status" needs --client_id, --substrate and --rpc.`) {
 		t.Fatalf("given flag named again:\n%s", message)
 	}
+	// a flag typed before the command word counts as given
+	message = cliParseError([]string{"--manifest=m.json", "fleet", "status"}, []string{"--manifest=m.json", "fleet", "status"})
+	if strings.Contains(message, "needs --manifest") {
+		t.Fatalf("a flag typed before the command was named as missing:\n%s", message)
+	}
 	// the flags are named for a subcommand too
 	message = cliParseError([]string{"fleet", "bind"}, []string{"fleet", "bind"})
 	if !strings.Contains(message, `"provider fleet bind" needs --manifest, --client_id, --client_seed_file, --hotkey_seed_file`) {

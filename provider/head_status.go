@@ -105,7 +105,7 @@ func newHeadStatusReport(clientID string, state headStatusRead) headStatusReport
 	if stateName == headBindingNow {
 		report.EpochsRemaining = &remaining
 	}
-	report.HeadTier = stateName == headBindingNow
+	report.HeadTier = stateName == headBindingNow && state.ManifestMember && state.SeatRegistered && state.CommitmentCurrent
 	report.CurrentEpoch = state.CurrentEpoch
 	report.Next = headStatusNext(report)
 	return report
