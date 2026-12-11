@@ -18,12 +18,13 @@ import (
 // handler reads. The connect package increments them from hot paths; the
 // provider package can also push via the exported functions.
 type prometheusCounters struct {
-	errorsTotal  map[ErrorCategory]*atomic.Int64
-	contractsIn  atomic.Int64 // contracts acquired
-	contractsOut atomic.Int64 // contracts denied
-	bytesIn      atomic.Int64
-	bytesOut     atomic.Int64
-	startTime    time.Time
+	errorsTotal       map[ErrorCategory]*atomic.Int64
+	contractsIn       atomic.Int64 // contracts acquired
+	contractsOut      atomic.Int64 // contracts denied
+	clientLimitCloses atomic.Int64
+	bytesIn           atomic.Int64
+	bytesOut          atomic.Int64
+	startTime         time.Time
 
 	mu        sync.Mutex
 	once      sync.Once
@@ -129,6 +130,9 @@ func IncrContractDenied() { globalProm.contractsOut.Add(1) }
 // ContractsAcquiredTotal returns the number of contracts acquired so far, the
 // value exported as urnet_contracts_total{result="acquired"}.
 func ContractsAcquiredTotal() int64 { return globalProm.contractsIn.Load() }
+
+// IncrClientLimitClose records a platform close caused by the client limit.
+func IncrClientLimitClose() { globalProm.clientLimitCloses.Add(1) }
 
 // ExtraMetricsProvider is set by the provider package to inject metrics
 // that only the provider has access to (PQE counts, grades, churn, etc.).
@@ -303,6 +307,8 @@ func PrometheusHandler() http.Handler {
 		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"malformed\"} %d\n", dg.RxMalformed)
 		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"duplicate\"} %d\n", dg.RxDuplicate)
 		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"checksum\"} %d\n", dg.RxChecksum)
+
+		fmt.Fprintf(&b, "# HELP urnet_client_limit_closes_total Platform closes due to the client limit.\n# TYPE urnet_client_limit_closes_total counter\nurnet_client_limit_closes_total %d\n", globalProm.clientLimitCloses.Load())
 
 		// --- Proxy pool (from ProxyHealthSnapshot) ---
 		globalProm.trafficMu.Lock()

@@ -292,6 +292,7 @@ func (self *PlatformTransport) noteClientLimitClose(
 	provideIntent bool,
 	resetGeneration uint64,
 ) {
+	IncrClientLimitClose()
 	if self.clientLimitBackoff == nil {
 		return
 	}

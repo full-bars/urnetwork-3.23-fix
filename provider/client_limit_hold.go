@@ -422,3 +422,22 @@ func newProviderClientAuth(byClientJwt string, instanceId connect.Id) *connect.C
 		ProvideIntent: provideIntentEnabled(),
 	}
 }
+
+// clientLimitHoldMetrics counts live, unexpired holds once per client.
+func clientLimitHoldMetrics(now time.Time) (int, float64) {
+	clientLimitHolds.Lock()
+	defer clientLimitHolds.Unlock()
+	count := 0
+	longest := 0.0
+	for _, entry := range clientLimitHolds.m {
+		st := entry.b.Status()
+		remaining := st.RetryTime.Sub(now).Seconds()
+		if st.Exceeded && remaining > 0 {
+			count++
+			if remaining > longest {
+				longest = remaining
+			}
+		}
+	}
+	return count, longest
+}

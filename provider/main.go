@@ -3596,6 +3596,7 @@ func provide(opts docopt.Opts) {
 				reportProxySlotUdp(proxySettings, mode, cause, retry)
 			})
 			defer slotUdp.close()
+			defer trackProxyUDPSlot(slotUdp)()
 		}
 		clientSettings := connect.DefaultClientSettings()
 		applyIdentityPeerSettings(clientSettings, proxySettings)

@@ -448,3 +448,9 @@ When extender discovery runs the gossip mesh, dial metrics report outgoing peeri
 |---|---|---|---|
 | `urnet_gossip_dial_attempts_total` | counter | | Outgoing gossip peering calls since the role started |
 | `urnet_gossip_dial_failures_total` | counter | `class` | Failed outgoing gossip peering calls by error class (`timeout`, `refused`, `canceled`, `backoff`, `no_addrs`, `gated`, `other`) |
+
+`urnet_client_limit_closes_total` counts platform connection closes caused by the client limit, including closes for superseded declarations.
+
+`urnet_client_limit_held_clients` counts live clients with an active hold. `urnet_client_limit_hold_remaining_seconds` is the longest remaining live hold, or zero when none are active. Persisted holds for clients that are not currently registered are excluded.
+
+`urnet_proxy_udp_circuit{state}` counts live proxy slots whose UDP circuit is `ok`, `failed`, or `unchecked`. It does not include the direct slot.
