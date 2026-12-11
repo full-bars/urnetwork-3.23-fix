@@ -149,14 +149,17 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 	}
 	state.set("h3", "all")
 	s = platformTransportSettingsFor(proxied, false, nil)
-	if s.H3PacketConnFactory == nil {
-		t.Fatal("all: a proxy's QUIC must go through its relay, which needs the factory")
+	if s.H3PacketConnFactory != nil {
+		t.Fatal("all: a proxy without a slot manager must not get a packet factory")
 	}
 	if s.EnableH3 {
 		t.Fatal("a proxy is never the beside-H1 auxiliary")
 	}
 	if len(s.ModePreferences) != len(connect.DefaultTransportModePreferences()) {
 		t.Fatalf("all: a proxy gets the fallbacks, got %v", s.ModePreferences)
+	}
+	if s = platformTransportSettingsFor(proxied, false, &proxySlotUdp{}); s.H3PacketConnFactory == nil {
+		t.Fatal("all: a proxy with a slot manager needs its packet factory")
 	}
 	state.set("h3", "off")
 	if s = platformTransportSettingsFor(proxied, false, nil); s.H3PacketConnFactory != nil || len(s.ModePreferences) != 1 {

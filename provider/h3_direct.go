@@ -72,10 +72,6 @@ func platformTransportSettingsFor(proxySettings *connect.ProxySettings, isNative
 				// the slot's own udp manager: the same verdict, and the same
 				// background check, that its exit's udp uses (proxy_slot_udp.go)
 				settings.H3PacketConnFactory = slotUdp.packetConnFactory()
-			} else {
-				// no slot manager (a caller with no slot lifetime): the
-				// factory checks the proxy at dial time instead
-				settings.H3PacketConnFactory = newH3PacketConnFactory(proxySettings)
 			}
 		}
 	}
