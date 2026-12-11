@@ -1123,12 +1123,11 @@ func (r *ProxyReloader) reload() {
 	// desired" under the new identity-keyed desiredSet and gets silently
 	// deleted instead of adopted. Idempotent: safe every cycle.
 	desiredValues := resolved.values()
-	// a count setting ranks over the proxies this provider runs; when the ranked
+	// the H3 capacity ranks over the proxies this provider runs; when the ranked
 	// set moved, relaunch the proxies that joined or left it
 	// (the candidates are noted under every setting, so a later switch to a count
 	// ranks over the real set at once)
-	setting := resolveH3Mode(globalControlState, currentProxyResolution())
-	if noteH3Candidates(desiredValues, setting) {
+	if setting, changed := noteH3Candidates(desiredValues); changed {
 		go connect.HandleError(func() { r.relaunchH3Proxies(r.parentCtx, setting) })
 	}
 	adoptLegacyProxyState(r.state, desiredValues)

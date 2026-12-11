@@ -13,7 +13,7 @@ import (
 func testH3Proxies(n int) []*connect.ProxySettings {
 	out := make([]*connect.ProxySettings, n)
 	for i := range out {
-		out[i] = &connect.ProxySettings{Network: "tcp", Address: fmt.Sprintf("192.0.2.%d:1080", i+1), Auth: &proxy.Auth{User: "u", Password: "p"}}
+		out[i] = &connect.ProxySettings{Network: "tcp", Address: fmt.Sprintf("192.0.2.1:%d", 1080+i), Auth: &proxy.Auth{User: "u", Password: "p"}}
 	}
 	return out
 }
@@ -74,8 +74,13 @@ func TestH3ProxyEligibleByMode(t *testing.T) {
 			t.Fatalf("%v must never admit a proxy", setting)
 		}
 	}
-	if !h3ProxyEligible(h3Setting{Mode: h3ModeAll}, key) {
-		t.Fatal("all admits every proxy")
+	all := h3Setting{Mode: h3ModeAll}
+	if h3ProxyEligible(all, key) {
+		t.Fatal("all admits nothing before ranking")
+	}
+	h3RankingValue.Store(&h3Ranking{all: true, keys: map[string]bool{key: true}})
+	if !h3ProxyEligible(all, key) || h3ProxyEligible(all, candidates[1].Key()) {
+		t.Fatal("all admits only its ranked set")
 	}
 	top := h3Setting{Mode: h3ModeTop, Cap: 1}
 	if h3ProxyEligible(top, key) {
@@ -112,11 +117,12 @@ func TestRelaunchListFollowsEligibility(t *testing.T) {
 	h3LaunchMutex.Unlock()
 	candidates := testH3Proxies(3)
 	for _, c := range candidates {
-		recordH3Launch(c.Key(), false)
+		configureH3Slot(h3Setting{Mode: h3ModeDirect}, c.Key(), nil)
 	}
 	if got := h3ProxiesToRelaunch(h3Setting{Mode: h3ModeDirect}); len(got) != 0 {
 		t.Fatalf("nothing changes under direct, got %v", got)
 	}
+	h3RankingValue.Store(&h3Ranking{all: true, keys: rankH3Proxies(3, nil, candidates, nil)})
 	if got := h3ProxiesToRelaunch(h3Setting{Mode: h3ModeAll}); len(got) != 3 {
 		t.Fatalf("all must relaunch the three H1-only proxies, got %v", got)
 	}
@@ -125,7 +131,7 @@ func TestRelaunchListFollowsEligibility(t *testing.T) {
 	if len(got) != 1 || got[0] != candidates[1].Key() {
 		t.Fatalf("a count of one must relaunch only its member, got %v", got)
 	}
-	recordH3Launch(candidates[1].Key(), true)
+	configureH3Slot(h3Setting{Mode: h3ModeTop, Cap: 1}, candidates[1].Key(), nil)
 	if got := h3ProxiesToRelaunch(h3Setting{Mode: h3ModeTop, Cap: 1}); len(got) != 0 {
 		t.Fatalf("already launched as eligible, got %v", got)
 	}
@@ -148,6 +154,7 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 		t.Fatalf("direct: a proxy stays on H1 with no factory, got %v", s.ModePreferences)
 	}
 	state.set("h3", "all")
+	h3RankingValue.Store(&h3Ranking{all: true, keys: map[string]bool{proxied.Key(): true}})
 	s = platformTransportSettingsFor(proxied, false, nil)
 	if s.H3PacketConnFactory != nil {
 		t.Fatal("all: a proxy without a slot manager must not get a packet factory")
@@ -158,7 +165,9 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 	if len(s.ModePreferences) != len(connect.DefaultTransportModePreferences()) {
 		t.Fatalf("all: a proxy gets the fallbacks, got %v", s.ModePreferences)
 	}
-	if s = platformTransportSettingsFor(proxied, false, &proxySlotUdp{}); s.H3PacketConnFactory == nil {
+	slot := &proxySlotUdp{}
+	t.Cleanup(func() { forgetH3Slot(slot) })
+	if s = platformTransportSettingsFor(proxied, false, slot); s.H3PacketConnFactory == nil {
 		t.Fatal("all: a proxy with a slot manager needs its packet factory")
 	}
 	state.set("h3", "off")
@@ -170,13 +179,16 @@ func TestPlatformSettingsForAProxyFollowTheSetting(t *testing.T) {
 // Candidates are noted under every setting, so switching to a count later ranks
 // over the real set instead of an empty one.
 func TestCandidatesNotedBeforeACountSetting(t *testing.T) {
+	withTempHome(t)
+	resetH3AutoForTest(t)
+	h3AutoMemoryLimit = func() int64 { return 4 << 30 }
 	h3RankingValue.Store(nil)
 	t.Cleanup(func() {
 		h3RankingValue.Store(nil)
-		noteH3Candidates(nil, h3Setting{Mode: h3ModeDirect})
+		noteTestH3Candidates(nil, h3Setting{Mode: h3ModeDirect})
 	})
 	candidates := testH3Proxies(5)
-	if noteH3Candidates(candidates, h3Setting{Mode: h3ModeDirect}) {
+	if noteTestH3Candidates(candidates, h3Setting{Mode: h3ModeDirect}) {
 		t.Fatal("no ranking exists under direct, so nothing changed")
 	}
 	if !rerankH3(h3Setting{Mode: h3ModeTop, Cap: 2}) {
@@ -215,5 +227,51 @@ func TestDetachProxyForRelaunchRemovesTheRunningEntry(t *testing.T) {
 	}
 	if r.detachProxyForRelaunch("p") {
 		t.Fatal("a proxy that is not running must report false")
+	}
+}
+
+func noteTestH3Candidates(candidates []*connect.ProxySettings, setting h3Setting) bool {
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
+	h3Candidates = candidates
+	return rerankH3Locked(setting)
+}
+
+func rerankH3(setting h3Setting) bool {
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
+	return rerankH3Locked(setting)
+}
+
+func TestH3FixedSelectionUsesMemoryCeiling(t *testing.T) {
+	withTempHome(t)
+	resetH3AutoForTest(t)
+
+	const gib = int64(1) << 30
+	memoryLimit := 31 * gib / 10
+	h3AutoMemoryLimit = func() int64 { return memoryLimit }
+	candidates := testH3Proxies(800)
+	all := h3Setting{Mode: h3ModeAll}
+	noteTestH3Candidates(candidates, all)
+	if got := len(h3RankingValue.Load().keys); got != 49 {
+		t.Fatalf("all on 3.1 GiB picked %d slots out of 800, want 49", got)
+	}
+	rerankH3(h3Setting{Mode: h3ModeTop, Cap: 800})
+	if got := len(h3RankingValue.Load().keys); got != 49 {
+		t.Fatalf("an explicit count bypassed the ceiling: %d", got)
+	}
+	rerankH3(h3Setting{Mode: h3ModeTop, Cap: 10})
+	if got := len(h3RankingValue.Load().keys); got != 10 {
+		t.Fatalf("h3 10 picked %d slots, want 10", got)
+	}
+	memoryLimit = 16 * gib
+	rerankH3(all)
+	if got := len(h3RankingValue.Load().keys); got != 64 {
+		t.Fatalf("large host bypassed the ceiling: %d", got)
+	}
+	memoryLimit = gib
+	rerankH3(all)
+	if got := len(h3RankingValue.Load().keys); got != 0 {
+		t.Fatalf("host below the floor picked %d slots", got)
 	}
 }

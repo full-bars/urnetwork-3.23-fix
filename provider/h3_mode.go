@@ -19,11 +19,10 @@ import (
 //	on      direct, plus the opt-in auxiliary: H3 runs beside H1 on the direct
 //	        identity instead of waiting behind it. This is what `h3 on` has always
 //	        meant, so persisted values keep their behavior.
-//	<N>     direct, plus the same automatic fallbacks for the N best proxies
+//	<N>     direct, plus automatic fallbacks for up to the N best proxies
 //	        (see h3_proxy_set.go). Their QUIC leaves through the proxy's SOCKS5 UDP
-//	        relay and never from the host; a proxy that cannot relay UDP stays on
-//	        H1 (see proxy_udp_check.go).
-//	all     direct, plus the automatic fallbacks for every proxy.
+//	        relay after the check returns ok (see proxy_udp_check.go).
+//	all     direct, plus as many ranked proxies as the memory ceiling allows.
 //	auto    direct, plus the automatic fallbacks for a number of proxies chosen
 //	        from memory pressure, from none up to about 64 (see h3_auto.go).
 //	        The set widens a few proxies at a time while the box is calm and

@@ -65,14 +65,15 @@ func platformTransportSettingsFor(proxySettings *connect.ProxySettings, isNative
 	direct := h3Eligible(proxySettings, isNative)
 	proxyEligible := false
 	if proxySettings != nil {
-		proxyEligible = h3ProxyEligible(setting, proxySettings.Key())
-		recordH3Launch(proxySettings.Key(), proxyEligible)
+		proxyEligible = configureH3Slot(setting, proxySettings.Key(), slotUdp)
 		if proxyEligible {
 			if slotUdp != nil {
 				// the slot's own udp manager: the same verdict, and the same
 				// background check, that its exit's udp uses (proxy_slot_udp.go)
 				settings.H3PacketConnFactory = slotUdp.packetConnFactory()
 				settings.H3ProxyUDPAllowed = slotUdp.h3Allowed
+				settings.H3ProxyUDPChanged = slotUdp.h3ChangeChannel
+				settings.H3ProxyRefused = slotUdp.logH3Refusal
 			}
 		}
 	}

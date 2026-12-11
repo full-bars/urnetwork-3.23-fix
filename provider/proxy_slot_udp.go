@@ -268,7 +268,10 @@ type proxySlotUdp struct {
 	// the endpoints the slot handed out and that are not closed yet
 	endpoints map[*slotUdpEndpoint]bool
 	// H3 endpoints require a proven verdict even when ordinary UDP is allowed.
-	h3Endpoints map[*slotUdpEndpoint]bool
+	h3Endpoints   map[*slotUdpEndpoint]bool
+	h3Selected    bool
+	h3Changed     chan struct{}
+	h3LastRefusal time.Time
 	// the endpoints handed out while the check was unknown, which the cap counts
 	unproven map[*slotUdpEndpoint]bool
 }
@@ -330,7 +333,69 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 func (self *proxySlotUdp) h3Allowed() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return !self.closed && self.ctx.Err() == nil && self.mode == proxySlotUdpEnabled && self.verdict == proxyUDPOK
+	return self.h3AllowedLocked()
+}
+
+func (self *proxySlotUdp) h3AllowedLocked() bool {
+	return self.h3Selected && !self.closed && self.ctx != nil && self.ctx.Err() == nil &&
+		self.mode == proxySlotUdpEnabled && self.verdict == proxyUDPOK
+}
+
+func (self *proxySlotUdp) h3ChangeChannel() <-chan struct{} {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.h3Changed == nil {
+		self.h3Changed = make(chan struct{})
+	}
+	return self.h3Changed
+}
+
+func (self *proxySlotUdp) notifyH3ChangeLocked() {
+	if self.h3Changed != nil {
+		close(self.h3Changed)
+		self.h3Changed = nil
+	}
+}
+
+func (self *proxySlotUdp) revokeH3Locked() []*slotUdpEndpoint {
+	revoked := make([]*slotUdpEndpoint, 0, len(self.h3Endpoints))
+	for endpoint := range self.h3Endpoints {
+		revoked = append(revoked, endpoint)
+		delete(self.endpoints, endpoint)
+	}
+	clear(self.h3Endpoints)
+	return revoked
+}
+
+func (self *proxySlotUdp) setH3Selected(selected bool) {
+	self.stateLock.Lock()
+	if selected == self.h3Selected {
+		self.stateLock.Unlock()
+		return
+	}
+	self.h3Selected = selected
+	self.notifyH3ChangeLocked()
+	var revoked []*slotUdpEndpoint
+	if !selected {
+		revoked = self.revokeH3Locked()
+	}
+	self.stateLock.Unlock()
+	for _, endpoint := range revoked {
+		endpoint.Close()
+	}
+}
+
+func (self *proxySlotUdp) logH3Refusal(reason string) {
+	self.stateLock.Lock()
+	now := time.Now()
+	log := now.Sub(self.h3LastRefusal) >= time.Minute
+	if log {
+		self.h3LastRefusal = now
+	}
+	self.stateLock.Unlock()
+	if log {
+		tlog("[h3] proxy[%d] refused: %s\n", self.proxySettings.Index, reason)
+	}
 }
 
 // openPacketConn is the slot's packet endpoint: an unconnected udp endpoint
@@ -356,7 +421,7 @@ func (self *proxySlotUdp) admitEndpoint(ctx context.Context, h3 bool) (net.Packe
 		self.stateLock.Unlock()
 		return nil, verdict, errProxySlotUdpTcpOnly
 	}
-	if h3 && verdict != proxyUDPOK {
+	if h3 && !self.h3AllowedLocked() {
 		self.stateLock.Unlock()
 		return nil, verdict, errProxySlotUdpTcpOnly
 	}
@@ -518,6 +583,7 @@ func (self *proxySlotUdp) openCircuitLocked(failed *slotUdpEndpoint, cause error
 		return nil
 	}
 	self.mode = proxySlotUdpTcpOnly
+	self.notifyH3ChangeLocked()
 	endpoints := make([]*slotUdpEndpoint, 0, len(self.endpoints))
 	for endpoint := range self.endpoints {
 		endpoints = append(endpoints, endpoint)
@@ -536,6 +602,7 @@ func (self *proxySlotUdp) openCircuitLocked(failed *slotUdpEndpoint, cause error
 // pass is still delivered.
 func (self *proxySlotUdp) setEnabled(verdict proxyUDPStatus) bool {
 	self.stateLock.Lock()
+	wasH3Allowed := self.h3AllowedLocked()
 	for {
 		select {
 		case <-self.failures:
@@ -545,42 +612,22 @@ func (self *proxySlotUdp) setEnabled(verdict proxyUDPStatus) bool {
 		break
 	}
 	self.verdict = verdict
-	var revoked []*slotUdpEndpoint
-	if verdict != proxyUDPOK {
-		for endpoint := range self.h3Endpoints {
-			revoked = append(revoked, endpoint)
-			delete(self.endpoints, endpoint)
-			delete(self.h3Endpoints, endpoint)
-		}
-	}
 	// every flow carried so far is proven by the check
 	clear(self.unproven)
 	changed := self.mode != proxySlotUdpEnabled
 	self.mode = proxySlotUdpEnabled
+	var revoked []*slotUdpEndpoint
+	if allowed := self.h3AllowedLocked(); allowed != wasH3Allowed {
+		self.notifyH3ChangeLocked()
+		if !allowed {
+			revoked = self.revokeH3Locked()
+		}
+	}
 	self.stateLock.Unlock()
 	for _, endpoint := range revoked {
 		endpoint.Close()
 	}
 	return changed
-}
-
-// setMode sets the mode a check came to, reporting whether it changed.
-func (self *proxySlotUdp) setMode(mode proxySlotUdpMode, verdict proxyUDPStatus, cause error) bool {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if cause != nil {
-		self.lastCause = cause
-	}
-	self.verdict = verdict
-	if mode == proxySlotUdpEnabled {
-		// every flow carried so far is proven by the check
-		clear(self.unproven)
-	}
-	if self.mode == mode {
-		return false
-	}
-	self.mode = mode
-	return true
 }
 
 // run checks the proxy from slot start, carries udp while a check passes, and
@@ -714,12 +761,14 @@ func (self *proxySlotUdp) notify(mode proxySlotUdpMode, cause error, retry time.
 // close ends the check and every association of the slot, and refuses the
 // endpoint from now on.
 func (self *proxySlotUdp) close() {
+	forgetH3Slot(self)
 	self.cancel()
 	<-self.done
 	endpoints := func() []*slotUdpEndpoint {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.closed = true
+		self.notifyH3ChangeLocked()
 		endpoints := make([]*slotUdpEndpoint, 0, len(self.endpoints))
 		for endpoint := range self.endpoints {
 			endpoints = append(endpoints, endpoint)

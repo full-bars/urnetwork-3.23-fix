@@ -29,6 +29,11 @@ type fakeSocks5 struct {
 	// tcpExitBody, when set, is what a CONNECT-then-GET through this proxy
 	// answers (a stand-in for an "what is my address" service)
 	tcpExitBody string
+	// Optional virtual destinations for the carrier integration tests.
+	connectTo        func(net.IP, uint16) (net.Conn, error)
+	udpAlias         net.IP
+	connects         atomic.Int64
+	relayedDatagrams atomic.Int64
 
 	// accepts counts control connections; associations counts the UDP
 	// associations that are open right now
@@ -50,6 +55,11 @@ type fakeSocks5 struct {
 
 func startFakeSocks5(t *testing.T, user, password string, refuseUDP bool) *fakeSocks5 {
 	t.Helper()
+	return startFakeSocks5With(t, user, password, refuseUDP, nil)
+}
+
+func startFakeSocks5With(t *testing.T, user, password string, refuseUDP bool, configure func(*fakeSocks5)) *fakeSocks5 {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +73,9 @@ func startFakeSocks5(t *testing.T, user, password string, refuseUDP bool) *fakeS
 		associationEnded: make(chan struct{}, 8),
 		relayOnce:        make(chan struct{}),
 		dropAssoc:        make(chan struct{}),
+	}
+	if configure != nil {
+		configure(server)
 	}
 	t.Cleanup(func() { listener.Close() })
 	go func() {
@@ -126,15 +139,34 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 	if _, err := io.ReadFull(conn, request); err != nil {
 		return
 	}
+	var ipv4Target [6]byte
 	switch request[3] {
 	case 1:
-		io.ReadFull(conn, make([]byte, 4+2))
+		if _, err := io.ReadFull(conn, ipv4Target[:]); err != nil {
+			return
+		}
 	case 3:
 		length := make([]byte, 1)
 		io.ReadFull(conn, length)
 		io.ReadFull(conn, make([]byte, int(length[0])+2))
 	case 4:
 		io.ReadFull(conn, make([]byte, 16+2))
+	}
+	if request[1] == 1 && request[3] == 1 && self.connectTo != nil {
+		upstream, err := self.connectTo(net.IP(ipv4Target[:4]), binary.BigEndian.Uint16(ipv4Target[4:]))
+		if err != nil {
+			conn.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+			return
+		}
+		defer upstream.Close()
+		self.connects.Add(1)
+		conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+		go func() {
+			io.Copy(upstream, conn)
+			upstream.Close()
+		}()
+		io.Copy(conn, upstream)
+		return
 	}
 	if request[1] == 1 && self.tcpExitBody != "" {
 		conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -184,11 +216,13 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 		<-self.stallAssociate
 	}
 	conn.Write(reply)
+	self.mu.Lock()
 	select {
 	case <-self.relayOnce:
 	default:
 		close(self.relayOnce)
 	}
+	self.mu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
@@ -252,11 +286,21 @@ func (self *fakeSocks5) serve(conn net.Conn) {
 				continue
 			}
 			destination := &net.UDPAddr{IP: net.IP(append([]byte(nil), buf[4:8]...)), Port: int(binary.BigEndian.Uint16(buf[8:10]))}
+			if self.udpAlias != nil {
+				if !destination.IP.Equal(self.udpAlias) {
+					continue
+				}
+				destination.IP = net.IPv4(127, 0, 0, 1)
+				self.relayedDatagrams.Add(1)
+			}
 			relay.WriteToUDP(buf[10:n], destination)
 			continue
 		}
 		// a datagram from a destination: wrap it and hand it to the client
 		ip4 := from.IP.To4()
+		if self.udpAlias != nil {
+			ip4 = self.udpAlias.To4()
+		}
 		wrapped := append([]byte{0, 0, 0, 1}, ip4...)
 		wrapped = binary.BigEndian.AppendUint16(wrapped, uint16(from.Port))
 		wrapped = append(wrapped, buf[:n]...)
@@ -463,24 +507,26 @@ func TestSocks5UdpHeaderRoundTripsIpv4AndIpv6(t *testing.T) {
 // back to a mode that goes through the proxy, and a socket on the host is
 // never opened.
 func TestH3FactoryForAProxiedIdentityNeverUsesTheHostSocket(t *testing.T) {
-	stubUdpCheck(t, proxyUDPOK)
 	server := startFakeSocks5(t, "", "", true)
-	settings := &connect.ProxySettings{Network: "tcp", Address: server.address()}
-	factory := newH3PacketConnFactory(settings)
-	if factory == nil {
-		t.Fatalf("a proxied identity got no factory, so H3 would use the host socket")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	slot := verifiedH3TestSlot(t, proxySettingsFor(server))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if pc, err := factory(ctx); err == nil {
-		pc.Close()
-		t.Fatalf("the factory returned a packet conn although the proxy refused UDP")
+	pc, err := slot.packetConnFactory()(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	if _, err := pc.WriteTo([]byte("QUIC"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}); err == nil {
+		t.Fatal("a refused relay sent packets")
+	}
+	if got := server.accepts.Load(); got != 1 {
+		t.Fatalf("relay received %d SOCKS connections, want 1", got)
 	}
 }
 
 func TestH3FactoryForADirectIdentityKeepsTheEngineDefault(t *testing.T) {
-	if factory := newH3PacketConnFactory(nil); factory != nil {
-		t.Fatalf("a direct identity got a factory; the engine default socket should be kept")
+	if settings := platformTransportSettingsFor(nil, true, nil); settings.H3PacketConnFactory != nil {
+		t.Fatal("a direct identity got a proxy packet factory")
 	}
 }
 
@@ -505,15 +551,4 @@ func TestSocks5UdpUsesTheProxyAddressNotTheOneItReports(t *testing.T) {
 	if string(buf[:n]) != "still relayed" {
 		t.Fatalf("payload = %q", buf[:n])
 	}
-}
-
-// stubUdpCheck makes the H3 factory's UDP check answer with a fixed status, so
-// tests that are about something else do not reach for the public internet.
-func stubUdpCheck(t *testing.T, status proxyUDPStatus) {
-	t.Helper()
-	previous := globalProxyUDPCheck
-	globalProxyUDPCheck = newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
-		return proxyUDPResult{Status: status}
-	})
-	t.Cleanup(func() { globalProxyUDPCheck = previous })
 }

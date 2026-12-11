@@ -31,6 +31,8 @@ func h3DefaultModeName() string {
 // proxies whose eligibility changed (relaunchH3ProxiesNow), to pick up the new
 // policy.
 func applyH3Mode(setting h3Setting) (previous h3Setting, relaunch bool) {
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
 	connect.SetH3Enabled(setting.Mode == h3ModeOn)
 	if setting.Mode != h3ModeAuto {
 		// Leaving auto forgets the episode, so a later re-entry starts at
@@ -39,7 +41,9 @@ func applyH3Mode(setting h3Setting) (previous h3Setting, relaunch bool) {
 		h3AutoTarget.Store(0)
 	}
 	prev := h3AppliedSetting.Swap(&setting)
-	rerankH3(setting)
+	rerankH3Locked(setting)
+	selected, ready := h3ProxyModeCounts()
+	tlog("[h3] %s: %d proxy slots selected, %d ready for H3 with a verified UDP relay\n", setting, selected, ready)
 	if prev == nil {
 		return setting, false
 	}

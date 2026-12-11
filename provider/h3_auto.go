@@ -136,6 +136,11 @@ func (s *h3AutoState) reset() {
 // first: when the key is anything but auto this returns without reading a
 // sensor, touching the controller, or logging.
 func noteH3AutoPressure(comps map[string]float64) {
+	if resolveH3Mode(globalControlState, currentProxyResolution()).Mode != h3ModeAuto {
+		return
+	}
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
 	setting := resolveH3Mode(globalControlState, currentProxyResolution())
 	if setting.Mode != h3ModeAuto {
 		return
@@ -145,18 +150,11 @@ func noteH3AutoPressure(comps map[string]float64) {
 	if !changed {
 		return
 	}
-	// The control socket may have left auto while this sample was in flight.
-	// The key always wins: forget the episode and store nothing.
-	if resolveH3Mode(globalControlState, currentProxyResolution()).Mode != h3ModeAuto {
-		h3AutoController.reset()
-		h3AutoTarget.Store(0)
-		return
-	}
 	h3AutoTarget.Store(int64(target))
 	// Re-rank at once so eligibility, the relaunch list and any identity that
 	// starts in this window all see the new count. The relaunch pass is rate
 	// limited and never cuts a proxy that has clients (relaunchH3Proxies).
-	if rerankH3(setting) {
+	if rerankH3Locked(setting) {
 		tlog("[h3] auto: %d -> %d proxies get the fallback transports (memory pressure %.2f, capacity %d)\n",
 			previous, target, h3AutoController.smoothedValue(), h3AutoCapacity(limit))
 		go connect.HandleError(func() { relaunchH3ProxiesNow(setting) })

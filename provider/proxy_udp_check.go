@@ -26,20 +26,16 @@ import (
 // back to TCP). The last one puts the identity at an address the grade never
 // looked at, so H3 is not used for it.
 //
-// The check runs for an online identity that reaches an H3 attempt, and for a
-// bounded batch of the online identities the sweep finds due on each reaper
-// tick. The batch is paced by the tick interval against the recheck window, so a
-// tick covers only its share of the pool. A result is remembered for a while,
-// and the sweep asks for it again after about half of its TTL:
+// The slot checks its proxy at startup and rechecks it over the slot's
+// lifetime. The background sweep also checks a bounded share of the pool.
 //
 //	ok        the relay works and its exit address equals the TCP exit address
 //	no-relay  the proxy refuses UDP ASSOCIATE, or the relay never answers
 //	mismatch  the relay works but exits from another address than TCP does
 //	unknown   the relay works but the TCP exit could not be learned to compare
 //
-// H3 and the identity's client udp (proxy_udp_egress.go) are allowed for ok
-// and unknown (the relay is the proxy either way) and refused for no-relay and
-// mismatch. Unknown is re-checked sooner.
+// H3 requires ok. Client UDP can also use unknown while the check retries.
+// Both refuse no-relay and mismatch.
 
 type proxyUDPStatus int
 
@@ -1125,7 +1121,7 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPNoRelay:
 		tlog("[proxy][udp] %s no udp relay (%s); h3 and client udp not used for this proxy, tcp only\n", identity, proxyUDPFailureClass(result.Err))
 	default:
-		tlog("[proxy][udp] %s udp relay works (exit %s) but the tcp exit could not be learned (%s); h3 and client udp allowed, checking again soon\n", identity, result.UDPExit, proxyUDPFailureClass(result.Err))
+		tlog("[proxy][udp] %s udp relay works (exit %s) but the tcp exit could not be learned (%s); client udp allowed, H3 waits for ok\n", identity, result.UDPExit, proxyUDPFailureClass(result.Err))
 	}
 }
 

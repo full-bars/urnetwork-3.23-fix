@@ -74,7 +74,7 @@ func TestProxySlotUdpIgnoresAStaleEndpointFailure(t *testing.T) {
 	if endpoints := slotUdp.setTcpOnly(nil, errors.New("check failed")); len(endpoints) != 1 {
 		t.Fatalf("opening closed %d endpoints, want 1", len(endpoints))
 	}
-	slotUdp.setMode(proxySlotUdpEnabled, proxyUDPOK, nil)
+	slotUdp.setEnabled(proxyUDPOK)
 	slotUdp.endpointFailed(stale, errors.New("late drop"))
 	if mode, _ := slotUdp.currentMode(); mode != proxySlotUdpEnabled {
 		t.Fatalf("a stale endpoint failure opened the circuit: mode = %v", mode)

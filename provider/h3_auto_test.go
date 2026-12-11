@@ -15,19 +15,19 @@ func resetH3AutoForTest(t *testing.T) {
 	prevApplied := h3AppliedSetting.Load()
 	h3AutoController.reset()
 	h3AutoTarget.Store(0)
-	h3CandidatesMutex.Lock()
+	h3RerankMutex.Lock()
 	prevCandidates := h3Candidates
 	h3Candidates = nil
-	h3CandidatesMutex.Unlock()
+	h3RerankMutex.Unlock()
 	h3RankingValue.Store(nil)
 	t.Cleanup(func() {
 		h3AutoMemoryLimit = prevLimit
 		h3AppliedSetting.Store(prevApplied)
 		h3AutoController.reset()
 		h3AutoTarget.Store(0)
-		h3CandidatesMutex.Lock()
+		h3RerankMutex.Lock()
 		h3Candidates = prevCandidates
-		h3CandidatesMutex.Unlock()
+		h3RerankMutex.Unlock()
 		h3RankingValue.Store(nil)
 	})
 }
@@ -154,10 +154,11 @@ func TestH3AutoStateSkipsBeforeCapacity(t *testing.T) {
 func TestH3AutoRankingAndEligibility(t *testing.T) {
 	withTempHome(t)
 	resetH3AutoForTest(t)
+	h3AutoMemoryLimit = func() int64 { return 4 << 30 }
 	candidates := testH3Proxies(6)
 	auto := h3Setting{Mode: h3ModeAuto}
 
-	if !noteH3Candidates(candidates, auto) {
+	if !noteTestH3Candidates(candidates, auto) {
 		t.Fatal("the first auto ranking must report a change")
 	}
 	ranking := h3RankingValue.Load()
@@ -173,7 +174,7 @@ func TestH3AutoRankingAndEligibility(t *testing.T) {
 		t.Fatal("raising the target to 2 must change the ranking")
 	}
 	ranking = h3RankingValue.Load()
-	if ranking == nil || !ranking.auto || ranking.cap != 2 || len(ranking.keys) != 2 {
+	if ranking == nil || !ranking.auto || len(ranking.keys) != 2 {
 		t.Fatalf("auto at target 2 = %+v, want two ranked proxies", ranking)
 	}
 	kept := map[string]bool{}
@@ -228,7 +229,7 @@ func TestH3AutoControllerThroughPressureSweep(t *testing.T) {
 	globalControlState = state
 	h3AutoMemoryLimit = func() int64 { return int64(4) << 30 } // capacity 64
 	candidates := testH3Proxies(6)
-	noteH3Candidates(candidates, h3Setting{Mode: h3ModeDirect})
+	noteTestH3Candidates(candidates, h3Setting{Mode: h3ModeDirect})
 	calm := map[string]float64{"psi_mem": 0.0, "mem": 0.0, "heap": 0.05}
 
 	// Default off: no h3 key, so the sweep must not touch the controller.

@@ -1,20 +1,63 @@
 package main
 
 import (
-	"context"
+	"errors"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
 
-func TestProxyH3SlotVerdictAdmissionAndRevocation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+func verifiedH3TestSlot(t *testing.T, settings *connect.ProxySettings) *proxySlotUdp {
+	t.Helper()
 	slot := &proxySlotUdp{
-		ctx: ctx, proxySettings: &connect.ProxySettings{}, settings: testProxySlotUdpSettings(),
+		ctx: t.Context(), proxySettings: settings, settings: testProxySlotUdpSettings(),
 		mode: proxySlotUdpEnabled, verdict: proxyUDPOK, failures: make(chan error, 1),
 		endpoints: map[*slotUdpEndpoint]bool{}, h3Endpoints: map[*slotUdpEndpoint]bool{}, unproven: map[*slotUdpEndpoint]bool{},
 	}
+	slot.setH3Selected(true)
+	t.Cleanup(func() { slot.setH3Selected(false) })
+	return slot
+}
+
+func TestProxyH3PolicyRevokeLeavesOtherUDPAlone(t *testing.T) {
+	withTempHome(t)
+	resetH3AutoForTest(t)
+	h3AutoMemoryLimit = func() int64 { return 4 << 30 }
+	proxy := testH3Proxies(1)[0]
+	slot := verifiedH3TestSlot(t, proxy)
+	t.Cleanup(func() { forgetH3Slot(slot) })
+	noteTestH3Candidates([]*connect.ProxySettings{proxy}, h3Setting{Mode: h3ModeAll})
+	if !configureH3Slot(h3Setting{Mode: h3ModeAll}, proxy.Key(), slot) {
+		t.Fatal("all omitted its only candidate")
+	}
+	relay, err := slot.packetConnFactory()(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	clientUDP, err := slot.openPacketConn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientUDP.Close()
+
+	rerankH3(h3Setting{Mode: h3ModeDirect})
+	if slot.h3Allowed() {
+		t.Fatal("direct kept the proxy H3 admission")
+	}
+	if err := relay.SetReadDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("displaced H3 packet connection is open: %v", err)
+	}
+	if err := clientUDP.SetReadDeadline(time.Now()); err != nil {
+		t.Fatalf("client UDP was closed with H3: %v", err)
+	}
+}
+
+func TestProxyH3SlotVerdictAdmissionAndRevocation(t *testing.T) {
+	ctx := t.Context()
+	slot := verifiedH3TestSlot(t, &connect.ProxySettings{})
 	open := slot.packetConnFactory()
 	for _, verdict := range []proxyUDPStatus{proxyUDPUnknown, proxyUDPNoRelay, proxyUDPExitMismatch} {
 		slot.setEnabled(verdict)

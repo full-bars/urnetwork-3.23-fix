@@ -4716,6 +4716,7 @@ func provide(opts docopt.Opts) {
 	}
 	// Record what this start actually launched, for the next start's decision.
 	oomCapRecordStart(len(launchSettings), bootID, oomKills, time.Now())
+	noteH3Candidates(launchSettings)
 	proxySchedules, warmCount, renewableCount, coldCount := prioritizeAndScheduleProxies(launchSettings, proxySourceOf, currentNetworkId)
 	tlog("🔥 [startup] proxy prioritization: %d total (warm: %d, renewable: %d, cold: %d)\n",
 		len(launchSettings), warmCount, renewableCount, coldCount)

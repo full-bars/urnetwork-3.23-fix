@@ -1428,9 +1428,8 @@ var applyLiveSideEffect = func(key, value string) error {
 	case "metrics_listen":
 		return applyMetricsListenLive()
 	case "h3":
-		// The mode (see h3Mode) is read when an identity builds its transport. The
-		// beside-H1 gate follows it at once; a changed mode relaunches the direct
-		// identity, the only one it affects, so the new policy takes hold.
+		// Revoke displaced proxy carriers immediately. Relaunch identities
+		// that need a different set of transports.
 		setting, err := parseH3Mode(value)
 		if err != nil {
 			return err

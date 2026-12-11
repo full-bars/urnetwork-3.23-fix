@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"strings"
@@ -45,23 +44,15 @@ func TestDialFailureClassCarriesNoAddress(t *testing.T) {
 // CodeRabbit asked for: a malformed proxy address must not surface its
 // credentials in the error the factory returns.
 func TestH3PacketConnFactoryErrorCarriesNoCredentials(t *testing.T) {
-	// Force the udp check to fall through so the test actually reaches the relay
-	// dial. Its own rejection message was already redacted before this fix, so
-	// letting it answer would satisfy the assertions without exercising the
-	// branch under test.
-	stubUdpCheck(t, proxyUDPUnknown)
-	settings := &connect.ProxySettings{Network: "tcp", Address: credentialsLeakingAddress()}
-	factory := newH3PacketConnFactory(settings)
-	if factory == nil {
-		t.Fatal("a proxied identity must get a factory")
+	slot := verifiedH3TestSlot(t, &connect.ProxySettings{Network: "tcp", Address: credentialsLeakingAddress()})
+	conn, err := slot.packetConnFactory()(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	conn, err := factory(context.Background())
-	if conn != nil {
-		defer conn.Close()
-	}
+	defer conn.Close()
+	_, err = conn.WriteTo([]byte("QUIC"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1})
 	if err == nil {
-		t.Skip("the dial unexpectedly succeeded; nothing to assert about the error")
+		t.Fatal("malformed proxy address was accepted")
 	}
 	msg := err.Error()
 	if !strings.Contains(msg, "relay dial failed") {

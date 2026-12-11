@@ -16,7 +16,7 @@ import (
 //	<N>               the N best proxies: graded before ungraded, then by grade
 //	                  score, then by decayed earnings, then by key for a stable
 //	                  order. The direct identity never consumes one of the N.
-//	all               every proxy
+//	all               the ranked set up to the memory-based ceiling
 //	auto              the N the memory controller currently allows (see
 //	                  h3_auto.go): from none up to h3AutoMaxProxies
 //
@@ -34,33 +34,37 @@ const h3RelaunchInterval = 300 * time.Millisecond
 type h3Ranking struct {
 	cap  int
 	auto bool
+	all  bool
 	keys map[string]bool
 }
 
 var (
 	h3RankingValue atomic.Pointer[h3Ranking]
 
-	h3CandidatesMutex sync.Mutex
-	h3Candidates      []*connect.ProxySettings
+	h3RerankMutex sync.Mutex
+	h3Candidates  []*connect.ProxySettings
 
 	// h3LaunchEligible is, per running proxy identity, whether it was launched
 	// with the fallback transports.
-	h3LaunchMutex    sync.Mutex
-	h3LaunchEligible = map[string]bool{}
+	h3LaunchMutex     sync.Mutex
+	h3LaunchEligible  = map[string]bool{}
+	h3ConfiguredSlots = map[*proxySlotUdp]string{}
 )
 
 // h3ProxyEligible reports whether a proxied identity gets the fallback transports
 // under a setting. Candidates not yet ranked are not eligible.
 func h3ProxyEligible(setting h3Setting, key string) bool {
+	ranking := h3RankingValue.Load()
+	if ranking == nil {
+		return false
+	}
 	switch setting.Mode {
 	case h3ModeAll:
-		return true
+		return ranking.all && ranking.keys[key]
 	case h3ModeTop:
-		ranking := h3RankingValue.Load()
-		return ranking != nil && ranking.cap == setting.Cap && ranking.keys[key]
+		return !ranking.auto && !ranking.all && ranking.cap == setting.Cap && ranking.keys[key]
 	case h3ModeAuto:
-		ranking := h3RankingValue.Load()
-		return ranking != nil && ranking.auto && ranking.keys[key]
+		return ranking.auto && ranking.keys[key]
 	}
 	return false
 }
@@ -132,52 +136,109 @@ func sameKeySet(a, b map[string]bool) bool {
 	return true
 }
 
-// noteH3Candidates records the proxies the provider runs and, under a count
-// setting, re-ranks them. It reports whether the ranked set changed.
-func noteH3Candidates(candidates []*connect.ProxySettings, setting h3Setting) (changed bool) {
-	h3CandidatesMutex.Lock()
+// noteH3Candidates records and re-ranks the proxies the provider runs.
+func noteH3Candidates(candidates []*connect.ProxySettings) (h3Setting, bool) {
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
 	h3Candidates = candidates
-	h3CandidatesMutex.Unlock()
-	return rerankH3(setting)
+	setting := resolveH3Mode(globalControlState, currentProxyResolution())
+	return setting, rerankH3Locked(setting)
 }
 
-// rerankH3 recomputes the ranked set for a count or auto setting from the last
-// noted candidates.
-func rerankH3(setting h3Setting) (changed bool) {
+// rerankH3Locked recomputes the ranked set with h3RerankMutex held. Serialize
+// control changes, proxy reload and pressure sweeps so stale reads cannot
+// readmit a slot after the operator switches it off.
+func rerankH3Locked(setting h3Setting) bool {
 	auto := setting.Mode == h3ModeAuto
-	if setting.Mode != h3ModeTop && !auto {
-		// the ranking only exists under a count or auto; leaving it drops the
-		// members
-		return h3RankingValue.Swap(nil) != nil
+	all := setting.Mode == h3ModeAll
+	if !setting.proxiesMayUseTransports() {
+		return applyH3Ranking(nil)
 	}
-	n := setting.Cap
+	var n int
 	if auto {
 		n = int(h3AutoTarget.Load())
+	} else {
+		n = h3AutoCapacity(h3AutoMemoryLimit())
+		if !all {
+			n = min(n, setting.Cap)
+		}
 	}
-	h3CandidatesMutex.Lock()
-	candidates := h3Candidates
-	h3CandidatesMutex.Unlock()
-	state, _ := readProxyState()
 	previous := h3RankingValue.Load()
 	var previousKeys map[string]bool
-	if previous != nil && ((auto && previous.auto) || (!auto && previous.cap == n)) {
-		// Auto keeps its members across target steps, so a widening step only
-		// launches the new proxies; a count keeps them only while it is the
-		// same count.
+	if previous != nil {
 		previousKeys = previous.keys
 	}
-	keys := rankH3Proxies(n, previousKeys, candidates, state)
-	if previous != nil && previous.auto == auto && sameKeySet(previous.keys, keys) && (auto || previous.cap == n) {
+	var state *ProxyState
+	if n > 0 {
+		state, _ = readProxyState()
+	}
+	keys := rankH3Proxies(n, previousKeys, h3Candidates, state)
+	if previous != nil && previous.auto == auto && previous.all == all &&
+		previous.cap == setting.Cap && sameKeySet(previous.keys, keys) {
 		return false
 	}
-	h3RankingValue.Store(&h3Ranking{cap: n, auto: auto, keys: keys})
-	return true
+	return applyH3Ranking(&h3Ranking{cap: setting.Cap, auto: auto, all: all, keys: keys})
 }
 
-func recordH3Launch(key string, eligible bool) {
+func applyH3Ranking(ranking *h3Ranking) bool {
 	h3LaunchMutex.Lock()
+	defer h3LaunchMutex.Unlock()
+	previous := h3RankingValue.Swap(ranking)
+	var keys map[string]bool
+	if ranking != nil {
+		keys = ranking.keys
+	}
+	// Close displaced carriers even when their identities are too busy to
+	// restart. Revoke before widening so old relays cannot overlap the cap.
+	for slot, key := range h3ConfiguredSlots {
+		if !keys[key] {
+			slot.setH3Selected(false)
+		}
+	}
+	for slot, key := range h3ConfiguredSlots {
+		if keys[key] {
+			slot.setH3Selected(true)
+		}
+	}
+	return previous != ranking
+}
+
+func configureH3Slot(setting h3Setting, key string, slot *proxySlotUdp) bool {
+	h3LaunchMutex.Lock()
+	defer h3LaunchMutex.Unlock()
+	eligible := h3ProxyEligible(setting, key)
 	h3LaunchEligible[key] = eligible
-	h3LaunchMutex.Unlock()
+	if eligible && slot != nil {
+		for previous, previousKey := range h3ConfiguredSlots {
+			if previous != slot && previousKey == key {
+				previous.setH3Selected(false)
+				delete(h3ConfiguredSlots, previous)
+			}
+		}
+		h3ConfiguredSlots[slot] = key
+		slot.setH3Selected(true)
+	}
+	return eligible
+}
+
+func forgetH3Slot(slot *proxySlotUdp) {
+	h3LaunchMutex.Lock()
+	defer h3LaunchMutex.Unlock()
+	delete(h3ConfiguredSlots, slot)
+}
+
+func h3ProxyModeCounts() (selected, ready int) {
+	h3LaunchMutex.Lock()
+	defer h3LaunchMutex.Unlock()
+	if ranking := h3RankingValue.Load(); ranking != nil {
+		selected = len(ranking.keys)
+	}
+	for slot := range h3ConfiguredSlots {
+		if slot.h3Allowed() {
+			ready++
+		}
+	}
+	return
 }
 
 func forgetH3Launch(key string) {
@@ -189,9 +250,7 @@ func forgetH3Launch(key string) {
 // h3ProxiesToRelaunch is the running proxies whose launch eligibility differs
 // from what the setting says now, sorted for a stable order.
 func h3ProxiesToRelaunch(setting h3Setting) []string {
-	// copy the launch record and decide outside the mutex: the eligibility
-	// read takes the proxy UDP store's lock, and a verdict that excludes H3
-	// takes this mutex while it holds the store's lock
+	// Compare with the ranking in force for this setting.
 	h3LaunchMutex.Lock()
 	launchedByKey := make(map[string]bool, len(h3LaunchEligible))
 	for key, launched := range h3LaunchEligible {
