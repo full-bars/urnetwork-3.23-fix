@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -58,7 +59,13 @@ func TestProviderMetricsBillablePackets(t *testing.T) {
 	defer connect.UnregisterProxy(712345)
 	bw.BillableRxPackets.Store(31)
 	bw.BillableTxPackets.Store(47)
-	body := providerExtraMetrics()
+	// The packet totals come from the traffic tracker, which a scrape feeds, so
+	// read them through the handler the way a real scrape does.
+	connect.SetExtraMetricsProvider(providerExtraMetrics)
+	defer connect.SetExtraMetricsProvider(nil)
+	rec := httptest.NewRecorder()
+	connect.PrometheusHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	body := rec.Body.String()
 	for _, want := range []string{"# HELP urnet_billable_packets_total ", "# TYPE urnet_billable_packets_total counter", `urnet_billable_packets_total{dir="rx"} 31`, `urnet_billable_packets_total{dir="tx"} 47`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q", want)
