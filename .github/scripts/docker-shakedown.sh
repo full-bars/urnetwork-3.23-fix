@@ -91,7 +91,7 @@ wait_cid_docker() {
     echo "Container diagnostics for $c:"
     docker logs --tail 40 "$c" || true
     docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$c" || true
-  } >&2
+  } | tee -a "$REPORT" >&2 || true
   return 1
 }
 
