@@ -82,6 +82,8 @@ var globalProm = &prometheusCounters{
 	startTime: time.Now(),
 }
 
+func init() { globalProm.initErrors() }
+
 func (pc *prometheusCounters) initErrors() {
 	pc.once.Do(func() {
 		pc.mu.Lock()

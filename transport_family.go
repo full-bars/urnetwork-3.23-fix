@@ -880,6 +880,7 @@ func (self *PlatformTransport) nextDialTime(hadConnection bool) (connectTime tim
 // refused every attempt of the dial; the process-wide degraded gate is left to
 // family-agnostic transports (A5).
 func (self *PlatformTransport) noteDialFailure(err error) {
+	IncrError(ErrorTransport)
 	if self.pinned() {
 		self.pinnedBackoff.fail()
 		// a live connection of another mode is a route of the family,
