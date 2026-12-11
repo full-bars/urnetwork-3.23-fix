@@ -726,6 +726,11 @@ type PlatformTransportSettings struct {
 	// H3ProxyUDPAllowed checks the current verdict of the slot that owns the
 	// proxy packet factory. A missing check never authorizes proxied H3.
 	H3ProxyUDPAllowed func() bool
+	// H3ProxyUDPChanged is closed on an admission change. An absent notifier
+	// leaves the H3 retry schedule in charge of rechecking the verdict.
+	H3ProxyUDPChanged func() <-chan struct{}
+	// H3ProxyRefused receives only bounded refusal reasons.
+	H3ProxyRefused func(string)
 	// Enables the RFC 9221 Transfer carrier only when the server accepts the
 	// same version on the authenticated control stream. A legacy peer retains
 	// the existing reliable-stream path on this same connection.
@@ -783,6 +788,7 @@ type PlatformTransportSettings struct {
 	// Nil outside package tests. Replaces plain-H3 name resolution so the
 	// family race can be driven against chosen addresses.
 	resolveH3AddrsForTest func(ctx context.Context, address string, ipFamily int) ([]*net.UDPAddr, error)
+	listenH3UDPForTest    func(string, *net.UDPAddr) (*net.UDPConn, error)
 	// Nil outside package tests. Called each time a mode runner parks on a
 	// client limit hold, right before it waits, so a test can hold the exact
 	// point after which no dial can happen until the hold changes.
@@ -1105,8 +1111,9 @@ type PlatformTransport struct {
 	h3BudgetReservation *platformTransportBudgetReservation
 	// DNS translation and a selected outer extender draw from this bounded
 	// subdivision of h3BudgetReservation, never from unreserved process space.
-	h3NestedBudget *PlatformTransportBudget
-	h3Gate         *platformH3Gate
+	h3NestedBudget  *PlatformTransportBudget
+	h3Gate          *platformH3Gate
+	proxyH3Resolver *proxyH3Resolver
 
 	stateLock sync.Mutex
 	// notified when availableModes changes. availableModes is a map, so it
@@ -1643,10 +1650,11 @@ func NewPlatformTransportWithTargetMode(
 			transport.targetMode = targetMode
 		}
 	}
-	if clientStrategy != nil && clientStrategy.ConnectSettings().ProxySettings != nil &&
-		clientStrategy.H3ExtenderConfig() == nil {
-		// H3 resolves the platform name locally. Use H1 to keep name
-		// resolution and transport on the configured proxy path.
+	if transport.usesProxyH3() {
+		transport.configureProxyH3()
+	}
+	if transport.usesProxyH3() && transport.proxyH3Resolver == nil {
+		// Without all three proxy capabilities, retain the H1-only policy.
 		for _, h3Mode := range []TransportMode{TransportModeH3, TransportModeH3Dns, TransportModeH3DnsPump} {
 			delete(transport.modePreferences, h3Mode)
 		}
@@ -1709,6 +1717,9 @@ func NewPlatformTransportWithTargetMode(
 	go HandleError(func() {
 		defer close(transport.done)
 		defer transport.unsubNetworkChange()
+		if transport.proxyH3Resolver != nil {
+			defer transport.proxyH3Resolver.close()
+		}
 		transport.run()
 	}, cancel)
 	return transport
@@ -1917,6 +1928,10 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			if self.h3GroupGated(modes) && !self.waitH3EnabledFor(TransportModeH3) {
 				return
 			}
+			proxyChanged, ready := self.waitProxyH3UDP(self.ctx)
+			if !ready {
+				return
+			}
 			if reservation != nil && !reservation.Acquire(self.ctx) {
 				return
 			}
@@ -1966,6 +1981,7 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			}
 			preempted := false
 			heldNow := false
+			proxyRevoked := false
 			select {
 			case <-self.ctx.Done():
 			case <-groupDone:
@@ -1973,10 +1989,15 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 				preempted = true
 			case <-holdNotify:
 				heldNow = true
+			case <-proxyChanged:
+				proxyRevoked = true
 			}
 			cancelGroup()
 			waitGroup.Wait()
-			if self.ctx.Err() != nil || (!preempted && !heldNow) {
+			if proxyRevoked {
+				self.proxyH3Resolver.closeIdleConnections()
+			}
+			if self.ctx.Err() != nil || (!preempted && !heldNow && !proxyRevoked) {
 				return
 			}
 			// Routes and sockets are gone before the accounting lease is
@@ -3225,6 +3246,9 @@ func (self *PlatformTransport) runH3(
 			}
 		}()
 		if ctx.Err() != nil {
+			return
+		}
+		if _, ready := self.waitProxyH3UDP(ctx); !ready {
 			return
 		}
 		if !self.waitDialAdmission(ctx) {

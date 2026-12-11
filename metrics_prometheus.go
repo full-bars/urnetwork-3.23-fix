@@ -110,6 +110,8 @@ func PrometheusHandler() http.Handler {
 		fmt.Fprintf(&b, "# TYPE urnet_connections_active gauge\n")
 		fmt.Fprintf(&b, "urnet_connections_active %d\n", ActiveConnectionCount())
 
+		writeProxyH3Metrics(&b)
+
 		// --- Transport modes: what H1 and H3 each carried ---
 		modeStats := TransportModeStats()
 		fmt.Fprintf(&b, "# HELP urnet_transport_frames_total Payload frames carried by each platform transport mode (keepalives excluded).\n")

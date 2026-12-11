@@ -141,6 +141,8 @@ type DohSettings struct {
 	// don't re-resolve (a full fan-out) on nearly every query. 0 disables the floor.
 	MinCacheTtl     time.Duration
 	CacheMaxEntries int
+	// Proxy H3 requires a fresh answer or a still-valid cached answer.
+	disableStaleAnswers bool
 	// MaxConcurrentResolutions bounds in-flight resolutions (DohCache.resolveSem) so a burst
 	// or flood of distinct names cannot fan out unbounded. 0 uses a sane default.
 	MaxConcurrentResolutions int
@@ -1000,7 +1002,7 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 	// cached record if we have one, so client traffic keeps flowing through a
 	// resolver outage / exit failover instead of returning SERVFAIL. An
 	// authoritative miss (NXDOMAIN/NODATA) is never served stale.
-	if len(fl.addrs) == 0 && !fl.authoritative {
+	if len(fl.addrs) == 0 && !fl.authoritative && !self.settings.disableStaleAnswers {
 		self.stateLock.Lock()
 		if r := self.queryResultExpiration[q]; r != nil && r.staleUsable(now) {
 			fl.addrs = r.Addrs()

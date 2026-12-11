@@ -1235,14 +1235,17 @@ func (self *PlatformTransport) openH3PacketConn(
 		// says it is.
 		return packetConn, ExtenderPacketConnRemoteAddr(packetConn), false, nil
 	}
-	// a strategy whose egress is a socks proxy offers no h3 mode; should one
-	// still dial, no host socket leaves outside the proxy
-	// (net_proxy_packet_path.go)
+	// SOCKS H3 requires the injected slot endpoint. It must never open the
+	// direct platform socket below, even if a caller bypasses mode selection.
 	if self.clientStrategy != nil && self.clientStrategy.ConnectSettings().ProxySettings != nil {
 		return nil, nil, false, ErrExtenderPacketCarrierUnavailable
 	}
 	udpNetwork, wildcard := udpWildcardForFamily(udpAddrFamily(udpAddr))
-	udpConn, err := net.ListenUDP(udpNetwork, wildcard)
+	listenUDP := net.ListenUDP
+	if self.settings.listenH3UDPForTest != nil {
+		listenUDP = self.settings.listenH3UDPForTest
+	}
+	udpConn, err := listenUDP(udpNetwork, wildcard)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -1871,8 +1874,15 @@ func (self *FamilyPlatformTransportGroup) CloseAndWait(ctx context.Context) erro
 // first address of its family; a family-agnostic one keeps the strategy's
 // existing single pick.
 func (self *PlatformTransport) resolveSingleControlUDPAddr(ctx context.Context, address string) (*net.UDPAddr, error) {
-	if self.clientStrategy != nil && self.clientStrategy.ConnectSettings().ProxySettings != nil {
-		return resolveProxyH3UDPAddr(ctx, self.clientStrategy, address, self.ipFamily)
+	if self.usesProxyH3() {
+		if self.proxyH3Resolver == nil {
+			return nil, self.refuseProxyH3(proxyH3ResolverFailed)
+		}
+		resolved, err := self.proxyH3Resolver.resolve(ctx, address, self.ipFamily)
+		if err != nil && ctx.Err() == nil {
+			self.refuseProxyH3(proxyH3ResolverFailed)
+		}
+		return resolved, err
 	}
 	if self.pinned() {
 		udpAddrs, err := self.clientStrategy.resolveControlUDPAddrs(ctx, address, self.ipFamily)
@@ -1998,9 +2008,6 @@ func (self *PlatformTransport) h3DialCandidates(ctx context.Context, ptMode Tran
 // The runtime dialer consumes this progressive plan. The static list form
 // remains for callers which explicitly need the complete inventory.
 func (self *PlatformTransport) h3DialCandidatesProgressive(ctx context.Context, ptMode TransportMode, serverName string) ([]*net.UDPAddr, h3PacketConnWrapper, *udpDialCandidateSource, error) {
-	if err := self.checkProxyH3Admission(); err != nil {
-		return nil, nil, nil, err
-	}
 	var source *udpDialCandidateSource
 	candidates, wrap, err := self.h3DialCandidatesWithResolver(ctx, ptMode, serverName,
 		func(ctx context.Context, address string, ipFamily int) ([]*net.UDPAddr, error) {
@@ -2022,6 +2029,9 @@ func (self *PlatformTransport) h3DialCandidatesWithResolver(
 	serverName string,
 	resolve func(context.Context, string, int) ([]*net.UDPAddr, error),
 ) ([]*net.UDPAddr, h3PacketConnWrapper, error) {
+	if err := self.checkProxyH3Admission(); err != nil {
+		return nil, nil, err
+	}
 	plain := func(_ context.Context, packetConn net.PacketConn) (net.PacketConn, error) {
 		return packetConn, nil
 	}
@@ -2104,7 +2114,7 @@ func (self *PlatformTransport) h3DialCandidatesWithResolver(
 		return udpAddrs, translated(PacketTranslationModeDnsPump, tld), nil
 	default:
 		address := net.JoinHostPort(host, strconv.Itoa(ports[0]))
-		if self.settings.resolveH3AddrsForTest != nil {
+		if self.settings.resolveH3AddrsForTest != nil && !self.usesProxyH3() {
 			udpAddrs, err := self.settings.resolveH3AddrsForTest(ctx, address, self.ipFamily)
 			return udpAddrs, plain, err
 		}
