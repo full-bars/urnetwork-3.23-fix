@@ -242,7 +242,7 @@ var setKeyHelps = []string{
 	"  ramlogs             on|off        log to an in-memory buffer (needs restart)",
 	"  metrics             on|off        enable the Prometheus /metrics endpoint",
 	"  metrics-listen      auto|<ip:port>  /metrics listen address (default: auto). auto binds loopback and every Tailscale IPv4 (0.0.0.0 in a container). An explicit address is used as-is. off clears back to auto. Live: rebinds a running listener",
-	"  h3                  off|direct|on|auto|N|all  H3, H3 over DNS and the DNS pump are fallbacks behind H1. direct: direct slot only. on: also run plain H3 beside H1 on that slot. N: add up to N ranked proxies. all: fill the memory-based ceiling (0 to 64 proxy slots). auto: grow and shed the ranked set with memory pressure. Proxy H3 requires a SOCKS5 UDP relay with verdict ok and DNS over HTTPS through the same proxy. off: H1 only. Clearing restores URNETWORK_H3 and the startup default",
+	"  h3                  off|direct|on|auto|N|max  H3, H3 over DNS and the DNS pump are fallbacks behind H1. direct: direct slot only. on: also run plain H3 beside H1 on that slot. N: add up to N ranked proxies. all: fill the memory-based ceiling (0 to 64 proxy slots). auto: grow and shed the ranked set with memory pressure. Proxy H3 requires a SOCKS5 UDP relay with verdict ok and DNS over HTTPS through the same proxy. off: H1 only. Clearing restores URNETWORK_H3 and the startup default",
 	"  h1-plus             on|off        enable H1+ transport fallback (applies live)",
 	"  ip-version          dual|ipv4|ipv6|legacy  IP family preference for provider connections",
 	"  proxy-target-family v4|proxy      target IP family for proxied traffic",

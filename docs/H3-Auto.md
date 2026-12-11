@@ -5,7 +5,7 @@ The `h3` control key selects which proxy slots may use H3, H3 over DNS and the D
 ```bash
 urnet-tools set h3 auto    # grow and shed the proxy fallback set
 urnet-tools set h3 10      # select up to ten ranked proxies
-urnet-tools set h3 all     # use the full memory-based capacity
+urnet-tools set h3 max     # use the full memory-based capacity
 urnet-tools set h3 direct  # direct identity only
 urnet-tools set h3 off     # H1 only
 ```

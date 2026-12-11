@@ -11,7 +11,7 @@ func TestParseH3Mode(t *testing.T) {
 		"": {Mode: h3ModeDirect}, "direct": {Mode: h3ModeDirect}, "DIRECT": {Mode: h3ModeDirect},
 		"off": {Mode: h3ModeOff}, "0": {Mode: h3ModeOff},
 		"on": {Mode: h3ModeOn}, " On ": {Mode: h3ModeOn},
-		"all": {Mode: h3ModeAll}, "16": {Mode: h3ModeTop, Cap: 16}, " 64 ": {Mode: h3ModeTop, Cap: 64},
+		"all": {Mode: h3ModeAll}, "max": {Mode: h3ModeAll}, " MAX ": {Mode: h3ModeAll}, "16": {Mode: h3ModeTop, Cap: 16}, " 64 ": {Mode: h3ModeTop, Cap: 64},
 		"auto": {Mode: h3ModeAuto}, "AUTO": {Mode: h3ModeAuto}, " Auto ": {Mode: h3ModeAuto},
 	} {
 		got, err := parseH3Mode(value)
@@ -24,7 +24,7 @@ func TestParseH3Mode(t *testing.T) {
 			t.Fatalf("parseH3Mode(%q) must be rejected", bad)
 		}
 	}
-	for _, value := range []string{"off", "direct", "on", "all", "auto", "16"} {
+	for _, value := range []string{"off", "direct", "on", "max", "auto", "16"} {
 		got, _ := parseH3Mode(value)
 		if got.String() != value {
 			t.Fatalf("%q does not round trip, got %q", value, got.String())

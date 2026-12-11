@@ -497,7 +497,7 @@ Only a box that runs H3 logs these, and only for the direct identity. H3 is off 
 
 ### Widening or narrowing the `h3` key relaunches proxies
 
-The `h3` setting names a transport set, not only on or off: `off`, `direct`, `on`, `auto`, a proxy count, or `all`. Widening or narrowing it changes which proxies may carry H3, so the affected proxies are relaunched.
+The `h3` setting names a transport set, not only on or off: `off`, `direct`, `on`, `auto`, a proxy count, or `max` (`all` is the old spelling). Widening or narrowing it changes which proxies may carry H3, so the affected proxies are relaunched.
 
 ```
 [h3] 10: 10 proxy slots selected, 3 ready for H3 with a verified UDP relay

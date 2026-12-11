@@ -22,7 +22,7 @@ import (
 //	<N>     direct, plus automatic fallbacks for up to the N best proxies
 //	        (see h3_proxy_set.go). Their QUIC leaves through the proxy's SOCKS5 UDP
 //	        relay after the check returns ok (see proxy_udp_check.go).
-//	all     direct, plus as many ranked proxies as the memory ceiling allows.
+//	max     direct, plus as many ranked proxies as the memory ceiling allows.
 //	auto    direct, plus the automatic fallbacks for a number of proxies chosen
 //	        from memory pressure, from none up to about 64 (see h3_auto.go).
 //	        The set widens a few proxies at a time while the box is calm and
@@ -47,8 +47,10 @@ const (
 	h3ModeOffName    = "off"
 	h3ModeDirectName = "direct"
 	h3ModeOnName     = "on"
-	h3ModeAllName    = "all"
-	h3ModeAutoName   = "auto"
+	h3ModeAllName    = "max"
+	// h3ModeAllAlias is the old spelling. It stays valid for saved settings.
+	h3ModeAllAlias = "all"
+	h3ModeAutoName = "auto"
 )
 
 // h3Setting is a parsed h3 value: the mode, plus the proxy count for h3ModeTop.
@@ -101,7 +103,7 @@ func parseH3Mode(value string) (h3Setting, error) {
 		return h3Setting{Mode: h3ModeDirect}, nil
 	case h3ModeOnName:
 		return h3Setting{Mode: h3ModeOn}, nil
-	case h3ModeAllName:
+	case h3ModeAllName, h3ModeAllAlias:
 		return h3Setting{Mode: h3ModeAll}, nil
 	case h3ModeAutoName:
 		return h3Setting{Mode: h3ModeAuto}, nil
