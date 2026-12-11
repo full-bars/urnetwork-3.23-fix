@@ -549,11 +549,13 @@ func providerExtraMetrics() string {
 		fmt.Fprintf(&b, "# TYPE urnet_proxies_known gauge\n")
 		fmt.Fprintf(&b, "urnet_proxies_known %d\n", len(state.Proxies))
 
-		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "ungraded": 0}
+		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "F": 0, "pending": 0, "ungraded": 0}
 		healthDist := map[string]int{}
 		var totalAuthFailures int64
 		for _, entry := range state.Proxies {
-			if entry.Graded {
+			if entry.Pending {
+				gradeDist["pending"]++
+			} else if entry.Graded {
 				tier := proxyGradeTier(entry.Score)
 				gradeDist[tier]++
 			} else {
@@ -620,7 +622,7 @@ func providerExtraMetrics() string {
 	// --- URL proxy grades ---
 	if urlErr == nil && urlState != nil {
 		var urlUngraded int
-		urlGradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0}
+		urlGradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "F": 0}
 		for _, entry := range urlState.Cache {
 			if entry.Graded {
 				tier := proxyGradeTier(entry.Score)
