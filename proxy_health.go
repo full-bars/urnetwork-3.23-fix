@@ -19,7 +19,7 @@ import (
 // MaxAge() to return the correct value. It avoids the fake-AddSession pattern
 // that silently zeroed LatencyNs/SocksLatencyNs on every copy.
 func proxyBandwidthSnapshot(bw *ProxyBandwidth) *ProxyBandwidth {
-	out := &ProxyBandwidth{}
+	out := &ProxyBandwidth{snapshotSource: bw}
 	bw.trafficMu.Lock()
 	out.TotalRx.Store(bw.TotalRx.Load())
 	out.TotalTx.Store(bw.TotalTx.Load())
@@ -54,6 +54,8 @@ func proxyBandwidthSnapshot(bw *ProxyBandwidth) *ProxyBandwidth {
 
 // ProxyBandwidth tracks the data usage and session timing of a proxy.
 type ProxyBandwidth struct {
+	// snapshotSource identifies the live record behind a detached snapshot.
+	snapshotSource                           *ProxyBandwidth
 	TotalRx, TotalTx, BillableRx, BillableTx atomic.Uint64
 	BillableRxPackets, BillableTxPackets     atomic.Uint64
 	// The IPv6 counters are written only for IPv6 traffic. The IPv4 figure is

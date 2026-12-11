@@ -35,15 +35,29 @@ type prometheusCounters struct {
 // A new process starts a new tracker. The lifetime store has different reset
 // semantics and can be reset independently by an operator.
 type trafficCounterTracker struct {
-	previous map[string][6]uint64
+	previous map[*ProxyBandwidth]trafficObservation
+	scrape   uint64
 	total    [6]uint64
+}
+
+const trafficRetentionScrapes = 16
+
+type trafficObservation struct {
+	values   [6]uint64
+	lastSeen uint64
 }
 
 func (t *trafficCounterTracker) observe(entries map[string]*ProxyBandwidth) [6]uint64 {
 	if t.previous == nil {
-		t.previous = make(map[string][6]uint64)
+		t.previous = make(map[*ProxyBandwidth]trafficObservation)
 	}
-	for key, bw := range entries {
+	t.scrape++
+	for key, previous := range t.previous {
+		if t.scrape-previous.lastSeen > trafficRetentionScrapes {
+			delete(t.previous, key)
+		}
+	}
+	for _, bw := range entries {
 		current := [6]uint64{
 			bw.BillableRx.Load() - min(bw.BillableRx.Load(), bw.inheritedBillableRx),
 			bw.BillableTx.Load() - min(bw.BillableTx.Load(), bw.inheritedBillableTx),
@@ -51,15 +65,19 @@ func (t *trafficCounterTracker) observe(entries map[string]*ProxyBandwidth) [6]u
 			bw.TotalTx.Load() - min(bw.TotalTx.Load(), bw.inheritedMovedTx),
 			bw.BillableRxPackets.Load(), bw.BillableTxPackets.Load(),
 		}
-		previous, exists := t.previous[key]
+		source := bw.snapshotSource
+		if source == nil {
+			source = bw
+		}
+		previous, exists := t.previous[source]
 		for i, value := range current {
 			delta := value
-			if exists && value >= previous[i] {
-				delta -= previous[i]
+			if exists && value >= previous.values[i] {
+				delta -= previous.values[i]
 			}
 			t.total[i] += delta
 		}
-		t.previous[key] = current
+		t.previous[source] = trafficObservation{values: current, lastSeen: t.scrape}
 	}
 	return t.total
 }
