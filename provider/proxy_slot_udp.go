@@ -327,6 +327,12 @@ func (self *proxySlotUdp) currentMode() (proxySlotUdpMode, proxyUDPStatus) {
 	return self.mode, self.verdict
 }
 
+func (self *proxySlotUdp) h3Allowed() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return !self.closed && self.ctx.Err() == nil && self.mode == proxySlotUdpEnabled && self.verdict == proxyUDPOK
+}
+
 // openPacketConn is the slot's packet endpoint: an unconnected udp endpoint
 // through the proxy's relay, else the refusal. While the check is unknown it is
 // carried optimistically up to the cap; once the circuit opens it is refused.

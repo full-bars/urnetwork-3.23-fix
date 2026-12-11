@@ -1998,6 +1998,9 @@ func (self *PlatformTransport) h3DialCandidates(ctx context.Context, ptMode Tran
 // The runtime dialer consumes this progressive plan. The static list form
 // remains for callers which explicitly need the complete inventory.
 func (self *PlatformTransport) h3DialCandidatesProgressive(ctx context.Context, ptMode TransportMode, serverName string) ([]*net.UDPAddr, h3PacketConnWrapper, *udpDialCandidateSource, error) {
+	if err := self.checkProxyH3Admission(); err != nil {
+		return nil, nil, nil, err
+	}
 	var source *udpDialCandidateSource
 	candidates, wrap, err := self.h3DialCandidatesWithResolver(ctx, ptMode, serverName,
 		func(ctx context.Context, address string, ipFamily int) ([]*net.UDPAddr, error) {
@@ -2171,6 +2174,9 @@ func (self *PlatformTransport) dialH3(
 	slowMultiple int,
 	confirm bool,
 ) (*h3DialAttempt, error) {
+	if err := self.checkProxyH3Admission(); err != nil {
+		return nil, err
+	}
 	var translationClaim *platformTransportBudgetReservation
 	if ptMode == TransportModeH3Dns || ptMode == TransportModeH3DnsPump {
 		var err error

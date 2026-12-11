@@ -723,6 +723,9 @@ type PlatformTransportSettings struct {
 	// identities. Nil retains the host UDP socket and physical-egress binding
 	// path. The platform transport owns and closes every returned endpoint.
 	H3PacketConnFactory func(context.Context) (net.PacketConn, error)
+	// H3ProxyUDPAllowed checks the current verdict of the slot that owns the
+	// proxy packet factory. A missing check never authorizes proxied H3.
+	H3ProxyUDPAllowed func() bool
 	// Enables the RFC 9221 Transfer carrier only when the server accepts the
 	// same version on the authenticated control stream. A legacy peer retains
 	// the existing reliable-stream path on this same connection.

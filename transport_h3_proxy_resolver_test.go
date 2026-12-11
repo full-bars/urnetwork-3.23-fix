@@ -146,3 +146,35 @@ func TestProxyH3ResolverLiteralAndFailure(t *testing.T) {
 		t.Fatal("literal bypassed missing proxy resolver")
 	}
 }
+
+func TestProxyH3ChecksAdmissionBeforeResolution(t *testing.T) {
+	settings := DefaultClientStrategySettings()
+	settings.ConnectSettings.ProxySettings = &ProxySettings{}
+	settings.ConnectSettings.DialContextSettings = &DialContextSettings{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("refused H3 attempted a proxy DNS lookup")
+		return nil, errors.New("unexpected lookup")
+	}}
+	strategy := &ClientStrategy{settings: settings, dohSettings: settings.DohSettings}
+	ptSettings := DefaultPlatformTransportSettings()
+	transport := &PlatformTransport{clientStrategy: strategy, settings: ptSettings}
+	if _, _, _, err := transport.h3DialCandidatesProgressive(context.Background(), TransportModeH3, "platform.example.test"); err == nil {
+		t.Fatal("missing packet factory and verdict admitted H3")
+	}
+	ptSettings.H3PacketConnFactory = func(context.Context) (net.PacketConn, error) {
+		t.Fatal("refused H3 opened a packet endpoint")
+		return nil, errors.New("unexpected endpoint")
+	}
+	var allowed atomic.Bool
+	ptSettings.H3ProxyUDPAllowed = allowed.Load
+	if _, _, _, err := transport.h3DialCandidatesProgressive(context.Background(), TransportModeH3, "platform.example.test"); err == nil {
+		t.Fatal("non-ok verdict admitted H3")
+	}
+	allowed.Store(true)
+	if err := transport.checkProxyH3Admission(); err != nil {
+		t.Fatalf("ok verdict was refused: %v", err)
+	}
+	allowed.Store(false)
+	if _, err := transport.dialH3(context.Background(), TransportModeH3, "platform.example.test", nil, nil, nil, nil, 1, false); err == nil {
+		t.Fatal("verdict change between resolution and dial admitted H3")
+	}
+}

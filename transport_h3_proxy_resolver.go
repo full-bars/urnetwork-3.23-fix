@@ -7,6 +7,18 @@ import (
 	"net/netip"
 )
 
+// checkProxyH3Admission is repeated before resolution and before each packet
+// endpoint is opened. Direct transports keep their existing behavior.
+func (self *PlatformTransport) checkProxyH3Admission() error {
+	if self.clientStrategy == nil || self.clientStrategy.settings == nil || self.clientStrategy.ConnectSettings().ProxySettings == nil {
+		return nil
+	}
+	if self.settings.H3PacketConnFactory == nil || self.settings.H3ProxyUDPAllowed == nil || !self.settings.H3ProxyUDPAllowed() {
+		return fmt.Errorf("proxy H3 is unavailable")
+	}
+	return nil
+}
+
 // proxyH3DohSettings creates an isolated resolver configuration whose only
 // name lookup path is remote DoH over the strategy's proxy stream dialer.
 // The returned settings are not enough to enable H3: the caller must also
