@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"golang.org/x/net/proxy"
-
-	"github.com/urnetwork/connect"
 )
 
 // fakeSocks5 is a minimal SOCKS5 server that speaks UDP ASSOCIATE, with a real

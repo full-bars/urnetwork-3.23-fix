@@ -254,18 +254,17 @@ func TestUdpCheckStoreKeysByIdentityNotAddress(t *testing.T) {
 	}
 }
 
-// The factory acts on the check: H3 is opened only when the UDP path is
-// verified or merely unverifiable, never for a mismatch or a dead relay.
+// The slot waits for a verified UDP path before it admits H3.
 func TestH3FactoryRefusesAnIdentityWhoseUdpExitDiffers(t *testing.T) {
 	stun := startFakeStun(t)
 	withUdpCheckTargets(t, stun)
-	server := startFakeSocks5(t, "", "", false)
-	server.tcpExitBody = "203.0.113.77"
-	previous := globalProxyUDPCheck
-	globalProxyUDPCheck = newProxyUDPCheckStore(checkProxyUDP)
-	defer func() { globalProxyUDPCheck = previous }()
+	server := startFakeSocks5With(t, "", "", false, func(server *fakeSocks5) {
+		server.tcpExitBody = "203.0.113.77"
+	})
+	slot := testSlotUdp(t, proxySettingsFor(server), newProxyUDPCheckStore(checkProxyUDP))
+	slot.setH3Selected(true)
 
-	factory := newH3PacketConnFactory(proxySettingsFor(server))
+	factory := slot.packetConnFactory()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if pc, err := factory(ctx); err == nil {
@@ -277,13 +276,13 @@ func TestH3FactoryRefusesAnIdentityWhoseUdpExitDiffers(t *testing.T) {
 func TestH3FactoryOpensWhenTheUdpPathIsVerified(t *testing.T) {
 	stun := startFakeStun(t)
 	withUdpCheckTargets(t, stun)
-	server := startFakeSocks5(t, "", "", false)
-	server.tcpExitBody = "127.0.0.1"
-	previous := globalProxyUDPCheck
-	globalProxyUDPCheck = newProxyUDPCheckStore(checkProxyUDP)
-	defer func() { globalProxyUDPCheck = previous }()
+	server := startFakeSocks5With(t, "", "", false, func(server *fakeSocks5) {
+		server.tcpExitBody = "127.0.0.1"
+	})
+	slot := testSlotUdp(t, proxySettingsFor(server), newProxyUDPCheckStore(checkProxyUDP))
+	slot.setH3Selected(true)
 
-	factory := newH3PacketConnFactory(proxySettingsFor(server))
+	factory := slot.packetConnFactory()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	pc, err := factory(ctx)
