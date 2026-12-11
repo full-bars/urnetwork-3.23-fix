@@ -57,13 +57,12 @@ type releaseJSON struct {
 var repoAPIBase = "https://api.github.com/repos/full-bars/urnetwork-3.23-fix"
 
 const (
-	// releasePageSize is the page size used when listing releases. 100 is
-	// GitHub's maximum, so one page covers a normal release history.
-	releasePageSize = 100
+	// releasePageSize keeps the first response small on slow links.
+	releasePageSize = 10
 	// maxReleasePages bounds the listing walk. It only matters when the
 	// repo has no eligible stable release at all (an error path); a normal
 	// update resolves on page 1 in a single request.
-	maxReleasePages = 10
+	maxReleasePages = 100
 )
 
 // preReleaseTagRE matches a pre-release channel marker as a tag component:
@@ -131,6 +130,13 @@ func skipReason(rj releaseJSON) string {
 	return ""
 }
 
+// newReleaseClient bounds header and body waits separately.
+func newReleaseClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: transport, Timeout: 120 * time.Second}
+}
+
 // fetchLatestRelease resolves the stable update target: the newest release
 // that is neither a draft nor a pre-release and that publishes the
 // urnetwork-provider-<tag>.tar.gz asset with a sha256 digest.
@@ -142,7 +148,7 @@ func skipReason(rj releaseJSON) string {
 // newer release appeared. Paging past unusable releases keeps the fleet on
 // the newest installable stable release instead.
 func fetchLatestRelease() (*releaseInfo, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newReleaseClient()
 	var skipped []string
 	scanned := 0
 	for page := 1; page <= maxReleasePages; page++ {
@@ -181,6 +187,18 @@ func fetchLatestRelease() (*releaseInfo, error) {
 // drafts only to authenticated repo owners; they are filtered by the caller
 // either way.
 func fetchReleasePage(client *http.Client, page int) ([]releaseJSON, error) {
+	var releases []releaseJSON
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		releases, err = fetchReleasePageOnce(client, page)
+		if err == nil {
+			return releases, nil
+		}
+	}
+	return nil, fmt.Errorf("%w; retry the update or set GITHUB_TOKEN if rate limited", err)
+}
+
+func fetchReleasePageOnce(client *http.Client, page int) ([]releaseJSON, error) {
 	api := fmt.Sprintf("%s/releases?per_page=%d&page=%d", repoAPIBase, releasePageSize, page)
 	req, err := http.NewRequest("GET", api, nil)
 	if err != nil {
@@ -233,7 +251,7 @@ func fetchReleaseByTag(tag string) (*releaseInfo, error) {
 		return nil, err
 	}
 	api := fmt.Sprintf("%s/releases/tags/%s", repoAPIBase, url.PathEscape(tag))
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := newReleaseClient()
 	req, err := http.NewRequest("GET", api, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release %s: %w", tag, err)

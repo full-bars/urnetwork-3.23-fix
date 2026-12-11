@@ -277,7 +277,7 @@ func TestFetchLatestReleaseUnchangedForNewestStableWithAsset(t *testing.T) {
 // release onto the second API page: a full first page of stable releases
 // without provider assets must not end the scan.
 func TestFetchLatestReleasePaginatesPastAssetlessReleases(t *testing.T) {
-	const pageSize = 100
+	const pageSize = 10
 	junk := make([]fakeRelease, 0, pageSize)
 	for i := 0; i < pageSize; i++ {
 		tag := fmt.Sprintf("v3.23.0-fix.40.%d", i)
@@ -297,7 +297,7 @@ func TestFetchLatestReleasePaginatesPastAssetlessReleases(t *testing.T) {
 	if info.Tag != good.Tag {
 		t.Fatalf("fetchLatestRelease selected %q, want %q", info.Tag, good.Tag)
 	}
-	if !api.sawRequest("/releases?per_page=100&page=2") {
+	if !api.sawRequest("/releases?per_page=10&page=2") {
 		t.Errorf("expected a request for release page 2, requests: %v", api.requests)
 	}
 }
