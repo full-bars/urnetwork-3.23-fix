@@ -146,6 +146,7 @@ func TestProxyH3CarriersResolveThroughProxyDoh(t *testing.T) {
 	cache.queryResultExpiration[key].AddrExpirations[netip.MustParseAddr("192.0.2.44")] = time.Now().Add(-time.Second)
 	cache.stateLock.Unlock()
 	fail.Store(true)
+	ptSettings.AltUrl = ""
 	if _, _, _, err := transport.h3DialCandidatesProgressive(t.Context(), TransportModeH3Dns, "platform.example.test"); err == nil {
 		t.Fatal("resolver outage served an expired answer")
 	}
