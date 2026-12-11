@@ -132,7 +132,12 @@ func skipReason(rj releaseJSON) string {
 
 // newReleaseClient bounds header and body waits separately.
 func newReleaseClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		// Something replaced the default transport. Use it as it is.
+		return &http.Client{Transport: http.DefaultTransport, Timeout: 120 * time.Second}
+	}
+	transport := base.Clone()
 	transport.ResponseHeaderTimeout = 30 * time.Second
 	return &http.Client{Transport: transport, Timeout: 120 * time.Second}
 }
