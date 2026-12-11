@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -140,7 +141,9 @@ func sameKeySet(a, b map[string]bool) bool {
 func noteH3Candidates(candidates []*connect.ProxySettings) (h3Setting, bool) {
 	h3RerankMutex.Lock()
 	defer h3RerankMutex.Unlock()
-	h3Candidates = candidates
+	// Startup and reload can sort the caller's slice in place while a
+	// pressure sweep or control change reads our ranking input.
+	h3Candidates = slices.Clone(candidates)
 	setting := resolveH3Mode(globalControlState, currentProxyResolution())
 	return setting, rerankH3Locked(setting)
 }

@@ -275,3 +275,18 @@ func TestH3FixedSelectionUsesMemoryCeiling(t *testing.T) {
 		t.Fatalf("host below the floor picked %d slots", got)
 	}
 }
+
+func TestH3CandidatesKeepTheirOwnSlice(t *testing.T) {
+	withTempHome(t)
+	resetH3AutoForTest(t)
+	candidates := testH3Proxies(2)
+	first := candidates[0]
+	noteH3Candidates(candidates)
+	candidates[0] = candidates[1]
+
+	h3RerankMutex.Lock()
+	defer h3RerankMutex.Unlock()
+	if h3Candidates[0] != first {
+		t.Fatal("the H3 ranking retained the caller's mutable slice")
+	}
+}
