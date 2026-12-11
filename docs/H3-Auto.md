@@ -29,7 +29,7 @@ All three proxy modes use the effective memory limit, including a cgroup limit w
 | 3.1 GiB | 49 |
 | 4 GiB and higher | 64 |
 
-The transport budget also admits each H3 transport. Its base reservation has a 3 MiB floor when a memory target is set. DNS packet translation adds 144 KiB. Dual-stack slots can run separate IPv4 and IPv6 transports, and racing two candidates can require a temporary extra claim. This is budgeted working memory. Actual RSS depends on the transport and traffic. A transport creates its bounded DoH cache on the first name lookup and closes it on teardown.
+The transport budget also admits each H3 transport. Its base reservation has a 3 MiB floor when a memory target is set. DNS packet translation adds 144 KiB. The primary proxy transport uses H3. An optional IPv6-pinned companion uses H1 only. Racing two candidates can require a temporary extra claim. This is budgeted working memory. Actual RSS depends on the transport and traffic. A transport creates its bounded DoH cache on the first name lookup and closes it on teardown.
 
 ## Auto pressure tiers
 
