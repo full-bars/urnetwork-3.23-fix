@@ -413,15 +413,15 @@ The provider checks whether a proxy relays UDP and whether its UDP and TCP exits
 [proxy][udp] proxy[12] (198.51.100.7:1080) udp exits from 203.0.113.9 but tcp from 198.51.100.7; h3 and client udp not used for this proxy
 [proxy][udp] proxy[12] (198.51.100.7:1080) no udp relay (socks5: udp not supported); h3 and client udp not used for this proxy, tcp only
 [proxy][udp] proxy[12] (198.51.100.7:1080) client udp refused: no-relay (40 since the last line for this proxy)
-[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay works (exit 198.51.100.7) but the tcp exit could not be learned (timeout); h3 and client udp allowed, checking again soon
+[proxy][udp] proxy[12] (198.51.100.7:1080) udp relay works (exit 198.51.100.7) but the tcp exit could not be learned (timeout); client udp allowed, H3 waits for ok
 ```
 
 | Line | Meaning |
 |---|---|
-| `udp relay ok, exit X matches tcp; h3 and client udp allowed` | The proxy relays UDP and both protocols leave by the same address. H3 and the identity's client UDP go through it. |
+| `udp relay ok, exit X matches tcp; h3 and client udp allowed` | The proxy relays UDP and both protocols leave by the same address. Client UDP and any H3 fallbacks selected for this proxy can use the relay. |
 | `udp exits from X but tcp from Y; h3 and client udp not used for this proxy` | UDP relays, but to a different exit than TCP. H3 and client UDP are withheld: the two protocols would present different addresses, so the identity would appear to change address. |
 | `no udp relay (<reason>); h3 and client udp not used for this proxy, tcp only` | UDP does not relay at all, usually a SOCKS or upstream that does not support it. The proxy still serves TCP, on the TCP transports only. Its clients' UDP is refused. |
-| `udp relay works (exit X) but the tcp exit could not be learned (<error>); h3 and client udp allowed, checking again soon` | The UDP side is fine and TCP could not be measured at that moment, so H3 and client UDP are allowed provisionally and the check repeats. Not a refusal. |
+| `udp relay works (exit X) but the tcp exit could not be learned (<error>); client udp allowed, H3 waits for ok` | The check could not verify the TCP exit. Client UDP can use the relay provisionally. Proxy H3 waits for a matching exit. |
 | `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when a UDP association of the slot could not be set up or dropped, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason. N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
 
 A proxy with a confirmed missing relay or mismatched exit is not offered for H3 or client UDP, but still serves TCP. A refused UDP flow never falls back to the host address. Client UDP to an IPv6 destination is relayed only through a proxy that was measured to carry IPv6 over TCP and UDP with matching exits, and only while `proxy_udp_ipv6` is on (the default). Proxied identities close a UDP flow after 120 seconds without sends or without replies, since each flow holds a connection on the proxy. A proxy that flips between lines has an intermittent UDP path.
@@ -500,13 +500,16 @@ Only a box that runs H3 logs these, and only for the direct identity. H3 is off 
 The `h3` setting names a transport set, not only on or off: `off`, `direct`, `on`, `auto`, a proxy count, or `all`. Widening or narrowing it changes which proxies may carry H3, so the affected proxies are relaunched.
 
 ```
-[h3] on: relaunching 3 proxies whose transport set changed
-[h3] on: 2 proxies have clients, retrying in 1m0s
+[h3] 10: 10 proxy slots selected, 3 ready for H3 with a verified UDP relay
+[h3] proxy[4] refused: not_ok
+[h3] 10: relaunching 3 proxies whose transport set changed
+[h3] 10: 2 proxies have clients, retrying in 1m0s
 [h3] auto: 16 -> 20 proxies get the fallback transports (memory pressure 0.12, capacity 64)
 ```
 
+- The mode application line gives the selected and ready proxy counts. Refusal reasons are rate limited to one line per slot per minute and exported as `urnet_h3_proxy_refusals_total{reason}`.
 - `[h3] <setting>: relaunching N proxies whose transport set changed` is logged when the setting changes and N running proxies need a restart to pick it up. The setting is named as written, so `on`, `all`, `auto` and a count are distinguishable.
-- `[h3] <setting>: N proxies have clients, retrying in 1m0s` means N of them were carrying client traffic at that moment and were left alone rather than cut off. The relaunch is retried a minute later, so a busy proxy is moved only once it is quiet. Both lines are expected during a setting change and neither is an error. A proxy that never goes quiet keeps its clients and stays on its current transport set.
+- `[h3] <setting>: N proxies have clients, retrying in 1m0s` means N of them were carrying client traffic at that moment and were left alone rather than cut off. The relaunch is retried a minute later, so a busy proxy is moved only once it is quiet. Both lines are expected during a setting change and neither is an error. Revoked proxy H3 endpoints close immediately, even when a busy identity keeps its H1 session.
 - `[h3] auto: N -> M proxies get the fallback transports (memory pressure X, capacity C)` is the auto controller moving its target. The first number is the previous target, the second the new one; `capacity` is what the effective memory limit allows (0 to 64). It logs at most once per 30 s pressure sample and only when the ranked set actually changes, so a pool smaller than the target does not produce a line per step. A rising target while `memory pressure` is low is normal; a drop to 16 or 0 means the memory tiers fired. The tiers are on [H3 Auto](docs/H3-Auto.md).
 
 ### What H3 adds to the `[health]` line

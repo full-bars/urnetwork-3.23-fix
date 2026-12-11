@@ -11,6 +11,8 @@
 
 ### Fixed
 
+- **Proxy H3 fallbacks work with `h3 all`, `h3 N` and `h3 auto`.** Selected slots use a verified SOCKS5 UDP relay and resolve carrier names through DoH over the same proxy. Memory limits cap the ranked set.
+
 - Status shows identities held by the platform and their retry times separately from dropped proxies.
 
 - **URL source labels show safe paths containing `@`.** Ambiguous sources use distinct position labels, and credentials remain hidden.
