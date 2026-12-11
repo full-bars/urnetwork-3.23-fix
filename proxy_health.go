@@ -27,6 +27,10 @@ func proxyBandwidthSnapshot(bw *ProxyBandwidth) *ProxyBandwidth {
 	out.BillableTx.Store(bw.BillableTx.Load())
 	out.BillableRxPackets.Store(bw.BillableRxPackets.Load())
 	out.BillableTxPackets.Store(bw.BillableTxPackets.Load())
+	out.inheritedMovedRx = bw.inheritedMovedRx
+	out.inheritedMovedTx = bw.inheritedMovedTx
+	out.inheritedBillableRx = bw.inheritedBillableRx
+	out.inheritedBillableTx = bw.inheritedBillableTx
 	out.TotalRxV6.Store(bw.TotalRxV6.Load())
 	out.TotalTxV6.Store(bw.TotalTxV6.Load())
 	out.BillableRxV6.Store(bw.BillableRxV6.Load())

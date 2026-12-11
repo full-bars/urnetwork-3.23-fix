@@ -25,8 +25,51 @@ type prometheusCounters struct {
 	bytesOut     atomic.Int64
 	startTime    time.Time
 
-	mu   sync.Mutex
-	once sync.Once
+	mu        sync.Mutex
+	once      sync.Once
+	trafficMu sync.Mutex
+	traffic   trafficCounterTracker
+}
+
+// trafficCounterTracker retains observed traffic from proxies that leave.
+// A new process starts a new tracker. The lifetime store has different reset
+// semantics and can be reset independently by an operator.
+type trafficCounterTracker struct {
+	previous map[string][6]uint64
+	total    [6]uint64
+}
+
+func (t *trafficCounterTracker) observe(entries map[string]*ProxyBandwidth) [6]uint64 {
+	if t.previous == nil {
+		t.previous = make(map[string][6]uint64)
+	}
+	for key, bw := range entries {
+		current := [6]uint64{
+			bw.BillableRx.Load() - min(bw.BillableRx.Load(), bw.inheritedBillableRx),
+			bw.BillableTx.Load() - min(bw.BillableTx.Load(), bw.inheritedBillableTx),
+			bw.TotalRx.Load() - min(bw.TotalRx.Load(), bw.inheritedMovedRx),
+			bw.TotalTx.Load() - min(bw.TotalTx.Load(), bw.inheritedMovedTx),
+			bw.BillableRxPackets.Load(), bw.BillableTxPackets.Load(),
+		}
+		previous, exists := t.previous[key]
+		for i, value := range current {
+			delta := value
+			if exists && value >= previous[i] {
+				delta -= previous[i]
+			}
+			t.total[i] += delta
+		}
+		t.previous[key] = current
+	}
+	return t.total
+}
+
+// PrometheusBillablePacketTotals returns the most recent scrape's accumulated
+// packet totals for the provider's extra metrics callback.
+func PrometheusBillablePacketTotals() (uint64, uint64) {
+	globalProm.trafficMu.Lock()
+	defer globalProm.trafficMu.Unlock()
+	return globalProm.traffic.total[4], globalProm.traffic.total[5]
 }
 
 var globalProm = &prometheusCounters{
@@ -242,7 +285,10 @@ func PrometheusHandler() http.Handler {
 		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"checksum\"} %d\n", dg.RxChecksum)
 
 		// --- Proxy pool (from ProxyHealthSnapshot) ---
+		globalProm.trafficMu.Lock()
 		up, dead, degraded, bandwidth, connecting := ProxyHealthSnapshot()
+		trafficTotals := globalProm.traffic.observe(bandwidth)
+		globalProm.trafficMu.Unlock()
 		fmt.Fprintf(&b, "# HELP urnet_proxy_pool_size Proxy pool composition.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_proxy_pool_size gauge\n")
 		fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"up\"} %d\n", up)
@@ -261,8 +307,6 @@ func PrometheusHandler() http.Handler {
 		}
 		sort.Strings(keys)
 		var proxyBytes, proxyBillable, proxyClients, proxyAge strings.Builder
-		var totalBillRx, totalBillTx uint64
-		var totalRx, totalTx uint64
 		var totalClients int64
 		for _, key := range keys {
 			bw := bandwidth[key]
@@ -278,10 +322,6 @@ func PrometheusHandler() http.Handler {
 			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, billTx)
 			fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
 			fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, bw.MaxAge().Seconds())
-			totalBillRx += billRx
-			totalBillTx += billTx
-			totalRx += rx
-			totalTx += tx
 			totalClients += clients
 		}
 		fmt.Fprintf(&b, "# HELP urnet_proxy_bytes_total Cumulative bytes transferred per proxy.\n")
@@ -298,12 +338,12 @@ func PrometheusHandler() http.Handler {
 		b.WriteString(proxyAge.String())
 		fmt.Fprintf(&b, "# HELP urnet_billable_bytes_total Aggregate billable bytes for this provider.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_billable_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"in\"} %d\n", totalBillRx)
-		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"out\"} %d\n", totalBillTx)
+		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"in\"} %d\n", trafficTotals[0])
+		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"out\"} %d\n", trafficTotals[1])
 		fmt.Fprintf(&b, "# HELP urnet_bytes_total Aggregate total bytes for this provider.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"in\"} %d\n", totalRx)
-		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"out\"} %d\n", totalTx)
+		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"in\"} %d\n", trafficTotals[2])
+		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"out\"} %d\n", trafficTotals[3])
 		fmt.Fprintf(&b, "# HELP urnet_clients_active Aggregate active clients across all proxies.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_clients_active gauge\n")
 		fmt.Fprintf(&b, "urnet_clients_active %d\n", totalClients)
