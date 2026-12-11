@@ -1,9 +1,13 @@
 package connect
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 )
@@ -46,6 +50,73 @@ func TestProxyH3DohSettingsFailsClosed(t *testing.T) {
 	}
 	if proxyH3DohSettings(nil) != nil {
 		t.Fatal("nil strategy unexpectedly enabled proxy DoH")
+	}
+}
+
+// The proxy stream is a pipe, so this test cannot reach a host network socket.
+func TestProxyH3CarriersResolveThroughProxyDoh(t *testing.T) {
+	settings := DefaultClientStrategySettings()
+	settings.ConnectSettings.ProxySettings = &ProxySettings{}
+	settings.ConnectSettings.Resolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("host resolver was touched")
+		return nil, errors.New("host resolver touched")
+	}}
+	var calls atomic.Int32
+	queries := make(chan string, 10)
+	settings.ConnectSettings.DialContextSettings = &DialContextSettings{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		calls.Add(1)
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			req, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
+				return
+			}
+			queries <- req.URL.Query().Get("name")
+			body := fmt.Sprintf(`{"Status":0,"Answer":[{"name":%q,"type":1,"TTL":60,"data":"192.0.2.44"}]}`, req.URL.Query().Get("name"))
+			fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Type: application/dns-json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+			io.Copy(io.Discard, req.Body)
+		}()
+		return client, nil
+	}}
+	doh := settings.DohSettings
+	doh.IpVersion = 4
+	doh.DnsResolverSettings.RemoteDohServersIpv4 = nil
+	doh.DnsResolverSettings.RemoteDohServersIpv6 = nil
+	doh.DnsResolverSettings.RemoteDohUrlsIpv4 = []string{"http://192.0.2.53/dns-query"}
+	doh.DnsResolverSettings.RemoteDohUrlsIpv6 = nil
+	strategy := &ClientStrategy{settings: settings, dohSettings: doh}
+	transportSettings := DefaultPlatformTransportSettings()
+	transportSettings.AltUrl = "https://alt.example.test"
+	transportSettings.DnsPumpHost = "pump.example.test"
+	transportSettings.H3PacketConnFactory = func(context.Context) (net.PacketConn, error) {
+		t.Fatal("resolution unexpectedly opened a packet socket")
+		return nil, errors.New("unexpected packet socket")
+	}
+	transport := &PlatformTransport{clientStrategy: strategy, settings: transportSettings, ipFamily: 4}
+	for _, tc := range []struct {
+		mode TransportMode
+		alt  string
+		want string
+	}{
+		{TransportModeH3, "", "platform.example.test"},
+		{TransportModeH3, "https://alt.example.test", "alt.example.test"},
+		{TransportModeH3Dns, "", "platform.example.test"},
+		{TransportModeH3Dns, "https://alt.example.test", "alt.example.test"},
+		{TransportModeH3DnsPump, "https://alt.example.test", "pump.example.test"},
+	} {
+		transportSettings.AltUrl = tc.alt
+		before := calls.Load()
+		addrs, _, err := transport.h3DialCandidates(context.Background(), tc.mode, "platform.example.test")
+		if err != nil || len(addrs) == 0 || !addrs[0].IP.Equal(net.ParseIP("192.0.2.44")) {
+			t.Fatalf("mode %v: addresses=%v error=%v", tc.mode, addrs, err)
+		}
+		if calls.Load() <= before {
+			t.Fatalf("mode %v did not use the proxy stream", tc.mode)
+		}
+		if got := <-queries; got != tc.want {
+			t.Fatalf("mode %v queried %q, want %q", tc.mode, got, tc.want)
+		}
 	}
 }
 

@@ -1871,6 +1871,9 @@ func (self *FamilyPlatformTransportGroup) CloseAndWait(ctx context.Context) erro
 // first address of its family; a family-agnostic one keeps the strategy's
 // existing single pick.
 func (self *PlatformTransport) resolveSingleControlUDPAddr(ctx context.Context, address string) (*net.UDPAddr, error) {
+	if self.clientStrategy != nil && self.clientStrategy.ConnectSettings().ProxySettings != nil {
+		return resolveProxyH3UDPAddr(ctx, self.clientStrategy, address, self.ipFamily)
+	}
 	if self.pinned() {
 		udpAddrs, err := self.clientStrategy.resolveControlUDPAddrs(ctx, address, self.ipFamily)
 		if err != nil {
