@@ -267,6 +267,8 @@ type proxySlotUdp struct {
 	closed    bool
 	// the endpoints the slot handed out and that are not closed yet
 	endpoints map[*slotUdpEndpoint]bool
+	// H3 endpoints require a proven verdict even when ordinary UDP is allowed.
+	h3Endpoints map[*slotUdpEndpoint]bool
 	// the endpoints handed out while the check was unknown, which the cap counts
 	unproven map[*slotUdpEndpoint]bool
 }
@@ -299,6 +301,7 @@ func newProxySlotUdp(
 		mode:          proxySlotUdpOptimistic,
 		verdict:       proxyUDPUnknown,
 		endpoints:     map[*slotUdpEndpoint]bool{},
+		h3Endpoints:   map[*slotUdpEndpoint]bool{},
 		unproven:      map[*slotUdpEndpoint]bool{},
 	}
 	// A fresh rejection the store already holds closes the slot's circuit
@@ -337,9 +340,17 @@ func (self *proxySlotUdp) openPacketConn(ctx context.Context) (net.PacketConn, e
 // decision that refused or admitted the endpoint, so a refusal is named for
 // the state that caused it and not for an earlier read.
 func (self *proxySlotUdp) admit(ctx context.Context) (net.PacketConn, proxyUDPStatus, error) {
+	return self.admitEndpoint(ctx, false)
+}
+
+func (self *proxySlotUdp) admitEndpoint(ctx context.Context, h3 bool) (net.PacketConn, proxyUDPStatus, error) {
 	self.stateLock.Lock()
 	verdict := self.verdict
 	if self.closed || self.ctx.Err() != nil {
+		self.stateLock.Unlock()
+		return nil, verdict, errProxySlotUdpTcpOnly
+	}
+	if h3 && verdict != proxyUDPOK {
 		self.stateLock.Unlock()
 		return nil, verdict, errProxySlotUdpTcpOnly
 	}
@@ -362,10 +373,14 @@ func (self *proxySlotUdp) admit(ctx context.Context) (net.PacketConn, proxyUDPSt
 		defer self.stateLock.Unlock()
 		delete(self.endpoints, endpoint)
 		delete(self.unproven, endpoint)
+		delete(self.h3Endpoints, endpoint)
 	})
 	// the slot ending ends every endpoint it handed out
 	endpoint.holdUntil(self.ctx)
 	self.endpoints[endpoint] = true
+	if h3 {
+		self.h3Endpoints[endpoint] = true
+	}
 	if mode == proxySlotUdpOptimistic {
 		self.unproven[endpoint] = true
 	}
@@ -376,7 +391,10 @@ func (self *proxySlotUdp) admit(ctx context.Context) (net.PacketConn, proxyUDPSt
 // packetConnFactory is the slot's packet endpoint as the provider carrier's
 // H3PacketConnFactory: one unconnected endpoint per carrier dial.
 func (self *proxySlotUdp) packetConnFactory() func(context.Context) (net.PacketConn, error) {
-	return self.openPacketConn
+	return func(ctx context.Context) (net.PacketConn, error) {
+		endpoint, _, err := self.admitEndpoint(ctx, true)
+		return endpoint, err
+	}
 }
 
 // dialUdp is the slot's datagram dial: an endpoint through the proxy's relay
@@ -500,6 +518,7 @@ func (self *proxySlotUdp) openCircuitLocked(failed *slotUdpEndpoint, cause error
 	}
 	clear(self.endpoints)
 	clear(self.unproven)
+	clear(self.h3Endpoints)
 	return endpoints
 }
 
@@ -511,7 +530,6 @@ func (self *proxySlotUdp) openCircuitLocked(failed *slotUdpEndpoint, cause error
 // pass is still delivered.
 func (self *proxySlotUdp) setEnabled(verdict proxyUDPStatus) bool {
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
 	for {
 		select {
 		case <-self.failures:
@@ -521,13 +539,23 @@ func (self *proxySlotUdp) setEnabled(verdict proxyUDPStatus) bool {
 		break
 	}
 	self.verdict = verdict
+	var revoked []*slotUdpEndpoint
+	if verdict != proxyUDPOK {
+		for endpoint := range self.h3Endpoints {
+			revoked = append(revoked, endpoint)
+			delete(self.endpoints, endpoint)
+			delete(self.h3Endpoints, endpoint)
+		}
+	}
 	// every flow carried so far is proven by the check
 	clear(self.unproven)
-	if self.mode == proxySlotUdpEnabled {
-		return false
-	}
+	changed := self.mode != proxySlotUdpEnabled
 	self.mode = proxySlotUdpEnabled
-	return true
+	self.stateLock.Unlock()
+	for _, endpoint := range revoked {
+		endpoint.Close()
+	}
+	return changed
 }
 
 // setMode sets the mode a check came to, reporting whether it changed.
@@ -692,6 +720,7 @@ func (self *proxySlotUdp) close() {
 		}
 		clear(self.endpoints)
 		clear(self.unproven)
+		clear(self.h3Endpoints)
 		return endpoints
 	}()
 	for _, endpoint := range endpoints {
