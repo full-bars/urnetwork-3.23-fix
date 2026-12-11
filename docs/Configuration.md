@@ -237,7 +237,7 @@ urnet-tools set h3 N           as direct, plus up to N ranked proxies within the
 urnet-tools set h3 all         as direct, plus ranked proxies up to the memory-based ceiling
 ```
 
-The three proxy modes use the same [memory ceiling and ranking](H3-Auto.md). They give the direct identity the `direct` policy.
+The three proxy modes use the same memory ceiling and ranking. They give the direct identity the `direct` policy. See [H3 Auto](https://github.com/full-bars/urnetwork-3.23-fix/wiki/H3-Auto).
 
 **Details by mode**
 
