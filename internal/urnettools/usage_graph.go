@@ -65,17 +65,40 @@ type dayBucket struct {
 	total    uint64
 }
 
+// normalizeGraphDips keeps modest drops from appearing as a process restart.
+// A drop to less than one quarter of the previous combined total is treated
+// as a restart. Old aggregate snapshots cannot distinguish churn from restart.
+func normalizeGraphDips(snaps []usageSnapshot) []usageSnapshot {
+	if len(snaps) == 0 {
+		return snaps
+	}
+	out := append([]usageSnapshot(nil), snaps...)
+	for i := 1; i < len(snaps); i++ {
+		prev, cur := snaps[i-1], snaps[i]
+		oldTotal, newTotal := prev.RX+prev.TX, cur.RX+cur.TX
+		dropped := cur.RX < prev.RX || cur.TX < prev.TX || cur.BillableRX < prev.BillableRX || cur.BillableTX < prev.BillableTX
+		if dropped && oldTotal > 0 && newTotal < oldTotal/4 {
+			continue
+		}
+		out[i].RX = out[i-1].RX + satSub(cur.RX, prev.RX)
+		out[i].TX = out[i-1].TX + satSub(cur.TX, prev.TX)
+		out[i].BillableRX = out[i-1].BillableRX + satSub(cur.BillableRX, prev.BillableRX)
+		out[i].BillableTX = out[i-1].BillableTX + satSub(cur.BillableTX, prev.BillableTX)
+	}
+	return out
+}
+
 // deltaBuckets converts cumulative-per-process snapshots into per-bucket
 // deltas (billable bytes moved within each bucket). Because each snapshot is
 // cumulative since process start, a bucket's value is the sum of deltas
-// across all snapshots in that bucket. Restart boundaries (cumulative drops)
+// across all snapshots in that bucket. Likely restart boundaries (large cumulative drops)
 // are detected within and between buckets — each segment is summed
 // independently so no bytes are lost when a restart falls inside a bucket.
 func deltaBuckets(snaps []usageSnapshot, truncate func(time.Time) time.Time, nBuckets int, now time.Time) []dayBucket {
 	if len(snaps) == 0 {
 		return nil
 	}
-	ordered := orderChronological(snaps)
+	ordered := normalizeGraphDips(orderChronological(snaps))
 
 	bucketOf := func(t time.Time) int64 { return truncate(t).Unix() }
 

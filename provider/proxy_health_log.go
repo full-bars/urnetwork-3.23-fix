@@ -27,12 +27,9 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// rx/tx are the cumulative TOTAL bytes across all proxies from the provider's
-// persisted counter base — they continue across a restart — and billable_* are
-// the cumulative billable bytes. The totals can still dip on ordinary proxy
-// churn (a removed proxy's bytes leave the aggregate sum), which is why
-// lifetime is computed by segment-summing the history (usageLifetime);
-// "since start" is the latest snapshot's values.
+// Each counter accumulates observed traffic throughout this process. Entries
+// that leave the report keep their previous contribution. A process restart
+// starts a new sequence. Direct counters use the same observation rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }
@@ -42,32 +39,26 @@ func usageHistoryPath(dir string) string {
 // per hour. Package-level so provider restarts within the same hour don't
 // double-append startup rows.
 var (
-	usageHistoryMu       sync.Mutex
-	usageHistoryLastHour int64 // UTC hour magnitude: unix/3600
+	usageHistoryMu          sync.Mutex
+	usageHistoryLastHour    int64 // UTC hour magnitude: unix/3600
+	usageHistoryAccumulator usageHistoryTracker
 )
 
 // writeUsageHistory appends an aggregate usage snapshot if we haven't written
 // one for the current UTC hour bucket. Called from the health heartbeat with
 // the freshly-built ProxyHealthReport.
 func writeUsageHistory(dir string, r connect.ProxyHealthReport, now time.Time) {
-	var billableRx, billableTx, totalRx, totalTx uint64
-	var directRx, directTx, directBillableRx, directBillableTx uint64
-	for key, bw := range r.Bandwidth {
-		billableRx += bw.BillableRx.Load()
-		billableTx += bw.BillableTx.Load()
-		totalRx += bw.TotalRx.Load()
-		totalTx += bw.TotalTx.Load()
-		if isDirectAddr(key) {
-			directRx += bw.TotalRx.Load()
-			directTx += bw.TotalTx.Load()
-			directBillableRx += bw.BillableRx.Load()
-			directBillableTx += bw.BillableTx.Load()
-		}
-	}
-
 	hour := now.Unix() / 3600
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
+	var entries = make(map[string]usageHistoryCounters, len(r.Bandwidth))
+	for key, bw := range r.Bandwidth {
+		entries[key] = usageHistoryCounters{bw.TotalRx.Load(), bw.TotalTx.Load(), bw.BillableRx.Load(), bw.BillableTx.Load()}
+	}
+	usageHistoryAccumulator.observe(entries, isDirectAddr)
+	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
+	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
+	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
 	if usageHistoryLastHour == hour {
 		return // already appended this hour
 	}
