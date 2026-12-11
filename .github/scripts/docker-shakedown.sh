@@ -83,9 +83,15 @@ wait_cid_docker() {
       cid=$(docker exec "$c" cat /dev/shm/urnetwork.log /root/.urnetwork/important.log /dev/shm/urnetwork-important.log 2>/dev/null | grep -oE "client_id: [0-9a-fA-F-]+( \((new|reused)\))?" | tail -1 | awk '{print $2}')
     fi
     if [ -n "$cid" ]; then echo "$cid"; return 0; fi
-    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then return 1; fi
+    if ! docker ps --format '{{.Names}}' | grep -qx "$c"; then break; fi
     sleep 5
   done
+  # Send diagnostics to stderr so command substitution still captures only the ID.
+  {
+    echo "Container diagnostics for $c:"
+    docker logs --tail 40 "$c" || true
+    docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$c" || true
+  } >&2
   return 1
 }
 
