@@ -3274,6 +3274,7 @@ func (self *PlatformTransport) runH3(
 		// auxiliary H3 on the plain H3 path while the operator gate is on. It is
 		// never offered by the sole H3 mode or the dns modes through the gate.
 		offerDatagrams := self.h3DatagramOffer(ptMode)
+		failureStage := h3FailureSetup
 		connect := func(attemptCtx context.Context) (*ConnStream, error) {
 			counters.attempts.Add(1)
 			if offerDatagrams {
@@ -3325,10 +3326,12 @@ func (self *PlatformTransport) runH3(
 			// the candidate addresses in dial order, and how each socket is
 			// wrapped for the mode. A pending family requires a confirmed
 			// handshake race even when only one address is ready so far.
+			failureStage = h3FailureResolve
 			candidates, wrapPacketConn, source, err := self.h3DialCandidatesProgressive(attemptCtx, ptMode, serverName)
 			if err != nil {
 				return nil, err
 			}
+			failureStage = h3FailureDial
 			var attempt *h3DialAttempt
 			if len(candidates) == 1 && source == nil {
 				attempt, err = self.dialH3(attemptCtx, ptMode, serverName, candidates[0], wrapPacketConn, tlsConfig, quicConfig, slowMultiple, false)
@@ -3367,6 +3370,7 @@ func (self *PlatformTransport) runH3(
 			})
 			defer stopCancelClose()
 
+			failureStage = h3FailureAuth
 			stream, err := conn.OpenStreamSync(attemptCtx)
 			if err != nil {
 				self.log.Infof("[c]h3 open stream err = %s\n", err)
@@ -3538,6 +3542,7 @@ func (self *PlatformTransport) runH3(
 			gated := self.h3GatedFor(ptMode)
 			if ctx.Err() == nil && refusal == 0 {
 				counters.connectFailures.Add(1)
+				recordH3Failure(ptMode, failureStage, err)
 				if !attemptCanceled {
 					// fork: an auxiliary H3 that cannot connect is "mode
 					// unavailable", not a backend failure: it backs off on its own
