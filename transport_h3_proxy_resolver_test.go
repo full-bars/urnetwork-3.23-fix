@@ -48,3 +48,30 @@ func TestProxyH3DohSettingsFailsClosed(t *testing.T) {
 		t.Fatal("nil strategy unexpectedly enabled proxy DoH")
 	}
 }
+
+func TestProxyH3ResolverLiteralAndFailure(t *testing.T) {
+	settings := DefaultClientStrategySettings()
+	settings.ConnectSettings.ProxySettings = &ProxySettings{}
+	var calls atomic.Int32
+	settings.ConnectSettings.DialContextSettings = &DialContextSettings{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		calls.Add(1)
+		return nil, errors.New("proxy unavailable")
+	}}
+	strategy := &ClientStrategy{settings: settings, dohSettings: settings.DohSettings}
+	addr, err := resolveProxyH3UDPAddr(context.Background(), strategy, "192.0.2.1:443", 4)
+	if err != nil || addr.String() != "192.0.2.1:443" || calls.Load() != 0 {
+		t.Fatalf("literal: addr=%v err=%v proxy dials=%d", addr, err, calls.Load())
+	}
+	if _, err := resolveProxyH3UDPAddr(context.Background(), strategy, "192.0.2.1:443", 6); err == nil {
+		t.Fatal("literal conflicting with pin was accepted")
+	}
+	if _, err := resolveProxyH3UDPAddr(context.Background(), strategy, "example.test:443", 4); err == nil {
+		t.Fatal("proxy DNS failure was accepted")
+	}
+	if calls.Load() == 0 {
+		t.Fatal("name resolution did not attempt proxy DoH")
+	}
+	if _, err := resolveProxyH3UDPAddr(context.Background(), nil, "192.0.2.1:443", 4); err == nil {
+		t.Fatal("literal bypassed missing proxy resolver")
+	}
+}
