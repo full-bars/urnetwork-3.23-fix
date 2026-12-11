@@ -381,7 +381,8 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_audit_thin_pass` | gauge | | 1 when too few proxies could be graded to trust the last pass |
 | `urnet_proxy_audit_parks_24h` | gauge | | Parks counted against the rolling 24h budget |
 | `urnet_contracts_total` | counter | `result` | Contract outcomes, persisted across restarts |
-| `urnet_errors_total` | counter | `category` | Recorded errors, persisted across restarts. The transport category includes failed platform dials. Other categories are not comprehensive. |
+| `urnet_errors_total` | counter | `category` | Process-local error events. `transport` counts failed platform dials; `auth` counts failed provider authentication attempts; `worker` counts unexpected supervised loop exits; `control_socket` counts failed control socket starts. The reserved `ip`, `proxy` and `webrtc` categories have no producers here. |
+| `urnet_auth_outcomes_total` | counter | `result` | Provider authentication calls by `ok`, `rejected`, `rate_limited` or `error`. Reused identities count as `ok`; retries are counted separately. The sn miner uses a separate registration outcome metric for registration. |
 | `urnet_loop_restarts_total` | counter | `loop` | Times a supervised background loop ended unexpectedly and was restarted; persisted across restarts |
 | `urnet_loop_up` | gauge | `loop` | 1 while a supervised loop is running, 0 while it is stopped or backing off |
 | `urnet_doh_failures_total` | counter | | DNS-over-HTTPS failures, persisted across restarts |

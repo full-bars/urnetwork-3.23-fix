@@ -169,6 +169,7 @@ func superviseLoop(ctx context.Context, name string, fn func(), onFail func()) {
 		if ctx.Err() != nil {
 			return
 		}
+		connect.RecordError(connect.ErrorWorker, "supervised loop ended unexpectedly")
 		backoff = nextLoopBackoff(backoff, time.Since(started))
 		tlog("[proxy][supervisor] loop %s ended unexpectedly, restarting in %s\n", name, backoff)
 		if onFail != nil {

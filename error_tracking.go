@@ -17,6 +17,9 @@ const (
 	ErrorIP        ErrorCategory = "ip"
 	ErrorProxy     ErrorCategory = "proxy"
 	ErrorWebRTC    ErrorCategory = "webrtc"
+	ErrorAuth      ErrorCategory = "auth"
+	ErrorWorker    ErrorCategory = "worker"
+	ErrorControl   ErrorCategory = "control_socket"
 )
 
 // maxRecentErrors bounds how many error strings each category retains for the

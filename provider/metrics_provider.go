@@ -345,10 +345,13 @@ func writePQESessionMetrics(b *strings.Builder, pq connect.PQECounts) {
 	}
 }
 
+var clientLimitMetricsNow = time.Now
+
 func providerExtraMetrics() string {
 	detectStartup()
 	var b strings.Builder
-	heldClients, holdRemaining := clientLimitHoldMetrics(time.Now())
+	b.WriteString(authOutcomeMetrics())
+	heldClients, holdRemaining := clientLimitHoldMetrics(clientLimitMetricsNow())
 	udpSlots := proxyUDPSlotCounts()
 	fmt.Fprintf(&b, "# HELP urnet_proxy_udp_circuit Proxy slots by UDP circuit state.\n# TYPE urnet_proxy_udp_circuit gauge\nurnet_proxy_udp_circuit{state=\"ok\"} %d\nurnet_proxy_udp_circuit{state=\"failed\"} %d\nurnet_proxy_udp_circuit{state=\"unchecked\"} %d\n", udpSlots[0], udpSlots[1], udpSlots[2])
 	fmt.Fprintf(&b, "# HELP urnet_client_limit_held_clients Live clients with an active client limit hold.\n# TYPE urnet_client_limit_held_clients gauge\nurnet_client_limit_held_clients %d\n", heldClients)

@@ -97,6 +97,9 @@ var globalProm = &prometheusCounters{
 		ErrorIP:        {},
 		ErrorProxy:     {},
 		ErrorWebRTC:    {},
+		ErrorAuth:      {},
+		ErrorWorker:    {},
+		ErrorControl:   {},
 	},
 	startTime: time.Now(),
 }
@@ -377,7 +380,7 @@ func PrometheusHandler() http.Handler {
 
 		// --- Error counters ---
 		globalProm.initErrors()
-		fmt.Fprintf(&b, "# HELP urnet_errors_total Cumulative transport errors by category.\n")
+		fmt.Fprintf(&b, "# HELP urnet_errors_total Cumulative process errors by category.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_errors_total counter\n")
 		cats := make([]string, 0, len(globalProm.errorsTotal))
 		for cat := range globalProm.errorsTotal {

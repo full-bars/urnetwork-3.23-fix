@@ -3413,6 +3413,7 @@ func provide(opts docopt.Opts) {
 		cleanupControlSocket, err = startControlSocketAndMergeQueue(ctx, globalControlState, queueMergedAt)
 		if err != nil {
 			tlog("[control] failed to start control socket, urnet-tools will fall back to file-based overrides: %s\n", err)
+			connect.RecordError(connect.ErrorControl, "control socket failed to start")
 		} else {
 			// The hotswap commit point quiesces this socket so no command
 			// accepted after the audit flush can be lost in the parent's
@@ -4407,6 +4408,7 @@ func provide(opts docopt.Opts) {
 				// still held the socket cannot be overwritten by an older op.
 				if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
 					tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
+					connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
 					// Do not carry the parent's socket closer into the hotswap
 					// commit point: this process never bound that socket.
 					setQuiesceHook(nil)
@@ -5805,6 +5807,15 @@ var renewalBackendDegraded = connect.BackendDegraded
 var renewClientJWTFn = renewClientJWT
 
 func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, apiUrl string, opts docopt.Opts, nodeName string, identityKey string) (byClientJwt string, clientId connect.Id, reused bool, returnErr error) {
+	outcome := authError
+	defer func() {
+		if returnErr == nil {
+			outcome = authOK
+		} else {
+			connect.RecordError(connect.ErrorAuth, "provider authentication failed")
+		}
+		authOutcomeCounts[outcome].Add(1)
+	}()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		// No HOME: no persisted JWT possible. Surface as a normal error, not
@@ -5987,6 +5998,9 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	}
 
 	if authClientResult.Error != nil {
+		if strings.HasPrefix(authClientResult.Error.Error(), "429 ") {
+			outcome = authRateLimited
+		}
 		// Only an operator child of provide --all-operators re-types a 401:
 		// its supervisor sets the token aside and signs in again. A plain
 		// node keeps the original error text, which its scripts match on.
@@ -6001,6 +6015,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 		return
 	}
 	if authClientResult.Result.Error != nil {
+		outcome = authRejected
 		if authClientResult.Result.Error.ClientLimitExceeded {
 			returnErr = fmt.Errorf("client limit exceeded: %s", authClientResult.Result.Error.Message)
 			return
