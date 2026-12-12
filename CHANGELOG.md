@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **Mainnet fleet commands run on Finney runtimes 500 to 502.** The fleet path takes the chain's runtime and transaction version from the authority document. Register and publish sign with a check that older builds do not know, so they need this build on runtime 501 and 502.
 - **Proxy H3 fallbacks work with `h3 max` (the old `all` still works), `h3 N` and `h3 auto`.** Selected slots use a verified SOCKS5 UDP relay and resolve carrier names through DoH over the same proxy. Memory limits cap the ranked set.
 
 - Status shows identities held by the platform and their retry times separately from dropped proxies.
@@ -58,6 +59,7 @@
 
 ### Changed
 
+- **The `sn` module comes from a temporary pin.** The pin gives the runtime 500 to 502 support without the newer rule that refuses an unsigned operator list, so a fresh install still loads operators. The root package also moves to `pion/transport/v5`. A later release returns to the normal pin when a signed operator list is published (sn issue 17).
 - **The provider command line has a friendly front.** A bare `provider` prints a one-screen overview instead of a panic with the whole reference. An unknown command names the nearest one, `provider help <command>` prints that command's summary, usage forms, options and examples, and a usage error prints one short message: a command typed without its required flags names them, from its usage line. `provider --help` and `provider help` still print the complete reference, and every existing invocation parses as before. `provider start`, `provider login` and `provider network` are new short names for `provide`, `auth` and `choose_network`.
 - **The h1+ upgrade wait is a setting, `H1UpgradeSettings.Timeout`.** It bounds a dial's h1+ upgrade and its wait for the platform's answer; a platform transport's dials carry their own through `PlatformTransportSettings.H1Upgrade`, and a dial whose context carries none takes the default. The default is the probe as it was: five seconds, at most half the handshake timeout and half the time left to the dial's deadline. A non-positive value takes no probe, so only the caller's deadline bounds the upgrade and a slow platform answer is waited out instead of falling back to WebSocket. The platform's 101 write keeps its five second cap.
 - **The IP security and blocker data are regenerated.** The CFAA egress table, the messaging network prefixes and the peppered blocker host set come from the same public feeds as before, with the 2026-12-09 set.
