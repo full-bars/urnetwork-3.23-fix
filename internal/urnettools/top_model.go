@@ -253,6 +253,7 @@ type topModel struct {
 	showFamilyRates     bool
 	showFamilyBytes     bool
 	showLifetimeTraffic bool
+	hideNowBytes        bool
 	uniqueClientRows    int
 
 	// The steady axis of each graph: one pair for the provider's own history

@@ -203,10 +203,15 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.showFamilyRates = false
 	m.showFamilyBytes = false
 	m.showLifetimeTraffic = false
+	m.hideNowBytes = false
 	m.uniqueClientRows = 0
 	if m.hasTraffic() {
 		nowRows = topNowRowsTraffic
 		m.showLifetimeTraffic = true
+		if m.snap.UniqueClients != nil && cols[1].H < nowRows+1+resRows {
+			m.hideNowBytes = true
+			nowRows -= 5
+		}
 		_, _, _, _, haveFamilyRates := m.familyRates()
 		reserved := resRows
 		if m.hasExtender() {
@@ -1197,34 +1202,36 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			b.Put(fmt.Sprintf(" v6 %d%%", p6), x, y, familyStyle(v6, v6Base))
 			y++
 		}
-		y++
-		byteValue := func(v *uint64) string {
-			if v == nil {
-				return "-"
+		if !m.hideNowBytes {
+			y++
+			byteValue := func(v *uint64) string {
+				if v == nil {
+					return "-"
+				}
+				return short(float64(*v))
 			}
-			return short(float64(*v))
-		}
-		sessionWidth := max(7, max(tui.StringWidth(short(float64(tr.BillableBytes))), tui.StringWidth(short(float64(tr.TotalBytes)))))
-		lifetimeWidth := max(8, max(tui.StringWidth(byteValue(tr.LifetimeBillableBytes)), tui.StringWidth(byteValue(tr.LifetimeTotalBytes))))
-		sessionEnd := 10 + sessionWidth
-		lifetimeEnd := sessionEnd + 1 + lifetimeWidth
-		b.Put("BYTES", 0, y, th.Dim)
-		putRight("session", sessionEnd, th.Dim)
-		if m.showLifetimeTraffic {
-			putRight("lifetime", lifetimeEnd, th.Dim)
-		}
-		y++
-		byteRow := func(label string, session uint64, lifetime *uint64) {
-			b.Put(label, 1, y, th.Dim)
-			putRight(short(float64(session)), sessionEnd, tui.Style{})
+			sessionWidth := max(7, max(tui.StringWidth(short(float64(tr.BillableBytes))), tui.StringWidth(short(float64(tr.TotalBytes)))))
+			lifetimeWidth := max(8, max(tui.StringWidth(byteValue(tr.LifetimeBillableBytes)), tui.StringWidth(byteValue(tr.LifetimeTotalBytes))))
+			sessionEnd := 10 + sessionWidth
+			lifetimeEnd := sessionEnd + 1 + lifetimeWidth
+			b.Put("BYTES", 0, y, th.Dim)
+			putRight("session", sessionEnd, th.Dim)
 			if m.showLifetimeTraffic {
-				putRight(byteValue(lifetime), lifetimeEnd, tui.Style{})
+				putRight("lifetime", lifetimeEnd, th.Dim)
 			}
 			y++
+			byteRow := func(label string, session uint64, lifetime *uint64) {
+				b.Put(label, 1, y, th.Dim)
+				putRight(short(float64(session)), sessionEnd, tui.Style{})
+				if m.showLifetimeTraffic {
+					putRight(byteValue(lifetime), lifetimeEnd, tui.Style{})
+				}
+				y++
+			}
+			byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
+			byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
+			y++
 		}
-		byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
-		byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
-		y++
 		if m.showPeaks {
 			m.drawPeaks(b, y)
 			y += topPeakRows

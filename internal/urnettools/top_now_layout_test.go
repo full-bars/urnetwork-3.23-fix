@@ -34,3 +34,17 @@ func TestNowLayoutWidths(t *testing.T) {
 		})
 	}
 }
+
+func TestNowShortScreenKeepsClientsAndResources(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	snap := topFlowing(t)
+	snap.Traffic.LifetimeBillableBytes = u64ptr(300 << 30)
+	snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
+	m.apply(0, snap, nil)
+	got, _ := showOnSim(t, m, 80, 24)
+	for _, want := range []string{"clients", "uniq      134 (7/22)", "sessions", "pressure", "Resources", "heap", "fds", "rss"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+}
