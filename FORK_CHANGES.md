@@ -54,8 +54,8 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Tests changed**: `internal/urnettools/control_socket_hint_test.go` (new).
 
 **Behavior**:
-- **Running, socket silent.** The message is `provider is running, but its control socket <path> does not answer. Restart the provider to rebind it`. A same-user provider process counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider now also binds the socket again on its own (see the control socket entry above), so a restart is no longer the only fix.
-- **Not running.** The message is `provider is not running (control socket <path> unavailable)`.
+- **Running, socket silent.** The message is "provider is running, but its control socket <path> does not answer. Restart the provider to rebind it". A same-user provider process counts as running when its state directory is the socket's directory, or when it reports no state directory. The provider now also binds the socket again on its own (see the control socket entry above), so a restart is no longer the only fix.
+- **Not running.** The message is "provider is not running (control socket <path> unavailable)".
 - **Where it shows.** `urnet-tools status` prints the running-case hint under its normal output when the process is running. The other commands return the hint as their error.
 
 **How to Identify in New Upstream**: Search for `classifySocketDialError`, `sameUserProviderRunning` and `socketHintError`.
