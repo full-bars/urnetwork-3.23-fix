@@ -13,11 +13,12 @@
 
 ### Changed
 
+- **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
+
 - **The `moved` figure and the proxy counter rows say what they count.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. The Bytes page dates the lifetime figures when the provider records their start, and its per-proxy rows are sums that include each record's restored history, not live readings. `urnet-tools status` prints lifetime moved on its moved row.
 
 ### Fixed
 
-- **A proxy capability scan keeps the heatmap you chose.** `urnet-tools top` no longer switches the Proxies panel to the Sonar view while a scan runs. The scan result still shows in `status` and on direct-only panels.
 - **Lifetime traffic totals keep a committed floor within the same traffic epoch.** `syncTrafficEpoch` and the lifetime merge path floored counters 0 through 5 against committed minimums, but not `billable_bytes` or `moved_bytes`, so a lower-value record at an equal epoch (from a restore, hand edit or lagging peer) could roll them back. Both fields are now floored to committed minimums whenever the on-disk traffic epoch matches the local epoch (`provider/lifetime_metrics.go`).
 - **Session traffic counters no longer absorb a hot-swap catch-up jump.** The snapshot sampler read raw per-proxy byte totals while the lifetime path subtracted inherited bytes, so a delayed counter catch-up after takeover added up to one flush window of the retiring parent's traffic to the successor's session billed, moved and directional rates. The sampler now reads process-local bytes with inherited totals subtracted (`provider/node_snapshot.go`, `proxy_health.go`).
 - **`urtop` and `urnet-tools` explain when a running provider's control socket does not answer.** When dialing `provider.sock` fails with a missing socket or connection refused and a provider process of the same user is running, the error names the socket path and says restarting the provider rebinds it. When no provider process is running, the error says the provider is not running.
