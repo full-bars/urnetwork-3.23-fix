@@ -254,6 +254,15 @@ func TestHeatmapIPv6LayerHitTestingPopupAndAllStyles(t *testing.T) {
 				if fg == pal.IPv6YesNoUDP || fg == pal.IPv6YesUDPOK {
 					sawIPv6Color = true
 				}
+				if s == heatmapSonar {
+					arm := float64(sm.now().UnixNano()) / 1e9
+					for i, c := range sm.proxyCells[:2] {
+						want := sonarFade(sm.proxyCellStyleFor(c, c.bucket), sonarGlow(sonarAge(arm, sonarAngle(i, len(sm.proxyCells))))).FG
+						if fg == want {
+							sawIPv6Color = true
+						}
+					}
+				}
 			}
 		}
 		if !sawIPv6Color {

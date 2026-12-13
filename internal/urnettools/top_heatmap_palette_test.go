@@ -82,7 +82,7 @@ func TestHeatmapPaletteAAppliesAcrossAllStylesNoRedDead(t *testing.T) {
 						if col == tui.Xterm(196) || col == tui.Ansi(1) || col == tui.Ansi(9) {
 							t.Fatalf("%s painted legacy red %+v at (%d,%d)", style, col, x, y)
 						}
-						if col == pal.Dead {
+						if col == pal.Dead || (style == heatmapSonar && col == sonarFade(tui.Style{FG: pal.Dead}, .55).FG) {
 							sawDead = true
 						}
 					}
