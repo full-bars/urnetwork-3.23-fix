@@ -285,7 +285,7 @@ func TestProxyCellInfoOutOfRange(t *testing.T) {
 func topHeatGridModel(t *testing.T, th tui.Theme, n int) *topModel {
 	t.Helper()
 	clock := &fakeClock{t: topBase}
-	m := newTestModel(th, topProviders(1), clock)
+	m := disableTestMotion(newTestModel(th, topProviders(1), clock))
 	s := topFlowing(t)
 	s.Proxies = SnapshotProxies{Up: n}
 	m.apply(0, s, nil)

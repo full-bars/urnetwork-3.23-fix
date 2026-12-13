@@ -101,6 +101,11 @@ func newTestModel(th tui.Theme, providers []Provider, clock *fakeClock) *topMode
 	return m
 }
 
+func disableTestMotion(m *topModel) *topModel {
+	m.proxyMotion = "off"
+	return m
+}
+
 // mustTheme returns a built-in theme by name, failing the test when it is
 // missing.
 func mustTheme(t *testing.T, name string) tui.Theme {

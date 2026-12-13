@@ -356,3 +356,55 @@ func TestWantMotionTick(t *testing.T) {
 		t.Fatal("flash mode should stop ticking after flash expires")
 	}
 }
+
+func TestTopMotionFrameGoldens(t *testing.T) {
+	at := topBase.Add(125 * time.Millisecond)
+
+	t.Run("top_motion_flash_100x30", func(t *testing.T) {
+		m := topHeatGridModel(t, tui.NeonThemeDepth(tui.DepthTrue), 100)
+		m.colorDepth = tui.DepthTrue
+		m.proxyMotion = "flash"
+		m.now = func() time.Time { return at }
+		m.proxyFlashes = map[int]time.Time{0: at, 5: at}
+		got, _ := showOnSim(t, m, 100, 30)
+		assertGolden(t, "top_motion_flash_100x30", got)
+
+		buf := tui.New(100, 30)
+		m.render(buf)
+		foundWhite := false
+		for y := 0; y < buf.Height(); y++ {
+			for x := 0; x < buf.Width(); x++ {
+				st := buf.Cell(x, y).Style
+				if (st.FG == tui.RGB(255, 255, 255) || st.BG == tui.RGB(255, 255, 255)) && st.Attrs&tui.AttrBold != 0 {
+					foundWhite = true
+				}
+			}
+		}
+		if !foundWhite {
+			t.Fatal("flash frame did not render any white flash cell")
+		}
+	})
+
+	t.Run("top_motion_breath_100x30", func(t *testing.T) {
+		m := topHeatGridModel(t, tui.NeonThemeDepth(tui.DepthTrue), 100)
+		m.colorDepth = tui.DepthTrue
+		m.proxyMotion = "pulse"
+		m.now = func() time.Time { return at }
+		for i := range m.proxyCells {
+			if m.proxyCells[i].state == connect.ProxyCellUp {
+				m.proxyCells[i].bucket = 7
+			}
+		}
+		got, _ := showOnSim(t, m, 100, 30)
+		assertGolden(t, "top_motion_breath_100x30", got)
+
+		pulseBuf := tui.New(100, 30)
+		m.render(pulseBuf)
+		m.proxyMotion = "off"
+		offBuf := tui.New(100, 30)
+		m.render(offBuf)
+		if buffersEqualCells(pulseBuf, offBuf) {
+			t.Fatal("deep-breath frame matched motion-off buffer")
+		}
+	})
+}

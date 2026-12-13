@@ -4,11 +4,11 @@
 │40 MiB/s┤                                                           ││RATE             now  1m    │
 │        │                                                           ││ billable 38.2 MiB/s 41M    │
 │        │        ▂▄▇▇▅▂                 ▁▃▅█▆▄▁                 ▂▄▇▇││ total    64.1 MiB/s 82M    │
-│20 MiB/s┤    ▁▃▅████████▅▃▁          ▁▄▆███████▇▄▂           ▂▅▇████││                            │
-│        │ ▁▃▆█████████████╭ Menu ──────────────────────────────────────╮TES     session lifetime  │
-│        │▇████████████████│  Theme             ◂ default ▸             │illable     45G     256T  │
-│   0 B/s┤█████████████████│▸ Graph style       ◂ block ▸               │oved        90G        -  │
-╰──────────────────────────│  Dot fade time     ◂ 5 s ▸                 │                          │
+│20 MiB/s┤    ▁▃▅████████▅▃╭ Menu ──────────────────────────────────────╮                          │
+│        │ ▁▃▆█████████████│  Theme             ◂ default ▸             │TES     session lifetime  │
+│        │▇████████████████│▸ Graph style       ◂ block ▸               │illable     45G     256T  │
+│   0 B/s┤█████████████████│  Dot fade time     ◂ 5 s ▸                 │oved        90G        -  │
+╰──────────────────────────│  Dot motion        ◂ pulse ▸               │                          │
 ╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ients   212               │
 │60 MiB/s┤                 │  Capability scan   ◂ press Enter ▸         │ssions  200 pqe / 12 cl   │
 │        │          ▁▂     │  Reset traffic     ◂ confirm ▸             │essure  ██▊░░░░░░░░░░ 0.21│
