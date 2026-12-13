@@ -4,6 +4,8 @@
 
 ### Added
 
+- **A labelled Now panel and a Bytes page in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The live proxy billable and moved sums move to the Bytes page on key `b`, under a caption that names them as proxy counters.
+
 - **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
 
 - **`urtop` and `urlogs` work with `urnet-docker`.** Invoking `urnet-docker` as `urtop` or `urlogs` dispatches to `top` or `logs`. `scripts/install-urnet-docker.sh` creates those symlinks beside `urnet-docker`, skips any existing link that points elsewhere, and supports `--uninstall` removing only links that point at `urnet-docker`.

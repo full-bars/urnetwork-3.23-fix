@@ -171,12 +171,12 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 `urnet-tools top` groups its graph screens into pages. Page 1 is the dashboard and it is what `top` opens. The strip under the title lists the pages the provider has data for, and the page on screen is marked:
 
 ```
-[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6]
+[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes]
 ```
 
 The strip is on by default on every page, page 1 included, so the pages are visible without switching to one. Press `p` to hide it or show it again. A hidden strip gives its row back to the graphs, and the footer keeps the `[/] page` and `p tabs` hints in both states. The choice lasts for the session only. A new `top` starts with the strip on.
 
-Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `9` go straight to that page, and a click on a strip tab does the same. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
+Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `9` go straight to that page, and a click on a strip tab does the same. Press `b` to open the Bytes page directly. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
 
 The overview graphs on page 1 are mirrored, like the graphs in btop. An idle graph is a thin line on the middle row. A busy graph grows up and down from that row. The axis shows the top value on the first and last row and zero on the middle row. This applies to the braille style with at least three rows. Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
 
@@ -201,13 +201,21 @@ More columns than readings is the common case at the slower refresh speeds and t
 
 The Remote chart and the direction pages use the same scale. They read the one-second history, which holds about ten minutes, so the 15 minute scale is drawn there as the ten minutes the history carries.
 
-## IPv4 / IPv6 split in the Now panel
+## Rates and bytes in the Now panel
 
-When the provider reports IP family counters and the terminal has rows to spare, the Now panel adds `ipv4` and `ipv6` rows under `billable` and `total`, and `live v4` and `live v6` rows under `billed` and `moved`. Each row aligns its figure under the row above it and shows that family's whole-number share at the right edge of the box. The share is omitted when both halves are zero or when the box is too narrow for a space before the percent. The rate rows read the snapshot family block and use the IPv4 and IPv6 palette colors. The byte rows are labelled live because they are the live proxies' sums, so their share is of those sums and not of the session total above; both halves come from the same live proxy counter reading so a proxy respawn keeps them on one baseline. On shorter terminals or when an extender box needs the height, the byte pairs drop first and the rate pairs drop next to keep Resources and Extender visible. Older providers omit the rows.
+The panel opens with a `RATE` block. `billable` and `total` each show the current rate and the provider's one and five minute averages under `now`, `1m` and `5m`. The now column keeps the full unit and the two average columns use the short units (`K`, `M`, `G`, `T`). The billable rate is green while it moves and dim when it is idle or the connection is stale. When the panel is too narrow for all three columns, `5m` drops first and then `1m`; the now column always stays.
+
+When the provider reports IP family counters, a `family` line shows the IPv4 and IPv6 share of the billable rate. The shares are whole numbers that add to 100 and use the IPv4 and IPv6 palette colors. The line is left out when the provider sends no family block or the panel has no row for it.
+
+A `BYTES` block follows. Its `session` column shows the billable and moved bytes of the current provider process, and its `lifetime` column shows the saved lifetime totals when the provider has them. A missing lifetime figure shows `-`, and a short terminal leaves the whole column out. The block uses the short units; the full figures are on the Bytes page.
+
+## The Bytes page
+
+Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counters, sum over live proxies`, the IPv4 and IPv6 billable and moved sums that the live proxies report. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. The page appears only when the provider reports traffic.
 
 ## Peak rates in the Now panel
 
-The Now panel keeps the highest rates `top` has seen since it started, for billable and for total traffic. Three rows appear under `moved` when the panel has the room for them:
+The Now panel keeps the highest rates `top` has seen since it started, for billable and for total traffic. Three rows appear below the byte block when the panel has the room for them:
 
 ```
 peak/s    live    1m      5m
@@ -217,7 +225,7 @@ total     3.8M    82.0M   71.3M
 
 `live` is the highest rate of a single traffic reading, in bytes per second. `1m` and `5m` are the highest of the provider's one and five minute averages. A one or five minute peak is recorded only once its window is full, 60 seconds and 300 seconds after `top` started, so a partial window early after start cannot set it. Until then the cell shows a dash. A peak never comes down.
 
-The block shows one number and one unit letter per cell, so three rates fit the narrow panel. The number follows the chosen unit base, so `u` switches it with the rows above. It is left out when the panel has no rows to spare, and nothing about it is stored: a new `top` starts with no peaks.
+The block shows one number and one unit letter per cell, so three rates fit the narrow panel. The number follows the chosen unit base, so `u` switches it with the rate rows. It is left out when the panel has no rows to spare, and nothing about it is stored: a new `top` starts with no peaks.
 
 ## Billable and total by direction
 
@@ -294,7 +302,7 @@ The page appears only when the provider reports the split. A provider that preda
 
 ## Lifetime totals and unique clients
 
-The Now panel shows billed and moved bytes for the current provider process and, when available, their saved lifetime totals. On upgrade from an earlier build that persisted only billable bytes, lifetime moved starts at zero and can read lower than lifetime billed until new traffic accumulates. `clients` is the current client count. `uniq all` counts distinct source client IDs observed since tracking began, and `1h / 24h` counts distinct IDs with traffic during the last hour and day. These are network client IDs, not necessarily distinct people or devices. Counts start when the provider first records them, so earlier client history is not included.
+The `BYTES` block in the Now panel shows billable and moved bytes for the current provider process in the `session` column and, when available, their saved lifetime totals in the `lifetime` column. On upgrade from an earlier build that persisted only billable bytes, lifetime moved starts at zero and can read lower than lifetime billed until new traffic accumulates. `clients` is the current client count. `uniq all` counts distinct source client IDs observed since tracking began, and `1h / 24h` counts distinct IDs with traffic during the last hour and day. These are network client IDs, not necessarily distinct people or devices. Counts start when the provider first records them, so earlier client history is not included.
 
 Only totals are saved, in `~/.urnetwork/lifetime_metrics.json`: bytes, a client count and the dates they began. Client IDs stay in memory, are dropped 24 hours after their last packet and are never written to disk. So `1h / 24h` start empty after a restart, and `uniq all` counts a client again when its traffic spans a restart, an update or a hot swap, or when it comes back after 24 hours without traffic.
 
