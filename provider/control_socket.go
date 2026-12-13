@@ -481,6 +481,7 @@ func handleControlConn(conn net.Conn, state *controlState) {
 		}
 
 		resp := handleControlRequest(state, req)
+		noteControlAction(req, resp)
 		// A slow handler (diag runs for about 40 seconds) has used up the
 		// deadlines set above. Without a fresh write deadline its reply would
 		// fail on a connection that is perfectly healthy.
