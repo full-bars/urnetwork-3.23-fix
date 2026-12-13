@@ -5,12 +5,9 @@ import "github.com/urnetwork/connect/internal/tui"
 // drawProxyHeatmap selects the heatmap renderer for the Proxies panel.
 func (m *topModel) drawProxyHeatmap(b *tui.Buffer) {
 	m.proxyHeatmapHits = nil
-	style := m.proxyHeatmapStyle
-	if m.snap != nil && m.snap.Proxies.Scan != nil && m.snap.Proxies.Scan.Running {
-		// Render-only override: the operator's saved style is untouched.
-		style = heatmapSonar
-	}
-	switch style {
+	// A running proxy scan does not change the style: the operator's chosen
+	// heatmap stays on screen and the scan result shows in the status text.
+	switch m.proxyHeatmapStyle {
 	case heatmapAurora:
 		m.drawProxyAurora(b)
 		return

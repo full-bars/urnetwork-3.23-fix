@@ -274,7 +274,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Files changed**: `provider/proxy_udp_check.go`, `provider/proxy_udp_persist.go`, `provider/proxy_ipv6_probe.go`, `provider/node_snapshot.go`, `provider/control_socket.go`, `internal/urnettools/proxy.go`, `internal/urnettools/cobra.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/snapshot_render.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_heatmap_dispatch.go`, four top goldens, `docs/Configuration.md`, `docs/Monitoring.md` and `CHANGELOG.md`.
 
-**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. Results share `proxy_udp_state.json` with the sweep, and a partial run resumes from its start stamp. The native direct result is display only. Top forces Sonar while the scan runs without saving that style.
+**Behavior**: A non-persisted `proxy_scan` control command starts a forced-due pass with an isolated sixteen-slot pool, pressure pause, adaptive deadline and six-hour ceiling. Results share `proxy_udp_state.json` with the sweep, and a partial run resumes from its start stamp. The native direct result is display only. Top keeps the heatmap style the operator chose while the scan runs.
 
 ---
 
