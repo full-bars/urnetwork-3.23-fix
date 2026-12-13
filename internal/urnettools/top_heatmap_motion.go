@@ -40,3 +40,8 @@ func proxyFlashEligible(previous, current proxyCell, lastFlash, now time.Time, h
 func proxyFlashFrameAllowed(flashes, visibleUp int) bool {
 	return flashes > 0 && visibleUp > 0 && flashes <= visibleUp/4
 }
+
+func proxyFlashActive(at, now time.Time) bool {
+	age := now.Sub(at)
+	return !at.IsZero() && age >= 0 && age < 200*time.Millisecond
+}

@@ -134,12 +134,26 @@ func (m *topModel) applyProxyCells(gen int, cells []proxyCell, err error) {
 		m.proxyCells = nil
 		m.proxyHeatmapHits = nil
 		m.proxyGlow = nil
+		m.proxyFlashes = nil
 		return
 	}
 	m.proxyHeatmapHits = nil
 	now := m.now()
+	previousCells := make(map[int]proxyCell, len(m.proxyCells))
+	for _, c := range m.proxyCells {
+		previousCells[c.index] = c
+	}
+	flashes := make(map[int]time.Time, len(m.proxyFlashes))
 	next := make(map[int]proxyGlowSample, len(cells))
 	for _, c := range cells {
+		lastFlash := m.proxyFlashes[c.index]
+		previousCell, havePrevious := previousCells[c.index]
+		if proxyFlashEligible(previousCell, c, lastFlash, now, havePrevious) {
+			lastFlash = now
+		}
+		if !lastFlash.IsZero() && now.Sub(lastFlash) < 2*time.Second {
+			flashes[c.index] = lastFlash
+		}
 		if c.state != connect.ProxyCellUp {
 			continue
 		}
@@ -151,6 +165,7 @@ func (m *topModel) applyProxyCells(gen int, cells []proxyCell, err error) {
 		}
 	}
 	m.proxyGlow = next
+	m.proxyFlashes = flashes
 	m.proxyCells = cells
 	m.proxyCellsAt = now
 }

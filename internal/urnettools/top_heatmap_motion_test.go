@@ -62,3 +62,39 @@ func TestProxyFlashFrameAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyFlashTracking(t *testing.T) {
+	m, _ := menuModel(t)
+	now := time.Unix(100, 0)
+	m.now = func() time.Time { return now }
+	cell := proxyCell{index: 9, state: connect.ProxyCellUp}
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	cell.bucket = 1
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	if !proxyFlashActive(m.proxyFlashes[9], now) {
+		t.Fatal("onset did not start a flash")
+	}
+	now = now.Add(200 * time.Millisecond)
+	if proxyFlashActive(m.proxyFlashes[9], now) {
+		t.Fatal("flash lasted beyond one frame")
+	}
+	cell.bucket = 0
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	cell.bucket = 7
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	if proxyFlashActive(m.proxyFlashes[9], now) {
+		t.Fatal("cooldown did not suppress a repeated onset")
+	}
+	now = now.Add(2 * time.Second)
+	cell.bucket = 0
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	cell.bucket = 3
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	if !proxyFlashActive(m.proxyFlashes[9], now) {
+		t.Fatal("flash did not resume after cooldown")
+	}
+	m.applyProxyCells(m.gen, nil, nil)
+	if len(m.proxyFlashes) != 0 {
+		t.Fatal("cleared grid retained flash state")
+	}
+}
