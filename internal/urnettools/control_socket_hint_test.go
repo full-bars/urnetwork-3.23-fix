@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -72,6 +73,7 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			stateDir := filepath.Join(home, ".urnetwork")
 			sockPath := filepath.Join(stateDir, "provider.sock")
 			if tc.staleSocket {
@@ -106,7 +108,9 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 			if !isSocketUnavailable(err) {
 				t.Errorf("isSocketUnavailable(%v) = false, want true", err)
 			}
-			if !errors.Is(err, tc.wantErrno) {
+			// Winsock reports 10050, 10061 or 10022 (a long path) here, and none of them equals the
+			// Unix errno this table lists, so the errno check holds on Unix systems only.
+			if runtime.GOOS != "windows" && !errors.Is(err, tc.wantErrno) {
 				t.Errorf("errors.Is(%v, %v) = false, want true", err, tc.wantErrno)
 			}
 
