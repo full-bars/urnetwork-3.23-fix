@@ -1288,9 +1288,10 @@ func (s *bandwidthShare) get() (billable, total map[string]uint64, directions ma
 	return s.got.billable, s.got.total, s.got.directions
 }
 
-// readProxyBandwidth reads all per-proxy counters from one proxy snapshot: billable,
-// total and the four directional lanes. The two sums are what ProxyBandwidthTotals
-// reports; the lanes are the per-direction split behind the live snapshot.
+// readProxyBandwidth reads all per-proxy process-local counters from one proxy
+// snapshot: billable, total and the four directional lanes. Persisted and
+// hotswap catch-up bytes are excluded so session totals and rates stay aligned
+// with the lifetime path.
 func readProxyBandwidth() (billable, total map[string]uint64, directions map[string]directionLanes) {
 	_, _, _, bw, _ := connect.ProxyHealthSnapshot()
 	if len(bw) == 0 {
@@ -1300,13 +1301,14 @@ func readProxyBandwidth() (billable, total map[string]uint64, directions map[str
 	total = make(map[string]uint64, len(bw))
 	directions = make(map[string]directionLanes, len(bw))
 	for k, p := range bw {
-		billable[k] = p.BillableRx.Load() + p.BillableTx.Load()
-		total[k] = p.TotalRx.Load() + p.TotalTx.Load()
+		billableRx, billableTx, totalRx, totalTx := p.LocalBytes()
+		billable[k] = billableRx + billableTx
+		total[k] = totalRx + totalTx
 		directions[k] = directionLanes{
-			billableRx: p.BillableRx.Load(),
-			billableTx: p.BillableTx.Load(),
-			totalRx:    p.TotalRx.Load(),
-			totalTx:    p.TotalTx.Load(),
+			billableRx: billableRx,
+			billableTx: billableTx,
+			totalRx:    totalRx,
+			totalTx:    totalTx,
 			packetRx:   p.BillableRxPackets.Load(),
 			packetTx:   p.BillableTxPackets.Load(),
 

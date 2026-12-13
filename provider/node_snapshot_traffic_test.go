@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -650,5 +653,111 @@ func TestSnapshotLifetimeTrafficSinceIsOptional(t *testing.T) {
 				t.Fatalf("wire field present = %v, want %v: %s", has, c.want != nil, body)
 			}
 		})
+	}
+}
+
+// A delayed hotswap catch-up raises a live proxy's persisted cumulative
+// counters after the snapshot sampler has already taken its baseline. Those
+// inherited bytes belong to the retiring parent, so session totals, rates and
+// directional lanes must exclude them just as TakeProxyBandwidthDeltas does.
+func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
+	connect.ResetProxyHealthForTesting()
+	connect.ResetMetricsPersistForTesting()
+	t.Cleanup(func() {
+		connect.ResetProxyHealthForTesting()
+		connect.ResetMetricsPersistForTesting()
+	})
+
+	countersPath := filepath.Join(t.TempDir(), "metrics_counters.json")
+	key := "10.9.9.9:1080"
+	writeCounters := func(billableRx, billableTx, totalRx, totalTx uint64) {
+		t.Helper()
+		blob := fmt.Sprintf(
+			`{"version":1,"saved_at":%q,"proxies":{%q:{"total_rx":%d,"total_tx":%d,"billable_rx":%d,"billable_tx":%d,"last_seen_unix":%d}}}`,
+			time.Now().UTC().Format(time.RFC3339), key, totalRx, totalTx, billableRx, billableTx, time.Now().Unix(),
+		)
+		if err := os.WriteFile(countersPath, []byte(blob), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeCounters(600, 400, 2000, 1000)
+	if err := connect.RestoreMetricsCounters(countersPath); err != nil {
+		t.Fatal(err)
+	}
+	connect.RegisterProxy(77001, key, key)
+	bw := connect.RegisterProxyBandwidth(77001)
+	defer connect.UnregisterProxy(77001)
+	if bw.BillableRx.Load() != 600 || bw.TotalRx.Load() != 2000 {
+		t.Fatalf("seeded counters = billable_rx %d total_rx %d, want 600 / 2000", bw.BillableRx.Load(), bw.TotalRx.Load())
+	}
+
+	env := &fakeSnapshotEnv{now: snapT0, proxies: SnapshotProxies{Up: 1}}
+	share := newBandwidthShare(func() time.Time { return env.now }, 500*time.Millisecond, func() proxyBandwidthRead {
+		b, tot, d := readProxyBandwidth()
+		return proxyBandwidthRead{billable: b, total: tot, directions: d}
+	})
+	src := env.sources()
+	src.billable = func() map[string]uint64 {
+		b, _, _ := share.get()
+		return b
+	}
+	src.traffic = func() map[string]uint64 {
+		_, tot, _ := share.get()
+		return tot
+	}
+	src.directions = func() map[string]directionLanes {
+		_, _, d := share.get()
+		return d
+	}
+	c := newNodeSnapshotCollector(src)
+
+	// Tick 1: baseline.
+	c.tick()
+
+	// Genuine traffic handled by this process.
+	bw.BillableRx.Add(150)
+	bw.BillableTx.Add(50)
+	bw.TotalRx.Add(500)
+	bw.TotalTx.Add(300)
+	env.now = env.now.Add(time.Second)
+	c.tick()
+
+	// Retiring parent flushes its final drain window and the successor catches up.
+	writeCounters(5600, 2400, 22000, 11000)
+	if err := connect.CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	if bw.BillableRx.Load() != 5600 || bw.TotalRx.Load() != 22000 {
+		t.Fatalf("catch-up did not raise raw counters: billable_rx=%d total_rx=%d", bw.BillableRx.Load(), bw.TotalRx.Load())
+	}
+	env.now = env.now.Add(time.Second)
+	c.tick()
+
+	// Genuine traffic after catch-up must continue to count normally.
+	bw.BillableRx.Add(25)
+	bw.TotalTx.Add(75)
+	env.now = env.now.Add(time.Second)
+	c.tick()
+
+	snap := c.Get()
+	tr := snap.Traffic
+	if tr.BillableBytes != 225 || tr.TotalBytes != 875 {
+		t.Fatalf("session totals after catch-up = %d billable / %d total, want 225 / 875", tr.BillableBytes, tr.TotalBytes)
+	}
+	wantTotalHistory := []int64{800, 0, 75}
+	if !reflect.DeepEqual(tr.TotalHistoryBps, wantTotalHistory) {
+		t.Fatalf("total history = %v, want %v", tr.TotalHistoryBps, wantTotalHistory)
+	}
+	wantBillableRx := []int64{150, 0, 25}
+	wantTotalTx := []int64{300, 0, 75}
+	if !reflect.DeepEqual(tr.Directions.BillableRx.HistoryBps, wantBillableRx) ||
+		!reflect.DeepEqual(tr.Directions.TotalTx.HistoryBps, wantTotalTx) {
+		t.Fatalf("direction history billable_rx=%v total_tx=%v, want %v / %v",
+			tr.Directions.BillableRx.HistoryBps, tr.Directions.TotalTx.HistoryBps, wantBillableRx, wantTotalTx)
+	}
+	gotBillable, gotMoved := connect.TakeProxyBandwidthDeltas()
+	if gotBillable != tr.BillableBytes || gotMoved != tr.TotalBytes {
+		t.Fatalf("lifetime deltas = %d / %d, session = %d / %d", gotBillable, gotMoved, tr.BillableBytes, tr.TotalBytes)
 	}
 }

@@ -845,6 +845,20 @@ func subtractInherited(counter, inherited uint64) uint64 {
 	return counter - inherited
 }
 
+// LocalBytes returns the process-local byte counters for this record,
+// excluding totals inherited from persisted counters or hotswap catch-up.
+// Callers reading a detached snapshot from ProxyHealthSnapshot can invoke it
+// without holding proxyHealthMu.
+func (self *ProxyBandwidth) LocalBytes() (billableRx, billableTx, totalRx, totalTx uint64) {
+	if self == nil {
+		return 0, 0, 0, 0
+	}
+	return subtractInherited(self.BillableRx.Load(), self.inheritedBillableRx),
+		subtractInherited(self.BillableTx.Load(), self.inheritedBillableTx),
+		subtractInherited(self.TotalRx.Load(), self.inheritedMovedRx),
+		subtractInherited(self.TotalTx.Load(), self.inheritedMovedTx)
+}
+
 func saturatingAddUint64(a, b uint64) uint64 {
 	sum, carry := bits.Add64(a, b, 0)
 	if carry != 0 {
