@@ -28,6 +28,16 @@ import (
 // the test binary is the standard way to get one without building a fixture.
 const fakeProviderVersionEnv = "URNET_TEST_FAKE_PROVIDER_VERSION"
 
+// tmpIsWritable reports whether a scratch directory can be created in dir.
+func tmpIsWritable(dir string) bool {
+	d, err := os.MkdirTemp(dir, "urnet-probe-")
+	if err != nil {
+		return false
+	}
+	_ = os.Remove(d)
+	return true
+}
+
 func TestMain(m *testing.M) {
 	// Helper-subprocess mode: answer --version like a provider binary would,
 	// otherwise block so the caller has a live pid to inspect.
@@ -53,10 +63,8 @@ func TestMain(m *testing.M) {
 	// TMPDIR deep enough that a test name pushes a socket path past it. The
 	// failure then reads "invalid argument" and looks like a logic bug. Fall
 	// back to /tmp when the temp base is long so every test gets room.
-	if runtime.GOOS != "windows" && len(os.TempDir()) > 40 {
-		if info, err := os.Stat("/tmp"); err == nil && info.IsDir() {
-			_ = os.Setenv("TMPDIR", "/tmp")
-		}
+	if runtime.GOOS != "windows" && len(os.TempDir()) > 8 && tmpIsWritable("/tmp") {
+		_ = os.Setenv("TMPDIR", "/tmp")
 	}
 	tmp := os.TempDir()
 	_ = os.Setenv("HOME", tmp)
