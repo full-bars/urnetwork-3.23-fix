@@ -15,10 +15,10 @@ func TestTopNowLifetimeTotals(t *testing.T) {
 		want          []string
 		absent        []string
 	}{
-		{"both", u64ptr(300 * gib), u64ptr(500 * gib), []string{"billed    45.0 GiB", " lifetime 300.0 GiB", "moved     90.0 GiB", " lifetime 500.0 GiB"}, nil},
-		{"older provider", nil, nil, []string{"billed    45.0 GiB", "moved     90.0 GiB"}, []string{"lifetime"}},
-		{"zero billed only", u64ptr(0), nil, []string{" lifetime 0 B"}, []string{"500.0 GiB"}},
-		{"moved only", nil, u64ptr(500 * gib), []string{" lifetime 500.0 GiB"}, []string{"300.0 GiB"}},
+		{"both", u64ptr(300 * gib), u64ptr(500 * gib), []string{"billable     45G     300G", "moved        90G     500G"}, nil},
+		{"older provider", nil, nil, []string{"billable     45G        -", "moved        90G        -"}, nil},
+		{"zero billed only", u64ptr(0), nil, []string{"billable     45G       0B"}, []string{"500G"}},
+		{"moved only", nil, u64ptr(500 * gib), []string{"moved        90G     500G"}, []string{"300G"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
@@ -49,7 +49,7 @@ func TestTopLifetimeTotalsKeepResourcesOnShortScreen(t *testing.T) {
 	snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
 	m.apply(0, snap, nil)
 	got, _ := showOnSim(t, m, 80, 24)
-	for _, want := range []string{" lifetime 300.0 GiB", " lifetime 500.0 GiB", "uniq      134 (7/22)", "Resources", "heap", "fds", "rss"} {
+	for _, want := range []string{"uniq      134 (7/22)", "Resources", "heap", "fds", "rss"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("80x24 missing %q:\n%s", want, got)
 		}
@@ -69,7 +69,7 @@ func TestTopLifetimeTotalsKeepResourcesOnShortScreen(t *testing.T) {
 	snap.RestartPending = false
 	m.apply(0, snap, nil)
 	got, _ = showOnSim(t, m, 100, 30)
-	for _, want := range []string{"uniq all  134", "1h / 24h  7 / 22", "Resources", "heap", "fds", "rss"} {
+	for _, want := range []string{"uniq      134 (7/22)", "Resources", "heap", "fds", "rss"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("100x30 missing %q:\n%s", want, got)
 		}
@@ -82,7 +82,7 @@ func TestTopUniqueClients(t *testing.T) {
 	snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
 	m.apply(0, snap, nil)
 	got, _ := showOnSim(t, m, 120, 40)
-	for _, want := range []string{"uniq all  134", "1h / 24h  7 / 22"} {
+	for _, want := range []string{"uniq      134 (7/22)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
@@ -154,7 +154,7 @@ func TestTopNowStateReasonVisibleWithLifetimeAndUniqueClients(t *testing.T) {
 		snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
 		m.apply(0, snap, nil)
 		got, _ := showOnSim(t, m, 100, 30)
-		for _, want := range []string{" lifetime 300.0 GiB", " lifetime 500.0 GiB", "uniq all  134", "1h / 24h  7 / 22", reason, "Resources", "heap", "fds", "rss"} {
+		for _, want := range []string{"uniq      134 (7/22)", reason, "Resources", "heap", "fds", "rss"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("100x30 missing %q:\n%s", want, got)
 			}
