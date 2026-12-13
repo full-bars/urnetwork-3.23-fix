@@ -53,3 +53,18 @@ func TestClassifySocketDialErrorWrapsWinsockNetDown(t *testing.T) {
 		t.Fatalf("the hint error lost its cause: %v", err)
 	}
 }
+
+// sendSocketRequest returns the hint error, and applySetOverride asks isSocketUnavailable about
+// it again to decide on the queue fallback. A runner error that carries only text must survive
+// that second question, because the hint text no longer holds the platform wording.
+func TestIsSocketUnavailableAcceptsItsOwnHintError(t *testing.T) {
+	orig := sameUserProviderRunningFn
+	sameUserProviderRunningFn = func(string) bool { return false }
+	t.Cleanup(func() { sameUserProviderRunningFn = orig })
+
+	raw := errors.New("dial unix provider.sock: connect: A socket operation encountered a dead network.")
+	hint := classifySocketDialError("provider.sock", raw)
+	if !isSocketUnavailable(hint) {
+		t.Fatalf("isSocketUnavailable(%v) = false, want true so the queue fallback runs", hint)
+	}
+}

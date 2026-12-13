@@ -72,6 +72,7 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			stateDir := filepath.Join(home, ".urnetwork")
 			sockPath := filepath.Join(stateDir, "provider.sock")
 			if tc.staleSocket {

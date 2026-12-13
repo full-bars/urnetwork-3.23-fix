@@ -384,6 +384,12 @@ func isSocketUnavailable(err error) bool {
 	if os.IsNotExist(err) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
 		return true
 	}
+	// A hint error is only built for an unavailable socket, and its text no longer carries the
+	// platform wording. Callers that ask again after classifySocketDialError must still get true.
+	var hint *socketHintError
+	if errors.As(err, &hint) {
+		return true
+	}
 	var netErr *net.OpError
 	if errors.As(err, &netErr) {
 		if errors.Is(netErr.Err, syscall.ENOENT) || errors.Is(netErr.Err, syscall.ECONNREFUSED) {
