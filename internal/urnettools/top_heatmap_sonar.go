@@ -58,7 +58,7 @@ func sonarFade(s tui.Style, glow float64) tui.Style {
 	if s.FG.Kind == tui.ColorRGB {
 		r, g, b := s.FG.Components()
 		s.FG = tui.RGB(uint8(float64(r)*glow), uint8(float64(g)*glow), uint8(float64(b)*glow))
-	} else if glow < .55 {
+	} else if s.FG.Kind != tui.ColorDefault && glow < .55 {
 		s = s.With(tui.AttrDim)
 	}
 	return s
