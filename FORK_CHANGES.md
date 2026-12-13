@@ -39,7 +39,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Behavior**:
 - **RATE block.** `billable` and `total` show the current rate under `now`. The provider's one and five minute averages sit beside it under `1m` and `5m`. A narrow panel drops `5m` first, then `1m`. The `now` column always stays.
 - **BYTES block.** `session` shows the billable and moved bytes of the current provider process. `lifetime` shows the saved totals, or `-` when the provider sends none. On a short panel with unique client counts, the whole block is left out, and the Bytes page still has the figures.
-- **Bytes page.** Press `b`. The page lists session and lifetime billable and moved bytes in full units. Under `proxy counters, sum over live proxies`, it lists the IPv4 and IPv6 sums of the live proxies. The page appears only when the provider reports traffic.
+- **Bytes page.** Press `b`. The page lists session and lifetime billable and moved bytes in full units, the date the lifetime traffic totals began when the provider records one, and, under `proxy counter sums, restored history included`, the IPv4 and IPv6 sums of the proxy records. `moved` counts every socket byte, including forwarded and control traffic. The page appears only when the provider reports traffic.
 
 **How to Identify in New Upstream**: Search for `drawBytesPage`, `hideNowBytes` and `showLifetimeTraffic`.
 

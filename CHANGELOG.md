@@ -4,12 +4,16 @@
 
 ### Added
 
-- **A labelled Now panel and a Bytes page in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The live proxy billable and moved sums move to the Bytes page on key `b`, under a caption that names them as proxy counters.
+- **A labelled Now panel and a Bytes page in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The per-proxy billable and moved sums move to the Bytes page on key `b`, under a caption that names them as proxy counter sums with their restored history.
 
 - **`urnet-tools usage direct` shows direct traffic.** The command displays direct-only cards and graphs from tracked hourly snapshots. The aggregate usage view includes the direct share since tracking began.
 
 - **`urtop` and `urlogs` work with `urnet-docker`.** Invoking `urnet-docker` as `urtop` or `urlogs` dispatches to `top` or `logs`. `scripts/install-urnet-docker.sh` creates those symlinks beside `urnet-docker`, skips any existing link that points elsewhere, and supports `--uninstall` removing only links that point at `urnet-docker`.
 - **`urlogs` opens provider logs.** The Linux installer and `urnet-tools update` create the link beside `urtop`.
+
+### Changed
+
+- **The `moved` figure and the proxy counter rows say what they count.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. The Bytes page dates the lifetime figures when the provider records their start, and its per-proxy rows are sums that include each record's restored history, not live readings. `urnet-tools status` prints lifetime moved on its moved row.
 
 ### Fixed
 

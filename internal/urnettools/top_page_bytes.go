@@ -33,7 +33,7 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	if since := tr.LifetimeTrafficSince; since != nil && !since.IsZero() {
 		box.Put(tui.Truncate("lifetime moved since "+since.UTC().Format("2006-01-02"), box.Width(), th.ASCII), 0, 4, th.Dim)
 	}
-	box.Put(tui.Truncate("proxy counters, sum over live proxies", box.Width(), th.ASCII), 0, 5, th.Dim)
+	box.Put(tui.Truncate("proxy counter sums, restored history included", box.Width(), th.ASCII), 0, 5, th.Dim)
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)
