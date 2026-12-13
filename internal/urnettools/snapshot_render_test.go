@@ -43,6 +43,36 @@ func TestRenderLiveBlockFlowing(t *testing.T) {
 	assertGolden(t, "live_flowing", renderLiveBlock(s, liveOpts{Color: true}, ""))
 }
 
+// The moved row carries the lifetime moved total when the provider reports it.
+// Without it the row keeps the billable lifetime segment only.
+func TestMovedRowLifetimeTotals(t *testing.T) {
+	lifetimeTotal := uint64(90 << 30)
+	cases := []struct {
+		name  string
+		moved *uint64
+		want  string
+	}{
+		{name: "lifetime moved present", moved: &lifetimeTotal, want: "90.0 GiB total lifetime"},
+		{name: "lifetime moved absent", moved: nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := loadSnapshotFixture(t, "node_snapshot_v1.json")
+			s.Traffic.LifetimeTotalBytes = c.moved
+			out := renderLiveBlock(s, liveOpts{Width: 200}, "")
+			if c.want != "" {
+				if !strings.Contains(out, c.want) {
+					t.Fatalf("missing %q on the moved row:\n%s", c.want, out)
+				}
+				return
+			}
+			if strings.Contains(out, "total lifetime") {
+				t.Fatalf("provider without a lifetime moved total drew one:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestRenderLiveBlockShowsPersistedPressureSummary(t *testing.T) {
 	s := loadSnapshotFixture(t, "node_snapshot_v1.json")
 	summary := "system calm (pressure 0.21); heap at 33% of its soft limit; 981 MB RAM free"
