@@ -16,6 +16,8 @@ package urnettools
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,6 +29,21 @@ import (
 // simulate: the behaviour under test is the kernel's, not ours. Re-execing
 // the test binary is the standard way to get one without building a fixture.
 const fakeProviderVersionEnv = "URNET_TEST_FAKE_PROVIDER_VERSION"
+
+// tmpIsUsable reports whether dir can hold a scratch directory and run a program from it.
+// A noexec mount passes the first check and fails the second.
+func tmpIsUsable(dir string) bool {
+	d, err := os.MkdirTemp(dir, "urnet-probe-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(d)
+	script := filepath.Join(d, "probe.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		return false
+	}
+	return exec.Command(script).Run() == nil
+}
 
 func TestMain(m *testing.M) {
 	// Helper-subprocess mode: answer --version like a provider binary would,
@@ -49,6 +66,13 @@ func TestMain(m *testing.M) {
 	// real AppData and a stray persisted default silently changes the
 	// selection path (seen as a spurious CI failure).
 	os.Unsetenv("URNET_TOOLS_DEFAULT_PROVIDER")
+	// A unix socket path is capped near 108 bytes, and CI runners can root
+	// TMPDIR deep enough that a test name pushes a socket path past it. The
+	// failure then reads "invalid argument" and looks like a logic bug. Fall
+	// back to /tmp when the temp base is long so every test gets room.
+	if runtime.GOOS != "windows" && len(os.TempDir()) > 8 && tmpIsUsable("/tmp") {
+		_ = os.Setenv("TMPDIR", "/tmp")
+	}
 	tmp := os.TempDir()
 	_ = os.Setenv("HOME", tmp)
 	if runtime.GOOS == "windows" {
