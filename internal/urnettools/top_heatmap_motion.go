@@ -45,3 +45,9 @@ func proxyFlashActive(at, now time.Time) bool {
 	age := now.Sub(at)
 	return !at.IsZero() && age >= 0 && age < 200*time.Millisecond
 }
+
+// proxyMotionChangeAllowed bounds changes to a rendered cell, including
+// changes caused by flash expiration and redraws outside the motion timer.
+func proxyMotionChangeAllowed(lastChange, now time.Time) bool {
+	return lastChange.IsZero() || now.Sub(lastChange) >= (time.Second+2)/3
+}

@@ -85,6 +85,27 @@ func TestProxyFlashFrameAllowed(t *testing.T) {
 	}
 }
 
+func TestProxyMotionChangeAllowed(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name string
+		last time.Time
+		want bool
+	}{
+		{"first frame", time.Time{}, true},
+		{"flash expires", now.Add(-200 * time.Millisecond), false},
+		{"just before boundary", now.Add(-333333333 * time.Nanosecond), false},
+		{"boundary", now.Add(-333333334 * time.Nanosecond), true},
+		{"clock moved back", now.Add(time.Second), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proxyMotionChangeAllowed(tc.last, now); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestProxyFlashTracking(t *testing.T) {
 	m, _ := menuModel(t)
 	now := time.Unix(100, 0)
