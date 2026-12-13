@@ -213,8 +213,10 @@ truth.
 
 > [!TIP]
 > `urnet-tools status` reports whether the socket is actually bound. A running
-> PID with no reachable socket is a startup failure or a same-user collision,
-> not a healthy provider.
+> PID with no reachable socket is a provider that is still binding, a provider
+> that binds again within about 30 seconds, or a second provider of the same
+> user. The provider log names the cause (see the control socket bind lines in
+> [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference)).
 
 ## 🪜 Transports beyond H1, and the order they are tried
 

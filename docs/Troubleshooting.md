@@ -385,7 +385,7 @@ urnet-tools status            # reports whether the control socket answers
 urnet-tools providers --all   # as root, to find a second provider for the same user
 ```
 
-If `status` shows a PID but no socket, look in the log for a startup error.
+If `status` shows a PID but no socket, look in the log for the control socket bind lines. A line about a live listener means another process holds the socket, and the provider binds it once that process exits. Other bind errors name the step that failed. See the control socket bind section of the [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference).
 
 > [!NOTE]
 > `profile` and `ramlogs` are set through the socket but need a restart, which `urnet-tools` does for you. Reads with `get` are not logged.
@@ -394,7 +394,7 @@ If `status` shows a PID but no socket, look in the log for a startup error.
 
 `urnet-tools top` shows saved lifetime totals and unique client counts. The provider saves them in `~/.urnetwork/lifetime_metrics.json`. These cases look wrong but are normal:
 
-- **Lifetime moved reads lower than lifetime billed after an update.** An older build saved only billable bytes. The lifetime moved total starts at zero and grows with new traffic.
+- **Lifetime moved reads lower than lifetime billable after an update.** An older build saved only billable bytes. The lifetime moved total starts at zero and grows with new traffic.
 - **The 1 hour and 24 hour client counts are empty after a restart.** The provider keeps client IDs in memory only. It drops an ID 24 hours after its last packet, and it never writes IDs to disk.
 - **`uniq all` counts a client again.** This happens when the client's traffic spans a restart, an update or a hot swap, or when the client comes back after 24 hours without traffic.
 

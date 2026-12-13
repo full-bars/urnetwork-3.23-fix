@@ -207,7 +207,7 @@ The panel opens with a `RATE` block. `billable` and `total` each show the curren
 
 When the provider reports IP family counters, a `family` line shows the IPv4 and IPv6 share of the billable rate. The shares are whole numbers that add to 100 and use the IPv4 and IPv6 palette colors. The line is left out when the provider sends no family block or the panel has no row for it.
 
-A `BYTES` block follows. Its `session` column shows the billable and moved bytes of the current provider process, and its `lifetime` column shows the saved lifetime totals when the provider has them. A missing lifetime figure shows `-`, and a short terminal leaves the whole column out. The block uses the short units; the full figures are on the Bytes page.
+A `BYTES` block follows. Its `session` column shows the billable and moved bytes of the current provider process, and its `lifetime` column shows the saved lifetime totals when the provider has them. A missing lifetime figure shows `-`. On a short panel that also shows unique client counts, the whole block is left out. The block uses the short units. The full figures are on the Bytes page.
 
 ## The Bytes page
 
@@ -637,8 +637,9 @@ every invocation, so logging them would bury the writes that matter.
 
 > [!TIP]
 > `urnet-tools status` also reports whether the control socket is actually
-> bound. A running PID with no reachable socket means a startup failure or a
-> same-user collision, not a healthy provider.
+> bound. A running PID with no reachable socket means a provider that is still
+> binding, a provider that binds again within about 30 seconds, or a second
+> provider of the same user.
 
 ---
 
