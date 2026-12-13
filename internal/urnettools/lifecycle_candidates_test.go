@@ -16,6 +16,8 @@ package urnettools
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -28,14 +30,19 @@ import (
 // the test binary is the standard way to get one without building a fixture.
 const fakeProviderVersionEnv = "URNET_TEST_FAKE_PROVIDER_VERSION"
 
-// tmpIsWritable reports whether a scratch directory can be created in dir.
-func tmpIsWritable(dir string) bool {
+// tmpIsUsable reports whether dir can hold a scratch directory and run a program from it.
+// A noexec mount passes the first check and fails the second.
+func tmpIsUsable(dir string) bool {
 	d, err := os.MkdirTemp(dir, "urnet-probe-")
 	if err != nil {
 		return false
 	}
-	_ = os.Remove(d)
-	return true
+	defer os.RemoveAll(d)
+	script := filepath.Join(d, "probe.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		return false
+	}
+	return exec.Command(script).Run() == nil
 }
 
 func TestMain(m *testing.M) {
@@ -63,7 +70,7 @@ func TestMain(m *testing.M) {
 	// TMPDIR deep enough that a test name pushes a socket path past it. The
 	// failure then reads "invalid argument" and looks like a logic bug. Fall
 	// back to /tmp when the temp base is long so every test gets room.
-	if runtime.GOOS != "windows" && len(os.TempDir()) > 8 && tmpIsWritable("/tmp") {
+	if runtime.GOOS != "windows" && len(os.TempDir()) > 8 && tmpIsUsable("/tmp") {
 		_ = os.Setenv("TMPDIR", "/tmp")
 	}
 	tmp := os.TempDir()
