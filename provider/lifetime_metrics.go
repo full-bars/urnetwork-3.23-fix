@@ -545,6 +545,12 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	if staleTraffic {
 		merged[6], merged[7] = lm.committed[6], lm.committed[7]
 		diskEpoch = lm.trafficEpoch
+	} else if diskEpoch == lm.trafficEpoch {
+		for i := 6; i < 8; i++ {
+			if merged[i] < lm.committed[i] {
+				merged[i] = lm.committed[i]
+			}
+		}
 	}
 	// Even across epochs, merge only this process's uncommitted bytes.
 	// They cannot be split at a peer reset, so attribute them to the new epoch.
@@ -767,6 +773,13 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			if staleTraffic {
 				totals[6], totals[7], epoch = lm.committed[6], lm.committed[7], lm.trafficEpoch
 				lm.dirty = true
+			} else if epoch == lm.trafficEpoch {
+				for i := 6; i < 8; i++ {
+					if totals[i] < lm.committed[i] {
+						totals[i] = lm.committed[i]
+						lm.dirty = true
+					}
+				}
 			}
 			if disk.MovedBytes == nil || disk.TrafficEpoch == nil {
 				lm.dirty = true

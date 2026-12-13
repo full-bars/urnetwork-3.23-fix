@@ -281,3 +281,61 @@ func TestLifetimePostSameSecondStaleWriteIsNotARestore(t *testing.T) {
 		}
 	}
 }
+
+// Within the same traffic epoch, billable and moved totals are monotonic just
+// like indices 0..5. A lower-value record at an equal epoch (from a restore,
+// hand edit or lagging peer) must be floored to the committed minimums on both
+// syncTrafficEpoch and Flush.
+func TestLifetimeTrafficFloorAtEqualEpoch(t *testing.T) {
+	for _, mode := range []string{"clean", "dirty"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "lifetime.json")
+			lm := loadLifetimeMetrics(path)
+			lm.Add(15, 0, 0, 0, 0, 0, 3000)
+			lm.AddMoved(9000)
+			lm.Flush()
+
+			persisted, _, exists, err := readLifetimeMetricsFile(path)
+			if err != nil || !exists {
+				t.Fatalf("read store: exists=%v err=%v", exists, err)
+			}
+			lowerMoved := uint64(2000)
+			persisted.PQEOpens = 10
+			persisted.BillableBytes = 1000
+			persisted.MovedBytes = &lowerMoved
+			// Keep the same traffic_epoch and a plausible saved_at.
+			persisted.SavedAt = time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+			blob, err := json.Marshal(persisted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, blob, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			switch mode {
+			case "clean":
+				lm.syncTrafficEpoch()
+				b, m := lm.TrafficTotals()
+				if b != 3000 || m != 9000 {
+					t.Fatalf("after syncTrafficEpoch: billable=%d moved=%d, want 3000 / 9000", b, m)
+				}
+				lm.Flush()
+			case "dirty":
+				lm.Add(0, 0, 0, 0, 0, 0, 250)
+				lm.AddMoved(500)
+				lm.Flush()
+			}
+
+			got := loadLifetimeMetrics(path)
+			wantBillable, wantMoved := uint64(3000), uint64(9000)
+			if mode == "dirty" {
+				wantBillable, wantMoved = 3250, 9500
+			}
+			if got.PQEOpens != 15 || got.BillableBytes != wantBillable || got.MovedBytes != wantMoved {
+				t.Fatalf("persisted pqe=%d billable=%d moved=%d, want 15 / %d / %d",
+					got.PQEOpens, got.BillableBytes, got.MovedBytes, wantBillable, wantMoved)
+			}
+		})
+	}
+}
