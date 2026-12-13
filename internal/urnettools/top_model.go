@@ -244,14 +244,13 @@ type topModel struct {
 	// winLevel selects the fixed graph window and winRing holds the readings it
 	// draws, one per traffic poll, trimmed to the longest window. peaks keeps
 	// the highest rates since start, and showPeaks says the Now panel had the
-	// rows for them this frame. showFamilyRates and showFamilyBytes say whether
-	// the Now panel had room for the v4 / v6 rate and byte rows this frame.
+	// rows for them this frame. showFamilyRates says whether the Now panel had
+	// room for the v4 / v6 share line this frame.
 	winLevel            int
 	winRing             topGraphRing
 	peaks               topPeaks
 	showPeaks           bool
 	showFamilyRates     bool
-	showFamilyBytes     bool
 	showLifetimeTraffic bool
 	hideNowBytes        bool
 	uniqueClientRows    int

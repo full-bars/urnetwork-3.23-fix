@@ -348,7 +348,7 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	snap, lt := topFlowingWithFamily(t)
 
-	// At 80x24, ipv4/ipv6 rows must drop first so Resources stays visible.
+	// At 80x24, the family share line must drop first so Resources stays visible.
 	m24 := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m24.apply(0, snap, nil)
 	m24.applyTraffic(0, lt, nil)
@@ -372,7 +372,7 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	}
 
 	// With an Extender box at a tight height where Now + Resources + Extender
-	// just fit, ipv4/ipv6 rows must not push Extender off screen.
+	// just fit, the family share line must not push Extender off screen.
 	mExt := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	mExt.apply(0, snap, nil)
 	mExt.applyTraffic(0, lt, nil)
@@ -386,17 +386,17 @@ func TestTopNowFamilyHeightBudgetPreservesResourcesAndExtender(t *testing.T) {
 	if !mExt.showExtender {
 		t.Fatalf("extender should stay visible at 120x31:\n%s", gotExt)
 	}
-	if mExt.showFamilyBytes {
-		t.Fatalf("ipv4/ipv6 rows should yield to extender when height is tight (rates=%v bytes=%v)", mExt.showFamilyRates, mExt.showFamilyBytes)
+	if mExt.showFamilyRates {
+		t.Fatalf("the family share line should yield to Extender at 120x31")
 	}
 	if !strings.Contains(gotExt, "╭ Extender") {
 		t.Fatalf("expected Extender box in output:\n%s", gotExt)
 	}
 
-	// At 120x40, Now (with all 4 ipv4/ipv6 pairs), Resources and Extender all fit.
+	// At 120x40, Now (with the family share line), Resources and Extender all fit.
 	got40, _ := showOnSim(t, mExt, 120, 40)
 	if !mExt.showFamilyRates || !mExt.showExtender {
-		t.Fatalf("expected all family rows and extender at 120x40 (rates=%v bytes=%v ext=%v)", mExt.showFamilyRates, mExt.showFamilyBytes, mExt.showExtender)
+		t.Fatalf("expected the family share line and extender at 120x40 (rates=%v ext=%v)", mExt.showFamilyRates, mExt.showExtender)
 	}
 	if !strings.Contains(got40, "family   v4") {
 		t.Fatalf("missing family share:\n%s", got40)
@@ -469,7 +469,7 @@ func TestTopNowPeaksKeepExtenderReservation(t *testing.T) {
 	for h := 30; h <= 50; h++ {
 		m := model()
 		got, _ := showOnSim(t, m, 120, h)
-		if !m.showFamilyRates || !m.showFamilyBytes || !m.showExtender {
+		if !m.showFamilyRates || !m.showExtender {
 			continue
 		}
 		if !strings.Contains(got, "served") {

@@ -43,15 +43,10 @@ const (
 	topEventsMax = 4
 	topNowRows   = 11
 	// topNowRowsTraffic is the Now panel when the provider reports traffic
-	// totals: billable and total rates with their averages, the session bytes
-	// of each, then the usual rows. 16 so the two interior rows needed to
-	// render the state reason fit inside the box.
+	// totals: the RATE block, an optional family share line, the BYTES block,
+	// then clients, unique clients, sessions and the pressure bar. 16 leaves
+	// the two interior rows needed to render the state reason inside the box.
 	topNowRowsTraffic = 16
-	// topFamilySplitRows is the row count added to the Now panel for one IPv4 /
-	// IPv6 split group: four rows for current rates (ipv4 and ipv6 under
-	// billable and total), or four live-proxy rows for the byte sums (under
-	// billed and moved).
-	topFamilySplitRows = 4
 	// topTwoGraphsMinRows is how tall the throughput area must be to stack a
 	// billable graph and a total-traffic graph; shorter shows billable only.
 	topTwoGraphsMinRows = 14
@@ -201,7 +196,6 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	nowRows := topNowRows
 	m.showPeaks = false
 	m.showFamilyRates = false
-	m.showFamilyBytes = false
 	m.showLifetimeTraffic = false
 	m.hideNowBytes = false
 	m.uniqueClientRows = 0
