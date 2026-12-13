@@ -55,14 +55,17 @@ type SnapshotUniqueClients struct {
 // SnapshotTraffic mirrors the provider's traffic block: session byte totals
 // and the total-traffic rate that sits beside the billable Rate.
 type SnapshotTraffic struct {
-	BillableBytes         uint64    `json:"billable_bytes"`
-	TotalBytes            uint64    `json:"total_bytes"`
-	LifetimeBillableBytes *uint64   `json:"lifetime_billable_bytes,omitempty"`
-	LifetimeTotalBytes    *uint64   `json:"lifetime_total_bytes,omitempty"`
-	TotalNowBps           float64   `json:"total_now_bps"`
-	TotalAvg1mBps         float64   `json:"total_avg_1m_bps"`
-	TotalAvg5mBps         float64   `json:"total_avg_5m_bps"`
-	TotalHistoryBps       []float64 `json:"total_history_bps"` // oldest first, newest last
+	BillableBytes         uint64  `json:"billable_bytes"`
+	TotalBytes            uint64  `json:"total_bytes"`
+	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
+	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
+	// LifetimeTrafficSince is when the saved traffic totals began. Nil from a
+	// provider that predates the field or has no exact start to show.
+	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
+	TotalNowBps          float64    `json:"total_now_bps"`
+	TotalAvg1mBps        float64    `json:"total_avg_1m_bps"`
+	TotalAvg5mBps        float64    `json:"total_avg_5m_bps"`
+	TotalHistoryBps      []float64  `json:"total_history_bps"` // oldest first, newest last
 	// Directions is the per-direction block, nil from a provider that predates
 	// it. Its presence is the availability signal for the direction pages.
 	Directions *SnapshotTrafficDirections `json:"directions,omitempty"`

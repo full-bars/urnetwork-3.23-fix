@@ -4,7 +4,29 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 )
+
+// The traffic start date is additive and optional. An older provider omits it,
+// and a present date decodes as the instant it names.
+func TestLifetimeTrafficSinceCompatibility(t *testing.T) {
+	var old SnapshotTraffic
+	if err := json.Unmarshal([]byte(`{"billable_bytes":1,"total_bytes":2}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.LifetimeTrafficSince != nil {
+		t.Fatalf("old provider produced a traffic start: %v", old.LifetimeTrafficSince)
+	}
+
+	var got SnapshotTraffic
+	if err := json.Unmarshal([]byte(`{"lifetime_traffic_since":"2026-12-10T08:00:00Z"}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	if got.LifetimeTrafficSince == nil || !got.LifetimeTrafficSince.Equal(want) {
+		t.Fatalf("traffic start = %v, want %v", got.LifetimeTrafficSince, want)
+	}
+}
 
 // An older provider does not send the per-direction fields. They must decode as
 // nil so top can tell "no split to draw" (hide the direction pages) from a real

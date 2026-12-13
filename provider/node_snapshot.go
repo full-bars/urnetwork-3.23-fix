@@ -70,6 +70,9 @@ type SnapshotTraffic struct {
 	// lifetime store is not running.
 	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
 	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
+	// LifetimeTrafficSince is when the saved traffic totals began. Omitted
+	// when the lifetime store is not running or does not know a start date.
+	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
 
 	// The total-traffic rate, sampled the same way and at the same interval as
 	// Rate.HistoryBps.
@@ -1016,7 +1019,11 @@ type snapshotSources struct {
 	// when the lifetime store is not running. Nil means not available.
 	lifetimeBillable func() (uint64, bool)
 	lifetimeMoved    func() (uint64, bool)
-	uniqueClients    func(time.Time) *SnapshotUniqueClients
+	// lifetimeTrafficSince reports when the saved traffic totals began, and
+	// false when the lifetime store is not running or has no exact start to
+	// show. Nil means not available.
+	lifetimeTrafficSince func() (time.Time, bool)
+	uniqueClients        func(time.Time) *SnapshotUniqueClients
 }
 
 // nodeSnapshotCollector samples the node once a second and builds snapshots.
@@ -1197,6 +1204,12 @@ func (c *nodeSnapshotCollector) withLifetime(tr *SnapshotTraffic) {
 	if c.src.lifetimeMoved != nil {
 		if v, ok := c.src.lifetimeMoved(); ok {
 			tr.LifetimeTotalBytes = &v
+		}
+	}
+	if c.src.lifetimeTrafficSince != nil {
+		if since, ok := c.src.lifetimeTrafficSince(); ok && !since.IsZero() {
+			since = since.UTC()
+			tr.LifetimeTrafficSince = &since
 		}
 	}
 }
@@ -1417,6 +1430,18 @@ func productionSnapshotSources() snapshotSources {
 			}
 			_, _, _, _, _, _, bill := lifetimeStore.Snapshot()
 			return bill, true
+		},
+		lifetimeTrafficSince: func() (time.Time, bool) {
+			if lifetimeStore == nil {
+				return time.Time{}, false
+			}
+			since, approx := lifetimeStore.TrafficStarted()
+			// An approximate start means the totals include history from a
+			// time the store did not record, so there is no date to show.
+			if since.IsZero() || approx {
+				return time.Time{}, false
+			}
+			return since, true
 		},
 	}
 }

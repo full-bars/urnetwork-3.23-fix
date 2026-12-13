@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -607,5 +609,46 @@ func TestSnapshotLifetimeTotalIsOptional(t *testing.T) {
 	got := c.Get().Traffic.LifetimeTotalBytes
 	if got == nil || *got != 456 {
 		t.Fatalf("lifetime total = %v, want 456", got)
+	}
+}
+
+// The traffic start date rides with the lifetime totals and is omitted when
+// the store is not running or has no exact start to show.
+func TestSnapshotLifetimeTrafficSinceIsOptional(t *testing.T) {
+	start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		source func() (time.Time, bool)
+		want   *time.Time
+	}{
+		{name: "not reported", source: nil},
+		{name: "no exact start", source: func() (time.Time, bool) { return time.Time{}, false }},
+		{name: "zero time", source: func() (time.Time, bool) { return time.Time{}, true }},
+		{name: "reported", source: func() (time.Time, bool) { return start, true }, want: &start},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := &fakeSnapshotEnv{now: snapT0.Add(time.Hour), proxies: SnapshotProxies{Up: 1}}
+			src := env.sources()
+			src.lifetimeTrafficSince = c.source
+			snap := newNodeSnapshotCollector(src).Get()
+			got := snap.Traffic.LifetimeTrafficSince
+			if c.want == nil {
+				if got != nil {
+					t.Fatalf("traffic since = %v, want absent", got)
+				}
+			} else if got == nil || !got.Equal(*c.want) {
+				t.Fatalf("traffic since = %v, want %v", got, *c.want)
+			}
+			// The wire field is additive and omit-empty, so a reader that does
+			// not know it sees the same document as before.
+			body, err := json.Marshal(snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if has := strings.Contains(string(body), "lifetime_traffic_since"); has != (c.want != nil) {
+				t.Fatalf("wire field present = %v, want %v: %s", has, c.want != nil, body)
+			}
+		})
 	}
 }

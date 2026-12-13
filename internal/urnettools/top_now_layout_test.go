@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
@@ -188,6 +189,43 @@ func TestBytesPageRows(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
+	}
+}
+
+// The lifetime start line appears only when the provider reports it. A
+// provider that omits the field renders as before.
+func TestBytesPageLifetimeSince(t *testing.T) {
+	utc := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	lateZone := time.Date(2026, 12, 10, 20, 0, 0, 0, time.FixedZone("behind", -8*3600))
+	cases := []struct {
+		name  string
+		since *time.Time
+		want  string
+	}{
+		{name: "reported", since: &utc, want: "lifetime moved since 2026-12-10"},
+		{name: "reported in another zone", since: &lateZone, want: "lifetime moved since 2026-12-11"},
+		{name: "absent"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+			snap, lt := topFlowingWithFamily(t)
+			snap.Traffic.LifetimeTrafficSince = c.since
+			m.apply(0, snap, nil)
+			m.applyTraffic(0, lt, nil)
+			b := tui.New(60, 16)
+			m.drawBytesPage(b, b.Rect())
+			got := b.String()
+			if c.want == "" {
+				if strings.Contains(got, "lifetime moved since") {
+					t.Fatalf("a provider without the field drew a start line:\n%s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, c.want) {
+				t.Fatalf("missing %q:\n%s", c.want, got)
+			}
+		})
 	}
 }
 

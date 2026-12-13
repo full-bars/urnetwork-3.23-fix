@@ -211,7 +211,7 @@ A `BYTES` block follows. Its `session` column shows the billable and moved bytes
 
 ## The Bytes page
 
-Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counters, sum over live proxies`, the IPv4 and IPv6 billable and moved sums that the live proxies report. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
+Press `b` for the Bytes page. It lists the session billable and moved bytes, the lifetime billable and moved bytes in full units, and then, under the caption `proxy counters, sum over live proxies`, the IPv4 and IPv6 billable and moved sums that the live proxies report. Each family row carries that family's whole-number share of the pair. A missing lifetime figure shows `-`. When the provider records when the saved traffic totals began, a line under them says `lifetime moved since <date>`. The page appears only when the provider reports traffic. `moved` counts every byte on the provider's sockets, including traffic forwarded for other peers and control traffic, so it is expected to be larger than billable.
 
 ## Peak rates in the Now panel
 
@@ -244,7 +244,7 @@ The pages are listed only when the provider reports the split. A provider that p
 
 ## Billable packet data
 
-The live `traffic` reply includes `billable_rx_packets` and `billable_tx_packets`. The snapshot `traffic.packets` block contains `billable_rx` and `billable_tx` rates with `now_pps`, `avg_1m_pps`, `avg_5m_pps` and `history_pps`. Rx counts packets received by the provider and tx counts packets sent by it. These are billable IP packets only. Total socket traffic has no packet count. Counters reset on restart and may decrease when a proxy is removed. Snapshot sampling skips decreases. An older provider omits these fields.
+The live `traffic` reply includes `billable_rx_packets` and `billable_tx_packets`. The snapshot `traffic.packets` block contains `billable_rx` and `billable_tx` rates with `now_pps`, `avg_1m_pps`, `avg_5m_pps` and `history_pps`. Rx counts packets received by the provider and tx counts packets sent by it. These are billable IP packets only. Total socket traffic has no packet count. Counters reset on restart and may decrease when a proxy is removed. Snapshot sampling skips decreases. An older provider omits these fields. The snapshot `traffic` block also carries `lifetime_traffic_since`, the date the saved traffic totals began, when the provider has an exact start to report.
 
 ## Transports in the live traffic reply
 
