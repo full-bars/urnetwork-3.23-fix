@@ -414,11 +414,60 @@ func sendSocketRequestTimeout(sockPath string, req controlRequest, timeout time.
 	return sendSocketRequestChecked(sockPath, req, timeout, nil)
 }
 
+// sameUserProviderRunningFn is a test seam for checking whether a provider
+// process of the current user is running for sockPath.
+var sameUserProviderRunningFn = sameUserProviderRunning
+
+func sameUserProviderRunning(sockPath string) bool {
+	sockDir := filepath.Clean(filepath.Dir(sockPath))
+	for _, p := range narrowToAccessible(discoverProcessesFn()) {
+		if !p.Running {
+			continue
+		}
+		if p.StateDir == "" || filepath.Clean(p.StateDir) == sockDir {
+			return true
+		}
+	}
+	return false
+}
+
+type socketHintError struct {
+	msg string
+	err error
+}
+
+func (e *socketHintError) Error() string { return e.msg }
+func (e *socketHintError) Unwrap() error { return e.err }
+
+func classifySocketDialError(sockPath string, err error) error {
+	if !isSocketUnavailable(err) {
+		return err
+	}
+	if sameUserProviderRunningFn(sockPath) {
+		return &socketHintError{
+			msg: fmt.Sprintf("provider is running, but its control socket %s does not answer. Restart the provider to rebind it", sockPath),
+			err: err,
+		}
+	}
+	return &socketHintError{
+		msg: fmt.Sprintf("provider is not running (control socket %s unavailable)", sockPath),
+		err: err,
+	}
+}
+
 // sendSocketRequestChecked is sendSocketRequestTimeout with an optional check
 // on the connection, run after the dial and before anything is sent or read. A
 // failing check abandons the exchange, so a process that is not the one the
 // caller expects never sees the request and its reply is never parsed.
 func sendSocketRequestChecked(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error) (controlResponse, error) {
+	resp, err := sendSocketRequestCheckedRaw(sockPath, req, timeout, check)
+	if err != nil {
+		return controlResponse{}, classifySocketDialError(sockPath, err)
+	}
+	return resp, nil
+}
+
+func sendSocketRequestCheckedRaw(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error) (controlResponse, error) {
 	// One deadline for the whole exchange, fixed before dialing: what the dial
 	// uses comes out of the request's budget, it is not added to it.
 	deadline := socketDeadline(time.Now(), timeout)
@@ -759,7 +808,7 @@ func providerVersionFromSocket(p Provider) (string, bool) {
 		return "", false
 	}
 	sockPath := filepath.Join(p.StateDir, "provider.sock")
-	resp, err := sendSocketRequest(sockPath, controlRequest{Cmd: "version"})
+	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 5*time.Second, nil)
 	if err != nil || !resp.OK || resp.BuildVersion == "" {
 		return "", false
 	}
@@ -777,7 +826,7 @@ func providerVersionFromSocketForPID(p Provider, wantPID int) (string, bool) {
 		return "", false
 	}
 	sockPath := filepath.Join(p.StateDir, "provider.sock")
-	resp, err := sendSocketRequestChecked(sockPath, controlRequest{Cmd: "version"}, 5*time.Second, func(conn net.Conn) error {
+	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 5*time.Second, func(conn net.Conn) error {
 		got, err := socketPeerPID(conn)
 		if err != nil {
 			return err

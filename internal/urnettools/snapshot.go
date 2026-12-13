@@ -389,10 +389,18 @@ func statusLiveOpts() liveOpts {
 }
 
 // printLiveBlock appends the live section under the classic status output
-// when the provider answers, and prints nothing at all when it does not.
+// when the provider answers, and prints a short socket hint when a running
+// provider's control socket does not answer.
 func printLiveBlock(p Provider, plain bool) {
 	snap, _, err := fetchSnapshotFn(p)
 	if err != nil {
+		if p.Running {
+			var hint *socketHintError
+			if errors.As(err, &hint) {
+				fmt.Println()
+				fmt.Println(hint.Error())
+			}
+		}
 		return
 	}
 	opts := statusLiveOptsFn()
