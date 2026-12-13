@@ -18,6 +18,7 @@ const (
 	topMenuTheme = iota
 	topMenuGraph
 	topMenuAfterglow
+	topMenuMotion
 	topMenuHeatmap
 	topMenuScan
 	topMenuResetLifetime
@@ -39,6 +40,7 @@ func (m *topModel) applySettings(s topSettings) {
 		m.graph = g
 	}
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
+	m.proxyMotion = s.ProxyMotion
 	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
 	if level, ok := topGraphWindowIndex(s.GraphWindow); ok {
 		m.winLevel = level
@@ -52,7 +54,14 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+}
+
+func (m *topModel) motionMode() string {
+	if m.proxyMotion == "" {
+		return "pulse"
+	}
+	return m.proxyMotion
 }
 
 // saveSettings writes the choice just made, so the next run starts on the same
@@ -161,6 +170,10 @@ func (m *topModel) menuCycle(d int) {
 			seconds = defaultProxyAfterglowSeconds
 		}
 		m.proxyAfterglowSeconds = (seconds-1+d+60)%60 + 1
+	case topMenuMotion:
+		modes := []string{"off", "flash", "pulse"}
+		i := slices.Index(modes, m.motionMode())
+		m.proxyMotion = modes[((i+d)%len(modes)+len(modes))%len(modes)]
 	case topMenuHeatmap:
 		n := len(heatmapStyles)
 		i := slices.Index(heatmapStyles[:], m.proxyHeatmapStyle)
@@ -235,6 +248,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuTheme:         {"Theme", m.theme.Name},
 		topMenuGraph:         {"Graph style", m.graph.String()},
 		topMenuAfterglow:     {"Dot fade time", strconv.Itoa(seconds) + " s"},
+		topMenuMotion:        {"Dot motion", m.motionMode()},
 		topMenuHeatmap:       {"Heatmap style", m.proxyHeatmapStyle.String()},
 		topMenuScan:          {"Capability scan", "press Enter"},
 		topMenuResetLifetime: {"Reset traffic", "confirm"},
@@ -246,6 +260,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuTheme:         {"The colors of the whole dashboard.", "", ""},
 		topMenuGraph:         {"The symbols the graphs are drawn with.", "", ""},
 		topMenuAfterglow:     {fmt.Sprintf("A bright dot fades out over %d s after", seconds), "its proxy's traffic drops.", "Steady traffic stays lit."},
+		topMenuMotion:        {"Animate active proxy dots.", "Choose off, flash, or pulse.", ""},
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
 		topMenuScan:          {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
 		topMenuResetLifetime: {"Reset saved billed and moved totals.", "Confirm with uppercase R.", ""},

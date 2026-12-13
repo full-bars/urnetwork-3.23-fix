@@ -280,6 +280,7 @@ type topModel struct {
 	proxyCellsAt          time.Time
 	proxyGlow             map[int]proxyGlowSample
 	proxyAfterglowSeconds int
+	proxyMotion           string
 	proxyHeatmapStyle     heatmapStyle
 	proxyHeatmapIPv6      bool
 	proxyLayerFetch       bool

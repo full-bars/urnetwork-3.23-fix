@@ -114,3 +114,17 @@ func TestProxyAfterglowMenuPersists(t *testing.T) {
 		t.Fatalf("saved afterglow = %d, want 6", got)
 	}
 }
+
+func TestProxyMotionMenuPersists(t *testing.T) {
+	m, path := menuModel(t)
+	if got := m.motionMode(); got != "pulse" {
+		t.Fatalf("default motion = %q", got)
+	}
+	m.menuSel = topMenuMotion
+	for _, want := range []string{"off", "flash", "pulse"} {
+		m.menuCycle(1)
+		if got := loadTopSettings(path).ProxyMotion; got != want {
+			t.Fatalf("saved motion = %q, want %q", got, want)
+		}
+	}
+}
