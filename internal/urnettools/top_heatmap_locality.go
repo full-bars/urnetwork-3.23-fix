@@ -3,6 +3,7 @@ package urnettools
 import (
 	"sort"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/internal/tui"
 )
 
@@ -38,6 +39,16 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 		side *= 2
 	}
 	now := m.now()
+	visibleUp, flashingCells := 0, 0
+	for _, c := range cells {
+		if c.state == connect.ProxyCellUp {
+			visibleUp++
+			if m.proxyCellFlashing(c.index, c.state, now) {
+				flashingCells++
+			}
+		}
+	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
 	for i, c := range cells {
 		x, y := heatmapHilbert(side, i)
 		x, y = x*w/side, y*h/side
@@ -50,7 +61,11 @@ func (m *topModel) drawProxyLocality(b *tui.Buffer) {
 				glyph = proxyCellASCII(c.state)
 			}
 		}
-		b.Set(x, y, tui.Cell{Rune: glyph, Style: m.proxyCellStyleFor(c, bucket)})
+		style := m.proxyCellStyleFor(c, bucket)
+		if !m.proxyHeatmapIPv6 {
+			style = m.applyProxyMotionStyle(style, c.index, c.state, bucket, allowFlash && m.proxyCellFlashing(c.index, c.state, now), now)
+		}
+		b.Set(x, y, tui.Cell{Rune: glyph, Style: style})
 	}
 	if m.proxyHeatmapIPv6 {
 		m.drawProxyIPv6Legend(b, h)

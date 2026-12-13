@@ -333,6 +333,28 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		m.drawProxyIPv6Legend(b, gridH)
 		return
 	}
+	type gridSlot struct {
+		x, y          int
+		worst         uint8
+		worstBucket   uint8
+		worstUDP      proxyUDPClass
+		worstPhaseIdx int
+		worstFlash    bool
+		upperState    uint8
+		upperBucket   uint8
+		upperUDP      proxyUDPClass
+		upperPhaseIdx int
+		upperFlash    bool
+		lowerState    uint8
+		lowerBucket   uint8
+		lowerUDP      proxyUDPClass
+		lowerPhaseIdx int
+		lowerFlash    bool
+		hasUpper      bool
+		hasLower      bool
+	}
+	slots := make([]gridSlot, 0, w*gridH)
+	visibleUp, flashingCells := 0, 0
 	for y := 0; y < gridH; y++ {
 		for x := 0; x < w; x++ {
 			upperIdx, lowerIdx := layout.indices(x, y)
@@ -340,14 +362,24 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			var worstBucket uint8
 			worstUDP := proxyUDPClassUnchecked
 			hasWorstUp := false
+			worstPhaseIdx := 0
+			worstFlash := false
 			upperState, lowerState := uint8(connect.ProxyCellParked), uint8(connect.ProxyCellParked)
 			var upperBucket, lowerBucket uint8
 			upperUDP, lowerUDP := proxyUDPClassUnchecked, proxyUDPClassUnchecked
+			upperPhaseIdx, lowerPhaseIdx := 0, 0
+			upperFlash, lowerFlash := false, false
 			hasUpper, hasLower := false, false
 			hasUpperUp, hasLowerUp := false, false
 			for k := 0; k < group; k++ {
 				if ui := upperIdx + k*capacity; upperIdx >= 0 && ui < len(cells) {
 					c := cells[ui]
+					if !hasUpper {
+						upperPhaseIdx = c.index
+					}
+					if !hasUpper && !hasLower {
+						worstPhaseIdx = c.index
+					}
 					if !hasUpper || proxyCellSeverity(c.state) > proxyCellSeverity(upperState) {
 						upperState = c.state
 					}
@@ -363,6 +395,10 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 						if !hasWorstUp || u > worstUDP {
 							worstUDP, hasWorstUp = u, true
 						}
+						if m.proxyCellFlashing(c.index, c.state, now) {
+							upperFlash = true
+							worstFlash = true
+						}
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					upperBucket = max(upperBucket, bucket)
@@ -372,6 +408,12 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 				}
 				if li := lowerIdx + k*capacity; lowerIdx >= 0 && li < len(cells) {
 					c := cells[li]
+					if !hasLower {
+						lowerPhaseIdx = c.index
+					}
+					if !hasUpper && !hasLower {
+						worstPhaseIdx = c.index
+					}
 					if !hasLower || proxyCellSeverity(c.state) > proxyCellSeverity(lowerState) {
 						lowerState = c.state
 					}
@@ -387,6 +429,10 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 						if !hasWorstUp || u > worstUDP {
 							worstUDP, hasWorstUp = u, true
 						}
+						if m.proxyCellFlashing(c.index, c.state, now) {
+							lowerFlash = true
+							worstFlash = true
+						}
 					}
 					bucket := m.proxyGlowBucket(c, now)
 					lowerBucket = max(lowerBucket, bucket)
@@ -398,36 +444,85 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 			if !hasUpper && !hasLower {
 				continue
 			}
-			st := m.proxyCellStyleWithUDP(worst, worstBucket, worstUDP)
-			if ascii && (th.Name != "mono" || layout.sparse) {
-				glyph := proxyCellASCII(worst)
-				if worst == connect.ProxyCellUp {
-					glyph = []rune{'.', ':', '+', '*'}[min(int(worstBucket)/2, 3)]
+			slot := gridSlot{
+				x:             x,
+				y:             y,
+				worst:         worst,
+				worstBucket:   worstBucket,
+				worstUDP:      worstUDP,
+				worstPhaseIdx: worstPhaseIdx,
+				worstFlash:    worstFlash,
+				upperState:    upperState,
+				upperBucket:   upperBucket,
+				upperUDP:      upperUDP,
+				upperPhaseIdx: upperPhaseIdx,
+				upperFlash:    upperFlash,
+				lowerState:    lowerState,
+				lowerBucket:   lowerBucket,
+				lowerUDP:      lowerUDP,
+				lowerPhaseIdx: lowerPhaseIdx,
+				lowerFlash:    lowerFlash,
+				hasUpper:      hasUpper,
+				hasLower:      hasLower,
+			}
+			slots = append(slots, slot)
+			packed := !layout.sparse && !(ascii && (th.Name != "mono" || layout.sparse)) &&
+				hasUpper && hasLower && th.Name != "colorblind" && th.Name != "mono" && th.OK.FG.Kind != tui.ColorDefault
+			if packed {
+				if upperState == connect.ProxyCellUp {
+					visibleUp++
+					if upperFlash {
+						flashingCells++
+					}
 				}
-				b.Set(x, y, tui.Cell{Rune: glyph, Style: st})
-				continue
-			}
-			if layout.sparse {
-				b.Set(x, y, tui.Cell{Rune: '∙', Style: st})
-				continue
-			}
-			upperStyle := m.proxyCellStyleWithUDP(upperState, upperBucket, upperUDP)
-			lowerStyle := m.proxyCellStyleWithUDP(lowerState, lowerBucket, lowerUDP)
-			glyph := '▀'
-			if !hasUpper {
-				glyph = '▄'
-				upperStyle = lowerStyle
-			}
-			if hasUpper && hasLower {
-				if th.Name == "colorblind" || th.Name == "mono" || upperStyle.FG.Kind == tui.ColorDefault || lowerStyle.FG.Kind == tui.ColorDefault {
-					glyph = '█'
-					upperStyle = st
-				} else {
-					upperStyle.BG = lowerStyle.FG
+				if lowerState == connect.ProxyCellUp {
+					visibleUp++
+					if lowerFlash {
+						flashingCells++
+					}
+				}
+			} else if worst == connect.ProxyCellUp {
+				visibleUp++
+				if worstFlash {
+					flashingCells++
 				}
 			}
-			b.Set(x, y, tui.Cell{Rune: glyph, Style: upperStyle})
 		}
+	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
+	for _, s := range slots {
+		st := m.proxyCellStyleWithUDP(s.worst, s.worstBucket, s.worstUDP)
+		st = m.applyProxyMotionStyle(st, s.worstPhaseIdx, s.worst, s.worstBucket, allowFlash && s.worstFlash, now)
+		if ascii && (th.Name != "mono" || layout.sparse) {
+			glyph := proxyCellASCII(s.worst)
+			if s.worst == connect.ProxyCellUp {
+				glyph = []rune{'.', ':', '+', '*'}[min(int(s.worstBucket)/2, 3)]
+			}
+			b.Set(s.x, s.y, tui.Cell{Rune: glyph, Style: st})
+			continue
+		}
+		if layout.sparse {
+			b.Set(s.x, s.y, tui.Cell{Rune: '∙', Style: st})
+			continue
+		}
+		upperStyle := m.proxyCellStyleWithUDP(s.upperState, s.upperBucket, s.upperUDP)
+		upperStyle = m.applyProxyMotionStyle(upperStyle, s.upperPhaseIdx, s.upperState, s.upperBucket, allowFlash && s.upperFlash, now)
+		lowerStyle := m.proxyCellStyleWithUDP(s.lowerState, s.lowerBucket, s.lowerUDP)
+		lowerStyle = m.applyProxyMotionStyle(lowerStyle, s.lowerPhaseIdx, s.lowerState, s.lowerBucket, allowFlash && s.lowerFlash, now)
+		glyph := '▀'
+		if !s.hasUpper {
+			glyph = '▄'
+			upperStyle = lowerStyle
+		}
+		if s.hasUpper && s.hasLower {
+			if th.Name == "colorblind" || th.Name == "mono" || upperStyle.FG.Kind == tui.ColorDefault || lowerStyle.FG.Kind == tui.ColorDefault {
+				glyph = '█'
+				upperStyle = st
+			} else {
+				upperStyle.BG = lowerStyle.FG
+			}
+		}
+		b.Set(s.x, s.y, tui.Cell{Rune: glyph, Style: upperStyle})
 	}
 
 	// Legend row: counts per state, zero states dimmed.

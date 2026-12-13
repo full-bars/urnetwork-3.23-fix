@@ -21,17 +21,22 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 	sort.Slice(cells, func(i, j int) bool { return cells[i].index < cells[j].index })
 	groups := min(len(cells), max(1, w/4))
 	type summary struct {
-		state  uint8
-		bucket uint8
-		udp    proxyUDPClass
-		hasUp  bool
-		ipv6   proxyIPv6Class
-		hasV6  bool
+		state      uint8
+		bucket     uint8
+		maxBucket  uint8
+		phaseIndex int
+		flashing   bool
+		udp        proxyUDPClass
+		hasUp      bool
+		ipv6       proxyIPv6Class
+		hasV6      bool
 	}
 	sums := make([]summary, groups)
 	now := m.now()
+	visibleUp, flashingCells := 0, 0
 	for g := range sums {
 		start, end := g*len(cells)/groups, (g+1)*len(cells)/groups
+		sums[g].phaseIndex = cells[start].index
 		dead, total := 0, 0
 		nonDeadState := uint8(connect.ProxyCellUp)
 		for _, c := range cells[start:end] {
@@ -45,12 +50,19 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 				if !sums[g].hasUp || u > sums[g].udp {
 					sums[g].udp, sums[g].hasUp = u, true
 				}
+				if m.proxyCellFlashing(c.index, c.state, now) {
+					sums[g].flashing = true
+				}
 			}
 			v6 := m.proxyIPv6ClassFor(c)
 			if !sums[g].hasV6 || v6 > sums[g].ipv6 {
 				sums[g].ipv6, sums[g].hasV6 = v6, true
 			}
-			total += int(m.proxyGlowBucket(c, now))
+			gb := m.proxyGlowBucket(c, now)
+			total += int(gb)
+			if gb > sums[g].maxBucket {
+				sums[g].maxBucket = gb
+			}
 			if proxyCellSeverity(c.state) > proxyCellSeverity(sums[g].state) {
 				sums[g].state = c.state
 			}
@@ -62,7 +74,14 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 				sums[g].udp = proxyUDPClassUnchecked
 			}
 		}
+		if sums[g].state == connect.ProxyCellUp {
+			visibleUp++
+			if sums[g].flashing {
+				flashingCells++
+			}
+		}
 	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
 	phase := float64(now.UnixNano()) / 1e9 * 0.8
 	hitGroups := make([][]int, groups)
 	for g := range hitGroups {
@@ -92,6 +111,7 @@ func (m *topModel) drawProxyAurora(b *tui.Buffer) {
 				}
 			} else {
 				style = m.proxyCellStyleWithUDP(s.state, uint8(level*2), s.udp)
+				style = m.applyProxyMotionStyle(style, s.phaseIndex, s.state, s.maxBucket, allowFlash && s.flashing, now)
 				if m.theme.ASCII {
 					glyph = []rune{'.', ':', '+', '#'}[level]
 				} else if m.theme.Name == "mono" || m.theme.Name == "colorblind" {

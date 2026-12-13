@@ -24,6 +24,19 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 	rows := min((len(cells)+cols-1)/cols, max(1, h/3))
 	groups := min(len(cells), cols*rows)
 	now := m.now()
+	type blockTile struct {
+		x, y       int
+		glyph      rune
+		state      uint8
+		bucket     uint8
+		udp        proxyUDPClass
+		ipv6       proxyIPv6Class
+		phaseIndex int
+		flashing   bool
+		indices    []int
+	}
+	var tiles []blockTile
+	visibleUp, flashingCells := 0, 0
 	for g := 0; g < groups; g++ {
 		x0, x1 := (g%cols)*w/cols, (g%cols+1)*w/cols
 		y0, y1 := (g/cols)*h/rows, (g/cols+1)*h/rows
@@ -59,14 +72,21 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 			bucket := m.proxyGlowBucket(cells[partStart], now)
 			udp := m.proxyUDPClassFor(cells[partStart].index)
 			ipv6 := m.proxyIPv6ClassFor(cells[partStart])
+			phaseIndex := cells[partStart].index
+			flashing := false
 			indices := make([]int, 0, partEnd-partStart)
 			for _, c := range cells[partStart:partEnd] {
 				if proxyCellSeverity(c.state) > proxyCellSeverity(state) {
 					state = c.state
 				}
 				bucket = max(bucket, m.proxyGlowBucket(c, now))
-				if c.state == connect.ProxyCellUp && m.proxyUDPClassFor(c.index) > udp {
-					udp = m.proxyUDPClassFor(c.index)
+				if c.state == connect.ProxyCellUp {
+					if m.proxyUDPClassFor(c.index) > udp {
+						udp = m.proxyUDPClassFor(c.index)
+					}
+					if m.proxyCellFlashing(c.index, c.state, now) {
+						flashing = true
+					}
 				}
 				if class := m.proxyIPv6ClassFor(c); class > ipv6 {
 					ipv6 = class
@@ -74,7 +94,6 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 				indices = append(indices, c.index)
 			}
 			glyph := []rune{'░', '▒', '▓', '█'}[min(3, int(bucket)/2)]
-			style := m.proxyCellStyleWithUDP(state, bucket, udp)
 			if m.theme.ASCII {
 				if m.proxyHeatmapIPv6 {
 					glyph = proxyIPv6ASCII(ipv6)
@@ -92,12 +111,36 @@ func (m *topModel) drawProxyBlocks(b *tui.Buffer) {
 				}
 			}
 			x, y := x0+p%(x1-x0), y0+1+p/(x1-x0)
-			if m.proxyHeatmapIPv6 {
-				style = m.proxyIPv6Style(ipv6)
+			if state == connect.ProxyCellUp {
+				visibleUp++
+				if flashing {
+					flashingCells++
+				}
 			}
-			b.Set(x, y, tui.Cell{Rune: glyph, Style: style})
-			m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}] = indices
+			tiles = append(tiles, blockTile{
+				x:          x,
+				y:          y,
+				glyph:      glyph,
+				state:      state,
+				bucket:     bucket,
+				udp:        udp,
+				ipv6:       ipv6,
+				phaseIndex: phaseIndex,
+				flashing:   flashing,
+				indices:    indices,
+			})
 		}
+	}
+	allowFlash := m.motionMode() != "off" && proxyFlashFrameAllowed(flashingCells, visibleUp)
+	for _, t := range tiles {
+		style := m.proxyCellStyleWithUDP(t.state, t.bucket, t.udp)
+		if m.proxyHeatmapIPv6 {
+			style = m.proxyIPv6Style(t.ipv6)
+		} else {
+			style = m.applyProxyMotionStyle(style, t.phaseIndex, t.state, t.bucket, allowFlash && t.flashing, now)
+		}
+		b.Set(t.x, t.y, tui.Cell{Rune: t.glyph, Style: style})
+		m.proxyHeatmapHits[proxyHeatmapPoint{x: t.x, y: t.y}] = t.indices
 	}
 	if m.proxyHeatmapIPv6 {
 		m.drawProxyIPv6Legend(b, h)

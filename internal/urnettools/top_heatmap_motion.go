@@ -5,7 +5,10 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/internal/tui"
 )
+
+const proxyFlashDuration = 350 * time.Millisecond
 
 // proxyMotionLevel is a signed brightness offset. The rate and amplitude
 // increase with traffic, while each proxy keeps a stable phase.
@@ -43,11 +46,93 @@ func proxyFlashFrameAllowed(flashes, visibleUp int) bool {
 
 func proxyFlashActive(at, now time.Time) bool {
 	age := now.Sub(at)
-	return !at.IsZero() && age >= 0 && age < 200*time.Millisecond
+	return !at.IsZero() && age >= 0 && age < proxyFlashDuration
 }
 
 // proxyMotionChangeAllowed bounds changes to a rendered cell, including
 // changes caused by flash expiration and redraws outside the motion timer.
 func proxyMotionChangeAllowed(lastChange, now time.Time) bool {
 	return lastChange.IsZero() || now.Sub(lastChange) >= (time.Second+2)/3
+}
+
+func proxyMotionAdjustRGB(c tui.Color, level float64) tui.Color {
+	if c.Kind != tui.ColorRGB || level == 0 {
+		return c
+	}
+	r, g, b := c.Components()
+	scale := func(v uint8) uint8 {
+		f := float64(v)
+		if level > 0 {
+			f += (255 - f) * level
+		} else {
+			f *= 1 + level
+		}
+		if f < 0 {
+			return 0
+		}
+		if f > 255 {
+			return 255
+		}
+		return uint8(math.Round(f))
+	}
+	return tui.RGB(scale(r), scale(g), scale(b))
+}
+
+func (m *topModel) proxyCellFlashing(index int, state uint8, now time.Time) bool {
+	if state != connect.ProxyCellUp {
+		return false
+	}
+	return proxyFlashActive(m.proxyFlashes[index], now)
+}
+
+func (m *topModel) applyProxyMotionStyle(base tui.Style, index int, state, bucket uint8, flashing bool, now time.Time) tui.Style {
+	mode := m.motionMode()
+	if mode == "off" || state != connect.ProxyCellUp {
+		return base
+	}
+	asciiOrMono := m.theme.ASCII || m.theme.Name == "mono" || base.FG.Kind == tui.ColorDefault
+	if flashing {
+		st := base
+		st.Attrs &^= tui.AttrDim
+		if asciiOrMono {
+			st.Attrs |= tui.AttrReverse | tui.AttrBold
+			return st
+		}
+		switch st.FG.Kind {
+		case tui.ColorRGB:
+			st.FG = tui.RGB(255, 255, 255)
+		case tui.Color256:
+			st.FG = tui.Xterm(231)
+		case tui.Color16:
+			st.FG = tui.Ansi(15)
+		}
+		st.Attrs |= tui.AttrBold
+		return st
+	}
+	if mode != "pulse" {
+		return base
+	}
+	level := proxyMotionLevel(index, state, bucket, now)
+	if level == 0 {
+		return base
+	}
+	st := base
+	if asciiOrMono {
+		if level >= 0.02 {
+			st.Attrs = (st.Attrs &^ tui.AttrDim) | tui.AttrBold
+		} else if level <= -0.02 {
+			st.Attrs = (st.Attrs &^ tui.AttrBold) | tui.AttrDim
+		}
+		return st
+	}
+	if st.FG.Kind == tui.ColorRGB && m.theme.Name != "colorblind" {
+		st.FG = proxyMotionAdjustRGB(st.FG, level)
+		return st
+	}
+	if level >= 0.02 {
+		st.Attrs = (st.Attrs &^ tui.AttrDim) | tui.AttrBold
+	} else if level <= -0.02 {
+		st.Attrs = (st.Attrs &^ tui.AttrBold) | tui.AttrDim
+	}
+	return st
 }

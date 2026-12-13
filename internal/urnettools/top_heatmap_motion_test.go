@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/internal/tui"
 )
 
 func TestProxyMotionLevel(t *testing.T) {
@@ -118,8 +119,12 @@ func TestProxyFlashTracking(t *testing.T) {
 		t.Fatal("onset did not start a flash")
 	}
 	now = now.Add(200 * time.Millisecond)
+	if !proxyFlashActive(m.proxyFlashes[9], now) {
+		t.Fatal("flash expired before 350ms")
+	}
+	now = now.Add(150 * time.Millisecond)
 	if proxyFlashActive(m.proxyFlashes[9], now) {
-		t.Fatal("flash lasted beyond one frame")
+		t.Fatal("flash lasted beyond 350ms")
 	}
 	cell.bucket = 0
 	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
@@ -159,5 +164,136 @@ func TestProxyFlashCooldownSurvivesMissingProxy(t *testing.T) {
 	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
 	if got := m.proxyFlashes[cell.index]; !got.Equal(first) {
 		t.Fatalf("flash cooldown lost after proxy disappeared: got %v, want %v", got, first)
+	}
+}
+
+func buffersEqualCells(a, b *tui.Buffer) bool {
+	if a.Width() != b.Width() || a.Height() != b.Height() {
+		return false
+	}
+	for y := 0; y < a.Height(); y++ {
+		for x := 0; x < a.Width(); x++ {
+			if a.Cell(x, y) != b.Cell(x, y) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func TestProxyMotionStyleModes(t *testing.T) {
+	at := time.Unix(0, 0).Add(125 * time.Millisecond) // index 0 bucket 7 peaks at +0.20
+	trough := time.Unix(0, 0).Add(375 * time.Millisecond)
+
+	neon := tui.NeonThemeDepth(tui.DepthTrue)
+	m := newTopModel(nil, 0, time.Second, neon, func() time.Time { return at })
+	m.colorDepth = tui.DepthTrue
+	base := m.proxyCellStyleWithUDP(connect.ProxyCellUp, 7, proxyUDPClassOK)
+
+	m.proxyMotion = "off"
+	if got := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, true, at); got != base {
+		t.Fatalf("off mode altered style: got %+v, want %+v", got, base)
+	}
+
+	m.proxyMotion = "pulse"
+	if got := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 0, false, at); got != base {
+		t.Fatalf("idle cell moved: got %+v, want %+v", got, base)
+	}
+	if got := m.applyProxyMotionStyle(base, 0, connect.ProxyCellDead, 7, true, at); got != base {
+		t.Fatalf("dead cell moved: got %+v, want %+v", got, base)
+	}
+	peakStyle := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, false, at)
+	troughStyle := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, false, trough)
+	if peakStyle == base || troughStyle == base || peakStyle == troughStyle {
+		t.Fatalf("pulse did not modulate truecolor style: base=%+v peak=%+v trough=%+v", base, peakStyle, troughStyle)
+	}
+	flashStyle := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, true, at)
+	if flashStyle.FG != tui.RGB(255, 255, 255) || flashStyle.Attrs&tui.AttrBold == 0 {
+		t.Fatalf("truecolor flash = %+v, want white bold", flashStyle)
+	}
+
+	m.proxyMotion = "flash"
+	if got := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, false, at); got != base {
+		t.Fatalf("flash mode pulsed non-flashing cell: got %+v, want %+v", got, base)
+	}
+	if got := m.applyProxyMotionStyle(base, 0, connect.ProxyCellUp, 7, true, at); got != flashStyle {
+		t.Fatalf("flash mode did not flash: got %+v, want %+v", got, flashStyle)
+	}
+
+	monoTheme, _ := tui.ThemeByName("mono")
+	mono := newTopModel(nil, 0, time.Second, monoTheme, func() time.Time { return at })
+	mono.proxyMotion = "pulse"
+	monoBase := mono.proxyCellStyleWithUDP(connect.ProxyCellUp, 7, proxyUDPClassOK)
+	if got := mono.applyProxyMotionStyle(monoBase, 0, connect.ProxyCellUp, 7, false, at); got.Attrs&tui.AttrBold == 0 {
+		t.Fatalf("mono peak did not set bold: %+v", got)
+	}
+	if got := mono.applyProxyMotionStyle(monoBase, 0, connect.ProxyCellUp, 7, false, trough); got.Attrs&tui.AttrDim == 0 {
+		t.Fatalf("mono trough did not set dim: %+v", got)
+	}
+	if got := mono.applyProxyMotionStyle(monoBase, 0, connect.ProxyCellUp, 7, true, at); got.Attrs&tui.AttrReverse == 0 {
+		t.Fatalf("mono flash did not set reverse: %+v", got)
+	}
+}
+
+func TestProxyMotionRenderStylesAndStrobeGuard(t *testing.T) {
+	now := time.Unix(120, 0).Add(125 * time.Millisecond)
+	neon := tui.NeonThemeDepth(tui.DepthTrue)
+	styles := []struct {
+		name  string
+		style heatmapStyle
+	}{
+		{"glow", heatmapGlow},
+		{"aurora", heatmapAurora},
+		{"locality", heatmapLocality},
+		{"blocks", heatmapBlocks},
+		{"timeline", heatmapTimeline},
+	}
+
+	makeModel := func(style heatmapStyle, motion string, flashCount int) *topModel {
+		m := newTopModel(nil, 0, time.Second, neon, func() time.Time { return now })
+		m.colorDepth = tui.DepthTrue
+		m.proxyHeatmapStyle = style
+		m.proxyMotion = motion
+		cells := make([]proxyCell, 8)
+		flashes := make(map[int]time.Time)
+		for i := range cells {
+			cells[i] = proxyCell{index: i, state: connect.ProxyCellUp, bucket: 7}
+			if i < flashCount {
+				flashes[i] = now
+			}
+		}
+		m.proxyCells = cells
+		m.proxyFlashes = flashes
+		return m
+	}
+
+	for _, tc := range styles {
+		t.Run(tc.name, func(t *testing.T) {
+			off := makeModel(tc.style, "off", 1)
+			pulse := makeModel(tc.style, "pulse", 0)
+			flashOK := makeModel(tc.style, "flash", 1)   // 1/8 <= 25%, allowed
+			flashMany := makeModel(tc.style, "flash", 4) // 4/8 > 25%, suppressed
+
+			render := func(m *topModel) *tui.Buffer {
+				b := tui.New(32, 10)
+				m.drawProxyHeatmap(b)
+				return b
+			}
+
+			bOff := render(off)
+			bPulse := render(pulse)
+			bFlashOK := render(flashOK)
+			bFlashMany := render(flashMany)
+
+			if buffersEqualCells(bOff, bPulse) {
+				t.Fatalf("%s: pulse produced same buffer as off", tc.name)
+			}
+			if buffersEqualCells(bOff, bFlashOK) {
+				t.Fatalf("%s: allowed flash produced same buffer as off", tc.name)
+			}
+			if !buffersEqualCells(bOff, bFlashMany) {
+				t.Fatalf("%s: strobe guard did not suppress >25%% flashes", tc.name)
+			}
+		})
 	}
 }
