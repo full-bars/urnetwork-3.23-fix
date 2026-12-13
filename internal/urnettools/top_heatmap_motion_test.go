@@ -94,7 +94,27 @@ func TestProxyFlashTracking(t *testing.T) {
 		t.Fatal("flash did not resume after cooldown")
 	}
 	m.applyProxyCells(m.gen, nil, nil)
-	if len(m.proxyFlashes) != 0 {
-		t.Fatal("cleared grid retained flash state")
+	if len(m.proxyCells) != 0 {
+		t.Fatal("missing grid retained proxy cells")
+	}
+}
+
+func TestProxyFlashCooldownSurvivesMissingProxy(t *testing.T) {
+	m, _ := menuModel(t)
+	now := time.Unix(100, 0)
+	m.now = func() time.Time { return now }
+	cell := proxyCell{index: 9, state: connect.ProxyCellUp}
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	cell.bucket = 1
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	first := m.proxyFlashes[cell.index]
+	now = now.Add(time.Second)
+	m.applyProxyCells(m.gen, nil, nil)
+	cell.bucket = 0
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	cell.bucket = 1
+	m.applyProxyCells(m.gen, []proxyCell{cell}, nil)
+	if got := m.proxyFlashes[cell.index]; !got.Equal(first) {
+		t.Fatalf("flash cooldown lost after proxy disappeared: got %v, want %v", got, first)
 	}
 }
