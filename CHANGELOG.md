@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- **The control socket comes back after a restart that overlaps the old process.** When a plain restart started the new provider while the old one still held `~/.urnetwork/provider.sock`, the new provider gave up on the socket for its whole life and `urtop` and `urnet-tools` could not reach it. It now retries the bind every second, checks its own socket every 30 seconds and binds it again if it stops answering, and applies override commands that were queued while no socket answered (`provider/control_socket.go`). It never removes a socket that another process holds.
 - **Mainnet fleet commands run on Finney runtimes 500 to 502.** The fleet path takes the chain's runtime and transaction version from the authority document. Register and publish sign with a check that older builds do not know, so they need this build on runtime 501 and 502.
 - **Proxy H3 fallbacks work with `h3 max` (the old `all` still works), `h3 N` and `h3 auto`.** Selected slots use a verified SOCKS5 UDP relay and resolve carrier names through DoH over the same proxy. Memory limits cap the ranked set.
 
