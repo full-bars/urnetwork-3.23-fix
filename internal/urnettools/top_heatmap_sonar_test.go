@@ -75,3 +75,21 @@ func TestSonarGoldenFrames(t *testing.T) {
 		assertGolden(t, tc.name, got)
 	}
 }
+
+func TestSonarTinyUsesGrid(t *testing.T) {
+	for _, size := range []struct{ w, h int }{{23, 6}, {24, 5}} {
+		for _, scanning := range []bool{false, true} {
+			m := topHeatGridModel(t, tui.DefaultTheme(), 10)
+			m.proxyHeatmapStyle = heatmapSonar
+			if scanning {
+				m.snap.Proxies.Scan = &SnapshotProxyScan{Running: true, Checked: 3, Total: 10}
+			}
+			got, want := tui.New(size.w, size.h), tui.New(size.w, size.h)
+			m.drawProxyHeatmap(got)
+			m.drawProxyGrid(want)
+			if got.String() != want.String() {
+				t.Fatalf("%dx%d scan=%v did not use grid", size.w, size.h, scanning)
+			}
+		}
+	}
+}
