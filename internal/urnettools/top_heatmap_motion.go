@@ -1,0 +1,42 @@
+package urnettools
+
+import (
+	"math"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+// proxyMotionLevel is a signed brightness offset. The rate and amplitude
+// increase with traffic, while each proxy keeps a stable phase.
+func proxyMotionLevel(index int, state, bucket uint8, at time.Time) float64 {
+	if state != connect.ProxyCellUp || bucket == 0 {
+		return 0
+	}
+	bucket = min(bucket, 7)
+	grade := float64(bucket-1) / 6
+	rate := 0.5 + 1.5*grade
+	depth := 0.04 + 0.16*grade
+	// Multiplicative hashing spreads adjacent indices around the cycle.
+	phase := float64(uint32(index)*2654435761) / float64(uint64(1)<<32)
+	seconds := float64(at.Unix()%120) + float64(at.Nanosecond())/1e9
+	return depth * math.Sin(2*math.Pi*(rate*seconds+phase))
+}
+
+// proxyFlashEligible checks the transition and per-proxy cooldown. A missing
+// prior sample is not a transition.
+func proxyFlashEligible(previous, current proxyCell, lastFlash, now time.Time, havePrevious bool) bool {
+	if !havePrevious || previous.state != connect.ProxyCellUp || current.state != connect.ProxyCellUp {
+		return false
+	}
+	if current.bucket == 0 || !(previous.bucket == 0 || int(current.bucket)-int(previous.bucket) >= 3) {
+		return false
+	}
+	return lastFlash.IsZero() || now.Sub(lastFlash) >= 2*time.Second
+}
+
+// proxyFlashFrameAllowed suppresses all flashes when more than a quarter of
+// the visible up cells would flash in the same frame.
+func proxyFlashFrameAllowed(flashes, visibleUp int) bool {
+	return flashes > 0 && visibleUp > 0 && flashes <= visibleUp/4
+}
