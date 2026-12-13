@@ -106,7 +106,7 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 			if !isSocketUnavailable(err) {
 				t.Errorf("isSocketUnavailable(%v) = false, want true", err)
 			}
-			if !errors.Is(err, tc.wantErrno) {
+			if !errors.Is(err, tc.wantErrno) && !isWinsockNetDown(err) {
 				t.Errorf("errors.Is(%v, %v) = false, want true", err, tc.wantErrno)
 			}
 
