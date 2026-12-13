@@ -107,7 +107,7 @@ func TestTopDirectionPagesHiddenForOldProvider(t *testing.T) {
 		t.Fatal("the direction pages are offered without the block")
 	}
 	idx, _ := m.pageStrip(m.pageArea())
-	if len(idx) != 2 || idx[0] != 0 || idx[1] != pageByID("remote") {
+	if len(idx) != 3 || idx[0] != 0 || idx[1] != pageByID("remote") || idx[2] != pageByID("bytes") {
 		t.Fatalf("strip offers %v, want the dashboard and Remote only", idx)
 	}
 }
@@ -118,7 +118,7 @@ func TestTopDirectionPagesJoinTheStrip(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, directionFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total")}
+	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID("bytes")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}

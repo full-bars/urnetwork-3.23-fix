@@ -122,7 +122,7 @@ func TestTopFamilyPageJoinsTheStrip(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, familyFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID)}
+	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID), pageByID("bytes")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}
@@ -141,7 +141,7 @@ func TestTopFamilyPageAlongsideTransports(t *testing.T) {
 	prev, _ := mixedWindow()
 	m.transportsHistory.push(transportTestBase, prev)
 	idx, _ := m.pageStrip(m.pageArea())
-	if len(idx) != 6 || topPages[idx[4]].id != "transports" || topPages[idx[5]].id != familyPageID {
+	if len(idx) != 7 || topPages[idx[4]].id != "transports" || topPages[idx[5]].id != familyPageID {
 		t.Fatalf("unexpected pages: %v", idx)
 	}
 	m.selectPageID(familyPageID)
