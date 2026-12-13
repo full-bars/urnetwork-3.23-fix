@@ -1159,6 +1159,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys {
 				m.togglePageStrip()
 			}
+		case 'b':
+			if pageKeys {
+				m.selectPageID("bytes")
+			}
 		case 's':
 			// Page 6 switches between one combined chart and one chart per
 			// family.

@@ -53,6 +53,7 @@ var topPages = []topPage{
 	{id: "total", title: "Total", available: (*topModel).totalPageAvailable, draw: (*topModel).drawTotalPage},
 	{id: "transports", title: "Transports", available: (*topModel).transportsPageAvailable, draw: (*topModel).drawTransportsPage},
 	{id: familyPageID, title: "IPv4 / IPv6", available: (*topModel).familyPageAvailable, draw: (*topModel).drawFamilyPage},
+	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
 }
 
 // pageIndex is the selected page's table index, clamped to the table.

@@ -204,51 +204,20 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.showFamilyBytes = false
 	m.showLifetimeTraffic = false
 	m.uniqueClientRows = 0
-	hasReason := false
-	if m.snap != nil {
-		_, _, hasReason = m.snap.whyRow()
-	}
-	lifetimeRows := 0
 	if m.hasTraffic() {
 		nowRows = topNowRowsTraffic
-		if m.snap.Traffic.LifetimeBillableBytes != nil {
-			lifetimeRows++
+		m.showLifetimeTraffic = true
+		_, _, _, _, haveFamilyRates := m.familyRates()
+		reserved := resRows
+		if m.hasExtender() {
+			reserved += min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
 		}
-		if m.snap.Traffic.LifetimeTotalBytes != nil {
-			lifetimeRows++
-		}
-		if lifetimeRows > 0 {
-			if hasReason {
-				// Expand for lifetime totals only if the other panels can still fit;
-				// otherwise hide them so the state reason stays visible.
-				reserved := resRows
-				if m.hasExtender() {
-					reserved += m.extenderRows()
-				}
-				if m.hasInternals() {
-					reserved += topInternalsRows
-				}
-				if cols[1].H >= nowRows+lifetimeRows+reserved {
-					nowRows += lifetimeRows
-					m.showLifetimeTraffic = true
-				}
-			} else {
-				// Without a state reason, the two rows reserved for it hold the
-				// lifetime totals without growing Now or clipping RestartPending.
-				used := 11 // 6 rate rows, billed, moved, clients, sessions, pressure
-				if m.snap.RestartPending {
-					used++
-				}
-				actualNowH := min(nowRows, cols[1].H-topMinBoxRows)
-				if actualNowH-2-used >= lifetimeRows {
-					m.showLifetimeTraffic = true
-				}
-			}
+		m.showFamilyRates = haveFamilyRates && cols[1].H >= nowRows+1+reserved
+		if m.showFamilyRates {
+			nowRows++
 		}
 	}
 	if m.snap != nil && m.snap.UniqueClients != nil {
-		// Fit unique clients without pushing any lower side panel out of
-		// the column.
 		reserved := resRows
 		if m.hasExtender() {
 			reserved += m.extenderRows()
@@ -256,56 +225,21 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		if m.hasInternals() {
 			reserved += topInternalsRows
 		}
-		switch {
-		case cols[1].H >= nowRows+2+reserved:
+		if !m.hasTraffic() && cols[1].H >= nowRows+2+reserved {
 			m.uniqueClientRows = 2
 			nowRows += 2
-		case cols[1].H >= nowRows+1+reserved:
+		} else if cols[1].H >= nowRows+1+reserved {
 			m.uniqueClientRows = 1
 			nowRows++
-		case !m.snap.RestartPending && !hasReason:
-			// Without a state reason or restart banner, reuse one spare
-			// interior row inside Now so compact unique clients still fit
-			// on short screens without clipping Resources.
-			used := 6 // current, 1m, 5m, clients, sessions, pressure
-			if m.hasTraffic() {
-				used = 11
-				if m.showLifetimeTraffic {
-					used += lifetimeRows
-				}
-			}
-			actualNowH := min(nowRows, cols[1].H-topMinBoxRows)
-			if actualNowH-2-used >= 1 {
-				m.uniqueClientRows = 1
-			}
 		}
 	}
-	if m.hasTraffic() {
-		// Reserve whatever Extender height fits without the optional split rows
-		// so adding v4 / v6 rows never pushes Extender or Resources off screen.
-		baseExt := 0
-		if m.hasExtender() {
-			baseExt = min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
-			if baseExt < topMinBoxRows {
-				baseExt = 0
-			}
-		}
-		_, _, _, _, haveFamilyRates := m.familyRates()
-		if haveFamilyRates && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
-			m.showFamilyRates = true
-			nowRows += topFamilySplitRows
-		}
-		if m.liveFamilyBytes.ok && cols[1].H >= nowRows+topFamilySplitRows+resRows+baseExt {
-			m.showFamilyBytes = true
-			nowRows += topFamilySplitRows
-		}
-		// The peaks block takes three rows when the column has them to spare,
-		// after the Extender reservation. The rows above it keep their place
-		// either way.
-		if m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+resRows+baseExt {
-			m.showPeaks = true
-			nowRows += topPeakRows
-		}
+	peakReserve := resRows
+	if m.hasExtender() {
+		peakReserve += min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+	}
+	if m.hasTraffic() && m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+peakReserve {
+		m.showPeaks = true
+		nowRows += topPeakRows
 	}
 	// The Extender box sits under Resources and ahead of Internals: whether the
 	// extender is on and listed is the thing an operator opens top to check, and
@@ -1218,46 +1152,79 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 		y++
 	}
 	if tr := s.Traffic; tr != nil {
-		// Billable is what earns; total is everything moved. Session bytes count
-		// from provider start. Family rate rows read from the same live window
-		// as rates() when live v6 counters are available, falling back to the
-		// snapshot's Families NowBps before two live readings exist or on
-		// providers without live v6 fields.
-		bV4, bV6, tV4, tV6, haveFamilyRates := m.familyRates()
-		billableText := tui.Rate(rates.billable)
-		row("billable", billableText, rateStyle(rates.billable))
-		if m.showFamilyRates && haveFamilyRates {
-			y = m.kvFamilySplit(b, y, billableText, bV4, bV6, familyRateRowKeys, tui.Rate, familyStyle(bV4, v4Base), familyStyle(bV6, v6Base))
+		short := func(v float64) string {
+			return strings.ReplaceAll(strings.ReplaceAll(strings.TrimSuffix(tui.RateShort(v), "/s"), "iB", ""), " ", "")
 		}
-		row(" 1m avg", tui.Rate(s.Rate.Avg1mBps), tui.Style{})
-		row(" 5m avg", tui.Rate(s.Rate.Avg5mBps), tui.Style{})
-		totalText := tui.Rate(rates.total)
-		row("total", totalText, rateStyle(rates.total))
-		if m.showFamilyRates && haveFamilyRates {
-			y = m.kvFamilySplit(b, y, totalText, tV4, tV6, familyRateRowKeys, tui.Rate, familyStyle(tV4, v4Base), familyStyle(tV6, v6Base))
+		billNow, totalNow := tui.Rate(rates.billable), tui.Rate(rates.total)
+		b1, b5 := short(s.Rate.Avg1mBps), short(s.Rate.Avg5mBps)
+		t1, t5 := short(tr.TotalAvg1mBps), short(tr.TotalAvg5mBps)
+		nowWidth := max(tui.StringWidth(billNow), tui.StringWidth(totalNow))
+		oneWidth := max(2, max(tui.StringWidth(b1), tui.StringWidth(t1)))
+		fiveWidth := max(2, max(tui.StringWidth(b5), tui.StringWidth(t5)))
+		base := 10 + nowWidth
+		showOne := base+1+oneWidth <= b.Width()
+		showFive := showOne && base+1+oneWidth+1+fiveWidth <= b.Width()
+		putRight := func(text string, right int, style tui.Style) {
+			b.Put(text, max(0, right-tui.StringWidth(text)), y, style)
 		}
-		row(" 1m avg", tui.Rate(tr.TotalAvg1mBps), tui.Style{})
-		row(" 5m avg", tui.Rate(tr.TotalAvg5mBps), tui.Style{})
-		billedText := tui.Bytes(float64(tr.BillableBytes))
-		row("billed", billedText, tui.Style{})
-		if m.showFamilyBytes && m.liveFamilyBytes.ok {
-			fb := m.liveFamilyBytes
-			y = m.kvFamilySplit(b, y, billedText, float64(fb.billableV4), float64(fb.billableV6), familyLiveRowKeys, tui.Bytes,
-				familyStyle(float64(fb.billableV4), v4Base), familyStyle(float64(fb.billableV6), v6Base))
+		b.Put("RATE", 0, y, th.Dim)
+		putRight("now", base, th.Dim)
+		if showOne {
+			putRight("1m", base+1+oneWidth, th.Dim)
 		}
-		if m.showLifetimeTraffic && tr.LifetimeBillableBytes != nil {
-			row(" lifetime", tui.Bytes(float64(*tr.LifetimeBillableBytes)), tui.Style{})
+		if showFive {
+			putRight("5m", base+1+oneWidth+1+fiveWidth, th.Dim)
 		}
-		movedText := tui.Bytes(float64(tr.TotalBytes))
-		row("moved", movedText, tui.Style{})
-		if m.showFamilyBytes && m.liveFamilyBytes.ok {
-			fb := m.liveFamilyBytes
-			y = m.kvFamilySplit(b, y, movedText, float64(fb.totalV4), float64(fb.totalV6), familyLiveRowKeys, tui.Bytes,
-				familyStyle(float64(fb.totalV4), v4Base), familyStyle(float64(fb.totalV6), v6Base))
+		y++
+		rateRow := func(label, now, one, five string, style tui.Style) {
+			b.Put(label, 1, y, th.Dim)
+			putRight(now, base, style)
+			if showOne {
+				putRight(one, base+1+oneWidth, style)
+			}
+			if showFive {
+				putRight(five, base+1+oneWidth+1+fiveWidth, style)
+			}
+			y++
 		}
-		if m.showLifetimeTraffic && tr.LifetimeTotalBytes != nil {
-			row(" lifetime", tui.Bytes(float64(*tr.LifetimeTotalBytes)), tui.Style{})
+		rateRow("billable", billNow, b1, b5, rateStyle(rates.billable))
+		rateRow("total", totalNow, t1, t5, tui.Style{})
+		v4, v6, _, _, have := m.familyRates()
+		if m.showFamilyRates && have {
+			p4, p6, _ := familyShare(v4, v6)
+			b.Put(" family", 0, y, th.Dim)
+			x := b.Put(fmt.Sprintf("v4 %d%%", p4), 10, y, familyStyle(v4, v4Base))
+			b.Put(fmt.Sprintf(" v6 %d%%", p6), x, y, familyStyle(v6, v6Base))
+			y++
 		}
+		y++
+		byteValue := func(v *uint64) string {
+			if v == nil {
+				return "-"
+			}
+			return short(float64(*v))
+		}
+		sessionWidth := max(7, max(tui.StringWidth(short(float64(tr.BillableBytes))), tui.StringWidth(short(float64(tr.TotalBytes)))))
+		lifetimeWidth := max(8, max(tui.StringWidth(byteValue(tr.LifetimeBillableBytes)), tui.StringWidth(byteValue(tr.LifetimeTotalBytes))))
+		sessionEnd := 10 + sessionWidth
+		lifetimeEnd := sessionEnd + 1 + lifetimeWidth
+		b.Put("BYTES", 0, y, th.Dim)
+		putRight("session", sessionEnd, th.Dim)
+		if m.showLifetimeTraffic {
+			putRight("lifetime", lifetimeEnd, th.Dim)
+		}
+		y++
+		byteRow := func(label string, session uint64, lifetime *uint64) {
+			b.Put(label, 1, y, th.Dim)
+			putRight(short(float64(session)), sessionEnd, tui.Style{})
+			if m.showLifetimeTraffic {
+				putRight(byteValue(lifetime), lifetimeEnd, tui.Style{})
+			}
+			y++
+		}
+		byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
+		byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
+		y++
 		if m.showPeaks {
 			m.drawPeaks(b, y)
 			y += topPeakRows
@@ -1590,7 +1557,7 @@ var helpLines = []string{
 	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
-	"billed, moved    billable and total bytes this session (live v4 / v6: proxy sums)",
+	"b                bytes page: session, lifetime and live proxy counters",
 	"A                about: logo, version and build    ?  show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
