@@ -1558,7 +1558,7 @@ var helpLines = []string{
 	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
-	"b                bytes page: session, lifetime and live proxy counters",
+	"b                bytes page: session, lifetime, live proxy counters, moved counts socket bytes",
 	"A                about: logo, version and build    ?  show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",

@@ -180,6 +180,7 @@ func TestBytesPageRows(t *testing.T) {
 		"lifetime billable", "300.0 GiB",
 		"lifetime moved", "-",
 		"proxy counters, sum over live proxies",
+		"moved counts every socket byte, so it exceeds billable",
 		"billable v4", "80%",
 		"billable v6", "20%",
 		"moved v4", "72.0 GiB",

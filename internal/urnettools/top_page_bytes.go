@@ -42,4 +42,5 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	put(7, "billable v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.billableV6)), p6))
 	put(8, "moved v4", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV4)), q4))
 	put(9, "moved v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV6)), q6))
+	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 10, th.Dim)
 }
