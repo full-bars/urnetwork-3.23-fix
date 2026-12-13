@@ -49,6 +49,15 @@ func TestMain(m *testing.M) {
 	// real AppData and a stray persisted default silently changes the
 	// selection path (seen as a spurious CI failure).
 	os.Unsetenv("URNET_TOOLS_DEFAULT_PROVIDER")
+	// A unix socket path is capped near 108 bytes, and CI runners can root
+	// TMPDIR deep enough that a test name pushes a socket path past it. The
+	// failure then reads "invalid argument" and looks like a logic bug. Fall
+	// back to /tmp when the temp base is long so every test gets room.
+	if runtime.GOOS != "windows" && len(os.TempDir()) > 40 {
+		if info, err := os.Stat("/tmp"); err == nil && info.IsDir() {
+			_ = os.Setenv("TMPDIR", "/tmp")
+		}
+	}
 	tmp := os.TempDir()
 	_ = os.Setenv("HOME", tmp)
 	if runtime.GOOS == "windows" {
