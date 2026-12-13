@@ -127,6 +127,16 @@ type controlSocketBinder struct {
 	state *controlState
 	path  string
 
+	// hold and afterBind are optional. A bind that happens after startup
+	// (the old holder let go, or the socket vanished) must do what the startup
+	// bind does: keep socket mutations back until the override queue has been
+	// merged, because commands sent while no socket answered were queued and
+	// would otherwise wait for the next restart. hold is called before every
+	// bind attempt and returns the release. afterBind runs once a bind
+	// succeeded, before the release.
+	hold      func() (release func())
+	afterBind func()
+
 	mu       sync.Mutex
 	ln       net.Listener
 	closed   bool
@@ -222,13 +232,33 @@ func (b *controlSocketBinder) step() {
 		tlog("⚠️ [control] socket %s does not answer, binding it again\n", b.path)
 	}
 
+	// Socket mutations wait from before the bind until the queue merge is done,
+	// the same order as the startup bind. Taken outside b.mu so cleanup never
+	// waits on it.
+	if b.hold != nil {
+		defer b.hold()()
+	}
+	if b.rebind(ln) && b.afterBind != nil {
+		b.afterBind()
+	}
+}
+
+// rebind replaces old (nil when unbound) with a fresh listener. It reports
+// whether a new socket is now serving.
+func (b *controlSocketBinder) rebind(old net.Listener) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed || b.ln != ln {
-		return
+	if b.closed || b.ln != old {
+		return false
 	}
-	if ln != nil {
-		ln.Close()
+	if old != nil {
+		// The old listener's path is already gone or dead. Closing it must not
+		// unlink whatever sits at the path now: another process may have bound
+		// a socket there since the check.
+		if ul, ok := old.(*net.UnixListener); ok {
+			ul.SetUnlinkOnClose(false)
+		}
+		old.Close()
 		b.ln = nil
 	}
 	fresh, err := bindControlSocket(b.path)
@@ -241,7 +271,7 @@ func (b *controlSocketBinder) step() {
 		} else if b.attempts == 1 || b.attempts%60 == 0 {
 			tlog("⚠️ [control] failed to bind the control socket, trying again every %s: %v\n", controlSocketRetryInterval, err)
 		}
-		return
+		return false
 	}
 	b.ln = fresh
 	go serveControlListener(fresh, b.state)
@@ -249,6 +279,7 @@ func (b *controlSocketBinder) step() {
 		tlog("[control] control socket bound after %d failed attempts\n", b.attempts)
 	}
 	b.attempts = 0
+	return true
 }
 
 // close stops the binder and closes the listener. It reports whether this
@@ -320,6 +351,13 @@ func (b *controlSocketBinder) supervise(ctx context.Context) {
 // socket file, and stops the retries. Call it (or just let ctx cancellation do
 // the equivalent) on shutdown.
 func startControlSocket(ctx context.Context, state *controlState) (func(), error) {
+	return startControlSocketHooked(ctx, state, nil, nil)
+}
+
+// startControlSocketHooked is startControlSocket with the hooks a later bind
+// needs (see controlSocketBinder). The hooks do not run for the first bind: the
+// caller orders that one itself.
+func startControlSocketHooked(ctx context.Context, state *controlState, hold func() func(), afterBind func()) (func(), error) {
 	// Background work this socket starts follows the provider's lifetime,
 	// so a clean shutdown cancels it instead of leaving it to process exit.
 	state.setLifetimeContext(ctx)
@@ -327,6 +365,7 @@ func startControlSocket(ctx context.Context, state *controlState) (func(), error
 	if err != nil {
 		return nil, err
 	}
+	b.hold, b.afterBind = hold, afterBind
 	go b.supervise(ctx)
 
 	// cleanup is idempotent: the hotswap commit point quiesces this socket

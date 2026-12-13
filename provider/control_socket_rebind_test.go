@@ -4,18 +4,16 @@ import (
 	"context"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
-// setControlHome points the control socket at a fresh HOME for one test.
+// setControlHome points the control socket at a fresh home for one test.
 func setControlHome(t *testing.T) string {
 	t.Helper()
-	oldHome := os.Getenv("HOME")
 	home := t.TempDir()
-	if err := os.Setenv("HOME", home); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Setenv("HOME", oldHome) })
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir() reads this on Windows
 	path, err := controlSocketPath()
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +25,7 @@ func setControlHome(t *testing.T) string {
 // accepts connections until released.
 func holdSocket(t *testing.T, path string) (release func()) {
 	t.Helper()
-	if err := os.MkdirAll(pathDir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("unix", path)
@@ -44,15 +42,6 @@ func holdSocket(t *testing.T, path string) (release func()) {
 		}
 	}()
 	return func() { ln.Close() }
-}
-
-func pathDir(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			return path[:i]
-		}
-	}
-	return "."
 }
 
 // The provider that starts while the old one is still shutting down must not
@@ -200,5 +189,64 @@ func TestControlSocketBinder_ServesAfterRebind(t *testing.T) {
 	resp, err = dialControlSocket(controlRequest{Cmd: "get", Key: "node_name"})
 	if err != nil || resp.Value != "chi-1" {
 		t.Fatalf("get after rebind: %q err=%v", resp.Value, err)
+	}
+}
+
+// A bind that happens after startup repeats what the startup bind does: socket
+// mutations are held back from before the bind, the queued overrides are merged,
+// and only then are mutations released. A failed attempt merges nothing.
+func TestControlSocketBinder_DelayedBindMergesQueueUnderTheHold(t *testing.T) {
+	path := setControlHome(t)
+	release := holdSocket(t, path)
+	b, err := newControlSocketBinder(newControlState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.close() })
+	var events []string
+	b.hold = func() func() {
+		events = append(events, "hold")
+		return func() { events = append(events, "release") }
+	}
+	b.afterBind = func() { events = append(events, "merge") }
+
+	b.step() // holder still there: nothing to merge
+	release()
+	b.step()
+
+	want := []string{"hold", "release", "hold", "merge", "release"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	}
+}
+
+// Closing the old listener of a rebind must not unlink a socket another
+// process bound at the same path in the meantime.
+func TestControlSocketBinder_RebindLeavesReplacementSocketAlone(t *testing.T) {
+	path := setControlHome(t)
+	b, err := newControlSocketBinder(newControlState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.close() })
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	release := holdSocket(t, path) // the replacement
+	t.Cleanup(release)
+
+	b.mu.Lock()
+	old := b.ln
+	b.mu.Unlock()
+	if b.rebind(old) {
+		t.Fatal("rebind took a socket from a live holder")
+	}
+	if !controlSocketAnswers(path) {
+		t.Fatal("closing the displaced listener removed the replacement socket")
 	}
 }

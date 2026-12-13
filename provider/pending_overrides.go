@@ -802,7 +802,12 @@ var controlSocketBoundHook func(path string)
 // or clear acknowledged in between would be overwritten by the older queued op.
 func startControlSocketAndMergeQueue(ctx context.Context, state *controlState, mergedAt time.Time) (func(), error) {
 	releaseMutations := state.holdMutations()
-	cleanup, err := startControlSocket(ctx, state)
+	// A bind that happens later, once an old holder lets go of the socket,
+	// repeats the merge: commands queued while nothing answered are applied
+	// when the socket comes up, with mutations held back until then.
+	cleanup, err := startControlSocketHooked(ctx, state, state.holdMutations, func() {
+		applyQueueOnceControlSocketListens(state, time.Time{})
+	})
 	if err != nil {
 		releaseMutations()
 		return nil, err
