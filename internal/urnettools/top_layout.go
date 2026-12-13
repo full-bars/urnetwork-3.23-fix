@@ -182,3 +182,31 @@ func (m *topModel) moveDivider(name string, x, y int) {
 func isDivider(name string) bool {
 	return name == "side" || strings.HasPrefix(name, "left:") || strings.HasPrefix(name, "side:")
 }
+
+// internalsReserve is the number of rows the side column sets aside for the
+// Internals box before the optional Now blocks and the Extender box take their
+// share. The Extender box changes height with its live rows, so without a fixed
+// reservation Internals loses its rows whenever the Extender list grows, and the
+// two boxes seem to trade places. The reservation applies only when the column
+// can hold Internals next to at least a minimum Extender box. A shorter column
+// keeps the older order, where Extender comes first and Internals is left out.
+func (m *topModel) internalsReserve(colH, nowRows, resRows int) int {
+	if !m.hasInternals() {
+		return 0
+	}
+	room := colH - nowRows - resRows - topInternalsRows
+	if m.hasExtender() && room < topMinBoxRows {
+		return 0
+	}
+	if room < 0 {
+		return 0
+	}
+	return topInternalsRows
+}
+
+// extenderBudget is the height the Extender box gets: its own height, cut to what
+// the column has left after Now, Resources and the Internals reservation.
+func (m *topModel) extenderBudget(colH, nowRows, resRows int) int {
+	left := max(0, colH-nowRows-resRows-m.internalsReserve(colH, nowRows, resRows))
+	return min(m.extenderRows(), left)
+}
