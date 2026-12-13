@@ -61,6 +61,7 @@ const (
 // render draws the whole screen into b.
 func (m *topModel) render(b *tui.Buffer) {
 	m.sonarVisible = false
+	m.heatmapVisible = false
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.compact = false
@@ -947,6 +948,7 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	}
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
 	if gridH, extra, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
+		m.heatmapVisible = true
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
 		} else if m.proxyHeatmapIPv6 {

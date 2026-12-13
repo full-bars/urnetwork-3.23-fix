@@ -85,6 +85,32 @@ func (m *topModel) proxyCellFlashing(index int, state uint8, now time.Time) bool
 	return proxyFlashActive(m.proxyFlashes[index], now)
 }
 
+// wantMotionTick reports whether the shared 150 ms redraw ticker should run.
+func (m *topModel) wantMotionTick(now time.Time) bool {
+	if m.sonarVisible {
+		return true
+	}
+	if !m.heatmapVisible {
+		return false
+	}
+	mode := m.motionMode()
+	if mode == "off" {
+		return false
+	}
+	for _, c := range m.proxyCells {
+		if c.state != connect.ProxyCellUp {
+			continue
+		}
+		if mode == "pulse" && m.proxyGlowBucket(c, now) > 0 {
+			return true
+		}
+		if m.proxyCellFlashing(c.index, c.state, now) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *topModel) applyProxyMotionStyle(base tui.Style, index int, state, bucket uint8, flashing bool, now time.Time) tui.Style {
 	mode := m.motionMode()
 	if mode == "off" || state != connect.ProxyCellUp {

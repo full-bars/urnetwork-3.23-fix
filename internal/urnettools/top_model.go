@@ -307,6 +307,7 @@ type topModel struct {
 	// proxyHeatmapHits maps rendered non-grid heatmap cells to their proxies.
 	proxyHeatmapHits map[proxyHeatmapPoint][]int
 	sonarVisible     bool
+	heatmapVisible   bool
 	// proxyDetail is the full per-proxy records from proxy_cell_detail, keyed
 	// by index, for the hover/click popup. Fetched on demand, not polled.
 	proxyDetail              map[int]ProxyCellDetail

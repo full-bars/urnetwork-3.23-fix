@@ -400,11 +400,12 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			}
 		}
 
-		if m.sonarVisible && motionTicker == nil {
+		wantMotion := m.wantMotionTick(m.now())
+		if wantMotion && motionTicker == nil {
 			motionTicker = time.NewTicker(150 * time.Millisecond)
 			motionC = motionTicker.C
 		}
-		if !m.sonarVisible && motionTicker != nil {
+		if !wantMotion && motionTicker != nil {
 			motionTicker.Stop()
 			motionTicker = nil
 			motionC = nil

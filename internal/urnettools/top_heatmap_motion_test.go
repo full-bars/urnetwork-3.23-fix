@@ -297,3 +297,62 @@ func TestProxyMotionRenderStylesAndStrobeGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestWantMotionTick(t *testing.T) {
+	now := time.Unix(200, 0)
+	m := newTopModel(nil, 0, time.Second, tui.DefaultTheme(), func() time.Time { return now })
+	m.proxyCells = []proxyCell{{index: 1, state: connect.ProxyCellUp, bucket: 5}}
+	m.proxyFlashes = map[int]time.Time{1: now}
+
+	// Sonar visible ticks regardless of motion mode or heatmapVisible.
+	m.sonarVisible = true
+	m.proxyMotion = "off"
+	if !m.wantMotionTick(now) {
+		t.Fatal("sonarVisible should request motion tick")
+	}
+	m.sonarVisible = false
+
+	// Heatmap hidden does not tick.
+	m.proxyMotion = "pulse"
+	m.heatmapVisible = false
+	if m.wantMotionTick(now) {
+		t.Fatal("hidden heatmap should not request motion tick")
+	}
+
+	// Heatmap visible + motion off does not tick.
+	m.heatmapVisible = true
+	m.proxyMotion = "off"
+	if m.wantMotionTick(now) {
+		t.Fatal("motion off should not request motion tick")
+	}
+
+	// Pulse mode ticks when an up cell has bucket > 0.
+	m.proxyMotion = "pulse"
+	if !m.wantMotionTick(now) {
+		t.Fatal("pulse mode with busy up cell should request motion tick")
+	}
+
+	// Pulse mode does not tick when all cells are idle or non-up and no flash is active.
+	m.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellUp, bucket: 0},
+		{index: 2, state: connect.ProxyCellDead, bucket: 7},
+	}
+	m.proxyFlashes = nil
+	if m.wantMotionTick(now) {
+		t.Fatal("idle and dead cells should not request motion tick")
+	}
+
+	// Flash mode ticks only while a flash is active.
+	m.proxyMotion = "flash"
+	m.proxyCells = []proxyCell{{index: 1, state: connect.ProxyCellUp, bucket: 5}}
+	if m.wantMotionTick(now) {
+		t.Fatal("flash mode without active flash should not request motion tick")
+	}
+	m.proxyFlashes = map[int]time.Time{1: now}
+	if !m.wantMotionTick(now) {
+		t.Fatal("flash mode with active flash should request motion tick")
+	}
+	if m.wantMotionTick(now.Add(proxyFlashDuration)) {
+		t.Fatal("flash mode should stop ticking after flash expires")
+	}
+}
