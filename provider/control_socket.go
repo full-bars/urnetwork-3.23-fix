@@ -105,28 +105,41 @@ type controlResponse struct {
 	Audit        *proxyAuditStatus       `json:"audit,omitempty"`
 }
 
-// startControlSocket opens the control socket and serves it until ctx is
-// canceled. Returns once the listener is up and accepting; serving happens
-// on a background goroutine. The returned cleanup func closes the listener
-// and removes the socket file — call it (or just let ctx cancellation do
-// the equivalent) on shutdown.
-func startControlSocket(ctx context.Context, state *controlState) (func(), error) {
-	// Background work this socket starts follows the provider's lifetime,
-	// so a clean shutdown cancels it instead of leaving it to process exit.
-	state.setLifetimeContext(ctx)
-	path, err := controlSocketPath()
-	if err != nil {
-		return nil, err
-	}
+// errControlSocketLive reports that another process still holds a live
+// listener on the control socket path.
+var errControlSocketLive = errors.New("live listener")
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
+// controlSocketRetryInterval is how often an unbound provider retries the bind,
+// and controlSocketHealthInterval is how often a bound one checks that its own
+// socket still answers. Vars so tests can shorten them.
+var (
+	controlSocketRetryInterval  = time.Second
+	controlSocketHealthInterval = 30 * time.Second
+	controlSocketDialTimeout    = time.Second
+)
 
+// controlSocketBinder owns the control socket of one provider process. It binds
+// the socket, serves it, and keeps it bound: a restart can start the new
+// provider while the old one is still tearing down and holding the socket, and
+// a takeover can leave a socket file with nothing behind it. Both used to leave
+// the provider without a control socket until the next restart.
+type controlSocketBinder struct {
+	state *controlState
+	path  string
+
+	mu       sync.Mutex
+	ln       net.Listener
+	closed   bool
+	attempts int // failed binds since the last success, for log pacing
+}
+
+// bindControlSocket removes a stale socket file and listens on path with
+// owner-only access. It returns an error wrapping errControlSocketLive while
+// another process holds the socket.
+func bindControlSocket(path string) (net.Listener, error) {
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
-
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, fmt.Errorf("control socket listen: %w", err)
@@ -146,50 +159,187 @@ func startControlSocket(ctx context.Context, state *controlState) (func(), error
 		ln.Close()
 		return nil, fmt.Errorf("control socket ACL: %w", err)
 	}
+	return ln, nil
+}
 
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
-
-	go func() {
-		var acceptBackoff time.Duration
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				if acceptLoopShouldStop(err) {
-					// The listener is genuinely gone: ctx.Done() closed it
-					// above, or cleanup did.
-					return
-				}
-				// Anything else is transient. Descriptor exhaustion during a
-				// connection spike is the realistic one on a node carrying
-				// thousands of proxies, and returning here would leave the
-				// socket file on disk with nothing listening, locking the
-				// operator out of every live setting until a restart.
-				if acceptBackoff == 0 {
-					acceptBackoff = 5 * time.Millisecond
-				} else if acceptBackoff < time.Second {
-					acceptBackoff *= 2
-				}
-				tlog("⚠️ [control] accept failed, retrying in %s: %v\n", acceptBackoff, err)
-				time.Sleep(acceptBackoff)
-				continue
+// serveControlListener accepts connections on ln until it is closed.
+func serveControlListener(ln net.Listener, state *controlState) {
+	var acceptBackoff time.Duration
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if acceptLoopShouldStop(err) {
+				// The listener is genuinely gone: ctx.Done() closed it
+				// above, or cleanup did.
+				return
 			}
-			acceptBackoff = 0
-			go handleControlConn(conn, state)
+			// Anything else is transient. Descriptor exhaustion during a
+			// connection spike is the realistic one on a node carrying
+			// thousands of proxies, and returning here would leave the
+			// socket file on disk with nothing listening, locking the
+			// operator out of every live setting until a restart.
+			if acceptBackoff == 0 {
+				acceptBackoff = 5 * time.Millisecond
+			} else if acceptBackoff < time.Second {
+				acceptBackoff *= 2
+			}
+			tlog("⚠️ [control] accept failed, retrying in %s: %v\n", acceptBackoff, err)
+			time.Sleep(acceptBackoff)
+			continue
 		}
-	}()
+		acceptBackoff = 0
+		go handleControlConn(conn, state)
+	}
+}
+
+// controlSocketAnswers reports whether something accepts connections at path.
+func controlSocketAnswers(path string) bool {
+	conn, err := net.DialTimeout("unix", path, controlSocketDialTimeout)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// step does one round of upkeep. Unbound, it tries to bind. Bound, it checks
+// that the socket still answers and rebinds if it does not. It is a no-op once
+// the binder is closed. The supervising goroutine calls it on a timer, and tests
+// call it directly.
+func (b *controlSocketBinder) step() {
+	b.mu.Lock()
+	closed, ln := b.closed, b.ln
+	b.mu.Unlock()
+	if closed {
+		return
+	}
+	// Dial outside the lock: cleanup runs at the hotswap commit point and must
+	// not wait on a slow dial.
+	if ln != nil {
+		if controlSocketAnswers(b.path) {
+			return
+		}
+		tlog("⚠️ [control] socket %s does not answer, binding it again\n", b.path)
+	}
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.ln != ln {
+		return
+	}
+	if ln != nil {
+		ln.Close()
+		b.ln = nil
+	}
+	fresh, err := bindControlSocket(b.path)
+	if err != nil {
+		b.attempts++
+		if errors.Is(err, errControlSocketLive) {
+			if b.attempts == 1 || b.attempts%60 == 0 {
+				tlog("⚠️ [control] %v; urnet-tools cannot reach this provider yet, trying again every %s\n", err, controlSocketRetryInterval)
+			}
+		} else if b.attempts == 1 || b.attempts%60 == 0 {
+			tlog("⚠️ [control] failed to bind the control socket, trying again every %s: %v\n", controlSocketRetryInterval, err)
+		}
+		return
+	}
+	b.ln = fresh
+	go serveControlListener(fresh, b.state)
+	if b.attempts > 0 {
+		tlog("[control] control socket bound after %d failed attempts\n", b.attempts)
+	}
+	b.attempts = 0
+}
+
+// close stops the binder and closes the listener. It reports whether this
+// binder had a bound socket, so the caller removes only a file it owns.
+func (b *controlSocketBinder) close() (hadSocket bool) {
+	b.mu.Lock()
+	b.closed = true
+	ln := b.ln
+	b.ln = nil
+	b.mu.Unlock()
+	if ln != nil {
+		ln.Close()
+	}
+	return ln != nil
+}
+
+// newControlSocketBinder makes the first bind attempt. It returns a binder with
+// the socket up, or one that still has to retry when another process holds the
+// socket (the old provider of a restart, still shutting down). A failure that
+// retrying cannot fix, such as no home directory, is returned.
+func newControlSocketBinder(state *controlState) (*controlSocketBinder, error) {
+	path, err := controlSocketPath()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	b := &controlSocketBinder{state: state, path: path}
+	ln, err := bindControlSocket(path)
+	switch {
+	case err == nil:
+		b.ln = ln
+		go serveControlListener(ln, state)
+	case errors.Is(err, errControlSocketLive):
+		b.attempts = 1
+		tlog("⚠️ [control] %v; urnet-tools cannot reach this provider yet, trying again every %s\n", err, controlSocketRetryInterval)
+	default:
+		return nil, err
+	}
+	return b, nil
+}
+
+// supervise runs step on a timer until ctx is canceled, then closes the socket.
+func (b *controlSocketBinder) supervise(ctx context.Context) {
+	for {
+		wait := controlSocketHealthInterval
+		b.mu.Lock()
+		if b.ln == nil {
+			wait = controlSocketRetryInterval
+		}
+		b.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			b.close()
+			return
+		case <-timer.C:
+			b.step()
+		}
+	}
+}
+
+// startControlSocket opens the control socket and serves it until ctx is
+// canceled. Returns once the first bind attempt is done, with the socket up or
+// with a background retry running. Serving and upkeep happen on background
+// goroutines. The returned cleanup func closes the listener and removes the
+// socket file, and stops the retries. Call it (or just let ctx cancellation do
+// the equivalent) on shutdown.
+func startControlSocket(ctx context.Context, state *controlState) (func(), error) {
+	// Background work this socket starts follows the provider's lifetime,
+	// so a clean shutdown cancels it instead of leaving it to process exit.
+	state.setLifetimeContext(ctx)
+	b, err := newControlSocketBinder(state)
+	if err != nil {
+		return nil, err
+	}
+	go b.supervise(ctx)
 
 	// cleanup is idempotent: the hotswap commit point quiesces this socket
 	// and a later graceful-exit path may call it again. A second call must
 	// not os.Remove(path) — by then the successor may have bound its own
-	// socket at the same path.
+	// socket at the same path. A binder that never got the socket must not
+	// remove the file either: it belongs to the process that holds it.
 	var cleanupOnce sync.Once
 	cleanup := func() {
 		cleanupOnce.Do(func() {
-			ln.Close()
-			os.Remove(path)
+			if b.close() {
+				os.Remove(b.path)
+			}
 		})
 	}
 	return cleanup, nil
@@ -211,7 +361,7 @@ func removeStaleSocket(path string) error {
 	conn, err := net.Dial("unix", path)
 	if err == nil {
 		conn.Close()
-		return fmt.Errorf("control socket %s already has a live listener; is another provider instance running?", path)
+		return fmt.Errorf("control socket %s already has a live listener (%w); is another provider instance running?", path, errControlSocketLive)
 	}
 	// ECONNREFUSED (or similar): the file exists but nothing is listening —
 	// a previous process left it behind. Safe to remove and re-bind.

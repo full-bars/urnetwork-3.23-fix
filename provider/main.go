@@ -4355,8 +4355,9 @@ func provide(opts docopt.Opts) {
 				// reloading/binding immediately after sending ACK races it: a `set`
 				// to the still-open parent socket would persist after our snapshot,
 				// and binding while the parent's listener is still alive makes
-				// removeStaleSocket refuse (correctly) — leaving the promoted
-				// candidate with NO control socket. So wait until the parent's socket
+				// removeStaleSocket refuse (correctly). The binder would retry and
+				// bind once the parent lets go, but waiting here keeps the window
+				// without a socket short. So wait until the parent's socket
 				// is gone; any set in that window then fails and falls back to
 				// pending_overrides.json, which the merge below consumes.
 				waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)

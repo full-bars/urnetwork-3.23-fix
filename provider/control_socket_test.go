@@ -218,10 +218,13 @@ func TestStartControlSocket_RemovesStaleSocketFile(t *testing.T) {
 	}
 }
 
-// TestStartControlSocket_RefusesWhenAlreadyListening ensures a second
+// TestStartControlSocket_DoesNotStealWhenAlreadyListening ensures a second
 // startControlSocket call against a socket a live listener already owns
-// fails loudly instead of silently stealing it.
-func TestStartControlSocket_RefusesWhenAlreadyListening(t *testing.T) {
+// never steals it. It keeps retrying in the background instead of failing,
+// because the live listener is usually the old provider of a restart that is
+// still shutting down. The holder stays reachable, and the second provider's
+// cleanup leaves the holder's socket file alone.
+func TestStartControlSocket_DoesNotStealWhenAlreadyListening(t *testing.T) {
 	withTempHome(t)
 	resetGlobalControlStateForTest()
 
@@ -233,9 +236,19 @@ func TestStartControlSocket_RefusesWhenAlreadyListening(t *testing.T) {
 	}
 	defer cleanup()
 
-	_, err = startControlSocket(ctx, newControlState())
-	if err == nil {
-		t.Fatalf("expected error starting a second listener on the same socket")
+	second := newControlState()
+	secondCleanup, err := startControlSocket(ctx, second)
+	if err != nil {
+		t.Fatalf("a live holder must not be a start error: %v", err)
+	}
+	secondCleanup()
+
+	resp, err := dialControlSocket(controlRequest{Cmd: "set", Key: "node_name", Value: "holder"})
+	if err != nil || !resp.OK {
+		t.Fatalf("holder lost its socket: ok=%v err=%v", resp.OK, err)
+	}
+	if _, ok := second.get("node_name"); ok {
+		t.Fatalf("the second provider served a request meant for the holder")
 	}
 }
 
