@@ -1,0 +1,66 @@
+name: Go bump check
+
+# Looks for a newer patch of the Go minor in go.mod on Monday, Wednesday and Friday.
+# It opens one issue per new version and never edits code, so a person reviews the change.
+# To apply it: bash scripts/go-bump.sh apply, run the gates, commit and open a PR.
+
+on:
+  schedule:
+    - cron: '23 15 * * 1,3,5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    name: Check for a newer Go patch
+    if: github.repository_owner == 'full-bars' || github.repository_owner == 'urfoundation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compare go.mod with the newest patch
+        id: check
+        run: |
+          set +e
+          out=$(bash scripts/go-bump.sh check)
+          rc=$?
+          echo "$out"
+          latest=$(printf '%s\n' "$out" | sed -n 's/.*latest=\([0-9][0-9.]*\).*/\1/p' | head -1)
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          case "$rc" in
+            0|10) exit 0 ;;
+            11) echo "::notice::A newer Go patch exists but its builder image is not published yet. The next run checks again."; exit 0 ;;
+            *) exit "$rc" ;;
+          esac
+
+      - name: Open an issue for the new version
+        if: steps.check.outputs.rc == '10'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          [[ "$LATEST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version '$LATEST'"; exit 1; }
+          title="Go $LATEST is available"
+          if gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "An issue named '$title' already exists. Nothing to do."
+            exit 0
+          fi
+          body="Go $LATEST is out and the golang:$LATEST-alpine image is published.
+
+          Steps:
+          1. Create a fresh worktree from main.
+          2. Run \`bash scripts/go-bump.sh apply\`. It changes only the current version string and skips history files.
+          3. Check \`git diff --stat\`, then run the build, vet and test gates.
+          4. Commit as \`build: move the toolchain to Go $LATEST\` and open a PR.
+
+          The FreeBSD and OpenBSD jobs can fail while their Go packages lag the release.
+          The new Go reaches running providers only after the next image rebuild and release."
+          gh issue create --title "$title" --body "$body"
