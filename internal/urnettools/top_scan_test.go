@@ -229,36 +229,26 @@ func TestTopScanFailureReportedWithoutRetry(t *testing.T) {
 	})
 }
 
-// A running scan leaves the operator's heatmap style on screen and in the
-// saved settings. The Sonar view is no longer forced during a scan.
-func TestTopScanKeepsTheChosenHeatmap(t *testing.T) {
+func TestTopScanShowsViewAndRestoresStyle(t *testing.T) {
 	m := topHeatGridModel(t, tui.DefaultTheme(), 50)
 	m.proxyHeatmapStyle = heatmapGlow
 	before := m.settings().ProxyHeatmapStyle
-
 	idle := tui.New(80, 20)
 	m.drawProxyHeatmap(idle)
-
 	m.snap.Proxies.Scan = &SnapshotProxyScan{Running: true, Checked: 1, Total: 2}
-	scanning, sonar := tui.New(80, 20), tui.New(80, 20)
+	scanning := tui.New(80, 20)
 	m.drawProxyHeatmap(scanning)
-	m.drawProxySonar(sonar)
-	if scanning.String() != idle.String() {
-		t.Fatal("a running scan changed the heatmap that was on screen")
-	}
-	if scanning.String() == sonar.String() {
-		t.Fatal("a running scan still forced the Sonar renderer")
+	if !strings.Contains(scanning.String(), "scanning") || !strings.Contains(scanning.String(), "1/2") {
+		t.Fatal("scan view missing progress")
 	}
 	if m.proxyHeatmapStyle != heatmapGlow || m.settings().ProxyHeatmapStyle != before {
-		t.Fatal("a running scan changed the saved heatmap style")
+		t.Fatal("saved style changed")
 	}
-
-	// The operator can still choose Sonar, and a scan keeps it.
-	m.proxyHeatmapStyle = heatmapSonar
-	chosen := tui.New(80, 20)
-	m.drawProxyHeatmap(chosen)
-	if chosen.String() != sonar.String() {
-		t.Fatal("the chosen Sonar style was not drawn during a scan")
+	m.snap.Proxies.Scan.Running = false
+	restored := tui.New(80, 20)
+	m.drawProxyHeatmap(restored)
+	if restored.String() != idle.String() {
+		t.Fatal("chosen style not restored")
 	}
 }
 

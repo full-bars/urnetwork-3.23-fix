@@ -60,6 +60,7 @@ const (
 
 // render draws the whole screen into b.
 func (m *topModel) render(b *tui.Buffer) {
+	m.sonarVisible = false
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
 	m.compact = false

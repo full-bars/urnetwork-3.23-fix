@@ -321,6 +321,13 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 	lastMouse := m.mouse
 	// A screen is here, so the banner may offer the fix.
 	m.lingerFixable = true
+	var motionTicker *time.Ticker
+	var motionC <-chan time.Time
+	defer func() {
+		if motionTicker != nil {
+			motionTicker.Stop()
+		}
+	}()
 	var lastDraw time.Time
 	dirty := true
 	for {
@@ -393,7 +400,18 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			}
 		}
 
+		if m.sonarVisible && motionTicker == nil {
+			motionTicker = time.NewTicker(150 * time.Millisecond)
+			motionC = motionTicker.C
+		}
+		if !m.sonarVisible && motionTicker != nil {
+			motionTicker.Stop()
+			motionTicker = nil
+			motionC = nil
+		}
 		select {
+		case <-motionC:
+			dirty = true
 		case <-ctx.Done():
 			return nil
 		case <-frameWait:
