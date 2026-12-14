@@ -264,7 +264,6 @@ func RestoreMetricsCounters(path string) error {
 	// Recording it here keeps a restart from counting its own seed again.
 	metricsPersistMu.Lock()
 	metricsCountersApplied = maxCounterTotals(metricsCountersApplied, counterSeedValues(file.Counters))
-	metricsExtrasApplied = mergeExtraSources(metricsExtrasApplied, file.Extras)
 	metricsPersistMu.Unlock()
 	return nil
 }
@@ -326,7 +325,6 @@ func CatchUpMetricsCounters() error {
 
 	metricsPersistMu.Lock()
 	metricsCountersApplied = maxCounterTotals(metricsCountersApplied, counterSeedValues(file.Counters))
-	metricsExtrasApplied = mergeExtraSources(metricsExtrasApplied, file.Extras)
 	metricsPersistMu.Unlock()
 	return nil
 }
@@ -720,10 +718,22 @@ func RegisterPersistentCounterSource(src PersistentCounterSource) {
 	if hasPendingAdd {
 		delete(pendingSourceAdds, src.Name)
 	}
+	if src.Add == nil && src.Raise == nil && (hasPending || hasPendingAdd) {
+		metricsPersistMu.Lock()
+		if src.Restore == nil {
+			delete(metricsExtrasApplied, src.Name)
+		} else if hasPendingAdd {
+			metricsExtrasApplied[src.Name] = subExtraCounters(metricsExtrasApplied[src.Name], pendingAdd)
+		}
+		metricsPersistMu.Unlock()
+	}
 	persistentSourcesMu.Unlock()
-
-	if hasPending && src.Restore != nil {
-		src.Restore(pending)
+	if hasPending {
+		if src.Restore != nil {
+			src.Restore(pending)
+		} else {
+			addSourceCounters(src, pending)
+		}
 	}
 	if hasPendingAdd {
 		addSourceCounters(src, pendingAdd)
@@ -763,9 +773,16 @@ func restoreSourceTotals(extras map[string]map[string]uint64) {
 		if !ok {
 			pendingSourceTotals[name] = vals
 		}
+		if !ok || src.Restore != nil || src.Add != nil || src.Raise != nil {
+			metricsPersistMu.Lock()
+			metricsExtrasApplied[name] = mergeExtraCounters(metricsExtrasApplied[name], vals)
+			metricsPersistMu.Unlock()
+		}
 		persistentSourcesMu.Unlock()
 		if ok && src.Restore != nil {
 			src.Restore(vals)
+		} else if ok && (src.Add != nil || src.Raise != nil) {
+			addSourceCounters(src, vals)
 		}
 	}
 }
@@ -783,8 +800,13 @@ func applySourceDeltas(deltas map[string]map[string]uint64) {
 		if !ok {
 			pendingSourceAdds[name] = addExtraCounters(pendingSourceAdds[name], vals)
 		}
+		if !ok || src.Add != nil || src.Raise != nil {
+			metricsPersistMu.Lock()
+			metricsExtrasApplied[name] = addExtraCounters(metricsExtrasApplied[name], vals)
+			metricsPersistMu.Unlock()
+		}
 		persistentSourcesMu.Unlock()
-		if ok {
+		if ok && (src.Add != nil || src.Raise != nil) {
 			addSourceCounters(src, vals)
 		}
 	}
