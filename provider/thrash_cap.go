@@ -141,6 +141,18 @@ func activeThrashCap(now time.Time) (int, bool) {
 	return st.Cap, true
 }
 
+// thrashEscalationRecent reports whether a thrash escalation armed the cap
+// within window of now. Unlike activeThrashCap, it stops being true once the
+// escalation settles, even though the cap itself stays in force for 24 hours.
+func thrashEscalationRecent(now time.Time, window time.Duration) bool {
+	st := readThrashCapState()
+	if st.Cap <= 0 || st.SetUnix <= 0 || st.ExpiresUnix <= 0 || now.Unix() >= st.ExpiresUnix {
+		return false
+	}
+	since := now.Sub(time.Unix(st.SetUnix, 0))
+	return since >= 0 && since < window
+}
+
 // thrashRestartsWithin prunes the restarts ring to the 24h window ending at
 // now. Order is preserved (oldest first).
 func thrashRestartsWithin(st thrashCapState, now time.Time) []int64 {

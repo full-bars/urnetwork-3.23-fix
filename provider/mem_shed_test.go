@@ -306,3 +306,36 @@ func TestMemShedShadowResetOnEnableAndPreservesRealCap(t *testing.T) {
 		t.Fatalf("real cap after restart = %d (%v), want 950 (true)", cap2, ok)
 	}
 }
+
+// A thrash escalation freezes the shed only for a short settling window
+// (memShedStepEvery), not for the entire 24 hour thrash cap hold.
+func TestMemShedThrashFreezeExpiresAfterShortWindow(t *testing.T) {
+	resetMemShedGlobalsForTest(t)
+	heapFracFn = func() float64 { return 1.3 }
+	_ = globalControlState.set("mem_shed", "on")
+
+	if err := recordThrashEscalation(600, shedT0); err != nil {
+		t.Fatalf("recordThrashEscalation: %v", err)
+	}
+
+	// Inside the settling window: frozen, OverSince does not start.
+	memShedTick(shedT0.Add(2*time.Minute), 1000, true)
+	memShedMu.Lock()
+	overDuringWindow := memShedLive.OverSince
+	memShedMu.Unlock()
+	if !overDuringWindow.IsZero() {
+		t.Fatalf("shed advanced during thrash settling window: OverSince=%v", overDuringWindow)
+	}
+
+	// Past memShedStepEvery, the 24h thrash cap is still active, but the shed
+	// must no longer be frozen and must shed after sustaining pressure.
+	tStart := shedT0.Add(10 * time.Minute)
+	if cap, ok := activeThrashCap(tStart); !ok || cap != 600 {
+		t.Fatalf("thrash cap at +10m = %d (%v), want 600 (true)", cap, ok)
+	}
+	memShedTick(tStart, 1000, true)
+	memShedTick(tStart.Add(11*time.Minute), 1000, true)
+	if cap, ok := activeMemShedCap(tStart.Add(12 * time.Minute)); !ok || cap != 950 {
+		t.Fatalf("shed cap after thrash freeze window = %d (%v), want 950 (true)", cap, ok)
+	}
+}

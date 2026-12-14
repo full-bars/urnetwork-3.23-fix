@@ -315,7 +315,7 @@ func memShedTick(now time.Time, running int, hostSignal bool) {
 	if mode == memShedOff {
 		return
 	}
-	_, frozen := activeThrashCap(now)
+	frozen := thrashEscalationRecent(now, memShedStepEvery)
 	memShedMu.Lock()
 	memShedLoadLocked()
 	if mode == memShedOn && memShedLive.Shadow {
