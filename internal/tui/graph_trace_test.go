@@ -41,3 +41,40 @@ func TestGraphTraceKeepsSmallRatesAndMissingColumnsDistinct(t *testing.T) {
 		})
 	}
 }
+
+func TestGraphTraceLiveTailDoesNotChangeHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		symbols GraphSymbols
+		ascii   bool
+	}{
+		{"braille", GraphBraille, false},
+		{"block", GraphBlock, false},
+		{"tty", GraphTTY, false},
+		{"ascii", GraphBraille, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draw := func(tail float64) *Buffer {
+				b := New(5, 9)
+				g := Graph{MirroredTrace: true, Symbols: tc.symbols, Max: 100, HasTail: true, Tail: tail}
+				n := g.TraceColumns(b.Width(), tc.ascii)
+				for range 4 * (n / b.Width()) {
+					g.Samples = append(g.Samples, 0)
+				}
+				DrawGraph(b, g, tc.ascii)
+				return b
+			}
+			idle, busy := draw(0), draw(100)
+			// The last cell column holds the tail. Every cell column before
+			// it is history and must not depend on the tail value.
+			for x := 0; x < idle.Width()-1; x++ {
+				for y := 0; y < idle.Height(); y++ {
+					if idle.Cell(x, y).Rune != busy.Cell(x, y).Rune {
+						t.Fatalf("history cell (%d,%d) changed with the tail: %q to %q\nidle:\n%s\nbusy:\n%s",
+							x, y, idle.Cell(x, y).Rune, busy.Cell(x, y).Rune, idle.String(), busy.String())
+					}
+				}
+			}
+		})
+	}
+}

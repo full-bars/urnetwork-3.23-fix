@@ -54,6 +54,13 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 	}
 
 	cols := graphColumnsWithTail(g, samples, (w-gutter)*horizontal, 1, top)
+	// The live tail is the last column. It joins to the history before it,
+	// but the history never reaches toward it, so a changing tail cannot
+	// redraw a column that is already complete.
+	tailCol := -1
+	if g.HasTail && len(cols) > 0 {
+		tailCol = len(cols) - 1
+	}
 	upper, lower := make([]int, len(cols)), make([]int, len(cols))
 	peak, peakCol := 0.0, -1
 	for x, v := range cols {
@@ -75,8 +82,8 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		cellX := gutter + x/horizontal
 		// Join the ends halfway between readings. This keeps the trace
 		// continuous at steps without smoothing the rates or bridging gaps.
-		upperFirst, upperLast := traceSpan(cols, upper, x)
-		lowerFirst, lowerLast := traceSpan(cols, lower, x)
+		upperFirst, upperLast := traceSpan(cols, upper, x, tailCol)
+		lowerFirst, lowerLast := traceSpan(cols, lower, x, tailCol)
 		for d := upperFirst; d <= upperLast; d++ {
 			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, g.Style)
 		}
@@ -105,13 +112,13 @@ func traceOffset(f float64, available int) int {
 	return max(1, int(math.Round(f*float64(available))))
 }
 
-func traceSpan(cols []float64, dots []int, x int) (first, last int) {
+func traceSpan(cols []float64, dots []int, x, tail int) (first, last int) {
 	first, last = dots[x], dots[x]
 	if x > 0 && !math.IsNaN(cols[x-1]) {
 		mid := (dots[x-1] + dots[x]) / 2
 		first, last = min(first, mid), max(last, mid)
 	}
-	if x+1 < len(cols) && !math.IsNaN(cols[x+1]) {
+	if x+1 < len(cols) && x+1 != tail && !math.IsNaN(cols[x+1]) {
 		mid := (dots[x] + dots[x+1]) / 2
 		first, last = min(first, mid), max(last, mid)
 	}
