@@ -993,3 +993,45 @@ func FuzzExtenderH3ResponseParser(f *testing.F) {
 		}
 	})
 }
+
+// eofWithLastReadStream returns the final bytes of the wire together with
+// io.EOF in one call, as quic-go can when a FIN arrives with the last data.
+type eofWithLastReadStream struct {
+	*deadlineInjectStream
+}
+
+func (s *eofWithLastReadStream) Read(b []byte) (int, error) {
+	n, err := s.deadlineInjectStream.Read(b)
+	if err == nil && s.deadlineInjectStream.pos >= len(s.deadlineInjectStream.data) {
+		return n, io.EOF
+	}
+	return n, err
+}
+
+func TestExtenderH3ContentLengthCheckedWhenLastDataReadReturnsEOF(t *testing.T) {
+	read := func(t *testing.T, declared string) ([]byte, error) {
+		t.Helper()
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-length", Value: declared},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("short"))
+		s := newExtenderH3Stream(&eofWithLastReadStream{&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		return io.ReadAll(s)
+	}
+	t.Run("short body is an unexpected EOF", func(t *testing.T) {
+		got, err := read(t, "10")
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("ReadAll = %q, %v, want io.ErrUnexpectedEOF", got, err)
+		}
+	})
+	t.Run("complete body ends normally", func(t *testing.T) {
+		got, err := read(t, "5")
+		if err != nil || string(got) != "short" {
+			t.Fatalf("ReadAll = %q, %v, want short and nil", got, err)
+		}
+	})
+}

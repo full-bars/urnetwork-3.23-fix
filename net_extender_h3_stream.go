@@ -1000,9 +1000,14 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 	if s.dataRemaining == 0 {
 		s.recvState = h3RecvFrameType
 	}
-	if errors.Is(err, io.EOF) && s.dataRemaining > 0 {
-		s.recvErr = io.ErrUnexpectedEOF
-		return n, io.ErrUnexpectedEOF
+	if errors.Is(err, io.EOF) {
+		// The QUIC read can return the last bytes together with EOF. Judge
+		// the body after counting them: an unfinished DATA frame or a
+		// declared length that was not reached is a truncated response.
+		if s.dataRemaining > 0 || (s.hasContentLength && s.dataReceived < s.declaredContentLength) {
+			s.recvErr = io.ErrUnexpectedEOF
+			return n, io.ErrUnexpectedEOF
+		}
 	}
 	return n, err
 }
