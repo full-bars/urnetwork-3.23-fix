@@ -86,3 +86,39 @@ func TestControlActionsAreRecordedWithoutSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A failed set with a non-plain value (such as a proxy URL with credentials)
+// must store a fixed refusal reason instead of the validator error that quotes
+// the rejected value.
+func TestFailedControlSetWithSecretValueDoesNotLeakToFeed(t *testing.T) {
+	saved := operatorFeed
+	operatorFeed = newTestFeed()
+	t.Cleanup(func() { operatorFeed = saved })
+
+	req := controlRequest{
+		Cmd:   "set",
+		Key:   "metrics_listen",
+		Value: "https://alice:s3cr3tpass@proxy.example.com:8443",
+	}
+	resp := controlResponse{
+		OK:    false,
+		Error: `invalid metrics_listen "https://alice:s3cr3tpass@proxy.example.com:8443"`,
+	}
+	noteControlAction(req, resp)
+
+	got := operatorFeed.recent(5)
+	if len(got) != 1 {
+		t.Fatalf("recorded %d entries, want 1", len(got))
+	}
+	if got[0].Level != "warn" || got[0].Text != "control: set metrics_listen failed: the value was refused" {
+		t.Fatalf("entry = %s %q, want warn %q", got[0].Level, got[0].Text, "control: set metrics_listen failed: the value was refused")
+	}
+	for _, secret := range []string{"alice", "s3cr3tpass", "proxy.example.com"} {
+		if strings.Contains(got[0].Text, secret) {
+			t.Fatalf("secret %q leaked into feed entry: %q", secret, got[0].Text)
+		}
+	}
+	if !strings.Contains(resp.Error, "s3cr3tpass") {
+		t.Fatalf("response error for requesting client was altered: %q", resp.Error)
+	}
+}

@@ -137,7 +137,9 @@ func noteControlAction(req controlRequest, resp controlResponse) {
 		return
 	}
 	reason := strings.TrimSpace(resp.Error)
-	if reason == "" {
+	if req.Value != "" && !plainOperatorToken(req.Value, 24) {
+		reason = "the value was refused"
+	} else if reason == "" {
 		reason = "refused"
 	}
 	recordOperatorAction("warn", "control: %s failed: %s", text, reason)
