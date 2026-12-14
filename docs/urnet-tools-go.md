@@ -178,7 +178,7 @@ The strip is on by default on every page, page 1 included, so the pages are visi
 
 Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `9` go straight to that page, and a click on a strip tab does the same. Press `b` to open the Bytes page directly. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
 
-The overview graphs on page 1 are mirrored, like the graphs in btop. An idle graph is a thin line on the middle row. A busy graph grows up and down from that row. The axis shows the top value on the first and last row and zero on the middle row. This applies to the braille style with at least three rows. Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
+The overview graphs on page 1 are mirrored, like the graphs in btop. An idle graph is a thin line on the middle row. A busy graph grows up and down from that row, on a cube-root scale, so small rates stay visible beside a burst. The axis shows the top value on the first and last row and zero on the middle row, in every symbol set. Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
 
 The strip needs the full layout, which is 72 columns by 20 rows. Below that `top` draws the compact single panel, which has no tabs and keeps every row for its graph.
 
@@ -200,6 +200,8 @@ The graphs keep the readings of the longest scale, one reading per traffic poll,
 More columns than readings is the common case at the slower refresh speeds and the shorter scales. A scale whose readings do not reach the left edge yet says so in the title, for example `Billable, 15m (collecting 40s)`, and the data grows in from the right. The title switches to `Billable, 15m` when the readings cover the whole span.
 
 The Remote chart and the direction pages use the same scale. They read the one-second history, which holds about ten minutes, so the 15 minute scale is drawn there as the ten minutes the history carries.
+
+The overview graphs mark their highest point with `◆`, or `^` in ASCII and the TTY style. The legend line under the box reads `Cube-root scale`. On a time scale it also prints the peak value, for example `Cube-root scale  ◆ peak 200 MiB/s`, when the line has room for it.
 
 ## Rates and bytes in the Now panel
 
@@ -248,7 +250,7 @@ The live `traffic` reply includes `billable_rx_packets` and `billable_tx_packets
 
 ## Transports in the live traffic reply
 
-The provider's `traffic` reply carries a `transports` block beside the byte totals. Each kind has `bytes_tx`, `bytes_rx`, `frames_tx`, `frames_rx` and `up`, where `up` is the number of that kind's connections open now. The counters are cumulative like the byte totals, so a reader takes the difference of two readings to get a window.
+The provider's `traffic` reply carries a `transports` block beside the byte totals. Each kind has `bytes_tx`, `bytes_rx`, `frames_tx`, `frames_rx` and `up`, where `up` is the number of that kind's connections open now. The counters are cumulative like the byte totals, so a reader takes the difference of two readings to get a window. A kind may also carry `attempts`, `failures`, `last_error_class`, `oldest_session_ms`, `next_retry_ms` and `datagram_drops`. The reader also accepts `last_error_stage` for an H3 setup error. The provider in this tree does not send it, so the last error column shows the class alone.
 
 The kinds are `h1_websocket`, `h1_plus`, `h3`, `dns` and `dns_pump`. H1 is split into its two carriers, so a plain websocket and the authenticated framed upgrade appear as separate segments. The two H1 kinds are always present, and a provider with H1+ off reports zero for `h1_plus`. A kind the provider never ran is left out instead of sent as zeros.
 
@@ -256,7 +258,7 @@ A provider that predates the block sends no `transports` at all. A reader then h
 
 ## The Transports page
 
-Page 5 draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar. It appears once the provider has answered with a transport block, and it stays out of the strip on a provider that predates the block.
+Page 5, which the `5` key opens, draws the share of the window's traffic that each transport carried, in the shape of the client app's transport bar. It appears once the provider has answered with a transport block, and it stays out of the strip on a provider that predates the block.
 
 ```
 last 60s
@@ -275,15 +277,19 @@ whodis pump   unused                                              0 B/s
 H1 connections: 25, of them 5 on the H1+ carrier (20%)
 ```
 
-The window is 60 seconds, the same window the Remote page draws. The page keeps the transport counters from the traffic polls `top` already makes, and differences the newest reading against the newest one a window back. A session shorter than a window uses the oldest reading it has, so the bar is live from the second poll and the caption names the span it covers.
+The window is 60 seconds, the same window the Remote page draws. The page keeps the transport counters from the traffic polls `top` already makes, and differences the newest reading against the newest one a window back. A session shorter than a window uses the oldest reading it has, so the bar is live from the second poll and the caption names the span it covers. When the provider reports its H3 mode, the caption ends with it, and the Now panel title shows `h3:<mode>` unless the mode is `direct`.
 
 The bar is one row across the content width. Each kind takes a run of cells in proportion to the bytes it carried, by the largest remainder, so the runs add up to exactly the bar width and every kind that carried traffic keeps at least one cell. The first and last cells are half blocks, which rounds the ends. H1 and H1+ are separate carriers and separate segments. The colors are green for H3, light blue for H1, the URnetwork blue for H1+, pink for WhoDis and yellow for its pump. The mono and ASCII themes draw the bar in `#` cells and use `*` and `o` for the markers.
 
-The legend gives the whole percent of each kind that carried traffic. Whole percents add up to exactly 100, and the largest remainder takes the spare point where one is needed. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle`, draws the bar as empty cells and lists every kind in the footer.
+The legend gives the whole percent of each kind that carried traffic. Whole percents add up to exactly 100, and the largest remainder takes the spare point where one is needed. The footer lists every kind the provider runs that carried nothing, with a hollow marker, so a kind that sat out is not read as a zero share. A window with no traffic at all says `idle: no traffic in the window`, draws the bar as empty cells and lists every kind the provider runs in the footer. A kind with less than 1 percent of the window shows `<1%`.
 
-The table repeats the window per kind, with the payload as a rate over the span, and the live connection gauge. Only the two H1 carriers report a gauge. The line under the table splits the live H1 connections over the two carriers, because one total would hide which carrier carries the traffic.
+The table repeats the window per kind, with the payload as a rate over the span, and the live connection gauge. The `conns` column shows the gauge that a kind reports as `up`, and a blank cell means the provider sent none. The line under the table splits the live H1 connections over the two carriers, because one total would hide which carrier carries the traffic.
 
 A counter that went down, for example when a proxy is removed, is skipped instead of read as negative traffic, so that kind shows as unused for the window.
+
+Above 78 columns, the table adds up to six detail columns, with one value per kind that the provider reports, when the width has room for them. They are `attempts` and `failures` per minute over the window, `last error`, `next retry`, `oldest session` (the age of the kind's oldest open session) and `datagram RX drops` per minute. A column with no value is left out. As the width shrinks, the rightmost columns go first. A counter shows its total with `since start` when the window has no earlier reading or the counter went down. `last error` shows the class, with the stage in front when the provider sends one. `next retry` reads `<1s` for a retry due in under a second.
+
+Below the table, the page lists the end-to-end handshake counts the provider has kept since start, under `E2E handshake since start`. The block has attempts, TLS ok and TLS failed, identity verified and identity failed, PQE and no-PQE sessions, and up to eight TLS curves, most frequent first. Until the first full window, the page draws the detail table and this block without the bar. A provider that sends no handshake counts leaves the block out.
 
 ## IPv4 and IPv6 traffic
 
