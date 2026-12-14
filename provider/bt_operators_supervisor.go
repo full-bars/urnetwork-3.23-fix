@@ -256,6 +256,10 @@ func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 	fmt.Fprintf(self.log, "operator list %s (%s): %d operators\n", snapshot.Sha256, source, len(snapshot.List.Operators))
 	listed := map[string]bool{}
 	for _, operator := range snapshot.List.Operators {
+		if _, err := operatorlist.CheckPin(self.settings.baseStateDir, operator, snapshot.Signed); err != nil {
+			fmt.Fprintf(self.log, "operator %s is left out: %v\n", operator.Domain, err)
+			continue
+		}
 		listed[operator.Domain] = true
 		state, ok := self.operators[operator.Domain]
 		switch {

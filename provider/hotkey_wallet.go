@@ -113,10 +113,13 @@ func hotkeyWalletOperatorStatePresent(base string) bool {
 // and the domains of the listed operators that have no jwt yet. The list is
 // the only source: the operators directory is never scanned, so a delisted
 // operator is never written and an unlisted one is never guessed.
-func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string) {
+func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string, error) {
 	var targets []hotkeyWalletTarget
 	var awaiting []string
 	for _, operator := range snapshot.List.Operators {
+		if _, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
+			return nil, nil, err
+		}
 		byJwt, err := readOperatorJwt(operatorJwtPath(base, operator.Domain))
 		if err != nil {
 			awaiting = append(awaiting, operator.Domain)
@@ -124,7 +127,7 @@ func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkey
 		}
 		targets = append(targets, hotkeyWalletTarget{domain: operator.Domain, apiUrl: operator.ApiUrl, byJwt: byJwt})
 	}
-	return targets, awaiting
+	return targets, awaiting, nil
 }
 
 // The targets of one wallet hotkey command. A pre-operator install (no
@@ -144,8 +147,7 @@ func hotkeyWalletTargetsFromOpts(ctx context.Context, opts docopt.Opts, base str
 	if err != nil {
 		return nil, nil, err
 	}
-	targets, awaiting := hotkeyWalletTargets(snapshot, base)
-	return targets, awaiting, nil
+	return hotkeyWalletTargets(snapshot, base)
 }
 
 // The refusal of a command that has no authenticated operator to act on.

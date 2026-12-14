@@ -6,6 +6,7 @@ package main
 // the synthetic operator here only serves the published list.
 
 import (
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/docopt/docopt-go"
+	"github.com/ethereum/go-ethereum/accounts"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/urfoundation/sn/operatorlist"
 )
@@ -46,6 +49,8 @@ func parseOperatorsArgsForTest(t *testing.T, argv []string) docopt.Opts {
 // A synthetic operator that serves the published list.
 type testOperatorListServer struct {
 	server *httptest.Server
+	key    *ecdsa.PrivateKey
+	serial uint64
 
 	stateLock  sync.Mutex
 	listYaml   string
@@ -54,7 +59,14 @@ type testOperatorListServer struct {
 
 func newTestOperatorListServer(t *testing.T) *testOperatorListServer {
 	t.Helper()
-	self := &testOperatorListServer{listOnline: true}
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := operatorListSigner
+	operatorListSigner = crypto.PubkeyToAddress(key.PublicKey)
+	t.Cleanup(func() { operatorListSigner = previous })
+	self := &testOperatorListServer{listOnline: true, key: key}
 	self.server = httptest.NewServer(self)
 	t.Cleanup(self.server.Close)
 	return self
@@ -68,6 +80,20 @@ func (self *testOperatorListServer) listUrl() string {
 func (self *testOperatorListServer) setList(t *testing.T, operators ...operatorlist.Operator) string {
 	t.Helper()
 	raw := testOperatorListYaml(t, operators...)
+	list, err := operatorlist.Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.serial++
+	sig, err := crypto.Sign(accounts.TextHash([]byte(list.Message(operatorlist.MainnetChainID, operatorlist.MainnetNetuid, self.serial))), self.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := operatorlist.WithSignature([]byte(raw), operatorlist.Signature{Serial: self.serial, Bytes: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = string(signed)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.listYaml = raw

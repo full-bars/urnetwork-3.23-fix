@@ -277,7 +277,7 @@ func (self *testOperatorFixture) publish(operators ...operatorlist.Operator) {
 		self.t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprint(list)))
-	self.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:" + hex.EncodeToString(sum[:]), FetchedAt: testOperatorEpoch})
+	self.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:" + hex.EncodeToString(sum[:]), FetchedAt: testOperatorEpoch, Signed: true})
 }
 
 func (self *testOperatorFixture) start(command operatorChildCommand) (operatorChildProcess, error) {

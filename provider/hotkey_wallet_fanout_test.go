@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -609,5 +610,27 @@ func TestHotkeyWalletFanout_NoSubnetFailsChallengeAndSet(t *testing.T) {
 	}, &setOut)
 	if err == nil || !strings.Contains(err.Error(), "no authenticated operator stated its subnet") {
 		t.Fatalf("set without a reachable subnet must fail, got %v", err)
+	}
+}
+
+// A legacy cache cannot move an operator's credentials to different endpoints.
+func TestHotkeyWalletTargetsRejectsUnsignedEndpointMove(t *testing.T) {
+	base := t.TempDir()
+	original := testListedOperator("alpha.example")
+	writeOperatorJwt(t, base, original.Domain, "synthetic-jwt")
+	snapshot := &operatorlist.Snapshot{List: operatorlist.List{Operators: []operatorlist.Operator{original}}, Signed: true}
+	if targets, _, err := hotkeyWalletTargets(snapshot, base); err != nil || len(targets) != 1 {
+		t.Fatalf("initial targets: %v %v", targets, err)
+	}
+	moved := original
+	moved.ApiUrl = "https://new.alpha.example"
+	snapshot.List.Operators = []operatorlist.Operator{moved}
+	snapshot.Signed = false
+	if _, _, err := hotkeyWalletTargets(snapshot, base); !errors.Is(err, operatorlist.ErrEndpointsMoved) {
+		t.Fatalf("unsigned move: %v", err)
+	}
+	snapshot.Signed = true
+	if targets, _, err := hotkeyWalletTargets(snapshot, base); err != nil || len(targets) != 1 || targets[0].apiUrl != moved.ApiUrl {
+		t.Fatalf("signed move: %v %v", targets, err)
 	}
 }

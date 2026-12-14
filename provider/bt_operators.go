@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/ethereum/go-ethereum/common"
 	"golang.org/x/term"
 
 	"github.com/urnetwork/connect"
@@ -43,6 +44,10 @@ import (
 )
 
 const defaultOperatorsRefresh = time.Hour
+
+// operatorListSigner is zero in production, selecting the pinned mainnet signer.
+// Tests may replace it with the public key of their synthetic publisher.
+var operatorListSigner common.Address
 
 // operatorStateSubdirectory is where one operator's provider state lives
 // inside the operator's directory: the directory itself is the child
@@ -99,7 +104,7 @@ func readOperatorJwt(path string) (string, error) {
 // One fetch of the list, or the cached copy when the fetch fails.
 func loadOperatorList(ctx context.Context, opts docopt.Opts, base string) (*operatorlist.Snapshot, error) {
 	operatorsUrl, _ := opts.String("--operators-url")
-	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base)})
+	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base), Signer: operatorListSigner})
 }
 
 // The frozen grammar leaves --api_url in the --all-operators pattern; it has
@@ -153,7 +158,7 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 	if settings.executable, err = os.Executable(); err != nil {
 		return operatorSupervisorSettings{}, operatorlist.RefreshSettings{}, err
 	}
-	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base)}
+	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner}
 	return settings, listSettings, nil
 }
 
@@ -240,6 +245,9 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 	operator, ok := snapshot.List.Operator(domain)
 	if !ok {
 		return fmt.Errorf("operator %q is not in the operator list (%s); provider operators prints the list", domain, snapshot.Sha256)
+	}
+	if _, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
+		return err
 	}
 	// the domain was validated by the list, so it is safe as a path
 	jwtPath := operatorJwtPath(base, operator.Domain)
