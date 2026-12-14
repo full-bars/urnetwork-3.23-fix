@@ -106,6 +106,38 @@ func appendH3Frame(dst []byte, frameType uint64, payload []byte) []byte {
 	return append(dst, payload...)
 }
 
+type fragmentedH3Stream struct{ *deadlineInjectStream }
+
+func (s *fragmentedH3Stream) Read(b []byte) (int, error) {
+	if len(b) > 7 {
+		b = b[:7]
+	}
+	return s.deadlineInjectStream.Read(b)
+}
+
+func TestExtenderH3UnknownFrameBoundedSkip(t *testing.T) {
+	t.Run("fragmented 1 MiB", func(t *testing.T) {
+		wire := appendH3Frame(nil, 0x42, make([]byte, 1<<20))
+		wire = appendH3Frame(wire, extenderH3FrameTypeHeaders, encodeQPACKFields(t, qpack.HeaderField{Name: ":status", Value: "200"}))
+		raw := &fragmentedH3Stream{&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}}
+		resp, err := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount).ReadResponse()
+		if err != nil {
+			t.Fatalf("skip unknown frame: %v", err)
+		}
+		if resp.StatusCode != 200 {
+			t.Fatalf("status = %d", resp.StatusCode)
+		}
+	})
+	t.Run("over 16 MiB", func(t *testing.T) {
+		wire := quicvarint.Append(nil, 0x42)
+		wire = quicvarint.Append(wire, (16<<20)+1)
+		raw := &deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}
+		if _, err := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount).ReadResponse(); err == nil {
+			t.Fatal("expected oversized frame error")
+		}
+	})
+}
+
 func TestExtenderH3StreamReadDeadlineResumesEveryByteBoundary(t *testing.T) {
 	unknown1 := bytes.Repeat([]byte("u"), 70) // 2-byte type (0x42), 2-byte len (70)
 	respHeaders := encodeQPACKFields(t,
@@ -452,7 +484,7 @@ func TestExtenderH3ResponseParserStrictness(t *testing.T) {
 			wire: func() []byte {
 				var b []byte
 				b = quicvarint.Append(b, 0x42)
-				b = quicvarint.Append(b, 1<<20) // 1 MiB > cap
+				b = quicvarint.Append(b, (16<<20)+1)
 				return b
 			}(),
 			wantErr: true,

@@ -36,7 +36,7 @@ const (
 	extenderH3DefaultUserAgent       = "quic-go HTTP/3"
 	extenderH3Max1xxResponses        = 5
 	extenderH3MaxControlFrameBytes   = 64 * 1024
-	extenderH3MaxUnknownFrameBytes   = 64 * 1024
+	extenderH3MaxUnknownFrameBytes   = 16 * 1024 * 1024
 )
 
 // ErrExtenderH3Retryable marks an HTTP/3 control-plane refusal (such as
