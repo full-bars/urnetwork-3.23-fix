@@ -168,11 +168,18 @@ type LiveTraffic struct {
 // LiveTransport is one transport kind's cumulative counters plus its live
 // connection gauge. A nil Up means the provider omitted the gauge.
 type LiveTransport struct {
-	BytesTx  uint64 `json:"bytes_tx"`
-	BytesRx  uint64 `json:"bytes_rx"`
-	FramesTx uint64 `json:"frames_tx"`
-	FramesRx uint64 `json:"frames_rx"`
-	Up       *int64 `json:"up,omitempty"`
+	BytesTx         uint64  `json:"bytes_tx"`
+	BytesRx         uint64  `json:"bytes_rx"`
+	FramesTx        uint64  `json:"frames_tx"`
+	FramesRx        uint64  `json:"frames_rx"`
+	Up              *int64  `json:"up,omitempty"`
+	Attempts        *uint64 `json:"attempts,omitempty"`
+	Failures        *uint64 `json:"failures,omitempty"`
+	LastErrorClass  string  `json:"last_error_class,omitempty"`
+	LastErrorStage  string  `json:"last_error_stage,omitempty"` // optional H3 setup, resolve, dial or auth
+	OldestSessionMS *int64  `json:"oldest_session_ms,omitempty"`
+	NextRetryMS     *int64  `json:"next_retry_ms,omitempty"`
+	DatagramDrops   *uint64 `json:"datagram_drops,omitempty"`
 }
 
 // LiveTransports is the per-kind transport block of the traffic reply. A kind
@@ -245,8 +252,25 @@ type SnapshotRate struct {
 }
 
 type SnapshotSessions struct {
-	PQE       int `json:"pqe"`
-	Classical int `json:"classical"`
+	PQE       int                `json:"pqe"`
+	Classical int                `json:"classical"`
+	Handshake *SnapshotHandshake `json:"handshake,omitempty"`
+}
+
+type SnapshotHandshake struct {
+	Attempts       *int64                   `json:"attempts,omitempty"`
+	TLSOK          *int64                   `json:"tls_ok,omitempty"`
+	TLSFailed      *int64                   `json:"tls_failed,omitempty"`
+	Verified       *int64                   `json:"verified,omitempty"`
+	IdentityFailed *int64                   `json:"identity_failed,omitempty"`
+	PQE            *int64                   `json:"pqe,omitempty"`
+	NoPQE          *int64                   `json:"no_pqe,omitempty"`
+	Curves         []SnapshotHandshakeCurve `json:"curves,omitempty"`
+}
+
+type SnapshotHandshakeCurve struct {
+	Curve string `json:"curve,omitempty"`
+	Count *int64 `json:"count,omitempty"`
 }
 
 type SnapshotProxies struct {

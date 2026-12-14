@@ -201,14 +201,24 @@ func TestDemoSourceProducesValidSnapshotsThatMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	shares := transportWindowShares(lt.Transports, moved.Transports)
-	if len(shares) != 3 || shares[0].Kind != "h3" || shares[0].Bytes == 0 || transportShareLabel(shares[0]) != "<1%" {
+	if len(shares) != 4 || shares[0].Kind != "h3" || shares[0].Bytes == 0 || transportShareLabel(shares[0]) != "<1%" {
 		t.Fatalf("demo did not produce a tiny H3 share: %+v", shares)
 	}
 	if got := transportConns("h3", moved.Transports); got != "1" {
 		t.Fatalf("demo H3 conns = %q, want 1", got)
 	}
-	if shares[0].Bytes+shares[1].Bytes+shares[2].Bytes != moved.TotalBytes-lt.TotalBytes {
+	var carried uint64
+	for _, share := range shares {
+		carried += share.Bytes
+	}
+	if carried != moved.TotalBytes-lt.TotalBytes {
 		t.Fatalf("demo transport bytes do not sum to total bytes: %+v", shares)
+	}
+	if dns := moved.Transports.DNS; dns.NextRetryMS == nil || dns.Failures == nil || dns.LastErrorClass != "timeout" {
+		t.Fatalf("demo WhoDis has no retry details: %+v", dns)
+	}
+	if first.Sessions.Handshake == nil || len(first.Sessions.Handshake.Curves) == 0 {
+		t.Fatalf("demo has no handshake funnel: %+v", first.Sessions)
 	}
 
 	later, _ := src.Fetch(Provider{})

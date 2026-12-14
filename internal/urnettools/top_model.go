@@ -232,7 +232,7 @@ type topModel struct {
 	// liveFamilyBytes holds the live-proxy-sum IPv4 / IPv6 byte totals from the
 	// latest LiveTraffic reply. trafficOK goes false once a provider says it
 	// does not know the command, and trafficBusy marks a traffic poll in flight.
-	// lossSeq counts the provider losses seen since top started, and
+	// lossSeq counts provider losses and restarts seen since top started, and
 	// trafficLossSeq is the count the in-flight traffic request started under:
 	// a reply whose count has moved was requested before an outage, so its
 	// counters were sampled before the window was reset.
@@ -910,6 +910,8 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 	restarted := (prev.StartedAt != "" && cur.StartedAt != "" && prev.StartedAt != cur.StartedAt) ||
 		cur.UptimeSeconds+5 < prev.UptimeSeconds
 	if restarted {
+		m.lossSeq++
+		m.transportsHistory.reset()
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"

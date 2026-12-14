@@ -1,0 +1,27 @@
+ urnet-tools top   demo   v3.23.0-fix.32.1   up 3d 4h                                                                                                                               FLOWING    16:04:31
+ [1 Overview] [2 Remote] [5 Transports] [7 Bytes]
+╭ Transports ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│last 60s   H3 mode: direct (fallbacks on the direct slot only)                                                                                                                                        │
+│▌████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████▐│
+│                                                                                                                                                                                                      │
+│● H3 <1%   ● H1+ 99%                                                                                                                                                                                  │
+│                                                                                                                                                                                                      │
+│unused ○ H1   ○ whodis   ○ whodis pump                                                                                                                                                                │
+│                                                                                                                                                                                                      │
+│transport      share         rate  conns      attempts datagram RX drops                                                                                                                              │
+│H3               <1%      959 B/s      2 0 since start             0/min                                                                                                                              │
+│H1            unused        0 B/s      1                                                                                                                                                              │
+│H1+              99%  158.1 KiB/s    769         4/min                                                                                                                                                │
+│whodis        unused        0 B/s      0                                                                                                                                                              │
+│whodis pump   unused        0 B/s      0                                                                                                                                                              │
+│H1 connections: 770, of them 769 on the H1+ carrier (100%)                                                                                                                                            │
+│                                                                                                                                                                                                      │
+│E2E handshake since start                                                                                                                                                                             │
+│attempts 17                                                                                                                                                                                           │
+│identity verified 0   identity failed 0                                                                                                                                                               │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ q quit   [/] page   p tabs   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +                                                                                                              mouse
