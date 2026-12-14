@@ -48,6 +48,29 @@ func TestProxySeriesSelectsTopEarners(t *testing.T) {
 	}
 }
 
+// Lowering the limit to 0 must stop exporting every per-proxy series at once
+// and clear member flags, even for proxies admitted less than a day ago.
+func TestProxySeriesZeroLimitClearsExistingMembers(t *testing.T) {
+	s := newProxySeriesSelector()
+	now := time.Unix(1_000_000, 0)
+	totals := seriesTotals(20, func(i int) uint64 { return uint64(i+1) * 1000 })
+
+	keep, st := s.selectKeys(now, totals, 5)
+	if len(keep) != 5 || st.Exported != 5 {
+		t.Fatalf("initial limit 5: selected %d, stats %+v", len(keep), st)
+	}
+
+	keep, st = s.selectKeys(now.Add(time.Hour), totals, 0)
+	if len(keep) != 0 || st.Exported != 0 {
+		t.Fatalf("limit 0 after positive limit: selected %d (exported=%d), want 0", len(keep), st.Exported)
+	}
+	for k, state := range s.state {
+		if state.member {
+			t.Fatalf("proxy %s kept member=true after limit 0", k)
+		}
+	}
+}
+
 // A member that slips just below the cutoff is kept, so its series does not come
 // and go. It leaves only after a day and only when its rank is well past N.
 func TestProxySeriesMembershipIsSticky(t *testing.T) {

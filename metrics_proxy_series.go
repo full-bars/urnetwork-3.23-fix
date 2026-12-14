@@ -149,6 +149,12 @@ func (s *proxySeriesSelector) selectKeys(now time.Time, totals map[string]uint64
 	}
 
 	keep := map[string]bool{}
+	if limit == 0 {
+		for _, key := range keys {
+			s.state[key].member = false
+		}
+		return keep, stats
+	}
 	if limit < 0 || limit >= len(keys) {
 		for _, key := range keys {
 			st := s.state[key]
