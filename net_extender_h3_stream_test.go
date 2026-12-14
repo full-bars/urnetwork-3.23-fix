@@ -767,6 +767,99 @@ func TestExtenderH3ResponseContentLengthValidationAndEnforcement(t *testing.T) {
 	})
 }
 
+func TestExtenderH3TrailerValidationAndPostTrailerFrames(t *testing.T) {
+	okHead := func() []byte {
+		var w []byte
+		w = appendH3Frame(w, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+		))
+		w = appendH3Frame(w, extenderH3FrameTypeData, []byte("body"))
+		return w
+	}
+
+	t.Run("reject pseudo-header in trailers", func(t *testing.T) {
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+		))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); err == nil {
+			t.Fatal("expected error for pseudo-header in trailers")
+		}
+	})
+
+	t.Run("reject uppercase header name in trailers", func(t *testing.T) {
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: "X-Upper", Value: "bad"},
+		))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); err == nil {
+			t.Fatal("expected error for uppercase trailer header name")
+		}
+	})
+
+	t.Run("reject decoded trailer size exceeding limit", func(t *testing.T) {
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: "content-type", Value: "application/octet-stream"},
+			qpack.HeaderField{Name: "x-trailer", Value: "overflow"},
+		))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, 64)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); err == nil {
+			t.Fatal("expected error for decoded trailer exceeding maxResponseHeaderBytes")
+		}
+	})
+
+	t.Run("reject DATA after valid trailers on ReadAll", func(t *testing.T) {
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: "x-trailer", Value: "done"},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("trailing-data"))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); err == nil {
+			t.Fatal("expected error for DATA frame after trailers")
+		}
+	})
+
+	t.Run("reject second HEADERS after valid trailers on ReadAll", func(t *testing.T) {
+		trailer := encodeQPACKFields(t, qpack.HeaderField{Name: "x-trailer", Value: "done"})
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, trailer)
+		wire = appendH3Frame(wire, extenderH3FrameTypeHeaders, trailer)
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); err == nil {
+			t.Fatal("expected error for second HEADERS frame after trailers")
+		}
+	})
+
+	t.Run("skip unknown extension frame after valid trailers", func(t *testing.T) {
+		wire := appendH3Frame(okHead(), extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: "x-trailer", Value: "done"},
+		))
+		wire = appendH3Frame(wire, 0x42, []byte("ext"))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		got, err := io.ReadAll(s)
+		if err != nil || string(got) != "body" {
+			t.Fatalf("ReadAll: got %q err=%v", got, err)
+		}
+	})
+}
+
 type fragmentedFuzzStream struct {
 	data      []byte
 	pos       int

@@ -925,15 +925,30 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 	}
 	for s.recvState != h3RecvDataPayload || s.dataRemaining == 0 {
 		if s.recvState == h3RecvTrailerPayload {
-			if err := s.skipRemainingBytes(); err != nil {
-				if errors.Is(err, io.ErrUnexpectedEOF) {
-					s.recvErr = io.ErrUnexpectedEOF
+			for s.headerRead < len(s.headerBuf) {
+				n, err := s.stream.Read(s.headerBuf[s.headerRead:])
+				s.headerRead += n
+				if s.headerRead == len(s.headerBuf) {
+					break
 				}
-				return 0, err
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						s.recvErr = io.ErrUnexpectedEOF
+						return 0, s.recvErr
+					}
+					return 0, err
+				}
+			}
+			buf := s.headerBuf
+			s.headerBuf = nil
+			s.headerRead = 0
+			s.recvState = h3RecvFrameType
+			if err := s.validateTrailerHeaders(buf); err != nil {
+				s.recvErr = err
+				return 0, s.recvErr
 			}
 			s.parsedTrailer = true
-			s.recvState = h3RecvFrameType
-			return 0, io.EOF
+			continue
 		}
 		frameType, frameLen, err := s.readFrameHeader()
 		if err != nil {
@@ -971,7 +986,8 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 				s.recvErr = fmt.Errorf("http3: trailer HEADERS frame too large: %d bytes", frameLen)
 				return 0, s.recvErr
 			}
-			s.skipRemaining = frameLen
+			s.headerBuf = make([]byte, frameLen)
+			s.headerRead = 0
 			s.recvState = h3RecvTrailerPayload
 		}
 	}
@@ -989,6 +1005,33 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 		return n, io.ErrUnexpectedEOF
 	}
 	return n, err
+}
+
+func (s *extenderH3Stream) validateTrailerHeaders(buf []byte) error {
+	decoder := qpack.NewDecoder()
+	decodeNext := decoder.Decode(buf)
+	var decodedSize uint64
+	for {
+		hf, err := decodeNext()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("http3: decoding response trailers: %w", err)
+		}
+		// RFC 9114 §4.2.2: decoded field section size is sum(len(name)+len(value)+32).
+		decodedSize += uint64(len(hf.Name)) + uint64(len(hf.Value)) + 32
+		if s.maxResponseHeaderBytes > 0 && decodedSize > uint64(s.maxResponseHeaderBytes) {
+			return fmt.Errorf("http3: decoded response trailers exceed %d bytes", s.maxResponseHeaderBytes)
+		}
+		// RFC 9114 §4.3: pseudo-header fields MUST NOT appear in trailers.
+		if strings.HasPrefix(hf.Name, ":") {
+			return fmt.Errorf("http3: pseudo-header %q in trailers", hf.Name)
+		}
+		if hf.Name != strings.ToLower(hf.Name) || !httpguts.ValidHeaderFieldName(hf.Name) || !httpguts.ValidHeaderFieldValue(hf.Value) {
+			return fmt.Errorf("http3: invalid trailer header field %q", hf.Name)
+		}
+	}
 }
 
 func (s *extenderH3Stream) Write(b []byte) (int, error) {
