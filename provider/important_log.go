@@ -75,6 +75,7 @@ var importantLogMarkers = []string{
 	// got short of memory. Exact substrings (matched with Contains) chosen so the trim
 	// write-failure warning and other per-cycle lines do not match; a new marker
 	// must be checked against those lines.
+	"[proxy][memshed]",
 	"[proxy][trim] received",
 	"[proxy][trim] applied",
 	"[proxy][trim] startup",

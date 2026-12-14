@@ -230,6 +230,7 @@ var controlKeys = map[string]bool{
 	"proxy_url_max":               true,
 	"metrics_proxy_series":        true,
 	"metrics_cache_seconds":       true,
+	"mem_shed":                    true,
 	"proxy_url_refresh":           true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,

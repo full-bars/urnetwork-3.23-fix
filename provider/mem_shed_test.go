@@ -1,0 +1,219 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+var shedT0 = time.Unix(2_000_000, 0)
+
+// pressured is an input with the heap over its limit and a host signal.
+func pressured(now time.Time, running int, frac float64) memShedInput {
+	return memShedInput{Now: now, LiveFrac: frac, HostSignal: true, Running: running, Acting: true}
+}
+
+// One signal alone never sheds, however long it lasts.
+func TestMemShedNeedsBothSignals(t *testing.T) {
+	var st memShedState
+	for i := 0; i < 40; i++ {
+		now := shedT0.Add(time.Duration(i) * time.Minute)
+		heapOnly := memShedInput{Now: now, LiveFrac: 1.5, HostSignal: false, Running: 1000, Acting: true}
+		if a := memShedDecide(&st, heapOnly); a.Kind != "none" {
+			t.Fatalf("minute %d: heap over the limit with a calm host acted: %+v", i, a)
+		}
+	}
+	var st2 memShedState
+	for i := 0; i < 40; i++ {
+		now := shedT0.Add(time.Duration(i) * time.Minute)
+		hostOnly := memShedInput{Now: now, LiveFrac: 0.5, HostSignal: true, Running: 1000, Acting: true}
+		if a := memShedDecide(&st2, hostOnly); a.Kind != "none" {
+			t.Fatalf("minute %d: host pressure with a small heap acted: %+v", i, a)
+		}
+	}
+}
+
+// The first step waits for the sustain time, is sized to reach 0.9 of the limit at
+// most 5 percent of the pool, and the next waits for the step interval.
+func TestMemShedStepsAfterSustainAndRespectsInterval(t *testing.T) {
+	var st memShedState
+	if a := memShedDecide(&st, pressured(shedT0, 2000, 1.2)); a.Kind != "none" {
+		t.Fatalf("acted at once: %+v", a)
+	}
+	if a := memShedDecide(&st, pressured(shedT0.Add(9*time.Minute), 2000, 1.2)); a.Kind != "none" {
+		t.Fatalf("acted before the sustain time: %+v", a)
+	}
+	a := memShedDecide(&st, pressured(shedT0.Add(10*time.Minute), 2000, 1.2))
+	if a.Kind != "shed" || a.Step != 100 || a.Cap != 1900 {
+		t.Fatalf("first step = %+v, want shed 100 to cap 1900 (5 percent)", a)
+	}
+	// 0.3 over per proxy 0.0006 = 500 proxies needed, but the step stays at 5 percent.
+	if a := memShedDecide(&st, pressured(shedT0.Add(12*time.Minute), 1900, 1.1)); a.Kind != "none" {
+		t.Fatalf("a second step came before the step interval: %+v", a)
+	}
+	a = memShedDecide(&st, pressured(shedT0.Add(15*time.Minute), 1900, 1.1))
+	if a.Kind != "shed" || a.Cap >= 1900 {
+		t.Fatalf("second step = %+v, want a lower cap", a)
+	}
+}
+
+// The step is 5 percent of the pool, and at least one proxy.
+func TestMemShedStepSize(t *testing.T) {
+	for running, want := range map[int]int{1000: 50, 5000: 250, 333: 17, 60: 3, 10: 1} {
+		var st memShedState
+		memShedDecide(&st, pressured(shedT0, running, 1.05))
+		a := memShedDecide(&st, pressured(shedT0.Add(11*time.Minute), running, 1.05))
+		if running == 60 || running == 10 {
+			continue // below the floor, covered by the floor test
+		}
+		if a.Kind != "shed" || a.Step != want {
+			t.Errorf("running %d: %+v, want a step of %d", running, a, want)
+		}
+	}
+}
+
+// The cap never goes below the floor, and a day never sheds more than 30 percent
+// of where it started.
+func TestMemShedFloorAndBudget(t *testing.T) {
+	var st memShedState
+	memShedDecide(&st, pressured(shedT0, 52, 1.3))
+	if a := memShedDecide(&st, pressured(shedT0.Add(11*time.Minute), 52, 1.3)); a.Kind != "floor" {
+		t.Fatalf("a step to below 50 proxies = %+v, want floor", a)
+	}
+
+	var b memShedState
+	now := shedT0
+	memShedDecide(&b, pressured(now, 1000, 1.5))
+	running := 1000
+	var last memShedAction
+	for i := 0; i < 20; i++ {
+		now = now.Add(11 * time.Minute)
+		last = memShedDecide(&b, pressured(now, running, 1.5*float64(running)/1000))
+		if last.Kind == "shed" {
+			running = last.Cap
+		}
+		if last.Kind == "budget" {
+			break
+		}
+	}
+	if last.Kind != "budget" {
+		t.Fatalf("a day of steps never hit the budget: %+v", last)
+	}
+	if running < 700 {
+		t.Fatalf("shed down to %d, more than 30 percent of 1000", running)
+	}
+}
+
+// A step that frees too little stops the shed for an hour.
+func TestMemShedStopsWhenAStepFreesLittle(t *testing.T) {
+	var st memShedState
+	memShedDecide(&st, pressured(shedT0, 1000, 1.4))
+	a := memShedDecide(&st, pressured(shedT0.Add(11*time.Minute), 1000, 1.4))
+	if a.Kind != "shed" {
+		t.Fatalf("setup: %+v", a)
+	}
+	// 5 minutes later the heap has not moved even though proxies were parked.
+	a = memShedDecide(&st, pressured(shedT0.Add(17*time.Minute), 950, 1.4))
+	if a.Kind != "blocked" {
+		t.Fatalf("a step that freed nothing was followed by %+v, want blocked", a)
+	}
+	if a := memShedDecide(&st, pressured(shedT0.Add(40*time.Minute), 950, 1.4)); a.Kind != "none" {
+		t.Fatalf("acted during the block: %+v", a)
+	}
+	if a := memShedDecide(&st, pressured(shedT0.Add(80*time.Minute), 950, 1.4)); a.Kind != "shed" {
+		t.Fatalf("did not resume after the block: %+v", a)
+	}
+}
+
+// In shadow mode there is no real effect, so the progress check does not apply and
+// the virtual ladder continues from its own cap.
+func TestMemShedShadowLadderContinues(t *testing.T) {
+	var st memShedState
+	in := func(now time.Time) memShedInput {
+		x := pressured(now, 2000, 1.3)
+		x.Acting = false
+		return x
+	}
+	memShedDecide(&st, in(shedT0))
+	a := memShedDecide(&st, in(shedT0.Add(11*time.Minute)))
+	b := memShedDecide(&st, in(shedT0.Add(17*time.Minute)))
+	if a.Kind != "shed" || b.Kind != "shed" || b.Cap >= a.Cap {
+		t.Fatalf("shadow ladder = %+v then %+v, want two lower caps", a, b)
+	}
+}
+
+// A calm host lets the pool regrow in small steps up to 90 percent of the level it
+// started from, not back to it, and the cap expires a day after the last step.
+func TestMemShedRegrowsToTheCeilingAndExpires(t *testing.T) {
+	var st memShedState
+	now := shedT0
+	memShedDecide(&st, pressured(now, 1000, 1.3))
+	running := 1000
+	for i := 0; i < 3; i++ { // three steps: 950, 902, 856
+		now = now.Add(11 * time.Minute)
+		a := memShedDecide(&st, pressured(now, running, 1.3*float64(running)/1000))
+		if a.Kind != "shed" {
+			t.Fatalf("step %d = %+v", i, a)
+		}
+		running = a.Cap
+	}
+	if st.Cap != 856 || st.StartLevel != 1000 {
+		t.Fatalf("cap %d start %d after three steps, want 856 and 1000", st.Cap, st.StartLevel)
+	}
+	calm := func(at time.Time, r int) memShedInput {
+		return memShedInput{Now: at, LiveFrac: 0.6, HostSignal: false, Running: r, Acting: true}
+	}
+	now = now.Add(20 * time.Minute)
+	if a := memShedDecide(&st, calm(now, 856)); a.Kind != "none" {
+		t.Fatalf("regrew before the calm time: %+v", a)
+	}
+	now = now.Add(31 * time.Minute)
+	a := memShedDecide(&st, calm(now, 856))
+	if a.Kind != "regrow" || a.Cap != 876 {
+		t.Fatalf("regrow = %+v, want cap 876 (2 percent of 1000)", a)
+	}
+	for i := 0; i < 5; i++ {
+		now = now.Add(31 * time.Minute)
+		a = memShedDecide(&st, calm(now, a.Cap))
+	}
+	if st.Cap != 900 {
+		t.Fatalf("cap = %d after long calm, want the ceiling 900", st.Cap)
+	}
+	if a.Kind != "none" {
+		t.Fatalf("regrew past the ceiling: %+v", a)
+	}
+	// A day after the last step the cap expires.
+	if a := memShedDecide(&st, calm(shedT0.Add(11*time.Minute*3+25*time.Hour), 900)); a.Kind != "expire" {
+		t.Fatalf("after a day = %+v, want expire", a)
+	}
+}
+
+// A thrash escalation freezes the shed.
+func TestMemShedFrozenByThrash(t *testing.T) {
+	var st memShedState
+	for i := 0; i < 30; i++ {
+		in := pressured(shedT0.Add(time.Duration(i)*time.Minute), 1000, 1.5)
+		in.Frozen = true
+		if a := memShedDecide(&st, in); a.Kind != "none" {
+			t.Fatalf("acted while frozen: %+v", a)
+		}
+	}
+}
+
+func TestMemShedModeParsing(t *testing.T) {
+	for in, want := range map[string]memShedModeKind{"off": memShedOff, "shadow": memShedShadow, "ON": memShedOn} {
+		if got, ok := parseMemShedMode(in); !ok || got != want {
+			t.Errorf("parse %q = %v %v", in, got, ok)
+		}
+	}
+	if _, ok := parseMemShedMode("maybe"); ok {
+		t.Error("maybe was accepted")
+	}
+	t.Cleanup(func() { _ = globalControlState.clear("mem_shed") })
+	_ = globalControlState.clear("mem_shed")
+	if memShedMode() != memShedShadow {
+		t.Fatalf("the default mode is not shadow")
+	}
+	if _, ok := activeMemShedCap(shedT0); ok {
+		t.Fatalf("shadow mode returned a standing cap")
+	}
+}

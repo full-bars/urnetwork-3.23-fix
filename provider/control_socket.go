@@ -542,6 +542,7 @@ var liveEffectKeys = map[string]bool{
 	"proxy_url_max":               true,
 	"metrics_proxy_series":        true,
 	"metrics_cache_seconds":       true,
+	"mem_shed":                    true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,
 	"node_name":                   true,
@@ -619,6 +620,10 @@ func validateControlValue(key, value string) error {
 			if n, err := strconv.Atoi(value); err != nil || n < 0 {
 				return fmt.Errorf("%s: must be all or a non-negative integer (got %q)", key, value)
 			}
+		}
+	case "mem_shed":
+		if _, ok := parseMemShedMode(value); !ok {
+			return fmt.Errorf("%s: must be off, shadow, or on (got %q)", key, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {

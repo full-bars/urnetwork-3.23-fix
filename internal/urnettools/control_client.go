@@ -177,6 +177,8 @@ var controlKeyCanonical = map[string]string{
 	"metrics_proxy_series":        "metrics_proxy_series",
 	"metrics-cache-seconds":       "metrics_cache_seconds",
 	"metrics_cache_seconds":       "metrics_cache_seconds",
+	"mem-shed":                    "mem_shed",
+	"mem_shed":                    "mem_shed",
 	"proxy-url-refresh":           "proxy_url_refresh",
 	"proxy_url_refresh":           "proxy_url_refresh",
 	"cleanup-scope":               "proxy_dead_cleanup_scope",
@@ -265,6 +267,12 @@ func validateControlValue(canonicalKey, value string) error {
 			if n, err := strconv.Atoi(value); err != nil || n < 0 {
 				return fmt.Errorf("%s: must be all or a non-negative integer (got %q)", canonicalKey, value)
 			}
+		}
+	case "mem_shed":
+		switch value {
+		case "off", "shadow", "on":
+		default:
+			return fmt.Errorf("%s: must be off, shadow, or on (got %q)", canonicalKey, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {
@@ -694,6 +702,7 @@ func removeLegacyFile(stateDir, canonicalKey string) {
 		"proxy_url_max":               "proxy_url_max",
 		"metrics_proxy_series":        "metrics_proxy_series",
 		"metrics_cache_seconds":       "metrics_cache_seconds",
+		"mem_shed":                    "mem_shed",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
@@ -818,6 +827,7 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		"proxy_url_max":               "proxy_url_max",
 		"metrics_proxy_series":        "metrics_proxy_series",
 		"metrics_cache_seconds":       "metrics_cache_seconds",
+		"mem_shed":                    "mem_shed",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
