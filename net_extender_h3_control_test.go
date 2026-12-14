@@ -385,12 +385,12 @@ func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 		_ = writeGoawayFrame(ctrl, 4)
 
 		// Echo one tunnel DATA frame back.
-		buf := make([]byte, 64)
-		n, err := h3s.Read(buf)
-		if err != nil {
+		// A QUIC read can return only a prefix, so read the whole payload.
+		buf := make([]byte, len("drain-after-goaway-ok"))
+		if _, err := io.ReadFull(h3s, buf); err != nil {
 			return
 		}
-		_, _ = h3s.Write(buf[:n])
+		_, _ = h3s.Write(buf)
 	})
 
 	conn, _, err := dialLocalTestExtender(port, 3*time.Second)
@@ -746,12 +746,12 @@ func TestExtenderH3ControlStreamSettingsAndFramePlacement(t *testing.T) {
 			if tunnel == nil {
 				return
 			}
-			buf := make([]byte, 16)
-			n, err := tunnel.Read(buf)
-			if err != nil {
+			// A QUIC read can return only a prefix, so read the whole payload.
+			buf := make([]byte, len("ok"))
+			if _, err := io.ReadFull(tunnel, buf); err != nil {
 				return
 			}
-			_, _ = tunnel.Write(buf[:n])
+			_, _ = tunnel.Write(buf)
 		})
 		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
 		if err != nil {
@@ -888,12 +888,12 @@ func TestExtenderH3QpackStreamLifecycle(t *testing.T) {
 			if tunnel == nil {
 				return
 			}
-			buf := make([]byte, 16)
-			n, err := tunnel.Read(buf)
-			if err != nil {
+			// A QUIC read can return only a prefix, so read the whole payload.
+			buf := make([]byte, len("qpack-ok"))
+			if _, err := io.ReadFull(tunnel, buf); err != nil {
 				return
 			}
-			_, _ = tunnel.Write(buf[:n])
+			_, _ = tunnel.Write(buf)
 		})
 		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
 		if err != nil {
