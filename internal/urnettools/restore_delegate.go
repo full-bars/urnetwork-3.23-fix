@@ -216,12 +216,15 @@ func validateSetValue(key, value string) error {
 // setKeyFiles maps a user-facing `set` key to the filename the provider reads
 // in its state dir. Mirrors the legacy _set_key_to_file table.
 var setKeyFiles = map[string]string{
-	"node-name":         "node_name",
-	"proxy-url-max":     "proxy_url_max",
-	"proxy-url-refresh": "proxy_url_refresh",
-	"cleanup-scope":     "proxy_dead_cleanup_scope",
-	"cleanup-interval":  "proxy_dead_cleanup_interval",
-	"fast-auth":         "fast_auth",
+	"node-name":             "node_name",
+	"proxy-url-max":         "proxy_url_max",
+	"mem-shed":              "mem_shed",
+	"metrics-proxy-series":  "metrics_proxy_series",
+	"metrics-cache-seconds": "metrics_cache_seconds",
+	"proxy-url-refresh":     "proxy_url_refresh",
+	"cleanup-scope":         "proxy_dead_cleanup_scope",
+	"cleanup-interval":      "proxy_dead_cleanup_interval",
+	"fast-auth":             "fast_auth",
 }
 
 // setKeyHelps describes each key for `set help` / usage.
@@ -235,6 +238,9 @@ var setKeyHelps = []string{
 	"  cleanup-interval    <duration>    dead proxy cleanup interval (default: 6h, min: 1m)",
 	"  hot-restart         on|off        preserve client JWTs across restarts",
 	"  oom-cap             on|off|shadow OOM-aware start cap: shadow logs what it would do (default), on enforces, off disables and forgets the standing cap",
+	"  mem-shed            on|off|shadow memory shed: lowers the running-proxy cap when the heap and the host are both short of memory (default: shadow, logs what it would do). on enforces, off disables",
+	"  metrics-proxy-series <int>|all   per-proxy metric series for the top earners only (default: 200). all exports every proxy",
+	"  metrics-cache-seconds <seconds>  reuse one rendered /metrics scrape for this long (default: 15, 0 turns the cache off, max: 3600)",
 	"  smart-dialer        on|off        prefer faster transports when DPI bypass is unneeded. Needs a restart because the probe loop starts per identity",
 	"  gomemlimit          <bytes>       Go runtime memory limit (e.g. 256MiB, 1GiB)",
 	"  gogc                <int>|off|disabled  GC target percent (default: 100). off clears. disabled turns GC off entirely (unbounded heap)",
@@ -294,7 +300,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "metrics", "oom_cap", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
 		return false
 	}
 	return true
@@ -314,7 +320,7 @@ Set a value:  urnet-tools set <key> <value>
 Show current: urnet-tools set <key>
 Clear it:     urnet-tools set <key> off (for keys that use off to clear)
               For carrier and feature toggles, off is saved as a value.
-              Where off is a value (tls-hello, h3, baseline, oom-cap), go
+              Where off is a value (tls-hello, h3, baseline, oom-cap, mem-shed), go
               back to the startup default with: urnet-tools unset <key>
 List all:     urnet-tools set
 
@@ -635,6 +641,9 @@ func formatSets(p Provider, want string) error {
 		{"fast-auth", "fast_auth"},
 		{"self-heal", "proxy_self_heal"},
 		{"proxy-url-max", "proxy_url_max"},
+		{"metrics-proxy-series", "metrics_proxy_series"},
+		{"metrics-cache-seconds", "metrics_cache_seconds"},
+		{"mem-shed", "mem_shed"},
 		{"proxy-url-refresh", "proxy_url_refresh"},
 		{"cleanup-scope", "proxy_dead_cleanup_scope"},
 		{"cleanup-interval", "proxy_dead_cleanup_interval"},

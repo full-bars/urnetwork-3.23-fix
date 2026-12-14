@@ -153,6 +153,10 @@ func automaticTrimCapSourceFor(mode oomCapModeKind) (int, string) {
 	if tc, ok := activeThrashCap(time.Now()); ok && tc > 0 && (auto == 0 || tc < auto) {
 		auto, autoSource = tc, trimCapThrash
 	}
+	// The memory shed: its standing cap, only in mode on.
+	if sc, ok := activeMemShedCap(time.Now()); ok && sc > 0 && (auto == 0 || sc < auto) {
+		auto, autoSource = sc, trimCapMemShed
+	}
 	return auto, autoSource
 }
 

@@ -481,6 +481,7 @@ func handleControlConn(conn net.Conn, state *controlState) {
 		}
 
 		resp := handleControlRequest(state, req)
+		noteControlAction(req, resp)
 		// A slow handler (diag runs for about 40 seconds) has used up the
 		// deadlines set above. Without a fresh write deadline its reply would
 		// fail on a connection that is perfectly healthy.
@@ -540,6 +541,9 @@ var liveEffectKeys = map[string]bool{
 	"oom_cap":                     true,
 	"proxy_url_refresh":           true,
 	"proxy_url_max":               true,
+	"metrics_proxy_series":        true,
+	"metrics_cache_seconds":       true,
+	"mem_shed":                    true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,
 	"node_name":                   true,
@@ -607,6 +611,20 @@ func validateControlValue(key, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return fmt.Errorf("%s: must be a non-negative integer (got %q)", key, value)
+		}
+	case "metrics_cache_seconds":
+		if n, err := strconv.Atoi(value); err != nil || n < 0 || n > 3600 {
+			return fmt.Errorf("%s: must be a number of seconds from 0 (off) to 3600 (got %q)", key, value)
+		}
+	case "metrics_proxy_series":
+		if value != "all" {
+			if n, err := strconv.Atoi(value); err != nil || n < 0 {
+				return fmt.Errorf("%s: must be all or a non-negative integer (got %q)", key, value)
+			}
+		}
+	case "mem_shed":
+		if _, ok := parseMemShedMode(value); !ok {
+			return fmt.Errorf("%s: must be off, shadow, or on (got %q)", key, value)
 		}
 	case "proxy_dead_cleanup_scope":
 		switch value {
@@ -1738,6 +1756,8 @@ var metricsHandoffPending atomic.Bool
 // and the promoted candidate can bind the same address.
 func serveMetrics(ln net.Listener) {
 	connect.SetExtraMetricsProvider(providerExtraMetrics)
+	connect.SetProxySeriesLimitFunc(metricsProxySeriesLimit)
+	connect.SetMetricsCacheTTLFunc(metricsCacheTTL)
 	connect.SetPersistentErrorFunc(IncrPersistentError)
 	server := &http.Server{
 		Handler:           connect.PrometheusHandler(),

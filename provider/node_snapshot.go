@@ -49,6 +49,11 @@ type NodeSnapshot struct {
 	// snapshot from a provider that predates it (and the fixtures that stand
 	// for one) round-trips without it.
 	Traffic *SnapshotTraffic `json:"traffic,omitempty"`
+
+	// Actions are the newest operator and automatic capacity actions (a setting
+	// changed, a trim cap applied), oldest first. A viewer remembers the last Seq
+	// it saw and shows only newer ones. Omitted when nothing has happened yet.
+	Actions []OperatorAction `json:"actions,omitempty"`
 }
 
 // SnapshotUniqueClients counts distinct source client IDs observed while serving traffic.
@@ -1155,6 +1160,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 		in.startup = c.src.startup()
 	}
 	snap.Traffic = traffic
+	snap.Actions = operatorFeed.recent(operatorFeedSnapshot)
 	if c.src.uniqueClients != nil {
 		snap.UniqueClients = c.src.uniqueClients(now)
 	}

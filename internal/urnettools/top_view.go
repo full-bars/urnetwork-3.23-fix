@@ -209,9 +209,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			nowRows -= 5
 		}
 		_, _, _, _, haveFamilyRates := m.familyRates()
-		reserved := resRows
+		reserved := resRows + m.internalsReserve(cols[1].H, nowRows, resRows)
 		if m.hasExtender() {
-			reserved += min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+			reserved += m.extenderBudget(cols[1].H, nowRows, resRows)
 		}
 		m.showFamilyRates = haveFamilyRates && cols[1].H >= nowRows+1+reserved
 		if m.showFamilyRates {
@@ -234,9 +234,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			nowRows++
 		}
 	}
-	peakReserve := resRows
+	peakReserve := resRows + m.internalsReserve(cols[1].H, nowRows, resRows)
 	if m.hasExtender() {
-		peakReserve += min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+		peakReserve += m.extenderBudget(cols[1].H, nowRows, resRows)
 	}
 	if m.hasTraffic() && m.peaks.watching() && cols[1].H >= nowRows+topPeakRows+peakReserve {
 		m.showPeaks = true
@@ -247,7 +247,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	// it is left out (no empty box) for a provider that cannot report it.
 	extRows := 0
 	if m.hasExtender() {
-		extRows = min(m.extenderRows(), max(0, cols[1].H-nowRows-resRows))
+		extRows = m.extenderBudget(cols[1].H, nowRows, resRows)
 	}
 	showExtender := extRows >= topMinBoxRows
 	if !showExtender {

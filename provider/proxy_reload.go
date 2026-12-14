@@ -1496,6 +1496,7 @@ func (r *ProxyReloader) reload() {
 					prev = strconv.Itoa(prevCap)
 				}
 				logImportant("[proxy][trim] received: limiting this provider to %d running proxies (was %s); %d running now, %d desired, applying%s (cap=%d was=%s running=%d desired=%d)", trimCapNow, prev, runningProxies, len(desiredSet), autoNote, trimCapNow, prev, runningProxies, len(desiredSet))
+				recordOperatorAction("info", "trim: cap %d running proxies (was %s), %d running now", trimCapNow, prev, runningProxies)
 			} else {
 				// The cap that just cleared may have been the automatic OOM cap
 				// relaxing to zero, not an operator command: attribute the
@@ -1506,6 +1507,7 @@ func (r *ProxyReloader) reload() {
 					clearedMode = trimCapOperator
 				}
 				logImportant("[proxy][trim] received: cap cleared (was %d); pool may regrow toward %d desired", prevCap, len(desiredSet))
+				recordOperatorAction("info", "trim: cap cleared (was %d)", prevCap)
 				pendingCrit = append(pendingCrit, func() {
 					ledgerRecord(ledgerEntry{Actor: "trim", Action: "cleared", From: prevCap, To: 0, Mode: clearedMode,
 						Reason: fmt.Sprintf("pool may regrow toward %d desired", len(desiredSet))})
@@ -1594,6 +1596,7 @@ func (r *ProxyReloader) reload() {
 		// buffer and the fsynced events.log fill with a line that carries no news.
 		if shedCount > 0 || trimChanged {
 			logImportant("[proxy][trim] applied: the running cap is now %d — removed %d lowest-graded running proxies, holding %d additions so the pool stays under the cap. (cap=%d shed=%d held=%d pool~%d)", trimCap, shedCount, dropped, trimCap, shedCount, dropped, runningNonDirect-shedCount)
+			recordOperatorAction("info", "trim applied: cap %d, removed %d proxies, holding %d additions", trimCap, shedCount, dropped)
 		} else if dropped > 0 {
 			tlog("[proxy][trim] applied: the running cap is now %d — nothing to remove; holding %d additions so the pool stays under the cap. (cap=%d shed=0 held=%d pool~%d)\n", trimCap, dropped, trimCap, dropped, runningNonDirect)
 		}

@@ -27,6 +27,22 @@ The family means different things for the two kinds:
 
 `urnet_extender_discovery_state` is a gauge with one series for each bounded state: `off`, `waiting`, `running`, `feed-only` and `failed`. The active state is 1. `urnet_extender_discovery_peers` counts mesh peers and `urnet_extender_discovery_feed_subscribers` counts feed subscribers. `urnet_extender_carrier_requests_total{carrier=...,outcome=...}` counts served and refused requests for `tcp-443`, `udp-443`, `udp-4053` and `udp-53`. `urnet_extender_carrier_refused_total{carrier=...,stage=...}` splits refused requests by carrier and refusal stage.
 
+## Per-proxy series limit
+
+A provider with thousands of proxies would export tens of thousands of per-proxy lines at every scrape, and Prometheus keeps each one as a series. By default only the 200 proxies that earn the most have their own `proxy` series (`urnet_proxy_bytes_total`, `urnet_proxy_billable_bytes_total`, `urnet_proxy_clients` and `urnet_proxy_session_age_seconds`). The totals (`urnet_billable_bytes_total`, `urnet_bytes_total`, `urnet_clients_active`) still count every proxy.
+
+A proxy that has its own series keeps it. It leaves only when its rank is well below the limit for a full day, and a proxy that starts to earn gets in at the next scrape, so `rate()` and `topk()` see no counter reset. The dashboard graphs the top 15 proxies, so the default keeps it unchanged.
+
+```
+urnet-tools set metrics-proxy-series 1000   # more proxies
+urnet-tools set metrics-proxy-series all    # every proxy, as in earlier versions
+urnet-tools set metrics-proxy-series 0      # no per-proxy series
+```
+
+A rendered scrape is reused for 15 seconds, so several scrapers or retries cost one render. `urnet-tools set metrics-cache-seconds <n>` changes that time, and `0` turns the cache off.
+
+`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the idle ones. Use them to size a pool without per-proxy series.
+
 ## Before you set anything up: the built-in baseline
 
 Prometheus is the fleet view: it answers "how is this node doing right now", across every box, on a live dashboard. It is also the heavier option, and it says nothing about how a box behaved *before* an upgrade unless you were already recording.
@@ -358,8 +374,12 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_pool_size` | gauge | `status` | Proxies by status: up, connecting, degraded, dead |
 | `urnet_proxy_bytes_total` | counter | `proxy`, `direction` | Bytes per proxy, persisted across restarts |
 | `urnet_proxy_billable_bytes_total` | counter | `proxy`, `direction` | Billable bytes per proxy, persisted across restarts |
-| `urnet_proxy_clients` | gauge | `proxy` | Active clients per proxy |
-| `urnet_proxy_session_age_seconds` | gauge | `proxy` | Length of the current client presence window per proxy |
+| `urnet_proxy_clients` | gauge | `proxy` | Active clients per proxy. A proxy with no clients has no sample. |
+| `urnet_proxy_session_age_seconds` | gauge | `proxy` | Length of the current client presence window per proxy. A proxy with no window has no sample. |
+| `urnet_proxy_series_tracked` | gauge | | Proxies tracked for per-proxy series |
+| `urnet_proxy_series_exported` | gauge | | Proxies that have their own `proxy` series. The rest are counted only in the totals. |
+| `urnet_proxy_zero_earners` | gauge | | Tracked proxies with no recent billable bytes |
+| `urnet_proxy_earnings_share` | gauge | `bottom` | Percent of recent billable bytes (decayed, half-life of two days) held by the lowest 10, 25 and 50 percent of tracked proxies |
 | `urnet_proxies_known` | gauge | | Proxies in the provider's proxy state |
 | `urnet_proxy_grades` | gauge | `tier` | Proxies by grade: A, B, C, D, F, pending or ungraded. Pending takes precedence over a previous grade. |
 | `urnet_proxy_health` | gauge | `status` | Proxies by recorded health |
