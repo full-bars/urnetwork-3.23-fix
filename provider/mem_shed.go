@@ -166,6 +166,7 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 		}
 	} else {
 		st.OverSince = time.Time{}
+		st.LastStepCount = 0
 	}
 	calm := in.LiveFrac < memShedCalmFrac && !in.HostSignal
 	if calm {
@@ -307,11 +308,12 @@ func memShedTick(now time.Time, running int, hostSignal bool) {
 	_, frozen := activeThrashCap(now)
 	memShedMu.Lock()
 	memShedLoadLocked()
+	prevLastStepCount := memShedLive.LastStepCount
 	act := memShedDecide(&memShedLive, memShedInput{
 		Now: now, LiveFrac: heapFracFn(), HostSignal: hostSignal, Running: running,
 		Frozen: frozen, Acting: mode == memShedOn,
 	})
-	if act.Kind != "none" {
+	if act.Kind != "none" || (prevLastStepCount > 0 && memShedLive.LastStepCount == 0) {
 		memShedSaveLocked()
 	}
 	memShedMu.Unlock()

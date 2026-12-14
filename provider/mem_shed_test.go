@@ -124,6 +124,31 @@ func TestMemShedStopsWhenAStepFreesLittle(t *testing.T) {
 	}
 }
 
+// A step that succeeds and clears pressure must retire its progress baseline so
+// a later, separate pressure episode can shed instead of blocking for an hour.
+func TestMemShedRetiresProgressBaselineWhenPressureClears(t *testing.T) {
+	var st memShedState
+	memShedDecide(&st, pressured(shedT0, 1000, 1.05))
+	a := memShedDecide(&st, pressured(shedT0.Add(11*time.Minute), 1000, 1.05))
+	if a.Kind != "shed" || a.Cap != 950 {
+		t.Fatalf("first step = %+v, want shed to 950", a)
+	}
+
+	// Pressure clears: heap drops to 0.70.
+	calm := memShedInput{Now: shedT0.Add(16 * time.Minute), LiveFrac: 0.70, HostSignal: false, Running: 950, Acting: true}
+	if a := memShedDecide(&st, calm); a.Kind != "none" {
+		t.Fatalf("calm tick = %+v, want none", a)
+	}
+
+	// A later episode reaches 1.10 and sustains for memShedSustain: it must shed, not block.
+	later := shedT0.Add(2 * time.Hour)
+	memShedDecide(&st, pressured(later, 950, 1.10))
+	a = memShedDecide(&st, pressured(later.Add(11*time.Minute), 950, 1.10))
+	if a.Kind != "shed" {
+		t.Fatalf("later episode = %+v, want shed", a)
+	}
+}
+
 // In shadow mode there is no real effect, so the progress check does not apply and
 // the virtual ladder continues from its own cap.
 func TestMemShedShadowLadderContinues(t *testing.T) {
