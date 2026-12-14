@@ -1116,6 +1116,9 @@ type UdpBufferSettings struct {
 	// uses an lru cleanup where new sockets over the limit close old sockets
 	UserLimit     int
 	MaxWindowSize uint32
+	// Nil in production. Orders a flow's close after index lookup but before
+	// the datagram's handoff without racing the flow's dial.
+	beforeSequenceSendForTest func(*UdpSequence)
 
 	ConnectSettings
 }
@@ -1239,6 +1242,11 @@ func newUdpBuffer[BufferId comparable](
 	}
 }
 
+// Hands the datagram to its flow, opening one when none is live. A flow found
+// in the index that closed before the handoff is replaced once. A flow this
+// send opened is never replaced: it closes that early when its socket did not
+// open (or the nat or the source is retiring), and a replacement would dial
+// the same destination again for the same datagram.
 func (self *UdpBuffer[BufferId]) udpSend(
 	bufferId BufferId,
 	sourceIp net.IP,
@@ -1250,6 +1258,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 	timeout time.Duration,
 	ipPacket []byte,
 ) (bool, error) {
+	var createdSequence *UdpSequence
 	initSequence := func(skip *UdpSequence) *UdpSequence {
 		self.mutex.Lock()
 		defer self.mutex.Unlock()
@@ -1309,6 +1318,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 			udp.destinationPort,
 			self.udpBufferSettings,
 		)
+		createdSequence = sequence
 		// the first datagram owns the flow's egress target; the shared socket
 		// lifecycle opens the socket here, before any send item exists
 		sequence.egressTarget = newProviderEgressTarget(
@@ -1372,6 +1382,9 @@ func (self *UdpBuffer[BufferId]) udpSend(
 		ipPacket:    ipPacket,
 	}
 	sequence := initSequence(nil)
+	if before := self.udpBufferSettings.beforeSequenceSendForTest; before != nil {
+		before(sequence)
+	}
 	if success, err := sequence.send(sendItem, timeout); err == nil {
 		// send() only enqueues ipPacket into sendItems on success — on every
 		// drop path (idle-close, full channel, timeout) ownership never
@@ -1381,6 +1394,10 @@ func (self *UdpBuffer[BufferId]) udpSend(
 			MessagePoolReturn(ipPacket)
 		}
 		return success, nil
+	} else if sequence == createdSequence {
+		// the flow this datagram opened has closed; drop the datagram
+		MessagePoolReturn(ipPacket)
+		return false, err
 	} else {
 		// sequence closed, retry against a fresh one
 		success, err := initSequence(sequence).send(sendItem, timeout)
