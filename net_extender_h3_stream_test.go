@@ -424,6 +424,98 @@ func TestExtenderH3StreamCloseInterruptsBlockedIO(t *testing.T) {
 	}
 }
 
+type partialWriteRawStream struct {
+	limit         int
+	closed        atomic.Bool
+	canceledRead  atomic.Bool
+	canceledWrite atomic.Bool
+}
+
+func (s *partialWriteRawStream) Read([]byte) (int, error) { return 0, io.EOF }
+func (s *partialWriteRawStream) Write(b []byte) (int, error) {
+	if s.limit > 0 && len(b) > s.limit {
+		n := s.limit
+		s.limit = 0
+		return n, h3TestTimeoutError{}
+	}
+	return len(b), nil
+}
+func (s *partialWriteRawStream) Close() error {
+	s.closed.Store(true)
+	return nil
+}
+func (s *partialWriteRawStream) StreamID() quic.StreamID          { return 0 }
+func (s *partialWriteRawStream) Context() context.Context         { return context.Background() }
+func (s *partialWriteRawStream) CancelRead(quic.StreamErrorCode)  { s.canceledRead.Store(true) }
+func (s *partialWriteRawStream) CancelWrite(quic.StreamErrorCode) { s.canceledWrite.Store(true) }
+func (s *partialWriteRawStream) SetDeadline(time.Time) error      { return nil }
+func (s *partialWriteRawStream) SetReadDeadline(time.Time) error  { return nil }
+func (s *partialWriteRawStream) SetWriteDeadline(time.Time) error { return nil }
+
+func TestExtenderH3StreamCloseResetsAfterIncompleteDataWrite(t *testing.T) {
+	t.Run("incomplete payload resets on close", func(t *testing.T) {
+		raw := &partialWriteRawStream{limit: 3}
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		// Frame header is 2 bytes (type=0, len=10), so it succeeds; payload
+		// write returns (3, timeout) leaving 7 bytes unwritten in the frame.
+		n, err := s.Write(bytes.Repeat([]byte("a"), 10))
+		if n != 3 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("got n=%d err=%v, want n=3 timeout", n, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if !raw.canceledWrite.Load() {
+			t.Fatal("expected CancelWrite after incomplete DATA payload write")
+		}
+		if raw.closed.Load() {
+			t.Fatal("Close sent FIN after incomplete DATA payload write")
+		}
+	})
+
+	t.Run("incomplete frame header resets on close", func(t *testing.T) {
+		raw := &partialWriteRawStream{limit: 1}
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		// Frame header is 2 bytes (type=0, len=10), so only 1 header byte writes.
+		n, err := s.Write(bytes.Repeat([]byte("a"), 10))
+		if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("got n=%d err=%v, want n=0 timeout", n, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if !raw.canceledWrite.Load() {
+			t.Fatal("expected CancelWrite after incomplete DATA frame header write")
+		}
+		if raw.closed.Load() {
+			t.Fatal("Close sent FIN after incomplete DATA frame header write")
+		}
+	})
+
+	t.Run("completed retry sends FIN on close", func(t *testing.T) {
+		raw := &partialWriteRawStream{limit: 3}
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		payload := bytes.Repeat([]byte("a"), 10)
+		n, err := s.Write(payload)
+		if n != 3 || !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("first write: got n=%d err=%v, want n=3 timeout", n, err)
+		}
+		m, err := s.Write(payload[n:])
+		if err != nil || m != len(payload)-n {
+			t.Fatalf("retry write: got m=%d err=%v", m, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if !raw.closed.Load() {
+			t.Fatal("expected FIN after retry finished DATA frame")
+		}
+		if raw.canceledWrite.Load() {
+			t.Fatal("unexpected CancelWrite after completed DATA frame")
+		}
+	})
+}
+
 func TestExtenderH3ResponseParserStrictness(t *testing.T) {
 	validResp := func() []byte {
 		return appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,

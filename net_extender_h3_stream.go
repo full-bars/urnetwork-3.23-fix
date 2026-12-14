@@ -409,11 +409,13 @@ type extenderH3Stream struct {
 	closed atomic.Bool
 
 	// stateMu orders Close against Write. inWrite is true while a Write is
-	// handing bytes to the QUIC stream, and shut records that the send side
+	// handing bytes to the QUIC stream, incompleteFrame records an unfinished
+	// DATA frame left by an earlier Write, and shut records that the send side
 	// has been closed or canceled already.
-	stateMu sync.Mutex
-	inWrite bool
-	shut    bool
+	stateMu         sync.Mutex
+	inWrite         bool
+	incompleteFrame bool
+	shut            bool
 
 	writeMu               sync.Mutex
 	frameHeader           []byte
@@ -849,17 +851,20 @@ func (s *extenderH3Stream) beginWrite() bool {
 }
 
 func (s *extenderH3Stream) endWrite() {
+	incomplete := len(s.frameHeader) > 0 || s.bytesUnwrittenInFrame > 0
 	s.stateMu.Lock()
+	s.incompleteFrame = incomplete
 	s.inWrite = false
 	s.stateMu.Unlock()
 }
 
-// shutdown ends the stream. With abort false and no write in flight, it ends
-// the send side with a FIN so that bytes Write already accepted reach the
-// peer. In every other case it resets the send side, which also wakes a
-// blocked Write. It never calls Close on the QUIC stream after CancelWrite,
-// which quic-go forbids, and it never closes the send side while a Write is
-// running. It does not take writeMu or recvMu and does not read frame state.
+// shutdown ends the stream. With abort false, no write in flight and no
+// unfinished DATA frame, it ends the send side with a FIN so that bytes Write
+// already accepted reach the peer. In every other case it resets the send
+// side, which also wakes a blocked Write. It never calls Close on the QUIC
+// stream after CancelWrite, which quic-go forbids, and it never closes the
+// send side while a Write is running. It does not take writeMu or recvMu and
+// reads only state published under stateMu.
 func (s *extenderH3Stream) shutdown(abort bool) error {
 	s.stateMu.Lock()
 	s.closed.Store(true)
@@ -867,7 +872,7 @@ func (s *extenderH3Stream) shutdown(abort bool) error {
 		s.stateMu.Unlock()
 		return nil
 	}
-	graceful := !abort && !s.inWrite
+	graceful := !abort && !s.inWrite && !s.incompleteFrame
 	s.shut = true
 	s.stateMu.Unlock()
 
