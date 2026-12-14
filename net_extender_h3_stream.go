@@ -52,6 +52,77 @@ func openExtenderH3ControlStream(conn *quic.Conn, maxFieldSectionSize int) (*qui
 	return str, nil
 }
 
+type extenderH3RawStream interface {
+	io.ReadWriteCloser
+	StreamID() quic.StreamID
+	Context() context.Context
+	CancelRead(quic.StreamErrorCode)
+	CancelWrite(quic.StreamErrorCode)
+	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+type h3RecvState uint8
+
+const (
+	h3RecvFrameType h3RecvState = iota
+	h3RecvFrameLen
+	h3RecvSkipUnknown
+	h3RecvHeadersPayload
+	h3RecvDataPayload
+	h3RecvTrailerPayload
+)
+
+type h3VarintReader struct {
+	buf  [8]byte
+	got  int
+	need int
+}
+
+func (v *h3VarintReader) read(r io.Reader) (uint64, bool, error) {
+	if v.need == 0 {
+		n, err := r.Read(v.buf[:1])
+		if n == 0 {
+			return 0, false, err
+		}
+		v.got = 1
+		v.need = 1 << (v.buf[0] >> 6)
+		if v.got == v.need {
+			val := uint64(v.buf[0] & 0x3f)
+			v.got = 0
+			v.need = 0
+			return val, true, nil
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0, true, io.ErrUnexpectedEOF
+			}
+			return 0, true, err
+		}
+	}
+	for v.got < v.need {
+		n, err := r.Read(v.buf[v.got:v.need])
+		v.got += n
+		if v.got == v.need {
+			val := uint64(v.buf[0] & 0x3f)
+			for i := 1; i < v.need; i++ {
+				val = (val << 8) | uint64(v.buf[i])
+			}
+			v.got = 0
+			v.need = 0
+			return val, true, nil
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return 0, true, io.ErrUnexpectedEOF
+			}
+			return 0, true, err
+		}
+	}
+	return 0, true, nil
+}
+
 // extenderH3Stream frames one HTTP/3 request/response and subsequent DATA
 // tunnel directly on a QUIC bidirectional stream. This preserves the exact
 // wire format expected by deployed extender servers (POST / with an explicit
@@ -59,21 +130,27 @@ func openExtenderH3ControlStream(conn *quic.Conn, maxFieldSectionSize int) (*qui
 // http3.RequestStream.SendRequestHeader, which forces content-length: 0 for
 // http.NoBody starting in quic-go v0.65.0.
 type extenderH3Stream struct {
-	stream                 *quic.Stream
-	byteReader             quicvarint.Reader
+	stream                 extenderH3RawStream
 	maxResponseHeaderBytes int
 
 	frameHeader           []byte
 	bytesUnwrittenInFrame uint64
 
-	dataRemaining uint64
-	parsedTrailer bool
+	recvState        h3RecvState
+	recvVarint       h3VarintReader
+	pendingFrameType uint64
+	skipRemaining    uint64
+	headerBuf        []byte
+	headerRead       int
+	num1xx           int
+	dataRemaining    uint64
+	parsedTrailer    bool
+	recvErr          error
 }
 
-func newExtenderH3Stream(stream *quic.Stream, maxResponseHeaderBytes int) *extenderH3Stream {
+func newExtenderH3Stream(stream extenderH3RawStream, maxResponseHeaderBytes int) *extenderH3Stream {
 	return &extenderH3Stream{
 		stream:                 stream,
-		byteReader:             quicvarint.NewReader(stream),
 		maxResponseHeaderBytes: maxResponseHeaderBytes,
 	}
 }
@@ -161,22 +238,47 @@ func (s *extenderH3Stream) SendRequestHeader(req *http.Request) error {
 }
 
 func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
+	if s.recvErr != nil {
+		return nil, s.recvErr
+	}
 	decoder := qpack.NewDecoder()
-	for num1xx := 0; ; {
-		frameType, frameLen, err := s.readFrameHeader()
-		if err != nil {
-			return nil, err
+	for {
+		if s.recvState != h3RecvHeadersPayload {
+			frameType, frameLen, err := s.readFrameHeader()
+			if err != nil {
+				return nil, err
+			}
+			if frameType != extenderH3FrameTypeHeaders {
+				s.recvErr = fmt.Errorf("http3: expected response HEADERS frame, got type %d", frameType)
+				return nil, s.recvErr
+			}
+			if s.maxResponseHeaderBytes > 0 && frameLen > uint64(s.maxResponseHeaderBytes) {
+				s.recvErr = fmt.Errorf("http3: response HEADERS frame too large: %d bytes (max: %d)", frameLen, s.maxResponseHeaderBytes)
+				return nil, s.recvErr
+			}
+			s.headerBuf = make([]byte, frameLen)
+			s.headerRead = 0
+			s.recvState = h3RecvHeadersPayload
 		}
-		if frameType != extenderH3FrameTypeHeaders {
-			return nil, fmt.Errorf("http3: expected response HEADERS frame, got type %d", frameType)
+		for s.headerRead < len(s.headerBuf) {
+			n, err := s.stream.Read(s.headerBuf[s.headerRead:])
+			s.headerRead += n
+			if s.headerRead == len(s.headerBuf) {
+				break
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					s.recvErr = io.ErrUnexpectedEOF
+					return nil, s.recvErr
+				}
+				return nil, err
+			}
 		}
-		if s.maxResponseHeaderBytes > 0 && frameLen > uint64(s.maxResponseHeaderBytes) {
-			return nil, fmt.Errorf("http3: response HEADERS frame too large: %d bytes (max: %d)", frameLen, s.maxResponseHeaderBytes)
-		}
-		buf := make([]byte, frameLen)
-		if _, err := io.ReadFull(s.stream, buf); err != nil {
-			return nil, err
-		}
+		buf := s.headerBuf
+		s.headerBuf = nil
+		s.headerRead = 0
+		s.recvState = h3RecvFrameType
+
 		status := 0
 		headers := make(http.Header)
 		decodeNext := decoder.Decode(buf)
@@ -186,12 +288,14 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 				break
 			}
 			if err != nil {
-				return nil, fmt.Errorf("http3: decoding response headers: %w", err)
+				s.recvErr = fmt.Errorf("http3: decoding response headers: %w", err)
+				return nil, s.recvErr
 			}
 			if hf.Name == ":status" {
 				code, err := strconv.Atoi(hf.Value)
 				if err != nil || code < 100 || code > 999 {
-					return nil, fmt.Errorf("http3: invalid :status %q", hf.Value)
+					s.recvErr = fmt.Errorf("http3: invalid :status %q", hf.Value)
+					return nil, s.recvErr
 				}
 				status = code
 				continue
@@ -202,12 +306,14 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 			headers.Add(hf.Name, hf.Value)
 		}
 		if status == 0 {
-			return nil, errors.New("http3: missing :status header in response")
+			s.recvErr = errors.New("http3: missing :status header in response")
+			return nil, s.recvErr
 		}
 		if 100 <= status && status <= 199 {
-			num1xx++
-			if num1xx > extenderH3Max1xxResponses {
-				return nil, errors.New("http3: too many 1xx informational responses")
+			s.num1xx++
+			if s.num1xx > extenderH3Max1xxResponses {
+				s.recvErr = errors.New("http3: too many 1xx informational responses")
+				return nil, s.recvErr
 			}
 			continue
 		}
@@ -221,34 +327,101 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 	}
 }
 
-func (s *extenderH3Stream) readFrameHeader() (uint64, uint64, error) {
-	for {
-		frameType, err := quicvarint.Read(s.byteReader)
-		if err != nil {
-			return 0, 0, err
+func (s *extenderH3Stream) skipRemainingBytes() error {
+	var discard [512]byte
+	for s.skipRemaining > 0 {
+		toRead := len(discard)
+		if s.skipRemaining < uint64(toRead) {
+			toRead = int(s.skipRemaining)
 		}
-		frameLen, err := quicvarint.Read(s.byteReader)
+		n, err := s.stream.Read(discard[:toRead])
+		s.skipRemaining -= uint64(n)
+		if s.skipRemaining == 0 {
+			return nil
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return 0, 0, io.ErrUnexpectedEOF
+				return io.ErrUnexpectedEOF
 			}
-			return 0, 0, err
+			return err
 		}
-		switch frameType {
-		case extenderH3FrameTypeData, extenderH3FrameTypeHeaders:
-			return frameType, frameLen, nil
-		case 0x2, 0x6, 0x8, 0x9:
-			return 0, 0, fmt.Errorf("http3: reserved frame type %d", frameType)
-		default:
-			if _, err := io.CopyN(io.Discard, s.stream, int64(frameLen)); err != nil {
+	}
+	return nil
+}
+
+func (s *extenderH3Stream) readFrameHeader() (uint64, uint64, error) {
+	for {
+		switch s.recvState {
+		case h3RecvFrameType:
+			frameType, started, err := s.recvVarint.read(s.stream)
+			if err != nil {
+				if errors.Is(err, io.EOF) && !started {
+					return 0, 0, io.EOF
+				}
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					s.recvErr = io.ErrUnexpectedEOF
+				}
 				return 0, 0, err
 			}
+			s.pendingFrameType = frameType
+			s.recvState = h3RecvFrameLen
+
+		case h3RecvFrameLen:
+			frameLen, _, err := s.recvVarint.read(s.stream)
+			if err != nil {
+				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+					s.recvErr = io.ErrUnexpectedEOF
+					return 0, 0, io.ErrUnexpectedEOF
+				}
+				return 0, 0, err
+			}
+			switch s.pendingFrameType {
+			case extenderH3FrameTypeData, extenderH3FrameTypeHeaders:
+				s.recvState = h3RecvFrameType
+				return s.pendingFrameType, frameLen, nil
+			case 0x2, 0x6, 0x8, 0x9:
+				s.recvErr = fmt.Errorf("http3: reserved frame type %d", s.pendingFrameType)
+				return 0, 0, s.recvErr
+			default:
+				s.skipRemaining = frameLen
+				s.recvState = h3RecvSkipUnknown
+			}
+
+		case h3RecvSkipUnknown:
+			if err := s.skipRemainingBytes(); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					s.recvErr = io.ErrUnexpectedEOF
+				}
+				return 0, 0, err
+			}
+			s.recvState = h3RecvFrameType
+
+		default:
+			s.recvErr = fmt.Errorf("http3: unexpected receive state %d", s.recvState)
+			return 0, 0, s.recvErr
 		}
 	}
 }
 
 func (s *extenderH3Stream) Read(b []byte) (int, error) {
-	for s.dataRemaining == 0 {
+	if s.recvErr != nil {
+		return 0, s.recvErr
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	for s.recvState != h3RecvDataPayload || s.dataRemaining == 0 {
+		if s.recvState == h3RecvTrailerPayload {
+			if err := s.skipRemainingBytes(); err != nil {
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					s.recvErr = io.ErrUnexpectedEOF
+				}
+				return 0, err
+			}
+			s.parsedTrailer = true
+			s.recvState = h3RecvFrameType
+			return 0, io.EOF
+		}
 		frameType, frameLen, err := s.readFrameHeader()
 		if err != nil {
 			return 0, err
@@ -256,35 +429,37 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 		switch frameType {
 		case extenderH3FrameTypeData:
 			if s.parsedTrailer {
-				return 0, errors.New("http3: DATA frame received after trailers")
+				s.recvErr = errors.New("http3: DATA frame received after trailers")
+				return 0, s.recvErr
 			}
 			if frameLen == 0 {
 				continue
 			}
 			s.dataRemaining = frameLen
+			s.recvState = h3RecvDataPayload
 		case extenderH3FrameTypeHeaders:
 			if s.parsedTrailer {
-				return 0, errors.New("http3: additional HEADERS frame received after trailers")
+				s.recvErr = errors.New("http3: additional HEADERS frame received after trailers")
+				return 0, s.recvErr
 			}
 			if s.maxResponseHeaderBytes > 0 && frameLen > uint64(s.maxResponseHeaderBytes) {
-				return 0, fmt.Errorf("http3: trailer HEADERS frame too large: %d bytes", frameLen)
+				s.recvErr = fmt.Errorf("http3: trailer HEADERS frame too large: %d bytes", frameLen)
+				return 0, s.recvErr
 			}
-			if _, err := io.CopyN(io.Discard, s.stream, int64(frameLen)); err != nil {
-				return 0, err
-			}
-			s.parsedTrailer = true
-			return 0, io.EOF
+			s.skipRemaining = frameLen
+			s.recvState = h3RecvTrailerPayload
 		}
-	}
-	if len(b) == 0 {
-		return 0, nil
 	}
 	if uint64(len(b)) > s.dataRemaining {
 		b = b[:s.dataRemaining]
 	}
 	n, err := s.stream.Read(b)
 	s.dataRemaining -= uint64(n)
+	if s.dataRemaining == 0 {
+		s.recvState = h3RecvFrameType
+	}
 	if errors.Is(err, io.EOF) && s.dataRemaining > 0 {
+		s.recvErr = io.ErrUnexpectedEOF
 		return n, io.ErrUnexpectedEOF
 	}
 	return n, err
