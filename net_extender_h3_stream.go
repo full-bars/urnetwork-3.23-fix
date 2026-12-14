@@ -553,17 +553,20 @@ type extenderH3Stream struct {
 	frameHeader           []byte
 	bytesUnwrittenInFrame uint64
 
-	recvMu           sync.Mutex
-	recvState        h3RecvState
-	recvVarint       h3VarintReader
-	pendingFrameType uint64
-	skipRemaining    uint64
-	headerBuf        []byte
-	headerRead       int
-	num1xx           int
-	dataRemaining    uint64
-	parsedTrailer    bool
-	recvErr          error
+	recvMu                sync.Mutex
+	recvState             h3RecvState
+	recvVarint            h3VarintReader
+	pendingFrameType      uint64
+	skipRemaining         uint64
+	headerBuf             []byte
+	headerRead            int
+	num1xx                int
+	dataRemaining         uint64
+	hasContentLength      bool
+	declaredContentLength uint64
+	dataReceived          uint64
+	parsedTrailer         bool
+	recvErr               error
 }
 
 func newExtenderH3Stream(stream extenderH3RawStream, maxResponseHeaderBytes int) *extenderH3Stream {
@@ -764,6 +767,14 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 			s.recvErr = errors.New("http3: missing :status header in response")
 			return nil, s.recvErr
 		}
+		contentLength, hasContentLength, err := parseExtenderH3ContentLength(headers.Values("Content-Length"))
+		if err != nil {
+			s.recvErr = err
+			return nil, s.recvErr
+		}
+		if hasContentLength {
+			headers.Set("Content-Length", strconv.FormatInt(contentLength, 10))
+		}
 		if 100 <= status && status <= 199 {
 			s.num1xx++
 			if s.num1xx > extenderH3Max1xxResponses {
@@ -772,14 +783,50 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 			}
 			continue
 		}
+		s.hasContentLength = hasContentLength
+		if hasContentLength {
+			s.declaredContentLength = uint64(contentLength)
+		} else {
+			s.declaredContentLength = 0
+		}
+		s.dataReceived = 0
 		return &http.Response{
-			StatusCode: status,
-			Header:     headers,
-			Proto:      "HTTP/3.0",
-			ProtoMajor: 3,
-			ProtoMinor: 0,
+			StatusCode:    status,
+			Header:        headers,
+			ContentLength: contentLength,
+			Proto:         "HTTP/3.0",
+			ProtoMajor:    3,
+			ProtoMinor:    0,
 		}, nil
 	}
+}
+
+func parseExtenderH3ContentLength(values []string) (int64, bool, error) {
+	if len(values) == 0 {
+		return -1, false, nil
+	}
+	var parsed int64
+	for i, raw := range values {
+		trimmed := strings.Trim(raw, " \t")
+		if trimmed == "" {
+			return 0, false, fmt.Errorf("http3: invalid Content-Length %q", raw)
+		}
+		for j := 0; j < len(trimmed); j++ {
+			if trimmed[j] < '0' || trimmed[j] > '9' {
+				return 0, false, fmt.Errorf("http3: invalid Content-Length %q", raw)
+			}
+		}
+		v, err := strconv.ParseInt(trimmed, 10, 64)
+		if err != nil || v < 0 {
+			return 0, false, fmt.Errorf("http3: invalid Content-Length %q", raw)
+		}
+		if i == 0 {
+			parsed = v
+		} else if v != parsed {
+			return 0, false, fmt.Errorf("http3: conflicting Content-Length values %d and %d", parsed, v)
+		}
+	}
+	return parsed, true, nil
 }
 
 func (s *extenderH3Stream) skipRemainingBytes() error {
@@ -890,12 +937,20 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 		}
 		frameType, frameLen, err := s.readFrameHeader()
 		if err != nil {
+			if errors.Is(err, io.EOF) && s.hasContentLength && s.dataReceived < s.declaredContentLength {
+				s.recvErr = io.ErrUnexpectedEOF
+				return 0, s.recvErr
+			}
 			return 0, err
 		}
 		switch frameType {
 		case extenderH3FrameTypeData:
 			if s.parsedTrailer {
 				s.recvErr = errors.New("http3: DATA frame received after trailers")
+				return 0, s.recvErr
+			}
+			if s.hasContentLength && frameLen > s.declaredContentLength-s.dataReceived {
+				s.recvErr = fmt.Errorf("http3: DATA frame exceeds declared Content-Length %d", s.declaredContentLength)
 				return 0, s.recvErr
 			}
 			if frameLen == 0 {
@@ -906,6 +961,10 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 		case extenderH3FrameTypeHeaders:
 			if s.parsedTrailer {
 				s.recvErr = errors.New("http3: additional HEADERS frame received after trailers")
+				return 0, s.recvErr
+			}
+			if s.hasContentLength && s.dataReceived < s.declaredContentLength {
+				s.recvErr = io.ErrUnexpectedEOF
 				return 0, s.recvErr
 			}
 			if s.maxResponseHeaderBytes > 0 && frameLen > uint64(s.maxResponseHeaderBytes) {
@@ -921,6 +980,7 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 	}
 	n, err := s.stream.Read(b)
 	s.dataRemaining -= uint64(n)
+	s.dataReceived += uint64(n)
 	if s.dataRemaining == 0 {
 		s.recvState = h3RecvFrameType
 	}

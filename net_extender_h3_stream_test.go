@@ -664,6 +664,109 @@ func TestExtenderH3ResponseParserStrictness(t *testing.T) {
 	}
 }
 
+func TestExtenderH3ResponseContentLengthValidationAndEnforcement(t *testing.T) {
+	t.Run("reject conflicting Content-Length headers", func(t *testing.T) {
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-length", Value: "4"},
+			qpack.HeaderField{Name: "content-length", Value: "5"},
+		))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err == nil {
+			t.Fatal("expected error for conflicting Content-Length headers")
+		}
+	})
+
+	t.Run("reject malformed Content-Length header", func(t *testing.T) {
+		for _, bad := range []string{"", "-1", "+4", "abc"} {
+			wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: ":status", Value: "200"},
+				qpack.HeaderField{Name: "content-length", Value: bad},
+			))
+			s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+			if _, err := s.ReadResponse(); err == nil {
+				t.Fatalf("expected error for malformed Content-Length %q", bad)
+			}
+		}
+	})
+
+	t.Run("normalize identical duplicate Content-Length headers", func(t *testing.T) {
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-length", Value: " 4 "},
+			qpack.HeaderField{Name: "content-length", Value: "4"},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("abcd"))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		resp, err := s.ReadResponse()
+		if err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if got := resp.Header.Values("Content-Length"); len(got) != 1 || got[0] != "4" {
+			t.Fatalf("got Content-Length values %v, want [4]", got)
+		}
+		if resp.ContentLength != 4 {
+			t.Fatalf("got resp.ContentLength=%d, want 4", resp.ContentLength)
+		}
+		got, err := io.ReadAll(s)
+		if err != nil || string(got) != "abcd" {
+			t.Fatalf("ReadAll: got %q err=%v", got, err)
+		}
+	})
+
+	t.Run("reject DATA beyond Content-Length 0 before exposing bytes", func(t *testing.T) {
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-length", Value: "0"},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte{0, 0, 0, 0})
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		buf := make([]byte, 8)
+		n, err := s.Read(buf)
+		if err == nil || n != 0 {
+			t.Fatalf("expected error with 0 bytes exposed, got n=%d err=%v", n, err)
+		}
+	})
+
+	t.Run("reject premature EOF before declared Content-Length", func(t *testing.T) {
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-length", Value: "10"},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("short"))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		if _, err := s.ReadResponse(); err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if _, err := io.ReadAll(s); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected io.ErrUnexpectedEOF for truncated body, got %v", err)
+		}
+	})
+
+	t.Run("omitted Content-Length streams unbounded DATA", func(t *testing.T) {
+		wire := appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+		))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("part1"))
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, []byte("part2"))
+		s := newExtenderH3Stream(&deadlineInjectStream{data: wire, timeoutAt: len(wire) + 1}, ExtenderMaxHeaderByteCount)
+		resp, err := s.ReadResponse()
+		if err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if resp.ContentLength != -1 {
+			t.Fatalf("got resp.ContentLength=%d, want -1", resp.ContentLength)
+		}
+		got, err := io.ReadAll(s)
+		if err != nil || string(got) != "part1part2" {
+			t.Fatalf("ReadAll: got %q err=%v", got, err)
+		}
+	})
+}
+
 type fragmentedFuzzStream struct {
 	data      []byte
 	pos       int
