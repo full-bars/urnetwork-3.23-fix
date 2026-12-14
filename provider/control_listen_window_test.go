@@ -20,6 +20,9 @@ func shortControlHome(t *testing.T) string {
 		base = ""
 	}
 	dir, err := os.MkdirTemp(base, "ctrlq")
+	if err != nil && base != "" {
+		dir, err = os.MkdirTemp("", "ctrlq")
+	}
 	if err != nil {
 		t.Fatalf("short temp dir: %v", err)
 	}

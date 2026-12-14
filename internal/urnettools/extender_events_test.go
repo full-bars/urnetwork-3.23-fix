@@ -122,7 +122,7 @@ func TestQueryExtenderEventsFromSocket(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket")
 	}
-	dir, err := os.MkdirTemp("/tmp", "ev")
+	dir, err := socketTempDir("/tmp", os.TempDir(), "ev")
 	if err != nil {
 		t.Fatal(err)
 	}
