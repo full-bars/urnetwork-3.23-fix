@@ -5016,3 +5016,13 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **How to Identify in New Upstream**: Search for `applyProviderAltUrl`, `HttpRateLimitSettings`, `DohTlsServerName` and `PathWeights`.
 
 **Status**: ✅ Shipped, pending next tagged release.
+
+## The Counter Store Keeps a Second Writer's Counts
+
+**Purpose**: Keep the traffic counted by both processes of a handoff.
+
+**Files changed**: `metrics_persist.go`, `provider/metrics_persist.go`, `proxy_health.go`. **Files added**: `metrics_store_lock_unix.go`, `metrics_store_lock_windows.go`, `metrics_store_lock_wasm.go`.
+
+**Behavior**: a flush adds the process's own increments above a recorded baseline to the latest stored totals, under a nonblocking sidecar lock, instead of taking max per series. Catch-up adds the part of the store this process has not folded in yet and marks the imported bytes inherited, so the provider's delta accounting does not report them as new traffic. The final save waits up to 250 ms for the other process to release the store. A slot that changes identity hands its counters to the old identity's base and starts the new identity's baseline at the slot's totals, so the old bytes are not counted again under the new key. An unreadable store is left in place; an unparsable one is rebuilt.
+
+**How to Identify in New Upstream**: search for `metricsProxyApplied`, `counterSeedValues`, `tryMetricsStoreLock` and `addProviderMetricCounters`.
