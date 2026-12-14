@@ -5026,3 +5026,15 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: a flush adds the process's own increments above a recorded baseline to the latest stored totals, under a nonblocking sidecar lock, instead of taking max per series. Catch-up adds the part of the store this process has not folded in yet and marks the imported bytes inherited, so the provider's delta accounting does not report them as new traffic. The final save waits up to 250 ms for the other process to release the store. A slot that changes identity hands its counters to the old identity's base and starts the new identity's baseline at the slot's totals, so the old bytes are not counted again under the new key. An unreadable store is left in place; an unparsable one is rebuilt.
 
 **How to Identify in New Upstream**: search for `metricsProxyApplied`, `counterSeedValues`, `tryMetricsStoreLock` and `addProviderMetricCounters`.
+
+---
+
+## The HTTP/3 Extender Dial Keeps v0.64.1 Framing
+
+**Purpose**: quic-go v0.65.0 and v0.66.0 send a Content-Length of 0 for a request with no body, which breaks extender servers on v0.64.1. The extender dial frames its own request on the QUIC stream, and it checks HTTP/3 replies against RFC 9114.
+
+**Files changed**: `net_extender_h3_stream.go` (new), `net_extender_dial.go`, `extender/extender_conn.go`, `extender/extender_handler.go`, `go.mod`, `go.sum`, and the new tests `net_extender_h3_stream_test.go`, `net_extender_h3_control_test.go`, `extender/extender_h3_compat_test.go`, `scripts/extender-interop.sh` and `testdata/interop/`.
+
+**Behavior**: the request header and DATA frames go out on the QUIC stream with the v0.64.1 bytes. A reply whose body breaks its declared Content-Length fails the read. A GOAWAY that excludes the request, or a closed server control stream, fails the dial. Malformed SETTINGS or GOAWAY frames close the connection.
+
+**How to Identify in New Upstream**: search for `newExtenderH3Stream`, `openExtenderH3ControlStream`, `errExtenderH3Retryable` and `quic-go v0.66.0`.

@@ -78,6 +78,8 @@
 - **The extender's QUIC Initial packets fit the smallest path MTU.** They are 1200 bytes, so a client on a path with the minimum IPv6 MTU can finish the handshake.
 - **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
 
+- **The HTTP/3 extender dial keeps the v0.64.1 request framing on quic-go v0.66.0.** quic-go v0.65.0 and v0.66.0 send a Content-Length of 0 for a request with no body, which breaks extender servers that run on v0.64.1. The provider now frames the request on its QUIC stream itself, so the bytes match what v0.64.1 sends. The same change checks each HTTP/3 reply against RFC 9114. A reply whose body stops short of its declared Content-Length, or runs past it, is an error. A GOAWAY that excludes the request, or a closed server control stream, ends the dial at once. A malformed SETTINGS or GOAWAY frame closes the connection. Operators on the QUIC extender carrier, including the QUIC dial of the DNS carrier, get the fix. So do networks where the extender server sends a declared Content-Length, sends GOAWAY, or closes its control stream during setup.
+
 ### Changed
 
 - **The `sn` module comes from a temporary pin.** The pin gives the runtime 500 to 502 support without the newer rule that refuses an unsigned operator list, so a fresh install still loads operators. The root package also moves to `pion/transport/v5`. A later release returns to the normal pin when a signed operator list is published (sn issue 17).
