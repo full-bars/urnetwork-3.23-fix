@@ -242,3 +242,67 @@ func TestMemShedModeParsing(t *testing.T) {
 		t.Fatalf("shadow mode returned a standing cap")
 	}
 }
+
+func resetMemShedGlobalsForTest(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	savedHeap := heapFracFn
+	memShedMu.Lock()
+	memShedLive = memShedState{}
+	memShedLoaded = false
+	memShedMu.Unlock()
+	t.Cleanup(func() {
+		heapFracFn = savedHeap
+		_ = globalControlState.clear("mem_shed")
+		memShedMu.Lock()
+		memShedLive = memShedState{}
+		memShedLoaded = false
+		memShedMu.Unlock()
+	})
+}
+
+// Switching from shadow to on must reset any virtual cap built in shadow mode
+// and persist that reset, while restarting in mode on must keep a real cap.
+func TestMemShedShadowResetOnEnableAndPreservesRealCap(t *testing.T) {
+	resetMemShedGlobalsForTest(t)
+	heapFracFn = func() float64 { return 1.3 }
+
+	// Build a virtual cap in shadow mode.
+	_ = globalControlState.set("mem_shed", "shadow")
+	memShedTick(shedT0, 1000, true)
+	memShedTick(shedT0.Add(11*time.Minute), 1000, true)
+
+	// Enable acting mode: the shadow virtual cap must not become active.
+	_ = globalControlState.set("mem_shed", "on")
+	if cap, ok := activeMemShedCap(shedT0.Add(12 * time.Minute)); ok {
+		t.Fatalf("shadow virtual cap became active on mode switch: cap=%d", cap)
+	}
+
+	// Simulate a restart in mode on: the reset must have been persisted.
+	memShedMu.Lock()
+	memShedLive = memShedState{}
+	memShedLoaded = false
+	memShedMu.Unlock()
+	if cap, ok := activeMemShedCap(shedT0.Add(13 * time.Minute)); ok {
+		t.Fatalf("shadow virtual cap returned after restart: cap=%d", cap)
+	}
+
+	// Build a real cap in mode on.
+	t1 := shedT0.Add(20 * time.Minute)
+	memShedTick(t1, 1000, true)
+	memShedTick(t1.Add(11*time.Minute), 1000, true)
+	cap1, ok := activeMemShedCap(t1.Add(12 * time.Minute))
+	if !ok || cap1 != 950 {
+		t.Fatalf("real cap before restart = %d (%v), want 950 (true)", cap1, ok)
+	}
+
+	// Simulate a restart in mode on: the real standing cap must survive.
+	memShedMu.Lock()
+	memShedLive = memShedState{}
+	memShedLoaded = false
+	memShedMu.Unlock()
+	cap2, ok := activeMemShedCap(t1.Add(13 * time.Minute))
+	if !ok || cap2 != 950 {
+		t.Fatalf("real cap after restart = %d (%v), want 950 (true)", cap2, ok)
+	}
+}

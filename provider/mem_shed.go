@@ -130,6 +130,7 @@ type memShedState struct {
 	LastStepCount   int     `json:"last_step_count"`
 	LastStepFrac    float64 `json:"last_step_frac"`
 	LastStepRunning int     `json:"last_step_running"`
+	Shadow          bool    `json:"shadow,omitempty"`
 }
 
 type memShedInput struct {
@@ -152,6 +153,9 @@ type memShedAction struct {
 // clock, no file and no global, so the rules can be tested with fixed inputs.
 func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 	now := in.Now
+	if in.Acting && st.Shadow {
+		*st = memShedState{}
+	}
 	if st.Cap > 0 && !st.ExpiresAt.IsZero() && !now.Before(st.ExpiresAt) {
 		*st = memShedState{}
 		return memShedAction{Kind: "expire", Reason: "the cap reached its 24 hour hold"}
@@ -228,6 +232,7 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 			return memShedAction{Kind: "budget", Cap: st.Cap, Reason: "a day of shedding reached 30 percent of the starting pool"}
 		}
 		st.Cap = level - step
+		st.Shadow = !in.Acting
 		st.ExpiresAt = now.Add(memShedHold)
 		st.LastStep = now
 		st.LastStepCount, st.LastStepFrac, st.LastStepRunning = step, in.LiveFrac, level
@@ -293,6 +298,11 @@ func activeMemShedCap(now time.Time) (int, bool) {
 	memShedMu.Lock()
 	defer memShedMu.Unlock()
 	memShedLoadLocked()
+	if memShedLive.Shadow {
+		memShedLive = memShedState{}
+		memShedSaveLocked()
+		return 0, false
+	}
 	if memShedLive.Cap <= 0 || (!memShedLive.ExpiresAt.IsZero() && !now.Before(memShedLive.ExpiresAt)) {
 		return 0, false
 	}
@@ -308,6 +318,10 @@ func memShedTick(now time.Time, running int, hostSignal bool) {
 	_, frozen := activeThrashCap(now)
 	memShedMu.Lock()
 	memShedLoadLocked()
+	if mode == memShedOn && memShedLive.Shadow {
+		memShedLive = memShedState{}
+		memShedSaveLocked()
+	}
 	prevLastStepCount := memShedLive.LastStepCount
 	act := memShedDecide(&memShedLive, memShedInput{
 		Now: now, LiveFrac: heapFracFn(), HostSignal: hostSignal, Running: running,
