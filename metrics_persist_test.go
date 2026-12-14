@@ -864,6 +864,54 @@ func TestMetricsCountersLateSourceWithoutCallbacksKeepsLocalCounts(t *testing.T)
 	}
 }
 
+func TestMetricsCountersLateSourceRegisteredDuringFlushKeepsLocalCounts(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	write := func(value uint64) {
+		t.Helper()
+		blob, err := json.Marshal(metricsCountersFile{Version: metricsCountersVersion, Extras: map[string]map[string]uint64{"source": {"x": value}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(4)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	write(9)
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	value := uint64(3)
+	registered := false
+	// The flush has already copied the applied baselines when it snapshots
+	// the sources, so registering here lands in the middle of the flush.
+	RegisterPersistentCounterSource(PersistentCounterSource{Name: "trigger", Snapshot: func() map[string]uint64 {
+		if !registered {
+			registered = true
+			RegisterPersistentCounterSource(PersistentCounterSource{Name: "source", Snapshot: func() map[string]uint64 { return map[string]uint64{"x": value} }})
+		}
+		return map[string]uint64{}
+	}})
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := file.Extras["source"]["x"]; got != 12 {
+		t.Fatalf("stored = %d, want 12", got)
+	}
+}
+
 func TestProcessStartTimeGaugeExported(t *testing.T) {
 	_, body := scrape(t, "")
 	want := globalProm.startTime.Unix()

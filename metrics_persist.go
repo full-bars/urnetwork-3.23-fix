@@ -183,6 +183,9 @@ var (
 	// for the process-global counters and for the registered sources.
 	metricsCountersApplied metricsCounterTotals
 	metricsExtrasApplied   = map[string]map[string]uint64{}
+	// metricsExtrasTouched names the sources whose applied baseline changed
+	// while a flush was in flight. It is nil between flushes.
+	metricsExtrasTouched map[string]struct{}
 	// metricsRestored makes Restore idempotent: the totals are added into the
 	// process atomics, so a second call would double them.
 	metricsRestored bool
@@ -465,10 +468,12 @@ func flushMetricsCounters() error {
 	}
 	metricsProxyInFlight = sample
 	metricsProxyGeneration = make(map[string]uint64)
+	metricsExtrasTouched = make(map[string]struct{})
 	defer func() {
 		metricsPersistMu.Lock()
 		metricsProxyInFlight = nil
 		metricsProxyGeneration = make(map[string]uint64)
+		metricsExtrasTouched = nil
 		metricsPersistMu.Unlock()
 	}()
 	generation := make(map[string]uint64, len(metricsProxyGeneration))
@@ -641,7 +646,19 @@ func flushMetricsCounters() error {
 	}
 	metricsProxyBase = proxies
 	metricsCountersApplied = maxCounterTotals(appliedCounters, totals)
-	metricsExtrasApplied = mergeExtraSources(appliedExtras, extras)
+	mergedExtras := mergeExtraSources(appliedExtras, extras)
+	// A source whose baseline changed during the flush keeps the live value.
+	// The copy taken at the start would bring back a baseline that a late
+	// registration just cleared.
+	for name := range metricsExtrasTouched {
+		live := mergeExtraCounters(metricsExtrasApplied[name], extras[name])
+		if len(live) == 0 {
+			delete(mergedExtras, name)
+		} else {
+			mergedExtras[name] = live
+		}
+	}
+	metricsExtrasApplied = mergedExtras
 	metricsPersistMu.Unlock()
 	return nil
 }
@@ -722,8 +739,10 @@ func RegisterPersistentCounterSource(src PersistentCounterSource) {
 		metricsPersistMu.Lock()
 		if src.Restore == nil {
 			delete(metricsExtrasApplied, src.Name)
+			noteExtrasTouched(src.Name)
 		} else if hasPendingAdd {
 			metricsExtrasApplied[src.Name] = subExtraCounters(metricsExtrasApplied[src.Name], pendingAdd)
+			noteExtrasTouched(src.Name)
 		}
 		metricsPersistMu.Unlock()
 	}
@@ -776,6 +795,7 @@ func restoreSourceTotals(extras map[string]map[string]uint64) {
 		if !ok || src.Restore != nil || src.Add != nil || src.Raise != nil {
 			metricsPersistMu.Lock()
 			metricsExtrasApplied[name] = mergeExtraCounters(metricsExtrasApplied[name], vals)
+			noteExtrasTouched(name)
 			metricsPersistMu.Unlock()
 		}
 		persistentSourcesMu.Unlock()
@@ -803,6 +823,7 @@ func applySourceDeltas(deltas map[string]map[string]uint64) {
 		if !ok || src.Add != nil || src.Raise != nil {
 			metricsPersistMu.Lock()
 			metricsExtrasApplied[name] = addExtraCounters(metricsExtrasApplied[name], vals)
+			noteExtrasTouched(name)
 			metricsPersistMu.Unlock()
 		}
 		persistentSourcesMu.Unlock()
@@ -1004,6 +1025,14 @@ func raiseI64(dst *atomic.Int64, want uint64) {
 // --- per-proxy seeding and folding ---
 
 // Caller holds metricsPersistMu. Only changes during a flush need tracking.
+// noteExtrasTouched records that a source's applied baseline changed. The
+// caller holds metricsPersistMu.
+func noteExtrasTouched(name string) {
+	if metricsExtrasTouched != nil {
+		metricsExtrasTouched[name] = struct{}{}
+	}
+}
+
 func noteProxyGeneration(key string) {
 	if metricsProxyInFlight != nil {
 		metricsProxyGeneration[key]++
