@@ -134,6 +134,9 @@ type Graph struct {
 	// the middle row. It needs the braille style and at least three rows,
 	// otherwise the graph is drawn the usual way.
 	Mirror bool
+	// MirroredTrace draws the two edges of the series on a cube-root axis,
+	// with a marker at the highest plotted sample. It supports all symbol sets.
+	MirroredTrace bool
 }
 
 // DrawGraph draws g into b and returns the value at the top of the axis (zero
@@ -179,6 +182,10 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 	if flat {
 		shown = 0
 	}
+	if g.MirroredTrace {
+		drawGraphTrace(b, g, samples, top, flat, format, ascii)
+		return shown
+	}
 
 	mirror := g.Mirror && !ascii && g.Symbols == GraphBraille && h >= 3
 
@@ -206,22 +213,8 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 		// No room for a plot beside the axis: drop the axis.
 		axis, x0, labels = 0, 0, nil
 	}
-	for y := 0; y < h; y++ {
-		if x0 == 0 {
-			break
-		}
-		tick := '│'
-		if ascii {
-			tick = '|'
-		}
-		if l, ok := labels[y]; ok {
-			tick = '┤'
-			if ascii {
-				tick = '+'
-			}
-			b.Put(l, axis-StringWidth(l), y, g.AxisStyle)
-		}
-		b.Set(axis, y, Cell{Rune: tick, Style: g.AxisStyle})
+	if x0 != 0 {
+		drawGraphAxis(b, axis, labels, g.AxisStyle, ascii)
 	}
 
 	plotW := w - x0
@@ -230,31 +223,12 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 	if g.Symbols == GraphBlock && !ascii {
 		perCell = 1
 	}
-	var cols []float64
-	if g.HasTail && plotW >= 1 {
-		// History fills every column but the newest; the tail takes that one. The
-		// TTY style (and any ASCII terminal) draws a cell as the average of a pair
-		// of columns, so there the tail must own the whole rightmost cell, both
-		// halves: sharing one with the newest history sample would show a live
-		// spike blended down. Braille halves are independent and block is one
-		// column per cell, so neither has that problem.
-		histCols, tailCols := perCell*plotW-1, 1
-		if ascii || g.Symbols == GraphTTY {
-			histCols, tailCols = 2*plotW-2, 2
-		}
-		if histCols > 0 {
-			cols = plotColumnsAnchored(samples, histCols, g.Anchor, g.Capacity)
-		}
-		tail := g.Tail
-		if math.IsNaN(tail) || math.IsInf(tail, 0) || tail < 0 {
-			tail = 0
-		}
-		for i := 0; i < tailCols; i++ {
-			cols = append(cols, math.Min(tail, top))
-		}
-	} else {
-		cols = plotColumnsAnchored(samples, perCell*plotW, g.Anchor, g.Capacity)
+	tailCols := 1
+	if ascii || g.Symbols == GraphTTY {
+		// TTY averages the two halves of a cell, so both belong to the tail.
+		tailCols = 2
 	}
+	cols := graphColumnsWithTail(g, samples, perCell*plotW, tailCols, top)
 	if ascii || g.Symbols == GraphTTY {
 		drawGraphCells(b.Sub(Rect{X: x0, Y: 0, W: plotW, H: h}), cols, 2, top, g.Style, sparkASCII)
 		return shown
@@ -293,6 +267,41 @@ func DrawGraph(b *Buffer, g Graph, ascii bool) float64 {
 		}
 	}
 	return shown
+}
+
+func drawGraphAxis(b *Buffer, x int, labels map[int]string, style Style, ascii bool) {
+	for y := 0; y < b.Height(); y++ {
+		tick := '│'
+		if ascii {
+			tick = '|'
+		}
+		if label, ok := labels[y]; ok {
+			tick = '┤'
+			if ascii {
+				tick = '+'
+			}
+			b.Put(label, x-StringWidth(label), y, style)
+		}
+		b.Set(x, y, Cell{Rune: tick, Style: style})
+	}
+}
+
+func graphColumnsWithTail(g Graph, samples []float64, n, tailCols int, top float64) []float64 {
+	if !g.HasTail {
+		return plotColumnsAnchored(samples, n, g.Anchor, g.Capacity)
+	}
+	var cols []float64
+	if n > tailCols {
+		cols = plotColumnsAnchored(samples, n-tailCols, g.Anchor, g.Capacity)
+	}
+	tail := g.Tail
+	if math.IsNaN(tail) || math.IsInf(tail, 0) || tail < 0 {
+		tail = 0
+	}
+	for i := 0; i < tailCols; i++ {
+		cols = append(cols, math.Min(tail, top))
+	}
+	return cols
 }
 
 // drawGraphMirrored draws braille columns that grow from the middle of the plot

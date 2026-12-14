@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -34,8 +35,8 @@ func mixedWindow() (prev, cur *LiveTransports) {
 	const mb = 1 << 20
 	prev = transportBlock(0, 0, 0, 0, 0)
 	cur = transportBlock(60*mb, 30*mb, 9*mb, mb, 0)
-	cur.H1WebSocket.Up = 20
-	cur.H1Plus.Up = 5
+	cur.H1WebSocket.Up = new(int64(20))
+	cur.H1Plus.Up = new(int64(5))
 	return prev, cur
 }
 
@@ -151,6 +152,80 @@ func TestTopTransportsPageBarTilesTheWidthExactly(t *testing.T) {
 	}
 }
 
+func TestTopTransportsPageShowsTinyH3Share(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		bytes   uint64
+		percent int
+	}{
+		{"rounds to zero", 1, 0},
+		{"rounds to one", 6, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prev := transportBlock(0, 0, 0, 0, 0)
+			cur := transportBlock(tc.bytes, 0, 1000-tc.bytes, 0, 0)
+			m, frame := transportsModel(t, tui.DefaultTheme(), 80, 24, time.Minute, prev, cur)
+			shares, _, _, _, _ := m.transportsData()
+			if shares[0].Kind != "h3" || shares[0].Percent != tc.percent {
+				t.Fatalf("fixture H3 share = %+v, want apportioned %d%%", shares[0], tc.percent)
+			}
+			cells := transportBarCells(shares, 78)
+			if cells[0] < 1 {
+				t.Fatalf("H3 disappeared from the bar: %v", cells)
+			}
+			if !strings.Contains(frame, "● H3 <1%") {
+				t.Fatalf("legend lacks the tiny H3 share:\n%s", frame)
+			}
+			if fields := transportRowFields(t, frame, "H3"); len(fields) < 2 || fields[1] != "<1%" {
+				t.Fatalf("table lacks the tiny H3 share: %q", fields)
+			}
+		})
+	}
+}
+
+func TestTopTransportsPageReportsOptionalConnectionGauges(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, wantH3 string
+	}{
+		{"up", `{"bytes_tx":60,"up":2}`, "2"},
+		{"known zero", `{"bytes_tx":60,"up":0}`, "0"},
+		{"old provider", `{"bytes_tx":60}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reading LiveTraffic
+			body := `{"transports":{"h3":` + tc.reply + `,"dns":{"up":3},"dns_pump":{"up":0}}}`
+			if err := json.Unmarshal([]byte(body), &reading); err != nil {
+				t.Fatal(err)
+			}
+			for kind, want := range map[string]string{"h3": tc.wantH3, "dns": "3", "dns_pump": "0", "h1_plus": ""} {
+				if got := transportConns(kind, reading.Transports); got != want {
+					t.Errorf("%s conns = %q, want %q", kind, got, want)
+				}
+			}
+			_, frame := transportsModel(t, tui.DefaultTheme(), 120, 40, time.Minute, &LiveTransports{}, reading.Transports)
+			want := []string{"H3", "100%", "1", "B/s"}
+			if tc.wantH3 != "" {
+				want = append(want, tc.wantH3)
+			}
+			if got := transportRowFields(t, frame, "H3"); strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Fatalf("H3 row = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func transportRowFields(t *testing.T, frame, label string) []string {
+	t.Helper()
+	for _, row := range strings.Split(frame, "\n") {
+		fields := strings.Fields(strings.Trim(row, "│ "))
+		if len(fields) > 0 && fields[0] == label {
+			return fields
+		}
+	}
+	t.Fatalf("missing %s transport row:\n%s", label, frame)
+	return nil
+}
+
 // An idle window says so and lists every enabled kind as unused, because none
 // of them carried anything.
 func TestTopTransportsPageIdleWindow(t *testing.T) {
@@ -222,8 +297,8 @@ func TestTopTransportsPageSplitsH1FromH1Plus(t *testing.T) {
 	const mb = 1 << 20
 	prev := transportBlock(0, 0, 0, 0, 0)
 	cur := transportBlock(0, 50*mb, 50*mb, 0, 0)
-	cur.H1WebSocket.Up = 15
-	cur.H1Plus.Up = 5
+	cur.H1WebSocket.Up = new(int64(15))
+	cur.H1Plus.Up = new(int64(5))
 	_, text := transportsModel(t, tui.DefaultTheme(), 120, 40, time.Minute, prev, cur)
 	for _, want := range []string{"● H1 50%", "● H1+ 50%", "H1 connections: 20, of them 5 on the H1+ carrier (25%)"} {
 		if !strings.Contains(text, want) {

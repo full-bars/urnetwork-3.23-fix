@@ -3,15 +3,15 @@ package urnettools
 import (
 	"fmt"
 	"math/bits"
+	"strconv"
 	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
 
 // Page for `urnet-tools top`: the share of the window's traffic each transport
-// carried, as one segmented bar, a legend with whole percents, a footer of the
-// enabled transports that carried nothing, and the live connection counts of
-// the H1 carriers.
+// carried, as one segmented bar, a share legend, a footer of the enabled
+// transports that carried nothing, and the reported live connection counts.
 //
 // The shares come from two cumulative readings of the provider's transport
 // block: the newest one and the one a window earlier. H1 and H1+ are separate
@@ -81,26 +81,17 @@ func transportLabel(kind string) string {
 	return kind
 }
 
-// transportKindEnabled reports whether the provider runs the kind at all. A
-// kind it does not run is left out of the legend and the table; a kind it runs
-// but that carried nothing in the window is listed as unused.
-func transportKindEnabled(kind string, live *LiveTransports) bool {
+// liveTransport returns the reported counters for a kind.
+func liveTransport(kind string, live *LiveTransports) *LiveTransport {
 	if live == nil {
-		return false
+		return nil
 	}
-	switch kind {
-	case "h3":
-		return live.H3 != nil
-	case "h1_websocket":
-		return live.H1WebSocket != nil
-	case "h1_plus":
-		return live.H1Plus != nil
-	case "dns":
-		return live.DNS != nil
-	case "dns_pump":
-		return live.DNSPump != nil
+	for _, entry := range transportKindOrder {
+		if entry.kind == kind {
+			return entry.pick(live)
+		}
 	}
-	return false
+	return nil
 }
 
 // transportsData is what the page draws: the window shares, the live block for
@@ -136,35 +127,50 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 	m.record("box:transports", content)
 
 	shares, live, span, ready, ok := m.transportsData()
-	if !ok {
-		msg := "waiting for the provider"
+	caption := "last " + shortSpan(span)
+	switch {
+	case !ok:
+		caption = "waiting for the provider"
 		if m.conn == topDisconnected {
-			msg = "no data: " + m.lastErr
+			caption = "no data: " + m.lastErr
 		}
-		m.drawWatermark(box, 1)
-		box.Put(tui.Truncate(msg, box.Width(), th.ASCII), 0, 0, th.Dim)
-		return
+	case !ready:
+		caption = "collecting the first window"
 	}
+	if m.snap != nil {
+		if mode := h3ModeDescription(m.snap.H3Mode); mode != "" {
+			caption += "   H3 mode: " + mode
+		}
+	}
+	box.Put(tui.Truncate(caption, box.Width(), th.ASCII), 0, 0, th.Dim)
+	var handshake *SnapshotHandshake
+	if m.snap != nil {
+		handshake = m.snap.Sessions.Handshake
+	}
+	prev, _, _ := m.transportsHistory.window()
 	if !ready {
-		m.drawWatermark(box, 1)
-		box.Put(tui.Truncate("collecting the first window", box.Width(), th.ASCII), 0, 0, th.Dim)
+		if box.Width() > 78 && live != nil && hasTransportDetails(live) {
+			rows := transportWindowShares(live, live)
+			y := drawTransportTable(box, 2, rows, live, nil, 0, th)
+			drawTransportHandshake(box, y+1, handshake, th)
+		} else if handshake != nil {
+			drawTransportHandshake(box, 2, handshake, th)
+		} else {
+			m.drawWatermark(box, 1)
+		}
 		return
 	}
 
 	pal := transportsPalette(th)
-	width := box.Width()
 
-	// The window caption, then the bar on a row of its own: the bar takes the
-	// full content width, so its parts are the shares in cells and nothing
-	// else competes for the row.
-	box.Put(tui.Truncate("last "+shortSpan(span), width, th.ASCII), 0, 0, th.Dim)
+	// The bar takes a full row so its parts are the shares in cells.
 	if box.Height() > 1 {
 		drawTransportBar(box, 1, shares, pal, th.ASCII)
 	}
 	y := 3
 
 	// Legend of the kinds that carried traffic, then the unused footer.
-	y = drawTransportLegend(box, y, shares, live, pal, th)
+	y = drawTransportLegend(box, y, shares, pal, th)
 	if y < box.Height() {
 		y++
 	}
@@ -174,7 +180,32 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 	if y < box.Height() {
 		y++
 	}
-	drawTransportTable(box, y, shares, live, span, th)
+	y = drawTransportTable(box, y, shares, live, prev.transports, span, th)
+	if box.Height()-y > 5 {
+		y++
+	}
+	drawTransportHandshake(box, y, handshake, th)
+}
+
+func h3ModeDescription(mode string) string {
+	switch mode {
+	case "":
+		return ""
+	case "off":
+		return "off (H1 only)"
+	case "direct":
+		return "direct (fallbacks on the direct slot only)"
+	case "on":
+		return "on (beside H1 on the direct slot)"
+	case "auto":
+		return "auto (proxy fallbacks scale with memory pressure)"
+	case "all":
+		return "all (fallbacks on every eligible proxy and the direct slot)"
+	}
+	if n, err := strconv.Atoi(mode); err == nil && n > 0 {
+		return "top " + mode + " (fallbacks on the direct slot and highest-ranked proxies)"
+	}
+	return mode
 }
 
 // shortSpan is a span in the compact form the caption uses: seconds up to two
@@ -305,10 +336,10 @@ func transportBarCells(shares []TransportWindowShare, width int) []int {
 }
 
 // drawTransportLegend paints the legend and returns the row below it. Each
-// entry is a filled marker in the kind's color, its name and its whole
+// entry is a filled marker in the kind's color, its name and its
 // percent, packed across the width and wrapped onto further rows while the box
 // has height for them. An idle window says so in place of the entries.
-func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, live *LiveTransports, pal transportPalette, th tui.Theme) int {
+func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, pal transportPalette, th tui.Theme) int {
 	width := b.Width()
 	if y >= b.Height() {
 		return y
@@ -327,7 +358,7 @@ func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, li
 		if !s.Used || s.Bytes == 0 {
 			continue
 		}
-		items = append(items, item{kind: s.Kind, text: fmt.Sprintf("%s %d%%", transportLabel(s.Kind), s.Percent), marker: marker})
+		items = append(items, item{kind: s.Kind, text: transportLabel(s.Kind) + " " + transportShareLabel(s), marker: marker})
 	}
 	if len(items) == 0 {
 		b.Put(tui.Truncate("idle: no traffic in the window", width, th.ASCII), 0, y, th.Dim)
@@ -370,7 +401,7 @@ func drawTransportUnused(b *tui.Buffer, y int, shares []TransportWindowShare, li
 		if s.Used && s.Bytes > 0 {
 			continue
 		}
-		if !transportKindEnabled(s.Kind, live) {
+		if liveTransport(s.Kind, live) == nil {
 			continue
 		}
 		unused = append(unused, hollow+" "+transportLabel(s.Kind))
@@ -406,25 +437,27 @@ func drawTransportUnused(b *tui.Buffer, y int, shares []TransportWindowShare, li
 // drawTransportTable paints the per-kind table: kind, window share, window rate
 // and the live connection gauge. Below it is the H1 line, which says how many
 // of the live H1 connections run on the H1+ carrier.
-func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, live *LiveTransports, span time.Duration, th tui.Theme) {
+func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, live, prev *LiveTransports, span time.Duration, th tui.Theme) int {
 	if y >= b.Height() {
-		return
+		return y
 	}
 	rows := make([]tui.Row, 0, len(shares))
+	rowShares := make([]TransportWindowShare, 0, len(shares))
 	for _, s := range shares {
-		if !transportKindEnabled(s.Kind, live) {
+		if liveTransport(s.Kind, live) == nil {
 			continue
 		}
-		share := "unused"
-		if s.Used && s.Bytes > 0 {
-			share = fmt.Sprintf("%d%%", s.Percent)
+		var share, rate string
+		if span > 0 {
+			share, rate = transportShareLabel(s), transportWindowRate(s, span)
 		}
 		rows = append(rows, tui.Row{Cells: []string{
 			transportLabel(s.Kind),
 			share,
-			transportWindowRate(s, span),
+			rate,
 			transportConns(s.Kind, live),
 		}, Style: th.Dim})
+		rowShares = append(rowShares, s)
 	}
 	table := tui.Table{
 		Columns: []tui.Column{
@@ -437,10 +470,29 @@ func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, liv
 		Header:      true,
 		HeaderStyle: th.Accent,
 	}
-	drawn := tui.DrawTable(b.Sub(tui.Rect{Y: y, W: b.Width(), H: b.Height() - y}), table, th.ASCII)
-	if line := transportH1Line(live); line != "" && y+1+drawn < b.Height() {
-		b.Put(tui.Truncate(line, b.Width(), th.ASCII), 0, y+1+drawn, th.Dim)
+	if b.Width() > 78 {
+		addTransportColumns(&table, rowShares, live, prev, span, b.Width())
+		if len(table.Columns) > 4 {
+			table.Columns[2].Width = transportRateWidth
+		}
 	}
+	drawn := tui.DrawTable(b.Sub(tui.Rect{Y: y, W: b.Width(), H: b.Height() - y}), table, th.ASCII)
+	next := y + 1 + drawn
+	if line := transportH1Line(live); line != "" && next < b.Height() {
+		b.Put(tui.Truncate(line, b.Width(), th.ASCII), 0, next, th.Dim)
+		next++
+	}
+	return next
+}
+
+func transportShareLabel(share TransportWindowShare) string {
+	if !share.Used || share.Bytes == 0 {
+		return "unused"
+	}
+	if share.Share < 0.01 {
+		return "<1%"
+	}
+	return fmt.Sprintf("%d%%", share.Percent)
 }
 
 // transportWindowRate is the kind's payload over the window as a rate, both
@@ -453,36 +505,29 @@ func transportWindowRate(share TransportWindowShare, span time.Duration) string 
 	return tui.Rate(float64(share.Bytes) / span.Seconds())
 }
 
-// transportConns is the kind's live connection gauge. The provider reports a
-// gauge only for the H1 carriers; the others carry no connection count.
+// transportConns is the kind's live connection gauge, blank when omitted.
 func transportConns(kind string, live *LiveTransports) string {
-	if live == nil {
+	carrier := liveTransport(kind, live)
+	if carrier == nil || carrier.Up == nil {
 		return ""
 	}
-	var gauge *LiveTransport
-	switch kind {
-	case "h1_websocket":
-		gauge = live.H1WebSocket
-	case "h1_plus":
-		gauge = live.H1Plus
-	}
-	if gauge == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d", gauge.Up)
+	return fmt.Sprintf("%d", *carrier.Up)
 }
 
 // transportH1Line says how the live H1 connections split over the two carriers,
 // because a total that mixes them hides which carrier is actually carrying
-// traffic. It is empty when the provider reports neither gauge.
+// traffic. It is empty when an H1 carrier omits its gauge.
 func transportH1Line(live *LiveTransports) string {
-	if live == nil || live.H1WebSocket == nil {
+	if live == nil || live.H1WebSocket == nil || live.H1WebSocket.Up == nil {
 		return ""
 	}
-	h1 := live.H1WebSocket.Up
+	h1 := *live.H1WebSocket.Up
 	var plus int64
 	if live.H1Plus != nil {
-		plus = live.H1Plus.Up
+		if live.H1Plus.Up == nil {
+			return ""
+		}
+		plus = *live.H1Plus.Up
 	}
 	total := h1 + plus
 	if total <= 0 {

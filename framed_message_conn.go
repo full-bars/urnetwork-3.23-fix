@@ -263,6 +263,8 @@ type H1PlusStats struct {
 	handshakeFailuresProxyConnect, handshakeFailuresAuth         atomic.Uint64
 	handshakeFailuresUpgradeRejected, handshakeFailuresIO        atomic.Uint64
 	handshakeFailuresOther, handshakeFailureNanos                atomic.Uint64
+	webSocketAttempts, webSocketFailures                         atomic.Uint64
+	webSocketLastFailure, lastFailure                            atomic.Uint32
 }
 type H1PlusStatsSnapshot struct {
 	Attempts, Accepted, Fallbacks, AuthFailures, HandshakeNanos  uint64
@@ -376,7 +378,9 @@ func RecordH1PlusSelection(stats *H1PlusStats, elapsed time.Duration, err error)
 		if errors.As(err, &upgradeErr) && (upgradeErr.StatusCode == 401 || upgradeErr.StatusCode == 403) {
 			stats.authFailures.Add(1)
 		}
-		switch classifyH1PlusFailure(err) {
+		class := classifyH1PlusFailure(err)
+		stats.lastFailure.Store(upgradeErrorCode(class, err))
+		switch class {
 		case h1PlusFailureTimeout:
 			stats.handshakeFailuresTimeout.Add(1)
 		case h1PlusFailureTls:
@@ -393,6 +397,37 @@ func RecordH1PlusSelection(stats *H1PlusStats, elapsed time.Duration, err error)
 			stats.handshakeFailuresOther.Add(1)
 		}
 	}
+}
+
+// H1UpgradeObservation reports attempts and failures for one carrier's HTTP
+// upgrade. H1+ failures are terminal upgrades, excluding capability fallbacks.
+type H1UpgradeObservation struct {
+	Attempts, Failures uint64
+	LastErrorClass     string
+}
+
+// UpgradeObservations reads just the counters needed in the live traffic reply.
+func (s *H1PlusStats) UpgradeObservations() (webSocket, h1Plus H1UpgradeObservation) {
+	return H1UpgradeObservation{
+		Attempts:       s.webSocketAttempts.Load(),
+		Failures:       s.webSocketFailures.Load(),
+		LastErrorClass: upgradeErrorName(s.webSocketLastFailure.Load()),
+	}, H1UpgradeObservation{
+		Attempts:       s.attempts.Load(),
+		Failures:       s.handshakeFailures.Load(),
+		LastErrorClass: upgradeErrorName(s.lastFailure.Load()),
+	}
+}
+
+func upgradeErrorCode(class h1PlusFailureClass, err error) uint32 {
+	if class == h1PlusFailureOther && errors.Is(err, context.Canceled) {
+		return uint32(h1PlusFailureOther) + 2
+	}
+	return uint32(class) + 1
+}
+
+func upgradeErrorName(code uint32) string {
+	return [...]string{"", "timeout", "tls", "proxy_connect", "auth", "upgrade_rejected", "io", "other", "canceled"}[code]
 }
 
 type h1PlusFailureClass uint8

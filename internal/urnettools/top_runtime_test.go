@@ -22,17 +22,17 @@ func TestTopScaleRisesAtOnceWithHeadroom(t *testing.T) {
 	var s topScale
 	now := topBase
 	const mib = 1 << 20
-	got := s.update(40*mib, now, true)
+	got := s.update(40*mib, now, true, topScaleHold)
 	if want := tui.NiceCeil(40*mib*topScaleHeadroom, true); got != want || got <= 40*mib {
 		t.Fatalf("axis = %v, want %v (above the peak)", got, want)
 	}
 	// A burst a little above the last one fits under the headroom: the axis, and
 	// so every column drawn against it, does not move.
-	if again := s.update(45*mib, now.Add(time.Second), true); again != got {
+	if again := s.update(45*mib, now.Add(time.Second), true, topScaleHold); again != got {
 		t.Fatalf("axis moved %v -> %v for a small burst", got, again)
 	}
 	// A real jump raises it immediately.
-	if up := s.update(200*mib, now.Add(2*time.Second), true); up <= got {
+	if up := s.update(200*mib, now.Add(2*time.Second), true, topScaleHold); up <= got {
 		t.Fatalf("axis did not rise for a big burst: %v", up)
 	}
 }
@@ -41,16 +41,16 @@ func TestTopScaleFallsOnlyAfterTheHold(t *testing.T) {
 	var s topScale
 	now := topBase
 	const mib = 1 << 20
-	high := s.update(100*mib, now, true)
+	high := s.update(100*mib, now, true, topScaleHold)
 
 	// The burst scrolls off and the peak drops to a tenth. The axis holds.
 	for d := time.Second; d < topScaleHold; d += time.Second {
-		if got := s.update(10*mib, now.Add(d), true); got != high {
+		if got := s.update(10*mib, now.Add(d), true, topScaleHold); got != high {
 			t.Fatalf("axis fell to %v after %v; it must hold %v for %v", got, d, high, topScaleHold)
 		}
 	}
 	// The hold is timed from the first low reading (at +1s).
-	got := s.update(10*mib, now.Add(time.Second+topScaleHold), true)
+	got := s.update(10*mib, now.Add(time.Second+topScaleHold), true, topScaleHold)
 	if got >= high {
 		t.Fatalf("axis still %v after the hold", got)
 	}
@@ -63,14 +63,14 @@ func TestTopScaleHoldRestartsWhenThePeakComesBack(t *testing.T) {
 	var s topScale
 	now := topBase
 	const mib = 1 << 20
-	high := s.update(100*mib, now, true)
-	s.update(10*mib, now.Add(time.Second), true)    // low spell begins
-	s.update(90*mib, now.Add(20*time.Second), true) // peak returns: spell over
+	high := s.update(100*mib, now, true, topScaleHold)
+	s.update(10*mib, now.Add(time.Second), true, topScaleHold)    // low spell begins
+	s.update(90*mib, now.Add(20*time.Second), true, topScaleHold) // peak returns: spell over
 	// 25s of low after that is not yet a hold of 30s from the return.
-	if got := s.update(10*mib, now.Add(21*time.Second), true); got != high {
+	if got := s.update(10*mib, now.Add(21*time.Second), true, topScaleHold); got != high {
 		t.Fatalf("axis = %v", got)
 	}
-	if got := s.update(10*mib, now.Add(45*time.Second), true); got != high {
+	if got := s.update(10*mib, now.Add(45*time.Second), true, topScaleHold); got != high {
 		t.Fatalf("axis fell at %v, only 24s into the new low spell", got)
 	}
 }
@@ -79,10 +79,10 @@ func TestTopScaleIgnoresModestDips(t *testing.T) {
 	var s topScale
 	now := topBase
 	const mib = 1 << 20
-	high := s.update(100*mib, now, true)
+	high := s.update(100*mib, now, true, topScaleHold)
 	// 80% of the peak is not "well under": never lowered, however long.
 	for d := time.Duration(0); d < 5*time.Minute; d += 10 * time.Second {
-		if got := s.update(80*mib, now.Add(d), true); got != high {
+		if got := s.update(80*mib, now.Add(d), true, topScaleHold); got != high {
 			t.Fatalf("axis moved to %v on a modest dip", got)
 		}
 	}
@@ -90,8 +90,31 @@ func TestTopScaleIgnoresModestDips(t *testing.T) {
 
 func TestTopScaleZeroPeak(t *testing.T) {
 	var s topScale
-	if got := s.update(0, topBase, true); got != 0 {
+	if got := s.update(0, topBase, true, topScaleHold); got != 0 {
 		t.Fatalf("no traffic must give no axis, got %v", got)
+	}
+}
+
+func TestTopScaleShortHoldAndRecovery(t *testing.T) {
+	var s topScale
+	now := topBase
+	hold := topGraphWindows[0]
+	high := s.update(200, now, false, hold)
+	lowAt := now.Add(time.Second)
+	for _, at := range []time.Time{lowAt, lowAt.Add(hold - time.Nanosecond)} {
+		if got := s.update(2, at, false, hold); got != high {
+			t.Fatalf("axis changed during the hold: got %v, want %v", got, high)
+		}
+	}
+	at := lowAt.Add(hold)
+	want := tui.NiceCeil(2*topScaleHeadroom, false)
+	if got := s.update(2, at, false, hold); got != want {
+		t.Fatalf("axis after the hold: got %v, want %v", got, want)
+	}
+	at = at.Add(time.Second)
+	s.update(0, at, false, hold)
+	if got := s.update(0, at.Add(hold), false, hold); got != 0 {
+		t.Fatalf("idle axis after the hold: got %v, want zero", got)
 	}
 }
 

@@ -1,0 +1,28 @@
+ urnet-tools top   demo   v3.23.0-fix.32.1   up 3d 4h                                                                                                                               FLOWING    16:04:31
+ [1 Overview] [2 Remote] [5 Transports] [7 Bytes]
+╭ Transports ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│collecting the first window   H3 mode: on (beside H1 on the direct slot)                                                                                                                              │
+│                                                                                                                                                                                                      │
+│transport      share         rate  conns         attempts        failures last error next retry oldest session datagram RX drops                                                                      │
+│H3                                     2  140 since start  13 since start timeout                      24m 20s     2 since start                                                                      │
+│H1                                     1   60 since start  10 since start                              13m 42s                                                                                        │
+│H1+                                  769 1120 since start 118 since start io                             2h 3m                                                                                        │
+│whodis                                 0  110 since start  17 since start canceled          12s                                                                                                       │
+│whodis pump                            0    3 since start   2 since start                   <1s                                                                                                       │
+│H1 connections: 770, of them 769 on the H1+ carrier (100%)                                                                                                                                            │
+│                                                                                                                                                                                                      │
+│E2E handshake since start                                                                                                                                                                             │
+│attempts 2743   TLS ok 2607   TLS failed 128                                                                                                                                                          │
+│identity verified 2351   identity failed 12                                                                                                                                                           │
+│PQE sessions 2081   no-PQE sessions 270                                                                                                                                                               │
+│TLS curves: X25519MLKEM768 2292   X25519 315                                                                                                                                                          │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ q quit   [/] page   p tabs   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +                                                                                                              mouse

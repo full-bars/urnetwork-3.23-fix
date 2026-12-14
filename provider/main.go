@@ -1440,6 +1440,7 @@ func retirePQE(c connect.PQECounts) {
 	pqeRetired.counts.ClasLifetime += c.ClasLifetime
 	pqeRetired.counts.Attempts += c.Attempts
 	pqeRetired.counts.Established += c.Established
+	pqeRetired.counts.TLSFailed += c.TLSFailed
 	pqeRetired.counts.Verified += c.Verified
 	pqeRetired.counts.IdentityFailed += c.IdentityFailed
 	for _, cc := range c.Curves {
@@ -1459,6 +1460,7 @@ func pqeTotalCounts() connect.PQECounts {
 	total.ClasLifetime = pqeRetired.counts.ClasLifetime
 	total.Attempts = pqeRetired.counts.Attempts
 	total.Established = pqeRetired.counts.Established
+	total.TLSFailed = pqeRetired.counts.TLSFailed
 	total.Verified = pqeRetired.counts.Verified
 	total.IdentityFailed = pqeRetired.counts.IdentityFailed
 	for name, count := range pqeRetired.curves {
@@ -1482,6 +1484,7 @@ func pqeTotalCounts() connect.PQECounts {
 		total.ClasLifetime += c.ClasLifetime
 		total.Attempts += c.Attempts
 		total.Established += c.Established
+		total.TLSFailed += c.TLSFailed
 		total.Verified += c.Verified
 		total.IdentityFailed += c.IdentityFailed
 		for _, cc := range c.Curves {

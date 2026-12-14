@@ -370,7 +370,7 @@ func (f *fakeSnapshotEnv) sources() snapshotSources {
 			return f.proxies, f.clients
 		},
 		cumulative:       func() (int64, int64) { return f.auth, f.contracts },
-		sessions:         func() (int64, int64) { return 7, 3 },
+		sessions:         func() SnapshotSessions { return SnapshotSessions{PQE: 7, Classical: 3} },
 		pressure:         func() float64 { return f.pressure },
 		version:          func() string { return "v9" },
 		prevVer:          func() string { return "v8" },

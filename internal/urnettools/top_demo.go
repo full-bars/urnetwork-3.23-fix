@@ -113,6 +113,9 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 	billableTx := billable - billableRx
 	totalRx := total * 7 / 10
 	totalTx := total - totalRx
+	// Give the direct H3 connection a small share of the demo traffic.
+	h3Rx, h3Tx := totalRx/200, totalTx/200
+	minutes := uint64(max(now.Sub(demoAnchor)/time.Minute, 0))
 	return &LiveTraffic{
 		AtUnixNano:      now.UnixNano(),
 		BillableBytes:   billable,
@@ -121,6 +124,27 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 		BillableTxBytes: &billableTx,
 		TotalRxBytes:    &totalRx,
 		TotalTxBytes:    &totalTx,
+		Transports: &LiveTransports{
+			H3: &LiveTransport{
+				BytesRx: h3Rx, BytesTx: h3Tx, Up: new(int64(1)),
+				Attempts: new(31 + minutes/6), Failures: new(7 + minutes/30),
+				OldestSessionMS: new(int64(1_460_000)), LastErrorClass: "timeout",
+				DatagramDrops: new(2 + minutes/10),
+			},
+			H1WebSocket: &LiveTransport{
+				Up: new(int64(1)), Attempts: new(45 + minutes/5), Failures: new(3 + minutes/20),
+				OldestSessionMS: new(int64(822_000)),
+			},
+			H1Plus: &LiveTransport{
+				BytesRx: totalRx - h3Rx, BytesTx: totalTx - h3Tx, Up: new(int64(60)),
+				Attempts: new(102 + minutes), Failures: new(6 + minutes/15),
+				OldestSessionMS: new(int64(7_380_000)), LastErrorClass: "io",
+			},
+			DNS: &LiveTransport{
+				Up: new(int64(0)), Attempts: new(18 + minutes/4), Failures: new(9 + minutes/4),
+				LastErrorClass: "timeout", NextRetryMS: new((30*time.Second - time.Duration(now.Second()%30)*time.Second).Milliseconds()),
+			},
+		},
 	}, nil
 }
 
@@ -236,6 +260,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 		Now:             now.Format(time.RFC3339),
 		UptimeSeconds:   now.Sub(demoAnchor).Seconds(),
 		State:           state,
+		H3Mode:          "on",
 		Rate: SnapshotRate{
 			NowBps:                 nowBps,
 			Avg1mBps:               math.Round(sum1 / 60),
@@ -243,8 +268,19 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			HistoryIntervalSeconds: 1,
 			HistoryBps:             hist,
 		},
-		Clients:  150 + int(60*math.Sin(s/90)),
-		Sessions: SnapshotSessions{PQE: 90 + int(20*math.Sin(s/70)), Classical: 60},
+		Clients: 150 + int(60*math.Sin(s/90)),
+		Sessions: SnapshotSessions{
+			PQE: 90 + int(20*math.Sin(s/70)), Classical: 60,
+			Handshake: &SnapshotHandshake{
+				Attempts: new(int64(2743)), TLSOK: new(int64(2607)), TLSFailed: new(int64(128)),
+				Verified: new(int64(2351)), IdentityFailed: new(int64(12)),
+				PQE: new(int64(2081)), NoPQE: new(int64(270)),
+				Curves: []SnapshotHandshakeCurve{
+					{Curve: "X25519MLKEM768", Count: new(int64(2292))},
+					{Curve: "X25519", Count: new(int64(315))},
+				},
+			},
+		},
 		Proxies:  SnapshotProxies{Up: 58, Degraded: 2},
 		Pressure: math.Round((0.21+0.1*math.Sin(s/120))*100) / 100,
 		Restart:  SnapshotRestart{Reason: "update", CleanShutdown: true},

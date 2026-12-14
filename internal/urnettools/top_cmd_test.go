@@ -122,6 +122,9 @@ func TestDemoSourceProducesValidSnapshotsThatMove(t *testing.T) {
 	if err != nil || first == nil {
 		t.Fatalf("demo fetch: %v %v", first, err)
 	}
+	if first.H3Mode != "on" {
+		t.Fatalf("demo H3 mode = %q, want on", first.H3Mode)
+	}
 	if got := len(first.Rate.HistoryBps); got != 600 {
 		t.Fatalf("history should be a full 10 minute ring of 600, got %d", got)
 	}
@@ -193,6 +196,31 @@ func TestDemoSourceProducesValidSnapshotsThatMove(t *testing.T) {
 	}
 
 	now = t0.Add(37 * time.Second)
+	moved, err := tr.FetchTraffic(Provider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares := transportWindowShares(lt.Transports, moved.Transports)
+	if len(shares) != 4 || shares[0].Kind != "h3" || shares[0].Bytes == 0 || transportShareLabel(shares[0]) != "<1%" {
+		t.Fatalf("demo did not produce a tiny H3 share: %+v", shares)
+	}
+	if got := transportConns("h3", moved.Transports); got != "1" {
+		t.Fatalf("demo H3 conns = %q, want 1", got)
+	}
+	var carried uint64
+	for _, share := range shares {
+		carried += share.Bytes
+	}
+	if carried != moved.TotalBytes-lt.TotalBytes {
+		t.Fatalf("demo transport bytes do not sum to total bytes: %+v", shares)
+	}
+	if dns := moved.Transports.DNS; dns.NextRetryMS == nil || dns.Failures == nil || dns.LastErrorClass != "timeout" {
+		t.Fatalf("demo WhoDis has no retry details: %+v", dns)
+	}
+	if first.Sessions.Handshake == nil || len(first.Sessions.Handshake.Curves) == 0 {
+		t.Fatalf("demo has no handshake funnel: %+v", first.Sessions)
+	}
+
 	later, _ := src.Fetch(Provider{})
 	if later.UptimeSeconds <= first.UptimeSeconds {
 		t.Fatal("uptime must advance with the clock")

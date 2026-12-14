@@ -269,15 +269,15 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	secondGraphTitle := -1
 	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
-		m.drawGraph(box(graphs[0], "graph", m.graphTitle("Billable", sr)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-		m.drawGraph(box(graphs[1], "graph", m.graphTitle("Total traffic", sr)), sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
 		secondGraphTitle = graphs[1].Y
 	} else {
 		title := "Throughput"
 		if sr.total != nil {
 			title = "Billable"
 		}
-		m.drawGraph(box(graphArea, "graph", m.graphTitle(title, sr)), sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
 	if showRemote {
 		m.drawRemote(box(remoteArea, "remote", "Remote"))
@@ -289,7 +289,11 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))
-	m.drawNow(box(side[0], "now", "Now"))
+	nowTitle := "Now"
+	if m.snap != nil && m.snap.H3Mode != "" && m.snap.H3Mode != "direct" {
+		nowTitle += "  h3:" + m.snap.H3Mode
+	}
+	m.drawNow(box(side[0], "now", nowTitle))
 	m.drawResources(box(side[1], "resources", "Resources"))
 	internalsAt := 2
 	if showExtender {
@@ -472,32 +476,33 @@ func (m *topModel) throughputTitle(name string, sr topSeries) string {
 	return title
 }
 
-// graphColumns matches DrawGraph's axis and symbol geometry.
-func (m *topModel) graphColumns(width int, samples []float64, scale *topScale) int {
-	top := 0.0
-	if scale != nil {
-		top = scale.top
+func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+	th := m.theme
+	inside := tui.DrawBox(b, m.throughputTitle(title, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	peak := m.drawGraph(inside, sr, samples, scale, tail, live)
+	if len(samples) == 0 || inside.Height() == 0 {
+		return
 	}
-	if p := tui.NiceCeil(seriesPeak(samples), !tui.DecimalUnits()); p > top {
-		top = p
+	legend := "Cube-root scale"
+	room := b.Width() - 4
+	if peak > 0 {
+		marker := "◆"
+		if th.ASCII || m.graph == tui.GraphTTY {
+			marker = "^"
+		}
+		legend += "  " + marker + " peak"
+		// Window columns keep their highest reading, so this value is
+		// also the value of the marked point.
+		if value := " " + tui.RateShort(peak); sr.window && tui.StringWidth(legend+value) <= room {
+			legend += value
+		}
 	}
-	axis := tui.StringWidth(tui.RateShort(0))
-	if top > 0 {
-		axis = max(axis, tui.StringWidth(tui.RateShort(top)))
+	if tui.StringWidth(legend) > room {
+		legend = "Cube-root scale"
 	}
-	plot := width - axis - 1
-	if plot < 1 {
-		plot = width
+	if tui.StringWidth(legend) <= room {
+		b.Put(" "+legend+" ", 1, b.Height()-1, th.Dim)
 	}
-	perCell := 2
-	if m.graph == tui.GraphBlock && !m.theme.ASCII {
-		perCell = 1
-	}
-	return max(0, plot*perCell)
-}
-
-func (m *topModel) graphTitle(name string, sr topSeries) string {
-	return m.throughputTitle(name, sr)
 }
 
 // drawGraph draws one rate series. sr.anchor is the absolute index of the newest
@@ -506,7 +511,7 @@ func (m *topModel) graphTitle(name string, sr topSeries) string {
 // The live rate is the tail, its own newest column. scale holds
 // the axis steady: it never sits below what the series needs, and only comes
 // down after the peak has stayed low for a while.
-func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) float64 {
 	th := m.theme
 	if len(samples) == 0 {
 		msg := "waiting for the provider"
@@ -518,53 +523,53 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 		}
 		m.drawWatermark(b, 1)
 		b.Put(tui.Truncate(msg, b.Width(), th.ASCII), 0, 0, th.Dim)
-		return
+		return 0
 	}
 	style := live
 	if m.conn == topDisconnected {
 		style = th.Dim
 	}
+	g := tui.Graph{
+		Binary: !tui.DecimalUnits(), Format: tui.RateShort, Style: style, AxisStyle: th.Dim,
+		Symbols: m.graph, MirroredTrace: true,
+	}
+	n := g.TraceColumns(b.Width(), th.ASCII)
+	hold := topScaleHold
 	if sr.window {
 		// A window is placed on a time axis of the plot's own width: readings
 		// become step bars when they are fewer than the columns, and the
 		// highest reading in each column wins when they are more.
-		n := m.graphColumns(b.Width(), samples, scale)
-		samples = spreadSeries(sr.at, sr.spans, samples, sr.anchor, topGraphWindows[sr.level], n)
+		window := topGraphWindows[sr.level]
+		samples = spreadSeries(sr.at, sr.spans, samples, sr.anchor, window, n)
+		hold = min(hold, window)
 		// The spread series is already one value per column on its own time
 		// axis. The graph must not bucket it again on an absolute index: the
 		// anchor here is a nanosecond time, which loses its precision as a
 		// float64 sample index and folded the whole window into one column.
 		sr.anchor, sr.capacity, sr.live = 0, len(samples), false
 	} else if sr.columns {
-		n := min(m.graphColumns(b.Width(), samples, scale), len(samples))
-		samples = samples[len(samples)-n:]
+		visible := min(n, len(samples))
+		if sr.live && n > 0 {
+			visible = min(n-1, len(samples))
+		}
+		samples = samples[len(samples)-visible:]
 		sr.anchor, sr.capacity = 0, len(samples)
 	}
-	// The axis follows what is drawn. The peak is taken over the columns on
-	// screen and the live value, not over the whole retained history, so a
-	// burst that has scrolled off the left edge no longer holds the axis high.
-	// The held scale still rises at once and comes down only after the peak
-	// has stayed low for a while.
-	// The axis follows what is drawn: the peak over the columns on screen and
-	// the live value. A burst on screen shows at its real height. Once it has
-	// scrolled off the left edge the held scale comes down to the next level
-	// that fits what is left.
 	peak := seriesPeak(samples)
 	if sr.live && tail > peak {
 		peak = tail
 	}
 	top := 0.0
 	if scale != nil {
-		scale.update(peak, m.now(), !tui.DecimalUnits())
-		top = scale.top
+		top = scale.update(peak, m.now(), g.Binary, hold)
 	}
-	if p := tui.NiceCeil(peak, !tui.DecimalUnits()); p > top {
+	if p := tui.NiceCeil(peak, g.Binary); p > top {
 		top = p
 	}
-	tui.DrawGraph(b, tui.Graph{
-		Samples: samples, Binary: !tui.DecimalUnits(), Format: tui.RateShort, Style: style, AxisStyle: th.Dim,
-		Anchor: sr.anchor, Capacity: sr.capacity, Tail: tail, HasTail: sr.live, Max: top, Symbols: m.graph, Mirror: true,
-	}, th.ASCII)
+	g.Samples, g.Anchor, g.Capacity = samples, sr.anchor, sr.capacity
+	g.Tail, g.HasTail, g.Max = tail, sr.live, top
+	tui.DrawGraph(b, g, th.ASCII)
+	return peak
 }
 
 // hasTraffic reports whether the provider sends billable-versus-total figures.
@@ -1562,7 +1567,7 @@ var helpLines = []string{
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",
 	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
-	"A                about: logo, version and build    ?  show or hide this help",
+	"A                about and h3:<mode> tag details   ?  show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
 	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",

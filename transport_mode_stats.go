@@ -2,7 +2,9 @@ package connect
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // transportModeStats counts what each platform transport mode carried, so an
@@ -43,6 +45,62 @@ type h3FamilyCounters struct {
 	connectFailures atomic.Uint64
 	drops           atomic.Uint64
 	up              atomic.Int64
+
+	mu              sync.Mutex
+	starts, retries transportTimes
+	lastErrorClass  string
+}
+
+func (c *h3FamilyCounters) connected() func() {
+	c.mu.Lock()
+	started := c.starts.add(time.Now())
+	c.up.Add(1)
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.starts.remove(started)
+		c.up.Add(-1)
+		c.mu.Unlock()
+	}
+}
+
+func (c *h3FamilyCounters) trackRetry(delay time.Duration) func() {
+	if delay <= 0 {
+		return func() {}
+	}
+	until := time.Now().Add(delay)
+	c.mu.Lock()
+	entry := c.retries.add(until)
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.retries.remove(entry)
+		c.mu.Unlock()
+	}
+}
+
+func (c *h3FamilyCounters) noteError(err error) {
+	class := transportErrorClass(err)
+	c.mu.Lock()
+	c.lastErrorClass = class
+	c.mu.Unlock()
+}
+
+// TransportObservations is the aggregate state of one H3-family carrier.
+type TransportObservations struct {
+	Oldest, NextRetry time.Time
+	LastErrorClass    string
+}
+
+func (c *h3FamilyCounters) observations() TransportObservations {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return TransportObservations{Oldest: c.starts.first(), NextRetry: c.retries.first(), LastErrorClass: c.lastErrorClass}
+}
+
+// H3TransportObservations returns state for H3, WhoDis and the WhoDis pump.
+func H3TransportObservations() (h3, dns, pump TransportObservations) {
+	return h3Counters.observations(), h3DnsCounters.observations(), h3DnsPumpCounters.observations()
 }
 
 // h1CarrierCounters is the H1 payload counters split by carrier kind: the

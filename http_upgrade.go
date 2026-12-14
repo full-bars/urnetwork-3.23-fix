@@ -501,8 +501,24 @@ func dialH1MessagesWithinDeadline(ctx context.Context, address string, header ht
 		recordFramedUpgradeFailureFor(scope, address, protocol, err)
 		upgradeErr = err
 	}
+	if stats != nil {
+		stats.webSocketAttempts.Add(1)
+	}
 	ws, response, err := dialH1WebSocket(ctx, address, header, dialer)
 	if err != nil {
+		if stats != nil {
+			class := classifyH1PlusFailure(err)
+			if response != nil && errors.Is(err, websocket.ErrBadHandshake) {
+				switch response.StatusCode {
+				case http.StatusUnauthorized, http.StatusForbidden:
+					class = h1PlusFailureAuth
+				default:
+					class = h1PlusFailureUpgradeRejected
+				}
+			}
+			stats.webSocketFailures.Add(1)
+			stats.webSocketLastFailure.Store(upgradeErrorCode(class, err))
+		}
 		if response != nil {
 			if response.StatusCode == http.StatusTooManyRequests {
 				err = errors.Join(err, newHTTPUpgradeRejection(response.StatusCode, response.Header, false))

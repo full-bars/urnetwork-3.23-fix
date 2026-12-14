@@ -320,8 +320,14 @@ func TestTopGraphIsPopulatedFromTheFirstSnapshot(t *testing.T) {
 	m.apply(0, topFlowing(t), nil)
 	b := tui.New(120, 40)
 	m.render(b)
-	if !strings.Contains(b.String(), "⣿") {
-		t.Fatal("the braille graph should be drawn on the first frame")
+	plotColumns := 0
+	for _, region := range m.regions {
+		if region.Name == "box:graph" {
+			plotColumns += graphDataColumns(b, region.Rect)
+		}
+	}
+	if plotColumns < 20 {
+		t.Fatalf("the first frame draws only %d throughput columns", plotColumns)
 	}
 	if got := len(m.history()); got != 600 {
 		t.Fatalf("history len = %d", got)
