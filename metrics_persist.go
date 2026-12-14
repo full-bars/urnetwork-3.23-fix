@@ -205,6 +205,12 @@ var (
 	// registered. They are added on registration, after any pending restore,
 	// so a late registration loses neither side.
 	pendingSourceAdds = map[string]map[string]uint64{}
+	// sourceInitializing names the sources whose registration is still
+	// applying a pending restore. The source is visible to a catch-up from
+	// the start of its registration, so a delta that arrives in that window
+	// is queued for the source instead of reaching it ahead of the restore,
+	// which would overwrite the delta.
+	sourceInitializing = map[string]struct{}{}
 
 	// metricsPersistWrite and metricsPersistWait are the store's write and
 	// pause. Tests replace them to inject a write failure and to avoid a real
@@ -233,6 +239,7 @@ func ResetMetricsPersistForTesting() {
 	persistentSources = map[string]PersistentCounterSource{}
 	pendingSourceTotals = map[string]map[string]uint64{}
 	pendingSourceAdds = map[string]map[string]uint64{}
+	sourceInitializing = map[string]struct{}{}
 	persistentSourcesMu.Unlock()
 }
 
@@ -763,6 +770,10 @@ func RegisterPersistentCounterSource(src PersistentCounterSource) {
 	}
 	persistentSourcesMu.Lock()
 	persistentSources[src.Name] = src
+	// The source is visible to a catch-up from here, but the pending restore
+	// has not run yet. Mark it so a delta that arrives in that window is
+	// queued instead of reaching the source ahead of the restore.
+	sourceInitializing[src.Name] = struct{}{}
 	pending, hasPending := pendingSourceTotals[src.Name]
 	if hasPending {
 		delete(pendingSourceTotals, src.Name)
@@ -792,6 +803,24 @@ func RegisterPersistentCounterSource(src PersistentCounterSource) {
 	}
 	if hasPendingAdd {
 		addSourceCounters(src, pendingAdd)
+	}
+	// Apply, in order, the deltas a catch-up queued while the restore ran.
+	// The queue and the initializing mark are cleared under one lock, so a
+	// delta either lands in the queue before this loop sees it empty or is
+	// applied directly after the mark is gone.
+	for {
+		persistentSourcesMu.Lock()
+		queued, ok := pendingSourceAdds[src.Name]
+		if !ok {
+			delete(sourceInitializing, src.Name)
+			persistentSourcesMu.Unlock()
+			return
+		}
+		delete(pendingSourceAdds, src.Name)
+		persistentSourcesMu.Unlock()
+		if len(queued) != 0 {
+			addSourceCounters(src, queued)
+		}
 	}
 }
 
@@ -853,7 +882,12 @@ func applySourceDeltas(deltas map[string]map[string]uint64) {
 	for name, vals := range deltas {
 		persistentSourcesMu.Lock()
 		src, ok := persistentSources[name]
-		if !ok {
+		_, initializing := sourceInitializing[name]
+		if !ok || initializing {
+			// The source cannot take this yet: it has no registration, or
+			// its pending restore is still running and would overwrite the
+			// delta. Queue it, and let the registration apply it after the
+			// restore, in the order the deltas arrived.
 			pendingSourceAdds[name] = addExtraCounters(pendingSourceAdds[name], vals)
 		}
 		if !ok || src.Add != nil || src.Raise != nil {
@@ -863,7 +897,7 @@ func applySourceDeltas(deltas map[string]map[string]uint64) {
 			metricsPersistMu.Unlock()
 		}
 		persistentSourcesMu.Unlock()
-		if ok && (src.Add != nil || src.Raise != nil) {
+		if ok && !initializing && (src.Add != nil || src.Raise != nil) {
 			addSourceCounters(src, vals)
 		}
 	}

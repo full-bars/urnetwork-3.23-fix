@@ -163,6 +163,7 @@ func resetMetricsPersist(t *testing.T) {
 	persistentSources = map[string]PersistentCounterSource{}
 	pendingSourceTotals = map[string]map[string]uint64{}
 	pendingSourceAdds = map[string]map[string]uint64{}
+	sourceInitializing = map[string]struct{}{}
 	persistentSourcesMu.Unlock()
 }
 
@@ -1975,6 +1976,70 @@ func TestMetricsCountersPrunedBaseKeepsCredit(t *testing.T) {
 	}
 	if got := bw.TotalRx.Load(); got != 100 {
 		t.Fatalf("slot rx after catch-up = %d, want 100", got)
+	}
+}
+
+// A pending restore must complete before a catch-up can reach the source.
+// Registration publishes the source before it runs the restore, so a delta
+// that arrives in that window would be overwritten by the assigned value and
+// lost, while the applied baseline still counted it as delivered.
+func TestMetricsCountersPendingRestoreCompletesBeforeCatchUp(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+
+	writeExtras := func(x uint64) {
+		t.Helper()
+		file := metricsCountersFile{
+			Version: metricsCountersVersion,
+			SavedAt: time.Now().UTC(),
+			Extras:  map[string]map[string]uint64{"late": {"x": x}},
+		}
+		blob, err := json.Marshal(file)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatalf("write store: %v", err)
+		}
+	}
+
+	// Startup queues a restore of 4 for a source that has not registered,
+	// and another process moves the store to 9 before registration.
+	writeExtras(4)
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	writeExtras(9)
+
+	var got uint64
+	restoring := make(chan struct{})
+	release := make(chan struct{})
+	registered := make(chan struct{})
+	go func() {
+		defer close(registered)
+		RegisterPersistentCounterSource(PersistentCounterSource{
+			Name:     "late",
+			Snapshot: func() map[string]uint64 { return map[string]uint64{"x": got} },
+			Restore: func(vals map[string]uint64) {
+				close(restoring)
+				<-release
+				got = vals["x"]
+			},
+			Add: func(vals map[string]uint64) { got += vals["x"] },
+		})
+	}()
+	<-restoring
+
+	// The source is visible now, but its restore has not assigned yet.
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	close(release)
+	<-registered
+
+	if got != 9 {
+		t.Fatalf("source after the restore and the catch-up = %d, want 9 (4 restored, then the 5 the catch-up saw)", got)
 	}
 }
 
