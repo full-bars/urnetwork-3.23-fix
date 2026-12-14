@@ -580,3 +580,195 @@ func TestExtenderH3DialRejectsNewRequestAfterGoawayAboveStreamID(t *testing.T) {
 		}
 	})
 }
+
+func TestExtenderH3ControlStreamSettingsAndFramePlacement(t *testing.T) {
+	t.Run("truncated SETTINGS closes with H3_FRAME_ERROR", func(t *testing.T) {
+		closed := make(chan error, 1)
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			ctrl, err := conn.OpenUniStream()
+			if err != nil {
+				return
+			}
+			var b []byte
+			b = quicvarint.Append(b, extenderH3StreamTypeControl)
+			// SETTINGS with 1-byte payload: setting ID 0x6 with no value.
+			b = appendH3Frame(b, extenderH3FrameTypeSettings, []byte{0x06})
+			_, _ = ctrl.Write(b)
+			select {
+			case <-conn.Context().Done():
+				closed <- context.Cause(conn.Context())
+			case <-ctx.Done():
+			}
+		})
+		if conn, _, err := dialLocalTestExtender(port, 2*time.Second); err == nil {
+			conn.Close()
+			t.Fatal("dial succeeded after truncated SETTINGS")
+		}
+		select {
+		case cause := <-closed:
+			var appErr *quic.ApplicationError
+			if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeFrameError) {
+				t.Fatalf("connection closed with %v, want H3_FRAME_ERROR", cause)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("connection stayed open after truncated SETTINGS")
+		}
+	})
+
+	t.Run("duplicate or reserved SETTINGS closes with H3_SETTINGS_ERROR", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			payload []byte
+		}{
+			{
+				name: "duplicate setting ID",
+				payload: func() []byte {
+					var p []byte
+					p = quicvarint.Append(p, 0x06)
+					p = quicvarint.Append(p, 1024)
+					p = quicvarint.Append(p, 0x06)
+					p = quicvarint.Append(p, 2048)
+					return p
+				}(),
+			},
+			{
+				name: "reserved HTTP/2 setting ID 0x2",
+				payload: func() []byte {
+					var p []byte
+					p = quicvarint.Append(p, 0x02)
+					p = quicvarint.Append(p, 1)
+					return p
+				}(),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				closed := make(chan error, 1)
+				port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+					ctrl, err := conn.OpenUniStream()
+					if err != nil {
+						return
+					}
+					var b []byte
+					b = quicvarint.Append(b, extenderH3StreamTypeControl)
+					b = appendH3Frame(b, extenderH3FrameTypeSettings, tc.payload)
+					_, _ = ctrl.Write(b)
+					select {
+					case <-conn.Context().Done():
+						closed <- context.Cause(conn.Context())
+					case <-ctx.Done():
+					}
+				})
+				if conn, _, err := dialLocalTestExtender(port, 2*time.Second); err == nil {
+					conn.Close()
+					t.Fatalf("dial succeeded after %s", tc.name)
+				}
+				select {
+				case cause := <-closed:
+					var appErr *quic.ApplicationError
+					if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeSettingsError) {
+						t.Fatalf("connection closed with %v, want H3_SETTINGS_ERROR", cause)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("connection stayed open after %s", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("forbidden frame after SETTINGS closes with H3_FRAME_UNEXPECTED", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			frameType uint64
+		}{
+			{name: "second SETTINGS", frameType: extenderH3FrameTypeSettings},
+			{name: "DATA", frameType: extenderH3FrameTypeData},
+			{name: "HEADERS", frameType: extenderH3FrameTypeHeaders},
+			{name: "MAX_PUSH_ID", frameType: extenderH3FrameTypeMaxPushID},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				closed := make(chan error, 1)
+				port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+					ctrl := writeServerControlSettings(t, conn)
+					if ctrl == nil {
+						return
+					}
+					tunnel := serveExtenderTunnel(t, ctx, conn)
+					if tunnel == nil {
+						return
+					}
+					if _, err := tunnel.Read(make([]byte, 1)); err != nil {
+						return
+					}
+					_, _ = ctrl.Write(appendH3Frame(nil, tc.frameType, nil))
+					select {
+					case <-conn.Context().Done():
+						closed <- context.Cause(conn.Context())
+					case <-ctx.Done():
+					}
+				})
+				conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+				if err != nil {
+					t.Fatalf("dial: %v", err)
+				}
+				defer conn.Close()
+				if _, err := conn.Write([]byte("x")); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				select {
+				case cause := <-closed:
+					var appErr *quic.ApplicationError
+					if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeFrameUnexpected) {
+						t.Fatalf("connection closed with %v, want H3_FRAME_UNEXPECTED", cause)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("connection stayed open after %s on control stream", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("unknown setting and unknown control frame are accepted", func(t *testing.T) {
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			ctrl, err := conn.OpenUniStream()
+			if err != nil {
+				return
+			}
+			var settingsPayload []byte
+			settingsPayload = quicvarint.Append(settingsPayload, 0x33) // unknown setting
+			settingsPayload = quicvarint.Append(settingsPayload, 1)
+			var b []byte
+			b = quicvarint.Append(b, extenderH3StreamTypeControl)
+			b = appendH3Frame(b, extenderH3FrameTypeSettings, settingsPayload)
+			b = appendH3Frame(b, 0x42, []byte("ext")) // unknown extension frame
+			_, _ = ctrl.Write(b)
+			tunnel := serveExtenderTunnel(t, ctx, conn)
+			if tunnel == nil {
+				return
+			}
+			buf := make([]byte, 16)
+			n, err := tunnel.Read(buf)
+			if err != nil {
+				return
+			}
+			_, _ = tunnel.Write(buf[:n])
+		})
+		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		want := []byte("ok")
+		if _, err := conn.Write(want); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	})
+}

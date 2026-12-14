@@ -179,6 +179,33 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 				}
 				return
 			}
+			frameLen, err := quicvarint.Read(br)
+			if err != nil {
+				if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			if frameLen > extenderH3MaxControlFrameBytes {
+				if connCtx.Err() == nil {
+					w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeFrameError), "SETTINGS frame too large")
+				}
+				return
+			}
+			buf := make([]byte, frameLen)
+			if _, err := io.ReadFull(uni, buf); err != nil {
+				if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			if code, msg := parseExtenderH3SettingsPayload(buf); code != 0 {
+				if connCtx.Err() == nil {
+					w.conn.CloseWithError(quic.ApplicationErrorCode(code), msg)
+				}
+				return
+			}
+			continue
 		}
 		frameLen, err := quicvarint.Read(br)
 		if err != nil {
@@ -211,6 +238,14 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 				return
 			}
 			w.handleGoaway(cutoff)
+		case extenderH3FrameTypeData, extenderH3FrameTypeHeaders, 0x2,
+			extenderH3FrameTypeSettings, extenderH3FrameTypePushPromise,
+			0x6, 0x8, 0x9, extenderH3FrameTypeMaxPushID:
+			// RFC 9114 section 7.2: these frames are forbidden on the server control stream.
+			if connCtx.Err() == nil {
+				w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeFrameUnexpected), "unexpected frame on control stream")
+			}
+			return
 		default:
 			if frameLen > extenderH3MaxControlFrameBytes {
 				if connCtx.Err() == nil {
@@ -226,6 +261,34 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 			}
 		}
 	}
+}
+
+func parseExtenderH3SettingsPayload(buf []byte) (http3.ErrCode, string) {
+	r := bytes.NewReader(buf)
+	vr := quicvarint.NewReader(r)
+	var seen map[uint64]struct{}
+	for r.Len() > 0 {
+		id, err := quicvarint.Read(vr)
+		if err != nil {
+			return http3.ErrCodeFrameError, "malformed SETTINGS identifier"
+		}
+		if _, err := quicvarint.Read(vr); err != nil {
+			return http3.ErrCodeFrameError, "malformed SETTINGS value"
+		}
+		// RFC 9114 section 7.2.4.1: HTTP/2 setting identifiers are reserved.
+		switch id {
+		case 0x0, 0x2, 0x3, 0x4, 0x5:
+			return http3.ErrCodeSettingsError, "reserved HTTP/2 setting identifier"
+		}
+		if seen == nil {
+			seen = make(map[uint64]struct{})
+		}
+		if _, dup := seen[id]; dup {
+			return http3.ErrCodeSettingsError, "duplicate setting identifier"
+		}
+		seen[id] = struct{}{}
+	}
+	return 0, ""
 }
 
 func isExtenderH3ControlStreamClose(err error) bool {
