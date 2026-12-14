@@ -186,6 +186,10 @@ var (
 	// metricsExtrasTouched names the sources whose applied baseline changed
 	// while a flush was in flight. It is nil between flushes.
 	metricsExtrasTouched map[string]struct{}
+	// metricsFlushAfterBaselineHook runs in a flush after the applied baselines
+	// were copied and before the sources are snapshotted. Tests use it to
+	// register a source at that point. It is nil in production.
+	metricsFlushAfterBaselineHook func()
 	// metricsRestored makes Restore idempotent: the totals are added into the
 	// process atomics, so a second call would double them.
 	metricsRestored bool
@@ -484,7 +488,22 @@ func flushMetricsCounters() error {
 	appliedExtras := cloneExtraSources(metricsExtrasApplied)
 	metricsPersistMu.Unlock()
 	proxyHealthMu.Unlock()
+	if hook := metricsFlushAfterBaselineHook; hook != nil {
+		hook()
+	}
 	extras := snapshotPersistentSources()
+	// A source that registered or caught up after the baselines were copied
+	// can be in the snapshot, so its increment needs the baseline that belongs
+	// to the sample.
+	metricsPersistMu.Lock()
+	for name := range metricsExtrasTouched {
+		if live, ok := metricsExtrasApplied[name]; ok {
+			appliedExtras[name] = mergeExtraCounters(nil, live)
+		} else {
+			delete(appliedExtras, name)
+		}
+	}
+	metricsPersistMu.Unlock()
 
 	prior, priorErr := readMetricsCountersFile(path)
 	if priorErr != nil && errors.Is(priorErr, errMetricsCountersNewer) {
