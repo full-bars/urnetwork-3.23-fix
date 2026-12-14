@@ -540,6 +540,11 @@ func flushMetricsCounters() error {
 			maxCounterTotals(counterSeedValues(prior.Counters), appliedCounters),
 			subCounterTotals(totals, appliedCounters))
 	}
+	countersOut.H1 = countersOut.H1WebSocket
+	countersOut.H1.FramesTx += countersOut.H1Plus.FramesTx
+	countersOut.H1.FramesRx += countersOut.H1Plus.FramesRx
+	countersOut.H1.BytesTx += countersOut.H1Plus.BytesTx
+	countersOut.H1.BytesRx += countersOut.H1Plus.BytesRx
 	countersOut.Errors = mergeCounterErrors(totals.Errors, countersOut.Errors)
 
 	extrasOut := map[string]map[string]uint64{}

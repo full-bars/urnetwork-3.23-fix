@@ -1215,6 +1215,38 @@ func TestMetricsCountersFlushRecreatesAMissingStore(t *testing.T) {
 
 // --- multi-writer and inter-process lock regressions ---
 
+func TestMetricsCountersMergedH1MatchesCarriers(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	write := func(c metricsCounterTotals) {
+		t.Helper()
+		blob, err := json.Marshal(metricsCountersFile{Version: metricsCountersVersion, Counters: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, blob, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(metricsCounterTotals{H1: modeCounters{FramesTx: 100}, H1WebSocket: modeCounters{FramesTx: 100}})
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatal(err)
+	}
+	h1ModeStats.webSocket.framesTx.Add(5)
+	write(metricsCounterTotals{H1: modeCounters{FramesTx: 60}, H1Plus: modeCounters{FramesTx: 60}})
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := file.Counters.H1.FramesTx, file.Counters.H1WebSocket.FramesTx+file.Counters.H1Plus.FramesTx; got != want {
+		t.Fatalf("H1 frames = %d, carrier sum = %d", got, want)
+	}
+}
+
 // Two processes that restored the same store each counted their own traffic.
 // A flush must add both sides: a max merge would keep only the larger one and
 // quietly lose the other process's counts.
