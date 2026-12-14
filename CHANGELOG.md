@@ -12,12 +12,17 @@
 
 - **`urtop` and `urlogs` work with `urnet-docker`.** Invoking `urnet-docker` as `urtop` or `urlogs` dispatches to `top` or `logs`. `scripts/install-urnet-docker.sh` creates those symlinks beside `urnet-docker`, skips any existing link that points elsewhere, and supports `--uninstall` removing only links that point at `urnet-docker`.
 - **`urlogs` opens provider logs.** The Linux installer and `urnet-tools update` create the link beside `urtop`.
+- **Per-proxy metric series are limited to the top earners.** A host with thousands of proxies used to export tens of thousands of per-proxy lines at every scrape. Only the 200 top earning proxies now get their own series by default. A proxy keeps its series once it is in, so counters do not reset, and a new earner joins at the next scrape. The totals still count every proxy. Zero gauges for clients and session age are left out. New gauges report the tracked and exported proxies, the idle ones, and the share of recent traffic held by the lowest earners. `urnet-tools set metrics-proxy-series <count|all>` changes the limit.
+- **A rendered scrape is reused for 15 seconds.** Scrapes that arrive within that time share one render, and concurrent scrapes wait for it. `urnet-tools set metrics-cache-seconds <0-3600>` changes the time, and 0 turns the cache off.
+- **Memory shed in shadow mode.** When the live heap stays at its limit and the host is short of memory for ten minutes, the shed lowers a running-proxy cap by up to 5 percent every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little and lets the pool regrow slowly once the host is calm. The default mode only logs what it would do. `urnet-tools set mem-shed on` makes the cap bind through the same path as the OOM and thrash caps.
+- **`urnet-tools top` shows operator actions in the Events panel.** A trim, a setting change or a shutdown request now appears as an event, with secrets left out. A restarted provider starts its numbering again.
 
 ### Changed
 
 - **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
 
 - **The `moved` figure and the proxy counter rows say what they count.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. The Bytes page dates the lifetime figures when the provider records their start, and its per-proxy rows are sums that include each record's restored history, not live readings. `urnet-tools status` prints lifetime moved on its moved row.
+- **Trim breaks ties toward UDP-capable and dual-stack proxies.** When two running proxies tie on health, traffic and grade, trim sheds the one with fewer confirmed capabilities. A fresh UDP relay result and a confirmed IPv6 path count as one point each. Capability never overrides earnings or grade.
 
 ### Fixed
 
@@ -70,6 +75,7 @@
 - **A canceled H3 dial ends its sign-in at once.** A closed transport or a network change waited out the full timeout first.
 - **One failed write no longer takes down an extender's DNS carrier.** The datagram is dropped and the carrier stays up. Dropped datagrams and fragments log at most one line a minute.
 - **The extender's QUIC Initial packets fit the smallest path MTU.** They are 1200 bytes, so a client on a path with the minimum IPv6 MTU can finish the handshake.
+- **`urnet-tools top` keeps the Internals rows when the Extender box or an optional block changes size.** Internals keeps its minimum rows whenever the column can hold it next to a minimum Extender box. Shorter columns keep the old order.
 
 ### Changed
 
