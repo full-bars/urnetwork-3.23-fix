@@ -391,3 +391,151 @@ func TestExtenderH3StreamCloseInterruptsBlockedIO(t *testing.T) {
 		t.Fatalf("expected CancelRead and CancelWrite on Close, got read=%v write=%v", raw.canceledRead.Load(), raw.canceledWrite.Load())
 	}
 }
+
+func TestExtenderH3ResponseParserStrictness(t *testing.T) {
+	validResp := func() []byte {
+		return appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+		))
+	}
+
+	cases := []struct {
+		name     string
+		maxBytes int
+		wire     []byte
+		wantErr  bool
+	}{
+		{
+			name:     "decoded field section exceeds limit despite small compressed size",
+			maxBytes: 64,
+			// Static table references compress to ~3 bytes, but decoded size is
+			// (7+3+32) + (12+24+32) > 64 bytes.
+			wire: appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: ":status", Value: "200"},
+				qpack.HeaderField{Name: "content-type", Value: "application/octet-stream"},
+			)),
+			wantErr: true,
+		},
+		{
+			name:     "reject SETTINGS on request stream",
+			maxBytes: 1024,
+			wire:     append(appendH3Frame(nil, 0x4, nil), validResp()...),
+			wantErr:  true,
+		},
+		{
+			name:     "reject GOAWAY on request stream",
+			maxBytes: 1024,
+			wire:     append(appendH3Frame(nil, 0x7, []byte{0}), validResp()...),
+			wantErr:  true,
+		},
+		{
+			name:     "reject CANCEL_PUSH on request stream",
+			maxBytes: 1024,
+			wire:     append(appendH3Frame(nil, 0x3, []byte{0}), validResp()...),
+			wantErr:  true,
+		},
+		{
+			name:     "reject PUSH_PROMISE on request stream",
+			maxBytes: 1024,
+			wire:     append(appendH3Frame(nil, 0x5, []byte{0}), validResp()...),
+			wantErr:  true,
+		},
+		{
+			name:     "reject MAX_PUSH_ID on request stream",
+			maxBytes: 1024,
+			wire:     append(appendH3Frame(nil, 0xd, []byte{0}), validResp()...),
+			wantErr:  true,
+		},
+		{
+			name:     "reject oversized unknown frame skip",
+			maxBytes: 1024,
+			wire: func() []byte {
+				var b []byte
+				b = quicvarint.Append(b, 0x42)
+				b = quicvarint.Append(b, 1<<20) // 1 MiB > cap
+				return b
+			}(),
+			wantErr: true,
+		},
+		{
+			name:     "reject 101 Switching Protocols",
+			maxBytes: 1024,
+			wire: append(
+				appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+					qpack.HeaderField{Name: ":status", Value: "101"},
+				)),
+				validResp()...,
+			),
+			wantErr: true,
+		},
+		{
+			name:     "reject duplicate :status",
+			maxBytes: 1024,
+			wire: appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: ":status", Value: "200"},
+				qpack.HeaderField{Name: ":status", Value: "200"},
+			)),
+			wantErr: true,
+		},
+		{
+			name:     "reject missing :status",
+			maxBytes: 1024,
+			wire: appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: "content-type", Value: ExtenderContentType},
+			)),
+			wantErr: true,
+		},
+		{
+			name:     "reject :status after regular header",
+			maxBytes: 1024,
+			wire: appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: "content-type", Value: ExtenderContentType},
+				qpack.HeaderField{Name: ":status", Value: "200"},
+			)),
+			wantErr: true,
+		},
+		{
+			name:     "reject unknown pseudo-header in response",
+			maxBytes: 1024,
+			wire: appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+				qpack.HeaderField{Name: ":status", Value: "200"},
+				qpack.HeaderField{Name: ":path", Value: "/"},
+			)),
+			wantErr: true,
+		},
+		{
+			name:     "accept valid 103 interim followed by 200",
+			maxBytes: 1024,
+			wire: append(
+				appendH3Frame(nil, extenderH3FrameTypeHeaders, encodeQPACKFields(t,
+					qpack.HeaderField{Name: ":status", Value: "103"},
+				)),
+				validResp()...,
+			),
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &deadlineInjectStream{data: tc.wire, timeoutAt: len(tc.wire) + 1}
+			s := newExtenderH3Stream(raw, tc.maxBytes)
+			resp, err := s.ReadResponse()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got status=%d headers=%v", resp.StatusCode, resp.Header)
+				}
+				if errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("expected explicit protocol error, got unexpected EOF: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if resp.StatusCode != 200 {
+				t.Fatalf("got status %d, want 200", resp.StatusCode)
+			}
+		})
+	}
+}

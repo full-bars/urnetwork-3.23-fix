@@ -27,12 +27,16 @@ const (
 	extenderH3StreamTypeQpackDecoder = 0x3
 	extenderH3FrameTypeData          = 0x0
 	extenderH3FrameTypeHeaders       = 0x1
+	extenderH3FrameTypeCancelPush    = 0x3
 	extenderH3FrameTypeSettings      = 0x4
+	extenderH3FrameTypePushPromise   = 0x5
 	extenderH3FrameTypeGoaway        = 0x7
+	extenderH3FrameTypeMaxPushID     = 0xd
 	extenderH3SettingMaxFieldSect    = 0x6
 	extenderH3DefaultUserAgent       = "quic-go HTTP/3"
 	extenderH3Max1xxResponses        = 5
 	extenderH3MaxControlFrameBytes   = 64 * 1024
+	extenderH3MaxUnknownFrameBytes   = 64 * 1024
 )
 
 // ErrExtenderH3Retryable marks an HTTP/3 control-plane refusal (such as
@@ -514,6 +518,8 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 		s.recvState = h3RecvFrameType
 
 		status := 0
+		seenRegularHeader := false
+		var decodedSize uint64
 		headers := make(http.Header)
 		decodeNext := decoder.Decode(buf)
 		for {
@@ -525,17 +531,41 @@ func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
 				s.recvErr = fmt.Errorf("http3: decoding response headers: %w", err)
 				return nil, s.recvErr
 			}
-			if hf.Name == ":status" {
+			// RFC 9114 §4.2.2: decoded field section size is sum(len(name)+len(value)+32).
+			decodedSize += uint64(len(hf.Name)) + uint64(len(hf.Value)) + 32
+			if s.maxResponseHeaderBytes > 0 && decodedSize > uint64(s.maxResponseHeaderBytes) {
+				s.recvErr = fmt.Errorf("http3: decoded response headers exceed %d bytes", s.maxResponseHeaderBytes)
+				return nil, s.recvErr
+			}
+			if strings.HasPrefix(hf.Name, ":") {
+				if seenRegularHeader {
+					s.recvErr = fmt.Errorf("http3: pseudo-header %q after regular header", hf.Name)
+					return nil, s.recvErr
+				}
+				if hf.Name != ":status" {
+					s.recvErr = fmt.Errorf("http3: unexpected response pseudo-header %q", hf.Name)
+					return nil, s.recvErr
+				}
+				if status != 0 {
+					s.recvErr = errors.New("http3: duplicate :status header in response")
+					return nil, s.recvErr
+				}
+				if len(hf.Value) != 3 {
+					s.recvErr = fmt.Errorf("http3: invalid :status %q", hf.Value)
+					return nil, s.recvErr
+				}
 				code, err := strconv.Atoi(hf.Value)
-				if err != nil || code < 100 || code > 999 {
+				if err != nil || code < 100 || code > 999 || code == http.StatusSwitchingProtocols {
 					s.recvErr = fmt.Errorf("http3: invalid :status %q", hf.Value)
 					return nil, s.recvErr
 				}
 				status = code
 				continue
 			}
-			if strings.HasPrefix(hf.Name, ":") {
-				continue
+			seenRegularHeader = true
+			if hf.Name != strings.ToLower(hf.Name) || !httpguts.ValidHeaderFieldName(hf.Name) || !httpguts.ValidHeaderFieldValue(hf.Value) {
+				s.recvErr = fmt.Errorf("http3: invalid response header field %q", hf.Name)
+				return nil, s.recvErr
 			}
 			headers.Add(hf.Name, hf.Value)
 		}
@@ -613,10 +643,16 @@ func (s *extenderH3Stream) readFrameHeader() (uint64, uint64, error) {
 			case extenderH3FrameTypeData, extenderH3FrameTypeHeaders:
 				s.recvState = h3RecvFrameType
 				return s.pendingFrameType, frameLen, nil
-			case 0x2, 0x6, 0x8, 0x9:
-				s.recvErr = fmt.Errorf("http3: reserved frame type %d", s.pendingFrameType)
+			case 0x2, extenderH3FrameTypeCancelPush, extenderH3FrameTypeSettings,
+				extenderH3FrameTypePushPromise, 0x6, extenderH3FrameTypeGoaway,
+				0x8, 0x9, extenderH3FrameTypeMaxPushID:
+				s.recvErr = fmt.Errorf("http3: forbidden frame type %d on request stream", s.pendingFrameType)
 				return 0, 0, s.recvErr
 			default:
+				if frameLen > extenderH3MaxUnknownFrameBytes {
+					s.recvErr = fmt.Errorf("http3: unknown frame type %d too large to skip: %d bytes (max: %d)", s.pendingFrameType, frameLen, extenderH3MaxUnknownFrameBytes)
+					return 0, 0, s.recvErr
+				}
 				s.skipRemaining = frameLen
 				s.recvState = h3RecvSkipUnknown
 			}
