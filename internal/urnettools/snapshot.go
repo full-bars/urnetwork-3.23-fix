@@ -29,6 +29,7 @@ type NodeSnapshot struct {
 	State           string                 `json:"state"` // starting, degraded, idle, flowing
 	Busy            bool                   `json:"busy"`
 	RestartPending  bool                   `json:"restart_pending"`
+	H3Mode          string                 `json:"h3_mode,omitempty"` // empty when the provider omits the setting
 	Rate            SnapshotRate           `json:"rate"`
 	Clients         int                    `json:"clients"`
 	UniqueClients   *SnapshotUniqueClients `json:"unique_clients,omitempty"`

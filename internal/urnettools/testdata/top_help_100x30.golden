@@ -17,7 +17,7 @@
 ││ a / i / v        alerts / resource gauges / carriers                                          │ │
 ││ L                enable lingering for the provider's user                                     │─╯
 ││ b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes │─╮
-╰│ A                about: logo, version and build    ?  show or hide this help                  │B│
+╰│ A                about and h3:<mode> tag details   ?  show or hide this help                  │B│
 ╭│ Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.                      │6│
 ││ Connecting/dropped blue, parked dim. Green brightness is throughput.                          │ │
 ││ IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.                  │ │

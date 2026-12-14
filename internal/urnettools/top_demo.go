@@ -113,6 +113,8 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 	billableTx := billable - billableRx
 	totalRx := total * 7 / 10
 	totalTx := total - totalRx
+	// Give the direct H3 connection a small share of the demo traffic.
+	h3Rx, h3Tx := totalRx/200, totalTx/200
 	return &LiveTraffic{
 		AtUnixNano:      now.UnixNano(),
 		BillableBytes:   billable,
@@ -121,6 +123,11 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 		BillableTxBytes: &billableTx,
 		TotalRxBytes:    &totalRx,
 		TotalTxBytes:    &totalTx,
+		Transports: &LiveTransports{
+			H3:          &LiveTransport{BytesRx: h3Rx, BytesTx: h3Tx, Up: new(int64(1))},
+			H1WebSocket: &LiveTransport{Up: new(int64(1))},
+			H1Plus:      &LiveTransport{BytesRx: totalRx - h3Rx, BytesTx: totalTx - h3Tx, Up: new(int64(60))},
+		},
 	}, nil
 }
 
@@ -236,6 +243,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 		Now:             now.Format(time.RFC3339),
 		UptimeSeconds:   now.Sub(demoAnchor).Seconds(),
 		State:           state,
+		H3Mode:          "on",
 		Rate: SnapshotRate{
 			NowBps:                 nowBps,
 			Avg1mBps:               math.Round(sum1 / 60),

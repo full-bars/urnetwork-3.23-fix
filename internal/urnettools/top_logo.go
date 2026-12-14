@@ -244,7 +244,11 @@ func (m *topModel) aboutArt(w, h, textRows int) *brand.Asset {
 // off.
 func (m *topModel) drawAbout(b *tui.Buffer) {
 	th := m.theme
-	text := []string{"urnet-tools " + ToolVersion, topBuildLine(), topRepoName, "", topLogoOffHint, "", "Esc or any key closes this window"}
+	text := []string{
+		"urnet-tools " + ToolVersion, topBuildLine(), topRepoName, "",
+		"h3:<mode> in Now shows an H3 setting other than direct.",
+		topLogoOffHint, "", "Esc or any key closes this window",
+	}
 	a := m.aboutArt(b.Width(), b.Height(), len(text)+1)
 	if a == nil || strings.HasPrefix(a.Name, "icon") {
 		// The icon carries no name and no art carries nothing, so the

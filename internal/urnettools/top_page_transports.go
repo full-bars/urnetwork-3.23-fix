@@ -3,6 +3,7 @@ package urnettools
 import (
 	"fmt"
 	"math/bits"
+	"strconv"
 	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
@@ -126,28 +127,32 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 	m.record("box:transports", content)
 
 	shares, live, span, ready, ok := m.transportsData()
-	if !ok {
-		msg := "waiting for the provider"
+	caption := "last " + shortSpan(span)
+	switch {
+	case !ok:
+		caption = "waiting for the provider"
 		if m.conn == topDisconnected {
-			msg = "no data: " + m.lastErr
+			caption = "no data: " + m.lastErr
 		}
-		m.drawWatermark(box, 1)
-		box.Put(tui.Truncate(msg, box.Width(), th.ASCII), 0, 0, th.Dim)
-		return
+	case !ready:
+		caption = "collecting the first window"
+	}
+	if m.snap != nil {
+		if mode := h3ModeDescription(m.snap.H3Mode); mode != "" {
+			caption += "   H3 mode: " + mode
+		}
 	}
 	if !ready {
 		m.drawWatermark(box, 1)
-		box.Put(tui.Truncate("collecting the first window", box.Width(), th.ASCII), 0, 0, th.Dim)
+	}
+	box.Put(tui.Truncate(caption, box.Width(), th.ASCII), 0, 0, th.Dim)
+	if !ready {
 		return
 	}
 
 	pal := transportsPalette(th)
-	width := box.Width()
 
-	// The window caption, then the bar on a row of its own: the bar takes the
-	// full content width, so its parts are the shares in cells and nothing
-	// else competes for the row.
-	box.Put(tui.Truncate("last "+shortSpan(span), width, th.ASCII), 0, 0, th.Dim)
+	// The bar takes a full row so its parts are the shares in cells.
 	if box.Height() > 1 {
 		drawTransportBar(box, 1, shares, pal, th.ASCII)
 	}
@@ -165,6 +170,27 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 		y++
 	}
 	drawTransportTable(box, y, shares, live, span, th)
+}
+
+func h3ModeDescription(mode string) string {
+	switch mode {
+	case "":
+		return ""
+	case "off":
+		return "off (H1 only)"
+	case "direct":
+		return "direct (fallbacks on the direct slot only)"
+	case "on":
+		return "on (beside H1 on the direct slot)"
+	case "auto":
+		return "auto (proxy fallbacks scale with memory pressure)"
+	case "all":
+		return "all (fallbacks on every eligible proxy and the direct slot)"
+	}
+	if n, err := strconv.Atoi(mode); err == nil && n > 0 {
+		return "top " + mode + " (fallbacks on the direct slot and highest-ranked proxies)"
+	}
+	return mode
 }
 
 // shortSpan is a span in the compact form the caption uses: seconds up to two
