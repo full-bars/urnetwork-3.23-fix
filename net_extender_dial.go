@@ -788,8 +788,8 @@ func (self *streamConn) Write(b []byte) (int, error) {
 
 func (self *streamConn) Close() error {
 	self.closeOnce.Do(func() {
-		self.stream.Close()
-		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		_ = self.writer.SetWriteDeadline(time.Now())
+		_ = self.stream.Close()
 		for i := len(self.closers) - 1; 0 <= i; i -= 1 {
 			self.closers[i]()
 		}

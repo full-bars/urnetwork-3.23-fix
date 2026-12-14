@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/qpack"
@@ -133,9 +136,13 @@ type extenderH3Stream struct {
 	stream                 extenderH3RawStream
 	maxResponseHeaderBytes int
 
+	closed atomic.Bool
+
+	writeMu               sync.Mutex
 	frameHeader           []byte
 	bytesUnwrittenInFrame uint64
 
+	recvMu           sync.Mutex
 	recvState        h3RecvState
 	recvVarint       h3VarintReader
 	pendingFrameType uint64
@@ -233,11 +240,22 @@ func (s *extenderH3Stream) SendRequestHeader(req *http.Request) error {
 	frame = quicvarint.Append(frame, extenderH3FrameTypeHeaders)
 	frame = quicvarint.Append(frame, uint64(headerBuf.Len()))
 	frame = append(frame, headerBuf.Bytes()...)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed.Load() {
+		return net.ErrClosed
+	}
 	_, err = s.stream.Write(frame)
 	return err
 }
 
 func (s *extenderH3Stream) ReadResponse() (*http.Response, error) {
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if s.closed.Load() {
+		return nil, net.ErrClosed
+	}
 	if s.recvErr != nil {
 		return nil, s.recvErr
 	}
@@ -404,6 +422,11 @@ func (s *extenderH3Stream) readFrameHeader() (uint64, uint64, error) {
 }
 
 func (s *extenderH3Stream) Read(b []byte) (int, error) {
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if s.closed.Load() {
+		return 0, net.ErrClosed
+	}
 	if s.recvErr != nil {
 		return 0, s.recvErr
 	}
@@ -466,6 +489,11 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 }
 
 func (s *extenderH3Stream) Write(b []byte) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closed.Load() {
+		return 0, net.ErrClosed
+	}
 	var n int
 	if s.bytesUnwrittenInFrame > 0 {
 		var err error
@@ -498,12 +526,15 @@ func (s *extenderH3Stream) continueDataFrame(b []byte) (int, error) {
 	return n, err
 }
 
+// Close interrupts any blocked Read or Write immediately without acquiring
+// writeMu or recvMu, without reading mutable frame state, and without calling
+// Close concurrently with Write on the underlying QUIC send stream.
 func (s *extenderH3Stream) Close() error {
-	if s.bytesUnwrittenInFrame > 0 {
-		s.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
-		return errors.New("http3: stream reset after a Write failed partway through a DATA frame")
-	}
-	return s.stream.Close()
+	s.closed.Store(true)
+	s.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	s.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+	_ = s.stream.SetDeadline(time.Now())
+	return nil
 }
 
 func (s *extenderH3Stream) StreamID() quic.StreamID {

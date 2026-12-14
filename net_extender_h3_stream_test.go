@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,4 +184,210 @@ func TestExtenderH3StreamReadDeadlineResumesEveryByteBoundary(t *testing.T) {
 		everyByte:  true,
 		nextIsTime: true,
 	})
+}
+
+type raceCheckRawStream struct {
+	mu            sync.Mutex
+	readData      []byte
+	readPos       int
+	blockRead     bool
+	blockWrite    bool
+	unblockCh     chan struct{}
+	unblockOnce   sync.Once
+	inWrite       atomic.Int32
+	concurrentErr atomic.Bool
+	canceledRead  atomic.Bool
+	canceledWrite atomic.Bool
+	ctx           context.Context
+	cancel        context.CancelFunc
+}
+
+func newRaceCheckRawStream(readData []byte, blockRead, blockWrite bool) *raceCheckRawStream {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &raceCheckRawStream{
+		readData:   readData,
+		blockRead:  blockRead,
+		blockWrite: blockWrite,
+		unblockCh:  make(chan struct{}),
+		ctx:        ctx,
+		cancel:     cancel,
+	}
+}
+
+func (s *raceCheckRawStream) unblock() {
+	s.unblockOnce.Do(func() {
+		close(s.unblockCh)
+		s.cancel()
+	})
+}
+
+func (s *raceCheckRawStream) Read(b []byte) (int, error) {
+	if s.blockRead {
+		<-s.unblockCh
+		return 0, net.ErrClosed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readPos >= len(s.readData) {
+		return 0, io.EOF
+	}
+	if len(b) > 4 {
+		b = b[:4]
+	}
+	n := copy(b, s.readData[s.readPos:])
+	s.readPos += n
+	return n, nil
+}
+
+func (s *raceCheckRawStream) Write(b []byte) (int, error) {
+	s.inWrite.Add(1)
+	defer s.inWrite.Add(-1)
+	if s.blockWrite {
+		<-s.unblockCh
+		return 0, net.ErrClosed
+	}
+	// Return partial write to exercise bytesUnwrittenInFrame mutation.
+	if len(b) > 2 {
+		return 2, h3TestTimeoutError{}
+	}
+	return len(b), nil
+}
+
+func (s *raceCheckRawStream) Close() error {
+	if s.inWrite.Load() > 0 {
+		s.concurrentErr.Store(true)
+	}
+	s.unblock()
+	return nil
+}
+
+func (s *raceCheckRawStream) StreamID() quic.StreamID  { return 0 }
+func (s *raceCheckRawStream) Context() context.Context { return s.ctx }
+func (s *raceCheckRawStream) CancelRead(quic.StreamErrorCode) {
+	s.canceledRead.Store(true)
+	s.unblock()
+}
+func (s *raceCheckRawStream) CancelWrite(quic.StreamErrorCode) {
+	s.canceledWrite.Store(true)
+	s.unblock()
+}
+func (s *raceCheckRawStream) SetDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		s.unblock()
+	}
+	return nil
+}
+func (s *raceCheckRawStream) SetReadDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		s.unblock()
+	}
+	return nil
+}
+func (s *raceCheckRawStream) SetWriteDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		s.unblock()
+	}
+	return nil
+}
+
+func TestExtenderH3StreamConcurrentReadAndCloseRace(t *testing.T) {
+	payload := bytes.Repeat([]byte("abcdefgh"), 16)
+	var wire []byte
+	for i := 0; i < 8; i++ {
+		wire = appendH3Frame(wire, extenderH3FrameTypeData, payload)
+	}
+	for iter := 0; iter < 100; iter++ {
+		raw := newRaceCheckRawStream(wire, false, false)
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		var wg sync.WaitGroup
+		wg.Add(3)
+		for r := 0; r < 2; r++ {
+			go func() {
+				defer wg.Done()
+				buf := make([]byte, 13)
+				for {
+					_, err := s.Read(buf)
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+		go func() {
+			defer wg.Done()
+			_ = s.Close()
+		}()
+		wg.Wait()
+	}
+}
+
+func TestExtenderH3StreamConcurrentWriteAndCloseRace(t *testing.T) {
+	data := bytes.Repeat([]byte("w"), 64)
+	for iter := 0; iter < 100; iter++ {
+		raw := newRaceCheckRawStream(nil, false, false)
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				_, err := s.Write(data)
+				if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = s.Close()
+		}()
+		wg.Wait()
+		if raw.concurrentErr.Load() {
+			t.Fatalf("iter %d: raw Close called concurrently with raw Write", iter)
+		}
+	}
+}
+
+func TestExtenderH3StreamCloseInterruptsBlockedIO(t *testing.T) {
+	raw := newRaceCheckRawStream(nil, true, true)
+	s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+
+	readDone := make(chan error, 1)
+	writeDone := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 16)
+		_, err := s.Read(buf)
+		readDone <- err
+	}()
+	go func() {
+		_, err := s.Write([]byte("blocked"))
+		writeDone <- err
+	}()
+
+	time.Sleep(5 * time.Millisecond)
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close returned error: %v", err)
+	}
+	select {
+	case err := <-readDone:
+		if err == nil {
+			t.Fatal("expected Read error after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Read did not unblock on Close")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("expected Write error after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Write did not unblock on Close")
+	}
+	if raw.concurrentErr.Load() {
+		t.Fatal("raw Close called concurrently with blocked raw Write")
+	}
+	if !raw.canceledRead.Load() || !raw.canceledWrite.Load() {
+		t.Fatalf("expected CancelRead and CancelWrite on Close, got read=%v write=%v", raw.canceledRead.Load(), raw.canceledWrite.Load())
+	}
 }
