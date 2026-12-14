@@ -165,13 +165,13 @@ type LiveTraffic struct {
 }
 
 // LiveTransport is one transport kind's cumulative counters plus its live
-// connection gauge. The tags match the provider's wire names.
+// connection gauge. A nil Up means the provider omitted the gauge.
 type LiveTransport struct {
 	BytesTx  uint64 `json:"bytes_tx"`
 	BytesRx  uint64 `json:"bytes_rx"`
 	FramesTx uint64 `json:"frames_tx"`
 	FramesRx uint64 `json:"frames_rx"`
-	Up       int64  `json:"up"`
+	Up       *int64 `json:"up,omitempty"`
 }
 
 // LiveTransports is the per-kind transport block of the traffic reply. A kind

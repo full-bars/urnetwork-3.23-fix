@@ -167,10 +167,10 @@ func TestLiveTrafficDecodesProviderTransports(t *testing.T) {
 		t.Fatalf("transports = %+v", traffic.Transports)
 	}
 	ws := traffic.Transports.H1WebSocket
-	if ws.BytesTx != 700 || ws.BytesRx != 50 || ws.FramesTx != 7 || ws.FramesRx != 8 || ws.Up != 2 {
+	if ws.BytesTx != 700 || ws.BytesRx != 50 || ws.FramesTx != 7 || ws.FramesRx != 8 || ws.Up == nil || *ws.Up != 2 {
 		t.Fatalf("websocket = %+v", ws)
 	}
-	if traffic.Transports.H1Plus.BytesTx != 200 || traffic.Transports.H1Plus.Up != 1 {
+	if plus := traffic.Transports.H1Plus; plus.BytesTx != 200 || plus.Up == nil || *plus.Up != 1 {
 		t.Fatalf("h1+ = %+v", traffic.Transports.H1Plus)
 	}
 	if traffic.Transports.H3 != nil {

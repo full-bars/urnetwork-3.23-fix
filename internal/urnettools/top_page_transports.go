@@ -9,9 +9,8 @@ import (
 )
 
 // Page for `urnet-tools top`: the share of the window's traffic each transport
-// carried, as one segmented bar, a legend with whole percents, a footer of the
-// enabled transports that carried nothing, and the live connection counts of
-// the H1 carriers.
+// carried, as one segmented bar, a share legend, a footer of the enabled
+// transports that carried nothing, and the reported live connection counts.
 //
 // The shares come from two cumulative readings of the provider's transport
 // block: the newest one and the one a window earlier. H1 and H1+ are separate
@@ -81,26 +80,17 @@ func transportLabel(kind string) string {
 	return kind
 }
 
-// transportKindEnabled reports whether the provider runs the kind at all. A
-// kind it does not run is left out of the legend and the table; a kind it runs
-// but that carried nothing in the window is listed as unused.
-func transportKindEnabled(kind string, live *LiveTransports) bool {
+// liveTransport returns the reported counters for a kind.
+func liveTransport(kind string, live *LiveTransports) *LiveTransport {
 	if live == nil {
-		return false
+		return nil
 	}
-	switch kind {
-	case "h3":
-		return live.H3 != nil
-	case "h1_websocket":
-		return live.H1WebSocket != nil
-	case "h1_plus":
-		return live.H1Plus != nil
-	case "dns":
-		return live.DNS != nil
-	case "dns_pump":
-		return live.DNSPump != nil
+	for _, entry := range transportKindOrder {
+		if entry.kind == kind {
+			return entry.pick(live)
+		}
 	}
-	return false
+	return nil
 }
 
 // transportsData is what the page draws: the window shares, the live block for
@@ -164,7 +154,7 @@ func (m *topModel) drawTransportsPage(b *tui.Buffer, content tui.Rect) {
 	y := 3
 
 	// Legend of the kinds that carried traffic, then the unused footer.
-	y = drawTransportLegend(box, y, shares, live, pal, th)
+	y = drawTransportLegend(box, y, shares, pal, th)
 	if y < box.Height() {
 		y++
 	}
@@ -305,10 +295,10 @@ func transportBarCells(shares []TransportWindowShare, width int) []int {
 }
 
 // drawTransportLegend paints the legend and returns the row below it. Each
-// entry is a filled marker in the kind's color, its name and its whole
+// entry is a filled marker in the kind's color, its name and its
 // percent, packed across the width and wrapped onto further rows while the box
 // has height for them. An idle window says so in place of the entries.
-func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, live *LiveTransports, pal transportPalette, th tui.Theme) int {
+func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, pal transportPalette, th tui.Theme) int {
 	width := b.Width()
 	if y >= b.Height() {
 		return y
@@ -327,7 +317,7 @@ func drawTransportLegend(b *tui.Buffer, y int, shares []TransportWindowShare, li
 		if !s.Used || s.Bytes == 0 {
 			continue
 		}
-		items = append(items, item{kind: s.Kind, text: fmt.Sprintf("%s %d%%", transportLabel(s.Kind), s.Percent), marker: marker})
+		items = append(items, item{kind: s.Kind, text: transportLabel(s.Kind) + " " + transportShareLabel(s), marker: marker})
 	}
 	if len(items) == 0 {
 		b.Put(tui.Truncate("idle: no traffic in the window", width, th.ASCII), 0, y, th.Dim)
@@ -370,7 +360,7 @@ func drawTransportUnused(b *tui.Buffer, y int, shares []TransportWindowShare, li
 		if s.Used && s.Bytes > 0 {
 			continue
 		}
-		if !transportKindEnabled(s.Kind, live) {
+		if liveTransport(s.Kind, live) == nil {
 			continue
 		}
 		unused = append(unused, hollow+" "+transportLabel(s.Kind))
@@ -412,16 +402,12 @@ func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, liv
 	}
 	rows := make([]tui.Row, 0, len(shares))
 	for _, s := range shares {
-		if !transportKindEnabled(s.Kind, live) {
+		if liveTransport(s.Kind, live) == nil {
 			continue
-		}
-		share := "unused"
-		if s.Used && s.Bytes > 0 {
-			share = fmt.Sprintf("%d%%", s.Percent)
 		}
 		rows = append(rows, tui.Row{Cells: []string{
 			transportLabel(s.Kind),
-			share,
+			transportShareLabel(s),
 			transportWindowRate(s, span),
 			transportConns(s.Kind, live),
 		}, Style: th.Dim})
@@ -443,6 +429,16 @@ func drawTransportTable(b *tui.Buffer, y int, shares []TransportWindowShare, liv
 	}
 }
 
+func transportShareLabel(share TransportWindowShare) string {
+	if !share.Used || share.Bytes == 0 {
+		return "unused"
+	}
+	if share.Share < 0.01 {
+		return "<1%"
+	}
+	return fmt.Sprintf("%d%%", share.Percent)
+}
+
 // transportWindowRate is the kind's payload over the window as a rate, both
 // directions counted, in the units the other pages use. A zero span has no
 // rate to show.
@@ -453,36 +449,29 @@ func transportWindowRate(share TransportWindowShare, span time.Duration) string 
 	return tui.Rate(float64(share.Bytes) / span.Seconds())
 }
 
-// transportConns is the kind's live connection gauge. The provider reports a
-// gauge only for the H1 carriers; the others carry no connection count.
+// transportConns is the kind's live connection gauge, blank when omitted.
 func transportConns(kind string, live *LiveTransports) string {
-	if live == nil {
+	carrier := liveTransport(kind, live)
+	if carrier == nil || carrier.Up == nil {
 		return ""
 	}
-	var gauge *LiveTransport
-	switch kind {
-	case "h1_websocket":
-		gauge = live.H1WebSocket
-	case "h1_plus":
-		gauge = live.H1Plus
-	}
-	if gauge == nil {
-		return ""
-	}
-	return fmt.Sprintf("%d", gauge.Up)
+	return fmt.Sprintf("%d", *carrier.Up)
 }
 
 // transportH1Line says how the live H1 connections split over the two carriers,
 // because a total that mixes them hides which carrier is actually carrying
-// traffic. It is empty when the provider reports neither gauge.
+// traffic. It is empty when an H1 carrier omits its gauge.
 func transportH1Line(live *LiveTransports) string {
-	if live == nil || live.H1WebSocket == nil {
+	if live == nil || live.H1WebSocket == nil || live.H1WebSocket.Up == nil {
 		return ""
 	}
-	h1 := live.H1WebSocket.Up
+	h1 := *live.H1WebSocket.Up
 	var plus int64
 	if live.H1Plus != nil {
-		plus = live.H1Plus.Up
+		if live.H1Plus.Up == nil {
+			return ""
+		}
+		plus = *live.H1Plus.Up
 	}
 	total := h1 + plus
 	if total <= 0 {
