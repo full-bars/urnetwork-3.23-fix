@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"google.golang.org/protobuf/proto"
@@ -253,7 +254,9 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 		}
 		stream := streamer.HTTPStream()
 		if _, err := stream.Write(responseFrameBytes); err != nil {
-			stream.Close()
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			_ = stream.Close()
 			self.server.reportError("response", err)
 			return nil, false
 		}

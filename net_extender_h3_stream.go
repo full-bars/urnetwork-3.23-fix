@@ -22,22 +22,41 @@ import (
 )
 
 const (
-	extenderH3StreamTypeControl   = 0x0
-	extenderH3FrameTypeData       = 0x0
-	extenderH3FrameTypeHeaders    = 0x1
-	extenderH3FrameTypeSettings   = 0x4
-	extenderH3SettingMaxFieldSect = 0x6
-	extenderH3DefaultUserAgent    = "quic-go HTTP/3"
-	extenderH3Max1xxResponses     = 5
+	extenderH3StreamTypeControl      = 0x0
+	extenderH3StreamTypeQpackEncoder = 0x2
+	extenderH3StreamTypeQpackDecoder = 0x3
+	extenderH3FrameTypeData          = 0x0
+	extenderH3FrameTypeHeaders       = 0x1
+	extenderH3FrameTypeSettings      = 0x4
+	extenderH3FrameTypeGoaway        = 0x7
+	extenderH3SettingMaxFieldSect    = 0x6
+	extenderH3DefaultUserAgent       = "quic-go HTTP/3"
+	extenderH3Max1xxResponses        = 5
+	extenderH3MaxControlFrameBytes   = 64 * 1024
 )
+
+// ErrExtenderH3Retryable marks an HTTP/3 control-plane refusal (such as
+// GOAWAY excluding our stream or a closed server control stream before the
+// response) that can be retried on a fresh connection.
+var ErrExtenderH3Retryable = errors.New("http3: retryable extender dial failure")
 
 // openExtenderH3ControlStream opens the client HTTP/3 control stream and sends
 // a minimal SETTINGS frame. The stream stays open for the life of the QUIC
 // connection, since closing the control stream is H3_CLOSED_CRITICAL_STREAM.
-func openExtenderH3ControlStream(conn *quic.Conn, maxFieldSectionSize int) (*quic.SendStream, error) {
-	str, err := conn.OpenUniStream()
+func openExtenderH3ControlStream(
+	ctx context.Context,
+	conn *quic.Conn,
+	maxFieldSectionSize int,
+	deadline time.Time,
+) (*quic.SendStream, error) {
+	str, err := conn.OpenUniStreamSync(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if !deadline.IsZero() {
+		if err := str.SetWriteDeadline(deadline); err != nil {
+			return nil, err
+		}
 	}
 	var payload []byte
 	if maxFieldSectionSize > 0 {
@@ -52,7 +71,204 @@ func openExtenderH3ControlStream(conn *quic.Conn, maxFieldSectionSize int) (*qui
 	if _, err := str.Write(b); err != nil {
 		return nil, err
 	}
+	if !deadline.IsZero() {
+		_ = str.SetWriteDeadline(time.Time{})
+	}
 	return str, nil
+}
+
+type extenderH3ControlWatcher struct {
+	conn        *quic.Conn
+	cancelSetup context.CancelFunc
+
+	mu          sync.Mutex
+	stream      *extenderH3Stream
+	streamID    quic.StreamID
+	streamIDSet bool
+	hasGoaway   bool
+	minGoaway   uint64
+	responseGot bool
+	abortErr    error
+}
+
+func startExtenderH3ControlWatcher(
+	conn *quic.Conn,
+	cancelSetup context.CancelFunc,
+) *extenderH3ControlWatcher {
+	w := &extenderH3ControlWatcher{
+		conn:        conn,
+		cancelSetup: cancelSetup,
+	}
+	go w.acceptUniStreams()
+	return w
+}
+
+func (w *extenderH3ControlWatcher) acceptUniStreams() {
+	connCtx := w.conn.Context()
+	sawControl := false
+	for {
+		uni, err := w.conn.AcceptUniStream(connCtx)
+		if err != nil {
+			return
+		}
+		br := quicvarint.NewReader(uni)
+		streamType, err := quicvarint.Read(br)
+		if err != nil {
+			continue
+		}
+		switch streamType {
+		case extenderH3StreamTypeControl:
+			if sawControl {
+				w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeStreamCreationError), "duplicate control stream")
+				return
+			}
+			sawControl = true
+			go w.readControlStream(uni, br)
+		case extenderH3StreamTypeQpackEncoder, extenderH3StreamTypeQpackDecoder:
+			// Critical QPACK streams must stay open for the life of the connection.
+		default:
+			uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		}
+	}
+}
+
+func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br quicvarint.Reader) {
+	connCtx := w.conn.Context()
+	for {
+		frameType, err := quicvarint.Read(br)
+		if err != nil {
+			if connCtx.Err() == nil {
+				w.handleControlClosed()
+			}
+			return
+		}
+		frameLen, err := quicvarint.Read(br)
+		if err != nil {
+			if connCtx.Err() == nil {
+				w.handleControlClosed()
+			}
+			return
+		}
+		switch frameType {
+		case extenderH3FrameTypeGoaway:
+			if frameLen == 0 || frameLen > 8 {
+				if connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			buf := make([]byte, frameLen)
+			if _, err := io.ReadFull(uni, buf); err != nil {
+				if connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			cutoff, err := quicvarint.Read(quicvarint.NewReader(bytes.NewReader(buf)))
+			if err != nil {
+				if connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			w.handleGoaway(cutoff)
+		default:
+			if frameLen > extenderH3MaxControlFrameBytes {
+				if connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+			if _, err := io.CopyN(io.Discard, uni, int64(frameLen)); err != nil {
+				if connCtx.Err() == nil {
+					w.handleControlClosed()
+				}
+				return
+			}
+		}
+	}
+}
+
+func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
+	w.mu.Lock()
+	if !w.hasGoaway || cutoff < w.minGoaway {
+		w.hasGoaway = true
+		w.minGoaway = cutoff
+	}
+	if w.responseGot {
+		w.mu.Unlock()
+		return
+	}
+	target := uint64(0)
+	if w.streamIDSet {
+		target = uint64(w.streamID)
+	}
+	if cutoff > target {
+		w.mu.Unlock()
+		return
+	}
+	if w.abortErr == nil {
+		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", cutoff, target, ErrExtenderH3Retryable)
+	}
+	stream := w.stream
+	cancelSetup := w.cancelSetup
+	w.mu.Unlock()
+
+	if cancelSetup != nil {
+		cancelSetup()
+	}
+	if stream != nil {
+		_ = stream.Close()
+	}
+}
+
+func (w *extenderH3ControlWatcher) handleControlClosed() {
+	w.mu.Lock()
+	if w.responseGot {
+		w.mu.Unlock()
+		return
+	}
+	if w.abortErr == nil {
+		w.abortErr = fmt.Errorf("http3: server control stream closed before response: %w", ErrExtenderH3Retryable)
+	}
+	stream := w.stream
+	cancelSetup := w.cancelSetup
+	w.mu.Unlock()
+
+	if cancelSetup != nil {
+		cancelSetup()
+	}
+	if stream != nil {
+		_ = stream.Close()
+	}
+}
+
+func (w *extenderH3ControlWatcher) attachStream(stream *extenderH3Stream) {
+	w.mu.Lock()
+	w.stream = stream
+	w.streamID = stream.StreamID()
+	w.streamIDSet = true
+	if w.hasGoaway && !w.responseGot && w.minGoaway <= uint64(w.streamID) && w.abortErr == nil {
+		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", w.minGoaway, w.streamID, ErrExtenderH3Retryable)
+	}
+	aborted := w.abortErr != nil
+	w.mu.Unlock()
+
+	if aborted {
+		_ = stream.Close()
+	}
+}
+
+func (w *extenderH3ControlWatcher) markResponseReceived() {
+	w.mu.Lock()
+	w.responseGot = true
+	w.mu.Unlock()
+}
+
+func (w *extenderH3ControlWatcher) err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.abortErr
 }
 
 type extenderH3RawStream interface {

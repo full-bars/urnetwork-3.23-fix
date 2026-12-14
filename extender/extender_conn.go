@@ -3,8 +3,10 @@ package extender
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -133,6 +135,9 @@ type streamConn struct {
 	stream     *http3.Stream
 	localAddr  net.Addr
 	remoteAddr net.Addr
+	writeMu    sync.Mutex
+	closed     atomic.Bool
+	closeOnce  sync.Once
 }
 
 func newStreamConn(stream *http3.Stream, localAddr net.Addr, remoteAddr net.Addr) *streamConn {
@@ -148,11 +153,25 @@ func (self *streamConn) Read(b []byte) (int, error) {
 }
 
 func (self *streamConn) Write(b []byte) (int, error) {
+	self.writeMu.Lock()
+	defer self.writeMu.Unlock()
+	if self.closed.Load() {
+		return 0, net.ErrClosed
+	}
 	return self.stream.Write(b)
 }
 
 func (self *streamConn) Close() error {
-	return self.stream.Close()
+	var err error
+	self.closeOnce.Do(func() {
+		self.closed.Store(true)
+		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		_ = self.stream.SetDeadline(time.Now())
+		self.writeMu.Lock()
+		err = self.stream.Close()
+		self.writeMu.Unlock()
+	})
+	return err
 }
 
 func (self *streamConn) LocalAddr() net.Addr {

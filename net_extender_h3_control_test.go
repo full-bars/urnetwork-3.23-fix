@@ -1,0 +1,293 @@
+package connect
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/quic-go/qpack"
+	quic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/quicvarint"
+
+	"github.com/urnetwork/connect/protocol"
+)
+
+func newTestH3TLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "front.example"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"front.example"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	return &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  priv,
+		}},
+		NextProtos: []string{http3.NextProtoH3},
+	}
+}
+
+func startRawQuicH3Server(t *testing.T, onConn func(context.Context, *quic.Conn)) int {
+	t.Helper()
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("listen udp: %v", err)
+	}
+	tr := &quic.Transport{Conn: udpConn}
+	ln, err := tr.Listen(newTestH3TLSConfig(t), &quic.Config{})
+	if err != nil {
+		tr.Close()
+		udpConn.Close()
+		t.Fatalf("quic listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		ln.Close()
+		tr.Close()
+		udpConn.Close()
+	})
+	go func() {
+		for {
+			conn, err := ln.Accept(ctx)
+			if err != nil {
+				return
+			}
+			go onConn(ctx, conn)
+		}
+	}()
+	return udpConn.LocalAddr().(*net.UDPAddr).Port
+}
+
+func writeServerControlSettings(t *testing.T, conn *quic.Conn) *quic.SendStream {
+	t.Helper()
+	ctrl, err := conn.OpenUniStream()
+	if err != nil {
+		return nil
+	}
+	var b []byte
+	b = quicvarint.Append(b, extenderH3StreamTypeControl)
+	b = quicvarint.Append(b, extenderH3FrameTypeSettings)
+	b = quicvarint.Append(b, 0)
+	_, _ = ctrl.Write(b)
+	return ctrl
+}
+
+func writeGoawayFrame(ctrl *quic.SendStream, cutoff uint64) error {
+	var payload []byte
+	payload = quicvarint.Append(payload, cutoff)
+	var b []byte
+	b = quicvarint.Append(b, 0x7) // GOAWAY
+	b = quicvarint.Append(b, uint64(len(payload)))
+	b = append(b, payload...)
+	_, err := ctrl.Write(b)
+	return err
+}
+
+func dialLocalTestExtender(port int, timeout time.Duration) (net.Conn, *protocol.ExtenderResponse, error) {
+	cfg := &ExtenderConfig{
+		Profile: ExtenderProfile{
+			ConnectMode: ExtenderConnectModeQuic,
+			Port:        port,
+			ServerName:  "front.example",
+		},
+		Ip:     netip.MustParseAddr("127.0.0.1"),
+		Secret: "test-secret",
+	}
+	settings := DefaultConnectSettings()
+	settings.ConnectTimeout = timeout
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+2*time.Second)
+	defer cancel()
+	return DialExtender(ctx, settings, cfg, &ExtenderDial{
+		DestinationHost: "dest.example",
+		DestinationPort: 443,
+	})
+}
+
+func TestExtenderH3DialFailsPromptlyOnGoawayCutoffZero(t *testing.T) {
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		ctrl := writeServerControlSettings(t, conn)
+		if ctrl == nil {
+			return
+		}
+		// Accept the client request stream and hold it open without responding,
+		// while sending GOAWAY with cutoff 0 on the server control stream.
+		_, err := conn.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		_ = writeGoawayFrame(ctrl, 0)
+		<-ctx.Done()
+	})
+
+	start := time.Now()
+	conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+	elapsed := time.Since(start)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("expected dial to fail on GOAWAY(0), got open conn")
+	}
+	if err == nil {
+		t.Fatal("expected error on GOAWAY(0)")
+	}
+	if elapsed > 700*time.Millisecond {
+		t.Fatalf("dial waited %v instead of failing promptly on GOAWAY(0): %v", elapsed, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("dial timed out instead of failing with GOAWAY error: %v", err)
+	}
+	if !errors.Is(err, ErrExtenderH3Retryable) {
+		t.Fatalf("expected ErrExtenderH3Retryable, got %v", err)
+	}
+}
+
+func TestExtenderH3DialFailsPromptlyOnControlStreamClose(t *testing.T) {
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		ctrl := writeServerControlSettings(t, conn)
+		if ctrl == nil {
+			return
+		}
+		_, err := conn.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		_ = ctrl.Close()
+		<-ctx.Done()
+	})
+
+	start := time.Now()
+	conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+	elapsed := time.Since(start)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("expected dial to fail on closed control stream, got open conn")
+	}
+	if err == nil {
+		t.Fatal("expected error on closed control stream")
+	}
+	if elapsed > 700*time.Millisecond {
+		t.Fatalf("dial waited %v instead of failing promptly on closed control stream: %v", elapsed, err)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("dial timed out instead of failing on closed control stream: %v", err)
+	}
+	if !errors.Is(err, ErrExtenderH3Retryable) {
+		t.Fatalf("expected ErrExtenderH3Retryable, got %v", err)
+	}
+}
+
+func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		ctrl := writeServerControlSettings(t, conn)
+		if ctrl == nil {
+			return
+		}
+		// Cutoff 4 includes client stream 0 (0 < 4).
+		_ = writeGoawayFrame(ctrl, 4)
+
+		str, err := conn.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		// Drain request HEADERS + signed-header DATA frame.
+		h3s := newExtenderH3Stream(str, ExtenderMaxHeaderByteCount)
+		// Read request HEADERS frame manually.
+		br := quicvarint.NewReader(str)
+		ft, err := quicvarint.Read(br)
+		if err != nil || ft != extenderH3FrameTypeHeaders {
+			return
+		}
+		fl, err := quicvarint.Read(br)
+		if err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, str, int64(fl)); err != nil {
+			return
+		}
+		// Read the signed-header DATA frame.
+		ft, err = quicvarint.Read(br)
+		if err != nil || ft != extenderH3FrameTypeData {
+			return
+		}
+		fl, err = quicvarint.Read(br)
+		if err != nil {
+			return
+		}
+		if _, err := io.CopyN(io.Discard, str, int64(fl)); err != nil {
+			return
+		}
+
+		// Send 200 OK HEADERS + ExtenderResponseFrame DATA.
+		respHdr := encodeQPACKFields(t,
+			qpack.HeaderField{Name: ":status", Value: "200"},
+			qpack.HeaderField{Name: "content-type", Value: ExtenderContentType},
+		)
+		var out []byte
+		out = appendH3Frame(out, extenderH3FrameTypeHeaders, respHdr)
+		respFrame, err := ExtenderResponseFrame(&protocol.ExtenderResponse{})
+		if err != nil {
+			return
+		}
+		out = appendH3Frame(out, extenderH3FrameTypeData, respFrame)
+		if _, err := str.Write(out); err != nil {
+			return
+		}
+
+		// Send another GOAWAY(4) after the tunnel is established.
+		_ = writeGoawayFrame(ctrl, 4)
+
+		// Echo one tunnel DATA frame back.
+		buf := make([]byte, 64)
+		n, err := h3s.Read(buf)
+		if err != nil {
+			return
+		}
+		_, _ = h3s.Write(buf[:n])
+	})
+
+	conn, _, err := dialLocalTestExtender(port, 3*time.Second)
+	if err != nil {
+		t.Fatalf("dial failed despite GOAWAY cutoff including stream 0: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+
+	want := []byte("drain-after-goaway-ok")
+	if _, err := conn.Write(want); err != nil {
+		t.Fatalf("write tunnel payload: %v", err)
+	}
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read echoed tunnel payload: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("echo mismatch: got %q want %q", got, want)
+	}
+}
