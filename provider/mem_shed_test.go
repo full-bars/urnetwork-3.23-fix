@@ -225,6 +225,32 @@ func TestMemShedFrozenByThrash(t *testing.T) {
 	}
 }
 
+// Frozen ticks still update OverSince and CalmSince so a stale timestamp from
+// before a freeze cannot trigger an immediate shed or regrow once unfrozen.
+func TestMemShedFrozenUpdatesSustainTimestamps(t *testing.T) {
+	// Stale OverSince cleared during a frozen calm tick.
+	st := memShedState{OverSince: shedT0}
+	calmFrozen := memShedInput{Now: shedT0.Add(5 * time.Minute), LiveFrac: 0.6, HostSignal: false, Running: 1000, Frozen: true, Acting: true}
+	if a := memShedDecide(&st, calmFrozen); a.Kind != "none" {
+		t.Fatalf("frozen calm = %+v, want none", a)
+	}
+	if a := memShedDecide(&st, pressured(shedT0.Add(12*time.Minute), 1000, 1.3)); a.Kind != "none" {
+		t.Fatalf("acted immediately after freeze on stale OverSince: %+v", a)
+	}
+
+	// Stale CalmSince cleared during a frozen over tick.
+	st2 := memShedState{Cap: 850, StartLevel: 1000, ExpiresAt: shedT0.Add(24 * time.Hour), CalmSince: shedT0}
+	overFrozen := pressured(shedT0.Add(15*time.Minute), 850, 1.2)
+	overFrozen.Frozen = true
+	if a := memShedDecide(&st2, overFrozen); a.Kind != "none" {
+		t.Fatalf("frozen over = %+v, want none", a)
+	}
+	calm := memShedInput{Now: shedT0.Add(35 * time.Minute), LiveFrac: 0.6, HostSignal: false, Running: 850, Acting: true}
+	if a := memShedDecide(&st2, calm); a.Kind != "none" {
+		t.Fatalf("regrew immediately after freeze on stale CalmSince: %+v", a)
+	}
+}
+
 func TestMemShedModeParsing(t *testing.T) {
 	for in, want := range map[string]memShedModeKind{"off": memShedOff, "shadow": memShedShadow, "ON": memShedOn} {
 		if got, ok := parseMemShedMode(in); !ok || got != want {
@@ -319,13 +345,14 @@ func TestMemShedThrashFreezeExpiresAfterShortWindow(t *testing.T) {
 		t.Fatalf("recordThrashEscalation: %v", err)
 	}
 
-	// Inside the settling window: frozen, OverSince does not start.
+	// Inside the settling window: frozen. The pressure timers keep running, but
+	// no step is taken.
 	memShedTick(shedT0.Add(2*time.Minute), 1000, true)
 	memShedMu.Lock()
-	overDuringWindow := memShedLive.OverSince
+	capDuringWindow := memShedLive.Cap
 	memShedMu.Unlock()
-	if !overDuringWindow.IsZero() {
-		t.Fatalf("shed advanced during thrash settling window: OverSince=%v", overDuringWindow)
+	if capDuringWindow != 0 {
+		t.Fatalf("shed stepped during thrash settling window: cap=%d", capDuringWindow)
 	}
 
 	// Past memShedStepEvery, the 24h thrash cap is still active, but the shed

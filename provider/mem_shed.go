@@ -160,9 +160,6 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 		*st = memShedState{}
 		return memShedAction{Kind: "expire", Reason: "the cap reached its 24 hour hold"}
 	}
-	if in.Frozen {
-		return memShedAction{Kind: "none", Cap: st.Cap, Reason: "frozen by a thrash escalation"}
-	}
 	over := in.LiveFrac >= 1.0 && in.HostSignal
 	if over {
 		if st.OverSince.IsZero() {
@@ -179,6 +176,9 @@ func memShedDecide(st *memShedState, in memShedInput) memShedAction {
 		}
 	} else {
 		st.CalmSince = time.Time{}
+	}
+	if in.Frozen {
+		return memShedAction{Kind: "none", Cap: st.Cap, Reason: "frozen by a thrash escalation"}
 	}
 
 	if over && now.Sub(st.OverSince) >= memShedSustain &&
