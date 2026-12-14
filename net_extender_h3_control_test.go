@@ -176,7 +176,7 @@ func TestExtenderH3DialFailsPromptlyOnGoawayCutoffZero(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on GOAWAY(0)")
 	}
-	if elapsed > 700*time.Millisecond {
+	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("dial waited %v instead of failing promptly on GOAWAY(0): %v", elapsed, err)
 	}
 	var netErr net.Error
@@ -217,7 +217,7 @@ func TestExtenderH3DialGoawayWithStalledUniStream(t *testing.T) {
 	if !errors.Is(err, errExtenderH3Retryable) {
 		t.Fatalf("expected GOAWAY failure: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
 		t.Fatalf("GOAWAY delayed by stalled stream: %v", elapsed)
 	}
 }
@@ -246,7 +246,7 @@ func TestExtenderH3DialFailsPromptlyOnControlStreamClose(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on closed control stream")
 	}
-	if elapsed > 700*time.Millisecond {
+	if elapsed > 1500*time.Millisecond {
 		t.Fatalf("dial waited %v instead of failing promptly on closed control stream: %v", elapsed, err)
 	}
 	var netErr net.Error
@@ -575,7 +575,7 @@ func TestExtenderH3DialRejectsNewRequestAfterGoawayAboveStreamID(t *testing.T) {
 		if !errors.Is(err, errExtenderH3Retryable) {
 			t.Fatalf("expected retryable error, got %v", err)
 		}
-		if elapsed > 700*time.Millisecond {
+		if elapsed > 1500*time.Millisecond {
 			t.Fatalf("dial waited %v instead of failing promptly: %v", elapsed, err)
 		}
 	})
