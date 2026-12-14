@@ -128,3 +128,41 @@ func TestCompleteHandshakeRecordsTLSFailureOnce(t *testing.T) {
 		t.Fatalf("stages = %+v", got)
 	}
 }
+
+// A required-mode epoch whose TLS configuration cannot be made post-quantum
+// ends before any handshake worker starts. It still has to show as a failed
+// attempt, or the snapshot reads one attempt with no outcome.
+func TestRejectedEpochConfigRecordsTLSFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		role sequenceTlsRole
+	}{
+		{"client", sequenceTlsRoleClient},
+		{"server", sequenceTlsRoleServer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			settings := DefaultClientSettings()
+			settings.EncryptionSettings.Mode = EncryptionModeRequired
+			client := NewClient(ctx, NewId(), NewNoContractClientOob(), settings)
+			tr := newPQETracker()
+			legacy := &tls.Config{MaxVersion: tls.VersionTLS12}
+			s := &peerEncryptionSession{
+				ctx:             ctx,
+				cancel:          cancel,
+				client:          client,
+				role:            tc.role,
+				settings:        settings.EncryptionSettings,
+				manager:         &EncryptionSessionManager{pqeTracker: tr},
+				clientTlsConfig: legacy,
+				serverTlsConfig: legacy,
+			}
+			s.buildAndStartEpochWithLock()
+			got := tr.Snapshot()
+			if got.Attempts != 1 || got.TLSFailed != 1 || got.Established != 0 {
+				t.Fatalf("stages = %+v, want one attempt and one TLS failure", got)
+			}
+		})
+	}
+}

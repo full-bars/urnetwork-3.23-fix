@@ -1178,6 +1178,9 @@ func (self *peerEncryptionSession) buildAndStartEpochWithLock() {
 				e.handshakeErr = errors.New("required post-quantum client TLS config unavailable")
 			}
 			self.client.log.Errorf("[tls]%s %s\n", self.logTag, e.handshakeErr)
+			if self.manager != nil {
+				self.manager.notePqeTLSFailed()
+			}
 			close(e.handshakeDone)
 			self.epoch = e
 			e.cancel()
@@ -1196,6 +1199,9 @@ func (self *peerEncryptionSession) buildAndStartEpochWithLock() {
 			if self.settings.Mode == EncryptionModeRequired {
 				e.handshakeErr = errors.New("required post-quantum server TLS config unavailable")
 				self.client.log.Errorf("[tls]%s required post-quantum server TLS config unavailable\n", self.logTag)
+			}
+			if self.manager != nil {
+				self.manager.notePqeTLSFailed()
 			}
 			close(e.handshakeDone)
 			self.epoch = e
@@ -2580,6 +2586,15 @@ func (self *EncryptionSessionManager) notePqeSessionClose(pqe bool) {
 func (self *EncryptionSessionManager) notePqeAttempt() {
 	if self.pqeTracker != nil {
 		self.pqeTracker.NoteAttempt()
+	}
+}
+
+// notePqeTLSFailed records an epoch that ended in the TLS stage without a
+// handshake worker, for example when the configuration cannot be made
+// post-quantum in required mode.
+func (self *EncryptionSessionManager) notePqeTLSFailed() {
+	if self.pqeTracker != nil {
+		self.pqeTracker.NoteTLSFailed()
 	}
 }
 
