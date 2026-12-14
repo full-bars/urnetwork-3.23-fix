@@ -58,3 +58,11 @@ func (c *metricsCache) fresh(now time.Time, ttl time.Duration) (string, bool) {
 func (c *metricsCache) store(now time.Time, body string) {
 	c.at, c.body = now, body
 }
+
+// invalidate drops any cached body so re-enabling the cache renders fresh.
+func (c *metricsCache) invalidate() {
+	c.mu.Lock()
+	c.at = time.Time{}
+	c.body = ""
+	c.mu.Unlock()
+}

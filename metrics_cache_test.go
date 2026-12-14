@@ -152,3 +152,37 @@ func TestPrometheusHandlerReleasesCacheLockBeforeWrite(t *testing.T) {
 		t.Fatalf("rendered %d times after cache hits, want 1", renders)
 	}
 }
+
+// Disabling the cache must drop any retained body so re-enabling it later
+// renders fresh instead of serving a pre-disable snapshot, while ttl == 0
+// still renders every request.
+func TestPrometheusHandlerInvalidatesCacheWhenDisabled(t *testing.T) {
+	renders := 0
+	SetExtraMetricsProvider(func() string {
+		renders++
+		return "urnet_test_cache_disable " + strings.Repeat("1", renders) + "\n"
+	})
+	SetMetricsCacheTTLFunc(func() time.Duration { return time.Hour })
+	globalMetricsCache.mu.Lock()
+	globalMetricsCache.body = ""
+	globalMetricsCache.mu.Unlock()
+	defer func() { SetExtraMetricsProvider(nil); SetMetricsCacheTTLFunc(nil) }()
+
+	first := scrapeOnce(t)
+	if renders != 1 {
+		t.Fatalf("initial renders = %d, want 1", renders)
+	}
+
+	SetMetricsCacheTTLFunc(func() time.Duration { return 0 })
+	second := scrapeOnce(t)
+	third := scrapeOnce(t)
+	if renders != 3 || second == first || third == second {
+		t.Fatalf("uncached scrapes did not render every request (renders=%d)", renders)
+	}
+
+	SetMetricsCacheTTLFunc(func() time.Duration { return time.Hour })
+	fourth := scrapeOnce(t)
+	if renders != 4 || fourth == first {
+		t.Fatalf("re-enabling cache served a stale pre-disable body (renders=%d)", renders)
+	}
+}

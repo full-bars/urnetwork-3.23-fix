@@ -180,17 +180,17 @@ func PrometheusHandler() http.Handler {
 // stall other scrapes.
 func getMetricsBody() string {
 	ttl := metricsCacheTTL()
-	if ttl > 0 {
-		globalMetricsCache.mu.Lock()
-		defer globalMetricsCache.mu.Unlock()
-		if body, ok := globalMetricsCache.fresh(time.Now(), ttl); ok {
-			return body
-		}
+	if ttl <= 0 {
+		globalMetricsCache.invalidate()
+		return renderPrometheusMetrics()
+	}
+	globalMetricsCache.mu.Lock()
+	defer globalMetricsCache.mu.Unlock()
+	if body, ok := globalMetricsCache.fresh(time.Now(), ttl); ok {
+		return body
 	}
 	body := renderPrometheusMetrics()
-	if ttl > 0 {
-		globalMetricsCache.store(time.Now(), body)
-	}
+	globalMetricsCache.store(time.Now(), body)
 	return body
 }
 
