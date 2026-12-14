@@ -466,9 +466,11 @@ func flushMetricsCounters() error {
 		}
 	}
 	metricsProxyInFlight = sample
+	metricsProxyGeneration = make(map[string]uint64)
 	defer func() {
 		metricsPersistMu.Lock()
 		metricsProxyInFlight = nil
+		metricsProxyGeneration = make(map[string]uint64)
 		metricsPersistMu.Unlock()
 	}()
 	generation := make(map[string]uint64, len(metricsProxyGeneration))
@@ -968,6 +970,13 @@ func raiseI64(dst *atomic.Int64, want uint64) {
 
 // --- per-proxy seeding and folding ---
 
+// Caller holds metricsPersistMu. Only changes during a flush need tracking.
+func noteProxyGeneration(key string) {
+	if metricsProxyInFlight != nil {
+		metricsProxyGeneration[key]++
+	}
+}
+
 // seedProxyBandwidthLocked gives a bandwidth record the totals persisted for
 // its identity. Caller holds proxyHealthMu; the store lock is taken inside, so
 // the lock order is always proxyHealthMu -> metricsPersistMu (no path takes
@@ -990,7 +999,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	}
 	// A replacement uses its own seed as its live baseline.
 	bw.persistedBaseline = base
-	metricsProxyGeneration[key]++
+	noteProxyGeneration(key)
 	metricsPersistMu.Unlock()
 	if !ok && pending == (metricsProxyCounters{}) {
 		return
@@ -1061,8 +1070,8 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	retired.LastSeen = time.Now().Unix()
 	metricsProxyBase[oldKey] = retired
 	queueProxyCounters(oldKey, bw, live)
-	metricsProxyGeneration[oldKey]++
-	metricsProxyGeneration[newKey]++
+	noteProxyGeneration(oldKey)
+	noteProxyGeneration(newKey)
 	metricsPersistMu.Unlock()
 }
 
@@ -1089,7 +1098,7 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	base.LastSeen = time.Now().Unix()
 	metricsProxyBase[key] = base
 	queueProxyCounters(key, bw, live)
-	metricsProxyGeneration[key]++
+	noteProxyGeneration(key)
 	metricsPersistMu.Unlock()
 }
 
