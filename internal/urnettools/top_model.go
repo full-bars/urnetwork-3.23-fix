@@ -171,6 +171,11 @@ type topModel struct {
 	nextRetry time.Time
 	lastErr   string
 	events    []topEvent
+	// actionSeq is the newest provider action already shown as an event and
+	// actionRun names the provider process it came from. A new process starts its
+	// numbering again, so a change of run resets the count.
+	actionSeq uint64
+	actionRun string
 
 	// Events view state: zoom, scroll and filter. The keys that drive them
 	// are owned by the key table lane; the state and the pure functions live
@@ -775,6 +780,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	} else {
 		m.noteChange(now, prev, snap)
 	}
+	m.noteActions(now, snap)
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
@@ -951,6 +957,37 @@ func restartEventText(s *NodeSnapshot) string {
 
 // startedAt is when the provider process started, or fallback when the
 // snapshot does not say.
+// topActionBackfill is how far back the first snapshot of a provider run reaches
+// for operator actions, so opening top right after a change still shows it
+// without replaying the whole feed.
+const topActionBackfill = 10 * time.Minute
+
+// noteActions turns provider actions the viewer has not shown yet into events.
+func (m *topModel) noteActions(now time.Time, snap *NodeSnapshot) {
+	first := false
+	if snap.StartedAt != m.actionRun {
+		m.actionRun, m.actionSeq, first = snap.StartedAt, 0, true
+	}
+	for _, a := range snap.Actions {
+		if a.Seq <= m.actionSeq {
+			continue
+		}
+		m.actionSeq = a.Seq
+		at := now
+		if t, err := time.Parse(time.RFC3339Nano, a.At); err == nil {
+			at = t.In(now.Location())
+		}
+		if first && now.Sub(at) > topActionBackfill {
+			continue
+		}
+		lvl := topInfo
+		if a.Level == "warn" {
+			lvl = topWarn
+		}
+		m.addEvent(at, a.Text, lvl)
+	}
+}
+
 func startedAt(s *NodeSnapshot, fallback time.Time) time.Time {
 	if t, err := time.Parse(time.RFC3339, s.StartedAt); err == nil {
 		return t.In(fallback.Location())
