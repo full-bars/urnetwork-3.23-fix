@@ -60,6 +60,10 @@ const operatorRestartMaximumDelay = 10 * time.Minute
 const operatorStopGrace = 60 * time.Second
 const operatorAuthRecheckInterval = 5 * time.Minute
 
+// How long after a pin check failed on storage the supervisor checks the pins again, even when the
+// operator list has not changed.
+const operatorPinRetryInterval = time.Minute
+
 // After a child set a rejected network sign-in aside, the next automatic
 // sign-in is at once for the first rejection in a while, then waits this long
 // after the latest rejection, doubling with each one in a row up to the
@@ -175,6 +179,7 @@ type operatorSupervisor struct {
 	operators    map[string]*operatorState
 	listSha256   string
 	pinRetry     bool
+	pinRetryAt   time.Time
 	exits        chan operatorChildExit
 	signIns      chan operatorSignIn
 	signInCount  int
@@ -209,6 +214,9 @@ func (self *operatorSupervisor) Run(ctx context.Context, list operatorListSource
 	for {
 		now := self.hooks.now()
 		next := self.reconcile(requestCtx, now)
+		if self.pinRetry && (next.IsZero() || self.pinRetryAt.Before(next)) {
+			next = self.pinRetryAt
+		}
 		self.publishStatus()
 		if self.shuttingDown && self.signInCount == 0 && !self.anyChild() {
 			return
@@ -236,6 +244,9 @@ func (self *operatorSupervisor) Run(ctx context.Context, list operatorListSource
 			cancelRequests()
 			self.shutdown(syscall.SIGTERM)
 		case <-timeout:
+			if self.pinRetry && !self.hooks.now().Before(self.pinRetryAt) {
+				self.applyList(snapshot)
+			}
 		}
 	}
 }
@@ -268,6 +279,7 @@ func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 			// snapshot checks it again.
 			if !errors.Is(err, operatorlist.ErrEndpointsMoved) {
 				self.pinRetry = true
+				self.pinRetryAt = self.hooks.now().Add(operatorPinRetryInterval)
 			}
 			continue
 		}

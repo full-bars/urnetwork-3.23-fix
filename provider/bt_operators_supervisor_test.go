@@ -1114,7 +1114,7 @@ func TestMarkThrashExitClearsEarlierMarkers(t *testing.T) {
 }
 
 // A pin file that cannot be read keeps the operator out only until the
-// storage works again. The same list is checked again on the next snapshot.
+// storage works again. The same list is checked again after a delay, without a new snapshot.
 func TestOperatorSupervisorRechecksAPinAfterAStorageFailure(t *testing.T) {
 	fixture := newTestOperatorFixture(t)
 	fixture.authenticate("alpha.example")
@@ -1133,7 +1133,8 @@ func TestOperatorSupervisorRechecksAPinAfterAStorageFailure(t *testing.T) {
 	if err := os.Remove(pin); err != nil {
 		t.Fatal(err)
 	}
-	fixture.publish(testListedOperator("alpha.example"))
+	// No new snapshot arrives: the unchanged list is checked again on the supervisor's own timer.
+	fixture.clock.set(operatorPinRetryInterval)
 	child := fixture.nextStart()
 	if child.domain() != "alpha.example" {
 		t.Fatalf("child domain = %q", child.domain())
