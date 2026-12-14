@@ -728,8 +728,10 @@ func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
 	if err := connect.CatchUpMetricsCounters(); err != nil {
 		t.Fatal(err)
 	}
-	if bw.BillableRx.Load() != 5600 || bw.TotalRx.Load() != 22000 {
-		t.Fatalf("catch-up did not raise raw counters: billable_rx=%d total_rx=%d", bw.BillableRx.Load(), bw.TotalRx.Load())
+	// Catch-up adds the parent's foreign delta (5000 / 20000) on top of this
+	// process's seeded + local counts (750 / 2500) instead of maxing them.
+	if bw.BillableRx.Load() != 5750 || bw.TotalRx.Load() != 22500 {
+		t.Fatalf("catch-up did not add foreign delta to raw counters: billable_rx=%d total_rx=%d, want 5750 / 22500", bw.BillableRx.Load(), bw.TotalRx.Load())
 	}
 	env.now = env.now.Add(time.Second)
 	c.tick()

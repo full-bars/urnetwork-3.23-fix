@@ -72,6 +72,11 @@ type ProxyBandwidth struct {
 	// mu: it is only read and written while the registry lock is held.
 	seeded bool
 
+	// Persisted credit follows this record across identity changes.
+	// Guarded by metricsPersistMu.
+	persisted         map[string]proxyCounterCredit
+	persistedBaseline metricsProxyCounters
+
 	// inherited* counters are bytes added from persisted history rather than
 	// moved by this process. Keep directions separate so summing Rx and Tx
 	// cannot wrap before the inherited amount is subtracted.
@@ -375,6 +380,11 @@ func RegisterProxy(index int, address, key string) {
 	if h.key != "" && h.key != key {
 		h.clientLimit = nil
 		delete(proxyHealthByKey, h.key)
+		// A slot that changed identity keeps its counters, so hand the
+		// identity that left its share and start the new identity's delta
+		// baseline at the counters already on the slot. Without this the
+		// old identity's bytes would be counted again under the new key.
+		rekeyProxyBandwidthLocked(h.key, key, h.bw)
 	}
 	h.address = safeProxyDisplayAddress(address)
 	h.key = key
@@ -1103,13 +1113,25 @@ func ProxyBandwidthTrafficTotals() ProxyBandwidthTraffic {
 func ProxyBandwidthSnapshotByKey() map[string]*ProxyBandwidth {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
+	return proxyBandwidthSnapshotByKeyLocked()
+}
+
+func proxyBandwidthSnapshotByKeyLocked() map[string]*ProxyBandwidth {
+	bandwidth := proxyBandwidthRecordsByKeyLocked()
+	for key, bw := range bandwidth {
+		bandwidth[key] = proxyBandwidthSnapshot(bw)
+	}
+	return bandwidth
+}
+
+func proxyBandwidthRecordsByKeyLocked() map[string]*ProxyBandwidth {
 	bandwidth := make(map[string]*ProxyBandwidth)
 	for _, idx := range sortedIndicesLocked() {
 		h := proxyHealthByIndex[idx]
 		if h.key == "" || h.bw == nil {
 			continue
 		}
-		bandwidth[h.key] = proxyBandwidthSnapshot(h.bw)
+		bandwidth[h.key] = h.bw
 	}
 	return bandwidth
 }
