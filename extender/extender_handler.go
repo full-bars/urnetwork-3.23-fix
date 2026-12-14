@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 
 	"google.golang.org/protobuf/proto"
@@ -147,13 +148,8 @@ func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	if probe != nil {
 		response.HopCount = header.HopCount
 	}
-	if !self.writeResponse(w, req, response) {
-		return
-	}
-
-	clientConn, err := takeOverConn(w, req)
-	if err != nil {
-		server.reportError("take over", err)
+	clientConn, ok := self.writeResponseAndTakeOver(w, req, response)
+	if !ok {
 		return
 	}
 	defer clientConn.Close()
@@ -236,32 +232,55 @@ func (self *extenderHandler) limit(
 	refuseRequest(self.server, w, req, http.StatusTooManyRequests, stage, err)
 }
 
-// Answers an accepted request with 200 and its response frame (A3), reporting
-// whether the stream can be taken over.
-func (self *extenderHandler) writeResponse(
+// Answers an accepted request with 200 and its response frame (A3) and takes
+// the stream over. On HTTP/3 (quic-go v0.66.0+), HTTPStream must be called
+// before any response body is written and after flushing the response header.
+func (self *extenderHandler) writeResponseAndTakeOver(
 	w http.ResponseWriter,
 	req *http.Request,
 	response *protocol.ExtenderResponse,
-) bool {
+) (net.Conn, bool) {
 	responseFrameBytes, err := connect.ExtenderResponseFrame(response)
 	if err != nil {
 		self.refuse(w, req, "response", err)
-		return false
+		return nil, false
 	}
 	w.Header().Set("Content-Type", connect.ExtenderContentType)
+	if streamer, ok := w.(http3.HTTPStreamer); ok {
+		w.WriteHeader(http.StatusOK)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			self.server.reportError("response", err)
+			return nil, false
+		}
+		stream := streamer.HTTPStream()
+		if _, err := stream.Write(responseFrameBytes); err != nil {
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			self.server.reportError("response", err)
+			return nil, false
+		}
+		return newStreamConn(
+			stream,
+			streamAddr{network: "udp", address: ""},
+			streamAddr{network: "udp", address: req.RemoteAddr},
+		), true
+	}
 	if req.ProtoMajor == 1 {
 		// http/1.1 would otherwise chunk a flushed body, and the bytes after
-		// the response are raw. h3 must not carry a content length at all:
-		// there the response body and the raw bytes that follow are the same
-		// DATA stream, and a length would bound the reader the client keeps.
+		// the response are raw.
 		w.Header().Set("Content-Length", strconv.Itoa(len(responseFrameBytes)))
 	}
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(responseFrameBytes); err != nil {
 		self.server.reportError("response", err)
-		return false
+		return nil, false
 	}
-	return true
+	clientConn, err := takeOverConn(w, req)
+	if err != nil {
+		self.server.reportError("take over", err)
+		return nil, false
+	}
+	return clientConn, true
 }
 
 // The A3 shape: POST / with the extender content type.
@@ -311,13 +330,6 @@ func readExtenderHeader(req *http.Request) (*protocol.ExtenderHeader, error) {
 // read deadline included, and the loop check of an NLayer extender reads under
 // one before it dials on that context (A11).
 func takeOverConn(w http.ResponseWriter, req *http.Request) (net.Conn, error) {
-	if streamer, ok := w.(http3.HTTPStreamer); ok {
-		return newStreamConn(
-			streamer.HTTPStream(),
-			streamAddr{network: "udp", address: ""},
-			streamAddr{network: "udp", address: req.RemoteAddr},
-		), nil
-	}
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		return nil, fmt.Errorf("the extender response writer cannot be taken over")

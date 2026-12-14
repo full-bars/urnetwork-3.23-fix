@@ -3,8 +3,10 @@ package extender
 import (
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	quic "github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
 
@@ -130,9 +132,28 @@ func (self *singleConnListener) Addr() net.Addr {
 // carriers reach the same relay as the tcp carrier. The quic connection stays
 // owned by the carrier, so closing this closes only the stream.
 type streamConn struct {
-	stream     *http3.Stream
+	stream     streamConnStream
 	localAddr  net.Addr
 	remoteAddr net.Addr
+	writeMu    sync.Mutex
+	closed     atomic.Bool
+	closeOnce  sync.Once
+
+	// stateMu orders Close against Write. inWrite is true only while a Write
+	// is handing bytes to the stream.
+	stateMu sync.Mutex
+	inWrite bool
+}
+
+type streamConnStream interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Close() error
+	CancelRead(quic.StreamErrorCode)
+	CancelWrite(quic.StreamErrorCode)
+	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
 }
 
 func newStreamConn(stream *http3.Stream, localAddr net.Addr, remoteAddr net.Addr) *streamConn {
@@ -148,11 +169,44 @@ func (self *streamConn) Read(b []byte) (int, error) {
 }
 
 func (self *streamConn) Write(b []byte) (int, error) {
+	self.writeMu.Lock()
+	defer self.writeMu.Unlock()
+	self.stateMu.Lock()
+	if self.closed.Load() {
+		self.stateMu.Unlock()
+		return 0, net.ErrClosed
+	}
+	self.inWrite = true
+	self.stateMu.Unlock()
+	defer func() {
+		self.stateMu.Lock()
+		self.inWrite = false
+		self.stateMu.Unlock()
+	}()
 	return self.stream.Write(b)
 }
 
 func (self *streamConn) Close() error {
-	return self.stream.Close()
+	var err error
+	self.closeOnce.Do(func() {
+		self.stateMu.Lock()
+		self.closed.Store(true)
+		writing := self.inWrite
+		self.stateMu.Unlock()
+
+		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		if !writing {
+			// No write is running and none can start, so end the stream with
+			// a FIN and let the bytes that Write already accepted reach the
+			// peer.
+			err = self.stream.Close()
+			return
+		}
+		// A write is blocked on flow control. Cancel the write side to wake
+		// it. The stream must not be closed after CancelWrite.
+		self.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	})
+	return err
 }
 
 func (self *streamConn) LocalAddr() net.Addr {

@@ -417,7 +417,7 @@ func (self *h3QuicPacketStatsRecorder) recordDropped(event qlog.PacketDropped) {
 		self.stats.droppedDosPreventionPacketCount.Add(1)
 	case qlog.PacketDropDuplicate:
 		self.stats.droppedDuplicatePacketCount.Add(1)
-	case qlog.PacketDropKeyUnavailable:
+	case qlog.PacketDropKeysUnavailable:
 		self.stats.droppedOtherPacketCount.Add(1)
 		self.stats.droppedKeyUnavailablePacketCount.Add(1)
 	case qlog.PacketDropUnknownConnectionID:
@@ -493,15 +493,15 @@ func (self *h3QuicPacketStatsRecorder) RecordEvent(event qlogwriter.Event) {
 		self.recordDropped(*event)
 	case qlog.PacketLost, *qlog.PacketLost:
 		self.stats.lostPacketCount.Add(1)
-	case qlog.LossTimerUpdated:
-		if event.Type == qlog.LossTimerUpdateTypeExpired && event.TimerType == qlog.TimerTypePTO {
+	case qlog.TimerUpdated:
+		if event.Type == qlog.TimerEventTypeExpired && event.TimerType == qlog.TimerTypePTO {
 			self.stats.probeTimeoutCount.Add(1)
 			if self.attempt != nil {
 				self.attempt.pto.Add(1)
 			}
 		}
-	case *qlog.LossTimerUpdated:
-		if event.Type == qlog.LossTimerUpdateTypeExpired && event.TimerType == qlog.TimerTypePTO {
+	case *qlog.TimerUpdated:
+		if event.Type == qlog.TimerEventTypeExpired && event.TimerType == qlog.TimerTypePTO {
 			self.stats.probeTimeoutCount.Add(1)
 			if self.attempt != nil {
 				self.attempt.pto.Add(1)

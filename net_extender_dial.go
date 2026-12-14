@@ -613,10 +613,42 @@ func dialExtenderQuic(
 	flight := quicSendFlightForConn(quicConn)
 	flight.bind(quicConn)
 
-	h3Transport := &http3.Transport{MaxResponseHeaderBytes: ExtenderMaxHeaderByteCount}
-	clientConn := h3Transport.NewClientConn(quicConn)
-	stream, err := clientConn.OpenRequestStream(ctx)
+	// a zero timeout is unbounded, as on the tcp carrier, which only sets a
+	// deadline from a positive phase timeout; only the settings or the context
+	// can arm one here. Apply it before opening the control and request streams.
+	var deadline time.Time
+	if 0 < connectSettings.ConnectTimeout {
+		deadline = time.Now().Add(connectSettings.ConnectTimeout)
+	}
+	if requestDeadline, ok := ctx.Deadline(); ok && (deadline.IsZero() || requestDeadline.Before(deadline)) {
+		deadline = requestDeadline
+	}
+	setupCtx := ctx
+	var cancelSetup context.CancelFunc
+	if !deadline.IsZero() {
+		setupCtx, cancelSetup = context.WithDeadline(ctx, deadline)
+	} else {
+		setupCtx, cancelSetup = context.WithCancel(ctx)
+	}
+	defer cancelSetup()
+
+	watcher := startExtenderH3ControlWatcher(quicConn, cancelSetup, deadline)
+
+	if _, err := openExtenderH3ControlStream(setupCtx, quicConn, ExtenderMaxHeaderByteCount, deadline); err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
+		return nil, nil, err
+	}
+	rawStream, err := quicConn.OpenStreamSync(setupCtx)
 	if err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
+		return nil, nil, err
+	}
+	stream := newExtenderH3Stream(rawStream, ExtenderMaxHeaderByteCount)
+	if err := watcher.attachStream(stream); err != nil {
 		return nil, nil, err
 	}
 	writer := flight.newWriter(stream)
@@ -625,16 +657,6 @@ func dialExtenderQuic(
 	// is written as DATA frames after it; the content length still describes
 	// it
 	request := newExtenderRequest(extenderConfig, headerBytes, http.NoBody)
-	// a zero timeout is unbounded, as on the tcp carrier, which only sets a
-	// deadline from a positive phase timeout; only the settings or the context
-	// can arm one here
-	var deadline time.Time
-	if 0 < connectSettings.ConnectTimeout {
-		deadline = time.Now().Add(connectSettings.ConnectTimeout)
-	}
-	if requestDeadline, ok := ctx.Deadline(); ok && (deadline.IsZero() || requestDeadline.Before(deadline)) {
-		deadline = requestDeadline
-	}
 	if !deadline.IsZero() {
 		if err := stream.SetDeadline(deadline); err != nil {
 			return nil, nil, err
@@ -645,14 +667,26 @@ func dialExtenderQuic(
 	}
 	roundTrip.markSend()
 	if err := stream.SendRequestHeader(request); err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
 		return nil, nil, err
 	}
 	if _, err := writer.Write(headerBytes); err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
 		return nil, nil, err
 	}
 	httpResponse, err := stream.ReadResponse()
 	if err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
 		return nil, nil, err
+	}
+	if abortErr := watcher.markResponseReceived(); abortErr != nil {
+		return nil, nil, abortErr
 	}
 	if httpResponse.StatusCode == http.StatusTooManyRequests {
 		return nil, nil, &ExtenderLimitedError{RetryAfter: extenderRetryAfter(httpResponse.Header, time.Now())}
@@ -662,6 +696,9 @@ func dialExtenderQuic(
 	}
 	response, err := ReadExtenderResponseFrame(stream)
 	if err != nil {
+		if abortErr := watcher.err(); abortErr != nil {
+			return nil, nil, abortErr
+		}
 		return nil, nil, err
 	}
 	roundTrip.markReceive()
@@ -752,7 +789,7 @@ func (self *bufferedConn) Read(b []byte) (int, error) {
 // reverse order on Close, so a caller that holds only the stream still frees
 // the whole carrier.
 type streamConn struct {
-	stream     *http3.RequestStream
+	stream     *extenderH3Stream
 	writer     *quicSendFlightWriter
 	localAddr  net.Addr
 	remoteAddr net.Addr
@@ -761,7 +798,7 @@ type streamConn struct {
 }
 
 func newStreamConn(
-	stream *http3.RequestStream,
+	stream *extenderH3Stream,
 	writer *quicSendFlightWriter,
 	localAddr net.Addr,
 	remoteAddr net.Addr,
@@ -786,8 +823,8 @@ func (self *streamConn) Write(b []byte) (int, error) {
 
 func (self *streamConn) Close() error {
 	self.closeOnce.Do(func() {
-		self.stream.Close()
-		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		_ = self.writer.SetWriteDeadline(time.Now())
+		_ = self.stream.Close()
 		for i := len(self.closers) - 1; 0 <= i; i -= 1 {
 			self.closers[i]()
 		}
