@@ -218,6 +218,7 @@ func validateSetValue(key, value string) error {
 var setKeyFiles = map[string]string{
 	"node-name":         "node_name",
 	"proxy-url-max":     "proxy_url_max",
+	"mem-shed":          "mem_shed",
 	"proxy-url-refresh": "proxy_url_refresh",
 	"cleanup-scope":     "proxy_dead_cleanup_scope",
 	"cleanup-interval":  "proxy_dead_cleanup_interval",
@@ -635,6 +636,7 @@ func formatSets(p Provider, want string) error {
 		{"fast-auth", "fast_auth"},
 		{"self-heal", "proxy_self_heal"},
 		{"proxy-url-max", "proxy_url_max"},
+		{"mem-shed", "mem_shed"},
 		{"proxy-url-refresh", "proxy_url_refresh"},
 		{"cleanup-scope", "proxy_dead_cleanup_scope"},
 		{"cleanup-interval", "proxy_dead_cleanup_interval"},

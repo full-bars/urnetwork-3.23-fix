@@ -228,6 +228,7 @@ var controlKeys = map[string]bool{
 	"baseline":                    true,
 	"proxy_self_heal":             true,
 	"proxy_url_max":               true,
+	"mem_shed":                    true,
 	"proxy_url_refresh":           true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,

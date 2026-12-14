@@ -1029,6 +1029,9 @@ func runPressureMonitor(ctx context.Context, selfHealEnabled bool) {
 			if line := headroomLogLine(headroom.Observe(avail, headroomLow), avail, headroomLow, proxyCount, runtime.NumGoroutine()); line != "" {
 				importantLogf("%s\n", line)
 			}
+			// The memory shed needs the heap over its limit AND a host signal.
+			psiMem, psiErr := readPSI("memory")
+			memShedTick(nowFn(), proxyCount, (avail >= 0 && avail < headroomLow) || (psiErr == nil && psiMem >= memShedPSIAvg60))
 		}
 
 		if !resolveSelfHealEnabled(selfHealEnabled) {
