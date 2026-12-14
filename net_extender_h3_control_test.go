@@ -167,6 +167,40 @@ func TestExtenderH3DialFailsPromptlyOnGoawayCutoffZero(t *testing.T) {
 	}
 }
 
+func TestExtenderH3DialGoawayWithStalledUniStream(t *testing.T) {
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		stalled, err := conn.OpenUniStream()
+		if err != nil {
+			return
+		}
+		// A partial two-byte varint exposes the stream while leaving its type unreadable.
+		if _, err = stalled.Write([]byte{0x40}); err != nil {
+			return
+		}
+		ctrl := writeServerControlSettings(t, conn)
+		if ctrl == nil {
+			return
+		}
+		if _, err = conn.AcceptStream(ctx); err != nil {
+			return
+		}
+		_ = writeGoawayFrame(ctrl, 0)
+		<-ctx.Done()
+	})
+	start := time.Now()
+	conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("expected GOAWAY failure")
+	}
+	if !errors.Is(err, ErrExtenderH3Retryable) {
+		t.Fatalf("expected GOAWAY failure: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
+		t.Fatalf("GOAWAY delayed by stalled stream: %v", elapsed)
+	}
+}
+
 func TestExtenderH3DialFailsPromptlyOnControlStreamClose(t *testing.T) {
 	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
 		ctrl := writeServerControlSettings(t, conn)

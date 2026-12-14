@@ -632,7 +632,7 @@ func dialExtenderQuic(
 	}
 	defer cancelSetup()
 
-	watcher := startExtenderH3ControlWatcher(quicConn, cancelSetup)
+	watcher := startExtenderH3ControlWatcher(quicConn, cancelSetup, deadline)
 
 	if _, err := openExtenderH3ControlStream(setupCtx, quicConn, ExtenderMaxHeaderByteCount, deadline); err != nil {
 		if abortErr := watcher.err(); abortErr != nil {

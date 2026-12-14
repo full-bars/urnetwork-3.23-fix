@@ -84,8 +84,10 @@ func openExtenderH3ControlStream(
 type extenderH3ControlWatcher struct {
 	conn        *quic.Conn
 	cancelSetup context.CancelFunc
+	deadline    time.Time
 
 	mu          sync.Mutex
+	sawControl  bool
 	stream      *extenderH3Stream
 	streamID    quic.StreamID
 	streamIDSet bool
@@ -98,10 +100,12 @@ type extenderH3ControlWatcher struct {
 func startExtenderH3ControlWatcher(
 	conn *quic.Conn,
 	cancelSetup context.CancelFunc,
+	deadline time.Time,
 ) *extenderH3ControlWatcher {
 	w := &extenderH3ControlWatcher{
 		conn:        conn,
 		cancelSetup: cancelSetup,
+		deadline:    deadline,
 	}
 	go w.acceptUniStreams()
 	return w
@@ -109,30 +113,49 @@ func startExtenderH3ControlWatcher(
 
 func (w *extenderH3ControlWatcher) acceptUniStreams() {
 	connCtx := w.conn.Context()
-	sawControl := false
 	for {
 		uni, err := w.conn.AcceptUniStream(connCtx)
 		if err != nil {
 			return
 		}
-		br := quicvarint.NewReader(uni)
-		streamType, err := quicvarint.Read(br)
-		if err != nil {
-			continue
+		go w.classifyUniStream(uni)
+	}
+}
+
+func (w *extenderH3ControlWatcher) classifyUniStream(uni *quic.ReceiveStream) {
+	w.mu.Lock()
+	deadline := w.deadline
+	if w.responseGot {
+		deadline = time.Time{}
+	}
+	w.mu.Unlock()
+	if !deadline.IsZero() {
+		_ = uni.SetReadDeadline(deadline)
+	}
+	br := quicvarint.NewReader(uni)
+	streamType, err := quicvarint.Read(br)
+	if err != nil {
+		uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		return
+	}
+	if !deadline.IsZero() {
+		_ = uni.SetReadDeadline(time.Time{})
+	}
+	switch streamType {
+	case extenderH3StreamTypeControl:
+		w.mu.Lock()
+		duplicate := w.sawControl
+		w.sawControl = true
+		w.mu.Unlock()
+		if duplicate {
+			w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeStreamCreationError), "duplicate control stream")
+			return
 		}
-		switch streamType {
-		case extenderH3StreamTypeControl:
-			if sawControl {
-				w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeStreamCreationError), "duplicate control stream")
-				return
-			}
-			sawControl = true
-			go w.readControlStream(uni, br)
-		case extenderH3StreamTypeQpackEncoder, extenderH3StreamTypeQpackDecoder:
-			// Critical QPACK streams must stay open for the life of the connection.
-		default:
-			uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
-		}
+		w.readControlStream(uni, br)
+	case extenderH3StreamTypeQpackEncoder, extenderH3StreamTypeQpackDecoder:
+		// Critical QPACK streams must stay open for the life of the connection.
+	default:
+		uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
 	}
 }
 
