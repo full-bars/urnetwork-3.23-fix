@@ -41,7 +41,7 @@ urnet-tools set metrics-proxy-series 0      # no per-proxy series
 
 A rendered scrape is reused for 15 seconds, so several scrapers or retries cost one render. `urnet-tools set metrics-cache-seconds <n>` changes that time, and `0` turns the cache off.
 
-`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the idle ones. Use them to size a pool without per-proxy series.
+`urnet_proxy_series_exported` and `urnet_proxy_series_tracked` show how many proxies have their own series. `urnet_proxy_earnings_share{bottom="10|25|50"}` shows how much of the recent billable traffic the lowest earners carry, and `urnet_proxy_zero_earners` counts the ones with no billable bytes in the last 24 hours. Use them to size a pool without per-proxy series.
 
 ## Before you set anything up: the built-in baseline
 
@@ -378,7 +378,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_session_age_seconds` | gauge | `proxy` | Length of the current client presence window per proxy. A proxy with no window has no sample. |
 | `urnet_proxy_series_tracked` | gauge | | Proxies tracked for per-proxy series |
 | `urnet_proxy_series_exported` | gauge | | Proxies that have their own `proxy` series. The rest are counted only in the totals. |
-| `urnet_proxy_zero_earners` | gauge | | Tracked proxies with no recent billable bytes |
+| `urnet_proxy_zero_earners` | gauge | | Tracked proxies with no billable bytes in the last 24 hours |
 | `urnet_proxy_earnings_share` | gauge | `bottom` | Percent of recent billable bytes (decayed, half-life of two days) held by the lowest 10, 25 and 50 percent of tracked proxies |
 | `urnet_proxies_known` | gauge | | Proxies in the provider's proxy state |
 | `urnet_proxy_grades` | gauge | `tier` | Proxies by grade: A, B, C, D, F, pending or ungraded. Pending takes precedence over a previous grade. |

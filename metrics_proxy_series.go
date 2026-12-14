@@ -29,6 +29,7 @@ const (
 	proxySeriesHysteresis = 1.25
 	proxySeriesMinMember  = 24 * time.Hour
 	proxySeriesHalfLife   = 48 * time.Hour
+	proxySeriesZeroWindow = 24 * time.Hour
 )
 
 // proxySeriesLimitFn is read at every render. A value below zero means no limit
@@ -57,11 +58,12 @@ func SetProxySeriesLimitFunc(fn func() int) {
 var proxySeriesMu sync.Mutex
 
 type proxySeriesState struct {
-	score     float64
-	lastTotal uint64
-	firstSeen time.Time
-	member    bool
-	memberAt  time.Time
+	score        float64
+	lastTotal    uint64
+	firstSeen    time.Time
+	lastBillable time.Time
+	member       bool
+	memberAt     time.Time
 }
 
 // proxySeriesSelector holds the per-proxy scores between scrapes.
@@ -111,6 +113,9 @@ func (s *proxySeriesSelector) selectKeys(now time.Time, totals map[string]uint64
 			delta = total // the counter restarted
 		}
 		st.lastTotal = total
+		if delta > 0 {
+			st.lastBillable = now
+		}
 		st.score = st.score*decay + float64(delta)
 		keys = append(keys, key)
 	}
@@ -127,7 +132,7 @@ func (s *proxySeriesSelector) selectKeys(now time.Time, totals map[string]uint64
 	for _, key := range keys {
 		st := s.state[key]
 		sum += st.score
-		if st.score == 0 {
+		if st.lastBillable.IsZero() || now.Sub(st.lastBillable) >= proxySeriesZeroWindow {
 			stats.ZeroEarner++
 		}
 	}

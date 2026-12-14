@@ -145,6 +145,43 @@ func TestProxySeriesShares(t *testing.T) {
 	}
 }
 
+// A proxy with no billable bytes in the last 24 hours counts as a zero earner
+// even though its decayed score stays positive for days, and stops counting as
+// one as soon as new billable bytes arrive.
+func TestProxySeriesZeroEarnersWindow(t *testing.T) {
+	s := newProxySeriesSelector()
+	t0 := time.Unix(1_000_000, 0)
+	totals := map[string]uint64{"earned": 1000, "never": 0}
+
+	_, st := s.selectKeys(t0, totals, 10)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("at t0: ZeroEarner = %d, want 1", st.ZeroEarner)
+	}
+
+	// Still inside the 24h window: earned is not a zero earner yet.
+	_, st = s.selectKeys(t0.Add(23*time.Hour), totals, 10)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("at 23h: ZeroEarner = %d, want 1", st.ZeroEarner)
+	}
+
+	// At 24h and at 7d with no new bytes, earned is a zero earner despite a positive score.
+	_, st = s.selectKeys(t0.Add(24*time.Hour), totals, 10)
+	if st.ZeroEarner != 2 {
+		t.Fatalf("at 24h: ZeroEarner = %d, want 2", st.ZeroEarner)
+	}
+	_, st = s.selectKeys(t0.Add(7*24*time.Hour), totals, 10)
+	if st.ZeroEarner != 2 {
+		t.Fatalf("at 7d: ZeroEarner = %d, want 2", st.ZeroEarner)
+	}
+
+	// New billable bytes clear zero-earner status immediately.
+	totals["earned"] = 1001
+	_, st = s.selectKeys(t0.Add(7*24*time.Hour+time.Minute), totals, 10)
+	if st.ZeroEarner != 1 {
+		t.Fatalf("after earning again: ZeroEarner = %d, want 1", st.ZeroEarner)
+	}
+}
+
 // The scrape shows only the selected proxies, leaves out zero gauges, and keeps
 // the aggregate counters.
 func TestPrometheusLimitsPerProxySeries(t *testing.T) {

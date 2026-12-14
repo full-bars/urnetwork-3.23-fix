@@ -429,7 +429,7 @@ func renderPrometheusMetrics() string {
 	fmt.Fprintf(&b, "# HELP urnet_proxy_series_exported Proxies that have their own per-proxy series (the rest are only in the totals).\n")
 	fmt.Fprintf(&b, "# TYPE urnet_proxy_series_exported gauge\n")
 	fmt.Fprintf(&b, "urnet_proxy_series_exported %d\n", seriesStats.Exported)
-	fmt.Fprintf(&b, "# HELP urnet_proxy_zero_earners Tracked proxies with no recent billable bytes.\n")
+	fmt.Fprintf(&b, "# HELP urnet_proxy_zero_earners Tracked proxies with no billable bytes in the last 24 hours.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_proxy_zero_earners gauge\n")
 	fmt.Fprintf(&b, "urnet_proxy_zero_earners %d\n", seriesStats.ZeroEarner)
 	fmt.Fprintf(&b, "# HELP urnet_proxy_earnings_share Percent of recent billable bytes (decayed, about two days) held by the lowest earning share of tracked proxies.\n")
