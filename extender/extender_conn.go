@@ -177,6 +177,15 @@ func (self *streamConn) Close() error {
 	self.closeOnce.Do(func() {
 		self.closed.Store(true)
 		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		if self.writeMu.TryLock() {
+			// No write is in flight, so end the stream with a FIN and let the
+			// bytes that Write already accepted reach the peer.
+			err = self.stream.Close()
+			self.writeMu.Unlock()
+			return
+		}
+		// A write is blocked on flow control. Cancel the write side to wake it,
+		// then close once it has released the lock.
 		self.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		self.writeMu.Lock()
 		err = self.stream.Close()
