@@ -158,371 +158,376 @@ func SetExtraMetricsProvider(fn ExtraMetricsProvider) {
 func PrometheusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-
-		// A cached render is shared by scrapes that arrive within the TTL, and the
-		// lock makes concurrent scrapes wait for one render instead of each doing
-		// their own.
-		ttl := metricsCacheTTL()
-		if ttl > 0 {
-			globalMetricsCache.mu.Lock()
-			defer globalMetricsCache.mu.Unlock()
-			if body, ok := globalMetricsCache.fresh(time.Now(), ttl); ok {
-				writeMetricsBody(w, r, body)
-				return
-			}
-		}
-
-		var b strings.Builder
-		uptime := time.Since(globalProm.startTime).Seconds()
-
-		// --- Uptime ---
-		fmt.Fprintf(&b, "# HELP urnet_uptime_seconds Provider uptime in seconds.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_uptime_seconds gauge\n")
-		fmt.Fprintf(&b, "urnet_uptime_seconds %g\n", uptime)
-
-		// Process start time: the fixed point that tells a scrape-side consumer
-		// the provider restarted. Only uptime moves with the clock, and after a
-		// restart the cumulative counters continue from the persisted value, so
-		// without this a rate() over the restart boundary reads the whole
-		// restored total as traffic from this process.
-		fmt.Fprintf(&b, "# HELP urnet_process_start_time_seconds Unix time the provider process started.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_process_start_time_seconds gauge\n")
-		fmt.Fprintf(&b, "urnet_process_start_time_seconds %d\n", globalProm.startTime.Unix())
-
-		// --- Active connections ---
-		fmt.Fprintf(&b, "# HELP urnet_connections_active Currently active connections.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_connections_active gauge\n")
-		fmt.Fprintf(&b, "urnet_connections_active %d\n", ActiveConnectionCount())
-
-		writeProxyH3Metrics(&b)
-		writeH3FailureMetrics(&b)
-
-		// --- Transport modes: what H1 and H3 each carried ---
-		modeStats := TransportModeStats()
-		fmt.Fprintf(&b, "# HELP urnet_transport_frames_total Payload frames carried by each platform transport mode (keepalives excluded).\n")
-		fmt.Fprintf(&b, "# TYPE urnet_transport_frames_total counter\n")
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1\",dir=\"tx\"} %d\n", modeStats.H1FramesTx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1\",dir=\"rx\"} %d\n", modeStats.H1FramesRx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_websocket\",dir=\"tx\"} %d\n", modeStats.H1WebSocketFramesTx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_websocket\",dir=\"rx\"} %d\n", modeStats.H1WebSocketFramesRx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_plus\",dir=\"tx\"} %d\n", modeStats.H1PlusFramesTx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_plus\",dir=\"rx\"} %d\n", modeStats.H1PlusFramesRx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h3\",dir=\"tx\"} %d\n", modeStats.H3FramesTx)
-		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h3\",dir=\"rx\"} %d\n", modeStats.H3FramesRx)
-		for _, pt := range []struct {
-			mode string
-			snap PtModeSnapshot
-		}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}} {
-			fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"%s\",dir=\"tx\"} %d\n", pt.mode, pt.snap.FramesTx)
-			fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"%s\",dir=\"rx\"} %d\n", pt.mode, pt.snap.FramesRx)
-		}
-		fmt.Fprintf(&b, "# HELP urnet_transport_payload_bytes_total Payload bytes carried by each platform transport mode, before framing.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_transport_payload_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1\",dir=\"tx\"} %d\n", modeStats.H1BytesTx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1\",dir=\"rx\"} %d\n", modeStats.H1BytesRx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_websocket\",dir=\"tx\"} %d\n", modeStats.H1WebSocketBytesTx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_websocket\",dir=\"rx\"} %d\n", modeStats.H1WebSocketBytesRx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_plus\",dir=\"tx\"} %d\n", modeStats.H1PlusBytesTx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_plus\",dir=\"rx\"} %d\n", modeStats.H1PlusBytesRx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h3\",dir=\"tx\"} %d\n", modeStats.H3BytesTx)
-		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h3\",dir=\"rx\"} %d\n", modeStats.H3BytesRx)
-		for _, pt := range []struct {
-			mode string
-			snap PtModeSnapshot
-		}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}} {
-			fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"%s\",dir=\"tx\"} %d\n", pt.mode, pt.snap.BytesTx)
-			fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"%s\",dir=\"rx\"} %d\n", pt.mode, pt.snap.BytesRx)
-		}
-		fmt.Fprintf(&b, "# HELP urnet_transport_direct_h1_frames_total Payload frames carried by H1 for the direct identity only, the fair comparison for H3.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_transport_direct_h1_frames_total counter\n")
-		fmt.Fprintf(&b, "urnet_transport_direct_h1_frames_total{dir=\"tx\"} %d\n", modeStats.H1DirectFramesTx)
-		fmt.Fprintf(&b, "urnet_transport_direct_h1_frames_total{dir=\"rx\"} %d\n", modeStats.H1DirectFramesRx)
-		fmt.Fprintf(&b, "# HELP urnet_transport_direct_h1_payload_bytes_total Payload bytes carried by H1 for the direct identity only.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_transport_direct_h1_payload_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_transport_direct_h1_payload_bytes_total{dir=\"tx\"} %d\n", modeStats.H1DirectBytesTx)
-		fmt.Fprintf(&b, "urnet_transport_direct_h1_payload_bytes_total{dir=\"rx\"} %d\n", modeStats.H1DirectBytesRx)
-		fmt.Fprintf(&b, "# HELP urnet_h3_up H3 connections up now.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_up gauge\n")
-		fmt.Fprintf(&b, "urnet_h3_up %d\n", modeStats.H3Up)
-		fmt.Fprintf(&b, "# HELP urnet_h3_connect_attempts_total H3 connect attempts.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_connect_attempts_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_connect_attempts_total %d\n", modeStats.H3Attempts)
-		fmt.Fprintf(&b, "# HELP urnet_h3_connects_total H3 connections that authenticated.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_connects_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_connects_total %d\n", modeStats.H3Connects)
-		fmt.Fprintf(&b, "# HELP urnet_h3_connect_failures_total H3 connect attempts that failed.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_connect_failures_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_connect_failures_total %d\n", modeStats.H3ConnectFailures)
-		fmt.Fprintf(&b, "# HELP urnet_h3_drops_total H3 connections that ended while the transport was still wanted.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_drops_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_drops_total %d\n", modeStats.H3Drops)
-		// WhoDis DNS and the DNS pump run through the same code as H3 but are
-		// their own modes. Auto mode does not start them, so these stay zero
-		// unless a transport is built with one of those target modes.
-		ptRows := []struct {
-			mode string
-			snap PtModeSnapshot
-		}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}}
-		// each family is one contiguous block: HELP, TYPE, then its samples. The
-		// header is written out literally so the dashboard lint, which scans this
-		// source for "# TYPE urnet_..." lines, still sees every family.
-		ptFamily := func(header, name string, value func(PtModeSnapshot) int64) {
-			b.WriteString(header)
-			for _, pt := range ptRows {
-				fmt.Fprintf(&b, "%s{mode=\"%s\"} %d\n", name, pt.mode, value(pt.snap))
-			}
-		}
-		ptFamily("# HELP urnet_transport_pt_up Packet-translation (DNS and DNS pump) transport connections up now.\n"+
-			"# TYPE urnet_transport_pt_up gauge\n", "urnet_transport_pt_up",
-			func(m PtModeSnapshot) int64 { return m.Up })
-		ptFamily("# HELP urnet_transport_pt_connect_attempts_total Packet-translation transport connect attempts.\n"+
-			"# TYPE urnet_transport_pt_connect_attempts_total counter\n", "urnet_transport_pt_connect_attempts_total",
-			func(m PtModeSnapshot) int64 { return int64(m.Attempts) })
-		ptFamily("# HELP urnet_transport_pt_connects_total Packet-translation transport connections that authenticated.\n"+
-			"# TYPE urnet_transport_pt_connects_total counter\n", "urnet_transport_pt_connects_total",
-			func(m PtModeSnapshot) int64 { return int64(m.Connects) })
-		ptFamily("# HELP urnet_transport_pt_connect_failures_total Packet-translation transport connect attempts that failed.\n"+
-			"# TYPE urnet_transport_pt_connect_failures_total counter\n", "urnet_transport_pt_connect_failures_total",
-			func(m PtModeSnapshot) int64 { return int64(m.ConnectFailures) })
-		ptFamily("# HELP urnet_transport_pt_drops_total Packet-translation transport connections that ended while still wanted.\n"+
-			"# TYPE urnet_transport_pt_drops_total counter\n", "urnet_transport_pt_drops_total",
-			func(m PtModeSnapshot) int64 { return int64(m.Drops) })
-
-		// --- H3 DATAGRAM: did the server take the offer, and what arrived ---
-		dg := H3DatagramCounters()
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_offered_total H3 connections that offered QUIC DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_offered_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_offered_total %d\n", dg.Offered)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_accepted_total H3 connections where the server accepted DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_accepted_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_accepted_total %d\n", dg.Accepted)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_messages_total Messages received over DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_messages_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_messages_total %d\n", dg.RxMessages)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_bytes_total Bytes of messages received over DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_bytes_total %d\n", dg.RxBytes)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_dropped_total Received DATAGRAM messages dropped because the receive route was full.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_dropped_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_dropped_total %d\n", dg.RxDrops)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_messages_total Messages sent over DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_messages_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_tx_messages_total %d\n", dg.TxMessages)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_bytes_total Bytes of messages sent over DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_tx_bytes_total %d\n", dg.TxBytes)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_stream_messages_total Messages sent on the reliable stream of a connection that negotiated DATAGRAM.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_stream_messages_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_tx_stream_messages_total %d\n", dg.TxStreamMessages)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_errors_total DATAGRAM send errors.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_errors_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_tx_errors_total %d\n", dg.TxErrors)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_blackholes_total Connections whose datagram send was switched off because datagrams went out and none came back.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_blackholes_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_blackholes_total %d\n", dg.Blackholes)
-		fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_rejected_total DATAGRAMs refused by the datagram layer.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_rejected_total counter\n")
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"malformed\"} %d\n", dg.RxMalformed)
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"duplicate\"} %d\n", dg.RxDuplicate)
-		fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"checksum\"} %d\n", dg.RxChecksum)
-
-		fmt.Fprintf(&b, "# HELP urnet_client_limit_closes_total Platform closes due to the client limit.\n# TYPE urnet_client_limit_closes_total counter\nurnet_client_limit_closes_total %d\n", globalProm.clientLimitCloses.Load())
-
-		// --- Proxy pool (from ProxyHealthSnapshot) ---
-		globalProm.trafficMu.Lock()
-		up, dead, degraded, bandwidth, connecting := ProxyHealthSnapshot()
-		trafficTotals := globalProm.traffic.observe(bandwidth)
-		globalProm.trafficMu.Unlock()
-		fmt.Fprintf(&b, "# HELP urnet_proxy_pool_size Proxy pool composition.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_pool_size gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"up\"} %d\n", up)
-		fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"dead\"} %d\n", len(dead))
-		fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"degraded\"} %d\n", len(degraded))
-		fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"connecting\"} %d\n", len(connecting))
-
-		// --- Per-proxy bandwidth + provider aggregates ---
-		// Each family is one contiguous block: HELP, TYPE, then its samples.
-		// The text format requires that, and strict parsers reject samples of
-		// one family interleaved with another's. Sorted keys keep the output
-		// stable between scrapes.
-		keys := make([]string, 0, len(bandwidth))
-		for key := range bandwidth {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		var proxyBytes, proxyBillable, proxyClients, proxyAge strings.Builder
-		var totalClients int64
-		// Only the selected proxies get their own series. The totals above and
-		// the client count below still cover every proxy.
-		billableTotals := make(map[string]uint64, len(keys))
-		for _, key := range keys {
-			bw := bandwidth[key]
-			billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
-		}
-		globalProm.trafficMu.Lock()
-		if globalProm.series == nil {
-			globalProm.series = newProxySeriesSelector()
-		}
-		exported, seriesStats := globalProm.series.selectKeys(time.Now(), billableTotals, proxySeriesLimit())
-		globalProm.trafficMu.Unlock()
-		for _, key := range keys {
-			bw := bandwidth[key]
-			if !exported[key] {
-				totalClients += bw.Clients.Load()
-				continue
-			}
-			rx := bw.TotalRx.Load()
-			tx := bw.TotalTx.Load()
-			billRx := bw.BillableRx.Load()
-			billTx := bw.BillableTx.Load()
-			clients := bw.Clients.Load()
-			proxyID := PrometheusLabelValue(key)
-			fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, rx)
-			fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, tx)
-			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, billRx)
-			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, billTx)
-			// A gauge at zero is left out. An absent sample means nothing is there,
-			// and most proxies are idle, so this is most of these two families.
-			if clients != 0 {
-				fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
-			}
-			if age := bw.MaxAge().Seconds(); age != 0 {
-				fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, age)
-			}
-			totalClients += clients
-		}
-		fmt.Fprintf(&b, "# HELP urnet_proxy_bytes_total Cumulative bytes transferred per proxy.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_bytes_total counter\n")
-		b.WriteString(proxyBytes.String())
-		fmt.Fprintf(&b, "# HELP urnet_proxy_billable_bytes_total Cumulative billable bytes per proxy.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_billable_bytes_total counter\n")
-		b.WriteString(proxyBillable.String())
-		fmt.Fprintf(&b, "# HELP urnet_proxy_clients Active clients per proxy.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_clients gauge\n")
-		b.WriteString(proxyClients.String())
-		fmt.Fprintf(&b, "# HELP urnet_proxy_session_age_seconds How long the current client presence window has been active per proxy.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_session_age_seconds gauge\n")
-		b.WriteString(proxyAge.String())
-		fmt.Fprintf(&b, "# HELP urnet_proxy_series_tracked Proxies tracked for per-proxy series.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_series_tracked gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_series_tracked %d\n", seriesStats.Tracked)
-		fmt.Fprintf(&b, "# HELP urnet_proxy_series_exported Proxies that have their own per-proxy series (the rest are only in the totals).\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_series_exported gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_series_exported %d\n", seriesStats.Exported)
-		fmt.Fprintf(&b, "# HELP urnet_proxy_zero_earners Tracked proxies with no recent billable bytes.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_zero_earners gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_zero_earners %d\n", seriesStats.ZeroEarner)
-		fmt.Fprintf(&b, "# HELP urnet_proxy_earnings_share Percent of recent billable bytes (decayed, about two days) held by the lowest earning share of tracked proxies.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_earnings_share gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"10\"} %g\n", seriesStats.Share10)
-		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"25\"} %g\n", seriesStats.Share25)
-		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"50\"} %g\n", seriesStats.Share50)
-		fmt.Fprintf(&b, "# HELP urnet_billable_bytes_total Aggregate billable bytes for this provider.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_billable_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"in\"} %d\n", trafficTotals[0])
-		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"out\"} %d\n", trafficTotals[1])
-		fmt.Fprintf(&b, "# HELP urnet_bytes_total Aggregate total bytes for this provider.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_bytes_total counter\n")
-		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"in\"} %d\n", trafficTotals[2])
-		fmt.Fprintf(&b, "urnet_bytes_total{direction=\"out\"} %d\n", trafficTotals[3])
-		fmt.Fprintf(&b, "# HELP urnet_clients_active Aggregate active clients across all proxies.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_clients_active gauge\n")
-		fmt.Fprintf(&b, "urnet_clients_active %d\n", totalClients)
-
-		// --- Error counters ---
-		globalProm.initErrors()
-		fmt.Fprintf(&b, "# HELP urnet_errors_total Cumulative process errors by category.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_errors_total counter\n")
-		cats := make([]string, 0, len(globalProm.errorsTotal))
-		for cat := range globalProm.errorsTotal {
-			cats = append(cats, string(cat))
-		}
-		sort.Strings(cats)
-		for _, cat := range cats {
-			fmt.Fprintf(&b, "urnet_errors_total{category=%s} %d\n", PrometheusLabelValue(cat), globalProm.errorsTotal[ErrorCategory(cat)].Load())
-		}
-
-		// --- Contract counters ---
-		fmt.Fprintf(&b, "# HELP urnet_contracts_total Cumulative contract outcomes.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_contracts_total counter\n")
-		fmt.Fprintf(&b, "urnet_contracts_total{result=\"acquired\"} %d\n", globalProm.contractsIn.Load())
-		fmt.Fprintf(&b, "urnet_contracts_total{result=\"denied\"} %d\n", globalProm.contractsOut.Load())
-
-		// --- Runtime metrics (GC, heap) ---
-		gcSamples := []metrics.Sample{
-			{Name: "/gc/cycles/total:gc-cycles"},
-			{Name: "/memory/classes/heap/objects:bytes"},
-			{Name: "/memory/classes/total:bytes"},
-		}
-		metrics.Read(gcSamples)
-
-		fmt.Fprintf(&b, "# HELP urnet_gc_cycles_total Cumulative GC cycles.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_gc_cycles_total counter\n")
-		fmt.Fprintf(&b, "urnet_gc_cycles_total %d\n", readUint64Metric(gcSamples[0].Value))
-
-		fmt.Fprintf(&b, "# HELP urnet_mem_heap_bytes Go heap allocation in bytes.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_mem_heap_bytes gauge\n")
-		fmt.Fprintf(&b, "urnet_mem_heap_bytes %d\n", readUint64Metric(gcSamples[1].Value))
-
-		fmt.Fprintf(&b, "# HELP urnet_mem_sys_bytes Go runtime total memory obtained from OS.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_mem_sys_bytes gauge\n")
-		fmt.Fprintf(&b, "urnet_mem_sys_bytes %d\n", readUint64Metric(gcSamples[2].Value))
-
-		// --- Goroutines ---
-		fmt.Fprintf(&b, "# HELP urnet_goroutines Number of goroutines.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_goroutines gauge\n")
-		fmt.Fprintf(&b, "urnet_goroutines %d\n", runtime.NumGoroutine())
-
-		// --- Stream sequences ---
-		fmt.Fprintf(&b, "# HELP urnet_stream_sequences_live Number of live stream sequences.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_stream_sequences_live gauge\n")
-		fmt.Fprintf(&b, "urnet_stream_sequences_live %d\n", streamSequencesLive.Load())
-		fmt.Fprintf(&b, "# HELP urnet_stream_sequences_reaped_transport_ended_total Stream sequences reaped by their transport ending while the sequence was still live.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_stream_sequences_reaped_transport_ended_total counter\n")
-		fmt.Fprintf(&b, "urnet_stream_sequences_reaped_transport_ended_total %d\n", streamSequencesReapedTransportEnded.Load())
-
-		streamMetrics.writePrometheus(&b)
-
-		// --- Enhanced pool metrics ---
-		pool := EnhancedMetrics()
-		if poolLatency, ok := pool["pool_latency_ms"].(float64); ok {
-			fmt.Fprintf(&b, "# HELP urnet_pool_latency_ms Message pool average latency.\n")
-			fmt.Fprintf(&b, "# TYPE urnet_pool_latency_ms gauge\n")
-			fmt.Fprintf(&b, "urnet_pool_latency_ms %g\n", poolLatency)
-		}
-
-		// --- P2P source policy: forged source drops and bound lane mismatches ---
-		// Two families, with bounded label values so a scrape never sees a new
-		// series from an unbounded string. The zero before the first event keeps
-		// panels and alerts on stable series.
-		forgedPlatform, forgedSelf := p2pSourceMetrics.forged()
-		fmt.Fprintf(&b, "# HELP urnet_p2p_forged_source_drops_total Inbound frames dropped on a direct peer-to-peer lane that named the platform or this client.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_p2p_forged_source_drops_total counter\n")
-		fmt.Fprintf(&b, "urnet_p2p_forged_source_drops_total{kind=\"platform\"} %d\n", forgedPlatform)
-		fmt.Fprintf(&b, "urnet_p2p_forged_source_drops_total{kind=\"self\"} %d\n", forgedSelf)
-		fmt.Fprintf(&b, "# HELP urnet_p2p_source_mismatch_total Inbound frames on a lane bound to one peer that named a different source, by policy mode and what happened to the frame.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_p2p_source_mismatch_total counter\n")
-		fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"decoded\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeDecoded))
-		fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"rejected\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeRejected))
-		fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"dropped\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeDropped))
-		fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"drop\",outcome=\"dropped\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeDrop, p2pSourceOutcomeDropped))
-
-		// --- Provider-injected extra metrics (PQE, grades, churn) ---
-		extraMetricsMu.RLock()
-		provider := extraMetricsProvider
-		extraMetricsMu.RUnlock()
-		if provider != nil {
-			if extra := provider(); extra != "" {
-				b.WriteString(extra)
-			}
-		}
-
-		body := b.String()
-		if ttl > 0 {
-			globalMetricsCache.store(time.Now(), body)
-		}
-		writeMetricsBody(w, r, body)
+		writeMetricsBody(w, r, getMetricsBody())
 	})
+}
+
+// getMetricsBody returns a fresh or cached rendered scrape. The cache mutex is
+// released before the caller writes the HTTP response so a slow client cannot
+// stall other scrapes.
+func getMetricsBody() string {
+	ttl := metricsCacheTTL()
+	if ttl > 0 {
+		globalMetricsCache.mu.Lock()
+		defer globalMetricsCache.mu.Unlock()
+		if body, ok := globalMetricsCache.fresh(time.Now(), ttl); ok {
+			return body
+		}
+	}
+	body := renderPrometheusMetrics()
+	if ttl > 0 {
+		globalMetricsCache.store(time.Now(), body)
+	}
+	return body
+}
+
+func renderPrometheusMetrics() string {
+	var b strings.Builder
+	uptime := time.Since(globalProm.startTime).Seconds()
+
+	// --- Uptime ---
+	fmt.Fprintf(&b, "# HELP urnet_uptime_seconds Provider uptime in seconds.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_uptime_seconds gauge\n")
+	fmt.Fprintf(&b, "urnet_uptime_seconds %g\n", uptime)
+
+	// Process start time: the fixed point that tells a scrape-side consumer
+	// the provider restarted. Only uptime moves with the clock, and after a
+	// restart the cumulative counters continue from the persisted value, so
+	// without this a rate() over the restart boundary reads the whole
+	// restored total as traffic from this process.
+	fmt.Fprintf(&b, "# HELP urnet_process_start_time_seconds Unix time the provider process started.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_process_start_time_seconds gauge\n")
+	fmt.Fprintf(&b, "urnet_process_start_time_seconds %d\n", globalProm.startTime.Unix())
+
+	// --- Active connections ---
+	fmt.Fprintf(&b, "# HELP urnet_connections_active Currently active connections.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_connections_active gauge\n")
+	fmt.Fprintf(&b, "urnet_connections_active %d\n", ActiveConnectionCount())
+
+	writeProxyH3Metrics(&b)
+	writeH3FailureMetrics(&b)
+
+	// --- Transport modes: what H1 and H3 each carried ---
+	modeStats := TransportModeStats()
+	fmt.Fprintf(&b, "# HELP urnet_transport_frames_total Payload frames carried by each platform transport mode (keepalives excluded).\n")
+	fmt.Fprintf(&b, "# TYPE urnet_transport_frames_total counter\n")
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1\",dir=\"tx\"} %d\n", modeStats.H1FramesTx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1\",dir=\"rx\"} %d\n", modeStats.H1FramesRx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_websocket\",dir=\"tx\"} %d\n", modeStats.H1WebSocketFramesTx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_websocket\",dir=\"rx\"} %d\n", modeStats.H1WebSocketFramesRx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_plus\",dir=\"tx\"} %d\n", modeStats.H1PlusFramesTx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h1_plus\",dir=\"rx\"} %d\n", modeStats.H1PlusFramesRx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h3\",dir=\"tx\"} %d\n", modeStats.H3FramesTx)
+	fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"h3\",dir=\"rx\"} %d\n", modeStats.H3FramesRx)
+	for _, pt := range []struct {
+		mode string
+		snap PtModeSnapshot
+	}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}} {
+		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"%s\",dir=\"tx\"} %d\n", pt.mode, pt.snap.FramesTx)
+		fmt.Fprintf(&b, "urnet_transport_frames_total{mode=\"%s\",dir=\"rx\"} %d\n", pt.mode, pt.snap.FramesRx)
+	}
+	fmt.Fprintf(&b, "# HELP urnet_transport_payload_bytes_total Payload bytes carried by each platform transport mode, before framing.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_transport_payload_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1\",dir=\"tx\"} %d\n", modeStats.H1BytesTx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1\",dir=\"rx\"} %d\n", modeStats.H1BytesRx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_websocket\",dir=\"tx\"} %d\n", modeStats.H1WebSocketBytesTx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_websocket\",dir=\"rx\"} %d\n", modeStats.H1WebSocketBytesRx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_plus\",dir=\"tx\"} %d\n", modeStats.H1PlusBytesTx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h1_plus\",dir=\"rx\"} %d\n", modeStats.H1PlusBytesRx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h3\",dir=\"tx\"} %d\n", modeStats.H3BytesTx)
+	fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"h3\",dir=\"rx\"} %d\n", modeStats.H3BytesRx)
+	for _, pt := range []struct {
+		mode string
+		snap PtModeSnapshot
+	}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}} {
+		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"%s\",dir=\"tx\"} %d\n", pt.mode, pt.snap.BytesTx)
+		fmt.Fprintf(&b, "urnet_transport_payload_bytes_total{mode=\"%s\",dir=\"rx\"} %d\n", pt.mode, pt.snap.BytesRx)
+	}
+	fmt.Fprintf(&b, "# HELP urnet_transport_direct_h1_frames_total Payload frames carried by H1 for the direct identity only, the fair comparison for H3.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_transport_direct_h1_frames_total counter\n")
+	fmt.Fprintf(&b, "urnet_transport_direct_h1_frames_total{dir=\"tx\"} %d\n", modeStats.H1DirectFramesTx)
+	fmt.Fprintf(&b, "urnet_transport_direct_h1_frames_total{dir=\"rx\"} %d\n", modeStats.H1DirectFramesRx)
+	fmt.Fprintf(&b, "# HELP urnet_transport_direct_h1_payload_bytes_total Payload bytes carried by H1 for the direct identity only.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_transport_direct_h1_payload_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_transport_direct_h1_payload_bytes_total{dir=\"tx\"} %d\n", modeStats.H1DirectBytesTx)
+	fmt.Fprintf(&b, "urnet_transport_direct_h1_payload_bytes_total{dir=\"rx\"} %d\n", modeStats.H1DirectBytesRx)
+	fmt.Fprintf(&b, "# HELP urnet_h3_up H3 connections up now.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_up gauge\n")
+	fmt.Fprintf(&b, "urnet_h3_up %d\n", modeStats.H3Up)
+	fmt.Fprintf(&b, "# HELP urnet_h3_connect_attempts_total H3 connect attempts.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_connect_attempts_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_connect_attempts_total %d\n", modeStats.H3Attempts)
+	fmt.Fprintf(&b, "# HELP urnet_h3_connects_total H3 connections that authenticated.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_connects_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_connects_total %d\n", modeStats.H3Connects)
+	fmt.Fprintf(&b, "# HELP urnet_h3_connect_failures_total H3 connect attempts that failed.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_connect_failures_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_connect_failures_total %d\n", modeStats.H3ConnectFailures)
+	fmt.Fprintf(&b, "# HELP urnet_h3_drops_total H3 connections that ended while the transport was still wanted.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_drops_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_drops_total %d\n", modeStats.H3Drops)
+	// WhoDis DNS and the DNS pump run through the same code as H3 but are
+	// their own modes. Auto mode does not start them, so these stay zero
+	// unless a transport is built with one of those target modes.
+	ptRows := []struct {
+		mode string
+		snap PtModeSnapshot
+	}{{"h3dns", modeStats.Dns}, {"h3dnspump", modeStats.DnsPump}}
+	// each family is one contiguous block: HELP, TYPE, then its samples. The
+	// header is written out literally so the dashboard lint, which scans this
+	// source for "# TYPE urnet_..." lines, still sees every family.
+	ptFamily := func(header, name string, value func(PtModeSnapshot) int64) {
+		b.WriteString(header)
+		for _, pt := range ptRows {
+			fmt.Fprintf(&b, "%s{mode=\"%s\"} %d\n", name, pt.mode, value(pt.snap))
+		}
+	}
+	ptFamily("# HELP urnet_transport_pt_up Packet-translation (DNS and DNS pump) transport connections up now.\n"+
+		"# TYPE urnet_transport_pt_up gauge\n", "urnet_transport_pt_up",
+		func(m PtModeSnapshot) int64 { return m.Up })
+	ptFamily("# HELP urnet_transport_pt_connect_attempts_total Packet-translation transport connect attempts.\n"+
+		"# TYPE urnet_transport_pt_connect_attempts_total counter\n", "urnet_transport_pt_connect_attempts_total",
+		func(m PtModeSnapshot) int64 { return int64(m.Attempts) })
+	ptFamily("# HELP urnet_transport_pt_connects_total Packet-translation transport connections that authenticated.\n"+
+		"# TYPE urnet_transport_pt_connects_total counter\n", "urnet_transport_pt_connects_total",
+		func(m PtModeSnapshot) int64 { return int64(m.Connects) })
+	ptFamily("# HELP urnet_transport_pt_connect_failures_total Packet-translation transport connect attempts that failed.\n"+
+		"# TYPE urnet_transport_pt_connect_failures_total counter\n", "urnet_transport_pt_connect_failures_total",
+		func(m PtModeSnapshot) int64 { return int64(m.ConnectFailures) })
+	ptFamily("# HELP urnet_transport_pt_drops_total Packet-translation transport connections that ended while still wanted.\n"+
+		"# TYPE urnet_transport_pt_drops_total counter\n", "urnet_transport_pt_drops_total",
+		func(m PtModeSnapshot) int64 { return int64(m.Drops) })
+
+	// --- H3 DATAGRAM: did the server take the offer, and what arrived ---
+	dg := H3DatagramCounters()
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_offered_total H3 connections that offered QUIC DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_offered_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_offered_total %d\n", dg.Offered)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_accepted_total H3 connections where the server accepted DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_accepted_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_accepted_total %d\n", dg.Accepted)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_messages_total Messages received over DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_messages_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_messages_total %d\n", dg.RxMessages)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_bytes_total Bytes of messages received over DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_bytes_total %d\n", dg.RxBytes)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_dropped_total Received DATAGRAM messages dropped because the receive route was full.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_dropped_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_dropped_total %d\n", dg.RxDrops)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_messages_total Messages sent over DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_messages_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_tx_messages_total %d\n", dg.TxMessages)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_bytes_total Bytes of messages sent over DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_tx_bytes_total %d\n", dg.TxBytes)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_stream_messages_total Messages sent on the reliable stream of a connection that negotiated DATAGRAM.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_stream_messages_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_tx_stream_messages_total %d\n", dg.TxStreamMessages)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_tx_errors_total DATAGRAM send errors.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_tx_errors_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_tx_errors_total %d\n", dg.TxErrors)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_blackholes_total Connections whose datagram send was switched off because datagrams went out and none came back.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_blackholes_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_blackholes_total %d\n", dg.Blackholes)
+	fmt.Fprintf(&b, "# HELP urnet_h3_datagram_rx_rejected_total DATAGRAMs refused by the datagram layer.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_h3_datagram_rx_rejected_total counter\n")
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"malformed\"} %d\n", dg.RxMalformed)
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"duplicate\"} %d\n", dg.RxDuplicate)
+	fmt.Fprintf(&b, "urnet_h3_datagram_rx_rejected_total{reason=\"checksum\"} %d\n", dg.RxChecksum)
+
+	fmt.Fprintf(&b, "# HELP urnet_client_limit_closes_total Platform closes due to the client limit.\n# TYPE urnet_client_limit_closes_total counter\nurnet_client_limit_closes_total %d\n", globalProm.clientLimitCloses.Load())
+
+	// --- Proxy pool (from ProxyHealthSnapshot) ---
+	globalProm.trafficMu.Lock()
+	up, dead, degraded, bandwidth, connecting := ProxyHealthSnapshot()
+	trafficTotals := globalProm.traffic.observe(bandwidth)
+	globalProm.trafficMu.Unlock()
+	fmt.Fprintf(&b, "# HELP urnet_proxy_pool_size Proxy pool composition.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_pool_size gauge\n")
+	fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"up\"} %d\n", up)
+	fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"dead\"} %d\n", len(dead))
+	fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"degraded\"} %d\n", len(degraded))
+	fmt.Fprintf(&b, "urnet_proxy_pool_size{status=\"connecting\"} %d\n", len(connecting))
+
+	// --- Per-proxy bandwidth + provider aggregates ---
+	// Each family is one contiguous block: HELP, TYPE, then its samples.
+	// The text format requires that, and strict parsers reject samples of
+	// one family interleaved with another's. Sorted keys keep the output
+	// stable between scrapes.
+	keys := make([]string, 0, len(bandwidth))
+	for key := range bandwidth {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var proxyBytes, proxyBillable, proxyClients, proxyAge strings.Builder
+	var totalClients int64
+	// Only the selected proxies get their own series. The totals above and
+	// the client count below still cover every proxy.
+	billableTotals := make(map[string]uint64, len(keys))
+	for _, key := range keys {
+		bw := bandwidth[key]
+		billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
+	}
+	globalProm.trafficMu.Lock()
+	if globalProm.series == nil {
+		globalProm.series = newProxySeriesSelector()
+	}
+	exported, seriesStats := globalProm.series.selectKeys(time.Now(), billableTotals, proxySeriesLimit())
+	globalProm.trafficMu.Unlock()
+	for _, key := range keys {
+		bw := bandwidth[key]
+		if !exported[key] {
+			totalClients += bw.Clients.Load()
+			continue
+		}
+		rx := bw.TotalRx.Load()
+		tx := bw.TotalTx.Load()
+		billRx := bw.BillableRx.Load()
+		billTx := bw.BillableTx.Load()
+		clients := bw.Clients.Load()
+		proxyID := PrometheusLabelValue(key)
+		fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, rx)
+		fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, tx)
+		fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, billRx)
+		fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, billTx)
+		// A gauge at zero is left out. An absent sample means nothing is there,
+		// and most proxies are idle, so this is most of these two families.
+		if clients != 0 {
+			fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
+		}
+		if age := bw.MaxAge().Seconds(); age != 0 {
+			fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, age)
+		}
+		totalClients += clients
+	}
+	fmt.Fprintf(&b, "# HELP urnet_proxy_bytes_total Cumulative bytes transferred per proxy.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_bytes_total counter\n")
+	b.WriteString(proxyBytes.String())
+	fmt.Fprintf(&b, "# HELP urnet_proxy_billable_bytes_total Cumulative billable bytes per proxy.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_billable_bytes_total counter\n")
+	b.WriteString(proxyBillable.String())
+	fmt.Fprintf(&b, "# HELP urnet_proxy_clients Active clients per proxy.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_clients gauge\n")
+	b.WriteString(proxyClients.String())
+	fmt.Fprintf(&b, "# HELP urnet_proxy_session_age_seconds How long the current client presence window has been active per proxy.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_session_age_seconds gauge\n")
+	b.WriteString(proxyAge.String())
+	fmt.Fprintf(&b, "# HELP urnet_proxy_series_tracked Proxies tracked for per-proxy series.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_series_tracked gauge\n")
+	fmt.Fprintf(&b, "urnet_proxy_series_tracked %d\n", seriesStats.Tracked)
+	fmt.Fprintf(&b, "# HELP urnet_proxy_series_exported Proxies that have their own per-proxy series (the rest are only in the totals).\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_series_exported gauge\n")
+	fmt.Fprintf(&b, "urnet_proxy_series_exported %d\n", seriesStats.Exported)
+	fmt.Fprintf(&b, "# HELP urnet_proxy_zero_earners Tracked proxies with no recent billable bytes.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_zero_earners gauge\n")
+	fmt.Fprintf(&b, "urnet_proxy_zero_earners %d\n", seriesStats.ZeroEarner)
+	fmt.Fprintf(&b, "# HELP urnet_proxy_earnings_share Percent of recent billable bytes (decayed, about two days) held by the lowest earning share of tracked proxies.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_proxy_earnings_share gauge\n")
+	fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"10\"} %g\n", seriesStats.Share10)
+	fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"25\"} %g\n", seriesStats.Share25)
+	fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"50\"} %g\n", seriesStats.Share50)
+	fmt.Fprintf(&b, "# HELP urnet_billable_bytes_total Aggregate billable bytes for this provider.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_billable_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"in\"} %d\n", trafficTotals[0])
+	fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"out\"} %d\n", trafficTotals[1])
+	fmt.Fprintf(&b, "# HELP urnet_bytes_total Aggregate total bytes for this provider.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_bytes_total counter\n")
+	fmt.Fprintf(&b, "urnet_bytes_total{direction=\"in\"} %d\n", trafficTotals[2])
+	fmt.Fprintf(&b, "urnet_bytes_total{direction=\"out\"} %d\n", trafficTotals[3])
+	fmt.Fprintf(&b, "# HELP urnet_clients_active Aggregate active clients across all proxies.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_clients_active gauge\n")
+	fmt.Fprintf(&b, "urnet_clients_active %d\n", totalClients)
+
+	// --- Error counters ---
+	globalProm.initErrors()
+	fmt.Fprintf(&b, "# HELP urnet_errors_total Cumulative process errors by category.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_errors_total counter\n")
+	cats := make([]string, 0, len(globalProm.errorsTotal))
+	for cat := range globalProm.errorsTotal {
+		cats = append(cats, string(cat))
+	}
+	sort.Strings(cats)
+	for _, cat := range cats {
+		fmt.Fprintf(&b, "urnet_errors_total{category=%s} %d\n", PrometheusLabelValue(cat), globalProm.errorsTotal[ErrorCategory(cat)].Load())
+	}
+
+	// --- Contract counters ---
+	fmt.Fprintf(&b, "# HELP urnet_contracts_total Cumulative contract outcomes.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_contracts_total counter\n")
+	fmt.Fprintf(&b, "urnet_contracts_total{result=\"acquired\"} %d\n", globalProm.contractsIn.Load())
+	fmt.Fprintf(&b, "urnet_contracts_total{result=\"denied\"} %d\n", globalProm.contractsOut.Load())
+
+	// --- Runtime metrics (GC, heap) ---
+	gcSamples := []metrics.Sample{
+		{Name: "/gc/cycles/total:gc-cycles"},
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+	}
+	metrics.Read(gcSamples)
+
+	fmt.Fprintf(&b, "# HELP urnet_gc_cycles_total Cumulative GC cycles.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_gc_cycles_total counter\n")
+	fmt.Fprintf(&b, "urnet_gc_cycles_total %d\n", readUint64Metric(gcSamples[0].Value))
+
+	fmt.Fprintf(&b, "# HELP urnet_mem_heap_bytes Go heap allocation in bytes.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_mem_heap_bytes gauge\n")
+	fmt.Fprintf(&b, "urnet_mem_heap_bytes %d\n", readUint64Metric(gcSamples[1].Value))
+
+	fmt.Fprintf(&b, "# HELP urnet_mem_sys_bytes Go runtime total memory obtained from OS.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_mem_sys_bytes gauge\n")
+	fmt.Fprintf(&b, "urnet_mem_sys_bytes %d\n", readUint64Metric(gcSamples[2].Value))
+
+	// --- Goroutines ---
+	fmt.Fprintf(&b, "# HELP urnet_goroutines Number of goroutines.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_goroutines gauge\n")
+	fmt.Fprintf(&b, "urnet_goroutines %d\n", runtime.NumGoroutine())
+
+	// --- Stream sequences ---
+	fmt.Fprintf(&b, "# HELP urnet_stream_sequences_live Number of live stream sequences.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_stream_sequences_live gauge\n")
+	fmt.Fprintf(&b, "urnet_stream_sequences_live %d\n", streamSequencesLive.Load())
+	fmt.Fprintf(&b, "# HELP urnet_stream_sequences_reaped_transport_ended_total Stream sequences reaped by their transport ending while the sequence was still live.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_stream_sequences_reaped_transport_ended_total counter\n")
+	fmt.Fprintf(&b, "urnet_stream_sequences_reaped_transport_ended_total %d\n", streamSequencesReapedTransportEnded.Load())
+
+	streamMetrics.writePrometheus(&b)
+
+	// --- Enhanced pool metrics ---
+	pool := EnhancedMetrics()
+	if poolLatency, ok := pool["pool_latency_ms"].(float64); ok {
+		fmt.Fprintf(&b, "# HELP urnet_pool_latency_ms Message pool average latency.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_pool_latency_ms gauge\n")
+		fmt.Fprintf(&b, "urnet_pool_latency_ms %g\n", poolLatency)
+	}
+
+	// --- P2P source policy: forged source drops and bound lane mismatches ---
+	// Two families, with bounded label values so a scrape never sees a new
+	// series from an unbounded string. The zero before the first event keeps
+	// panels and alerts on stable series.
+	forgedPlatform, forgedSelf := p2pSourceMetrics.forged()
+	fmt.Fprintf(&b, "# HELP urnet_p2p_forged_source_drops_total Inbound frames dropped on a direct peer-to-peer lane that named the platform or this client.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_p2p_forged_source_drops_total counter\n")
+	fmt.Fprintf(&b, "urnet_p2p_forged_source_drops_total{kind=\"platform\"} %d\n", forgedPlatform)
+	fmt.Fprintf(&b, "urnet_p2p_forged_source_drops_total{kind=\"self\"} %d\n", forgedSelf)
+	fmt.Fprintf(&b, "# HELP urnet_p2p_source_mismatch_total Inbound frames on a lane bound to one peer that named a different source, by policy mode and what happened to the frame.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_p2p_source_mismatch_total counter\n")
+	fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"decoded\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeDecoded))
+	fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"rejected\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeRejected))
+	fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"count\",outcome=\"dropped\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeCount, p2pSourceOutcomeDropped))
+	fmt.Fprintf(&b, "urnet_p2p_source_mismatch_total{mode=\"drop\",outcome=\"dropped\"} %d\n", p2pSourceMetrics.mismatchAt(p2pSourceModeDrop, p2pSourceOutcomeDropped))
+
+	// --- Provider-injected extra metrics (PQE, grades, churn) ---
+	extraMetricsMu.RLock()
+	provider := extraMetricsProvider
+	extraMetricsMu.RUnlock()
+	if provider != nil {
+		if extra := provider(); extra != "" {
+			b.WriteString(extra)
+		}
+	}
+
+	return b.String()
 }
 
 // writeMetricsBody writes one rendered scrape. Prometheus always asks for gzip.
