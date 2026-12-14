@@ -683,7 +683,9 @@ func dialExtenderQuic(
 		}
 		return nil, nil, err
 	}
-	watcher.markResponseReceived()
+	if abortErr := watcher.markResponseReceived(); abortErr != nil {
+		return nil, nil, abortErr
+	}
 	if httpResponse.StatusCode == http.StatusTooManyRequests {
 		return nil, nil, &ExtenderLimitedError{RetryAfter: extenderRetryAfter(httpResponse.Header, time.Now())}
 	}

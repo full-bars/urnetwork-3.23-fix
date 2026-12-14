@@ -161,6 +161,7 @@ func (w *extenderH3ControlWatcher) classifyUniStream(uni *quic.ReceiveStream) {
 
 func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br quicvarint.Reader) {
 	connCtx := w.conn.Context()
+	first := true
 	for {
 		frameType, err := quicvarint.Read(br)
 		if err != nil {
@@ -168,6 +169,16 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 				w.handleControlClosed()
 			}
 			return
+		}
+		if first {
+			first = false
+			if frameType != extenderH3FrameTypeSettings {
+				// RFC 9114 section 6.2.1: SETTINGS must come first.
+				if connCtx.Err() == nil {
+					w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeMissingSettings), "first control frame is not SETTINGS")
+				}
+				return
+			}
 		}
 		frameLen, err := quicvarint.Read(br)
 		if err != nil {
@@ -250,7 +261,7 @@ func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
 		cancelSetup()
 	}
 	if stream != nil {
-		_ = stream.Close()
+		stream.abort()
 	}
 }
 
@@ -258,6 +269,10 @@ func (w *extenderH3ControlWatcher) handleControlClosed() {
 	w.mu.Lock()
 	if w.responseGot {
 		w.mu.Unlock()
+		// RFC 9114 section 6.2.1: closing a control stream is a connection
+		// error at any time. Without this the tunnel would wait on a peer
+		// that no longer follows the protocol.
+		w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeClosedCriticalStream), "server control stream closed")
 		return
 	}
 	if w.abortErr == nil {
@@ -271,7 +286,7 @@ func (w *extenderH3ControlWatcher) handleControlClosed() {
 		cancelSetup()
 	}
 	if stream != nil {
-		_ = stream.Close()
+		stream.abort()
 	}
 }
 
@@ -287,14 +302,21 @@ func (w *extenderH3ControlWatcher) attachStream(stream *extenderH3Stream) {
 	w.mu.Unlock()
 
 	if aborted {
-		_ = stream.Close()
+		stream.abort()
 	}
 }
 
-func (w *extenderH3ControlWatcher) markResponseReceived() {
+// markResponseReceived records that the response HEADERS arrived. It returns
+// the abort error when the watcher already recorded one, so a stream that is
+// being closed is never handed to the caller.
+func (w *extenderH3ControlWatcher) markResponseReceived() error {
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.abortErr != nil {
+		return w.abortErr
+	}
 	w.responseGot = true
-	w.mu.Unlock()
+	return nil
 }
 
 func (w *extenderH3ControlWatcher) err() error {
@@ -385,6 +407,13 @@ type extenderH3Stream struct {
 	maxResponseHeaderBytes int
 
 	closed atomic.Bool
+
+	// stateMu orders Close against Write. inWrite is true while a Write is
+	// handing bytes to the QUIC stream, and shut records that the send side
+	// has been closed or canceled already.
+	stateMu sync.Mutex
+	inWrite bool
+	shut    bool
 
 	writeMu               sync.Mutex
 	frameHeader           []byte
@@ -771,9 +800,10 @@ func (s *extenderH3Stream) Read(b []byte) (int, error) {
 func (s *extenderH3Stream) Write(b []byte) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if s.closed.Load() {
+	if !s.beginWrite() {
 		return 0, net.ErrClosed
 	}
+	defer s.endWrite()
 	var n int
 	if s.bytesUnwrittenInFrame > 0 {
 		var err error
@@ -806,15 +836,61 @@ func (s *extenderH3Stream) continueDataFrame(b []byte) (int, error) {
 	return n, err
 }
 
-// Close interrupts any blocked Read or Write immediately without acquiring
-// writeMu or recvMu, without reading mutable frame state, and without calling
-// Close concurrently with Write on the underlying QUIC send stream.
-func (s *extenderH3Stream) Close() error {
+// beginWrite marks a write as in flight. It reports false once the stream
+// is closed, so no write can start after Close has decided how to end it.
+func (s *extenderH3Stream) beginWrite() bool {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.closed.Load() {
+		return false
+	}
+	s.inWrite = true
+	return true
+}
+
+func (s *extenderH3Stream) endWrite() {
+	s.stateMu.Lock()
+	s.inWrite = false
+	s.stateMu.Unlock()
+}
+
+// shutdown ends the stream. With abort false and no write in flight, it ends
+// the send side with a FIN so that bytes Write already accepted reach the
+// peer. In every other case it resets the send side, which also wakes a
+// blocked Write. It never calls Close on the QUIC stream after CancelWrite,
+// which quic-go forbids, and it never closes the send side while a Write is
+// running. It does not take writeMu or recvMu and does not read frame state.
+func (s *extenderH3Stream) shutdown(abort bool) error {
+	s.stateMu.Lock()
 	s.closed.Store(true)
-	s.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	if s.shut {
+		s.stateMu.Unlock()
+		return nil
+	}
+	graceful := !abort && !s.inWrite
+	s.shut = true
+	s.stateMu.Unlock()
+
 	s.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+	if graceful {
+		return s.stream.Close()
+	}
+	s.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	_ = s.stream.SetDeadline(time.Now())
 	return nil
+}
+
+// Close ends the stream after the bytes that Write already accepted. The
+// conn that DialExtender returns closes the QUIC connection right after this,
+// so a caller that needs delivery of a tail must wait for the peer first.
+func (s *extenderH3Stream) Close() error {
+	return s.shutdown(false)
+}
+
+// abort drops the stream at once. The control watcher uses it when the
+// server rejects the request.
+func (s *extenderH3Stream) abort() {
+	_ = s.shutdown(true)
 }
 
 func (s *extenderH3Stream) StreamID() quic.StreamID {

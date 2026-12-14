@@ -314,6 +314,7 @@ func TestExtenderH3UnknownUniStreamStopCode(t *testing.T) {
 }
 
 func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
+	dialed := make(chan struct{})
 	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
 		ctrl := writeServerControlSettings(t, conn)
 		if ctrl == nil {
@@ -370,7 +371,13 @@ func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 			return
 		}
 
-		// Send another GOAWAY(4) after the tunnel is established.
+		// Send another GOAWAY(4) only after the client confirmed the dial, so
+		// the frame reaches an established tunnel.
+		select {
+		case <-dialed:
+		case <-ctx.Done():
+			return
+		}
 		_ = writeGoawayFrame(ctrl, 4)
 
 		// Echo one tunnel DATA frame back.
@@ -387,6 +394,7 @@ func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 		t.Fatalf("dial failed despite GOAWAY cutoff including stream 0: %v", err)
 	}
 	defer conn.Close()
+	close(dialed)
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 
 	want := []byte("drain-after-goaway-ok")

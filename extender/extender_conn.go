@@ -138,6 +138,11 @@ type streamConn struct {
 	writeMu    sync.Mutex
 	closed     atomic.Bool
 	closeOnce  sync.Once
+
+	// stateMu orders Close against Write. inWrite is true only while a Write
+	// is handing bytes to the stream.
+	stateMu sync.Mutex
+	inWrite bool
 }
 
 type streamConnStream interface {
@@ -166,30 +171,40 @@ func (self *streamConn) Read(b []byte) (int, error) {
 func (self *streamConn) Write(b []byte) (int, error) {
 	self.writeMu.Lock()
 	defer self.writeMu.Unlock()
+	self.stateMu.Lock()
 	if self.closed.Load() {
+		self.stateMu.Unlock()
 		return 0, net.ErrClosed
 	}
+	self.inWrite = true
+	self.stateMu.Unlock()
+	defer func() {
+		self.stateMu.Lock()
+		self.inWrite = false
+		self.stateMu.Unlock()
+	}()
 	return self.stream.Write(b)
 }
 
 func (self *streamConn) Close() error {
 	var err error
 	self.closeOnce.Do(func() {
+		self.stateMu.Lock()
 		self.closed.Store(true)
+		writing := self.inWrite
+		self.stateMu.Unlock()
+
 		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
-		if self.writeMu.TryLock() {
-			// No write is in flight, so end the stream with a FIN and let the
-			// bytes that Write already accepted reach the peer.
+		if !writing {
+			// No write is running and none can start, so end the stream with
+			// a FIN and let the bytes that Write already accepted reach the
+			// peer.
 			err = self.stream.Close()
-			self.writeMu.Unlock()
 			return
 		}
-		// A write is blocked on flow control. Cancel the write side to wake it,
-		// then close once it has released the lock.
+		// A write is blocked on flow control. Cancel the write side to wake
+		// it. The stream must not be closed after CancelWrite.
 		self.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
-		self.writeMu.Lock()
-		err = self.stream.Close()
-		self.writeMu.Unlock()
 	})
 	return err
 }

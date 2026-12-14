@@ -256,7 +256,6 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 		if _, err := stream.Write(responseFrameBytes); err != nil {
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
-			_ = stream.Close()
 			self.server.reportError("response", err)
 			return nil, false
 		}

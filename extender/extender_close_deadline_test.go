@@ -63,6 +63,8 @@ func TestExtenderStreamCloseFlowControlledWithDeadlineRace(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	setterDone := make(chan struct{})
+	setterRunning := make(chan struct{})
+	var setterOnce sync.Once
 	go func() {
 		defer close(setterDone)
 		for {
@@ -71,9 +73,12 @@ func TestExtenderStreamCloseFlowControlledWithDeadlineRace(t *testing.T) {
 				return
 			default:
 				_ = c.SetDeadline(time.Time{})
+				setterOnce.Do(func() { close(setterRunning) })
 			}
 		}
 	}()
+	// Close must run while the deadline resets are already in progress.
+	<-setterRunning
 	done := make(chan struct{})
 	go func() { _ = c.Close(); close(done) }()
 	select {

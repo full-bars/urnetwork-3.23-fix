@@ -1,6 +1,7 @@
 package extender
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -103,8 +104,8 @@ func TestExtenderStreamCloseDeliversAcceptedBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read after server Close: %v after %d of %d bytes", err, len(got), len(payload))
 	}
-	if len(got) != len(payload) {
-		t.Fatalf("received %d of %d bytes", len(got), len(payload))
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("received %d bytes, want %d identical bytes", len(got), len(payload))
 	}
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# go mod tidy may download modules that the module cache lacks. The version
+# check and the build run with GOPROXY=off, so a missing module fails there.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 base=${1:-26e11bf5936f939513e48fe1e40acc24897df5bf}
@@ -17,7 +19,7 @@ git -C "$root" archive "$base" | tar -x -C "$tmp/base"
 for side in old new; do cp "$root"/testdata/interop/{main.go,go.mod,go.sum} "$tmp/$side/"; done
 build_side() {
   local side=$1 source=$2 version=$3
-  (cd "$tmp/$side"; GOWORK=off go mod edit -replace "github.com/urnetwork/connect=$source" -require "github.com/quic-go/quic-go@$version"; GOPROXY=off GOWORK=off go mod tidy; actual=$(GOPROXY=off GOWORK=off go list -m -f '{{.Version}}' github.com/quic-go/quic-go); [[ "$actual" == "$version" ]] || { echo "expected quic-go $version, got $actual" >&2; exit 1; }; GOPROXY=off GOWORK=off go build -buildvcs=false -p 2 -o "$tmp/$side-bin" .)
+  (cd "$tmp/$side"; GOWORK=off go mod edit -replace "github.com/urnetwork/connect=$source" -require "github.com/quic-go/quic-go@$version"; GOWORK=off go mod tidy; actual=$(GOPROXY=off GOWORK=off go list -m -f '{{.Version}}' github.com/quic-go/quic-go); [[ "$actual" == "$version" ]] || { echo "expected quic-go $version, got $actual" >&2; exit 1; }; GOPROXY=off GOWORK=off go build -buildvcs=false -p 2 -o "$tmp/$side-bin" .)
 }
 build_side old "$tmp/base" "$old_quic"
 build_side new "$root" "$new_quic"
