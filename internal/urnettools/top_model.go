@@ -1261,6 +1261,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}
 	m.live.reset()

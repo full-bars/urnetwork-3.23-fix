@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 	"github.com/urnetwork/connect/internal/tui/tcellui"
@@ -151,6 +152,50 @@ func TestSelectProviderIndex(t *testing.T) {
 	// Tab still wraps from the new selection
 	if eff := m.selectProvider(1); eff != topRefetch || m.cur != 0 {
 		t.Fatalf("tab after jump -> eff=%v cur=%d", eff, m.cur)
+	}
+}
+
+// Switching from A to an unavailable B and back to A must reset actionRun and
+// actionSeq so A's recent actions reappear in the cleared Events panel, while
+// ordinary polls on A keep the watermark and do not duplicate them.
+func TestSelectProviderIndexResetsActionWatermark(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(2), clock)
+	snapA := topFlowing(t)
+	snapA.StartedAt = topBase.Add(-time.Hour).Format(time.RFC3339)
+	snapA.Actions = []SnapshotAction{
+		{Seq: 5, At: topBase.Add(-time.Minute).Format(time.RFC3339Nano), Level: "info", Text: "control: set h3=off"},
+	}
+
+	m.apply(0, snapA, nil)
+	countAction := func() int {
+		n := 0
+		for _, ev := range m.events {
+			if ev.Text == "control: set h3=off" {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countAction(); got != 1 {
+		t.Fatalf("initial poll events = %d, want 1", got)
+	}
+	// Ordinary poll on A keeps watermark and does not duplicate.
+	m.apply(0, snapA, nil)
+	if got := countAction(); got != 1 {
+		t.Fatalf("second poll on A duplicated action: %d", got)
+	}
+
+	// Switch to unavailable B (no snapshot arrives), then back to A.
+	if eff := m.selectProviderIndex(1); eff != topRefetch {
+		t.Fatalf("select B -> %v", eff)
+	}
+	if eff := m.selectProviderIndex(0); eff != topRefetch {
+		t.Fatalf("select A -> %v", eff)
+	}
+	m.apply(m.gen, snapA, nil)
+	if got := countAction(); got != 1 {
+		t.Fatalf("after returning from unavailable B, A's recent action count = %d, want 1", got)
 	}
 }
 
