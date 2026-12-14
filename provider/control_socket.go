@@ -772,6 +772,8 @@ var liveDefaults = map[string]string{
 	"baseline": "on",
 	// Clearing the OOM cap key returns to the safe default: decide and log only.
 	"oom_cap": "shadow",
+	// Clearing the memory shed key returns to the safe default: shadow mode.
+	"mem_shed": "shadow",
 }
 
 // applyLiveDefault reapplies the runtime default for a live-applied key.
@@ -1624,6 +1626,9 @@ var applyLiveSideEffect = func(key, value string) error {
 		// The kill switch must act NOW: with no poke, a quiescent node could
 		// keep enforcing a stale cap until some other event triggers a reload
 		// (hours later). Reload drops or admits proxies per the new mode.
+		triggerProxyReload()
+		return nil
+	case "mem_shed":
 		triggerProxyReload()
 		return nil
 	case "metrics":

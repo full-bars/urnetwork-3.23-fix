@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -337,5 +338,56 @@ func TestMemShedThrashFreezeExpiresAfterShortWindow(t *testing.T) {
 	memShedTick(tStart.Add(11*time.Minute), 1000, true)
 	if cap, ok := activeMemShedCap(tStart.Add(12 * time.Minute)); !ok || cap != 950 {
 		t.Fatalf("shed cap after thrash freeze window = %d (%v), want 950 (true)", cap, ok)
+	}
+}
+
+// Setting or clearing mem_shed via the control socket must poke the proxy
+// reloader so excluded proxies restart (or a standing cap applies) without
+// waiting for another event, while unrelated settings do not reload.
+func TestControlMemShedTriggersProxyReload(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+
+	reloadPath, err := proxyReloadPath()
+	if err != nil {
+		t.Fatalf("proxyReloadPath: %v", err)
+	}
+	clearTrigger := func() {
+		lastReloadTriggerTime.Lock()
+		lastReloadTriggerTime.ts = time.Time{}
+		lastReloadTriggerTime.pending = false
+		lastReloadTriggerTime.Unlock()
+		_ = os.Remove(reloadPath)
+	}
+	hasTrigger := func() bool {
+		_, err := os.Stat(reloadPath)
+		return err == nil
+	}
+
+	clearTrigger()
+	if err := applyLiveSideEffect("metrics_cache_seconds", "0"); err != nil {
+		t.Fatalf("set metrics_cache_seconds: %v", err)
+	}
+	if hasTrigger() {
+		t.Fatalf("metrics_cache_seconds unexpectedly triggered a proxy reload")
+	}
+
+	for _, val := range []string{"on", "off"} {
+		clearTrigger()
+		if err := applyLiveSideEffect("mem_shed", val); err != nil {
+			t.Fatalf("set mem_shed=%s: %v", val, err)
+		}
+		if !hasTrigger() {
+			t.Fatalf("set mem_shed=%s did not trigger a proxy reload", val)
+		}
+	}
+
+	clearTrigger()
+	if err := applyLiveDefault("mem_shed"); err != nil {
+		t.Fatalf("clear mem_shed: %v", err)
+	}
+	if !hasTrigger() {
+		t.Fatalf("clear mem_shed did not trigger a proxy reload")
 	}
 }
