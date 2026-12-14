@@ -274,6 +274,45 @@ func TestExtenderH3DialPreservesConnectionCloseError(t *testing.T) {
 	}
 }
 
+func TestExtenderH3UnknownUniStreamStopCode(t *testing.T) {
+	observed := make(chan error, 1)
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		uni, err := conn.OpenUniStream()
+		if err != nil {
+			observed <- err
+			return
+		}
+		if _, err := uni.Write(quicvarint.Append(nil, 0x41)); err != nil {
+			observed <- err
+			return
+		}
+		select {
+		case <-uni.Context().Done():
+			observed <- context.Cause(uni.Context())
+		case <-ctx.Done():
+			observed <- ctx.Err()
+		}
+	})
+	result := make(chan struct{})
+	go func() {
+		defer close(result)
+		conn, _, _ := dialLocalTestExtender(port, 2*time.Second)
+		if conn != nil {
+			conn.Close()
+		}
+	}()
+	select {
+	case err := <-observed:
+		var streamErr *quic.StreamError
+		if !errors.As(err, &streamErr) || streamErr.ErrorCode != quic.StreamErrorCode(http3.ErrCodeStreamCreationError) {
+			t.Fatalf("unexpected STOP_SENDING: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unknown stream not canceled")
+	}
+	<-result
+}
+
 func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
 		ctrl := writeServerControlSettings(t, conn)

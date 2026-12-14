@@ -155,7 +155,7 @@ func (w *extenderH3ControlWatcher) classifyUniStream(uni *quic.ReceiveStream) {
 	case extenderH3StreamTypeQpackEncoder, extenderH3StreamTypeQpackDecoder:
 		// Critical QPACK streams must stay open for the life of the connection.
 	default:
-		uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+		uni.CancelRead(quic.StreamErrorCode(http3.ErrCodeStreamCreationError))
 	}
 }
 
