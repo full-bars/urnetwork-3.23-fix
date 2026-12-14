@@ -113,10 +113,15 @@ func hotkeyWalletOperatorStatePresent(base string) bool {
 // and the domains of the listed operators that have no jwt yet. The list is
 // the only source: the operators directory is never scanned, so a delisted
 // operator is never written and an unlisted one is never guessed.
-func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string) {
+func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkeyWalletTarget, []string, []error) {
 	var targets []hotkeyWalletTarget
 	var awaiting []string
+	var leftOut []error
 	for _, operator := range snapshot.List.Operators {
+		if _, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
+			leftOut = append(leftOut, fmt.Errorf("operator %s: left out: %w", operator.Domain, err))
+			continue
+		}
 		byJwt, err := readOperatorJwt(operatorJwtPath(base, operator.Domain))
 		if err != nil {
 			awaiting = append(awaiting, operator.Domain)
@@ -124,7 +129,7 @@ func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkey
 		}
 		targets = append(targets, hotkeyWalletTarget{domain: operator.Domain, apiUrl: operator.ApiUrl, byJwt: byJwt})
 	}
-	return targets, awaiting
+	return targets, awaiting, leftOut
 }
 
 // The targets of one wallet hotkey command. A pre-operator install (no
@@ -132,7 +137,7 @@ func hotkeyWalletTargets(snapshot *operatorlist.Snapshot, base string) ([]hotkey
 // used --all-operators sees no change. Operator state means the list decides:
 // zero authenticated operators is then an error for the commands that write,
 // never a fallback to the legacy network.
-func hotkeyWalletTargetsFromOpts(ctx context.Context, opts docopt.Opts, base string) ([]hotkeyWalletTarget, []string, error) {
+func hotkeyWalletTargetsFromOpts(ctx context.Context, opts docopt.Opts, base string, out io.Writer) ([]hotkeyWalletTarget, []string, error) {
 	if !hotkeyWalletOperatorStatePresent(base) {
 		target, err := hotkeyWalletTargetFromOpts(opts)
 		if err != nil {
@@ -144,7 +149,12 @@ func hotkeyWalletTargetsFromOpts(ctx context.Context, opts docopt.Opts, base str
 	if err != nil {
 		return nil, nil, err
 	}
-	targets, awaiting := hotkeyWalletTargets(snapshot, base)
+	targets, awaiting, leftOut := hotkeyWalletTargets(snapshot, base)
+	// An operator whose pinned endpoints the list cannot move gets none of its credentials sent.
+	// The others are still served, as the supervisor does.
+	for _, err := range leftOut {
+		fmt.Fprintf(out, "%v\n", err)
+	}
 	return targets, awaiting, nil
 }
 
@@ -554,7 +564,7 @@ func hotkeyWalletChallenge(ctx context.Context, opts docopt.Opts, out io.Writer)
 	if err != nil {
 		return err
 	}
-	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base)
+	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base, out)
 	if err != nil {
 		return err
 	}
@@ -613,7 +623,7 @@ func hotkeyWalletSet(ctx context.Context, opts docopt.Opts, out io.Writer) error
 	if seedFile == "" && message == "" {
 		return errors.New("the coldkey's signature is required: --coldkey_seed_file=<path>, or --message and --signature for the statement provider wallet hotkey challenge printed")
 	}
-	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base)
+	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base, out)
 	if err != nil {
 		return err
 	}
@@ -786,7 +796,7 @@ func hotkeyWalletStatus(ctx context.Context, opts docopt.Opts, out io.Writer) er
 		coldkeySs58, _ := ss58.Encode(pending.Coldkey, ss58.BittensorPrefix)
 		fmt.Fprintf(out, "pending: generation %d for coldkey %s, epochs %d through %d, awaiting the coldkey's signature\n", pending.Generation, coldkeySs58, pending.FromEpoch, pending.ThroughEpoch)
 	}
-	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base)
+	targets, awaiting, err := hotkeyWalletTargetsFromOpts(ctx, opts, base, out)
 	if err != nil {
 		return err
 	}

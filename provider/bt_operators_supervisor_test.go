@@ -277,7 +277,7 @@ func (self *testOperatorFixture) publish(operators ...operatorlist.Operator) {
 		self.t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprint(list)))
-	self.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:" + hex.EncodeToString(sum[:]), FetchedAt: testOperatorEpoch})
+	self.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:" + hex.EncodeToString(sum[:]), FetchedAt: testOperatorEpoch, Signed: true})
 }
 
 func (self *testOperatorFixture) start(command operatorChildCommand) (operatorChildProcess, error) {
@@ -759,7 +759,7 @@ func TestOperatorSupervisorAutoRegisterWritesTheJwt(t *testing.T) {
 	fixture.settings.autoRegister = true
 	fixture.settings.hotkey = hotkey
 	fixture.signIn = func(_ context.Context, settings hotkeyauth.Settings) (*hotkeyauth.Network, error) {
-		if settings.Hotkey != hotkey || settings.ApiUrl != "https://api.local.example" {
+		if settings.Hotkey != hotkey || settings.ApiUrl != "https://api.local.example" || settings.Operator != "local.example" {
 			t.Errorf("sign-in settings = %+v", settings)
 		}
 		return &hotkeyauth.Network{ByJwt: "jwt:created", Created: true}, nil
@@ -1110,5 +1110,56 @@ func TestMarkThrashExitClearsEarlierMarkers(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, thrashExitMarkerName(os.Getpid()))); err != nil {
 		t.Fatalf("the current marker is missing: %v", err)
+	}
+}
+
+// A pin file that cannot be read keeps the operator out only until the
+// storage works again. The same list is checked again after a delay, without a new snapshot.
+func TestOperatorSupervisorRechecksAPinAfterAStorageFailure(t *testing.T) {
+	fixture := newTestOperatorFixture(t)
+	fixture.authenticate("alpha.example")
+	pin := operatorlist.PinPath(fixture.base, "alpha.example")
+	if err := os.MkdirAll(pin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture.publish(testListedOperator("alpha.example"))
+	fixture.run()
+	fixture.journal.waitPrefix(t, 0, "log operator alpha.example is left out")
+	select {
+	case child := <-fixture.starts:
+		t.Fatalf("operator started with a pin it could not read: %v", child.command.args)
+	default:
+	}
+	if err := os.Remove(pin); err != nil {
+		t.Fatal(err)
+	}
+	// No new snapshot arrives: the unchanged list is checked again on the supervisor's own timer.
+	fixture.clock.set(operatorPinRetryInterval)
+	child := fixture.nextStart()
+	if child.domain() != "alpha.example" {
+		t.Fatalf("child domain = %q", child.domain())
+	}
+	fixture.stop(syscall.SIGTERM, child)
+}
+
+// A moved endpoint from an unsigned list is not retried.
+func TestOperatorSupervisorDoesNotRetryAMovedEndpoint(t *testing.T) {
+	fixture := newTestOperatorFixture(t)
+	fixture.authenticate("alpha.example")
+	original := testListedOperator("alpha.example")
+	if _, err := operatorlist.CheckPin(fixture.base, original, true); err != nil {
+		t.Fatal(err)
+	}
+	moved := original
+	moved.ApiUrl = "https://new.alpha.example"
+	list, err := operatorlist.Parse([]byte(testOperatorListYaml(t, moved)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:moved", FetchedAt: testOperatorEpoch, Signed: false})
+	fixture.run()
+	fixture.journal.waitPrefix(t, 0, "log operator alpha.example is left out")
+	if fixture.supervisor.pinRetry {
+		t.Fatal("a moved endpoint must not be retried")
 	}
 }

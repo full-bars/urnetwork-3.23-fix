@@ -22,6 +22,9 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/ethereum/go-ethereum/accounts"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/urfoundation/sn/operatorlist"
 
 	"github.com/urnetwork/connect"
 )
@@ -50,6 +53,24 @@ func hangServer(t *testing.T) *httptest.Server {
 func listServer(t *testing.T, domain string, apiUrl string) *httptest.Server {
 	t.Helper()
 	body := fmt.Sprintf("schema: urnetwork-operators-v1\noperators:\n  - domain: %s\n    api_url: %s\n    connect_url: ws://127.0.0.1:1\n", domain, apiUrl)
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("URNETWORK_TEST_OPERATOR_SIGNER", crypto.PubkeyToAddress(key.PublicKey).Hex())
+	list, err := operatorlist.Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := crypto.Sign(accounts.TextHash([]byte(list.Message(operatorlist.MainnetChainID, operatorlist.MainnetNetuid, 1))), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := operatorlist.WithSignature([]byte(body), operatorlist.Signature{Serial: 1, Bytes: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = string(signed)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/yaml")
 		_, _ = writer.Write([]byte(body))
@@ -359,7 +380,10 @@ func TestOfflineAllOperatorsAutoRegisterRejects401(t *testing.T) {
 	}
 	assertProviderKeysUnchanged(t, before, stateFilesSnapshot(t, fixture.stateDir, ".provider.key", ".client_jwts.json"))
 	assertNoNewProviderKeys(t, fixture.stateDir)
-	assertNoOperatorDirectory(t, fixture.stateDir)
+	entries, err := os.ReadDir(operatorlist.DomainStateDir(fixture.stateDir, "e2e.example"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "operator-endpoints.json" {
+		t.Fatalf("operator state after rejected sign-in: %v, %v", entries, err)
+	}
 }
 
 // The hot-restart path must reuse the stored client identity for a proxy: the

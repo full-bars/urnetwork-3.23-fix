@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // providerTestExecEnv makes the test binary behave as the provider itself, so
@@ -23,6 +25,9 @@ const providerTestExecEnv = "URNETWORK_PROVIDER_TEST_EXEC"
 // gives each test its own directory on top of this.
 func TestMain(m *testing.M) {
 	if execArgs := os.Getenv(providerTestExecEnv); execArgs != "" {
+		if signer := os.Getenv("URNETWORK_TEST_OPERATOR_SIGNER"); signer != "" {
+			operatorListSigner = common.HexToAddress(signer)
+		}
 		os.Args = append([]string{"provider"}, strings.Split(execArgs, "\x1f")...)
 		main()
 		os.Exit(0)
