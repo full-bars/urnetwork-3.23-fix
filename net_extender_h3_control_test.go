@@ -772,3 +772,207 @@ func TestExtenderH3ControlStreamSettingsAndFramePlacement(t *testing.T) {
 		}
 	})
 }
+
+func TestExtenderH3QpackStreamLifecycle(t *testing.T) {
+	openQpack := func(conn *quic.Conn, streamType uint64) *quic.SendStream {
+		s, err := conn.OpenUniStream()
+		if err != nil {
+			return nil
+		}
+		_, _ = s.Write(quicvarint.Append(nil, streamType))
+		return s
+	}
+
+	for _, tc := range []struct {
+		name       string
+		streamType uint64
+	}{
+		{name: "encoder", streamType: extenderH3StreamTypeQpackEncoder},
+		{name: "decoder", streamType: extenderH3StreamTypeQpackDecoder},
+	} {
+		t.Run("duplicate "+tc.name+" closes with H3_STREAM_CREATION_ERROR", func(t *testing.T) {
+			closed := make(chan error, 1)
+			port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+				if writeServerControlSettings(t, conn) == nil {
+					return
+				}
+				s1 := openQpack(conn, tc.streamType)
+				if s1 == nil {
+					return
+				}
+				tunnel := serveExtenderTunnel(t, ctx, conn)
+				if tunnel == nil {
+					return
+				}
+				if _, err := tunnel.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				_ = openQpack(conn, tc.streamType)
+				select {
+				case <-conn.Context().Done():
+					closed <- context.Cause(conn.Context())
+				case <-ctx.Done():
+				}
+			})
+			conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte("x")); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			select {
+			case cause := <-closed:
+				var appErr *quic.ApplicationError
+				if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeStreamCreationError) {
+					t.Fatalf("connection closed with %v, want H3_STREAM_CREATION_ERROR", cause)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("connection stayed open after duplicate QPACK %s stream", tc.name)
+			}
+		})
+
+		t.Run("closing "+tc.name+" closes with H3_CLOSED_CRITICAL_STREAM", func(t *testing.T) {
+			closed := make(chan error, 1)
+			port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+				if writeServerControlSettings(t, conn) == nil {
+					return
+				}
+				s1 := openQpack(conn, tc.streamType)
+				if s1 == nil {
+					return
+				}
+				tunnel := serveExtenderTunnel(t, ctx, conn)
+				if tunnel == nil {
+					return
+				}
+				if _, err := tunnel.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				_ = s1.Close()
+				select {
+				case <-conn.Context().Done():
+					closed <- context.Cause(conn.Context())
+				case <-ctx.Done():
+				}
+			})
+			conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer conn.Close()
+			if _, err := conn.Write([]byte("x")); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			select {
+			case cause := <-closed:
+				var appErr *quic.ApplicationError
+				if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeClosedCriticalStream) {
+					t.Fatalf("connection closed with %v, want H3_CLOSED_CRITICAL_STREAM", cause)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("connection stayed open after closing QPACK %s stream", tc.name)
+			}
+		})
+	}
+
+	t.Run("one open encoder and decoder stream allowed", func(t *testing.T) {
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			if writeServerControlSettings(t, conn) == nil {
+				return
+			}
+			_ = openQpack(conn, extenderH3StreamTypeQpackEncoder)
+			_ = openQpack(conn, extenderH3StreamTypeQpackDecoder)
+			tunnel := serveExtenderTunnel(t, ctx, conn)
+			if tunnel == nil {
+				return
+			}
+			buf := make([]byte, 16)
+			n, err := tunnel.Read(buf)
+			if err != nil {
+				return
+			}
+			_, _ = tunnel.Write(buf[:n])
+		})
+		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		want := []byte("qpack-ok")
+		if _, err := conn.Write(want); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(conn, got); err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	})
+}
+
+func TestExtenderH3ControlStreamSurvivesSetupDeadlineAfterResponse(t *testing.T) {
+	closed := make(chan error, 1)
+	releaseCtrl := make(chan struct{})
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		ctrl, err := conn.OpenUniStream()
+		if err != nil {
+			return
+		}
+		// Write the first byte of a 2-byte varint for stream type 0 (0x40, 0x00)
+		// so AcceptUniStream receives the stream before the response arrives.
+		if _, err := ctrl.Write([]byte{0x40}); err != nil {
+			return
+		}
+		tunnel := serveExtenderTunnel(t, ctx, conn)
+		if tunnel == nil {
+			return
+		}
+		select {
+		case <-releaseCtrl:
+		case <-ctx.Done():
+			return
+		}
+		// Finish the control stream type varint, send SETTINGS, then close the
+		// control stream to verify the watcher is still monitoring it.
+		var rest []byte
+		rest = append(rest, 0x00)
+		rest = appendH3Frame(rest, extenderH3FrameTypeSettings, nil)
+		_, _ = ctrl.Write(rest)
+		_ = ctrl.Close()
+		select {
+		case <-conn.Context().Done():
+			closed <- context.Cause(conn.Context())
+		case <-ctx.Done():
+		}
+	})
+
+	setupTimeout := 150 * time.Millisecond
+	pastSetup, cancelPast := context.WithTimeout(context.Background(), setupTimeout+80*time.Millisecond)
+	defer cancelPast()
+
+	conn, _, err := dialLocalTestExtender(port, setupTimeout)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Wait until the original setup deadline has elapsed before the server
+	// finishes writing the control stream type.
+	<-pastSetup.Done()
+	close(releaseCtrl)
+
+	select {
+	case cause := <-closed:
+		var appErr *quic.ApplicationError
+		if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeClosedCriticalStream) {
+			t.Fatalf("connection closed with %v, want H3_CLOSED_CRITICAL_STREAM", cause)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("control stream was abandoned after setup deadline expired")
+	}
+}
