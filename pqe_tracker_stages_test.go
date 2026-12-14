@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"context"
 	"crypto/tls"
 	"testing"
 )
@@ -97,5 +98,33 @@ func TestCurveNameDistinguishesNoneFromClassical(t *testing.T) {
 	}
 	if curveName(tls.X25519) == curveName(0) {
 		t.Fatal("none and classical must not share a label")
+	}
+}
+
+func TestPQETrackerDoesNotCountPendingTLSAsFailed(t *testing.T) {
+	tr := newPQETracker()
+	tr.NoteAttempt()
+	tr.NoteAttempt()
+	tr.NoteAttempt()
+	tr.NoteEstablished(tls.X25519)
+	tr.NoteTLSFailed()
+	got := tr.Snapshot()
+	if got.Attempts != 3 || got.Established != 1 || got.TLSFailed != 1 || got.IdentityFailed != 0 {
+		t.Fatalf("stages = %+v", got)
+	}
+}
+
+func TestCompleteHandshakeRecordsTLSFailureOnce(t *testing.T) {
+	tr := newPQETracker()
+	tr.NoteAttempt()
+	s := &peerEncryptionSession{manager: &EncryptionSessionManager{pqeTracker: tr}}
+	// Exercise completion of a superseded epoch, which has an outcome even
+	// though it cannot publish a cipher or send the identity proof.
+	e := &tlsHandshakeEpoch{handshakeDone: make(chan struct{})}
+	s.completeHandshake(e, context.DeadlineExceeded)
+	s.completeHandshake(e, context.Canceled)
+	got := tr.Snapshot()
+	if got.Attempts != 1 || got.TLSFailed != 1 || got.Established != 0 {
+		t.Fatalf("stages = %+v", got)
 	}
 }

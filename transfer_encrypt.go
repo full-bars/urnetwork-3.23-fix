@@ -1431,8 +1431,12 @@ func (self *peerEncryptionSession) completeHandshake(e *tlsHandshakeEpoch, err e
 	// Count the completed handshake even when the epoch has since been
 	// superseded. NoteAttempt already counted this attempt, so skipping it
 	// here would make a successful TLS handshake look like a failure.
-	if err == nil && self.manager != nil {
-		self.manager.notePqeEstablished(pqeCurveOf(e))
+	if self.manager != nil && self.manager.pqeTracker != nil {
+		if err == nil {
+			self.manager.pqeTracker.NoteEstablished(pqeCurveOf(e))
+		} else {
+			self.manager.pqeTracker.NoteTLSFailed()
+		}
 	}
 	// If this epoch has already been reset out from under us, don't emit
 	// an identity proof bound to a dead handshake.
@@ -2576,13 +2580,6 @@ func (self *EncryptionSessionManager) notePqeSessionClose(pqe bool) {
 func (self *EncryptionSessionManager) notePqeAttempt() {
 	if self.pqeTracker != nil {
 		self.pqeTracker.NoteAttempt()
-	}
-}
-
-// notePqeEstablished records a completed TLS handshake and its curve.
-func (self *EncryptionSessionManager) notePqeEstablished(curve tls.CurveID) {
-	if self.pqeTracker != nil {
-		self.pqeTracker.NoteEstablished(curve)
 	}
 }
 

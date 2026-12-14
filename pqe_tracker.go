@@ -25,7 +25,7 @@ import (
 // attempt (a handshake epoch started), a TLS establishment (handshake
 // completed, negotiated curve known), and a verification (peer identity proof
 // passed, which is what promotes the session to "up"). A failing TLS handshake
-// shows up as attempts minus established, an identity failure as a separate
+// has its own outcome counter, an identity failure has a separate
 // count, and the per-curve histogram shows which group peers actually
 // negotiated — the only way to see a fallback to a classical curve, since a
 // single boolean cannot distinguish "no classical sessions" from "nothing was
@@ -45,6 +45,7 @@ type PQETracker struct {
 	// only), so verified is comparable with the open counters.
 	attempts       int64
 	established    int64
+	tlsFailed      int64
 	verified       int64
 	identityFailed int64
 
@@ -97,6 +98,14 @@ func (t *PQETracker) NoteEstablished(curve tls.CurveID) {
 	t.mu.Lock()
 	t.established++
 	t.curveOpens[curveName(curve)]++
+	t.mu.Unlock()
+}
+
+// NoteTLSFailed records a completed TLS-stage error. Pending handshakes have
+// an attempt but no outcome yet.
+func (t *PQETracker) NoteTLSFailed() {
+	t.mu.Lock()
+	t.tlsFailed++
 	t.mu.Unlock()
 }
 
@@ -158,11 +167,11 @@ type PQECounts struct {
 	ClasWeek     int64
 	ClasLifetime int64
 
-	// Handshake stages, lifetime. Attempts-Established is failed TLS
-	// handshakes; IdentityFailed counts completed handshakes whose peer
-	// identity proof did not verify.
+	// Handshake stages, lifetime. TLSFailed and Established are outcomes of
+	// completed TLS stages. IdentityFailed counts peer proof failures.
 	Attempts       int64
 	Established    int64
+	TLSFailed      int64
 	Verified       int64
 	IdentityFailed int64
 	// Curves is the lifetime negotiated-curve histogram, highest count first.
@@ -180,7 +189,7 @@ func (t *PQETracker) Snapshot() PQECounts {
 	c := PQECounts{
 		ActivePQE: int64(t.pqeActive), ActiveClas: int64(t.clasActive),
 		PQELifetime: t.pqeLifetime, ClasLifetime: t.clasLifetime,
-		Attempts: t.attempts, Established: t.established,
+		Attempts: t.attempts, Established: t.established, TLSFailed: t.tlsFailed,
 		Verified: t.verified, IdentityFailed: t.identityFailed,
 	}
 	count := func(slice []time.Time, cut time.Time) int64 {

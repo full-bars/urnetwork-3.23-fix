@@ -183,11 +183,17 @@ type LiveTraffic struct {
 // number of its connections up now. The counters are cumulative like the byte
 // totals, so a reader derives a window share from two samples.
 type LiveTransport struct {
-	BytesTx  uint64 `json:"bytes_tx"`
-	BytesRx  uint64 `json:"bytes_rx"`
-	FramesTx uint64 `json:"frames_tx"`
-	FramesRx uint64 `json:"frames_rx"`
-	Up       int64  `json:"up"`
+	BytesTx         uint64  `json:"bytes_tx"`
+	BytesRx         uint64  `json:"bytes_rx"`
+	FramesTx        uint64  `json:"frames_tx"`
+	FramesRx        uint64  `json:"frames_rx"`
+	Up              int64   `json:"up"`
+	Attempts        *uint64 `json:"attempts,omitempty"`
+	Failures        *uint64 `json:"failures,omitempty"`
+	LastErrorClass  string  `json:"last_error_class,omitempty"`
+	OldestSessionMS *int64  `json:"oldest_session_ms,omitempty"`
+	NextRetryMS     *int64  `json:"next_retry_ms,omitempty"`
+	DatagramDrops   *uint64 `json:"datagram_drops,omitempty"`
 }
 
 // LiveTransports is the per-kind transport block of the traffic reply. The two
@@ -220,34 +226,73 @@ func liveTransportsSample(modes connect.TransportModeStatsSnapshot, conns connec
 			Up:       conns.H1PlusConnectionCount,
 		},
 	}
-	if carried(modes.H3FramesTx, modes.H3FramesRx, modes.H3BytesTx, modes.H3BytesRx, modes.H3Up) {
+	if carried(modes.H3FramesTx, modes.H3FramesRx, modes.H3BytesTx, modes.H3BytesRx, modes.H3Up) || modes.H3Attempts > 0 {
 		transports.H3 = &LiveTransport{
 			BytesTx:  modes.H3BytesTx,
 			BytesRx:  modes.H3BytesRx,
 			FramesTx: modes.H3FramesTx,
 			FramesRx: modes.H3FramesRx,
 			Up:       modes.H3Up,
+			Attempts: &modes.H3Attempts,
+			Failures: &modes.H3ConnectFailures,
 		}
 	}
-	if carried(modes.Dns.FramesTx, modes.Dns.FramesRx, modes.Dns.BytesTx, modes.Dns.BytesRx, modes.Dns.Up) || modes.Dns.Drops > 0 {
+	if carried(modes.Dns.FramesTx, modes.Dns.FramesRx, modes.Dns.BytesTx, modes.Dns.BytesRx, modes.Dns.Up) || modes.Dns.Attempts > 0 || modes.Dns.Drops > 0 {
 		transports.DNS = &LiveTransport{
 			BytesTx:  modes.Dns.BytesTx,
 			BytesRx:  modes.Dns.BytesRx,
 			FramesTx: modes.Dns.FramesTx,
 			FramesRx: modes.Dns.FramesRx,
 			Up:       modes.Dns.Up,
+			Attempts: &modes.Dns.Attempts,
+			Failures: &modes.Dns.ConnectFailures,
 		}
 	}
-	if carried(modes.DnsPump.FramesTx, modes.DnsPump.FramesRx, modes.DnsPump.BytesTx, modes.DnsPump.BytesRx, modes.DnsPump.Up) || modes.DnsPump.Drops > 0 {
+	if carried(modes.DnsPump.FramesTx, modes.DnsPump.FramesRx, modes.DnsPump.BytesTx, modes.DnsPump.BytesRx, modes.DnsPump.Up) || modes.DnsPump.Attempts > 0 || modes.DnsPump.Drops > 0 {
 		transports.DNSPump = &LiveTransport{
 			BytesTx:  modes.DnsPump.BytesTx,
 			BytesRx:  modes.DnsPump.BytesRx,
 			FramesTx: modes.DnsPump.FramesTx,
 			FramesRx: modes.DnsPump.FramesRx,
 			Up:       modes.DnsPump.Up,
+			Attempts: &modes.DnsPump.Attempts,
+			Failures: &modes.DnsPump.ConnectFailures,
 		}
 	}
 	return transports
+}
+
+func (t *LiveTransport) observe(now time.Time, oldest, nextRetry time.Time, lastError string) {
+	if t == nil {
+		return
+	}
+	if t.Up > 0 && !oldest.IsZero() {
+		t.OldestSessionMS = new(max(now.Sub(oldest).Milliseconds(), 0))
+	}
+	if nextRetry.After(now) {
+		left := nextRetry.Sub(now)
+		t.NextRetryMS = new(max(left.Milliseconds(), 1))
+	}
+	t.LastErrorClass = lastError
+}
+
+func observedLiveTransports(now time.Time) *LiveTransports {
+	conns := h1ConnectionProcessStats.Snapshot()
+	out := liveTransportsSample(connect.TransportModeStats(), conns)
+	ws, plus := h1PlusProcessStats.UpgradeObservations()
+	out.H1WebSocket.Attempts, out.H1WebSocket.Failures = &ws.Attempts, &ws.Failures
+	out.H1Plus.Attempts, out.H1Plus.Failures = &plus.Attempts, &plus.Failures
+	// H1 and H1+ share a dial loop. A retry has no carrier until it upgrades.
+	out.H1WebSocket.observe(now, conns.WebSocketOldest, conns.NextRetry, ws.LastErrorClass)
+	out.H1Plus.observe(now, conns.H1PlusOldest, time.Time{}, plus.LastErrorClass)
+	h3, dns, pump := connect.H3TransportObservations()
+	out.H3.observe(now, h3.Oldest, h3.NextRetry, h3.LastErrorClass)
+	out.DNS.observe(now, dns.Oldest, dns.NextRetry, dns.LastErrorClass)
+	out.DNSPump.observe(now, pump.Oldest, pump.NextRetry, pump.LastErrorClass)
+	if out.H3 != nil {
+		out.H3.DatagramDrops = new(connect.H3DatagramCounters().RxDrops)
+	}
+	return out
 }
 
 // carried reports whether a mode has ever carried a frame or has a connection
@@ -272,7 +317,7 @@ func liveTrafficSample(now time.Time, totals func() connect.ProxyBandwidthTraffi
 		TotalTxBytes:      t.TotalTx,
 		BillableRxPackets: t.BillableRxPackets,
 		BillableTxPackets: t.BillableTxPackets,
-		Transports:        liveTransportsSample(connect.TransportModeStats(), h1ConnectionProcessStats.Snapshot()),
+		Transports:        observedLiveTransports(now),
 		BillableRxBytesV6: t.V6.BillableRx,
 		BillableTxBytesV6: t.V6.BillableTx,
 		TotalRxBytesV6:    t.V6.TotalRx,
@@ -296,8 +341,38 @@ type SnapshotRate struct {
 }
 
 type SnapshotSessions struct {
-	PQE       int64 `json:"pqe"`
-	Classical int64 `json:"classical"`
+	PQE       int64              `json:"pqe"`
+	Classical int64              `json:"classical"`
+	Handshake *SnapshotHandshake `json:"handshake,omitempty"`
+}
+
+type SnapshotHandshake struct {
+	Attempts       *int64                   `json:"attempts,omitempty"`
+	TLSOK          *int64                   `json:"tls_ok,omitempty"`
+	TLSFailed      *int64                   `json:"tls_failed,omitempty"`
+	Verified       *int64                   `json:"verified,omitempty"`
+	IdentityFailed *int64                   `json:"identity_failed,omitempty"`
+	PQE            *int64                   `json:"pqe,omitempty"`
+	NoPQE          *int64                   `json:"no_pqe,omitempty"`
+	Curves         []SnapshotHandshakeCurve `json:"curves,omitempty"`
+}
+
+type SnapshotHandshakeCurve struct {
+	Curve string `json:"curve,omitempty"`
+	Count *int64 `json:"count,omitempty"`
+}
+
+func snapshotSessionsFromPQE(pq connect.PQECounts) SnapshotSessions {
+	handshake := &SnapshotHandshake{
+		Attempts: &pq.Attempts, TLSOK: &pq.Established, TLSFailed: &pq.TLSFailed,
+		Verified: &pq.Verified, IdentityFailed: &pq.IdentityFailed,
+		PQE: &pq.PQELifetime, NoPQE: &pq.ClasLifetime,
+	}
+	// The metrics collector already sorts by frequency. Cap the wire list.
+	for _, curve := range pq.Curves[:min(len(pq.Curves), 8)] {
+		handshake.Curves = append(handshake.Curves, SnapshotHandshakeCurve{Curve: curve.Curve, Count: &curve.Count})
+	}
+	return SnapshotSessions{PQE: pq.ActivePQE, Classical: pq.ActiveClas, Handshake: handshake}
 }
 
 type SnapshotProxies struct {
@@ -998,7 +1073,7 @@ type snapshotSources struct {
 	billable   func() map[string]uint64 // proxy key to cumulative billable bytes
 	pool       func() (SnapshotProxies, int64)
 	cumulative func() (auth, contracts int64)
-	sessions   func() (pqe, classical int64)
+	sessions   func() SnapshotSessions
 	pressure   func() float64
 	version    func() string
 	prevVer    func() string
@@ -1126,7 +1201,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	c.withLifetime(traffic)
 
 	proxies, clients := c.src.pool()
-	pqe, classical := c.src.sessions()
+	sessions := c.src.sessions()
 	uptime := now.Sub(c.src.startedAt)
 	if uptime < 0 {
 		uptime = 0
@@ -1151,7 +1226,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 			HistoryBps:      histBps,
 		},
 		Clients:   clients,
-		Sessions:  SnapshotSessions{PQE: pqe, Classical: classical},
+		Sessions:  sessions,
 		Proxies:   proxies,
 		Pressure:  pressure,
 		Restart:   c.src.restart(),
@@ -1396,10 +1471,7 @@ func productionSnapshotSources() snapshotSources {
 		cumulative: func() (int64, int64) {
 			return totalProxyAuthFailures(), connect.ContractsAcquiredTotal()
 		},
-		sessions: func() (int64, int64) {
-			pq := pqeTotalCounts()
-			return int64(pq.ActivePQE), int64(pq.ActiveClas)
-		},
+		sessions: func() SnapshotSessions { return snapshotSessionsFromPQE(pqeTotalCounts()) },
 		pressure: currentPressure,
 		version: func() string {
 			// A build without -ldflags has no version; say "dev" as the

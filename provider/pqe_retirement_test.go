@@ -29,7 +29,7 @@ func TestPQETotalCountsKeepsRetiredLifetime(t *testing.T) {
 
 	retirePQE(connect.PQECounts{
 		PQELifetime: 5, ClasLifetime: 1,
-		Attempts: 9, Established: 7, Verified: 6, IdentityFailed: 1,
+		Attempts: 9, Established: 7, TLSFailed: 2, Verified: 6, IdentityFailed: 1,
 		Curves: []connect.CurveCount{{Curve: "X25519", Count: 7}},
 	})
 
@@ -37,9 +37,9 @@ func TestPQETotalCountsKeepsRetiredLifetime(t *testing.T) {
 	if c.PQELifetime != 5 || c.ClasLifetime != 1 {
 		t.Fatalf("lifetime pqe=%d clas=%d want 5/1", c.PQELifetime, c.ClasLifetime)
 	}
-	if c.Attempts != 9 || c.Established != 7 || c.Verified != 6 || c.IdentityFailed != 1 {
-		t.Fatalf("stages attempts=%d ok=%d verified=%d failed=%d want 9/7/6/1",
-			c.Attempts, c.Established, c.Verified, c.IdentityFailed)
+	if c.Attempts != 9 || c.Established != 7 || c.TLSFailed != 2 || c.Verified != 6 || c.IdentityFailed != 1 {
+		t.Fatalf("stages attempts=%d ok=%d tls failed=%d verified=%d identity failed=%d want 9/7/2/6/1",
+			c.Attempts, c.Established, c.TLSFailed, c.Verified, c.IdentityFailed)
 	}
 	if len(c.Curves) != 1 || c.Curves[0].Curve != "X25519" || c.Curves[0].Count != 7 {
 		t.Fatalf("curves=%v want [X25519=7]", c.Curves)

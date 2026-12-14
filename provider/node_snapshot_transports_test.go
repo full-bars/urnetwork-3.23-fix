@@ -165,3 +165,59 @@ func TestLiveTransportsReportsFallbackConnectionGauges(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveTransportsReportsAttemptsBeforeFirstConnection(t *testing.T) {
+	modes := connect.TransportModeStatsSnapshot{
+		H3Attempts: 2, H3ConnectFailures: 1,
+		Dns:     connect.PtModeSnapshot{Attempts: 1},
+		DnsPump: connect.PtModeSnapshot{Attempts: 2, ConnectFailures: 2},
+	}
+	tr := liveTransportsSample(modes, connect.H1ConnectionStatsSnapshot{})
+	tr.H3.observe(snapT0, time.Time{}, snapT0.Add(17*time.Second), "timeout")
+	raw, err := json.Marshal(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for kind, fields := range map[string]map[string]string{
+		"h3":       {"attempts": "2", "failures": "1", "up": "0", "next_retry_ms": "17000", "last_error_class": `"timeout"`, "oldest_session_ms": ""},
+		"dns":      {"attempts": "1", "failures": "0", "next_retry_ms": ""},
+		"dns_pump": {"attempts": "2", "failures": "2"},
+	} {
+		for field, want := range fields {
+			if value := string(got[kind][field]); value != want {
+				t.Fatalf("%s %s = %q, want %q", kind, field, value, want)
+			}
+		}
+	}
+}
+
+func TestSnapshotHandshakeReportsZerosAndBoundsCurves(t *testing.T) {
+	curves := make([]connect.CurveCount, 12)
+	for i := range curves {
+		curves[i] = connect.CurveCount{Curve: "X25519", Count: int64(len(curves) - i)}
+	}
+	s := snapshotSessionsFromPQE(connect.PQECounts{
+		Attempts: 19, Established: 15, TLSFailed: 3, Verified: 11, PQELifetime: 11,
+		Curves: curves,
+	})
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got SnapshotSessions
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	h := got.Handshake
+	if h == nil || *h.Attempts != 19 || *h.TLSOK != 15 || *h.TLSFailed != 3 || *h.Verified != 11 || *h.PQE != 11 ||
+		h.IdentityFailed == nil || *h.IdentityFailed != 0 || h.NoPQE == nil || *h.NoPQE != 0 {
+		t.Fatalf("session funnel = %+v", h)
+	}
+	if len(h.Curves) != 8 || *h.Curves[0].Count != 12 || *h.Curves[7].Count != 5 {
+		t.Fatalf("bounded histogram = %+v", h.Curves)
+	}
+}
