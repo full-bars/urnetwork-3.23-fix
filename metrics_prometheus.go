@@ -84,6 +84,19 @@ func (t *trafficCounterTracker) observe(entries map[string]*ProxyBandwidth) [6]u
 	return t.total
 }
 
+// selectProxySeries reads billable totals and updates the proxy series selector
+// under trafficMu so concurrent uncached scrapes cannot apply an older sample
+// after a newer one.
+func (pc *prometheusCounters) selectProxySeries(now time.Time, read func() map[string]uint64, limit int) (map[string]bool, proxySeriesStats) {
+	pc.trafficMu.Lock()
+	defer pc.trafficMu.Unlock()
+	billableTotals := read()
+	if pc.series == nil {
+		pc.series = newProxySeriesSelector()
+	}
+	return pc.series.selectKeys(now, billableTotals, limit)
+}
+
 // PrometheusBillablePacketTotals returns the most recent scrape's accumulated
 // packet totals for the provider's extra metrics callback.
 func PrometheusBillablePacketTotals() (uint64, uint64) {
@@ -364,17 +377,14 @@ func renderPrometheusMetrics() string {
 	var totalClients int64
 	// Only the selected proxies get their own series. The totals above and
 	// the client count below still cover every proxy.
-	billableTotals := make(map[string]uint64, len(keys))
-	for _, key := range keys {
-		bw := bandwidth[key]
-		billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
-	}
-	globalProm.trafficMu.Lock()
-	if globalProm.series == nil {
-		globalProm.series = newProxySeriesSelector()
-	}
-	exported, seriesStats := globalProm.series.selectKeys(time.Now(), billableTotals, proxySeriesLimit())
-	globalProm.trafficMu.Unlock()
+	exported, seriesStats := globalProm.selectProxySeries(time.Now(), func() map[string]uint64 {
+		billableTotals := make(map[string]uint64, len(keys))
+		for _, key := range keys {
+			bw := bandwidth[key]
+			billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
+		}
+		return billableTotals
+	}, proxySeriesLimit())
 	for _, key := range keys {
 		bw := bandwidth[key]
 		if !exported[key] {

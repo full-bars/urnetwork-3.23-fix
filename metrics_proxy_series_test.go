@@ -103,6 +103,29 @@ func TestProxySeriesForgetsGoneProxiesAndHandlesRestarts(t *testing.T) {
 	}
 }
 
+// Reading billable totals must happen while trafficMu is held so two uncached
+// scrapes cannot interleave an older sample after a newer one.
+func TestSelectProxySeriesReadsTotalsUnderLock(t *testing.T) {
+	pc := &prometheusCounters{}
+	now := time.Unix(1_000_000, 0)
+	samples := []uint64{100, 200}
+	for _, total := range samples {
+		pc.selectProxySeries(now, func() map[string]uint64 {
+			if pc.trafficMu.TryLock() {
+				pc.trafficMu.Unlock()
+				t.Fatal("billable totals were read without holding trafficMu")
+			}
+			return map[string]uint64{"a": total}
+		}, -1)
+	}
+	if got := pc.series.state["a"].lastTotal; got != 200 {
+		t.Fatalf("lastTotal = %d, want 200", got)
+	}
+	if got := pc.series.state["a"].score; got != 200 {
+		t.Fatalf("score = %g, want 200", got)
+	}
+}
+
 // The share gauges describe the lowest earners. Equal earners share equally.
 func TestProxySeriesShares(t *testing.T) {
 	s := newProxySeriesSelector()
