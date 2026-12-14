@@ -759,7 +759,7 @@ func TestOperatorSupervisorAutoRegisterWritesTheJwt(t *testing.T) {
 	fixture.settings.autoRegister = true
 	fixture.settings.hotkey = hotkey
 	fixture.signIn = func(_ context.Context, settings hotkeyauth.Settings) (*hotkeyauth.Network, error) {
-		if settings.Hotkey != hotkey || settings.ApiUrl != "https://api.local.example" {
+		if settings.Hotkey != hotkey || settings.ApiUrl != "https://api.local.example" || settings.Operator != "local.example" {
 			t.Errorf("sign-in settings = %+v", settings)
 		}
 		return &hotkeyauth.Network{ByJwt: "jwt:created", Created: true}, nil

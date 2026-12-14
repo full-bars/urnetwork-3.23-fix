@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,7 +149,7 @@ func TestHotkeyWalletFanout_TargetsComeFromTheOperatorList(t *testing.T) {
 		"challenge":       true,
 		"--operators-url": list.listUrl(),
 	}
-	targets, awaiting, err := hotkeyWalletTargetsFromOpts(context.Background(), opts, base)
+	targets, awaiting, err := hotkeyWalletTargetsFromOpts(context.Background(), opts, base, io.Discard)
 	if err != nil {
 		t.Fatalf("resolve targets: %v", err)
 	}
@@ -191,7 +192,7 @@ func TestHotkeyWalletFanout_LegacySingleNetworkFallback(t *testing.T) {
 		targets, awaiting, err := hotkeyWalletTargetsFromOpts(context.Background(), docopt.Opts{
 			"hotkey":    true,
 			"challenge": true,
-		}, base)
+		}, base, io.Discard)
 		if err != nil {
 			t.Fatalf("resolve the legacy target: %v", err)
 		}
@@ -211,7 +212,7 @@ func TestHotkeyWalletFanout_LegacySingleNetworkFallback(t *testing.T) {
 			"hotkey":    true,
 			"challenge": true,
 			"--api_url": "https://legacy.example",
-		}, base)
+		}, base, io.Discard)
 		if err != nil {
 			t.Fatalf("resolve the legacy target: %v", err)
 		}
@@ -248,7 +249,7 @@ func TestHotkeyWalletFanout_NoFallbackWhenOperatorStateHasNoAuthenticatedOperato
 		"hotkey":          true,
 		"--operators-url": list.listUrl(),
 	}
-	targets, awaiting, err := hotkeyWalletTargetsFromOpts(context.Background(), opts, base)
+	targets, awaiting, err := hotkeyWalletTargetsFromOpts(context.Background(), opts, base, io.Discard)
 	if err != nil {
 		t.Fatalf("resolve targets: %v", err)
 	}
@@ -613,24 +614,31 @@ func TestHotkeyWalletFanout_NoSubnetFailsChallengeAndSet(t *testing.T) {
 	}
 }
 
-// A legacy cache cannot move an operator's credentials to different endpoints.
+// A legacy cache cannot move an operator's credentials to different endpoints. The operator is
+// left out and the others are still served.
 func TestHotkeyWalletTargetsRejectsUnsignedEndpointMove(t *testing.T) {
 	base := t.TempDir()
 	original := testListedOperator("alpha.example")
+	other := testListedOperator("beta.example")
 	writeOperatorJwt(t, base, original.Domain, "synthetic-jwt")
-	snapshot := &operatorlist.Snapshot{List: operatorlist.List{Operators: []operatorlist.Operator{original}}, Signed: true}
-	if targets, _, err := hotkeyWalletTargets(snapshot, base); err != nil || len(targets) != 1 {
-		t.Fatalf("initial targets: %v %v", targets, err)
+	writeOperatorJwt(t, base, other.Domain, "synthetic-jwt")
+	snapshot := &operatorlist.Snapshot{List: operatorlist.List{Operators: []operatorlist.Operator{original, other}}, Signed: true}
+	if targets, _, leftOut := hotkeyWalletTargets(snapshot, base); len(leftOut) != 0 || len(targets) != 2 {
+		t.Fatalf("initial targets: %v %v", targets, leftOut)
 	}
 	moved := original
 	moved.ApiUrl = "https://new.alpha.example"
-	snapshot.List.Operators = []operatorlist.Operator{moved}
+	snapshot.List.Operators = []operatorlist.Operator{moved, other}
 	snapshot.Signed = false
-	if _, _, err := hotkeyWalletTargets(snapshot, base); !errors.Is(err, operatorlist.ErrEndpointsMoved) {
-		t.Fatalf("unsigned move: %v", err)
+	targets, _, leftOut := hotkeyWalletTargets(snapshot, base)
+	if len(leftOut) != 1 || !errors.Is(leftOut[0], operatorlist.ErrEndpointsMoved) {
+		t.Fatalf("unsigned move must leave the operator out: %v", leftOut)
+	}
+	if len(targets) != 1 || targets[0].domain != other.Domain {
+		t.Fatalf("the other operator must still be served: %v", targets)
 	}
 	snapshot.Signed = true
-	if targets, _, err := hotkeyWalletTargets(snapshot, base); err != nil || len(targets) != 1 || targets[0].apiUrl != moved.ApiUrl {
-		t.Fatalf("signed move: %v %v", targets, err)
+	if targets, _, leftOut := hotkeyWalletTargets(snapshot, base); len(leftOut) != 0 || len(targets) != 2 || targets[0].apiUrl != moved.ApiUrl {
+		t.Fatalf("signed move: %v %v", targets, leftOut)
 	}
 }

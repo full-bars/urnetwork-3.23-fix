@@ -49,6 +49,12 @@ const defaultOperatorsRefresh = time.Hour
 // Tests may replace it with the public key of their synthetic publisher.
 var operatorListSigner common.Address
 
+// operatorListLog says where the operator list commands report that a list was refused or a
+// cache is not used.
+func operatorListLog(line string) {
+	fmt.Fprintln(os.Stderr, line)
+}
+
 // operatorStateSubdirectory is where one operator's provider state lives
 // inside the operator's directory: the directory itself is the child
 // provider's home (HOME), and the v33 provider keeps its state in
@@ -104,7 +110,7 @@ func readOperatorJwt(path string) (string, error) {
 // One fetch of the list, or the cached copy when the fetch fails.
 func loadOperatorList(ctx context.Context, opts docopt.Opts, base string) (*operatorlist.Snapshot, error) {
 	operatorsUrl, _ := opts.String("--operators-url")
-	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base), Signer: operatorListSigner})
+	return operatorlist.Load(ctx, operatorlist.RefreshSettings{Url: operatorsUrl, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog})
 }
 
 // The frozen grammar leaves --api_url in the --all-operators pattern; it has
@@ -158,7 +164,7 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 	if settings.executable, err = os.Executable(); err != nil {
 		return operatorSupervisorSettings{}, operatorlist.RefreshSettings{}, err
 	}
-	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner}
+	listSettings := operatorlist.RefreshSettings{Url: operatorsUrl, Interval: refresh, CachePath: operatorListCachePath(base), Signer: operatorListSigner, Log: operatorListLog}
 	return settings, listSettings, nil
 }
 
@@ -260,7 +266,7 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Hotkey: hotkey})
+		network, err := hotkeyauth.SignIn(ctx, hotkeyauth.Settings{ApiUrl: operator.ApiUrl, Operator: operator.Domain, Hotkey: hotkey})
 		if err != nil {
 			return err
 		}
