@@ -572,3 +572,31 @@ func TestLingerDialogEndsDividerDrag(t *testing.T) {
 		t.Fatalf("stale gesture after dialog: drag=%v press=%v", m.drag, m.lastPress)
 	}
 }
+
+// A failed suspend means the terminal is still owned by top, so a password
+// prompt from sudo could not be answered. Sudo must not run, and the notice
+// gives the command for a root shell.
+func TestLingerSudoDoesNotRunWhenTheTerminalWillNotSuspend(t *testing.T) {
+	m, _ := lingerModel(t, false)
+	calls := &lingerCalls{}
+	lingerSeams(t, func(name string, args []string, interactive bool) error {
+		if name == "loginctl" {
+			return errors.New("Failed to enable linger: Access denied")
+		}
+		return calls.run(name, args, interactive)
+	}, false, true)
+	lingerChecks(t, map[string]bool{"alice": false})
+	term := &fakeLingerTerminal{suspendErr: errors.New("not a terminal")}
+	m.enableLingering(term)
+	for _, line := range calls.lines {
+		if strings.HasPrefix(line, "sudo ") {
+			t.Fatalf("sudo ran with the terminal still owned by top: %v", calls.lines)
+		}
+	}
+	if !strings.Contains(m.notice, "sudo loginctl enable-linger alice") {
+		t.Fatalf("notice = %q", m.notice)
+	}
+	if !m.lingerBannerActive() {
+		t.Fatal("the banner went away although nothing enabled lingering")
+	}
+}

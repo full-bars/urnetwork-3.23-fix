@@ -361,16 +361,20 @@ func (m *topModel) enableLingering(term topLingerTerminal) error {
 	var resume func()
 	var resumeErr error
 	if term != nil {
-		if err := term.Suspend(); err == nil {
-			once := false
-			resume = func() {
-				if !once {
-					once = true
-					resumeErr = term.Resume()
-				}
-			}
-			defer resume()
+		if err := term.Suspend(); err != nil {
+			// Top still owns the terminal, so a password prompt from sudo
+			// could not be answered. Give the command to run by hand.
+			m.setNotice("Lingering not enabled: the terminal could not be handed to sudo (" + topLingerFirstLine(err) + "). Run this in a root shell: sudo " + plain)
+			return nil
 		}
+		once := false
+		resume = func() {
+			if !once {
+				once = true
+				resumeErr = term.Resume()
+			}
+		}
+		defer resume()
 	}
 	sudo := append([]string{"loginctl"}, args...)
 	// Ctrl-C at the password prompt belongs to sudo. top ignores SIGINT for

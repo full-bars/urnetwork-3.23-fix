@@ -28,7 +28,13 @@ func (h *topTransportHistory) reset() { h.readings = nil }
 // pair. Readings older than two windows are dropped, which still leaves one
 // reading a window back for the share.
 func (h *topTransportHistory) push(at int64, transports *LiveTransports) {
-	if transports == nil || at <= 0 {
+	if transports == nil {
+		// A reply without the block: the provider stopped reporting one, so
+		// the readings from before it are not current.
+		h.reset()
+		return
+	}
+	if at <= 0 {
 		return
 	}
 	if n := len(h.readings); n > 0 {

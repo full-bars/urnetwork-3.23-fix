@@ -225,3 +225,19 @@ func TestTopTransportsPageHiddenForAnOldProvider(t *testing.T) {
 		t.Fatal("the page is offered before any transport reading")
 	}
 }
+
+// A reply with no transports block is a provider that stopped reporting one,
+// so the page must not keep differencing the readings from before it.
+func TestTopTransportHistoryClearsWhenTheBlockIsAbsent(t *testing.T) {
+	var h topTransportHistory
+	block := transportBlock(1, 0, 0, 0, 0)
+	h.push(transportTestBase, block)
+	h.push(transportTestBase+int64(time.Minute), block)
+	if _, _, ok := h.window(); !ok {
+		t.Fatal("two readings did not make a window")
+	}
+	h.push(transportTestBase+int64(2*time.Minute), nil)
+	if _, ok := h.newest(); ok {
+		t.Fatal("an absent block left the old readings in place")
+	}
+}
