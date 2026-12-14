@@ -312,8 +312,12 @@ func readExtenderHeader(req *http.Request) (*protocol.ExtenderHeader, error) {
 // one before it dials on that context (A11).
 func takeOverConn(w http.ResponseWriter, req *http.Request) (net.Conn, error) {
 	if streamer, ok := w.(http3.HTTPStreamer); ok {
+		stream, err := streamer.HTTPStream()
+		if err != nil {
+			return nil, err
+		}
 		return newStreamConn(
-			streamer.HTTPStream(),
+			stream,
 			streamAddr{network: "udp", address: ""},
 			streamAddr{network: "udp", address: req.RemoteAddr},
 		), nil

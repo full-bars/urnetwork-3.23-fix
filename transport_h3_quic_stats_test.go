@@ -62,16 +62,16 @@ func TestH3QuicPacketStatsReduceFrameBoundaries(t *testing.T) {
 		KeyPhase: 0,
 	})
 	recorder.RecordEvent(qlog.PacketLost{})
-	recorder.RecordEvent(qlog.LossTimerUpdated{
-		Type:      qlog.LossTimerUpdateTypeExpired,
+	recorder.RecordEvent(qlog.TimerUpdated{
+		Type:      qlog.TimerEventTypeExpired,
 		TimerType: qlog.TimerTypePTO,
 	})
-	recorder.RecordEvent(qlog.LossTimerUpdated{
-		Type:      qlog.LossTimerUpdateTypeSet,
+	recorder.RecordEvent(qlog.TimerUpdated{
+		Type:      qlog.TimerEventTypeSet,
 		TimerType: qlog.TimerTypePTO,
 	})
-	recorder.RecordEvent(qlog.LossTimerUpdated{
-		Type:      qlog.LossTimerUpdateTypeExpired,
+	recorder.RecordEvent(qlog.TimerUpdated{
+		Type:      qlog.TimerEventTypeExpired,
 		TimerType: qlog.TimerTypeACK,
 	})
 	recorder.RecordEvent(qlog.MTUUpdated{Value: 1200})
@@ -126,8 +126,8 @@ func TestH3QuicPacketStatsSeparatesPtoAndHandshakeNoResponse(t *testing.T) {
 		quic.ConnectionID{},
 	).AddProducer()
 	failedRecorder.RecordEvent(qlog.PacketSent{Raw: qlog.RawInfo{Length: 1200}})
-	failedRecorder.RecordEvent(qlog.LossTimerUpdated{
-		Type:      qlog.LossTimerUpdateTypeExpired,
+	failedRecorder.RecordEvent(qlog.TimerUpdated{
+		Type:      qlog.TimerEventTypeExpired,
 		TimerType: qlog.TimerTypePTO,
 	})
 	failedRecorder.RecordEvent(qlog.PacketSent{Raw: qlog.RawInfo{Length: 1200}})

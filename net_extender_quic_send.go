@@ -665,8 +665,8 @@ func (self *quicSendFlight) lost(event qlog.PacketLost) {
 	}
 }
 
-func (self *quicSendFlight) pto(event qlog.LossTimerUpdated) {
-	if event.Type != qlog.LossTimerUpdateTypeExpired || event.TimerType != qlog.TimerTypePTO ||
+func (self *quicSendFlight) pto(event qlog.TimerUpdated) {
+	if event.Type != qlog.TimerEventTypeExpired || event.TimerType != qlog.TimerTypePTO ||
 		qlog.EncryptionLevelToPacketType(event.EncLevel) != qlog.PacketType1RTT {
 		return
 	}
@@ -801,10 +801,6 @@ type quicSendFlightTrace struct {
 	next   qlogwriter.Trace
 }
 
-func (self *quicSendFlightTrace) SupportsSchemas(schema string) bool {
-	return schema == qlog.EventSchema || self.next != nil && self.next.SupportsSchemas(schema)
-}
-
 func (self *quicSendFlightTrace) AddProducer() qlogwriter.Recorder {
 	var next qlogwriter.Recorder
 	if self.next != nil {
@@ -825,7 +821,7 @@ func (self *quicSendFlightRecorder) RecordEvent(event qlogwriter.Event) {
 	case *qlog.MetricsUpdated:
 		self.flight.finishPto(event)
 	case qlog.PacketSent, *qlog.PacketSent, qlog.PacketReceived, *qlog.PacketReceived,
-		qlog.PacketLost, *qlog.PacketLost, qlog.LossTimerUpdated, *qlog.LossTimerUpdated,
+		qlog.PacketLost, *qlog.PacketLost, qlog.TimerUpdated, *qlog.TimerUpdated,
 		qlog.PTOCountUpdated, *qlog.PTOCountUpdated, qlog.ConnectionClosed, *qlog.ConnectionClosed,
 		qlog.MTUUpdated, *qlog.MTUUpdated:
 		// HTTP/3 has a separate producer. Its concurrently created headers
@@ -845,9 +841,9 @@ func (self *quicSendFlightRecorder) RecordEvent(event qlogwriter.Event) {
 		self.flight.lost(event)
 	case *qlog.PacketLost:
 		self.flight.lost(*event)
-	case qlog.LossTimerUpdated:
+	case qlog.TimerUpdated:
 		self.flight.pto(event)
-	case *qlog.LossTimerUpdated:
+	case *qlog.TimerUpdated:
 		self.flight.pto(*event)
 	case qlog.PTOCountUpdated:
 		if event.PTOCount == 0 {
