@@ -16,7 +16,9 @@ git add go.mod README.md scripts/go-bump.sh
 printf '[{"version":"go%s","stable":true}]\n' "$target" > "$tmp/releases.json"
 # The variables belong to the generated stub and expand when it runs.
 # shellcheck disable=SC2016
-printf '%s\n' '#!/usr/bin/env bash' 'if [ "${CURL_FAIL:-0}" = 1 ]; then exit 7; fi' 'printf %s "$HTTP_CODE"' > "$tmp/bin/curl"
+printf '%s\n' '#!/usr/bin/env bash' \
+  'if [ "${CURL_FAIL:-0}" = 1 ]; then exit 7; fi' \
+  'case "$*" in *go.dev*) [[ "$*" == *"mode=json&include=all"* ]] || exit 42; cat "$GO_TEST_JSON";; *) printf %s "$HTTP_CODE";; esac' > "$tmp/bin/curl"
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH" GO_DL_JSON="$tmp/releases.json"
 check_rc() {
@@ -27,6 +29,8 @@ check_rc() {
 }
 export HTTP_CODE=200
 check_rc 10 bash scripts/go-bump.sh check
+export GO_TEST_JSON="$tmp/releases.json"
+check_rc 10 env -u GO_DL_JSON bash scripts/go-bump.sh check
 export HTTP_CODE=404
 check_rc 11 bash scripts/go-bump.sh check
 export HTTP_CODE=503

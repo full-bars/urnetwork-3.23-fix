@@ -23,7 +23,7 @@ minor=${current%.*}
 
 latest_patch() {
   local json
-  if [ -n "${GO_DL_JSON:-}" ]; then json=$(cat "$GO_DL_JSON"); else json=$(curl -fsS 'https://go.dev/dl/?mode=json'); fi
+  if [ -n "${GO_DL_JSON:-}" ]; then json=$(cat "$GO_DL_JSON"); else json=$(curl -fsS 'https://go.dev/dl/?mode=json&include=all'); fi
   printf '%s' "$json" | python3 -I -c '
 import json, re, sys
 minor = sys.argv[1]

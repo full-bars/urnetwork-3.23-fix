@@ -65,7 +65,7 @@ jobs:
 
           Steps:
           1. Create a fresh worktree from main.
-          2. Run \`bash scripts/go-bump.sh apply\`. It changes only the current version string and skips history files.
+          2. Run \`bash scripts/go-bump.sh apply $LATEST\`. It changes only the current version string and skips history files.
           3. Check \`git diff --stat\`, then run the build, vet and test gates.
           4. Commit as \`build: move the toolchain to Go $LATEST\` and open a PR.
 
