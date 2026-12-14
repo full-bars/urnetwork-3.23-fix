@@ -92,6 +92,10 @@ func transportCounter(cur, prev *uint64, span time.Duration) string {
 	if rate > 0 && rate < .01 {
 		return "<0.01/min"
 	}
+	if rate >= 100 {
+		// Fixed notation: 'g' with three digits turns 1000 into 1e+03.
+		return strconv.FormatFloat(rate, 'f', 0, 64) + "/min"
+	}
 	return strconv.FormatFloat(rate, 'g', 3, 64) + "/min"
 }
 

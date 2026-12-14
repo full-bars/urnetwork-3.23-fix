@@ -129,6 +129,10 @@ func TestTransportCountersPerSecond(t *testing.T) {
 		{"interval", new(uint64(3)), new(uint64(2)), 30 * time.Second, "2/min"},
 		{"zero", new(uint64(3)), new(uint64(3)), time.Minute, "0/min"},
 		{"same sample time", new(uint64(3)), new(uint64(2)), 0, "3 since start"},
+		{"fractional", new(uint64(5)), new(uint64(2)), 6 * time.Minute, "0.5/min"},
+		{"three digits", new(uint64(150)), new(uint64(0)), time.Minute, "150/min"},
+		{"round thousand", new(uint64(1000)), new(uint64(0)), time.Minute, "1000/min"},
+		{"retry storm", new(uint64(1234)), new(uint64(0)), time.Minute, "1234/min"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := transportCounter(tc.cur, tc.prev, tc.span); got != tc.want {
