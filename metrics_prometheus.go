@@ -159,6 +159,19 @@ func PrometheusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 
+		// A cached render is shared by scrapes that arrive within the TTL, and the
+		// lock makes concurrent scrapes wait for one render instead of each doing
+		// their own.
+		ttl := metricsCacheTTL()
+		if ttl > 0 {
+			globalMetricsCache.mu.Lock()
+			defer globalMetricsCache.mu.Unlock()
+			if body, ok := globalMetricsCache.fresh(time.Now(), ttl); ok {
+				writeMetricsBody(w, r, body)
+				return
+			}
+		}
+
 		var b strings.Builder
 		uptime := time.Since(globalProm.startTime).Seconds()
 
@@ -504,19 +517,27 @@ func PrometheusHandler() http.Handler {
 			}
 		}
 
-		// Prometheus always asks for gzip. A node with thousands of proxies
-		// serves megabytes of text per scrape; compressed it is about a
-		// twelfth of that.
-		w.Header().Add("Vary", "Accept-Encoding")
-		if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-			w.Header().Set("Content-Encoding", "gzip")
-			zw := gzip.NewWriter(w)
-			_, _ = io.WriteString(zw, b.String())
-			_ = zw.Close()
-			return
+		body := b.String()
+		if ttl > 0 {
+			globalMetricsCache.store(time.Now(), body)
 		}
-		_, _ = io.WriteString(w, b.String())
+		writeMetricsBody(w, r, body)
 	})
+}
+
+// writeMetricsBody writes one rendered scrape. Prometheus always asks for gzip.
+// A node with thousands of proxies serves megabytes of text per scrape, and
+// compressed it is about a twelfth of that.
+func writeMetricsBody(w http.ResponseWriter, r *http.Request, body string) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		_, _ = io.WriteString(zw, body)
+		_ = zw.Close()
+		return
+	}
+	_, _ = io.WriteString(w, body)
 }
 
 // acceptsGzip reports whether an Accept-Encoding header allows gzip, either

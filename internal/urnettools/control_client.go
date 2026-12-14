@@ -175,6 +175,8 @@ var controlKeyCanonical = map[string]string{
 	"proxy_url_max":               "proxy_url_max",
 	"metrics-proxy-series":        "metrics_proxy_series",
 	"metrics_proxy_series":        "metrics_proxy_series",
+	"metrics-cache-seconds":       "metrics_cache_seconds",
+	"metrics_cache_seconds":       "metrics_cache_seconds",
 	"proxy-url-refresh":           "proxy_url_refresh",
 	"proxy_url_refresh":           "proxy_url_refresh",
 	"cleanup-scope":               "proxy_dead_cleanup_scope",
@@ -253,6 +255,10 @@ func validateControlValue(canonicalKey, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return fmt.Errorf("%s: must be a non-negative integer (got %q)", canonicalKey, value)
+		}
+	case "metrics_cache_seconds":
+		if n, err := strconv.Atoi(value); err != nil || n < 0 || n > 3600 {
+			return fmt.Errorf("%s: must be a number of seconds from 0 (off) to 3600 (got %q)", canonicalKey, value)
 		}
 	case "metrics_proxy_series":
 		if value != "all" {
@@ -681,6 +687,7 @@ func removeLegacyFile(stateDir, canonicalKey string) {
 		"proxy_self_heal":             "proxy_self_heal",
 		"proxy_url_max":               "proxy_url_max",
 		"metrics_proxy_series":        "metrics_proxy_series",
+		"metrics_cache_seconds":       "metrics_cache_seconds",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
@@ -804,6 +811,7 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		"proxy_self_heal":             "proxy_self_heal",
 		"proxy_url_max":               "proxy_url_max",
 		"metrics_proxy_series":        "metrics_proxy_series",
+		"metrics_cache_seconds":       "metrics_cache_seconds",
 		"proxy_url_refresh":           "proxy_url_refresh",
 		"proxy_dead_cleanup_scope":    "proxy_dead_cleanup_scope",
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",

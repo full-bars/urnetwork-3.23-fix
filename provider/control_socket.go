@@ -541,6 +541,7 @@ var liveEffectKeys = map[string]bool{
 	"proxy_url_refresh":           true,
 	"proxy_url_max":               true,
 	"metrics_proxy_series":        true,
+	"metrics_cache_seconds":       true,
 	"proxy_dead_cleanup_scope":    true,
 	"proxy_dead_cleanup_interval": true,
 	"node_name":                   true,
@@ -608,6 +609,10 @@ func validateControlValue(key, value string) error {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
 			return fmt.Errorf("%s: must be a non-negative integer (got %q)", key, value)
+		}
+	case "metrics_cache_seconds":
+		if n, err := strconv.Atoi(value); err != nil || n < 0 || n > 3600 {
+			return fmt.Errorf("%s: must be a number of seconds from 0 (off) to 3600 (got %q)", key, value)
 		}
 	case "metrics_proxy_series":
 		if value != "all" {
@@ -1746,6 +1751,7 @@ var metricsHandoffPending atomic.Bool
 func serveMetrics(ln net.Listener) {
 	connect.SetExtraMetricsProvider(providerExtraMetrics)
 	connect.SetProxySeriesLimitFunc(metricsProxySeriesLimit)
+	connect.SetMetricsCacheTTLFunc(metricsCacheTTL)
 	connect.SetPersistentErrorFunc(IncrPersistentError)
 	server := &http.Server{
 		Handler:           connect.PrometheusHandler(),
