@@ -174,6 +174,7 @@ type operatorSupervisor struct {
 	log          io.Writer
 	operators    map[string]*operatorState
 	listSha256   string
+	pinRetry     bool
 	exits        chan operatorChildExit
 	signIns      chan operatorSignIn
 	signInCount  int
@@ -245,19 +246,29 @@ func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 		fmt.Fprintln(self.log, "waiting for the operator list")
 		return
 	}
-	if snapshot.Sha256 == self.listSha256 {
+	changed := snapshot.Sha256 != self.listSha256
+	if !changed && !self.pinRetry {
 		return
 	}
 	self.listSha256 = snapshot.Sha256
-	source := "fetched"
-	if snapshot.Cached {
-		source = "cached"
+	self.pinRetry = false
+	if changed {
+		source := "fetched"
+		if snapshot.Cached {
+			source = "cached"
+		}
+		fmt.Fprintf(self.log, "operator list %s (%s): %d operators\n", snapshot.Sha256, source, len(snapshot.List.Operators))
 	}
-	fmt.Fprintf(self.log, "operator list %s (%s): %d operators\n", snapshot.Sha256, source, len(snapshot.List.Operators))
 	listed := map[string]bool{}
 	for _, operator := range snapshot.List.Operators {
 		if _, err := operatorlist.CheckPin(self.settings.baseStateDir, operator, snapshot.Signed); err != nil {
 			fmt.Fprintf(self.log, "operator %s is left out: %v\n", operator.Domain, err)
+			// A moved endpoint stays refused until the list changes. Any other
+			// failure is the pin file failing to read or write, so the next
+			// snapshot checks it again.
+			if !errors.Is(err, operatorlist.ErrEndpointsMoved) {
+				self.pinRetry = true
+			}
 			continue
 		}
 		listed[operator.Domain] = true

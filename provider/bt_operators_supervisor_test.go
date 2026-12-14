@@ -1112,3 +1112,53 @@ func TestMarkThrashExitClearsEarlierMarkers(t *testing.T) {
 		t.Fatalf("the current marker is missing: %v", err)
 	}
 }
+
+// A pin file that cannot be read keeps the operator out only until the
+// storage works again. The same list is checked again on the next snapshot.
+func TestOperatorSupervisorRechecksAPinAfterAStorageFailure(t *testing.T) {
+	fixture := newTestOperatorFixture(t)
+	fixture.authenticate("alpha.example")
+	pin := operatorlist.PinPath(fixture.base, "alpha.example")
+	if err := os.MkdirAll(pin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture.publish(testListedOperator("alpha.example"))
+	fixture.run()
+	fixture.journal.waitPrefix(t, 0, "log operator alpha.example is left out")
+	select {
+	case child := <-fixture.starts:
+		t.Fatalf("operator started with a pin it could not read: %v", child.command.args)
+	default:
+	}
+	if err := os.Remove(pin); err != nil {
+		t.Fatal(err)
+	}
+	fixture.publish(testListedOperator("alpha.example"))
+	child := fixture.nextStart()
+	if child.domain() != "alpha.example" {
+		t.Fatalf("child domain = %q", child.domain())
+	}
+	fixture.stop(syscall.SIGTERM, child)
+}
+
+// A moved endpoint from an unsigned list is not retried.
+func TestOperatorSupervisorDoesNotRetryAMovedEndpoint(t *testing.T) {
+	fixture := newTestOperatorFixture(t)
+	fixture.authenticate("alpha.example")
+	original := testListedOperator("alpha.example")
+	if _, err := operatorlist.CheckPin(fixture.base, original, true); err != nil {
+		t.Fatal(err)
+	}
+	moved := original
+	moved.ApiUrl = "https://new.alpha.example"
+	list, err := operatorlist.Parse([]byte(testOperatorListYaml(t, moved)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.list.Set(&operatorlist.Snapshot{List: list, Sha256: "sha256:moved", FetchedAt: testOperatorEpoch, Signed: false})
+	fixture.run()
+	fixture.journal.waitPrefix(t, 0, "log operator alpha.example is left out")
+	if fixture.supervisor.pinRetry {
+		t.Fatal("a moved endpoint must not be retried")
+	}
+}
