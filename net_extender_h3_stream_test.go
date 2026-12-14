@@ -743,8 +743,8 @@ func TestExtenderH3ResponseContentLengthValidationAndEnforcement(t *testing.T) {
 		}
 		buf := make([]byte, 8)
 		n, err := s.Read(buf)
-		if err == nil || n != 0 {
-			t.Fatalf("expected error with 0 bytes exposed, got n=%d err=%v", n, err)
+		if err == nil || err == io.EOF || n != 0 {
+			t.Fatalf("expected a framing error with 0 bytes exposed, got n=%d err=%v", n, err)
 		}
 	})
 
