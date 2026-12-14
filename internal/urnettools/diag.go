@@ -101,7 +101,7 @@ func diagTransportError(err error, sock, stateDir, label string) error {
 	switch {
 	case errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM):
 		return fmt.Errorf("not allowed to open the control socket %s (%v). It is owner-only: run `urnet-tools diag` as the user provider %s runs as, or with sudo", sock, err, label)
-	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED):
+	case errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) || isWinsockNetDown(err):
 		return fmt.Errorf("the control socket %s is not available (%v), so the provider cannot be asked. It may still be starting, or it may predate the control socket. Check `urnet-tools status`, wait a minute if it just started, and run diag again", sock, err)
 	case errors.As(err, &ne) && ne.Timeout(), errors.Is(err, os.ErrDeadlineExceeded):
 		return fmt.Errorf("provider %s did not answer within %s. A capture may still be finishing: look in %s for a new bundle, and try again in a minute. If it keeps happening the provider is overloaded, which is itself worth noting", label, diagClientTimeout, filepath.Join(stateDir, "diag"))

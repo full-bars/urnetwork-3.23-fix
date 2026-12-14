@@ -21,7 +21,7 @@ func fakeDiagProvider(t *testing.T, reply controlResponse, delay time.Duration) 
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket")
 	}
-	dir, err := os.MkdirTemp("/tmp", "dg")
+	dir, err := socketTempDir("/tmp", os.TempDir(), "dg")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +52,26 @@ func fakeDiagProvider(t *testing.T, reply controlResponse, delay time.Duration) 
 		}
 	}()
 	return dir
+}
+
+func socketTempDir(preferred, configured, prefix string) (string, error) {
+	dir, err := os.MkdirTemp(preferred, prefix)
+	if err != nil {
+		return os.MkdirTemp(configured, prefix)
+	}
+	return dir, err
+}
+
+func TestSocketTempDirFallsBackToConfiguredBase(t *testing.T) {
+	base := t.TempDir()
+	dir, err := socketTempDir(filepath.Join(base, "missing"), base, "dg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if filepath.Dir(dir) != base {
+		t.Fatalf("directory %q is not under configured base %q", dir, base)
+	}
 }
 
 func okDiagReply() controlResponse {

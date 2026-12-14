@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -70,10 +71,21 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			// A short directory keeps the socket path under the sun_path limit (104 bytes on
+			// macOS). t.TempDir adds the test name, which pushes the path over it, and connect then
+			// fails with EINVAL where this table expects ENOENT or ECONNREFUSED.
+			home, err := os.MkdirTemp("", "ush")
+			if err != nil {
+				t.Fatalf("mkdir temp: %v", err)
+			}
+			t.Cleanup(func() { os.RemoveAll(home) })
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			stateDir := filepath.Join(home, ".urnetwork")
 			sockPath := filepath.Join(stateDir, "provider.sock")
+			if len(sockPath) > 100 {
+				t.Fatalf("socket path is %d bytes, over the 104 byte sun_path limit of macOS: %s", len(sockPath), sockPath)
+			}
 			if tc.staleSocket {
 				makeStaleSocket(t, sockPath)
 			}
@@ -87,7 +99,7 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 			}
 			t.Cleanup(func() { sameUserProviderRunningFn = orig })
 
-			_, err := dialControlSocket(controlRequest{Cmd: "status"})
+			_, err = dialControlSocket(controlRequest{Cmd: "status"})
 			if err == nil {
 				t.Fatal("expected dialControlSocket to fail")
 			}
@@ -106,7 +118,9 @@ func TestControlSocketHint_ThreeCases(t *testing.T) {
 			if !isSocketUnavailable(err) {
 				t.Errorf("isSocketUnavailable(%v) = false, want true", err)
 			}
-			if !errors.Is(err, tc.wantErrno) {
+			// Winsock reports 10050, 10061 or 10022 (a long path) here, and none of them equals the
+			// Unix errno this table lists, so the errno check holds on Unix systems only.
+			if runtime.GOOS != "windows" && !errors.Is(err, tc.wantErrno) {
 				t.Errorf("errors.Is(%v, %v) = false, want true", err, tc.wantErrno)
 			}
 

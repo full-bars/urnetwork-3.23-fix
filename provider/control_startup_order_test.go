@@ -60,6 +60,9 @@ func TestSocketMutationWaitsForListenTimeMerge(t *testing.T) {
 			// scratch TMPDIR is deeper than that: use a short base here.
 			short, err := os.MkdirTemp("/tmp", "ctrlq")
 			if err != nil {
+				short, err = os.MkdirTemp("", "ctrlq")
+			}
+			if err != nil {
 				t.Fatalf("short temp dir: %v", err)
 			}
 			t.Cleanup(func() { os.RemoveAll(short) })

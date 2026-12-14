@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,18 +58,44 @@ func TestProviderMetrics_ExposeTheGovernor(t *testing.T) {
 func TestProviderMetricsBillablePackets(t *testing.T) {
 	bw := connect.RegisterProxyBandwidth(712345)
 	defer connect.UnregisterProxy(712345)
-	bw.BillableRxPackets.Store(31)
-	bw.BillableTxPackets.Store(47)
 	// The packet totals come from the traffic tracker, which a scrape feeds, so
-	// read them through the handler the way a real scrape does.
+	// read them through the handler the way a real scrape does. The tracker keeps
+	// its totals after a proxy goes away, so a repeated run starts from what the
+	// last run added. Read the totals first and check the increase.
 	connect.SetExtraMetricsProvider(providerExtraMetrics)
 	defer connect.SetExtraMetricsProvider(nil)
-	rec := httptest.NewRecorder()
-	connect.PrometheusHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-	body := rec.Body.String()
-	for _, want := range []string{"# HELP urnet_billable_packets_total ", "# TYPE urnet_billable_packets_total counter", `urnet_billable_packets_total{dir="rx"} 31`, `urnet_billable_packets_total{dir="tx"} 47`} {
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		connect.PrometheusHandler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	total := func(body, dir string) int64 {
+		prefix := `urnet_billable_packets_total{dir="` + dir + `"} `
+		for _, line := range strings.Split(body, "\n") {
+			if rest, ok := strings.CutPrefix(line, prefix); ok {
+				n, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+				if err != nil {
+					t.Fatalf("bad %s total %q: %v", dir, rest, err)
+				}
+				return n
+			}
+		}
+		return 0
+	}
+	before := scrape()
+	rx0, tx0 := total(before, "rx"), total(before, "tx")
+	bw.BillableRxPackets.Store(31)
+	bw.BillableTxPackets.Store(47)
+	body := scrape()
+	for _, want := range []string{"# HELP urnet_billable_packets_total ", "# TYPE urnet_billable_packets_total counter"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q", want)
 		}
+	}
+	if got := total(body, "rx") - rx0; got != 31 {
+		t.Fatalf("rx packets rose by %d, want 31", got)
+	}
+	if got := total(body, "tx") - tx0; got != 47 {
+		t.Fatalf("tx packets rose by %d, want 47", got)
 	}
 }
