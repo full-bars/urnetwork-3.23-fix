@@ -594,6 +594,17 @@ func flushMetricsCounters() error {
 	defer proxyHealthMu.Unlock()
 	currentRecords := proxyBandwidthRecordsByKeyLocked()
 	metricsPersistMu.Lock()
+	for _, health := range proxyHealthByIndex {
+		if health.bw == nil {
+			continue
+		}
+		for key, credit := range health.bw.persisted {
+			if _, kept := proxies[key]; !kept {
+				credit.known = metricsProxyCounters{}
+				health.bw.persisted[key] = credit
+			}
+		}
+	}
 	for key, saved := range sample.pending {
 		if _, kept := proxies[key]; !kept && currentRecords[key] != nil {
 			// The identity returned during the write. Retry its pending
