@@ -132,12 +132,23 @@ func (self *singleConnListener) Addr() net.Addr {
 // carriers reach the same relay as the tcp carrier. The quic connection stays
 // owned by the carrier, so closing this closes only the stream.
 type streamConn struct {
-	stream     *http3.Stream
+	stream     streamConnStream
 	localAddr  net.Addr
 	remoteAddr net.Addr
 	writeMu    sync.Mutex
 	closed     atomic.Bool
 	closeOnce  sync.Once
+}
+
+type streamConnStream interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Close() error
+	CancelRead(quic.StreamErrorCode)
+	CancelWrite(quic.StreamErrorCode)
+	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
 }
 
 func newStreamConn(stream *http3.Stream, localAddr net.Addr, remoteAddr net.Addr) *streamConn {
@@ -166,7 +177,7 @@ func (self *streamConn) Close() error {
 	self.closeOnce.Do(func() {
 		self.closed.Store(true)
 		self.stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
-		_ = self.stream.SetDeadline(time.Now())
+		self.stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 		self.writeMu.Lock()
 		err = self.stream.Close()
 		self.writeMu.Unlock()
