@@ -897,7 +897,7 @@ func (self *PlatformTransport) noteDialFailure(err error) {
 	noteBackendFailure()
 }
 
-// dialRetryAfter is the wait after a failed dial before the loop tries again.
+// dialRetryDelay is the wait after a failed dial before the loop tries again.
 //
 // A pinned transport paces itself before each dial (nextDialTime), so it keeps
 // the reconnect timer. A family-agnostic transport used to have only the
@@ -916,11 +916,6 @@ func (self *PlatformTransport) noteDialFailure(err error) {
 // with Retry-After or the platform's QUIC connection cap close, holds the
 // retry at least that long, on top of either timing
 // (transport_retry_after.go).
-func (self *PlatformTransport) dialRetryAfter(reconnect *Reconnect, err error) <-chan time.Time {
-	return afterDelay(self.dialRetryDelay(reconnect, err))
-}
-
-// The wait dialRetryAfter waits out.
 func (self *PlatformTransport) dialRetryDelay(reconnect *Reconnect, err error) time.Duration {
 	delay := time.Duration(0)
 	if !self.pinned() {

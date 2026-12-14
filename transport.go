@@ -672,7 +672,7 @@ type PlatformTransportSettings struct {
 	// PinnedNoRouteHoldTimeout the hold does not grow.
 	PinnedNoRouteHoldMaxTimeout time.Duration
 	// ReconnectMaxTimeout caps a family-agnostic transport's exponential
-	// backoff after consecutive failed dials (see dialRetryAfter).
+	// backoff after consecutive failed dials (see dialRetryDelay).
 	// Non-positive resolves to one minute.
 	ReconnectMaxTimeout time.Duration
 	// ReconnectLongAfter and ReconnectLongMaxTimeout add a second tier to that
@@ -2402,8 +2402,13 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 		connectTime, releaseReconnect, cancelConnect := self.nextDialTime(hadConnection)
 		hadConnection = false
 		if connectDelay := connectTime.Sub(time.Now()); 0 < connectDelay {
+			finishRetry := func() {}
+			if self.pinned() {
+				finishRetry = self.settings.H1ConnectionStats.trackRetry(connectDelay)
+			}
 			select {
 			case <-self.ctx.Done():
+				finishRetry()
 				releaseReconnect()
 				cancelConnect()
 				return
@@ -2412,6 +2417,7 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 				// for the old path is meaningless — dial now over the new one
 			case <-time.After(connectDelay):
 			}
+			finishRetry()
 		}
 
 		// fork: while the backend is failing, a disconnected proxy waits its turn
@@ -2483,10 +2489,14 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 			if platformDialRefusalWait(err, nil) <= 0 {
 				pulse = Pulse()
 			}
+			retryDelay := self.dialRetryDelay(reconnect, err)
+			finishRetry := self.settings.H1ConnectionStats.trackRetry(retryDelay)
 			select {
 			case <-self.ctx.Done():
+				finishRetry()
 				return
 			case <-self.kickMonitor.NotifyChannel():
+				finishRetry()
 				// network changed: the failed dial was likely on the dead
 				// path — retry now over the new one instead of waiting out
 				// the backoff, and take the reconnect fast path (a network
@@ -2494,9 +2504,11 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 				self.noteKick()
 				hadConnection = true
 				continue
-			case <-self.dialRetryAfter(reconnect, err):
+			case <-afterDelay(retryDelay):
+				finishRetry()
 				continue
 			case <-pulse:
+				finishRetry()
 				// fork: every backing-off transport hears the pulse at the same
 				// instant; spread the retries so the hour does not begin with a herd
 				if !waitPulseJitter(self.ctx) {
@@ -3169,11 +3181,14 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 		self.familyNoteSessionEnded(familySessionH1, endCause.get(), endCause.getDetail())
 		if flapWait := sessionEndWait(self.ctx, flaps, lived, self.clientLimitCloseCount.Load() != limitClosesBefore, clientId.String(), self.log, !self.pinned() && self.enabled.Load(), self.proxySourceLabel()); 0 < flapWait {
 			hadConnection = false
+			finishRetry := self.settings.H1ConnectionStats.trackRetry(flapWait)
 			select {
 			case <-self.ctx.Done():
+				finishRetry()
 				return
 			case <-time.After(flapWait):
 			}
+			finishRetry()
 			continue
 		}
 
@@ -3453,8 +3468,13 @@ func (self *PlatformTransport) runH3(
 		connectTime, releaseReconnect, cancelConnect := self.nextDialTime(hadConnection)
 		hadConnection = false
 		if connectDelay := connectTime.Sub(time.Now()); 0 < connectDelay {
+			finishRetry := func() {}
+			if self.pinned() {
+				finishRetry = counters.trackRetry(connectDelay)
+			}
 			select {
 			case <-ctx.Done():
+				finishRetry()
 				releaseReconnect()
 				cancelConnect()
 				return
@@ -3463,6 +3483,7 @@ func (self *PlatformTransport) runH3(
 				// for the old path is meaningless — dial now over the new one
 			case <-time.After(connectDelay):
 			}
+			finishRetry()
 		}
 		// fork: a proxied identity's QUIC waits its turn under the shared attempt
 		// budget, like its H1 does (above); the direct path never waits. Before
@@ -3501,6 +3522,7 @@ func (self *PlatformTransport) runH3(
 		}
 		releaseReconnect()
 		if err != nil {
+			counters.noteError(err)
 			self.familyNoteConnectFailed(ptMode, err, time.Since(dialStart))
 		}
 		// fork: the governor reads the platform's health from every transport's
@@ -3571,7 +3593,7 @@ func (self *PlatformTransport) runH3(
 			} else {
 				self.logAuthError(clientId, ptMode, err)
 			}
-			var retryAfter <-chan time.Time
+			var retryDelay time.Duration
 			var gateChanged <-chan struct{}
 			var pulse <-chan struct{}
 			if gated {
@@ -3585,30 +3607,36 @@ func (self *PlatformTransport) runH3(
 					continue
 				}
 				gateChanged = notify
-				retryAfter = afterDelay(max(jitteredH3Wait(auxBackoff), platformDialRefusalWait(err, nil)))
+				retryDelay = max(jitteredH3Wait(auxBackoff), platformDialRefusalWait(err, nil))
 			} else {
-				retryAfter = self.dialRetryAfter(reconnect, err)
+				retryDelay = self.dialRetryDelay(reconnect, err)
 				if platformDialRefusalWait(err, nil) <= 0 {
 					pulse = Pulse()
 				}
 			}
+			finishRetry := counters.trackRetry(retryDelay)
 			select {
 			case <-ctx.Done():
+				finishRetry()
 				return
 			case <-self.kickMonitor.NotifyChannel():
+				finishRetry()
 				// network changed: retry now over the new path and take the
 				// reconnect fast path (see the h1 loop above)
 				self.noteKick()
 				hadConnection = true
 				continue
-			case <-retryAfter:
+			case <-afterDelay(retryDelay):
+				finishRetry()
 				continue
 			case <-gateChanged:
+				finishRetry()
 				// an operator toggle starts over: a transport woken by it must not
 				// carry the multi-minute backoff into its next failure
 				auxBackoff = 0
 				continue
 			case <-pulse:
+				finishRetry()
 				// fork: spread the retries so the hour does not begin with a herd
 				if !waitPulseJitter(self.ctx) {
 					return
@@ -3686,9 +3714,9 @@ func (self *PlatformTransport) runH3(
 			// fork: connection count and drop accounting per mode. A connection
 			// closed because the operator switched the gate is not a drop.
 			var gateClosed atomic.Bool
-			counters.up.Add(1)
+			disconnected := counters.connected()
 			defer func() {
-				counters.up.Add(-1)
+				disconnected()
 				if ctx.Err() == nil && !gateClosed.Load() && (!self.h3GatedFor(ptMode) || H3Enabled()) {
 					counters.drops.Add(1)
 				}
@@ -4362,11 +4390,14 @@ func (self *PlatformTransport) runH3(
 		self.familyNoteSessionEnded(familySessionH3, endCause.get(), endCause.getDetail())
 		if flapWait := sessionEndWait(ctx, flaps, lived, self.clientLimitCloseCount.Load() != limitClosesBefore, clientId.String(), self.log, !self.h3GatedFor(ptMode) && !self.pinned() && self.enabled.Load(), self.proxySourceLabel()); 0 < flapWait {
 			hadConnection = false
+			finishRetry := counters.trackRetry(flapWait)
 			select {
 			case <-ctx.Done():
+				finishRetry()
 				return
 			case <-time.After(flapWait):
 			}
+			finishRetry()
 			continue
 		}
 
