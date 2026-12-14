@@ -325,6 +325,9 @@ func TestProxySlotUdpLadderSurvivesAReapedAssociation(t *testing.T) {
 	}
 
 	// after a stable stretch of carrying udp the ladder starts over
+	// The enabled report is emitted before carry starts; wait for its timer so
+	// the fake clock cannot advance before carry records its start time.
+	clock.nextWaitOf(t, proxySlotUdpRecheckTimeout)
 	clock.advance(proxySlotUdpStableTimeout)
 	slotUdp.endpointFailed(nil, errors.New("the proxy reaped the association once more"))
 	reported := nextSlotUdpReport(t, reports)

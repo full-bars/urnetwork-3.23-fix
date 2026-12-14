@@ -711,8 +711,8 @@ func (self *proxySlotUdp) carry(backoff *proxySlotUdpBackoff) bool {
 	// when it would be stale demotes a proxy that keeps its control connections
 	// up but stops relaying datagrams, instead of carrying into nothing for the
 	// life of the slot
-	recheck := self.settings.after(self.settings.jitter(self.settings.RecheckTimeout))
 	carriedAt := self.settings.now()
+	recheck := self.settings.after(self.settings.jitter(self.settings.RecheckTimeout))
 	select {
 	case <-self.ctx.Done():
 		return false
