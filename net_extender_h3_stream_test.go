@@ -539,3 +539,120 @@ func TestExtenderH3ResponseParserStrictness(t *testing.T) {
 		})
 	}
 }
+
+type fragmentedFuzzStream struct {
+	data      []byte
+	pos       int
+	chunkSize int
+	timeoutAt int
+	timedOut  bool
+	readCalls int
+}
+
+func (s *fragmentedFuzzStream) Read(b []byte) (int, error) {
+	s.readCalls++
+	if !s.timedOut && s.timeoutAt > 0 && s.pos >= s.timeoutAt {
+		s.timedOut = true
+		return 0, h3TestTimeoutError{}
+	}
+	if s.pos >= len(s.data) {
+		return 0, io.EOF
+	}
+	limit := len(s.data) - s.pos
+	if limit > s.chunkSize {
+		limit = s.chunkSize
+	}
+	if !s.timedOut && s.timeoutAt > 0 && s.pos+limit > s.timeoutAt {
+		limit = s.timeoutAt - s.pos
+	}
+	if limit > len(b) {
+		limit = len(b)
+	}
+	n := copy(b[:limit], s.data[s.pos:s.pos+limit])
+	s.pos += n
+	return n, nil
+}
+
+func (s *fragmentedFuzzStream) Write(b []byte) (int, error)      { return len(b), nil }
+func (s *fragmentedFuzzStream) Close() error                     { return nil }
+func (s *fragmentedFuzzStream) StreamID() quic.StreamID          { return 0 }
+func (s *fragmentedFuzzStream) Context() context.Context         { return context.Background() }
+func (s *fragmentedFuzzStream) CancelRead(quic.StreamErrorCode)  {}
+func (s *fragmentedFuzzStream) CancelWrite(quic.StreamErrorCode) {}
+func (s *fragmentedFuzzStream) SetDeadline(time.Time) error      { return nil }
+func (s *fragmentedFuzzStream) SetReadDeadline(time.Time) error  { return nil }
+func (s *fragmentedFuzzStream) SetWriteDeadline(time.Time) error { return nil }
+
+func FuzzExtenderH3ResponseParser(f *testing.F) {
+	var okWire []byte
+	var hdrBuf bytes.Buffer
+	enc := qpack.NewEncoder(&hdrBuf)
+	_ = enc.WriteField(qpack.HeaderField{Name: ":status", Value: "200"})
+	_ = enc.WriteField(qpack.HeaderField{Name: "content-type", Value: ExtenderContentType})
+	_ = enc.Close()
+	okWire = appendH3Frame(okWire, 0x42, []byte("ext"))
+	okWire = appendH3Frame(okWire, extenderH3FrameTypeHeaders, hdrBuf.Bytes())
+	okWire = appendH3Frame(okWire, extenderH3FrameTypeData, []byte("hello tunnel"))
+	okWire = appendH3Frame(okWire, extenderH3FrameTypeHeaders, nil)
+
+	f.Add(okWire, uint8(1), uint8(3))
+	f.Add(okWire, uint8(5), uint8(0))
+	f.Add(appendH3Frame(nil, 0x4, []byte{0}), uint8(2), uint8(1))
+	f.Add([]byte{0x01, 0x02, 0x00, 0x00}, uint8(1), uint8(2))
+
+	f.Fuzz(func(t *testing.T, data []byte, frag uint8, timeoutByte uint8) {
+		if len(data) > 4096 {
+			data = data[:4096]
+		}
+		chunk := int(frag%16) + 1
+		timeoutAt := 0
+		if len(data) > 0 && timeoutByte > 0 {
+			timeoutAt = int(timeoutByte) % len(data)
+		}
+		raw := &fragmentedFuzzStream{
+			data:      data,
+			chunkSize: chunk,
+			timeoutAt: timeoutAt,
+		}
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+
+		var respStatus int
+		for tries := 0; tries < 4; tries++ {
+			resp, err := s.ReadResponse()
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
+			}
+			if err != nil {
+				return
+			}
+			if resp == nil {
+				t.Fatal("ReadResponse returned nil response with nil error")
+			}
+			if resp.StatusCode < 200 || resp.StatusCode > 999 {
+				t.Fatalf("unexpected final status code %d", resp.StatusCode)
+			}
+			respStatus = resp.StatusCode
+			break
+		}
+		if respStatus == 0 {
+			return
+		}
+
+		buf := make([]byte, 32)
+		total := 0
+		maxSteps := len(data) + 16
+		for step := 0; step < maxSteps; step++ {
+			n, err := s.Read(buf)
+			total += n
+			if total > len(data) {
+				t.Fatalf("read %d payload bytes from %d-byte input", total, len(data))
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
+			}
+			if err != nil {
+				return
+			}
+		}
+	})
+}
