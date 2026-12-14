@@ -237,6 +237,27 @@ func TestExtenderH3DialFailsPromptlyOnControlStreamClose(t *testing.T) {
 	}
 }
 
+func TestExtenderH3DialPreservesConnectionCloseError(t *testing.T) {
+	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+		if writeServerControlSettings(t, conn) == nil {
+			return
+		}
+		if _, err := conn.AcceptStream(ctx); err != nil {
+			return
+		}
+		_ = conn.CloseWithError(0x123, "known-close-reason")
+	})
+	conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+	if conn != nil {
+		conn.Close()
+		t.Fatal("expected connection close")
+	}
+	var applicationErr *quic.ApplicationError
+	if !errors.As(err, &applicationErr) || applicationErr.ErrorCode != 0x123 || applicationErr.ErrorMessage != "known-close-reason" {
+		t.Fatalf("expected server application error, got %v", err)
+	}
+}
+
 func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 	port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
 		ctrl := writeServerControlSettings(t, conn)

@@ -164,14 +164,14 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 	for {
 		frameType, err := quicvarint.Read(br)
 		if err != nil {
-			if connCtx.Err() == nil {
+			if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
 				w.handleControlClosed()
 			}
 			return
 		}
 		frameLen, err := quicvarint.Read(br)
 		if err != nil {
-			if connCtx.Err() == nil {
+			if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
 				w.handleControlClosed()
 			}
 			return
@@ -186,7 +186,7 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 			}
 			buf := make([]byte, frameLen)
 			if _, err := io.ReadFull(uni, buf); err != nil {
-				if connCtx.Err() == nil {
+				if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
 					w.handleControlClosed()
 				}
 				return
@@ -207,13 +207,18 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 				return
 			}
 			if _, err := io.CopyN(io.Discard, uni, int64(frameLen)); err != nil {
-				if connCtx.Err() == nil {
+				if isExtenderH3ControlStreamClose(err) && connCtx.Err() == nil {
 					w.handleControlClosed()
 				}
 				return
 			}
 		}
 	}
+}
+
+func isExtenderH3ControlStreamClose(err error) bool {
+	var streamErr *quic.StreamError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &streamErr)
 }
 
 func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
