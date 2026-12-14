@@ -30,6 +30,7 @@ type NodeSnapshot struct {
 	StateReason    string `json:"state_reason,omitempty"`
 	Busy           bool   `json:"busy"`
 	RestartPending bool   `json:"restart_pending"`
+	H3Mode         string `json:"h3_mode,omitempty"`
 
 	Rate          SnapshotRate           `json:"rate"`
 	Clients       int64                  `json:"clients"`
@@ -200,8 +201,8 @@ type LiveTransports struct {
 	DNSPump     *LiveTransport `json:"dns_pump,omitempty"`
 }
 
-// liveTransportsSample copies the mode counters and the live H1 gauge into the
-// transports block.
+// liveTransportsSample copies the mode counters and the live connection gauges
+// into the transports block.
 func liveTransportsSample(modes connect.TransportModeStatsSnapshot, conns connect.H1ConnectionStatsSnapshot) *LiveTransports {
 	transports := &LiveTransports{
 		H1WebSocket: &LiveTransport{
@@ -1005,6 +1006,7 @@ type snapshotSources struct {
 	resources  func() SnapshotResources
 
 	restartPending func() bool
+	h3Mode         func() h3Setting
 
 	// startup reports the proxy startup phase still pending, or "" once it has
 	// settled. Nil means always settled.
@@ -1154,6 +1156,9 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 		Pressure:  pressure,
 		Restart:   c.src.restart(),
 		Resources: c.src.resources(),
+	}
+	if c.src.h3Mode != nil {
+		snap.H3Mode = c.src.h3Mode().String()
 	}
 	in := stateInputs{uptime: uptime, proxies: proxies, pressure: pressure, avg1m: avg1m}
 	if c.src.startup != nil {
@@ -1418,6 +1423,9 @@ func productionSnapshotSources() snapshotSources {
 		resources: collectResources,
 		restartPending: func() bool {
 			return restartPendingFor(globalControlState.get, startupValues())
+		},
+		h3Mode: func() h3Setting {
+			return resolveH3Mode(globalControlState, currentProxyResolution())
 		},
 		startup:       proxyStartupPhase,
 		uniqueClients: uniqueClientSnapshot,

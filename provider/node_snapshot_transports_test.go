@@ -3,9 +3,48 @@ package main
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
+
+func TestNodeSnapshotReportsEffectiveH3Mode(t *testing.T) {
+	t.Setenv("URNETWORK_H3", "on")
+	state := newControlState()
+	env := fakeSnapshotEnv{now: snapT0}
+	src := env.sources()
+
+	modeInJSON := func(snap *NodeSnapshot) string {
+		t.Helper()
+		body, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(body, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return string(fields["h3_mode"])
+	}
+
+	if got := modeInJSON(newNodeSnapshotCollector(src).Get()); got != "" {
+		t.Fatalf("snapshot without a mode source emitted h3_mode = %s", got)
+	}
+	src.h3Mode = func() h3Setting {
+		return resolveH3Mode(state, proxyResolutionNoSource)
+	}
+	collector := newNodeSnapshotCollector(src)
+	if got := modeInJSON(collector.Get()); got != `"on"` {
+		t.Fatalf("startup h3_mode = %s, want on", got)
+	}
+	if err := state.set("h3", "100"); err != nil {
+		t.Fatal(err)
+	}
+	env.now = env.now.Add(time.Second)
+	if got := modeInJSON(collector.Get()); got != `"100"` {
+		t.Fatalf("effective h3_mode = %s, want 100", got)
+	}
+}
 
 // The transports block splits H1 into its two carriers and carries the live
 // gauge beside the cumulative counters.
@@ -101,5 +140,28 @@ func TestLiveTrafficTransportsJSONIsAdditive(t *testing.T) {
 	}
 	if back.Transports == nil || back.Transports.H1WebSocket == nil {
 		t.Fatalf("block did not round trip: %+v", back.Transports)
+	}
+}
+
+func TestLiveTransportsReportsFallbackConnectionGauges(t *testing.T) {
+	modes := connect.TransportModeStatsSnapshot{
+		H3Up:    2,
+		Dns:     connect.PtModeSnapshot{Up: 3},
+		DnsPump: connect.PtModeSnapshot{Drops: 1},
+	}
+	body, err := json.Marshal(liveTransportsSample(modes, connect.H1ConnectionStatsSnapshot{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]struct {
+		Up *int64 `json:"up"`
+	}
+	if err := json.Unmarshal(body, &back); err != nil {
+		t.Fatal(err)
+	}
+	for kind, want := range map[string]int64{"h3": 2, "dns": 3, "dns_pump": 0} {
+		if got := back[kind].Up; got == nil || *got != want {
+			t.Errorf("%s up = %v, want a reported %d", kind, got, want)
+		}
 	}
 }
