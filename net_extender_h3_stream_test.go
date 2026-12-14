@@ -224,6 +224,10 @@ type raceCheckRawStream struct {
 	readPos       int
 	blockRead     bool
 	blockWrite    bool
+	readEntered   chan struct{}
+	readOnce      sync.Once
+	writeEntered  chan struct{}
+	writeOnce     sync.Once
 	unblockCh     chan struct{}
 	unblockOnce   sync.Once
 	inWrite       atomic.Int32
@@ -237,12 +241,14 @@ type raceCheckRawStream struct {
 func newRaceCheckRawStream(readData []byte, blockRead, blockWrite bool) *raceCheckRawStream {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &raceCheckRawStream{
-		readData:   readData,
-		blockRead:  blockRead,
-		blockWrite: blockWrite,
-		unblockCh:  make(chan struct{}),
-		ctx:        ctx,
-		cancel:     cancel,
+		readData:     readData,
+		blockRead:    blockRead,
+		blockWrite:   blockWrite,
+		readEntered:  make(chan struct{}),
+		writeEntered: make(chan struct{}),
+		unblockCh:    make(chan struct{}),
+		ctx:          ctx,
+		cancel:       cancel,
 	}
 }
 
@@ -255,6 +261,7 @@ func (s *raceCheckRawStream) unblock() {
 
 func (s *raceCheckRawStream) Read(b []byte) (int, error) {
 	if s.blockRead {
+		s.readOnce.Do(func() { close(s.readEntered) })
 		<-s.unblockCh
 		return 0, net.ErrClosed
 	}
@@ -275,6 +282,7 @@ func (s *raceCheckRawStream) Write(b []byte) (int, error) {
 	s.inWrite.Add(1)
 	defer s.inWrite.Add(-1)
 	if s.blockWrite {
+		s.writeOnce.Do(func() { close(s.writeEntered) })
 		<-s.unblockCh
 		return 0, net.ErrClosed
 	}
@@ -396,7 +404,16 @@ func TestExtenderH3StreamCloseInterruptsBlockedIO(t *testing.T) {
 		writeDone <- err
 	}()
 
-	time.Sleep(5 * time.Millisecond)
+	select {
+	case <-raw.readEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Read did not enter fake stream")
+	}
+	select {
+	case <-raw.writeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Write did not enter fake stream")
+	}
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close returned error: %v", err)
 	}

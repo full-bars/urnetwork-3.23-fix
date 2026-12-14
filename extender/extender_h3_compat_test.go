@@ -166,6 +166,9 @@ func TestExtenderH3NewClientAgainstV064StyleServer(t *testing.T) {
 		t.Fatalf("extender quic dial failed: %v", err)
 	}
 	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set conn deadline: %v", err)
+	}
 
 	obs := <-observedCh
 	if obs.err != nil {
@@ -227,6 +230,9 @@ func TestExtenderH3NewServerAgainstOldStyleClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open control stream: %v", err)
 	}
+	if err := ctrlStr.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatalf("set control stream write deadline: %v", err)
+	}
 	var ctrlBuf []byte
 	ctrlBuf = quicvarint.Append(ctrlBuf, 0x0) // control stream
 	ctrlBuf = quicvarint.Append(ctrlBuf, 0x4) // SETTINGS
@@ -240,6 +246,9 @@ func TestExtenderH3NewServerAgainstOldStyleClient(t *testing.T) {
 		t.Fatalf("open request stream: %v", err)
 	}
 	defer str.Close()
+	if err := str.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		t.Fatalf("set request stream deadline: %v", err)
+	}
 
 	// Build signed ExtenderHeader targeting the fixture's allowed destination.
 	nonce := connect.NewId()

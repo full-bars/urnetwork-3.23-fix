@@ -16,11 +16,12 @@ import (
 // blockedDeadlineStream models a flow-controlled writer which does not run
 // between setting and clearing its deadline.
 type blockedDeadlineStream struct {
-	started  chan struct{}
-	expired  chan struct{}
-	cleared  chan struct{}
-	canceled chan struct{}
-	once     sync.Once
+	started   chan struct{}
+	expired   chan struct{}
+	cleared   chan struct{}
+	canceled  chan struct{}
+	once      sync.Once
+	clearOnce sync.Once
 }
 
 func TestExtenderStreamCloseFlowControlledWithDeadlineRace(t *testing.T) {
@@ -111,7 +112,7 @@ func (s *blockedDeadlineStream) SetDeadline(t time.Time) error {
 		close(s.expired)
 		<-s.cleared
 	} else {
-		close(s.cleared)
+		s.clearOnce.Do(func() { close(s.cleared) })
 	}
 	return nil
 }
@@ -121,16 +122,28 @@ func (s *blockedDeadlineStream) SetWriteDeadline(t time.Time) error { return s.S
 func TestExtenderStreamCloseWithConcurrentDeadlineReset(t *testing.T) {
 	s := &blockedDeadlineStream{started: make(chan struct{}), expired: make(chan struct{}), cleared: make(chan struct{}), canceled: make(chan struct{})}
 	c := &streamConn{stream: s}
-	go c.Write([]byte("blocked"))
+	writeDone := make(chan struct{})
+	go func() {
+		_, _ = c.Write([]byte("blocked"))
+		close(writeDone)
+	}()
 	<-s.started
 	done := make(chan struct{})
 	go func() { _ = c.Close(); close(done) }()
 	select {
 	case <-s.expired:
 		_ = c.SetDeadline(time.Time{})
+	case <-s.canceled:
+		_ = c.SetDeadline(time.Time{})
 	case <-done:
+		_ = c.SetDeadline(time.Time{})
 	case <-time.After(time.Second):
 		t.Fatal("Close did not begin")
+	}
+	select {
+	case <-s.cleared:
+	default:
+		t.Fatal("expected deadline reset to be issued")
 	}
 	select {
 	case <-done:
@@ -138,5 +151,10 @@ func TestExtenderStreamCloseWithConcurrentDeadlineReset(t *testing.T) {
 		s.CancelWrite(0)
 		<-done
 		t.Fatal("Close waited for a flow-controlled write after its deadline was cleared")
+	}
+	select {
+	case <-writeDone:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("Write did not unblock after Close")
 	}
 }
