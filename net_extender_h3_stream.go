@@ -191,7 +191,7 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 		case extenderH3FrameTypeGoaway:
 			if frameLen == 0 || frameLen > 8 {
 				if connCtx.Err() == nil {
-					w.handleControlClosed()
+					w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeFrameError), "invalid GOAWAY frame length")
 				}
 				return
 			}
@@ -202,10 +202,11 @@ func (w *extenderH3ControlWatcher) readControlStream(uni *quic.ReceiveStream, br
 				}
 				return
 			}
-			cutoff, err := quicvarint.Read(quicvarint.NewReader(bytes.NewReader(buf)))
-			if err != nil {
+			r := bytes.NewReader(buf)
+			cutoff, err := quicvarint.Read(quicvarint.NewReader(r))
+			if err != nil || r.Len() != 0 {
 				if connCtx.Err() == nil {
-					w.handleControlClosed()
+					w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeFrameError), "malformed GOAWAY frame payload")
 				}
 				return
 			}
@@ -233,7 +234,18 @@ func isExtenderH3ControlStreamClose(err error) bool {
 }
 
 func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
+	// RFC 9114 §5.2 / §7.2.6: server GOAWAY carries a client-initiated
+	// bidirectional stream ID (bits 0..1 are 00) and must not increase.
+	if cutoff&0x3 != 0 {
+		w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeIDError), "invalid GOAWAY stream ID")
+		return
+	}
 	w.mu.Lock()
+	if w.hasGoaway && cutoff > w.minGoaway {
+		w.mu.Unlock()
+		w.conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeIDError), "GOAWAY stream ID increased")
+		return
+	}
 	if !w.hasGoaway || cutoff < w.minGoaway {
 		w.hasGoaway = true
 		w.minGoaway = cutoff

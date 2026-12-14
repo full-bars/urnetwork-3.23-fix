@@ -409,3 +409,120 @@ func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 		t.Fatalf("echo mismatch: got %q want %q", got, want)
 	}
 }
+
+func TestExtenderH3GoawayValidation(t *testing.T) {
+	t.Run("trailing byte closes with H3_FRAME_ERROR", func(t *testing.T) {
+		closed := make(chan error, 1)
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			ctrl := writeServerControlSettings(t, conn)
+			if ctrl == nil {
+				return
+			}
+			// GOAWAY payload: varint 4 (0x04) followed by an extra byte (0x99).
+			var frame []byte
+			frame = quicvarint.Append(frame, extenderH3FrameTypeGoaway)
+			frame = quicvarint.Append(frame, 2)
+			frame = append(frame, 0x04, 0x99)
+			_, _ = ctrl.Write(frame)
+			select {
+			case <-conn.Context().Done():
+				closed <- context.Cause(conn.Context())
+			case <-ctx.Done():
+			}
+		})
+		if conn, _, err := dialLocalTestExtender(port, 2*time.Second); err == nil {
+			conn.Close()
+			t.Fatal("dial succeeded after malformed GOAWAY payload")
+		}
+		select {
+		case cause := <-closed:
+			var appErr *quic.ApplicationError
+			if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeFrameError) {
+				t.Fatalf("connection closed with %v, want H3_FRAME_ERROR", cause)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("connection stayed open after malformed GOAWAY payload")
+		}
+	})
+
+	t.Run("non-client-bidi stream ID closes with H3_ID_ERROR", func(t *testing.T) {
+		closed := make(chan error, 1)
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			ctrl := writeServerControlSettings(t, conn)
+			if ctrl == nil {
+				return
+			}
+			tunnel := serveExtenderTunnel(t, ctx, conn)
+			if tunnel == nil {
+				return
+			}
+			if _, err := tunnel.Read(make([]byte, 1)); err != nil {
+				return
+			}
+			_ = writeGoawayFrame(ctrl, 1)
+			select {
+			case <-conn.Context().Done():
+				closed <- context.Cause(conn.Context())
+			case <-ctx.Done():
+			}
+		})
+		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte("x")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		select {
+		case cause := <-closed:
+			var appErr *quic.ApplicationError
+			if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeIDError) {
+				t.Fatalf("connection closed with %v, want H3_ID_ERROR", cause)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("connection stayed open after invalid GOAWAY stream ID")
+		}
+	})
+
+	t.Run("increasing cutoff after response closes with H3_ID_ERROR", func(t *testing.T) {
+		closed := make(chan error, 1)
+		port := startRawQuicH3Server(t, func(ctx context.Context, conn *quic.Conn) {
+			ctrl := writeServerControlSettings(t, conn)
+			if ctrl == nil {
+				return
+			}
+			tunnel := serveExtenderTunnel(t, ctx, conn)
+			if tunnel == nil {
+				return
+			}
+			if _, err := tunnel.Read(make([]byte, 1)); err != nil {
+				return
+			}
+			_ = writeGoawayFrame(ctrl, 4)
+			_ = writeGoawayFrame(ctrl, 8)
+			select {
+			case <-conn.Context().Done():
+				closed <- context.Cause(conn.Context())
+			case <-ctx.Done():
+			}
+		})
+		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte("x")); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		select {
+		case cause := <-closed:
+			var appErr *quic.ApplicationError
+			if !errors.As(cause, &appErr) || appErr.ErrorCode != quic.ApplicationErrorCode(http3.ErrCodeIDError) {
+				t.Fatalf("connection closed with %v, want H3_ID_ERROR", cause)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("connection stayed open after increasing GOAWAY cutoff")
+		}
+	})
+}
