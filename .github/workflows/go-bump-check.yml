@@ -13,6 +13,10 @@ permissions:
   contents: read
   issues: write
 
+concurrency:
+  group: go-bump-check
+  cancel-in-progress: false
+
 jobs:
   check:
     name: Check for a newer Go patch
@@ -24,6 +28,9 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Test the version check
+        run: bash scripts/go-bump-test.sh
 
       - name: Compare go.mod with the newest patch
         id: check
@@ -49,7 +56,8 @@ jobs:
         run: |
           [[ "$LATEST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version '$LATEST'"; exit 1; }
           title="Go $LATEST is available"
-          if gh issue list --state all --limit 200 --json title --jq '.[].title' | grep -Fxq "$title"; then
+          titles=$(gh issue list --state all --search "\"$title\" in:title" --limit 200 --json title --jq '.[].title')
+          if printf '%s\n' "$titles" | grep -Fxq "$title"; then
             echo "An issue named '$title' already exists. Nothing to do."
             exit 0
           fi

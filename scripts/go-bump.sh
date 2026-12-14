@@ -45,8 +45,15 @@ print("%s.%d" % (minor, best))
 image_exists() {
   [ "${GO_IMAGE_CHECK:-}" = skip ] && return 0
   local code
-  code=$(curl -s -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/library/golang/tags/$1-alpine")
-  [ "$code" = 200 ]
+  if ! code=$(curl -sS -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/library/golang/tags/$1-alpine"); then
+    echo "go-bump: Docker Hub lookup failed" >&2
+    return 2
+  fi
+  case "$code" in
+    200) return 0 ;;
+    404) return 1 ;;
+    *) echo "go-bump: Docker Hub returned HTTP $code" >&2; return 2 ;;
+  esac
 }
 
 version_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
@@ -56,7 +63,13 @@ case "$mode" in
     latest=$(latest_patch)
     echo "current=$current latest=$latest"
     version_gt "$latest" "$current" || { echo "up to date"; exit 0; }
-    if image_exists "$latest"; then echo "newer patch $latest is available and its builder image exists"; exit 10; fi
+    if image_exists "$latest"; then
+      echo "newer patch $latest is available and its builder image exists"
+      exit 10
+    else
+      rc=$?
+      [ "$rc" -eq 1 ] || exit "$rc"
+    fi
     echo "newer patch $latest exists but golang:$latest-alpine is not published yet"
     exit 11
     ;;
@@ -64,15 +77,24 @@ case "$mode" in
     target=${2:-$(latest_patch)}
     [[ "$target" == "$minor".* ]] || { echo "go-bump: $target is not a patch of $minor (a new minor needs the owner)" >&2; exit 2; }
     version_gt "$target" "$current" || { echo "go-bump: $target is not newer than $current" >&2; exit 2; }
-    image_exists "$target" || { echo "go-bump: golang:$target-alpine is not published" >&2; exit 2; }
+    if image_exists "$target"; then
+      :
+    else
+      rc=$?
+      if [ "$rc" -eq 1 ]; then
+        echo "go-bump: golang:$target-alpine is not published" >&2
+      fi
+      exit 2
+    fi
     pattern="(^|[^0-9.v])${current//./\\.}([^0-9.]|\$)"
     files=$(git grep -I -l -E "$pattern" -- . \
       ':!CHANGELOG*' ':!FORK_CHANGES.md' ':!releases' ':!*.sum' ':!*_test.go' ':!GO127_DIFF.txt' || true)
     [ -n "$files" ] || { echo "go-bump: nothing to change" >&2; exit 2; }
     printf '%s\n' "$files" | while IFS= read -r f; do
-      sed -i -E "s/$pattern/\\1$target\\2/g" "$f"
+      sed -i -E ":a; s/$pattern/\\1$target\\2/g; ta" "$f"
     done
-    left=$(git grep -I -n -E "$pattern" -- go.mod Dockerfile .github || true)
+    left=$(git grep -I -n -E "$pattern" -- . \
+      ':!CHANGELOG*' ':!FORK_CHANGES.md' ':!releases' ':!*.sum' ':!*_test.go' ':!GO127_DIFF.txt' || true)
     [ -z "$left" ] || { echo "go-bump: old version still present:" >&2; echo "$left" >&2; exit 2; }
     git diff --stat | tail -30
     echo "go-bump: $current to $target in $(printf '%s\n' "$files" | wc -l) files. Review, run the gates, then commit."
