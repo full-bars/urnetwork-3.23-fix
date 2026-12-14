@@ -1,5 +1,5 @@
 # --- Build Stage ---
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 
 # Supported Docker image platforms are linux/amd64 and linux/arm64 only.
 # TARGETVARIANT (for example arm/v7 or arm/v6) is not wired because release.yml
