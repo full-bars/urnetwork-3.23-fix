@@ -365,11 +365,29 @@ func validateControlValue(canonicalKey, value string) error {
 
 // isSocketUnavailable returns true if the error indicates that the Unix domain
 // socket does not exist or connection was refused (provider not running).
+// wsaENETDOWN is Winsock WSAENETDOWN (10050), text "A socket operation encountered a dead
+// network". Current Windows runners return it when a Unix domain socket path does not exist,
+// where older ones returned "file not found". It is the same condition: nothing answers there.
+const wsaENETDOWN = syscall.Errno(10050)
+
+// isWinsockNetDown reports whether err carries WSAENETDOWN. The value cannot collide with a
+// Unix errno, so the check is safe on every platform.
+func isWinsockNetDown(err error) bool {
+	var errno syscall.Errno
+	return errors.As(err, &errno) && errno == wsaENETDOWN
+}
+
 func isSocketUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
 	if os.IsNotExist(err) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	// A hint error is only built for an unavailable socket, and its text no longer carries the
+	// platform wording. Callers that ask again after classifySocketDialError must still get true.
+	var hint *socketHintError
+	if errors.As(err, &hint) {
 		return true
 	}
 	var netErr *net.OpError
@@ -386,8 +404,12 @@ func isSocketUnavailable(err error) bool {
 	}
 	// Windows (Winsock) errno compatibility: WSAECONNREFUSED (10061), WSAEINVAL (10022), WSAENOTSOCK (10038)
 	// and descriptive socket error messages when dialing an offline Unix domain socket on Windows.
+	if isWinsockNetDown(err) {
+		return true
+	}
 	errStr := strings.ToLower(err.Error())
 	if strings.Contains(errStr, "actively refused") ||
+		strings.Contains(errStr, "dead network") ||
 		strings.Contains(errStr, "invalid argument") ||
 		strings.Contains(errStr, "not a socket") ||
 		strings.Contains(errStr, "not found") ||
@@ -420,8 +442,14 @@ var sameUserProviderRunningFn = sameUserProviderRunning
 
 func sameUserProviderRunning(sockPath string) bool {
 	sockDir := filepath.Clean(filepath.Dir(sockPath))
+	me := currentUserName()
 	for _, p := range narrowToAccessible(discoverProcessesFn()) {
 		if !p.Running {
+			continue
+		}
+		// narrowToAccessible keeps every user's providers on macOS, so the user is checked here
+		// as well. A provider whose user is unknown still counts, as it did before.
+		if me != "" && p.User != "" && p.User != me {
 			continue
 		}
 		if p.StateDir == "" || filepath.Clean(p.StateDir) == sockDir {
