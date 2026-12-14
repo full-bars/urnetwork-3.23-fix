@@ -648,7 +648,9 @@ func dialExtenderQuic(
 		return nil, nil, err
 	}
 	stream := newExtenderH3Stream(rawStream, ExtenderMaxHeaderByteCount)
-	watcher.attachStream(stream)
+	if err := watcher.attachStream(stream); err != nil {
+		return nil, nil, err
+	}
 	writer := flight.newWriter(stream)
 
 	// http3 rejects a request stream header that carries a body, so the body

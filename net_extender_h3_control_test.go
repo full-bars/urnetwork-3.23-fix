@@ -70,12 +70,17 @@ func newTestH3TLSConfig(t *testing.T) *tls.Config {
 
 func startRawQuicH3Server(t *testing.T, onConn func(context.Context, *quic.Conn)) int {
 	t.Helper()
+	return startRawQuicH3ServerWithConfig(t, &quic.Config{}, onConn)
+}
+
+func startRawQuicH3ServerWithConfig(t *testing.T, quicCfg *quic.Config, onConn func(context.Context, *quic.Conn)) int {
+	t.Helper()
 	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
 	if err != nil {
 		t.Fatalf("listen udp: %v", err)
 	}
 	tr := &quic.Transport{Conn: udpConn}
-	ln, err := tr.Listen(newTestH3TLSConfig(t), &quic.Config{})
+	ln, err := tr.Listen(newTestH3TLSConfig(t), quicCfg)
 	if err != nil {
 		tr.Close()
 		udpConn.Close()
@@ -320,13 +325,12 @@ func TestExtenderH3DialDrainsOnGoawayIncludingStream(t *testing.T) {
 		if ctrl == nil {
 			return
 		}
-		// Cutoff 4 includes client stream 0 (0 < 4).
-		_ = writeGoawayFrame(ctrl, 4)
-
 		str, err := conn.AcceptStream(ctx)
 		if err != nil {
 			return
 		}
+		// Cutoff 4 includes the in-flight client stream 0 (0 < 4).
+		_ = writeGoawayFrame(ctrl, 4)
 		// Drain request HEADERS + signed-header DATA frame.
 		h3s := newExtenderH3Stream(str, ExtenderMaxHeaderByteCount)
 		// Read request HEADERS frame manually.
@@ -523,6 +527,56 @@ func TestExtenderH3GoawayValidation(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("connection stayed open after increasing GOAWAY cutoff")
+		}
+	})
+}
+
+func TestExtenderH3DialRejectsNewRequestAfterGoawayAboveStreamID(t *testing.T) {
+	t.Run("watcher rejects attach after GOAWAY(4)", func(t *testing.T) {
+		canceled := false
+		w := &extenderH3ControlWatcher{
+			cancelSetup: func() { canceled = true },
+		}
+		w.handleGoaway(4)
+		if !canceled {
+			t.Fatal("expected cancelSetup when GOAWAY arrives before request stream")
+		}
+		if !errors.Is(w.err(), errExtenderH3Retryable) {
+			t.Fatalf("expected retryable error, got %v", w.err())
+		}
+		raw := newRaceCheckRawStream(nil, false, false)
+		s := newExtenderH3Stream(raw, ExtenderMaxHeaderByteCount)
+		if err := w.attachStream(s); !errors.Is(err, errExtenderH3Retryable) {
+			t.Fatalf("expected retryable error from attachStream, got %v", err)
+		}
+		if !raw.canceledWrite.Load() {
+			t.Fatal("expected attachStream to abort stream after prior GOAWAY")
+		}
+	})
+
+	t.Run("dial fails promptly when GOAWAY(4) arrives before stream opens", func(t *testing.T) {
+		// MaxIncomingStreams: -1 withholds client bidi stream credit so
+		// OpenStreamSync waits while the server delivers GOAWAY(4).
+		port := startRawQuicH3ServerWithConfig(t, &quic.Config{MaxIncomingStreams: -1}, func(ctx context.Context, conn *quic.Conn) {
+			ctrl := writeServerControlSettings(t, conn)
+			if ctrl == nil {
+				return
+			}
+			_ = writeGoawayFrame(ctrl, 4)
+			<-ctx.Done()
+		})
+		start := time.Now()
+		conn, _, err := dialLocalTestExtender(port, 2*time.Second)
+		elapsed := time.Since(start)
+		if conn != nil {
+			conn.Close()
+			t.Fatal("expected dial to fail on GOAWAY(4) before request stream")
+		}
+		if !errors.Is(err, errExtenderH3Retryable) {
+			t.Fatalf("expected retryable error, got %v", err)
+		}
+		if elapsed > 700*time.Millisecond {
+			t.Fatalf("dial waited %v instead of failing promptly: %v", elapsed, err)
 		}
 	})
 }

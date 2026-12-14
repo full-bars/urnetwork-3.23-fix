@@ -254,10 +254,20 @@ func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
 		w.mu.Unlock()
 		return
 	}
-	target := uint64(0)
-	if w.streamIDSet {
-		target = uint64(w.streamID)
+	if !w.streamIDSet {
+		// RFC 9114 §5.2: do not initiate a new request after GOAWAY, even when
+		// its stream ID would be below the cutoff.
+		if w.abortErr == nil {
+			w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d before request stream opened: %w", cutoff, errExtenderH3Retryable)
+		}
+		cancelSetup := w.cancelSetup
+		w.mu.Unlock()
+		if cancelSetup != nil {
+			cancelSetup()
+		}
+		return
 	}
+	target := uint64(w.streamID)
 	if cutoff > target {
 		w.mu.Unlock()
 		return
@@ -302,20 +312,21 @@ func (w *extenderH3ControlWatcher) handleControlClosed() {
 	}
 }
 
-func (w *extenderH3ControlWatcher) attachStream(stream *extenderH3Stream) {
+func (w *extenderH3ControlWatcher) attachStream(stream *extenderH3Stream) error {
 	w.mu.Lock()
 	w.stream = stream
 	w.streamID = stream.StreamID()
 	w.streamIDSet = true
-	if w.hasGoaway && !w.responseGot && w.minGoaway <= uint64(w.streamID) && w.abortErr == nil {
-		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", w.minGoaway, w.streamID, errExtenderH3Retryable)
+	if w.hasGoaway && !w.responseGot && w.abortErr == nil {
+		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d before request stream %d: %w", w.minGoaway, w.streamID, errExtenderH3Retryable)
 	}
-	aborted := w.abortErr != nil
+	abortErr := w.abortErr
 	w.mu.Unlock()
 
-	if aborted {
+	if abortErr != nil {
 		stream.abort()
 	}
+	return abortErr
 }
 
 // markResponseReceived records that the response HEADERS arrived. It returns
