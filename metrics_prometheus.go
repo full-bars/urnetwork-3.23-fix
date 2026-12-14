@@ -30,6 +30,7 @@ type prometheusCounters struct {
 	once      sync.Once
 	trafficMu sync.Mutex
 	traffic   trafficCounterTracker
+	series    *proxySeriesSelector // guarded by trafficMu
 }
 
 // trafficCounterTracker retains observed traffic from proxies that leave.
@@ -338,8 +339,25 @@ func PrometheusHandler() http.Handler {
 		sort.Strings(keys)
 		var proxyBytes, proxyBillable, proxyClients, proxyAge strings.Builder
 		var totalClients int64
+		// Only the selected proxies get their own series. The totals above and
+		// the client count below still cover every proxy.
+		billableTotals := make(map[string]uint64, len(keys))
 		for _, key := range keys {
 			bw := bandwidth[key]
+			billableTotals[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
+		}
+		globalProm.trafficMu.Lock()
+		if globalProm.series == nil {
+			globalProm.series = newProxySeriesSelector()
+		}
+		exported, seriesStats := globalProm.series.selectKeys(time.Now(), billableTotals, proxySeriesLimit())
+		globalProm.trafficMu.Unlock()
+		for _, key := range keys {
+			bw := bandwidth[key]
+			if !exported[key] {
+				totalClients += bw.Clients.Load()
+				continue
+			}
 			rx := bw.TotalRx.Load()
 			tx := bw.TotalTx.Load()
 			billRx := bw.BillableRx.Load()
@@ -350,8 +368,14 @@ func PrometheusHandler() http.Handler {
 			fmt.Fprintf(&proxyBytes, "urnet_proxy_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, tx)
 			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"in\"} %d\n", proxyID, billRx)
 			fmt.Fprintf(&proxyBillable, "urnet_proxy_billable_bytes_total{proxy=%s,direction=\"out\"} %d\n", proxyID, billTx)
-			fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
-			fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, bw.MaxAge().Seconds())
+			// A gauge at zero is left out. An absent sample means nothing is there,
+			// and most proxies are idle, so this is most of these two families.
+			if clients != 0 {
+				fmt.Fprintf(&proxyClients, "urnet_proxy_clients{proxy=%s} %d\n", proxyID, clients)
+			}
+			if age := bw.MaxAge().Seconds(); age != 0 {
+				fmt.Fprintf(&proxyAge, "urnet_proxy_session_age_seconds{proxy=%s} %g\n", proxyID, age)
+			}
 			totalClients += clients
 		}
 		fmt.Fprintf(&b, "# HELP urnet_proxy_bytes_total Cumulative bytes transferred per proxy.\n")
@@ -366,6 +390,20 @@ func PrometheusHandler() http.Handler {
 		fmt.Fprintf(&b, "# HELP urnet_proxy_session_age_seconds How long the current client presence window has been active per proxy.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_proxy_session_age_seconds gauge\n")
 		b.WriteString(proxyAge.String())
+		fmt.Fprintf(&b, "# HELP urnet_proxy_series_tracked Proxies tracked for per-proxy series.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_series_tracked gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_series_tracked %d\n", seriesStats.Tracked)
+		fmt.Fprintf(&b, "# HELP urnet_proxy_series_exported Proxies that have their own per-proxy series (the rest are only in the totals).\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_series_exported gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_series_exported %d\n", seriesStats.Exported)
+		fmt.Fprintf(&b, "# HELP urnet_proxy_zero_earners Tracked proxies with no recent billable bytes.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_zero_earners gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_zero_earners %d\n", seriesStats.ZeroEarner)
+		fmt.Fprintf(&b, "# HELP urnet_proxy_earnings_share Percent of recent billable bytes (decayed, about two days) held by the lowest earning share of tracked proxies.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_earnings_share gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"10\"} %g\n", seriesStats.Share10)
+		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"25\"} %g\n", seriesStats.Share25)
+		fmt.Fprintf(&b, "urnet_proxy_earnings_share{bottom=\"50\"} %g\n", seriesStats.Share50)
 		fmt.Fprintf(&b, "# HELP urnet_billable_bytes_total Aggregate billable bytes for this provider.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_billable_bytes_total counter\n")
 		fmt.Fprintf(&b, "urnet_billable_bytes_total{direction=\"in\"} %d\n", trafficTotals[0])

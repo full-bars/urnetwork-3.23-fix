@@ -216,12 +216,13 @@ func validateSetValue(key, value string) error {
 // setKeyFiles maps a user-facing `set` key to the filename the provider reads
 // in its state dir. Mirrors the legacy _set_key_to_file table.
 var setKeyFiles = map[string]string{
-	"node-name":         "node_name",
-	"proxy-url-max":     "proxy_url_max",
-	"proxy-url-refresh": "proxy_url_refresh",
-	"cleanup-scope":     "proxy_dead_cleanup_scope",
-	"cleanup-interval":  "proxy_dead_cleanup_interval",
-	"fast-auth":         "fast_auth",
+	"node-name":            "node_name",
+	"proxy-url-max":        "proxy_url_max",
+	"metrics-proxy-series": "metrics_proxy_series",
+	"proxy-url-refresh":    "proxy_url_refresh",
+	"cleanup-scope":        "proxy_dead_cleanup_scope",
+	"cleanup-interval":     "proxy_dead_cleanup_interval",
+	"fast-auth":            "fast_auth",
 }
 
 // setKeyHelps describes each key for `set help` / usage.
@@ -635,6 +636,7 @@ func formatSets(p Provider, want string) error {
 		{"fast-auth", "fast_auth"},
 		{"self-heal", "proxy_self_heal"},
 		{"proxy-url-max", "proxy_url_max"},
+		{"metrics-proxy-series", "metrics_proxy_series"},
 		{"proxy-url-refresh", "proxy_url_refresh"},
 		{"cleanup-scope", "proxy_dead_cleanup_scope"},
 		{"cleanup-interval", "proxy_dead_cleanup_interval"},
