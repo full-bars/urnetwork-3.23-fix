@@ -1,23 +1,23 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                        FLOWING    16:04:31
  *[1 Overview] [2 Remote] [7 Bytes]
 + Billable, 10m -----------------------------------------------------++ Now -----------------------+
-|40 MiB/s+                                                           ||RATE             now  1m    |
-|        |                                                           || billable 38.2 MiB/s 41M    |
-|        |        _-+*+~_                 .~*#=.                 _-=*|| total    64.1 MiB/s 82M    |
-|20 MiB/s+     .~*#######+~+ Menu --------------------------------------+                          |
-|        |  .=*############|> Theme             < mono >                |TES     session lifetime  |
-|        |+################|  Graph style       < braille >             |illable     45G     256T  |
-|   0 B/s+#################|  Dot fade time     < 5 s >                 |oved        90G        -  |
-+--------------------------|  Dot motion        < pulse >               |                          |
+|    40 MiB/s+       *******              ****^***              *****||RATE             now  1m    |
+|            |********     ****************      ****************    || billable 38.2 MiB/s 41M    |
+|            |                                                       || total    64.1 MiB/s 82M    |
+|       0 B/s+             + Menu --------------------------------------+                          |
+|            |             |> Theme             < mono >                |TES     session lifetime  |
+|            |*********   *|  Graph style       < braille >             |illable     45G     256T  |
+|    40 MiB/s+        *****|  Dot fade time     < 5 s >                 |oved        90G        -  |
++ Cube-root scale  ^ peak -|  Dot motion        < pulse >               |                          |
 + Total traffic, 10m ------|  Heatmap style     < Glow >                |ients   212               |
-|60 MiB/s+                 |  Capability scan   < press Enter >         |ssions  200 pqe / 12 cl   |
-|        |           ._    |  Reset traffic     < confirm >             |essure  ###---------- 0.21|
-|        |       _-=###+-_ |  Reset clients     < confirm >             |                          |
-|30 MiB/s+    _-+#########+|  The colors of the whole dashboard.        |                          |
-|        | _~+#############|                                            |                          |
-|        |*################|                                            |--------------------------+
-|   0 B/s+#################|                                            |esources -----------------+
-+--------------------------|  ok warn bad accent graph dim              |ap  ####------ 1.8/4.0 GiB|
+|    60 MiB/s+      *******|  Capability scan   < press Enter >         |ssions  200 pqe / 12 cl   |
+|            |*******      |  Reset traffic     < confirm >             |essure  ###---------- 0.21|
+|            |             |  Reset clients     < confirm >             |                          |
+|       0 B/s+             |  The colors of the whole dashboard.        |                          |
+|            |             |                                            |                          |
+|            |********     |                                            |--------------------------+
+|    60 MiB/s+       ******|                                            |esources -----------------+
++ Cube-root scale  ^ peak -|  ok warn bad accent graph dim              |ap  ####------ 1.8/4.0 GiB|
 + Proxies -----------------| theme fixed by NO_COLOR or TERM            |s   ------------ 310/65536|
 |up         ###############| j/k select   h/l change   Esc close        |s   2.1 GiB               |
 |dropped    ##-------------+--------------------------------------------+r   1204                  |

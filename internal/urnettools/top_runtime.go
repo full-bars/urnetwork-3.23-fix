@@ -23,8 +23,8 @@ const (
 	// topScaleHeadroom is how far above the peak a raised axis is put, so a burst
 	// a little above the last one does not rescale the chart again.
 	topScaleHeadroom = 1.25
-	// topScaleHold is how long the peak must stay well under the axis before it
-	// comes back down; topScaleLowFrac is what "well under" means.
+	// topScaleHold caps the time the peak must stay well below the axis
+	// before it comes down. Short graph windows use their own duration.
 	topScaleHold    = 30 * time.Second
 	topScaleLowFrac = 0.6
 
@@ -48,9 +48,8 @@ const (
 )
 
 // topScale holds one graph's axis top steady. The top rises at once when the
-// data outgrows it (to a value with headroom), and comes back down only after the peak has
-// stayed well under it for topScaleHold, so a burst scrolling off the left edge
-// does not zoom the whole chart in the moment it goes.
+// data outgrows it, with room for smaller bursts. It comes back down only
+// after the peak stays below the low threshold for the hold duration.
 type topScale struct {
 	top      float64
 	lowSince time.Time
@@ -58,17 +57,17 @@ type topScale struct {
 
 // update folds in the current peak of the series and returns the axis top to
 // use, zero when there is nothing to scale to.
-func (s *topScale) update(peak float64, now time.Time, binary bool) float64 {
+func (s *topScale) update(peak float64, now time.Time, binary bool, hold time.Duration) float64 {
 	want := tui.NiceCeil(peak*topScaleHeadroom, binary)
 	switch {
 	case peak > s.top:
 		// The data no longer fits: raise at once, with headroom, so the next
 		// burst a little higher does not need another rescale.
 		s.top, s.lowSince = want, time.Time{}
-	case want <= s.top*topScaleLowFrac:
+	case s.top > 0 && want <= s.top*topScaleLowFrac:
 		if s.lowSince.IsZero() {
 			s.lowSince = now
-		} else if now.Sub(s.lowSince) >= topScaleHold {
+		} else if now.Sub(s.lowSince) >= hold {
 			s.top, s.lowSince = want, time.Time{}
 		}
 	default:
