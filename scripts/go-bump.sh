@@ -23,7 +23,7 @@ minor=${current%.*}
 
 latest_patch() {
   local json
-  if [ -n "${GO_DL_JSON:-}" ]; then json=$(cat "$GO_DL_JSON"); else json=$(curl -fsS 'https://go.dev/dl/?mode=json&include=all'); fi
+  if [ -n "${GO_DL_JSON:-}" ]; then json=$(cat "$GO_DL_JSON"); else json=$(curl -fsSL --connect-timeout 15 --max-time 60 'https://go.dev/dl/?mode=json&include=all'); fi
   printf '%s' "$json" | python3 -I -c '
 import json, re, sys
 minor = sys.argv[1]
@@ -45,7 +45,7 @@ print("%s.%d" % (minor, best))
 image_exists() {
   [ "${GO_IMAGE_CHECK:-}" = skip ] && return 0
   local code
-  if ! code=$(curl -sS -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/library/golang/tags/$1-alpine"); then
+  if ! code=$(curl -sSL --connect-timeout 15 --max-time 60 -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/library/golang/tags/$1-alpine"); then
     echo "go-bump: Docker Hub lookup failed" >&2
     return 2
   fi
@@ -56,7 +56,9 @@ image_exists() {
   esac
 }
 
-version_gt() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+version_gt() {
+  python3 -I -c 'import sys; sys.exit(not (tuple(map(int, sys.argv[1].split("."))) > tuple(map(int, sys.argv[2].split(".")))))' "$1" "$2"
+}
 
 case "$mode" in
   check)
@@ -75,7 +77,7 @@ case "$mode" in
     ;;
   apply)
     target=${2:-$(latest_patch)}
-    [[ "$target" == "$minor".* ]] || { echo "go-bump: $target is not a patch of $minor (a new minor needs the owner)" >&2; exit 2; }
+    [[ "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${target%.*}" == "$minor" ]] || { echo "go-bump: $target is not a patch of $minor (a new minor needs the owner)" >&2; exit 2; }
     version_gt "$target" "$current" || { echo "go-bump: $target is not newer than $current" >&2; exit 2; }
     if image_exists "$target"; then
       :
@@ -86,16 +88,27 @@ case "$mode" in
       fi
       exit 2
     fi
-    pattern="(^|[^0-9.v])${current//./\\.}([^0-9.]|\$)"
-    files=$(git grep -I -l -E "$pattern" -- . \
+    # Select candidates broadly, then use the same exact boundary for edits and verification.
+    files=$(git grep -I -l -F "$current" -- . \
       ':!CHANGELOG*' ':!FORK_CHANGES.md' ':!releases' ':!*.sum' ':!*_test.go' ':!GO127_DIFF.txt' || true)
     [ -n "$files" ] || { echo "go-bump: nothing to change" >&2; exit 2; }
-    printf '%s\n' "$files" | while IFS= read -r f; do
-      sed -i -E ":a; s/$pattern/\\1$target\\2/g; ta" "$f"
-    done
-    left=$(git grep -I -n -E "$pattern" -- . \
-      ':!CHANGELOG*' ':!FORK_CHANGES.md' ':!releases' ':!*.sum' ':!*_test.go' ':!GO127_DIFF.txt' || true)
-    [ -z "$left" ] || { echo "go-bump: old version still present:" >&2; echo "$left" >&2; exit 2; }
+    printf '%s\n' "$files" | python3 -I -c '
+import pathlib, re, sys
+current, target = sys.argv[1:]
+pattern = re.compile(rb"(?<![0-9.v])" + re.escape(current.encode()) + rb"(?![0-9]|\.[0-9])")
+changed = 0
+for name in sys.stdin.read().splitlines():
+    path = pathlib.Path(name)
+    before = path.read_bytes()
+    after, count = pattern.subn(target.encode(), before)
+    if count:
+        path.write_bytes(after)
+        changed += count
+        if pattern.search(path.read_bytes()):
+            sys.exit("go-bump: old version still present in " + name)
+if not changed:
+    sys.exit("go-bump: nothing to change")
+' "$current" "$target"
     git diff --stat | tail -30
     echo "go-bump: $current to $target in $(printf '%s\n' "$files" | wc -l) files. Review, run the gates, then commit."
     ;;
