@@ -1898,6 +1898,86 @@ func TestMetricsCountersPendingSourceGetsRestoreAndCatchUp(t *testing.T) {
 	}
 }
 
+// A slot that returns to an identity retention just pruned keeps its credit.
+// Reconciliation puts the base back for the live identity, so a catch-up
+// against that store must not read the slot's own bytes as another process's.
+func TestMetricsCountersPrunedBaseKeepsCredit(t *testing.T) {
+	saveCounters(t)
+	resetMetricsPersist(t)
+	path := testStorePath(t)
+	a, b := "203.0.113.71:1080", "203.0.113.72:1080"
+
+	if err := RestoreMetricsCounters(path); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	bw := registerTestProxyWithTraffic(t, 911001, a, 100, 0)
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("first flush: %v", err)
+	}
+
+	// The slot moves on, and the identity it left is old enough to prune:
+	// both the stored entry and the in-memory base must look stale, because
+	// the merge takes the newer of the two timestamps.
+	RegisterProxy(911001, b, b)
+	file, err := readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	old := file.Proxies[a]
+	old.LastSeen = 1
+	file.Proxies[a] = old
+	blob, err := json.Marshal(file)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, blob, 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+	metricsPersistMu.Lock()
+	stale := metricsProxyBase[a]
+	stale.LastSeen = 1
+	metricsProxyBase[a] = stale
+	metricsPersistMu.Unlock()
+
+	write := metricsPersistWrite
+	metricsPersistWrite = func(name string, data []byte, mode os.FileMode) error {
+		// The same slot returns to the pruned identity during the write.
+		RegisterProxy(911001, a, a)
+		metricsPersistWrite = write
+		return write(name, data, mode)
+	}
+	t.Cleanup(func() { metricsPersistWrite = write })
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("second flush: %v", err)
+	}
+	if file, err = readMetricsCountersFile(path); err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if _, ok := file.Proxies[a]; ok {
+		t.Fatal("the stale identity was not pruned")
+	}
+
+	// The base that came back with the identity is written for live A.
+	if err := FlushMetricsCounters(); err != nil {
+		t.Fatalf("third flush: %v", err)
+	}
+	file, err = readMetricsCountersFile(path)
+	if err != nil {
+		t.Fatalf("read store: %v", err)
+	}
+	if got := file.Proxies[a].TotalRx; got != 100 {
+		t.Fatalf("stored rx for the returned identity = %d, want 100", got)
+	}
+
+	// The slot's own 100 is still credited, so the catch-up has nothing to add.
+	if err := CatchUpMetricsCounters(); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	if got := bw.TotalRx.Load(); got != 100 {
+		t.Fatalf("slot rx after catch-up = %d, want 100", got)
+	}
+}
+
 func TestStatsFindingFinalWaitUsesElapsedTime(t *testing.T) {
 	saveCounters(t)
 	resetMetricsPersist(t)

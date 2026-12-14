@@ -616,15 +616,32 @@ func flushMetricsCounters() error {
 	defer proxyHealthMu.Unlock()
 	currentRecords := proxyBandwidthRecordsByKeyLocked()
 	metricsPersistMu.Lock()
+	// A generation change puts an identity's old base back into the store
+	// below, so that base still belongs to a live identity. Its credit has
+	// to survive, or a later catch-up reads the slot's own bytes as another
+	// process's and adds them a second time.
+	preserved := make(map[string]struct{}, len(metricsProxyGeneration))
+	for key, current := range metricsProxyGeneration {
+		if current == generation[key] {
+			continue
+		}
+		if _, ok := metricsProxyBase[key]; ok {
+			preserved[key] = struct{}{}
+		}
+	}
 	for _, health := range proxyHealthByIndex {
 		if health.bw == nil {
 			continue
 		}
 		for key, credit := range health.bw.persisted {
-			if _, kept := proxies[key]; !kept {
-				credit.known = metricsProxyCounters{}
-				health.bw.persisted[key] = credit
+			if _, kept := proxies[key]; kept {
+				continue
 			}
+			if _, kept := preserved[key]; kept {
+				continue
+			}
+			credit.known = metricsProxyCounters{}
+			health.bw.persisted[key] = credit
 		}
 	}
 	for key, saved := range sample.pending {
