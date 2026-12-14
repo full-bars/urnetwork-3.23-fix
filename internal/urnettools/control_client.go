@@ -442,8 +442,14 @@ var sameUserProviderRunningFn = sameUserProviderRunning
 
 func sameUserProviderRunning(sockPath string) bool {
 	sockDir := filepath.Clean(filepath.Dir(sockPath))
+	me := currentUserName()
 	for _, p := range narrowToAccessible(discoverProcessesFn()) {
 		if !p.Running {
+			continue
+		}
+		// narrowToAccessible keeps every user's providers on macOS, so the user is checked here
+		// as well. A provider whose user is unknown still counts, as it did before.
+		if me != "" && p.User != "" && p.User != me {
 			continue
 		}
 		if p.StateDir == "" || filepath.Clean(p.StateDir) == sockDir {
