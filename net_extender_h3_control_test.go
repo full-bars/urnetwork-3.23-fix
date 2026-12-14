@@ -9,6 +9,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"math/big"
 	"net"
@@ -23,6 +26,19 @@ import (
 
 	"github.com/urnetwork/connect/protocol"
 )
+
+func TestExtenderH3RetryMarkerIsNotExported(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "net_extender_h3_stream.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(f, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok && id.Name == "ErrExtenderH3Retryable" {
+			t.Error("unused retry marker must not be exported")
+		}
+		return true
+	})
+}
 
 func newTestH3TLSConfig(t *testing.T) *tls.Config {
 	t.Helper()
@@ -162,7 +178,7 @@ func TestExtenderH3DialFailsPromptlyOnGoawayCutoffZero(t *testing.T) {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		t.Fatalf("dial timed out instead of failing with GOAWAY error: %v", err)
 	}
-	if !errors.Is(err, ErrExtenderH3Retryable) {
+	if !errors.Is(err, errExtenderH3Retryable) {
 		t.Fatalf("expected ErrExtenderH3Retryable, got %v", err)
 	}
 }
@@ -193,7 +209,7 @@ func TestExtenderH3DialGoawayWithStalledUniStream(t *testing.T) {
 		conn.Close()
 		t.Fatal("expected GOAWAY failure")
 	}
-	if !errors.Is(err, ErrExtenderH3Retryable) {
+	if !errors.Is(err, errExtenderH3Retryable) {
 		t.Fatalf("expected GOAWAY failure: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
@@ -232,7 +248,7 @@ func TestExtenderH3DialFailsPromptlyOnControlStreamClose(t *testing.T) {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		t.Fatalf("dial timed out instead of failing on closed control stream: %v", err)
 	}
-	if !errors.Is(err, ErrExtenderH3Retryable) {
+	if !errors.Is(err, errExtenderH3Retryable) {
 		t.Fatalf("expected ErrExtenderH3Retryable, got %v", err)
 	}
 }

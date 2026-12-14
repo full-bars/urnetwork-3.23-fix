@@ -39,10 +39,10 @@ const (
 	extenderH3MaxUnknownFrameBytes   = 16 * 1024 * 1024
 )
 
-// ErrExtenderH3Retryable marks an HTTP/3 control-plane refusal (such as
+// errExtenderH3Retryable marks an HTTP/3 control-plane refusal (such as
 // GOAWAY excluding our stream or a closed server control stream before the
 // response) that can be retried on a fresh connection.
-var ErrExtenderH3Retryable = errors.New("http3: retryable extender dial failure")
+var errExtenderH3Retryable = errors.New("http3: retryable extender dial failure")
 
 // openExtenderH3ControlStream opens the client HTTP/3 control stream and sends
 // a minimal SETTINGS frame. The stream stays open for the life of the QUIC
@@ -240,7 +240,7 @@ func (w *extenderH3ControlWatcher) handleGoaway(cutoff uint64) {
 		return
 	}
 	if w.abortErr == nil {
-		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", cutoff, target, ErrExtenderH3Retryable)
+		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", cutoff, target, errExtenderH3Retryable)
 	}
 	stream := w.stream
 	cancelSetup := w.cancelSetup
@@ -261,7 +261,7 @@ func (w *extenderH3ControlWatcher) handleControlClosed() {
 		return
 	}
 	if w.abortErr == nil {
-		w.abortErr = fmt.Errorf("http3: server control stream closed before response: %w", ErrExtenderH3Retryable)
+		w.abortErr = fmt.Errorf("http3: server control stream closed before response: %w", errExtenderH3Retryable)
 	}
 	stream := w.stream
 	cancelSetup := w.cancelSetup
@@ -281,7 +281,7 @@ func (w *extenderH3ControlWatcher) attachStream(stream *extenderH3Stream) {
 	w.streamID = stream.StreamID()
 	w.streamIDSet = true
 	if w.hasGoaway && !w.responseGot && w.minGoaway <= uint64(w.streamID) && w.abortErr == nil {
-		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", w.minGoaway, w.streamID, ErrExtenderH3Retryable)
+		w.abortErr = fmt.Errorf("http3: server sent GOAWAY with cutoff %d for stream %d: %w", w.minGoaway, w.streamID, errExtenderH3Retryable)
 	}
 	aborted := w.abortErr != nil
 	w.mu.Unlock()
