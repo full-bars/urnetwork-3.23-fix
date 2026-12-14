@@ -613,12 +613,14 @@ func dialExtenderQuic(
 	flight := quicSendFlightForConn(quicConn)
 	flight.bind(quicConn)
 
-	h3Transport := &http3.Transport{MaxResponseHeaderBytes: ExtenderMaxHeaderByteCount}
-	clientConn := h3Transport.NewClientConn(quicConn)
-	stream, err := clientConn.OpenRequestStream(ctx)
+	if _, err := openExtenderH3ControlStream(quicConn, ExtenderMaxHeaderByteCount); err != nil {
+		return nil, nil, err
+	}
+	rawStream, err := quicConn.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	stream := newExtenderH3Stream(rawStream, ExtenderMaxHeaderByteCount)
 	writer := flight.newWriter(stream)
 
 	// http3 rejects a request stream header that carries a body, so the body
@@ -752,7 +754,7 @@ func (self *bufferedConn) Read(b []byte) (int, error) {
 // reverse order on Close, so a caller that holds only the stream still frees
 // the whole carrier.
 type streamConn struct {
-	stream     *http3.RequestStream
+	stream     *extenderH3Stream
 	writer     *quicSendFlightWriter
 	localAddr  net.Addr
 	remoteAddr net.Addr
@@ -761,7 +763,7 @@ type streamConn struct {
 }
 
 func newStreamConn(
-	stream *http3.RequestStream,
+	stream *extenderH3Stream,
 	writer *quicSendFlightWriter,
 	localAddr net.Addr,
 	remoteAddr net.Addr,
