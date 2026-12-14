@@ -73,7 +73,12 @@ func TestMain(m *testing.M) {
 	if runtime.GOOS != "windows" && len(os.TempDir()) > 8 && tmpIsUsable("/tmp") {
 		_ = os.Setenv("TMPDIR", "/tmp")
 	}
-	tmp := os.TempDir()
+	// The config home is a private directory of this run. The temp base itself can
+	// be the shared /tmp, where a stray provider default would change selection.
+	tmp, err := os.MkdirTemp("", "urcfg")
+	if err != nil {
+		tmp = os.TempDir()
+	}
 	_ = os.Setenv("HOME", tmp)
 	if runtime.GOOS == "windows" {
 		_ = os.Setenv("USERPROFILE", tmp)
@@ -81,7 +86,11 @@ func TestMain(m *testing.M) {
 	} else {
 		_ = os.Setenv("XDG_CONFIG_HOME", tmp)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if err == nil {
+		_ = os.RemoveAll(tmp)
+	}
+	os.Exit(code)
 }
 
 // stubDiscovery swaps both discovery seams for the duration of one test.
