@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Restrict an owned control socket directory before creating the socket.
 - Enforce the per-source TCP and UDP flow limit when admitting a new flow.
 
 ## [v3.23.0-fix.37.3] - 2026-12-15

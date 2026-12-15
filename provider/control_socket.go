@@ -147,6 +147,9 @@ type controlSocketBinder struct {
 // owner-only access. It returns an error wrapping errControlSocketLive while
 // another process holds the socket.
 func bindControlSocket(path string) (net.Listener, error) {
+	if err := secureControlSocketDirectory(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("control socket directory: %w", err)
+	}
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
