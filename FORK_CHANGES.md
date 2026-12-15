@@ -4,9 +4,53 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.36.1 (see [releases/v3.23.0-fix.36.1.md](releases/v3.23.0-fix.36.1.md))
+**Latest published release**: v3.23.0-fix.37.2 (see [releases/v3.23.0-fix.37.2.md](releases/v3.23.0-fix.37.2.md))
 
 
+
+## Memory shed lowers the running-proxy cap under sustained memory pressure
+
+**Purpose**: A box can run out of memory before the thrash watchdog or the OOM cap acts. Memory shed watches the live heap and the host memory signal and lowers a running-proxy cap in small steps, so the pool shrinks before the provider is killed.
+
+**Files changed**: `provider/mem_shed.go` (new), `provider/mem_shed_test.go` (new), `provider/control_state.go`, `provider/control_socket.go`, `provider/important_log.go`, `provider/oom_cap.go`, `provider/resource_pressure.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `internal/urnettools/top_model.go`.
+
+**Behavior**:
+- **Shadow by default.** The `mem_shed` setting takes `on`, `off` or `shadow` (default `shadow`). `shadow` only logs `[proxy][memshed]` lines. `on` applies the cap through a proxy reload. `urnet-tools set mem-shed off` sends `off` as a value.
+- **Trigger and steps.** When the live heap stays at its limit and the host is short of memory for ten minutes, the cap drops by about 5 percent (rounded up) every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little, waits during a thrash escalation, regrows slowly to 90 percent of the starting pool when the host is calm, and expires after a day.
+- **Log lines.** Decided actions log as `[proxy][memshed] shed`, `[proxy][memshed] regrow` or `[proxy][memshed] <kind>` (`expire`, `blocked`, `floor`, `budget`). In `shadow` mode, `(shadow, nothing parked)` follows the kind.
+
+**How to Identify in New Upstream**: Search for `memShedMode`, `memShedDecide`, `activeMemShedCap` and `mem_shed`.
+
+---
+
+## Per-proxy metric series are capped and a rendered scrape is reused
+
+**Purpose**: A host with thousands of proxies exported tens of thousands of per-proxy Prometheus lines at every scrape, and overlapping scrapes each paid for a full render. The render now exports per-proxy series only for the top earners and reuses one render for a short time.
+
+**Files changed**: `metrics_proxy_series.go` (new), `metrics_cache.go` (new), `metrics_prometheus.go`, `provider/metrics_proxy_series.go` (new), `provider/control_state.go`, `provider/control_socket.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `docs/Monitoring.md`, `docs/Configuration.md`.
+
+**Behavior**:
+- **Series cap.** `metrics_proxy_series` (default `200`) limits the proxies that get their own series. Membership is sticky, so a member keeps its series and its counters do not reset. `0` exports none and `all` exports every proxy. Totals still count every proxy. `urnet_proxy_series_tracked` and `urnet_proxy_series_exported` report the counts.
+- **Scrape cache.** `metrics_cache_seconds` (default `15`, range `0` to `3600`) reuses a rendered scrape for that long. `0` turns the cache off. Concurrent scrapes share one render.
+- **Settings.** `urnet-tools set metrics-proxy-series <count|all>` and `urnet-tools set metrics-cache-seconds <0-3600>` apply live at the next scrape.
+
+**How to Identify in New Upstream**: Search for `DefaultProxySeriesLimit`, `proxySeriesLimit`, `DefaultMetricsCacheSeconds` and `metrics_cache_seconds`.
+
+---
+
+## Transport and handshake diagnostics in the provider snapshot and `urtop`
+
+**Purpose**: The Transports page showed traffic share only. An operator could not see why a transport was not carrying traffic, or where handshakes failed. The snapshot now reports per-transport attempts, failures, last error stage, retry wait and oldest session, plus end-to-end handshake counts since start.
+
+**Files changed**: `transport_observations.go` (new), `transport_mode_stats.go` (new), `transport_h1_stats.go`, `transport.go`, `framed_message_conn.go`, `http_upgrade.go`, `provider/node_snapshot.go`, `pqe_tracker.go`, `transfer_encrypt.go`, `internal/urnettools/top_transport_details.go` (new), `internal/urnettools/top_page_transports.go`, `internal/urnettools/snapshot.go`.
+
+**Behavior**:
+- **Snapshot fields.** The provider snapshot reports the effective H3 mode and, per transport kind, attempts and failures per minute, the last error and its stage, the next retry time, the oldest open session age and datagram RX drops. It also reports handshake attempts, TLS ok and failed, identity verified and failed, PQE and no-PQE sessions, and up to eight TLS curves.
+- **Transports page.** Above 78 columns, `urtop` adds the detail columns that have values and an `E2E handshake since start` block below the table. The caption names the H3 mode, and the Now title shows `h3:<mode>` unless the mode is `direct`. A reply without a `transports` block clears the saved history.
+
+**How to Identify in New Upstream**: Search for `hasTransportDetails`, `E2E handshake since start` and `transport_observations`.
+
+---
 
 ## urtop heatmap dot motion and onset flashes
 
