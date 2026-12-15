@@ -1019,7 +1019,7 @@ steps.
 In addition to the main `[health]` line, when running with a proxy list the provider emits proxy health lines:
 
 ```
-❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d (since-start %s)
+❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d held=%d (since-start %s)
 [health][proxies] unreachable (dead): proxy[112] (203.0.113.11:1081), proxy[266] (203.0.113.14:1081), ... (+2 more)
 [health][proxies] failing (degraded): proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
@@ -1033,6 +1033,17 @@ Held identities wait for the platform limit on concurrent clients and appear sep
 | `degraded` | Proxies that worked before but are currently down. |
 | `recovered` / `lost` | Down->up and up->down transitions since the last heartbeat. |
 | `lifetime_recovered` / `lifetime_lost` | Cumulative transition counts since process start. |
+| `held` | Slots that wait on the platform's concurrent client limit. They are neither up nor down, and they are not a proxy fault. The field comes after the older ones, so a parser of the leading fields keeps working. |
+
+The one-line `❤️ [health] Verdict:` that follows counts held slots in its total and names them:
+
+```
+❤️ [health] Verdict: healthy — 1000 of 2000 proxies up and earning, 1000 of 2000 on a platform client limit hold (not a proxy fault, the first lifts at 14:05).
+❤️ [health] Verdict: held — all 7 proxies are on a platform client limit hold (not a proxy fault), the first lifts at 14:05; nothing can earn until it lifts.
+❤️ [health] Verdict: down — none of the 5 proxies is up; nothing can earn. 3 of 5 on a platform client limit hold (not a proxy fault).
+```
+
+With no held slots the wording is the same as before. When nothing is up and slots are held, the `[profit]` line gives `reason=held` and not `reason=no_proxies`.
 
 - The detail lines are capped at 50 entries in stdout (shows `... (+N more)` when truncated).
 - A complete, uncapped history is mirrored to `proxy_health.state` and `proxy_health.log` (default `~/.urnetwork`).
@@ -1267,7 +1278,7 @@ A fast, focused answer to **"are we earning right now, and if not, why?"**, emit
 | Field | Meaning |
 |---|---|
 | `earning` | `yes` if billable bytes moved in the last interval, else `no`. |
-| `reason` | Why not earning (`-` while earning): `warmup` (still ramping up), `no_proxies` (neither proxies nor direct transport up), `idle` (a transport is up but no clients matched), `no_traffic` (clients present but no billable bytes moved). |
+| `reason` | Why not earning (`-` while earning): `warmup` (still ramping up), `held` (nothing is up and slots wait on a platform client limit hold, which is not a proxy fault), `no_proxies` (neither proxies nor direct transport up), `idle` (a transport is up but no clients matched), `no_traffic` (clients present but no billable bytes moved). |
 | `mode` | The transport shape of the node: `direct` (the node's own address only, no proxies up), `proxies` (proxies up with the direct transport down or disabled), `mixed` (both up), or `none` (neither direct nor any proxy is up). The line can end with a short note, for example `(direct mode, no proxies configured)`, when there is something non-obvious to say. Alert on `mode=` and the numeric fields, not on the note. |
 | `clients` | End-user relay sessions active across all proxies right now. |
 | `rate` | Aggregate billable throughput since the previous tick. |

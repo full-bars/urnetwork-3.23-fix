@@ -1,0 +1,121 @@
+package main
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+// healthVerdictAttentionDownPct: how much of the pool may be down before
+// the plain-sentence health verdict reads "needs attention" (percent).
+const healthVerdictAttentionDownPct = 10
+
+// heldVerdictClause says that some slots wait on the platform's concurrent
+// client limit. That is a hold the platform set, so it is not a proxy fault,
+// and the operator should not go looking at the proxies.
+func heldVerdictClause(held, total int, earliest time.Time) string {
+	until := ""
+	if !earliest.IsZero() {
+		until = fmt.Sprintf(", the first lifts at %s", earliest.Local().Format("15:04"))
+	}
+	return fmt.Sprintf("%d of %d on a platform client limit hold (not a proxy fault%s)", held, total, until)
+}
+
+// earliestHold returns the soonest retry time of the held slots, or the zero
+// time with none.
+func earliestHold(held []connect.HeldProxy) time.Time {
+	var first time.Time
+	for _, h := range held {
+		if first.IsZero() || h.Until.Before(first) {
+			first = h.Until
+		}
+	}
+	return first
+}
+
+// proxyHealthVerdict builds the one-line plain-sentence verdict of the health
+// heartbeat, checked in severity order. Held slots count in the total and are
+// named in the line, so a half-held pool never reads as "all proxies up" and a
+// fully held pool never reads as a failure of the proxies. With nothing held
+// the wording is the same as it always was.
+//
+// "earning" means traffic RIGHT NOW (serving > 0), not billable-today, so a
+// box that is quiet after the midnight reset reads idle rather than unhealthy.
+func proxyHealthVerdict(uptime, confirmDelay time.Duration, up, dead, degraded, held, serving int, earliest time.Time) string {
+	down := dead + degraded
+	total := up + down + held
+	heldNote := ""
+	if held > 0 {
+		heldNote = heldVerdictClause(held, total, earliest)
+	}
+	const prefix = "❤️ [health] Verdict: "
+	switch {
+	case uptime < confirmDelay:
+		line := fmt.Sprintf("%sstarting up — %d of %d proxies up so far; failures are not judged until the first %s have passed.",
+			prefix, up, total, roundDur(confirmDelay))
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	case up == 0 && held > 0 && down == 0:
+		return fmt.Sprintf("%sheld — all %d proxies are on a platform client limit hold (not a proxy fault)%s; nothing can earn until it lifts.",
+			prefix, total, untilSuffix(earliest))
+	case up == 0:
+		line := fmt.Sprintf("%sdown — none of the %d proxies is up; nothing can earn.", prefix, total)
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	case down == 0 && serving > 0:
+		if held > 0 {
+			return fmt.Sprintf("%shealthy — %d of %d proxies up and earning, %s.", prefix, up, total, heldNote)
+		}
+		return fmt.Sprintf("%shealthy — all %d proxies up and earning, nothing needs attention.", prefix, total)
+	case down == 0:
+		if held > 0 {
+			return fmt.Sprintf("%shealthy but idle — %d of %d proxies up, no customer traffic right now, %s.", prefix, up, total, heldNote)
+		}
+		return fmt.Sprintf("%shealthy but idle — all %d proxies up, no customer traffic right now.", prefix, total)
+	case down*100 >= total*healthVerdictAttentionDownPct:
+		line := fmt.Sprintf("%sneeds attention — only %d of %d proxies up, %d down (%d dead, %d failing).",
+			prefix, up, total, down, dead, degraded)
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	default:
+		line := fmt.Sprintf("%smostly healthy — %d of %d proxies up, %d down (%d dead, %d failing); see the lists above.",
+			prefix, up, total, down, dead, degraded)
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	}
+}
+
+func untilSuffix(earliest time.Time) string {
+	if earliest.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf(", the first lifts at %s", earliest.Local().Format("15:04"))
+}
+
+func capitalFirst(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-32) + s[1:]
+}
+
+// countHeldHealth counts the proxy slots the health map reports as held. The
+// direct slot is not a proxy and is not counted.
+func countHeldHealth(health map[string]connect.ProxyHealthStatus) int {
+	n := 0
+	for key, h := range health {
+		if h.Health == "held" && !isDirectAddr(key) {
+			n++
+		}
+	}
+	return n
+}

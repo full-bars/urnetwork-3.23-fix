@@ -1959,11 +1959,20 @@ func sumLastN(deltas []uint64, n int) uint64 {
 // checks are ordered most-fundamental first: a healthy earning provider needs
 // a live transport, matched clients, and bytes actually moving.
 func earningReason(earning bool, proxiesUp int, clients int64, warmup bool, directUp bool) string {
+	return earningReasonHeld(earning, proxiesUp, clients, warmup, directUp, 0)
+}
+
+// earningReasonHeld is earningReason that also knows how many slots wait on a
+// platform client limit hold. With nothing up and slots held the reason is
+// "held", so the operator does not read a platform hold as a proxy outage.
+func earningReasonHeld(earning bool, proxiesUp int, clients int64, warmup bool, directUp bool, held int) string {
 	switch {
 	case earning:
 		return "-"
 	case warmup:
 		return "warmup"
+	case proxiesUp == 0 && !directUp && held > 0:
+		return "held"
 	case proxiesUp == 0 && !directUp:
 		return "no_proxies"
 	case clients == 0:
@@ -2096,7 +2105,7 @@ func runProfitHeartbeat(ctx context.Context) {
 			// quiet provider mid-ramp reports reason=warmup rather than a
 			// false "idle"/"no_traffic". Mirrors paceMonitor's done threshold.
 			warmup := len(connecting) >= 5
-			reason := earningReason(earning, proxiesOnly, clients, warmup, directUp)
+			reason := earningReasonHeld(earning, proxiesOnly, clients, warmup, directUp, countHeldHealth(connect.ProxyHealthByKey()))
 			mode := earningMode(directUp, proxiesOnly)
 			modeNote := profitModeNote(mode, proxiesOnly)
 			profitEmoji := ""
@@ -2231,10 +2240,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	// elapsed, so the startup ramp is not recorded as dead.
 	const deadConfirmDelay = 65 * time.Minute
 
-	// healthVerdictAttentionDownPct: how much of the pool may be down before
-	// the plain-sentence health verdict reads "needs attention" (percent).
-	const healthVerdictAttentionDownPct = 10
-
 	// per-proxy byte counts from the previous tick, used to compute rates.
 	prevTick := map[string]trafficBytes{}
 	prevTickTime := time.Now()
@@ -2339,11 +2344,14 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 
 		now := time.Now()
 		report := connect.ProxyHealthHeartbeat(uptime >= deadConfirmDelay)
-		down := len(report.Dead) + len(report.Degraded)
-		tlog("❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d (since-start %s)\n",
+		// held= comes after the existing fields so a parser that reads the
+		// leading ones keeps working. Held slots wait on the platform's client
+		// limit and are neither up nor down.
+		tlog("❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d held=%d (since-start %s)\n",
 			report.Up, len(report.Dead), len(report.Degraded),
 			len(report.Recovered), len(report.NewlyDegraded),
 			report.LifetimeRecovered, report.LifetimeLost,
+			len(report.Held),
 			clockLabel(startTime))
 		tlog("%s\n", governHealthLine(connect.GovernorStatusNow()))
 		// Feed the persistent all-time store: this loop is the exclusive
@@ -2550,24 +2558,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// severity order. "earning" means traffic RIGHT NOW (serving > 0),
 		// not billable-today, so a box that is quiet after the midnight reset
 		// reads idle rather than unhealthy.
-		totalProxies := report.Up + down
-		switch {
-		case uptime < deadConfirmDelay:
-			tlog("❤️ [health] Verdict: starting up — %d of %d proxies up so far; failures are not judged until the first %s have passed.\n",
-				report.Up, totalProxies, roundDur(deadConfirmDelay))
-		case report.Up == 0:
-			tlog("❤️ [health] Verdict: down — none of the %d proxies is up; nothing can earn.\n", totalProxies)
-		case down == 0 && serving > 0:
-			tlog("❤️ [health] Verdict: healthy — all %d proxies up and earning, nothing needs attention.\n", totalProxies)
-		case down == 0:
-			tlog("❤️ [health] Verdict: healthy but idle — all %d proxies up, no customer traffic right now.\n", totalProxies)
-		case down*100 >= totalProxies*healthVerdictAttentionDownPct:
-			tlog("❤️ [health] Verdict: needs attention — only %d of %d proxies up, %d down (%d dead, %d failing).\n",
-				report.Up, totalProxies, down, len(report.Dead), len(report.Degraded))
-		default:
-			tlog("❤️ [health] Verdict: mostly healthy — %d of %d proxies up, %d down (%d dead, %d failing); see the lists above.\n",
-				report.Up, totalProxies, down, len(report.Dead), len(report.Degraded))
-		}
+		tlog("%s\n", proxyHealthVerdict(uptime, deadConfirmDelay, report.Up, len(report.Dead), len(report.Degraded),
+			len(report.Held), serving, earliestHold(report.Held)))
 
 		// See desiredAddressesForHistoryPruning for why this isn't just
 		// currently-registered health entries.
