@@ -1207,6 +1207,25 @@ type UdpBuffer[BufferId comparable] struct {
 	sourceSequences map[TransferPath]map[BufferId]*UdpSequence
 }
 
+// removeSequenceWithLock removes a sequence from both indexes and releases its
+// source session before closing it. The caller holds mutex.
+func (self *UdpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, sequence *UdpSequence) {
+	if self.sequences[bufferId] != sequence {
+		return
+	}
+	delete(self.sequences, bufferId)
+	sourceSequences := self.sourceSequences[sequence.source]
+	delete(sourceSequences, bufferId)
+	if 0 == len(sourceSequences) {
+		delete(self.sourceSequences, sequence.source)
+		if self.bw != nil {
+			self.bw.Clients.Add(-1)
+			self.bw.RemoveSession(sequence.source)
+		}
+	}
+	sequence.Close()
+}
+
 // CancelSource cancels every flow of one source client and returns how many. It
 // only cancels: each sequence's own exit path removes it from the maps.
 func (self *UdpBuffer[BufferId]) CancelSource(sourceId Id) int {
@@ -1268,17 +1287,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 			if skip == nil || skip != sequence {
 				return sequence
 			} else {
-				sequence.Cancel()
-				delete(self.sequences, bufferId)
-				sourceSequences := self.sourceSequences[sequence.source]
-				delete(sourceSequences, bufferId)
-				if 0 == len(sourceSequences) {
-					delete(self.sourceSequences, sequence.source)
-					if self.bw != nil {
-						self.bw.Clients.Add(-1)
-						self.bw.RemoveSession(sequence.source)
-					}
-				}
+				self.removeSequenceWithLock(bufferId, sequence)
 			}
 		}
 
@@ -1358,18 +1367,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 				self.mutex.Lock()
 				defer self.mutex.Unlock()
 				sequence.Close()
-				if sequence == self.sequences[bufferId] {
-					delete(self.sequences, bufferId)
-					sourceSequences := self.sourceSequences[sequence.source]
-					delete(sourceSequences, bufferId)
-					if 0 == len(sourceSequences) {
-						delete(self.sourceSequences, sequence.source)
-						if self.bw != nil {
-							self.bw.Clients.Add(-1)
-							self.bw.RemoveSession(sequence.source)
-						}
-					}
-				}
+				self.removeSequenceWithLock(bufferId, sequence)
 			}()
 			sequence.Run()
 		})
@@ -1395,12 +1393,22 @@ func (self *UdpBuffer[BufferId]) udpSend(
 		}
 		return success, nil
 	} else if sequence == createdSequence {
-		// the flow this datagram opened has closed; drop the datagram
+		// the flow this datagram opened has closed; retire it and drop the datagram
+		self.mutex.Lock()
+		self.removeSequenceWithLock(bufferId, sequence)
+		self.mutex.Unlock()
 		MessagePoolReturn(ipPacket)
 		return false, err
 	} else {
 		// sequence closed, retry against a fresh one
-		success, err := initSequence(sequence).send(sendItem, timeout)
+		retrySequence := initSequence(sequence)
+		success, err := retrySequence.send(sendItem, timeout)
+		if err != nil && retrySequence == createdSequence {
+			// the replacement flow this retry opened has closed too; retire it
+			self.mutex.Lock()
+			self.removeSequenceWithLock(bufferId, retrySequence)
+			self.mutex.Unlock()
+		}
 		if !success {
 			MessagePoolReturn(ipPacket)
 		}
