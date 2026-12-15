@@ -272,6 +272,11 @@ type extenderRole struct {
 	// totals survive when a server leaves the live set
 	baseCarrierByteCounts map[string]extender.ExtenderCarrierByteStats
 	tcpRetries            int64
+	// when tcp 443 first failed to bind and has not bound since (zero while it
+	// is bound), and the process that held it when that was known. The main
+	// health verdict and the status summary say so after 15 minutes.
+	tcpBlockedSince time.Time
+	tcpHolder       string
 
 	// the activation loop, attached late by the direct slot (extender_activation.go)
 	activator       *connect.ExtenderActivator
@@ -624,6 +629,9 @@ func (r *extenderRole) remindTcpStillHeld(err error) {
 	who := ""
 	if holder := tcpPortHolder(fmt.Sprint(connect.ExtenderTcpPort)); holder != "" {
 		who = " (held by " + holder + ")"
+		r.mu.Lock()
+		r.tcpHolder = holder
+		r.mu.Unlock()
 	}
 	importantLogf("🌉❌ [extender] STILL BLOCKED: tcp 443 is unavailable%s after %d retries (%v). This host is not listed and gets no clients until it is freed. Next attempt at %s.\n",
 		who, tries, err, clockLabel(time.Now().Add(r.config.retryInterval)))
@@ -732,9 +740,18 @@ func (r *extenderRole) recordListenError(carrier string, err error) {
 	}
 	if carrier == connect.ExtenderCarrierTcp {
 		who := ""
-		if holder := tcpPortHolder(fmt.Sprint(connect.ExtenderTcpPort)); holder != "" {
+		holder := tcpPortHolder(fmt.Sprint(connect.ExtenderTcpPort))
+		if holder != "" {
 			who = " Port 443 is held by " + holder + "."
 		}
+		r.mu.Lock()
+		if r.tcpBlockedSince.IsZero() {
+			r.tcpBlockedSince = time.Now()
+		}
+		if holder != "" {
+			r.tcpHolder = holder
+		}
+		r.mu.Unlock()
 		importantLogf("🌉❌ [extender] CANNOT USE tcp 443: %v.%s%s "+
 			"The platform proves an extender by dialing back to it on tcp 443, so while that port is taken this host will NOT be listed "+
 			"and no clients will be sent to it, so every other extender port stays closed until tcp 443 can be bound. "+
@@ -869,6 +886,11 @@ func (r *extenderRole) refreshLocked() {
 	}
 	r.carriers = carriers
 	r.listenErrors = listenErrors
+	if carriers[connect.ExtenderCarrierTcp] {
+		// tcp 443 is bound: the block, if there was one, is over
+		r.tcpBlockedSince = time.Time{}
+		r.tcpHolder = ""
+	}
 	r.dnsPorts = slices.Sorted(maps.Keys(dnsPorts))
 	switch {
 	case len(r.servers) == 0 || len(carriers) == 0:
@@ -983,6 +1005,10 @@ type extenderRoleSnapshot struct {
 	Connections    int
 	Stats          extender.ExtenderStats
 	TcpRetries     int64
+	// TcpBlockedSince is zero while tcp 443 is bound, TcpHolder the process
+	// that held it when known.
+	TcpBlockedSince time.Time
+	TcpHolder       string
 	// per-service requests and per-stage refusals, summed over every server
 	// the role currently owns
 	ServiceCounts map[string]uint64
@@ -1022,6 +1048,9 @@ func (r *extenderRole) snapshot() extenderRoleSnapshot {
 		Dns53Requested: r.config.dnsPrivilegedPort || len(r.config.ports[connect.DefaultDnsPort]) > 0,
 		Stats:          r.baseStats,
 		TcpRetries:     r.tcpRetries,
+
+		TcpBlockedSince: r.tcpBlockedSince,
+		TcpHolder:       r.tcpHolder,
 	}
 	for carrier := range r.carriers {
 		snapshot.Carriers = append(snapshot.Carriers, carrier)

@@ -94,6 +94,34 @@ func proxyHealthVerdict(uptime, confirmDelay time.Duration, up, dead, degraded, 
 	}
 }
 
+// extenderBlockedAfter is how long tcp 443 must stay blocked before the main
+// verdict says so. A shorter block is usually a restart race.
+const extenderBlockedAfter = 15 * time.Minute
+
+// extenderBlockedClause is the clause the main health verdict gets when the
+// extender is on and tcp 443 has been blocked for more than 15 minutes, for
+// example "Extender not listed: tcp 443 held by nginx for 1h20m." It is empty
+// otherwise, and always empty when the extender is off.
+func extenderBlockedClause(reading extenderControlReading, now time.Time) string {
+	if !reading.Known || !reading.Running || reading.TcpBlockedSinceMs <= 0 {
+		return ""
+	}
+	blocked := now.Sub(time.UnixMilli(reading.TcpBlockedSinceMs))
+	if blocked <= extenderBlockedAfter {
+		return ""
+	}
+	who := "blocked"
+	if reading.TcpHolder != "" {
+		who = "held by " + reading.TcpHolder
+	}
+	minutes := int(blocked.Round(time.Minute) / time.Minute)
+	span := fmt.Sprintf("%dm", minutes)
+	if minutes >= 60 {
+		span = fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("Extender not listed: tcp 443 %s for %s.", who, span)
+}
+
 func untilSuffix(earliest time.Time) string {
 	if earliest.IsZero() {
 		return ""

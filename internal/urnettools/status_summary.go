@@ -98,6 +98,11 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		case e.Running && extenderRoleUnavailable(e.RoleState):
 			// the role exists but cannot serve, for example tcp 443 cannot be bound
 			extender.Level, extender.Text = statusWarn, "unavailable"
+			// say why when tcp 443 has been blocked for a while, for example
+			// "unavailable: not listed, tcp 443 held by nginx for 1h20m"
+			if clause := e.TcpBlockedClause(statusNow()); clause != "" {
+				extender.Text = "unavailable: not listed, " + clause
+			}
 		case e.Running:
 			extender.Text = "active"
 		case e.Activating:

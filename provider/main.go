@@ -2558,8 +2558,14 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// severity order. "earning" means traffic RIGHT NOW (serving > 0),
 		// not billable-today, so a box that is quiet after the midnight reset
 		// reads idle rather than unhealthy.
-		tlog("%s\n", proxyHealthVerdict(uptime, deadConfirmDelay, report.Up, len(report.Dead), len(report.Degraded),
-			len(report.Held), serving, earliestHold(report.Held)))
+		verdict := proxyHealthVerdict(uptime, deadConfirmDelay, report.Up, len(report.Dead), len(report.Degraded),
+			len(report.Held), serving, earliestHold(report.Held))
+		// a tcp 443 that stays blocked keeps this host out of the extender list,
+		// which the proxy counts above never show
+		if clause := extenderBlockedClause(globalExtenderManager.Reading(), time.Now()); clause != "" {
+			verdict += " " + clause
+		}
+		tlog("%s\n", verdict)
 
 		// See desiredAddressesForHistoryPruning for why this isn't just
 		// currently-registered health entries.

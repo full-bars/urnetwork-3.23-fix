@@ -169,6 +169,41 @@ type ExtenderReading struct {
 	Discovery       *ExtenderDiscovery     `json:"discovery,omitempty"`
 
 	BindRoute string `json:"bind_route,omitempty"`
+
+	// TcpBlockedSinceMs is when tcp 443 first failed to bind and has not bound
+	// since (unix ms, 0 when it is bound), and TcpHolder names the process that
+	// held it when that was known.
+	TcpBlockedSinceMs int64  `json:"tcp_blocked_since_ms,omitempty"`
+	TcpHolder         string `json:"tcp_holder,omitempty"`
+}
+
+// tcpBlockedClauseAfter is how long tcp 443 must stay blocked before the main
+// verdict and the status summary mention it. A short block is a restart race.
+const tcpBlockedClauseAfter = 15 * time.Minute
+
+// statusNow is the clock of the status rows, replaced by tests.
+var statusNow = time.Now
+
+// TcpBlockedClause is "tcp 443 held by X for 1h20m", empty unless the extender
+// is on and tcp 443 has been blocked for more than 15 minutes.
+func (e ExtenderReading) TcpBlockedClause(now time.Time) string {
+	if !e.Known || !e.Running || e.TcpBlockedSinceMs <= 0 {
+		return ""
+	}
+	blocked := now.Sub(time.UnixMilli(e.TcpBlockedSinceMs))
+	if blocked <= tcpBlockedClauseAfter {
+		return ""
+	}
+	who := "blocked"
+	if e.TcpHolder != "" {
+		who = "held by " + e.TcpHolder
+	}
+	minutes := int(blocked.Round(time.Minute) / time.Minute)
+	span := fmt.Sprintf("%dm", minutes)
+	if minutes >= 60 {
+		span = fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
+	}
+	return fmt.Sprintf("tcp 443 %s for %s", who, span)
 }
 
 var (

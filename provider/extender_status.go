@@ -105,11 +105,16 @@ type extenderControlReading struct {
 	OffReason     string `json:"off_reason,omitempty"`
 	Note          string `json:"note,omitempty"`
 	// Activating is whether the direct slot has attached the activation loop
-	Activating bool                    `json:"activating"`
-	Ports      []extenderPortReading   `json:"ports,omitempty"`
-	DnsPorts   []int                   `json:"dns_ports,omitempty"`
-	TcpRetries int64                   `json:"tcp_retries,omitempty"`
-	Families   []extenderFamilyReading `json:"families,omitempty"`
+	Activating bool                  `json:"activating"`
+	Ports      []extenderPortReading `json:"ports,omitempty"`
+	DnsPorts   []int                 `json:"dns_ports,omitempty"`
+	TcpRetries int64                 `json:"tcp_retries,omitempty"`
+	// TcpBlockedSinceMs is when tcp 443 first failed to bind and has not bound
+	// since (unix ms, 0 while it is bound). TcpHolder names the process that
+	// held it when known.
+	TcpBlockedSinceMs int64                   `json:"tcp_blocked_since_ms,omitempty"`
+	TcpHolder         string                  `json:"tcp_holder,omitempty"`
+	Families          []extenderFamilyReading `json:"families,omitempty"`
 	// LiveClients is the connections open over every carrier right now
 	LiveClients int `json:"live_clients"`
 	// Served is requests served for clients (see extender_tally.go)
@@ -155,6 +160,8 @@ func (m *extenderManager) Reading() extenderControlReading {
 	reading.RoleState = snapshot.State
 	reading.Note = snapshot.Note
 	reading.TcpRetries = snapshot.TcpRetries
+	reading.TcpBlockedSinceMs = unixMs(snapshot.TcpBlockedSince)
+	reading.TcpHolder = snapshot.TcpHolder
 	reading.DnsPorts = snapshot.DnsPorts
 	reading.LiveClients = snapshot.Connections
 	reading.RelayBytesIn = snapshot.Stats.IngressByteCount
