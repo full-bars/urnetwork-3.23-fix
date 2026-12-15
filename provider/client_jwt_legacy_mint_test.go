@@ -16,7 +16,7 @@ func TestPruneStaleEntriesKeepsEntriesWithoutMintedAt(t *testing.T) {
 		"stale":  {ByClientJWT: "stale-jwt", ClientID: "c-stale", MintedAt: now.Add(-clientJWTStaleAfter - time.Hour)},
 	}
 
-	pruned := pruneStaleEntries(entries)
+	pruned := pruneStaleEntries(entries, map[string]struct{}{}, now)
 
 	if _, ok := pruned["legacy"]; !ok {
 		t.Fatal("an entry with no MintedAt was pruned; an upgrade would force every proxy to re-auth")

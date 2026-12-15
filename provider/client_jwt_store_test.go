@@ -87,6 +87,7 @@ func TestClientJWTStorePruneStaleEntries(t *testing.T) {
 	}
 
 	reloaded := newClientJWTStore(path)
+	reloaded.configured = map[string]struct{}{} // neither proxy is configured
 	if _, ok := reloaded.Get("stale-proxy"); ok {
 		t.Error("expected stale entry to be pruned on load")
 	}

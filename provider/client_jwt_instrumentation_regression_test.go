@@ -15,6 +15,7 @@ func TestJWTStoreFailedRenameNotCompleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newClientJWTStore(p)
+	s.configured = map[string]struct{}{}
 	out := captureTlog(t, func() {
 		if err := s.Put("x", clientJWTEntry{MintedAt: time.Now()}); err == nil {
 			t.Fatal("expected failure")
@@ -50,6 +51,7 @@ func TestJWTStorePrunedDiskEntriesStayPruned(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newClientJWTStore(p)
+	s.configured = map[string]struct{}{}
 	if err := s.Put("new", fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +74,7 @@ func TestJWTStorePrunedDiskEntriesStayPruned(t *testing.T) {
 func TestJWTStoreBoundedActualChangeCause(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "store")
 	s := newClientJWTStore(p)
+	s.configured = map[string]struct{}{}
 	e := clientJWTEntry{MintedAt: time.Now()}
 	if err := s.Put("old", e); err != nil {
 		t.Fatal(err)

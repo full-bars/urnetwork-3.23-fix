@@ -431,8 +431,8 @@ func headStatusStoreClientID() ([16]byte, error) {
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return out, err
 	}
-	// the same stale rule the store applies when it loads
-	entry, ok := pruneStaleEntries(entries)["direct"]
+	// the direct identity is never pruned, so read it as it is on disk
+	entry, ok := entries[clientJWTDirectKey]
 	if !ok {
 		return out, errors.New("no direct client id in the client jwt store")
 	}

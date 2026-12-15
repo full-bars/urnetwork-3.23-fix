@@ -4629,7 +4629,9 @@ func provide(opts docopt.Opts) {
 		proxyDesiredSet[s.Key()] = s
 		proxySourceOf[s.Key()] = primarySource
 	}
+	proxyURLStateRead := true
 	if urlState, err := readProxyURLState(); err != nil {
+		proxyURLStateRead = false
 		tlog("[proxy][url] warning: could not read proxy_url.json: %v\n", err)
 	} else {
 		mergeProxyURLCache(proxyDesiredSet, proxySourceOf, urlState)
@@ -4653,6 +4655,13 @@ func provide(opts docopt.Opts) {
 	// before the warmth evaluation below reads them.
 	if globalClientJWTStore != nil {
 		globalClientJWTStore.AdoptLegacy(allProxySettings)
+		// Tell the store which logins are still configured, so an old login of a
+		// configured proxy is never pruned and can be renewed with its client_id.
+		// The set is complete here (file or config plus the cached URL list). When
+		// the URL cache could not be read it is not, so nothing is pruned yet.
+		if proxyURLStateRead {
+			globalClientJWTStore.SetConfigured(proxySettingsStoreKeys(allProxySettings))
+		}
 	}
 	// Load the per-proxy earnings history. It is loaded here rather than at
 	// package init so a test never picks up the real home directory's
@@ -5969,6 +5978,9 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", displayKey, putErr)
 					}
 				}
+				// Stamp the reuse (in memory, throttled to once a day) so an entry
+				// that is in use never looks idle to the prune.
+				globalClientJWTStore.Touch(identityKey)
 				return entry.ByClientJWT, parsedId, true, nil
 			}
 		}

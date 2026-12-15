@@ -1133,6 +1133,12 @@ func (r *ProxyReloader) reload() {
 	adoptLegacyProxyState(r.state, desiredValues)
 	if globalClientJWTStore != nil {
 		globalClientJWTStore.AdoptLegacy(desiredValues)
+		// The desired set (parked, held, trimmed and capped proxies included) is
+		// what stays configured. While a URL source is configured but its cache
+		// did not load this cycle, the set is incomplete, so leave the last one.
+		if urlCacheLoaded || !anySourceConfigured {
+			globalClientJWTStore.SetConfigured(proxySettingsStoreKeys(desiredValues))
+		}
 	}
 	if globalProxyEarningsStore != nil {
 		globalProxyEarningsStore.adoptLegacy(desiredValues)

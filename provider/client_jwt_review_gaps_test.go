@@ -56,6 +56,7 @@ func TestJWTStoreReviewCauseCases(t *testing.T) {
 			}
 			s := newClientJWTStore(path)
 			s.loaded = true
+			s.configured = map[string]struct{}{}
 			out := captureTlog(t, func() {
 				if err := s.flushBatchLocked(map[string]clientJWTEntry{"x": entry}, nil); err != nil {
 					t.Fatal(err)

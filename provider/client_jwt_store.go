@@ -15,10 +15,21 @@ import (
 	"github.com/urnetwork/connect"
 )
 
-// clientJWTStaleAfter prunes entries for proxies that haven't reconnected in
-// this long — mostly relevant to URL-sourced proxies, whose addresses churn
-// as dead entries get evicted and replaced.
-const clientJWTStaleAfter = 30 * 24 * time.Hour
+// clientJWTStaleAfter is how long an entry for a proxy that is no longer
+// configured is kept after it was last used or minted. It applies to URL-sourced
+// proxies, whose addresses churn as dead entries get evicted and replaced. An
+// entry whose proxy is still configured is never pruned, however old: the
+// token lives about 30 days, so a prune by mint age deleted every identity just
+// as the renewal path (provideAuth, "stored client JWT expired") could have
+// renewed it with the same client_id.
+const clientJWTStaleAfter = 90 * 24 * time.Hour
+
+// clientJWTTouchInterval throttles the in-memory last-use stamp so reuse at
+// startup does not rewrite the file. The stamp is persisted by the next flush.
+const clientJWTTouchInterval = 24 * time.Hour
+
+// clientJWTDirectKey is the store key of the native (direct slot) identity.
+const clientJWTDirectKey = "direct"
 
 // clientJWTMaxBackups is how many pre-restart snapshots to keep. Older
 // backups are pruned automatically when a new snapshot is created.
@@ -35,6 +46,17 @@ type clientJWTEntry struct {
 	ClientID    string    `json:"client_id"`
 	NetworkID   string    `json:"network_id"`
 	MintedAt    time.Time `json:"minted_at"`
+	// LastUsedAt is when the identity was last reused or renewed. Zero means
+	// never stamped, and the entry then ages from MintedAt.
+	LastUsedAt time.Time `json:"last_used_at,omitempty"`
+}
+
+// lastActive is the later of the mint and last-use times.
+func (e clientJWTEntry) lastActive() time.Time {
+	if e.LastUsedAt.After(e.MintedAt) {
+		return e.LastUsedAt
+	}
+	return e.MintedAt
 }
 
 // clientJWTStore persists each proxy's minted client JWT across process
@@ -55,13 +77,29 @@ type clientJWTStore struct {
 	skipped  int
 	attempts int
 	clock    func() time.Time
+	// configured is the set of store keys whose proxy is still configured.
+	// Nil until the first SetConfigured: with the set unknown nothing is
+	// pruned. The direct key is always configured.
+	configured map[string]struct{}
+	pruneClock func() time.Time
 }
 
 // sameAs compares by value; MintedAt goes through Equal because a time read
 // back from JSON carries no monotonic reading and so never == the original.
 func (e clientJWTEntry) sameAs(o clientJWTEntry) bool {
 	return e.ByClientJWT == o.ByClientJWT && e.ClientID == o.ClientID &&
-		e.NetworkID == o.NetworkID && e.MintedAt.Equal(o.MintedAt)
+		e.NetworkID == o.NetworkID && e.MintedAt.Equal(o.MintedAt) &&
+		e.LastUsedAt.Equal(o.LastUsedAt)
+}
+
+// pruneTime is the time the stale check measures against. It reads the test
+// hook when set and the wall clock otherwise, apart from clock, which the
+// flush timing tests feed from a fixed sequence.
+func (s *clientJWTStore) pruneTime() time.Time {
+	if s.pruneClock != nil {
+		return s.pruneClock()
+	}
+	return time.Now()
 }
 
 func (s *clientJWTStore) now() time.Time {
@@ -92,27 +130,83 @@ var globalClientJWTStore = func() *clientJWTStore {
 	return newClientJWTStore(filepath.Join(home, ".urnetwork", ".client_jwts.json"))
 }()
 
-// pruneStaleEntries returns a copy of entries with anything older than
-// clientJWTStaleAfter dropped. Shared by loadLocked and flushLocked so a
-// flush for one key can never resurrect entries that were already pruned in
-// memory: flushLocked reloads the raw on-disk map (to merge concurrent
-// writers, see its own comment) and, without re-applying this filter, would
-// write every stale entry straight back to disk the next time any other key
-// flushed.
-func pruneStaleEntries(entries map[string]clientJWTEntry) map[string]clientJWTEntry {
-	now := time.Now()
+// pruneStaleEntries returns a copy of entries without the ones that are both
+// unconfigured and unused for clientJWTStaleAfter. Shared by loadLocked and
+// flushLocked so a flush for one key can never resurrect entries that were
+// already pruned in memory: flushLocked reloads the raw on-disk map (to merge
+// concurrent writers, see its own comment) and, without re-applying this
+// filter, would write every stale entry straight back to disk.
+//
+// configured is the set of keys whose proxy is still configured (parked, held,
+// trimmed, capped and failing proxies all count). Those are never pruned. A nil
+// configured means the set is not known yet, and then nothing is pruned.
+func pruneStaleEntries(entries map[string]clientJWTEntry, configured map[string]struct{}, now time.Time) map[string]clientJWTEntry {
 	pruned := make(map[string]clientJWTEntry, len(entries))
 	for key, entry := range entries {
+		if configured == nil || key == clientJWTDirectKey {
+			pruned[key] = entry
+			continue
+		}
+		if _, ok := configured[key]; ok {
+			pruned[key] = entry
+			continue
+		}
 		// A zero MintedAt means the entry predates this field: it came from a
 		// store written before mint times were recorded, or from a caller that
 		// only knows the credential. Do not call it stale. Dropping it would
 		// discard every identity on the first start after an upgrade and force
 		// a re-auth for every proxy.
-		if entry.MintedAt.IsZero() || now.Sub(entry.MintedAt) < clientJWTStaleAfter {
+		active := entry.lastActive()
+		if active.IsZero() || now.Sub(active) < clientJWTStaleAfter {
 			pruned[key] = entry
 		}
 	}
 	return pruned
+}
+
+// proxySettingsStoreKeys lists the store keys of a set of proxies.
+func proxySettingsStoreKeys(settings []*connect.ProxySettings) []string {
+	keys := make([]string, 0, len(settings))
+	for _, s := range settings {
+		if s != nil {
+			keys = append(keys, s.Key())
+		}
+	}
+	return keys
+}
+
+// SetConfigured records which store keys are still configured, so prune keeps
+// them however old. Callers pass every desired proxy, including parked, held,
+// trimmed and capped ones. It does not prune or write by itself: the next
+// load or flush applies it.
+func (s *clientJWTStore) SetConfigured(keys []string) {
+	set := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		set[k] = struct{}{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.configured = set
+}
+
+// Touch stamps the entry as used now, in memory only, at most once per
+// clientJWTTouchInterval. The next flush for any key persists it. It returns
+// whether the stamp changed.
+func (s *clientJWTStore) Touch(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	entry, ok := s.entries[key]
+	if !ok {
+		return false
+	}
+	now := s.now()
+	if now.Sub(entry.LastUsedAt) < clientJWTTouchInterval {
+		return false
+	}
+	entry.LastUsedAt = now
+	s.entries[key] = entry
+	return true
 }
 
 func (s *clientJWTStore) loadLocked() {
@@ -142,7 +236,7 @@ func (s *clientJWTStore) loadLocked() {
 	// the previous identity set the operator had before this restart.
 	s.snapshotLocked(data, len(entries))
 
-	pruned := pruneStaleEntries(entries)
+	pruned := pruneStaleEntries(entries, s.configured, s.pruneTime())
 	s.entries = pruned
 
 	// Log how many identities we're carrying forward — gives the operator a
@@ -153,7 +247,7 @@ func (s *clientJWTStore) loadLocked() {
 	if total == 0 {
 		tlog("🔥 [hot-restart] no stored client identities found; all proxies will mint fresh on first auth\n")
 	} else if kept < total {
-		tlog("🔥 [hot-restart] loaded %d stored identities (%d pruned as stale >30d); carrying forward %d\n", total, total-kept, kept)
+		importantLogf("🔥 [hot-restart] loaded %d stored identities (%d pruned: proxy no longer configured and unused for over 90d); carrying forward %d\n", total, total-kept, kept)
 	} else {
 		tlog("🔥 [hot-restart] loaded %d stored identities; carrying forward all %d\n", total, kept)
 	}
@@ -384,7 +478,18 @@ func (s *clientJWTStore) flushBatchAt(site, op string, upserts map[string]client
 	// it writes the whole merged map, so skipping the filter here would
 	// write the stale entries straight back to disk on the next flush of any
 	// key, forever undoing the prune.
-	merged = pruneStaleEntries(merged)
+	// Carry in-memory last-use stamps over the on-disk copy of the same identity.
+	for key, mem := range s.entries {
+		if disk, ok := merged[key]; ok && disk.ClientID == mem.ClientID && mem.LastUsedAt.After(disk.LastUsedAt) {
+			disk.LastUsedAt = mem.LastUsedAt
+			merged[key] = disk
+		}
+	}
+	mergedBeforePrune := len(merged)
+	merged = pruneStaleEntries(merged, s.configured, s.pruneTime())
+	if n := mergedBeforePrune - len(merged); n > 0 {
+		importantLogf("[jwt-store] pruned %d stored identities (proxy no longer configured and unused for over 90d)\n", n)
+	}
 
 	for _, key := range deletes {
 		delete(merged, key)

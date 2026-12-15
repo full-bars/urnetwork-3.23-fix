@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Saved client identities are no longer deleted after 30 days.** The store pruned an entry 30 days after its mint time, at load and on every flush. The token lives about as long, so the identity was gone before the renewal path (`stored client JWT expired`) could renew it with the same client ID. A host reissued 489 client IDs this way. An entry whose proxy is still configured is now never pruned, however old. Parked, held, trimmed, capped and failing proxies still count as configured, and so does the direct identity. An entry whose proxy is no longer configured is kept for 90 days after it was last used or minted, then pruned. The store records a last-use time for this (`last_used_at`, stamped at most once a day in memory and saved with the next write). While the configured set is not known, for example when the URL cache could not be read, nothing is pruned. The count of pruned entries is written to the important log at load and at each flush.
+
 ## [v3.23.0-fix.37.3] - 2026-12-15
 
 ### Added
