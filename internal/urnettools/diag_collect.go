@@ -60,21 +60,45 @@ func diagIsIdChar(c byte) bool {
 	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
+// diagIsHostChar reports whether c can appear in a host name label.
+func diagIsHostChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIsHostLabelStart reports whether c can start a host name label.
+func diagIsHostLabelStart(c byte) bool {
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
 // diagIdShapeFree reports whether the id shape at [start,end) in s
 // stands alone: a letter, digit, hyphen or underscore touching it on
 // either side means it is part of a larger token (a JWT segment, a
 // hyphenated word), and a following colon+digit means a host:port
-// proxy address whose host merely reads like an id. Timestamps never
+// proxy address whose host merely reads like an id. An id joined by
+// a dot to another host label on either side (<id>.example,
+// sub.<id>.example.com, example.<id>) is part of a host name such as
+// a proxy address, with or without a port, so it is not free either.
+// A sentence period does not join: the dot in "client <id>." is
+// followed by a space or the end of the text, not by a host label,
+// so the id there stays free and is replaced. Timestamps never
 // match the shape at all (their groups are the wrong lengths).
 func diagIdShapeFree(s string, start, end int) bool {
-	if start > 0 && diagIsIdChar(s[start-1]) {
-		return false
+	if start > 0 {
+		if diagIsIdChar(s[start-1]) {
+			return false
+		}
+		if s[start-1] == '.' && start >= 2 && diagIsHostChar(s[start-2]) {
+			return false
+		}
 	}
 	if end < len(s) {
 		if diagIsIdChar(s[end]) {
 			return false
 		}
 		if s[end] == ':' && end+1 < len(s) && '0' <= s[end+1] && s[end+1] <= '9' {
+			return false
+		}
+		if s[end] == '.' && end+1 < len(s) && diagIsHostLabelStart(s[end+1]) {
 			return false
 		}
 	}
@@ -97,6 +121,15 @@ func diagIdCanon(raw string) string {
 // diagReplaceIdShapes replaces every standalone id shape in s with
 // repl, whatever words surround it.
 func diagReplaceIdShapes(s, repl string) string {
+	return diagReplaceIdShapesHosts(s, repl, nil)
+}
+
+// diagReplaceIdShapesHosts is diagReplaceIdShapes plus the known
+// proxy hosts: an id shape that is a label of a known proxy host is
+// part of a proxy address wherever it appears, so it stays visible
+// even in an occurrence with no dot or port around it.
+func diagReplaceIdShapesHosts(s, repl string, hosts map[string]bool) string {
+	exempt := diagIdHostLabelCanons(hosts)
 	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
 		return s
@@ -104,7 +137,7 @@ func diagReplaceIdShapes(s, repl string) string {
 	var b strings.Builder
 	last := 0
 	for _, loc := range locs {
-		if !diagIdShapeFree(s, loc[0], loc[1]) {
+		if !diagIdShapeFree(s, loc[0], loc[1]) || exempt[diagIdCanon(s[loc[0]:loc[1]])] {
 			continue
 		}
 		b.WriteString(s[last:loc[0]])
@@ -148,6 +181,13 @@ func diagScrubText(text string) string {
 // was. The stand-in itself carries no part of the real id, so
 // keeping it leaks only that the same id appeared twice.
 func diagScrubTextPreserving(text string, preserve map[string]bool) string {
+	return diagScrubTextPreservingHosts(text, preserve, nil)
+}
+
+// diagScrubTextPreservingHosts is diagScrubTextPreserving plus the
+// known proxy hosts, whose id-shaped labels stay visible (see
+// diagReplaceIdShapesHosts).
+func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts map[string]bool) string {
 	s := text
 	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
 	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
@@ -180,7 +220,7 @@ func diagScrubTextPreserving(text string, preserve map[string]bool) string {
 	// "identity" or "client_id" beside it, and an instance id is
 	// logged as instance_id: <id>. Context-keyed matchers alone miss
 	// both.
-	s = diagReplaceIdShapes(s, "REDACTED")
+	s = diagReplaceIdShapesHosts(s, "REDACTED", hosts)
 	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
 	s = diagClientIDSpaceRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := diagClientIDSpaceRe.FindStringSubmatch(m)
