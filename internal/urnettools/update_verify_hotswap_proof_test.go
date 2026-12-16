@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -322,7 +323,7 @@ func TestUpdateVerification_HotSwapOldProviderKeepsTodayBehavior(t *testing.T) {
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{})
+	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{snapshotAnswered: true})
 	if err != nil {
 		t.Fatalf("old provider without proof fields must keep today's behavior, got: %v", err)
 	}
@@ -471,6 +472,35 @@ func assertBinaryNotRolledBack(t *testing.T, binPath string) {
 	}
 	if string(got) != "new-binary\n" {
 		t.Errorf("installed binary was rolled back (content %q); want it untouched", got)
+	}
+}
+
+func TestUpdateVerification_HotSwapFailedSnapshotOldOrTimeoutNoRollback(t *testing.T) {
+	for _, reachable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reachable=%t", reachable), func(t *testing.T) {
+			stubVerifyLoop(t)
+			tag := "v3.23.0-fix.37.3"
+			p, backup := setupHotSwapRollbackFiles(t, testProvider("/home/user/.urnetwork", 100))
+			recorded, pruned := false, false
+			verifyRecordSuccessFn = func(string) { recorded = true }
+			verifyPruneBackupsFn = func(string, int) { pruned = true }
+			verifyPidIsAliveFn = func(int) bool { return true }
+			verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+				return takeoverProof{BuildVersion: tag, PID: 100}, reachable
+			}
+			verifyDiscoverFn = func() []Provider { return []Provider{testProvider(p.StateDir, 200)} }
+			verifyRunningImageHandleFn = func(int) (string, error) { return "/proc/200/exe", nil }
+			verifyProviderVersionFn = func(string) string { return tag }
+
+			err := verifyRestartLoopWithProof(p, testConfig(tag), true, backup, takeoverProof{})
+			if err == nil || !strings.Contains(err.Error(), "takeover is not confirmed") || !strings.Contains(err.Error(), "not rolled back") {
+				t.Errorf("expected not confirmed without rollback, got %v", err)
+			}
+			if recorded || pruned {
+				t.Errorf("unconfirmed takeover recorded=%t pruned=%t", recorded, pruned)
+			}
+			assertBinaryNotRolledBack(t, p.Binary)
+		})
 	}
 }
 
