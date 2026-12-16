@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -560,6 +561,62 @@ func TestVitalsTwoWritersNeverShareSegment(t *testing.T) {
 	}
 	if !seen[1060] {
 		t.Fatalf("successor entry written after parent prune lost: %+v", coarse)
+	}
+}
+
+func TestProxyStateAgeComputedAtScrape(t *testing.T) {
+	// The proxy.state age metric must be computed when a scrape renders
+	// it, not baked into the per-minute cached text: backdate the start
+	// by an hour, prime the cache, scrape twice across a sleep, and the
+	// second age must have advanced.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	stateDir := filepath.Join(home, ".urnetwork")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().Add(-time.Hour).Truncate(time.Second)
+	raw, err := json.Marshal(map[string]any{
+		"started_at": started.Format(time.RFC3339),
+		"proxies":    map[string]any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "proxy.state"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	activeVitals.Store(r)
+	oldCache := cachedProxyStateMetrics.Load()
+	t.Cleanup(func() {
+		activeVitals.CompareAndSwap(r, nil)
+		cachedProxyStateMetrics.Store(oldCache)
+	})
+	refreshProxyStateMetrics()
+
+	ageAt := func() float64 {
+		t.Helper()
+		for _, line := range strings.Split(proxyStateMetricsForScrape(), "\n") {
+			if strings.HasPrefix(line, "urnet_provider_proxy_age_seconds ") {
+				v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "urnet_provider_proxy_age_seconds ")), 64)
+				if err != nil {
+					t.Fatalf("parse age line %q: %v", line, err)
+				}
+				return v
+			}
+		}
+		t.Fatalf("no age metric in scrape:\n%s", proxyStateMetricsForScrape())
+		return 0
+	}
+	first := ageAt()
+	if first < 3599 || first > 3605 {
+		t.Fatalf("age at first scrape = %v, want about 3600", first)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if second := ageAt(); second < first+1.0 {
+		t.Fatalf("age frozen between scrapes: first %v, second %v", first, second)
 	}
 }
 

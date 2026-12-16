@@ -773,7 +773,15 @@ func writeVitalsMetrics(b *strings.Builder) {
 
 // The state file may also be changed by another process, so refresh this
 // bounded summary periodically rather than caching a pointer to its proxy map.
-var cachedProxyStateMetrics atomic.Pointer[string]
+// The rendered text excludes the provider age: the start timestamp rides
+// alongside the cache and the age is computed at scrape time, so scrapes
+// between refreshes never see a frozen value.
+type proxyStateMetricsCache struct {
+	text      string
+	startedAt time.Time
+}
+
+var cachedProxyStateMetrics atomic.Pointer[proxyStateMetricsCache]
 
 func refreshProxyStateMetrics() {
 	state, err := readProxyState()
@@ -781,12 +789,27 @@ func refreshProxyStateMetrics() {
 		return
 	}
 	rendered := renderProxyStateMetrics(state)
-	cachedProxyStateMetrics.Store(&rendered)
+	cachedProxyStateMetrics.Store(&proxyStateMetricsCache{text: rendered, startedAt: state.StartedAt})
 }
+
+// providerAgeMetrics renders the proxy-set age for one scrape. Computing it
+// here rather than at cache-refresh time keeps the gauge current between
+// refreshes.
+func providerAgeMetrics(startedAt time.Time) string {
+	if startedAt.IsZero() {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# HELP urnet_provider_proxy_age_seconds How long managing current proxy set.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_provider_proxy_age_seconds gauge\n")
+	fmt.Fprintf(&b, "urnet_provider_proxy_age_seconds %g\n", time.Since(startedAt).Seconds())
+	return b.String()
+}
+
 func proxyStateMetricsForScrape() string {
 	if activeVitals.Load() != nil {
 		if p := cachedProxyStateMetrics.Load(); p != nil {
-			return *p
+			return p.text + providerAgeMetrics(p.startedAt)
 		}
 		return ""
 	}
@@ -794,5 +817,5 @@ func proxyStateMetricsForScrape() string {
 	if err != nil {
 		return ""
 	}
-	return renderProxyStateMetrics(state)
+	return renderProxyStateMetrics(state) + providerAgeMetrics(state.StartedAt)
 }
