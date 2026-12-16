@@ -101,7 +101,7 @@ func TestRollbackDemotionFailureLeavesProviderAlone(t *testing.T) {
 	restarted := false
 	restartForUpdate = func(Provider) error { restarted = true; return nil }
 	t.Cleanup(func() { restartForUpdate = oldRestart })
-	err := verifyRestartLoop(p, testConfig("v9.9.9-test"), true, backup)
+	err := verifyRestartLoopWithProof(p, testConfig("v9.9.9-test"), true, backup, takeoverProof{snapshotAnswered: true})
 	if err == nil || !strings.Contains(err.Error(), "unit demotion failed") || !strings.Contains(err.Error(), "Do not restart") {
 		t.Fatalf("wrong error: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestHotSwapRollbackFailureReportsObservationAndDoesNotDemote(t *testing.T) 
 		t.Fatal("must not inspect or demote after a failed rollback")
 		return ""
 	}
-	err := verifyRestartLoop(p, testConfig("new"), true, backup)
+	err := verifyRestartLoopWithProof(p, testConfig("new"), true, backup, takeoverProof{snapshotAnswered: true})
 	if err == nil {
 		t.Fatal("expected rollback failure")
 	}

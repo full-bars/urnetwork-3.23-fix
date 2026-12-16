@@ -123,7 +123,7 @@ func TestHotSwapRollbackRestoresExtenderCapability(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Provider{StateDir: dir, Binary: dst, PID: 100}
-	if err := verifyRestartLoop(p, testConfig("v9.9.9-test"), true, backup); err == nil {
+	if err := verifyRestartLoopWithProof(p, testConfig("v9.9.9-test"), true, backup, takeoverProof{snapshotAnswered: true}); err == nil {
 		t.Fatal("expected the failed HotSwap to return an error")
 	}
 	if got, _ := os.ReadFile(dst); string(got) != "old" {
