@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,36 @@ func TestDiagIsSecretKey(t *testing.T) {
 		if diagIsSecretKey(k) {
 			t.Errorf("diagIsSecretKey(%q) = true, want false", k)
 		}
+	}
+}
+
+func TestDiagMetricsWriterCapsBody(t *testing.T) {
+	w := &diagCappedWriter{header: make(http.Header), capLeft: 64}
+	big := make([]byte, 8192)
+	for i := range big {
+		big[i] = 'x'
+	}
+	n, err := w.Write(big)
+	if err != nil {
+		t.Fatalf("capped writer Write: %v", err)
+	}
+	if n != len(big) {
+		t.Errorf("Write reported %d bytes, want the full %d offered", n, len(big))
+	}
+	if w.buf.Len() != 64 {
+		t.Errorf("writer retained %d bytes, want the 64 byte cap", w.buf.Len())
+	}
+	if !w.overflow {
+		t.Error("writer did not flag overflow past the cap")
+	}
+	w.WriteHeader(http.StatusOK)
+	w.Flush()
+}
+
+func TestDiagMetricsTextBounded(t *testing.T) {
+	out := diagMetricsText()
+	if len(out) > diagMetricsCap+128 {
+		t.Errorf("metrics snapshot is %d bytes, want at most the %d byte cap plus the truncation note", len(out), diagMetricsCap)
 	}
 }
 

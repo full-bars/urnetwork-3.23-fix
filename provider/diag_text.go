@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -121,16 +122,49 @@ func diagSettingsText() string {
 	return b.String()
 }
 
+// diagCappedWriter is an http.ResponseWriter that retains at most
+// capLeft bytes of body and discards (but counts) the rest, so the
+// metrics snapshot stays memory-bounded however much the handler
+// writes. Write always reports the full input consumed.
+type diagCappedWriter struct {
+	header   http.Header
+	buf      bytes.Buffer
+	capLeft  int
+	overflow bool
+}
+
+func (w *diagCappedWriter) Header() http.Header { return w.header }
+
+func (w *diagCappedWriter) WriteHeader(int) {}
+
+func (w *diagCappedWriter) Flush() {}
+
+func (w *diagCappedWriter) Write(p []byte) (int, error) {
+	if w.capLeft > 0 {
+		if len(p) > w.capLeft {
+			w.buf.Write(p[:w.capLeft])
+			w.capLeft = 0
+			w.overflow = true
+		} else {
+			w.buf.Write(p)
+			w.capLeft -= len(p)
+		}
+	} else {
+		w.overflow = true
+	}
+	return len(p), nil
+}
+
 // diagMetricsText takes one snapshot of the Prometheus exposition the
 // provider serves on /metrics, capped so a box with per-proxy series
 // cannot make the bundle unbounded.
 func diagMetricsText() string {
-	rec := httptest.NewRecorder()
+	w := &diagCappedWriter{header: make(http.Header), capLeft: diagMetricsCap}
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	connect.PrometheusHandler().ServeHTTP(rec, req)
-	body := rec.Body.String()
-	if len(body) > diagMetricsCap {
-		body = body[:diagMetricsCap] + "\n# truncated at 1 MiB for the diag bundle\n"
+	connect.PrometheusHandler().ServeHTTP(w, req)
+	body := w.buf.String()
+	if w.overflow {
+		body += "\n# truncated at 1 MiB for the diag bundle\n"
 	}
 	return body
 }
@@ -150,7 +184,7 @@ func diagLogText(stateDir string) (string, string, error) {
 		candidates = append(candidates, filepath.Join(stateDir, "provider.log"))
 	}
 	for _, path := range candidates {
-		f, err := os.Open(path)
+		f, err := diagOpenRegularFile(path)
 		if err != nil {
 			continue
 		}
@@ -168,6 +202,26 @@ func diagLogText(stateDir string) (string, string, error) {
 		return diagScrubText(text), path, nil
 	}
 	return "", "", fmt.Errorf("no readable log file found (looked for %s)", strings.Join(candidates, ", "))
+}
+
+// diagOpenRegularFile opens a log file only when it is a regular
+// file (following a symlink to one is fine), so a planted FIFO can
+// never block the capture on open.
+func diagOpenRegularFile(path string) (*os.File, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		fi, err = os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return os.Open(path)
 }
 
 // diagTailLines keeps the last n lines of r with bounded memory: at
