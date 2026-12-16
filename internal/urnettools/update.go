@@ -905,7 +905,6 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// a standard restart which re-execs with the correct environment.
 	hotSwapTriggered := false
 	var takeoverBefore takeoverProof
-	var takeoverTriggerAt time.Time
 	if migratedUnit {
 		// Unit was just migrated from Type=simple to Type=notify.
 		// The running process doesn't have NOTIFY_SOCKET, so
@@ -919,10 +918,11 @@ func updateProvider(p Provider, cfg updateConfig) error {
 			// Snapshot who is serving right now, before the trigger, so
 			// verification can tell the successor's socket answer from
 			// the parent's. Best effort: a failed query leaves the
-			// snapshot empty and the takeover-timestamp clause carries
-			// the proof instead.
+			// snapshot empty; verification then anchors on the parent
+			// PID known here instead of comparing wall clocks, and a
+			// proof-capable takeover it cannot confirm is reported not
+			// confirmed without rolling the binary back.
 			takeoverBefore, _ = verifyTakeoverProofFn(p)
-			takeoverTriggerAt = time.Now()
 			if err := triggerHotSwap(p); err == nil {
 				fmt.Printf("triggered zero-downtime HotSwap handoff (SIGUSR2 sent to PID %d)\n", p.PID)
 				hotSwapTriggered = true
@@ -949,26 +949,32 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// Verify the restart took effect: wait for the process to be on the
 	// new version. We must check the RUNNING process's image, not the
 	// on-disk binary.
-	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverBefore, takeoverTriggerAt)
+	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverBefore)
 }
 
 // takeoverProofConfirms reports whether a socket answer proves the
-// triggered HotSwap landed: the answering provider runs the target
-// version and is not the process that answered before the trigger —
-// either its instance changed (every successor, including a same-PID
-// execve, is a new process image) or it completed its takeover after
-// the trigger. A candidate still in preflight satisfies neither: the
-// socket still answers from the parent with the parent's instance, and
-// the parent's own takeover (when it was itself a successor) predates
-// this trigger.
-func takeoverProofConfirms(now, before takeoverProof, triggerAt time.Time, tag string) bool {
-	if now.InstanceID == "" || now.BuildVersion != tag {
+// triggered HotSwap landed. All of these must hold: the answering
+// provider runs the target version, it reports took_over_hotswap, and
+// its instance id differs from the pre-trigger snapshot. A restart
+// without the flag therefore never confirms, however fresh its instance
+// is. A candidate still in preflight satisfies none of this: the socket
+// still answers from the parent with the parent's instance.
+//
+// When the pre-trigger snapshot carries no instance id (that query
+// failed), the parent PID known before the trigger is the anchor
+// instead: a successor answering from a different PID with the flag set
+// confirms, while a same-PID (execve) successor cannot be told from a
+// parent that was itself an earlier successor and does not confirm.
+// Wall clocks are never compared — a stepped clock must not turn a
+// landed takeover into a failure or a stale flag into a success.
+func takeoverProofConfirms(now, before takeoverProof, tag string) bool {
+	if !now.TookOverHotSwap || now.InstanceID == "" || now.BuildVersion != tag {
 		return false
 	}
-	if before.InstanceID != "" && now.InstanceID != before.InstanceID {
-		return true
+	if before.InstanceID != "" {
+		return now.InstanceID != before.InstanceID
 	}
-	return now.TookOverHotSwap && !now.TakeoverAt.IsZero() && now.TakeoverAt.After(triggerAt)
+	return before.PID != 0 && now.PID != 0 && now.PID != before.PID
 }
 
 // verifyRestartLoop waits for a restarted provider to appear on the
@@ -976,17 +982,31 @@ func takeoverProofConfirms(now, before takeoverProof, triggerAt time.Time, tag s
 // changes and version matches. Uses package-level verify*Fn vars so
 // tests can stub I/O and sleeps.
 func verifyRestartLoop(p Provider, cfg updateConfig, hotSwapTriggered bool, backup string) error {
-	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverProof{}, time.Time{})
+	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverProof{})
 }
 
 // verifyRestartLoopWithProof is verifyRestartLoop with the HotSwap
 // takeover-proof snapshot: takeoverBefore is the socket identity the
 // serving provider reported just before the handoff was triggered (zero
-// when that query failed or the provider predates the proof fields),
-// and takeoverTriggerAt is when the trigger was sent. Only consulted
-// when hotSwapTriggered is true.
-func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered bool, backup string, takeoverBefore takeoverProof, takeoverTriggerAt time.Time) error {
+// when that query failed or the provider predates the proof fields).
+// A snapshot with neither instance nor PID marks the failed-snapshot
+// case: the loop anchors on the parent PID from p instead. Only
+// consulted when hotSwapTriggered is true.
+func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered bool, backup string, takeoverBefore takeoverProof) error {
 	oldPID := p.PID
+	// Sticky proof-capability: once any socket answer (the pre-trigger
+	// snapshot counts) carries an instance id, this provider supports
+	// takeover proof and image/stamp evidence alone must never confirm
+	// — including iterations where the proof query times out. Only a
+	// provider whose answers never carry the field keeps the old
+	// behavior below.
+	proofCapable := takeoverBefore.InstanceID != ""
+	proofSnapshotFailed := takeoverBefore.InstanceID == "" && takeoverBefore.PID == 0
+	proofAnchor := takeoverBefore
+	if proofAnchor.PID == 0 {
+		proofAnchor.PID = oldPID
+	}
+	proofReachable := false
 	// Give the old process time to exit before the first check: during CI
 	// or slow systemd restarts the old process is often still alive when
 	// the loop fires, which previously read as "restart did not take
@@ -1022,19 +1042,26 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		verifySleepFn(time.Duration(sleepSec) * time.Second)
 
 		// HotSwap takeover proof: ask the control socket who is serving
-		// now. A successor that bound the socket after the trigger
-		// confirms the handoff immediately — before the parent finishes
-		// draining — on every platform and across a same-PID execve,
-		// without peer credentials. While a new-style provider answers
-		// without proving takeover (the parent still serving, candidate
-		// in preflight), image evidence must not confirm this iteration:
-		// the candidate already carries the target image. An answer
-		// without proof fields is an older provider; today's behavior
-		// applies unchanged.
+		// now. A successor that bound the socket after the trigger and
+		// reports took_over_hotswap with a changed instance (or, when
+		// the pre-trigger snapshot failed, from a changed PID) confirms
+		// the handoff immediately — before the parent finishes draining
+		// — on every platform and across a same-PID execve when the
+		// instance anchor exists, without peer credentials. While a
+		// proof-capable provider has not proved takeover (the parent
+		// still serving, candidate in preflight, or the proof query
+		// timing out), image and stamp evidence must not confirm in
+		// any iteration: the candidate already carries the target
+		// image, and suppression is sticky once proof-capability is
+		// known. An answer without proof fields is an older provider;
+		// today's behavior applies unchanged.
 		suppressImageConfirm := false
 		if hotSwapTriggered {
-			if proof, ok := verifyTakeoverProofFn(p); ok && proof.InstanceID != "" {
-				if takeoverProofConfirms(proof, takeoverBefore, takeoverTriggerAt, cfg.Tag) {
+			proof, ok := verifyTakeoverProofFn(p)
+			proofReachable = ok
+			if ok && proof.InstanceID != "" {
+				proofCapable = true
+				if takeoverProofConfirms(proof, proofAnchor, cfg.Tag) {
 					proofPID := proof.PID
 					if proofPID == 0 {
 						proofPID = oldPID
@@ -1044,8 +1071,8 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 					verifyPruneBackupsFn(p.Binary, 2)
 					return nil
 				}
-				suppressImageConfirm = true
 			}
+			suppressImageConfirm = proofCapable
 		}
 
 		providers := verifyDiscoverFn()
@@ -1242,6 +1269,17 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		// "takeover_failed" so operators can see it in Prometheus.
 		verifyRecordDeclineFn(p.StateDir, "takeover_failed")
 		fmt.Printf("❌ Could not confirm the HotSwap handoff during the verification window.\n")
+		// A provider that supports takeover proof but cannot be reached
+		// at the end of the window may well have completed the handoff
+		// (a successor that took traffic but failed its socket bind, or
+		// a parent still draining) — rolling the binary back under it
+		// would be wrong. The same applies when the pre-trigger
+		// snapshot failed and no parent instance/PID anchor could
+		// confirm the successor. Report not confirmed, leave the
+		// installed binary alone, and point at urnet-tools status.
+		if proofCapable && (!proofReachable || proofSnapshotFailed) {
+			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the provider supports takeover proof but the takeover could not be confirmed over its control socket. Check `urnet-tools status` and the provider logs to see whether the handoff landed", providerLabel(p), observation)
+		}
 		// A failed liveness probe does not prove an exit: on Unix even a
 		// permission error fails the probe. Do not roll back in that case.
 		if !verifyPidIsAliveFn(oldPID) {

@@ -37,7 +37,7 @@ func TestTakeoverProofConfirms(t *testing.T) {
 		{"takeover before trigger same instance", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}, false},
 	}
 	for _, tc := range cases {
-		if got := takeoverProofConfirms(tc.now, before, trig, tag); got != tc.want {
+		if got := takeoverProofConfirms(tc.now, before, tag); got != tc.want {
 			t.Errorf("%s: takeoverProofConfirms = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -49,20 +49,20 @@ func TestTakeoverProofConfirms(t *testing.T) {
 	// confirms on flag + changed PID.
 	anchor := takeoverProof{PID: 100}
 	now := takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}
-	if !takeoverProofConfirms(now, anchor, trig, tag) {
+	if !takeoverProofConfirms(now, anchor, tag) {
 		t.Error("flag + PID anchor with empty instance snapshot: want true")
 	}
 	now.PID = 100 // same PID (execve) and no instance anchor to compare
-	if takeoverProofConfirms(now, anchor, trig, tag) {
+	if takeoverProofConfirms(now, anchor, tag) {
 		t.Error("flag + same PID with empty instance snapshot: want false")
 	}
 	now.PID = 200
 	now.TookOverHotSwap = false
-	if takeoverProofConfirms(now, anchor, trig, tag) {
+	if takeoverProofConfirms(now, anchor, tag) {
 		t.Error("no takeover flag and empty instance snapshot: want false")
 	}
 	now.TookOverHotSwap = true
-	if takeoverProofConfirms(now, takeoverProof{}, trig, tag) {
+	if takeoverProofConfirms(now, takeoverProof{}, tag) {
 		t.Error("no anchor at all in the pure check: want false (the loop supplies the parent PID anchor)")
 	}
 }
@@ -101,7 +101,7 @@ func TestUpdateVerification_HotSwapSameVersionConfirmedByInstanceChange(t *testi
 		return []Provider{rp}
 	}
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err != nil {
 		t.Fatalf("same-version takeover must confirm via socket instance change, got: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestUpdateVerification_HotSwapExecveSamePIDConfirmedByInstanceChange(t *tes
 		return "", errTestImageUnreadable
 	}
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", before, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", before)
 	if err != nil {
 		t.Fatalf("execve same-PID takeover must confirm via socket instance change, got: %v", err)
 	}
@@ -156,7 +156,6 @@ func TestUpdateVerification_HotSwapPreflightCandidateNotConfirmed(t *testing.T) 
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 	declined := false
@@ -179,7 +178,7 @@ func TestUpdateVerification_HotSwapPreflightCandidateNotConfirmed(t *testing.T) 
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("preflight candidate must not confirm takeover")
 	}
@@ -213,7 +212,7 @@ func TestUpdateVerification_HotSwapStaleTakeoverFlagNotConfirmed(t *testing.T) {
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("takeover predating the trigger must not confirm this handoff")
 	}
@@ -230,7 +229,6 @@ func TestUpdateVerification_HotSwapCandidateExitedNotConfirmed(t *testing.T) {
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 	verifyPidIsAliveFn = func(pid int) bool { return false }
@@ -238,7 +236,7 @@ func TestUpdateVerification_HotSwapCandidateExitedNotConfirmed(t *testing.T) {
 	verifyDiscoverFn = func() []Provider { return nil }
 
 	before := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
-	err := verifyRestartLoopWithProof(p, cfg, true, "", before, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", before)
 	if err == nil {
 		t.Fatal("exited candidate must not confirm takeover")
 	}
@@ -254,7 +252,6 @@ func TestUpdateVerification_HotSwapHungCandidateNotConfirmed(t *testing.T) {
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 	verifyPidIsAliveFn = func(pid int) bool { return true }
@@ -267,7 +264,7 @@ func TestUpdateVerification_HotSwapHungCandidateNotConfirmed(t *testing.T) {
 		return []Provider{rp}
 	}
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("hung candidate (parent still serving) must not confirm takeover")
 	}
@@ -299,7 +296,7 @@ func TestUpdateVerification_HotSwapNoSnapshotConfirmsByPIDAnchorWithoutWallClock
 		return []Provider{rp}
 	}
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{}, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{})
 	if err != nil {
 		t.Fatalf("flag + changed PID must confirm without a snapshot and without wall-clock comparison, got: %v", err)
 	}
@@ -313,7 +310,6 @@ func TestUpdateVerification_HotSwapOldProviderKeepsTodayBehavior(t *testing.T) {
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 
@@ -326,7 +322,7 @@ func TestUpdateVerification_HotSwapOldProviderKeepsTodayBehavior(t *testing.T) {
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{}, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{})
 	if err != nil {
 		t.Fatalf("old provider without proof fields must keep today's behavior, got: %v", err)
 	}
@@ -342,7 +338,6 @@ func TestUpdateVerification_HotSwapRestartWithoutFlagNotConfirmed(t *testing.T) 
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 	recorded := false
@@ -360,7 +355,7 @@ func TestUpdateVerification_HotSwapRestartWithoutFlagNotConfirmed(t *testing.T) 
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("a restart without took_over_hotswap must never confirm a HotSwap")
 	}
@@ -378,7 +373,6 @@ func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByImage(
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	cfg := testConfig(tag)
 	verifyPidIsAliveFn = func(pid int) bool { return true }
@@ -398,7 +392,7 @@ func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByImage(
 	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
 	verifyProviderVersionFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("image evidence alone must never confirm for a proof-capable provider, even when later queries time out")
 	}
@@ -416,7 +410,6 @@ func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByStamp(
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	// A real installed binary so its mtime (swapTime) is known and the
 	// stamp fallback can actually fire.
@@ -442,7 +435,7 @@ func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByStamp(
 	verifyProcessStartedAfterFn = func(pid int, swapTime time.Time) (bool, error) { return true, nil }
 	verifyProviderVersionReadOnlyFn = func(binary string) string { return tag }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
 	if err == nil {
 		t.Fatal("stamp evidence alone must never confirm for a proof-capable provider, even when later queries time out")
 	}
@@ -491,7 +484,6 @@ func TestUpdateVerification_HotSwapProofCapableUnreachableNotConfirmedNoRollback
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
-	trig := hotSwapProofTrigger
 	p := testProvider("/home/user/.urnetwork", 100)
 	p, backup := setupHotSwapRollbackFiles(t, p)
 	cfg := testConfig(tag)
@@ -509,7 +501,7 @@ func TestUpdateVerification_HotSwapProofCapableUnreachableNotConfirmedNoRollback
 	}
 	verifyDiscoverFn = func() []Provider { return nil }
 
-	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof)
 	if err == nil {
 		t.Fatal("unreachable proof-capable provider must not confirm")
 	}
@@ -550,7 +542,7 @@ func TestUpdateVerification_HotSwapNoSnapshotSamePIDNotConfirmedNoRollback(t *te
 		return []Provider{rp}
 	}
 
-	err := verifyRestartLoopWithProof(p, cfg, true, backup, takeoverProof{}, trig)
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, takeoverProof{})
 	if err == nil {
 		t.Fatal("same-PID successor with no pre-trigger instance anchor must not confirm on wall-clock comparison")
 	}
