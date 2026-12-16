@@ -915,17 +915,9 @@ func updateProvider(p Provider, cfg updateConfig) error {
 			fmt.Printf("hotswap trigger unavailable (%v); falling back to service restart\n", err)
 			recordHotswapDecline(p.StateDir, hotswapDeclineReason(err))
 		} else {
-			// Snapshot who is serving right now, before the trigger, so
-			// verification can tell the successor's socket answer from
-			// the parent's. Best effort: a failed query leaves the
-			// snapshot empty; verification then anchors on the parent
-			// PID known here instead of comparing wall clocks, and a
-			// proof-capable takeover it cannot confirm is reported not
-			// confirmed without rolling the binary back.
-			var snapshotAnswered bool
-			takeoverBefore, snapshotAnswered = verifyTakeoverProofFn(p)
-			takeoverBefore.snapshotAnswered = snapshotAnswered
-			if err := triggerHotSwap(p); err == nil {
+			var err error
+			takeoverBefore, err = triggerHotSwapWithSnapshot(p, verifyTakeoverProofFn, triggerHotSwap, time.Sleep)
+			if err == nil {
 				fmt.Printf("triggered zero-downtime HotSwap handoff (SIGUSR2 sent to PID %d)\n", p.PID)
 				hotSwapTriggered = true
 			} else {
@@ -952,6 +944,23 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// new version. We must check the RUNNING process's image, not the
 	// on-disk binary.
 	return verifyRestartLoopWithProof(p, cfg, hotSwapTriggered, backup, takeoverBefore)
+}
+
+// triggerHotSwapWithSnapshot requires a reply before signalling, including an
+// old-format reply. Each socket query has a two-second timeout; the three
+// attempts and two short pauses bound the delay before the restart fallback.
+func triggerHotSwapWithSnapshot(p Provider, query func(Provider) (takeoverProof, bool), trigger func(Provider) error, sleep func(time.Duration)) (takeoverProof, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			sleep(200 * time.Millisecond)
+		}
+		proof, ok := query(p)
+		if ok {
+			proof.snapshotAnswered = true
+			return proof, trigger(p)
+		}
+	}
+	return takeoverProof{}, fmt.Errorf("control socket did not answer the pre-HotSwap version query after 3 attempts")
 }
 
 // takeoverProofConfirms reports whether a socket answer proves the

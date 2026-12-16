@@ -933,7 +933,7 @@ func providerTakeoverProofFromSocket(p Provider) (takeoverProof, bool) {
 		return takeoverProof{}, false
 	}
 	sockPath := filepath.Join(p.StateDir, "provider.sock")
-	resp, err := sendSocketRequestTimeout(sockPath, controlRequest{Cmd: "version"}, 2*time.Second)
+	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 2*time.Second, nil)
 	if err != nil || !resp.OK {
 		return takeoverProof{}, false
 	}
