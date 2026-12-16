@@ -66,6 +66,8 @@ func countOpenFDs() uint64 {
 	}
 	defer syscall.Close(fd)
 	// linux_dirent64: ino 8, off 8, reclen 2, type 1, name... (offset 19).
+	// d_reclen is native-endian kernel data: decoding it as little-endian
+	// breaks the count entirely on big-endian Linux such as s390x.
 	var buf [8192]byte
 	var count uint64
 	for {
@@ -76,24 +78,34 @@ func countOpenFDs() uint64 {
 		if n > uintptr(len(buf)) {
 			break
 		}
-		b := buf[:n]
-		for len(b) >= 19 {
-			reclen := int(binary.LittleEndian.Uint16(b[16:18]))
-			if reclen < 19 || reclen > len(b) {
-				break
-			}
-			name := b[19:reclen]
-			if i := bytes.IndexByte(name, 0); i >= 0 {
-				name = name[:i]
-			}
-			if !(len(name) == 1 && name[0] == '.') && !(len(name) == 2 && name[0] == '.' && name[1] == '.') {
-				count++
-			}
-			b = b[reclen:]
-		}
+		count += countDirentsIn(buf[:n], binary.NativeEndian)
 	}
 	if count > 0 {
 		count--
+	}
+	return count
+}
+
+// countDirentsIn counts the named entries (excluding "." and "..") in one
+// getdents64 buffer, decoding d_reclen with the given byte order. Callers
+// pass binary.NativeEndian; the parameter lets tests prove both orders
+// decode correctly, since a mismatched order stops the scan at the first
+// record.
+func countDirentsIn(b []byte, order binary.ByteOrder) uint64 {
+	var count uint64
+	for len(b) >= 19 {
+		reclen := int(order.Uint16(b[16:18]))
+		if reclen < 19 || reclen > len(b) {
+			break
+		}
+		name := b[19:reclen]
+		if i := bytes.IndexByte(name, 0); i >= 0 {
+			name = name[:i]
+		}
+		if !(len(name) == 1 && name[0] == '.') && !(len(name) == 2 && name[0] == '.' && name[1] == '.') {
+			count++
+		}
+		b = b[reclen:]
 	}
 	return count
 }
