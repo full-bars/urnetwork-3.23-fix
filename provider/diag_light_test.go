@@ -138,6 +138,11 @@ func TestDiagScrubFormats(t *testing.T) {
 		{"stored client_id parse", `stored client_id "synthetic-client-9" failed to parse`, []string{"synthetic-client-9"}, []string{"failed to parse"}},
 		{"identity for address kept", `failed to self-heal network_id for 203.0.113.9:1080: boom`, nil, []string{"203.0.113.9:1080", "for"}},
 		{"clock not mangled", `retry at 12:30:45 soon`, nil, []string{"12:30:45"}},
+		{"renewal deferred", `renewal of ` + uuid + ` deferred: upstream timeout`, []string{uuid}, []string{"renewal of", "deferred:"}},
+		{"bare uuid any words", `peer ` + uuid + ` joined via 198.51.100.7:1080`, []string{uuid}, []string{"peer", "joined", "198.51.100.7:1080"}},
+		{"instance id line", `instance_id: ` + uuid, []string{uuid}, []string{"instance_id:"}},
+		{"undashed id", `instance 019e8f3a12344abc8def0123456789ab started`, []string{"019e8f3a12344abc8def0123456789ab"}, []string{"instance", "started"}},
+		{"timestamp kept", `at 2026-12-15T18:09:00Z retry`, nil, []string{"2026-12-15T18:09:00Z"}},
 	}
 	for _, tc := range cases {
 		out := diagScrubText(tc.in)

@@ -272,6 +272,11 @@ func TestDiagScrubFormats(t *testing.T) {
 		{"stored client_id parse", `stored client_id "synthetic-client-9" failed to parse`, []string{"synthetic-client-9"}, []string{"failed to parse"}},
 		{"identity for address kept", `failed to self-heal network_id for 203.0.113.9:1080: boom`, nil, []string{"203.0.113.9:1080", "for"}},
 		{"clock not mangled", `retry at 12:30:45 soon`, nil, []string{"12:30:45"}},
+		{"renewal deferred", `renewal of ` + uuid + ` deferred: upstream timeout`, []string{uuid}, []string{"renewal of", "deferred:"}},
+		{"bare uuid any words", `peer ` + uuid + ` joined via 198.51.100.7:1080`, []string{uuid}, []string{"peer", "joined", "198.51.100.7:1080"}},
+		{"instance id line", `instance_id: ` + uuid, []string{uuid}, []string{"instance_id:"}},
+		{"undashed id", `instance 019e8f3a12344abc8def0123456789ab started`, []string{"019e8f3a12344abc8def0123456789ab"}, []string{"instance", "started"}},
+		{"timestamp kept", `at 2026-12-15T18:09:00Z retry`, nil, []string{"2026-12-15T18:09:00Z"}},
 	}
 	for _, tc := range cases {
 		out := diagScrubText(tc.in)
@@ -481,6 +486,64 @@ func TestDiagShareReplaceBoundaries(t *testing.T) {
 	for _, want := range []string{"this this-host here", "this-host.example", "server-ip-1:9000"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("bounded replacement missed %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestDiagShareRedactsEveryIdShape(t *testing.T) {
+	const (
+		idA = "11111111-1111-4111-8111-111111111111"
+		idB = "2222aaaa-2222-4222-8222-222222222222"
+		idC = "33333333-3333-4333-8333-333333333333"
+		// The undashed, upper-case spelling of idB: the same id bytes
+		// connect.ParseId accepts, so it must land on idB's stand-in.
+		idBUndashedUpper = "2222AAAA222242228222222222222222"
+	)
+	root := t.TempDir()
+	bundle := filepath.Join(root, "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"logs.txt":           "renewal of " + idA + " deferred: upstream timeout at 12:30:45\ninstance_id: " + idB + "\nproxy 203.0.113.77:8080 at 2026-12-15T18:09:00Z\n",
+		"summary.txt":        "same client " + idA + " again\nidentity " + idB + "\n",
+		"metrics.txt":        "gauge{peer=\"" + idBUndashedUpper + "\"} 1\nbare " + idC + " here\n",
+		"gossip-events.json": `[{"client_id":"` + idA + `","network_id":"` + idC + `"}]`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive, err := buildShareArchive(bundle)
+	if err != nil {
+		t.Fatalf("buildShareArchive: %v", err)
+	}
+	entries := readShareArchive(t, archive)
+	// Stand-ins are numbered in sorted canonical-id order: A, B, C.
+	want := map[string][]string{
+		"logs.txt":           {"renewal of redacted-id-1 deferred:", "instance_id: redacted-id-2", "203.0.113.77:8080", "2026-12-15T18:09:00Z", "12:30:45"},
+		"summary.txt":        {"same client redacted-id-1 again", "identity redacted-id-2"},
+		"metrics.txt":        {"redacted-id-2", "bare redacted-id-3 here"},
+		"gossip-events.json": {`"client_id":"redacted-id-1"`, `"network_id":"redacted-id-3"`},
+	}
+	for name, subs := range want {
+		body, ok := entries[name]
+		if !ok {
+			t.Errorf("share archive lacks %s", name)
+			continue
+		}
+		for _, sub := range subs {
+			if !strings.Contains(body, sub) {
+				t.Errorf("%s lacks %q:\n%s", name, sub, body)
+			}
+		}
+	}
+	for name, body := range entries {
+		for _, raw := range []string{idA, idB, idC, idBUndashedUpper, "2222aaaa222242228222222222222222"} {
+			if strings.Contains(body, raw) {
+				t.Errorf("%s still contains id %q:\n%s", name, raw, body)
+			}
 		}
 	}
 }

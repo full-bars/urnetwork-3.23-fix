@@ -47,6 +47,12 @@ func diagScrubText(text string) string {
 	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
 	// stored=/current= values in the hot-restart mismatch line.
 	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// Every standalone id shape, in whatever words surround it: the
+	// "renewal of <id> deferred:" line carries a client id with no
+	// "identity" or "client_id" beside it, and an instance id is
+	// logged as instance_id: <id>. Context-keyed matchers alone miss
+	// both.
+	s = diagReplaceIdShapes(s, "REDACTED")
 	// Client ids logged after "identity" (renewed / salvaged / renewal of).
 	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
 	// client_id <value> in invalid/stored log lines.
@@ -90,7 +96,60 @@ var (
 	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
 	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
 	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// diagIdShapeRe matches every textual shape a connect.Id takes:
+	// Id.String and its JSON form are the dashed lowercase UUID, and
+	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
+	// form hex.EncodeToString(Id.Bytes()) produces). Client, network,
+	// user and instance ids are all Ids, so this one shape covers them
+	// all, in whatever words a log line wraps them.
+	diagIdShapeRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}`)
 )
+
+func diagIsIdChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIdShapeFree reports whether the id shape at [start,end) in s
+// stands alone: a letter, digit, hyphen or underscore touching it on
+// either side means it is part of a larger token (a JWT segment, a
+// hyphenated word), and a following colon+digit means a host:port
+// proxy address whose host merely reads like an id. Timestamps never
+// match the shape at all (their groups are the wrong lengths).
+func diagIdShapeFree(s string, start, end int) bool {
+	if start > 0 && diagIsIdChar(s[start-1]) {
+		return false
+	}
+	if end < len(s) {
+		if diagIsIdChar(s[end]) {
+			return false
+		}
+		if s[end] == ':' && end+1 < len(s) && '0' <= s[end+1] && s[end+1] <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// diagReplaceIdShapes replaces every standalone id shape in s with
+// repl, whatever words surround it.
+func diagReplaceIdShapes(s, repl string) string {
+	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if !diagIdShapeFree(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[last:loc[0]])
+		b.WriteString(repl)
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
 
 // diagSettingsText renders every effective setting with its source.
 // Values go through the scrubber, so a proxy URL keeps its host and
