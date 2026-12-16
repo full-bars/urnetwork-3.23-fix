@@ -19,8 +19,11 @@ import (
 var diagClientTimeout = 95 * time.Second
 
 // diagLightTimeout bounds a light capture request. A light capture
-// finishes in about a second on a healthy provider.
-var diagLightTimeout = 30 * time.Second
+// finishes in about a second on a current provider, but an older
+// provider only knows the deep capture (about 40 seconds), so the
+// budget must cover that or a new tool would abandon a working old
+// provider halfway through its only capture mode.
+var diagLightTimeout = 55 * time.Second
 
 // diagReply mirrors the provider's diagResult, carried in the control
 // response's Value field as JSON. Deep is absent from older providers.
@@ -155,8 +158,16 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 	// the init system) are collected here, into the same bundle.
 	toolNotes := collectToolSideLogs(p, r.Dir)
 
+	// An older provider has no Deep flag but always took a CPU profile,
+	// so its presence also means the deep capture happened.
+	deepish := r.Deep
+	for _, f := range r.Files {
+		if f == "cpu.pb.gz" {
+			deepish = true
+		}
+	}
 	heapNote := "light capture, no forced GC"
-	if r.Deep {
+	if deepish {
 		heapNote = "deep capture, after GC"
 	}
 	fmt.Fprintf(out, "Diagnostic bundle: %s\n", r.Dir)
