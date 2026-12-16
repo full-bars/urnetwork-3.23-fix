@@ -28,6 +28,7 @@ func stubVerifyLoop(t *testing.T) {
 	origSuccess := verifyRecordSuccessFn
 	origDecline := verifyRecordDeclineFn
 	origStarted := verifyProcessStartedAfterFn
+	origProof := verifyTakeoverProofFn
 
 	t.Cleanup(func() {
 		verifyDiscoverFn = origDiscover
@@ -42,11 +43,13 @@ func stubVerifyLoop(t *testing.T) {
 		verifyRecordSuccessFn = origSuccess
 		verifyRecordDeclineFn = origDecline
 		verifyProcessStartedAfterFn = origStarted
+		verifyTakeoverProofFn = origProof
 	})
 
 	// Default stubs: no-op sleep, always-alive PID, no-op side effects.
 	verifySleepFn = func(d time.Duration) { /* no-op */ }
 	verifySocketVersionFn = func(Provider, int) (string, bool) { return "", false }
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) { return takeoverProof{}, false }
 	verifyPidIsAliveFn = func(pid int) bool { return true }
 	verifyPruneBackupsFn = func(string, int) {}
 	verifyRecordSuccessFn = func(string) {}
