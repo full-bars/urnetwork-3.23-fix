@@ -134,6 +134,30 @@ func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string
 	return repl
 }
 
+// diagIdHostLabelCanons returns the canonical ids of every
+// id-shaped label of a known proxy host, so a known proxy host
+// stays visible in the share archive even where an occurrence
+// carries no dot or port of its own. Canonical form matches the
+// stand-in collection, so the dashed, undashed and upper-case
+// spellings of one host label all land in the set.
+func diagIdHostLabelCanons(hosts map[string]bool) map[string]bool {
+	if len(hosts) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	for host := range hosts {
+		for _, label := range strings.Split(host, ".") {
+			if loc := diagIdShapeRe.FindStringIndex(label); loc != nil && loc[0] == 0 && loc[1] == len(label) {
+				out[diagIdCanon(label)] = true
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // diagCollectIdStandins assigns every id shape in text a stable
 // stand-in (redacted-id-1, redacted-id-2, ...) numbered in sorted
 // canonical order, so the same id reads the same in every file of
@@ -141,6 +165,15 @@ func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string
 // the undashed lowercase hex, so the dashed, undashed and upper-case
 // spellings of one connect.Id all land on the same stand-in.
 func diagCollectIdStandins(text string) map[string]string {
+	return diagCollectIdStandinsHosts(text, nil)
+}
+
+// diagCollectIdStandinsHosts is diagCollectIdStandins plus the known
+// proxy hosts: an id that is a label of a known proxy host gets no
+// stand-in, because the host stays visible (see
+// diagIdHostLabelCanons).
+func diagCollectIdStandinsHosts(text string, hosts map[string]bool) map[string]string {
+	exempt := diagIdHostLabelCanons(hosts)
 	seen := map[string]bool{}
 	var canons []string
 	for _, loc := range diagIdShapeRe.FindAllStringIndex(text, -1) {
@@ -148,6 +181,9 @@ func diagCollectIdStandins(text string) map[string]string {
 			continue
 		}
 		canon := diagIdCanon(text[loc[0]:loc[1]])
+		if exempt[canon] {
+			continue
+		}
 		if !seen[canon] {
 			seen[canon] = true
 			canons = append(canons, canon)
@@ -166,6 +202,14 @@ func diagCollectIdStandins(text string) map[string]string {
 // no stand-in (not present when the map was collected) falls back to
 // REDACTED rather than leaking.
 func diagReplaceIds(s string, standins map[string]string) string {
+	return diagReplaceIdsHosts(s, standins, nil)
+}
+
+// diagReplaceIdsHosts is diagReplaceIds plus the known proxy hosts:
+// an id that is a label of a known proxy host is left as written,
+// because the host stays visible (see diagIdHostLabelCanons).
+func diagReplaceIdsHosts(s string, standins map[string]string, hosts map[string]bool) string {
+	exempt := diagIdHostLabelCanons(hosts)
 	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
 		return s
@@ -173,7 +217,7 @@ func diagReplaceIds(s string, standins map[string]string) string {
 	var b strings.Builder
 	last := 0
 	for _, loc := range locs {
-		if !diagIdShapeFree(s, loc[0], loc[1]) {
+		if !diagIdShapeFree(s, loc[0], loc[1]) || exempt[diagIdCanon(s[loc[0]:loc[1]])] {
 			continue
 		}
 		b.WriteString(s[last:loc[0]])
@@ -198,8 +242,15 @@ func diagRedactShareText(text string, repl map[string]string) string {
 // secret-keyed context instead of collapsing it to REDACTED, while
 // every other secret is still removed and server facts replaced.
 func diagRedactShareTextWithIds(text string, repl map[string]string, standins map[string]string) string {
-	s := diagReplaceIds(text, standins)
-	s = diagScrubTextPreserving(s, diagStandinValues(standins))
+	return diagRedactShareTextWithHosts(text, repl, standins, nil)
+}
+
+// diagRedactShareTextWithHosts is diagRedactShareTextWithIds plus
+// the known proxy hosts, whose id-shaped labels stay visible in
+// every file of the archive (see diagIdHostLabelCanons).
+func diagRedactShareTextWithHosts(text string, repl map[string]string, standins map[string]string, hosts map[string]bool) string {
+	s := diagReplaceIdsHosts(text, standins, hosts)
+	s = diagScrubTextPreservingHosts(s, diagStandinValues(standins), hosts)
 	keys := make([]string, 0, len(repl))
 	for k := range repl {
 		keys = append(keys, k)
@@ -323,11 +374,13 @@ func buildShareArchive(bundleDir string) (string, error) {
 		combined.WriteString(texts[n])
 		combined.WriteString("\n")
 	}
-	repl := diagServerReplacements(diagProxyHosts(combined.String()))
+	proxyHosts := diagProxyHosts(combined.String())
+	repl := diagServerReplacements(proxyHosts)
 	// One stand-in map for the whole archive, collected from every
 	// file before any of them is written, so an id keeps the same
-	// stand-in in every file it appears in.
-	idStandins := diagCollectIdStandins(combined.String())
+	// stand-in in every file it appears in. Ids that are labels of
+	// a known proxy host get no stand-in: the host stays visible.
+	idStandins := diagCollectIdStandinsHosts(combined.String(), proxyHosts)
 
 	parent := filepath.Dir(abs)
 	target := filepath.Join(parent, filepath.Base(abs)+"-share.tar.gz")
@@ -365,7 +418,7 @@ func buildShareArchive(bundleDir string) (string, error) {
 		return "", err
 	}
 	for _, n := range names {
-		if err := writeEntry(n, diagRedactShareTextWithIds(texts[n], repl, idStandins)); err != nil {
+		if err := writeEntry(n, diagRedactShareTextWithHosts(texts[n], repl, idStandins, proxyHosts)); err != nil {
 			return "", fmt.Errorf("share archive: writing %s: %w", n, err)
 		}
 	}

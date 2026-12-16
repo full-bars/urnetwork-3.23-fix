@@ -109,21 +109,45 @@ func diagIsIdChar(c byte) bool {
 	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
+// diagIsHostChar reports whether c can appear in a host name label.
+func diagIsHostChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIsHostLabelStart reports whether c can start a host name label.
+func diagIsHostLabelStart(c byte) bool {
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
 // diagIdShapeFree reports whether the id shape at [start,end) in s
 // stands alone: a letter, digit, hyphen or underscore touching it on
 // either side means it is part of a larger token (a JWT segment, a
 // hyphenated word), and a following colon+digit means a host:port
-// proxy address whose host merely reads like an id. Timestamps never
+// proxy address whose host merely reads like an id. An id joined by
+// a dot to another host label on either side (<id>.example,
+// sub.<id>.example.com, example.<id>) is part of a host name such as
+// a proxy address, with or without a port, so it is not free either.
+// A sentence period does not join: the dot in "client <id>." is
+// followed by a space or the end of the text, not by a host label,
+// so the id there stays free and is replaced. Timestamps never
 // match the shape at all (their groups are the wrong lengths).
 func diagIdShapeFree(s string, start, end int) bool {
-	if start > 0 && diagIsIdChar(s[start-1]) {
-		return false
+	if start > 0 {
+		if diagIsIdChar(s[start-1]) {
+			return false
+		}
+		if s[start-1] == '.' && start >= 2 && diagIsHostChar(s[start-2]) {
+			return false
+		}
 	}
 	if end < len(s) {
 		if diagIsIdChar(s[end]) {
 			return false
 		}
 		if s[end] == ':' && end+1 < len(s) && '0' <= s[end+1] && s[end+1] <= '9' {
+			return false
+		}
+		if s[end] == '.' && end+1 < len(s) && diagIsHostLabelStart(s[end+1]) {
 			return false
 		}
 	}

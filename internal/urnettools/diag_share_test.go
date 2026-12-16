@@ -277,6 +277,15 @@ func TestDiagScrubFormats(t *testing.T) {
 		{"instance id line", `instance_id: ` + uuid, []string{uuid}, []string{"instance_id:"}},
 		{"undashed id", `instance 019e8f3a12344abc8def0123456789ab started`, []string{"019e8f3a12344abc8def0123456789ab"}, []string{"instance", "started"}},
 		{"timestamp kept", `at 2026-12-15T18:09:00Z retry`, nil, []string{"2026-12-15T18:09:00Z"}},
+		{"proxy uuid host with port", `dial socks5://` + uuid + `.example:1080 failed`, nil, []string{`socks5://` + uuid + `.example:1080`}},
+		{"proxy uuid host userinfo", `dial socks5://alice9:pass9@` + uuid + `.example:1080 failed`, []string{"alice9", "pass9"}, []string{uuid + `.example:1080`}},
+		{"proxy uuid host no port", `proxy ` + uuid + `.example down`, nil, []string{uuid + `.example`}},
+		{"proxy uuid host last label", `proxy example.` + uuid + ` down`, nil, []string{`example.` + uuid}},
+		{"proxy uuid host middle label", `proxy sub.` + uuid + `.example.com:3128 down`, nil, []string{`sub.` + uuid + `.example.com:3128`}},
+		{"proxy undashed host", `dial socks5://019e8f3a12344abc8def0123456789ab.example:1080 failed`, nil, []string{`019e8f3a12344abc8def0123456789ab.example:1080`}},
+		{"proxy undashed host no port", `proxy 019e8f3a12344abc8def0123456789ab.example down`, nil, []string{`019e8f3a12344abc8def0123456789ab.example`}},
+		{"sentence period id", `client ` + uuid + `.`, []string{uuid}, []string{"client"}},
+		{"sentence period id then words", `client ` + uuid + `. Next step failed`, []string{uuid}, []string{"Next step"}},
 	}
 	for _, tc := range cases {
 		out := diagScrubText(tc.in)
@@ -544,6 +553,47 @@ func TestDiagShareRedactsEveryIdShape(t *testing.T) {
 			if strings.Contains(body, raw) {
 				t.Errorf("%s still contains id %q:\n%s", name, raw, body)
 			}
+		}
+	}
+}
+
+func TestDiagShareKeepsIdShapedProxyHosts(t *testing.T) {
+	const (
+		hostUUID   = "019e8f3a-1234-4abc-8def-0123456789ab"
+		hostUndash = "019e8f3a12344abc8def0123456789ab"
+		clientUUID = "2222aaaa-2222-4222-8222-222222222222"
+	)
+	root := t.TempDir()
+	bundle := filepath.Join(root, "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "dial socks5://u999:p999@" + hostUUID + ".example:1080 failed\n" +
+		"proxy " + hostUUID + ".example:1080 down; proxy " + hostUUID + ".example unreachable\n" +
+		"bare " + hostUUID + " retry; proxy " + hostUndash + ".example:3128 down\n" +
+		"client " + clientUUID + ". Next step failed\n"
+	if err := os.WriteFile(filepath.Join(bundle, "logs.txt"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := buildShareArchive(bundle)
+	if err != nil {
+		t.Fatalf("buildShareArchive: %v", err)
+	}
+	entries := readShareArchive(t, archive)
+	logs := entries["logs.txt"]
+	for _, keep := range []string{
+		"socks5://" + hostUUID + ".example:1080",
+		"bare " + hostUUID + " retry",
+		hostUndash + ".example:3128",
+		"client redacted-id-1. Next step failed",
+	} {
+		if !strings.Contains(logs, keep) {
+			t.Errorf("share logs.txt lacks %q:\n%s", keep, logs)
+		}
+	}
+	for _, gone := range []string{clientUUID, "u999", "p999"} {
+		if strings.Contains(logs, gone) {
+			t.Errorf("share logs.txt still has %q:\n%s", gone, logs)
 		}
 	}
 }

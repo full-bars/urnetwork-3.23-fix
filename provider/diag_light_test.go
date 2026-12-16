@@ -143,6 +143,15 @@ func TestDiagScrubFormats(t *testing.T) {
 		{"instance id line", `instance_id: ` + uuid, []string{uuid}, []string{"instance_id:"}},
 		{"undashed id", `instance 019e8f3a12344abc8def0123456789ab started`, []string{"019e8f3a12344abc8def0123456789ab"}, []string{"instance", "started"}},
 		{"timestamp kept", `at 2026-12-15T18:09:00Z retry`, nil, []string{"2026-12-15T18:09:00Z"}},
+		{"proxy uuid host with port", `dial socks5://` + uuid + `.example:1080 failed`, nil, []string{`socks5://` + uuid + `.example:1080`}},
+		{"proxy uuid host userinfo", `dial socks5://alice9:pass9@` + uuid + `.example:1080 failed`, []string{"alice9", "pass9"}, []string{uuid + `.example:1080`}},
+		{"proxy uuid host no port", `proxy ` + uuid + `.example down`, nil, []string{uuid + `.example`}},
+		{"proxy uuid host last label", `proxy example.` + uuid + ` down`, nil, []string{`example.` + uuid}},
+		{"proxy uuid host middle label", `proxy sub.` + uuid + `.example.com:3128 down`, nil, []string{`sub.` + uuid + `.example.com:3128`}},
+		{"proxy undashed host", `dial socks5://019e8f3a12344abc8def0123456789ab.example:1080 failed`, nil, []string{`019e8f3a12344abc8def0123456789ab.example:1080`}},
+		{"proxy undashed host no port", `proxy 019e8f3a12344abc8def0123456789ab.example down`, nil, []string{`019e8f3a12344abc8def0123456789ab.example`}},
+		{"sentence period id", `client ` + uuid + `.`, []string{uuid}, []string{"client"}},
+		{"sentence period id then words", `client ` + uuid + `. Next step failed`, []string{uuid}, []string{"Next step"}},
 	}
 	for _, tc := range cases {
 		out := diagScrubText(tc.in)
