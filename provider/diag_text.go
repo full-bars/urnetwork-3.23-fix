@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/urnetwork/connect"
+)
+
+// Plain text evidence for a diag bundle: effective settings, one metrics
+// snapshot, and recent log lines. Everything here is bounded in memory
+// and scrubbed of credentials before it reaches disk: proxy addresses
+// (host and port) stay visible, proxy user names and passwords do not.
+
+const (
+	diagLogLines   = 3000
+	diagMaxLine    = 4096
+	diagMetricsCap = 1 << 20
+)
+
+// diagScrubText removes credential material from a line of text while
+// keeping proxy addresses. It is the provider side copy of the tool side
+// scrub; the two must agree, and both are pinned by tests.
+func diagScrubText(text string) string {
+	s := text
+	// Proxy userinfo in URLs and in bare user:pass@host:port forms.
+	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
+	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
+	// Webhook URLs carry a token in the path.
+	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
+	// JWTs.
+	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
+	// key = value assignments for secret sounding keys.
+	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// Bearer tokens.
+	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
+	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
+	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
+	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
+	// Bare "user <name-with-a-digit>" forms. Requiring a digit keeps
+	// ordinary English ("the user provider runs as") intact.
+	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
+	return s
+}
+
+var (
+	diagProxyUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@:"']+:[^\s/@"]+@`)
+	diagBareUserinfoRe  = regexp.MustCompile(`([^\s/@:"']+:[^\s/@"]+)@([^\s/:"']+:\d+)`)
+	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
+	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+`)
+	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*=\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+)
+
+// diagSettingsText renders every effective setting with its source.
+// Values go through the scrubber, so a proxy URL keeps its host and
+// port but not its credentials.
+func diagSettingsText() string {
+	if globalControlState == nil {
+		return ""
+	}
+	snap := globalControlState.statusSnapshot()
+	keys := make([]string, 0, len(snap))
+	for k := range snap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# effective settings at capture time (%d keys)\n", len(keys))
+	for _, k := range keys {
+		v := snap[k]
+		val := strings.TrimSpace(v.Value)
+		if val == "" {
+			val = "(default)"
+		} else {
+			val = diagScrubText(val)
+		}
+		fmt.Fprintf(&b, "%s = %s  # source: %s\n", k, val, string(v.Meta.Source))
+	}
+	return b.String()
+}
+
+// diagMetricsText takes one snapshot of the Prometheus exposition the
+// provider serves on /metrics, capped so a box with per-proxy series
+// cannot make the bundle unbounded.
+func diagMetricsText() string {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	connect.PrometheusHandler().ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if len(body) > diagMetricsCap {
+		body = body[:diagMetricsCap] + "\n# truncated at 1 MiB for the diag bundle\n"
+	}
+	return body
+}
+
+// diagLogText reads the recent lines of this process's own log files
+// when they are plain files it can read: the RAM log, the shared RAM
+// log, and provider.log next to the state. Journal output belongs to
+// the init system and is collected by urnet-tools instead; the summary
+// notes say so when nothing was readable here.
+func diagLogText(stateDir string) (string, string, error) {
+	var candidates []string
+	if base := filepath.Base(os.Args[0]); base != "" && base != "." {
+		candidates = append(candidates, "/dev/shm/"+base+".log")
+	}
+	candidates = append(candidates, "/dev/shm/urnetwork.log")
+	if stateDir != "" {
+		candidates = append(candidates, filepath.Join(stateDir, "provider.log"))
+	}
+	for _, path := range candidates {
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		text, rerr := diagTailLines(f, diagLogLines)
+		serr := f.Close()
+		if rerr != nil {
+			return "", path, rerr
+		}
+		if serr != nil {
+			return "", path, serr
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		return diagScrubText(text), path, nil
+	}
+	return "", "", fmt.Errorf("no readable log file found (looked for %s)", strings.Join(candidates, ", "))
+}
+
+// diagTailLines keeps the last n lines of r with bounded memory: one
+// bounded buffer of lines, each line truncated to diagMaxLine bytes.
+func diagTailLines(r io.Reader, n int) (string, error) {
+	br := bufio.NewReaderSize(r, 32<<10)
+	var lines []string
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			line = strings.TrimRight(line, "\r\n")
+			if len(line) > diagMaxLine {
+				line = line[:diagMaxLine] + " [truncated]"
+			}
+			lines = append(lines, line)
+			if len(lines) > n {
+				copy(lines, lines[1:])
+				lines = lines[:len(lines)-1]
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return "", err
+		}
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
