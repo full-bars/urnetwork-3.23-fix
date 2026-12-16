@@ -30,9 +30,9 @@ import (
 // previous full-snapshot rewrite cost. The fine (10 s) ring is memory-only
 // and is lost on any process exit. Coarse crash-loss is bounded by one
 // persist interval (60 s) plus the bucket still accumulating (<60 s); a torn
-// final line from a power loss mid-append fails to parse and is skipped on
-// load, and corrupt lines or segments are skipped the same way, so damage
-// costs only its own entries.
+// final line from a power loss mid-append is truncated away when the segment
+// is reopened for append, and corrupt lines or segments are skipped on load,
+// so damage costs only its own entries.
 const (
 	vitalsFineCapacity   = 361
 	vitalsCoarseCapacity = 1441
@@ -412,12 +412,18 @@ func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) error {
 }
 
 // openSegmentLocked opens (creating if needed) segment num for appending and
-// adopts its current size. Caller holds segMu.
+// adopts its current size. Caller holds segMu. A torn tail from a crash
+// mid-append (partial final line, no newline) is cut back to the last
+// complete line first: appending after the fragment would fuse the next
+// entry into it and lose both on the next load.
 func (r *vitalsRecorder) openSegmentLocked(num int) error {
 	if num <= 0 {
 		num = 1
 	}
-	f, err := os.OpenFile(vitalsSegmentPath(r.dir, num), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	// O_RDWR (not O_WRONLY) so the torn-tail check below can read the last
+	// byte through the same handle; O_APPEND still pins every Write to the
+	// end of file.
+	f, err := os.OpenFile(vitalsSegmentPath(r.dir, num), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
@@ -426,10 +432,48 @@ func (r *vitalsRecorder) openSegmentLocked(num int) error {
 		f.Close()
 		return err
 	}
+	size := info.Size()
+	if size > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], size-1); err != nil {
+			f.Close()
+			return err
+		} else if last[0] != '\n' {
+			size = lastNewlineOffset(f, size)
+			if err := f.Truncate(size); err != nil {
+				f.Close()
+				return err
+			}
+		}
+	}
 	r.segFile = f
 	r.segNum = num
-	r.segSize = info.Size()
+	r.segSize = size
 	return nil
+}
+
+// lastNewlineOffset returns the offset just past the last newline in the
+// first size bytes of f, or 0 when there is none. Segments are bounded
+// (vitalsSegmentMaxBytes), so the backward scan stays cheap.
+func lastNewlineOffset(f *os.File, size int64) int64 {
+	var buf [8192]byte
+	for end := size; end > 0; {
+		start := end - int64(len(buf))
+		if start < 0 {
+			start = 0
+		}
+		n, _ := f.ReadAt(buf[:end-start], start)
+		for i := int64(n) - 1; i >= 0; i-- {
+			if buf[i] == '\n' {
+				return start + i + 1
+			}
+		}
+		if n == 0 {
+			break
+		}
+		end = start
+	}
+	return 0
 }
 
 // rotateSegmentLocked closes the current segment, opens the next and prunes

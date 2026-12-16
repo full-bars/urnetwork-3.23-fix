@@ -236,6 +236,62 @@ func TestVitalsSegmentsRotateAndPrune(t *testing.T) {
 	}
 }
 
+func TestVitalsTornTailRepairedBeforeAppend(t *testing.T) {
+	dir := t.TempDir()
+	r := newVitalsRecorder(filepath.Join(dir, "vitals"))
+	for i := 0; i < 12; i++ {
+		r.record(vitalsSample{Unix: int64(i), Goroutines: i})
+	}
+	if err := r.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.close(); err != nil {
+		t.Fatal(err)
+	}
+	// A crash mid-append leaves a torn final line with no newline. The
+	// next process reopens the segment for append; without repair the
+	// next entry fuses onto the fragment and is lost with it.
+	names, err := vitalsSegmentNames(dir)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("segments: %v %v", names, err)
+	}
+	seg := filepath.Join(dir, names[0])
+	f, err := os.OpenFile(seg, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"unix":999,"count":6,"rss_mi`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restored := newVitalsRecorder(filepath.Join(dir, "vitals"))
+	if err := restored.load(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < vitalsCoarsePerBucket; i++ {
+		restored.record(vitalsSample{Unix: 1000 + int64(i)*10, Goroutines: 77})
+	}
+	if err := restored.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	again := newVitalsRecorder(filepath.Join(dir, "vitals"))
+	if err := again.load(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.close() }()
+	_, coarse := again.history()
+	if len(coarse) != 3 || coarse[0].Unix != 0 || coarse[1].Unix != 6 || coarse[2].Unix != 1000 {
+		t.Fatalf("entry after torn tail lost: %+v", coarse)
+	}
+}
+
 func TestVitalsControlAndMetrics(t *testing.T) {
 	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
 	// The recorder is never persisted here; close is a harmless no-op fold.
