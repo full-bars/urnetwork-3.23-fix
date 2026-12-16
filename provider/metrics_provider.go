@@ -712,13 +712,6 @@ func renderProxyStateMetrics(state *ProxyState) string {
 			fmt.Fprintf(&b, "urnet_proxy_health{status=%s} %d\n", connect.PrometheusLabelValue(health), healthDist[health])
 		}
 
-		if !state.StartedAt.IsZero() {
-			providerAge := time.Since(state.StartedAt).Seconds()
-			fmt.Fprintf(&b, "# HELP urnet_provider_proxy_age_seconds How long managing current proxy set.\n")
-			fmt.Fprintf(&b, "# TYPE urnet_provider_proxy_age_seconds gauge\n")
-			fmt.Fprintf(&b, "urnet_provider_proxy_age_seconds %g\n", providerAge)
-		}
-
 		fmt.Fprintf(&b, "# HELP urnet_proxy_graded_recent Proxies graded in last hour.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_proxy_graded_recent gauge\n")
 		fmt.Fprintf(&b, "urnet_proxy_graded_recent %d\n", recentlyGraded)
