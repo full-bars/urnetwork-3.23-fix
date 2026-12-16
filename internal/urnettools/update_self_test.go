@@ -60,6 +60,10 @@ func fakeELF(payload string) []byte {
 func serveTool(t *testing.T, toolBytes []byte) (*httptest.Server, string, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "SHA256SUMS") {
+			http.NotFound(w, r) // this release is not signed
+			return
+		}
 		w.Write(toolBytes)
 	}))
 	t.Cleanup(srv.Close)
