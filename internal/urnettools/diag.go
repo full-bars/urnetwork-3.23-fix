@@ -62,6 +62,12 @@ directory (diag/<UTC timestamp>/) and print where it is.
               someone else. Secrets and this server's own addresses
               are replaced; proxy addresses stay visible.
 
+The report includes a short vitals history for the last 24 hours
+(memory, open files, load, goroutines and connections, with the
+time each peaked), read from the running provider when it answers
+and from its vitals segment files when it does not. The read is
+size-bounded and forces no garbage collection.
+
 If the provider does not answer its control socket, diag still
 collects what it can reach itself (recent logs, host facts, saved
 settings) into diag/<timestamp>-stuck/ and says what is missing.
@@ -158,6 +164,29 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 	// the init system) are collected here, into the same bundle.
 	toolNotes := collectToolSideLogs(p, r.Dir)
 
+	// Vitals history for the last 24 hours, asked of the running
+	// provider over the control socket with the segment files as
+	// fallback. The tool-written vitals.txt is the only form of the
+	// history that may enter the --share archive, and it is written
+	// before any archive is built. Like the log collection, a
+	// failure here is a note, never an error: the capture itself
+	// already succeeded.
+	vitalsText, vitalsOK := diagVitalsHistoryText(p, sock, true)
+	vitalsWritten := false
+	if vitalsOK {
+		if err := writeDiagVitalsFile(r.Dir, vitalsText); err != nil {
+			toolNotes = append(toolNotes, "could not write vitals.txt into the bundle ("+err.Error()+")")
+		} else {
+			vitalsWritten = true
+		}
+	} else {
+		toolNotes = append(toolNotes, "no vitals history was readable from the provider socket or the segment files, so the last-24-hours section is missing")
+	}
+	files := r.Files
+	if vitalsWritten {
+		files = append(append([]string{}, r.Files...), "vitals.txt")
+	}
+
 	// An older provider has no Deep flag but always took a CPU profile,
 	// so its presence also means the deep capture happened.
 	deepish := r.Deep
@@ -175,12 +204,15 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 		formatBytes(float64(r.RSSBytes)), formatBytes(float64(r.HeapInuse)), heapNote, formatBytes(float64(r.HeapSys)))
 	fmt.Fprintf(out, "  goroutines %d   clients %d   uptime %s\n",
 		r.Goroutines, r.Clients, (time.Duration(r.UptimeSeconds * float64(time.Second))).Round(time.Second))
-	fmt.Fprintf(out, "  files: %s\n", strings.Join(r.Files, ", "))
+	fmt.Fprintf(out, "  files: %s\n", strings.Join(files, ", "))
 	for _, n := range r.Notes {
 		fmt.Fprintf(out, "  note: %s\n", n)
 	}
 	for _, n := range toolNotes {
 		fmt.Fprintf(out, "  note: %s\n", n)
+	}
+	if vitalsOK {
+		fmt.Fprintf(out, "\n%s", vitalsText)
 	}
 	if opts.share {
 		archive, serr := buildShareArchive(r.Dir)

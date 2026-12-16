@@ -42,7 +42,12 @@ func fakeDiagCapturingProvider(t *testing.T, reply controlResponse, got *control
 				line, _ := bufio.NewReader(c).ReadBytes('\n')
 				var req controlRequest
 				json.Unmarshal(line, &req)
-				*got = req
+				// Record only the diag request: diag now also asks
+				// for vitals afterwards, and that second request
+				// must not overwrite the one under test.
+				if req.Cmd == "diag" {
+					*got = req
+				}
 				json.NewEncoder(c).Encode(reply)
 			}()
 		}

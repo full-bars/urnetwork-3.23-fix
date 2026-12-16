@@ -263,3 +263,129 @@ func keysOf(m map[string]string) []string {
 	}
 	return out
 }
+
+func TestDiagVitalsSummarizeWindowsWeightsAndDedup(t *testing.T) {
+	if _, ok := diagVitalsSummarize(nil); ok {
+		t.Fatal("empty history summarised successfully")
+	}
+	if _, ok := diagVitalsSummarize([]diagVitalsCoarse{{Unix: 0, RSSMax: 1}}); ok {
+		t.Fatal("zero-timestamp entry summarised successfully")
+	}
+	anchor := diagVitalsTestBase + 7200
+	entries := []diagVitalsCoarse{
+		// Exactly at the window start: outside the 24h window.
+		{Unix: anchor - 86400, Count: 6, RSSMin: 1, RSSAvg: 99999, RSSMax: 99999},
+		{Unix: diagVitalsTestBase, Count: 2, RSSMin: 50, RSSAvg: 100, RSSMax: 300},
+		// Peak tie with the entry above: the earliest time wins.
+		{Unix: diagVitalsTestBase + 3600, Count: 1, RSSMin: 60, RSSAvg: 400, RSSMax: 300},
+		// Duplicate timestamp with absurd values: deduplicated away.
+		{Unix: diagVitalsTestBase + 3600, Count: 1, RSSMin: 1, RSSAvg: 99999, RSSMax: 99999},
+		{Unix: anchor, Count: 0, RSSMin: 70, RSSAvg: 90, RSSMax: 120},
+	}
+	st, ok := diagVitalsSummarize(entries)
+	if !ok {
+		t.Fatal("history did not summarise")
+	}
+	if st.buckets != 3 || st.samples != 4 { // weights 2 + 1 + (count 0 counts as 1)
+		t.Errorf("buckets/samples = %d/%d, want 3/4", st.buckets, st.samples)
+	}
+	if st.rssMin != 50 || st.rssMax != 300 {
+		t.Errorf("rss min/max = %d/%d, want 50/300", st.rssMin, st.rssMax)
+	}
+	if want := (100*2 + 400*1 + 90*1) / 4.0; st.rssAvg != want {
+		t.Errorf("rss avg = %v, want weighted %v", st.rssAvg, want)
+	}
+	if got := st.rssPeak.Format(time.RFC3339); got != time.Unix(diagVitalsTestBase, 0).UTC().Format(time.RFC3339) {
+		t.Errorf("rss peak at %s, want the earliest tied peak %s", got, time.Unix(diagVitalsTestBase, 0).UTC().Format(time.RFC3339))
+	}
+	if st.windowEnd.Unix() != anchor || st.windowStart.Unix() != anchor-86400 {
+		t.Errorf("window = %v..%v, want anchored at the newest entry", st.windowStart, st.windowEnd)
+	}
+}
+
+func TestReadDiagVitalsSegmentsSkipsCorruptAndNonSegmentFiles(t *testing.T) {
+	dir := t.TempDir()
+	good := diagVitalsTestEntries()
+	body := "\nnot json\n" + good[0] + "\n{\"unix\": broken}\n" + good[1] + "\n"
+	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", nil)
+	if err := os.WriteFile(filepath.Join(dir, "vitals-seg-000001.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Files that are not plain numbered segments are ignored, even
+	// with valid entries inside.
+	if err := os.WriteFile(filepath.Join(dir, "vitals-seg-abc.jsonl"), []byte(good[2]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other.jsonl"), []byte(good[2]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	if len(got) != 2 || got[0].Unix != diagVitalsTestBase || got[1].Unix != diagVitalsTestBase+3600 {
+		t.Fatalf("entries = %+v, want the two good lines in file order", got)
+	}
+}
+
+func TestReadDiagVitalsSegmentsRefusesSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privilege on windows")
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "payload.jsonl")
+	if err := os.WriteFile(outside, []byte(diagVitalsTestEntries()[0]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "vitals-seg-000001.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("symlinked segment was read: %+v", got)
+	}
+}
+
+func TestReadDiagVitalsSegmentsHonorsFileByteCap(t *testing.T) {
+	prev := diagVitalsMaxSegmentFileBytes
+	diagVitalsMaxSegmentFileBytes = 64
+	t.Cleanup(func() { diagVitalsMaxSegmentFileBytes = prev })
+	dir := t.TempDir()
+	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", diagVitalsTestEntries())
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	// 64 bytes cannot hold one whole entry line, so nothing usable
+	// may come back rather than a partial-file flood of entries.
+	if len(got) != 0 {
+		t.Fatalf("entries past the byte cap were read: %+v", got)
+	}
+}
+
+func TestDiagVitalsHistoryTextOversizeSocketFallsBackToSegments(t *testing.T) {
+	prev := diagVitalsMaxSocketBytes
+	diagVitalsMaxSocketBytes = 64
+	t.Cleanup(func() { diagVitalsMaxSocketBytes = prev })
+	bundle := makeDiagBundleDir(t)
+	var cmds []string
+	dir := fakeDiagVitalsProvider(t, bundle, strings.Join(diagVitalsTestEntries(), ","), &cmds)
+	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", diagVitalsTestEntries())
+	text, ok := diagVitalsHistoryText(Provider{StateDir: dir}, filepath.Join(dir, "provider.sock"), true)
+	if !ok {
+		t.Fatal("oversize socket reply did not fall back to the segment files")
+	}
+	if !strings.Contains(text, "segment files") {
+		t.Errorf("fallback text lacks the segment source:\n%s", text)
+	}
+	assertDiagVitalsSection(t, "fallback text", text)
+}
+
+func TestDiagVitalsHistoryTextUnavailable(t *testing.T) {
+	if text, ok := diagVitalsHistoryText(Provider{StateDir: t.TempDir()}, "", false); ok || text != "" {
+		t.Errorf("no segments anywhere summarised as %q, ok=%v", text, ok)
+	}
+}

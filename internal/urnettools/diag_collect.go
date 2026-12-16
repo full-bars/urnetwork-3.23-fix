@@ -750,6 +750,16 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 		}
 	}
 
+	// The provider did not answer, so vitals history comes from its
+	// segment files. Read before the summary is built so the
+	// summary can carry the section and the missing list can say
+	// when no segment was readable.
+	vitalsText, vitalsOK := diagVitalsHistoryText(p, "", false)
+	missing := append([]string{}, diagStuckMissing...)
+	if !vitalsOK {
+		missing = append(missing, "vitals history (last 24 hours; no readable segment files)")
+	}
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "PROVIDER DIAGNOSTIC BUNDLE %s (UTC, stuck-provider collection)\n", stamp)
 	fmt.Fprintf(&b, "Provider: %s\n", label)
@@ -763,7 +773,7 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 	fmt.Fprintf(&b, "  unknown: %s.\n", reason)
 	fmt.Fprintf(&b, "  urnet-tools collected what it can reach itself (logs, host facts, saved settings). The live items below are missing.\n")
 	fmt.Fprintf(&b, "\nMISSING (the provider did not answer, so these were not captured)\n")
-	for _, m := range diagStuckMissing {
+	for _, m := range missing {
 		fmt.Fprintf(&b, "  - %s\n", m)
 	}
 	fmt.Fprintf(&b, "\nWHAT IS HERE\n")
@@ -771,7 +781,14 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 	fmt.Fprintf(&b, "  logs.txt      recent log lines, credentials removed (see tool-notes.txt for the source)\n")
 	fmt.Fprintf(&b, "  host.txt      host facts and provider process figures, read without root\n")
 	fmt.Fprintf(&b, "  settings.txt  saved settings from the state directory, credentials removed\n")
+	if vitalsOK {
+		fmt.Fprintf(&b, "  vitals.txt    vitals history for the last 24 hours, from the segment files\n")
+	}
 	fmt.Fprintf(&b, "  tool-notes.txt how this bundle was collected and what was tried\n")
+	if vitalsOK {
+		fmt.Fprintf(&b, "\nVITALS\n")
+		b.WriteString(vitalsText)
+	}
 	fmt.Fprintf(&b, "\nNEXT\n")
 	fmt.Fprintf(&b, "  Check `urnet-tools status`. If the provider is running but its socket does not answer, that is itself the finding worth reporting with this bundle.\n")
 	fmt.Fprintf(&b, "  No signal was sent and nothing was restarted by this collection.\n")
@@ -782,14 +799,23 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 	toolNotes += "logs: " + logSource + "\n"
 	toolNotes += "host: /proc (load, meminfo) and /proc/<pid> when readable\n"
 	toolNotes += "settings: provider_state.json and pending_overrides.json from the state directory\n"
+	if vitalsOK {
+		toolNotes += "vitals: last-24-hours summary read from the vitals segment files in the state directory\n"
+	} else {
+		toolNotes += "vitals: no readable vitals segment files in the state directory\n"
+	}
 
-	for name, body := range map[string]string{
+	bundleFiles := map[string]string{
 		"summary.txt":    b.String(),
 		"logs.txt":       logText,
 		"host.txt":       diagHostText(p),
 		"settings.txt":   diagSettingsFilesText(p),
 		"tool-notes.txt": toolNotes,
-	} {
+	}
+	if vitalsOK {
+		bundleFiles["vitals.txt"] = vitalsText
+	}
+	for name, body := range bundleFiles {
 		if name == "logs.txt" && strings.TrimSpace(body) == "" {
 			body = "No readable log lines were found. Source tried: " + logSource + "\n"
 		}
@@ -806,8 +832,15 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 	fmt.Fprintf(out, "Provider %s did not answer its control socket.\n", label)
 	fmt.Fprintf(out, "  %s\n", reason)
 	fmt.Fprintf(out, "Diagnostic bundle (collected by urnet-tools itself): %s\n", dir)
-	fmt.Fprintf(out, "  files: logs.txt, host.txt, settings.txt, summary.txt, tool-notes.txt\n")
-	fmt.Fprintf(out, "  missing: %s\n", strings.Join(diagStuckMissing, "; "))
+	stuckFiles := []string{"logs.txt", "host.txt", "settings.txt", "summary.txt", "tool-notes.txt"}
+	if vitalsOK {
+		stuckFiles = append(stuckFiles, "vitals.txt")
+	}
+	fmt.Fprintf(out, "  files: %s\n", strings.Join(stuckFiles, ", "))
+	fmt.Fprintf(out, "  missing: %s\n", strings.Join(missing, "; "))
+	if vitalsOK {
+		fmt.Fprintf(out, "\n%s", vitalsText)
+	}
 	if strings.TrimSpace(logText) == "" {
 		fmt.Fprintf(out, "  note: no readable log lines (%s)\n", logSource)
 	}
