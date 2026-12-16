@@ -1,6 +1,8 @@
 package urnettools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +14,10 @@ var hotSwapProofTrigger = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
 // TestTakeoverProofConfirms pins the pure comparison rule: a triggered
 // HotSwap is confirmed only when the answering provider reports the target
-// version AND (its instance differs from the pre-trigger snapshot OR it
-// completed a takeover after the trigger).
+// version, took_over_hotswap=true, AND an instance id different from the
+// pre-trigger snapshot. An instance change without the flag (a plain
+// systemd restart) never confirms. Wall-clock takeover times are never
+// compared.
 func TestTakeoverProofConfirms(t *testing.T) {
 	tag := "v3.23.0-fix.37.3"
 	trig := hotSwapProofTrigger
@@ -25,12 +29,12 @@ func TestTakeoverProofConfirms(t *testing.T) {
 		want bool
 	}{
 		{"parent still serving", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}, false},
-		{"instance changed", takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}, true},
-		{"instance changed without flag", takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200}, true},
+		{"instance changed with flag", takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}, true},
+		{"instance changed without flag", takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200}, false},
+		{"same instance with flag after trigger", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}, false},
 		{"wrong version", takeoverProof{BuildVersion: "v0.0.0-old", InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}, false},
 		{"old provider no instance", takeoverProof{BuildVersion: tag, PID: 200}, false},
-		{"takeover before trigger", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}, false},
-		{"takeover after trigger", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}, true},
+		{"takeover before trigger same instance", takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}, false},
 	}
 	for _, tc := range cases {
 		if got := takeoverProofConfirms(tc.now, before, trig, tag); got != tc.want {
@@ -38,15 +42,28 @@ func TestTakeoverProofConfirms(t *testing.T) {
 		}
 	}
 
-	// No pre-trigger snapshot (the query failed before the trigger): only
-	// the takeover-after-trigger clause can confirm.
-	now := takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(time.Minute)}
-	if !takeoverProofConfirms(now, takeoverProof{}, trig, tag) {
-		t.Error("takeover after trigger with empty snapshot: want true")
+	// No pre-trigger instance snapshot (the query failed before the
+	// trigger): the parent PID known before the trigger is the anchor.
+	// The takeover timestamp must not be consulted — here it predates
+	// the trigger (wall clock stepped back) and the answer still
+	// confirms on flag + changed PID.
+	anchor := takeoverProof{PID: 100}
+	now := takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}
+	if !takeoverProofConfirms(now, anchor, trig, tag) {
+		t.Error("flag + PID anchor with empty instance snapshot: want true")
 	}
+	now.PID = 100 // same PID (execve) and no instance anchor to compare
+	if takeoverProofConfirms(now, anchor, trig, tag) {
+		t.Error("flag + same PID with empty instance snapshot: want false")
+	}
+	now.PID = 200
 	now.TookOverHotSwap = false
+	if takeoverProofConfirms(now, anchor, trig, tag) {
+		t.Error("no takeover flag and empty instance snapshot: want false")
+	}
+	now.TookOverHotSwap = true
 	if takeoverProofConfirms(now, takeoverProof{}, trig, tag) {
-		t.Error("no takeover flag and no snapshot instance: want false")
+		t.Error("no anchor at all in the pure check: want false (the loop supplies the parent PID anchor)")
 	}
 }
 
@@ -259,10 +276,13 @@ func TestUpdateVerification_HotSwapHungCandidateNotConfirmed(t *testing.T) {
 	}
 }
 
-// TestUpdateVerification_HotSwapTakeoverTimestampConfirmsWithoutSnapshot
+// TestUpdateVerification_HotSwapNoSnapshotConfirmsByPIDAnchorWithoutWallClock
 // pins the empty-snapshot path: when the pre-trigger query failed, a
-// successor whose takeover completed after the trigger still confirms.
-func TestUpdateVerification_HotSwapTakeoverTimestampConfirmsWithoutSnapshot(t *testing.T) {
+// successor confirms on took_over_hotswap plus a PID different from the
+// parent PID known before the trigger — never on a wall-clock comparison.
+// The takeover timestamp here predates the trigger (the wall clock stepped
+// backwards between trigger and socket bind) and must not matter.
+func TestUpdateVerification_HotSwapNoSnapshotConfirmsByPIDAnchorWithoutWallClock(t *testing.T) {
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.3"
@@ -271,7 +291,7 @@ func TestUpdateVerification_HotSwapTakeoverTimestampConfirmsWithoutSnapshot(t *t
 	cfg := testConfig(tag)
 
 	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
-		return takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(30 * time.Second)}, true
+		return takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}, true
 	}
 	verifyDiscoverFn = func() []Provider {
 		rp := testProvider(p.StateDir, 100)
@@ -281,7 +301,7 @@ func TestUpdateVerification_HotSwapTakeoverTimestampConfirmsWithoutSnapshot(t *t
 
 	err := verifyRestartLoopWithProof(p, cfg, true, "", takeoverProof{}, trig)
 	if err != nil {
-		t.Fatalf("takeover after trigger must confirm without a snapshot, got: %v", err)
+		t.Fatalf("flag + changed PID must confirm without a snapshot and without wall-clock comparison, got: %v", err)
 	}
 }
 
@@ -310,4 +330,234 @@ func TestUpdateVerification_HotSwapOldProviderKeepsTodayBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatalf("old provider without proof fields must keep today's behavior, got: %v", err)
 	}
+}
+
+// TestUpdateVerification_HotSwapRestartWithoutFlagNotConfirmed pins rule
+// 1 at the loop level: systemd restarts the provider after the trigger
+// window opens, so a normally started replacement answers with a new
+// instance id and the target version — but took_over_hotswap is false.
+// That is a restart, never a HotSwap success: no success recorded, no
+// backup prune, verification fails.
+func TestUpdateVerification_HotSwapRestartWithoutFlagNotConfirmed(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.3"
+	trig := hotSwapProofTrigger
+	p := testProvider("/home/user/.urnetwork", 100)
+	cfg := testConfig(tag)
+	recorded := false
+	verifyRecordSuccessFn = func(string) { recorded = true }
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		// Fresh instance from the restart, but no takeover flag.
+		return takeoverProof{BuildVersion: tag, InstanceID: "inst-restarted", PID: 200}, true
+	}
+	verifyDiscoverFn = func() []Provider {
+		return []Provider{testProvider(p.StateDir, 200)}
+	}
+	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
+	verifyProviderVersionFn = func(binary string) string { return tag }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	if err == nil {
+		t.Fatal("a restart without took_over_hotswap must never confirm a HotSwap")
+	}
+	if recorded {
+		t.Error("HotSwap success must not be recorded for a plain restart")
+	}
+}
+
+// TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByImage
+// pins rule 2: the pre-trigger reply carried an instance id, so this
+// provider supports proof. When later proof queries time out, the
+// candidate's readable target image must not confirm either — only a
+// provider without the field uses the old behavior.
+func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByImage(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.3"
+	trig := hotSwapProofTrigger
+	p := testProvider("/home/user/.urnetwork", 100)
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	calls := 0
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		calls++
+		if calls <= 2 {
+			return parentProof, true
+		}
+		return takeoverProof{}, false // socket queries time out from now on
+	}
+	verifyDiscoverFn = func() []Provider {
+		return []Provider{testProvider(p.StateDir, 200)}
+	}
+	verifyRunningImageHandleFn = func(pid int) (string, error) { return "/proc/200/exe", nil }
+	verifyProviderVersionFn = func(binary string) string { return tag }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	if err == nil {
+		t.Fatal("image evidence alone must never confirm for a proof-capable provider, even when later queries time out")
+	}
+	if !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("expected a not-confirmed report, got: %v", err)
+	}
+}
+
+// TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByStamp
+// pins rule 2 for the stamp/socket-version fallback: same proof-capable
+// pre-trigger snapshot and later proof timeouts, but now the running
+// image is unreadable and only the started-after-swap + stamp evidence
+// could confirm. It must not.
+func TestUpdateVerification_HotSwapProofCapableLaterTimeoutsNeverConfirmByStamp(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.3"
+	trig := hotSwapProofTrigger
+	p := testProvider("/home/user/.urnetwork", 100)
+	// A real installed binary so its mtime (swapTime) is known and the
+	// stamp fallback can actually fire.
+	p, _ = setupHotSwapRollbackFiles(t, p)
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	calls := 0
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		calls++
+		if calls <= 2 {
+			return parentProof, true
+		}
+		return takeoverProof{}, false
+	}
+	verifyDiscoverFn = func() []Provider {
+		return []Provider{testProvider(p.StateDir, 200)}
+	}
+	verifyRunningImageHandleFn = func(pid int) (string, error) {
+		return "", errTestImageUnreadable
+	}
+	verifyProcessStartedAfterFn = func(pid int, swapTime time.Time) (bool, error) { return true, nil }
+	verifyProviderVersionReadOnlyFn = func(binary string) string { return tag }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof, trig)
+	if err == nil {
+		t.Fatal("stamp evidence alone must never confirm for a proof-capable provider, even when later queries time out")
+	}
+	if !strings.Contains(err.Error(), "not confirmed") {
+		t.Fatalf("expected a not-confirmed report, got: %v", err)
+	}
+}
+
+// setupHotSwapRollbackFiles creates a real installed binary (new content)
+// and a real backup (old content) so a rollback would visibly replace the
+// installed binary. It returns the provider with Binary pointing at the
+// installed file plus the backup path.
+func setupHotSwapRollbackFiles(t *testing.T, p Provider) (Provider, string) {
+	t.Helper()
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "provider")
+	backupPath := filepath.Join(dir, "provider.bak")
+	if err := os.WriteFile(binPath, []byte("new-binary\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backupPath, []byte("old-binary\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.Binary = binPath
+	return p, backupPath
+}
+
+func assertBinaryNotRolledBack(t *testing.T, binPath string) {
+	t.Helper()
+	got, err := os.ReadFile(binPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new-binary\n" {
+		t.Errorf("installed binary was rolled back (content %q); want it untouched", got)
+	}
+}
+
+// TestUpdateVerification_HotSwapProofCapableUnreachableNotConfirmedNoRollback
+// pins rule 3: the provider supports proof (pre-trigger instance id) but
+// its socket cannot be reached at the end of the window — the successor
+// took traffic but its socket bind failed, or it is still draining. The
+// takeover is reported not confirmed WITHOUT rolling back the binary,
+// and the message says to check urnet-tools status.
+func TestUpdateVerification_HotSwapProofCapableUnreachableNotConfirmedNoRollback(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.3"
+	trig := hotSwapProofTrigger
+	p := testProvider("/home/user/.urnetwork", 100)
+	p, backup := setupHotSwapRollbackFiles(t, p)
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+	verifyProviderVersionFn = func(binary string) string { return tag }
+
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	calls := 0
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		calls++
+		if calls == 1 {
+			return parentProof, true
+		}
+		return takeoverProof{}, false // unreachable for the rest of the window
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof, trig)
+	if err == nil {
+		t.Fatal("unreachable proof-capable provider must not confirm")
+	}
+	for _, want := range []string{"takeover is not confirmed", "not rolled back", "urnet-tools status"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in error: %v", want, err)
+		}
+	}
+	assertBinaryNotRolledBack(t, p.Binary)
+}
+
+// TestUpdateVerification_HotSwapNoSnapshotSamePIDNotConfirmedNoRollback
+// pins rule 4's fallback branch: the pre-trigger snapshot failed (empty
+// proof), and the answering successor kept the parent PID (execve) with
+// took_over_hotswap set. With no parent instance to compare and no PID
+// change, wall clocks must not be consulted to force a confirmation —
+// the takeover is reported not confirmed without rolling back.
+func TestUpdateVerification_HotSwapNoSnapshotSamePIDNotConfirmedNoRollback(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.3"
+	trig := hotSwapProofTrigger
+	p := testProvider("/home/user/.urnetwork", 100)
+	p, backup := setupHotSwapRollbackFiles(t, p)
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+	verifyProviderVersionFn = func(binary string) string { return tag }
+
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		// Same PID as the parent (execve), flag set, but the wall-clock
+		// takeover time predates the trigger and no instance anchor was
+		// captured before the trigger.
+		return takeoverProof{BuildVersion: tag, InstanceID: "inst-new-image", PID: 100, TookOverHotSwap: true, TakeoverAt: trig.Add(-time.Hour)}, true
+	}
+	verifyDiscoverFn = func() []Provider {
+		rp := testProvider(p.StateDir, 100)
+		rp.BinaryDeleted = true
+		return []Provider{rp}
+	}
+
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, takeoverProof{}, trig)
+	if err == nil {
+		t.Fatal("same-PID successor with no pre-trigger instance anchor must not confirm on wall-clock comparison")
+	}
+	for _, want := range []string{"takeover is not confirmed", "not rolled back", "urnet-tools status"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in error: %v", want, err)
+		}
+	}
+	assertBinaryNotRolledBack(t, p.Binary)
 }
