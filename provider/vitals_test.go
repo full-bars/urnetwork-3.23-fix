@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/urnetwork/connect"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -13,10 +15,10 @@ func TestVitalsRetentionAndRestart(t *testing.T) {
 		r.record(vitalsSample{Unix: int64(i), Goroutines: i})
 	}
 	fine, coarse := r.history()
-	if len(fine) != 360 || fine[0].Unix != 8640 || fine[359].Unix != 8999 {
+	if len(fine) != 361 || fine[0].Unix != 8639 || fine[360].Unix != 8999 {
 		t.Fatalf("fine retention: %d %+v %+v", len(fine), fine[0], fine[len(fine)-1])
 	}
-	if len(coarse) != 1440 || coarse[0].Unix != 365 || coarse[1439].Unix != 8999 {
+	if len(coarse) != 1441 || coarse[0].Unix != 359 || coarse[1440].Unix != 8999 {
 		t.Fatalf("coarse retention: %d %+v %+v", len(coarse), coarse[0], coarse[len(coarse)-1])
 	}
 	if err := r.save(); err != nil {
@@ -41,7 +43,7 @@ func TestVitalsRetentionAndRestart(t *testing.T) {
 		t.Fatal("accepted truncated snapshot")
 	}
 	f, _ = restored.history()
-	if len(f) != 360 {
+	if len(f) != 361 {
 		t.Fatal("corrupt file replaced good in-memory state")
 	}
 }
@@ -59,7 +61,23 @@ func TestVitalsClockChangesAndConcurrentReads(t *testing.T) {
 	}
 	<-done
 	f, _ := r.history()
-	if len(f) != 360 || f[0].Unix != 360 || f[359].Unix != 1 {
+	if len(f) != 361 || f[0].Unix != 361 || f[360].Unix != 1 {
 		t.Fatal("clock change affected retention")
+	}
+}
+
+func TestVitalsControlAndMetrics(t *testing.T) {
+	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	activeVitals.Store(r)
+	t.Cleanup(func() { activeVitals.CompareAndSwap(r, nil) })
+	r.record(vitalsSample{Unix: 123, Goroutines: 22, Proxies: connect.ProxyVitals{Up: 3}})
+	res := handleControlRequest(nil, controlRequest{Cmd: "vitals"})
+	if !res.OK || res.Vitals == nil || len(res.Vitals.Fine) != 1 || res.Vitals.Fine[0].Unix != 123 {
+		t.Fatalf("control: %+v", res)
+	}
+	var b strings.Builder
+	writeVitalsMetrics(&b)
+	if !strings.Contains(b.String(), "urnet_vitals_proxies{state=\"up\"} 3") || !strings.Contains(b.String(), "urnet_vitals_goroutines 22") {
+		t.Fatalf("metrics: %s", b.String())
 	}
 }

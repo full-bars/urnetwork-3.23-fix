@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
 	"sort"
@@ -152,6 +151,9 @@ func runIncidentCapture(ctx context.Context) {
 	if err := recorder.load(); err != nil && !os.IsNotExist(err) {
 		critLog("[vitals] load failed: %v\n", err)
 	}
+	refreshProxyStateMetrics()
+	activeVitals.Store(recorder)
+	defer activeVitals.CompareAndSwap(recorder, nil)
 	tracker := newIncidentTracker()
 	ticker := time.NewTicker(incidentSampleInterval)
 	defer ticker.Stop()
@@ -161,7 +163,7 @@ func runIncidentCapture(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		sample := incidentSample{at: time.Now(), goroutines: runtime.NumGoroutine(), heapFrac: heapFracFn()}
+		sample := incidentSample{at: time.Now(), goroutines: vitalsGoroutines(), heapFrac: heapFracFn()}
 		recorder.observe(sample)
 		if !incidentCaptureEnabled() {
 			continue
