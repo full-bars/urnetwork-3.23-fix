@@ -318,6 +318,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			if err := connect.FlushMetricsCounters(); err != nil {
 				critLog("[metrics] counter flush at hotswap failure exit failed: %v", err)
 			}
+			flushVitalsOnExit(5 * time.Second)
 			exitFunc(1)
 			return
 		}
@@ -332,6 +333,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		if err := connect.FlushMetricsCounters(); err != nil {
 			tlog("[metrics] final counter flush at hotswap exit failed: %v\n", err)
 		}
+		flushVitalsOnExit(5 * time.Second)
 		exitFunc(0)
 	}()
 }
@@ -792,6 +794,10 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		yieldCoordinatorSession()
 		flushRetentionEvents()
 		flushLifetimeAndClientsOnExit(5 * time.Second)
+		// execve replaces this image (same pid, cloexec fds closed), so
+		// pending vitals must reach disk before the swap or they vanish
+		// with the old image's memory.
+		flushVitalsOnExit(5 * time.Second)
 
 		tlog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
 
