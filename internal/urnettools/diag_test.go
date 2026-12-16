@@ -77,7 +77,7 @@ func TestSocketTempDirFallsBackToConfiguredBase(t *testing.T) {
 func okDiagReply() controlResponse {
 	b, _ := json.Marshal(diagReply{
 		Dir:   "/home/u/.urnetwork/diag/20261103T202500Z",
-		Files: []string{"summary.txt", "heap.pb.gz", "goroutine.txt", "cpu.pb.gz"},
+		Files: []string{"summary.txt", "heap.pb.gz", "goroutine.txt"},
 		Notes: []string{"a note"}, RSSBytes: 4952 << 20, HeapInuse: 3 << 30, HeapSys: 4 << 30,
 		Goroutines: 91234, UptimeSeconds: 39720, Clients: 12,
 	})
@@ -109,7 +109,7 @@ func TestDiagCmdPrintsPathAndHeadlines(t *testing.T) {
 		"Diagnostic bundle: /home/u/.urnetwork/diag/20261103T202500Z",
 		"memory (RSS) 4.8 GiB", "heap in use 3.0 GiB (light capture, no forced GC)", "heap reserved 4.0 GiB",
 		"goroutines 91234", "clients 12", "uptime 11h2m0s",
-		"files: summary.txt, heap.pb.gz, goroutine.txt, cpu.pb.gz", "note: a note",
+		"files: summary.txt, heap.pb.gz, goroutine.txt", "note: a note",
 		"Read summary.txt first", "session tokens",
 	} {
 		if !strings.Contains(out, want) {

@@ -246,3 +246,21 @@ func TestDiagScrubToolSide(t *testing.T) {
 		t.Errorf("tool scrub lost the proxy address: %s", out)
 	}
 }
+
+func TestDiagTailLinesBounded(t *testing.T) {
+	huge := strings.Repeat("x", 1<<20)
+	in := "first\n" + huge + "\nlast line\n"
+	got, err := diagTailLines(strings.NewReader(in), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > 3*diagToolMaxLine {
+		t.Fatalf("tail kept %d bytes, want bounded near %d", len(got), diagToolMaxLine)
+	}
+	if !strings.Contains(got, "last line") || !strings.Contains(got, "[truncated]") {
+		t.Errorf("tail lost the last line or the truncation mark:\n%.200s", got)
+	}
+	if strings.Contains(got, "first\n") {
+		t.Error("tail kept more lines than asked")
+	}
+}

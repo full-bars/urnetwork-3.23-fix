@@ -140,29 +140,53 @@ func diagLogText(stateDir string) (string, string, error) {
 	return "", "", fmt.Errorf("no readable log file found (looked for %s)", strings.Join(candidates, ", "))
 }
 
-// diagTailLines keeps the last n lines of r with bounded memory: one
-// bounded buffer of lines, each line truncated to diagMaxLine bytes.
+// diagTailLines keeps the last n lines of r with bounded memory: at
+// most n lines, each stored up to diagMaxLine bytes even when the
+// source line is far longer.
 func diagTailLines(r io.Reader, n int) (string, error) {
 	br := bufio.NewReaderSize(r, 32<<10)
 	var lines []string
 	for {
-		line, err := br.ReadString('\n')
-		if line != "" {
-			line = strings.TrimRight(line, "\r\n")
-			if len(line) > diagMaxLine {
-				line = line[:diagMaxLine] + " [truncated]"
+		var line []byte
+		truncated := false
+		var endErr error
+		for {
+			frag, err := br.ReadSlice('\n')
+			if !truncated && len(frag) > 0 {
+				room := diagMaxLine - len(line)
+				if room > 0 {
+					if len(frag) <= room {
+						line = append(line, frag...)
+					} else {
+						line = append(line, frag[:room]...)
+						truncated = true
+					}
+				} else {
+					truncated = true
+				}
 			}
-			lines = append(lines, line)
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			endErr = err
+			break
+		}
+		text := strings.TrimRight(string(line), "\r\n")
+		if truncated {
+			text += " [truncated]"
+		}
+		if text != "" || len(line) > 0 {
+			lines = append(lines, text)
 			if len(lines) > n {
 				copy(lines, lines[1:])
 				lines = lines[:len(lines)-1]
 			}
 		}
-		if err != nil {
-			if err == io.EOF {
+		if endErr != nil {
+			if endErr == io.EOF {
 				break
 			}
-			return "", err
+			return "", endErr
 		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil
