@@ -11,7 +11,10 @@ import (
 
 // PublicKeys is the single place to paste the owner's daily and spare base64
 // Ed25519 public keys. Keep this list identical across all provider repositories.
-var PublicKeys = []string{}
+var PublicKeys = []string{
+	"CXBak7g9Boyl12+Z3mMXVENr/hRRM8hsNDsId+iTHJY=", // daily
+	"OqBx20xPxeLonbHRbgJWsld+rGjbXHmFDIeeNdSZQ7I=", // spare
+}
 
 const RequireReleaseSignature = false
 
