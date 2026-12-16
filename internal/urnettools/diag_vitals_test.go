@@ -366,6 +366,114 @@ func TestReadDiagVitalsSegmentsHonorsFileByteCap(t *testing.T) {
 	}
 }
 
+func TestReadDiagVitalsSegmentsKeepsOnlyNewestFewSegments(t *testing.T) {
+	dir := t.TempDir()
+	for num := 1; num <= 8; num++ {
+		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	// The writer keeps only the newest four segments, so the reader
+	// must not collect or open older planted segments either.
+	want := []int64{8, 7, 6, 5}
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v, want only segments %v", got, want)
+	}
+	for i, num := range want {
+		if got[i].Unix != diagVitalsTestBase+num*3600 {
+			t.Fatalf("entry %d unix = %d, want segment %d first (newest first)", i, got[i].Unix, num)
+		}
+	}
+}
+
+func TestReadDiagVitalsSegmentsEmptyNewestConsumeOpenBudget(t *testing.T) {
+	dir := t.TempDir()
+	valid := diagVitalsTestEntry(diagVitalsTestBase, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", []string{valid})
+	for num := 2; num <= 5; num++ {
+		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), nil)
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	// Files opened is capped including empty ones: the newest four
+	// candidates are the empty segments, so the older valid segment
+	// is never opened to fill the gap.
+	if len(got) != 0 {
+		t.Fatalf("entries = %+v, want none past the opened-files cap", got)
+	}
+}
+
+func TestReadDiagVitalsSegmentsScansDirectoryInChunks(t *testing.T) {
+	prev := diagVitalsDirScanChunkSize
+	diagVitalsDirScanChunkSize = 1
+	t.Cleanup(func() { diagVitalsDirScanChunkSize = prev })
+	dir := t.TempDir()
+	for num := 1; num <= 5; num++ {
+		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	want := []int64{5, 4, 3, 2}
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v, want segments %v across chunks", got, want)
+	}
+	for i, num := range want {
+		if got[i].Unix != diagVitalsTestBase+num*3600 {
+			t.Fatalf("entry %d unix = %d, want segment %d", i, got[i].Unix, num)
+		}
+	}
+}
+
+func TestReadDiagVitalsSegmentsCapsDirEntriesScanned(t *testing.T) {
+	prev := diagVitalsMaxScannedDirEntries
+	diagVitalsMaxScannedDirEntries = 3
+	t.Cleanup(func() { diagVitalsMaxScannedDirEntries = prev })
+	dir := t.TempDir()
+	for num := 1; num <= 6; num++ {
+		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("entries = %+v, want only the 3 scanned segments", got)
+	}
+}
+
+func TestReadDiagVitalsSegmentsCapsFilesOpened(t *testing.T) {
+	prev := diagVitalsMaxSegmentsToOpen
+	diagVitalsMaxSegmentsToOpen = 2
+	t.Cleanup(func() { diagVitalsMaxSegmentsToOpen = prev })
+	dir := t.TempDir()
+	for num := 1; num <= 4; num++ {
+		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
+		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
+	}
+	got, err := readDiagVitalsSegments(dir)
+	if err != nil {
+		t.Fatalf("readDiagVitalsSegments: %v", err)
+	}
+	want := []int64{4, 3}
+	if len(got) != len(want) {
+		t.Fatalf("entries = %+v, want only segments %v opened", got, want)
+	}
+	for i, num := range want {
+		if got[i].Unix != diagVitalsTestBase+num*3600 {
+			t.Fatalf("entry %d unix = %d, want segment %d", i, got[i].Unix, num)
+		}
+	}
+}
+
 func TestDiagVitalsHistoryTextOversizeSocketFallsBackToSegments(t *testing.T) {
 	prev := diagVitalsMaxSocketBytes
 	diagVitalsMaxSocketBytes = 64
