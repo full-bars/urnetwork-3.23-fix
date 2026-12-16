@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/urnetwork/connect"
 )
 
 // Vitals are bounded snapshots, containing no proxy identities or credentials.
@@ -17,9 +19,10 @@ const (
 )
 
 type vitalsSample struct {
-	Unix         int64   `json:"unix"`
-	Goroutines   int     `json:"goroutines"`
-	HeapFraction float64 `json:"heap_fraction"`
+	Unix         int64               `json:"unix"`
+	Goroutines   int                 `json:"goroutines"`
+	HeapFraction float64             `json:"heap_fraction"`
+	Proxies      connect.ProxyVitals `json:"proxies"`
 }
 type vitalsRing struct {
 	Values []vitalsSample `json:"values"`
@@ -149,7 +152,7 @@ func (r *vitalsRecorder) save() error {
 	return dir.Sync()
 }
 func (r *vitalsRecorder) observe(s incidentSample) {
-	if r.record(vitalsSample{Unix: s.at.Unix(), Goroutines: s.goroutines, HeapFraction: s.heapFrac}) {
+	if r.record(vitalsSample{Unix: s.at.Unix(), Goroutines: s.goroutines, HeapFraction: s.heapFrac, Proxies: connect.ReadProxyVitals()}) {
 		if err := r.save(); err != nil {
 			critLog("[vitals] persist failed: %v\n", err)
 		}
