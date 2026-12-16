@@ -407,6 +407,68 @@ func TestDiagShareTruncatesOversizeAtCap(t *testing.T) {
 	}
 }
 
+func TestCollectToolSideLogsIgnoresPlantedTmpSymlink(t *testing.T) {
+	stubDiagLogs(t, "tool collected line\n", "test source")
+	root := t.TempDir()
+	bundle := filepath.Join(root, "bundle")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(root, "victim.txt")
+	if err := os.WriteFile(victim, []byte("victim-9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(bundle, "logs.txt.tmp")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	collectToolSideLogs(Provider{}, bundle)
+	got, err := os.ReadFile(victim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "victim-9\n" {
+		t.Errorf("planted logs.txt.tmp symlink target was overwritten: %q", got)
+	}
+	logs, err := os.ReadFile(filepath.Join(bundle, "logs.txt"))
+	if err != nil {
+		t.Fatalf("logs.txt not written: %v", err)
+	}
+	if !strings.Contains(string(logs), "tool collected line") {
+		t.Errorf("logs.txt lacks the collected line:\n%s", logs)
+	}
+	entries, _ := os.ReadDir(bundle)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") && e.Name() != "logs.txt.tmp" {
+			t.Errorf("leftover temp file %q in bundle", e.Name())
+		}
+	}
+}
+
+func TestDiagSettingsFilesTextSkipsOversize(t *testing.T) {
+	dir := t.TempDir()
+	huge := strings.Repeat("x", (1<<20)+16)
+	body := `{"values":{"plain":"` + huge + `","api_token":"s3cr3t-value-9"}}`
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := diagSettingsFilesText(Provider{StateDir: dir})
+	if strings.Contains(out, "s3cr3t-value-9") || strings.Contains(out, huge[:64]) {
+		t.Error("oversize settings file was parsed instead of skipped")
+	}
+	if !strings.Contains(out, "(no saved settings file was readable)") {
+		t.Errorf("oversize settings should read as unreadable:\n%.300s", out)
+	}
+	// A file just under the cap still parses.
+	small := `{"values":{"plain":"keepme9"}}`
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"), []byte(small), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = diagSettingsFilesText(Provider{StateDir: dir})
+	if !strings.Contains(out, "keepme9") {
+		t.Errorf("under-cap settings file not parsed:\n%s", out)
+	}
+}
+
 func TestDiagCmdOlderProviderDeepLabel(t *testing.T) {
 	// An older provider has no Deep flag in its reply but always took a
 	// CPU profile. The tool must call that capture deep, not light.
