@@ -1,18 +1,37 @@
 package releasesignature
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
 // VerifyDownload checks the release signature before an asset is installed.
 // Both companion files are fetched from the same release directory as the asset.
 func VerifyDownload(assetURL, assetName, digest string) error {
+	// A release feed on disk names its assets by path. The signature files sit
+	// beside the asset, and an absent one means the release is not signed.
+	if local, ok := localAsset(assetURL); ok {
+		return verifyFetched(assetName, digest, func(name string) ([]byte, error) {
+			f, err := os.Open(filepath.Join(filepath.Dir(local), name))
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			return readCompanion(f, name)
+		})
+	}
 	u, err := url.Parse(assetURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid release asset URL")
@@ -38,12 +57,27 @@ func VerifyDownload(assetURL, assetName, digest string) error {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("fetch %s: HTTP %s", name, resp.Status)
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
-		if len(data) > 1<<20 {
-			return nil, fmt.Errorf("%s too large", name)
-		}
-		return data, err
+		return readCompanion(resp.Body, name)
 	}
+	return verifyFetched(assetName, digest, fetch)
+}
+
+func localAsset(location string) (string, bool) {
+	if rest, ok := strings.CutPrefix(location, "file://"); ok {
+		return rest, true
+	}
+	return location, !strings.Contains(location, "://") && filepath.IsAbs(location)
+}
+
+func readCompanion(r io.Reader, name string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("%s too large", name)
+	}
+	return data, err
+}
+
+func verifyFetched(assetName, digest string, fetch func(string) ([]byte, error)) error {
 	sig, err := fetch("SHA256SUMS.sig")
 	if err != nil {
 		return fmt.Errorf("fetch release signature: %w", err)
