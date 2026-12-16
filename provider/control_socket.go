@@ -56,7 +56,14 @@ type settingInfo struct {
 	SetAt  *time.Time `json:"set_at,omitempty"`
 }
 
+type vitalsHistory struct {
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
+}
+
 type controlResponse struct {
+	Vitals       *vitalsHistory         `json:"vitals,omitempty"`
 	OK           bool                   `json:"ok"`
 	Value        string                 `json:"value,omitempty"`
 	Found        bool                   `json:"found,omitempty"`
@@ -895,6 +902,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// and IPv6 counters as one pair, so the IPv4 figure the client derives
 		// cannot come from two different moments.
 		return controlResponse{OK: true, Traffic: liveTrafficSample(time.Now(), connect.ProxyBandwidthTrafficTotals)}
+
+	case "vitals":
+		if r := activeVitals.Load(); r != nil {
+			fine, coarse := r.history()
+			return controlResponse{OK: true, Vitals: &vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse}}
+		}
+		return controlResponse{OK: false, Error: "vitals unavailable"}
 
 	case "internals":
 		return controlResponse{OK: true, Internals: nodeInternals.Get(time.Now())}
