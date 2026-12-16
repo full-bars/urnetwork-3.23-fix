@@ -51,6 +51,12 @@ var (
 		"metrics.txt":        true,
 		"gossip-events.json": true,
 		"tool-notes.txt":     true,
+		// vitals.txt is the tool-written last-24-hours summary (numbers
+		// and times only). It is the only form of the vitals history
+		// that may enter the archive: raw segment files and socket
+		// payloads are never copied into the bundle, so they cannot
+		// enter here either.
+		"vitals.txt": true,
 	}
 )
 
@@ -413,6 +419,7 @@ func buildShareArchive(bundleDir string) (string, error) {
 		"Removed: tokens, keys, passwords (including proxy user names and passwords) and webhook URLs.\n" +
 		"Replaced: client, network and instance ids with stable stand-ins (redacted-id-1, redacted-id-2, ...), so the same id reads the same in every file, and this server's own addresses and host name (this-host, server-ip-1, ...), so the server cannot be located from this copy.\n" +
 		"Kept on purpose: proxy addresses, host and port, in the local bundle and here. They are needed to find a problem with one proxy.\n" +
+		"Vitals history (vitals.txt), when the tool included it, holds only numbers and times for the last 24 hours and is scrubbed like the rest. Raw vitals segment files are never included.\n" +
 		"Left out: heap.pb.gz, cpu.pb.gz and goroutine.txt. The profiles are binary dumps of process memory and the stacks can carry credentials in locals; no text redaction can make them safe to share. Ask for a deep capture locally if they are needed. Anything else found in the bundle directory is left out too.\n"
 	if err := writeEntry("SHARE-NOTES.txt", notes); err != nil {
 		return "", err
