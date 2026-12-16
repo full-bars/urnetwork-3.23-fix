@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -274,6 +275,18 @@ func (a *coarseAccumulator) flush() vitalsCoarseEntry {
 
 func (a *coarseAccumulator) reset() { *a = coarseAccumulator{} }
 
+// vitalsSegmentFile is the slice of os.File the recorder needs. Tests inject
+// a failing fake to exercise partial writes, which a real file cannot be
+// made to produce on demand.
+type vitalsSegmentFile interface {
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+	Truncate(int64) error
+	Stat() (os.FileInfo, error)
+	ReadAt([]byte, int64) (int, error)
+}
+
 type vitalsRecorder struct {
 	mu      sync.RWMutex
 	fine    vitalsRing
@@ -283,10 +296,10 @@ type vitalsRecorder struct {
 
 	dir string
 
-	segMu   sync.Mutex // serializes segment appends and rotation
-	segNum  int        // current segment number; 0 until the first segment exists
-	segSize int64      // bytes written to the current segment
-	segFile *os.File   // append handle for the current segment
+	segMu   sync.Mutex        // serializes segment appends and rotation
+	segNum  int               // current segment number; 0 until the first segment exists
+	segSize int64             // bytes written to the current segment
+	segFile vitalsSegmentFile // append handle for the current segment
 }
 
 // newVitalsRecorder keeps its segments in the directory of path, named
@@ -346,8 +359,9 @@ func (r *vitalsRecorder) latest() (vitalsSample, bool) {
 // persist appends every completed coarse entry to the segment files,
 // including a partial bucket folded at call time so a clean shutdown loses
 // nothing. It is the disk-bound half of recording and runs on the
-// persistence goroutine, never the sampling ticker. Entries stay queued
-// for the next attempt when the append fails.
+// persistence goroutine, never the sampling ticker. When an append fails
+// partway, only the unwritten suffix stays queued for the next attempt;
+// entries already in the file are never written twice.
 func (r *vitalsRecorder) persist() error {
 	r.mu.Lock()
 	if r.acc.count > 0 {
@@ -359,13 +373,13 @@ func (r *vitalsRecorder) persist() error {
 	if len(pending) == 0 {
 		return nil
 	}
-	if err := r.appendSegments(pending); err != nil {
+	committed, err := r.appendSegments(pending)
+	if committed < len(pending) {
 		r.mu.Lock()
-		r.pending = append(pending, r.pending...)
+		r.pending = append(pending[committed:], r.pending...)
 		r.mu.Unlock()
-		return err
 	}
-	return nil
+	return err
 }
 
 // close flushes the partial bucket and pending entries, then closes the
@@ -381,34 +395,53 @@ func (r *vitalsRecorder) close() error {
 	return err
 }
 
-func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) error {
+// appendSegments writes entries to the segment files and reports how many
+// of them reached the file completely. A failed write stops the batch: the
+// caller retries from the first unwritten entry onward, and any partial
+// line from the failed write is truncated away so the retry does not fuse
+// onto the fragment. A Sync failure still counts every written entry as
+// committed - the bytes are in the file and the next successful Sync
+// flushes them, while rewriting them would duplicate history.
+func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) (int, error) {
 	r.segMu.Lock()
 	defer r.segMu.Unlock()
 	if err := os.MkdirAll(r.dir, 0700); err != nil {
-		return err
+		return 0, err
 	}
 	if r.segFile == nil {
 		if err := r.openSegmentLocked(r.segNum); err != nil {
-			return err
+			return 0, err
 		}
 	}
+	committed := 0
 	for _, entry := range entries {
 		line, err := json.Marshal(entry)
 		if err != nil {
-			return err
+			return committed, err
 		}
 		line = append(line, '\n')
 		if r.segSize > 0 && r.segSize+int64(len(line)) > vitalsSegmentMaxBytes {
 			if err := r.rotateSegmentLocked(); err != nil {
-				return err
+				return committed, err
 			}
 		}
-		if _, err := r.segFile.Write(line); err != nil {
-			return err
+		before := r.segSize
+		n, err := r.segFile.Write(line)
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			if n > 0 {
+				// Roll back the partial line; the entry stays
+				// unwritten and the retry starts on a clean tail.
+				_ = r.segFile.Truncate(before)
+			}
+			return committed, err
 		}
 		r.segSize += int64(len(line))
+		committed++
 	}
-	return r.segFile.Sync()
+	return committed, r.segFile.Sync()
 }
 
 // openSegmentLocked opens (creating if needed) segment num for appending and
@@ -455,7 +488,7 @@ func (r *vitalsRecorder) openSegmentLocked(num int) error {
 // lastNewlineOffset returns the offset just past the last newline in the
 // first size bytes of f, or 0 when there is none. Segments are bounded
 // (vitalsSegmentMaxBytes), so the backward scan stays cheap.
-func lastNewlineOffset(f *os.File, size int64) int64 {
+func lastNewlineOffset(f vitalsSegmentFile, size int64) int64 {
 	var buf [8192]byte
 	for end := size; end > 0; {
 		start := end - int64(len(buf))
