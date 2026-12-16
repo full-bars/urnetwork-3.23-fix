@@ -1,28 +1,58 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/metrics"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
 
 // Vitals are bounded snapshots, containing no proxy identities or credentials.
+//
+// Persistence is append-only segments of one-minute coarse entries, one JSON
+// object per line (vitals-seg-NNNNNN.jsonl in the state directory). A segment
+// rotates at vitalsSegmentMaxBytes and only the newest vitalsMaxSegments are
+// kept, so disk use is bounded at vitalsMaxSegments*vitalsSegmentMaxBytes
+// (~2 MiB) and steady-state writes are one short append per minute — well
+// under 1 MB/day at production sample sizes, against the ~222 MB/day the
+// previous full-snapshot rewrite cost. The fine (10 s) ring is memory-only
+// and is lost on any process exit. Coarse crash-loss is bounded by one
+// persist interval (60 s) plus the bucket still accumulating (<60 s); a torn
+// final line from a power loss mid-append fails to parse and is skipped on
+// load, and corrupt lines or segments are skipped the same way, so damage
+// costs only its own entries.
 const (
 	vitalsFineCapacity   = 361
 	vitalsCoarseCapacity = 1441
-	vitalsVersion        = 1
-	vitalsMaxFileBytes   = 2 << 20
+	vitalsVersion        = 2
+
+	// vitalsCoarsePerBucket is how many fine samples (10 s apart) one coarse
+	// entry aggregates: about one minute.
+	vitalsCoarsePerBucket = 6
+
+	// vitalsPersistInterval is how often the persistence goroutine appends
+	// completed coarse entries and refreshes the proxy.state metrics. It
+	// runs off the incident ticker goroutine, so a slow disk can never
+	// delay sampling or incident detection.
+	vitalsPersistInterval = 60 * time.Second
+)
+
+// Segment bounds are variables so tests can shrink them.
+var (
+	vitalsSegmentMaxBytes int64 = 512 << 10
+	vitalsMaxSegments           = 4
 )
 
 type vitalsSample struct {
@@ -42,6 +72,55 @@ type vitalsSample struct {
 	Load1        float64             `json:"load1"`
 	Load5        float64             `json:"load5"`
 }
+
+// vitalsCoarseEntry is one minute bucketed from vitalsCoarsePerBucket fine
+// samples. Gauges that can spike carry min/avg/max so a brief excursion
+// survives downsampling instead of vanishing between retained points;
+// cumulative counters carry the bucket's final value.
+type vitalsCoarseEntry struct {
+	Unix  int64 `json:"unix"`
+	Count int   `json:"count"`
+
+	RSSMin uint64 `json:"rss_min"`
+	RSSAvg uint64 `json:"rss_avg"`
+	RSSMax uint64 `json:"rss_max"`
+
+	OpenFDsMin uint64 `json:"open_fds_min"`
+	OpenFDsAvg uint64 `json:"open_fds_avg"`
+	OpenFDsMax uint64 `json:"open_fds_max"`
+
+	Load1Min float64 `json:"load1_min"`
+	Load1Avg float64 `json:"load1_avg"`
+	Load1Max float64 `json:"load1_max"`
+
+	Load5Min float64 `json:"load5_min"`
+	Load5Avg float64 `json:"load5_avg"`
+	Load5Max float64 `json:"load5_max"`
+
+	GoroutinesMin int `json:"goroutines_min"`
+	GoroutinesAvg int `json:"goroutines_avg"`
+	GoroutinesMax int `json:"goroutines_max"`
+
+	ConnectionsMin int64 `json:"connections_min"`
+	ConnectionsAvg int64 `json:"connections_avg"`
+	ConnectionsMax int64 `json:"connections_max"`
+
+	StreamsMin uint64 `json:"streams_min"`
+	StreamsAvg uint64 `json:"streams_avg"`
+	StreamsMax uint64 `json:"streams_max"`
+
+	HeapFractionMin float64 `json:"heap_fraction_min"`
+	HeapFractionAvg float64 `json:"heap_fraction_avg"`
+	HeapFractionMax float64 `json:"heap_fraction_max"`
+
+	HeapObjects uint64              `json:"heap_objects_bytes"`
+	HeapStacks  uint64              `json:"heap_stacks_bytes"`
+	HeapGoal    uint64              `json:"heap_goal_bytes"`
+	AllocBytes  uint64              `json:"alloc_bytes"`
+	GCCycles    uint64              `json:"gc_cycles"`
+	Proxies     connect.ProxyVitals `json:"proxies"`
+}
+
 type vitalsRing struct {
 	Values []vitalsSample `json:"values"`
 	Next   int            `json:"next"`
@@ -67,136 +146,415 @@ func (r *vitalsRing) read() []vitalsSample {
 	return out
 }
 
-type vitalsSnapshot struct {
-	Version  int        `json:"version"`
-	Fine     vitalsRing `json:"fine"`
-	Coarse   vitalsRing `json:"coarse"`
-	Sequence uint64     `json:"sequence"`
-}
-type vitalsRecorder struct {
-	mu    sync.RWMutex
-	state vitalsSnapshot
-	path  string
+type vitalsCoarseRing struct {
+	Values []vitalsCoarseEntry
+	Next   int
+	Count  int
 }
 
+func newVitalsCoarseRing(capacity int) vitalsCoarseRing {
+	return vitalsCoarseRing{Values: make([]vitalsCoarseEntry, capacity)}
+}
+func (r *vitalsCoarseRing) add(e vitalsCoarseEntry) {
+	r.Values[r.Next] = e
+	r.Next = (r.Next + 1) % len(r.Values)
+	if r.Count < len(r.Values) {
+		r.Count++
+	}
+}
+func (r *vitalsCoarseRing) read() []vitalsCoarseEntry {
+	out := make([]vitalsCoarseEntry, r.Count)
+	start := (r.Next - r.Count + len(r.Values)) % len(r.Values)
+	for i := range out {
+		out[i] = r.Values[(start+i)%len(r.Values)]
+	}
+	return out
+}
+
+// coarseAccumulator folds fine samples into one coarse entry's min/avg/max.
+type coarseAccumulator struct {
+	count int
+	start int64
+
+	rssSum  uint64
+	rssMin  uint64
+	rssMax  uint64
+	fdSum   uint64
+	fdMin   uint64
+	fdMax   uint64
+	gorSum  int
+	gorMin  int
+	gorMax  int
+	connSum int64
+	connMin int64
+	connMax int64
+	strSum  uint64
+	strMin  uint64
+	strMax  uint64
+
+	load1Sum float64
+	load1Min float64
+	load1Max float64
+	load5Sum float64
+	load5Min float64
+	load5Max float64
+	heapSum  float64
+	heapMin  float64
+	heapMax  float64
+
+	latest vitalsSample
+}
+
+func (a *coarseAccumulator) add(s vitalsSample) {
+	if a.count == 0 {
+		a.start = s.Unix
+		a.rssMin, a.rssMax = s.RSS, s.RSS
+		a.fdMin, a.fdMax = s.OpenFDs, s.OpenFDs
+		a.gorMin, a.gorMax = s.Goroutines, s.Goroutines
+		a.connMin, a.connMax = s.Connections, s.Connections
+		a.strMin, a.strMax = s.Streams, s.Streams
+		a.load1Min, a.load1Max = s.Load1, s.Load1
+		a.load5Min, a.load5Max = s.Load5, s.Load5
+		a.heapMin, a.heapMax = s.HeapFraction, s.HeapFraction
+	}
+	a.rssSum += s.RSS
+	a.rssMin = min(a.rssMin, s.RSS)
+	a.rssMax = max(a.rssMax, s.RSS)
+	a.fdSum += s.OpenFDs
+	a.fdMin = min(a.fdMin, s.OpenFDs)
+	a.fdMax = max(a.fdMax, s.OpenFDs)
+	a.gorSum += s.Goroutines
+	a.gorMin = min(a.gorMin, s.Goroutines)
+	a.gorMax = max(a.gorMax, s.Goroutines)
+	a.connSum += s.Connections
+	a.connMin = min(a.connMin, s.Connections)
+	a.connMax = max(a.connMax, s.Connections)
+	a.strSum += s.Streams
+	a.strMin = min(a.strMin, s.Streams)
+	a.strMax = max(a.strMax, s.Streams)
+	a.load1Sum += s.Load1
+	a.load1Min = min(a.load1Min, s.Load1)
+	a.load1Max = max(a.load1Max, s.Load1)
+	a.load5Sum += s.Load5
+	a.load5Min = min(a.load5Min, s.Load5)
+	a.load5Max = max(a.load5Max, s.Load5)
+	a.heapSum += s.HeapFraction
+	a.heapMin = min(a.heapMin, s.HeapFraction)
+	a.heapMax = max(a.heapMax, s.HeapFraction)
+	a.count++
+	a.latest = s
+}
+
+func (a *coarseAccumulator) flush() vitalsCoarseEntry {
+	if a.count == 0 {
+		return vitalsCoarseEntry{Unix: a.start}
+	}
+	n := float64(a.count)
+	return vitalsCoarseEntry{
+		Unix:  a.start,
+		Count: a.count,
+
+		RSSMin: a.rssMin, RSSAvg: uint64(float64(a.rssSum) / n), RSSMax: a.rssMax,
+		OpenFDsMin: a.fdMin, OpenFDsAvg: uint64(float64(a.fdSum) / n), OpenFDsMax: a.fdMax,
+		Load1Min: a.load1Min, Load1Avg: a.load1Sum / n, Load1Max: a.load1Max,
+		Load5Min: a.load5Min, Load5Avg: a.load5Sum / n, Load5Max: a.load5Max,
+		GoroutinesMin: a.gorMin, GoroutinesAvg: int(float64(a.gorSum) / n), GoroutinesMax: a.gorMax,
+		ConnectionsMin: a.connMin, ConnectionsAvg: int64(float64(a.connSum) / n), ConnectionsMax: a.connMax,
+		StreamsMin: a.strMin, StreamsAvg: uint64(float64(a.strSum) / n), StreamsMax: a.strMax,
+		HeapFractionMin: a.heapMin, HeapFractionAvg: a.heapSum / n, HeapFractionMax: a.heapMax,
+
+		HeapObjects: a.latest.HeapObjects,
+		HeapStacks:  a.latest.HeapStacks,
+		HeapGoal:    a.latest.HeapGoal,
+		AllocBytes:  a.latest.AllocBytes,
+		GCCycles:    a.latest.GCCycles,
+		Proxies:     a.latest.Proxies,
+	}
+}
+
+func (a *coarseAccumulator) reset() { *a = coarseAccumulator{} }
+
+type vitalsRecorder struct {
+	mu      sync.RWMutex
+	fine    vitalsRing
+	coarse  vitalsCoarseRing
+	acc     coarseAccumulator
+	pending []vitalsCoarseEntry // completed coarse entries not yet appended to segments
+
+	dir string
+
+	segMu   sync.Mutex // serializes segment appends and rotation
+	segNum  int        // current segment number; 0 until the first segment exists
+	segSize int64      // bytes written to the current segment
+	segFile *os.File   // append handle for the current segment
+}
+
+// newVitalsRecorder keeps its segments in the directory of path, named
+// vitals-seg-NNNNNN.jsonl. The path itself is never written: a leftover
+// vitals.json.gz from the snapshot format is left untouched so a downgrade
+// still finds its last snapshot.
 func newVitalsRecorder(path string) *vitalsRecorder {
-	return &vitalsRecorder{path: path, state: vitalsSnapshot{Version: vitalsVersion, Fine: newVitalsRing(vitalsFineCapacity), Coarse: newVitalsRing(vitalsCoarseCapacity)}}
+	return &vitalsRecorder{
+		dir:    filepath.Dir(path),
+		fine:   newVitalsRing(vitalsFineCapacity),
+		coarse: newVitalsCoarseRing(vitalsCoarseCapacity),
+	}
 }
-func validVitalsRing(r vitalsRing, capacity int) bool {
-	return len(r.Values) == capacity && r.Next >= 0 && r.Next < capacity && r.Count >= 0 && r.Count <= capacity
-}
-func (r *vitalsRecorder) load() error {
-	f, err := os.Open(r.path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if info.Size() > vitalsMaxFileBytes {
-		return errors.New("vitals file too large")
-	}
-	z, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	data, err := io.ReadAll(io.LimitReader(z, vitalsMaxFileBytes+1))
-	if err != nil {
-		z.Close()
-		return err
-	}
-	if err = z.Close(); err != nil {
-		return err
-	}
-	if len(data) > vitalsMaxFileBytes {
-		return errors.New("vitals content too large")
-	}
-	var s vitalsSnapshot
-	if err = json.Unmarshal(data, &s); err != nil {
-		return err
-	}
-	if s.Version != vitalsVersion || !validVitalsRing(s.Fine, vitalsFineCapacity) || !validVitalsRing(s.Coarse, vitalsCoarseCapacity) {
-		return errors.New("invalid vitals snapshot")
-	}
+
+// record adds one fine sample in memory only. It never touches disk: the
+// persistence goroutine appends completed coarse entries at its own pace.
+func (r *vitalsRecorder) record(s vitalsSample) {
 	r.mu.Lock()
-	r.state = s
+	defer r.mu.Unlock()
+	r.fine.add(s)
+	r.acc.add(s)
+	if r.acc.count >= vitalsCoarsePerBucket {
+		r.completeCoarseLocked()
+	}
+}
+
+// completeCoarseLocked folds the accumulator into the coarse ring and queues
+// the entry for the next persist. Caller holds mu.
+func (r *vitalsRecorder) completeCoarseLocked() {
+	entry := r.acc.flush()
+	r.acc.reset()
+	r.coarse.add(entry)
+	r.pending = append(r.pending, entry)
+	// A disk that stays unwritable would grow this without bound; the
+	// entries are already in the ring, so drop the oldest unpersisted
+	// ones past a full ring's worth rather than lose the history.
+	if excess := len(r.pending) - vitalsCoarseCapacity; excess > 0 {
+		r.pending = append(r.pending[:0], r.pending[excess:]...)
+	}
+}
+
+func (r *vitalsRecorder) history() (fine []vitalsSample, coarse []vitalsCoarseEntry) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.fine.read(), r.coarse.read()
+}
+
+func (r *vitalsRecorder) latest() (vitalsSample, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.fine.Count == 0 {
+		return vitalsSample{}, false
+	}
+	return r.fine.Values[(r.fine.Next-1+vitalsFineCapacity)%vitalsFineCapacity], true
+}
+
+// persist appends every completed coarse entry to the segment files,
+// including a partial bucket folded at call time so a clean shutdown loses
+// nothing. It is the disk-bound half of recording and runs on the
+// persistence goroutine, never the sampling ticker. Entries stay queued
+// for the next attempt when the append fails.
+func (r *vitalsRecorder) persist() error {
+	r.mu.Lock()
+	if r.acc.count > 0 {
+		r.completeCoarseLocked()
+	}
+	pending := r.pending
+	r.pending = nil
 	r.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := r.appendSegments(pending); err != nil {
+		r.mu.Lock()
+		r.pending = append(pending, r.pending...)
+		r.mu.Unlock()
+		return err
+	}
 	return nil
 }
 
-// Coarse retention takes every sixth sample. It is independent of wall-clock
-// changes and retains at least 24 hours when the loop runs at its normal rate.
-func (r *vitalsRecorder) record(s vitalsSample) bool {
+// close flushes the partial bucket and pending entries, then closes the
+// segment handle. Call after the persistence goroutine has stopped.
+func (r *vitalsRecorder) close() error {
+	err := r.persist()
+	r.segMu.Lock()
+	defer r.segMu.Unlock()
+	if r.segFile != nil {
+		_ = r.segFile.Close()
+		r.segFile = nil
+	}
+	return err
+}
+
+func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) error {
+	r.segMu.Lock()
+	defer r.segMu.Unlock()
+	if err := os.MkdirAll(r.dir, 0700); err != nil {
+		return err
+	}
+	if r.segFile == nil {
+		if err := r.openSegmentLocked(r.segNum); err != nil {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		line, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		line = append(line, '\n')
+		if r.segSize > 0 && r.segSize+int64(len(line)) > vitalsSegmentMaxBytes {
+			if err := r.rotateSegmentLocked(); err != nil {
+				return err
+			}
+		}
+		if _, err := r.segFile.Write(line); err != nil {
+			return err
+		}
+		r.segSize += int64(len(line))
+	}
+	return r.segFile.Sync()
+}
+
+// openSegmentLocked opens (creating if needed) segment num for appending and
+// adopts its current size. Caller holds segMu.
+func (r *vitalsRecorder) openSegmentLocked(num int) error {
+	if num <= 0 {
+		num = 1
+	}
+	f, err := os.OpenFile(vitalsSegmentPath(r.dir, num), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	r.segFile = f
+	r.segNum = num
+	r.segSize = info.Size()
+	return nil
+}
+
+// rotateSegmentLocked closes the current segment, opens the next and prunes
+// all but the newest vitalsMaxSegments. Caller holds segMu.
+func (r *vitalsRecorder) rotateSegmentLocked() error {
+	if r.segFile != nil {
+		_ = r.segFile.Sync()
+		_ = r.segFile.Close()
+		r.segFile = nil
+	}
+	if err := r.openSegmentLocked(r.segNum + 1); err != nil {
+		return err
+	}
+	names, err := vitalsSegmentNames(r.dir)
+	if err != nil {
+		return err
+	}
+	for excess := len(names) - vitalsMaxSegments; excess > 0; excess-- {
+		_ = os.Remove(filepath.Join(r.dir, names[0]))
+		names = names[1:]
+	}
+	return nil
+}
+
+func vitalsSegmentPath(dir string, num int) string {
+	return filepath.Join(dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num))
+}
+
+func parseVitalsSegmentNum(name string) (int, bool) {
+	if !strings.HasPrefix(name, "vitals-seg-") || !strings.HasSuffix(name, ".jsonl") {
+		return 0, false
+	}
+	num, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "vitals-seg-"), ".jsonl"))
+	if err != nil {
+		return 0, false
+	}
+	return num, true
+}
+
+// vitalsSegmentNames lists segment file names in ascending number order.
+func vitalsSegmentNames(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	type segment struct {
+		name string
+		num  int
+	}
+	var segs []segment
+	for _, e := range entries {
+		if num, ok := parseVitalsSegmentNum(e.Name()); ok {
+			segs = append(segs, segment{e.Name(), num})
+		}
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].num < segs[j].num })
+	names := make([]string, len(segs))
+	for i, s := range segs {
+		names[i] = s.name
+	}
+	return names, nil
+}
+
+// load rebuilds the coarse ring from the segment files, oldest first, so the
+// ring ends holding the newest vitalsCoarseCapacity entries. The fine ring
+// is memory-only and stays empty. A missing directory or no segments is
+// fs.ErrNotExist; corrupt lines and segments are skipped so a torn write
+// costs only its own entries. The newest segment is opened for appending.
+func (r *vitalsRecorder) load() error {
+	names, err := vitalsSegmentNames(r.dir)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fs.ErrNotExist
+	}
+	var entries []vitalsCoarseEntry
+	for _, name := range names {
+		segEntries, err := readVitalsSegment(filepath.Join(r.dir, name))
+		if err != nil {
+			continue
+		}
+		entries = append(entries, segEntries...)
+	}
+
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.state.Fine.add(s)
-	r.state.Sequence++
-	persist := r.state.Sequence%6 == 0
-	if persist {
-		r.state.Coarse.add(s)
+	r.coarse = newVitalsCoarseRing(vitalsCoarseCapacity)
+	for _, entry := range entries {
+		r.coarse.add(entry)
 	}
-	return persist
+	r.mu.Unlock()
+
+	r.segMu.Lock()
+	defer r.segMu.Unlock()
+	num, ok := parseVitalsSegmentNum(names[len(names)-1])
+	if !ok {
+		return nil
+	}
+	return r.openSegmentLocked(num)
 }
-func (r *vitalsRecorder) history() (fine, coarse []vitalsSample) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.state.Fine.read(), r.state.Coarse.read()
-}
-func (r *vitalsRecorder) save() error {
-	r.mu.RLock()
-	data, err := json.Marshal(r.state)
-	r.mu.RUnlock()
+
+// readVitalsSegment parses one entry per line, skipping blank and
+// unparseable lines: a torn final line from a crash mid-append reads here
+// and is dropped, leaving every complete entry intact.
+func readVitalsSegment(path string) ([]vitalsCoarseEntry, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(data) > vitalsMaxFileBytes {
-		return errors.New("vitals snapshot too large")
+	defer f.Close()
+	var entries []vitalsCoarseEntry
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var entry vitalsCoarseEntry
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		entries = append(entries, entry)
 	}
-	var compressed bytes.Buffer
-	z, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
-	if err != nil {
-		return err
-	}
-	if _, err = z.Write(data); err != nil {
-		return err
-	}
-	if err = z.Close(); err != nil {
-		return err
-	}
-	if compressed.Len() > vitalsMaxFileBytes {
-		return errors.New("vitals compressed snapshot too large")
-	}
-	if err = os.MkdirAll(filepath.Dir(r.path), 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(r.path), ".vitals-*.tmp")
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err = f.Write(compressed.Bytes()); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(name, r.path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(r.path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return entries, scanner.Err()
 }
 
 var activeVitals atomic.Pointer[vitalsRecorder]
@@ -224,21 +582,13 @@ func collectVitals(s incidentSample) vitalsSample {
 	load1, load5, _ := getSystemLoad()
 	return vitalsSample{Unix: s.at.Unix(), Goroutines: s.goroutines, HeapFraction: s.heapFrac, Proxies: connect.ReadProxyVitals(), HeapObjects: value(0), HeapStacks: value(1), HeapGoal: value(2), AllocBytes: value(3), GCCycles: value(4), Connections: int64(connect.ActiveConnectionCount()), Streams: connect.StreamSequencesLive(), RSS: resources.RSSBytes, OpenFDs: resources.OpenFDs, Load1: load1, Load5: load5}
 }
-func (r *vitalsRecorder) latest() (vitalsSample, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.state.Fine.Count == 0 {
-		return vitalsSample{}, false
-	}
-	return r.state.Fine.Values[(r.state.Fine.Next-1+vitalsFineCapacity)%vitalsFineCapacity], true
-}
+
+// observe records one incident sample. Persistence and the proxy.state
+// refresh deliberately do not run here: they are disk-bound and belong to
+// the persistence goroutine, so a slow disk can never delay the ticker's
+// next sample or its incident detection.
 func (r *vitalsRecorder) observe(s incidentSample) {
-	if r.record(collectVitals(s)) {
-		refreshProxyStateMetrics()
-		if err := r.save(); err != nil {
-			critLog("[vitals] persist failed: %v\n", err)
-		}
-	}
+	r.record(collectVitals(s))
 }
 
 func writeVitalsMetrics(b *strings.Builder) {
