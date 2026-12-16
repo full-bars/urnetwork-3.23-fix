@@ -309,6 +309,12 @@ func buildShareArchive(bundleDir string) (string, error) {
 	if err := tmp.Sync(); err != nil {
 		return "", err
 	}
+	// Hand the archive to the bundle owner while the fd is open, so a
+	// root-run share never leaves a root-owned archive the provider
+	// user cannot read, replace or prune later.
+	if err := diagChownFdToOwner(abs, int(tmp.Fd())); err != nil {
+		return "", fmt.Errorf("share archive: cannot hand the archive to the owner of %s: %w", abs, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
