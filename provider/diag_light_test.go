@@ -130,3 +130,30 @@ func TestDiagLightDeadlineIsShort(t *testing.T) {
 	}
 	_ = time.Now
 }
+
+func TestDiagRealLightCapture(t *testing.T) {
+	env := productionDiagEnv(t.TempDir(), false)
+	res, err := runDiag(context.Background(), env)
+	if err != nil {
+		t.Fatalf("real light capture: %v", err)
+	}
+	if res.Deep {
+		t.Error("light result reports Deep=true")
+	}
+	if _, err := os.Stat(filepath.Join(res.Dir, "cpu.pb.gz")); !os.IsNotExist(err) {
+		t.Errorf("real light capture wrote cpu.pb.gz: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(res.Dir, "heap.pb.gz"))
+	if err != nil || len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
+		t.Fatalf("light heap profile is not gzip data: %v (len %d)", err, len(b))
+	}
+	summary, _ := os.ReadFile(filepath.Join(res.Dir, "summary.txt"))
+	if !strings.Contains(string(summary), "Capture mode: light") {
+		t.Errorf("real light summary lacks the light mode line:\n%s", summary)
+	}
+	for _, name := range []string{"settings.txt", "metrics.txt"} {
+		if _, err := os.Stat(filepath.Join(res.Dir, name)); err != nil {
+			t.Errorf("real light capture lacks %s: %v", name, err)
+		}
+	}
+}

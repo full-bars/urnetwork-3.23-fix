@@ -247,6 +247,22 @@ func TestDiagScrubToolSide(t *testing.T) {
 	}
 }
 
+func TestDiagCmdOlderProviderDeepLabel(t *testing.T) {
+	// An older provider has no Deep flag in its reply but always took a
+	// CPU profile. The tool must call that capture deep, not light.
+	stubDiagLogs(t, "", "test stub")
+	reply := diagReply{Dir: "/home/u/.urnetwork/diag/20261103T202500Z", Files: []string{"summary.txt", "heap.pb.gz", "goroutine.txt", "cpu.pb.gz"}, RSSBytes: 1 << 20, HeapInuse: 1 << 20, HeapSys: 1 << 20, Goroutines: 3, UptimeSeconds: 60, Clients: 1}
+	b, _ := json.Marshal(reply)
+	dir := fakeDiagProvider(t, controlResponse{OK: true, Value: string(b)}, 0)
+	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
+	if err != nil {
+		t.Fatalf("diag against an older-style reply: %v", err)
+	}
+	if !strings.Contains(out, "(deep capture, after GC)") {
+		t.Errorf("output should label a cpu-bearing reply as deep:\n%s", out)
+	}
+}
+
 func TestDiagTailLinesBounded(t *testing.T) {
 	huge := strings.Repeat("x", 1<<20)
 	in := "first\n" + huge + "\nlast line\n"
