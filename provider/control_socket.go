@@ -56,9 +56,9 @@ type settingInfo struct {
 }
 
 type vitalsHistory struct {
-	Version int            `json:"version"`
-	Fine    []vitalsSample `json:"fine"`
-	Coarse  []vitalsSample `json:"coarse"`
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
 }
 
 type controlResponse struct {
