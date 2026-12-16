@@ -70,13 +70,13 @@ func BenchmarkVitalsExistingPaths(b *testing.B) {
 	if err := r.persist(); err != nil {
 		b.Fatal(err)
 	}
-	names, err := vitalsSegmentNames(r.dir)
+	segs, err := vitalsSegmentFiles(r.dir)
 	if err != nil {
 		b.Fatal(err)
 	}
 	var segBytes int64
-	for _, name := range names {
-		info, err := os.Stat(filepath.Join(r.dir, name))
+	for _, seg := range segs {
+		info, err := os.Stat(filepath.Join(r.dir, seg.name))
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -91,7 +91,7 @@ func BenchmarkVitalsExistingPaths(b *testing.B) {
 		}
 		entryBytes = len(line) + 1
 	}
-	b.Logf("segments: %d files, %d bytes on disk; coarse entry %d bytes (%.2f MB/day at one append per minute)", len(names), segBytes, entryBytes, float64(entryBytes)*1440/1e6)
+	b.Logf("segments: %d files, %d bytes on disk; coarse entry %d bytes (%.2f MB/day at one append per minute)", len(segs), segBytes, entryBytes, float64(entryBytes)*1440/1e6)
 	activeVitals.Store(r)
 	defer activeVitals.CompareAndSwap(r, nil)
 	refreshProxyStateMetrics()

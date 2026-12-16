@@ -23,7 +23,10 @@ import (
 // Vitals are bounded snapshots, containing no proxy identities or credentials.
 //
 // Persistence is append-only segments of one-minute coarse entries, one JSON
-// object per line (vitals-seg-NNNNNN.jsonl in the state directory). A segment
+// object per line (vitals-seg-<pid>-NNNNNN.jsonl in the state directory; the
+// pid is the writing process, so a hotswap parent and its successor never
+// append to the same file while both are alive - load merges every owner's
+// segments by entry time). A segment
 // rotates at vitalsSegmentMaxBytes and only the newest vitalsMaxSegments are
 // kept, so disk use is bounded at vitalsMaxSegments*vitalsSegmentMaxBytes
 // (~2 MiB) and steady-state writes are one short append per minute — well
@@ -295,6 +298,7 @@ type vitalsRecorder struct {
 	pending []vitalsCoarseEntry // completed coarse entries not yet appended to segments
 
 	dir string
+	pid int // owner of the segment files this recorder writes
 
 	segMu   sync.Mutex        // serializes segment appends and rotation
 	segNum  int               // current segment number; 0 until the first segment exists
@@ -303,12 +307,16 @@ type vitalsRecorder struct {
 }
 
 // newVitalsRecorder keeps its segments in the directory of path, named
-// vitals-seg-NNNNNN.jsonl. The path itself is never written: a leftover
-// vitals.json.gz from the snapshot format is left untouched so a downgrade
-// still finds its last snapshot.
+// vitals-seg-<pid>-NNNNNN.jsonl with this process's pid, so a hotswap
+// successor - a different process writing the same state directory during
+// the drain overlap - writes its own files and can never append to, rotate
+// or prune a segment the parent still holds open. The path itself is never
+// written: a leftover vitals.json.gz from the snapshot format is left
+// untouched so a downgrade still finds its last snapshot.
 func newVitalsRecorder(path string) *vitalsRecorder {
 	return &vitalsRecorder{
 		dir:    filepath.Dir(path),
+		pid:    os.Getpid(),
 		fine:   newVitalsRing(vitalsFineCapacity),
 		coarse: newVitalsCoarseRing(vitalsCoarseCapacity),
 	}
@@ -456,7 +464,7 @@ func (r *vitalsRecorder) openSegmentLocked(num int) error {
 	// O_RDWR (not O_WRONLY) so the torn-tail check below can read the last
 	// byte through the same handle; O_APPEND still pins every Write to the
 	// end of file.
-	f, err := os.OpenFile(vitalsSegmentPath(r.dir, num), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
+	f, err := os.OpenFile(vitalsSegmentPath(r.dir, r.pid, num), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
@@ -520,77 +528,148 @@ func (r *vitalsRecorder) rotateSegmentLocked() error {
 	if err := r.openSegmentLocked(r.segNum + 1); err != nil {
 		return err
 	}
-	names, err := vitalsSegmentNames(r.dir)
+	return r.pruneSegmentsLocked()
+}
+
+// vitalsSegmentPruneGrace protects segment files another live process may
+// still be appending to: a live writer touches its segment at least every
+// persist interval, so a file unmodified for this long is a sealed segment
+// or belongs to a dead process and is safe to prune.
+const vitalsSegmentPruneGrace = 5 * time.Minute
+
+// pruneSegmentsLocked removes the oldest segment files until at most
+// vitalsMaxSegments remain across all owners. This recorder's open file and
+// files another owner touched within the grace window are never removed,
+// so the bound can be exceeded briefly during a hotswap overlap and
+// converges once the other writer exits; a plain restart still reaps the
+// files its dead predecessors left. Caller holds segMu.
+func (r *vitalsRecorder) pruneSegmentsLocked() error {
+	segs, err := vitalsSegmentFiles(r.dir)
 	if err != nil {
 		return err
 	}
-	for excess := len(names) - vitalsMaxSegments; excess > 0; excess-- {
-		_ = os.Remove(filepath.Join(r.dir, names[0]))
-		names = names[1:]
+	openName := ""
+	if r.segFile != nil {
+		openName = filepath.Base(vitalsSegmentPath(r.dir, r.pid, r.segNum))
+	}
+	now := time.Now()
+	remaining := len(segs)
+	for _, seg := range segs {
+		if remaining <= vitalsMaxSegments {
+			break
+		}
+		if seg.name == openName {
+			continue
+		}
+		if seg.pid != r.pid && now.Sub(seg.modTime) < vitalsSegmentPruneGrace {
+			continue
+		}
+		_ = os.Remove(filepath.Join(r.dir, seg.name))
+		remaining--
 	}
 	return nil
 }
 
-func vitalsSegmentPath(dir string, num int) string {
-	return filepath.Join(dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num))
+// vitalsSegmentPath names segment num owned by pid. A non-positive pid
+// keeps the legacy pid-less name, which only zero-value recorders (never
+// newVitalsRecorder) produce.
+func vitalsSegmentPath(dir string, pid, num int) string {
+	if pid <= 0 {
+		return filepath.Join(dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num))
+	}
+	return filepath.Join(dir, fmt.Sprintf("vitals-seg-%d-%06d.jsonl", pid, num))
 }
 
-func parseVitalsSegmentNum(name string) (int, bool) {
+// parseVitalsSegmentName splits a segment file name into its owning pid and
+// sequence number. Legacy files written before per-process segments carry
+// no pid and parse as pid 0; anything else malformed is rejected.
+func parseVitalsSegmentName(name string) (pid, num int, ok bool) {
 	if !strings.HasPrefix(name, "vitals-seg-") || !strings.HasSuffix(name, ".jsonl") {
-		return 0, false
+		return 0, 0, false
 	}
-	num, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "vitals-seg-"), ".jsonl"))
-	if err != nil {
-		return 0, false
+	mid := strings.TrimSuffix(strings.TrimPrefix(name, "vitals-seg-"), ".jsonl")
+	if i := strings.LastIndexByte(mid, '-'); i >= 0 {
+		p, err1 := strconv.Atoi(mid[:i])
+		n, err2 := strconv.Atoi(mid[i+1:])
+		if err1 != nil || err2 != nil || p <= 0 || n <= 0 {
+			return 0, 0, false
+		}
+		return p, n, true
 	}
-	return num, true
+	n, err := strconv.Atoi(mid)
+	if err != nil || n <= 0 {
+		return 0, 0, false
+	}
+	return 0, n, true
 }
 
-// vitalsSegmentNames lists segment file names in ascending number order.
-func vitalsSegmentNames(dir string) ([]string, error) {
+type vitalsSegmentInfo struct {
+	name    string
+	pid     int // 0 for legacy pid-less files
+	num     int
+	modTime time.Time
+}
+
+// vitalsSegmentFiles lists every segment file in dir - any owner's, plus
+// legacy pid-less files - oldest modification first.
+func vitalsSegmentFiles(dir string) ([]vitalsSegmentInfo, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	type segment struct {
-		name string
-		num  int
-	}
-	var segs []segment
+	var segs []vitalsSegmentInfo
 	for _, e := range entries {
-		if num, ok := parseVitalsSegmentNum(e.Name()); ok {
-			segs = append(segs, segment{e.Name(), num})
+		pid, num, ok := parseVitalsSegmentName(e.Name())
+		if !ok || e.IsDir() {
+			continue
 		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		segs = append(segs, vitalsSegmentInfo{name: e.Name(), pid: pid, num: num, modTime: info.ModTime()})
 	}
-	sort.Slice(segs, func(i, j int) bool { return segs[i].num < segs[j].num })
-	names := make([]string, len(segs))
-	for i, s := range segs {
-		names[i] = s.name
-	}
-	return names, nil
+	sort.Slice(segs, func(i, j int) bool {
+		if !segs[i].modTime.Equal(segs[j].modTime) {
+			return segs[i].modTime.Before(segs[j].modTime)
+		}
+		return segs[i].name < segs[j].name
+	})
+	return segs, nil
 }
 
-// load rebuilds the coarse ring from the segment files, oldest first, so the
-// ring ends holding the newest vitalsCoarseCapacity entries. The fine ring
-// is memory-only and stays empty. A missing directory or no segments is
-// fs.ErrNotExist; corrupt lines and segments are skipped so a torn write
-// costs only its own entries. The newest segment is opened for appending.
+// load rebuilds the coarse ring from every owner's segment files merged by
+// entry time, so the ring ends holding the newest vitalsCoarseCapacity
+// entries. The fine ring is memory-only and stays empty. A missing
+// directory or no segments is fs.ErrNotExist; corrupt lines and segments
+// are skipped so a torn write costs only its own entries. This process's
+// newest own segment (if any) is reopened for appending and stale segments
+// from dead processes are pruned; a fresh pid has no own segment yet and
+// the first append creates sequence 1.
 func (r *vitalsRecorder) load() error {
-	names, err := vitalsSegmentNames(r.dir)
+	segs, err := vitalsSegmentFiles(r.dir)
 	if err != nil {
 		return err
 	}
-	if len(names) == 0 {
+	if len(segs) == 0 {
 		return fs.ErrNotExist
 	}
 	var entries []vitalsCoarseEntry
-	for _, name := range names {
-		segEntries, err := readVitalsSegment(filepath.Join(r.dir, name))
+	ownSeq := 0
+	for _, seg := range segs {
+		if seg.pid == r.pid && seg.num > ownSeq {
+			ownSeq = seg.num
+		}
+		segEntries, err := readVitalsSegment(filepath.Join(r.dir, seg.name))
 		if err != nil {
 			continue
 		}
 		entries = append(entries, segEntries...)
 	}
+	// Segments from several processes interleave in time (a hotswap
+	// successor loads while its parent is still writing its own files),
+	// and entry timestamps are the only cross-process order.
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Unix < entries[j].Unix })
 
 	r.mu.Lock()
 	r.coarse = newVitalsCoarseRing(vitalsCoarseCapacity)
@@ -601,11 +680,12 @@ func (r *vitalsRecorder) load() error {
 
 	r.segMu.Lock()
 	defer r.segMu.Unlock()
-	num, ok := parseVitalsSegmentNum(names[len(names)-1])
-	if !ok {
-		return nil
+	if ownSeq > 0 {
+		if err := r.openSegmentLocked(ownSeq); err != nil {
+			return err
+		}
 	}
-	return r.openSegmentLocked(num)
+	return r.pruneSegmentsLocked()
 }
 
 // readVitalsSegment parses one entry per line, skipping blank and
