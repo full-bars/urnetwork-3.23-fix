@@ -65,6 +65,10 @@ func diagProxyHosts(text string) map[string]bool {
 	}
 	for _, m := range diagProxyHostV6Re.FindAllStringSubmatch(text, -1) {
 		out["["+m[1]+"]"] = true
+		// Also the unbracketed form: server addresses are collected
+		// unbracketed, and a proxy equal to a local IPv6 must be
+		// recognised in either form or it gets replaced.
+		out[m[1]] = true
 	}
 	for _, m := range diagProxyLineRe.FindAllStringSubmatch(text, -1) {
 		out[m[1]] = true
@@ -77,17 +81,7 @@ func diagProxyHosts(text string) map[string]bool {
 // numbered in sorted order so the same address always gets the same
 // stand-in within one archive.
 func diagServerReplacements(proxyHosts map[string]bool) map[string]string {
-	repl := map[string]string{}
-	add := func(value, standin string) {
-		if value == "" || proxyHosts[value] {
-			return
-		}
-		repl[value] = standin
-	}
-	add(osHostname(), "this-host")
-	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
-		add(home, "/home/this-user")
-	}
+	home, _ := os.UserHomeDir()
 	var ips []string
 	if addrs, err := net.InterfaceAddrs(); err == nil {
 		for _, a := range addrs {
@@ -101,14 +95,39 @@ func diagServerReplacements(proxyHosts map[string]bool) map[string]string {
 			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 				continue
 			}
-			s := ip.String()
-			if !proxyHosts[s] {
-				ips = append(ips, s)
-			}
+			ips = append(ips, ip.String())
 		}
 	}
-	sort.Strings(ips)
-	for i, ip := range ips {
+	return diagServerReplacementsFor(proxyHosts, osHostname(), home, ips)
+}
+
+// diagServerReplacementsFor is diagServerReplacements with the server
+// facts supplied, so tests can pin the proxy exemptions. A value is a
+// proxy host when it appears in proxyHosts in either bracketed or
+// unbracketed form.
+func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string, ips []string) map[string]string {
+	isProxy := func(value string) bool {
+		return proxyHosts[value] || (strings.Contains(value, ":") && proxyHosts["["+value+"]"])
+	}
+	repl := map[string]string{}
+	add := func(value, standin string) {
+		if value == "" || isProxy(value) {
+			return
+		}
+		repl[value] = standin
+	}
+	add(hostname, "this-host")
+	if home != "" && home != "/" {
+		add(home, "/home/this-user")
+	}
+	var own []string
+	for _, s := range ips {
+		if !isProxy(s) {
+			own = append(own, s)
+		}
+	}
+	sort.Strings(own)
+	for i, ip := range own {
 		repl[ip] = fmt.Sprintf("server-ip-%d", i+1)
 	}
 	return repl
@@ -122,9 +141,51 @@ func diagRedactShareText(text string, repl map[string]string) string {
 	}
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
 	for _, k := range keys {
-		s = strings.ReplaceAll(s, k, repl[k])
+		s = diagReplaceBounded(s, k, repl[k])
 	}
 	return s
+}
+
+// diagReplaceBounded replaces key with repl only where key stands
+// alone, never as part of a larger name or address: an occurrence
+// touching a letter, digit or hyphen on either side is part of some
+// other token (this server's hostname "node" must not rewrite the
+// proxy address "othernode.example:1080", and the server ip must not
+// rewrite the tail of "192.168.1.15"). A dot does not block the
+// match, so "node.example" still redacts to "this-host.example".
+func diagReplaceBounded(s, key, repl string) string {
+	if key == "" {
+		return s
+	}
+	locs := regexp.MustCompile(regexp.QuoteMeta(key)).FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		b.WriteString(s[last:loc[0]])
+		if diagFreeBefore(s, loc[0]) && diagFreeAfter(s, loc[1]) {
+			b.WriteString(repl)
+		} else {
+			b.WriteString(s[loc[0]:loc[1]])
+		}
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func diagIsNameChar(c byte) bool {
+	return c == '-' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+func diagFreeBefore(s string, i int) bool {
+	return i == 0 || !diagIsNameChar(s[i-1])
+}
+
+func diagFreeAfter(s string, j int) bool {
+	return j == len(s) || !diagIsNameChar(s[j])
 }
 
 // buildShareArchive writes <bundle>-share.tar.gz next to the bundle
