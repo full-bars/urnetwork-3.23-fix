@@ -47,27 +47,181 @@ var (
 	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
 	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
 	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// diagIdShapeRe matches every textual shape a connect.Id takes:
+	// Id.String and its JSON form are the dashed lowercase UUID, and
+	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
+	// form hex.EncodeToString(Id.Bytes()) produces). Client, network,
+	// user and instance ids are all Ids, so this one shape covers them
+	// all, in whatever words a log line wraps them.
+	diagIdShapeRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}`)
 )
+
+func diagIsIdChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIdShapeFree reports whether the id shape at [start,end) in s
+// stands alone: a letter, digit, hyphen or underscore touching it on
+// either side means it is part of a larger token (a JWT segment, a
+// hyphenated word), and a following colon+digit means a host:port
+// proxy address whose host merely reads like an id. Timestamps never
+// match the shape at all (their groups are the wrong lengths).
+func diagIdShapeFree(s string, start, end int) bool {
+	if start > 0 && diagIsIdChar(s[start-1]) {
+		return false
+	}
+	if end < len(s) {
+		if diagIsIdChar(s[end]) {
+			return false
+		}
+		if s[end] == ':' && end+1 < len(s) && '0' <= s[end+1] && s[end+1] <= '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func diagIdCanon(raw string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '-':
+			return -1
+		case 'A' <= r && r <= 'F':
+			return r + ('a' - 'A')
+		default:
+			return r
+		}
+	}, raw)
+}
+
+// diagReplaceIdShapes replaces every standalone id shape in s with
+// repl, whatever words surround it.
+func diagReplaceIdShapes(s, repl string) string {
+	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if !diagIdShapeFree(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[last:loc[0]])
+		b.WriteString(repl)
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func diagStandinValues(standins map[string]string) map[string]bool {
+	if len(standins) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(standins))
+	for _, standin := range standins {
+		out[standin] = true
+	}
+	return out
+}
+
+func diagIsStandinValue(value string, preserve map[string]bool) bool {
+	if len(preserve) == 0 {
+		return false
+	}
+	return preserve[strings.Trim(value, `"'`)]
+}
 
 // diagScrubText removes credential material from text while keeping
 // proxy addresses (host and port). It mirrors the provider-side scrub
 // in provider/diag_text.go; both are pinned by tests.
 func diagScrubText(text string) string {
+	return diagScrubTextPreserving(text, nil)
+}
+
+// diagScrubTextPreserving is diagScrubText plus one share-only
+// refinement: a value that is already an id stand-in (see
+// diagReplaceIds) is kept recognisable even under a secret-keyed
+// context such as "client_id":"..." or client_id=..., where the
+// plain scrubber would collapse it to REDACTED and lose which id it
+// was. The stand-in itself carries no part of the real id, so
+// keeping it leaks only that the same id appeared twice.
+func diagScrubTextPreserving(text string, preserve map[string]bool) string {
 	s := text
 	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
 	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
 	s = diagHostPortCredsRe.ReplaceAllString(s, "${1}REDACTED:REDACTED")
 	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
-	s = diagJSONSecretRe.ReplaceAllString(s, `${1}"REDACTED"`)
-	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
-	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagJSONSecretRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagJSONSecretRe.FindStringSubmatch(m)
+		if len(sub) == 3 && diagIsStandinValue(sub[2], preserve) {
+			return m
+		}
+		return sub[1] + `"REDACTED"`
+	})
+	s = diagSecretAssignRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagSecretAssignRe.FindStringSubmatch(m)
+		if len(sub) == 4 && diagIsStandinValue(sub[3], preserve) {
+			return m
+		}
+		return sub[1] + sub[2] + "REDACTED"
+	})
+	s = diagStoredCurrentRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagStoredCurrentRe.FindStringSubmatch(m)
+		if len(sub) == 4 && diagIsStandinValue(sub[3], preserve) {
+			return m
+		}
+		return sub[1] + sub[2] + "REDACTED"
+	})
+	// Every standalone id shape, in whatever words surround it: the
+	// "renewal of <id> deferred:" line carries a client id with no
+	// "identity" or "client_id" beside it, and an instance id is
+	// logged as instance_id: <id>. Context-keyed matchers alone miss
+	// both.
+	s = diagReplaceIdShapes(s, "REDACTED")
 	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
-	s = diagClientIDSpaceRe.ReplaceAllString(s, "${1}REDACTED")
-	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
-	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
-	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
-	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
+	s = diagClientIDSpaceRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagClientIDSpaceRe.FindStringSubmatch(m)
+		if len(sub) == 3 && diagIsStandinValue(sub[2], preserve) {
+			return m
+		}
+		return sub[1] + "REDACTED"
+	})
+	s = diagBearerRe.ReplaceAllStringFunc(s, func(m string) string {
+		if fields := strings.Fields(m); len(fields) == 2 && diagIsStandinValue(fields[1], preserve) {
+			return m
+		}
+		return "Bearer REDACTED"
+	})
+	s = diagParenUserRe.ReplaceAllStringFunc(s, func(m string) string {
+		inner := ""
+		if len(m) > len("(user )") {
+			inner = strings.TrimSpace(m[len("(user ") : len(m)-1])
+		}
+		if diagIsStandinValue(inner, preserve) {
+			return m
+		}
+		return "(user REDACTED)"
+	})
+	s = diagUserAssignRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagUserAssignRe.FindStringSubmatch(m)
+		if len(sub) == 4 && diagIsStandinValue(sub[3], preserve) {
+			return m
+		}
+		return sub[1] + "REDACTED"
+	})
+	s = diagBareUsernameRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagBareUsernameRe.FindStringSubmatch(m)
+		if len(sub) == 3 && diagIsStandinValue(sub[2], preserve) {
+			return m
+		}
+		if len(sub) == 3 {
+			return sub[1] + "REDACTED"
+		}
+		return "user REDACTED"
+	})
 	return s
 }
 

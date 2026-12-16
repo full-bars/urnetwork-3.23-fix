@@ -17,7 +17,8 @@ import (
 // The share archive is the one file `urnet-tools diag --share` writes
 // for sending to someone else. It is built from the local bundle by
 // redacting every text file: tokens, keys, passwords (including proxy
-// user names and passwords), webhook URLs and client ids are removed,
+// user names and passwords) and webhook URLs are removed,
+// client, network and instance ids are replaced with stable stand-ins,
 // and this server's own public addresses and host name are replaced
 // with stable stand-ins. Proxy addresses stay visible, host and port,
 // in both the local bundle and the share archive (owner decision,
@@ -133,8 +134,72 @@ func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string
 	return repl
 }
 
+// diagCollectIdStandins assigns every id shape in text a stable
+// stand-in (redacted-id-1, redacted-id-2, ...) numbered in sorted
+// canonical order, so the same id reads the same in every file of
+// one archive and different ids read differently. Canonical form is
+// the undashed lowercase hex, so the dashed, undashed and upper-case
+// spellings of one connect.Id all land on the same stand-in.
+func diagCollectIdStandins(text string) map[string]string {
+	seen := map[string]bool{}
+	var canons []string
+	for _, loc := range diagIdShapeRe.FindAllStringIndex(text, -1) {
+		if !diagIdShapeFree(text, loc[0], loc[1]) {
+			continue
+		}
+		canon := diagIdCanon(text[loc[0]:loc[1]])
+		if !seen[canon] {
+			seen[canon] = true
+			canons = append(canons, canon)
+		}
+	}
+	sort.Strings(canons)
+	standins := make(map[string]string, len(canons))
+	for i, canon := range canons {
+		standins[canon] = fmt.Sprintf("redacted-id-%d", i+1)
+	}
+	return standins
+}
+
+// diagReplaceIds replaces every standalone id shape in s with its
+// stand-in from standins, whatever words surround it. A shape with
+// no stand-in (not present when the map was collected) falls back to
+// REDACTED rather than leaking.
+func diagReplaceIds(s string, standins map[string]string) string {
+	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if !diagIdShapeFree(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[last:loc[0]])
+		if standin, ok := standins[diagIdCanon(s[loc[0]:loc[1]])]; ok {
+			b.WriteString(standin)
+		} else {
+			b.WriteString("REDACTED")
+		}
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func diagRedactShareText(text string, repl map[string]string) string {
-	s := diagScrubText(text)
+	return diagRedactShareTextWithIds(text, repl, diagCollectIdStandins(text))
+}
+
+// diagRedactShareTextWithIds redacts one share-archive file. Id
+// shapes become their shared stand-ins first, so the credential
+// scrubber that follows can keep a stand-in recognisable under a
+// secret-keyed context instead of collapsing it to REDACTED, while
+// every other secret is still removed and server facts replaced.
+func diagRedactShareTextWithIds(text string, repl map[string]string, standins map[string]string) string {
+	s := diagReplaceIds(text, standins)
+	s = diagScrubTextPreserving(s, diagStandinValues(standins))
 	keys := make([]string, 0, len(repl))
 	for k := range repl {
 		keys = append(keys, k)
@@ -259,6 +324,10 @@ func buildShareArchive(bundleDir string) (string, error) {
 		combined.WriteString("\n")
 	}
 	repl := diagServerReplacements(diagProxyHosts(combined.String()))
+	// One stand-in map for the whole archive, collected from every
+	// file before any of them is written, so an id keeps the same
+	// stand-in in every file it appears in.
+	idStandins := diagCollectIdStandins(combined.String())
 
 	parent := filepath.Dir(abs)
 	target := filepath.Join(parent, filepath.Base(abs)+"-share.tar.gz")
@@ -288,15 +357,15 @@ func buildShareArchive(bundleDir string) (string, error) {
 		return err
 	}
 	notes := "This is a redacted copy of a provider diagnostic bundle, made by `urnet-tools diag --share`.\n\n" +
-		"Removed: tokens, keys, passwords (including proxy user names and passwords), webhook URLs and client ids.\n" +
-		"Replaced: this server's own addresses and host name (this-host, server-ip-1, ...), so the server cannot be located from this copy.\n" +
+		"Removed: tokens, keys, passwords (including proxy user names and passwords) and webhook URLs.\n" +
+		"Replaced: client, network and instance ids with stable stand-ins (redacted-id-1, redacted-id-2, ...), so the same id reads the same in every file, and this server's own addresses and host name (this-host, server-ip-1, ...), so the server cannot be located from this copy.\n" +
 		"Kept on purpose: proxy addresses, host and port, in the local bundle and here. They are needed to find a problem with one proxy.\n" +
 		"Left out: heap.pb.gz, cpu.pb.gz and goroutine.txt. The profiles are binary dumps of process memory and the stacks can carry credentials in locals; no text redaction can make them safe to share. Ask for a deep capture locally if they are needed. Anything else found in the bundle directory is left out too.\n"
 	if err := writeEntry("SHARE-NOTES.txt", notes); err != nil {
 		return "", err
 	}
 	for _, n := range names {
-		if err := writeEntry(n, diagRedactShareText(texts[n], repl)); err != nil {
+		if err := writeEntry(n, diagRedactShareTextWithIds(texts[n], repl, idStandins)); err != nil {
 			return "", fmt.Errorf("share archive: writing %s: %w", n, err)
 		}
 	}
