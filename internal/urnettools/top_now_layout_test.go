@@ -202,15 +202,15 @@ func TestBytesPageLifetimeSince(t *testing.T) {
 		since *time.Time
 		want  string
 	}{
-		{name: "reported", since: &utc, want: "lifetime moved since 2026-12-10"},
-		{name: "reported in another zone", since: &lateZone, want: "lifetime moved since 2026-12-11"},
+		{name: "reported", since: &utc, want: "lifetime moved since " + utc.Local().Format("Jan 2") + ""},
+		{name: "reported in another zone", since: &lateZone, want: "lifetime moved since " + lateZone.Local().Format("Jan 2") + ""},
 		{name: "absent"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
 			snap, lt := topFlowingWithFamily(t)
-			snap.Traffic.LifetimeTrafficSince = c.since
+			snap.Traffic.LifetimeMovedSince = c.since
 			m.apply(0, snap, nil)
 			m.applyTraffic(0, lt, nil)
 			b := tui.New(60, 16)
