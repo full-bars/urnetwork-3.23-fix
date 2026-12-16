@@ -22,17 +22,14 @@ const RequireReleaseSignature = false
 // A nil signature means the asset was absent; an empty but present signature is
 // invalid. The warning describes the staged fallback, if any.
 func Verify(manifest, signature []byte, name, digest string, keys []string, require bool) (string, error) {
-	if len(keys) == 0 {
-		if require {
-			return "", fmt.Errorf("release signature required but no public keys configured")
-		}
-		return "release signatures are not checked: no public keys configured", nil
-	}
 	if signature == nil {
 		if require {
 			return "", fmt.Errorf("release signature is missing")
 		}
 		return "release signature is missing; using release digest", nil
+	}
+	if len(keys) == 0 {
+		return "", fmt.Errorf("release signature present but no public keys configured")
 	}
 	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(signature)))
 	if err != nil || len(sig) != ed25519.SignatureSize {

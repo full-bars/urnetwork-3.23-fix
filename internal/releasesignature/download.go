@@ -13,13 +13,6 @@ import (
 // VerifyDownload checks the release signature before an asset is installed.
 // Both companion files are fetched from the same release directory as the asset.
 func VerifyDownload(assetURL, assetName, digest string) error {
-	if len(PublicKeys) == 0 {
-		warning, err := Verify(nil, nil, assetName, "", PublicKeys, RequireReleaseSignature)
-		if warning != "" {
-			fmt.Fprintln(os.Stderr, "warning:", warning)
-		}
-		return err
-	}
 	u, err := url.Parse(assetURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("invalid release asset URL")
