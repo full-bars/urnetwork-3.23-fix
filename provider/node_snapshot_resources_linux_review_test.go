@@ -8,6 +8,39 @@ import (
 	"testing"
 )
 
+func TestCountOpenFDsMatchesReadDir(t *testing.T) {
+	// Open a known batch of descriptors, then check the syscall counter
+	// against the directory listing it replaces. The baseline is taken
+	// before and after so unrelated descriptors cannot skew the delta,
+	// and the final comparison checks the counter tracks each additional
+	// pair exactly.
+	baseline := countOpenFDs()
+	var files []*os.File
+	for i := 0; i < 50; i++ {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, r, w)
+	}
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	if got := countOpenFDs(); got != baseline+100 {
+		t.Fatalf("countOpenFDs = %d, want baseline %d plus 100 pipe ends", got, baseline)
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ReadDir holds one descriptor of its own open while it lists.
+	if want := uint64(len(entries) - 1); countOpenFDs() != want {
+		t.Fatalf("countOpenFDs = %d, ReadDir-derived count = %d", countOpenFDs(), want)
+	}
+}
+
 func TestPidsCgroupPath(t *testing.T) {
 	for _, c := range []struct{ line, want string }{
 		{"0::/user.slice/session.scope", "/user.slice/session.scope"},
