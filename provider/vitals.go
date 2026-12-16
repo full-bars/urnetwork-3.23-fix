@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/metrics"
@@ -95,8 +98,23 @@ func (r *vitalsRecorder) load() error {
 	if info.Size() > vitalsMaxFileBytes {
 		return errors.New("vitals file too large")
 	}
+	z, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(z, vitalsMaxFileBytes+1))
+	if err != nil {
+		z.Close()
+		return err
+	}
+	if err = z.Close(); err != nil {
+		return err
+	}
+	if len(data) > vitalsMaxFileBytes {
+		return errors.New("vitals content too large")
+	}
 	var s vitalsSnapshot
-	if err = json.NewDecoder(f).Decode(&s); err != nil {
+	if err = json.Unmarshal(data, &s); err != nil {
 		return err
 	}
 	if s.Version != vitalsVersion || !validVitalsRing(s.Fine, vitalsFineCapacity) || !validVitalsRing(s.Coarse, vitalsCoarseCapacity) {
@@ -136,6 +154,20 @@ func (r *vitalsRecorder) save() error {
 	if len(data) > vitalsMaxFileBytes {
 		return errors.New("vitals snapshot too large")
 	}
+	var compressed bytes.Buffer
+	z, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if _, err = z.Write(data); err != nil {
+		return err
+	}
+	if err = z.Close(); err != nil {
+		return err
+	}
+	if compressed.Len() > vitalsMaxFileBytes {
+		return errors.New("vitals compressed snapshot too large")
+	}
 	if err = os.MkdirAll(filepath.Dir(r.path), 0700); err != nil {
 		return err
 	}
@@ -145,7 +177,7 @@ func (r *vitalsRecorder) save() error {
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	if _, err = f.Write(data); err != nil {
+	if _, err = f.Write(compressed.Bytes()); err != nil {
 		f.Close()
 		return err
 	}

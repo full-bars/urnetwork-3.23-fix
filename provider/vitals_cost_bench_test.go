@@ -60,7 +60,12 @@ func BenchmarkVitalsExistingPaths(b *testing.B) {
 	defer close(stop)
 	r := newVitalsRecorder(filepath.Join(dir, "vitals.json"))
 	for i := 0; i < 9000; i++ {
-		r.record(vitalsSample{Unix: int64(i), Goroutines: 100000, Proxies: connect.ReadProxyVitals()})
+		v := connect.ReadProxyVitals()
+		v.MovedRx = uint64(i) * 1337101
+		v.MovedTx = uint64(i) * 531234
+		v.BillableRx = uint64(i) * 41117
+		v.BillableTx = uint64(i) * 31119
+		r.record(vitalsSample{Unix: int64(i) * 10, Goroutines: 100000 + i%521, HeapFraction: float64(i%1000) / 1000, Proxies: v, HeapObjects: uint64(2000000000 + i*12345), HeapStacks: uint64(300000000 + i*987), HeapGoal: uint64(4000000000 + i*8765), AllocBytes: uint64(i) * 901211, GCCycles: uint64(i / 7), Streams: uint64(i % 1000), RSS: uint64(4000000000 + i*5432), OpenFDs: uint64(4000 + i%19), Load1: float64(i%900) / 100, Load5: float64(i%800) / 100})
 	}
 	if err := r.save(); err != nil {
 		b.Fatal(err)
