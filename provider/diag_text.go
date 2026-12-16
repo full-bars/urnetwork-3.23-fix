@@ -34,12 +34,22 @@ func diagScrubText(text string) string {
 	// Proxy userinfo in URLs and in bare user:pass@host:port forms.
 	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
 	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
+	// Bare host:port:user:password proxy entries.
+	s = diagHostPortCredsRe.ReplaceAllString(s, "${1}REDACTED:REDACTED")
 	// Webhook URLs carry a token in the path.
 	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
 	// JWTs.
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
+	// JSON "key": "value" pairs for secret sounding keys.
+	s = diagJSONSecretRe.ReplaceAllString(s, `${1}"REDACTED"`)
 	// key = value assignments for secret sounding keys.
 	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// stored=/current= values in the hot-restart mismatch line.
+	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// Client ids logged after "identity" (renewed / salvaged / renewal of).
+	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
+	// client_id <value> in invalid/stored log lines.
+	s = diagClientIDSpaceRe.ReplaceAllString(s, "${1}REDACTED")
 	// Bearer tokens.
 	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
 	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
@@ -51,15 +61,33 @@ func diagScrubText(text string) string {
 	return s
 }
 
+// diagIsSecretKey reports whether a settings key names credential
+// material, so its whole value is redacted rather than scrubbed piece
+// by piece (a bare token value has no key context for the scrubber).
+func diagIsSecretKey(key string) bool {
+	k := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
+	for _, frag := range []string{"password", "passwd", "pwd", "token", "secret", "apikey", "accesskey", "clientid", "networkid"} {
+		if strings.Contains(k, frag) {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	diagProxyUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@:"']+:[^\s/@"]+@`)
 	diagBareUserinfoRe  = regexp.MustCompile(`([^\s/@:"']+:[^\s/@"]+)@([^\s/:"']+:\d+)`)
+	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
-	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+`)
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
+	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
 	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
-	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*=\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
 	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 )
 
@@ -83,6 +111,8 @@ func diagSettingsText() string {
 		val := strings.TrimSpace(v.Value)
 		if val == "" {
 			val = "(default)"
+		} else if diagIsSecretKey(k) {
+			val = "REDACTED"
 		} else {
 			val = diagScrubText(val)
 		}
