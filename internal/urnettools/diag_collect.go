@@ -137,6 +137,23 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 }
 
 func diagTailFile(path string, n int) (string, error) {
+	// Refuse non-regular files before opening: a planted FIFO would
+	// block the open forever with no writer. A symlink is fine when
+	// its target is regular (a running provider's /proc/<pid>/fd/1
+	// log source is exactly that).
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		fi, err = os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a regular file", path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -306,7 +323,7 @@ func diagSettingsFilesText(p Provider) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# saved settings read from %s (the provider did not answer, so these are the on-disk values, not live ones)\n", p.StateDir)
 	found := false
-	if data, err := os.ReadFile(filepath.Join(p.StateDir, "provider_state.json")); err == nil && len(data) <= 1<<20 {
+	if data, ok := diagReadSettingsJSON(p.StateDir, "provider_state.json"); ok {
 		var env struct {
 			Values map[string]string `json:"values"`
 		}
@@ -333,7 +350,7 @@ func diagSettingsFilesText(p Provider) string {
 			}
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(p.StateDir, "pending_overrides.json")); err == nil && len(data) <= 1<<20 {
+	if data, ok := diagReadSettingsJSON(p.StateDir, "pending_overrides.json"); ok {
 		var ops []pendingOp
 		if json.Unmarshal(data, &ops) == nil && len(ops) > 0 {
 			found = true
@@ -351,6 +368,26 @@ func diagSettingsFilesText(p Provider) string {
 		fmt.Fprintf(&b, "\n(no saved settings file was readable)\n")
 	}
 	return b.String()
+}
+
+// diagReadSettingsJSON reads a saved-settings file under a hard size
+// cap checked before any bytes are read, opened no-follow as a
+// regular file. ok=false means unreadable or over the cap.
+func diagReadSettingsJSON(dir, name string) (data []byte, ok bool) {
+	f, err := openStateFileNoFollow(dir, name)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() > 1<<20 {
+		return nil, false
+	}
+	data, err = io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, false
+	}
+	return data, true
 }
 
 func diagWriteFile0600(dir, name, body string) error {
@@ -383,16 +420,7 @@ func collectToolSideLogs(p Provider, bundleDir string) []string {
 	} else {
 		logsPath := filepath.Join(bundleDir, "logs.txt")
 		body := "Source: " + source + "\n" + text
-		// Replace via remove-then-create: the provider's own logs.txt is
-		// 0600 in a directory this user owns, so this is safe, and a
-		// failed replace leaves the provider copy to be restored from
-		// nothing... so write to a temp name first, then rename over.
-		tmp := logsPath + ".tmp"
-		if err := diagWriteNamed(tmp, body); err != nil {
-			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
-			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
-		} else if err := os.Rename(tmp, logsPath); err != nil {
-			os.Remove(tmp)
+		if err := diagWriteViaTemp(bundleDir, logsPath, body); err != nil {
 			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
 			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
 		} else {
@@ -405,20 +433,32 @@ func collectToolSideLogs(p Provider, bundleDir string) []string {
 	return notes
 }
 
-func diagWriteNamed(path, body string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+// diagWriteViaTemp writes body to a temp file in dir (exclusive,
+// unpredictable name, 0600) and renames it onto target. A planted
+// symlink at a predictable temp path can never redirect the write,
+// and the rename replaces a symlink at target itself, not its target.
+func diagWriteViaTemp(dir, target, body string) error {
+	tmp, err := os.CreateTemp(dir, ".diag-write-*.tmp")
 	if err != nil {
 		return err
 	}
-	if _, err := io.WriteString(f, body); err != nil {
-		f.Close()
+	tmpName := tmp.Name()
+	_, werr := io.WriteString(tmp, body)
+	if werr == nil {
+		werr = tmp.Sync()
+	}
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(tmpName)
+		return werr
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		os.Remove(tmpName)
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return nil
 }
 
 var diagStuckMissing = []string{
