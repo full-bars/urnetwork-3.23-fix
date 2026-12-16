@@ -232,6 +232,10 @@ func TestUpdateProviderRefusesNonELFStagedBinary(t *testing.T) {
 	digest := fmt.Sprintf("%x", sha256.Sum256(gzBuf.Bytes()))
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "SHA256SUMS") {
+			http.NotFound(w, r) // this release is not signed
+			return
+		}
 		w.Write(gzBuf.Bytes())
 	}))
 	defer srv.Close()

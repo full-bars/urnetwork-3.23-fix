@@ -96,7 +96,13 @@ func TestUpdateProviderSwapRestoresExtenderCapability(t *testing.T) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(gzBuf.Bytes()) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "SHA256SUMS") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(gzBuf.Bytes())
+	}))
 	defer srv.Close()
 
 	cfg := updateConfig{
