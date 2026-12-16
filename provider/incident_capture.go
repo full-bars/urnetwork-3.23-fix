@@ -147,7 +147,7 @@ func runIncidentCapture(ctx context.Context) {
 		critLog("[vitals] state directory: %v\n", err)
 		return
 	}
-	recorder := newVitalsRecorder(filepath.Join(base, "vitals.json"))
+	recorder := newVitalsRecorder(filepath.Join(base, "vitals.json.gz"))
 	if err := recorder.load(); err != nil && !os.IsNotExist(err) {
 		critLog("[vitals] load failed: %v\n", err)
 	}
