@@ -34,7 +34,7 @@ func TestVerify(t *testing.T) {
 		{"mismatch", manifest, sig, "asset.tar.gz", strings.Repeat("0", 64), keys, false, true, false},
 		{"missing optional", nil, nil, "asset.tar.gz", digest, keys, false, false, true},
 		{"missing required", nil, nil, "asset.tar.gz", digest, keys, true, true, false},
-		{"empty keys", nil, sig, "asset.tar.gz", digest, nil, false, false, true},
+		{"empty keys", nil, sig, "asset.tar.gz", digest, nil, false, true, false},
 		{"empty keys required", nil, sig, "asset.tar.gz", digest, nil, true, true, false},
 	}
 	for _, tt := range tests {
