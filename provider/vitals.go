@@ -403,6 +403,29 @@ func (r *vitalsRecorder) close() error {
 	return err
 }
 
+// flushVitalsOnExit persists pending coarse entries (including the partial
+// bucket) before a hotswap exit path that skips main's shutdown block and
+// the recorder's own close, bounded so a stalled disk cannot hold the exit
+// (the same shape as flushLifetimeAndClientsOnExit). Safe alongside the
+// persistence goroutine: persist serializes on the recorder mutexes, and
+// the clean-shutdown close degrades to a no-op fold once flushed.
+func flushVitalsOnExit(timeout time.Duration) {
+	r := activeVitals.Load()
+	if r == nil {
+		return
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.persist() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			critLog("[vitals] final persist at exit failed: %v\n", err)
+		}
+	case <-time.After(timeout):
+		critLog("[vitals] final persist did not finish within %s before exit\n", timeout)
+	}
+}
+
 // appendSegments writes entries to the segment files and reports how many
 // of them reached the file completely. A failed write stops the batch: the
 // caller retries from the first unwritten entry onward, and any partial
