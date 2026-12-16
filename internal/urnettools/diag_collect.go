@@ -35,12 +35,17 @@ var diagLogsFn = collectDiagLogs
 var (
 	diagProxyUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@:"']+:[^\s/@"]+@`)
 	diagBareUserinfoRe  = regexp.MustCompile(`([^\s/@:"']+:[^\s/@"]+)@([^\s/:"']+:\d+)`)
+	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
-	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+`)
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
+	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
 	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
-	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*=\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
 	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 )
 
@@ -51,14 +56,32 @@ func diagScrubText(text string) string {
 	s := text
 	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
 	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
+	s = diagHostPortCredsRe.ReplaceAllString(s, "${1}REDACTED:REDACTED")
 	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
+	s = diagJSONSecretRe.ReplaceAllString(s, `${1}"REDACTED"`)
 	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
+	s = diagClientIDSpaceRe.ReplaceAllString(s, "${1}REDACTED")
 	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
 	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
 	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
 	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
 	return s
+}
+
+// diagIsSecretKey reports whether a settings key names credential
+// material, so its whole value is redacted rather than scrubbed piece
+// by piece (a bare token value has no key context for the scrubber).
+func diagIsSecretKey(key string) bool {
+	k := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
+	for _, frag := range []string{"password", "passwd", "pwd", "token", "secret", "apikey", "accesskey", "clientid", "networkid"} {
+		if strings.Contains(k, frag) {
+			return true
+		}
+	}
+	return false
 }
 
 // diagTailLines keeps the last n lines of r with bounded memory: at
@@ -302,7 +325,11 @@ func diagSettingsFilesText(p Provider) string {
 			sort.Strings(keys)
 			fmt.Fprintf(&b, "\nprovider_state.json settings:\n")
 			for _, k := range keys {
-				fmt.Fprintf(&b, "  %s = %s\n", k, diagScrubText(strings.TrimSpace(values[k])))
+				v := diagScrubText(strings.TrimSpace(values[k]))
+				if diagIsSecretKey(k) {
+					v = "REDACTED"
+				}
+				fmt.Fprintf(&b, "  %s = %s\n", k, v)
 			}
 		}
 	}
@@ -312,7 +339,11 @@ func diagSettingsFilesText(p Provider) string {
 			found = true
 			fmt.Fprintf(&b, "\npending_overrides.json (queued for next start):\n")
 			for _, op := range ops {
-				fmt.Fprintf(&b, "  %s %s = %s\n", op.Op, op.Key, diagScrubText(strings.TrimSpace(op.Value)))
+				v := diagScrubText(strings.TrimSpace(op.Value))
+				if diagIsSecretKey(op.Key) {
+					v = "REDACTED"
+				}
+				fmt.Fprintf(&b, "  %s %s = %s\n", op.Op, op.Key, v)
 			}
 		}
 	}

@@ -247,6 +247,66 @@ func TestDiagScrubToolSide(t *testing.T) {
 	}
 }
 
+func TestDiagScrubFormats(t *testing.T) {
+	const uuid = "019e8f3a-1234-4abc-8def-0123456789ab"
+	cases := []struct {
+		name string
+		in   string
+		gone []string
+		kept []string
+	}{
+		{"json secrets", `{"password":"synthetic-pass-9","client_id":"synthetic-id-9"}`, []string{"synthetic-pass-9", "synthetic-id-9"}, []string{`"password":"REDACTED"`, `"client_id":"REDACTED"`}},
+		{"json spaced keeps benign", `{"token": "synthetic-token-9", "kind": "keepme9"}`, []string{"synthetic-token-9"}, []string{"keepme9"}},
+		{"json numeric token", `{"token": 987654321}`, []string{"987654321"}, []string{`"token"`}},
+		{"json single quotes", `{'password': 'synthetic-pass-9'}`, []string{"synthetic-pass-9"}, nil},
+		{"host port user pass ip", `dial 198.51.100.7:1080:synthetic-user-9:synthetic-pass-9 refused`, []string{"synthetic-user-9", "synthetic-pass-9"}, []string{"198.51.100.7:1080"}},
+		{"host port user pass hostname", `proxy.example.com:3128:bob999:hunter999 down`, []string{"bob999", "hunter999"}, []string{"proxy.example.com:3128"}},
+		{"host port user pass ipv6", `[2001:db8::5]:1080:v6user9:v6pass9 down`, []string{"v6user9", "v6pass9"}, []string{"[2001:db8::5]:1080"}},
+		{"username colon", `username: synthetic-user-9 logged in`, []string{"synthetic-user-9"}, []string{"username:"}},
+		{"env style token", `PROVIDER_TOKEN=synthetic-token-9 starting`, []string{"synthetic-token-9"}, []string{"PROVIDER_TOKEN="}},
+		{"network mismatch", `network_id mismatch (stored="synthetic-network-a9" current="synthetic-network-b9" have_current=true), minting fresh`, []string{"synthetic-network-a9", "synthetic-network-b9"}, []string{"network_id mismatch", "minting fresh"}},
+		{"salvaged identity", `stored client JWT missing client_id claim, salvaged identity via renewal: ` + uuid, []string{uuid}, []string{"salvaged identity via renewal:", "claim"}},
+		{"renewed identity", `stored client JWT expired, renewed identity ` + uuid, []string{uuid}, []string{"renewed identity"}},
+		{"renewal of identity failed", `stored client JWT expired, renewal of identity ` + uuid + ` failed without a verdict`, []string{uuid}, []string{"failed without a verdict"}},
+		{"invalid client_id", `invalid client_id "synthetic-client-9" (parse err), minting fresh`, []string{"synthetic-client-9"}, []string{"invalid client_id"}},
+		{"stored client_id parse", `stored client_id "synthetic-client-9" failed to parse`, []string{"synthetic-client-9"}, []string{"failed to parse"}},
+		{"identity for address kept", `failed to self-heal network_id for 203.0.113.9:1080: boom`, nil, []string{"203.0.113.9:1080", "for"}},
+		{"clock not mangled", `retry at 12:30:45 soon`, nil, []string{"12:30:45"}},
+	}
+	for _, tc := range cases {
+		out := diagScrubText(tc.in)
+		for _, g := range tc.gone {
+			if strings.Contains(out, g) {
+				t.Errorf("%s: scrubbed text still has %q:\n%s", tc.name, g, out)
+			}
+		}
+		for _, k := range tc.kept {
+			if !strings.Contains(out, k) {
+				t.Errorf("%s: scrubbed text lost %q:\n%s", tc.name, k, out)
+			}
+		}
+	}
+}
+
+func TestDiagSettingsFilesTextRedactsSecretKeys(t *testing.T) {
+	dir := t.TempDir()
+	body := `{"values":{"api_token":"s3cr3t-value-9","proxy_url":"socks5://u9:p9@198.51.100.7:1080","plain":"keepme9"}}`
+	if err := os.WriteFile(filepath.Join(dir, "provider_state.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := diagSettingsFilesText(Provider{StateDir: dir})
+	for _, secret := range []string{"s3cr3t-value-9", "u9:p9@"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("settings text leaks %q:\n%s", secret, out)
+		}
+	}
+	for _, keep := range []string{"keepme9", "198.51.100.7:1080"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("settings text lost %q:\n%s", keep, out)
+		}
+	}
+}
+
 func TestDiagCmdOlderProviderDeepLabel(t *testing.T) {
 	// An older provider has no Deep flag in its reply but always took a
 	// CPU profile. The tool must call that capture deep, not light.

@@ -112,6 +112,62 @@ func TestDiagScrubKeepsProxyAddress(t *testing.T) {
 	}
 }
 
+func TestDiagScrubFormats(t *testing.T) {
+	const uuid = "019e8f3a-1234-4abc-8def-0123456789ab"
+	cases := []struct {
+		name string
+		in   string
+		gone []string
+		kept []string
+	}{
+		{"json secrets", `{"password":"synthetic-pass-9","client_id":"synthetic-id-9"}`, []string{"synthetic-pass-9", "synthetic-id-9"}, []string{`"password":"REDACTED"`, `"client_id":"REDACTED"`}},
+		{"json spaced keeps benign", `{"token": "synthetic-token-9", "kind": "keepme9"}`, []string{"synthetic-token-9"}, []string{"keepme9"}},
+		{"json numeric token", `{"token": 987654321}`, []string{"987654321"}, []string{`"token"`}},
+		{"json single quotes", `{'password': 'synthetic-pass-9'}`, []string{"synthetic-pass-9"}, nil},
+		{"host port user pass ip", `dial 198.51.100.7:1080:synthetic-user-9:synthetic-pass-9 refused`, []string{"synthetic-user-9", "synthetic-pass-9"}, []string{"198.51.100.7:1080"}},
+		{"host port user pass hostname", `proxy.example.com:3128:bob999:hunter999 down`, []string{"bob999", "hunter999"}, []string{"proxy.example.com:3128"}},
+		{"host port user pass ipv6", `[2001:db8::5]:1080:v6user9:v6pass9 down`, []string{"v6user9", "v6pass9"}, []string{"[2001:db8::5]:1080"}},
+		{"username colon", `username: synthetic-user-9 logged in`, []string{"synthetic-user-9"}, []string{"username:"}},
+		{"env style token", `PROVIDER_TOKEN=synthetic-token-9 starting`, []string{"synthetic-token-9"}, []string{"PROVIDER_TOKEN="}},
+		{"network mismatch", `network_id mismatch (stored="synthetic-network-a9" current="synthetic-network-b9" have_current=true), minting fresh`, []string{"synthetic-network-a9", "synthetic-network-b9"}, []string{"network_id mismatch", "minting fresh"}},
+		{"salvaged identity", `stored client JWT missing client_id claim, salvaged identity via renewal: ` + uuid, []string{uuid}, []string{"salvaged identity via renewal:", "claim"}},
+		{"renewed identity", `stored client JWT expired, renewed identity ` + uuid, []string{uuid}, []string{"renewed identity"}},
+		{"renewal of identity failed", `stored client JWT expired, renewal of identity ` + uuid + ` failed without a verdict`, []string{uuid}, []string{"failed without a verdict"}},
+		{"invalid client_id", `invalid client_id "synthetic-client-9" (parse err), minting fresh`, []string{"synthetic-client-9"}, []string{"invalid client_id"}},
+		{"stored client_id parse", `stored client_id "synthetic-client-9" failed to parse`, []string{"synthetic-client-9"}, []string{"failed to parse"}},
+		{"identity for address kept", `failed to self-heal network_id for 203.0.113.9:1080: boom`, nil, []string{"203.0.113.9:1080", "for"}},
+		{"clock not mangled", `retry at 12:30:45 soon`, nil, []string{"12:30:45"}},
+	}
+	for _, tc := range cases {
+		out := diagScrubText(tc.in)
+		for _, g := range tc.gone {
+			if strings.Contains(out, g) {
+				t.Errorf("%s: scrubbed text still has %q:\n%s", tc.name, g, out)
+			}
+		}
+		for _, k := range tc.kept {
+			if !strings.Contains(out, k) {
+				t.Errorf("%s: scrubbed text lost %q:\n%s", tc.name, k, out)
+			}
+		}
+	}
+}
+
+func TestDiagIsSecretKey(t *testing.T) {
+	// No registered control key is secret-sounding today, so the
+	// settings branch is defense in depth; pin the predicate itself.
+	for _, k := range []string{"api_token", "PROVIDER_TOKEN", "proxy_password", "client-id", "network_id", "mySecretKey", "access-key"} {
+		if !diagIsSecretKey(k) {
+			t.Errorf("diagIsSecretKey(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"proxy_url", "gogc", "node_name", "proxy_ipv6_probe", "plain"} {
+		if diagIsSecretKey(k) {
+			t.Errorf("diagIsSecretKey(%q) = true, want false", k)
+		}
+	}
+}
+
 func TestDiagTopErrorsSorted(t *testing.T) {
 	got := diagTopErrors(map[string]uint64{"b": 2, "a": 5, "c": 5, "d": 1}, 2)
 	if len(got) != 2 || got[0].Category != "a" || got[1].Category != "c" {
