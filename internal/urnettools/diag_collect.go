@@ -1,0 +1,455 @@
+package urnettools
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Tool-side diag collection: the parts the running provider cannot
+// supply itself. Log lines come from the journal, the RAM log, the
+// OpenRC log files or the process output fd, whichever this user can
+// actually read; host facts come from /proc and the process table.
+// When the control socket does not answer (a stuck provider), this is
+// the whole bundle: the summary says plainly what is missing.
+
+const (
+	diagToolLogLines = 3000
+	diagToolMaxLine  = 4096
+)
+
+// diagLogsFn is the log collection seam for tests.
+var diagLogsFn = collectDiagLogs
+
+var (
+	diagProxyUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@:"']+:[^\s/@"]+@`)
+	diagBareUserinfoRe  = regexp.MustCompile(`([^\s/@:"']+:[^\s/@"]+)@([^\s/:"']+:\d+)`)
+	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
+	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/\-=]+`)
+	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*=\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+)
+
+// diagScrubText removes credential material from text while keeping
+// proxy addresses (host and port). It mirrors the provider-side scrub
+// in provider/diag_text.go; both are pinned by tests.
+func diagScrubText(text string) string {
+	s := text
+	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
+	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
+	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
+	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
+	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
+	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
+	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
+	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
+	return s
+}
+
+// diagTailLines keeps the last n lines of r with bounded memory.
+func diagTailLines(r io.Reader, n int) (string, error) {
+	br := bufio.NewReaderSize(r, 32<<10)
+	var lines []string
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			line = strings.TrimRight(line, "\r\n")
+			if len(line) > diagToolMaxLine {
+				line = line[:diagToolMaxLine] + " [truncated]"
+			}
+			lines = append(lines, line)
+			if len(lines) > n {
+				copy(lines, lines[1:])
+				lines = lines[:len(lines)-1]
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return "", err
+		}
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func diagTailFile(path string, n int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return diagTailLines(f, n)
+}
+
+// collectDiagLogs gathers recent log lines from the first source this
+// user can actually read, scrubbed of credentials. The returned source
+// names where the lines came from, or says none was readable.
+func collectDiagLogs(p Provider) (string, string) {
+	var tried []string
+	// RAM log and plain log files first: no subprocess, no journal
+	// permissions involved.
+	var filePaths []string
+	filePaths = append(filePaths, ramLogPathsFor(p)...)
+	if p.StateDir != "" {
+		filePaths = append(filePaths, filepath.Join(p.StateDir, "provider.log"))
+	}
+	if p.Supervisor == "openrc" || providerSupervisedByOpenRCFn(p) {
+		stdout, stderr := openrcServiceLogPaths()
+		filePaths = append(filePaths, stdout, stderr)
+	}
+	for _, path := range filePaths {
+		tried = append(tried, path)
+		text, err := diagTailFile(path, diagToolLogLines)
+		if err == nil && strings.TrimSpace(text) != "" {
+			return diagScrubText(text), path
+		}
+	}
+	// A running unitless provider's own output fd, when it is a file.
+	if p.Unit == "" && p.Running && p.PID > 0 && runtime.GOOS != "windows" {
+		fdPath := fmt.Sprintf("/proc/%d/fd/1", p.PID)
+		tried = append(tried, fdPath)
+		if fi, err := os.Stat(fdPath); err == nil && fi.Mode().IsRegular() {
+			// Opening /proc/<pid>/fd/1 of another user's process needs
+			// permission we may not have; failure just moves on.
+			if text, err := diagTailFile(fdPath, diagToolLogLines); err == nil && strings.TrimSpace(text) != "" {
+				return diagScrubText(text), fdPath
+			}
+		}
+	}
+	// The journal, for unit providers. Bounded and low priority: this
+	// collection runs while somebody is already debugging a sick box.
+	if p.Unit != "" {
+		if text, err := diagJournalTail(p, diagToolLogLines); err == nil && strings.TrimSpace(text) != "" {
+			return diagScrubText(text), "journalctl (" + p.Unit + ")"
+		}
+		tried = append(tried, "journalctl "+p.Unit)
+	}
+	return "", "no readable log source (tried: " + strings.Join(tried, ", ") + ")"
+}
+
+func diagJournalTail(p Provider, lines int) (string, error) {
+	args := journalctlArgs(p)
+	filtered := args[:0]
+	for _, a := range args {
+		if a != "-f" {
+			filtered = append(filtered, a)
+		}
+	}
+	filtered = append(filtered, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var argv []string
+	if _, err := exec.LookPath("nice"); err == nil {
+		argv = append([]string{"nice", "-n", "10"}, filtered...)
+	} else {
+		argv = filtered
+	}
+	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+	if err != nil {
+		return "", err
+	}
+	// Journal output is already bounded by -n; tail again so a chatty
+	// journal with very long lines stays bounded in the bundle too.
+	return diagTailLines(bytes.NewReader(out), lines)
+}
+
+// diagHostText renders host facts this tool can read without root:
+// load, memory and swap from /proc, plus the provider process figures
+// when a pid is known. Unavailable fields print as not available.
+func diagHostText(p Provider) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "hostname: %s\n", blankOr(osHostname(), "not available"))
+	fmt.Fprintf(&b, "os: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "collected at: %s\n", time.Now().UTC().Format(time.RFC3339))
+	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
+		fmt.Fprintf(&b, "load average: %s\n", strings.TrimSpace(string(data)))
+	} else {
+		fmt.Fprintf(&b, "load average: not available (%v)\n", err)
+	}
+	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
+		want := map[string]bool{"MemTotal:": true, "MemAvailable:": true, "SwapTotal:": true, "SwapFree:": true}
+		for _, line := range strings.Split(string(data), "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && want[f[0]] {
+				fmt.Fprintf(&b, "%s %s %s\n", f[0], f[1], f[2])
+			}
+		}
+	} else {
+		fmt.Fprintf(&b, "memory: not available (%v)\n", err)
+	}
+	if p.PID > 0 && runtime.GOOS != "windows" {
+		fmt.Fprintf(&b, "provider pid: %d\n", p.PID)
+		if entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", p.PID)); err == nil {
+			fmt.Fprintf(&b, "provider open fds: %d\n", len(entries))
+		} else {
+			fmt.Fprintf(&b, "provider open fds: not readable (%v)\n", err)
+		}
+		if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/limits", p.PID)); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(line, "Max open files") {
+					fmt.Fprintf(&b, "provider fd limit: %s\n", strings.Join(strings.Fields(line)[1:], " "))
+				}
+			}
+		}
+		if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.PID)); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				for _, key := range []string{"VmRSS:", "Threads:", "VmSwap:"} {
+					if strings.HasPrefix(line, key) {
+						fmt.Fprintf(&b, "provider %s %s\n", key, strings.Join(strings.Fields(line)[1:], " "))
+					}
+				}
+			}
+		}
+	}
+	return b.String()
+}
+
+func osHostname() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+func blankOr(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+
+// diagSettingsFilesText renders the saved settings this tool can read
+// from the state directory: provider_state.json (what the provider
+// persisted) and pending_overrides.json (queued for the next start).
+// Values are scrubbed. This is the stuck-provider stand-in for the
+// live effective settings in settings.txt.
+func diagSettingsFilesText(p Provider) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# saved settings read from %s (the provider did not answer, so these are the on-disk values, not live ones)\n", p.StateDir)
+	found := false
+	if data, err := os.ReadFile(filepath.Join(p.StateDir, "provider_state.json")); err == nil && len(data) <= 1<<20 {
+		var env struct {
+			Values map[string]string `json:"values"`
+		}
+		values := map[string]string{}
+		if json.Unmarshal(data, &env) == nil && len(env.Values) > 0 {
+			values = env.Values
+		} else {
+			_ = json.Unmarshal(data, &values)
+		}
+		if len(values) > 0 {
+			found = true
+			keys := make([]string, 0, len(values))
+			for k := range values {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			fmt.Fprintf(&b, "\nprovider_state.json settings:\n")
+			for _, k := range keys {
+				fmt.Fprintf(&b, "  %s = %s\n", k, diagScrubText(strings.TrimSpace(values[k])))
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(p.StateDir, "pending_overrides.json")); err == nil && len(data) <= 1<<20 {
+		var ops []pendingOp
+		if json.Unmarshal(data, &ops) == nil && len(ops) > 0 {
+			found = true
+			fmt.Fprintf(&b, "\npending_overrides.json (queued for next start):\n")
+			for _, op := range ops {
+				fmt.Fprintf(&b, "  %s %s = %s\n", op.Op, op.Key, diagScrubText(strings.TrimSpace(op.Value)))
+			}
+		}
+	}
+	if !found {
+		fmt.Fprintf(&b, "\n(no saved settings file was readable)\n")
+	}
+	return b.String()
+}
+
+func diagWriteFile0600(dir, name, body string) error {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, body); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// collectToolSideLogs writes the tool-collected logs into a healthy
+// bundle (replacing the provider's own logs.txt when the tool got a
+// better source) plus a tool-notes.txt saying where they came from.
+// Failures are notes, never errors: the bundle is already complete.
+func collectToolSideLogs(p Provider, bundleDir string) []string {
+	text, source := diagLogsFn(p)
+	var notes []string
+	notesFile := "tool-notes.txt\ncollected by urnet-tools at " + time.Now().UTC().Format(time.RFC3339) + "\n"
+	if strings.TrimSpace(text) == "" {
+		notesFile += "logs: " + source + "\n"
+		notes = append(notes, "tool could not read provider logs ("+source+"); the bundle keeps whatever the provider included")
+	} else {
+		logsPath := filepath.Join(bundleDir, "logs.txt")
+		body := "Source: " + source + "\n" + text
+		// Replace via remove-then-create: the provider's own logs.txt is
+		// 0600 in a directory this user owns, so this is safe, and a
+		// failed replace leaves the provider copy to be restored from
+		// nothing... so write to a temp name first, then rename over.
+		tmp := logsPath + ".tmp"
+		if err := diagWriteNamed(tmp, body); err != nil {
+			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
+			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
+		} else if err := os.Rename(tmp, logsPath); err != nil {
+			os.Remove(tmp)
+			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
+			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
+		} else {
+			notesFile += "logs: " + source + " (replaces the provider's own logs.txt when present)\n"
+		}
+	}
+	if err := diagWriteFile0600(bundleDir, "tool-notes.txt", notesFile); err != nil {
+		notes = append(notes, "could not write tool-notes.txt into the bundle ("+err.Error()+")")
+	}
+	return notes
+}
+
+func diagWriteNamed(path, body string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, body); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+var diagStuckMissing = []string{
+	"heap profile (heap.pb.gz)",
+	"goroutine stacks (goroutine.txt)",
+	"CPU profile (cpu.pb.gz)",
+	"live proxy counts, top error reasons and the health verdict inputs",
+	"live extender reading (including who holds tcp 443 right now)",
+	"live effective settings (the saved settings files are included instead)",
+	"metrics snapshot",
+	"restart and update history from the live process",
+}
+
+// collectStuckDiag is the stuck-provider path: the control socket did
+// not answer (or the provider is not running), so the tool collects
+// what it can reach itself and says what is missing. Nothing is
+// signalled and nothing is restarted.
+func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress io.Writer) error {
+	label := providerLabel(p)
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	root := filepath.Join(p.StateDir, "diag")
+	dir := filepath.Join(root, stamp+"-stuck")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		// The state dir may belong to the provider user. Fall back to a
+		// bundle in the working directory rather than failing outright.
+		dir = filepath.Join(".", "diag-stuck-"+stamp)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("provider %s did not answer (%s), and a stuck-provider bundle could not be created either (%v). Check `urnet-tools status` and run diag again as the provider user", label, reason, err)
+		}
+	} else {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return fmt.Errorf("provider %s did not answer (%s), and the stuck-provider bundle dir %s could not be created (%v)", label, reason, dir, err)
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "PROVIDER DIAGNOSTIC BUNDLE %s (UTC, stuck-provider collection)\n", stamp)
+	fmt.Fprintf(&b, "Provider: %s\n", label)
+	if p.Version != "" {
+		fmt.Fprintf(&b, "Provider version (from discovery): %s\n", p.Version)
+	}
+	if p.Binary != "" {
+		fmt.Fprintf(&b, "Provider binary: %s\n", p.Binary)
+	}
+	fmt.Fprintf(&b, "\nVERDICT\n")
+	fmt.Fprintf(&b, "  unknown: %s.\n", reason)
+	fmt.Fprintf(&b, "  urnet-tools collected what it can reach itself (logs, host facts, saved settings). The live items below are missing.\n")
+	fmt.Fprintf(&b, "\nMISSING (the provider did not answer, so these were not captured)\n")
+	for _, m := range diagStuckMissing {
+		fmt.Fprintf(&b, "  - %s\n", m)
+	}
+	fmt.Fprintf(&b, "\nWHAT IS HERE\n")
+	fmt.Fprintf(&b, "  summary.txt   this file\n")
+	fmt.Fprintf(&b, "  logs.txt      recent log lines, credentials removed (see tool-notes.txt for the source)\n")
+	fmt.Fprintf(&b, "  host.txt      host facts and provider process figures, read without root\n")
+	fmt.Fprintf(&b, "  settings.txt  saved settings from the state directory, credentials removed\n")
+	fmt.Fprintf(&b, "  tool-notes.txt how this bundle was collected and what was tried\n")
+	fmt.Fprintf(&b, "\nNEXT\n")
+	fmt.Fprintf(&b, "  Check `urnet-tools status`. If the provider is running but its socket does not answer, that is itself the finding worth reporting with this bundle.\n")
+	fmt.Fprintf(&b, "  No signal was sent and nothing was restarted by this collection.\n")
+
+	logText, logSource := diagLogsFn(p)
+	toolNotes := "tool-notes.txt\ncollected by urnet-tools (stuck-provider collection) at " + time.Now().UTC().Format(time.RFC3339) + "\n"
+	toolNotes += "reason: " + reason + "\n"
+	toolNotes += "logs: " + logSource + "\n"
+	toolNotes += "host: /proc (load, meminfo) and /proc/<pid> when readable\n"
+	toolNotes += "settings: provider_state.json and pending_overrides.json from the state directory\n"
+
+	for name, body := range map[string]string{
+		"summary.txt":    b.String(),
+		"logs.txt":       logText,
+		"host.txt":       diagHostText(p),
+		"settings.txt":   diagSettingsFilesText(p),
+		"tool-notes.txt": toolNotes,
+	} {
+		if name == "logs.txt" && strings.TrimSpace(body) == "" {
+			body = "No readable log lines were found. Source tried: " + logSource + "\n"
+		}
+		if err := diagWriteFile0600(dir, name, body); err != nil {
+			return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: writing %s failed (%v)", label, reason, dir, name, err)
+		}
+	}
+
+	fmt.Fprintf(out, "Provider %s did not answer its control socket.\n", label)
+	fmt.Fprintf(out, "  %s\n", reason)
+	fmt.Fprintf(out, "Diagnostic bundle (collected by urnet-tools itself): %s\n", dir)
+	fmt.Fprintf(out, "  files: logs.txt, host.txt, settings.txt, summary.txt, tool-notes.txt\n")
+	fmt.Fprintf(out, "  missing: %s\n", strings.Join(diagStuckMissing, "; "))
+	if strings.TrimSpace(logText) == "" {
+		fmt.Fprintf(out, "  note: no readable log lines (%s)\n", logSource)
+	}
+	if opts.share {
+		archive, serr := buildShareArchive(dir)
+		if serr != nil {
+			return fmt.Errorf("%w\n(the stuck-provider bundle at %s is complete; only the share archive failed)", serr, dir)
+		}
+		fmt.Fprintf(out, "Share archive: %s\n", archive)
+		fmt.Fprintf(out, "  safe to send: secrets removed, proxy addresses kept, this server's own addresses replaced.\n")
+	} else {
+		fmt.Fprintf(out, "Read summary.txt first. For a copy that is safe to send, run `urnet-tools diag --share`.\n")
+	}
+	return nil
+}
