@@ -172,9 +172,8 @@ func TestVitalsLoadSurvivesTornAndCorruptSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A wholly corrupt segment owned by another process must not hide the
-	// good entries.
-	if err := os.WriteFile(vitalsSegmentPath(dir, 424242, 1), []byte("not json\n\x00\x01\x02\n"), 0600); err != nil {
+	// A wholly corrupt segment must not hide the good entries.
+	if err := os.WriteFile(vitalsSegmentPath(dir, 2), []byte("not json\n\x00\x01\x02\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -496,71 +495,6 @@ func TestVitalsAppendSyncFailureKeepsCommitted(t *testing.T) {
 	}
 	if got := parseFakeEntries(t, fake.data); len(got) != 2 {
 		t.Fatalf("file after sync failure: %v, want 2 entries", got)
-	}
-}
-
-func TestVitalsTwoWritersNeverShareSegment(t *testing.T) {
-	dir := t.TempDir()
-	segMax, segKeep := vitalsSegmentMaxBytes, vitalsMaxSegments
-	t.Cleanup(func() { vitalsSegmentMaxBytes, vitalsMaxSegments = segMax, segKeep })
-	// One entry is ~400 bytes of JSON; fit two per segment and keep one
-	// segment, so a rotation prunes aggressively while the other writer
-	// still holds its handle.
-	probe, err := json.Marshal(vitalsCoarseEntry{Unix: 1000, Count: 6, GoroutinesMin: 5, GoroutinesAvg: 5, GoroutinesMax: 5})
-	if err != nil {
-		t.Fatal(err)
-	}
-	vitalsSegmentMaxBytes = int64(2*(len(probe)+1) + 32)
-	vitalsMaxSegments = 1
-
-	// Parent and successor during a hotswap overlap: two recorders, one
-	// state directory, interleaved persists.
-	parent := newVitalsRecorder(filepath.Join(dir, "vitals"))
-	successor := newVitalsRecorder(filepath.Join(dir, "vitals"))
-	// A hotswap overlap is two processes; stand them in with distinct pids.
-	parent.pid = 1111
-	successor.pid = 2222
-	rec := func(r *vitalsRecorder, unix int64) {
-		for i := int64(0); i < vitalsCoarsePerBucket; i++ {
-			r.record(vitalsSample{Unix: unix + i*10, Goroutines: 5})
-		}
-		if err := r.persist(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rec(successor, 1000)
-	rec(parent, 0)
-	rec(parent, 60)
-	// The parent rotates and prunes its oldest segment here. Under shared
-	// segment naming that unlinks the file the successor still has open.
-	rec(parent, 120)
-	// The successor's next entry must reach a file that still exists.
-	rec(successor, 1060)
-	if err := parent.close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := successor.close(); err != nil {
-		t.Fatal(err)
-	}
-
-	restored := newVitalsRecorder(filepath.Join(dir, "vitals"))
-	if err := restored.load(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = restored.close() }()
-	_, coarse := restored.history()
-	seen := map[int64]bool{}
-	for _, e := range coarse {
-		if seen[e.Unix] {
-			t.Fatalf("duplicate entry %d in merged history: %+v", e.Unix, coarse)
-		}
-		seen[e.Unix] = true
-	}
-	if !seen[120] {
-		t.Fatalf("parent's newest entry lost: %+v", coarse)
-	}
-	if !seen[1060] {
-		t.Fatalf("successor entry written after parent prune lost: %+v", coarse)
 	}
 }
 

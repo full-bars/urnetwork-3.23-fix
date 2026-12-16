@@ -115,6 +115,7 @@ func TestVitalsExitFlushWaitsForInflightPersist(t *testing.T) {
 
 	// A permanently stuck disk must not block shutdown past the timeout.
 	stuck := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	t.Cleanup(func() { activeVitals.CompareAndSwap(stuck, nil) })
 	stuckFake := &blockingSegmentFile{started: make(chan struct{}), release: make(chan struct{})}
 	stuck.segFile = stuckFake
 	stuck.segNum = 1

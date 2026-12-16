@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -22,20 +23,28 @@ import (
 
 // Vitals are bounded snapshots, containing no proxy identities or credentials.
 //
-// Persistence is append-only segments of one-minute coarse entries, one JSON
-// object per line (vitals-seg-<pid>-NNNNNN.jsonl in the state directory; the
-// pid is the writing process, so a hotswap parent and its successor never
-// append to the same file while both are alive - load merges every owner's
-// segments by entry time). A segment
-// rotates at vitalsSegmentMaxBytes and only the newest vitalsMaxSegments are
-// kept, so disk use is bounded at vitalsMaxSegments*vitalsSegmentMaxBytes
-// (~2 MiB) and steady-state writes are one short append per minute — well
-// under 1 MB/day at production sample sizes, against the ~222 MB/day the
-// previous full-snapshot rewrite cost. The fine (10 s) ring is memory-only
-// and is lost on any process exit. Coarse crash-loss is bounded by one
-// persist interval (60 s) plus the bucket still accumulating (<60 s); a torn
-// final line from a power loss mid-append is truncated away when the segment
-// is reopened for append, and corrupt lines or segments are skipped on load,
+// Persistence is append-only plain numbered segments (vitals-seg-NNNNNN.jsonl
+// in the state directory, one JSON object per line, one coarse entry per
+// minute). Exactly one process writes them at a time: the writer holds an
+// OS advisory lock on vitals.lock in the same directory (flock on unix,
+// LockFileEx on windows - see vitals_lock_unix.go / vitals_lock_windows.go).
+// The kernel releases that lock when the holder dies, whatever the cause,
+// and it is not tied to a pid, so it works across PID namespaces sharing a
+// state directory. A process that cannot take the lock records in memory
+// only and retries on every persist; the moment it acquires the lock it
+// reloads the segments and merges them into its rings (dedup by entry
+// timestamp) before writing, so a hotswap successor picks up everything
+// the parent wrote during the drain. A segment rotates at
+// vitalsSegmentMaxBytes and only the newest vitalsMaxSegments are kept -
+// the sole writer prunes strictly, so disk use is bounded at
+// vitalsMaxSegments*vitalsSegmentMaxBytes (~2 MiB) with no exemptions, and
+// steady-state writes are one short append per minute - well under 1 MB/day
+// at production sample sizes, against the ~222 MB/day the previous
+// full-snapshot rewrite cost. The fine (10 s) ring is memory-only and is
+// lost on any process exit. Coarse crash-loss is bounded by one persist
+// interval (60 s) plus the bucket still accumulating (<60 s); a torn final
+// line from a power loss mid-append is truncated away when the segment is
+// reopened for append, and corrupt lines or segments are skipped on load,
 // so damage costs only its own entries.
 const (
 	vitalsFineCapacity   = 361
@@ -298,25 +307,39 @@ type vitalsRecorder struct {
 	pending []vitalsCoarseEntry // completed coarse entries not yet appended to segments
 
 	dir string
-	pid int // owner of the segment files this recorder writes
 
-	segMu   sync.Mutex        // serializes segment appends and rotation
-	segNum  int               // current segment number; 0 until the first segment exists
-	segSize int64             // bytes written to the current segment
-	segFile vitalsSegmentFile // append handle for the current segment
+	// persistMu serializes whole persist calls within this process: an
+	// exit flush queues behind a periodic persist already in flight
+	// instead of racing past its drained batch (see flushVitalsOnExit).
+	persistMu sync.Mutex
+	// segMu serializes segment appends, rotation and - together with
+	// lockRelease/hasLock - writer-lock state. Lock order everywhere is
+	// persistMu, then segMu, then mu; record/history take mu alone.
+	segMu       sync.Mutex
+	segNum      int               // current segment number; 0 until the first segment exists
+	segSize     int64             // bytes written to the current segment
+	segFile     vitalsSegmentFile // append handle for the current segment
+	lockRelease func()            // releases the OS writer lock; nil while not the writer
+	hasLock     bool              // true while this recorder is the sole segment writer
 }
 
+// vitalsLockName is the advisory-lock file in the state directory. It is
+// never unlinked: removing a lock file another process is about to flock
+// would let two later openers lock different inodes and both write.
+const vitalsLockName = "vitals.lock"
+
+// errVitalsNotWriter reports a persist taken while another process holds
+// the writer lock. It is not a failure: the entries stay queued in memory
+// and the next persist retries, acquiring and merging first.
+var errVitalsNotWriter = errors.New("vitals: another process holds the writer lock")
+
 // newVitalsRecorder keeps its segments in the directory of path, named
-// vitals-seg-<pid>-NNNNNN.jsonl with this process's pid, so a hotswap
-// successor - a different process writing the same state directory during
-// the drain overlap - writes its own files and can never append to, rotate
-// or prune a segment the parent still holds open. The path itself is never
-// written: a leftover vitals.json.gz from the snapshot format is left
-// untouched so a downgrade still finds its last snapshot.
+// vitals-seg-NNNNNN.jsonl. The path itself is never written: a leftover
+// vitals.json.gz from the snapshot format is left untouched so a downgrade
+// still finds its last snapshot.
 func newVitalsRecorder(path string) *vitalsRecorder {
 	return &vitalsRecorder{
 		dir:    filepath.Dir(path),
-		pid:    os.Getpid(),
 		fine:   newVitalsRing(vitalsFineCapacity),
 		coarse: newVitalsCoarseRing(vitalsCoarseCapacity),
 	}
@@ -369,8 +392,14 @@ func (r *vitalsRecorder) latest() (vitalsSample, bool) {
 // nothing. It is the disk-bound half of recording and runs on the
 // persistence goroutine, never the sampling ticker. When an append fails
 // partway, only the unwritten suffix stays queued for the next attempt;
-// entries already in the file are never written twice.
+// entries already in the file are never written twice. persistMu holds for
+// the whole call, so a second persist - the exit flush - cannot return
+// while this one is still writing: it queues, then runs on whatever the
+// first persist left queued. A process that does not hold the writer lock
+// keeps everything queued in memory and retries on the next persist.
 func (r *vitalsRecorder) persist() error {
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	r.mu.Lock()
 	if r.acc.count > 0 {
 		r.completeCoarseLocked()
@@ -379,9 +408,21 @@ func (r *vitalsRecorder) persist() error {
 	r.pending = nil
 	r.mu.Unlock()
 	if len(pending) == 0 {
-		return nil
+		// Still try to become the writer (and with it merge whatever
+		// the previous writer left on disk) so a successor takes over
+		// promptly instead of only when it next has entries.
+		r.segMu.Lock()
+		_, _, err := r.ensureWriterLocked()
+		r.segMu.Unlock()
+		if errors.Is(err, errVitalsNotWriter) {
+			return nil
+		}
+		return err
 	}
 	committed, err := r.appendSegments(pending)
+	if errors.Is(err, errVitalsNotWriter) {
+		committed, err = 0, nil
+	}
 	if committed < len(pending) {
 		r.mu.Lock()
 		r.pending = append(pending[committed:], r.pending...)
@@ -391,7 +432,10 @@ func (r *vitalsRecorder) persist() error {
 }
 
 // close flushes the partial bucket and pending entries, then closes the
-// segment handle. Call after the persistence goroutine has stopped.
+// segment handle and releases the writer lock so a successor can take over
+// at once. Call after the persistence goroutine has stopped; a persist
+// still in flight finishing on another goroutine is waited out via
+// persistMu.
 func (r *vitalsRecorder) close() error {
 	err := r.persist()
 	r.segMu.Lock()
@@ -400,15 +444,22 @@ func (r *vitalsRecorder) close() error {
 		_ = r.segFile.Close()
 		r.segFile = nil
 	}
+	if r.lockRelease != nil {
+		r.lockRelease()
+		r.lockRelease = nil
+	}
+	r.hasLock = false
 	return err
 }
 
 // flushVitalsOnExit persists pending coarse entries (including the partial
 // bucket) before a hotswap exit path that skips main's shutdown block and
 // the recorder's own close, bounded so a stalled disk cannot hold the exit
-// (the same shape as flushLifetimeAndClientsOnExit). Safe alongside the
-// persistence goroutine: persist serializes on the recorder mutexes, and
-// the clean-shutdown close degrades to a no-op fold once flushed.
+// (the same shape as flushLifetimeAndClientsOnExit). Waiting is real, not
+// just queue-shaped: persist serializes on persistMu, so this flush queues
+// behind a periodic persist already in flight - entries it drained - and
+// that persist's writes land before this returns, unless the timeout fires
+// first and the exit proceeds without them.
 func flushVitalsOnExit(timeout time.Duration) {
 	r := activeVitals.Load()
 	if r == nil {
@@ -427,33 +478,58 @@ func flushVitalsOnExit(timeout time.Duration) {
 }
 
 // appendSegments writes entries to the segment files and reports how many
-// of them reached the file completely. A failed write stops the batch: the
-// caller retries from the first unwritten entry onward, and any partial
-// line from the failed write is truncated away so the retry does not fuse
-// onto the fragment. A Sync failure still counts every written entry as
-// committed - the bytes are in the file and the next successful Sync
-// flushes them, while rewriting them would duplicate history.
+// of them are resolved - written by this call or already on disk from a
+// previous writer (dropped by the merge on lock acquisition). A failed
+// write stops the batch: the caller retries from the first unresolved
+// entry onward, and any partial line from the failed write is rolled back
+// so the retry does not fuse onto the fragment; when that rollback itself
+// fails, the recorder rotates to a fresh segment and the retry starts
+// there, leaving the fragment behind in the abandoned segment. A Sync
+// failure still counts every written entry as committed - the bytes are in
+// the file and the next successful Sync flushes them, while rewriting
+// them would duplicate history. When another process holds the writer
+// lock, nothing is written and errVitalsNotWriter comes back with 0.
 func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) (int, error) {
 	r.segMu.Lock()
 	defer r.segMu.Unlock()
 	if err := os.MkdirAll(r.dir, 0700); err != nil {
 		return 0, err
 	}
+	diskUnix, _, err := r.ensureWriterLocked()
+	if err != nil {
+		return 0, err
+	}
+	// Drop batch entries the merge found already on disk (a predecessor
+	// persisted the same minute bucket), remembering each survivor's
+	// index so a mid-batch failure still reports an exact count in
+	// original-batch terms.
+	var writes []int
+	for i, entry := range entries {
+		if !diskUnix[entry.Unix] {
+			writes = append(writes, i)
+		}
+	}
+	resolvedUpTo := func(k int) int {
+		if k < len(writes) {
+			return writes[k]
+		}
+		return len(entries)
+	}
 	if r.segFile == nil {
 		if err := r.openSegmentLocked(r.segNum); err != nil {
 			return 0, err
 		}
 	}
-	committed := 0
-	for _, entry := range entries {
+	for k, idx := range writes {
+		entry := entries[idx]
 		line, err := json.Marshal(entry)
 		if err != nil {
-			return committed, err
+			return resolvedUpTo(k), err
 		}
 		line = append(line, '\n')
 		if r.segSize > 0 && r.segSize+int64(len(line)) > vitalsSegmentMaxBytes {
 			if err := r.rotateSegmentLocked(); err != nil {
-				return committed, err
+				return resolvedUpTo(k), err
 			}
 		}
 		before := r.segSize
@@ -465,14 +541,131 @@ func (r *vitalsRecorder) appendSegments(entries []vitalsCoarseEntry) (int, error
 			if n > 0 {
 				// Roll back the partial line; the entry stays
 				// unwritten and the retry starts on a clean tail.
-				_ = r.segFile.Truncate(before)
+				// If the rollback fails the fragment stays in
+				// this segment, so abandon it: rotate to a
+				// fresh segment and let the retry write there.
+				// A failed rotation leaves segFile nil and the
+				// next append reopens this segment, whose
+				// torn-tail repair then cuts the fragment.
+				if terr := r.segFile.Truncate(before); terr != nil {
+					_ = r.rotateSegmentLocked()
+				}
 			}
-			return committed, err
+			return resolvedUpTo(k), err
 		}
 		r.segSize += int64(len(line))
-		committed++
 	}
-	return committed, r.segFile.Sync()
+	return len(entries), r.segFile.Sync()
+}
+
+// ensureWriterLocked makes this recorder the sole segment writer if it is
+// not already, taking the OS advisory lock on vitals.lock (see
+// tryVitalsWriterLock). On the transition it reloads and merges the
+// segments left by any previous writer before returning the set of entry
+// timestamps already on disk, so the caller can drop duplicates instead
+// of writing them twice. Another holder is errVitalsNotWriter, not an
+// error: the caller keeps its entries in memory and retries. Caller holds
+// segMu; the directory must exist.
+func (r *vitalsRecorder) ensureWriterLocked() (diskUnix map[int64]bool, acquired bool, err error) {
+	if r.hasLock {
+		return nil, true, nil
+	}
+	release, ok, err := tryVitalsWriterLock(filepath.Join(r.dir, vitalsLockName))
+	if err != nil {
+		return nil, false, err
+	}
+	if !ok {
+		return nil, false, errVitalsNotWriter
+	}
+	r.lockRelease = release
+	r.hasLock = true
+	diskUnix, err = r.reloadMergedLocked()
+	if err != nil {
+		// Hand the lock back so the next attempt re-acquires and
+		// re-merges from disk instead of writing on an unmerged,
+		// possibly stale segment position.
+		release()
+		r.lockRelease = nil
+		r.hasLock = false
+		return nil, false, err
+	}
+	return diskUnix, true, nil
+}
+
+// reloadMergedLocked reads every segment, merges the entries into the
+// coarse ring deduped by timestamp (disk wins over an in-memory copy of
+// the same minute, queued pending entries already on disk are dropped),
+// adopts the newest segment for appending and prunes to the strict bound.
+// Caller holds segMu and the writer lock.
+func (r *vitalsRecorder) reloadMergedLocked() (map[int64]bool, error) {
+	segs, err := vitalsSegmentFiles(r.dir)
+	if err != nil {
+		return nil, err
+	}
+	var entries []vitalsCoarseEntry
+	newest := 0
+	for _, seg := range segs {
+		if seg.num > newest {
+			newest = seg.num
+		}
+		segEntries, err := readVitalsSegment(filepath.Join(r.dir, seg.name))
+		if err != nil {
+			continue
+		}
+		entries = append(entries, segEntries...)
+	}
+	diskUnix := r.mergeDiskEntriesLocked(entries)
+	if r.segFile == nil && newest > 0 {
+		if err := r.openSegmentLocked(newest); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.pruneSegmentsLocked(); err != nil {
+		return nil, err
+	}
+	return diskUnix, nil
+}
+
+// mergeDiskEntriesLocked folds disk entries into the coarse ring and the
+// pending queue, deduped by entry timestamp, keeping the newest
+// vitalsCoarseCapacity entries. Disk copies win over in-memory ones for
+// the same timestamp - the previous writer's persisted values are the
+// record, and a queued copy of the same minute must not be written again.
+// Returns the set of timestamps present on disk. Caller holds segMu.
+func (r *vitalsRecorder) mergeDiskEntriesLocked(disk []vitalsCoarseEntry) map[int64]bool {
+	diskUnix := make(map[int64]bool, len(disk))
+	merged := make(map[int64]vitalsCoarseEntry, len(disk))
+	for _, entry := range disk {
+		if diskUnix[entry.Unix] {
+			continue
+		}
+		diskUnix[entry.Unix] = true
+		merged[entry.Unix] = entry
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, entry := range r.coarse.read() {
+		if _, ok := merged[entry.Unix]; !ok {
+			merged[entry.Unix] = entry
+		}
+	}
+	pending := r.pending[:0]
+	for _, entry := range r.pending {
+		if !diskUnix[entry.Unix] {
+			pending = append(pending, entry)
+		}
+	}
+	r.pending = pending
+	timestamps := make([]int64, 0, len(merged))
+	for unix := range merged {
+		timestamps = append(timestamps, unix)
+	}
+	sort.Slice(timestamps, func(i, j int) bool { return timestamps[i] < timestamps[j] })
+	r.coarse = newVitalsCoarseRing(vitalsCoarseCapacity)
+	for _, unix := range timestamps {
+		r.coarse.add(merged[unix])
+	}
+	return diskUnix
 }
 
 // openSegmentLocked opens (creating if needed) segment num for appending and
@@ -487,7 +680,7 @@ func (r *vitalsRecorder) openSegmentLocked(num int) error {
 	// O_RDWR (not O_WRONLY) so the torn-tail check below can read the last
 	// byte through the same handle; O_APPEND still pins every Write to the
 	// end of file.
-	f, err := os.OpenFile(vitalsSegmentPath(r.dir, r.pid, num), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
+	f, err := os.OpenFile(vitalsSegmentPath(r.dir, num), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
 	}
@@ -554,18 +747,14 @@ func (r *vitalsRecorder) rotateSegmentLocked() error {
 	return r.pruneSegmentsLocked()
 }
 
-// vitalsSegmentPruneGrace protects segment files another live process may
-// still be appending to: a live writer touches its segment at least every
-// persist interval, so a file unmodified for this long is a sealed segment
-// or belongs to a dead process and is safe to prune.
-const vitalsSegmentPruneGrace = 5 * time.Minute
-
 // pruneSegmentsLocked removes the oldest segment files until at most
-// vitalsMaxSegments remain across all owners. This recorder's open file and
-// files another owner touched within the grace window are never removed,
-// so the bound can be exceeded briefly during a hotswap overlap and
-// converges once the other writer exits; a plain restart still reaps the
-// files its dead predecessors left. Caller holds segMu.
+// vitalsMaxSegments remain. The writer is the only process that ever
+// prunes and every file left is sealed except the one it has open, so the
+// bound is strict with no exemptions: the open segment is skipped (it is
+// the newest anyway) and a failed Remove does not count as pruning - the
+// next oldest is tried instead, so one stubborn file cannot stop the
+// bound from being enforced with the files that can be removed. Caller
+// holds segMu and the writer lock.
 func (r *vitalsRecorder) pruneSegmentsLocked() error {
 	segs, err := vitalsSegmentFiles(r.dir)
 	if err != nil {
@@ -573,9 +762,8 @@ func (r *vitalsRecorder) pruneSegmentsLocked() error {
 	}
 	openName := ""
 	if r.segFile != nil {
-		openName = filepath.Base(vitalsSegmentPath(r.dir, r.pid, r.segNum))
+		openName = filepath.Base(vitalsSegmentPath(r.dir, r.segNum))
 	}
-	now := time.Now()
 	remaining := len(segs)
 	for _, seg := range segs {
 		if remaining <= vitalsMaxSegments {
@@ -584,57 +772,46 @@ func (r *vitalsRecorder) pruneSegmentsLocked() error {
 		if seg.name == openName {
 			continue
 		}
-		if seg.pid != r.pid && now.Sub(seg.modTime) < vitalsSegmentPruneGrace {
+		if err := os.Remove(filepath.Join(r.dir, seg.name)); err != nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(r.dir, seg.name))
 		remaining--
 	}
 	return nil
 }
 
-// vitalsSegmentPath names segment num owned by pid. A non-positive pid
-// keeps the legacy pid-less name, which only zero-value recorders (never
-// newVitalsRecorder) produce.
-func vitalsSegmentPath(dir string, pid, num int) string {
-	if pid <= 0 {
-		return filepath.Join(dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num))
+// vitalsSegmentPath names segment num. A non-positive num keeps sequence 1,
+// which only zero-value recorders (never newVitalsRecorder) would produce.
+func vitalsSegmentPath(dir string, num int) string {
+	if num <= 0 {
+		num = 1
 	}
-	return filepath.Join(dir, fmt.Sprintf("vitals-seg-%d-%06d.jsonl", pid, num))
+	return filepath.Join(dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num))
 }
 
-// parseVitalsSegmentName splits a segment file name into its owning pid and
-// sequence number. Legacy files written before per-process segments carry
-// no pid and parse as pid 0; anything else malformed is rejected.
-func parseVitalsSegmentName(name string) (pid, num int, ok bool) {
+// parseVitalsSegmentName splits a plain numbered segment file name into its
+// sequence number. Anything else - including the pid-named files an
+// intermediate format wrote - is rejected and ignored.
+func parseVitalsSegmentName(name string) (num int, ok bool) {
 	if !strings.HasPrefix(name, "vitals-seg-") || !strings.HasSuffix(name, ".jsonl") {
-		return 0, 0, false
+		return 0, false
 	}
 	mid := strings.TrimSuffix(strings.TrimPrefix(name, "vitals-seg-"), ".jsonl")
-	if i := strings.LastIndexByte(mid, '-'); i >= 0 {
-		p, err1 := strconv.Atoi(mid[:i])
-		n, err2 := strconv.Atoi(mid[i+1:])
-		if err1 != nil || err2 != nil || p <= 0 || n <= 0 {
-			return 0, 0, false
-		}
-		return p, n, true
-	}
 	n, err := strconv.Atoi(mid)
 	if err != nil || n <= 0 {
-		return 0, 0, false
+		return 0, false
 	}
-	return 0, n, true
+	return n, true
 }
 
 type vitalsSegmentInfo struct {
 	name    string
-	pid     int // 0 for legacy pid-less files
 	num     int
 	modTime time.Time
 }
 
-// vitalsSegmentFiles lists every segment file in dir - any owner's, plus
-// legacy pid-less files - oldest modification first.
+// vitalsSegmentFiles lists every plain segment file in dir, oldest
+// modification first.
 func vitalsSegmentFiles(dir string) ([]vitalsSegmentInfo, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -642,7 +819,7 @@ func vitalsSegmentFiles(dir string) ([]vitalsSegmentInfo, error) {
 	}
 	var segs []vitalsSegmentInfo
 	for _, e := range entries {
-		pid, num, ok := parseVitalsSegmentName(e.Name())
+		num, ok := parseVitalsSegmentName(e.Name())
 		if !ok || e.IsDir() {
 			continue
 		}
@@ -650,7 +827,7 @@ func vitalsSegmentFiles(dir string) ([]vitalsSegmentInfo, error) {
 		if err != nil {
 			continue
 		}
-		segs = append(segs, vitalsSegmentInfo{name: e.Name(), pid: pid, num: num, modTime: info.ModTime()})
+		segs = append(segs, vitalsSegmentInfo{name: e.Name(), num: num, modTime: info.ModTime()})
 	}
 	sort.Slice(segs, func(i, j int) bool {
 		if !segs[i].modTime.Equal(segs[j].modTime) {
@@ -661,54 +838,50 @@ func vitalsSegmentFiles(dir string) ([]vitalsSegmentInfo, error) {
 	return segs, nil
 }
 
-// load rebuilds the coarse ring from every owner's segment files merged by
-// entry time, so the ring ends holding the newest vitalsCoarseCapacity
-// entries. The fine ring is memory-only and stays empty. A missing
-// directory or no segments is fs.ErrNotExist; corrupt lines and segments
-// are skipped so a torn write costs only its own entries. This process's
-// newest own segment (if any) is reopened for appending and stale segments
-// from dead processes are pruned; a fresh pid has no own segment yet and
-// the first append creates sequence 1.
+// load rebuilds the coarse ring from the segment files merged by entry
+// time deduped by timestamp, so the ring ends holding the newest
+// vitalsCoarseCapacity entries. The fine ring is memory-only and stays
+// empty. A missing directory or no segments is fs.ErrNotExist; corrupt
+// lines and segments are skipped so a torn write costs only its own
+// entries. Load also tries to become the writer: when it succeeds it
+// adopts the newest segment for appending and prunes to the strict bound;
+// when another process holds the lock it merges read-only and a later
+// persist re-acquires, re-merges and only then writes - which is how a
+// hotswap successor picks up parent entries written after its own load.
 func (r *vitalsRecorder) load() error {
+	r.segMu.Lock()
+	defer r.segMu.Unlock()
 	segs, err := vitalsSegmentFiles(r.dir)
 	if err != nil {
 		return err
 	}
 	if len(segs) == 0 {
+		if err := os.MkdirAll(r.dir, 0700); err == nil {
+			// Become the writer now so the first persist appends
+			// without another directory scan; the error is the
+			// caller's to see as ErrNotExist either way.
+			_, _, _ = r.ensureWriterLocked()
+		}
 		return fs.ErrNotExist
 	}
-	var entries []vitalsCoarseEntry
-	ownSeq := 0
-	for _, seg := range segs {
-		if seg.pid == r.pid && seg.num > ownSeq {
-			ownSeq = seg.num
+	if _, acquired, err := r.ensureWriterLocked(); err != nil && !errors.Is(err, errVitalsNotWriter) {
+		return err
+	} else if !acquired {
+		// Not the writer: merge what is on disk read-only. The
+		// writer may append a whole line concurrently; a torn
+		// final line is skipped by the reader, and the next
+		// acquire re-merges everything anyway.
+		var entries []vitalsCoarseEntry
+		for _, seg := range segs {
+			segEntries, err := readVitalsSegment(filepath.Join(r.dir, seg.name))
+			if err != nil {
+				continue
+			}
+			entries = append(entries, segEntries...)
 		}
-		segEntries, err := readVitalsSegment(filepath.Join(r.dir, seg.name))
-		if err != nil {
-			continue
-		}
-		entries = append(entries, segEntries...)
+		r.mergeDiskEntriesLocked(entries)
 	}
-	// Segments from several processes interleave in time (a hotswap
-	// successor loads while its parent is still writing its own files),
-	// and entry timestamps are the only cross-process order.
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].Unix < entries[j].Unix })
-
-	r.mu.Lock()
-	r.coarse = newVitalsCoarseRing(vitalsCoarseCapacity)
-	for _, entry := range entries {
-		r.coarse.add(entry)
-	}
-	r.mu.Unlock()
-
-	r.segMu.Lock()
-	defer r.segMu.Unlock()
-	if ownSeq > 0 {
-		if err := r.openSegmentLocked(ownSeq); err != nil {
-			return err
-		}
-	}
-	return r.pruneSegmentsLocked()
+	return nil
 }
 
 // readVitalsSegment parses one entry per line, skipping blank and
