@@ -188,7 +188,7 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 			return fmt.Errorf("%w\n(the bundle at %s is complete; only the share archive failed)", serr, r.Dir)
 		}
 		fmt.Fprintf(out, "Share archive: %s\n", archive)
-		fmt.Fprintf(out, "  safe to send: secrets removed, proxy addresses kept, this server's own addresses replaced. Heap and CPU profiles are left out (see SHARE-NOTES.txt inside).\n")
+		fmt.Fprintf(out, "  safe to send: secrets removed, proxy addresses kept, this server's own addresses replaced. Heap, CPU and goroutine profiles are left out (see SHARE-NOTES.txt inside).\n")
 	} else {
 		fmt.Fprintf(out, "Read summary.txt first. The bundle can contain session tokens, so do not post it publicly. For a copy that is safe to send, run `urnet-tools diag --share`.\n")
 	}
