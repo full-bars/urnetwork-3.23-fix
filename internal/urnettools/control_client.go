@@ -28,6 +28,7 @@ type controlRequest struct {
 	Cursor  string `json:"cursor,omitempty"`
 	Action  string `json:"action,omitempty"`
 	Address string `json:"address,omitempty"`
+	Profile bool   `json:"profile,omitempty"` // for "diag": ask for the deep capture. Older providers ignore it and answer with their only (deep) capture.
 }
 
 // AuditEntry mirrors the provider's CommandAudit for JSON wire format.
