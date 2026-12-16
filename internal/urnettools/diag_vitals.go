@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -49,12 +50,22 @@ var diagVitalsTimeout = 5 * time.Second
 // full 24h history. Segment caps mirror the provider's on-disk
 // bound (four 512 KiB segments) with headroom, and reading stops
 // at the newest files first so a directory planted with extra
-// segments cannot crowd out recent history.
+// segments cannot crowd out recent history. The state directory
+// scan itself is bounded the same way: entries are read in chunks
+// under a hard scanned cap, only the newest few segment numbers
+// are kept (the writer keeps four), and files opened is capped
+// including empty or unreadable ones, so a planted directory
+// cannot force unbounded reads, memory, or open attempts before
+// the byte and entry caps ever apply.
 var (
-	diagVitalsMaxSocketBytes      int64 = 4 << 20
-	diagVitalsMaxSegmentBytes     int64 = 4 << 20
-	diagVitalsMaxSegmentFileBytes int64 = 1 << 20
-	diagVitalsMaxEntries                = 4096
+	diagVitalsMaxSocketBytes       int64 = 4 << 20
+	diagVitalsMaxSegmentBytes      int64 = 4 << 20
+	diagVitalsMaxSegmentFileBytes  int64 = 1 << 20
+	diagVitalsMaxEntries                 = 4096
+	diagVitalsMaxScannedDirEntries       = 4096
+	diagVitalsDirScanChunkSize           = 128
+	diagVitalsMaxSegmentsToRead          = 4
+	diagVitalsMaxSegmentsToOpen          = 4
 )
 
 // diagVitalsSample mirrors the provider's fine vitals sample. Diag
@@ -304,38 +315,99 @@ func parseDiagVitalsSegmentName(name string) (int, bool) {
 }
 
 // readDiagVitalsSegments reads coarse entries from the vitals
-// segment files in stateDir, newest segment first, under hard byte
-// and entry caps. Files are opened no-follow as regular files, so
-// a planted symlink or FIFO at a segment name is skipped, never
-// followed or allowed to block. Blank and unparseable lines are
+// segment files in stateDir, newest segment first, under hard
+// directory-scan, byte, entry, and open caps. The directory is
+// scanned in chunks (never all at once) up to
+// diagVitalsMaxScannedDirEntries entries, and only the newest
+// diagVitalsMaxSegmentsToRead segment numbers survive the scan:
+// the writer keeps four segments, so anything older (or planted)
+// is neither collected nor opened. Files are opened no-follow as
+// regular files, so a planted symlink or FIFO at a segment name
+// is skipped, never followed or allowed to block, and every open
+// attempt counts against diagVitalsMaxSegmentsToOpen including
+// empty or unreadable files. Blank and unparseable lines are
 // skipped, so a torn final line from a crash mid-append costs only
 // its own entry — the same judgement the provider's own loader
 // makes.
 func readDiagVitalsSegments(stateDir string) ([]diagVitalsCoarse, error) {
-	entries, err := os.ReadDir(stateDir)
-	if err != nil {
-		return nil, err
-	}
 	type segment struct {
 		name string
 		num  int
 	}
+	dirFile, err := os.Open(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dirFile.Close()
+
+	// Kept segment candidates, at most diagVitalsMaxSegmentsToRead
+	// of them, so an arbitrarily large directory costs only the
+	// scanned cap in time and one chunk in memory.
 	var segs []segment
-	for _, e := range entries {
-		num, ok := parseDiagVitalsSegmentName(e.Name())
-		if !ok || e.IsDir() || e.Type()&os.ModeSymlink != 0 {
-			continue
+	chunkSize := diagVitalsDirScanChunkSize
+	if chunkSize < 1 {
+		chunkSize = 1
+	}
+	scanned := 0
+	for scanned < diagVitalsMaxScannedDirEntries {
+		n := chunkSize
+		if remaining := diagVitalsMaxScannedDirEntries - scanned; remaining < n {
+			n = remaining
 		}
-		segs = append(segs, segment{name: e.Name(), num: num})
+		if n < 1 {
+			break
+		}
+		batch, readErr := dirFile.ReadDir(n)
+		for _, e := range batch {
+			scanned++
+			num, ok := parseDiagVitalsSegmentName(e.Name())
+			if !ok || e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if diagVitalsMaxSegmentsToRead <= 0 {
+				continue
+			}
+			if len(segs) < diagVitalsMaxSegmentsToRead {
+				segs = append(segs, segment{name: e.Name(), num: num})
+				continue
+			}
+			// Full: replace the smallest kept number only when
+			// this candidate is newer, keeping the newest few.
+			minIdx := 0
+			for i := 1; i < len(segs); i++ {
+				if segs[i].num < segs[minIdx].num {
+					minIdx = i
+				}
+			}
+			if num > segs[minIdx].num {
+				segs[minIdx] = segment{name: e.Name(), num: num}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, readErr
+		}
+		if len(batch) == 0 {
+			break
+		}
 	}
 	sort.Slice(segs, func(i, j int) bool { return segs[i].num > segs[j].num })
 
 	var out []diagVitalsCoarse
 	var total int64
+	opened := 0
 	for _, seg := range segs {
+		if opened >= diagVitalsMaxSegmentsToOpen {
+			break
+		}
 		if total >= diagVitalsMaxSegmentBytes || len(out) >= diagVitalsMaxEntries {
 			break
 		}
+		// Count the attempt before opening so empty and
+		// unreadable segment files consume the budget too.
+		opened++
 		f, err := openStateFileNoFollow(stateDir, seg.name)
 		if err != nil {
 			continue
