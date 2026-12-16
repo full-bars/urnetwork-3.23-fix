@@ -36,7 +36,7 @@ Treat the bundle as sensitive. Profiles can contain session tokens or other priv
 urnet-tools diag --share
 ```
 
-This also writes one archive next to the bundle: `<UTC timestamp>-share.tar.gz`. It is safe to send to someone else. Tokens, keys, passwords (including proxy user names and passwords), webhook URLs and client ids are removed. This server's own addresses and host name are replaced with stand-ins. Proxy addresses stay visible, host and port, in the local bundle and in the share archive, because finding a problem with one proxy needs the address. The heap and CPU profiles are left out of the archive, because they are dumps of process memory and cannot be scrubbed safely as text.
+This also writes one archive next to the bundle: `<UTC timestamp>-share.tar.gz`. It is safe to send to someone else. Tokens, keys, passwords (including proxy user names and passwords), webhook URLs and client ids are removed. This server's own addresses and host name are replaced with stand-ins. Proxy addresses stay visible, host and port, in the local bundle and in the share archive, because finding a problem with one proxy needs the address. The heap and CPU profiles are left out of the archive, because they are dumps of process memory and cannot be scrubbed safely as text. The goroutine stacks are left out too, because they can carry credentials in locals. Only the known text files (summary, logs, settings, metrics, gossip events and tool notes) enter the archive.
 
 `urnet-docker diag` works the same inside a container. Flags such as `--profile` and `--share` are passed through.
 
