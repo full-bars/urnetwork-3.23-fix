@@ -30,6 +30,7 @@ func newDiagTestEnv(t *testing.T) (diagEnv, *diagTestClock) {
 		now:          clock.now,
 		freeBytes:    func(string) (uint64, error) { return 1 << 40, nil },
 		runGC:        func() {},
+		deep:         true,
 		cpuFor:       20 * time.Millisecond,
 		cpuStopGrace: 2 * time.Second,
 		staleLockAge: 5 * time.Minute,
@@ -41,6 +42,8 @@ func newDiagTestEnv(t *testing.T) (diagEnv, *diagTestClock) {
 				Goroutines: 91234, Uptime: 11 * time.Hour,
 				MemLimit: math.MaxInt64, GOGC: 100,
 				Clients: 12, ProxyCount: 40, ProxiesKnown: true, Version: "test",
+				ProxyUp: 38, ProxyDegraded: 1, ProxyConnecting: 0, ProxyDead: 1,
+				TopErrors: []diagErrorCount{{Category: "auth", Count: 3}, {Category: "timeout", Count: 9}},
 			}
 		},
 		writeHeap:       func(w io.Writer) error { _, err := w.Write([]byte("heap")); return err },
@@ -410,7 +413,7 @@ func TestDiagUnwritableStateDir(t *testing.T) {
 // A real capture against this test process: the profiles are produced by
 // runtime/pprof itself and are valid, non-empty files.
 func TestDiagRealProfilesAreWritten(t *testing.T) {
-	env := productionDiagEnv(t.TempDir())
+	env := productionDiagEnv(t.TempDir(), true)
 	env.cpuFor = 50 * time.Millisecond
 	res, err := runDiag(context.Background(), env)
 	if err != nil {
@@ -435,7 +438,7 @@ func TestDiagSocketSlowReply(t *testing.T) {
 	withTempHome(t)
 	resetGlobalControlStateForTest()
 	prev := diagRunner
-	diagRunner = func(string) (diagResult, error) {
+	diagRunner = func(string, bool) (diagResult, error) {
 		time.Sleep(6 * time.Second)
 		return diagResult{Dir: "/tmp/x/diag/20261103T120000Z", Files: []string{"summary.txt"}}, nil
 	}

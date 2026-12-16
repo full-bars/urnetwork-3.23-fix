@@ -31,7 +31,7 @@ func TestDiagCost(t *testing.T) {
 		go func() { <-done }()
 	}
 	defer close(done)
-	env := productionDiagEnv(t.TempDir())
+	env := productionDiagEnv(t.TempDir(), true)
 	measure := func(name string, f func()) {
 		var a, b syscall.Rusage
 		var m, n runtime.MemStats
