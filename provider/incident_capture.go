@@ -143,8 +143,14 @@ func incidentCaptureEnabled() bool {
 
 // runIncidentCapture samples every 10 seconds and captures on a build-up.
 func runIncidentCapture(ctx context.Context) {
-	if !incidentCaptureEnabled() {
+	base, err := oomCapDir()
+	if err != nil {
+		critLog("[vitals] state directory: %v\n", err)
 		return
+	}
+	recorder := newVitalsRecorder(filepath.Join(base, "vitals.json"))
+	if err := recorder.load(); err != nil && !os.IsNotExist(err) {
+		critLog("[vitals] load failed: %v\n", err)
 	}
 	tracker := newIncidentTracker()
 	ticker := time.NewTicker(incidentSampleInterval)
@@ -156,6 +162,10 @@ func runIncidentCapture(ctx context.Context) {
 		case <-ticker.C:
 		}
 		sample := incidentSample{at: time.Now(), goroutines: runtime.NumGoroutine(), heapFrac: heapFracFn()}
+		recorder.observe(sample)
+		if !incidentCaptureEnabled() {
+			continue
+		}
 		reason, ok := tracker.observe(sample)
 		if !ok {
 			continue
