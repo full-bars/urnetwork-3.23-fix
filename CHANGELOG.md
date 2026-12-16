@@ -1,5 +1,7 @@
 # Changelog
 
+- Release assets include SHA256SUMS for offline signing. Update signature checks remain inactive until public keys are configured. During the warning stage, an attacker can delete the signature and force digest-only verification.
+
 ## [Unreleased]
 
 ## [v3.23.0-fix.38.0] - 2026-12-23
