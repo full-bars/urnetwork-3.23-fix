@@ -307,6 +307,106 @@ func TestDiagSettingsFilesTextRedactsSecretKeys(t *testing.T) {
 	}
 }
 
+func TestDiagShareAllowlistOnly(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bundle, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"summary.txt", "logs.txt", "settings.txt", "metrics.txt", "gossip-events.json", "tool-notes.txt", "host.txt"} {
+		write(name, "body of "+name+"\n")
+	}
+	write("goroutine.txt", "goroutine stack with secret-goroutine-9\n")
+	write("heap.pb.gz", "heap secret-heap-9")
+	write("cpu.pb.gz", "cpu secret-cpu-9")
+	write("heap-copy.pb.gz", "heapcopy secret-heapcopy-9")
+	write("synthetic-token.txt", "secret-filename-9\n")
+	write("random.bin", "secret-random-9\n")
+	write("SHARE-NOTES.txt", "seeded notes secret-seeded-9\n")
+
+	archive, err := buildShareArchive(bundle)
+	if err != nil {
+		t.Fatalf("buildShareArchive: %v", err)
+	}
+	entries := readShareArchive(t, archive)
+	want := map[string]bool{
+		"SHARE-NOTES.txt": true, "summary.txt": true, "logs.txt": true,
+		"settings.txt": true, "metrics.txt": true, "gossip-events.json": true,
+		"tool-notes.txt": true, "host.txt": true,
+	}
+	for name := range entries {
+		if !want[name] {
+			t.Errorf("share archive contains non-allowlisted file %q", name)
+		}
+	}
+	for name := range want {
+		if _, ok := entries[name]; !ok {
+			t.Errorf("share archive lacks allowlisted file %q", name)
+		}
+	}
+	var combined strings.Builder
+	for n, body := range entries {
+		combined.WriteString(n + "\n" + body + "\n")
+	}
+	all := combined.String()
+	for _, leaked := range []string{"secret-goroutine-9", "secret-heap-9", "secret-cpu-9", "secret-heapcopy-9", "secret-filename-9", "synthetic-token.txt", "secret-random-9", "random.bin", "secret-seeded-9", "heap-copy.pb.gz"} {
+		if strings.Contains(all, leaked) {
+			t.Errorf("share archive leaks %q", leaked)
+		}
+	}
+	if !strings.Contains(entries["SHARE-NOTES.txt"], "redacted copy") {
+		t.Errorf("SHARE-NOTES.txt is not the builder's own notes:\n%s", entries["SHARE-NOTES.txt"])
+	}
+}
+
+func TestDiagShareRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside secret-symlink-9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(bundle, "summary.txt")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	archive, err := buildShareArchive(bundle)
+	if err == nil {
+		t.Fatalf("buildShareArchive followed a symlink and wrote %s", archive)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "diag", "20261215T120000Z-share.tar.gz")); serr == nil {
+		t.Error("share archive was created despite the refused symlink")
+	}
+}
+
+func TestDiagShareTruncatesOversizeAtCap(t *testing.T) {
+	root := t.TempDir()
+	bundle := filepath.Join(root, "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("x", diagShareMaxFile+4096)
+	if err := os.WriteFile(filepath.Join(bundle, "logs.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := buildShareArchive(bundle)
+	if err != nil {
+		t.Fatalf("buildShareArchive: %v", err)
+	}
+	entries := readShareArchive(t, archive)
+	if got := len(entries["logs.txt"]); got != diagShareMaxFile {
+		t.Errorf("oversize logs.txt kept %d bytes in archive, want cap %d", got, diagShareMaxFile)
+	}
+}
+
 func TestDiagCmdOlderProviderDeepLabel(t *testing.T) {
 	// An older provider has no Deep flag in its reply but always took a
 	// CPU profile. The tool must call that capture deep, not light.
