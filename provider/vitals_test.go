@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -289,6 +293,207 @@ func TestVitalsTornTailRepairedBeforeAppend(t *testing.T) {
 	_, coarse := again.history()
 	if len(coarse) != 3 || coarse[0].Unix != 0 || coarse[1].Unix != 6 || coarse[2].Unix != 1000 {
 		t.Fatalf("entry after torn tail lost: %+v", coarse)
+	}
+}
+
+func TestVitalsPersistRetriesOnlyUnwritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a read-only directory does not block file creation on windows")
+	}
+	dir := t.TempDir()
+	segMax, segKeep := vitalsSegmentMaxBytes, vitalsMaxSegments
+	vitalsMaxSegments = 8
+	t.Cleanup(func() { vitalsSegmentMaxBytes, vitalsMaxSegments = segMax, segKeep })
+
+	r := newVitalsRecorder(filepath.Join(dir, "vitals"))
+	bucket := func(unix int64) {
+		for i := 0; i < vitalsCoarsePerBucket; i++ {
+			r.record(vitalsSample{Unix: unix + int64(i)*10, Goroutines: 5})
+		}
+	}
+	bucket(0)
+	if err := r.persist(); err != nil {
+		t.Fatal(err)
+	}
+	names, err := vitalsSegmentNames(dir)
+	if err != nil || len(names) != 1 {
+		t.Fatalf("segments: %v %v", names, err)
+	}
+	info, err := os.Stat(filepath.Join(dir, names[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exactly two entries fit a segment from here on, so the third
+	// pending entry must rotate - and rotation cannot create its file
+	// in a read-only directory.
+	vitalsSegmentMaxBytes = 2*info.Size() + 64
+
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0700) }()
+	bucket(60)
+	bucket(120)
+	bucket(180)
+	if err := r.persist(); err == nil {
+		t.Fatal("persist into read-only dir succeeded, want rotation failure")
+	}
+	// Entry 60 reached disk before the failed rotation; retrying the
+	// batch must not write it a second time.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bucket(240)
+	if err := r.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restored := newVitalsRecorder(filepath.Join(dir, "vitals"))
+	if err := restored.load(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restored.close() }()
+	_, coarse := restored.history()
+	want := []int64{0, 60, 120, 180, 240}
+	if len(coarse) != len(want) {
+		t.Fatalf("coarse entries %d, want %d: %+v", len(coarse), len(want), coarse)
+	}
+	for i, w := range want {
+		if coarse[i].Unix != w {
+			t.Fatalf("coarse[%d].Unix = %d, want %d (%+v)", i, coarse[i].Unix, w, coarse)
+		}
+	}
+}
+
+// fakeSegmentFile fails writes on demand so the partial-write rollback in
+// appendSegments can be exercised; a real file cannot be made to write half
+// a line and then fail.
+type fakeSegmentFile struct {
+	data      []byte
+	failAfter int // writes beyond this count fail
+	partial   bool
+	writes    int
+	syncErr   error
+}
+
+func (f *fakeSegmentFile) Write(p []byte) (int, error) {
+	f.writes++
+	if f.writes > f.failAfter {
+		if f.partial {
+			f.data = append(f.data, p[:len(p)/2]...)
+			return len(p) / 2, errors.New("simulated partial write")
+		}
+		return 0, errors.New("simulated write failure")
+	}
+	f.data = append(f.data, p...)
+	return len(p), nil
+}
+
+func (f *fakeSegmentFile) Sync() error { return f.syncErr }
+
+func (f *fakeSegmentFile) Close() error { return nil }
+
+func (f *fakeSegmentFile) Truncate(size int64) error {
+	if int64(len(f.data)) > size {
+		f.data = f.data[:size]
+	}
+	return nil
+}
+
+func (f *fakeSegmentFile) Stat() (os.FileInfo, error) {
+	return fakeFileInfo{size: int64(len(f.data))}, nil
+}
+
+func (f *fakeSegmentFile) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(f.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, f.data[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+type fakeFileInfo struct{ size int64 }
+
+func (fi fakeFileInfo) Name() string       { return "fake" }
+func (fi fakeFileInfo) Size() int64        { return fi.size }
+func (fi fakeFileInfo) Mode() os.FileMode  { return 0600 }
+func (fi fakeFileInfo) ModTime() time.Time { return time.Time{} }
+func (fi fakeFileInfo) IsDir() bool        { return false }
+func (fi fakeFileInfo) Sys() any           { return nil }
+
+func parseFakeEntries(t *testing.T, data []byte) []int64 {
+	t.Helper()
+	var unix []int64
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		var e vitalsCoarseEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("unparseable line %q: %v", line, err)
+		}
+		unix = append(unix, e.Unix)
+	}
+	return unix
+}
+
+func TestVitalsAppendRollsBackPartialWrite(t *testing.T) {
+	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	fake := &fakeSegmentFile{failAfter: 2, partial: true}
+	r.segFile = fake
+	r.segNum = 1
+	entries := make([]vitalsCoarseEntry, 5)
+	for i := range entries {
+		entries[i] = vitalsCoarseEntry{Unix: int64(i * 60), Count: 6}
+	}
+	committed, err := r.appendSegments(entries)
+	if err == nil {
+		t.Fatal("append with a failing writer succeeded")
+	}
+	if committed != 2 {
+		t.Fatalf("committed = %d, want 2", committed)
+	}
+	// The partial third line was rolled back, leaving two complete lines.
+	if got := parseFakeEntries(t, fake.data); len(got) != 2 || got[0] != 0 || got[1] != 60 {
+		t.Fatalf("file after rollback: %v, want [0 60]", got)
+	}
+	// The retry writes only the unwritten suffix, onto a clean tail.
+	fake.failAfter = 1 << 30
+	committed, err = r.appendSegments(entries[2:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed != 3 {
+		t.Fatalf("retry committed = %d, want 3", committed)
+	}
+	if got := parseFakeEntries(t, fake.data); len(got) != 5 || got[4] != 240 {
+		t.Fatalf("file after retry: %v, want 5 entries ending at 240", got)
+	}
+}
+
+func TestVitalsAppendSyncFailureKeepsCommitted(t *testing.T) {
+	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	fake := &fakeSegmentFile{failAfter: 1 << 30, syncErr: errors.New("simulated sync failure")}
+	r.segFile = fake
+	r.segNum = 1
+	entries := []vitalsCoarseEntry{{Unix: 0, Count: 6}, {Unix: 60, Count: 6}}
+	committed, err := r.appendSegments(entries)
+	if err == nil {
+		t.Fatal("append with failing Sync succeeded")
+	}
+	// Written entries count as committed even when Sync fails: the bytes
+	// are in the file, and rewriting them would duplicate history.
+	if committed != len(entries) {
+		t.Fatalf("committed = %d, want %d", committed, len(entries))
+	}
+	if got := parseFakeEntries(t, fake.data); len(got) != 2 {
+		t.Fatalf("file after sync failure: %v, want 2 entries", got)
 	}
 }
 
