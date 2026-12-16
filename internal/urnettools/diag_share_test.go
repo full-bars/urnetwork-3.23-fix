@@ -469,6 +469,54 @@ func TestDiagSettingsFilesTextSkipsOversize(t *testing.T) {
 	}
 }
 
+func TestDiagShareReplaceBoundaries(t *testing.T) {
+	repl := map[string]string{"node": "this-host", "192.168.1.1": "server-ip-1"}
+	in := "proxy othernode.example:1080; this node here; node.example; ip 192.168.1.15 and 192.168.1.1:9000 end"
+	out := diagRedactShareText(in, repl)
+	for _, keep := range []string{"othernode.example:1080", "192.168.1.15"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("bounded replacement altered %q:\n%s", keep, out)
+		}
+	}
+	for _, want := range []string{"this this-host here", "this-host.example", "server-ip-1:9000"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("bounded replacement missed %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestDiagProxyHostsIPv6Forms(t *testing.T) {
+	hosts := diagProxyHosts("dial socks5://u9:p9@[2001:db8::1]:1080 failed; proxy [2001:db8::2]:3128 down")
+	for _, form := range []string{"[2001:db8::1]", "2001:db8::1"} {
+		if !hosts[form] {
+			t.Errorf("proxy hosts missing form %q (have %v)", form, hosts)
+		}
+	}
+}
+
+func TestDiagServerReplacementsProtectsProxyIPv6(t *testing.T) {
+	hosts := map[string]bool{"[2001:db8::1]": true}
+	repl := diagServerReplacementsFor(hosts, "myhost", "", []string{"2001:db8::1", "192.0.2.9"})
+	if _, ok := repl["2001:db8::1"]; ok {
+		t.Errorf("proxy IPv6 got a server replacement: %v", repl)
+	}
+	if _, ok := repl["[2001:db8::1]"]; ok {
+		t.Errorf("proxy IPv6 got a bracketed server replacement: %v", repl)
+	}
+	if repl["192.0.2.9"] != "server-ip-1" {
+		t.Errorf("non-proxy server ip replacement = %q, want server-ip-1 (%v)", repl["192.0.2.9"], repl)
+	}
+	if repl["myhost"] != "this-host" {
+		t.Errorf("hostname replacement = %q, want this-host", repl["myhost"])
+	}
+	// The unbracketed map form protects too.
+	hosts2 := map[string]bool{"2001:db8::1": true}
+	repl2 := diagServerReplacementsFor(hosts2, "", "", []string{"2001:db8::1"})
+	if _, ok := repl2["2001:db8::1"]; ok {
+		t.Errorf("unbracketed proxy IPv6 got a replacement: %v", repl2)
+	}
+}
+
 func TestDiagCmdOlderProviderDeepLabel(t *testing.T) {
 	// An older provider has no Deep flag in its reply but always took a
 	// CPU profile. The tool must call that capture deep, not light.
