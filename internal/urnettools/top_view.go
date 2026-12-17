@@ -1293,6 +1293,9 @@ func (m *topModel) resourceRows() int {
 	if r.OpenFDs != nil {
 		n++
 	}
+	if r.CPUSeconds != nil {
+		n++
+	}
 	if r.RSSBytes != nil {
 		n++
 	}
@@ -1334,6 +1337,23 @@ func (m *topModel) drawResources(b *tui.Buffer) {
 		y++
 	case r.OpenFDs != nil:
 		m.kvAt(b, col, y, "fds", strconv.Itoa(*r.OpenFDs), tui.Style{})
+		y++
+	}
+	if r.CPUSeconds != nil {
+		// 100% is one core. The load shows once two readings are in.
+		if len(m.cpu.hist) == 0 {
+			m.kvAt(b, col, y, "cpu", "...", th.Dim)
+		} else {
+			pct := fmt.Sprintf("%.0f%%", m.cpu.load*100)
+			m.kvAt(b, col, y, "cpu", pct, tui.Style{})
+			if room := b.Width() - col - len(pct) - 1; room >= 4 && len(m.cpu.hist) > 1 {
+				vals := make([]uint64, len(m.cpu.hist))
+				for i, v := range m.cpu.hist {
+					vals[i] = uint64(max(v*1000, 0))
+				}
+				b.Put(tui.Spark(vals, min(room, 16), th.ASCII), col+len(pct)+1, y, th.Graph)
+			}
+		}
 		y++
 	}
 	if r.RSSBytes != nil {

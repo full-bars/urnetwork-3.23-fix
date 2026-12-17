@@ -2,7 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
+
+- **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
+
+- **`urnet-tools top` shows the provider's CPU load.** The provider reports the CPU time its process has used. The Resources panel shows the load as a percentage of one core, where 100% is one core, with a trend beside it. The same figure is exported as `urnet_cpu_seconds_total`. The row is absent on Windows and with a provider that does not send the figure.
+
+### Changed
+
+- **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
+
 ### Fixed
+
+- **The Remote, Billable and Total graphs in `urnet-tools top` no longer step backwards.** The graphs dated the newest sample with the local clock second, so a poll and a provider sample that fell on different sides of a second boundary shifted every sample by a second. They now date each sample from the provider's own sample count, which keeps every sample at one place on the time axis however the polls fall. The newest sample also eases in over half a second.
 
 - **A blocked extender port shows in the main health verdict and the status summary.** With the extender on and tcp 443 blocked for more than 15 minutes, the `Verdict` line ends with `Extender not listed: tcp 443 held by <process> for <time>.` The `Extender` row of `urnet-tools status` reads `unavailable: not listed, tcp 443 held by <process> for <time>`. The holder is named when the host tells it. There is no clause while the extender is off. The extender status reading gains `tcp_blocked_since_ms` and `tcp_holder`.
 
@@ -15,7 +29,6 @@
 ### Added
 
 
-- **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
 - **Heatmap dot motion and onset flashes in `urnet-tools top`.** Busy up cells breathe faster and deeper with traffic, while idle and non-up cells stay still. An up proxy flashes white for 350 ms on traffic onset or a three-bucket jump, with a two-second per-proxy cooldown and a frame strobe guard when more than a quarter of visible up cells would flash. The `m` menu adds `Dot motion` (`proxy.motion`: `off`, `flash`, `pulse`, default `pulse`). `mono` and `ASCII` use bold, dim and reverse. A shared 150 ms redraw ticker runs only when Sonar or active heatmap motion needs it.
 
 - **A labelled Now panel and a Bytes page in `urnet-tools top`.** The panel groups the rates under `RATE`, with now, 1m and 5m columns and a family share line, and the byte totals under `BYTES`, with session and lifetime columns. The per-proxy billable and moved sums move to the Bytes page on key `b`, under a caption that names them as proxy counter sums with their restored history.
@@ -33,7 +46,6 @@
 ### Changed
 
 
-- **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 - **Sonar shows a rotating radar with afterglow.** A capability scan shows its progress in a scan view and restores the chosen heatmap when it ends.
 
 - **The `moved` figure and the proxy counter rows say what they count.** `moved` is every byte on the provider's sockets, including forwarded and control traffic, so it is expected to be larger than billable. The Bytes page dates the lifetime figures when the provider records their start, and its per-proxy rows are sums that include each record's restored history, not live readings. `urnet-tools status` prints lifetime moved on its moved row.

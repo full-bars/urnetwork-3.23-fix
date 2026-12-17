@@ -117,6 +117,7 @@ These use signals the provider already tracks. Rule order, the wave fraction and
 | `urnet_restart_reason{reason="..."}` | value 1 for the current reason, absent otherwise |
 | `urnet_mem_limit_bytes` | the Go memory limit in effect |
 | `urnet_rss_bytes` | resident set size (Linux) |
+| `urnet_cpu_seconds_total` | CPU time the process has used, user plus system (not on Windows) |
 | `urnet_open_fds` | open descriptors (Linux) |
 | `urnet_fd_limit` | descriptor limit (Linux) |
 

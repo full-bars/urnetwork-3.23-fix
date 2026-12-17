@@ -22,5 +22,6 @@ func collectResources() SnapshotResources {
 		r.MemLimitBytes = uint64(lim)
 	}
 	readProcResources(&r)
+	r.CPUSeconds = readProcessCPUSeconds()
 	return r
 }
