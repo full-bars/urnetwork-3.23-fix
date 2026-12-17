@@ -296,3 +296,30 @@ func TestTopOverviewDrawsMirroredFilledGraphs(t *testing.T) {
 	}
 	t.Log("\n" + text)
 }
+
+// The Resources box keeps the resident memory of each snapshot and draws it as a
+// trend after the rss figure, starting over with a new provider.
+func TestTopResourcesShowsRSSTrend(t *testing.T) {
+	m, clock := liveModel(t, time.Second)
+	for i := 0; i < 30; i++ {
+		clock.Advance(time.Second)
+		s := topFlowing(t)
+		rss := uint64(2<<30) + uint64(i)*(40<<20)
+		s.Resources.RSSBytes = &rss
+		m.apply(m.gen, s, nil)
+	}
+	if got := len(m.rssHist); got < 30 {
+		t.Fatalf("kept %d readings of resident memory, want at least 30", got)
+	}
+	b := tui.New(120, 40)
+	renderFresh(m, b)
+	var line string
+	for _, l := range strings.Split(b.String(), "\n") {
+		if strings.Contains(l, "rss ") {
+			line = l
+		}
+	}
+	if !strings.ContainsAny(line, "▁▂▃▄▅▆▇█") {
+		t.Fatalf("the rss row has no trend: %q", line)
+	}
+}

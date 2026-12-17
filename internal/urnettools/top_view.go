@@ -1337,7 +1337,21 @@ func (m *topModel) drawResources(b *tui.Buffer) {
 		y++
 	}
 	if r.RSSBytes != nil {
-		m.kvAt(b, col, y, "rss", tui.Bytes(float64(*r.RSSBytes)), tui.Style{})
+		rss := tui.Bytes(float64(*r.RSSBytes))
+		m.kvAt(b, col, y, "rss", rss, tui.Style{})
+		// The trend after the figure, scaled from the history's own low so a
+		// slow climb shows as a slope and a flat process as a flat line.
+		if room := b.Width() - col - len(rss) - 1; room >= 4 && len(m.rssHist) > 1 {
+			lo := m.rssHist[0]
+			for _, v := range m.rssHist {
+				lo = min(lo, v)
+			}
+			vals := make([]uint64, len(m.rssHist))
+			for i, v := range m.rssHist {
+				vals[i] = uint64(max(v-lo, 0))
+			}
+			b.Put(tui.Spark(vals, min(room, 16), th.ASCII), col+len(rss)+1, y, th.Graph)
+		}
 		y++
 	}
 	if r.Goroutines > 0 && !m.hasInternals() {
