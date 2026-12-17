@@ -25,6 +25,9 @@ func validateTag(tag string) error {
 // releaseInfo describes the latest release fetched from GitHub.
 type releaseInfo struct {
 	Tag string
+	// PublishedAt is when the release was published, zero when the feed did
+	// not say.
+	PublishedAt time.Time
 	// ProviderDigest is the sha256 of the urnetwork-provider-<tag>.tar.gz
 	// asset (hex). Named explicitly: the tool's OWN asset digest is separate
 	// and resolved via digestForAsset(Assets, ...), never from this field.
@@ -45,10 +48,11 @@ type releaseAsset struct {
 
 // releaseJSON is the subset of the GitHub release JSON we need.
 type releaseJSON struct {
-	TagName    string         `json:"tag_name"`
-	Draft      bool           `json:"draft"`
-	Prerelease bool           `json:"prerelease"`
-	Assets     []releaseAsset `json:"assets"`
+	TagName     string         `json:"tag_name"`
+	PublishedAt time.Time      `json:"published_at"`
+	Draft       bool           `json:"draft"`
+	Prerelease  bool           `json:"prerelease"`
+	Assets      []releaseAsset `json:"assets"`
 }
 
 // repoAPIBase is the GitHub repository API root for this fork. It is a
@@ -106,6 +110,7 @@ func githubAuthHeader() (string, string) {
 func releaseFromJSON(rj releaseJSON) *releaseInfo {
 	return &releaseInfo{
 		Tag:            rj.TagName,
+		PublishedAt:    rj.PublishedAt,
 		ProviderDigest: digestForAsset(rj.Assets, providerTarballName(rj.TagName)),
 		URL:            providerTarballURL(rj.TagName),
 		Assets:         rj.Assets,
