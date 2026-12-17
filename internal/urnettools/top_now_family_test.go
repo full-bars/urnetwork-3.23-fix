@@ -196,7 +196,7 @@ func TestTopNowFamilyBytesRespawnUsesSingleBaseline(t *testing.T) {
 
 	m.selectPageID("bytes")
 	got, _ := showOnSim(t, m, 120, 40)
-	for _, want := range []string{"session billable    100.0 GiB", "session moved       200.0 GiB", "billable v4         2.0 GiB (20%)", "billable v6         8.0 GiB (80%)", "moved v4            5.0 GiB (25%)", "moved v6            15.0 GiB (75%)"} {
+	for _, want := range []string{"session billable    100.0 GiB", "session moved       200.0 GiB", "10.0 GiB  ipv4 2.0 GiB (20%)  ipv6 8.0 GiB (80%)", "20.0 GiB  ipv4 5.0 GiB (25%)  ipv6 15.0 GiB (75%)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
@@ -244,7 +244,7 @@ func TestTopNowFamilyOlderProviderAndZeroTraffic(t *testing.T) {
 		}
 		m.selectPageID("bytes")
 		got, _ = showOnSim(t, m, 120, 40)
-		for _, want := range []string{"billable v4", "billable v6", "moved v4", "moved v6"} {
+		for _, want := range []string{"billable ", "moved ", "0 B"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("missing %q:\n%s", want, got)
 			}

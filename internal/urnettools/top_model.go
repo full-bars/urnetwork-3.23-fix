@@ -279,11 +279,14 @@ type topModel struct {
 	// ten minute ring, 1 shows the downsampled hour, 24 the day. windowB and
 	// windowT hold the client-side downsampled history, binned from the same
 	// snapshots, so a provider never has to keep a longer ring.
-	windowHours  int
-	windowB      topWindow
-	windowT      topWindow
-	windowScaleB topScale
-	windowScaleT topScale
+	windowHours int
+	// bytesSinceStart makes page 7 count the extender since the provider
+	// started instead of over its lifetime (key e on that page)
+	bytesSinceStart bool
+	windowB         topWindow
+	windowT         topWindow
+	windowScaleB    topScale
+	windowScaleT    topScale
 
 	// rt is the runtime (Internals) panel's state.
 	rt topRuntime
@@ -1153,6 +1156,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				return topNone
 			}
 			return topCopy
+		case 'e':
+			if m.selectedPage().id == "bytes" {
+				m.bytesSinceStart = !m.bytesSinceStart
+			}
 		case 't':
 			switch m.windowHours {
 			case 0:
