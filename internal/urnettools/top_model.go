@@ -164,13 +164,16 @@ type topModel struct {
 	retry      time.Duration // pause between attempts on a silent provider
 	now        func() time.Time
 
-	conn      topConn
-	snap      *NodeSnapshot // last good snapshot of the current provider
-	snapAt    time.Time     // when snap was accepted, for a reader dating its samples
-	downSince time.Time
-	nextRetry time.Time
-	lastErr   string
-	events    []topEvent
+	conn   topConn
+	snap   *NodeSnapshot // last good snapshot of the current provider
+	snapAt time.Time     // when snap was accepted, for a reader dating its samples
+	// sampleClock dates the provider's history samples, so a graph places each
+	// sample at one local time however the polls fall (top_sample_clock.go)
+	sampleClock topSampleClock
+	downSince   time.Time
+	nextRetry   time.Time
+	lastErr     string
+	events      []topEvent
 	// actionSeq is the newest provider action already shown as an event and
 	// actionRun names the provider process it came from. A new process starts its
 	// numbering again, so a change of run resets the count.
@@ -784,6 +787,11 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
+	historyInterval := time.Second
+	if snap.Rate.HistoryIntervalSeconds > 0 {
+		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
+	}
+	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
 	// The provider computes its own one and five minute averages, so the peaks
 	// come from the same figures the rows above them show.
 	{
@@ -1270,6 +1278,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
+	m.sampleClock.reset()
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1289,6 +1298,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.lastExtender = time.Time{}
 	m.lastAnswer, m.lastDone, m.failStreak, m.backoff, m.slowReported = time.Time{}, time.Time{}, 0, 0, false
 	m.winRing.reset()
+	m.sampleClock.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
 		m.winScaleT[i].reset()

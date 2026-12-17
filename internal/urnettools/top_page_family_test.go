@@ -323,7 +323,9 @@ func TestTopFamilySampleTimeHoldsBetweenSnapshots(t *testing.T) {
 
 	// A new snapshot dates its samples at the moment it was accepted.
 	clock.Advance(time.Second)
-	m.apply(0, familyFixture(t), nil)
+	next := familyFixture(t)
+	next.Rate.HistorySeq += 121 // the provider kept sampling for the two minutes and the second
+	m.apply(0, next, nil)
 	if _, _, _, _, fresh, interval, _ := m.familyData(); !fresh.Equal(m.now().Truncate(interval)) {
 		t.Fatalf("sample time after a new snapshot = %v, want %v", fresh, m.now().Truncate(interval))
 	}

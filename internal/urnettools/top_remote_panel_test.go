@@ -88,6 +88,7 @@ func TestTopRemoteKeyToggles(t *testing.T) {
 func TestTopRemoteUsesLiveHistory(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.interval = 100 * time.Millisecond // fast polling keeps the client ring's live tail
 	m.apply(0, topFlowing(t), nil)
 	m.trafficHistory.billable = remoteFlat(60, 0)
 	m.trafficHistory.total = remoteFlat(60, 0)

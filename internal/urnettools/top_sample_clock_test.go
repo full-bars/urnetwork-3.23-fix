@@ -1,0 +1,230 @@
+package urnettools
+
+import (
+	"math"
+	"testing"
+	"time"
+)
+
+// directionSnapshot is a provider snapshot whose direction histories carry the
+// same bursty per-second series as the rate history, so a direction page has
+// something to place on its time axis.
+func (f fakeProvider) directionSnapshot(t *testing.T, at float64) *NodeSnapshot {
+	s := f.snapshot(t, at)
+	hist := s.Rate.HistoryBps
+	dir := SnapshotTrafficDirection{HistoryBps: hist}
+	s.Traffic.Directions = &SnapshotTrafficDirections{BillableRx: dir, BillableTx: dir, TotalRx: dir, TotalTx: dir}
+	return s
+}
+
+// The user-visible rule for the Remote, Billable and Total pages: a sample is
+// drawn at a place that only ever moves left as time passes. A peak that steps
+// back to the right, even by a little, reads as the graph jerking. This drives
+// the real model with a provider whose ticks sit off the wall clock and polls
+// that jitter across that phase, redraws every 100ms, and follows one peak.
+func TestTopDirectionGraphSamplesNeverMoveRight(t *testing.T) {
+	for _, level := range []int{0, 1, 2} { // 10s, 1m, 5m
+		f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+		m, clock := liveModel(t, 100*time.Millisecond)
+		m.winLevel = level
+		base := clock.Now()
+		snapshotAt := func(k int) float64 { return 30 + float64(k) + 0.2 + 0.35*math.Sin(float64(k)*1.7) }
+
+		// follow the biggest burst among the samples that exist at 40s
+		peakJ, peakV := int64(0), 0.0
+		for j := f.newest(40) - 8; j <= f.newest(40); j++ {
+			if v := burst(j); v > peakV {
+				peakJ, peakV = j, v
+			}
+		}
+
+		const dots = 240
+		prevX, frames, right, k := math.NaN(), 0, 0, 0
+		worst := 0.0
+		for at := 30.0; at < 30+100; at += 0.1 {
+			clock.t = base.Add(time.Duration((at - 30) * float64(time.Second)))
+			for at >= snapshotAt(k) {
+				m.apply(m.gen, f.directionSnapshot(t, snapshotAt(k)), nil)
+				k++
+			}
+			if k == 0 {
+				continue // no snapshot with a direction block yet
+			}
+			up, _, _, _, newest, interval, ok := m.directionData(true)
+			if !ok {
+				t.Fatal("the direction block is not available")
+			}
+			chart := remoteChart{Window: m.remoteWindow(), Now: m.now(), Newest: newest, Interval: interval}
+			x := math.NaN()
+			for _, p := range remotePointsOf(chart, up, dots) {
+				if p.v == peakV {
+					x = p.x
+				}
+			}
+			if math.IsNaN(x) || at < 41 {
+				prevX = math.NaN()
+				continue
+			}
+			frames++
+			if !math.IsNaN(prevX) {
+				if d := x - prevX; d > 0.05 {
+					right++
+					worst = math.Max(worst, d)
+				}
+			}
+			prevX = x
+		}
+		_ = peakJ
+		if frames < 20 {
+			t.Fatalf("window level %d: the peak was on screen for only %d frames; the test does not exercise the graph", level, frames)
+		}
+		if right > 0 {
+			t.Errorf("window level %d: the peak moved right %d times in %d frames, by up to %.2f dots of %d", level, right, frames, worst, dots)
+		}
+	}
+}
+
+// Polls that arrive with different delays do not move a sample once the clock
+// has seen a prompt one: the date of a given sample stays within a few
+// milliseconds for the rest of the run.
+func TestTopSampleClockHoldsASampleStill(t *testing.T) {
+	var c topSampleClock
+	base := time.Unix(1_790_000_000, 0)
+	const phase = 0.4
+	var first time.Time
+	worst := time.Duration(0)
+	for k := 0; k < 120; k++ {
+		arrive := 100 + float64(k) + 0.1 + 0.5*math.Abs(math.Sin(float64(k)*1.3)) // 0.1s to 0.6s late
+		seq := uint64(math.Floor(arrive - phase))
+		c.observe(base.Add(time.Duration(arrive*float64(time.Second))), seq, time.Second)
+		got, ok := c.at(150)
+		if !ok {
+			t.Fatal("no date after an observation")
+		}
+		if k == 30 {
+			first = got
+		}
+		if k > 30 {
+			if d := got.Sub(first); d < -worst {
+				worst = -d
+			} else if d > worst {
+				worst = d
+			}
+		}
+	}
+	if worst > 150*time.Millisecond {
+		t.Fatalf("sample 150 moved by %v between polls", worst)
+	}
+}
+
+func TestTopSampleClockStartsOverWhenTheProviderRestarts(t *testing.T) {
+	var c topSampleClock
+	base := time.Unix(1_790_000_000, 0)
+	c.observe(base, 5000, time.Second)
+	if _, ok := c.at(5000); !ok {
+		t.Fatal("no date for a sample the clock has seen")
+	}
+	// the provider restarted: its count is lower, so the old offsets are wrong
+	c.observe(base.Add(10*time.Second), 3, time.Second)
+	got, _ := c.at(3)
+	if want := base.Add(10 * time.Second); got.Sub(want).Abs() > time.Millisecond {
+		t.Fatalf("after a restart sample 3 is dated %v, want %v", got, want)
+	}
+}
+
+func TestTopSampleClockIgnoresAProviderWithoutAnIndex(t *testing.T) {
+	var c topSampleClock
+	c.observe(time.Unix(1_790_000_000, 0), 0, time.Second)
+	if _, ok := c.at(0); ok {
+		t.Fatal("a snapshot with no sample index must not date anything")
+	}
+	if _, ok := c.at(10); ok {
+		t.Fatal("the clock dated a sample before it saw one")
+	}
+}
+
+// The Remote page follows the same rule as the direction pages. It is driven at
+// the default one second poll, where the client keeps one column per poll and
+// the polls land a little off the wall second, and the snapshot carries the
+// provider's own history besides. The biggest peak on screen is followed from
+// frame to frame and must only ever move left.
+func TestTopRemotePageSamplesNeverMoveRight(t *testing.T) {
+	for _, level := range []int{0, 1, 2} {
+		f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+		m, clock := liveModel(t, time.Second)
+		m.winLevel = level
+		base := clock.Now()
+		snapshotAt := func(k int) float64 { return 30 + float64(k) + 0.2 + 0.35*math.Sin(float64(k)*1.7) }
+		latency := func(n int) float64 { return 0.02 + 0.45*math.Abs(math.Sin(float64(n)*2.3)) }
+
+		type pending struct {
+			at         float64
+			gen        int
+			billable   uint64
+			total      uint64
+			providerAt float64
+		}
+		var inflight []pending
+		const dots = 240
+		peakV := math.NaN()
+		prevX, frames, right, k, polls := math.NaN(), 0, 0, 0, 0
+		worst := 0.0
+		for at := 30.0; at < 30+100; at += 0.1 {
+			clock.t = base.Add(time.Duration((at - 30) * float64(time.Second)))
+			if gen, _, ok := m.wantTraffic(clock.Now()); ok {
+				b, tot := f.counters(at)
+				inflight = append(inflight, pending{at: at + latency(polls), gen: gen, billable: b, total: tot, providerAt: at})
+				polls++
+			}
+			for len(inflight) > 0 && at >= inflight[0].at {
+				p := inflight[0]
+				inflight = inflight[1:]
+				m.applyTraffic(p.gen, &LiveTraffic{AtUnixNano: int64(p.providerAt * 1e9), BillableBytes: p.billable, TotalBytes: p.total}, nil)
+			}
+			for at >= snapshotAt(k) {
+				m.apply(m.gen, f.directionSnapshot(t, snapshotAt(k)), nil)
+				k++
+			}
+			if at < 41 {
+				continue
+			}
+			up, _, newest, interval, ok := m.remoteData()
+			if !ok {
+				continue
+			}
+			chart := remoteChart{Window: m.remoteWindow(), Now: m.now(), Newest: newest, Interval: interval}
+			pts := remotePointsOf(chart, up, dots)
+			if math.IsNaN(peakV) {
+				for _, p := range pts {
+					if p.x > 20 && p.x < dots-60 && (math.IsNaN(peakV) || p.v > peakV) {
+						peakV = p.v
+					}
+				}
+			}
+			x := math.NaN()
+			for _, p := range pts {
+				if p.v == peakV {
+					x = p.x
+				}
+			}
+			if math.IsNaN(x) {
+				prevX = math.NaN()
+				continue
+			}
+			frames++
+			if !math.IsNaN(prevX) {
+				if d := x - prevX; d > 0.05 {
+					right++
+					worst = math.Max(worst, d)
+				}
+			}
+			prevX = x
+		}
+		if frames < 10 {
+			t.Fatalf("window level %d: the peak was on screen for only %d frames; the test does not exercise the page", level, frames)
+		}
+		if right > 0 {
+			t.Errorf("window level %d: the peak moved right %d times in %d frames, by up to %.2f dots of %d", level, right, frames, worst, dots)
+		}
+	}
+}
