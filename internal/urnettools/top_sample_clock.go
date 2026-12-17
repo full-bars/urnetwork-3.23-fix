@@ -94,5 +94,10 @@ func (m *topModel) historyNewest(interval time.Duration) time.Time {
 			return t
 		}
 	}
+	// No sample count: date the history from when the snapshot was accepted, so
+	// it stays put between snapshots and ages when they stop.
+	if !m.snapAt.IsZero() {
+		return m.snapAt.Truncate(interval)
+	}
 	return m.now().Truncate(interval)
 }

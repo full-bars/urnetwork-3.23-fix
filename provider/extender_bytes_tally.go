@@ -56,6 +56,10 @@ type extenderBytesTally struct {
 	// gen counts the changes to the totals. Save keeps the tally dirty when
 	// the totals changed while it was writing.
 	gen uint64
+	// unread is true while the saved file exists but could not be read. Save
+	// then reads it again first and adds what was counted since, so the saved
+	// totals are never replaced by a count that began at zero.
+	unread bool
 	// afterSnapshot runs in Save between taking the snapshot and writing it,
 	// so a test can change the totals at that point. It is nil otherwise.
 	afterSnapshot func()
@@ -175,6 +179,9 @@ func (t *extenderBytesTally) Load() error {
 		return nil
 	}
 	if err != nil {
+		t.mu.Lock()
+		t.unread = true
+		t.mu.Unlock()
 		return err
 	}
 	var file extenderBytesTallyFile
@@ -183,6 +190,7 @@ func (t *extenderBytesTally) Load() error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.unread = false
 	t.sinceUnix = file.SinceUnix
 	t.carriers = map[string]extenderBytesLifetime{}
 	for carrier, total := range file.Carriers {
@@ -191,10 +199,58 @@ func (t *extenderBytesTally) Load() error {
 	return nil
 }
 
-// Save writes the totals if they changed since the last save.
+// recoverUnread reads the saved file again after a failed Load and adds the
+// bytes counted since to its totals. A file that is still unreadable leaves
+// everything as it is. A file with bad contents is replaced, as a first start.
+func (t *extenderBytesTally) recoverUnread() error {
+	b, err := os.ReadFile(t.path)
+	var file extenderBytesTallyFile
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case json.Unmarshal(b, &file) != nil:
+		file = extenderBytesTallyFile{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	merged := make(map[string]extenderBytesLifetime, len(file.Carriers)+len(t.carriers))
+	for carrier, total := range file.Carriers {
+		merged[carrier] = total
+	}
+	for carrier, add := range t.carriers {
+		m := merged[carrier]
+		m.IngressBytes += add.IngressBytes
+		m.EgressBytes += add.EgressBytes
+		m.IngressBytesV4 += add.IngressBytesV4
+		m.IngressBytesV6 += add.IngressBytesV6
+		m.EgressBytesV4 += add.EgressBytesV4
+		m.EgressBytesV6 += add.EgressBytesV6
+		merged[carrier] = m
+	}
+	t.carriers = merged
+	if file.SinceUnix != 0 && (t.sinceUnix == 0 || file.SinceUnix < t.sinceUnix) {
+		t.sinceUnix = file.SinceUnix
+	}
+	t.unread = false
+	t.dirty = true
+	t.gen++
+	return nil
+}
+
+// Save writes the totals if they changed since the last save. While the saved
+// file could not be read it writes nothing, and tries to read it on every call.
 func (t *extenderBytesTally) Save() error {
 	t.saveMu.Lock()
 	defer t.saveMu.Unlock()
+	t.mu.Lock()
+	unread := t.unread
+	t.mu.Unlock()
+	if unread {
+		if err := t.recoverUnread(); err != nil {
+			return err
+		}
+	}
 	t.mu.Lock()
 	if !t.dirty {
 		t.mu.Unlock()

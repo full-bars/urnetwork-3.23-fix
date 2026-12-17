@@ -1166,7 +1166,8 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 			return topCopy
 		case 'e':
-			if m.selectedPage().id == "bytes" {
+			// An overlay keeps the key, like the other page keys.
+			if pageKeys && m.selectedPage().id == "bytes" {
 				m.bytesSinceStart = !m.bytesSinceStart
 			}
 		case 't':

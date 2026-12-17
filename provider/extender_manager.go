@@ -435,7 +435,7 @@ func (m *extenderManager) bytesTallyRef() *extenderBytesTally {
 		m.bytesTallyLoaded = true
 		if m.bytesTally.path != "" {
 			if err := m.bytesTally.Load(); err != nil {
-				importantLogf("🌉⚠️ [extender] the saved byte tally %s could not be read (%v); counting from zero. The file will be replaced.\n", m.bytesTally.path, err)
+				importantLogf("🌉⚠️ [extender] the saved byte tally %s could not be read (%v); counting from zero. A file that cannot be read is kept and merged once it can, and one with bad contents is replaced.\n", m.bytesTally.path, err)
 			}
 		}
 	}

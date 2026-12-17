@@ -35,6 +35,19 @@ func (f carrierFlow) v4Share() (share float64, ok bool) {
 	return float64(v4) / float64(v4+v6), true
 }
 
+// parts is the IPv4 and IPv6 parts of all the bytes, each 0 to 1. A connection
+// with no known family counts only in the total, so the two can add up to
+// less than 1. The rest is unclassified.
+func (f carrierFlow) parts() (v4, v6 float64) {
+	t := f.total()
+	if t == 0 {
+		return 0, 0
+	}
+	v4 = min(float64(f.in4+f.out4)/float64(t), 1)
+	v6 = min(float64(f.in6+f.out6)/float64(t), 1-v4)
+	return v4, v6
+}
+
 // bytesLifetimeAvailable reports whether the provider sends saved lifetime
 // totals for its carriers.
 func (m *topModel) bytesLifetimeAvailable() bool {
@@ -65,16 +78,17 @@ func carrierFlowOf(c ExtenderCarrierBytes, lifetime bool) carrierFlow {
 }
 
 // stackedBar draws a bar of width cells that is frac full, its filled part split
-// into IPv4 (first) and IPv6 by share. A bar that is not empty always shows at
-// least one filled cell.
-func (m *topModel) stackedBar(box *tui.Buffer, x, y, width int, frac float64, v4Share float64, split bool) {
+// into IPv4 (first), IPv6 and the rest, whose family is not known, by the parts
+// v4 and v6 (each 0 to 1). A bar that is not empty always shows at least one
+// filled cell.
+func (m *topModel) stackedBar(box *tui.Buffer, x, y, width int, frac, v4, v6 float64) {
 	if width <= 0 {
 		return
 	}
 	th := m.theme
-	full, v6c, empty := '█', '▓', '░'
+	full, v6c, unknown, empty := '█', '▓', '▒', '░'
 	if th.ASCII {
-		full, v6c, empty = '#', '=', '.'
+		full, v6c, unknown, empty = '#', '=', ':', '.'
 	}
 	v4Style := tui.Style{FG: th.SeriesBytesFG}
 	v6Style := tui.Style{FG: th.SeriesV6FG}
@@ -82,16 +96,16 @@ func (m *topModel) stackedBar(box *tui.Buffer, x, y, width int, frac float64, v4
 	if frac > 0 && filled == 0 {
 		filled = 1
 	}
-	n4 := filled
-	if split {
-		n4 = int(math.Round(float64(filled) * v4Share))
-	}
+	n4 := min(int(math.Round(float64(filled)*v4)), filled)
+	n6 := min(int(math.Round(float64(filled)*v6)), filled-n4)
 	for i := 0; i < width; i++ {
 		switch {
 		case i < n4:
 			box.Set(x+i, y, tui.Cell{Rune: full, Style: v4Style})
-		case i < filled:
+		case i < n4+n6:
 			box.Set(x+i, y, tui.Cell{Rune: v6c, Style: v6Style})
+		case i < filled:
+			box.Set(x+i, y, tui.Cell{Rune: unknown, Style: th.Dim})
 		default:
 			box.Set(x+i, y, tui.Cell{Rune: empty, Style: th.Dim})
 		}
@@ -184,9 +198,10 @@ func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
 		}
 		barW = min(barW, w-nameW-1-tui.StringWidth(legend))
 		if all.total() > 0 {
-			m.stackedBar(box, nameW+1, y, barW, 1, share, split)
+			v4, v6 := all.parts()
+			m.stackedBar(box, nameW+1, y, barW, 1, v4, v6)
 		} else {
-			m.stackedBar(box, nameW+1, y, barW, 0, 0, false)
+			m.stackedBar(box, nameW+1, y, barW, 0, 0, 0)
 		}
 		box.Put(legend, nameW+1+barW, y, th.Dim)
 		y += 2
@@ -214,8 +229,8 @@ func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
 		if busiest > 0 {
 			frac = float64(f.total()) / float64(busiest)
 		}
-		share, split := f.v4Share()
-		m.stackedBar(box, nameW+1, y, barW, frac, share, split)
+		v4, v6 := f.parts()
+		m.stackedBar(box, nameW+1, y, barW, frac, v4, v6)
 		x := nameW + 1 + barW + 1
 		total := tui.Bytes(float64(f.total()))
 		box.Put(total, x+totalW-tui.StringWidth(total), y, tui.Style{})
@@ -293,7 +308,11 @@ func (m *topModel) familyBarRow(box *tui.Buffer, y int, label string, v4, v6 uin
 	if v4+v6 == 0 {
 		frac = 0 // nothing counted yet: an empty bar beside 0 B
 	}
-	m.stackedBar(box, labelW+1, y, barW, frac, share, split)
+	v4Part, v6Part := 0.0, 0.0
+	if split {
+		v4Part, v6Part = share, 1-share
+	}
+	m.stackedBar(box, labelW+1, y, barW, frac, v4Part, v6Part)
 	box.Put(text, labelW+1+barW+1, y, tui.Style{})
 }
 
