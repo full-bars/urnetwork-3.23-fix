@@ -252,8 +252,11 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 	if !ok {
 		return fmt.Errorf("operator %q is not in the operator list (%s); provider operators prints the list", domain, snapshot.Sha256)
 	}
-	if _, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
+	// the operator's credentials go only to the endpoints pinned for it
+	if previous, err := operatorlist.CheckPin(base, operator, snapshot.Signed); err != nil {
 		return err
+	} else if previous != nil {
+		fmt.Fprintf(out, "Operator %s moved by the signed operator list (serial %d): api %s to %s\n", operator.Domain, snapshot.Serial, previous.ApiUrl, operator.ApiUrl)
 	}
 	// the domain was validated by the list, so it is safe as a path
 	jwtPath := operatorJwtPath(base, operator.Domain)
@@ -416,6 +419,11 @@ func printOperators(ctx context.Context, opts docopt.Opts, out io.Writer) error 
 		fmt.Fprintf(out, "source: fetched %s\n", operatorsUrl)
 	}
 	fmt.Fprintf(out, "digest: %s\n", snapshot.Sha256)
+	if snapshot.Signed {
+		fmt.Fprintf(out, "signature: serial %d, signed by the subnet owner's key\n", snapshot.Serial)
+	} else {
+		fmt.Fprintln(out, "signature: none; this is the list cached before operator lists were signed, kept until a signed list arrives")
+	}
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	awaiting := false
 	for _, operator := range snapshot.List.Operators {
