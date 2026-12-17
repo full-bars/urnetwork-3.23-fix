@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,8 +91,7 @@ func TestTopDirectionDataMapsUploadToTxAndDownloadToRx(t *testing.T) {
 	}
 }
 
-// A provider that predates the block keeps the dashboard and the Remote page
-// and never offers the direction pages.
+// A provider without direction counters omits the direction pages.
 func TestTopDirectionPagesHiddenForOldProvider(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
@@ -107,8 +107,9 @@ func TestTopDirectionPagesHiddenForOldProvider(t *testing.T) {
 		t.Fatal("the direction pages are offered without the block")
 	}
 	idx, _ := m.pageStrip(m.pageArea())
-	if len(idx) != 3 || idx[0] != 0 || idx[1] != pageByID("remote") || idx[2] != pageByID("bytes") {
-		t.Fatalf("strip offers %v, want the dashboard and Remote only", idx)
+	want := []int{pageByID("overview"), pageByID("remote"), pageByID("bytes"), pageByID("system")}
+	if !slices.Equal(idx, want) {
+		t.Fatalf("strip offers %v, want %v", idx, want)
 	}
 }
 
@@ -118,7 +119,7 @@ func TestTopDirectionPagesJoinTheStrip(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, directionFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID("bytes")}
+	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID("bytes"), pageByID("system")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}

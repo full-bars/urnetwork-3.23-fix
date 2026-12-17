@@ -9,8 +9,7 @@ import (
 )
 
 // Every switching key works, wraps at both ends, and the digits jump straight
-// to a page. At 80x24 a provider with traffic offers Overview, Remote and the
-// Bytes page, so the strip ends on the Bytes table index (6).
+// to a page. At 80x24 the fixture offers Overview, Remote, Bytes and System.
 func TestTopPageKeys(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -21,7 +20,7 @@ func TestTopPageKeys(t *testing.T) {
 		{"] next", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 0, 1},
 		{"[ back", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 1, 0},
 		{"] wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 1, 6},
-		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 6},
+		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 7},
 		{"2 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '2'}, 0, 1},
 		{"1 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '1'}, 1, 0},
 		{"pgdn", tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyPageDown}, 0, 1},
