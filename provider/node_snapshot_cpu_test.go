@@ -21,7 +21,11 @@ func TestReadProcessCPUSecondsDoesNotGoBack(t *testing.T) {
 
 // The resource collector fills the field on platforms that can read it.
 func TestCollectResourcesCarriesCPUSeconds(t *testing.T) {
-	if r := collectResources(); r.CPUSeconds < 0 {
+	r := collectResources()
+	if r.CPUSeconds < 0 {
 		t.Fatalf("negative cpu seconds: %v", r.CPUSeconds)
+	}
+	if r.CPUSeconds > 0 && r.CPUAtUnixMilli == 0 {
+		t.Fatal("the cpu figure carries no read time")
 	}
 }

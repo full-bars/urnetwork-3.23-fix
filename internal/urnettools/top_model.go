@@ -804,7 +804,11 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	}
 	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
 	if snap.Resources.CPUSeconds != nil {
-		m.cpu.observe(*snap.Resources.CPUSeconds, now)
+		at, exact := now, false
+		if ms := snap.Resources.CPUAtUnixMilli; ms != nil && *ms > 0 {
+			at, exact = time.UnixMilli(*ms), true
+		}
+		m.cpu.observe(*snap.Resources.CPUSeconds, at, exact)
 	}
 	if snap.Resources.RSSBytes != nil {
 		m.rssHist = append(m.rssHist, float64(*snap.Resources.RSSBytes))

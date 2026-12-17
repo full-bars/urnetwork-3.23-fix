@@ -5,11 +5,20 @@ import "time"
 // topCPUHistory is how many load samples top keeps for the cpu trend.
 const topCPUHistory = 600
 
+// topCPUCachedWithin is how close two readings dated by the poll must be for an
+// unchanged figure to count as the same cached reply.
+const topCPUCachedWithin = 2 * time.Second
+
 // topCPU turns the provider's cumulative CPU seconds into a load, where 1.0 is
-// one core. The provider builds its snapshot at most once a second, so two
-// polls can carry the same figure. A sample is taken only when the figure
-// changed, dated by the poll that first saw it, so a cached reply never reads as
-// an idle second.
+// one core.
+//
+// A provider that sends the time it read the figure (exact) gives the best
+// answer: the load is the change in CPU time over the change in that time, so
+// reply latency does not matter and a repeated reading, which has the same
+// time, is skipped. Without it the poll's arrival time stands in. The provider
+// builds its snapshot at most once a second, so an unchanged figure within a
+// short gap is then a cached reply and takes no sample. After a longer gap the
+// process really used no CPU, and a zero load is recorded.
 type topCPU struct {
 	sec  float64
 	at   time.Time
@@ -18,22 +27,25 @@ type topCPU struct {
 	hist []float64
 }
 
-// observe takes the CPU seconds of one snapshot accepted at now. A figure that
-// went back means a new provider process, so the history starts again.
-func (c *topCPU) observe(sec float64, now time.Time) {
+// observe takes the CPU seconds of one snapshot read at the given time. A figure
+// that went back means a new provider process, so the history starts again.
+func (c *topCPU) observe(sec float64, at time.Time, exact bool) {
 	if !c.ok || sec < c.sec {
 		if c.ok {
 			c.hist = nil
 		}
-		c.sec, c.at, c.ok, c.load = sec, now, true, 0
+		c.sec, c.at, c.ok, c.load = sec, at, true, 0
 		return
 	}
-	dt := now.Sub(c.at).Seconds()
-	if sec == c.sec || dt <= 0 {
+	dt := at.Sub(c.at)
+	if dt <= 0 {
 		return
 	}
-	c.load = (sec - c.sec) / dt
-	c.sec, c.at = sec, now
+	if sec == c.sec && !exact && dt < topCPUCachedWithin {
+		return
+	}
+	c.load = (sec - c.sec) / dt.Seconds()
+	c.sec, c.at = sec, at
 	c.hist = append(c.hist, c.load)
 	if len(c.hist) > topCPUHistory {
 		c.hist = c.hist[len(c.hist)-topCPUHistory:]

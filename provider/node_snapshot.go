@@ -446,7 +446,10 @@ type SnapshotResources struct {
 	// CPUSeconds is the user and system CPU time the process has used since it
 	// started. A reader divides the change between two reads by the time between
 	// them to get a load, where 1.0 is one core.
-	CPUSeconds     float64 `json:"cpu_seconds,omitempty"`
+	CPUSeconds float64 `json:"cpu_seconds,omitempty"`
+	// CPUAtUnixMilli is when CPUSeconds was read. A reader divides by the time
+	// between two of these, so the load does not depend on how long a reply took.
+	CPUAtUnixMilli int64   `json:"cpu_at_unix_milli,omitempty"`
 	Goroutines     int     `json:"goroutines"`
 	OpenFDs        uint64  `json:"open_fds,omitempty"`
 	FDLimit        uint64  `json:"fd_limit,omitempty"`

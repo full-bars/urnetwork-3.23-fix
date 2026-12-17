@@ -349,14 +349,17 @@ type SnapshotResources struct {
 	RSSBytes       *uint64 `json:"rss_bytes,omitempty"`
 	// CPUSeconds is the CPU time the provider process has used. top turns the
 	// change between polls into a load. Nil from a provider that does not send it.
-	CPUSeconds     *float64 `json:"cpu_seconds,omitempty"`
-	Goroutines     int      `json:"goroutines"`
-	OpenFDs        *int     `json:"open_fds,omitempty"`
-	FDLimit        *int     `json:"fd_limit,omitempty"`
-	Threads        *uint64  `json:"threads,omitempty"`
-	TasksMax       *uint64  `json:"tasks_max,omitempty"`
-	SwapUsedBytes  *uint64  `json:"swap_used_bytes,omitempty"`
-	SwapTotalBytes *uint64  `json:"swap_total_bytes,omitempty"`
+	CPUSeconds *float64 `json:"cpu_seconds,omitempty"`
+	// CPUAtUnixMilli is when the provider read CPUSeconds. Nil from a provider
+	// that does not send it.
+	CPUAtUnixMilli *int64  `json:"cpu_at_unix_milli,omitempty"`
+	Goroutines     int     `json:"goroutines"`
+	OpenFDs        *int    `json:"open_fds,omitempty"`
+	FDLimit        *int    `json:"fd_limit,omitempty"`
+	Threads        *uint64 `json:"threads,omitempty"`
+	TasksMax       *uint64 `json:"tasks_max,omitempty"`
+	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes *uint64 `json:"swap_total_bytes,omitempty"`
 }
 
 // errSnapshotUnavailable means no snapshot could be had: the provider is not

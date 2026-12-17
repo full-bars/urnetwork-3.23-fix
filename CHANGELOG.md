@@ -8,7 +8,7 @@
 
 - **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
 
-- **`urnet-tools top` shows the provider's CPU load.** The provider reports the CPU time its process has used. The Resources panel shows the load as a percentage of one core, where 100% is one core, with a trend beside it. The same figure is exported as `urnet_cpu_seconds_total`. The row is absent on Windows and with a provider that does not send the figure.
+- **`urnet-tools top` shows the provider's CPU load.** The provider reports the CPU time its process has used, in seconds, and the time it read it. The Resources panel works out the load from the change between two readings and shows it as a percentage of one core, where 100% is one core, with a trend beside it. The CPU time itself is exported as the counter `urnet_cpu_seconds_total`, which is a total in seconds and not a load. The row is absent on Windows and with a provider that does not send the figure.
 
 ### Changed
 

@@ -4,6 +4,7 @@ import (
 	"math"
 	"runtime"
 	"runtime/debug"
+	"time"
 )
 
 // collectResources reads the process resource figures for the node snapshot
@@ -23,5 +24,8 @@ func collectResources() SnapshotResources {
 	}
 	readProcResources(&r)
 	r.CPUSeconds = readProcessCPUSeconds()
+	if r.CPUSeconds > 0 {
+		r.CPUAtUnixMilli = time.Now().UnixMilli()
+	}
 	return r
 }
