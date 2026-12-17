@@ -5082,3 +5082,15 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: the request header and DATA frames go out on the QUIC stream with the v0.64.1 bytes. A reply whose body breaks its declared Content-Length fails the read. A GOAWAY that excludes the request, or a closed server control stream, fails the dial. Malformed SETTINGS or GOAWAY frames close the connection.
 
 **How to Identify in New Upstream**: search for `newExtenderH3Stream`, `openExtenderH3ControlStream`, `errExtenderH3Retryable` and `quic-go v0.66.0`.
+
+---
+
+## Operator List Signature Display and Operator Self-Registration
+
+**Purpose**: the operator list verification, endpoint pins and operator-bound hotkey sign-in come from the pinned `urfoundation/sn` module (`operatorlist`, `hotkeyauth`). This change adds the command side that upstream sn has beside them, and the signed-in self-registration of an operator directory.
+
+**Files changed**: `provider/bt_operators.go`, `provider/bt_operators_supervisor.go`, `provider/operator_clientauth.go`, `provider/main.go`, `provider/cli_front.go`, `provider/testdata/published-operators.yml` (new), tests, `docs/Multi-Operator.md`.
+
+**Behavior**: `provider operators` prints the list serial or says the cache is unsigned. A signed list that moves an operator's pinned endpoints is logged. An operator child with a network sign-in that names no client, no `.provider.key` and no `.client_jwts.json` registers by itself.
+
+**How to Identify in New Upstream**: search for `providerDirectoryRegistersItself`, `TestPublishedOperatorListVerifies` and `signed by the subnet owner's key`.

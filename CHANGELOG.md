@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **A signed-in operator directory registers its client by itself.** A child of `provide --all-operators` whose directory holds a network sign-in that names no client, and no client history, no longer needs `--allow-client-registration` for its first start. A missing `.provider.key` beside client history, a sign-in that names a client, or no sign-in still refuses. `provider start` help no longer says it asks first, since a new device has always registered itself.
+- **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.
+
 ### Fixed
 
 - **A blocked extender port shows in the main health verdict and the status summary.** With the extender on and tcp 443 blocked for more than 15 minutes, the `Verdict` line ends with `Extender not listed: tcp 443 held by <process> for <time>.` The `Extender` row of `urnet-tools status` reads `unavailable: not listed, tcp 443 held by <process> for <time>`. The holder is named when the host tells it. There is no clause while the extender is off. The extender status reading gains `tcp_blocked_since_ms` and `tcp_holder`.
