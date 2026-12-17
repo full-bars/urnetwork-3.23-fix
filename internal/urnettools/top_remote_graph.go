@@ -75,6 +75,11 @@ type remoteChart struct {
 	Dim      tui.Style // center line, legends and the peak labels
 	Text     tui.Style // the direction arrows when a direction is active
 
+	// Solid fills the area under every byte curve and shades it from dim at the
+	// center line to full color at the far edge, the way btop draws its graphs.
+	// Without it the area is a light stipple.
+	Solid bool
+
 	noEase bool // draw the newest sample at its real value (peak labels)
 }
 
@@ -497,6 +502,7 @@ func (c remoteChart) drawHalf(b *tui.Buffer, l remoteChartLayout, dir []remoteSe
 		return
 	}
 	cv := newRemoteCanvas(b.Width(), rows, dir)
+	cv.solid, cv.up = c.Solid, up
 	// The byte series is first and must stay readable, so it is plotted last
 	// and wins the cells where a packet curve crosses it.
 	for i := len(dir) - 1; i >= 0; i-- {
@@ -618,6 +624,8 @@ type remoteCanvas struct {
 	cells, rows int
 	curve, fill []int // series index + 1; 0 is empty
 	styles      []tui.Style
+	packets     []bool // series that are packet rates, never filled solid
+	solid, up   bool
 }
 
 func newRemoteCanvas(cells, rows int, dir []remoteSeries) *remoteCanvas {
@@ -625,6 +633,10 @@ func newRemoteCanvas(cells, rows int, dir []remoteSeries) *remoteCanvas {
 	cv.styles = make([]tui.Style, len(dir))
 	for i, s := range dir {
 		cv.styles[i] = s.Style
+	}
+	cv.packets = make([]bool, len(dir))
+	for i, s := range dir {
+		cv.packets[i] = s.Packets
 	}
 	return cv
 }
@@ -672,8 +684,9 @@ func (cv *remoteCanvas) plot(pts []remotePoint, scale float64, up bool, idx int)
 		}
 		for yy := lo; yy <= hi; yy++ {
 			// A diagonal stipple, one dot in three: a wash under the curve that
-			// reads as a filled area without competing with the line.
-			if (x+yy)%3 == 0 {
+			// reads as a filled area without competing with the line. A solid
+			// graph fills every dot under a byte curve.
+			if cv.solid && !cv.packets[idx] || (x+yy)%3 == 0 {
 				cv.setFill(x, yy, idx)
 			}
 		}
@@ -711,6 +724,28 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 				if idx := cv.fill[y*cv.cells*2+2*x+1]; idx != 0 && mask == 0 {
 					fillMask |= remoteBrailleRight[k]
 					fst = cv.styles[idx-1]
+				}
+			}
+			if cv.solid && fillMask != 0 || cv.solid && mask != 0 {
+				// A solid cell keeps its fill dots beside the curve dots, and its
+				// color follows its distance from the center line.
+				var fm rune
+				for k := 0; k < 4; k++ {
+					y := r*4 + (3 - k)
+					if cv.fill[y*cv.cells*2+2*x] != 0 && !cv.packets[cv.fill[y*cv.cells*2+2*x]-1] {
+						fm |= remoteBrailleLeft[k]
+					}
+					if cv.fill[y*cv.cells*2+2*x+1] != 0 && !cv.packets[cv.fill[y*cv.cells*2+2*x+1]-1] {
+						fm |= remoteBrailleRight[k]
+					}
+				}
+				if fm != 0 || mask != 0 {
+					base := st
+					if mask == 0 {
+						base = fst
+					}
+					b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask | fm, Style: remoteShade(base, cv.shadeAt(r))})
+					continue
 				}
 			}
 			switch {
@@ -859,4 +894,30 @@ func easeNewestSample(samples []remoteSample, now time.Time) {
 	eased := 1 - (1-p)*(1-p)*(1-p)
 	prev, last := samples[n-2].v, samples[n-1].v
 	samples[n-1].v = prev + (last-prev)*eased
+}
+
+// shadeAt is how bright a solid cell on row r is: 0.3 at the center line up to
+// 1.0 at the far edge of its half.
+func (cv *remoteCanvas) shadeAt(r int) float64 {
+	d := float64(r) + 0.5
+	if cv.up {
+		d = float64(cv.rows-1-r) + 0.5
+	}
+	return 0.3 + 0.7*min(d/float64(cv.rows), 1)
+}
+
+// remoteShade scales a style's color by f, 0 to 1. A truecolor foreground gets a
+// true gradient. Any other color kind steps to dim in the lower part, which is
+// all it can say.
+func remoteShade(st tui.Style, f float64) tui.Style {
+	if st.FG.Kind == tui.ColorRGB {
+		r, g, b := st.FG.Components()
+		scale := func(v uint8) uint8 { return uint8(math.Round(float64(v) * f)) }
+		st.FG = tui.RGB(scale(r), scale(g), scale(b))
+		return st
+	}
+	if f < 0.6 {
+		st.Attrs |= tui.AttrDim
+	}
+	return st
 }

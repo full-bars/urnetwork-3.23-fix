@@ -1,6 +1,9 @@
 package urnettools
 
 import (
+	"strings"
+
+	"github.com/urnetwork/connect/internal/tui"
 	"math"
 	"testing"
 	"time"
@@ -259,4 +262,37 @@ func TestEaseNewestSampleGlidesFromThePreviousValue(t *testing.T) {
 	if one[0].v != 5 {
 		t.Errorf("a lone sample changed to %.2f", one[0].v)
 	}
+}
+
+// The Overview draws Billable and Total as the mirrored upload and download
+// chart, filled solid, whenever the provider's direction samples are fresh.
+func TestTopOverviewDrawsMirroredFilledGraphs(t *testing.T) {
+	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+	m, clock := liveModel(t, time.Second)
+	base := clock.Now()
+	for at := 30.0; at < 75; at += 1 {
+		clock.t = base.Add(time.Duration((at - 30) * float64(time.Second)))
+		m.apply(m.gen, f.directionSnapshot(t, at), nil)
+	}
+	b := tui.New(120, 40)
+	renderFresh(m, b)
+	text := b.String()
+	for _, want := range []string{"upload", "download", "Billable", "Total traffic"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Overview graphs do not say %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "▲") < 4 || strings.Count(text, "▼") < 4 {
+		t.Errorf("each graph needs a peak label above and below its center line:\n%s", text)
+	}
+	solid := 0
+	for _, r := range text {
+		if r == '⣿' || r == '⣷' || r == '⣾' || r == '⣧' || r == '⣼' || r == '⣶' {
+			solid++
+		}
+	}
+	if solid < 100 {
+		t.Errorf("the graphs are not filled solid: %d dense cells\n%s", solid, text)
+	}
+	t.Log("\n" + text)
 }

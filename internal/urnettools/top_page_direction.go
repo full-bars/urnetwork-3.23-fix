@@ -83,6 +83,14 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), title, th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:"+id, content)
+	m.drawDirectionChart(box, id, billable, false)
+}
+
+// drawDirectionChart draws the mirrored upload and download chart for one
+// quantity into box, which the caller has framed. The Billable and Total pages
+// use it, and so does the Overview. solid fills the area under the byte curves.
+func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, solid bool) {
+	th := m.theme
 	up, down, pUp, pDown, newest, interval, ok := m.directionData(billable)
 	if !ok {
 		msg := "waiting for the provider"
@@ -117,6 +125,7 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 		Interval: interval,
 		Window:   m.remoteWindow(),
 		Scales:   m.directionScales,
+		Solid:    solid,
 		ASCII:    th.ASCII,
 		Dim:      th.Dim,
 		Text:     th.Accent,
@@ -142,4 +151,32 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 		})
 	}
 	drawRemoteChart(box, chart)
+}
+
+// drawOverviewDirection draws one Overview graph box: a frame titled with the
+// window, and the mirrored upload and download chart filled solid inside it.
+func (m *topModel) drawOverviewDirection(b *tui.Buffer, name, id string, billable bool, sr topSeries) {
+	th := m.theme
+	box := tui.DrawBox(b, m.throughputTitle(name, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	m.drawDirectionChart(box, "overview "+id, billable, true)
+}
+
+// directionHasSamples reports whether the direction block carries any history
+// yet, and fresh enough to fill the window. The Overview keeps its
+// single-direction graphs until it does.
+func (m *topModel) directionHasSamples() bool {
+	if !m.directionAvailable() {
+		return false
+	}
+	d := m.snap.Traffic.Directions
+	if len(d.BillableTx.HistoryBps) == 0 && len(d.BillableRx.HistoryBps) == 0 {
+		return false
+	}
+	// A snapshot older than the window has nothing left to show. The live
+	// traffic polls keep the old graph moving when snapshots stall.
+	interval := time.Second
+	if m.snap.Rate.HistoryIntervalSeconds > 0 {
+		interval = time.Duration(m.snap.Rate.HistoryIntervalSeconds * float64(time.Second))
+	}
+	return m.now().Sub(m.historyNewest(interval)) < m.remoteWindow()
 }

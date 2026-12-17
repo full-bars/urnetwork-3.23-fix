@@ -269,8 +269,16 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	secondGraphTitle := -1
 	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
-		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		if m.directionHasSamples() {
+			// Upload above and download below one center line, filled and
+			// shaded, with the peaks labelled: the same chart as the Billable
+			// and Total pages.
+			m.drawOverviewDirection(b.Sub(graphs[0]), "Billable", "billable", true, sr)
+			m.drawOverviewDirection(b.Sub(graphs[1]), "Total traffic", "total", false, sr)
+		} else {
+			m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+			m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		}
 		secondGraphTitle = graphs[1].Y
 	} else {
 		title := "Throughput"
