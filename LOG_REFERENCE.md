@@ -862,6 +862,23 @@ Updater verification can print `verify: the updater cannot read the provider's i
 - State lines after the first are logged only when something changes, as `<state> — <note>`. `tcp_unavailable`, `unavailable` and `error` carry `🌉❌`.
 - The extender server also writes `🌉 [extender] listen error (<carrier>): <error>`, `accept error`, `udp carrier <mode> exited: <reason>`, `refused a request at <stage> on <carrier>: <error>` (rate limited to `refused N requests at <stage> on <carrier> in the last minute; latest: <error>`), and `last minute: tcp-443 served <S> refused <R> | udp-443 served <S> refused <R> | udp-4053 served <S> refused <R> | udp-53 served <S> refused <R>` when traffic arrived during the minute. Refusals are normal on a public port: scanners and ordinary browsers are answered like a plain website, and malformed or unauthorized requests are refused.
 
+### Router port mapping
+
+```
+🌉 [extender] port mapping asks the router for [tcp 443 udp 443 udp 4053].
+🌉 [extender] port mapping by upnp: tcp 443 -> 40443, udp 443 -> 40444, udp 4053 -> 44053.
+🌉 [extender] port mapping failed = <reason>
+🌉 [extender] the router forwards tcp 40443, udp 40444 and udp 44053, posting them.
+🌉 [extender] port mapping is not needed: this host has a public IPv4 address.
+🌉 [extender] the router did not answer the port mapping within 15s, activating without it.
+```
+
+- The mapping is asked once the first carrier server serves. It asks only for the carriers that bound, and never for udp 53.
+- `by <method>` names PCP, NAT-PMP or UPnP, and each `a -> b` pair is the internal port and the external port the router gave.
+- `failed` is a warning only. The extender keeps serving on the bound ports, and the mapper tries again on a backoff of 5 minutes to 1 hour.
+- `posting them` means a mapping landed or moved after a post, so the activation is posted again at once.
+- `urnet-tools extender status` shows the same state in a `Port mapping` row, and the `[health][extender]` line ends the ports part with `port mapping: ...`. Set `URNETWORK_PORT_MAPPING=0` or pass `--no-port-mapping` to turn the mapping off.
+
 ### Activation: asking the platform to list this host
 
 The platform lists an extender only after it proves it from the outside: it dials back to this host on tcp 443, requires a signed answer, then forwards a real request through it to its own API. IPv4 and IPv6 are tried separately.

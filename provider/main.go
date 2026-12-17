@@ -3221,6 +3221,8 @@ func runDegradedProxyReaper(ctx context.Context, proxyCancelMap map[string]conte
 }
 
 func provide(opts docopt.Opts) {
+	// before anything reads the environment for the extender role
+	applyNoPortMappingFlag(opts)
 	// An operator child of provide --all-operators gets the strict identity
 	// gate: a missing .provider.key there is recovery work, never a request
 	// for a new identity. Plain provide and auth-provide keep the v33
@@ -8219,6 +8221,7 @@ Usage:
     provider provide --all-operators [--operators-url=<url>] [--operators-refresh=<duration>]
         [--auto-register --hotkey_seed_file=<file> | --hotkey_seed_file=<file>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
+        [--no-port-mapping]
         [--api_url=<api_url>]
         [-v...]
     provider provide [--port=<port>]
@@ -8229,6 +8232,7 @@ Usage:
         [--allow-client-registration]
         [--quarantine-rejected-sign-in]
         [--operator-child]
+        [--no-port-mapping]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8246,6 +8250,7 @@ Usage:
         [--wallet=<coldkey_ss58> [--legacy-network-wallet]]
         [--max-memory=<mem>]
         [--allow-client-registration]
+        [--no-port-mapping]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8376,6 +8381,9 @@ Options:
     --allow-client-registration      With provide --all-operators: allow a new operator's provider to create its
                                      client identity when that operator's state directory has no .provider.key
                                      yet. Without it a new operator directory is refused. Plain provide is unchanged.
+    --no-port-mapping                Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
+                                     TCP 443, UDP 443 and UDP 4053 to this host, which the extender does by
+                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.
     --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.

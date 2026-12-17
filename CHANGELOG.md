@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The extender asks the home router to forward its ports.** Behind a home or mobile router the extender had no inbound path, so the platform's probe could not reach TCP 443. The extender now asks the router by PCP, NAT-PMP or UPnP IGD to forward TCP 443, UDP 443 and UDP 4053, for the carriers that are bound. It never asks for UDP 53. A host with a public IPv4 address maps nothing. The IPv4 activation offers the external ports the router gives, and the IPv6 activation offers the bound ports. A mapping that lands or moves is posted at once. The extender renews the mappings and removes them when it stops. The record carries optional ports per address (`TcpPort`, `UdpPort`, `DnsPorts`), which an older record and an older operator leave as before. `urnet-tools extender status` shows a `Port mapping` row. The mapping is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off, and the flag reaches every child of `provide --all-operators`.
+
 ### Fixed
 
 - **A blocked extender port shows in the main health verdict and the status summary.** With the extender on and tcp 443 blocked for more than 15 minutes, the `Verdict` line ends with `Extender not listed: tcp 443 held by <process> for <time>.` The `Extender` row of `urnet-tools status` reads `unavailable: not listed, tcp 443 held by <process> for <time>`. The holder is named when the host tells it. There is no clause while the extender is off. The extender status reading gains `tcp_blocked_since_ms` and `tcp_holder`.

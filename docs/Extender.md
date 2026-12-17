@@ -203,6 +203,16 @@ urnet-tools extender setup --route=sysctl
 
 Docker containers are not modified by `extender setup`; publish the ports on `docker run` or use `--network host` as shown below, and allow the ports in the host firewall.
 
+## Router port mapping
+
+A provider behind a home or mobile router has no public IPv4 address, so nothing outside can reach TCP 443 even though the extender holds it. The extender asks the router to forward its ports. It tries PCP, then NAT-PMP, then UPnP IGD, and asks for TCP 443, UDP 443 and UDP 4053 when they are bound. It never asks for UDP 53. The mapping is on by default, and a host with a public IPv4 address maps nothing.
+
+The router may give an external port other than the internal one. The IPv4 activation offers the port the router gives. The IPv6 activation offers the bound ports, because no mapping touches IPv6. The first activation waits up to 15 seconds for the router's answer. The extender renews the mappings and removes them when it stops.
+
+`urnet-tools extender status` shows a `Port mapping` row, and the `[health][extender]` line ends the ports part with `port mapping: ...` while the mapping is on. A router that does not answer is a warning only. The extender keeps serving on the bound ports.
+
+To turn it off, set `URNETWORK_PORT_MAPPING=0` or start the provider with `--no-port-mapping`. With `provide --all-operators` the flag reaches every operator child. Some routers keep UPnP off. Enable it in the router's settings, or forward the three ports by hand.
+
 ## The firewall
 
 Opening a port in the provider does not open it on the host. If the host has a firewall, allow what you want:
@@ -500,6 +510,7 @@ The role also exports its state to Prometheus. Turn metrics on with `urnet-tools
 | `CANNOT USE tcp 443 … address already in use` | Something else holds TCP 443 (often caddy or nginx). | Stop or move it. The extender retries every 3 minutes by itself. |
 | `CANNOT USE tcp 443 … permission denied` | The provider may not bind below 1024. | Configure `net.ipv4.ip_unprivileged_port_start=443` via `urnet-tools extender setup` (sysctl route), or run `sudo setcap cap_net_bind_service=+ep <provider binary>` (capability route), or run as root. |
 | IPv4 ACTIVE, `bound, left out by the platform (probe failed)` | The named carrier was left out after its probe failed. | Check that port in the host firewall and any cloud security group. The next renewal retries it. |
+| `port mapping: the router did not open the extender's ports: …` | The router has UPnP, NAT-PMP and PCP off, or sits behind another NAT. | Enable UPnP in the router, or forward TCP 443, UDP 443 and UDP 4053 by hand. The extender serves on the bound ports meanwhile. |
 | `dns 53 unavailable … address already in use; keeping 4053` | Another resolver holds UDP 53. | Nothing to do, 4053 serves. `URNETWORK_EXTENDER_DNS53=off` silences it. |
 | IPv6 `failed … did not answer in time` | No IPv6 route out, or inbound IPv6 blocked. | `ip -6 route show default` and `curl -6 https://api.bringyour.com/hello` on the host. |
 | `the platform says this extender key belongs to ANOTHER network` | The identity file was copied from another box or account. | Stop the provider, delete `~/.urnetwork/.provider.extender.key`, start it again. |
