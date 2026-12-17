@@ -228,3 +228,35 @@ func TestTopRemotePageSamplesNeverMoveRight(t *testing.T) {
 		}
 	}
 }
+
+func TestEaseNewestSampleGlidesFromThePreviousValue(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	mk := func(age time.Duration) []remoteSample {
+		return []remoteSample{{now.Add(-age - time.Second).UnixNano(), 10}, {now.Add(-age).UnixNano(), 110}}
+	}
+	for _, c := range []struct {
+		age        time.Duration
+		wantLow    float64
+		wantHigh   float64
+		wantPrefix string
+	}{
+		{0, 10, 10, "just recorded starts at the previous value"},
+		{250 * time.Millisecond, 70, 105, "halfway in time is most of the way in value"},
+		{500 * time.Millisecond, 110, 110, "after the glide it is the real value"},
+		{900 * time.Millisecond, 110, 110, "old samples are untouched"},
+	} {
+		s := mk(c.age)
+		easeNewestSample(s, now)
+		if got := s[1].v; got < c.wantLow-0.001 || got > c.wantHigh+0.001 {
+			t.Errorf("%s: got %.2f, want %.1f..%.1f", c.wantPrefix, got, c.wantLow, c.wantHigh)
+		}
+		if s[0].v != 10 {
+			t.Errorf("%s: an older sample changed to %.2f", c.wantPrefix, s[0].v)
+		}
+	}
+	one := []remoteSample{{now.UnixNano(), 5}}
+	easeNewestSample(one, now)
+	if one[0].v != 5 {
+		t.Errorf("a lone sample changed to %.2f", one[0].v)
+	}
+}

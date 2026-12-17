@@ -74,6 +74,8 @@ type remoteChart struct {
 	ASCII    bool
 	Dim      tui.Style // center line, legends and the peak labels
 	Text     tui.Style // the direction arrows when a direction is active
+
+	noEase bool // draw the newest sample at its real value (peak labels)
 }
 
 // remoteScale eases the height the plot scales to. A new window peak starts a
@@ -582,7 +584,10 @@ func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row in
 			continue
 		}
 		peak, x := 0.0, 0.0
-		for _, p := range remotePointsOf(c, s.Values, 2*b.Width()) {
+		// The label states the real reading, not the value the curve has glided to.
+		raw := c
+		raw.noEase = true
+		for _, p := range remotePointsOf(raw, s.Values, 2*b.Width()) {
 			if p.v > peak {
 				peak, x = p.v, p.x
 			}
@@ -745,6 +750,9 @@ func remotePointsOf(c remoteChart, vals []float64, dots int) []remotePoint {
 	for i, j := 0, len(samples)-1; i < j; i, j = i+1, j-1 {
 		samples[i], samples[j] = samples[j], samples[i]
 	}
+	if !c.noEase {
+		easeNewestSample(samples, c.Now)
+	}
 	if first := time.Unix(0, samples[0].at); first.After(windowStart) {
 		var ramp []remoteSample
 		for t := first.Add(-c.Interval); t.After(windowStart); t = t.Add(-c.Interval) {
@@ -827,4 +835,28 @@ func remoteCatmull(pts []remotePoint, i int, f float64) float64 {
 	at := func(k int) float64 { return pts[min(max(k, 0), len(pts)-1)].v }
 	p0, p1, p2, p3 := at(i-1), at(i), at(i+1), at(i+2)
 	return 0.5 * (2*p1 + (-p0+p2)*f + (2*p0-5*p1+4*p2-p3)*f*f + (-p0+3*p1-3*p2+p3)*f*f*f)
+}
+
+// remoteEaseDuration is how long the newest sample takes to glide from the one
+// before it, the same half second the mobile app uses.
+const remoteEaseDuration = 500 * time.Millisecond
+
+// easeNewestSample moves the newest sample's value from its predecessor's to
+// its own over remoteEaseDuration, counted from the time it was recorded, with
+// an ease-out cubic. Without it the right edge of the curve jumps by a whole
+// sample each second. The samples are oldest first, and only the newest is
+// touched, so a finished column never changes.
+func easeNewestSample(samples []remoteSample, now time.Time) {
+	n := len(samples)
+	if n < 2 {
+		return
+	}
+	age := now.UnixNano() - samples[n-1].at
+	if age < 0 || age >= int64(remoteEaseDuration) {
+		return
+	}
+	p := float64(age) / float64(remoteEaseDuration)
+	eased := 1 - (1-p)*(1-p)*(1-p)
+	prev, last := samples[n-2].v, samples[n-1].v
+	samples[n-1].v = prev + (last-prev)*eased
 }
