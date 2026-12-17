@@ -380,7 +380,7 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		// deleted marker, so an up-to-date running process is skipped there
 		// too.
 		skip := false
-		if p.Version == cfg.Tag && !p.BinaryDeleted {
+		if sameReleaseVersion(p.Version, cfg.Tag) && !p.BinaryDeleted {
 			if p.PID > 0 {
 				if exe, err := runningImagePath(p.PID); err == nil {
 					_, isDeleted := strings.CutSuffix(exe, " (deleted)")
@@ -1054,7 +1054,7 @@ func verifyRestartLoop(p Provider, cfg updateConfig, hotSwapTriggered bool, back
 						procVersion = verifyProviderVersionFn(procExe)
 					}
 					observation = fmt.Sprintf("pid %d's running image reported version %q", rp.PID, procVersion)
-					if procVersion == cfg.Tag {
+					if sameReleaseVersion(procVersion, cfg.Tag) {
 						// Report the image's real path, not the /proc
 						// handle the version was read through.
 						shown := procExe
@@ -1112,8 +1112,8 @@ func verifyRestartLoop(p Provider, cfg updateConfig, hotSwapTriggered bool, back
 					if ok {
 						observation = fmt.Sprintf("pid %d's running image was unreadable; its control socket reported version %q", rp.PID, sockVersion)
 					}
-					socketProves := ok && sockVersion == cfg.Tag && landed
-					stampProves := landed && startedAfterSwap && binaryStamp == cfg.Tag
+					socketProves := ok && sameReleaseVersion(sockVersion, cfg.Tag) && landed
+					stampProves := landed && startedAfterSwap && sameReleaseVersion(binaryStamp, cfg.Tag)
 					if socketProves || stampProves {
 						var why string
 						if socketProves {
