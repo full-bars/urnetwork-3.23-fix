@@ -40,9 +40,12 @@ type extenderBytesTallyFile struct {
 }
 
 type extenderBytesTally struct {
-	mu   sync.Mutex
-	path string
-	now  func() time.Time
+	// saveMu is held for the whole of Save, from the snapshot to the write, so a
+	// second save cannot finish first and then be overwritten by an older one.
+	saveMu sync.Mutex
+	mu     sync.Mutex
+	path   string
+	now    func() time.Time
 
 	sinceUnix int64
 	carriers  map[string]extenderBytesLifetime
@@ -190,6 +193,8 @@ func (t *extenderBytesTally) Load() error {
 
 // Save writes the totals if they changed since the last save.
 func (t *extenderBytesTally) Save() error {
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
 	t.mu.Lock()
 	if !t.dirty {
 		t.mu.Unlock()
