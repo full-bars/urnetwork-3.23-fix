@@ -19,7 +19,7 @@ func TestExtenderHealthCarrierVisibility(t *testing.T) {
 		Ports: ports, Families: []extenderFamilyReading{{IpVersion: 4, State: extenderFamilyActivated, Ports: extenderFamilyPorts(ports, family, true)}},
 	}
 	line := formatExtenderHealthLine(reading, time.Time{})
-	for _, want := range []string{"tcp 443 bound, accepted by the platform", "udp 443 bound, left out by the platform", "dns 4053 bound, left out by the platform"} {
+	for _, want := range []string{"tcp 443 bound, accepted", "udp 443 bound, probe failed", "dns 4053 bound, probe failed"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("missing %q in %q", want, line)
 		}
@@ -29,7 +29,7 @@ func TestExtenderHealthCarrierVisibility(t *testing.T) {
 	family.RefusedCarriers = nil
 	reading.Families[0].Ports = extenderFamilyPorts(ports, family, true)
 	line = formatExtenderHealthLine(reading, time.Time{})
-	if strings.Contains(line, "left out") || !strings.Contains(line, "udp 443 bound, accepted by the platform") {
+	if strings.Contains(line, "probe failed") || !strings.Contains(line, "udp 443 bound, accepted") {
 		t.Fatalf("recovery: %s", line)
 	}
 }
@@ -45,8 +45,8 @@ func TestExtenderFamilyPortsUnknownAndUnbound(t *testing.T) {
 		active bool
 		want   []string
 	}{
-		{true, []string{"bound, accepted by the platform", "not bound", "bound, left out by the platform (probe failed)", "bound, accepted by the platform"}},
-		{false, []string{"bound, platform status unknown", "not bound", "bound, platform status unknown", "bound, platform status unknown"}},
+		{true, []string{"bound, accepted", "not bound", "bound, probe failed", "bound, accepted"}},
+		{false, []string{"bound, not confirmed", "not bound", "bound, not confirmed", "bound, not confirmed"}},
 	} {
 		got := extenderFamilyPorts(ports, family, tc.active)
 		for i, want := range tc.want {

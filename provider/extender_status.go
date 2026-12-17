@@ -90,6 +90,15 @@ type extenderCarrierBytesReading struct {
 	LiveConnsV6    uint64   `json:"live_conns_v6,omitempty"`
 	ConnsTotalV4   uint64   `json:"conns_total_v4,omitempty"`
 	ConnsTotalV6   uint64   `json:"conns_total_v6,omitempty"`
+	// What this carrier has relayed over the provider's lifetime, kept across
+	// restarts (extender_bytes_tally.go). The reading's CarrierBytesSinceUnixMs
+	// says when that count began.
+	LifetimeIngressBytes   uint64 `json:"lifetime_ingress_bytes,omitempty"`
+	LifetimeEgressBytes    uint64 `json:"lifetime_egress_bytes,omitempty"`
+	LifetimeIngressBytesV4 uint64 `json:"lifetime_ingress_bytes_v4,omitempty"`
+	LifetimeIngressBytesV6 uint64 `json:"lifetime_ingress_bytes_v6,omitempty"`
+	LifetimeEgressBytesV4  uint64 `json:"lifetime_egress_bytes_v4,omitempty"`
+	LifetimeEgressBytesV6  uint64 `json:"lifetime_egress_bytes_v6,omitempty"`
 }
 
 // extenderControlReading is the whole extender picture, and the JSON the
@@ -125,7 +134,10 @@ type extenderControlReading struct {
 	Carriers        []extenderCarrierReading `json:"carriers,omitempty"`
 	// per-carrier relayed bytes, rates and minute history
 	CarrierBytes []extenderCarrierBytesReading `json:"carrier_bytes,omitempty"`
-	Discovery    extenderDiscoverySnapshot     `json:"discovery"`
+	// CarrierBytesSinceUnixMs is when the saved lifetime byte totals began, 0
+	// when the tally has not seen the extender yet.
+	CarrierBytesSinceUnixMs int64                     `json:"carrier_bytes_since_unix_ms,omitempty"`
+	Discovery               extenderDiscoverySnapshot `json:"discovery"`
 }
 
 func unixMs(t time.Time) int64 {
@@ -187,7 +199,12 @@ func (m *extenderManager) Reading() extenderControlReading {
 			RefusalsByStage: byStage,
 		})
 	}
+	bytesSince, bytesLifetime := m.bytesLifetime()
+	if !bytesSince.IsZero() {
+		reading.CarrierBytesSinceUnixMs = bytesSince.UnixMilli()
+	}
 	for carrier, byteStats := range snapshot.CarrierBytes {
+		lifetime := bytesLifetime[carrier]
 		reading.CarrierBytes = append(reading.CarrierBytes, extenderCarrierBytesReading{
 			Carrier:        carrier,
 			IngressBytes:   byteStats.IngressBytes,
@@ -205,6 +222,13 @@ func (m *extenderManager) Reading() extenderControlReading {
 			LiveConnsV6:    byteStats.LiveConnsV6,
 			ConnsTotalV4:   byteStats.ConnsTotalV4,
 			ConnsTotalV6:   byteStats.ConnsTotalV6,
+
+			LifetimeIngressBytes:   lifetime.IngressBytes,
+			LifetimeEgressBytes:    lifetime.EgressBytes,
+			LifetimeIngressBytesV4: lifetime.IngressBytesV4,
+			LifetimeIngressBytesV6: lifetime.IngressBytesV6,
+			LifetimeEgressBytesV4:  lifetime.EgressBytesV4,
+			LifetimeEgressBytesV6:  lifetime.EgressBytesV6,
 		})
 	}
 	slices.SortFunc(reading.CarrierBytes, func(a extenderCarrierBytesReading, b extenderCarrierBytesReading) int {
@@ -286,7 +310,7 @@ func extenderFamilyPorts(ports []extenderPortReading, family *connect.ExtenderFa
 		if port.Disabled {
 			state = "disabled by setting"
 		} else if port.Up {
-			state = "bound, platform status unknown"
+			state = "bound, not confirmed"
 			fields := strings.Fields(port.Name)
 			if active && family != nil && len(fields) == 2 {
 				number, _ := strconv.Atoi(fields[1])
@@ -296,11 +320,11 @@ func extenderFamilyPorts(ports []extenderPortReading, family *connect.ExtenderFa
 					accepted = accepted && slices.Contains(family.DnsPorts, number)
 				}
 				if accepted {
-					state = "bound, accepted by the platform"
+					state = "bound, accepted"
 				}
 				for _, refused := range family.RefusedCarriers {
 					if refused.Carrier == carrier && refused.Port == number {
-						state = "bound, left out by the platform (probe failed)"
+						state = "bound, probe failed"
 					}
 				}
 			}

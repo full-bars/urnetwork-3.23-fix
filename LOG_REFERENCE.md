@@ -916,11 +916,12 @@ Lower-level activation lines, useful when a refusal needs explaining:
 ### Health line and the tally
 
 ```
-🌉❤️ [health][extender] serving | tcp 443 bound, udp 443 bound, dns 4053 bound | IPv4 ACTIVE 203.0.113.5; tcp 443 bound, accepted by the platform; udp 443 bound, left out by the platform (probe failed); dns 4053 bound, left out by the platform (probe failed) | IPv6 not active (failed): no public IPv6 address, next try 17:23; tcp 443 bound, platform status unknown; udp 443 bound, platform status unknown; dns 4053 bound, platform status unknown | clients now 2, requests served 24h 120, 7d 800, lifetime 5000
+🌉❤️ [health][extender] serving | tcp 443 bound, udp 443 bound, dns 4053 bound | IPv4 ACTIVE 203.0.113.5; tcp 443 bound, accepted; udp 443 bound, probe failed; dns 4053 bound, probe failed | IPv6 not active (failed): no public IPv6 address, next try 17:23; tcp 443 bound, not confirmed; udp 443 bound, not confirmed; dns 4053 bound, not confirmed | clients now 2, requests served 24h 120, 7d 800, lifetime 5000
 🌉❤️ [health][extender] tcp unavailable | tcp 443 DOWN (address already in use), udp 443 DOWN, dns 4053 DOWN | tcp 443 is down, so this host is NOT listed and gets no clients | IPv4 not active (held until tcp 443 is bound) | IPv6 not active (held until tcp 443 is bound) | clients now 0, requests served 24h 0, 7d 0, lifetime 0
 🌉❤️ [health][extender] OFF: turned off by control socket (urnet-tools extender off). Turn it back on with: urnet-tools extender on | served 24h 120, 7d 800, lifetime 5000 requests
 🌉⚠️ [extender] the saved request tally /home/user/.urnetwork/extender_tally.json could not be read (<error>); counting from zero. The file will be replaced.
 🌉⚠️ [extender] could not save the request tally to /home/user/.urnetwork/extender_tally.json: <error>
+🌉⚠️ [extender] the saved byte tally /home/user/.urnetwork/extender_bytes_tally.json could not be read (<error>); counting from zero. The file will be replaced.
 ```
 
 - The `[health][extender]` line is written with the other `[health]` lines, about every five minutes. It reads left to right: role state, the three ports, each address family, then the clients. `bound` means a local socket exists; each family's carrier state says whether the platform accepted it, left it out or has not supplied a known verdict.

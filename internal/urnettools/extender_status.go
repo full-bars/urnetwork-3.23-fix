@@ -138,6 +138,16 @@ type ExtenderCarrierBytes struct {
 	LiveConnsV6    uint64   `json:"live_conns_v6,omitempty"`
 	ConnsTotalV4   uint64   `json:"conns_total_v4,omitempty"`
 	ConnsTotalV6   uint64   `json:"conns_total_v6,omitempty"`
+
+	// What this carrier has relayed over the provider's lifetime, kept across
+	// restarts. They are zero from a provider that does not save them. The
+	// reading's CarrierBytesSinceUnixMs says when the count began.
+	LifetimeIngressBytes   uint64 `json:"lifetime_ingress_bytes,omitempty"`
+	LifetimeEgressBytes    uint64 `json:"lifetime_egress_bytes,omitempty"`
+	LifetimeIngressBytesV4 uint64 `json:"lifetime_ingress_bytes_v4,omitempty"`
+	LifetimeIngressBytesV6 uint64 `json:"lifetime_ingress_bytes_v6,omitempty"`
+	LifetimeEgressBytesV4  uint64 `json:"lifetime_egress_bytes_v4,omitempty"`
+	LifetimeEgressBytesV6  uint64 `json:"lifetime_egress_bytes_v6,omitempty"`
 }
 
 // ExtenderReading mirrors the provider's extenderControlReading.
@@ -166,7 +176,10 @@ type ExtenderReading struct {
 	RefusalsByStage map[string]uint64      `json:"refusals_by_stage,omitempty"`
 	Carriers        []ExtenderCarrierStats `json:"carriers,omitempty"`
 	CarrierBytes    []ExtenderCarrierBytes `json:"carrier_bytes,omitempty"`
-	Discovery       *ExtenderDiscovery     `json:"discovery,omitempty"`
+	// CarrierBytesSinceUnixMs is when the provider's saved lifetime byte totals
+	// began, 0 when it has none.
+	CarrierBytesSinceUnixMs int64              `json:"carrier_bytes_since_unix_ms,omitempty"`
+	Discovery               *ExtenderDiscovery `json:"discovery,omitempty"`
 
 	BindRoute string `json:"bind_route,omitempty"`
 
