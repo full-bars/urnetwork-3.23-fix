@@ -449,14 +449,30 @@ type SnapshotResources struct {
 	CPUSeconds float64 `json:"cpu_seconds,omitempty"`
 	// CPUAtUnixMilli is when CPUSeconds was read. A reader divides by the time
 	// between two of these, so the load does not depend on how long a reply took.
-	CPUAtUnixMilli int64   `json:"cpu_at_unix_milli,omitempty"`
-	Goroutines     int     `json:"goroutines"`
-	OpenFDs        uint64  `json:"open_fds,omitempty"`
-	FDLimit        uint64  `json:"fd_limit,omitempty"`
-	Threads        uint64  `json:"threads,omitempty"`
-	TasksMax       uint64  `json:"tasks_max,omitempty"`
-	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
-	SwapTotalBytes uint64  `json:"swap_total_bytes,omitempty"`
+	CPUAtUnixMilli int64                  `json:"cpu_at_unix_milli,omitempty"`
+	Goroutines     int                    `json:"goroutines"`
+	OpenFDs        uint64                 `json:"open_fds,omitempty"`
+	FDLimit        uint64                 `json:"fd_limit,omitempty"`
+	Threads        uint64                 `json:"threads,omitempty"`
+	TasksMax       uint64                 `json:"tasks_max,omitempty"`
+	SwapUsedBytes  *uint64                `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes uint64                 `json:"swap_total_bytes,omitempty"`
+	Host           *SnapshotHostResources `json:"host,omitempty"`
+}
+
+// SnapshotHostResources reports the Linux system visible through procfs.
+// A nil field means the kernel did not supply that reading.
+type SnapshotHostResources struct {
+	CPUBusyJiffies    *uint64 `json:"cpu_busy_jiffies,omitempty"`
+	CPUTotalJiffies   *uint64 `json:"cpu_total_jiffies,omitempty"`
+	CPUCores          *uint64 `json:"cpu_cores,omitempty"`
+	MemTotalBytes     *uint64 `json:"mem_total_bytes,omitempty"`
+	MemFreeBytes      *uint64 `json:"mem_free_bytes,omitempty"`
+	MemAvailableBytes *uint64 `json:"mem_available_bytes,omitempty"`
+	BuffersBytes      *uint64 `json:"buffers_bytes,omitempty"`
+	CachedBytes       *uint64 `json:"cached_bytes,omitempty"`
+	SwapTotalBytes    *uint64 `json:"swap_total_bytes,omitempty"`
+	SwapFreeBytes     *uint64 `json:"swap_free_bytes,omitempty"`
 }
 
 const (

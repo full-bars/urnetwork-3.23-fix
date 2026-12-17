@@ -196,7 +196,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 	s := float64(now.Unix())
 	prev := "v3.23.0-fix.32.0"
 	memLimit := uint64(4 * 1024 * demoMiB)
-	rss := uint64(2300 * demoMiB)
+	rss := uint64((2300 + 220*math.Sin(s/19)) * demoMiB)
 	fds, fdLimit := 310+int(20*math.Sin(s/50)), 65536
 
 	totalHist := make([]float64, len(hist))
@@ -292,6 +292,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			MemLimitBytes:  &memLimit,
 			RSSBytes:       &rss,
 			CPUSeconds:     &cpuSeconds,
+			Host:           demoHostResources(s, uptime),
 			Goroutines:     1200 + int(40*math.Sin(s/45)),
 			OpenFDs:        &fds,
 			FDLimit:        &fdLimit,
@@ -338,4 +339,22 @@ func (d demoTopSource) FetchGoroutines(Provider) (*GoroutineGroups, error) {
 			{"net/http.(*persistConn).readLoop", total - a - b - c},
 		},
 	}, nil
+}
+
+func demoHostResources(seconds, uptime float64) *SnapshotHostResources {
+	// Integrate the changing busy fraction so successive counter deltas move.
+	total := uint64(800 * uptime)
+	busy := uint64(max(0, 800*(0.42*uptime+3*(math.Cos(float64(demoAnchor.Unix())/15)-math.Cos(seconds/15)))))
+	return &SnapshotHostResources{
+		CPUTotalJiffies:   &total,
+		CPUBusyJiffies:    &busy,
+		CPUCores:          new(uint64(8)),
+		MemTotalBytes:     new(uint64(16 * 1024 * demoMiB)),
+		MemAvailableBytes: new(uint64((8200 + 900*math.Sin(seconds/33)) * demoMiB)),
+		MemFreeBytes:      new(uint64((4200 + 700*math.Sin(seconds/33)) * demoMiB)),
+		CachedBytes:       new(uint64((3900 + 300*math.Cos(seconds/25)) * demoMiB)),
+		BuffersBytes:      new(uint64(160 * demoMiB)),
+		SwapTotalBytes:    new(uint64(2048 * demoMiB)),
+		SwapFreeBytes:     new(uint64((1800 + 100*math.Sin(seconds/47)) * demoMiB)),
+	}
 }

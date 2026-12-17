@@ -1,0 +1,52 @@
+package urnettools
+
+type topHostHistory struct {
+	busy, total uint64
+	cpu, used   []float64
+	memAt       string
+}
+
+func (h *topHostHistory) observe(host *SnapshotHostResources, snapshotAt string) {
+	if host == nil {
+		*h = topHostHistory{}
+		return
+	}
+	if host.CPUBusyJiffies != nil && host.CPUTotalJiffies != nil {
+		busy, total := *host.CPUBusyJiffies, *host.CPUTotalJiffies
+		switch {
+		case busy > total || total == 0:
+			h.cpu = nil
+			h.busy, h.total = 0, 0
+		case busy < h.busy || total < h.total || busy-h.busy > total-h.total:
+			*h = topHostHistory{busy: busy, total: total}
+		case total != h.total:
+			if h.total != 0 {
+				h.cpu = appendSystemSample(h.cpu, float64(busy-h.busy)/float64(total-h.total))
+			}
+			h.busy, h.total = busy, total
+		}
+	} else {
+		h.busy, h.total, h.cpu = 0, 0, nil
+	}
+
+	// The snapshot timestamp stays fixed across cached replies. Memory can
+	// change independently of CPU, and equal readings still belong in the trend.
+	if used := hostMemoryUsed(host); used != nil && (snapshotAt == "" || snapshotAt != h.memAt) {
+		h.used = appendSystemSample(h.used, float64(*used))
+		h.memAt = snapshotAt
+	}
+}
+
+func appendSystemSample(hist []float64, value float64) []float64 {
+	hist = append(hist, value)
+	return hist[max(0, len(hist)-topCPUHistory):]
+}
+
+func hostMemoryUsed(host *SnapshotHostResources) *uint64 {
+	if host.MemTotalBytes == nil || host.MemAvailableBytes == nil {
+		return nil
+	}
+	// Used is the RAM that is not available for new work, as in btop.
+	total := *host.MemTotalBytes
+	return new(total - min(total, *host.MemAvailableBytes))
+}
