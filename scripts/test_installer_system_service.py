@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Check the installer's --system service: the unit text and the install steps.
+
+Nothing here touches a real systemd. systemctl, sudo, id and hostname are shell
+functions, the unit directory is a temp directory, and the install path is a
+temp path.
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
+SCRIPT = INSTALLER.read_text()
+
+
+def function(name):
+    start = SCRIPT.index(name + " ()\n{\n")
+    return SCRIPT[start:SCRIPT.index("\n}\n", start) + 3]
+
+
+FUNCTIONS = "\n".join(
+    function(n)
+    for n in (
+        "system_restart_file",
+        "system_unit_ours",
+        "want_system_service",
+        "as_root",
+        "render_system_service",
+        "render_system_restart_path",
+        "render_system_restart_service",
+        "system_service_restart",
+        "setup_system_service",
+    )
+)
+
+# stubs shared by every test: a fake alice, a fake sudo and a logging systemctl
+PRELUDE = r'''
+id() {
+    case "$1" in
+        -un) echo alice ;;
+        -u) echo 1000 ;;
+    esac
+}
+hostname() { echo testhost; }
+sudo() { "$@"; }
+systemctl() {
+    printf '%s\n' "$*" >> "$ROOT/systemctl-calls"
+    # a stopped user unit; the system unit answers as running
+    case "$*" in "--user is-active"*) return 3 ;; esac
+    return 0
+}
+pr_info() { :; }
+pr_err() { fmt="$1"; shift; printf "ERROR: $fmt\n" "$@"; }
+system_service=0
+install_path="$ROOT/install"
+system_unit_dir="$ROOT/etc/systemd/system"
+system_service_file="$system_unit_dir/urnetwork.service"
+system_restart_path="$system_unit_dir/urnetwork-restart.path"
+system_restart_service="$system_unit_dir/urnetwork-restart.service"
+systemd_booted_dir="$ROOT/run/systemd/system"
+system_unit_marker="# Installed by urnet-tools --system"
+systemd_service="$ROOT/user/urnetwork.service"
+has_systemd=1
+mkdir -p "$install_path" "$system_unit_dir" "$systemd_booted_dir" "$ROOT/user"
+''' + FUNCTIONS
+
+
+def run(script, root):
+    result = subprocess.run(
+        ["sh", "-c", PRELUDE + "\n" + script],
+        env=dict(os.environ, ROOT=str(root)),
+        text=True,
+        capture_output=True,
+    )
+    return result
+
+
+class SystemService(unittest.TestCase):
+    def test_service_unit_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run('render_system_service alice', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            want = f'''# Installed by urnet-tools --system. Remove with: urnet-tools uninstall
+[Unit]
+Description=URnetwork Provider
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# HotSwap needs notify and NotifyAccess=all to transfer MainPID.
+# All supported providers send READY=1 at the startup barrier.
+Type=notify
+NotifyAccess=all
+User=alice
+Environment="HOST_HOSTNAME=testhost"
+ExecStart={tmp}/install/bin/urnetwork provide
+Restart=on-failure
+RestartForceExitStatus=SIGPIPE
+RestartSec=5
+# the one privilege the extender needs: to listen on ports below 1024 (TCP 443)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+'''
+            self.assertEqual(result.stdout, want)
+
+    def test_restart_unit_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run('render_system_restart_path; echo ---; render_system_restart_service /bin/systemctl', tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            path_unit, service_unit = result.stdout.split("---\n")
+            self.assertEqual(path_unit, f'''# Installed by urnet-tools --system
+[Unit]
+Description=Restart the URnetwork Provider when urnet-tools asks for it
+
+[Path]
+PathChanged={tmp}/install/.restart-request
+
+[Install]
+WantedBy=multi-user.target
+''')
+            self.assertEqual(service_unit, '''# Installed by urnet-tools --system
+[Unit]
+Description=Restart the URnetwork Provider after an update
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl try-restart urnetwork.service
+''')
+
+    def test_ownership_of_the_system_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = r'''
+check() { if system_unit_ours; then echo "$1 ours"; else echo "$1 not ours"; fi; }
+check absent
+render_system_service alice > "$system_service_file"
+check alice
+render_system_service bob > "$system_service_file"
+check bob
+printf '[Unit]\nDescription=someone else\nUser=alice\n' > "$system_service_file"
+check foreign
+'''
+            result = run(script, tmp)
+            self.assertEqual(
+                result.stdout.split("\n")[:4],
+                ["absent not ours", "alice ours", "bob not ours", "foreign not ours"],
+                result.stderr,
+            )
+
+    def test_want_system_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = r'''
+want_system_service && echo flag-off-yes || echo flag-off-no
+system_service=1
+want_system_service && echo flag-on-yes || echo flag-on-no
+system_service=0
+render_system_service alice > "$system_service_file"
+want_system_service && echo installed-yes || echo installed-no
+'''
+            result = run(script, tmp)
+            self.assertEqual(result.stdout.split(), ["flag-off-no", "flag-on-yes", "installed-yes"], result.stderr)
+
+    def test_install_writes_the_units_and_takes_over_the_user_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+printf '[Service]\n' > "$systemd_service"
+user_unit_was_active=1
+setup_system_service
+echo "rc=$?"
+[ -e "$systemd_service" ] && echo user-unit-left || echo user-unit-gone
+[ -s "$install_path/.restart-request" ] && echo request-file || echo no-request-file
+'''
+            result = run(script, root)
+            self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+            self.assertIn("user-unit-gone", result.stdout)
+            self.assertIn("request-file", result.stdout)
+            etc = root / "etc/systemd/system"
+            service = (etc / "urnetwork.service").read_text()
+            self.assertIn("User=alice\n", service)
+            self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE\n", service)
+            self.assertIn("PathChanged=" + str(root / "install/.restart-request"), (etc / "urnetwork-restart.path").read_text())
+            self.assertIn("try-restart urnetwork.service", (etc / "urnetwork-restart.service").read_text())
+            self.assertEqual((etc / "urnetwork.service").stat().st_mode & 0o777, 0o644)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertEqual(
+                calls,
+                [
+                    "--user disable --now urnetwork.service",
+                    "--user is-active --quiet urnetwork.service",
+                    "--user daemon-reload",
+                    "--user reset-failed urnetwork.service",
+                    "daemon-reload",
+                    "enable --now urnetwork-restart.path",
+                    "enable urnetwork.service",
+                    "start urnetwork.service",
+                ],
+            )
+
+    def test_a_second_install_changes_nothing_and_restarts_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+setup_system_service
+rm -f "$ROOT/systemctl-calls"
+setup_system_service
+echo "rc=$?"
+'''
+            result = run(script, root)
+            self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertNotIn("try-restart urnetwork.service", calls)
+            self.assertNotIn("start urnetwork.service", calls)
+
+    def test_a_changed_unit_restarts_a_running_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+setup_system_service
+printf '%s\n' '# Installed by urnet-tools --system. Remove with: urnet-tools uninstall' 'User=alice' 'Restart=no' > "$system_service_file"
+rm -f "$ROOT/systemctl-calls"
+setup_system_service
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertIn("try-restart urnetwork.service", calls)
+            self.assertIn("Restart=on-failure", (root / "etc/systemd/system/urnetwork.service").read_text())
+
+    def test_install_refuses_without_systemd_as_init(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run('rmdir "$systemd_booted_dir"; setup_system_service; echo "rc=$?"', tmp)
+            self.assertIn("rc=1", result.stdout)
+            self.assertIn("needs systemd as the init system", result.stdout)
+            self.assertFalse((Path(tmp) / "etc/systemd/system/urnetwork.service").exists())
+            self.assertFalse((Path(tmp) / "systemctl-calls").exists())
+
+    def test_a_user_asks_for_a_restart_through_the_request_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = run('system_service_restart; echo "rc=$?"', root)
+            self.assertIn("rc=0", result.stdout, result.stderr)
+            self.assertTrue((root / "install/.restart-request").read_text().strip().isdigit())
+            self.assertFalse((root / "systemctl-calls").exists())
+
+    def test_root_restarts_a_running_provider_directly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = run('id() { case "$1" in -u) echo 0 ;; -un) echo root ;; esac; }; system_service_restart', root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "systemctl-calls").read_text().splitlines(), ["try-restart urnetwork.service"])
+
+    def test_the_installer_documents_the_option(self):
+        self.assertIn("--system                Install or reinstall: run the provider as a system service", SCRIPT)
+        # the global options, then the install and reinstall options
+        self.assertEqual(SCRIPT.count("--system)\n"), 3)
+        self.assertIn("--system needs systemd as the init system", SCRIPT)
+
+
+if __name__ == "__main__":
+    unittest.main()
