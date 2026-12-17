@@ -8368,7 +8368,10 @@ Options:
     --all-operators                  provide: run one provider per operator in the operator list, each in its
                                      own state directory operators/<domain> below the provider state directory.
                                      Excludes --api_url, --connect_url, and the wallet flags.
-    --operators-url=<url>            Operator list URL. Defaults to the published list.
+    --operators-url=<url>            Operator list URL. Defaults to the published list. Only a list signed by
+                                     the subnet owner's key is taken, never one older than the list held. The
+                                     last good copy is kept in the state directory and each operator's endpoints
+                                     are pinned at first use.
     --operators-refresh=<duration>   How often to refresh the operator list; at least 1m. Default: 1h.
     --operator=<domain>              auth: sign in to this listed operator and write its jwt below its directory.
     --auto-register                  Provide --all-operators: sign in with the hotkey for every operator that
