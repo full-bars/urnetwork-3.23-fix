@@ -8375,7 +8375,8 @@ Options:
                                      has no jwt yet. Needs --hotkey_seed_file.
     --allow-client-registration      With provide --all-operators: allow a new operator's provider to create its
                                      client identity when that operator's state directory has no .provider.key
-                                     yet. Without it a new operator directory is refused. Plain provide is unchanged.
+                                     yet. A signed-in operator directory with no client history registers by itself;
+                                     the flag is needed for any other new directory. Plain provide is unchanged.
     --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.
