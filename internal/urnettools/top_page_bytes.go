@@ -1,7 +1,6 @@
 package urnettools
 
 import (
-	"fmt"
 	"github.com/urnetwork/connect/internal/tui"
 )
 
@@ -37,13 +36,11 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)
+		m.drawBytesExtender(box, 8)
 		return
 	}
-	p4, p6, _ := familyShare(float64(fb.billableV4), float64(fb.billableV6))
-	q4, q6, _ := familyShare(float64(fb.totalV4), float64(fb.totalV6))
-	put(6, "billable v4", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.billableV4)), p4))
-	put(7, "billable v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.billableV6)), p6))
-	put(8, "moved v4", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV4)), q4))
-	put(9, "moved v6", fmt.Sprintf("%s (%d%%)", tui.Bytes(float64(fb.totalV6)), q6))
-	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 10, th.Dim)
+	m.familyBarRow(box, 6, "billable", fb.billableV4, fb.billableV6)
+	m.familyBarRow(box, 7, "moved", fb.totalV4, fb.totalV6)
+	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 8, th.Dim)
+	m.drawBytesExtender(box, 10)
 }

@@ -58,7 +58,7 @@ func (m *topModel) directionData(billable bool) (up, down []float64, pUp, pDown 
 		pp := m.snap.Traffic.Packets
 		pUp, pDown = pp.BillableTx.HistoryPps, pp.BillableRx.HistoryPps
 	}
-	return up, down, pUp, pDown, m.now().Truncate(interval), interval, true
+	return up, down, pUp, pDown, m.historyNewest(interval), interval, true
 }
 
 // billablePageAvailable offers the billable direction page when the provider
@@ -83,6 +83,14 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), title, th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:"+id, content)
+	m.drawDirectionChart(box, id, billable, false)
+}
+
+// drawDirectionChart draws the mirrored upload and download chart for one
+// quantity into box, which the caller has framed. The Billable and Total pages
+// use it, and so does the Overview. solid fills the area under the byte curves.
+func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, solid bool) {
+	th := m.theme
 	up, down, pUp, pDown, newest, interval, ok := m.directionData(billable)
 	if !ok {
 		msg := "waiting for the provider"
@@ -117,6 +125,7 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 		Interval: interval,
 		Window:   m.remoteWindow(),
 		Scales:   m.directionScales,
+		Solid:    solid,
 		ASCII:    th.ASCII,
 		Dim:      th.Dim,
 		Text:     th.Accent,
@@ -142,4 +151,38 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 		})
 	}
 	drawRemoteChart(box, chart)
+}
+
+// drawOverviewDirection draws one Overview graph box: a frame titled with the
+// window, and the mirrored upload and download chart filled solid inside it.
+func (m *topModel) drawOverviewDirection(b *tui.Buffer, name, id string, billable bool, sr topSeries) {
+	th := m.theme
+	box := tui.DrawBox(b, m.throughputTitle(name, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	m.drawDirectionChart(box, "overview "+id, billable, true)
+}
+
+// directionHasSamples reports whether the Overview can draw its graphs from the
+// direction block: the block carries history, it is fresh enough to fill the
+// window, and the zoom is the live one. The 1 hour and 24 hour zooms plot their
+// own history, and a direction chart would show the last minutes under their
+// title. A snapshot older than the window has nothing left to show, and the live
+// traffic polls keep the old graph moving when snapshots stall.
+func (m *topModel) directionHasSamples() bool {
+	if !m.directionAvailable() || m.windowHours != 0 {
+		return false
+	}
+	d := m.snap.Traffic.Directions
+	if len(d.BillableTx.HistoryBps) == 0 && len(d.BillableRx.HistoryBps) == 0 {
+		return false
+	}
+	// The newest sample is dated by the sample clock when the provider counts
+	// its samples, and by the time the snapshot was accepted when it does not.
+	newest, ok := m.sampleClock.at(m.snap.Rate.HistorySeq)
+	if !ok {
+		newest = m.snapAt
+		if newest.IsZero() {
+			newest = m.now()
+		}
+	}
+	return m.now().Sub(newest) < m.remoteWindow()
 }

@@ -440,9 +440,13 @@ type SnapshotRestart struct {
 // SnapshotResources fields the platform cannot supply are left zero and
 // omitted from the JSON.
 type SnapshotResources struct {
-	HeapInuseBytes uint64  `json:"heap_inuse_bytes"`
-	MemLimitBytes  uint64  `json:"mem_limit_bytes,omitempty"`
-	RSSBytes       uint64  `json:"rss_bytes,omitempty"`
+	HeapInuseBytes uint64 `json:"heap_inuse_bytes"`
+	MemLimitBytes  uint64 `json:"mem_limit_bytes,omitempty"`
+	RSSBytes       uint64 `json:"rss_bytes,omitempty"`
+	// CPUSeconds is the user and system CPU time the process has used since it
+	// started. A reader divides the change between two reads by the time between
+	// them to get a load, where 1.0 is one core.
+	CPUSeconds     float64 `json:"cpu_seconds,omitempty"`
 	Goroutines     int     `json:"goroutines"`
 	OpenFDs        uint64  `json:"open_fds,omitempty"`
 	FDLimit        uint64  `json:"fd_limit,omitempty"`

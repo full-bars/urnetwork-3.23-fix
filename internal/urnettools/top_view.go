@@ -269,8 +269,16 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	secondGraphTitle := -1
 	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
-		m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-		m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		if m.directionHasSamples() {
+			// Upload above and download below one center line, filled and
+			// shaded, with the peaks labelled: the same chart as the Billable
+			// and Total pages.
+			m.drawOverviewDirection(b.Sub(graphs[0]), "Billable", "billable", true, sr)
+			m.drawOverviewDirection(b.Sub(graphs[1]), "Total traffic", "total", false, sr)
+		} else {
+			m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+			m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+		}
 		secondGraphTitle = graphs[1].Y
 	} else {
 		title := "Throughput"
@@ -1285,6 +1293,9 @@ func (m *topModel) resourceRows() int {
 	if r.OpenFDs != nil {
 		n++
 	}
+	if r.CPUSeconds != nil {
+		n++
+	}
 	if r.RSSBytes != nil {
 		n++
 	}
@@ -1328,8 +1339,39 @@ func (m *topModel) drawResources(b *tui.Buffer) {
 		m.kvAt(b, col, y, "fds", strconv.Itoa(*r.OpenFDs), tui.Style{})
 		y++
 	}
+	if r.CPUSeconds != nil {
+		// 100% is one core. The load shows once two readings are in.
+		if len(m.cpu.hist) == 0 {
+			m.kvAt(b, col, y, "cpu", "...", th.Dim)
+		} else {
+			pct := fmt.Sprintf("%.0f%%", m.cpu.load*100)
+			m.kvAt(b, col, y, "cpu", pct, tui.Style{})
+			if room := b.Width() - col - len(pct) - 1; room >= 4 && len(m.cpu.hist) > 1 {
+				vals := make([]uint64, len(m.cpu.hist))
+				for i, v := range m.cpu.hist {
+					vals[i] = uint64(max(v*1000, 0))
+				}
+				b.Put(tui.Spark(vals, min(room, 16), th.ASCII), col+len(pct)+1, y, th.Graph)
+			}
+		}
+		y++
+	}
 	if r.RSSBytes != nil {
-		m.kvAt(b, col, y, "rss", tui.Bytes(float64(*r.RSSBytes)), tui.Style{})
+		rss := tui.Bytes(float64(*r.RSSBytes))
+		m.kvAt(b, col, y, "rss", rss, tui.Style{})
+		// The trend after the figure, scaled from the history's own low so a
+		// slow climb shows as a slope and a flat process as a flat line.
+		if room := b.Width() - col - len(rss) - 1; room >= 4 && len(m.rssHist) > 1 {
+			lo := m.rssHist[0]
+			for _, v := range m.rssHist {
+				lo = min(lo, v)
+			}
+			vals := make([]uint64, len(m.rssHist))
+			for i, v := range m.rssHist {
+				vals[i] = uint64(max(v-lo, 0))
+			}
+			b.Put(tui.Spark(vals, min(room, 16), th.ASCII), col+len(rss)+1, y, th.Graph)
+		}
 		y++
 	}
 	if r.Goroutines > 0 && !m.hasInternals() {

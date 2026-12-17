@@ -60,6 +60,11 @@ type extenderManager struct {
 	tally         *extenderTally
 	tallyLoaded   bool
 	tallyLastSave time.Time
+
+	// bytes relayed per carrier and IP family, kept across restarts
+	// (extender_bytes_tally.go)
+	bytesTally       *extenderBytesTally
+	bytesTallyLoaded bool
 }
 
 var globalExtenderManager = newExtenderManager()
@@ -275,6 +280,7 @@ func (m *extenderManager) startLocked(why string, source string) error {
 	importantLogf("🌉✅ [extender] started (%s; setting from %s). It listens for censored clients on tcp 443 (required), then udp 443 and dns 4053, then asks the platform to list this host.\n", why, source)
 	// the new role's counters start from zero
 	m.tallyRef().Rebase()
+	m.bytesTallyRef().Rebase()
 	if m.inputs != nil {
 		role.StartActivation(m.inputs)
 	}
@@ -415,6 +421,34 @@ func (m *extenderManager) tallyRef() *extenderTally {
 	return m.tally
 }
 
+// bytesTallyRef returns the byte tally, loading it from disk the first time.
+// Caller holds m.mu or is the only user.
+func (m *extenderManager) bytesTallyRef() *extenderBytesTally {
+	if m.bytesTally == nil {
+		path, err := providerStatePath(extenderBytesTallyFileName)
+		if err != nil {
+			path = ""
+		}
+		m.bytesTally = newExtenderBytesTally(path)
+	}
+	if !m.bytesTallyLoaded {
+		m.bytesTallyLoaded = true
+		if m.bytesTally.path != "" {
+			if err := m.bytesTally.Load(); err != nil {
+				importantLogf("🌉⚠️ [extender] the saved byte tally %s could not be read (%v); counting from zero. The file will be replaced.\n", m.bytesTally.path, err)
+			}
+		}
+	}
+	return m.bytesTally
+}
+
+// bytesLifetime is the saved per-carrier byte totals and when they began.
+func (m *extenderManager) bytesLifetime() (time.Time, map[string]extenderBytesLifetime) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.bytesTallyRef().Lifetime()
+}
+
 // sampleTally folds the CURRENT role's served counters into the tally and saves
 // it at most once a minute. It reads the role under the manager lock rather than
 // taking one from the caller: a role handed in before a replacement would be
@@ -438,9 +472,11 @@ func (m *extenderManager) sampleCarrierRates() {
 
 func (m *extenderManager) sampleTallyLocked(role *extenderRole) {
 	tally := m.tallyRef()
+	bytesTally := m.bytesTallyRef()
 	if role != nil {
 		snapshot := role.snapshot()
 		tally.Observe(extenderRequestsServed(snapshot.ServedCounts))
+		bytesTally.Observe(snapshot.CarrierBytes)
 	}
 	if tally.path == "" || time.Since(m.tallyLastSave) < time.Minute {
 		return
@@ -448,6 +484,11 @@ func (m *extenderManager) sampleTallyLocked(role *extenderRole) {
 	m.tallyLastSave = time.Now()
 	if err := tally.Save(); err != nil {
 		tlog("🌉⚠️ [extender] could not save the request tally to %s: %v\n", tally.path, err)
+	}
+	if bytesTally.path != "" {
+		if err := bytesTally.Save(); err != nil {
+			tlog("🌉⚠️ [extender] could not save the byte tally to %s: %v\n", bytesTally.path, err)
+		}
 	}
 }
 
@@ -467,5 +508,11 @@ func (m *extenderManager) SaveTally() {
 	}
 	if err := tally.Save(); err != nil {
 		tlog("🌉⚠️ [extender] could not save the request tally to %s: %v\n", tally.path, err)
+	}
+	bytesTally := m.bytesTallyRef()
+	if bytesTally.path != "" {
+		if err := bytesTally.Save(); err != nil {
+			tlog("🌉⚠️ [extender] could not save the byte tally to %s: %v\n", bytesTally.path, err)
+		}
 	}
 }

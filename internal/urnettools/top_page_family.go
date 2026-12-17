@@ -123,13 +123,21 @@ func (m *topModel) familyData() (v4Up, v6Up, v4Down, v6Down []float64, newest ti
 	// is retained its history ages out of the window, and the next snapshot
 	// dates its samples afresh. A model handed a snapshot directly (the demo and
 	// the golden fixtures) has no acceptance time and keeps the clock.
-	newest = m.snapAt
-	if newest.IsZero() {
-		newest = m.now()
+	// A provider that numbers its samples dates them on the sample clock, which
+	// does not move a sample between snapshots. Without the index the arrival
+	// second is the best date there is.
+	if t, ok := m.sampleClock.at(m.snap.Rate.HistorySeq); ok {
+		newest = t
+	} else {
+		newest = m.snapAt
+		if newest.IsZero() {
+			newest = m.now()
+		}
+		newest = newest.Truncate(interval)
 	}
 	return f.BillableTx.V4.HistoryBps, f.BillableTx.V6.HistoryBps,
 		f.BillableRx.V4.HistoryBps, f.BillableRx.V6.HistoryBps,
-		newest.Truncate(interval), interval, true
+		newest, interval, true
 }
 
 // familyShare is the whole-percentage split of two byte figures over the window.

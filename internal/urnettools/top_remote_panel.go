@@ -66,6 +66,19 @@ func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval 
 	if s.Rate.HistoryIntervalSeconds > 0 {
 		interval = time.Duration(s.Rate.HistoryIntervalSeconds * float64(time.Second))
 	}
+	// At the default poll of one second or slower, a provider that numbers its
+	// history samples gives every sample one fixed
+	// time on the sample clock, so the graph scrolls smoothly and never steps
+	// back. The client's own ring cannot do that: it adds a column per poll but
+	// is dated by the wall second, and the two only agree by luck.
+	if t, ok := m.sampleClock.at(s.Rate.HistorySeq); ok && len(s.Rate.HistoryBps) > 0 && m.interval >= time.Second &&
+		m.now().Sub(t) < m.remoteWindow() {
+		up = s.Rate.HistoryBps
+		if s.Traffic != nil {
+			down = s.Traffic.TotalHistoryBps
+		}
+		return up, down, t, interval, true
+	}
 	// The client-side ring carries one slot per second and marks missed
 	// seconds as gaps; the provider's own ring is the fallback before the
 	// first traffic poll lands.
@@ -83,7 +96,7 @@ func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval 
 	if s.Traffic != nil {
 		down = s.Traffic.TotalHistoryBps
 	}
-	return up, down, m.now().Truncate(interval), interval, true
+	return up, down, m.historyNewest(interval), interval, true
 }
 
 // drawRemote draws the Remote panel from the model alone.

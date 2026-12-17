@@ -426,6 +426,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_mem_sys_bytes` | gauge | | Memory obtained from the OS |
 | `urnet_mem_limit_bytes` | gauge | | The Go memory limit in effect |
 | `urnet_rss_bytes` | gauge | | Resident set size (Linux) |
+| `urnet_cpu_seconds_total` | counter | | CPU time the provider process has used, user plus system (not on Windows) |
 | `urnet_open_fds` | gauge | | Open file descriptors (Linux) |
 | `urnet_fd_limit` | gauge | | File descriptor limit (Linux) |
 | `urnet_restart_reason` | gauge | `reason` | Value 1 for the reason the current process started; absent for other reasons |

@@ -33,6 +33,9 @@ const (
 	// for a second and building one is the costly part, so asking more often
 	// gains nothing.
 	topSnapshotEvery = time.Second
+	// topRSSHistory is how many snapshots of resident memory are kept: ten
+	// minutes at the one second snapshot cadence.
+	topRSSHistory = 600
 	// topRetryDelay is how long a silent provider is left alone between
 	// attempts, and the number the DISCONNECTED countdown counts down from.
 	topRetryDelay = 3 * time.Second
@@ -164,9 +167,17 @@ type topModel struct {
 	retry      time.Duration // pause between attempts on a silent provider
 	now        func() time.Time
 
-	conn      topConn
-	snap      *NodeSnapshot // last good snapshot of the current provider
-	snapAt    time.Time     // when snap was accepted, for a reader dating its samples
+	conn   topConn
+	snap   *NodeSnapshot // last good snapshot of the current provider
+	snapAt time.Time     // when snap was accepted, for a reader dating its samples
+	// sampleClock dates the provider's history samples, so a graph places each
+	// sample at one local time however the polls fall (top_sample_clock.go)
+	sampleClock topSampleClock
+	// rssHist is the provider's resident memory, one reading per accepted
+	// snapshot, for the trend beside the rss figure
+	rssHist []float64
+	// cpu is the provider's CPU load from the change in its CPU seconds
+	cpu       topCPU
 	downSince time.Time
 	nextRetry time.Time
 	lastErr   string
@@ -270,11 +281,14 @@ type topModel struct {
 	// ten minute ring, 1 shows the downsampled hour, 24 the day. windowB and
 	// windowT hold the client-side downsampled history, binned from the same
 	// snapshots, so a provider never has to keep a longer ring.
-	windowHours  int
-	windowB      topWindow
-	windowT      topWindow
-	windowScaleB topScale
-	windowScaleT topScale
+	windowHours int
+	// bytesSinceStart makes page 7 count the extender since the provider
+	// started instead of over its lifetime (key e on that page)
+	bytesSinceStart bool
+	windowB         topWindow
+	windowT         topWindow
+	windowScaleB    topScale
+	windowScaleT    topScale
 
 	// rt is the runtime (Internals) panel's state.
 	rt topRuntime
@@ -784,6 +798,20 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
+	historyInterval := time.Second
+	if snap.Rate.HistoryIntervalSeconds > 0 {
+		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
+	}
+	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
+	if snap.Resources.CPUSeconds != nil {
+		m.cpu.observe(*snap.Resources.CPUSeconds, now)
+	}
+	if snap.Resources.RSSBytes != nil {
+		m.rssHist = append(m.rssHist, float64(*snap.Resources.RSSBytes))
+		if len(m.rssHist) > topRSSHistory {
+			m.rssHist = m.rssHist[len(m.rssHist)-topRSSHistory:]
+		}
+	}
 	// The provider computes its own one and five minute averages, so the peaks
 	// come from the same figures the rows above them show.
 	{
@@ -912,6 +940,10 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 	if restarted {
 		m.lossSeq++
 		m.transportsHistory.reset()
+		// the new process counts its history samples from its own start
+		m.sampleClock.reset()
+		m.rssHist = nil
+		m.cpu.reset()
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1133,6 +1165,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				return topNone
 			}
 			return topCopy
+		case 'e':
+			if m.selectedPage().id == "bytes" {
+				m.bytesSinceStart = !m.bytesSinceStart
+			}
 		case 't':
 			switch m.windowHours {
 			case 0:
@@ -1270,6 +1306,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.liveFamilyBytes = topFamilyBytes{}
 	m.trafficHistory = topTrafficHistory{}
 	m.winRing.reset()
+	m.sampleClock.reset()
+	m.rssHist = nil
+	m.cpu.reset()
 	m.peaks.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
@@ -1289,6 +1328,9 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.lastExtender = time.Time{}
 	m.lastAnswer, m.lastDone, m.failStreak, m.backoff, m.slowReported = time.Time{}, time.Time{}, 0, 0, false
 	m.winRing.reset()
+	m.sampleClock.reset()
+	m.rssHist = nil
+	m.cpu.reset()
 	for i := range m.winScaleB {
 		m.winScaleB[i].reset()
 		m.winScaleT[i].reset()

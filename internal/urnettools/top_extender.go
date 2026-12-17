@@ -150,7 +150,8 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 		}
 		for _, port := range f.Ports {
 			level := topInfo
-			if strings.Contains(port.State, "left out") {
+			// "left out" is the wording of older providers.
+			if strings.Contains(port.State, "probe failed") || strings.Contains(port.State, "left out") {
 				level = topWarn
 			}
 			rows = append(rows, topExtenderRow{key, port.Name + ": " + port.State, level})
