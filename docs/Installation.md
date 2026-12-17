@@ -195,6 +195,10 @@ From 35.7, `urnet-tools update` installs a newer tool first when one is availabl
 - The update from 35.6 to 35.7 still uses the order of the 35.6 tool.
 - On 35.5 with port-443 file permission, run `urnet-tools self-update` first. This avoids a possible false failure of the old tool.
 
+A binary that a package manager installed (apt, dnf, Homebrew, winget or Chocolatey) is never replaced by `urnet-tools update` or `urnet-tools self-update`. The package marks it with a `managed-by` file in `<prefix>/share/urnetwork-provider/`, whose first line is the update command, and `update` prints that command instead. Winget's portable installs are found by their package folder. An unattended run (the update timer, `-f`) prints the command and exits with success. A run at a terminal exits with an error so you see it.
+
+Two minutes after start and every six hours, the provider reads the release feed and writes a warning to its log when it runs an older release than the latest and nothing has installed it. Outside a container the warning waits until the release is more than eight days old, so the weekly update timer has time to run. It names `urnet-tools update`, or the package manager's command. Set `URNETWORK_NO_RELEASE_CHECK=1` to stop the provider from reading the feed.
+
 The Linux installer reads restart confirmation from the terminal even when the script is piped. Without a terminal, pass `-y` to approve the restart.
 
 OpenRC tree preparation must succeed before the service is installed. If a systemd restart fails, the installer tries to restore both the previous unit and the previous binary.
