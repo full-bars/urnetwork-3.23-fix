@@ -161,22 +161,28 @@ func (m *topModel) drawOverviewDirection(b *tui.Buffer, name, id string, billabl
 	m.drawDirectionChart(box, "overview "+id, billable, true)
 }
 
-// directionHasSamples reports whether the direction block carries any history
-// yet, and fresh enough to fill the window. The Overview keeps its
-// single-direction graphs until it does.
+// directionHasSamples reports whether the Overview can draw its graphs from the
+// direction block: the block carries history, it is fresh enough to fill the
+// window, and the zoom is the live one. The 1 hour and 24 hour zooms plot their
+// own history, and a direction chart would show the last minutes under their
+// title. A snapshot older than the window has nothing left to show, and the live
+// traffic polls keep the old graph moving when snapshots stall.
 func (m *topModel) directionHasSamples() bool {
-	if !m.directionAvailable() {
+	if !m.directionAvailable() || m.windowHours != 0 {
 		return false
 	}
 	d := m.snap.Traffic.Directions
 	if len(d.BillableTx.HistoryBps) == 0 && len(d.BillableRx.HistoryBps) == 0 {
 		return false
 	}
-	// A snapshot older than the window has nothing left to show. The live
-	// traffic polls keep the old graph moving when snapshots stall.
-	interval := time.Second
-	if m.snap.Rate.HistoryIntervalSeconds > 0 {
-		interval = time.Duration(m.snap.Rate.HistoryIntervalSeconds * float64(time.Second))
+	// The newest sample is dated by the sample clock when the provider counts
+	// its samples, and by the time the snapshot was accepted when it does not.
+	newest, ok := m.sampleClock.at(m.snap.Rate.HistorySeq)
+	if !ok {
+		newest = m.snapAt
+		if newest.IsZero() {
+			newest = m.now()
+		}
 	}
-	return m.now().Sub(m.historyNewest(interval)) < m.remoteWindow()
+	return m.now().Sub(newest) < m.remoteWindow()
 }

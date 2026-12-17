@@ -323,3 +323,118 @@ func TestTopResourcesShowsRSSTrend(t *testing.T) {
 		t.Fatalf("the rss row has no trend: %q", line)
 	}
 }
+
+// When the best poll ages out of the window the dating may only creep later, so
+// a sample the graph already shows never steps right.
+func TestTopSampleClockNeverMovesASampleLaterWhenTheBestPollAgesOut(t *testing.T) {
+	var c topSampleClock
+	base := time.Unix(1_790_000_000, 0)
+	var prev time.Time
+	worst := time.Duration(0)
+	for k := 0; k < 700; k++ {
+		late := 800 * time.Millisecond // every poll but the first
+		if k == 0 {
+			late = 0
+		}
+		seq := uint64(1000 + k)
+		c.observe(base.Add(time.Duration(k)*time.Second+late), seq, time.Second)
+		got, _ := c.at(1150)
+		if !prev.IsZero() {
+			worst = max(worst, got.Sub(prev))
+		}
+		prev = got
+	}
+	if worst > topSampleClockCreep {
+		t.Fatalf("a retained sample moved %v later in one poll, want at most %v", worst, topSampleClockCreep)
+	}
+}
+
+// A restarted provider counts its history from its own start, even when the new
+// count is already higher than the last one the old process reported.
+func TestTopSampleClockStartsOverOnARestartWithAHigherCount(t *testing.T) {
+	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+	m, clock := liveModel(t, time.Second)
+	base := clock.Now()
+	for at := 30.0; at < 40; at++ {
+		clock.t = base.Add(time.Duration((at - 30) * float64(time.Second)))
+		m.apply(m.gen, f.directionSnapshot(t, at), nil)
+	}
+	clock.t = base.Add(10 * time.Second)
+	s := f.directionSnapshot(t, 40)
+	s.StartedAt = "2026-12-17T09:00:00Z" // a different process
+	s.UptimeSeconds = 2
+	s.Rate.HistorySeq += 5000 // already past the old process's count
+	m.apply(m.gen, s, nil)
+	got, ok := m.sampleClock.at(s.Rate.HistorySeq)
+	if !ok || got.Sub(clock.Now()).Abs() > time.Millisecond {
+		t.Fatalf("the new process's newest sample is dated %v, want the arrival %v", got, clock.Now())
+	}
+}
+
+// The 1 hour and 24 hour zooms of the Overview plot their own history, so the
+// direction chart, which shows the last minutes, is not used for them.
+func TestTopOverviewKeepsItsOwnGraphsForTheLongZooms(t *testing.T) {
+	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+	m, clock := liveModel(t, time.Second)
+	base := clock.Now()
+	for at := 30.0; at < 45; at++ {
+		clock.t = base.Add(time.Duration((at - 30) * float64(time.Second)))
+		m.apply(m.gen, f.directionSnapshot(t, at), nil)
+	}
+	if !m.directionHasSamples() {
+		t.Fatal("the live zoom should use the direction chart")
+	}
+	for _, hours := range []int{1, 24} {
+		m.windowHours = hours
+		if m.directionHasSamples() {
+			t.Errorf("the %d hour zoom used the direction chart", hours)
+		}
+	}
+}
+
+// A provider that sends no sample count is judged by when its snapshot arrived:
+// a snapshot older than the window sends the Overview back to its live graph.
+func TestTopOverviewFallsBackWhenAnUnindexedSnapshotGoesStale(t *testing.T) {
+	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+	m, clock := liveModel(t, time.Second)
+	s := f.directionSnapshot(t, 30)
+	s.Rate.HistorySeq = 0
+	m.apply(m.gen, s, nil)
+	if !m.directionHasSamples() {
+		t.Fatal("a fresh unindexed snapshot should draw the direction chart")
+	}
+	clock.Advance(m.remoteWindow() + time.Minute)
+	if m.directionHasSamples() {
+		t.Fatal("a stale unindexed snapshot kept the direction chart")
+	}
+}
+
+// When snapshots stop but the traffic polls go on, the Remote page leaves the
+// stale provider history for the client's live ring.
+func TestTopRemoteLeavesStaleProviderHistoryForTheLiveRing(t *testing.T) {
+	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}
+	m, clock := liveModel(t, time.Second)
+	m.apply(m.gen, f.directionSnapshot(t, 30), nil)
+	m.trafficHistory.billable = remoteFlat(60, 5)
+	m.trafficHistory.total = remoteFlat(60, 9)
+	up, _, _, _, ok := m.remoteData()
+	if !ok || len(up) != len(m.snap.Rate.HistoryBps) {
+		t.Fatalf("a fresh snapshot should give the provider history, got %d samples", len(up))
+	}
+	clock.Advance(m.remoteWindow() + time.Minute)
+	up, _, _, _, ok = m.remoteData()
+	if !ok || len(up) != 60 {
+		t.Fatalf("stale provider history should give way to the client ring of 60, got %d", len(up))
+	}
+}
+
+// An empty count draws an empty bar, not a full one beside 0 B.
+func TestBytesFamilyBarIsEmptyWithoutBytes(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	b := tui.New(80, 1)
+	m.familyBarRow(b, 0, "billable", 0, 0)
+	got := b.String()
+	if strings.ContainsAny(got, "█▓") || !strings.Contains(got, "0 B") {
+		t.Fatalf("a zero count drew %q", got)
+	}
+}

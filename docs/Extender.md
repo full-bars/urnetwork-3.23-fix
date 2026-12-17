@@ -107,7 +107,7 @@ The role keeps four small files in `~/.urnetwork/` (in Docker, `/root/.urnetwork
 | `extender_pacing.json` | When each address family may next ask the platform, and whether its listing is valid. A restart resumes the schedule instead of asking everything at once. |
 | `extender_directory.json` | The platform's signed records, so a restart can recognise that a listing is still valid. |
 | `extender_tally.json` | The request counts for 24 hours, 7 days and lifetime. |
-| `extender_bytes_tally.json` | The bytes each port relayed over the provider's lifetime, split into in and out and into IPv4 and IPv6. `urnet-tools top` shows them on the Bytes page. Delete the file to start the count again. |
+| `extender_bytes_tally.json` | The bytes each port relayed over the provider's lifetime, split into in and out and into IPv4 and IPv6. `urnet-tools top` shows them on the Bytes page. Stop the provider before you delete the file to start the count again. A running provider writes its totals back on the next save. |
 
 After a restart a family whose listing is still valid shows ACTIVE straight away. The provider then asks the platform once more at a random moment in the next 30 minutes, so a fleet that restarts together does not ask together. A family with no valid listing asks as soon as it is allowed.
 

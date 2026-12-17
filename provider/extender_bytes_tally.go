@@ -50,6 +50,12 @@ type extenderBytesTally struct {
 	// the cumulative reading last taken from the running role, in this process
 	last  map[string]extenderBytesLifetime
 	dirty bool
+	// gen counts the changes to the totals. Save keeps the tally dirty when
+	// the totals changed while it was writing.
+	gen uint64
+	// afterSnapshot runs in Save between taking the snapshot and writing it,
+	// so a test can change the totals at that point. It is nil otherwise.
+	afterSnapshot func()
 }
 
 func newExtenderBytesTally(path string) *extenderBytesTally {
@@ -119,6 +125,7 @@ func (t *extenderBytesTally) Observe(readings map[string]extender.ExtenderCarrie
 	if t.sinceUnix == 0 {
 		t.sinceUnix = t.now().Unix()
 		t.dirty = true
+		t.gen++
 	}
 	for carrier, stats := range readings {
 		current := extenderBytesLifetimeOf(stats)
@@ -132,6 +139,7 @@ func (t *extenderBytesTally) Observe(readings map[string]extender.ExtenderCarrie
 		}
 		t.carriers[carrier] = t.carriers[carrier].plus(delta)
 		t.dirty = true
+		t.gen++
 	}
 }
 
@@ -187,11 +195,16 @@ func (t *extenderBytesTally) Save() error {
 		t.mu.Unlock()
 		return nil
 	}
+	savedGen := t.gen
 	file := extenderBytesTallyFile{SinceUnix: t.sinceUnix, Carriers: make(map[string]extenderBytesLifetime, len(t.carriers))}
 	for carrier, total := range t.carriers {
 		file.Carriers[carrier] = total
 	}
+	hook := t.afterSnapshot
 	t.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	b, err := json.Marshal(file)
 	if err != nil {
 		return err
@@ -200,7 +213,9 @@ func (t *extenderBytesTally) Save() error {
 		return err
 	}
 	t.mu.Lock()
-	t.dirty = false
+	if t.gen == savedGen {
+		t.dirty = false
+	}
 	t.mu.Unlock()
 	return nil
 }

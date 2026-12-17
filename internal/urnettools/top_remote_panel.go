@@ -71,7 +71,8 @@ func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval 
 	// time on the sample clock, so the graph scrolls smoothly and never steps
 	// back. The client's own ring cannot do that: it adds a column per poll but
 	// is dated by the wall second, and the two only agree by luck.
-	if t, ok := m.sampleClock.at(s.Rate.HistorySeq); ok && len(s.Rate.HistoryBps) > 0 && m.interval >= time.Second {
+	if t, ok := m.sampleClock.at(s.Rate.HistorySeq); ok && len(s.Rate.HistoryBps) > 0 && m.interval >= time.Second &&
+		m.now().Sub(t) < m.remoteWindow() {
 		up = s.Rate.HistoryBps
 		if s.Traffic != nil {
 			down = s.Traffic.TotalHistoryBps

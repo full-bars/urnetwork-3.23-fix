@@ -121,3 +121,35 @@ func TestExtenderBytesTallyMissingFileIsEmpty(t *testing.T) {
 		t.Fatalf("empty tally = %v %v", since, got)
 	}
 }
+
+// Bytes counted while a save is writing stay marked as unsaved, so the next
+// save writes them and a restart does not lose them.
+func TestExtenderBytesTallyKeepsBytesCountedDuringASave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tally.json")
+	tally := newExtenderBytesTally(path)
+	tally.Observe(bytesReading(100, 0, 100, 0))
+	tally.afterSnapshot = func() {
+		tally.afterSnapshot = nil
+		tally.Observe(bytesReading(300, 0, 300, 0)) // 200 more in and out
+	}
+	if err := tally.Save(); err != nil {
+		t.Fatal(err)
+	}
+	tally.mu.Lock()
+	dirty := tally.dirty
+	tally.mu.Unlock()
+	if !dirty {
+		t.Fatal("the save cleared the dirty flag over bytes it had not written")
+	}
+	if err := tally.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newExtenderBytesTally(path)
+	if err := loaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	_, got := loaded.Lifetime()
+	if c := got["tcp-443"]; c.IngressBytes != 300 || c.EgressBytes != 300 {
+		t.Fatalf("saved totals = %+v, want 300 in and 300 out", c)
+	}
+}

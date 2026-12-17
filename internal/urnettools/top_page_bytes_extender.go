@@ -289,7 +289,11 @@ func (m *topModel) familyBarRow(box *tui.Buffer, y int, label string, v4, v6 uin
 		box.Put(tui.Truncate(text, w-labelW-1, th.ASCII), labelW+1, y, tui.Style{})
 		return
 	}
-	m.stackedBar(box, labelW+1, y, barW, 1, share, split)
+	frac := 1.0
+	if v4+v6 == 0 {
+		frac = 0 // nothing counted yet: an empty bar beside 0 B
+	}
+	m.stackedBar(box, labelW+1, y, barW, frac, share, split)
 	box.Put(text, labelW+1+barW+1, y, tui.Style{})
 }
 

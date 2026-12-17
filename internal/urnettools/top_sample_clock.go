@@ -22,7 +22,8 @@ type topSampleClock struct {
 	lastSeq  uint64
 	offsets  []int64
 	next     int
-	min      int64
+	min      int64 // the smallest offset of the last topSampleClockKeep observations
+	cur      int64 // the offset samples are dated by: follows min, but only creeps up
 	ok       bool
 }
 
@@ -31,6 +32,11 @@ type topSampleClock struct {
 // that arrived promptly and short enough to follow a slow drift between the two
 // clocks.
 const topSampleClockKeep = 300
+
+// topSampleClockCreep is the most the dating may move later on one poll. A
+// millisecond a second is far below a dot of the graph, and still follows a
+// drift of 0.1% between the provider's clock and ours.
+const topSampleClockCreep = time.Millisecond
 
 func (c *topSampleClock) reset() { *c = topSampleClock{} }
 
@@ -57,6 +63,16 @@ func (c *topSampleClock) observe(arrival time.Time, seq uint64, interval time.Du
 	for _, o := range c.offsets[1:] {
 		c.min = min(c.min, o)
 	}
+	// A better poll moves the dating at once, which moves samples earlier and
+	// so the same way the graph scrolls. When the best poll ages out of the
+	// window the dating creeps up by at most topSampleClockCreep a poll instead
+	// of jumping, so a retained sample never steps right.
+	switch {
+	case !c.ok || c.min < c.cur:
+		c.cur = c.min
+	default:
+		c.cur = min(c.min, c.cur+int64(topSampleClockCreep))
+	}
 	c.ok = true
 }
 
@@ -66,7 +82,7 @@ func (c *topSampleClock) at(seq uint64) (time.Time, bool) {
 	if !c.ok || seq == 0 {
 		return time.Time{}, false
 	}
-	return time.Unix(0, c.min+int64(seq)*int64(c.interval)), true
+	return time.Unix(0, c.cur+int64(seq)*int64(c.interval)), true
 }
 
 // historyNewest is the local time of the newest sample of the current snapshot's

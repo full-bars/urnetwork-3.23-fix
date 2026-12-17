@@ -262,3 +262,26 @@ func TestMergeCarrierByteStatsFamilySplit(t *testing.T) {
 		t.Fatalf("unexpected merged family conn counts: %+v", tcp)
 	}
 }
+
+// A carrier that has saved lifetime totals but no live server, for example one
+// that was switched off, keeps its row, so the date the count began never shows
+// without the totals it belongs to.
+func TestCarrierBytesReadingsKeepSavedCarriersWithoutALiveServer(t *testing.T) {
+	live := map[string]extender.ExtenderCarrierByteStats{
+		"tcp-443": {Carrier: "tcp-443", IngressBytes: 10, EgressBytes: 20},
+	}
+	saved := map[string]extenderBytesLifetime{
+		"tcp-443": {IngressBytes: 1000, EgressBytes: 2000},
+		"dns-53":  {IngressBytes: 7, EgressBytes: 9, IngressBytesV6: 7},
+	}
+	rows := carrierBytesReadings(live, saved)
+	if len(rows) != 2 || rows[0].Carrier != "dns-53" || rows[1].Carrier != "tcp-443" {
+		t.Fatalf("rows = %+v, want dns-53 then tcp-443", rows)
+	}
+	if r := rows[0]; r.IngressBytes != 0 || r.LifetimeIngressBytes != 7 || r.LifetimeEgressBytes != 9 || r.LifetimeIngressBytesV6 != 7 {
+		t.Fatalf("the saved-only row = %+v", r)
+	}
+	if r := rows[1]; r.IngressBytes != 10 || r.LifetimeIngressBytes != 1000 {
+		t.Fatalf("the live row = %+v", r)
+	}
+}

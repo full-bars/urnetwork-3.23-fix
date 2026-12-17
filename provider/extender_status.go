@@ -203,37 +203,7 @@ func (m *extenderManager) Reading() extenderControlReading {
 	if !bytesSince.IsZero() {
 		reading.CarrierBytesSinceUnixMs = bytesSince.UnixMilli()
 	}
-	for carrier, byteStats := range snapshot.CarrierBytes {
-		lifetime := bytesLifetime[carrier]
-		reading.CarrierBytes = append(reading.CarrierBytes, extenderCarrierBytesReading{
-			Carrier:        carrier,
-			IngressBytes:   byteStats.IngressBytes,
-			EgressBytes:    byteStats.EgressBytes,
-			RateInBps:      byteStats.RateInBps,
-			RateOutBps:     byteStats.RateOutBps,
-			LiveConns:      byteStats.LiveConns,
-			ConnsTotal:     byteStats.ConnsTotal,
-			Minutes:        byteStats.Minutes,
-			IngressBytesV4: byteStats.IngressBytesV4,
-			IngressBytesV6: byteStats.IngressBytesV6,
-			EgressBytesV4:  byteStats.EgressBytesV4,
-			EgressBytesV6:  byteStats.EgressBytesV6,
-			LiveConnsV4:    byteStats.LiveConnsV4,
-			LiveConnsV6:    byteStats.LiveConnsV6,
-			ConnsTotalV4:   byteStats.ConnsTotalV4,
-			ConnsTotalV6:   byteStats.ConnsTotalV6,
-
-			LifetimeIngressBytes:   lifetime.IngressBytes,
-			LifetimeEgressBytes:    lifetime.EgressBytes,
-			LifetimeIngressBytesV4: lifetime.IngressBytesV4,
-			LifetimeIngressBytesV6: lifetime.IngressBytesV6,
-			LifetimeEgressBytesV4:  lifetime.EgressBytesV4,
-			LifetimeEgressBytesV6:  lifetime.EgressBytesV6,
-		})
-	}
-	slices.SortFunc(reading.CarrierBytes, func(a extenderCarrierBytesReading, b extenderCarrierBytesReading) int {
-		return strings.Compare(a.Carrier, b.Carrier)
-	})
+	reading.CarrierBytes = carrierBytesReadings(snapshot.CarrierBytes, bytesLifetime)
 	reading.Served = m.tallyWindows()
 
 	portUp := func(carrier string) (bool, string) {
@@ -506,4 +476,60 @@ func dns53State(snapshot extenderRoleSnapshot) string {
 		return reason
 	}
 	return "pending"
+}
+
+// carrierBytesReadings is the per-carrier byte reading: one row for every
+// carrier with a live server, and one for every carrier that has saved lifetime
+// totals but no live server, sorted by name.
+func carrierBytesReadings(live map[string]extender.ExtenderCarrierByteStats, saved map[string]extenderBytesLifetime) []extenderCarrierBytesReading {
+	var out []extenderCarrierBytesReading
+	for carrier, byteStats := range live {
+		lifetime := saved[carrier]
+		out = append(out, extenderCarrierBytesReading{
+			Carrier:        carrier,
+			IngressBytes:   byteStats.IngressBytes,
+			EgressBytes:    byteStats.EgressBytes,
+			RateInBps:      byteStats.RateInBps,
+			RateOutBps:     byteStats.RateOutBps,
+			LiveConns:      byteStats.LiveConns,
+			ConnsTotal:     byteStats.ConnsTotal,
+			Minutes:        byteStats.Minutes,
+			IngressBytesV4: byteStats.IngressBytesV4,
+			IngressBytesV6: byteStats.IngressBytesV6,
+			EgressBytesV4:  byteStats.EgressBytesV4,
+			EgressBytesV6:  byteStats.EgressBytesV6,
+			LiveConnsV4:    byteStats.LiveConnsV4,
+			LiveConnsV6:    byteStats.LiveConnsV6,
+			ConnsTotalV4:   byteStats.ConnsTotalV4,
+			ConnsTotalV6:   byteStats.ConnsTotalV6,
+
+			LifetimeIngressBytes:   lifetime.IngressBytes,
+			LifetimeEgressBytes:    lifetime.EgressBytes,
+			LifetimeIngressBytesV4: lifetime.IngressBytesV4,
+			LifetimeIngressBytesV6: lifetime.IngressBytesV6,
+			LifetimeEgressBytesV4:  lifetime.EgressBytesV4,
+			LifetimeEgressBytesV6:  lifetime.EgressBytesV6,
+		})
+	}
+	// A carrier with saved totals keeps its row when it has no live server, for
+	// example while it is switched off, so the start date never shows without
+	// the totals it belongs to.
+	for carrier, lifetime := range saved {
+		if _, ok := live[carrier]; ok {
+			continue
+		}
+		out = append(out, extenderCarrierBytesReading{
+			Carrier:                carrier,
+			LifetimeIngressBytes:   lifetime.IngressBytes,
+			LifetimeEgressBytes:    lifetime.EgressBytes,
+			LifetimeIngressBytesV4: lifetime.IngressBytesV4,
+			LifetimeIngressBytesV6: lifetime.IngressBytesV6,
+			LifetimeEgressBytesV4:  lifetime.EgressBytesV4,
+			LifetimeEgressBytesV6:  lifetime.EgressBytesV6,
+		})
+	}
+	slices.SortFunc(out, func(a extenderCarrierBytesReading, b extenderCarrierBytesReading) int {
+		return strings.Compare(a.Carrier, b.Carrier)
+	})
+	return out
 }

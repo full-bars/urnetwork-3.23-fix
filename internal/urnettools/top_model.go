@@ -935,6 +935,9 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 	if restarted {
 		m.lossSeq++
 		m.transportsHistory.reset()
+		// the new process counts its history samples from its own start
+		m.sampleClock.reset()
+		m.rssHist = nil
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
