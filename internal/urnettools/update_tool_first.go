@@ -3,6 +3,7 @@ package urnettools
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -167,6 +168,10 @@ func isToolNewerThanRunning(candidateTag, toolDigest string) bool {
 		return false
 	}
 	exe := resolvedExecutablePath()
+	if findPackageManager(exe, runtime.GOOS) != nil {
+		// its package manager updates the tool, so there is no tool-first leg
+		return false
+	}
 	if cur, ferr := fileSHA256(exe); ferr == nil && strings.EqualFold(cur, toolDigest) {
 		return false
 	}

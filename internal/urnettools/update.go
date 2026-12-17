@@ -221,6 +221,18 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	// A binary a package manager owns is reported on and never replaced.
+	chosen, managed := splitPackageManaged(chosen, runtime.GOOS)
+	for _, m := range managed {
+		fmt.Printf("provider %s: not updated here, its package manager updates it: %s\n", providerLabel(m.provider), m.manager.command)
+	}
+	if len(chosen) == 0 && len(managed) > 0 {
+		if unattended {
+			return nil
+		}
+		return errPackageManaged(managed[0].provider.Binary, managed[0].manager)
+	}
+
 	// Resolve the release: --tag wins; otherwise fetch latest. The resolved
 	// releaseInfo is kept so the tool's own asset digest can be looked up
 	// from the SAME release (self-update leg below).
@@ -448,6 +460,12 @@ func runToolSelfUpdate(cfg updateConfig) error {
 	if cfg.ToolDigest == "" {
 		fmt.Println("tool self-update skipped (release has no tool asset)")
 		return nil
+	}
+	if exe, err := os.Executable(); err == nil {
+		if manager := findPackageManager(exe, runtime.GOOS); manager != nil {
+			fmt.Printf("tool self-update skipped (its package manager updates it: %s)\n", manager.command)
+			return nil
+		}
 	}
 	return selfUpdateTool(cfg)
 }
@@ -709,6 +727,9 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	// also called directly, so re-check rather than trust the caller.
 	if p.Binary == "" {
 		return fmt.Errorf("update %s: no resolvable binary path", providerLabel(p))
+	}
+	if manager := findPackageManager(p.Binary, runtime.GOOS); manager != nil {
+		return errPackageManaged(p.Binary, manager)
 	}
 
 	// Serialize concurrent updates of the same binary before doing anything
@@ -1628,6 +1649,9 @@ func selfUpdateTool(cfg updateConfig) error {
 // at exePath (not necessarily os.Executable) from cfg.ToolAssetURL with
 // cfg.ToolDigest verification. See selfUpdateTool for the skip semantics.
 func selfUpdateToolTo(exePath string, cfg updateConfig) error {
+	if manager := findPackageManager(exePath, runtime.GOOS); manager != nil {
+		return errPackageManaged(exePath, manager)
+	}
 	if cfg.StageDir == "" {
 		return fmt.Errorf("self-update: stage dir required (real disk, not /tmp)")
 	}
