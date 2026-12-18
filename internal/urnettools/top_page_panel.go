@@ -50,6 +50,14 @@ var panelCPUClasses = []struct {
 	{"gc", "GC", tui.RGB(183, 156, 255)}, {"other", "Other", tui.RGB(154, 167, 189)}, {"idle", "Idle", tui.RGB(59, 69, 88)},
 }
 
+func panelCPUStyle(th tui.Theme, index int) tui.Style {
+	if th.Name == "default" {
+		return th.Accent.Fg(panelCPUClasses[index].color)
+	}
+	styles := []tui.Style{th.Bad, th.Warn, th.Accent, th.OK, th.Warn, th.Graph, th.Warn, th.Accent, th.Dim}
+	return styles[index%len(styles)]
+}
+
 func panelCPUValue(w *panelCPUWindow, key string) int {
 	if w == nil {
 		return 0
@@ -221,14 +229,14 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		canvas.arc(cx, cy, radius-2, 0, 1, th.Border)
 		if !stale && i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
 			start := 0.0
-			for _, class := range panelCPUClasses {
+			for classIndex, class := range panelCPUClasses {
 				if class.key == "idle" {
 					continue
 				}
 				end := math.Min(vals[i], start+float64(panelCPUValue(m.panelCPU, class.key))/1000)
 				if end > start {
 					for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
-						canvas.arc(cx, cy, rr, start, end, th.Accent.Fg(class.color))
+						canvas.arc(cx, cy, rr, start, end, panelCPUStyle(th, classIndex))
 					}
 				}
 				start = end
@@ -304,7 +312,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			if th.ASCII {
 				block = "*"
 			}
-			in.Put(block, x, y, th.Accent.Fg(class.color))
+			in.Put(block, x, y, panelCPUStyle(th, i))
 			text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
 			in.Put(text, x+2, y, th.Dim)
 		}
@@ -314,8 +322,8 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			in.Put(status, 0, 11, th.Dim)
 		} else {
 			for i, class := range panelCPUClasses[:5] {
-				text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
-				in.Put(text, i*(w/5), 11, th.Accent.Fg(class.color))
+				text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+				in.Put(text, i*(w/5), 11, panelCPUStyle(th, i))
 			}
 		}
 	} else if m.panelCPU != nil && m.panelCPU.State == "ok" {
