@@ -245,3 +245,19 @@ func TestTopCPUHistoryKeepsSampleTimes(t *testing.T) {
 		t.Fatal("reset did not clear history")
 	}
 }
+
+func TestTopCPUHistoryPlotsOnTheClientClock(t *testing.T) {
+	var c topCPU
+	provider := time.Unix(1000, 0)
+	client := provider.Add(10 * time.Minute)
+	c.seen = client
+	c.observe(0, provider, true)
+	c.seen = client.Add(10 * time.Second)
+	c.observe(5, provider.Add(10*time.Second), true)
+	if len(c.histAt) != 1 || !c.histAt[0].Equal(client.Add(10*time.Second)) {
+		t.Fatalf("history times %v", c.histAt)
+	}
+	if c.load != 0.5 {
+		t.Fatalf("load %v, want 0.5 from the provider times", c.load)
+	}
+}
