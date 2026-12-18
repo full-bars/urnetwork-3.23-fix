@@ -10,23 +10,23 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
-func flowLevel(mbs float64) float64 {
+func panelLevel(mbs float64) float64 {
 	return math.Min(1, math.Pow(math.Max(0, mbs)/40, .4))
 }
 
-func flowAngle(f float64) float64 { return (135 + 270*f) * math.Pi / 180 }
+func panelAngle(f float64) float64 { return (135 + 270*f) * math.Pi / 180 }
 
-type flowDot struct {
+type panelDot struct {
 	mask  uint8
 	style tui.Style
 }
 
-type flowCanvas struct {
+type panelCanvas struct {
 	b    *tui.Buffer
-	dots map[[2]int]flowDot
+	dots map[[2]int]panelDot
 }
 
-func (c *flowCanvas) dot(x, y int, style tui.Style) {
+func (c *panelCanvas) dot(x, y int, style tui.Style) {
 	if x < 0 || y < 0 || x >= c.b.Width()*2 || y >= c.b.Height()*4 {
 		return
 	}
@@ -37,15 +37,15 @@ func (c *flowCanvas) dot(x, y int, style tui.Style) {
 	c.dots[key] = d
 }
 
-func (c *flowCanvas) arc(cx, cy, radius float64, start, end float64, style tui.Style) {
+func (c *panelCanvas) arc(cx, cy, radius float64, start, end float64, style tui.Style) {
 	for i := 0; i <= 240; i++ {
 		f := start + (end-start)*float64(i)/240
-		a := flowAngle(f)
+		a := panelAngle(f)
 		c.dot(int(math.Round(cx+radius*math.Cos(a))), int(math.Round(cy+radius*math.Sin(a)*1.1)), style)
 	}
 }
 
-func (c *flowCanvas) flush(ascii bool) {
+func (c *panelCanvas) flush(ascii bool) {
 	for p, d := range c.dots {
 		if c.b.Cell(p[0], p[1]).Rune != ' ' {
 			continue
@@ -61,13 +61,15 @@ func (c *flowCanvas) flush(ascii bool) {
 	}
 }
 
-func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
+func (m *topModel) panelPageAvailable(content tui.Rect) bool { return m.systemPageAvailable(content) }
+
+func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
-	in := tui.DrawBox(b.Sub(content), "Flow  f charts", th.Frame, th.Border, th.Accent, th.ASCII)
-	m.record("box:flow", content)
+	in := tui.DrawBox(b.Sub(content), "Panel", th.Frame, th.Border, th.Accent, th.ASCII)
+	m.record("box:panel", content)
 	w := in.Width()
 	if w < 30 || in.Height() < 14 {
-		m.systemText(in, 0, "Flow needs more room", th.Dim)
+		m.systemText(in, 0, "Panel needs more room", th.Dim)
 		return
 	}
 	var out, back, rx, tx float64
@@ -89,7 +91,7 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	centers := []int{w / 6, w / 2, 5 * w / 6}
 	labels := []string{"OUT", "CPU BUSY", "BACK"}
 	styles := []tui.Style{th.OK, th.Accent, th.Graph}
-	vals := []float64{flowLevel(out / 1e6), math.Min(1, math.Max(0, busy)), flowLevel(back / 1e6)}
+	vals := []float64{panelLevel(out / 1e6), math.Min(1, math.Max(0, busy)), panelLevel(back / 1e6)}
 	texts := []string{"-", "-", "-"}
 	if available {
 		texts[0], texts[2] = fmt.Sprintf("%.1f MB/s", out/1e6), fmt.Sprintf("%.1f MB/s", back/1e6)
@@ -97,7 +99,7 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	if cpuOK {
 		texts[1] = systemPercent(busy)
 	}
-	canvas := flowCanvas{b: in, dots: make(map[[2]int]flowDot)}
+	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
 	radius := math.Min(float64(w)/4, 14)
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
@@ -142,7 +144,7 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 		}
 		in.Put(label, 0, y, th.Warn)
 		width := min(20, max(0, w-len(label)))
-		in.Put(strings.Repeat(bar, int(math.Round(flowLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
+		in.Put(strings.Repeat(bar, int(math.Round(panelLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
 	}
 	link := "Link H1/H3: unavailable"
 	if _, live, _, _, ok := m.transportsData(); ok && live != nil {

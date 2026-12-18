@@ -147,7 +147,6 @@ type topEvent struct {
 }
 
 type topModel struct {
-	flow   bool
 	linger []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
@@ -1178,10 +1177,6 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys && m.selectedPage().id == "bytes" {
 				m.bytesSinceStart = !m.bytesSinceStart
 			}
-		case 'f':
-			if pageKeys && m.selectedPage().id == "system" {
-				m.flow = !m.flow
-			}
 		case 't':
 			switch m.windowHours {
 			case 0:
@@ -1284,9 +1279,11 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 		default:
 			// 1 to 9 jump straight to a page, numbered as the strip numbers
-			// them.
+			// them. 0 is page 10.
 			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
 				m.selectPage(int(ev.Rune - '1'))
+			} else if ev.Rune == '0' && pageKeys {
+				m.selectPageID("panel")
 			}
 		}
 	}

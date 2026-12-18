@@ -55,6 +55,7 @@ var topPages = []topPage{
 	{id: familyPageID, title: "IPv4 / IPv6", available: (*topModel).familyPageAvailable, draw: (*topModel).drawFamilyPage},
 	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
 	{id: "system", title: "System", available: (*topModel).systemPageAvailable, draw: (*topModel).drawSystemPage},
+	{id: "panel", title: "Panel", available: (*topModel).panelPageAvailable, draw: (*topModel).drawPanelPage},
 }
 
 // pageIndex is the selected page's table index, clamped to the table.
@@ -166,6 +167,9 @@ func (m *topModel) selectPageID(id string) {
 // topPageLabel is the strip label of the page at table index i. The number is
 // the table position, so it does not move when another page loses its data.
 func topPageLabel(i int, p topPage) string {
+	if p.id == "panel" {
+		return "[0 Panel]"
+	}
 	return fmt.Sprintf("[%d %s]", i+1, p.title)
 }
 
