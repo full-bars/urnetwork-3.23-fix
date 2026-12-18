@@ -438,3 +438,39 @@ func TestBytesFamilyBarIsEmptyWithoutBytes(t *testing.T) {
 		t.Fatalf("a zero count drew %q", got)
 	}
 }
+
+// Times carrying monotonic readings keep elapsed time and dates tied to the
+// first observation even if the wall representation of that base changes.
+func TestTopSampleClockUsesMonotonicElapsed(t *testing.T) {
+	base := time.Now()
+	var c topSampleClock
+	c.observe(base, 10, time.Second)
+	for i := 1; i <= topSampleClockKeep+2; i++ {
+		c.observe(base.Add(time.Duration(i)*time.Second), uint64(10+i), time.Second)
+	}
+	got, ok := c.at(10)
+	if !ok || !got.Equal(base) {
+		t.Fatalf("date = %v, want %v", got, base)
+	}
+	if c.offsets[0] != -10*time.Second {
+		t.Fatalf("offset = %v", c.offsets[0])
+	}
+}
+
+func TestTopSampleClockForwardWallJump(t *testing.T) {
+	base := time.Unix(1790000000, 0)
+	var c topSampleClock
+	c.observe(base, 10, time.Second)
+	// Model arrivals whose wall clock has jumped forward while elapsed time has
+	// advanced normally, including long enough to replace the minimum window.
+	for i := 1; i <= topSampleClockKeep+2; i++ {
+		wall := base.Add(time.Hour + time.Duration(i)*time.Second)
+		elapsed := wall.Sub(base) - time.Hour
+		c.lastSeq = uint64(10 + i)
+		c.observeElapsed(elapsed, c.lastSeq, time.Second)
+	}
+	got, ok := c.at(10)
+	if !ok || !got.Equal(base) {
+		t.Fatalf("date = %v, want %v", got, base)
+	}
+}
