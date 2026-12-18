@@ -302,6 +302,18 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			in.Put(text, x, y, th.Accent.Fg(class.color))
 		}
 	}
+	if compact {
+		if status := panelCPUStatus(m.panelCPU); status != "" {
+			in.Put(status, 0, 11, th.Dim)
+		} else {
+			for i, class := range panelCPUClasses[:5] {
+				text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
+				in.Put(text, i*(w/5), 11, th.Accent.Fg(class.color))
+			}
+		}
+	} else if m.panelCPU != nil && m.panelCPU.State == "ok" {
+		in.Put(fmt.Sprintf("%d samples, %d s old", m.panelCPU.Samples, m.panelCPU.AgeMS/1000), 0, 19, th.Dim)
+	}
 	mid, half := w/2, min(w/2-3, 38)
 	meterY := 22
 	if compact {
