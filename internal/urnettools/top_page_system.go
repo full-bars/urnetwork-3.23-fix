@@ -16,6 +16,10 @@ func (m *topModel) systemPageAvailable(_ tui.Rect) bool {
 }
 
 func (m *topModel) drawSystemPage(b *tui.Buffer, content tui.Rect) {
+	if m.flow {
+		m.drawFlowPage(b, content)
+		return
+	}
 	th := m.theme
 	in := b.Sub(content)
 	if in.Width() >= 3 && in.Height() >= 4 {

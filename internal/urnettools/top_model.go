@@ -147,6 +147,7 @@ type topEvent struct {
 }
 
 type topModel struct {
+	flow   bool
 	linger []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
@@ -1176,6 +1177,10 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			// An overlay keeps the key, like the other page keys.
 			if pageKeys && m.selectedPage().id == "bytes" {
 				m.bytesSinceStart = !m.bytesSinceStart
+			}
+		case 'f':
+			if pageKeys && m.selectedPage().id == "system" {
+				m.flow = !m.flow
 			}
 		case 't':
 			switch m.windowHours {
