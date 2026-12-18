@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sort"
 	"strings"
 	"time"
 
@@ -184,7 +185,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if stale {
 		m.systemText(in, 0, "STALE DATA", th.Warn)
 	} else {
-		m.systemText(in, 0, "OUT: request to website   BACK: reply to user", th.Dim)
+		m.systemText(in, 0, "OUT = request to a website.  BACK = reply to the user.  Green and blue dials are paid.  Gold = relayed by extender.", th.Dim)
 	}
 	centers := []int{w / 6, w / 2, 5 * w / 6}
 	labels := []string{"OUT", "CPU BUSY", "BACK"}
@@ -202,15 +203,20 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		texts[1] = systemPercent(busy)
 	}
 	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
-	radius := math.Min(float64(w)/4, 14)
+	radius := math.Min(float64(w)/4, 24)
 	compact := in.Height() < 22 || w < 90
 	if compact {
-		radius = 10
+		radius = 14
+	}
+	cyRow := 10
+	if compact {
+		cyRow = 6
 	}
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
-		cx, cy := float64(x*2), 18.0
-		canvas.arc(cx, cy, radius, 0, 1, th.Dim)
+		cx, cy := float64(x*2+1), float64(cyRow*4+2)
+		canvas.arc(cx, cy, radius, 0, 1, th.Border)
+		canvas.arc(cx, cy, radius-2, 0, 1, th.Border)
 		if i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
 			start := 0.0
 			for _, class := range panelCPUClasses {
@@ -219,12 +225,18 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 				}
 				end := math.Min(vals[i], start+float64(panelCPUValue(m.panelCPU, class.key))/1000)
 				if end > start {
-					canvas.arc(cx, cy, radius, start, end, th.Accent.Fg(class.color))
+					for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
+						canvas.arc(cx, cy, rr, start, end, th.Accent.Fg(class.color))
+					}
 				}
 				start = end
 			}
 		} else {
-			canvas.arc(cx, cy, radius, 0, vals[i], styles[i])
+			if !stale {
+				for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
+					canvas.arc(cx, cy, rr, 0, vals[i], styles[i])
+				}
+			}
 		}
 		for _, tick := range panelTicks(i == 1) {
 			x0, y0 := panelPoint(cx, cy, radius+2, tick.fraction)
@@ -233,91 +245,121 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		}
 		nx, ny := panelPoint(cx, cy, radius*.78, vals[i])
 		canvas.line(cx, cy, nx, ny, th.Accent)
-		if i == 1 {
-			canvas.arc(cx, cy, radius+2, .85, 1, th.Bad)
+		for _, d := range [][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			canvas.dot(int(cx)+d[0], int(cy)+d[1], th.Accent)
 		}
-		in.Put(texts[i], x-len(texts[i])/2, 5, styles[i])
+		if i == 1 {
+			canvas.arc(cx, cy, radius+3, .85, 1, th.Bad)
+		}
+		parts := strings.SplitN(texts[i], " ", 2)
+		in.Put(parts[0], x-len(parts[0])/2, cyRow+2, styles[i])
+		if len(parts) > 1 {
+			in.Put(parts[1], x-len(parts[1])/2, cyRow+3, th.Dim)
+		} else if i == 1 {
+			in.Put("busy", x-2, cyRow+3, th.Dim)
+		}
 	}
 	canvas.flush(th.ASCII)
 	if stale {
 		m.systemText(in, 0, "STALE DATA", th.Warn)
 	} else {
-		m.systemText(in, 0, "OUT: request to website   BACK: reply to user", th.Dim)
+		m.systemText(in, 0, "OUT = request to a website.  BACK = reply to the user.  Green and blue dials are paid.  Gold = relayed by extender.", th.Dim)
 	}
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
 	}
 	for i, x := range centers {
 		for _, tick := range panelTicks(i == 1) {
-			px, py := panelPoint(float64(x*2), 18, radius+9, tick.fraction)
+			px, py := panelPoint(float64(x*2+1), float64(cyRow*4+2), radius+9, tick.fraction)
 			in.Put(tick.label, int(math.Round(px/2-float64(len(tick.label))/2)), int(math.Floor(py/4)), th.Dim)
 		}
 	}
+	legendY := 17
+	if compact {
+		legendY = 14
+	}
 	if status := panelCPUStatus(m.panelCPU); status != "" {
-		m.systemText(in, 9, status, th.Dim)
+		m.systemText(in, legendY, status, th.Dim)
 	} else {
 		width := max(1, w/5)
 		for i, class := range panelCPUClasses {
-			x, y := (i%5)*width, 9+i/5
+			x, y := (i%5)*width, legendY+i/5
 			text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
 			in.Put(text, x, y, th.Accent.Fg(class.color))
 		}
 	}
-	mid, half := w/2, min(w/2-3, 34)
+	mid, half := w/2, min(w/2-3, 38)
+	meterY := 22
+	if compact {
+		meterY = 12
+	}
 	bar, empty := "█", "─"
 	if th.ASCII {
 		bar, empty = "=", "-"
 	}
-	in.Put(strings.Repeat(empty, 2*half+1), mid-half, 11, th.Dim)
+	in.Put(strings.Repeat(empty, 2*half+1), mid-half, meterY, th.Dim)
 	if available {
 		left, right := int(math.Round(vals[0]*float64(half))), int(math.Round(vals[2]*float64(half)))
-		in.Put(strings.Repeat(bar, left), mid-left, 11, th.OK)
-		in.Put(strings.Repeat(bar, right), mid+1, 11, th.Graph)
+		in.Put(strings.Repeat(bar, left), mid-left, meterY, th.OK)
+		in.Put(strings.Repeat(bar, right), mid+1, meterY, th.Graph)
 	}
-	in.Put("|", mid, 11, th.Accent)
-	in.Put("40 MB/s OUT", mid-half, 12, th.Dim)
-	in.Put("0", mid, 12, th.Dim)
-	in.Put("BACK 40 MB/s", mid+half-12, 12, th.Dim)
+	in.Put("|", mid, meterY, th.Accent)
+	in.Put("40 MB/s OUT", mid-half, meterY+1, th.Dim)
+	in.Put("0", mid, meterY+1, th.Dim)
+	in.Put("BACK 40 MB/s", mid+half-12, meterY+1, th.Dim)
 	var ein, eout uint64
 	for _, c := range m.extender.CarrierBytes {
 		ein += c.RateInBps
 		eout += c.RateOutBps
 	}
-	for i, row := range []struct {
-		name  string
-		value uint64
-	}{{"IN from clients", ein}, {"OUT to clients", eout}} {
-		if compact {
+	carrierY := 26
+	if compact {
+		carrierY = 14
+	}
+	in.Put("RELAYED BY EXTENDER  bytes only", 0, carrierY, th.Warn)
+	carriers := append([]ExtenderCarrierBytes(nil), m.extender.CarrierBytes...)
+	sort.SliceStable(carriers, func(i, j int) bool {
+		return carriers[i].RateInBps+carriers[i].RateOutBps > carriers[j].RateInBps+carriers[j].RateOutBps
+	})
+	if len(carriers) == 0 {
+		in.Put("unavailable", 0, carrierY+1, th.Dim)
+	}
+	for i, c := range carriers {
+		if i >= 6 {
+			in.Put(fmt.Sprintf("+%d more", len(carriers)-6), 0, carrierY+7, th.Dim)
 			break
 		}
-		y := 14 + i
-		label := fmt.Sprintf("Extender %s  %s/s ", row.name, tui.Bytes(float64(row.value)))
-		if !m.hasExtender() {
-			label = "Extender " + row.name + "  unavailable "
+		name := c.Carrier
+		switch name {
+		case "tcp-443", "udp-443", "udp-4053", "udp-53":
+			name = strings.ReplaceAll(name, "-", " ")
 		}
-		in.Put(label, 0, y, th.Warn)
-		width := min(20, max(0, w-len(label)))
-		in.Put(strings.Repeat(bar, int(math.Round(panelLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
-	}
-	if compact {
-		text := fmt.Sprintf("Extender IN %s/s  OUT %s/s  relayed by extender, bytes only", tui.Bytes(float64(ein)), tui.Bytes(float64(eout)))
-		if !m.hasExtender() {
-			text = "Extender IN / OUT unavailable  relayed by extender, bytes only"
+		n := 8
+		if compact {
+			n = 4
 		}
-		m.systemText(in, 14, text, th.Warn)
+		gauge := func(v uint64) string {
+			k := int(math.Round(panelLevel(float64(v)/1048576) * float64(n)))
+			return strings.Repeat(bar, k) + strings.Repeat(empty, n-k)
+		}
+		line := fmt.Sprintf("%-9s IN %s %s/s  OUT %s %s/s  %d live", name, gauge(c.RateInBps), tui.Bytes(float64(c.RateInBps)), gauge(c.RateOutBps), tui.Bytes(float64(c.RateOutBps)), c.LiveConns)
+		in.Put(line, 0, carrierY+1+i, th.Warn)
 	}
 	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
-	lampY, tripY, socketY := 17, 19, 20
+	lampY, tripY, socketY := 32, 34, 35
 	if compact {
 		names = []string{"STALE", "COVERAGE", "GC", "EXT", "CPU HI", "IDLE LOW"}
-		lampY, tripY, socketY = 15, 16, 17
+		lampY, tripY, socketY = 16, 17, 18
 	}
 	x := 0
 	for i, name := range names {
-		style, mark := th.Dim, "."
+		style, mark := th.Dim, "●"
+		if th.ASCII {
+			mark = "*"
+		}
 		if lamps[i] {
-			style, mark = th.Warn, "*"
+			style = th.Warn
 		}
 		text := mark + " " + name + "  "
 		in.Put(text, x, lampY, style)
