@@ -106,6 +106,28 @@ func TestFlowCompactLayout(t *testing.T) {
 	}
 }
 
+// A wide terminal that is too short for the wide layout gets the compact one,
+// so no info row falls outside the buffer.
+func TestFlowWideNeedsHeight(t *testing.T) {
+	short := flowFrame(t, 120, 24, false, panelCPUFixture(), 4)
+	if strings.Contains(short, "What the host spends CPU on") || !strings.Contains(short, "Link H3 ") {
+		t.Errorf("120x24 with four carriers is not compact:\n%s", short)
+	}
+	tall := flowFrame(t, 120, 40, false, panelCPUFixture(), 4)
+	if !strings.Contains(tall, "What the host spends CPU on") || !strings.Contains(tall, "How to read the lanes") {
+		t.Errorf("120x40 with four carriers is not wide:\n%s", tall)
+	}
+	m, _, _ := pageModel(t, 120, 40)
+	m.extender = flowCarrierFixture(4)
+	if got := m.flowWideHeight(); got != 34 {
+		t.Errorf("wide height with four carriers = %d, want 34", got)
+	}
+	m.extender = flowCarrierFixture(0)
+	if got := m.flowWideHeight(); got != 29 {
+		t.Errorf("wide height with no carriers = %d, want 29", got)
+	}
+}
+
 func TestFlowWrap(t *testing.T) {
 	for _, line := range flowWrap("Dots move with traffic. Faster and denser dots mean a higher rate.", 20) {
 		if len(line) > 20 {
