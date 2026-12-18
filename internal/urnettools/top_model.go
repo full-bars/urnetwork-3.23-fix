@@ -782,6 +782,16 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	}
 }
 
+// applyCPU keeps one cpu_window reply. A reply for another selection, or one
+// requested before a loss of the provider, is dropped: `lost` clears the window
+// without bumping the generation, so the loss count tells the two apart.
+func (m *topModel) applyCPU(gen, lossSeq int, window *panelCPUWindow, err error) {
+	if gen != m.gen || lossSeq != m.lossSeq || err != nil || window == nil {
+		return
+	}
+	m.panelCPU = window
+}
+
 // apply folds the outcome of a fetch into the model. Results for a provider
 // that is no longer selected are dropped.
 func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
@@ -875,6 +885,8 @@ func (m *topModel) lost(now time.Time, err error) {
 	// reply is dropped in applyTraffic rather than folded into the window the
 	// reset below starts.
 	m.lossSeq++
+	// The CPU window is a reading from before the outage too.
+	m.panelCPU = nil
 	reason := "no answer"
 	if err != nil {
 		reason = strings.TrimPrefix(err.Error(), errSnapshotUnavailable.Error()+": ")

@@ -38,10 +38,12 @@ const topMinFrame = 50 * time.Millisecond
 // topResult is one finished fetch, tagged with the selection it was for. A
 // traffic result carries the light live counters instead of a snapshot.
 type topResult struct {
-	isCPU     bool
-	isLinger  bool
-	linger    []topLingerReading
-	lingerRev int
+	isCPU bool
+	// cpuLossSeq is the loss count when the cpu_window request started.
+	cpuLossSeq int
+	isLinger   bool
+	linger     []topLingerReading
+	lingerRev  int
 
 	gen       int
 	snap      *NodeSnapshot
@@ -134,8 +136,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 	fetchCPU := func(gen int, p Provider) {
 		cpuBusy = true
 		cpuAt = m.now()
+		lossSeq := m.lossSeq
 		go func() {
-			res := topResult{gen: gen, isCPU: true}
+			res := topResult{gen: gen, isCPU: true, cpuLossSeq: lossSeq}
 			defer func() {
 				if r := recover(); r != nil {
 					res.err = fmt.Errorf("cpu fetch panicked: %v", r)
@@ -477,9 +480,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			switch {
 			case r.isCPU:
 				cpuBusy = false
-				if r.gen == m.gen && r.err == nil && r.cpuWindow != nil {
-					m.panelCPU = r.cpuWindow
-				}
+				m.applyCPU(r.gen, r.cpuLossSeq, r.cpuWindow, r.err)
 			case r.isLinger:
 				lingerBusy = false
 				// A check that started before a fix carries the old answer.
