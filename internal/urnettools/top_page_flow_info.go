@@ -52,20 +52,20 @@ func (m *topModel) flowSocketRates() (rx, tx string) {
 // flowCPURows draws the CPU subsystem list into b from row y: a header, the
 // sample line or the state text, and one row per subsystem.
 func (m *topModel) flowCPURows(b *tui.Buffer, x, y, width int) {
-	th := m.theme
+	th, cpu := m.theme, m.cpuWin()
 	b.Put(tui.Truncate("What the host spends CPU on", width, th.ASCII), x, y, th.Accent)
-	if status := panelCPUStatus(m.panelCPU); status != "" {
+	if status := panelCPUStatus(cpu); status != "" {
 		b.Put(status, x, y+1, th.Dim)
 		return
 	}
-	b.Put(fmt.Sprintf("%d samples, %d s old", m.panelCPU.Samples, m.panelCPU.AgeMS/1000), x, y+1, th.Dim)
+	b.Put(fmt.Sprintf("%d samples, %d s old", cpu.Samples, cpu.AgeMS/1000), x, y+1, th.Dim)
 	bar := "▬"
 	if th.ASCII {
 		bar = "#"
 	}
 	for row, i := range flowCPUOrder {
 		class := panelCPUClasses[i]
-		tenths := panelCPUValue(m.panelCPU, class.key)
+		tenths := panelCPUValue(cpu, class.key)
 		st := panelCPUStyle(th, i)
 		name := th.Dim
 		if class.key != "idle" {
@@ -110,15 +110,15 @@ func (m *topModel) drawFlowInfo(in *tui.Buffer, g flowGeo, goldBottom int) {
 // drawFlowCompactInfo draws the narrow page's CPU line, link line, coverage
 // line and legend from row y.
 func (m *topModel) drawFlowCompactInfo(in *tui.Buffer, y int) {
-	th := m.theme
+	th, cpu := m.theme, m.cpuWin()
 	w := in.Width() - 2
-	if status := panelCPUStatus(m.panelCPU); status != "" {
+	if status := panelCPUStatus(cpu); status != "" {
 		in.Put(tui.Truncate("CPU  "+status, w, th.ASCII), 1, y, th.Dim)
 	} else {
 		parts := []string{"CPU"}
 		for _, i := range []int{0, 2, 6, 8, 7} {
 			class := panelCPUClasses[i]
-			parts = append(parts, fmt.Sprintf("%s %d%%", class.name, (panelCPUValue(m.panelCPU, class.key)+5)/10))
+			parts = append(parts, fmt.Sprintf("%s %d%%", class.name, (panelCPUValue(cpu, class.key)+5)/10))
 		}
 		in.Put(tui.Truncate(strings.Join(parts, "  "), w, th.ASCII), 1, y, th.Graph)
 	}

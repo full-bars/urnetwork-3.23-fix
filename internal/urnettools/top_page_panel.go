@@ -182,7 +182,7 @@ func (c *panelCanvas) flush(ascii bool) {
 func (m *topModel) panelPageAvailable(content tui.Rect) bool { return m.systemPageAvailable(content) }
 
 func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
-	th := m.theme
+	th, cpu := m.theme, m.cpuWin()
 	in := tui.DrawBox(b.Sub(content), "Gauges", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:panel", content)
 	w := in.Width()
@@ -209,8 +209,8 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	centers := []int{w / 6, w / 2, 5 * w / 6}
 	labels := []string{"OUT", "CPU BUSY", "BACK"}
 	styles := []tui.Style{th.OK, th.Accent, th.Graph}
-	if m.panelCPU != nil && m.panelCPU.State == "ok" {
-		busy = math.Max(0, math.Min(1, 1-float64(panelCPUValue(m.panelCPU, "idle"))/1000))
+	if cpu != nil && cpu.State == "ok" {
+		busy = math.Max(0, math.Min(1, 1-float64(panelCPUValue(cpu, "idle"))/1000))
 		cpuOK = true
 	}
 	vals := []float64{panelLevel(out / 1048576), math.Min(1, math.Max(0, busy)), panelLevel(back / 1048576)}
@@ -238,13 +238,13 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		cx, cy := float64(x*2+1), float64(cyRow*4+2)
 		canvas.arc(cx, cy, radius, 0, 1, th.Border)
 		canvas.arc(cx, cy, radius-2, 0, 1, th.Border)
-		if !stale && i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
+		if !stale && i == 1 && cpu != nil && cpu.State == "ok" {
 			start := 0.0
 			for classIndex, class := range panelCPUClasses {
 				if class.key == "idle" {
 					continue
 				}
-				end := math.Min(vals[i], start+float64(panelCPUValue(m.panelCPU, class.key))/1000)
+				end := math.Min(vals[i], start+float64(panelCPUValue(cpu, class.key))/1000)
 				if end > start {
 					for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
 						canvas.arc(cx, cy, rr, start, end, panelCPUStyle(th, classIndex))
@@ -315,7 +315,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if compact {
 		legendY = 14
 	}
-	if status := panelCPUStatus(m.panelCPU); status != "" && !compact {
+	if status := panelCPUStatus(cpu); status != "" && !compact {
 		m.systemText(in, legendY, status, th.Dim)
 	} else if !compact {
 		width := max(1, w/5)
@@ -326,21 +326,21 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 				block = "*"
 			}
 			in.Put(block, x, y, panelCPUStyle(th, i))
-			text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+			text := fmt.Sprintf("%d%% %s", (panelCPUValue(cpu, class.key)+5)/10, class.name)
 			in.Put(text, x+2, y, th.Dim)
 		}
 	}
 	if compact {
-		if status := panelCPUStatus(m.panelCPU); status != "" {
+		if status := panelCPUStatus(cpu); status != "" {
 			in.Put(status, 0, 11, th.Dim)
 		} else {
 			for i, class := range panelCPUClasses[:5] {
-				text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+				text := fmt.Sprintf("%d%% %s", (panelCPUValue(cpu, class.key)+5)/10, class.name)
 				in.Put(text, i*(w/5), 11, panelCPUStyle(th, i))
 			}
 		}
-	} else if m.panelCPU != nil && m.panelCPU.State == "ok" {
-		in.Put(fmt.Sprintf("%d samples, %d s old", m.panelCPU.Samples, m.panelCPU.AgeMS/1000), 0, 19, th.Dim)
+	} else if cpu != nil && cpu.State == "ok" {
+		in.Put(fmt.Sprintf("%d samples, %d s old", cpu.Samples, cpu.AgeMS/1000), 0, 19, th.Dim)
 	}
 	mid, half := w/2, min(w/2-3, 38)
 	meterY := 21
@@ -443,7 +443,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		}
 		in.Put(line, 0, row, th.Warn)
 	}
-	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
+	lamps := panelLampStates(stale, cpu, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
 	lampY, tripY, socketY := 31, 32, 33
 	if compact {

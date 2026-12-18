@@ -170,8 +170,9 @@ type topEvent struct {
 }
 
 type topModel struct {
-	panelCPU *panelCPUWindow
-	linger   []topLingerReading
+	panelCPU   *panelCPUWindow
+	panelCPUAt time.Time // when the request for panelCPU started
+	linger     []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
 	// lingerFixable is set by the run loop when a screen is there to run the
@@ -785,11 +786,33 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 // applyCPU keeps one cpu_window reply. A reply for another selection, or one
 // requested before a loss of the provider, is dropped: `lost` clears the window
 // without bumping the generation, so the loss count tells the two apart.
-func (m *topModel) applyCPU(gen, lossSeq int, window *panelCPUWindow, err error) {
-	if gen != m.gen || lossSeq != m.lossSeq || err != nil || window == nil {
+// A failed or empty reply drops the retained window, so the pages show the CPU
+// reading as unavailable instead of an older one as if it were current. at is
+// when the request started, on the client clock.
+func (m *topModel) applyCPU(gen, lossSeq int, window *panelCPUWindow, err error, at time.Time) {
+	if gen != m.gen || lossSeq != m.lossSeq {
 		return
 	}
-	m.panelCPU = window
+	if err != nil || window == nil {
+		m.panelCPU, m.panelCPUAt = nil, time.Time{}
+		return
+	}
+	m.panelCPU, m.panelCPUAt = window, at
+}
+
+// topCPUWindowMaxAge is how long a fetched CPU window is shown. Fetches come
+// every five seconds, so a window this old means they stopped working.
+const topCPUWindowMaxAge = 30 * time.Second
+
+// cpuWin returns the retained CPU window, or nil when it is older than
+// topCPUWindowMaxAge. The age is the time since the fetch started, not the
+// provider's own AgeMS. A window with no fetch time was set directly, and it
+// does not expire.
+func (m *topModel) cpuWin() *panelCPUWindow {
+	if m.panelCPU != nil && !m.panelCPUAt.IsZero() && m.now().Sub(m.panelCPUAt) > topCPUWindowMaxAge {
+		return nil
+	}
+	return m.panelCPU
 }
 
 // apply folds the outcome of a fetch into the model. Results for a provider
@@ -886,7 +909,7 @@ func (m *topModel) lost(now time.Time, err error) {
 	// reset below starts.
 	m.lossSeq++
 	// The CPU window is a reading from before the outage too.
-	m.panelCPU = nil
+	m.panelCPU, m.panelCPUAt = nil, time.Time{}
 	reason := "no answer"
 	if err != nil {
 		reason = strings.TrimPrefix(err.Error(), errSnapshotUnavailable.Error()+": ")
@@ -1353,7 +1376,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
-	m.panelCPU = nil
+	m.panelCPU, m.panelCPUAt = nil, time.Time{}
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}
