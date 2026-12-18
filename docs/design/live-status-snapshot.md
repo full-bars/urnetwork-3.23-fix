@@ -108,6 +108,14 @@ Rules 5 and 6 end with the numbers they were derived from, e.g. `no traffic offe
 
 These use signals the provider already tracks. Rule order, the wave fraction and the window are initial defaults.
 
+### Host resources
+
+Linux providers can include `resources.host` in the live snapshot.
+The CPU fields are `cpu_busy_jiffies`, `cpu_total_jiffies` and `cpu_cores` (logical cores).
+Busy time excludes idle and I/O wait. The System page divides the change in busy time by the change in total time.
+The memory fields are `mem_total_bytes`, `mem_free_bytes`, `mem_available_bytes`, `buffers_bytes`, `cached_bytes`, `swap_total_bytes` and `swap_free_bytes`.
+Unknown fields are omitted. A reported zero is preserved. These fields are available through the snapshot.
+
 ### Metrics
 
 `urnet_uptime_seconds` already exists and is not repeated. New gauges, all read from the snapshot at scrape time so nothing is counted twice, and **no existing metric name changes**:

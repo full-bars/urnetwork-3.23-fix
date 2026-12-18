@@ -4917,6 +4917,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Changes**:
 - Added six pages in `top` with a clickable tab strip (`p` toggles it, `[` and `]` or number keys switch pages): Dashboard (page 1, with peak rates and IPv4/IPv6 splits), Remote transfer chart (page 2), Billable by direction with pink packet curve (page 3), Total by direction (page 4), Transports 60-second segmented bar (page 5) and IPv4/IPv6 split with `s` split view (page 6).
+- System (page 8) shows Linux host CPU, memory and swap alongside the provider CPU and RSS trends.
 - Graphs use four fixed time scales (`10s`, `1m`, `5m`, `15m`) cycled with `w`/`W` and saved as `graph.window` in `top.conf`.
 - Added the `neon` theme (`--theme neon` or `m` menu), terminal block-art logo (`--no-logo`, `URNET_NO_LOGO=1`, `ui.logo = off`) with `A` About window, `c` screen copy to clipboard, and `K` keyboard/mouse mode toggle.
 - The Linux installer enables systemd lingering for user services. `status` warns when lingering is off, and `top` shows a full-width banner with an `L` dialog that runs `loginctl enable-linger` after suspending the TUI.

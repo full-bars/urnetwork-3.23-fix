@@ -116,13 +116,13 @@ func TestTopFamilyPageHiddenForOldProvider(t *testing.T) {
 	}
 }
 
-// With the block present the page joins the strip last, in table order.
+// With the block present the page joins the strip in table order.
 func TestTopFamilyPageJoinsTheStrip(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, familyFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID), pageByID("bytes")}
+	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID), pageByID("bytes"), pageByID("system")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}
@@ -141,7 +141,7 @@ func TestTopFamilyPageAlongsideTransports(t *testing.T) {
 	prev, _ := mixedWindow()
 	m.transportsHistory.push(transportTestBase, prev)
 	idx, _ := m.pageStrip(m.pageArea())
-	if len(idx) != 7 || topPages[idx[4]].id != "transports" || topPages[idx[5]].id != familyPageID {
+	if len(idx) != 8 || topPages[idx[4]].id != "transports" || topPages[idx[5]].id != familyPageID {
 		t.Fatalf("unexpected pages: %v", idx)
 	}
 	m.selectPageID(familyPageID)

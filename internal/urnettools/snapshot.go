@@ -352,14 +352,30 @@ type SnapshotResources struct {
 	CPUSeconds *float64 `json:"cpu_seconds,omitempty"`
 	// CPUAtUnixMilli is when the provider read CPUSeconds. Nil from a provider
 	// that does not send it.
-	CPUAtUnixMilli *int64  `json:"cpu_at_unix_milli,omitempty"`
-	Goroutines     int     `json:"goroutines"`
-	OpenFDs        *int    `json:"open_fds,omitempty"`
-	FDLimit        *int    `json:"fd_limit,omitempty"`
-	Threads        *uint64 `json:"threads,omitempty"`
-	TasksMax       *uint64 `json:"tasks_max,omitempty"`
-	SwapUsedBytes  *uint64 `json:"swap_used_bytes,omitempty"`
-	SwapTotalBytes *uint64 `json:"swap_total_bytes,omitempty"`
+	CPUAtUnixMilli *int64                 `json:"cpu_at_unix_milli,omitempty"`
+	Goroutines     int                    `json:"goroutines"`
+	OpenFDs        *int                   `json:"open_fds,omitempty"`
+	FDLimit        *int                   `json:"fd_limit,omitempty"`
+	Threads        *uint64                `json:"threads,omitempty"`
+	TasksMax       *uint64                `json:"tasks_max,omitempty"`
+	SwapUsedBytes  *uint64                `json:"swap_used_bytes,omitempty"`
+	SwapTotalBytes *uint64                `json:"swap_total_bytes,omitempty"`
+	Host           *SnapshotHostResources `json:"host,omitempty"`
+}
+
+// SnapshotHostResources reports the Linux system visible through procfs.
+// A nil field means the kernel did not supply that reading.
+type SnapshotHostResources struct {
+	CPUBusyJiffies    *uint64 `json:"cpu_busy_jiffies,omitempty"`
+	CPUTotalJiffies   *uint64 `json:"cpu_total_jiffies,omitempty"`
+	CPUCores          *uint64 `json:"cpu_cores,omitempty"`
+	MemTotalBytes     *uint64 `json:"mem_total_bytes,omitempty"`
+	MemFreeBytes      *uint64 `json:"mem_free_bytes,omitempty"`
+	MemAvailableBytes *uint64 `json:"mem_available_bytes,omitempty"`
+	BuffersBytes      *uint64 `json:"buffers_bytes,omitempty"`
+	CachedBytes       *uint64 `json:"cached_bytes,omitempty"`
+	SwapTotalBytes    *uint64 `json:"swap_total_bytes,omitempty"`
+	SwapFreeBytes     *uint64 `json:"swap_free_bytes,omitempty"`
 }
 
 // errSnapshotUnavailable means no snapshot could be had: the provider is not

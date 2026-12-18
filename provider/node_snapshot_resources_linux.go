@@ -20,9 +20,7 @@ var procCache struct {
 	at      time.Time
 	threads uint64
 	tasks   uint64
-	swapU   uint64
-	swapT   uint64
-	hasSwap bool
+	host    *SnapshotHostResources
 }
 
 const procCacheTTL = time.Second
@@ -44,26 +42,25 @@ func readProcResources(r *SnapshotResources) {
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err == nil && rl.Cur != 0 && uint64(rl.Cur) != math.MaxUint64 {
 		r.FDLimit = uint64(rl.Cur)
 	}
-	threads, tasks, swapU, swapT, hasSwap := readCachedProcess()
-	r.Threads, r.TasksMax, r.SwapTotalBytes = threads, tasks, swapT
-	if hasSwap {
-		r.SwapUsedBytes = &swapU
+	r.Threads, r.TasksMax, r.Host = readCachedProcess()
+	if r.Host != nil && r.Host.SwapTotalBytes != nil && r.Host.SwapFreeBytes != nil {
+		r.SwapTotalBytes = *r.Host.SwapTotalBytes
+		r.SwapUsedBytes = new(r.SwapTotalBytes - min(r.SwapTotalBytes, *r.Host.SwapFreeBytes))
 	}
 }
 
 // readCachedProcess serves the cached figures within the TTL.
-func readCachedProcess() (threads, tasks, swapU, swapT uint64, hasSwap bool) {
-	now := time.Now()
+func readCachedProcess() (threads, tasks uint64, host *SnapshotHostResources) {
 	procCache.mu.Lock()
 	defer procCache.mu.Unlock()
-	if !procCache.at.IsZero() && now.Sub(procCache.at) < procCacheTTL {
-		return procCache.threads, procCache.tasks, procCache.swapU, procCache.swapT, procCache.hasSwap
+	now := time.Now()
+	if procCache.at.IsZero() || now.Sub(procCache.at) >= procCacheTTL {
+		procCache.threads = readThreads()
+		procCache.tasks = readCgroupPidsMax()
+		procCache.host = readHostResources()
+		procCache.at = now
 	}
-	procCache.threads = readThreads()
-	procCache.tasks = readCgroupPidsMax()
-	procCache.swapU, procCache.swapT, procCache.hasSwap = readSwap()
-	procCache.at = now
-	return procCache.threads, procCache.tasks, procCache.swapU, procCache.swapT, procCache.hasSwap
+	return procCache.threads, procCache.tasks, procCache.host
 }
 
 // readThreads reads the thread count from /proc/self/status.
@@ -137,39 +134,4 @@ func pidsCgroupPath(line string) string {
 		return ""
 	}
 	return fields[2]
-}
-
-// readSwap reads swap total and used from /proc/meminfo. SwapFree is absent on
-// some kernels (no swap); then used stays zero and the caller draws no gauge.
-func readSwap() (used, total uint64, ok bool) {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0, 0, false
-	}
-	var free uint64
-	var haveFree, haveTotal bool
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		switch fields[0] {
-		case "SwapTotal:":
-			if v, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
-				total, haveTotal = v*1024, true
-			}
-		case "SwapFree:":
-			if v, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
-				free, haveFree = v*1024, true
-			}
-		}
-	}
-	if !haveTotal || !haveFree {
-		return 0, 0, false
-	}
-	used = 0
-	if total > free {
-		used = total - free
-	}
-	return used, total, true
 }

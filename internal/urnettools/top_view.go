@@ -1592,7 +1592,7 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 // helpLines is the key reference the ? overlay shows.
 var helpLines = []string{
 	"q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider",
-	"]  [             next or previous page   1 - 9            go to a page",
+	"]  [  next or previous page   1 - 8  go to a page (8 System)",
 	"h                toggle Proxies heatmap between health and IPv6",
 	"p                show or hide the page tabs",
 	"s                page 6: switch between one combined chart and one chart per family",
