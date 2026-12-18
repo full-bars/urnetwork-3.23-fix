@@ -19,8 +19,8 @@ func TestTopPageKeys(t *testing.T) {
 	}{
 		{"] next", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 0, 1},
 		{"[ back", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 1, 0},
-		{"] wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 1, 6},
-		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 8},
+		{"] wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 1, 2},
+		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 9},
 		{"2 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '2'}, 0, 1},
 		{"1 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '1'}, 1, 0},
 		{"pgdn", tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyPageDown}, 0, 1},

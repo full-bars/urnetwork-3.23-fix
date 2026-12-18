@@ -40,7 +40,7 @@ func TestTopStripIsOnByDefaultOnEveryPage(t *testing.T) {
 			t.Fatalf("page %d: content rect = %+v, want y=2 h=37 under the strip", page+1, m.contentRect)
 		}
 		text := b.String()
-		for _, want := range []string{"[1 Overview]", "[2 Remote]", "[3 Billable]", "[4 Total]"} {
+		for _, want := range []string{"[1 Overview]", "[2 Lanes]", "[3 Gauges]", "[4 Traffic]"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("page %d: the strip is missing %q:\n%s", page+1, want, text)
 			}
@@ -245,8 +245,8 @@ func TestTopStripClickWhileShown(t *testing.T) {
 	remote := regionRect(t, m, "page:remote")
 	m.handle(mouseEv(tcellui.MousePress, tcellui.MouseLeft, remote.X+2, remote.Y))
 	m.handle(mouseEv(tcellui.MouseRelease, tcellui.MouseLeft, remote.X+2, remote.Y))
-	if m.page != 1 {
-		t.Fatalf("the click left page %d, want 2", m.page+1)
+	if m.page != pageByID("remote") {
+		t.Fatalf("the click left page %d, want Traffic", m.page)
 	}
 	renderFresh(m, b)
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
