@@ -193,3 +193,28 @@ func TestTopHostHistorySampleTimes(t *testing.T) {
 		t.Fatalf("sample times: %+v", h)
 	}
 }
+
+// The resident memory history keeps the arrival time of each reading, trimmed
+// together with the values, so a ten second refresh is not drawn one second apart.
+func TestTopRSSHistoryKeepsArrivalTimes(t *testing.T) {
+	m, clock := liveModel(t, 10*time.Second)
+	for i := 0; i < topRSSHistory+5; i++ {
+		clock.Advance(10 * time.Second)
+		s := topFlowing(t)
+		rss := uint64(2<<30) + uint64(i)*(1<<20)
+		s.Resources.RSSBytes = &rss
+		m.apply(m.gen, s, nil)
+	}
+	if len(m.rssAt) != len(m.rssHist) || len(m.rssHist) != topRSSHistory {
+		t.Fatalf("rss values %d, times %d, want %d each", len(m.rssHist), len(m.rssAt), topRSSHistory)
+	}
+	for i := 1; i < len(m.rssAt); i++ {
+		if got := m.rssAt[i].Sub(m.rssAt[i-1]); got != 10*time.Second {
+			t.Fatalf("reading %d is %s after the one before, want 10s", i, got)
+		}
+	}
+	m.rssHist, m.rssAt = nil, nil
+	if len(m.rssAt) != 0 {
+		t.Fatal("times were not cleared with the values")
+	}
+}

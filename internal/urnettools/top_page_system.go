@@ -76,9 +76,9 @@ func (m *topModel) drawSystemProcess(b *tui.Buffer) {
 	if r.CPUSeconds == nil {
 		cpu = nil
 	}
-	rss := m.rssHist
+	rss, rssAt := m.rssHist, m.rssAt
 	if r.RSSBytes == nil {
-		rss = nil
+		rss, rssAt = nil, nil
 	}
 	th := m.theme
 	if r.CPUSeconds == nil && r.RSSBytes == nil {
@@ -86,7 +86,7 @@ func (m *topModel) drawSystemProcess(b *tui.Buffer) {
 		return
 	}
 	if r.CPUSeconds == nil {
-		m.drawSystemTrend(b, "Provider RSS", rss, nil, 1, tui.Bytes, th.Graph)
+		m.drawSystemTrend(b, "Provider RSS", rss, rssAt, 1, tui.Bytes, th.Graph)
 		return
 	}
 	if r.RSSBytes == nil {
@@ -95,7 +95,7 @@ func (m *topModel) drawSystemProcess(b *tui.Buffer) {
 	}
 	cpuRows := (b.Height() + 1) / 2
 	m.drawSystemTrend(systemRows(b, 0, cpuRows), "Provider CPU", cpu, nil, 1, systemPercent, th.OK)
-	m.drawSystemTrend(systemRows(b, cpuRows, b.Height()-cpuRows), "Provider RSS", rss, nil, 1, tui.Bytes, th.Graph)
+	m.drawSystemTrend(systemRows(b, cpuRows, b.Height()-cpuRows), "Provider RSS", rss, rssAt, 1, tui.Bytes, th.Graph)
 }
 
 func systemPercent(f float64) string { return fmt.Sprintf("%.0f%%", f*100) }
