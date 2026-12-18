@@ -147,7 +147,8 @@ type topEvent struct {
 }
 
 type topModel struct {
-	linger []topLingerReading
+	panelCPU *panelCPUWindow
+	linger   []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
 	// lingerFixable is set by the run loop when a screen is there to run the
@@ -1309,6 +1310,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.panelCPU = nil
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}

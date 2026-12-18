@@ -44,6 +44,7 @@ type topResult struct {
 
 	gen       int
 	snap      *NodeSnapshot
+	cpuWindow *panelCPUWindow
 	err       error
 	isTraffic bool
 	traffic   *LiveTraffic
@@ -79,6 +80,9 @@ func topFetchOverview(src topSource, p Provider, gen, i int) (res topResult) {
 		}
 	}()
 	res.snap, res.err = src.Fetch(p)
+	if cpu, ok := src.(panelCPUSource); ok && res.err == nil {
+		res.cpuWindow, _ = cpu.FetchCPUWindow(p)
+	}
 	if extSrc, ok := src.(topExtenderSource); ok {
 		func() {
 			defer func() {
@@ -478,6 +482,9 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			case r.isGroups:
 				m.applyGroups(r.gen, r.groups, r.err)
 			default:
+				if r.gen == m.gen {
+					m.panelCPU = r.cpuWindow
+				}
 				m.apply(r.gen, r.snap, r.err)
 			}
 		case <-ticker.C:

@@ -358,3 +358,7 @@ func demoHostResources(seconds, uptime float64) *SnapshotHostResources {
 		SwapFreeBytes:     new(uint64((1800 + 100*math.Sin(seconds/47)) * demoMiB)),
 	}
 }
+
+func (d demoTopSource) FetchCPUWindow(Provider) (*panelCPUWindow, error) {
+	return panelCPUFixture(), nil
+}

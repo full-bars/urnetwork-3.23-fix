@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
@@ -112,5 +113,35 @@ func TestPanelTicksAndNeedle(t *testing.T) {
 				t.Fatal(tick)
 			}
 		}
+	}
+}
+
+func TestPanelCPUStates(t *testing.T) {
+	for _, tc := range []struct{ state, text string }{
+		{"unavailable", "CPU split by subsystem: unavailable on this provider"},
+		{"busy", "Profiler busy"}, {"warming", "Collecting"}, {"ok", "25.0% H3"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+			m.snap = &NodeSnapshot{}
+			m.snap.Resources.Host = &SnapshotHostResources{}
+			m.snapAt = topBase
+			m.panelCPU = panelCPUFixture()
+			m.panelCPU.State = tc.state
+			m.selectPageID("panel")
+			b := tui.New(120, 40)
+			renderFresh(m, b)
+			if !strings.Contains(b.String(), tc.text) {
+				t.Fatalf("missing %q\n%s", tc.text, b.String())
+			}
+		})
+	}
+	if panelCPUStatus(nil) != "CPU split by subsystem: unavailable on this provider" {
+		t.Fatal("nil source")
+	}
+	src := newDemoTopSource(func() time.Time { return topBase })
+	fixture, err := src.(panelCPUSource).FetchCPUWindow(Provider{})
+	if err != nil || fixture.State != "ok" || panelCPUValue(fixture, "idle") != 310 {
+		t.Fatal(fixture, err)
 	}
 }

@@ -10,6 +10,63 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
+// panelCPUWindow mirrors the optional cpu_window control response.
+type panelCPUWindow struct {
+	State     string        `json:"state"`
+	AgeMS     int           `json:"age_ms"`
+	Samples   int           `json:"samples"`
+	Lost      int           `json:"lost"`
+	Truncated bool          `json:"truncated"`
+	Rows      []panelCPURow `json:"rows"`
+}
+type panelCPURow struct {
+	Class  string `json:"class"`
+	Tenths int    `json:"tenths"`
+}
+type panelCPUSource interface {
+	FetchCPUWindow(Provider) (*panelCPUWindow, error)
+}
+
+func panelCPUFixture() *panelCPUWindow {
+	return &panelCPUWindow{State: "ok", Samples: 280, Rows: []panelCPURow{{"h3", 250}, {"h1", 40}, {"tls", 120}, {"proxy_dial", 30}, {"extender", 20}, {"contracts", 30}, {"gc", 70}, {"idle", 310}, {"other", 130}}}
+}
+
+var panelCPUClasses = []struct {
+	key, name string
+	color     tui.Color
+}{
+	{"h3", "H3", tui.RGB(255, 122, 144)}, {"h1", "H1", tui.RGB(255, 157, 108)}, {"tls", "TLS", tui.RGB(224, 124, 255)},
+	{"proxy_dial", "Proxy dial", tui.RGB(143, 220, 122)}, {"extender", "Extender", tui.RGB(242, 193, 78)}, {"contracts", "Contracts", tui.RGB(79, 209, 184)},
+	{"gc", "GC", tui.RGB(183, 156, 255)}, {"other", "Other", tui.RGB(154, 167, 189)}, {"idle", "Idle", tui.RGB(59, 69, 88)},
+}
+
+func panelCPUValue(w *panelCPUWindow, key string) int {
+	if w == nil {
+		return 0
+	}
+	for _, row := range w.Rows {
+		if row.Class == key {
+			return max(0, row.Tenths)
+		}
+	}
+	return 0
+}
+func panelCPUStatus(w *panelCPUWindow) string {
+	if w == nil {
+		return "CPU split by subsystem: unavailable on this provider"
+	}
+	switch w.State {
+	case "ok":
+		return ""
+	case "warming":
+		return "Collecting"
+	case "busy":
+		return "Profiler busy"
+	default:
+		return "CPU split by subsystem: unavailable on this provider"
+	}
+}
+
 func panelLevel(mbs float64) float64 {
 	return math.Min(1, math.Pow(math.Max(0, mbs)/40, .4))
 }
@@ -116,6 +173,10 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	centers := []int{w / 6, w / 2, 5 * w / 6}
 	labels := []string{"OUT", "CPU BUSY", "BACK"}
 	styles := []tui.Style{th.OK, th.Accent, th.Graph}
+	if m.panelCPU != nil && m.panelCPU.State == "ok" {
+		busy = math.Max(0, math.Min(1, 1-float64(panelCPUValue(m.panelCPU, "idle"))/1000))
+		cpuOK = true
+	}
 	vals := []float64{panelLevel(out / 1e6), math.Min(1, math.Max(0, busy)), panelLevel(back / 1e6)}
 	texts := []string{"-", "-", "-"}
 	if available {
@@ -130,7 +191,21 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
 		cx, cy := float64(x*2), 18.0
 		canvas.arc(cx, cy, radius, 0, 1, th.Dim)
-		canvas.arc(cx, cy, radius, 0, vals[i], styles[i])
+		if i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
+			start := 0.0
+			for _, class := range panelCPUClasses {
+				if class.key == "idle" {
+					continue
+				}
+				end := math.Min(vals[i], start+float64(panelCPUValue(m.panelCPU, class.key))/1000)
+				if end > start {
+					canvas.arc(cx, cy, radius, start, end, th.Accent.Fg(class.color))
+				}
+				start = end
+			}
+		} else {
+			canvas.arc(cx, cy, radius, 0, vals[i], styles[i])
+		}
 		for _, tick := range panelTicks(i == 1) {
 			x0, y0 := panelPoint(cx, cy, radius+2, tick.fraction)
 			x1, y1 := panelPoint(cx, cy, radius+5, tick.fraction)
@@ -150,7 +225,16 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			in.Put(tick.label, int(math.Round(px/2-float64(len(tick.label))/2)), int(math.Floor(py/4)), th.Dim)
 		}
 	}
-	m.systemText(in, 9, "CPU split by subsystem: not available yet", th.Dim)
+	if status := panelCPUStatus(m.panelCPU); status != "" {
+		m.systemText(in, 9, status, th.Dim)
+	} else {
+		width := max(1, w/5)
+		for i, class := range panelCPUClasses {
+			x, y := (i%5)*width, 9+i/5
+			text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
+			in.Put(text, x, y, th.Accent.Fg(class.color))
+		}
+	}
 	mid, half := w/2, min(w/2-3, 34)
 	bar, empty := "█", "─"
 	if th.ASCII {
