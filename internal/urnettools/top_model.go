@@ -1016,6 +1016,8 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 		m.rssHist, m.rssAt = nil, nil
 		m.cpu.reset()
 		m.host = topHostHistory{}
+		// a window read from the old process is not the new one's
+		m.panelCPU, m.panelCPUAt = nil, time.Time{}
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"

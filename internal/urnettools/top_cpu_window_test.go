@@ -39,6 +39,22 @@ func TestCPUWindowClearedOnLossAndLateReplyDropped(t *testing.T) {
 	}
 }
 
+func TestCPUWindowClearedOnProviderRestart(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.apply(0, topFlowing(t), nil)
+	m.applyCPU(m.gen, m.lossSeq, panelCPUFixture(), nil, clock.Now())
+	if m.cpuWin() == nil {
+		t.Fatal("a fresh window is hidden")
+	}
+	restarted := topFlowing(t)
+	restarted.StartedAt = "2026-12-18T09:00:00Z"
+	m.apply(m.gen, restarted, nil)
+	if m.cpuWin() != nil || m.panelCPU != nil || !m.panelCPUAt.IsZero() {
+		t.Fatal("the restart kept the old process's CPU window")
+	}
+}
+
 func TestCPUWindowExpires(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
