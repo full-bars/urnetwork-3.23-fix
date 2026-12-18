@@ -335,6 +335,54 @@ func TestPanelDialsDimWithoutDirectionData(t *testing.T) {
 	}
 }
 
+// The Gauges verdict follows the Lanes rule: rates within 15 percent of their
+// sum are balanced.
+func TestPanelVerdictMatchesTheLanesRule(t *testing.T) {
+	for _, tc := range []struct {
+		out, back float64
+		want      string
+	}{
+		{1e6, 1.25e6, "balanced"}, {1e6, 2e6, "mostly BACK to users"}, {2e6, 1e6, "mostly OUT to the internet"}, {0, 0, "balanced"},
+	} {
+		m := panelSizedModel()
+		m.snap.Traffic.Directions.BillableTx.NowBps = tc.out
+		m.snap.Traffic.Directions.BillableRx.NowBps = tc.back
+		b := tui.New(120, 40)
+		renderFresh(m, b)
+		if frame := b.String(); !strings.Contains(frame, tc.want) {
+			t.Errorf("out=%v back=%v: want %q\n%s", tc.out, tc.back, tc.want, frame)
+		}
+		if want, got := flowVerdict(tc.out, tc.back, false), tc.want; want != got {
+			t.Errorf("out=%v back=%v: Lanes says %q, Gauges says %q", tc.out, tc.back, want, got)
+		}
+	}
+}
+
+// A transport with a missing record or a reset counter shows "-" on the trip
+// line, not a measured zero. A valid unchanged counter still shows 0.0.
+func TestPanelTripLinkShowsPlaceholdersForMissingRates(t *testing.T) {
+	tr := func(rx, tx uint64) *LiveTransport { return &LiveTransport{BytesRx: rx, BytesTx: tx} }
+	for _, tc := range []struct {
+		name       string
+		first, now *LiveTransports
+		want       string
+	}{
+		{"only H1Plus", &LiveTransports{H1Plus: tr(0, 0)}, &LiveTransports{H1Plus: tr(1<<20, 2<<20)}, "LINK H1 1.0 / 2.0  H3 - / - MiB/s"},
+		{"only H3", &LiveTransports{H3: tr(0, 0)}, &LiveTransports{H3: tr(3<<20, 4<<20)}, "LINK H1 - / -  H3 3.0 / 4.0 MiB/s"},
+		{"reset H3", &LiveTransports{H1WebSocket: tr(0, 0), H3: tr(9, 9)}, &LiveTransports{H1WebSocket: tr(1<<20, 1<<20), H3: tr(1, 1)}, "LINK H1 1.0 / 1.0  H3 - / - MiB/s"},
+		{"unchanged", &LiveTransports{H1WebSocket: tr(5, 5), H3: tr(7, 7)}, &LiveTransports{H1WebSocket: tr(5, 5), H3: tr(7, 7)}, "LINK H1 0.0 / 0.0  H3 0.0 / 0.0 MiB/s"},
+	} {
+		m := panelSizedModel()
+		m.transportsHistory.push(int64(time.Second), tc.first)
+		m.transportsHistory.push(int64(2*time.Second), tc.now)
+		b := tui.New(120, 40)
+		renderFresh(m, b)
+		if frame := b.String(); !strings.Contains(frame, tc.want) {
+			t.Errorf("%s: want %q\n%s", tc.name, tc.want, frame)
+		}
+	}
+}
+
 // The SOCKETS row shows placeholders once the snapshot is stale.
 func TestPanelSocketsRowDimsWhenStale(t *testing.T) {
 	m := panelSizedModel()

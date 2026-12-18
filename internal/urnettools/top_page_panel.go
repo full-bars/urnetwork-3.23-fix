@@ -393,14 +393,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		in.Put("OUT", mid-half, meterY+2, th.OK)
 		in.Put("BACK", mid+half-3, meterY+2, th.Graph)
 	}
-	verdict := "balanced"
-	if stale || !available {
-		verdict = "no data"
-	} else if out > back*1.2 {
-		verdict = "mostly OUT to the internet"
-	} else if back > out*1.2 {
-		verdict = "mostly BACK to users"
-	}
+	verdict := flowVerdict(out, back, stale || !available)
 	verdictY := meterY + 2
 	if compact {
 		verdictY = meterY + 1
@@ -489,17 +482,28 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	compactLink := "TRIP H1 -/- H3 -/-"
 	if prev, cur, ok := m.transportsHistory.window(); ok && cur.at > prev.at {
 		seconds := float64(cur.at-prev.at) / float64(time.Second)
-		rate := func(a, b *LiveTransport) (float64, float64) {
+		// A transport with a missing record or a reset counter has no rate.
+		// A valid unchanged counter is a measured zero.
+		rate := func(a, b *LiveTransport) (rx, tx float64, ok bool) {
 			if a == nil || b == nil || b.BytesRx < a.BytesRx || b.BytesTx < a.BytesTx {
-				return 0, 0
+				return 0, 0, false
 			}
-			return float64(b.BytesRx-a.BytesRx) / seconds, float64(b.BytesTx-a.BytesTx) / seconds
+			return float64(b.BytesRx-a.BytesRx) / seconds, float64(b.BytesTx-a.BytesTx) / seconds, true
 		}
-		h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
-		prx, ptx := rate(prev.transports.H1Plus, cur.transports.H1Plus)
-		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
-		link = fmt.Sprintf("TRIP  LINK H1 %.1f / %.1f  H3 %.1f / %.1f MiB/s", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
-		compactLink = fmt.Sprintf("TRIP H1 %.1f/%.1f H3 %.1f/%.1f", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
+		mib := func(v float64, ok bool) string {
+			if !ok {
+				return "-"
+			}
+			return fmt.Sprintf("%.1f", v/1048576)
+		}
+		wsRx, wsTx, wsOK := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
+		plusRx, plusTx, plusOK := rate(prev.transports.H1Plus, cur.transports.H1Plus)
+		h3rx, h3tx, h3OK := rate(prev.transports.H3, cur.transports.H3)
+		h1OK := wsOK || plusOK
+		h1rx, h1tx := mib(wsRx+plusRx, h1OK), mib(wsTx+plusTx, h1OK)
+		h3rxText, h3txText := mib(h3rx, h3OK), mib(h3tx, h3OK)
+		link = fmt.Sprintf("TRIP  LINK H1 %s / %s  H3 %s / %s MiB/s", h1rx, h1tx, h3rxText, h3txText)
+		compactLink = fmt.Sprintf("TRIP H1 %s/%s H3 %s/%s", h1rx, h1tx, h3rxText, h3txText)
 	}
 	if !compact {
 		m.systemText(in, tripY, link, th.Dim)
