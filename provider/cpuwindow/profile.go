@@ -209,7 +209,7 @@ func parseProfile(compressed []byte) ([]Sample, int, int, error) {
 				}
 				frame := stringsTable[name]
 				s.Stack = append(s.Stack, frame)
-				if frame == "runtime.lostProfileEvent" {
+				if frame == "runtime/pprof.lostProfileEvent" {
 					isLost = true
 				}
 			}

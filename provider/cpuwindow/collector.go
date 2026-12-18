@@ -89,6 +89,8 @@ func (c *Collector) collect() {
 	if state == "ok" {
 		c.result = result
 		c.completed = c.now()
+	} else if result.Truncated {
+		c.result = result
 	}
 }
 
@@ -121,8 +123,11 @@ func capture(window time.Duration) (Result, string) {
 	time.Sleep(window)
 	pprof.StopCPUProfile()
 	after, ok := readMetrics()
-	if !ok || buf.truncated {
+	if !ok {
 		return Result{}, "unavailable"
+	}
+	if buf.truncated {
+		return Result{Truncated: true}, "unavailable"
 	}
 	samples, count, lost, err := parseProfile(buf.Bytes())
 	if err != nil {
