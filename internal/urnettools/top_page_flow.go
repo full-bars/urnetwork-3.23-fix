@@ -139,7 +139,8 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	m.flowEndpoint(in, 0, top, g.lw, 5, "URNETWORK", []string{"users' traffic", "arrives here"}, th.Accent)
 	m.flowEndpoint(in, g.rx, top, g.lw, 5, "THE INTERNET", []string{"websites, apps,", "games"}, th.Accent)
 	m.drawFlowHost(in, g, r)
-	m.drawFlowGold(in, g, 12, r)
+	goldBottom := m.drawFlowGold(in, g, 12, r)
+	m.drawFlowInfo(in, g, goldBottom)
 	lx0, lx1 := g.lw, g.rx-1
 	m.flowLane(in, lx0, lx1, top+1, r.out, r.stale, 1, th.OK)
 	m.flowLane(in, lx0, lx1, top+3, r.back, r.stale, -1, th.OK)
@@ -155,7 +156,7 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 // gains rows.
 func (m *topModel) drawFlowHost(in *tui.Buffer, g flowGeo, r flowReading) {
 	th := m.theme
-	box := tui.DrawBox(in.Sub(tui.Rect{X: g.hx, Y: 3, W: g.hw, H: 9}), "", th.Frame, th.Border, th.Accent, th.ASCII)
+	box := tui.DrawBox(in.Sub(tui.Rect{X: g.hx, Y: 3, W: g.hw, H: max(in.Height()-3, 9)}), "", th.Frame, th.Border, th.Accent, th.ASCII)
 	flowCentered(box, "THIS HOST", 0, box.Width(), 1, th.Accent, th.ASCII)
 	m.flowBar(box, 0, box.Width(), 6, r)
 }
@@ -232,6 +233,7 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
 	m.flowBar(in, 1, w-2, 7, r)
 	m.drawFlowGoldCompact(in, 10, r)
+	m.drawFlowCompactInfo(in, 15)
 }
 
 func (m *topModel) flowPlatformRates() (string, string, string, string) {

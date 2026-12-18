@@ -1,0 +1,103 @@
+package urnettools
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect/internal/tui"
+)
+
+// flowFrame renders the Flow page at the given size.
+func flowFrame(t *testing.T, w, h int, ascii bool, cpu *panelCPUWindow, carriers int) string {
+	t.Helper()
+	m, b, _ := pageModel(t, w, h)
+	if ascii {
+		m.theme = tui.MonoTheme()
+	}
+	m.panelCPU = cpu
+	m.extender = flowCarrierFixture(carriers)
+	m.transportsHistory.push(int64(time.Second), &LiveTransports{H1WebSocket: &LiveTransport{BytesRx: 100, BytesTx: 200}, H3: &LiveTransport{BytesRx: 300, BytesTx: 400}})
+	m.transportsHistory.push(int64(2*time.Second), &LiveTransports{H1WebSocket: &LiveTransport{BytesRx: 1124, BytesTx: 2248}, H3: &LiveTransport{BytesRx: 3372, BytesTx: 4496}})
+	m.selectPageID("flow")
+	renderFresh(m, b)
+	return b.String()
+}
+
+func TestFlowInfoBlocksWide(t *testing.T) {
+	for _, ascii := range []bool{false, true} {
+		text := flowFrame(t, 120, 40, ascii, panelCPUFixture(), 4)
+		for _, want := range []string{
+			"Link to URnetwork", "H1  1.0 KiB/s / 2.0 KiB/s", "H3  3.0 KiB/s / 4.0 KiB/s", "in / out, control not split yet",
+			"All counted sockets", "RX ", "Coverage incomplete", "What the host spends CPU on", "280 samples, 0 s old",
+			"H3", "Proxy dial", "Contracts", "GC", "Idle", "Other", "How to read the lanes", "higher rate",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("ascii=%v missing %q:\n%s", ascii, want, text)
+			}
+		}
+	}
+}
+
+func TestFlowCPUStates(t *testing.T) {
+	for _, tc := range []struct {
+		state, want string
+	}{{"ok", "280 samples"}, {"warming", "Collecting"}, {"busy", "Profiler busy"}, {"unavailable", "Unavailable on this provider"}} {
+		for _, size := range [][2]int{{120, 40}, {80, 24}} {
+			for _, ascii := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s_%dx%d_ascii%v", tc.state, size[0], size[1], ascii), func(t *testing.T) {
+					cpu := panelCPUFixture()
+					cpu.State = tc.state
+					text := flowFrame(t, size[0], size[1], ascii, cpu, 2)
+					if size[0] == 80 && tc.state == "ok" {
+						tc.want = "CPU  H3 25%"
+					}
+					if !strings.Contains(text, tc.want) {
+						t.Errorf("missing %q:\n%s", tc.want, text)
+					}
+					if tc.state != "ok" && strings.Contains(text, "samples") {
+						t.Errorf("a %s window must not show samples:\n%s", tc.state, text)
+					}
+				})
+			}
+		}
+	}
+	if text := flowFrame(t, 120, 40, false, nil, 0); !strings.Contains(text, "Unavailable on this provider") {
+		t.Errorf("no window must read unavailable:\n%s", text)
+	}
+}
+
+func TestFlowCompactLayout(t *testing.T) {
+	for _, ascii := range []bool{false, true} {
+		text := flowFrame(t, 80, 24, ascii, panelCPUFixture(), 3)
+		for _, want := range []string{
+			"URNETWORK", "THIS HOST", "THE INTERNET", "OUT ", "BACK ", "paid", "balanced", "mostly", "CLIENTS (filtered)", "EXT IN ",
+			"CPU  H3 25%", "Link H3 3.0 KiB/s / 4.0 KiB/s", "Coverage incomplete", "OUT = request leaving for a website. BACK = reply to the user.",
+		} {
+			if want == "balanced" || want == "mostly" {
+				if !strings.Contains(text, "balanced") && !strings.Contains(text, "mostly") && !strings.Contains(text, "no data") {
+					t.Errorf("ascii=%v no verdict:\n%s", ascii, text)
+				}
+				continue
+			}
+			if !strings.Contains(text, want) {
+				t.Errorf("ascii=%v missing %q:\n%s", ascii, want, text)
+			}
+		}
+		if strings.Contains(text, "What the host spends CPU on") {
+			t.Errorf("the narrow page has one CPU line only:\n%s", text)
+		}
+	}
+}
+
+func TestFlowWrap(t *testing.T) {
+	for _, line := range flowWrap("Dots move with traffic. Faster and denser dots mean a higher rate.", 20) {
+		if len(line) > 20 {
+			t.Errorf("line %q is too wide", line)
+		}
+	}
+	if got := flowWrap("a b", 2); got != nil {
+		t.Errorf("tiny width = %v", got)
+	}
+}
