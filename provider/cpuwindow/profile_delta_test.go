@@ -47,6 +47,20 @@ func TestWindowDeltaChecksTheSpan(t *testing.T) {
 	}
 }
 
+// A runtime span of the right length that was taken from an earlier, idle
+// interval does not match the busy profile, so the profile figures are used.
+func TestWindowDeltaRejectsAShiftedSpan(t *testing.T) {
+	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 4e9}}
+	shifted := RuntimeDelta{TotalSec: 5, IdleSec: 5}
+	if d := windowDelta(shifted, samples, time.Second, 5); d.UserSec != 4 || d.TotalSec != 5 {
+		t.Fatalf("shifted span kept: %+v", d)
+	}
+	matching := RuntimeDelta{TotalSec: 5, IdleSec: 1, UserSec: 4}
+	if d := windowDelta(matching, samples, time.Second, 5); d != matching {
+		t.Fatalf("matching span replaced: %+v", d)
+	}
+}
+
 // Capacity uses the measured profiling time when the sleep ran late.
 func TestMeasuredWindow(t *testing.T) {
 	if got := measuredWindow(5*time.Second, 8*time.Second); got != 8*time.Second {

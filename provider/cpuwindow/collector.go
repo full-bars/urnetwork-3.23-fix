@@ -2,6 +2,7 @@ package cpuwindow
 
 import (
 	"bytes"
+	"math"
 	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
@@ -164,14 +165,25 @@ func measuredWindow(window, elapsed time.Duration) time.Duration {
 // The runtime refreshes the counters when a GC cycle ends. A quiet window with
 // no GC leaves them unchanged, and one GC after a long quiet period makes them
 // span many windows. In both cases the profile alone gives the split, with idle
-// as the capacity it did not see used.
+// as the capacity it did not see used. The runtime reads its counters from the
+// last stop-the-world snapshot, so a span of the right length can still be
+// shifted off the profile. The busy time of the runtime figures must then match
+// the busy time in the profile, or the profile alone is used.
 func windowDelta(d RuntimeDelta, samples []Sample, window time.Duration, procs int) RuntimeDelta {
 	want := window.Seconds() * float64(procs)
 	if d.TotalSec < want/2 || d.TotalSec > want*2 {
 		return profileDelta(samples, window, procs)
 	}
+	p := profileDelta(samples, window, procs)
+	if math.Abs((d.UserSec+d.GCSec)-(p.UserSec+p.GCSec)) > want*windowBusyTolerance {
+		return p
+	}
 	return d
 }
+
+// windowBusyTolerance is the share of window capacity by which the runtime and
+// profile busy time may differ before the runtime span counts as shifted.
+const windowBusyTolerance = 0.15
 
 // profileDelta builds the runtime figures from the profile samples alone.
 func profileDelta(samples []Sample, window time.Duration, procs int) RuntimeDelta {
