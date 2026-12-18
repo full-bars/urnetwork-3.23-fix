@@ -144,8 +144,16 @@ func (t *extenderTally) Windows() extenderTallyWindows {
 	return w
 }
 
+// preserveCorruptTally keeps the most recent damaged file for inspection.
+func preserveCorruptTally(path string, cause error, logf func(string, ...any)) {
+	logf("🌉⚠️ [extender] corrupt tally %s: %v\n", path, cause)
+	if err := os.Rename(path, path+".corrupt"); err != nil {
+		logf("🌉⚠️ [extender] could not preserve corrupt tally %s: %v\n", path, err)
+	}
+}
+
 // Load reads the saved tally. A missing file is a fresh start; a damaged one is
-// an error and leaves the tally empty, and the next save replaces it.
+// an error, is preserved aside and leaves the tally empty.
 func (t *extenderTally) Load() error {
 	b, err := os.ReadFile(t.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -156,6 +164,7 @@ func (t *extenderTally) Load() error {
 	}
 	var file extenderTallyFile
 	if err := json.Unmarshal(b, &file); err != nil {
+		preserveCorruptTally(t.path, err, tlog)
 		return err
 	}
 	t.mu.Lock()
