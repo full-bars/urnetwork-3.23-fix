@@ -128,6 +128,34 @@ func TestFlowWideNeedsHeight(t *testing.T) {
 	}
 }
 
+// The H1 rate adds H1WebSocket and H1Plus, as the Gauges page does. A transport
+// with a missing counter or a reset counter adds nothing, and H1 shows "-" only
+// when neither has a rate.
+func TestFlowH1RateCountsBothCarriers(t *testing.T) {
+	tr := func(rx, tx uint64) *LiveTransport { return &LiveTransport{BytesRx: rx, BytesTx: tx} }
+	cases := []struct {
+		name         string
+		a, b         *LiveTransports
+		wantRX, want string
+	}{
+		{"plus only", &LiveTransports{H1Plus: tr(0, 0)}, &LiveTransports{H1Plus: tr(2048, 4096)}, "2.0 KiB/s", "4.0 KiB/s"},
+		{"both", &LiveTransports{H1WebSocket: tr(1024, 1024), H1Plus: tr(0, 0)}, &LiveTransports{H1WebSocket: tr(2048, 3072), H1Plus: tr(1024, 1024)}, "2.0 KiB/s", "3.0 KiB/s"},
+		{"plus counter reset", &LiveTransports{H1WebSocket: tr(0, 0), H1Plus: tr(5000, 5000)}, &LiveTransports{H1WebSocket: tr(1024, 1024), H1Plus: tr(10, 10)}, "1.0 KiB/s", "1.0 KiB/s"},
+		{"plus missing", &LiveTransports{H1WebSocket: tr(0, 0)}, &LiveTransports{H1WebSocket: tr(1024, 2048)}, "1.0 KiB/s", "2.0 KiB/s"},
+		{"neither", &LiveTransports{}, &LiveTransports{}, "-", "-"},
+		{"both reset", &LiveTransports{H1WebSocket: tr(9, 9), H1Plus: tr(9, 9)}, &LiveTransports{H1WebSocket: tr(1, 1), H1Plus: tr(1, 1)}, "-", "-"},
+	}
+	for _, c := range cases {
+		m, _, _ := pageModel(t, 120, 40)
+		m.transportsHistory.push(int64(time.Second), c.a)
+		m.transportsHistory.push(int64(2*time.Second), c.b)
+		rx, tx, _, _ := m.flowPlatformRates()
+		if rx != c.wantRX || tx != c.want {
+			t.Errorf("%s: H1 %s / %s, want %s / %s", c.name, rx, tx, c.wantRX, c.want)
+		}
+	}
+}
+
 func TestFlowWrap(t *testing.T) {
 	for _, line := range flowWrap("Dots move with traffic. Faster and denser dots mean a higher rate.", 20) {
 		if len(line) > 20 {

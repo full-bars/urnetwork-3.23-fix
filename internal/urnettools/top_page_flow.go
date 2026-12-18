@@ -257,13 +257,24 @@ func (m *topModel) flowPlatformRates() (string, string, string, string) {
 		return "-", "-", "-", "-"
 	}
 	seconds := float64(cur.at-prev.at) / float64(time.Second)
-	rate := func(before, after *LiveTransport) (string, string) {
+	// A transport with a missing counter or a counter that went backwards has
+	// no rate. H1 is the sum of its two transports, as on the Gauges page, so
+	// it shows "-" only when neither has a rate.
+	rate := func(before, after *LiveTransport) (rx, tx float64, ok bool) {
 		if before == nil || after == nil || after.BytesRx < before.BytesRx || after.BytesTx < before.BytesTx {
+			return 0, 0, false
+		}
+		return float64(after.BytesRx-before.BytesRx) / seconds, float64(after.BytesTx-before.BytesTx) / seconds, true
+	}
+	text := func(rx, tx float64, ok bool) (string, string) {
+		if !ok {
 			return "-", "-"
 		}
-		return tui.Rate(float64(after.BytesRx-before.BytesRx) / seconds), tui.Rate(float64(after.BytesTx-before.BytesTx) / seconds)
+		return tui.Rate(rx), tui.Rate(tx)
 	}
-	h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
-	h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
+	wsRx, wsTx, wsOK := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
+	plusRx, plusTx, plusOK := rate(prev.transports.H1Plus, cur.transports.H1Plus)
+	h1rx, h1tx := text(wsRx+plusRx, wsTx+plusTx, wsOK || plusOK)
+	h3rx, h3tx := text(rate(prev.transports.H3, cur.transports.H3))
 	return h1rx, h1tx, h3rx, h3tx
 }
