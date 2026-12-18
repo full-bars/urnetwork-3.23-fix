@@ -88,6 +88,14 @@ const (
 // panelCompact picks the compact layout when the full one does not fit.
 func panelCompact(rows, w int) bool { return rows < panelFullRows || w < panelFullWidth }
 
+// panelCarrierBars sizes each of the two carrier bars so the whole row, with
+// its values, unit and live count, fits in w cells. Bars shrink first and drop
+// out when even the text alone is too wide to share the row with them.
+func panelCarrierBars(w, n int, name string, c ExtenderCarrierBytes) int {
+	text := fmt.Sprintf("%-8s IN  %.1f OUT  %.1f MiB/s %d live", name, float64(c.RateInBps)/1048576, float64(c.RateOutBps)/1048576, c.LiveConns)
+	return max(0, min(n, (w-len([]rune(text)))/2))
+}
+
 // panelNeedle gives the needle position and whether it shows a live reading.
 // The CPU dial reads from the provider window or the host CPU, so cpuOK says if
 // either one has a measurement. A needle without one rests dimmed at zero.
@@ -445,6 +453,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		if compact {
 			n = 6
 		}
+		n = panelCarrierBars(w, n, name, c)
 		gauge := func(v uint64) string {
 			k := int(math.Round(panelLevel(float64(v)/1048576) * float64(n)))
 			return strings.Repeat(bar, k) + strings.Repeat(empty, n-k)

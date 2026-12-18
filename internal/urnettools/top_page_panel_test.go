@@ -353,6 +353,39 @@ func TestPanelSocketsRowDimsWhenStale(t *testing.T) {
 	}
 }
 
+// The carrier row sizes its bars after reserving room for the values, the unit
+// and the live count, so none of them is clipped.
+func TestPanelCarrierRowFitsTheWidth(t *testing.T) {
+	c := ExtenderCarrierBytes{Carrier: "tcp-443", RateInBps: 1 << 20, RateOutBps: 1 << 20, LiveConns: 2}
+	for _, size := range [][2]int{{90, 39}, {100, 40}, {120, 40}, {80, 24}} {
+		m := panelSizedModel()
+		m.extender.CarrierBytes = []ExtenderCarrierBytes{c}
+		b := tui.New(size[0], size[1])
+		renderFresh(m, b)
+		found := false
+		for _, row := range strings.Split(b.String(), "\n") {
+			if strings.Contains(row, "tcp 443") {
+				found = true
+				if !strings.Contains(row, "1.0 MiB/s 2 live") {
+					t.Errorf("%v: the carrier row is clipped: %q", size, row)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%v: no carrier row", size)
+		}
+	}
+	if n := panelCarrierBars(90, 30, "tcp 443", c); n >= 30 || n < 1 {
+		t.Errorf("bars at 90 columns = %d", n)
+	}
+	if n := panelCarrierBars(200, 30, "tcp 443", c); n != 30 {
+		t.Errorf("bars at 200 columns = %d, want the full 30", n)
+	}
+	if n := panelCarrierBars(10, 30, "tcp 443", c); n != 0 {
+		t.Errorf("bars at 10 columns = %d, want none", n)
+	}
+}
+
 func TestPanelThemeAndStaleFrames(t *testing.T) {
 	for _, name := range []string{"default", "mono", "high-contrast", "colorblind"} {
 		theme, ok := tui.ThemeByName(name)
