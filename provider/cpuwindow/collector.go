@@ -175,15 +175,18 @@ func measuredWindow(window, elapsed time.Duration) time.Duration {
 // span many windows. In both cases the profile alone gives the split, with idle
 // as the capacity it did not see used. The runtime reads its counters from the
 // last stop-the-world snapshot, so a span of the right length can still be
-// shifted off the profile. The busy time of the runtime figures must then match
-// the busy time in the profile, or the profile alone is used.
+// shifted off the profile. The user time and the GC time (with scavenging) of
+// the runtime figures must then each match the profile, or the profile alone is
+// used. Equal busy totals are not enough, because the same total can hold a
+// different split.
 func windowDelta(d RuntimeDelta, samples []Sample, window time.Duration, procs int) RuntimeDelta {
 	want := window.Seconds() * float64(procs)
 	if d.TotalSec < want/2 || d.TotalSec > want*2 {
 		return profileDelta(samples, window, procs)
 	}
 	p := profileDelta(samples, window, procs)
-	if math.Abs((d.UserSec+d.GCSec)-(p.UserSec+p.GCSec)) > want*windowBusyTolerance {
+	limit := want * windowBusyTolerance
+	if math.Abs(d.UserSec-p.UserSec) > limit || math.Abs((d.GCSec+d.ScavengeSec)-(p.GCSec+p.ScavengeSec)) > limit {
 		return p
 	}
 	return d

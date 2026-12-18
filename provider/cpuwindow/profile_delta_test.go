@@ -61,6 +61,25 @@ func TestWindowDeltaRejectsAShiftedSpan(t *testing.T) {
 	}
 }
 
+// Equal busy time with a different user and GC split is a shifted span too.
+// Scavenging counts with GC.
+func TestWindowDeltaComparesUserAndGCSeparately(t *testing.T) {
+	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 4e9}}
+	gcHeavy := RuntimeDelta{TotalSec: 5, IdleSec: 1, GCSec: 4}
+	if d := windowDelta(gcHeavy, samples, time.Second, 5); d.UserSec != 4 || d.GCSec != 0 {
+		t.Fatalf("shifted split kept: %+v", d)
+	}
+	scavenge := RuntimeDelta{TotalSec: 5, IdleSec: 1, ScavengeSec: 4}
+	if d := windowDelta(scavenge, samples, time.Second, 5); d.UserSec != 4 || d.ScavengeSec != 0 {
+		t.Fatalf("shifted scavenge kept: %+v", d)
+	}
+	gcSamples := []Sample{{Stack: []string{"runtime.gcBgMarkWorker"}, Nanos: 4e9}}
+	gcWithScavenge := RuntimeDelta{TotalSec: 5, IdleSec: 1, GCSec: 3, ScavengeSec: 1}
+	if d := windowDelta(gcWithScavenge, gcSamples, time.Second, 5); d != gcWithScavenge {
+		t.Fatalf("matching GC and scavenge replaced: %+v", d)
+	}
+}
+
 // Capacity uses the measured profiling time when the sleep ran late.
 func TestMeasuredWindow(t *testing.T) {
 	if got := measuredWindow(5*time.Second, 8*time.Second); got != 8*time.Second {
