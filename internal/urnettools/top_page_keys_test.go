@@ -9,7 +9,7 @@ import (
 )
 
 // Every switching key works, wraps at both ends, and the digits jump straight
-// to a page. At 80x24 the fixture offers Overview, Remote, Bytes and System.
+// to a page. At 80x24 the fixture offers Overview, Remote, Bytes, System and Flow.
 func TestTopPageKeys(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -20,7 +20,7 @@ func TestTopPageKeys(t *testing.T) {
 		{"] next", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 0, 1},
 		{"[ back", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 1, 0},
 		{"] wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: ']'}, 1, 6},
-		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 7},
+		{"[ wraps", tcellui.Event{Kind: tcellui.EventRune, Rune: '['}, 0, 8},
 		{"2 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '2'}, 0, 1},
 		{"1 jumps", tcellui.Event{Kind: tcellui.EventRune, Rune: '1'}, 1, 0},
 		{"pgdn", tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyPageDown}, 0, 1},
@@ -38,8 +38,7 @@ func TestTopPageKeys(t *testing.T) {
 	}
 }
 
-// A page the provider cannot fill is not selectable, and a digit past the last
-// page changes nothing.
+// A page the provider cannot fill is not selectable, while Flow is always available.
 func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
@@ -49,8 +48,8 @@ func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
 	}
 	m.apply(0, topFlowing(t), nil)
 	pressRune(m, '9')
-	if m.page != 0 {
-		t.Fatalf("a digit past the last page selected %d", m.page)
+	if m.page != pageByID("flow") {
+		t.Fatalf("9 selected page %d, want Flow", m.page)
 	}
 }
 
