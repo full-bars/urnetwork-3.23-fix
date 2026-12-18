@@ -264,7 +264,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 				start = end
 			}
 		} else {
-			if !stale && i != 1 {
+			if !stale && available && i != 1 {
 				for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
 					canvas.arc(cx, cy, rr, 0, vals[i], styles[i])
 				}
@@ -275,7 +275,9 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			x1, y1 := panelPoint(cx, cy, radius+5, tick.fraction)
 			canvas.line(x0, y0, x1, y1, th.Dim)
 		}
-		needle, live := panelNeedle(stale, i == 1, cpuOK, vals[i])
+		// A traffic dial without a direction block has no reading. A reported
+		// zero is a reading and keeps its live needle.
+		needle, live := panelNeedle(stale || (i != 1 && !available), i == 1, cpuOK, vals[i])
 		needleStyle := th.Accent
 		if !live {
 			needleStyle = th.Dim
@@ -494,7 +496,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		m.systemText(in, tripY, link, th.Dim)
 	}
 	sockets := "      SOCKETS RX -  TX -"
-	if available {
+	if available && !stale {
 		sockets = fmt.Sprintf("      SOCKETS RX %.1f  TX %.1f MiB/s", rx/1048576, tx/1048576)
 	}
 	if compact {

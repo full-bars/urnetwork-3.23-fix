@@ -302,6 +302,57 @@ func TestPanelLayoutFitsItsRows(t *testing.T) {
 	}
 }
 
+// panelDialCells counts the cells in the OUT dial area drawn in the live
+// colours (the paid arc and the live needle).
+func panelDialCells(m *topModel) int {
+	b := tui.New(80, 24)
+	renderFresh(m, b)
+	th := m.theme
+	n := 0
+	for y := 6; y <= 10; y++ {
+		for x := 0; x < 26; x++ {
+			fg := b.Cell(x, y).Style.FG
+			if b.Cell(x, y).Rune != ' ' && (fg == th.OK.FG || fg == th.Accent.FG) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// With no direction block the OUT dial draws no paid arc and no live needle.
+// A provider that reports zero keeps the live needle.
+func TestPanelDialsDimWithoutDirectionData(t *testing.T) {
+	missing := panelSizedModel()
+	missing.snap.Traffic.Directions = nil
+	if n := panelDialCells(missing); n != 0 {
+		t.Errorf("a dial without data drew %d live cells", n)
+	}
+	zero := panelSizedModel()
+	zero.snap.Traffic.Directions = &SnapshotTrafficDirections{}
+	if n := panelDialCells(zero); n == 0 {
+		t.Error("a reported zero lost its live needle")
+	}
+}
+
+// The SOCKETS row shows placeholders once the snapshot is stale.
+func TestPanelSocketsRowDimsWhenStale(t *testing.T) {
+	m := panelSizedModel()
+	m.snap.Traffic.Directions.TotalRx.NowBps = 3 << 20
+	m.snap.Traffic.Directions.TotalTx.NowBps = 5 << 20
+	b := tui.New(80, 24)
+	renderFresh(m, b)
+	if !strings.Contains(b.String(), "SOCKETS RX 3.0  TX 5.0 MiB/s") {
+		t.Fatalf("fresh socket rates missing\n%s", b.String())
+	}
+	m.snapAt = topBase.Add(-time.Hour)
+	renderFresh(m, b)
+	frame := b.String()
+	if !strings.Contains(frame, "STALE DATA") || strings.Contains(frame, "3.0") || !strings.Contains(frame, "SOCKETS RX -  TX -") {
+		t.Fatalf("stale frame still shows socket rates\n%s", frame)
+	}
+}
+
 func TestPanelThemeAndStaleFrames(t *testing.T) {
 	for _, name := range []string{"default", "mono", "high-contrast", "colorblind"} {
 		theme, ok := tui.ThemeByName(name)
