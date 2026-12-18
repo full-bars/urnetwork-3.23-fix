@@ -81,14 +81,14 @@ func TestTopPageStripMonoAndASCII(t *testing.T) {
 	}
 }
 
-// The Remote page draws the transfer chart and none of the dashboard's other
+// The Traffic page draws the transfer chart and none of the dashboard's other
 // panels, and a provider with no history never offers the page.
 func TestTopRemotePage(t *testing.T) {
 	m, b, _ := pageModel(t, 120, 40)
 	m.page = pageByID("remote")
 	renderFresh(m, b)
 	text := b.String()
-	for _, want := range []string{"Remote", "billable", "total"} {
+	for _, want := range []string{"Traffic", "billable", "total"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("page 2 is missing %q:\n%s", want, text)
 		}
@@ -108,6 +108,6 @@ func TestTopRemotePage(t *testing.T) {
 	b2 := tui.New(120, 40)
 	renderFresh(empty, b2)
 	if pages, _ := empty.pageStrip(empty.pageArea()); len(pages) != 2 || pages[0] != pageByID("overview") || pages[1] != pageByID("flow") {
-		t.Fatalf("a provider with no history offers %v, want Overview and Flow", pages)
+		t.Fatalf("a provider with no history offers %v, want Overview and Lanes", pages)
 	}
 }

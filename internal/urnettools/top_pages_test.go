@@ -33,7 +33,7 @@ func TestTopDashboardDrawsThePageStrip(t *testing.T) {
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
 		t.Fatalf("content rect = %+v, want the band under the strip at y=2 h=37", m.contentRect)
 	}
-	for _, label := range []string{"[1 Overview]", "[2 Remote]", "[/] page", "p tabs"} {
+	for _, label := range []string{"[1 Overview]", "[4 Traffic]", "[/] page", "p tabs"} {
 		if !strings.Contains(text, label) {
 			t.Fatalf("the dashboard frame is missing %q:\n%s", label, text)
 		}
@@ -47,7 +47,7 @@ func TestTopDashboardDrawsThePageStrip(t *testing.T) {
 
 // A strip too narrow for every tab keeps the current page and drops the rest.
 func TestTopPageStripFitsWhatItCanAndKeepsTheCurrent(t *testing.T) {
-	labels := []string{"[1 Overview]", "[2 Remote]"}
+	labels := []string{"[1 Overview]", "[2 Lanes]"}
 	cases := []struct {
 		current, width int
 		want           []int
@@ -71,7 +71,7 @@ func TestTopPageStripFitsWhatItCanAndKeepsTheCurrent(t *testing.T) {
 	}
 	// A three page strip widens out from the current page, not from the first,
 	// so the tabs next to the page on screen win the room.
-	wide := []string{"[1 Overview]", "[2 Remote]", "[3 Proxies]"}
+	wide := []string{"[1 Overview]", "[2 Lanes]", "[3 Proxies]"}
 	got := topStripFit(wide, 2, 24)
 	if len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("narrow three-page strip = %v, want the current tab and its neighbour", got)

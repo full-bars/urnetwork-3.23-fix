@@ -230,14 +230,14 @@ func TestTopGoldenScreens(t *testing.T) {
 	}
 }
 
-func TestHelpShowsSystemShortcutAt80x24(t *testing.T) {
+func TestHelpShowsPageKeyRangeAt80x24(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, topFlowing(t), nil)
 	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: '?'})
 	got, _ := showOnSim(t, m, 80, 24)
-	if !strings.Contains(got, "8 System") {
-		t.Fatalf("help overlay missing System shortcut:\n%s", got)
+	if !strings.Contains(got, "1 - 9, 0") {
+		t.Fatalf("help overlay missing page key range:\n%s", got)
 	}
 }
 

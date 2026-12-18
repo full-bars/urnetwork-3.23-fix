@@ -280,11 +280,11 @@ func TestTopStripTakesItsRowFromTheGraphBand(t *testing.T) {
 	}
 }
 
-// The Remote page draws the same chart and figures whether the strip is shown
+// The Traffic page draws the same chart and figures whether the strip is shown
 // or hidden: it paints inside the rectangle the frame hands it and nothing
 // else moves in.
 func TestTopRemotePageInsideItsRectangle(t *testing.T) {
-	shown, b, clock := stripFrame(t, 120, 40, 1)
+	shown, b, clock := stripFrame(t, 120, 40, pageByID("remote"))
 	for _, state := range []string{"shown", "hidden"} {
 		if state == "hidden" {
 			pressRune(shown, 'p')
@@ -295,7 +295,7 @@ func TestTopRemotePageInsideItsRectangle(t *testing.T) {
 			t.Fatalf("%s: the page box %+v is not the content rect %+v", state, box, shown.contentRect)
 		}
 		text := b.String()
-		for _, want := range []string{"Remote", "billable", "total", "▲", "▼"} {
+		for _, want := range []string{"Traffic", "billable", "total", "▲", "▼"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("page 2 %s is missing %q:\n%s", state, want, text)
 			}

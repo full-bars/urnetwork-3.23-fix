@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestTopSystemPage(t *testing.T) {
 	m := newTestModel(tui.NeonTheme(), topProviders(2), clock)
 	pressRune(m, '8')
 	if m.pageIndex() != 0 {
-		t.Fatal("System available without readings")
+		t.Fatal("Host available without readings")
 	}
 	src := newDemoTopSource(func() time.Time { return clock.t })
 	for range 65 {
@@ -64,9 +65,14 @@ func TestTopSystemPage(t *testing.T) {
 		}
 		m.apply(0, s, nil)
 	}
-	pressRune(m, '8')
-	if m.pageIndex() != 7 {
-		t.Fatal("8 did not select System")
+	strip, _ := m.pageStrip(m.pageArea())
+	pos := slices.Index(strip, pageByID("system"))
+	if pos < 0 {
+		t.Fatal("Host is not offered")
+	}
+	pressRune(m, topPageKey(pos))
+	if m.pageIndex() != pageByID("system") {
+		t.Fatalf("%c did not select Host", topPageKey(pos))
 	}
 	for _, c := range []struct {
 		name  string
@@ -84,7 +90,7 @@ func TestTopSystemPage(t *testing.T) {
 			b := tui.New(c.w, c.h)
 			renderFresh(m, b)
 			frame := b.String()
-			requireSystemText(t, frame, "[8 System]", "Host CPU", "Host memory", "Total", "Used", "Available",
+			requireSystemText(t, frame, hostTab(m), "Host CPU", "Host memory", "Total", "Used", "Available",
 				"Cached", "Free", "Buffers", "Swap", "Provider CPU", "Provider RSS", "100%", "peak")
 			var braille bool
 			for y := m.contentRect.Y; y < m.contentRect.Y+m.contentRect.H; y++ {
@@ -108,7 +114,7 @@ func TestTopSystemPage(t *testing.T) {
 	requireSystemText(t, narrow.String(), "Host CPU", "Provider CPU", "Provider RSS", "Host memory")
 	m.drawSystemPage(narrow, tui.Rect{X: 1, Y: 1, W: 18, H: 2})
 	if narrow.Cell(0, 1).Rune != ' ' || narrow.Cell(27, 1).Rune != ' ' || narrow.Cell(1, 0).Rune != ' ' {
-		t.Fatal("System drew outside its rectangle")
+		t.Fatal("Host drew outside its rectangle")
 	}
 
 	s := *m.snap
@@ -116,9 +122,9 @@ func TestTopSystemPage(t *testing.T) {
 	m.apply(0, &s, nil)
 	b := tui.New(120, 40)
 	renderFresh(m, b)
-	requireSystemText(t, b.String(), "[8 System]", "Host readings unavailable", "Provider CPU", "Provider RSS", "peak")
+	requireSystemText(t, b.String(), hostTab(m), "Host readings unavailable", "Provider CPU", "Provider RSS", "peak")
 	if strings.Contains(b.String(), "Host CPU") || strings.Contains(b.String(), "Host memory") {
-		t.Fatal("System drew host readings without a host block")
+		t.Fatal("Host drew host readings without a host block")
 	}
 
 	next, err := src.Fetch(m.providers[0])
@@ -136,6 +142,13 @@ func TestTopSystemPage(t *testing.T) {
 	if m.host.total != 0 || len(m.host.used) != 0 {
 		t.Fatalf("provider switch kept host history: %+v", m.host)
 	}
+}
+
+// hostTab is the strip label the Host page carries at its position among the
+// pages on offer.
+func hostTab(m *topModel) string {
+	strip, _ := m.pageStrip(m.pageArea())
+	return "[" + string(topPageKey(slices.Index(strip, pageByID("system")))) + " Host]"
 }
 
 func requireSystemText(t *testing.T, frame string, labels ...string) {

@@ -56,7 +56,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 		b := tui.New(tc.w, tc.h)
 		renderFresh(m, b)
 		frame := b.String()
-		for _, label := range []string{"Panel", "CPU BUSY", "TRIP"} {
+		for _, label := range []string{"Gauges", "CPU BUSY", "TRIP"} {
 			if !strings.Contains(frame, label) {
 				t.Fatalf("%dx%d missing %q\n%s", tc.w, tc.h, label, frame)
 			}
@@ -77,7 +77,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 	sys := tui.New(120, 40)
 	renderFresh(m, sys)
 	if strings.Contains(sys.String(), "CPU BUSY") {
-		t.Fatal("System page shows panel content")
+		t.Fatal("Host page shows panel content")
 	}
 }
 
