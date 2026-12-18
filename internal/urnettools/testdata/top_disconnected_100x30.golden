@@ -1,5 +1,5 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h       DISCONNECTED retry in 2s    16:04:52
- [1 Overview] [2 Remote] [7 Bytes] [8 System]
+ [1 Overview] [2 Remote] [7 Bytes] [8 System] [9 Flow]
 ╭ Billable, 10m (stale) ─────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │    40 MiB/s┤  ⣀⣀⣀⡤⠤⠤⠤⠖⠒⠒⠲⠤⠤⠤⢤⣀⣀⣀⡀  ⢀⣀⣀⣀⡤⠤⠤⠤⠖◆⠒⠲⠤⠤⠤⢤⣀⣀⣀⡀   ⣀⣀⣀⡤⠤⠤⠤⠖⠒││RATE             now  1m    │
 │            │⠉⠉⠁                 ⠉⠉⠉⠉                  ⠉⠉⠉⠉⠁        ││ billable 38.2 MiB/s 41M    │

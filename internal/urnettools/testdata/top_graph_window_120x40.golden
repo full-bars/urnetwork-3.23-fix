@@ -1,5 +1,5 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                                            FLOWING    16:04:46
- [1 Overview] [2 Remote] [7 Bytes] [8 System]
+ [1 Overview] [2 Remote] [7 Bytes] [8 System] [9 Flow]
 ╭ Billable, 10s ─────────────────────────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │   200 MiB/s┤                               ⢀⡤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤◆⣄                             ││RATE             now  1m    │
 │            │                              ⢀⡞             ⠘⢦                            ││ billable 46.6 MiB/s 41M    │
