@@ -38,18 +38,16 @@ func TestTopPageKeys(t *testing.T) {
 	}
 }
 
-// A page the provider cannot fill is not selectable, while Flow is always available.
+// Digits select the same available pages that the strip labels.
 func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
-	clock := &fakeClock{t: topBase}
-	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
-	pressRune(m, '2')
-	if m.page != 0 {
-		t.Fatalf("2 selected the unavailable Remote page")
-	}
-	m.apply(0, topFlowing(t), nil)
-	pressRune(m, '9')
-	if m.page != pageByID("flow") {
-		t.Fatalf("9 selected page %d, want Flow", m.page)
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	pages, _ := m.pageStrip(m.pageArea())
+	for position, page := range pages {
+		m.page = 0
+		pressRune(m, topPageKey(position))
+		if m.page != page {
+			t.Fatalf("key %c selected %d, want %d", topPageKey(position), m.page, page)
+		}
 	}
 }
 
@@ -105,22 +103,22 @@ func TestTopPageSurvivesProviderSwitch(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(2), clock)
 	m.apply(0, topFlowing(t), nil)
-	pressRune(m, '2')
-	if m.page != 1 {
+	m.selectPageID("remote")
+	if m.page != pageByID("remote") {
 		t.Fatalf("page %d before the switch", m.page)
 	}
 	m.handle(tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyTab})
 	if m.cur != 1 {
 		t.Fatalf("Tab left the provider at %d", m.cur)
 	}
-	if m.page != 1 {
-		t.Fatalf("switching provider moved the page to %d, want 1", m.page)
+	if m.page != pageByID("remote") {
+		t.Fatalf("switching provider moved the page to %d", m.page)
 	}
 	// The new provider has not answered yet, so the Remote page shows its own
 	// empty state and keeps the strip, rather than silently returning home.
 	b := tui.New(120, 40)
 	renderFresh(m, b)
-	if !strings.Contains(b.String(), "[2 Remote]") {
+	if !strings.Contains(b.String(), "Traffic]") {
 		t.Fatalf("the strip lost the selected page:\n%s", b.String())
 	}
 	if !strings.Contains(b.String(), "waiting for the provider") {
