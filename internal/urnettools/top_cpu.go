@@ -26,6 +26,10 @@ type topCPU struct {
 	load   float64
 	hist   []float64
 	histAt []time.Time
+	// seen is when the client received the reading. The history is plotted on
+	// the client clock, so a provider clock that runs ahead or behind cannot
+	// push samples out of the chart window. The load still uses the provider time.
+	seen time.Time
 }
 
 // observe takes the CPU seconds of one snapshot read at the given time. A figure
@@ -48,7 +52,11 @@ func (c *topCPU) observe(sec float64, at time.Time, exact bool) {
 	c.load = (sec - c.sec) / dt.Seconds()
 	c.sec, c.at = sec, at
 	c.hist = append(c.hist, c.load)
-	c.histAt = append(c.histAt, at)
+	plotAt := at
+	if !c.seen.IsZero() {
+		plotAt = c.seen
+	}
+	c.histAt = append(c.histAt, plotAt)
 	if len(c.hist) > topCPUHistory {
 		c.hist = c.hist[len(c.hist)-topCPUHistory:]
 		c.histAt = c.histAt[len(c.histAt)-topCPUHistory:]

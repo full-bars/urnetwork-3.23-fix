@@ -837,6 +837,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 		if ms := snap.Resources.CPUAtUnixMilli; ms != nil && *ms > 0 {
 			at, exact = time.UnixMilli(*ms), true
 		}
+		m.cpu.seen = now
 		m.cpu.observe(*snap.Resources.CPUSeconds, at, exact)
 	}
 	if snap.Resources.RSSBytes != nil {
