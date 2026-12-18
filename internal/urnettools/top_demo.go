@@ -362,3 +362,12 @@ func demoHostResources(seconds, uptime float64) *SnapshotHostResources {
 func (d demoTopSource) FetchCPUWindow(Provider) (*panelCPUWindow, error) {
 	return panelCPUFixture(), nil
 }
+
+func (d demoTopSource) FetchExtender(Provider) ExtenderReading {
+	return ExtenderReading{Source: SourceControlSocket, Known: true, Running: true, CarrierBytes: []ExtenderCarrierBytes{
+		{Carrier: "tcp-443", RateInBps: 400000, RateOutBps: 250000, LiveConns: 12},
+		{Carrier: "udp-443", RateInBps: 150000, RateOutBps: 90000, LiveConns: 7},
+		{Carrier: "udp-4053", RateInBps: 30000, RateOutBps: 12000, LiveConns: 2},
+		{Carrier: "udp-53", RateInBps: 8000, RateOutBps: 4000, LiveConns: 1},
+	}}
+}
