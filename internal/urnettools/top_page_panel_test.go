@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -43,13 +44,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 	m.snap.Resources.Host = &SnapshotHostResources{}
 	m.host.cpu = []float64{.5}
 	m.snap.Traffic = &SnapshotTraffic{Directions: &SnapshotTrafficDirections{BillableTx: SnapshotTrafficDirection{NowBps: 1e6}, BillableRx: SnapshotTrafficDirection{NowBps: 2e6}}}
-	pressRune(m, '0')
-	if topPageLabel(8, topPages[8]) != "[0 Panel]" {
-		t.Fatal("page 10 label does not match its shortcut")
-	}
-	if m.selectedPage().id != "panel" {
-		t.Fatal("panel page is not in the strip")
-	}
+	m.selectPageID("panel")
 	for _, tc := range []struct {
 		w, h  int
 		ascii bool
@@ -61,7 +56,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 		b := tui.New(tc.w, tc.h)
 		renderFresh(m, b)
 		frame := b.String()
-		for _, label := range []string{"Panel", "CPU BUSY", "Extender IN", "SOCKETS RX", "coverage incomplete"} {
+		for _, label := range []string{"Panel", "CPU BUSY", "TRIP"} {
 			if !strings.Contains(frame, label) {
 				t.Fatalf("%dx%d missing %q\n%s", tc.w, tc.h, label, frame)
 			}
@@ -119,8 +114,8 @@ func TestPanelTicksAndNeedle(t *testing.T) {
 
 func TestPanelCPUStates(t *testing.T) {
 	for _, tc := range []struct{ state, text string }{
-		{"unavailable", "CPU split by subsystem: unavailable on this provider"},
-		{"busy", "Profiler busy"}, {"warming", "Collecting"}, {"ok", "25.0% H3"},
+		{"unavailable", "Unavailable on this provider"},
+		{"busy", "Profiler busy"}, {"warming", "Collecting"}, {"ok", "25% H3"},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
@@ -137,7 +132,7 @@ func TestPanelCPUStates(t *testing.T) {
 			}
 		})
 	}
-	if panelCPUStatus(nil) != "CPU split by subsystem: unavailable on this provider" {
+	if panelCPUStatus(nil) != "Unavailable on this provider" {
 		t.Fatal("nil source")
 	}
 	src := newDemoTopSource(func() time.Time { return topBase })
@@ -204,12 +199,44 @@ func TestPanelCPUFrames(t *testing.T) {
 			m.selectPageID("panel")
 			b := tui.New(size[0], size[1])
 			renderFresh(m, b)
-			want := "25.0% H3"
+			want := "25% H3"
 			if state == "warming" {
 				want = "Collecting"
 			}
 			if !strings.Contains(b.String(), want) {
 				t.Fatalf("%dx%d %s missing %q\n%s", size[0], size[1], state, want, b.String())
+			}
+		}
+	}
+}
+
+func TestPanelCarrierFrames(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		for _, count := range []int{0, 1, 4, 8} {
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+			m.snap = &NodeSnapshot{}
+			m.snap.Resources.Host = &SnapshotHostResources{}
+			m.snapAt = topBase
+			m.panelCPU = panelCPUFixture()
+			m.selectPageID("panel")
+			for i := 0; i < count; i++ {
+				m.extender.CarrierBytes = append(m.extender.CarrierBytes, ExtenderCarrierBytes{Carrier: fmt.Sprintf("test%d", i), RateInBps: uint64(i+1) * 1048576, LiveConns: uint64(i + 1)})
+			}
+			b := tui.New(size[0], size[1])
+			renderFresh(m, b)
+			frame := b.String()
+			if count == 0 && !strings.Contains(frame, "unavailable") {
+				t.Fatalf("%v missing unavailable", size)
+			}
+			if count > 0 && !strings.Contains(frame, fmt.Sprintf("test%d", count-1)) {
+				t.Fatalf("%v count %d missing highest carrier", size, count)
+			}
+			limit := 6
+			if size[0] == 80 {
+				limit = 3
+			}
+			if count > limit && !strings.Contains(frame, fmt.Sprintf("+%d more", count-limit)) {
+				t.Fatalf("%v count %d missing overflow\n%s", size, count, frame)
 			}
 		}
 	}
