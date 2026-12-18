@@ -15,7 +15,7 @@ func message(n int, b []byte) []byte {
 	out = append(out, varint(uint64(len(b)))...)
 	return append(out, b...)
 }
-func fixture() []byte {
+func fixture(name string) []byte {
 	var p []byte
 	for _, v := range [][2]uint64{{1, 2}, {3, 4}} {
 		p = append(p, message(1, append(number(1, v[0]), number(2, v[1])...))...)
@@ -26,7 +26,7 @@ func fixture() []byte {
 	loc := append(number(1, 1), message(4, line)...)
 	p = append(p, message(4, loc)...)
 	p = append(p, message(5, append(number(1, 1), number(2, 5)...))...)
-	for _, s := range []string{"", "samples", "count", "cpu", "nanoseconds", "x.PlatformTransport).runH3"} {
+	for _, s := range []string{"", "samples", "count", "cpu", "nanoseconds", name} {
 		p = append(p, message(6, []byte(s))...)
 	}
 	var b bytes.Buffer
@@ -36,13 +36,17 @@ func fixture() []byte {
 	return b.Bytes()
 }
 func TestCollectorProfileFixture(t *testing.T) {
-	samples, n, lost, err := parseProfile(fixture())
+	samples, n, lost, err := parseProfile(fixture("x.PlatformTransport).runH3"))
 	if err != nil || n != 3 || lost != 0 || len(samples) != 1 {
 		t.Fatalf("%v %d %d %+v", err, n, lost, samples)
 	}
 	r := Aggregate(samples, RuntimeDelta{TotalSec: 10, IdleSec: 2, GCSec: 1, ScavengeSec: 1, UserSec: 6}, lost, false)
 	if !r.Valid || r.Rows[H3] != 600 || r.Rows[GC] != 200 || r.Rows[Idle] != 200 {
 		t.Fatalf("%+v", r)
+	}
+	_, _, lost, err = parseProfile(fixture("runtime/pprof.lostProfileEvent"))
+	if err != nil || lost != 3 {
+		t.Fatalf("lost=%d err=%v", lost, err)
 	}
 	if _, _, _, err := parseProfile([]byte("bad")); err == nil {
 		t.Fatal("accepted invalid profile")
