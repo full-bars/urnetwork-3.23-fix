@@ -36,6 +36,21 @@ func TestPanelMathAndDots(t *testing.T) {
 	}
 }
 
+func TestPanelNeedleUsesHostFallback(t *testing.T) {
+	if v, live := panelNeedle(false, true, true, .6); v != .6 || !live {
+		t.Fatalf("host fallback needle %v %v", v, live)
+	}
+	if v, live := panelNeedle(false, true, false, .6); v != 0 || live {
+		t.Fatalf("no CPU source needle %v %v", v, live)
+	}
+	if v, live := panelNeedle(true, true, true, .6); v != 0 || live {
+		t.Fatalf("stale needle %v %v", v, live)
+	}
+	if v, live := panelNeedle(false, false, false, .4); v != .4 || !live {
+		t.Fatalf("traffic dial needle %v %v", v, live)
+	}
+}
+
 func TestPanelPageAndLayout(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(2), clock)

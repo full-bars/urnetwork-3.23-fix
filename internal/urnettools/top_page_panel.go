@@ -76,6 +76,17 @@ func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy flo
 		!stale && extenderBps > 100000, !stale && busy > .85,
 		valid && panelCPUValue(w, "idle") < 150}
 }
+
+// panelNeedle gives the needle position and whether it shows a live reading.
+// The CPU dial reads from the provider window or the host CPU, so cpuOK says if
+// either one has a measurement. A needle without one rests dimmed at zero.
+func panelNeedle(stale, cpuDial, cpuOK bool, value float64) (float64, bool) {
+	if stale || (cpuDial && !cpuOK) {
+		return 0, false
+	}
+	return value, true
+}
+
 func panelCPUStatus(w *panelCPUWindow) string {
 	if w == nil {
 		return "Unavailable on this provider"
@@ -253,11 +264,10 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			x1, y1 := panelPoint(cx, cy, radius+5, tick.fraction)
 			canvas.line(x0, y0, x1, y1, th.Dim)
 		}
-		needle := vals[i]
+		needle, live := panelNeedle(stale, i == 1, cpuOK, vals[i])
 		needleStyle := th.Accent
-		if stale || (i == 1 && (m.panelCPU == nil || m.panelCPU.State != "ok")) {
+		if !live {
 			needleStyle = th.Dim
-			needle = 0
 		}
 		nx, ny := panelPoint(cx, cy, radius*.78, needle)
 		canvas.line(cx, cy, nx, ny, needleStyle)
