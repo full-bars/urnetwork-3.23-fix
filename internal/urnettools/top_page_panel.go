@@ -338,9 +338,17 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		in.Put(strings.Repeat(bar, right), mid+1, meterY, th.Graph)
 	}
 	in.Put("|", mid, meterY, th.Accent)
-	in.Put("40 MB/s OUT", mid-half, meterY+1, th.Dim)
-	in.Put("0", mid, meterY+1, th.Dim)
-	in.Put("BACK 40 MiB/s", mid+half-13, meterY+1, th.Dim)
+	if !compact {
+		for _, value := range []float64{1, 5, 10, 20, 40} {
+			distance := int(math.Round(panelLevel(value) * float64(half)))
+			label := fmt.Sprintf("%.0f", value)
+			in.Put(label, mid-distance-len(label)/2, meterY+1, th.Dim)
+			in.Put(label, mid+distance-len(label)/2, meterY+1, th.Dim)
+		}
+		in.Put("0", mid, meterY+1, th.Dim)
+		in.Put("OUT", mid-half, meterY+2, th.OK)
+		in.Put("BACK", mid+half-3, meterY+2, th.Graph)
+	}
 	verdict := "balanced"
 	if stale || !available {
 		verdict = "no data"
@@ -349,9 +357,11 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	} else if back > out*1.2 {
 		verdict = "mostly BACK to users"
 	}
-	if !compact {
-		in.Put(verdict, mid-len(verdict)/2, meterY+2, th.Accent)
+	verdictY := meterY + 2
+	if compact {
+		verdictY = meterY + 1
 	}
+	in.Put(verdict, mid-len(verdict)/2, verdictY, th.Accent)
 	var ein, eout uint64
 	for _, c := range m.extender.CarrierBytes {
 		ein += c.RateInBps
