@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -109,6 +110,28 @@ func (socketTopSource) Fetch(p Provider) (*NodeSnapshot, error) {
 	return snap, err
 }
 
+func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
+	if p.StateDir == "" {
+		return nil, fmt.Errorf("provider has no state dir")
+	}
+	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "cpu_window"}, topLightTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return decodePanelCPUResponse(resp)
+}
+
+func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
+	var window panelCPUWindow
+	if err := json.Unmarshal(resp.Raw, &window); err == nil && panelCPUValidState(window.State) {
+		return &window, nil
+	}
+	if !resp.OK {
+		return &panelCPUWindow{State: "unavailable"}, nil
+	}
+	return nil, fmt.Errorf("invalid cpu window response")
+}
+
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
 	return fetchLiveTraffic(p)
 }
@@ -147,7 +170,8 @@ type topEvent struct {
 }
 
 type topModel struct {
-	linger []topLingerReading
+	panelCPU *panelCPUWindow
+	linger   []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
 	// lingerFixable is set by the run loop when a screen is there to run the
@@ -1283,10 +1307,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				}
 			}
 		default:
-			// 1 to 9 jump straight to a page, numbered as the strip numbers
-			// them.
-			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
-				m.selectPage(int(ev.Rune - '1'))
+			if ev.Rune >= '0' && ev.Rune <= '9' && pageKeys {
+				pages, _ := m.pageStrip(m.pageArea())
+				for position, page := range pages {
+					if topPageKey(position) == ev.Rune {
+						m.page = page
+						break
+					}
+				}
 			}
 		}
 	}
@@ -1312,6 +1340,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.panelCPU = nil
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}
