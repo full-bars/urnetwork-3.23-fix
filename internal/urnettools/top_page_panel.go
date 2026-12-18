@@ -320,7 +320,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		in.Put(fmt.Sprintf("%d samples, %d s old", m.panelCPU.Samples, m.panelCPU.AgeMS/1000), 0, 19, th.Dim)
 	}
 	mid, half := w/2, min(w/2-3, 38)
-	meterY := 22
+	meterY := 21
 	if compact {
 		meterY = 12
 	}
@@ -357,10 +357,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		ein += c.RateInBps
 		eout += c.RateOutBps
 	}
-	carrierY := 26
-	if compact {
-		carrierY = 14
-	}
+	carrierY := 24
 	if compact {
 		carrierY = 14
 	}
@@ -372,9 +369,15 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if len(carriers) == 0 {
 		in.Put("unavailable", 32, carrierY, th.Dim)
 	}
+	limit := 6
+	if compact {
+		limit = 3
+	}
+	if len(carriers) > limit {
+		in.Put(fmt.Sprintf("+%d more", len(carriers)-limit), w-9, carrierY, th.Dim)
+	}
 	for i, c := range carriers {
-		if i >= 6 {
-			in.Put(fmt.Sprintf("+%d more", len(carriers)-6), w-10, carrierY, th.Dim)
+		if i >= limit {
 			break
 		}
 		name := c.Carrier
@@ -382,28 +385,20 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		case "tcp-443", "udp-443", "udp-4053", "udp-53":
 			name = strings.ReplaceAll(name, "-", " ")
 		}
-		n := 3
+		n := 30
 		if compact {
-			n = 4
+			n = 6
 		}
 		gauge := func(v uint64) string {
 			k := int(math.Round(panelLevel(float64(v)/1048576) * float64(n)))
 			return strings.Repeat(bar, k) + strings.Repeat(empty, n-k)
 		}
-		line := fmt.Sprintf("%-8s IN %s %s/s OUT %s %s/s %d live", name, gauge(c.RateInBps), tui.Bytes(float64(c.RateInBps)), gauge(c.RateOutBps), tui.Bytes(float64(c.RateOutBps)), c.LiveConns)
-		if !compact {
-			runes := []rune(line)
-			if len(runes) > w/2-1 {
-				runes = runes[:w/2-1]
-			}
-			in.Put(string(runes), (i%2)*(w/2), carrierY+1+i/2, th.Warn)
-		} else if i == 0 {
-			in.Put(line, 0, carrierY+1, th.Warn)
-		}
+		line := fmt.Sprintf("%-8s IN %s %.1f OUT %s %.1f MiB/s %d live", name, gauge(c.RateInBps), float64(c.RateInBps)/1048576, gauge(c.RateOutBps), float64(c.RateOutBps)/1048576, c.LiveConns)
+		in.Put(line, 0, carrierY+1+i, th.Warn)
 	}
 	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
-	lampY, tripY, socketY := 30, 32, 33
+	lampY, tripY, socketY := 31, 32, 33
 	if compact {
 		names = []string{"STALE", "COVERAGE", "GC", "EXT", "CPU HI", "IDLE LOW"}
 		lampY, tripY, socketY = 16, 17, 18
