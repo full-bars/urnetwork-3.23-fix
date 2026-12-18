@@ -128,8 +128,7 @@ func capture(window time.Duration) (Result, string) {
 	}
 	began := time.Now()
 	time.Sleep(window)
-	pprof.StopCPUProfile()
-	elapsed := time.Since(began)
+	elapsed := stopProfile(began, time.Now, pprof.StopCPUProfile)
 	after, ok := readMetrics()
 	if !ok {
 		return Result{}, "unavailable"
@@ -149,6 +148,15 @@ func capture(window time.Duration) (Result, string) {
 		return Result{}, "unavailable"
 	}
 	return r, "ok"
+}
+
+// stopProfile reads the clock before it stops the profiler. Stopping waits for
+// the profile writer, and sampling is already off during that wait, so the wait
+// must not count as profiled time. A late wake-up before the stop still counts.
+func stopProfile(began time.Time, now func() time.Time, stop func()) time.Duration {
+	elapsed := now().Sub(began)
+	stop()
+	return elapsed
 }
 
 // measuredWindow returns the time the profiler really ran. A sleep can return

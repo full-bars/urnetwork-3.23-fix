@@ -79,6 +79,20 @@ func TestMeasuredWindow(t *testing.T) {
 	}
 }
 
+// The window ends when sampling stops, not when the profile writer finishes.
+func TestStopProfileMeasuresBeforeTheDrain(t *testing.T) {
+	began := time.Unix(100, 0)
+	now := began.Add(5 * time.Second)
+	stopped := false
+	got := stopProfile(began, func() time.Time { return now }, func() {
+		stopped = true
+		now = now.Add(time.Second)
+	})
+	if !stopped || got != 5*time.Second {
+		t.Fatalf("stopped=%v elapsed=%v", stopped, got)
+	}
+}
+
 func TestProfileDeltaOverfullWindowClampsIdle(t *testing.T) {
 	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 3e9}}
 	d := profileDelta(samples, time.Second, 1)
