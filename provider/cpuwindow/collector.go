@@ -42,6 +42,9 @@ type Collector struct {
 	running          bool
 	state            string
 	result           Result
+	// truncated is the status of the latest attempt. The result and completed
+	// always belong to the last successful capture.
+	truncated bool
 }
 
 // NewCollector creates an on-demand collector. Durations outside the supported
@@ -69,19 +72,27 @@ func (c *Collector) Get() Reply {
 		}
 	}
 	if c.running {
-		return c.result.Reply("warming", age)
+		return c.reply("warming", age)
 	}
 	if !c.completed.IsZero() && now.Sub(c.completed) < 15*time.Second && c.state == "ok" {
-		return c.result.Reply("ok", age)
+		return c.reply("ok", age)
 	}
 	if !c.failed.IsZero() && c.state != "ok" && now.Sub(c.failed) < 5*time.Second {
-		return c.result.Reply(c.state, age)
+		return c.reply(c.state, age)
 	}
 	c.running = true
 	c.start = now
 	c.state = "warming"
 	go c.collect()
-	return c.result.Reply("warming", age)
+	return c.reply("warming", age)
+}
+
+// reply sends the last successful result with its own age. The truncated flag
+// comes from the latest attempt.
+func (c *Collector) reply(state string, age int64) Reply {
+	r := c.result.Reply(state, age)
+	r.Truncated = c.truncated
+	return r
 }
 func (c *Collector) collect() {
 	result, state := c.capture(c.window)
@@ -92,11 +103,10 @@ func (c *Collector) collect() {
 	if state != "ok" {
 		c.failed = c.now()
 	}
+	c.truncated = result.Truncated
 	if state == "ok" {
 		c.result = result
 		c.completed = c.now()
-	} else if result.Truncated {
-		c.result = result
 	}
 }
 

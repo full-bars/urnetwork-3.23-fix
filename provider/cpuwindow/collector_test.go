@@ -91,6 +91,45 @@ func TestCollectorCooldownStartsAtFailure(t *testing.T) {
 	}
 }
 
+// A truncated refresh does not replace the last good result. The reply keeps
+// that result with its own age and reports truncation as the latest status.
+func TestCollectorTruncatedRefreshKeepsResultAndAge(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := NewCollector(0)
+	c.now = func() time.Time { return now }
+	good := Aggregate(nil, RuntimeDelta{TotalSec: 1, IdleSec: 1}, 0, false)
+	next := func() (Result, string) { return good, "ok" }
+	c.capture = func(time.Duration) (Result, string) { return next() }
+	waitIdle := func() {
+		for {
+			c.mu.Lock()
+			running := c.running
+			c.mu.Unlock()
+			if !running {
+				return
+			}
+			runtime.Gosched()
+		}
+	}
+	c.Get()
+	waitIdle()
+	next = func() (Result, string) { return Result{Truncated: true}, "unavailable" }
+	now = now.Add(20 * time.Second)
+	c.Get()
+	waitIdle()
+	got := c.Get()
+	if got.State != "unavailable" || !got.Truncated || got.AgeMS != 20000 || len(got.Rows) == 0 || got.Rows[Idle].Tenths != 1000 {
+		t.Fatalf("%+v", got)
+	}
+	next = func() (Result, string) { return good, "ok" }
+	now = now.Add(5 * time.Second)
+	c.Get()
+	waitIdle()
+	if got := c.Get(); got.State != "ok" || got.Truncated || got.AgeMS != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestCollectorStates(t *testing.T) {
 	now := time.Unix(100, 0)
 	started := make(chan struct{}, 4)
