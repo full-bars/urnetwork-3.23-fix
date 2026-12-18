@@ -78,7 +78,7 @@ func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy flo
 }
 func panelCPUStatus(w *panelCPUWindow) string {
 	if w == nil {
-		return "CPU split by subsystem: unavailable on this provider"
+		return "Unavailable on this provider"
 	}
 	switch w.State {
 	case "ok":
@@ -88,7 +88,7 @@ func panelCPUStatus(w *panelCPUWindow) string {
 	case "busy":
 		return "Profiler busy"
 	default:
-		return "CPU split by subsystem: unavailable on this provider"
+		return "Unavailable on this provider"
 	}
 }
 
