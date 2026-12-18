@@ -19,7 +19,7 @@ func (m *topModel) drawSystemPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
 	in := b.Sub(content)
 	if in.Width() >= 3 && in.Height() >= 4 {
-		in = tui.DrawBox(in, "System", th.Frame, th.Border, th.Accent, th.ASCII)
+		in = tui.DrawBox(in, "Host", th.Frame, th.Border, th.Accent, th.ASCII)
 	}
 	m.record("box:system", content)
 	if !m.systemPageAvailable(content) {

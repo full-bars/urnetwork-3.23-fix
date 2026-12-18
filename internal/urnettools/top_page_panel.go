@@ -172,11 +172,11 @@ func (m *topModel) panelPageAvailable(content tui.Rect) bool { return m.systemPa
 
 func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
-	in := tui.DrawBox(b.Sub(content), "Panel", th.Frame, th.Border, th.Accent, th.ASCII)
+	in := tui.DrawBox(b.Sub(content), "Gauges", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:panel", content)
 	w := in.Width()
 	if w < 30 || in.Height() < 14 {
-		m.systemText(in, 0, "Panel needs more room", th.Dim)
+		m.systemText(in, 0, "Gauges need more room", th.Dim)
 		return
 	}
 	var out, back, rx, tx float64

@@ -131,7 +131,7 @@ func flowRate(v float64, stale bool) string {
 
 func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
-	in := tui.DrawBox(b.Sub(content), "Flow", th.Frame, th.Border, th.Accent, th.ASCII)
+	in := tui.DrawBox(b.Sub(content), "Lanes", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:flow", content)
 	w := in.Width()
 	r := m.flowReading()
@@ -226,7 +226,7 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	th := m.theme
 	w := in.Width()
 	if w < 20 || in.Height() < 8 {
-		in.Put("Flow needs more room", 0, 0, th.Dim)
+		in.Put("Lanes need more room", 0, 0, th.Dim)
 		return
 	}
 	in.Put("URNETWORK", 1, 0, th.Accent)
