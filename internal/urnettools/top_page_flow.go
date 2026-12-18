@@ -1,118 +1,178 @@
 package urnettools
 
 import (
-	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
 
+// flowReading is the billable rate pair the Flow page draws, with the state
+// the lanes need: stale data and a rate that is known to be zero.
+type flowReading struct {
+	out, back float64
+	known     bool
+	stale     bool
+}
+
+func (m *topModel) flowReading() flowReading {
+	r := flowReading{}
+	up, down, _, _, _, _, ok := m.directionData(true)
+	if ok && len(up) > 0 && len(down) > 0 {
+		r.known = true
+		r.out, r.back = remoteAverage(up), remoteAverage(down)
+	}
+	r.stale = m.snap == nil || m.conn == topDisconnected || (!m.snapAt.IsZero() && m.now().Sub(m.snapAt) > 3*max(m.interval, time.Second)) || !r.known
+	return r
+}
+
+// flowGeo is the column layout of the wide Flow page: two end boxes and the
+// host box between them.
+type flowGeo struct{ lw, hx, hw, rx int }
+
+func flowGeometry(w int) flowGeo {
+	lw := 20
+	if w >= 110 {
+		lw = 22
+	}
+	hw := 28
+	return flowGeo{lw: lw, hx: (w - hw) / 2, hw: hw, rx: w - lw}
+}
+
+func (m *topModel) flowGlyphs() (track, head, dot, headL string) {
+	if m.theme.ASCII {
+		return "-", ">", "*", "<"
+	}
+	return "─", "▶", "●", "◀"
+}
+
+func flowCentered(in *tui.Buffer, text string, x, w, y int, st tui.Style, ascii bool) {
+	text = tui.Truncate(text, w, ascii)
+	in.Put(text, x+max((w-tui.StringWidth(text))/2, 0), y, st)
+}
+
+// flowEndpoint draws a rounded box of height h with a title row and plain
+// lines under it.
+func (m *topModel) flowEndpoint(in *tui.Buffer, x, y, w, h int, title string, lines []string, titleStyle tui.Style) {
+	th := m.theme
+	box := tui.DrawBox(in.Sub(tui.Rect{X: x, Y: y, W: w, H: h}), "", th.Frame, th.Border, th.Accent, th.ASCII)
+	flowCentered(box, title, 0, box.Width(), 0, titleStyle, th.ASCII)
+	for i, line := range lines {
+		flowCentered(box, line, 0, box.Width(), 1+i, th.Dim, th.ASCII)
+	}
+}
+
+// flowLane draws one lane from x0 to x1 on row y. dir is 1 for left to right
+// and -1 for right to left. The dots follow the rate on the panel level scale
+// and move with the model clock. A known zero rate keeps one arrowhead. Stale
+// data draws still dim dots.
+func (m *topModel) flowLane(in *tui.Buffer, x0, x1, y int, rate float64, stale bool, dir int, style tui.Style) {
+	th := m.theme
+	n := x1 - x0 + 1
+	if n < 3 {
+		return
+	}
+	track, head, dot, headL := m.flowGlyphs()
+	in.Put(strings.Repeat(track, n), x0, y, th.Border)
+	headX, arrow := x1, head
+	if dir < 0 {
+		headX, arrow = x0, headL
+	}
+	cell := func(i int) int {
+		if dir < 0 {
+			return x1 - i
+		}
+		return x0 + i
+	}
+	if stale {
+		in.Put(arrow, headX, y, th.Dim)
+		for i := 1; i <= 5; i++ {
+			in.Put(dot, cell(i*(n-1)/6), y, th.Dim)
+		}
+		return
+	}
+	in.Put(arrow, headX, y, style)
+	if rate <= 0 {
+		return
+	}
+	level := panelLevel(rate / 1048576)
+	count := min(2+int(math.Round(level*float64(n)/4)), (n-1)/2)
+	if count < 1 {
+		return
+	}
+	spacing := float64(n-1) / float64(count)
+	speed := 3 + level*12
+	offset := math.Mod(float64(m.now().UnixMilli())/1000*speed, spacing)
+	for i := 0; i < count; i++ {
+		c := int(float64(i)*spacing + offset)
+		if c >= n-1 {
+			continue
+		}
+		in.Put(dot, cell(c), y, style)
+	}
+}
+
+func flowRate(v float64, stale bool) string {
+	if stale {
+		return "no data"
+	}
+	return tui.Rate(v)
+}
+
 func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
 	in := tui.DrawBox(b.Sub(content), "Flow", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:flow", content)
 	w := in.Width()
-	left := w * 35 / 100
-	middle := w * 26 / 100
-	midX := left + 1
-	rightX := midX + middle + 1
-	in.Put("Tunnel side", 1, 1, th.Dim)
-	in.Put("Provider", midX+max((middle-8)/2, 0), 1, th.Dim)
-	in.Put("Exit side", max(rightX, w-10), 1, th.Dim)
-	core := tui.DrawBox(in.Sub(tui.Rect{X: midX, Y: 3, W: middle, H: 7}), "RELAY CORE", th.Frame, th.Border, th.Accent, th.ASCII)
-	ext := tui.DrawBox(in.Sub(tui.Rect{X: midX, Y: 12, W: middle, H: 5}), "EXTENDER", th.Frame, th.Border, th.Accent, th.ASCII)
-	up, down, _, _, _, _, ok := m.directionData(true)
-	billUp, billDown := "-", "-"
-	if ok && len(up) > 0 {
-		billUp = tui.Rate(remoteAverage(up))
+	r := m.flowReading()
+	if w < 100 {
+		m.drawFlowCompact(in, r)
+		return
 	}
-	if ok && len(down) > 0 {
-		billDown = tui.Rate(remoteAverage(down))
+	g := flowGeometry(w)
+	in.Put(tui.Truncate("Reading guide: OUT = a user's request leaving this host for a website.  BACK = the reply returning to the user.", w-2, th.ASCII), 1, 0, th.Dim)
+	in.Put(tui.Truncate("Green lanes are paid (billable). Gold lanes are relayed by extender, bytes only.", w-2, th.ASCII), 1, 1, th.Dim)
+	const top = 3
+	m.flowEndpoint(in, 0, top, g.lw, 5, "URNETWORK", []string{"users' traffic", "arrives here"}, th.Accent)
+	m.flowEndpoint(in, g.rx, top, g.lw, 5, "THE INTERNET", []string{"websites, apps,", "games"}, th.Accent)
+	m.drawFlowHost(in, g, r)
+	lx0, lx1 := g.lw, g.rx-1
+	m.flowLane(in, lx0, lx1, top+1, r.out, r.stale, 1, th.OK)
+	m.flowLane(in, lx0, lx1, top+3, r.back, r.stale, -1, th.OK)
+	labelW := max(g.hx-g.lw-3, 0)
+	in.Put(tui.Truncate("OUT "+flowRate(r.out, r.stale)+" paid", labelW, th.ASCII), g.lw+2, top, th.OK)
+	in.Put(tui.Truncate("BACK "+flowRate(r.back, r.stale)+" paid", labelW, th.ASCII), g.lw+2, top+4, th.OK)
+	rightW := max(g.rx-g.hx-g.hw-3, 0)
+	in.Put(tui.Truncate("to websites", rightW, th.ASCII), g.hx+g.hw+2, top, th.Dim)
+	in.Put(tui.Truncate("from websites", rightW, th.ASCII), g.hx+g.hw+2, top+4, th.Dim)
+}
+
+// drawFlowHost draws the middle box. It starts empty and grows as the page
+// gains rows.
+func (m *topModel) drawFlowHost(in *tui.Buffer, g flowGeo, r flowReading) {
+	th := m.theme
+	box := tui.DrawBox(in.Sub(tui.Rect{X: g.hx, Y: 3, W: g.hw, H: 5}), "", th.Frame, th.Border, th.Accent, th.ASCII)
+	flowCentered(box, "THIS HOST", 0, box.Width(), 1, th.Accent, th.ASCII)
+}
+
+// drawFlowCompact is the narrow layout: one column with the lanes.
+func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
+	th := m.theme
+	w := in.Width()
+	if w < 20 || in.Height() < 8 {
+		in.Put("Flow needs more room", 0, 0, th.Dim)
+		return
 	}
-	core.Put("upload  "+billUp, 0, 0, th.OK)
-	core.Put("download  "+billDown, 0, 1, th.OK)
-	if ok && len(up) > 0 && len(down) > 0 {
-		marker, label := flowBalance(remoteAverage(up), remoteAverage(down))
-		core.Put(fmt.Sprintf("[%s]", marker), 0, 3, th.Accent)
-		core.Put(label, 0, 4, th.Dim)
-	}
-	ports := make([]string, 0, len(m.extender.Ports))
-	for _, port := range m.extender.Ports {
-		ports = append(ports, port.Name)
-	}
-	portLine := "ports: unavailable"
-	if len(ports) > 0 {
-		portLine = "ports: " + strings.Join(ports, ", ")
-	}
-	ext.Put(tui.Truncate(portLine, ext.Width(), th.ASCII), 0, 0, th.Dim)
-	ext.Put("relayed by extender,", 0, 1, th.Warn)
-	ext.Put("bytes only", 0, 2, th.Warn)
-	extIn, extOut := "-", "-"
-	if m.hasExtender() && len(m.extender.CarrierBytes) > 0 {
-		var inRate, outRate float64
-		for _, c := range m.extender.CarrierBytes {
-			inRate += float64(c.RateInBps)
-			outRate += float64(c.RateOutBps)
-		}
-		extIn, extOut = tui.Rate(inRate), tui.Rate(outRate)
-	}
-	rows := []struct {
-		label, value string
-		y            int
-		right        bool
-		style        tui.Style
-	}{
-		{"Billable toward exit", billUp, 3, true, th.OK},
-		{"Billable toward tunnel", billDown, 7, false, th.OK},
-		{"Extender from clients", extIn, 12, true, th.Warn},
-		{"Extender to clients", extOut, 15, false, th.Warn},
-	}
-	for _, row := range rows {
-		in.Put(tui.Truncate(row.label+"  "+row.value, max(left-1, 0), th.ASCII), 1, row.y, row.style)
-		arrow := strings.Repeat("·", max(left-3, 0))
-		if th.ASCII {
-			arrow = strings.Repeat(".", max(left-3, 0))
-		}
-		if row.right {
-			arrow += ">"
-		} else {
-			arrow = "<" + arrow
-		}
-		in.Put(arrow, 1, row.y+1, row.style)
-		if row.y < 10 {
-			n := max(w-rightX-2, 0)
-			line := strings.Repeat("·", n)
-			if th.ASCII {
-				line = strings.Repeat(".", n)
-			}
-			if row.right {
-				line += ">"
-			} else {
-				line = "<" + line
-			}
-			in.Put(line, rightX, row.y+1, row.style)
-		}
-	}
-	h1rx, h1tx, h3rx, h3tx := m.flowPlatformRates()
-	in.Put("Platform payload", rightX, 12, th.Accent)
-	in.Put(tui.Truncate("H1 rx/tx "+h1rx+" / "+h1tx, w-rightX, th.ASCII), rightX, 13, th.Graph)
-	in.Put(tui.Truncate("H3 rx/tx "+h3rx+" / "+h3tx, w-rightX, th.ASCII), rightX, 14, th.Graph)
-	in.Put(tui.Truncate("control: unavailable until counted", w-rightX, th.ASCII), rightX, 17, th.Dim)
-	socket := tui.DrawBox(in.Sub(tui.Rect{X: w / 2, Y: 20, W: w - w/2, H: 6}), "Observed socket I/O", th.Frame, th.Border, th.Accent, th.ASCII)
-	tx, rx, _, _, _, _, totalOK := m.directionData(false)
-	rxText, txText := "-", "-"
-	if totalOK && len(rx) > 0 {
-		rxText = tui.Rate(remoteAverage(rx))
-	}
-	if totalOK && len(tx) > 0 {
-		txText = tui.Rate(remoteAverage(tx))
-	}
-	socket.Put("RX "+rxText+"    TX "+txText, 0, 0, th.Graph)
-	socket.Put("Coverage incomplete", 0, 2, th.Warn)
-	legendY := in.Height() - 1
-	in.Put("Billable", 1, legendY, th.OK)
-	in.Put("Relayed by extender (bytes only)", 12, legendY, th.Warn)
+	in.Put("URNETWORK", 1, 0, th.Accent)
+	flowCentered(in, "THIS HOST", 0, w, 0, th.Accent, th.ASCII)
+	in.Put("THE INTERNET", max(w-13, 1), 0, th.Accent)
+	in.Put("OUT "+flowRate(r.out, r.stale)+" paid", 1, 1, th.OK)
+	in.Put("requests to websites", max(w-21, 1), 1, th.Dim)
+	m.flowLane(in, 1, w-2, 2, r.out, r.stale, 1, th.OK)
+	m.flowLane(in, 1, w-2, 4, r.back, r.stale, -1, th.OK)
+	in.Put("BACK "+flowRate(r.back, r.stale)+" paid", 1, 5, th.OK)
+	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
 }
 
 func (m *topModel) flowPlatformRates() (string, string, string, string) {
