@@ -23,6 +23,30 @@ func TestProfileDeltaFromSamplesOnly(t *testing.T) {
 	}
 }
 
+// A runtime delta that spans many windows or none is replaced by the profile
+// figures. A delta close to one window is kept.
+func TestWindowDeltaChecksTheSpan(t *testing.T) {
+	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 1e9}}
+	window := 5 * time.Second
+	long := RuntimeDelta{TotalSec: 400, IdleSec: 390, GCSec: 5, UserSec: 5}
+	if d := windowDelta(long, samples, window, 4); d.TotalSec != 20 || d.UserSec != 1 {
+		t.Fatalf("long span kept: %+v", d)
+	}
+	if d := windowDelta(RuntimeDelta{}, samples, window, 4); d.TotalSec != 20 {
+		t.Fatalf("empty delta kept: %+v", d)
+	}
+	short := RuntimeDelta{TotalSec: 5, IdleSec: 4, UserSec: 1}
+	if d := windowDelta(short, samples, window, 4); d.TotalSec != 20 {
+		t.Fatalf("short span kept: %+v", d)
+	}
+	for _, total := range []float64{10, 20, 40} {
+		in := RuntimeDelta{TotalSec: total, IdleSec: total - 1, UserSec: 1}
+		if d := windowDelta(in, samples, window, 4); d != in {
+			t.Fatalf("aligned span %v replaced: %+v", total, d)
+		}
+	}
+}
+
 func TestProfileDeltaOverfullWindowClampsIdle(t *testing.T) {
 	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 3e9}}
 	d := profileDelta(samples, time.Second, 1)

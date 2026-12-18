@@ -139,18 +139,26 @@ func capture(window time.Duration) (Result, string) {
 		return Result{}, "unavailable"
 	}
 	d := RuntimeDelta{after[0] - before[0], after[1] - before[1], after[2] - before[2], after[3] - before[3], after[4] - before[4]}
-	if d.TotalSec == 0 {
-		// The runtime refreshes these counters when a GC cycle ends, so a quiet
-		// window with no GC leaves them unchanged. The profile alone still
-		// gives the split, with idle as the capacity it did not see used.
-		d = profileDelta(samples, window, runtime.GOMAXPROCS(0))
-	}
+	d = windowDelta(d, samples, window, runtime.GOMAXPROCS(0))
 	r := Aggregate(samples, d, lost, false)
 	r.Samples = count
 	if !r.Valid {
 		return Result{}, "unavailable"
 	}
 	return r, "ok"
+}
+
+// windowDelta keeps the runtime figures only when they span about one window.
+// The runtime refreshes the counters when a GC cycle ends. A quiet window with
+// no GC leaves them unchanged, and one GC after a long quiet period makes them
+// span many windows. In both cases the profile alone gives the split, with idle
+// as the capacity it did not see used.
+func windowDelta(d RuntimeDelta, samples []Sample, window time.Duration, procs int) RuntimeDelta {
+	want := window.Seconds() * float64(procs)
+	if d.TotalSec < want/2 || d.TotalSec > want*2 {
+		return profileDelta(samples, window, procs)
+	}
+	return d
 }
 
 // profileDelta builds the runtime figures from the profile samples alone.
