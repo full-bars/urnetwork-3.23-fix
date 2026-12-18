@@ -1,4 +1,5 @@
  urnet-tools top   tornado                                     DISCONNECTED retry in 3s    16:04:31
+ [1 Overview] [2 Lanes]
 ╭ Throughput ────────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │no data: dial unix /state/tornado/provider.sock: connect: no such f…││no data                     │
 │                                                                    ││                            │
@@ -16,7 +17,6 @@
 │                                                                    │
 │                                                                    │
 │                                                                    │
-│                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Proxies ───────────────────────────────────────────────────────────╮
 │no data                                                             │
@@ -27,4 +27,4 @@
 ╭ Events ────────────────────────────────────────────────────────────╮
 │just now ✗ provider not answering: dial unix /state/tornado/provide…│
 ╰────────────────────────────────────────────────────────────────────╯
- q quit   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +                              mouse
+ q quit   [/] page   p tabs   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +          mouse

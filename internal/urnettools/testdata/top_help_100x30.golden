@@ -1,12 +1,12 @@
  ╭ Keys ─────────────────────────────────────────────────────────────────────────────────────────╮1
  │ q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider           │
-╭│ ]  [  next or previous page   1 - 8  go to a page (8 System)                                  │─╮
+╭│ ]  [             next or previous page   1 - 9, 0         go to a page                        │─╮
 ││ h                toggle Proxies heatmap between health and IPv6                               │ │
 ││ p                show or hide the page tabs                                                   │ │
-││ s                page 6: switch between one combined chart and one chart per family           │ │
+││ s                IPv4 / IPv6 page: switch between one combined chart and one chart per family │ │
 ││ +  -             change refresh interval, down to 100ms                                       │ │
 ││ w  W             graph time scale: 10s, 1m, 5m, 15m                                           │ │
-││ r                show or hide the mirrored Remote transfer chart                              │ │
+││ r                show or hide the mirrored Traffic transfer chart                             │ │
 ││ u                switch units between GiB (binary) and GB (decimal)                           │ │
 ╰│ m                menu: color theme, graph style and heatmap style                             │ │
 ╭│ S                start a UDP and IPv6 capability scan on the selected provider                │ │

@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -109,6 +110,28 @@ func (socketTopSource) Fetch(p Provider) (*NodeSnapshot, error) {
 	return snap, err
 }
 
+func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
+	if p.StateDir == "" {
+		return nil, fmt.Errorf("provider has no state dir")
+	}
+	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "cpu_window"}, topLightTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return decodePanelCPUResponse(resp)
+}
+
+func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
+	var window panelCPUWindow
+	if err := json.Unmarshal(resp.Raw, &window); err == nil && panelCPUValidState(window.State) {
+		return &window, nil
+	}
+	if !resp.OK {
+		return &panelCPUWindow{State: "unavailable"}, nil
+	}
+	return nil, fmt.Errorf("invalid cpu window response")
+}
+
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
 	return fetchLiveTraffic(p)
 }
@@ -147,7 +170,9 @@ type topEvent struct {
 }
 
 type topModel struct {
-	linger []topLingerReading
+	panelCPU   *panelCPUWindow
+	panelCPUAt time.Time // when the request for panelCPU started
+	linger     []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
 	// lingerFixable is set by the run loop when a screen is there to run the
@@ -177,7 +202,7 @@ type topModel struct {
 	// snapshot, for the trend beside the rss figure
 	rssHist []float64
 	// rssAt is when each rssHist reading arrived, so a slow refresh keeps its
-	// real spacing on the System page
+	// real spacing on the Host page
 	rssAt []time.Time
 	host  topHostHistory
 	// cpu is the provider's CPU load from the change in its CPU seconds
@@ -286,7 +311,7 @@ type topModel struct {
 	// windowT hold the client-side downsampled history, binned from the same
 	// snapshots, so a provider never has to keep a longer ring.
 	windowHours int
-	// bytesSinceStart makes page 7 count the extender since the provider
+	// bytesSinceStart makes the Bytes page count the extender since the provider
 	// started instead of over its lifetime (key e on that page)
 	bytesSinceStart bool
 	windowB         topWindow
@@ -321,7 +346,7 @@ type topModel struct {
 	// familyScales is the same easing state for the IPv4 / IPv6 page, kept
 	// apart from the direction pages so the two never share a height.
 	familyScales map[string]*remoteScale
-	// familySplit draws IPv4 and IPv6 on separate charts on page 6 (key s).
+	// familySplit draws IPv4 and IPv6 on separate charts on the IPv4 / IPv6 page (key s).
 	// Session only: resets when top starts.
 	familySplit bool
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
@@ -387,7 +412,11 @@ type topModel struct {
 	lastPress topPress
 	// The geometry of the last full frame, used to translate pointer cells
 	// into divider rows while dragging.
-	contentRect                 tui.Rect
+	contentRect tui.Rect
+	// paintedPages is the page list behind the labels of the last frame. A digit
+	// key resolves against it, so the key picks the page whose label is on screen
+	// even when a result changed availability since that frame.
+	paintedPages                []int
 	nowRows, resRows, extRows   int
 	showExtender, withInternals bool
 	// page is the selected page's index in topPages. It belongs to the session,
@@ -758,6 +787,38 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	}
 }
 
+// applyCPU keeps one cpu_window reply. A reply for another selection, or one
+// requested before a loss of the provider, is dropped: `lost` clears the window
+// without bumping the generation, so the loss count tells the two apart.
+// A failed or empty reply drops the retained window, so the pages show the CPU
+// reading as unavailable instead of an older one as if it were current. at is
+// when the request started, on the client clock.
+func (m *topModel) applyCPU(gen, lossSeq int, window *panelCPUWindow, err error, at time.Time) {
+	if gen != m.gen || lossSeq != m.lossSeq {
+		return
+	}
+	if err != nil || window == nil {
+		m.panelCPU, m.panelCPUAt = nil, time.Time{}
+		return
+	}
+	m.panelCPU, m.panelCPUAt = window, at
+}
+
+// topCPUWindowMaxAge is how long a fetched CPU window is shown. Fetches come
+// every five seconds, so a window this old means they stopped working.
+const topCPUWindowMaxAge = 30 * time.Second
+
+// cpuWin returns the retained CPU window, or nil when it is older than
+// topCPUWindowMaxAge. The age is the time since the fetch started, not the
+// provider's own AgeMS. A window with no fetch time was set directly, and it
+// does not expire.
+func (m *topModel) cpuWin() *panelCPUWindow {
+	if m.panelCPU != nil && !m.panelCPUAt.IsZero() && m.now().Sub(m.panelCPUAt) > topCPUWindowMaxAge {
+		return nil
+	}
+	return m.panelCPU
+}
+
 // apply folds the outcome of a fetch into the model. Results for a provider
 // that is no longer selected are dropped.
 func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
@@ -851,6 +912,8 @@ func (m *topModel) lost(now time.Time, err error) {
 	// reply is dropped in applyTraffic rather than folded into the window the
 	// reset below starts.
 	m.lossSeq++
+	// The CPU window is a reading from before the outage too.
+	m.panelCPU, m.panelCPUAt = nil, time.Time{}
 	reason := "no answer"
 	if err != nil {
 		reason = strings.TrimPrefix(err.Error(), errSnapshotUnavailable.Error()+": ")
@@ -957,6 +1020,8 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 		m.rssHist, m.rssAt = nil, nil
 		m.cpu.reset()
 		m.host = topHostHistory{}
+		// a window read from the old process is not the new one's
+		m.panelCPU, m.panelCPUAt = nil, time.Time{}
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1257,7 +1322,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.selectPageID("bytes")
 			}
 		case 's':
-			// Page 6 switches between one combined chart and one chart per
+			// The IPv4 / IPv6 page switches between one combined chart and one chart per
 			// family.
 			if pageKeys && m.selectedPage().id == familyPageID {
 				m.familySplit = !m.familySplit
@@ -1284,10 +1349,17 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				}
 			}
 		default:
-			// 1 to 9 jump straight to a page, numbered as the strip numbers
-			// them.
-			if ev.Rune >= '1' && ev.Rune <= '9' && pageKeys {
-				m.selectPage(int(ev.Rune - '1'))
+			if ev.Rune >= '0' && ev.Rune <= '9' && pageKeys {
+				pages := m.paintedPages
+				if len(pages) == 0 {
+					pages, _ = m.pageStrip(m.pageArea())
+				}
+				for position, page := range pages {
+					if topPageKey(position) == ev.Rune {
+						m.page = page
+						break
+					}
+				}
 			}
 		}
 	}
@@ -1313,6 +1385,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
+	m.panelCPU, m.panelCPUAt = nil, time.Time{}
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}

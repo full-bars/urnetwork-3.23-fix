@@ -8,7 +8,7 @@ import (
 )
 
 // The dashboard draws the strip with a second page registered, and the page
-// keys reach both pages from it. The Remote page's own chart keeps its
+// keys reach both pages from it. The Traffic page's own chart keeps its
 // rectangle: hiding the strip only gives the row back to the content.
 func TestTopDashboardFrameWithPagesRegistered(t *testing.T) {
 	m, _, text := pageModel(t, 120, 40)
@@ -18,7 +18,7 @@ func TestTopDashboardFrameWithPagesRegistered(t *testing.T) {
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
 		t.Fatalf("content rect = %+v, want the band under the strip at y=2 h=37", m.contentRect)
 	}
-	for _, label := range []string{"[1 Overview]", "[2 Remote]", "[/] page", "p tabs"} {
+	for _, label := range []string{"[1 Overview]", "[4 Traffic]", "[/] page", "p tabs"} {
 		if !strings.Contains(text, label) {
 			t.Fatalf("the dashboard frame is missing %q:\n%s", label, text)
 		}
@@ -29,17 +29,17 @@ func TestTopDashboardFrameWithPagesRegistered(t *testing.T) {
 // content starting below it.
 func TestTopPageStripDrawsBothTabs(t *testing.T) {
 	m, b, _ := pageModel(t, 120, 40)
-	m.page = 1
+	m.page = pageByID("remote")
 	renderFresh(m, b)
 	lines := strings.Split(b.String(), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("frame too short: %d lines", len(lines))
 	}
 	strip := lines[1]
-	if !strings.Contains(strip, "[1 Overview]") || !strings.Contains(strip, "[2 Remote]") {
+	if !strings.Contains(strip, "[1 Overview]") || !strings.Contains(strip, "[4 Traffic]") {
 		t.Fatalf("strip line %q is missing a tab", strip)
 	}
-	if strings.Index(strip, "[1 Overview]") > strings.Index(strip, "[2 Remote]") {
+	if strings.Index(strip, "[1 Overview]") > strings.Index(strip, "[4 Traffic]") {
 		t.Fatalf("tabs are out of order: %q", strip)
 	}
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
@@ -62,11 +62,11 @@ func TestTopPageStripMonoAndASCII(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.MonoTheme(), topProviders(1), clock)
 	m.apply(0, topFlowing(t), nil)
-	m.page = 1
+	m.page = pageByID("remote")
 	b := tui.New(100, 30)
 	renderFresh(m, b)
 	strip := strings.Split(b.String(), "\n")[1]
-	if !strings.Contains(strip, "*[2 Remote]") {
+	if !strings.Contains(strip, "*[4 Traffic]") {
 		t.Fatalf("mono strip %q must mark the current tab with a star", strip)
 	}
 	if !strings.Contains(strip, "[1 Overview]") {
@@ -81,25 +81,25 @@ func TestTopPageStripMonoAndASCII(t *testing.T) {
 	}
 }
 
-// The Remote page draws the transfer chart and none of the dashboard's other
+// The Traffic page draws the transfer chart and none of the dashboard's other
 // panels, and a provider with no history never offers the page.
 func TestTopRemotePage(t *testing.T) {
 	m, b, _ := pageModel(t, 120, 40)
-	m.page = 1
+	m.page = pageByID("remote")
 	renderFresh(m, b)
 	text := b.String()
-	for _, want := range []string{"Remote", "billable", "total"} {
+	for _, want := range []string{"Traffic", "billable", "total"} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("page 2 is missing %q:\n%s", want, text)
+			t.Fatalf("the Traffic page is missing %q:\n%s", want, text)
 		}
 	}
 	for _, unwanted := range []string{"Proxies", "Events", "Resources"} {
 		if strings.Contains(text, unwanted) {
-			t.Fatalf("page 2 drew the dashboard's %s panel:\n%s", unwanted, text)
+			t.Fatalf("the Traffic page drew the dashboard's %s panel:\n%s", unwanted, text)
 		}
 	}
 	if regionByName(m.regions, "box:remote") == nil {
-		t.Fatalf("page 2 recorded no hit region")
+		t.Fatalf("the Traffic page recorded no hit region")
 	}
 
 	// No snapshot: the page is not offered at all.
@@ -107,7 +107,7 @@ func TestTopRemotePage(t *testing.T) {
 	empty := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	b2 := tui.New(120, 40)
 	renderFresh(empty, b2)
-	if pages, _ := empty.pageStrip(empty.pageArea()); len(pages) != 1 {
-		t.Fatalf("a provider with no history offers %v, want the dashboard only", pages)
+	if pages, _ := empty.pageStrip(empty.pageArea()); len(pages) != 2 || pages[0] != pageByID("overview") || pages[1] != pageByID("flow") {
+		t.Fatalf("a provider with no history offers %v, want Overview and Lanes", pages)
 	}
 }

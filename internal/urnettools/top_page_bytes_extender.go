@@ -8,7 +8,7 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
-// The extender block of page 7. One bar per port shows how much that port has
+// The extender block of the Bytes page. One bar per port shows how much that port has
 // relayed, scaled to the busiest port and split into IPv4 and IPv6 by color. A
 // headline above them gives the total and the rate now, and one stacked bar for
 // all ports gives the overall IPv4 and IPv6 share. e switches the counts between

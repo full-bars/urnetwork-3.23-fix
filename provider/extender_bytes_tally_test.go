@@ -153,3 +153,14 @@ func TestExtenderBytesTallyKeepsBytesCountedDuringASave(t *testing.T) {
 		t.Fatalf("saved totals = %+v, want 300 in and 300 out", c)
 	}
 }
+
+func TestExtenderBytesTallyIndependentReset(t *testing.T) {
+	tally := newExtenderBytesTally("")
+	tally.Observe(map[string]extender.ExtenderCarrierByteStats{"x": {IngressBytes: 100, EgressBytes: 200, IngressBytesV4: 30, IngressBytesV6: 40, EgressBytesV4: 50, EgressBytesV6: 60}})
+	tally.Observe(map[string]extender.ExtenderCarrierByteStats{"x": {IngressBytes: 5, EgressBytes: 220, IngressBytesV4: 33, IngressBytesV6: 44, EgressBytesV4: 55, EgressBytesV6: 66}})
+	_, got := tally.Lifetime()
+	want := (extenderBytesLifetime{IngressBytes: 105, EgressBytes: 220, IngressBytesV4: 33, IngressBytesV6: 44, EgressBytesV4: 55, EgressBytesV6: 66})
+	if got["x"] != want {
+		t.Fatalf("got %+v, want %+v", got["x"], want)
+	}
+}

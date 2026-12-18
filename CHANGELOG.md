@@ -4,7 +4,15 @@
 
 ### Added
 
-- **Page 8 in `urnet-tools top` shows CPU and memory.** The System page graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
+- **The provider answers a `cpu_window` control request with its CPU split.** The provider samples about five seconds of the Go CPU profiler, reuses the result for 15 seconds, and reports tenths of a percent for `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The states are `ok`, `warming`, `busy` and `unavailable`.
+
+- **The Lanes page in `urnet-tools top` shows OUT and BACK lanes.** It also shows per-carrier extender lanes, marked as relayed by extender, bytes only, and the CPU subsystem split.
+
+- **The `urnet-tools top` pages have new names and keys.** The strip reads Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4 / IPv6, Bytes and Host. Remote is now Traffic, System is now Host, and Flow and Panel are now Lanes and Gauges. The number keys follow the position of the page in the strip, and the tenth page is `0`.
+
+- **The Gauges page in `urnet-tools top` shows traffic and CPU dials.** Open Gauges to see OUT requests, BACK replies, extender bytes and warning lamps.
+
+- **The Host page in `urnet-tools top` shows CPU and memory.** It graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
 
 - **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
 
@@ -18,7 +26,15 @@
 
 ### Fixed
 
-- **The Remote, Billable and Total graphs in `urnet-tools top` no longer step backwards.** The graphs dated the newest sample with the local clock second, so a poll and a provider sample that fell on different sides of a second boundary shifted every sample by a second. They now date each sample from the provider's own sample count, which keeps every sample at one place on the time axis however the polls fall. The newest sample also eases in over half a second.
+- **The ed25519 public key checks refuse small-order and non-canonical keys.** Extender records, transfer keys and the wire verifier now reject keys that can sign for any message and keys with a second encoding.
+
+- **A WebRTC carrier toggle publishes through the directory version.** The toggle changed the change monitor but not the version, so a record that landed right after it waited for a later change before it was saved. It now publishes like any other change.
+
+- **The extender byte tally counts each restarted counter on its own.** A counter that restarts no longer hides the growth of the others. A corrupt tally file is moved aside to `.corrupt` and logged, and the tally starts empty.
+
+- **The `urnet-tools top` rates use a monotonic sample clock.** A step of the wall clock no longer bends the rate between two samples.
+
+- **The Traffic, Billable and Total graphs in `urnet-tools top` no longer step backwards.** The graphs dated the newest sample with the local clock second, so a poll and a provider sample that fell on different sides of a second boundary shifted every sample by a second. They now date each sample from the provider's own sample count, which keeps every sample at one place on the time axis however the polls fall. The newest sample also eases in over half a second.
 
 - **A blocked extender port shows in the main health verdict and the status summary.** With the extender on and tcp 443 blocked for more than 15 minutes, the `Verdict` line ends with `Extender not listed: tcp 443 held by <process> for <time>.` The `Extender` row of `urnet-tools status` reads `unavailable: not listed, tcp 443 held by <process> for <time>`. The holder is named when the host tells it. There is no clause while the extender is off. The extender status reading gains `tcp_blocked_since_ms` and `tcp_holder`.
 

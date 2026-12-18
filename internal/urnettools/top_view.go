@@ -157,6 +157,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 		header, strip, content, footer = topFrameRows(b.Rect())
 	}
 	pages, current := m.pageStrip(content)
+	m.paintedPages = pages
 	showStrip := m.stripShown(b.Rect(), len(pages))
 	if !showStrip {
 		if banner {
@@ -288,7 +289,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
 	if showRemote {
-		m.drawRemote(box(remoteArea, "remote", "Remote"))
+		m.drawRemote(box(remoteArea, "remote", "Traffic"))
 	}
 	proxiesTitle := "Proxies"
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
@@ -1592,13 +1593,13 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 // helpLines is the key reference the ? overlay shows.
 var helpLines = []string{
 	"q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider",
-	"]  [  next or previous page   1 - 8  go to a page (8 System)",
+	"]  [             next or previous page   1 - 9, 0         go to a page",
 	"h                toggle Proxies heatmap between health and IPv6",
 	"p                show or hide the page tabs",
-	"s                page 6: switch between one combined chart and one chart per family",
+	"s                IPv4 / IPv6 page: switch between one combined chart and one chart per family",
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m",
-	"r                show or hide the mirrored Remote transfer chart",
+	"r                show or hide the mirrored Traffic transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
 	"m                menu: color theme, graph style and heatmap style",
 	"S                start a UDP and IPv6 capability scan on the selected provider",

@@ -20,10 +20,11 @@ import "time"
 type topSampleClock struct {
 	interval time.Duration
 	lastSeq  uint64
-	offsets  []int64
+	base     time.Time
+	offsets  []time.Duration
 	next     int
-	min      int64 // the smallest offset of the last topSampleClockKeep observations
-	cur      int64 // the offset samples are dated by: follows min, but only creeps up
+	min      time.Duration // the smallest offset of the last topSampleClockKeep observations
+	cur      time.Duration // the offset samples are dated by: follows min, but only creeps up
 	ok       bool
 }
 
@@ -52,7 +53,15 @@ func (c *topSampleClock) observe(arrival time.Time, seq uint64, interval time.Du
 		c.reset()
 	}
 	c.interval, c.lastSeq = interval, seq
-	offset := arrival.UnixNano() - int64(seq)*int64(interval)
+	if !c.ok {
+		c.base = arrival
+	}
+	c.observeElapsed(arrival.Sub(c.base), seq, interval)
+}
+
+// observeElapsed applies an elapsed arrival time from the clock base.
+func (c *topSampleClock) observeElapsed(elapsed time.Duration, seq uint64, interval time.Duration) {
+	offset := elapsed - time.Duration(seq)*interval
 	if len(c.offsets) < topSampleClockKeep {
 		c.offsets = append(c.offsets, offset)
 	} else {
@@ -71,7 +80,7 @@ func (c *topSampleClock) observe(arrival time.Time, seq uint64, interval time.Du
 	case !c.ok || c.min < c.cur:
 		c.cur = c.min
 	default:
-		c.cur = min(c.min, c.cur+int64(topSampleClockCreep))
+		c.cur = min(c.min, c.cur+topSampleClockCreep)
 	}
 	c.ok = true
 }
@@ -82,7 +91,7 @@ func (c *topSampleClock) at(seq uint64) (time.Time, bool) {
 	if !c.ok || seq == 0 {
 		return time.Time{}, false
 	}
-	return time.Unix(0, c.cur+int64(seq)*int64(c.interval)), true
+	return c.base.Add(c.cur + time.Duration(seq)*c.interval), true
 }
 
 // historyNewest is the local time of the newest sample of the current snapshot's

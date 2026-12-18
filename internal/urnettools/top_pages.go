@@ -48,13 +48,15 @@ type topPage struct {
 // every earlier version of top drew, and it stays the default page.
 var topPages = []topPage{
 	{id: "overview", title: "Overview", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawDashboard},
-	{id: "remote", title: "Remote", available: (*topModel).remotePageAvailable, draw: (*topModel).drawRemotePage},
+	{id: "flow", title: "Lanes", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawFlowPage},
+	{id: "panel", title: "Gauges", available: (*topModel).panelPageAvailable, draw: (*topModel).drawPanelPage},
+	{id: "remote", title: "Traffic", available: (*topModel).remotePageAvailable, draw: (*topModel).drawRemotePage},
 	{id: "billable", title: "Billable", available: (*topModel).billablePageAvailable, draw: (*topModel).drawBillablePage},
 	{id: "total", title: "Total", available: (*topModel).totalPageAvailable, draw: (*topModel).drawTotalPage},
 	{id: "transports", title: "Transports", available: (*topModel).transportsPageAvailable, draw: (*topModel).drawTransportsPage},
 	{id: familyPageID, title: "IPv4 / IPv6", available: (*topModel).familyPageAvailable, draw: (*topModel).drawFamilyPage},
 	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
-	{id: "system", title: "System", available: (*topModel).systemPageAvailable, draw: (*topModel).drawSystemPage},
+	{id: "system", title: "Host", available: (*topModel).systemPageAvailable, draw: (*topModel).drawSystemPage},
 }
 
 // pageIndex is the selected page's table index, clamped to the table.
@@ -163,10 +165,11 @@ func (m *topModel) selectPageID(id string) {
 	}
 }
 
-// topPageLabel is the strip label of the page at table index i. The number is
-// the table position, so it does not move when another page loses its data.
-func topPageLabel(i int, p topPage) string {
-	return fmt.Sprintf("[%d %s]", i+1, p.title)
+// topPageKey returns the digit for a position in the available page list.
+func topPageKey(position int) rune { return rune('0' + (position+1)%10) }
+
+func topPageLabel(position int, p topPage) string {
+	return fmt.Sprintf("[%c %s]", topPageKey(position), p.title)
 }
 
 // topStripFit picks which tabs to draw in width cells, always keeping the
@@ -223,7 +226,7 @@ func (m *topModel) drawPageStrip(band tui.Rect, b *tui.Buffer, idx []int, curren
 	s := b.Sub(band)
 	labels := make([]string, len(idx))
 	for k, i := range idx {
-		labels[k] = topPageLabel(i, topPages[i])
+		labels[k] = topPageLabel(k, topPages[i])
 	}
 	x := 1
 	for _, k := range topStripFit(labels, current, max(s.Width()-1, 0)) {

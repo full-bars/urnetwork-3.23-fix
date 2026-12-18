@@ -1,5 +1,5 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h    FLOWING    16:04:31
- [1 Overview] [2 Remote] *[3 Billable] [4 Total] [7 Bytes] [8 System]
+ [2 Lanes] [3 Gauges] [4 Traffic] *[5 Billable] [6 Total] [7 Bytes] [8 Host]
 + Billable --------------------------------------------------------------------+
 |upload ▲                                               5.6 MiB/s  143 pkt/s  ▲|
 |                                                                   5.7 MiB/s ▲|

@@ -40,7 +40,7 @@ func TestTopStripIsOnByDefaultOnEveryPage(t *testing.T) {
 			t.Fatalf("page %d: content rect = %+v, want y=2 h=37 under the strip", page+1, m.contentRect)
 		}
 		text := b.String()
-		for _, want := range []string{"[1 Overview]", "[2 Remote]", "[3 Billable]", "[4 Total]"} {
+		for _, want := range []string{"[1 Overview]", "[2 Lanes]", "[3 Gauges]", "[4 Traffic]"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("page %d: the strip is missing %q:\n%s", page+1, want, text)
 			}
@@ -196,25 +196,24 @@ func TestTopStripShownRule(t *testing.T) {
 	}
 }
 
-// A provider that leaves one page has nothing to list, so no strip and no
-// page hints, and p changes nothing.
+// Flow remains available before the first snapshot, so the strip can be hidden.
 func TestTopStripNeedsASecondPage(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	b := tui.New(120, 40)
 	renderFresh(m, b)
-	if m.contentRect.Y != 1 || m.contentRect.H != 38 {
-		t.Fatalf("content rect = %+v, want the full band at y=1 h=38", m.contentRect)
+	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
+		t.Fatalf("content rect = %+v, want the band at y=2 h=37", m.contentRect)
 	}
-	if regionByName(m.regions, "page:overview") != nil || regionByName(m.regions, "footer:pages") != nil {
-		t.Fatal("a single page recorded page regions")
+	if regionByName(m.regions, "page:overview") == nil || regionByName(m.regions, "footer:pages") == nil {
+		t.Fatal("the page strip or its footer hint is missing")
 	}
-	if strings.Contains(b.String(), "p tabs") {
-		t.Fatalf("a single page offered the tab hint:\n%s", b.String())
+	if !strings.Contains(b.String(), "p tabs") {
+		t.Fatalf("the strip did not offer the tab hint:\n%s", b.String())
 	}
 	pressRune(m, 'p')
-	if m.stripHidden {
-		t.Fatal("p hid a strip that was never drawn")
+	if !m.stripHidden {
+		t.Fatal("p did not hide the strip")
 	}
 }
 
@@ -246,8 +245,8 @@ func TestTopStripClickWhileShown(t *testing.T) {
 	remote := regionRect(t, m, "page:remote")
 	m.handle(mouseEv(tcellui.MousePress, tcellui.MouseLeft, remote.X+2, remote.Y))
 	m.handle(mouseEv(tcellui.MouseRelease, tcellui.MouseLeft, remote.X+2, remote.Y))
-	if m.page != 1 {
-		t.Fatalf("the click left page %d, want 2", m.page+1)
+	if m.page != pageByID("remote") {
+		t.Fatalf("the click left page %d, want Traffic", m.page)
 	}
 	renderFresh(m, b)
 	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
@@ -281,11 +280,11 @@ func TestTopStripTakesItsRowFromTheGraphBand(t *testing.T) {
 	}
 }
 
-// The Remote page draws the same chart and figures whether the strip is shown
+// The Traffic page draws the same chart and figures whether the strip is shown
 // or hidden: it paints inside the rectangle the frame hands it and nothing
 // else moves in.
 func TestTopRemotePageInsideItsRectangle(t *testing.T) {
-	shown, b, clock := stripFrame(t, 120, 40, 1)
+	shown, b, clock := stripFrame(t, 120, 40, pageByID("remote"))
 	for _, state := range []string{"shown", "hidden"} {
 		if state == "hidden" {
 			pressRune(shown, 'p')
@@ -296,7 +295,7 @@ func TestTopRemotePageInsideItsRectangle(t *testing.T) {
 			t.Fatalf("%s: the page box %+v is not the content rect %+v", state, box, shown.contentRect)
 		}
 		text := b.String()
-		for _, want := range []string{"Remote", "billable", "total", "▲", "▼"} {
+		for _, want := range []string{"Traffic", "billable", "total", "▲", "▼"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("page 2 %s is missing %q:\n%s", state, want, text)
 			}

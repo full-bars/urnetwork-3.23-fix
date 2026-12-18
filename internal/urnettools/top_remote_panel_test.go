@@ -34,7 +34,7 @@ func TestTopRemotePanelSharesTheGraphBand(t *testing.T) {
 	b := tui.New(120, 40)
 	m.render(b)
 	text := b.String()
-	for _, want := range []string{"Remote", "Billable", "Total traffic", "billable ▲", "total ▼"} {
+	for _, want := range []string{"Traffic", "Billable", "Total traffic", "billable ▲", "total ▼"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the panel is on screen without %q:\n%s", want, text)
 		}
