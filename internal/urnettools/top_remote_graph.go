@@ -69,6 +69,7 @@ type remoteChart struct {
 	Now      time.Time
 	Newest   time.Time
 	Interval time.Duration
+	Times    []time.Time
 	Window   time.Duration
 	Scales   map[string]*remoteScale
 	ASCII    bool
@@ -277,7 +278,7 @@ func remoteWindowPeak(c remoteChart, vals []float64) float64 {
 	for i := len(vals) - 1; i >= 0; i-- {
 		back := time.Duration(len(vals)-1-i) * c.Interval
 		if dated {
-			if c.Newest.Add(-back).Before(windowStart) {
+			if c.sampleTime(i, len(vals)).Before(windowStart) {
 				break
 			}
 		} else if back > c.Window {
@@ -318,7 +319,7 @@ func (c remoteChart) windowAverage(vals []float64) float64 {
 	windowStart := c.Now.Add(-c.Window)
 	sum, n := 0.0, 0
 	for i := len(vals) - 1; i >= 0 && n < remoteAverageBuckets; i-- {
-		at := c.Newest.Add(-time.Duration(len(vals)-1-i) * c.Interval)
+		at := c.sampleTime(i, len(vals))
 		if at.Before(windowStart) {
 			break
 		}
@@ -759,6 +760,13 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 	}
 }
 
+func (c remoteChart) sampleTime(i, n int) time.Time {
+	if len(c.Times) == n {
+		return c.Times[i]
+	}
+	return c.Newest.Add(-time.Duration(n-1-i) * c.Interval)
+}
+
 // remotePointsOf places a series on the plot: samples inside the window, padded
 // with zeros back to the window start so the curve ramps in from the baseline,
 // held out to the clock, and bucketed by absolute time when there are more
@@ -770,7 +778,7 @@ func remotePointsOf(c remoteChart, vals []float64, dots int) []remotePoint {
 	windowStart := c.Now.Add(-c.Window)
 	var samples []remoteSample
 	for i := len(vals) - 1; i >= 0; i-- {
-		at := c.Newest.Add(-time.Duration(len(vals)-1-i) * c.Interval)
+		at := c.sampleTime(i, len(vals))
 		if at.Before(windowStart) {
 			break
 		}

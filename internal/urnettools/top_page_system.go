@@ -67,7 +67,7 @@ func (m *topModel) drawSystemHostCPU(b *tui.Buffer) {
 	if cores := m.snap.Resources.Host.CPUCores; cores != nil {
 		label = fmt.Sprintf("Host CPU (%d cores)", *cores)
 	}
-	m.drawSystemTrend(b, label, m.host.cpu, 1, systemPercent, m.theme.OK)
+	m.drawSystemTrend(b, label, m.host.cpu, m.host.cpuAt, 1, systemPercent, m.theme.OK)
 }
 
 func (m *topModel) drawSystemProcess(b *tui.Buffer) {
@@ -86,16 +86,16 @@ func (m *topModel) drawSystemProcess(b *tui.Buffer) {
 		return
 	}
 	if r.CPUSeconds == nil {
-		m.drawSystemTrend(b, "Provider RSS", rss, 1, tui.Bytes, th.Graph)
+		m.drawSystemTrend(b, "Provider RSS", rss, nil, 1, tui.Bytes, th.Graph)
 		return
 	}
 	if r.RSSBytes == nil {
-		m.drawSystemTrend(b, "Provider CPU", cpu, 1, systemPercent, th.OK)
+		m.drawSystemTrend(b, "Provider CPU", cpu, nil, 1, systemPercent, th.OK)
 		return
 	}
 	cpuRows := (b.Height() + 1) / 2
-	m.drawSystemTrend(systemRows(b, 0, cpuRows), "Provider CPU", cpu, 1, systemPercent, th.OK)
-	m.drawSystemTrend(systemRows(b, cpuRows, b.Height()-cpuRows), "Provider RSS", rss, 1, tui.Bytes, th.Graph)
+	m.drawSystemTrend(systemRows(b, 0, cpuRows), "Provider CPU", cpu, nil, 1, systemPercent, th.OK)
+	m.drawSystemTrend(systemRows(b, cpuRows, b.Height()-cpuRows), "Provider RSS", rss, nil, 1, tui.Bytes, th.Graph)
 }
 
 func systemPercent(f float64) string { return fmt.Sprintf("%.0f%%", f*100) }
@@ -104,7 +104,7 @@ func (m *topModel) systemText(b *tui.Buffer, row int, text string, style tui.Sty
 	b.Put(tui.Truncate(text, b.Width(), m.theme.ASCII), 0, row, style)
 }
 
-func (m *topModel) drawSystemTrend(b *tui.Buffer, label string, hist []float64, floor float64, format func(float64) string, style tui.Style) {
+func (m *topModel) drawSystemTrend(b *tui.Buffer, label string, hist []float64, times []time.Time, floor float64, format func(float64) string, style tui.Style) {
 	if b.Height() == 0 || b.Width() == 0 {
 		return
 	}
@@ -114,11 +114,11 @@ func (m *topModel) drawSystemTrend(b *tui.Buffer, label string, hist []float64, 
 	}
 
 	// The shared renderer draws one upward half with its filled canvas. A
-	// fixed one-second spacing shows the most recent minute of samples.
+	// sample timestamps place host readings in the most recent minute.
 	th := m.theme
 	const window = time.Minute
 	chart := remoteChart{
-		Now: m.snapAt, Newest: m.snapAt, Interval: time.Second, Window: window,
+		Now: m.snapAt, Newest: m.snapAt, Interval: time.Second, Window: window, Times: times,
 		Solid: true, ASCII: th.ASCII, noEase: true,
 	}
 	peak := remoteWindowPeak(chart, hist)
@@ -203,6 +203,6 @@ func (m *topModel) drawSystemMemory(b *tui.Buffer) {
 		put("Swap", &used, &maxSwap, tui.Bytes(float64(used))+" / "+tui.Bytes(float64(maxSwap)))
 	}
 	if b.Height()-rows >= 3 && total != nil && host.MemAvailableBytes != nil {
-		m.drawSystemTrend(systemRows(b, rows, b.Height()-rows), "Used history", m.host.used, float64(*total), tui.Bytes, th.Graph)
+		m.drawSystemTrend(systemRows(b, rows, b.Height()-rows), "Used history", m.host.used, m.host.usedAt, float64(*total), tui.Bytes, th.Graph)
 	}
 }

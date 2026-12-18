@@ -14,7 +14,7 @@ func TestTopHostHistory(t *testing.T) {
 		h.observe(&SnapshotHostResources{
 			CPUBusyJiffies: &busy, CPUTotalJiffies: &total,
 			MemTotalBytes: new(uint64(64)), MemAvailableBytes: new(uint64(40)),
-		}, at)
+		}, at, topBase)
 	}
 	sample(20, 100, "a")
 	if len(h.cpu) != 0 || len(h.used) != 1 || h.used[0] != 24 {
@@ -42,7 +42,7 @@ func TestTopHostHistory(t *testing.T) {
 	if len(h.cpu) != 0 {
 		t.Fatalf("invalid CPU delta: %+v", h)
 	}
-	h.observe(nil, "")
+	h.observe(nil, "", topBase)
 	if len(h.cpu) != 0 || len(h.used) != 0 || h.total != 0 {
 		t.Fatalf("missing block: %+v", h)
 	}
@@ -144,5 +144,52 @@ func requireSystemText(t *testing.T, frame string, labels ...string) {
 		if !strings.Contains(frame, label) {
 			t.Errorf("missing %q in:\n%s", label, frame)
 		}
+	}
+}
+
+func TestSystemTrendSampleTimes(t *testing.T) {
+	values := make([]float64, 12)
+	one := make([]time.Time, len(values))
+	five := make([]time.Time, len(values))
+	for i := range values {
+		values[i] = float64(i+1) / 12
+		one[i] = topBase.Add(-time.Duration(len(values)-1-i) * time.Second)
+		five[i] = topBase.Add(-time.Duration(len(values)-1-i) * 5 * time.Second)
+	}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.snapAt = topBase
+	render := func(times []time.Time) string {
+		b := tui.New(80, 8)
+		m.drawSystemTrend(b, "CPU", values, times, 1, systemPercent, m.theme.OK)
+		return b.String()
+	}
+	if got, old := render(one), render(nil); got != old {
+		t.Fatalf("one-second chart changed:\n%s\nold:\n%s", got, old)
+	}
+	if render(five) == render(one) {
+		t.Fatal("five-second cadence rendered like one-second cadence")
+	}
+	chart := remoteChart{Now: topBase, Newest: topBase, Interval: time.Second, Window: time.Minute, Times: five, noEase: true}
+	points := remotePointsOf(chart, values, 120)
+	for _, point := range points {
+		if point.v == values[0] {
+			if point.x > 11 {
+				t.Fatalf("five-second samples start too far right: %v", point.x)
+			}
+			return
+		}
+	}
+	t.Fatal("first five-second sample missing from chart")
+}
+
+func TestTopHostHistorySampleTimes(t *testing.T) {
+	var h topHostHistory
+	for i := range 3 {
+		busy, total := uint64(10+i*5), uint64(100+i*10)
+		at := topBase.Add(time.Duration(i) * 5 * time.Second)
+		h.observe(&SnapshotHostResources{CPUBusyJiffies: &busy, CPUTotalJiffies: &total, MemTotalBytes: new(uint64(64)), MemAvailableBytes: new(uint64(40))}, at.Format(time.RFC3339Nano), at)
+	}
+	if len(h.cpuAt) != 2 || len(h.usedAt) != 3 || h.cpuAt[0] != topBase.Add(5*time.Second) || h.usedAt[2] != topBase.Add(10*time.Second) {
+		t.Fatalf("sample times: %+v", h)
 	}
 }

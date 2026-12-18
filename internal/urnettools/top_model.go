@@ -799,7 +799,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.conn = topConnected
 	m.snap = snap
 	m.snapAt = now
-	m.host.observe(snap.Resources.Host, snap.Now)
+	m.host.observe(snap.Resources.Host, snap.Now, now)
 	historyInterval := time.Second
 	if snap.Rate.HistoryIntervalSeconds > 0 {
 		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
