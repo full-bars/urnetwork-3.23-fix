@@ -1,0 +1,138 @@
+package cpuwindow
+
+import (
+	"bytes"
+	"runtime/metrics"
+	"runtime/pprof"
+	"sync"
+	"time"
+)
+
+const profileLimit = 512 << 10
+
+type cappedBuffer struct {
+	bytes.Buffer
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	left := profileLimit - b.Len()
+	if left < n {
+		b.truncated = true
+		if left < 0 {
+			left = 0
+		}
+		p = p[:left]
+	}
+	_, _ = b.Buffer.Write(p)
+	return n, nil
+}
+
+type captureFunc func(time.Duration) (Result, string)
+type Collector struct {
+	mu               sync.Mutex
+	window           time.Duration
+	capture          captureFunc
+	now              func() time.Time
+	start, completed time.Time
+	running          bool
+	state            string
+	result           Result
+}
+
+// NewCollector creates an on-demand collector. Durations outside the supported
+// range use the default or are capped at ten seconds.
+func NewCollector(window time.Duration) *Collector {
+	if window <= 0 {
+		window = 5 * time.Second
+	}
+	if window > 10*time.Second {
+		window = 10 * time.Second
+	}
+	return &Collector{window: window, capture: capture, now: time.Now}
+}
+
+// Get returns immediately and starts a window only when the cached result has expired.
+func (c *Collector) Get() Reply {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	age := int64(0)
+	if !c.completed.IsZero() {
+		age = now.Sub(c.completed).Milliseconds()
+		if age < 0 {
+			age = 0
+		}
+	}
+	if c.running {
+		return c.result.Reply("warming", age)
+	}
+	if !c.completed.IsZero() && now.Sub(c.completed) < 15*time.Second && c.state == "ok" {
+		return c.result.Reply("ok", age)
+	}
+	if !c.start.IsZero() && now.Sub(c.start) < 5*time.Second {
+		return c.result.Reply(c.state, age)
+	}
+	c.running = true
+	c.start = now
+	c.state = "warming"
+	go c.collect()
+	return c.result.Reply("warming", age)
+}
+func (c *Collector) collect() {
+	result, state := c.capture(c.window)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.running = false
+	c.state = state
+	if state == "ok" {
+		c.result = result
+		c.completed = c.now()
+	}
+}
+
+var metricNames = []string{"/cpu/classes/total:cpu-seconds", "/cpu/classes/idle:cpu-seconds", "/cpu/classes/gc/total:cpu-seconds", "/cpu/classes/scavenge/total:cpu-seconds", "/cpu/classes/user:cpu-seconds"}
+
+func readMetrics() ([5]float64, bool) {
+	var out [5]float64
+	m := make([]metrics.Sample, len(metricNames))
+	for i, n := range metricNames {
+		m[i].Name = n
+	}
+	metrics.Read(m)
+	for i := range m {
+		if m[i].Value.Kind() != metrics.KindFloat64 {
+			return out, false
+		}
+		out[i] = m[i].Value.Float64()
+	}
+	return out, true
+}
+func capture(window time.Duration) (Result, string) {
+	var buf cappedBuffer
+	before, ok := readMetrics()
+	if !ok {
+		return Result{}, "unavailable"
+	}
+	if err := pprof.StartCPUProfile(&buf); err != nil {
+		return Result{}, "busy"
+	}
+	time.Sleep(window)
+	pprof.StopCPUProfile()
+	after, ok := readMetrics()
+	if !ok || buf.truncated {
+		return Result{}, "unavailable"
+	}
+	samples, count, lost, err := parseProfile(buf.Bytes())
+	if err != nil {
+		return Result{}, "unavailable"
+	}
+	d := RuntimeDelta{after[0] - before[0], after[1] - before[1], after[2] - before[2], after[3] - before[3], after[4] - before[4]}
+	r := Aggregate(samples, d, lost, false)
+	r.Samples = count
+	if !r.Valid {
+		return Result{}, "unavailable"
+	}
+	return r, "ok"
+}
