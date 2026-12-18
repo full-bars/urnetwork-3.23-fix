@@ -179,8 +179,8 @@ func TestPanelLamps(t *testing.T) {
 func TestPanelCPUProviderResponses(t *testing.T) {
 	for _, state := range []string{"ok", "warming", "busy", "unavailable"} {
 		t.Run(state, func(t *testing.T) {
-			raw := `{"ok":true,"state":"` + state + `","age_ms":12,"samples":3,"lost":1,"truncated":true,"rows":[{"class":"h3","tenths":240}]}`
-			w, err := decodePanelCPUResponse(controlResponse{OK: true, Raw: []byte(raw)})
+			raw := `{"state":"` + state + `","age_ms":12,"samples":3,"lost":1,"truncated":true,"rows":[{"class":"h3","tenths":240}]}`
+			w, err := decodePanelCPUResponse(controlResponse{Raw: []byte(raw)})
 			if err != nil || w.State != state || w.AgeMS != 12 || w.Samples != 3 || w.Lost != 1 || !w.Truncated || panelCPUValue(w, "h3") != 240 {
 				t.Fatalf("response: %#v, %v", w, err)
 			}

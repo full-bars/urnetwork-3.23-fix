@@ -122,14 +122,14 @@ func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
 }
 
 func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
+	var window panelCPUWindow
+	if err := json.Unmarshal(resp.Raw, &window); err == nil && panelCPUValidState(window.State) {
+		return &window, nil
+	}
 	if !resp.OK {
 		return &panelCPUWindow{State: "unavailable"}, nil
 	}
-	var window panelCPUWindow
-	if err := json.Unmarshal(resp.Raw, &window); err != nil || !panelCPUValidState(window.State) {
-		return nil, fmt.Errorf("invalid cpu window response")
-	}
-	return &window, nil
+	return nil, fmt.Errorf("invalid cpu window response")
 }
 
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
