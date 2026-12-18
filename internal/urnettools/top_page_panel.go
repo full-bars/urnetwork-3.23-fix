@@ -276,6 +276,9 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		}
 	}
 	canvas.flush(th.ASCII)
+	if compact {
+		in.Put(strings.Repeat(" ", w), 0, 1, th.Dim)
+	}
 	if !compact {
 		for i, subtitle := range []string{"requests to websites", "where the host spends its time", "replies from websites"} {
 			in.Put(subtitle, centers[i]-len(subtitle)/2, 2, th.Dim)
@@ -451,6 +454,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		x += len([]rune(text))
 	}
 	link := "TRIP  LINK H1 - / -  H3 - / -"
+	compactLink := "TRIP H1 -/- H3 -/-"
 	if prev, cur, ok := m.transportsHistory.window(); ok && cur.at > prev.at {
 		seconds := float64(cur.at-prev.at) / float64(time.Second)
 		rate := func(a, b *LiveTransport) (float64, float64) {
@@ -462,18 +466,19 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
 		prx, ptx := rate(prev.transports.H1Plus, cur.transports.H1Plus)
 		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
-		link = fmt.Sprintf("TRIP  LINK H1 %s/s / %s/s  H3 %s/s / %s/s", tui.Bytes(h1rx+prx), tui.Bytes(h1tx+ptx), tui.Bytes(h3rx), tui.Bytes(h3tx))
+		link = fmt.Sprintf("TRIP  LINK H1 %.1f / %.1f  H3 %.1f / %.1f MiB/s", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
+		compactLink = fmt.Sprintf("TRIP H1 %.1f/%.1f H3 %.1f/%.1f", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
 	}
 	if !compact {
 		m.systemText(in, tripY, link, th.Dim)
 	}
 	sockets := "      SOCKETS RX -  TX -"
 	if available {
-		sockets = fmt.Sprintf("      SOCKETS RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
+		sockets = fmt.Sprintf("      SOCKETS RX %.1f  TX %.1f MiB/s", rx/1048576, tx/1048576)
 	}
 	if compact {
 		sockets = strings.TrimSpace(sockets)
-		m.systemText(in, tripY, link+"  "+sockets, th.Dim)
+		m.systemText(in, tripY, compactLink+"  "+sockets, th.Dim)
 	} else {
 		m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
 	}
