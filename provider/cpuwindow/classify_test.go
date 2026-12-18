@@ -39,3 +39,24 @@ func TestClassifyCodecs(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyRuntimeAndExtenderScope(t *testing.T) {
+	tests := []struct {
+		stack []string
+		want  Class
+	}{
+		{[]string{"runtime.gcWriteBarrier", "github.com/urnetwork/connect.(*PlatformTransport).runH3"}, H3},
+		{[]string{"runtime.gcStart", "github.com/urnetwork/connect.(*PlatformTransport).runH1"}, H1},
+		{[]string{"runtime.gcAssistAlloc", "github.com/urnetwork/connect.(*PlatformTransport).runH3"}, GC},
+		{[]string{"runtime.gcBgMarkWorker.func2"}, GC},
+		{[]string{"runtime.(*scavengerState).run"}, GC},
+		{[]string{"github.com/urnetwork/connect/extender.(*ExtenderServer).Stats", "github.com/urnetwork/connect.(*PlatformTransport).runH3"}, H3},
+		{[]string{"github.com/urnetwork/connect/extender.(*ExtenderServer).relay.func1"}, Extender},
+		{[]string{"github.com/urnetwork/connect/extender.(*ExtenderServer).relayDatagram"}, Extender},
+	}
+	for _, tt := range tests {
+		if got := Classify(tt.stack); got != tt.want {
+			t.Errorf("Classify(%v) = %v, want %v", tt.stack, got, tt.want)
+		}
+	}
+}

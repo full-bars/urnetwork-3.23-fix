@@ -30,14 +30,16 @@ type rule struct {
 }
 
 var rules = []rule{
-	{1, GC, "runtime.gc"}, {1, GC, "runtime.bgscavenge"}, {1, GC, "runtime.(*scavengerState)"}, {1, GC, "runtime.scavenge"},
+	{1, GC, "runtime.gcBgMarkWorker"}, {1, GC, "runtime.gcBgMarkWorker.func"}, {1, GC, "runtime.gcAssistAlloc"}, {1, GC, "runtime.gcAssistAlloc1"},
+	{1, GC, "runtime.gcDrain"}, {1, GC, "runtime.gcDrainMarkWorkerDedicated"}, {1, GC, "runtime.gcDrainMarkWorkerIdle"}, {1, GC, "runtime.gcDrainMarkWorkerFractional"},
+	{1, GC, "runtime.bgscavenge"}, {1, GC, "runtime.(*scavengerState).run"}, {1, GC, "runtime.(*scavengerState).scavenge"}, {1, GC, "runtime.scavenge"},
 	{2, TLS, "crypto/tls."},
 	{2, TLS, "quic-go/internal/handshake.(*updatableAEAD).Seal"}, {2, TLS, "quic-go/internal/handshake.(*updatableAEAD).Open"},
 	{2, TLS, "quic-go/internal/handshake.(*longHeaderSealer).Seal"}, {2, TLS, "quic-go/internal/handshake.(*longHeaderOpener).Open"},
 	{2, TLS, "quic-go/internal/handshake.(*updatableAEAD).EncryptHeader"}, {2, TLS, "quic-go/internal/handshake.(*updatableAEAD).DecryptHeader"},
 	{2, TLS, "quic-go/internal/handshake.(*longHeaderSealer).EncryptHeader"}, {2, TLS, "quic-go/internal/handshake.(*longHeaderOpener).DecryptHeader"},
 	{3, ProxyDial, "ProxySettings).NewDialContext"}, {3, ProxyDial, "socks.(*Dialer).Dial"}, {3, ProxyDial, "socks.(*Dialer).connect"},
-	{4, Extender, "extender.(*ExtenderServer)"}, {4, Contracts, "ContractManager)."},
+	{4, Extender, "extender.(*ExtenderServer).relay"}, {4, Extender, "extender.(*ExtenderServer).relayDatagram"}, {4, Contracts, "ContractManager)."},
 	{5, H1, "PlatformTransport).runH1"}, {5, H3, "PlatformTransport).runH3"},
 }
 
@@ -49,13 +51,23 @@ func Classify(stack []string) Class {
 				return TLS
 			}
 			for _, r := range rules {
-				if r.tier == tier && strings.Contains(frame, r.contains) {
+				if r.tier == tier && matchesRule(frame, r) {
 					return r.class
 				}
 			}
 		}
 	}
 	return Other
+}
+
+func matchesRule(frame string, r rule) bool {
+	if r.tier == 1 {
+		return frame == r.contains || strings.HasPrefix(frame, r.contains+".func")
+	}
+	if r.class == Extender {
+		return strings.HasSuffix(frame, r.contains) || strings.Contains(frame, r.contains+".func")
+	}
+	return strings.Contains(frame, r.contains)
 }
 
 // Shared codecs count only when a transport or TLS caller owns the work.
