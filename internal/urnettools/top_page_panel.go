@@ -298,8 +298,13 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		width := max(1, w/5)
 		for i, class := range panelCPUClasses {
 			x, y := (i%5)*width, legendY+i/5
-			text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
-			in.Put(text, x, y, th.Accent.Fg(class.color))
+			block := "■"
+			if th.ASCII {
+				block = "*"
+			}
+			in.Put(block, x, y, th.Accent.Fg(class.color))
+			text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+			in.Put(text, x+2, y, th.Dim)
 		}
 	}
 	if compact {
