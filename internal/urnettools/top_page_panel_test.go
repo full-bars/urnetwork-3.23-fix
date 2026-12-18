@@ -60,7 +60,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 		b := tui.New(tc.w, tc.h)
 		renderFresh(m, b)
 		frame := b.String()
-		for _, label := range []string{"Panel", "CPU BUSY", "Extender IN", "Extender OUT", "Socket RX", "Coverage incomplete"} {
+		for _, label := range []string{"Panel", "CPU BUSY", "Extender IN", "Extender OUT", "SOCKETS RX", "coverage incomplete"} {
 			if !strings.Contains(frame, label) {
 				t.Fatalf("%dx%d missing %q\n%s", tc.w, tc.h, label, frame)
 			}
@@ -143,5 +143,34 @@ func TestPanelCPUStates(t *testing.T) {
 	fixture, err := src.(panelCPUSource).FetchCPUWindow(Provider{})
 	if err != nil || fixture.State != "ok" || panelCPUValue(fixture, "idle") != 310 {
 		t.Fatal(fixture, err)
+	}
+}
+
+func TestPanelLamps(t *testing.T) {
+	w := panelCPUFixture()
+	cases := []struct {
+		name     string
+		stale    bool
+		gc, idle int
+		ext      uint64
+		busy     float64
+		index    int
+		want     bool
+	}{
+		{"stale on", true, 0, 310, 0, 0, 0, true}, {"stale off", false, 0, 310, 0, 0, 0, false},
+		{"coverage", false, 0, 310, 0, 0, 1, true},
+		{"gc on", false, 90, 310, 0, 0, 2, true}, {"gc off", false, 89, 310, 0, 0, 2, false},
+		{"ext on", false, 0, 310, 100001, 0, 3, true}, {"ext off", false, 0, 310, 100000, 0, 3, false},
+		{"cpu on", false, 0, 310, 0, .851, 4, true}, {"cpu off", false, 0, 310, 0, .85, 4, false},
+		{"idle on", false, 0, 149, 0, 0, 5, true}, {"idle off", false, 0, 150, 0, 0, 5, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w.Rows = []panelCPURow{{"gc", tc.gc}, {"idle", tc.idle}}
+			got := panelLampStates(tc.stale, w, tc.ext, tc.busy)
+			if got[tc.index] != tc.want {
+				t.Fatal(got)
+			}
+		})
 	}
 }

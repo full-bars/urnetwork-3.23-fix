@@ -51,6 +51,13 @@ func panelCPUValue(w *panelCPUWindow, key string) int {
 	}
 	return 0
 }
+
+func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy float64) [6]bool {
+	valid := !stale && w != nil && w.State == "ok"
+	return [6]bool{stale, true, valid && panelCPUValue(w, "gc") >= 90,
+		!stale && extenderBps > 100000, busy > .85,
+		valid && panelCPUValue(w, "idle") < 150}
+}
 func panelCPUStatus(w *panelCPUWindow) string {
 	if w == nil {
 		return "CPU split by subsystem: unavailable on this provider"
@@ -268,28 +275,36 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		width := min(20, max(0, w-len(label)))
 		in.Put(strings.Repeat(bar, int(math.Round(panelLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
 	}
-	link := "Link H1/H3: unavailable"
-	if _, live, _, _, ok := m.transportsData(); ok && live != nil {
-		counts := func(ts ...*LiveTransport) string {
-			var n int64
-			found := false
-			for _, t := range ts {
-				if t != nil && t.Up != nil {
-					n += *t.Up
-					found = true
-				}
-			}
-			if !found {
-				return "-"
-			}
-			return fmt.Sprint(n)
+	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
+	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
+	x := 0
+	for i, name := range names {
+		style, mark := th.Dim, "."
+		if lamps[i] {
+			style, mark = th.Warn, "*"
 		}
-		link = "Link connections H1 " + counts(live.H1WebSocket, live.H1Plus) + "  H3 " + counts(live.H3)
+		text := mark + " " + name + "  "
+		in.Put(text, x, 17, style)
+		x += len(text)
 	}
-	m.systemText(in, 16, link, th.Dim)
-	sockets := "Socket RX/TX: unavailable"
+	link := "TRIP  LINK H1 - / -  H3 - / -"
+	if prev, cur, ok := m.transportsHistory.window(); ok && cur.at > prev.at {
+		seconds := float64(cur.at-prev.at) / float64(time.Second)
+		rate := func(a, b *LiveTransport) (float64, float64) {
+			if a == nil || b == nil || b.BytesRx < a.BytesRx || b.BytesTx < a.BytesTx {
+				return 0, 0
+			}
+			return float64(b.BytesRx-a.BytesRx) / seconds, float64(b.BytesTx-a.BytesTx) / seconds
+		}
+		h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
+		prx, ptx := rate(prev.transports.H1Plus, cur.transports.H1Plus)
+		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
+		link = fmt.Sprintf("TRIP  LINK H1 %s/s / %s/s  H3 %s/s / %s/s", tui.Bytes(h1rx+prx), tui.Bytes(h1tx+ptx), tui.Bytes(h3rx), tui.Bytes(h3tx))
+	}
+	m.systemText(in, 19, link, th.Dim)
+	sockets := "      SOCKETS RX -  TX -"
 	if available {
-		sockets = fmt.Sprintf("Socket RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
+		sockets = fmt.Sprintf("      SOCKETS RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
 	}
-	m.systemText(in, 17, sockets+"  Coverage incomplete", th.Dim)
+	m.systemText(in, 20, sockets+"  coverage incomplete", th.Dim)
 }
