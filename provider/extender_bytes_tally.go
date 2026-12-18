@@ -85,22 +85,22 @@ func extenderBytesLifetimeOf(stats extender.ExtenderCarrierByteStats) extenderBy
 	}
 }
 
-// lower reports whether any counter went down since the last reading, which
-// means the counters restarted from zero.
-func (c extenderBytesLifetime) lower(than extenderBytesLifetime) bool {
-	return c.IngressBytes < than.IngressBytes || c.EgressBytes < than.EgressBytes ||
-		c.IngressBytesV4 < than.IngressBytesV4 || c.IngressBytesV6 < than.IngressBytesV6 ||
-		c.EgressBytesV4 < than.EgressBytesV4 || c.EgressBytesV6 < than.EgressBytesV6
+// counterDelta counts a restarted counter from zero.
+func counterDelta(current, previous uint64) uint64 {
+	if current < previous {
+		return current
+	}
+	return current - previous
 }
 
 func (c extenderBytesLifetime) minus(o extenderBytesLifetime) extenderBytesLifetime {
 	return extenderBytesLifetime{
-		IngressBytes:   c.IngressBytes - o.IngressBytes,
-		EgressBytes:    c.EgressBytes - o.EgressBytes,
-		IngressBytesV4: c.IngressBytesV4 - o.IngressBytesV4,
-		IngressBytesV6: c.IngressBytesV6 - o.IngressBytesV6,
-		EgressBytesV4:  c.EgressBytesV4 - o.EgressBytesV4,
-		EgressBytesV6:  c.EgressBytesV6 - o.EgressBytesV6,
+		IngressBytes:   counterDelta(c.IngressBytes, o.IngressBytes),
+		EgressBytes:    counterDelta(c.EgressBytes, o.EgressBytes),
+		IngressBytesV4: counterDelta(c.IngressBytesV4, o.IngressBytesV4),
+		IngressBytesV6: counterDelta(c.IngressBytesV6, o.IngressBytesV6),
+		EgressBytesV4:  counterDelta(c.EgressBytesV4, o.EgressBytesV4),
+		EgressBytesV6:  counterDelta(c.EgressBytesV6, o.EgressBytesV6),
 	}
 }
 
@@ -121,8 +121,8 @@ func (c extenderBytesLifetime) zero() bool {
 
 // Observe folds the running role's cumulative per-carrier readings into the
 // lifetime totals. The first reading of a carrier is its baseline: whatever it
-// already counted is new to the tally. A reading with any counter lower than the
-// last means the counters restarted, so it is a new baseline and counts in full.
+// already counted is new to the tally. Each counter that decreases starts a
+// new baseline independently.
 func (t *extenderBytesTally) Observe(readings map[string]extender.ExtenderCarrierByteStats) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -137,7 +137,7 @@ func (t *extenderBytesTally) Observe(readings map[string]extender.ExtenderCarrie
 	for carrier, stats := range readings {
 		current := extenderBytesLifetimeOf(stats)
 		delta := current
-		if previous, ok := t.last[carrier]; ok && !current.lower(previous) {
+		if previous, ok := t.last[carrier]; ok {
 			delta = current.minus(previous)
 		}
 		t.last[carrier] = current
