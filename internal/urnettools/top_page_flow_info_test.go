@@ -119,12 +119,42 @@ func TestFlowWideNeedsHeight(t *testing.T) {
 	}
 	m, _, _ := pageModel(t, 120, 40)
 	m.extender = flowCarrierFixture(4)
-	if got := m.flowWideHeight(); got != 34 {
-		t.Errorf("wide height with four carriers = %d, want 34", got)
+	if got := m.flowWideHeight(); got != 35 {
+		t.Errorf("wide height with four carriers = %d, want 35", got)
 	}
 	m.extender = flowCarrierFixture(0)
-	if got := m.flowWideHeight(); got != 29 {
-		t.Errorf("wide height with no carriers = %d, want 29", got)
+	if got := m.flowWideHeight(); got != 30 {
+		t.Errorf("wide height with no carriers = %d, want 30", got)
+	}
+}
+
+// At the smallest height that picks the wide layout, the CPU list ends above
+// the host box's bottom border. The last subsystem row (Other) is followed by
+// the border row, with and without carrier pairs.
+func TestFlowWideKeepsTheHostBorderBelowTheCPUList(t *testing.T) {
+	for _, carriers := range []int{0, 1, 4} {
+		wide := 0
+		for h := 20; h <= 50; h++ {
+			text := flowFrame(t, 120, h, false, panelCPUFixture(), carriers)
+			if !strings.Contains(text, "What the host spends CPU on") {
+				continue
+			}
+			wide++
+			rows := strings.Split(text, "\n")
+			last := -1
+			for i, row := range rows {
+				if strings.Contains(row, " Other ") {
+					last = i
+				}
+			}
+			if last < 0 || last+1 >= len(rows) || strings.Contains(rows[last], "╰") || !strings.Contains(rows[last+1], "╰") {
+				t.Errorf("carriers=%d height=%d: the last CPU row does not sit above the host border:\n%s", carriers, h, text)
+			}
+			break
+		}
+		if wide == 0 {
+			t.Errorf("carriers=%d: no height gave the wide layout", carriers)
+		}
 	}
 }
 

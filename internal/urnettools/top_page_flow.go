@@ -133,10 +133,11 @@ func flowRate(v float64, stale bool) string {
 
 // flowWideHeight is the inner height the wide page needs. The gold lanes start
 // at row 12 and grow with the carriers. The info areas start one row below
-// them and take 11 rows, the CPU list being the tallest.
+// them and take 11 rows, the CPU list being the tallest. The host box needs one
+// more row below the list for its bottom border.
 func (m *topModel) flowWideHeight() int {
 	shown := min(len(m.flowCarriers()), flowMaxCarrierPairs)
-	return 12 + max(5, 2+2*shown) + 1 + 11
+	return 12 + max(5, 2+2*shown) + 1 + 11 + 1
 }
 
 func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
