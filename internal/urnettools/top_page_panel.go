@@ -194,6 +194,10 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	}
 	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
 	radius := math.Min(float64(w)/4, 14)
+	compact := in.Height() < 22 || w < 90
+	if compact {
+		radius = 10
+	}
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
 		cx, cy := float64(x*2), 18.0
@@ -226,6 +230,14 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		in.Put(texts[i], x-len(texts[i])/2, 5, styles[i])
 	}
 	canvas.flush(th.ASCII)
+	if stale {
+		m.systemText(in, 0, "STALE DATA", th.Warn)
+	} else {
+		m.systemText(in, 0, "OUT: request to website   BACK: reply to user", th.Dim)
+	}
+	for i, x := range centers {
+		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
+	}
 	for i, x := range centers {
 		for _, tick := range panelTicks(i == 1) {
 			px, py := panelPoint(float64(x*2), 18, radius+9, tick.fraction)
@@ -266,6 +278,9 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		name  string
 		value uint64
 	}{{"IN from clients", ein}, {"OUT to clients", eout}} {
+		if compact {
+			break
+		}
 		y := 14 + i
 		label := fmt.Sprintf("Extender %s  %s/s ", row.name, tui.Bytes(float64(row.value)))
 		if !m.hasExtender() {
@@ -275,8 +290,20 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		width := min(20, max(0, w-len(label)))
 		in.Put(strings.Repeat(bar, int(math.Round(panelLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
 	}
+	if compact {
+		text := fmt.Sprintf("Extender IN %s/s  OUT %s/s  relayed by extender, bytes only", tui.Bytes(float64(ein)), tui.Bytes(float64(eout)))
+		if !m.hasExtender() {
+			text = "Extender IN / OUT unavailable  relayed by extender, bytes only"
+		}
+		m.systemText(in, 14, text, th.Warn)
+	}
 	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
+	lampY, tripY, socketY := 17, 19, 20
+	if compact {
+		names = []string{"STALE", "COVERAGE", "GC", "EXT", "CPU HI", "IDLE LOW"}
+		lampY, tripY, socketY = 15, 16, 17
+	}
 	x := 0
 	for i, name := range names {
 		style, mark := th.Dim, "."
@@ -284,7 +311,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			style, mark = th.Warn, "*"
 		}
 		text := mark + " " + name + "  "
-		in.Put(text, x, 17, style)
+		in.Put(text, x, lampY, style)
 		x += len(text)
 	}
 	link := "TRIP  LINK H1 - / -  H3 - / -"
@@ -301,10 +328,10 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
 		link = fmt.Sprintf("TRIP  LINK H1 %s/s / %s/s  H3 %s/s / %s/s", tui.Bytes(h1rx+prx), tui.Bytes(h1tx+ptx), tui.Bytes(h3rx), tui.Bytes(h3tx))
 	}
-	m.systemText(in, 19, link, th.Dim)
+	m.systemText(in, tripY, link, th.Dim)
 	sockets := "      SOCKETS RX -  TX -"
 	if available {
 		sockets = fmt.Sprintf("      SOCKETS RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
 	}
-	m.systemText(in, 20, sockets+"  coverage incomplete", th.Dim)
+	m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
 }

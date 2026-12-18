@@ -53,14 +53,15 @@ func TestPanelPageAndLayout(t *testing.T) {
 	for _, tc := range []struct {
 		w, h  int
 		ascii bool
-	}{{120, 40, false}, {80, 24, false}, {80, 24, true}} {
+	}{{120, 40, false}, {80, 24, false}, {120, 40, true}, {80, 24, true}} {
+		m.theme = tui.DefaultTheme()
 		if tc.ascii {
 			m.theme = tui.MonoTheme()
 		}
 		b := tui.New(tc.w, tc.h)
 		renderFresh(m, b)
 		frame := b.String()
-		for _, label := range []string{"Panel", "CPU BUSY", "Extender IN", "Extender OUT", "SOCKETS RX", "coverage incomplete"} {
+		for _, label := range []string{"Panel", "CPU BUSY", "Extender IN", "SOCKETS RX", "coverage incomplete"} {
 			if !strings.Contains(frame, label) {
 				t.Fatalf("%dx%d missing %q\n%s", tc.w, tc.h, label, frame)
 			}
