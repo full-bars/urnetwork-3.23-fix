@@ -65,7 +65,7 @@ func panelCPUValue(w *panelCPUWindow, key string) int {
 func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy float64) [6]bool {
 	valid := !stale && w != nil && w.State == "ok"
 	return [6]bool{stale, true, valid && panelCPUValue(w, "gc") >= 90,
-		!stale && extenderBps > 100000, busy > .85,
+		!stale && extenderBps > 100000, !stale && busy > .85,
 		valid && panelCPUValue(w, "idle") < 150}
 }
 func panelCPUStatus(w *panelCPUWindow) string {
@@ -196,10 +196,10 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	}
 	vals := []float64{panelLevel(out / 1048576), math.Min(1, math.Max(0, busy)), panelLevel(back / 1048576)}
 	texts := []string{"-", "-", "-"}
-	if available {
+	if available && !stale {
 		texts[0], texts[2] = fmt.Sprintf("%.1f MiB/s", out/1048576), fmt.Sprintf("%.1f MiB/s", back/1048576)
 	}
-	if cpuOK {
+	if cpuOK && !stale {
 		texts[1] = systemPercent(busy)
 	}
 	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
@@ -234,7 +234,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 				start = end
 			}
 		} else {
-			if !stale {
+			if !stale && i != 1 {
 				for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
 					canvas.arc(cx, cy, rr, 0, vals[i], styles[i])
 				}
@@ -246,13 +246,15 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			canvas.line(x0, y0, x1, y1, th.Dim)
 		}
 		needle := vals[i]
-		if stale {
+		needleStyle := th.Accent
+		if stale || (i == 1 && (m.panelCPU == nil || m.panelCPU.State != "ok")) {
+			needleStyle = th.Dim
 			needle = 0
 		}
 		nx, ny := panelPoint(cx, cy, radius*.78, needle)
-		canvas.line(cx, cy, nx, ny, th.Accent)
+		canvas.line(cx, cy, nx, ny, needleStyle)
 		for _, d := range [][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
-			canvas.dot(int(cx)+d[0], int(cy)+d[1], th.Accent)
+			canvas.dot(int(cx)+d[0], int(cy)+d[1], needleStyle)
 		}
 		if i == 1 {
 			canvas.arc(cx, cy, radius+3, .85, 1, th.Bad)
