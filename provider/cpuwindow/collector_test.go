@@ -1,0 +1,141 @@
+package cpuwindow
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/binary"
+	"testing"
+	"time"
+)
+
+func varint(v uint64) []byte        { var b [10]byte; n := binary.PutUvarint(b[:], v); return b[:n] }
+func number(n int, v uint64) []byte { return append(varint(uint64(n<<3)), varint(v)...) }
+func message(n int, b []byte) []byte {
+	out := varint(uint64(n<<3 | 2))
+	out = append(out, varint(uint64(len(b)))...)
+	return append(out, b...)
+}
+func fixture() []byte {
+	var p []byte
+	for _, v := range [][2]uint64{{1, 2}, {3, 4}} {
+		p = append(p, message(1, append(number(1, v[0]), number(2, v[1])...))...)
+	}
+	sample := append(message(1, varint(1)), message(2, append(varint(3), varint(30)...))...)
+	p = append(p, message(2, sample)...)
+	line := number(1, 1)
+	loc := append(number(1, 1), message(4, line)...)
+	p = append(p, message(4, loc)...)
+	p = append(p, message(5, append(number(1, 1), number(2, 5)...))...)
+	for _, s := range []string{"", "samples", "count", "cpu", "nanoseconds", "x.PlatformTransport).runH3"} {
+		p = append(p, message(6, []byte(s))...)
+	}
+	var b bytes.Buffer
+	z := gzip.NewWriter(&b)
+	_, _ = z.Write(p)
+	_ = z.Close()
+	return b.Bytes()
+}
+func TestCollectorProfileFixture(t *testing.T) {
+	samples, n, lost, err := parseProfile(fixture())
+	if err != nil || n != 3 || lost != 0 || len(samples) != 1 {
+		t.Fatalf("%v %d %d %+v", err, n, lost, samples)
+	}
+	r := Aggregate(samples, RuntimeDelta{TotalSec: 10, IdleSec: 2, GCSec: 1, ScavengeSec: 1, UserSec: 6}, lost, false)
+	if !r.Valid || r.Rows[H3] != 600 || r.Rows[GC] != 200 || r.Rows[Idle] != 200 {
+		t.Fatalf("%+v", r)
+	}
+	if _, _, _, err := parseProfile([]byte("bad")); err == nil {
+		t.Fatal("accepted invalid profile")
+	}
+}
+func TestCollectorStates(t *testing.T) {
+	now := time.Unix(100, 0)
+	started := make(chan struct{}, 4)
+	release := make(chan string, 4)
+	done := make(chan struct{}, 4)
+	c := NewCollector(0)
+	c.now = func() time.Time { return now }
+	c.capture = func(time.Duration) (Result, string) {
+		started <- struct{}{}
+		state := <-release
+		defer func() { done <- struct{}{} }()
+		return Aggregate(nil, RuntimeDelta{TotalSec: 1, IdleSec: 1}, 0, false), state
+	}
+	if got := c.Get().State; got != "warming" {
+		t.Fatal(got)
+	}
+	<-started
+	if got := c.Get().State; got != "warming" {
+		t.Fatal(got)
+	}
+	release <- "busy"
+	<-done
+	c.mu.Lock()
+	c.mu.Unlock()
+	// Synchronize with collect after capture returns.
+	for {
+		c.mu.Lock()
+		running := c.running
+		c.mu.Unlock()
+		if !running {
+			break
+		}
+	}
+	if got := c.Get().State; got != "busy" {
+		t.Fatal(got)
+	}
+	now = now.Add(5 * time.Second)
+	if got := c.Get().State; got != "warming" {
+		t.Fatal(got)
+	}
+	<-started
+	release <- "unavailable"
+	<-done
+	for {
+		c.mu.Lock()
+		running := c.running
+		c.mu.Unlock()
+		if !running {
+			break
+		}
+	}
+	if got := c.Get().State; got != "unavailable" {
+		t.Fatal(got)
+	}
+	now = now.Add(5 * time.Second)
+	c.Get()
+	<-started
+	release <- "ok"
+	<-done
+	for {
+		c.mu.Lock()
+		running := c.running
+		c.mu.Unlock()
+		if !running {
+			break
+		}
+	}
+	got := c.Get()
+	if got.State != "ok" || got.Rows[Idle].Tenths != 1000 {
+		t.Fatalf("%+v", got)
+	}
+	now = now.Add(14 * time.Second)
+	if got := c.Get(); got.State != "ok" || got.AgeMS != 14000 {
+		t.Fatalf("%+v", got)
+	}
+	now = now.Add(time.Second)
+	if got := c.Get().State; got != "warming" {
+		t.Fatal(got)
+	}
+	<-started
+	release <- "busy"
+	<-done
+	for {
+		c.mu.Lock()
+		running := c.running
+		c.mu.Unlock()
+		if !running {
+			break
+		}
+	}
+}
