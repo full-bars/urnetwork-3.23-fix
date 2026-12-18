@@ -157,6 +157,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 		header, strip, content, footer = topFrameRows(b.Rect())
 	}
 	pages, current := m.pageStrip(content)
+	m.paintedPages = pages
 	showStrip := m.stripShown(b.Rect(), len(pages))
 	if !showStrip {
 		if banner {

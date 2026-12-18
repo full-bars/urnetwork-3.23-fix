@@ -49,6 +49,48 @@ func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
 			t.Fatalf("key %c selected %d, want %d", topPageKey(position), m.page, page)
 		}
 	}
+	// A digit with no page leaves the selection where it was.
+	if len(pages) >= 10 {
+		t.Fatal("every digit is assigned, so there is no unassigned digit to press")
+	}
+	for position := len(pages); position < 10; position++ {
+		for _, from := range []int{0, pages[len(pages)-1]} {
+			m.page = from
+			pressRune(m, topPageKey(position))
+			if m.page != from {
+				t.Fatalf("unassigned key %c moved the page from %d to %d", topPageKey(position), from, m.page)
+			}
+		}
+	}
+}
+
+// A digit selects the page whose label was painted, even when a result changed
+// which pages are offered before the next paint.
+func TestTopPageKeyUsesThePaintedStrip(t *testing.T) {
+	m, b, _ := pageModel(t, 120, 40)
+	flowSetRates(m, 1<<20, 1<<20)
+	renderFresh(m, b)
+	billable := pageByID("billable")
+	position := -1
+	for k, i := range m.paintedPages {
+		if i == billable {
+			position = k
+		}
+	}
+	if position < 0 {
+		t.Fatal("the painted strip has no Billable page")
+	}
+	// The result that arrives before the next paint takes the page away and
+	// shifts the labels after it.
+	m.snap.Traffic.Directions = nil
+	if live, _ := m.pageStrip(m.pageArea()); len(live) >= len(m.paintedPages) {
+		t.Fatal("the fixture did not change the offered pages")
+	}
+	m.page = 0
+	pressRune(m, topPageKey(position))
+	if m.page != billable {
+		t.Fatalf("key %c selected page %d, want the painted page %d", topPageKey(position), m.page, billable)
+	}
 }
 
 // While an overlay owns the screen the page keys belong to it.
