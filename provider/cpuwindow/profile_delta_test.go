@@ -61,6 +61,34 @@ func TestWindowDeltaRejectsAShiftedSpan(t *testing.T) {
 	}
 }
 
+// Lost profile records are not user time and not idle time. Small losses stay
+// unattributed. Large losses leave too little to split, so Aggregate refuses.
+func TestProfileDeltaKeepsLostTimeUnattributed(t *testing.T) {
+	lostStack := []string{"runtime/pprof.lostProfileEvent"}
+	samples := []Sample{
+		{Stack: []string{"main.work"}, Nanos: 2e9},
+		{Stack: lostStack, Nanos: 1e9},
+	}
+	d := profileDelta(samples, time.Second, 5)
+	if d.UserSec != 2 || d.GCSec != 0 || d.IdleSec != 2 || d.TotalSec != 5 {
+		t.Fatalf("delta %+v", d)
+	}
+	if r := Aggregate(samples, d, 1, false); !r.Valid || r.Rows[Idle] != 500 {
+		t.Fatalf("small loss: %+v", r)
+	}
+	heavy := []Sample{
+		{Stack: []string{"main.work"}, Nanos: 1e9},
+		{Stack: lostStack, Nanos: 4e9},
+	}
+	d = profileDelta(heavy, time.Second, 5)
+	if d.UserSec != 1 || d.IdleSec != 0 {
+		t.Fatalf("heavy delta %+v", d)
+	}
+	if r := Aggregate(heavy, d, 4, false); r.Valid {
+		t.Fatalf("heavy loss accepted: %+v", r)
+	}
+}
+
 // Equal busy time with a different user and GC split is a shifted span too.
 // Scavenging counts with GC.
 func TestWindowDeltaComparesUserAndGCSeparately(t *testing.T) {

@@ -198,10 +198,17 @@ const windowBusyTolerance = 0.15
 
 // profileDelta builds the runtime figures from the profile samples alone.
 func profileDelta(samples []Sample, window time.Duration, procs int) RuntimeDelta {
-	var user, gc float64
+	var user, gc, lost float64
 	for _, s := range samples {
 		if s.Nanos < 0 {
 			return RuntimeDelta{}
+		}
+		if isLostSample(s) {
+			// Lost records keep CPU time that has no stack. It is neither
+			// user time nor idle time, so it stays unattributed: it is left
+			// out of the split and out of the idle capacity.
+			lost += float64(s.Nanos) / 1e9
+			continue
 		}
 		if Classify(s.Stack) == GC {
 			gc += float64(s.Nanos) / 1e9
@@ -210,9 +217,19 @@ func profileDelta(samples []Sample, window time.Duration, procs int) RuntimeDelt
 		}
 	}
 	total := window.Seconds() * float64(procs)
-	idle := total - user - gc
+	idle := total - user - gc - lost
 	if idle < 0 {
 		idle, total = 0, user+gc
 	}
 	return RuntimeDelta{TotalSec: total, IdleSec: idle, GCSec: gc, UserSec: user}
+}
+
+// isLostSample reports the record the profiler writes for samples it dropped.
+func isLostSample(s Sample) bool {
+	for _, f := range s.Stack {
+		if f == "runtime/pprof.lostProfileEvent" {
+			return true
+		}
+	}
+	return false
 }
