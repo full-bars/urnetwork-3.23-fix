@@ -361,20 +361,30 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if compact {
 		carrierY = 14
 	}
-	in.Put("RELAYED BY EXTENDER  bytes only", 0, carrierY, th.Warn)
+	if !compact {
+		in.Put("RELAYED BY EXTENDER  bytes only", 0, carrierY, th.Warn)
+	}
 	carriers := append([]ExtenderCarrierBytes(nil), m.extender.CarrierBytes...)
 	sort.SliceStable(carriers, func(i, j int) bool {
 		return carriers[i].RateInBps+carriers[i].RateOutBps > carriers[j].RateInBps+carriers[j].RateOutBps
 	})
 	if len(carriers) == 0 {
-		in.Put("unavailable", 32, carrierY, th.Dim)
+		if compact {
+			in.Put("Extender unavailable", 0, carrierY, th.Dim)
+		} else {
+			in.Put("unavailable", 32, carrierY, th.Dim)
+		}
 	}
 	limit := 6
 	if compact {
 		limit = 3
 	}
 	if len(carriers) > limit {
-		in.Put(fmt.Sprintf("+%d more", len(carriers)-limit), w-9, carrierY, th.Dim)
+		overflowY := carrierY
+		if compact {
+			overflowY--
+		}
+		in.Put(fmt.Sprintf("+%d more", len(carriers)-limit), w-9, overflowY, th.Dim)
 	}
 	for i, c := range carriers {
 		if i >= limit {
@@ -394,14 +404,18 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 			return strings.Repeat(bar, k) + strings.Repeat(empty, n-k)
 		}
 		line := fmt.Sprintf("%-8s IN %s %.1f OUT %s %.1f MiB/s %d live", name, gauge(c.RateInBps), float64(c.RateInBps)/1048576, gauge(c.RateOutBps), float64(c.RateOutBps)/1048576, c.LiveConns)
-		in.Put(line, 0, carrierY+1+i, th.Warn)
+		row := carrierY + 1 + i
+		if compact {
+			row--
+		}
+		in.Put(line, 0, row, th.Warn)
 	}
 	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
 	lampY, tripY, socketY := 31, 32, 33
 	if compact {
 		names = []string{"STALE", "COVERAGE", "GC", "EXT", "CPU HI", "IDLE LOW"}
-		lampY, tripY, socketY = 16, 17, 18
+		lampY, tripY, socketY = 17, 18, 18
 	}
 	x := 0
 	for i, name := range names {
@@ -430,10 +444,17 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
 		link = fmt.Sprintf("TRIP  LINK H1 %s/s / %s/s  H3 %s/s / %s/s", tui.Bytes(h1rx+prx), tui.Bytes(h1tx+ptx), tui.Bytes(h3rx), tui.Bytes(h3tx))
 	}
-	m.systemText(in, tripY, link, th.Dim)
+	if !compact {
+		m.systemText(in, tripY, link, th.Dim)
+	}
 	sockets := "      SOCKETS RX -  TX -"
 	if available {
 		sockets = fmt.Sprintf("      SOCKETS RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
 	}
-	m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
+	if compact {
+		sockets = strings.TrimSpace(sockets)
+		m.systemText(in, tripY, link+"  "+sockets, th.Dim)
+	} else {
+		m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
+	}
 }
