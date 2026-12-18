@@ -1,5 +1,5 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                           IDLE    16:04:31
- [1 Overview] [2 Remote] [9 Flow]
+ [1 Overview] [2 Lanes] [3 Traffic]
 ╭ Throughput, 10m ───────────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │            │                                                       ││current   0 B/s             │
 │            │                                                       ││1m avg    0 B/s             │
