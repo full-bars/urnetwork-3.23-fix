@@ -51,9 +51,9 @@ func (m *topModel) flowSocketRates() (rx, tx string) {
 
 // flowCPURows draws the CPU subsystem list into b from row y: a header, the
 // sample line or the state text, and one row per subsystem.
-func (m *topModel) flowCPURows(b *tui.Buffer, x, y int) {
+func (m *topModel) flowCPURows(b *tui.Buffer, x, y, width int) {
 	th := m.theme
-	b.Put("What the host spends CPU on", x, y, th.Accent)
+	b.Put(tui.Truncate("What the host spends CPU on", width, th.ASCII), x, y, th.Accent)
 	if status := panelCPUStatus(m.panelCPU); status != "" {
 		b.Put(status, x, y+1, th.Dim)
 		return
@@ -84,7 +84,7 @@ func (m *topModel) drawFlowInfo(in *tui.Buffer, g flowGeo, goldBottom int) {
 	th := m.theme
 	hostBottom := max(in.Height()-1, 0)
 	y := max(goldBottom+1, hostBottom-11)
-	m.flowCPURows(in, g.hx+2, y)
+	m.flowCPURows(in, g.hx+2, y, g.hw-3)
 
 	h1rx, h1tx, h3rx, h3tx := m.flowPlatformRates()
 	leftW := max(g.hx-3, 0)
@@ -100,7 +100,7 @@ func (m *topModel) drawFlowInfo(in *tui.Buffer, g flowGeo, goldBottom int) {
 	put("RX "+rx+"  TX "+tx, 8, th.Graph)
 	put("Coverage incomplete", 9, th.Warn)
 
-	rightX := g.rx
+	rightX := g.rx - 2
 	in.Put("How to read the lanes", rightX, y+2, th.Accent)
 	for i, line := range flowWrap("Dots move with traffic. Faster and denser dots mean a higher rate. A still lane has no traffic.", in.Width()-rightX-1) {
 		in.Put(line, rightX, y+3+i, th.Dim)

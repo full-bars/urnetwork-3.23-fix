@@ -35,10 +35,10 @@ type flowGeo struct{ lw, hx, hw, rx int }
 
 func flowGeometry(w int) flowGeo {
 	lw := 20
-	if w >= 110 {
-		lw = 22
-	}
 	hw := 28
+	if w >= 110 {
+		hw = 31
+	}
 	return flowGeo{lw: lw, hx: (w - hw) / 2, hw: hw, rx: w - lw}
 }
 
@@ -115,6 +115,13 @@ func (m *topModel) flowLane(in *tui.Buffer, x0, x1, y int, rate float64, stale b
 	}
 }
 
+func flowPaid(name string, v float64, stale bool) string {
+	if stale {
+		return name + " no data"
+	}
+	return name + " " + tui.Rate(v) + " paid"
+}
+
 func flowRate(v float64, stale bool) string {
 	if stale {
 		return "no data"
@@ -145,8 +152,8 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	m.flowLane(in, lx0, lx1, top+1, r.out, r.stale, 1, th.OK)
 	m.flowLane(in, lx0, lx1, top+3, r.back, r.stale, -1, th.OK)
 	labelW := max(g.hx-g.lw-3, 0)
-	in.Put(tui.Truncate("OUT "+flowRate(r.out, r.stale)+" paid", labelW, th.ASCII), g.lw+2, top, th.OK)
-	in.Put(tui.Truncate("BACK "+flowRate(r.back, r.stale)+" paid", labelW, th.ASCII), g.lw+2, top+4, th.OK)
+	in.Put(tui.Truncate(flowPaid("OUT", r.out, r.stale), labelW, th.ASCII), g.lw+2, top, th.OK)
+	in.Put(tui.Truncate(flowPaid("BACK", r.back, r.stale), labelW, th.ASCII), g.lw+2, top+4, th.OK)
 	rightW := max(g.rx-g.hx-g.hw-3, 0)
 	in.Put(tui.Truncate("to websites", rightW, th.ASCII), g.hx+g.hw+2, top, th.Dim)
 	in.Put(tui.Truncate("from websites", rightW, th.ASCII), g.hx+g.hw+2, top+4, th.Dim)
@@ -225,11 +232,11 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	in.Put("URNETWORK", 1, 0, th.Accent)
 	flowCentered(in, "THIS HOST", 0, w, 0, th.Accent, th.ASCII)
 	in.Put("THE INTERNET", max(w-13, 1), 0, th.Accent)
-	in.Put("OUT "+flowRate(r.out, r.stale)+" paid", 1, 1, th.OK)
+	in.Put(flowPaid("OUT", r.out, r.stale), 1, 1, th.OK)
 	in.Put("requests to websites", max(w-21, 1), 1, th.Dim)
 	m.flowLane(in, 1, w-2, 2, r.out, r.stale, 1, th.OK)
 	m.flowLane(in, 1, w-2, 4, r.back, r.stale, -1, th.OK)
-	in.Put("BACK "+flowRate(r.back, r.stale)+" paid", 1, 5, th.OK)
+	in.Put(flowPaid("BACK", r.back, r.stale), 1, 5, th.OK)
 	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
 	m.flowBar(in, 1, w-2, 7, r)
 	m.drawFlowGoldCompact(in, 10, r)

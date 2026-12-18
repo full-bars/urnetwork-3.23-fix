@@ -63,19 +63,17 @@ func (m *topModel) drawFlowGold(in *tui.Buffer, g flowGeo, top int, r flowReadin
 	}
 	rate := func(v float64) string { return flowRate(v, r.connStale) }
 	labels := make([]string, 0, 2*shown)
-	width := 0
 	for _, c := range carriers[:shown] {
-		inText, outText := c.name+" IN "+rate(c.in), c.name+" OUT "+rate(c.out)
-		labels = append(labels, inText, outText)
-		width = max(width, tui.StringWidth(inText), tui.StringWidth(outText))
+		labels = append(labels, c.name+" IN "+rate(c.in), c.name+" OUT "+rate(c.out))
 	}
-	x0 := g.lw + 2 + width + 1
 	for i, c := range carriers[:shown] {
 		y := top + 1 + 2*i
-		in.Put(labels[2*i], g.lw+2, y, th.Warn)
-		in.Put(labels[2*i+1], g.lw+2, y+1, th.Warn)
-		m.flowLane(in, x0, g.rx-1, y, c.in, r.connStale, 1, th.Warn)
-		m.flowLane(in, x0, g.rx-1, y+1, c.out, r.connStale, -1, th.Warn)
+		for k, rate := range []float64{c.in, c.out} {
+			label := labels[2*i+k]
+			dir := 1 - 2*k
+			in.Put(label, g.lw+2, y+k, th.Warn)
+			m.flowLane(in, g.lw+2+tui.StringWidth(label)+1, g.rx-1, y+k, rate, r.connStale, dir, th.Warn)
+		}
 	}
 	if extra := len(carriers) - shown; extra > 0 {
 		in.Put(fmt.Sprintf("+%d more", extra), g.lw+2, top+h-1, th.Dim)

@@ -9,6 +9,20 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
+// flowSetRates gives the model a billable and a total history at fixed rates.
+func flowSetRates(m *topModel, out, back float64) {
+	hist := func(v float64) []float64 { return []float64{v, v, v, v, v} }
+	if m.snap.Traffic == nil {
+		m.snap.Traffic = &SnapshotTraffic{}
+	}
+	m.snap.Traffic.Directions = &SnapshotTrafficDirections{
+		BillableTx: SnapshotTrafficDirection{NowBps: out, HistoryBps: hist(out)},
+		BillableRx: SnapshotTrafficDirection{NowBps: back, HistoryBps: hist(back)},
+		TotalTx:    SnapshotTrafficDirection{NowBps: out, HistoryBps: hist(out)},
+		TotalRx:    SnapshotTrafficDirection{NowBps: back, HistoryBps: hist(back)},
+	}
+}
+
 // flowFrame renders the Flow page at the given size.
 func flowFrame(t *testing.T, w, h int, ascii bool, cpu *panelCPUWindow, carriers int) string {
 	t.Helper()
@@ -16,6 +30,7 @@ func flowFrame(t *testing.T, w, h int, ascii bool, cpu *panelCPUWindow, carriers
 	if ascii {
 		m.theme = tui.MonoTheme()
 	}
+	flowSetRates(m, 2<<20, 6<<20)
 	m.panelCPU = cpu
 	m.extender = flowCarrierFixture(carriers)
 	m.transportsHistory.push(int64(time.Second), &LiveTransports{H1WebSocket: &LiveTransport{BytesRx: 100, BytesTx: 200}, H3: &LiveTransport{BytesRx: 300, BytesTx: 400}})
