@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -52,6 +53,44 @@ func TestCollectorProfileFixture(t *testing.T) {
 		t.Fatal("accepted invalid profile")
 	}
 }
+
+// A failure that lands after a full capture still holds its cooldown.
+func TestCollectorCooldownStartsAtFailure(t *testing.T) {
+	now := time.Unix(100, 0)
+	calls := 0
+	c := NewCollector(0)
+	c.now = func() time.Time { return now }
+	c.capture = func(time.Duration) (Result, string) {
+		calls++
+		now = now.Add(5 * time.Second)
+		return Result{}, "unavailable"
+	}
+	waitIdle := func() {
+		for {
+			c.mu.Lock()
+			running := c.running
+			c.mu.Unlock()
+			if !running {
+				return
+			}
+			runtime.Gosched()
+		}
+	}
+	c.Get()
+	waitIdle()
+	if got := c.Get().State; got != "unavailable" || calls != 1 {
+		t.Fatalf("state=%s calls=%d", got, calls)
+	}
+	now = now.Add(5 * time.Second)
+	if got := c.Get().State; got != "warming" {
+		t.Fatal(got)
+	}
+	waitIdle()
+	if calls != 2 {
+		t.Fatalf("calls=%d", calls)
+	}
+}
+
 func TestCollectorStates(t *testing.T) {
 	now := time.Unix(100, 0)
 	started := make(chan struct{}, 4)

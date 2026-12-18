@@ -37,6 +37,7 @@ type Collector struct {
 	capture          captureFunc
 	now              func() time.Time
 	start, completed time.Time
+	failed           time.Time
 	running          bool
 	state            string
 	result           Result
@@ -72,7 +73,7 @@ func (c *Collector) Get() Reply {
 	if !c.completed.IsZero() && now.Sub(c.completed) < 15*time.Second && c.state == "ok" {
 		return c.result.Reply("ok", age)
 	}
-	if !c.start.IsZero() && now.Sub(c.start) < 5*time.Second {
+	if !c.failed.IsZero() && c.state != "ok" && now.Sub(c.failed) < 5*time.Second {
 		return c.result.Reply(c.state, age)
 	}
 	c.running = true
@@ -87,6 +88,9 @@ func (c *Collector) collect() {
 	defer c.mu.Unlock()
 	c.running = false
 	c.state = state
+	if state != "ok" {
+		c.failed = c.now()
+	}
 	if state == "ok" {
 		c.result = result
 		c.completed = c.now()
