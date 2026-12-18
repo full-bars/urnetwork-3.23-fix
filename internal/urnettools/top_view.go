@@ -288,7 +288,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
 	}
 	if showRemote {
-		m.drawRemote(box(remoteArea, "remote", "Remote"))
+		m.drawRemote(box(remoteArea, "remote", "Traffic"))
 	}
 	proxiesTitle := "Proxies"
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {

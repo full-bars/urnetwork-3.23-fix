@@ -201,7 +201,7 @@ type topModel struct {
 	// snapshot, for the trend beside the rss figure
 	rssHist []float64
 	// rssAt is when each rssHist reading arrived, so a slow refresh keeps its
-	// real spacing on the System page
+	// real spacing on the Host page
 	rssAt []time.Time
 	host  topHostHistory
 	// cpu is the provider's CPU load from the change in its CPU seconds

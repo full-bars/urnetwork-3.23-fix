@@ -71,7 +71,7 @@ func TestPanelPageAndLayout(t *testing.T) {
 	}
 	pressRune(m, 'f')
 	if m.selectedPage().id != "panel" {
-		t.Fatal("f must not leave the panel page")
+		t.Fatal("f must not leave the Gauges page")
 	}
 	m.selectPageID("system")
 	sys := tui.New(120, 40)

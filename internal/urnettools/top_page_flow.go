@@ -8,7 +8,7 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
-// flowReading is the billable rate pair the Flow page draws, with the state
+// flowReading is the billable rate pair the Lanes page draws, with the state
 // the lanes need: stale data and a rate that is known to be zero.
 type flowReading struct {
 	out, back float64
@@ -29,7 +29,7 @@ func (m *topModel) flowReading() flowReading {
 	return r
 }
 
-// flowGeo is the column layout of the wide Flow page: two end boxes and the
+// flowGeo is the column layout of the wide Lanes page: two end boxes and the
 // host box between them.
 type flowGeo struct{ lw, hx, hw, rx int }
 

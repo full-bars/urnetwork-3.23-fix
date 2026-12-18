@@ -12,7 +12,7 @@ import (
 func TestFlowPage(t *testing.T) {
 	m, b, _ := pageModel(t, 120, 40)
 	if i := pageByID("flow"); i != 1 || topPages[i].title != "Lanes" {
-		t.Fatalf("Flow page index = %d", i)
+		t.Fatalf("Lanes page index = %d", i)
 	}
 	m.selectPageID("flow")
 	renderFresh(m, b)

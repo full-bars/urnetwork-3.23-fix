@@ -23,7 +23,7 @@ func flowSetRates(m *topModel, out, back float64) {
 	}
 }
 
-// flowFrame renders the Flow page at the given size.
+// flowFrame renders the Lanes page at the given size.
 func flowFrame(t *testing.T, w, h int, ascii bool, cpu *panelCPUWindow, carriers int) string {
 	t.Helper()
 	m, b, _ := pageModel(t, w, h)

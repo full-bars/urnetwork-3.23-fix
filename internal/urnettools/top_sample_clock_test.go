@@ -146,7 +146,7 @@ func TestTopSampleClockIgnoresAProviderWithoutAnIndex(t *testing.T) {
 	}
 }
 
-// The Remote page follows the same rule as the direction pages. It is driven at
+// The Traffic page follows the same rule as the direction pages. It is driven at
 // the default one second poll, where the client keeps one column per poll and
 // the polls land a little off the wall second, and the snapshot carries the
 // provider's own history besides. The biggest peak on screen is followed from
@@ -409,7 +409,7 @@ func TestTopOverviewFallsBackWhenAnUnindexedSnapshotGoesStale(t *testing.T) {
 	}
 }
 
-// When snapshots stop but the traffic polls go on, the Remote page leaves the
+// When snapshots stop but the traffic polls go on, the Traffic page leaves the
 // stale provider history for the client's live ring.
 func TestTopRemoteLeavesStaleProviderHistoryForTheLiveRing(t *testing.T) {
 	f := fakeProvider{phase: 0.37, epoch: 1_790_000_000}

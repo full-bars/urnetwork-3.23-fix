@@ -72,7 +72,7 @@ func (m *topModel) familySplitModeFor(content tui.Rect) familySplitMode {
 	return familySplitLayout(content.W-2, content.H-2-familyShareBar)
 }
 
-// familySplitHint returns the footer hint for the split toggle on page 6.
+// familySplitHint returns the footer hint for the split toggle on the IPv4 / IPv6 page.
 func (m *topModel) familySplitHint() string {
 	if !m.familySplit {
 		return "s split"

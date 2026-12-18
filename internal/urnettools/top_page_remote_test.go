@@ -8,7 +8,7 @@ import (
 )
 
 // The dashboard draws the strip with a second page registered, and the page
-// keys reach both pages from it. The Remote page's own chart keeps its
+// keys reach both pages from it. The Traffic page's own chart keeps its
 // rectangle: hiding the strip only gives the row back to the content.
 func TestTopDashboardFrameWithPagesRegistered(t *testing.T) {
 	m, _, text := pageModel(t, 120, 40)
@@ -90,16 +90,16 @@ func TestTopRemotePage(t *testing.T) {
 	text := b.String()
 	for _, want := range []string{"Traffic", "billable", "total"} {
 		if !strings.Contains(text, want) {
-			t.Fatalf("page 2 is missing %q:\n%s", want, text)
+			t.Fatalf("the Traffic page is missing %q:\n%s", want, text)
 		}
 	}
 	for _, unwanted := range []string{"Proxies", "Events", "Resources"} {
 		if strings.Contains(text, unwanted) {
-			t.Fatalf("page 2 drew the dashboard's %s panel:\n%s", unwanted, text)
+			t.Fatalf("the Traffic page drew the dashboard's %s panel:\n%s", unwanted, text)
 		}
 	}
 	if regionByName(m.regions, "box:remote") == nil {
-		t.Fatalf("page 2 recorded no hit region")
+		t.Fatalf("the Traffic page recorded no hit region")
 	}
 
 	// No snapshot: the page is not offered at all.

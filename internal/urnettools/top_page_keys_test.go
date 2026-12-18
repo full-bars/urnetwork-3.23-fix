@@ -114,7 +114,7 @@ func TestTopPageSurvivesProviderSwitch(t *testing.T) {
 	if m.page != pageByID("remote") {
 		t.Fatalf("switching provider moved the page to %d", m.page)
 	}
-	// The new provider has not answered yet, so the Remote page shows its own
+	// The new provider has not answered yet, so the Traffic page shows its own
 	// empty state and keeps the strip, rather than silently returning home.
 	b := tui.New(120, 40)
 	renderFresh(m, b)
