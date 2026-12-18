@@ -241,3 +241,39 @@ func TestPanelCarrierFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelThemeAndStaleFrames(t *testing.T) {
+	for _, name := range []string{"default", "mono", "high-contrast", "colorblind"} {
+		theme, ok := tui.ThemeByName(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		for _, size := range [][2]int{{120, 40}, {80, 24}} {
+			for _, stale := range []bool{false, true} {
+				m := newTestModel(theme, topProviders(1), &fakeClock{t: topBase})
+				m.snap = &NodeSnapshot{}
+				m.snap.Resources.Host = &SnapshotHostResources{}
+				m.snapAt = topBase
+				m.snap.Traffic = &SnapshotTraffic{Directions: &SnapshotTrafficDirections{BillableTx: SnapshotTrafficDirection{NowBps: 1048576}}}
+				m.panelCPU = panelCPUFixture()
+				m.selectPageID("panel")
+				if stale {
+					m.snapAt = topBase.Add(-time.Minute)
+				}
+				b := tui.New(size[0], size[1])
+				renderFresh(m, b)
+				frame := b.String()
+				if stale && !strings.Contains(frame, "no data") {
+					t.Fatalf("%s %v missing stale verdict\n%s", name, size, frame)
+				}
+				if theme.ASCII {
+					for _, r := range frame {
+						if r > 127 {
+							t.Fatalf("%s %v non-ASCII %q", name, size, r)
+						}
+					}
+				}
+			}
+		}
+	}
+}
