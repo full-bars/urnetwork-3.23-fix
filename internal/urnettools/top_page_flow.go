@@ -14,6 +14,7 @@ type flowReading struct {
 	out, back float64
 	known     bool
 	stale     bool
+	connStale bool
 }
 
 func (m *topModel) flowReading() flowReading {
@@ -23,7 +24,8 @@ func (m *topModel) flowReading() flowReading {
 		r.known = true
 		r.out, r.back = remoteAverage(up), remoteAverage(down)
 	}
-	r.stale = m.snap == nil || m.conn == topDisconnected || (!m.snapAt.IsZero() && m.now().Sub(m.snapAt) > 3*max(m.interval, time.Second)) || !r.known
+	r.connStale = m.snap == nil || m.conn == topDisconnected || (!m.snapAt.IsZero() && m.now().Sub(m.snapAt) > 3*max(m.interval, time.Second))
+	r.stale = r.connStale || !r.known
 	return r
 }
 
@@ -137,6 +139,7 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 	m.flowEndpoint(in, 0, top, g.lw, 5, "URNETWORK", []string{"users' traffic", "arrives here"}, th.Accent)
 	m.flowEndpoint(in, g.rx, top, g.lw, 5, "THE INTERNET", []string{"websites, apps,", "games"}, th.Accent)
 	m.drawFlowHost(in, g, r)
+	m.drawFlowGold(in, g, 12, r)
 	lx0, lx1 := g.lw, g.rx-1
 	m.flowLane(in, lx0, lx1, top+1, r.out, r.stale, 1, th.OK)
 	m.flowLane(in, lx0, lx1, top+3, r.back, r.stale, -1, th.OK)
@@ -228,6 +231,7 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	in.Put("BACK "+flowRate(r.back, r.stale)+" paid", 1, 5, th.OK)
 	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
 	m.flowBar(in, 1, w-2, 7, r)
+	m.drawFlowGoldCompact(in, 10, r)
 }
 
 func (m *topModel) flowPlatformRates() (string, string, string, string) {
