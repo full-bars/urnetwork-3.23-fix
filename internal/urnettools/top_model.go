@@ -1302,11 +1302,14 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				}
 			}
 		default:
-			// 1 to 8 follow the strip. Panel uses 0 while page 9 is reserved.
-			if ev.Rune >= '1' && ev.Rune <= '8' && pageKeys {
-				m.selectPage(int(ev.Rune - '1'))
-			} else if ev.Rune == '0' && pageKeys {
-				m.selectPageID("panel")
+			if ev.Rune >= '0' && ev.Rune <= '9' && pageKeys {
+				pages, _ := m.pageStrip(m.pageArea())
+				for position, page := range pages {
+					if topPageKey(position) == ev.Rune {
+						m.page = page
+						break
+					}
+				}
 			}
 		}
 	}
