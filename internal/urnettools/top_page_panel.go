@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sort"
 	"strings"
 	"time"
 
@@ -49,6 +50,14 @@ var panelCPUClasses = []struct {
 	{"gc", "GC", tui.RGB(183, 156, 255)}, {"other", "Other", tui.RGB(154, 167, 189)}, {"idle", "Idle", tui.RGB(59, 69, 88)},
 }
 
+func panelCPUStyle(th tui.Theme, index int) tui.Style {
+	if th.Name == "default" {
+		return th.Accent.Fg(panelCPUClasses[index].color)
+	}
+	styles := []tui.Style{th.Bad, th.Warn, th.Accent, th.OK, th.Warn, th.Graph, th.Warn, th.Accent, th.Dim}
+	return styles[index%len(styles)]
+}
+
 func panelCPUValue(w *panelCPUWindow, key string) int {
 	if w == nil {
 		return 0
@@ -64,12 +73,12 @@ func panelCPUValue(w *panelCPUWindow, key string) int {
 func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy float64) [6]bool {
 	valid := !stale && w != nil && w.State == "ok"
 	return [6]bool{stale, true, valid && panelCPUValue(w, "gc") >= 90,
-		!stale && extenderBps > 100000, busy > .85,
+		!stale && extenderBps > 100000, !stale && busy > .85,
 		valid && panelCPUValue(w, "idle") < 150}
 }
 func panelCPUStatus(w *panelCPUWindow) string {
 	if w == nil {
-		return "CPU split by subsystem: unavailable on this provider"
+		return "Unavailable on this provider"
 	}
 	switch w.State {
 	case "ok":
@@ -79,7 +88,7 @@ func panelCPUStatus(w *panelCPUWindow) string {
 	case "busy":
 		return "Profiler busy"
 	default:
-		return "CPU split by subsystem: unavailable on this provider"
+		return "Unavailable on this provider"
 	}
 }
 
@@ -184,7 +193,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if stale {
 		m.systemText(in, 0, "STALE DATA", th.Warn)
 	} else {
-		m.systemText(in, 0, "OUT: request to website   BACK: reply to user", th.Dim)
+		m.systemText(in, 0, "OUT = request to a website.  BACK = reply to the user.  Green and blue dials are paid.  Gold = relayed by extender.", th.Dim)
 	}
 	centers := []int{w / 6, w / 2, 5 * w / 6}
 	labels := []string{"OUT", "CPU BUSY", "BACK"}
@@ -193,137 +202,259 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		busy = math.Max(0, math.Min(1, 1-float64(panelCPUValue(m.panelCPU, "idle"))/1000))
 		cpuOK = true
 	}
-	vals := []float64{panelLevel(out / 1e6), math.Min(1, math.Max(0, busy)), panelLevel(back / 1e6)}
+	vals := []float64{panelLevel(out / 1048576), math.Min(1, math.Max(0, busy)), panelLevel(back / 1048576)}
 	texts := []string{"-", "-", "-"}
-	if available {
-		texts[0], texts[2] = fmt.Sprintf("%.1f MB/s", out/1e6), fmt.Sprintf("%.1f MB/s", back/1e6)
+	if available && !stale {
+		texts[0], texts[2] = fmt.Sprintf("%.1f MiB/s", out/1048576), fmt.Sprintf("%.1f MiB/s", back/1048576)
 	}
-	if cpuOK {
+	if cpuOK && !stale {
 		texts[1] = systemPercent(busy)
 	}
 	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
-	radius := math.Min(float64(w)/4, 14)
+	radius := math.Min(float64(w)/4, 24)
 	compact := in.Height() < 22 || w < 90
 	if compact {
-		radius = 10
+		radius = 14
+	} else {
+		labels = []string{"OUT TO THE INTERNET", "CPU BUSY", "BACK TO USERS"}
+	}
+	cyRow := 10
+	if compact {
+		cyRow = 6
 	}
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
-		cx, cy := float64(x*2), 18.0
-		canvas.arc(cx, cy, radius, 0, 1, th.Dim)
-		if i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
+		cx, cy := float64(x*2+1), float64(cyRow*4+2)
+		canvas.arc(cx, cy, radius, 0, 1, th.Border)
+		canvas.arc(cx, cy, radius-2, 0, 1, th.Border)
+		if !stale && i == 1 && m.panelCPU != nil && m.panelCPU.State == "ok" {
 			start := 0.0
-			for _, class := range panelCPUClasses {
+			for classIndex, class := range panelCPUClasses {
 				if class.key == "idle" {
 					continue
 				}
 				end := math.Min(vals[i], start+float64(panelCPUValue(m.panelCPU, class.key))/1000)
 				if end > start {
-					canvas.arc(cx, cy, radius, start, end, th.Accent.Fg(class.color))
+					for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
+						canvas.arc(cx, cy, rr, start, end, panelCPUStyle(th, classIndex))
+					}
 				}
 				start = end
 			}
 		} else {
-			canvas.arc(cx, cy, radius, 0, vals[i], styles[i])
+			if !stale && i != 1 {
+				for _, rr := range []float64{radius, radius - 1.5, radius - 3} {
+					canvas.arc(cx, cy, rr, 0, vals[i], styles[i])
+				}
+			}
 		}
 		for _, tick := range panelTicks(i == 1) {
 			x0, y0 := panelPoint(cx, cy, radius+2, tick.fraction)
 			x1, y1 := panelPoint(cx, cy, radius+5, tick.fraction)
 			canvas.line(x0, y0, x1, y1, th.Dim)
 		}
-		nx, ny := panelPoint(cx, cy, radius*.78, vals[i])
-		canvas.line(cx, cy, nx, ny, th.Accent)
-		if i == 1 {
-			canvas.arc(cx, cy, radius+2, .85, 1, th.Bad)
+		needle := vals[i]
+		needleStyle := th.Accent
+		if stale || (i == 1 && (m.panelCPU == nil || m.panelCPU.State != "ok")) {
+			needleStyle = th.Dim
+			needle = 0
 		}
-		in.Put(texts[i], x-len(texts[i])/2, 5, styles[i])
+		nx, ny := panelPoint(cx, cy, radius*.78, needle)
+		canvas.line(cx, cy, nx, ny, needleStyle)
+		for _, d := range [][2]int{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			canvas.dot(int(cx)+d[0], int(cy)+d[1], needleStyle)
+		}
+		if i == 1 {
+			canvas.arc(cx, cy, radius+3, .85, 1, th.Bad)
+		}
+		parts := strings.SplitN(texts[i], " ", 2)
+		in.Put(parts[0], x-len(parts[0])/2, cyRow+2, styles[i])
+		if len(parts) > 1 {
+			in.Put(parts[1], x-len(parts[1])/2, cyRow+3, th.Dim)
+		} else if i == 1 {
+			in.Put("busy", x-2, cyRow+3, th.Dim)
+		}
 	}
 	canvas.flush(th.ASCII)
+	if compact {
+		in.Put(strings.Repeat(" ", w), 0, 1, th.Dim)
+	}
+	if !compact {
+		for i, subtitle := range []string{"requests to websites", "where the host spends its time", "replies from websites"} {
+			in.Put(subtitle, centers[i]-len(subtitle)/2, 2, th.Dim)
+		}
+	}
 	if stale {
 		m.systemText(in, 0, "STALE DATA", th.Warn)
 	} else {
-		m.systemText(in, 0, "OUT: request to website   BACK: reply to user", th.Dim)
+		m.systemText(in, 0, "OUT = request to a website.  BACK = reply to the user.  Green and blue dials are paid.  Gold = relayed by extender.", th.Dim)
 	}
 	for i, x := range centers {
 		in.Put(labels[i], x-len(labels[i])/2, 1, styles[i])
 	}
 	for i, x := range centers {
 		for _, tick := range panelTicks(i == 1) {
-			px, py := panelPoint(float64(x*2), 18, radius+9, tick.fraction)
-			in.Put(tick.label, int(math.Round(px/2-float64(len(tick.label))/2)), int(math.Floor(py/4)), th.Dim)
+			px, py := panelPoint(float64(x*2+1), float64(cyRow*4+2), radius+9, tick.fraction)
+			ty := int(math.Floor(py / 4))
+			if ty > 1 {
+				in.Put(tick.label, int(math.Round(px/2-float64(len(tick.label))/2)), ty, th.Dim)
+			}
 		}
 	}
-	if status := panelCPUStatus(m.panelCPU); status != "" {
-		m.systemText(in, 9, status, th.Dim)
-	} else {
+	legendY := 17
+	if compact {
+		legendY = 14
+	}
+	if status := panelCPUStatus(m.panelCPU); status != "" && !compact {
+		m.systemText(in, legendY, status, th.Dim)
+	} else if !compact {
 		width := max(1, w/5)
 		for i, class := range panelCPUClasses {
-			x, y := (i%5)*width, 9+i/5
-			text := fmt.Sprintf("%4.1f%% %s", float64(panelCPUValue(m.panelCPU, class.key))/10, class.name)
-			in.Put(text, x, y, th.Accent.Fg(class.color))
+			x, y := (i%5)*width, legendY+i/5
+			block := "■"
+			if th.ASCII {
+				block = "*"
+			}
+			in.Put(block, x, y, panelCPUStyle(th, i))
+			text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+			in.Put(text, x+2, y, th.Dim)
 		}
 	}
-	mid, half := w/2, min(w/2-3, 34)
+	if compact {
+		if status := panelCPUStatus(m.panelCPU); status != "" {
+			in.Put(status, 0, 11, th.Dim)
+		} else {
+			for i, class := range panelCPUClasses[:5] {
+				text := fmt.Sprintf("%d%% %s", (panelCPUValue(m.panelCPU, class.key)+5)/10, class.name)
+				in.Put(text, i*(w/5), 11, panelCPUStyle(th, i))
+			}
+		}
+	} else if m.panelCPU != nil && m.panelCPU.State == "ok" {
+		in.Put(fmt.Sprintf("%d samples, %d s old", m.panelCPU.Samples, m.panelCPU.AgeMS/1000), 0, 19, th.Dim)
+	}
+	mid, half := w/2, min(w/2-3, 38)
+	meterY := 21
+	if compact {
+		meterY = 12
+	}
+	if !compact {
+		in.Put("POWER METER  OUT to the left, BACK to the right, same scale as the dials", mid-half, meterY-1, th.Dim)
+	}
 	bar, empty := "█", "─"
 	if th.ASCII {
 		bar, empty = "=", "-"
 	}
-	in.Put(strings.Repeat(empty, 2*half+1), mid-half, 11, th.Dim)
-	if available {
+	in.Put(strings.Repeat(empty, 2*half+1), mid-half, meterY, th.Dim)
+	if available && !stale {
 		left, right := int(math.Round(vals[0]*float64(half))), int(math.Round(vals[2]*float64(half)))
-		in.Put(strings.Repeat(bar, left), mid-left, 11, th.OK)
-		in.Put(strings.Repeat(bar, right), mid+1, 11, th.Graph)
+		in.Put(strings.Repeat(bar, left), mid-left, meterY, th.OK)
+		in.Put(strings.Repeat(bar, right), mid+1, meterY, th.Graph)
 	}
-	in.Put("|", mid, 11, th.Accent)
-	in.Put("40 MB/s OUT", mid-half, 12, th.Dim)
-	in.Put("0", mid, 12, th.Dim)
-	in.Put("BACK 40 MB/s", mid+half-12, 12, th.Dim)
+	in.Put("|", mid, meterY, th.Accent)
+	if !compact {
+		for _, value := range []float64{1, 5, 10, 20, 40} {
+			distance := int(math.Round(panelLevel(value) * float64(half)))
+			label := fmt.Sprintf("%.0f", value)
+			in.Put(label, mid-distance-len(label)/2, meterY+1, th.Dim)
+			in.Put(label, mid+distance-len(label)/2, meterY+1, th.Dim)
+		}
+		in.Put("0", mid, meterY+1, th.Dim)
+		in.Put("OUT", mid-half, meterY+2, th.OK)
+		in.Put("BACK", mid+half-3, meterY+2, th.Graph)
+	}
+	verdict := "balanced"
+	if stale || !available {
+		verdict = "no data"
+	} else if out > back*1.2 {
+		verdict = "mostly OUT to the internet"
+	} else if back > out*1.2 {
+		verdict = "mostly BACK to users"
+	}
+	verdictY := meterY + 2
+	if compact {
+		verdictY = meterY + 1
+	}
+	in.Put(verdict, mid-len(verdict)/2, verdictY, th.Accent)
 	var ein, eout uint64
 	for _, c := range m.extender.CarrierBytes {
 		ein += c.RateInBps
 		eout += c.RateOutBps
 	}
-	for i, row := range []struct {
-		name  string
-		value uint64
-	}{{"IN from clients", ein}, {"OUT to clients", eout}} {
+	carrierY := 24
+	if compact {
+		carrierY = 14
+	}
+	if !compact {
+		in.Put("RELAYED BY EXTENDER  bytes only", 0, carrierY, th.Warn)
+	}
+	carriers := append([]ExtenderCarrierBytes(nil), m.extender.CarrierBytes...)
+	sort.SliceStable(carriers, func(i, j int) bool {
+		return carriers[i].RateInBps+carriers[i].RateOutBps > carriers[j].RateInBps+carriers[j].RateOutBps
+	})
+	if len(carriers) == 0 {
 		if compact {
+			in.Put("Extender unavailable", 0, carrierY, th.Dim)
+		} else {
+			in.Put("unavailable", 32, carrierY, th.Dim)
+		}
+	}
+	limit := 6
+	if compact {
+		limit = 3
+	}
+	if len(carriers) > limit {
+		overflowY := carrierY
+		if compact {
+			overflowY--
+		}
+		in.Put(fmt.Sprintf("+%d more", len(carriers)-limit), w-9, overflowY, th.Dim)
+	}
+	for i, c := range carriers {
+		if i >= limit {
 			break
 		}
-		y := 14 + i
-		label := fmt.Sprintf("Extender %s  %s/s ", row.name, tui.Bytes(float64(row.value)))
-		if !m.hasExtender() {
-			label = "Extender " + row.name + "  unavailable "
+		name := c.Carrier
+		switch name {
+		case "tcp-443", "udp-443", "udp-4053", "udp-53":
+			name = strings.ReplaceAll(name, "-", " ")
 		}
-		in.Put(label, 0, y, th.Warn)
-		width := min(20, max(0, w-len(label)))
-		in.Put(strings.Repeat(bar, int(math.Round(panelLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
-	}
-	if compact {
-		text := fmt.Sprintf("Extender IN %s/s  OUT %s/s  relayed by extender, bytes only", tui.Bytes(float64(ein)), tui.Bytes(float64(eout)))
-		if !m.hasExtender() {
-			text = "Extender IN / OUT unavailable  relayed by extender, bytes only"
+		n := 30
+		if compact {
+			n = 6
 		}
-		m.systemText(in, 14, text, th.Warn)
+		gauge := func(v uint64) string {
+			k := int(math.Round(panelLevel(float64(v)/1048576) * float64(n)))
+			return strings.Repeat(bar, k) + strings.Repeat(empty, n-k)
+		}
+		line := fmt.Sprintf("%-8s IN %s %.1f OUT %s %.1f MiB/s %d live", name, gauge(c.RateInBps), float64(c.RateInBps)/1048576, gauge(c.RateOutBps), float64(c.RateOutBps)/1048576, c.LiveConns)
+		row := carrierY + 1 + i
+		if compact {
+			row--
+		}
+		in.Put(line, 0, row, th.Warn)
 	}
 	lamps := panelLampStates(stale, m.panelCPU, ein+eout, busy)
 	names := []string{"STALE DATA", "COVERAGE", "GC HIGH", "EXTENDER ACTIVE", "CPU HIGH", "IDLE LOW"}
-	lampY, tripY, socketY := 17, 19, 20
+	lampY, tripY, socketY := 31, 32, 33
 	if compact {
 		names = []string{"STALE", "COVERAGE", "GC", "EXT", "CPU HI", "IDLE LOW"}
-		lampY, tripY, socketY = 15, 16, 17
+		lampY, tripY, socketY = 17, 18, 18
 	}
 	x := 0
 	for i, name := range names {
-		style, mark := th.Dim, "."
+		style, mark := th.Dim, "●"
+		if th.ASCII {
+			mark = "*"
+		}
 		if lamps[i] {
-			style, mark = th.Warn, "*"
+			style = th.Warn
 		}
 		text := mark + " " + name + "  "
 		in.Put(text, x, lampY, style)
-		x += len(text)
+		x += len([]rune(text))
 	}
 	link := "TRIP  LINK H1 - / -  H3 - / -"
+	compactLink := "TRIP H1 -/- H3 -/-"
 	if prev, cur, ok := m.transportsHistory.window(); ok && cur.at > prev.at {
 		seconds := float64(cur.at-prev.at) / float64(time.Second)
 		rate := func(a, b *LiveTransport) (float64, float64) {
@@ -335,12 +466,20 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
 		prx, ptx := rate(prev.transports.H1Plus, cur.transports.H1Plus)
 		h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
-		link = fmt.Sprintf("TRIP  LINK H1 %s/s / %s/s  H3 %s/s / %s/s", tui.Bytes(h1rx+prx), tui.Bytes(h1tx+ptx), tui.Bytes(h3rx), tui.Bytes(h3tx))
+		link = fmt.Sprintf("TRIP  LINK H1 %.1f / %.1f  H3 %.1f / %.1f MiB/s", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
+		compactLink = fmt.Sprintf("TRIP H1 %.1f/%.1f H3 %.1f/%.1f", (h1rx+prx)/1048576, (h1tx+ptx)/1048576, h3rx/1048576, h3tx/1048576)
 	}
-	m.systemText(in, tripY, link, th.Dim)
+	if !compact {
+		m.systemText(in, tripY, link, th.Dim)
+	}
 	sockets := "      SOCKETS RX -  TX -"
 	if available {
-		sockets = fmt.Sprintf("      SOCKETS RX %s/s  TX %s/s", tui.Bytes(rx), tui.Bytes(tx))
+		sockets = fmt.Sprintf("      SOCKETS RX %.1f  TX %.1f MiB/s", rx/1048576, tx/1048576)
 	}
-	m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
+	if compact {
+		sockets = strings.TrimSpace(sockets)
+		m.systemText(in, tripY, compactLink+"  "+sockets, th.Dim)
+	} else {
+		m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
+	}
 }
