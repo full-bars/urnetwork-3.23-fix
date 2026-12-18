@@ -1256,3 +1256,43 @@ func TestExtenderDirectoryAddManualPromotesAndProtects(t *testing.T) {
 		t.Fatal("a promoted manual address was removed by policy")
 	}
 }
+
+// A webrtc carrier toggle publishes through the version like any other change,
+// so the change that follows it is published too.
+func TestExtenderDirectoryWebRtcToggleKeepsMonitorAndVersionTogether(t *testing.T) {
+	clock := newTestClock()
+	directory, _ := newTestExtenderDirectory(t, clock, nil)
+
+	for i, enabled := range []bool{true, false, true} {
+		before, _ := directory.ChangeMonitor().Get()
+		directory.SetWebRtcCarrierEnabled(enabled)
+		after, _ := directory.ChangeMonitor().Get()
+		if after != before+1 {
+			t.Fatalf("toggle to %v published %d, want %d", enabled, after, before+1)
+		}
+
+		directory.stateLock.Lock()
+		version := directory.version
+		directory.stateLock.Unlock()
+		if version != after {
+			t.Fatalf("directory version %d differs from the published %d", version, after)
+		}
+
+		// the next change must publish a new value
+		if !directory.AddManual(netip.AddrFrom4([4]byte{203, 0, 113, byte(10 + i)})) {
+			t.Fatal("no manual address was added")
+		}
+		next, _ := directory.ChangeMonitor().Get()
+		if next <= after {
+			t.Fatalf("a change after the toggle published %d, want more than %d", next, after)
+		}
+	}
+
+	// setting the same value again is not a change
+	before, _ := directory.ChangeMonitor().Get()
+	directory.SetWebRtcCarrierEnabled(true)
+	after, _ := directory.ChangeMonitor().Get()
+	if after != before {
+		t.Fatalf("an unchanged toggle published %d, want %d", after, before)
+	}
+}
