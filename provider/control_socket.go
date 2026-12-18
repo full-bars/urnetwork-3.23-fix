@@ -21,6 +21,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/gossip"
+	"github.com/urnetwork/connect/provider/cpuwindow"
 )
 
 // controlSocketPath returns ~/.urnetwork/provider.sock — the Unix domain
@@ -55,7 +56,10 @@ type settingInfo struct {
 	SetAt  *time.Time `json:"set_at,omitempty"`
 }
 
+var cpuWindowRead = cpuwindow.NewCollector(0).Get
+
 type controlResponse struct {
+	CPUWindow    *cpuwindow.Reply       `json:"cpu_window,omitempty"`
 	OK           bool                   `json:"ok"`
 	Value        string                 `json:"value,omitempty"`
 	Found        bool                   `json:"found,omitempty"`
@@ -830,6 +834,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	IncrControlCmd(req.Cmd)
 
 	switch req.Cmd {
+	case "cpu_window":
+		reply := cpuWindowRead()
+		return controlResponse{OK: true, CPUWindow: &reply}
 	case "extender":
 		// Read-only. Turning the extender on or off is the persisted `set
 		// extender on|off`, so there is one way to change it and it survives a
