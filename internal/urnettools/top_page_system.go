@@ -90,11 +90,11 @@ func (m *topModel) drawSystemProcess(b *tui.Buffer) {
 		return
 	}
 	if r.RSSBytes == nil {
-		m.drawSystemTrend(b, "Provider CPU", cpu, nil, 1, systemPercent, th.OK)
+		m.drawSystemTrend(b, "Provider CPU", cpu, m.cpu.histAt, 1, systemPercent, th.OK)
 		return
 	}
 	cpuRows := (b.Height() + 1) / 2
-	m.drawSystemTrend(systemRows(b, 0, cpuRows), "Provider CPU", cpu, nil, 1, systemPercent, th.OK)
+	m.drawSystemTrend(systemRows(b, 0, cpuRows), "Provider CPU", cpu, m.cpu.histAt, 1, systemPercent, th.OK)
 	m.drawSystemTrend(systemRows(b, cpuRows, b.Height()-cpuRows), "Provider RSS", rss, rssAt, 1, tui.Bytes, th.Graph)
 }
 

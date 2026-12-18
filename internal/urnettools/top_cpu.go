@@ -20,11 +20,12 @@ const topCPUCachedWithin = 2 * time.Second
 // short gap is then a cached reply and takes no sample. After a longer gap the
 // process really used no CPU, and a zero load is recorded.
 type topCPU struct {
-	sec  float64
-	at   time.Time
-	ok   bool
-	load float64
-	hist []float64
+	sec    float64
+	at     time.Time
+	ok     bool
+	load   float64
+	hist   []float64
+	histAt []time.Time
 }
 
 // observe takes the CPU seconds of one snapshot read at the given time. A figure
@@ -32,7 +33,7 @@ type topCPU struct {
 func (c *topCPU) observe(sec float64, at time.Time, exact bool) {
 	if !c.ok || sec < c.sec {
 		if c.ok {
-			c.hist = nil
+			c.hist, c.histAt = nil, nil
 		}
 		c.sec, c.at, c.ok, c.load = sec, at, true, 0
 		return
@@ -47,8 +48,10 @@ func (c *topCPU) observe(sec float64, at time.Time, exact bool) {
 	c.load = (sec - c.sec) / dt.Seconds()
 	c.sec, c.at = sec, at
 	c.hist = append(c.hist, c.load)
+	c.histAt = append(c.histAt, at)
 	if len(c.hist) > topCPUHistory {
 		c.hist = c.hist[len(c.hist)-topCPUHistory:]
+		c.histAt = c.histAt[len(c.histAt)-topCPUHistory:]
 	}
 }
 

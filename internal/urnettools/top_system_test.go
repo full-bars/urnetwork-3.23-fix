@@ -218,3 +218,30 @@ func TestTopRSSHistoryKeepsArrivalTimes(t *testing.T) {
 		t.Fatal("times were not cleared with the values")
 	}
 }
+
+func TestTopCPUHistoryKeepsSampleTimes(t *testing.T) {
+	var c topCPU
+	start := time.Unix(1000, 0)
+	c.observe(0, start, true)
+	for i := 1; i <= topCPUHistory+5; i++ {
+		c.observe(float64(i), start.Add(time.Duration(i)*10*time.Second), true)
+	}
+	if len(c.hist) != topCPUHistory || len(c.histAt) != len(c.hist) {
+		t.Fatalf("values %d times %d", len(c.hist), len(c.histAt))
+	}
+	for i := range c.histAt {
+		want := start.Add(time.Duration(i+6) * 10 * time.Second)
+		if !c.histAt[i].Equal(want) || c.hist[i] != 0.1 {
+			t.Fatalf("sample %d: %v %v", i, c.histAt[i], c.hist[i])
+		}
+	}
+	c.observe(0, start.Add(time.Duration(topCPUHistory+6)*10*time.Second), true)
+	if len(c.hist) != 0 || len(c.histAt) != 0 {
+		t.Fatal("restart did not clear history")
+	}
+	c.observe(1, start.Add(time.Duration(topCPUHistory+7)*10*time.Second), true)
+	c.reset()
+	if len(c.hist) != 0 || len(c.histAt) != 0 {
+		t.Fatal("reset did not clear history")
+	}
+}
