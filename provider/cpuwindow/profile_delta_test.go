@@ -47,6 +47,24 @@ func TestWindowDeltaChecksTheSpan(t *testing.T) {
 	}
 }
 
+// Capacity uses the measured profiling time when the sleep ran late.
+func TestMeasuredWindow(t *testing.T) {
+	if got := measuredWindow(5*time.Second, 8*time.Second); got != 8*time.Second {
+		t.Fatalf("late sleep: %v", got)
+	}
+	if got := measuredWindow(5*time.Second, 5*time.Second); got != 5*time.Second {
+		t.Fatalf("exact: %v", got)
+	}
+	if got := measuredWindow(5*time.Second, -time.Second); got != 5*time.Second {
+		t.Fatalf("clock back: %v", got)
+	}
+	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 4e9}}
+	d := profileDelta(samples, measuredWindow(5*time.Second, 8*time.Second), 1)
+	if d.TotalSec != 8 || d.IdleSec != 4 {
+		t.Fatalf("capacity not measured: %+v", d)
+	}
+}
+
 func TestProfileDeltaOverfullWindowClampsIdle(t *testing.T) {
 	samples := []Sample{{Stack: []string{"main.work"}, Nanos: 3e9}}
 	d := profileDelta(samples, time.Second, 1)

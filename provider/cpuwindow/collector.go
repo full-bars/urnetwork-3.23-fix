@@ -125,8 +125,10 @@ func capture(window time.Duration) (Result, string) {
 	if err := pprof.StartCPUProfile(&buf); err != nil {
 		return Result{}, "busy"
 	}
+	began := time.Now()
 	time.Sleep(window)
 	pprof.StopCPUProfile()
+	elapsed := time.Since(began)
 	after, ok := readMetrics()
 	if !ok {
 		return Result{}, "unavailable"
@@ -139,13 +141,23 @@ func capture(window time.Duration) (Result, string) {
 		return Result{}, "unavailable"
 	}
 	d := RuntimeDelta{after[0] - before[0], after[1] - before[1], after[2] - before[2], after[3] - before[3], after[4] - before[4]}
-	d = windowDelta(d, samples, window, runtime.GOMAXPROCS(0))
+	d = windowDelta(d, samples, measuredWindow(window, elapsed), runtime.GOMAXPROCS(0))
 	r := Aggregate(samples, d, lost, false)
 	r.Samples = count
 	if !r.Valid {
 		return Result{}, "unavailable"
 	}
 	return r, "ok"
+}
+
+// measuredWindow returns the time the profiler really ran. A sleep can return
+// late, so capacity must use the measured time. A clock that went back or
+// stopped gives the requested window.
+func measuredWindow(window, elapsed time.Duration) time.Duration {
+	if elapsed < window {
+		return window
+	}
+	return elapsed
 }
 
 // windowDelta keeps the runtime figures only when they span about one window.
