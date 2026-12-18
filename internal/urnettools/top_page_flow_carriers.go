@@ -86,7 +86,13 @@ func (m *topModel) drawFlowGold(in *tui.Buffer, g flowGeo, top int, r flowReadin
 func (m *topModel) drawFlowGoldCompact(in *tui.Buffer, y int, r flowReading) {
 	th := m.theme
 	w := in.Width()
-	in.Put("CLIENTS (filtered)", 1, y, th.Warn)
+	// The long heading ends at column 18 and URNETWORK starts at w-10, so the
+	// two share a row only from width 29. A narrower page drops the note.
+	heading := "CLIENTS (filtered)"
+	if w < 29 {
+		heading = "CLIENTS"
+	}
+	in.Put(heading, 1, y, th.Warn)
 	in.Put("URNETWORK", max(w-10, 1), y, th.Warn)
 	carriers := m.flowCarriers()
 	if len(carriers) == 0 {

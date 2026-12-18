@@ -160,6 +160,30 @@ func TestFlowReadingStaleWhenHistoryStopsAdvancing(t *testing.T) {
 	}
 }
 
+// The gold endpoint labels keep their own cells at every compact width. The
+// long form stays from width 29, where the two labels no longer meet.
+func TestFlowGoldCompactLabelsDoNotOverlap(t *testing.T) {
+	for w := 20; w <= 60; w++ {
+		m, _, _ := flowUpperModel(t, false, 4<<20, 4<<20)
+		b := tui.New(w, 6)
+		m.drawFlowGoldCompact(b, 0, m.flowReading())
+		row := strings.Split(b.String(), "\n")[0]
+		if !strings.Contains(row, "URNETWORK") {
+			t.Errorf("width %d: URNETWORK is overwritten: %q", w, row)
+		}
+		want := "CLIENTS"
+		if w >= 29 {
+			want = "CLIENTS (filtered)"
+		}
+		if !strings.Contains(row, want) {
+			t.Errorf("width %d: %q is overwritten: %q", w, want, row)
+		}
+		if w < 29 && strings.Contains(row, "(filtered") {
+			t.Errorf("width %d: the long heading is still drawn: %q", w, row)
+		}
+	}
+}
+
 // In the compact layout each label keeps its own cells. A note that does not
 // fit beside the rate moves to a free row, and no heading is overwritten.
 func TestFlowCompactLabelsDoNotOverlap(t *testing.T) {
