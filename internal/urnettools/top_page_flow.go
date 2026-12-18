@@ -152,8 +152,62 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 // gains rows.
 func (m *topModel) drawFlowHost(in *tui.Buffer, g flowGeo, r flowReading) {
 	th := m.theme
-	box := tui.DrawBox(in.Sub(tui.Rect{X: g.hx, Y: 3, W: g.hw, H: 5}), "", th.Frame, th.Border, th.Accent, th.ASCII)
+	box := tui.DrawBox(in.Sub(tui.Rect{X: g.hx, Y: 3, W: g.hw, H: 9}), "", th.Frame, th.Border, th.Accent, th.ASCII)
 	flowCentered(box, "THIS HOST", 0, box.Width(), 1, th.Accent, th.ASCII)
+	m.flowBar(box, 0, box.Width(), 6, r)
+}
+
+// flowVerdict names the balance of the two paid directions. Two rates within
+// 15 percent of their sum are balanced.
+func flowVerdict(out, back float64, stale bool) string {
+	total := out + back
+	switch {
+	case stale:
+		return "no data"
+	case total <= 0 || math.Abs(back-out)/total < .15:
+		return "balanced"
+	case out > back:
+		return "mostly OUT to the internet"
+	default:
+		return "mostly BACK to users"
+	}
+}
+
+// flowBar draws the balance bar into b at row y, spanning x to x+w. OUT sits
+// at the left end and BACK at the right end. The filled part grows from the
+// centre mark to the left for OUT and to the right for BACK, on the panel
+// level scale. The verdict goes on the next row.
+func (m *topModel) flowBar(b *tui.Buffer, x, w, y int, r flowReading) {
+	th := m.theme
+	track := w - 9
+	if track%2 == 0 {
+		track--
+	}
+	if track < 5 {
+		return
+	}
+	half := track / 2
+	start := x + (w-(track+9))/2 + 4
+	mid := start + half
+	line, fill, centre := "─", "▬", "┃"
+	if th.ASCII {
+		line, fill, centre = "-", "=", "|"
+	}
+	b.Put("OUT", start-4, y, th.OK)
+	b.Put("BACK", start+track+1, y, th.Graph)
+	b.Put(strings.Repeat(line, track), start, y, th.Border)
+	if !r.stale {
+		lo := int(math.Round(panelLevel(r.out/1048576) * float64(half)))
+		hi := int(math.Round(panelLevel(r.back/1048576) * float64(half)))
+		b.Put(strings.Repeat(fill, lo), mid-lo, y, th.OK)
+		b.Put(strings.Repeat(fill, hi), mid+1, y, th.Graph)
+	}
+	b.Put(centre, mid, y, th.Dim)
+	style := th.Accent
+	if r.stale {
+		style = th.Warn
+	}
+	flowCentered(b, flowVerdict(r.out, r.back, r.stale), x, w, y+1, style, th.ASCII)
 }
 
 // drawFlowCompact is the narrow layout: one column with the lanes.
@@ -173,6 +227,7 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	m.flowLane(in, 1, w-2, 4, r.back, r.stale, -1, th.OK)
 	in.Put("BACK "+flowRate(r.back, r.stale)+" paid", 1, 5, th.OK)
 	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
+	m.flowBar(in, 1, w-2, 7, r)
 }
 
 func (m *topModel) flowPlatformRates() (string, string, string, string) {
@@ -190,19 +245,4 @@ func (m *topModel) flowPlatformRates() (string, string, string, string) {
 	h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
 	h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
 	return h1rx, h1tx, h3rx, h3tx
-}
-
-func flowBalance(up, down float64) (string, string) {
-	pos := 5
-	if up+down > 0 {
-		pos = int(10*up/(up+down) + 0.5)
-	}
-	pos = max(0, min(10, pos))
-	label := "balanced"
-	if pos < 4 {
-		label = "mostly download"
-	} else if pos > 6 {
-		label = "mostly upload"
-	}
-	return strings.Repeat("-", pos) + "|" + strings.Repeat("-", 10-pos), label
 }

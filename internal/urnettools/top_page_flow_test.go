@@ -24,3 +24,18 @@ func TestFlowPage(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		out, back float64
+		stale     bool
+		want      string
+	}{
+		{0, 0, false, "balanced"}, {1e6, 1e6, false, "balanced"}, {1e6, 1.2e6, false, "balanced"}, {1e6, 2e6, false, "mostly BACK to users"},
+		{2e6, 1e6, false, "mostly OUT to the internet"}, {5e6, 0, false, "mostly OUT to the internet"}, {0, 5e6, false, "mostly BACK to users"}, {9e6, 1e6, true, "no data"},
+	} {
+		if got := flowVerdict(tc.out, tc.back, tc.stale); got != tc.want {
+			t.Errorf("flowVerdict(%v, %v, %v) = %q, want %q", tc.out, tc.back, tc.stale, got, tc.want)
+		}
+	}
+}
