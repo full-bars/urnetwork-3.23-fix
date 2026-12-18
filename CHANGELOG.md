@@ -4,7 +4,7 @@
 
 ### Added
 
-- **The System page in `urnet-tools top` has a Flow view.** Press `f` to switch between charts and live traffic and CPU dials.
+- **The Panel page in `urnet-tools top` shows traffic and CPU dials.** Press `0` to see OUT requests, BACK replies, extender bytes and warning lamps.
 
 - **Page 8 in `urnet-tools top` shows CPU and memory.** The System page graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
 

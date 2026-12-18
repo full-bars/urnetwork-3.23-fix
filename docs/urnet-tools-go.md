@@ -171,12 +171,12 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 `urnet-tools top` groups its graph screens into pages. Page 1 is the dashboard and it is what `top` opens. The strip under the title lists the pages the provider has data for, and the page on screen is marked:
 
 ```
-[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes] [8 System]
+[1 Overview] [2 Remote] [3 Billable] [4 Total] [5 Transports] [6 IPv4 / IPv6] [7 Bytes] [8 System] [0 Panel]
 ```
 
 The strip is on by default on every page, page 1 included, so the pages are visible without switching to one. Press `p` to hide it or show it again. A hidden strip gives its row back to the graphs, and the footer keeps the `[/] page` and `p tabs` hints in both states. The choice lasts for the session only. A new `top` starts with the strip on.
 
-Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `8` go straight to that page, and a click on a strip tab does the same. Press `b` to open the Bytes page directly. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
+Press `]` or `[` to move to the next or previous page, or `PageDown` and `PageUp`. Number keys `1` through `8` and `0` go straight to their pages, and a click on a strip tab does the same. Press `b` to open the Bytes page directly. Press `h` to toggle the Proxies heatmap between its health layer and its IPv6 layer. The page stays selected when you switch provider, and it is remembered for the session only.
 
 The overview graphs on page 1 are mirrored, like the graphs in btop. An idle graph is a thin line on the middle row. A busy graph grows up and down from that row, on a cube-root scale, so small rates stay visible beside a burst. The axis shows the top value on the first and last row and zero on the middle row, in every symbol set. Page 1 keeps the dashboard's layout, and the rest of the frame is shared, so only the page's own draw function changes when you move to another page. A page with no data, such as Remote before the provider has answered, is left out of the strip unless it is the page you are on, which then shows its own waiting message.
 
@@ -195,7 +195,9 @@ The graphs show the latest readings and the peak in the visible sample window.
 A provider without host readings shows the available process graphs and a short note.
 Run `urnet-tools top --demo` to see sample readings move.
 
-Press `f` on System to switch between charts and Flow. Flow shows billable OUT requests and BACK replies, host CPU busy, extender bytes from and to clients, live H1 and H3 connection counts, and counted socket RX and TX rates. Socket coverage is incomplete. Extender destinations depend on the configured allow list. The CPU split by subsystem is not yet available. Flow marks an old snapshot as stale.
+## Panel page
+
+Press `0` to open Panel. OUT is a request leaving the host for a website. BACK is the reply returning to the user. The dials show billable traffic and host CPU busy. The extender bars show traffic relayed by extender, bytes only. The trip rows show H1 and H3 link RX and TX and counted socket RX and TX. Socket coverage is incomplete. Warning lamps mark stale data, incomplete coverage, high GC, active extender traffic, high CPU and low idle. The CPU subsystem split is available in demo mode. Providers without that source show an unavailable message.
 
 ## Graph time scales
 
