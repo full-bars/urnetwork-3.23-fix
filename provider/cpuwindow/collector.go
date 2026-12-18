@@ -2,6 +2,7 @@ package cpuwindow
 
 import (
 	"bytes"
+	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
 	"sync"
@@ -134,10 +135,37 @@ func capture(window time.Duration) (Result, string) {
 		return Result{}, "unavailable"
 	}
 	d := RuntimeDelta{after[0] - before[0], after[1] - before[1], after[2] - before[2], after[3] - before[3], after[4] - before[4]}
+	if d.TotalSec == 0 {
+		// The runtime refreshes these counters when a GC cycle ends, so a quiet
+		// window with no GC leaves them unchanged. The profile alone still
+		// gives the split, with idle as the capacity it did not see used.
+		d = profileDelta(samples, window, runtime.GOMAXPROCS(0))
+	}
 	r := Aggregate(samples, d, lost, false)
 	r.Samples = count
 	if !r.Valid {
 		return Result{}, "unavailable"
 	}
 	return r, "ok"
+}
+
+// profileDelta builds the runtime figures from the profile samples alone.
+func profileDelta(samples []Sample, window time.Duration, procs int) RuntimeDelta {
+	var user, gc float64
+	for _, s := range samples {
+		if s.Nanos < 0 {
+			return RuntimeDelta{}
+		}
+		if Classify(s.Stack) == GC {
+			gc += float64(s.Nanos) / 1e9
+		} else {
+			user += float64(s.Nanos) / 1e9
+		}
+	}
+	total := window.Seconds() * float64(procs)
+	idle := total - user - gc
+	if idle < 0 {
+		idle, total = 0, user+gc
+	}
+	return RuntimeDelta{TotalSec: total, IdleSec: idle, GCSec: gc, UserSec: user}
 }
