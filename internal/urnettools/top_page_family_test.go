@@ -122,7 +122,7 @@ func TestTopFamilyPageJoinsTheStrip(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.apply(0, familyFixture(t), nil)
 	idx, _ := m.pageStrip(m.pageArea())
-	want := []int{pageByID("overview"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID), pageByID("bytes"), pageByID("system"), pageByID("panel")}
+	want := []int{pageByID("overview"), pageByID("flow"), pageByID("remote"), pageByID("billable"), pageByID("total"), pageByID(familyPageID), pageByID("bytes"), pageByID("system")}
 	if len(idx) != len(want) {
 		t.Fatalf("strip offers %v, want %v", idx, want)
 	}

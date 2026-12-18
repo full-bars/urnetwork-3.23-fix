@@ -107,7 +107,7 @@ func TestTopRemotePage(t *testing.T) {
 	empty := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	b2 := tui.New(120, 40)
 	renderFresh(empty, b2)
-	if pages, _ := empty.pageStrip(empty.pageArea()); len(pages) != 1 {
-		t.Fatalf("a provider with no history offers %v, want the dashboard only", pages)
+	if pages, _ := empty.pageStrip(empty.pageArea()); len(pages) != 2 || pages[0] != pageByID("overview") || pages[1] != pageByID("flow") {
+		t.Fatalf("a provider with no history offers %v, want Overview and Flow", pages)
 	}
 }

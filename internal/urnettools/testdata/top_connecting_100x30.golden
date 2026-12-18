@@ -1,4 +1,5 @@
  urnet-tools top   tornado                                                   CONNECTING    16:04:31
+ [1 Overview] [9 Flow]
 ╭ Throughput ────────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
 │waiting for the provider                                            ││no data                     │
 │                                                                    ││                            │
@@ -16,7 +17,6 @@
 │                                                                    │
 │                                                                    │
 │                                                                    │
-│                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Proxies ───────────────────────────────────────────────────────────╮
 │no data                                                             │
@@ -27,4 +27,4 @@
 ╭ Events ────────────────────────────────────────────────────────────╮
 │no events yet                                                       │
 ╰────────────────────────────────────────────────────────────────────╯
- q quit   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +                              mouse
+ q quit   [/] page   p tabs   ? help   m menu   K keyboard mode   w zoom 1m   - 1s +          mouse

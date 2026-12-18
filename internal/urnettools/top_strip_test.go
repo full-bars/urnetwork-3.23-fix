@@ -196,25 +196,24 @@ func TestTopStripShownRule(t *testing.T) {
 	}
 }
 
-// A provider that leaves one page has nothing to list, so no strip and no
-// page hints, and p changes nothing.
+// Flow remains available before the first snapshot, so the strip can be hidden.
 func TestTopStripNeedsASecondPage(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	b := tui.New(120, 40)
 	renderFresh(m, b)
-	if m.contentRect.Y != 1 || m.contentRect.H != 38 {
-		t.Fatalf("content rect = %+v, want the full band at y=1 h=38", m.contentRect)
+	if m.contentRect.Y != 2 || m.contentRect.H != 37 {
+		t.Fatalf("content rect = %+v, want the band at y=2 h=37", m.contentRect)
 	}
-	if regionByName(m.regions, "page:overview") != nil || regionByName(m.regions, "footer:pages") != nil {
-		t.Fatal("a single page recorded page regions")
+	if regionByName(m.regions, "page:overview") == nil || regionByName(m.regions, "footer:pages") == nil {
+		t.Fatal("the page strip or its footer hint is missing")
 	}
-	if strings.Contains(b.String(), "p tabs") {
-		t.Fatalf("a single page offered the tab hint:\n%s", b.String())
+	if !strings.Contains(b.String(), "p tabs") {
+		t.Fatalf("the strip did not offer the tab hint:\n%s", b.String())
 	}
 	pressRune(m, 'p')
-	if m.stripHidden {
-		t.Fatal("p hid a strip that was never drawn")
+	if !m.stripHidden {
+		t.Fatal("p did not hide the strip")
 	}
 }
 

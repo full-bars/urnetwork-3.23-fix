@@ -9,7 +9,7 @@ import (
 )
 
 // Every switching key works, wraps at both ends, and the digits jump straight
-// to a page. At 80x24 the fixture offers Overview, Remote, Bytes, System and Panel.
+// to a page. At 80x24 the fixture offers Overview, Flow, Panel, Remote, Bytes and System.
 func TestTopPageKeys(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -38,8 +38,7 @@ func TestTopPageKeys(t *testing.T) {
 	}
 }
 
-// A page the provider cannot fill is not selectable, and a digit past the last
-// page changes nothing.
+// A page the provider cannot fill is not selectable, while Flow is always available.
 func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
 	clock := &fakeClock{t: topBase}
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
@@ -49,8 +48,8 @@ func TestTopPageKeyRefusesAnUnavailablePage(t *testing.T) {
 	}
 	m.apply(0, topFlowing(t), nil)
 	pressRune(m, '9')
-	if m.page != 0 {
-		t.Fatalf("a digit past the last page selected %d", m.page)
+	if m.page != pageByID("flow") {
+		t.Fatalf("9 selected page %d, want Flow", m.page)
 	}
 }
 

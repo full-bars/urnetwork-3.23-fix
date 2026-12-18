@@ -48,6 +48,8 @@ type topPage struct {
 // every earlier version of top drew, and it stays the default page.
 var topPages = []topPage{
 	{id: "overview", title: "Overview", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawDashboard},
+	{id: "flow", title: "Flow", available: func(*topModel, tui.Rect) bool { return true }, draw: (*topModel).drawFlowPage},
+	{id: "panel", title: "Panel", available: (*topModel).panelPageAvailable, draw: (*topModel).drawPanelPage},
 	{id: "remote", title: "Remote", available: (*topModel).remotePageAvailable, draw: (*topModel).drawRemotePage},
 	{id: "billable", title: "Billable", available: (*topModel).billablePageAvailable, draw: (*topModel).drawBillablePage},
 	{id: "total", title: "Total", available: (*topModel).totalPageAvailable, draw: (*topModel).drawTotalPage},
@@ -55,7 +57,6 @@ var topPages = []topPage{
 	{id: familyPageID, title: "IPv4 / IPv6", available: (*topModel).familyPageAvailable, draw: (*topModel).drawFamilyPage},
 	{id: "bytes", title: "Bytes", available: func(m *topModel, _ tui.Rect) bool { return m.hasTraffic() }, draw: (*topModel).drawBytesPage},
 	{id: "system", title: "System", available: (*topModel).systemPageAvailable, draw: (*topModel).drawSystemPage},
-	{id: "panel", title: "Panel", available: (*topModel).panelPageAvailable, draw: (*topModel).drawPanelPage},
 }
 
 // pageIndex is the selected page's table index, clamped to the table.

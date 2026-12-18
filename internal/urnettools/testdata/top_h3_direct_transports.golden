@@ -1,5 +1,5 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                                            FLOWING    16:04:31
- [1 Overview] [2 Remote] [5 Transports] [7 Bytes] [8 System] [0 Panel]
+ [1 Overview] [2 Remote] [5 Transports] [7 Bytes] [8 System] [9 Flow]
 ╭ Transports ──────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │last 60s   H3 mode: direct (fallbacks on the direct slot only)                                                        │
 │▌████████████████████████████████████████████████████████████████████████████████████████████████████████████████████▐│
