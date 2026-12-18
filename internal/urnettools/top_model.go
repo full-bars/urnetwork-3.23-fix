@@ -311,7 +311,7 @@ type topModel struct {
 	// windowT hold the client-side downsampled history, binned from the same
 	// snapshots, so a provider never has to keep a longer ring.
 	windowHours int
-	// bytesSinceStart makes page 7 count the extender since the provider
+	// bytesSinceStart makes the Bytes page count the extender since the provider
 	// started instead of over its lifetime (key e on that page)
 	bytesSinceStart bool
 	windowB         topWindow
@@ -346,7 +346,7 @@ type topModel struct {
 	// familyScales is the same easing state for the IPv4 / IPv6 page, kept
 	// apart from the direction pages so the two never share a height.
 	familyScales map[string]*remoteScale
-	// familySplit draws IPv4 and IPv6 on separate charts on page 6 (key s).
+	// familySplit draws IPv4 and IPv6 on separate charts on the IPv4 / IPv6 page (key s).
 	// Session only: resets when top starts.
 	familySplit bool
 	// proxyGridW and proxyGridH are the text-cell size of the drawn grid, used
@@ -1322,7 +1322,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.selectPageID("bytes")
 			}
 		case 's':
-			// Page 6 switches between one combined chart and one chart per
+			// The IPv4 / IPv6 page switches between one combined chart and one chart per
 			// family.
 			if pageKeys && m.selectedPage().id == familyPageID {
 				m.familySplit = !m.familySplit
