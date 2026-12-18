@@ -195,6 +195,8 @@ The graphs show the latest readings and the peak in the visible sample window.
 A provider without host readings shows the available process graphs and a short note.
 Run `urnet-tools top --demo` to see sample readings move.
 
+Press `f` on System to switch between charts and Flow. Flow shows billable OUT requests and BACK replies, host CPU busy, extender bytes from and to clients, live H1 and H3 connection counts, and counted socket RX and TX rates. Socket coverage is incomplete. Extender destinations depend on the configured allow list. The CPU split by subsystem is not yet available. Flow marks an old snapshot as stale.
+
 ## Graph time scales
 
 The throughput graphs draw one fixed, round time span and fill the plot with it from the left edge to the right edge, whatever the terminal width and the refresh speed. Four scales are available:

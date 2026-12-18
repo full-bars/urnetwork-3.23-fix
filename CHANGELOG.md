@@ -4,6 +4,8 @@
 
 ### Added
 
+- **The System page in `urnet-tools top` has a Flow view.** Press `f` to switch between charts and live traffic and CPU dials.
+
 - **Page 8 in `urnet-tools top` shows CPU and memory.** The System page graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
 
 - **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.

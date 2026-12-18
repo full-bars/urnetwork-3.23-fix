@@ -145,8 +145,22 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 		in.Put(strings.Repeat(bar, int(math.Round(flowLevel(float64(row.value)/1e6)*float64(width)))), len(label), y, th.Warn)
 	}
 	link := "Link H1/H3: unavailable"
-	if m.snap != nil && m.snap.H3Mode != "" {
-		link = "Link H3 mode: " + m.snap.H3Mode
+	if _, live, _, _, ok := m.transportsData(); ok && live != nil {
+		counts := func(ts ...*LiveTransport) string {
+			var n int64
+			found := false
+			for _, t := range ts {
+				if t != nil && t.Up != nil {
+					n += *t.Up
+					found = true
+				}
+			}
+			if !found {
+				return "-"
+			}
+			return fmt.Sprint(n)
+		}
+		link = "Link connections H1 " + counts(live.H1WebSocket, live.H1Plus) + "  H3 " + counts(live.H3)
 	}
 	m.systemText(in, 16, link, th.Dim)
 	sockets := "Socket RX/TX: unavailable"
