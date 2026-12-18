@@ -186,6 +186,7 @@ func (t *extenderBytesTally) Load() error {
 	}
 	var file extenderBytesTallyFile
 	if err := json.Unmarshal(b, &file); err != nil {
+		preserveCorruptTally(t.path, err, tlog)
 		return err
 	}
 	t.mu.Lock()
@@ -209,8 +210,11 @@ func (t *extenderBytesTally) recoverUnread() error {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return err
-	case json.Unmarshal(b, &file) != nil:
-		file = extenderBytesTallyFile{}
+	default:
+		if err := json.Unmarshal(b, &file); err != nil {
+			preserveCorruptTally(t.path, err, tlog)
+			file = extenderBytesTallyFile{}
+		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
