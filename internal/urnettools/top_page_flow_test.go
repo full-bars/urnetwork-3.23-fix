@@ -140,3 +140,38 @@ func TestFlowVerdict(t *testing.T) {
 		}
 	}
 }
+
+// In the compact layout each label keeps its own cells. A note that does not
+// fit beside the rate moves to a free row, and no heading is overwritten.
+func TestFlowCompactLabelsDoNotOverlap(t *testing.T) {
+	for w := 20; w <= 60; w++ {
+		m, _, _ := flowUpperModel(t, false, 4<<20, 4<<20)
+		b := tui.New(w, 20)
+		m.drawFlowCompact(b, m.flowReading())
+		rows := strings.Split(b.String(), "\n")
+		out, back := flowPaid("OUT", 4<<20, false), flowPaid("BACK", 4<<20, false)
+		if !strings.Contains(rows[1], out) {
+			t.Errorf("width %d: the OUT rate is overwritten: %q", w, rows[1])
+		}
+		if !strings.Contains(rows[5], back) {
+			t.Errorf("width %d: the BACK rate is overwritten: %q", w, rows[5])
+		}
+		if !strings.Contains(rows[0], "URNETWORK") {
+			t.Errorf("width %d: URNETWORK is overwritten: %q", w, rows[0])
+		}
+		text := strings.Join(rows, "\n")
+		if !strings.Contains(text, "THE INTERNET") {
+			t.Errorf("width %d: THE INTERNET is missing:\n%s", w, text)
+		}
+		if w >= flowCompactHostHeadingWidth && !strings.Contains(rows[0], "THIS HOST") {
+			t.Errorf("width %d: THIS HOST is missing: %q", w, rows[0])
+		}
+		if w >= 24 {
+			for _, note := range []string{"requests to websites", "replies from websites"} {
+				if !strings.Contains(text, note[:min(len(note), w-2)]) {
+					t.Errorf("width %d: %q is missing:\n%s", w, note, text)
+				}
+			}
+		}
+	}
+}

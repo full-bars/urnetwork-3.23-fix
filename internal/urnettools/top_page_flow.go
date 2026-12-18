@@ -229,6 +229,10 @@ func (m *topModel) flowBar(b *tui.Buffer, x, w, y int, r flowReading) {
 	flowCentered(b, flowVerdict(r.out, r.back, r.stale), x, w, y+1, style, th.ASCII)
 }
 
+// flowCompactHostHeadingWidth is the narrowest width that keeps THIS HOST
+// between URNETWORK and THE INTERNET on the first row without touching either.
+const flowCompactHostHeadingWidth = 37
+
 // drawFlowCompact is the narrow layout: one column with the lanes.
 func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 	th := m.theme
@@ -237,15 +241,37 @@ func (m *topModel) drawFlowCompact(in *tui.Buffer, r flowReading) {
 		in.Put("Lanes need more room", 0, 0, th.Dim)
 		return
 	}
-	in.Put("URNETWORK", 1, 0, th.Accent)
-	flowCentered(in, "THIS HOST", 0, w, 0, th.Accent, th.ASCII)
-	in.Put("THE INTERNET", max(w-13, 1), 0, th.Accent)
-	in.Put(flowPaid("OUT", r.out, r.stale), 1, 1, th.OK)
-	in.Put("requests to websites", max(w-21, 1), 1, th.Dim)
+	// Each label gets its own cells. A heading or note that does not fit beside
+	// its neighbour moves to a free row, or is left out when no row is free.
+	const urnet, host, inet = "URNETWORK", "THIS HOST", "THE INTERNET"
+	in.Put(urnet, 1, 0, th.Accent)
+	switch {
+	case w >= flowCompactHostHeadingWidth:
+		flowCentered(in, host, 0, w, 0, th.Accent, th.ASCII)
+		in.Put(inet, w-len(inet)-1, 0, th.Accent)
+	case w >= 1+len(urnet)+1+len(inet)+1:
+		in.Put(inet, w-len(inet)-1, 0, th.Accent)
+	default:
+		in.Put(inet, max(w-len(inet)-1, 1), 3, th.Accent)
+	}
+	const outNote, backNote = "requests to websites", "replies from websites"
+	outText, backText := flowPaid("OUT", r.out, r.stale), flowPaid("BACK", r.back, r.stale)
+	in.Put(outText, 1, 1, th.OK)
+	switch {
+	case 1+len(outText)+1+len(outNote)+1 <= w:
+		in.Put(outNote, w-len(outNote)-1, 1, th.Dim)
+	case w >= 24:
+		in.Put(tui.Truncate(outNote, w-2, th.ASCII), 1, 3, th.Dim)
+	}
 	m.flowLane(in, 1, w-2, 2, r.out, r.stale, 1, th.OK)
 	m.flowLane(in, 1, w-2, 4, r.back, r.stale, -1, th.OK)
-	in.Put(flowPaid("BACK", r.back, r.stale), 1, 5, th.OK)
-	in.Put("replies from websites", max(w-22, 1), 5, th.Dim)
+	in.Put(backText, 1, 5, th.OK)
+	switch {
+	case 1+len(backText)+1+len(backNote)+1 <= w:
+		in.Put(backNote, w-len(backNote)-1, 5, th.Dim)
+	case w >= 24:
+		in.Put(tui.Truncate(backNote, w-2, th.ASCII), 1, 6, th.Dim)
+	}
 	m.flowBar(in, 1, w-2, 7, r)
 	m.drawFlowGoldCompact(in, 10, r)
 	m.drawFlowCompactInfo(in, 15)
