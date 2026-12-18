@@ -22,6 +22,8 @@
 
 ### Changed
 
+- API clients limit concurrent HTTPS connections per host to reduce handshake bursts after network changes.
+
 - **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 
 ### Fixed
