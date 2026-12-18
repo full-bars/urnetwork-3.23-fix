@@ -45,6 +45,31 @@ func (c *panelCanvas) arc(cx, cy, radius float64, start, end float64, style tui.
 	}
 }
 
+func panelPoint(cx, cy, radius, fraction float64) (float64, float64) {
+	a := panelAngle(fraction)
+	return cx + radius*math.Cos(a), cy + radius*math.Sin(a)*1.1
+}
+
+type panelTick struct {
+	fraction float64
+	label    string
+}
+
+func panelTicks(cpu bool) []panelTick {
+	if cpu {
+		return []panelTick{{0, "0"}, {.25, "25"}, {.5, "50"}, {.75, "75"}, {1, "100"}}
+	}
+	return []panelTick{{0, "0"}, {panelLevel(1), "1"}, {panelLevel(5), "5"}, {panelLevel(10), "10"}, {panelLevel(20), "20"}, {1, "40"}}
+}
+
+func (c *panelCanvas) line(x0, y0, x1, y1 float64, style tui.Style) {
+	n := max(1, int(math.Ceil(math.Max(math.Abs(x1-x0), math.Abs(y1-y0)))))
+	for i := 0; i <= n; i++ {
+		f := float64(i) / float64(n)
+		c.dot(int(math.Round(x0+(x1-x0)*f)), int(math.Round(y0+(y1-y0)*f)), style)
+	}
+}
+
 func (c *panelCanvas) flush(ascii bool) {
 	for p, d := range c.dots {
 		if c.b.Cell(p[0], p[1]).Rune != ' ' {
@@ -106,12 +131,25 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		cx, cy := float64(x*2), 18.0
 		canvas.arc(cx, cy, radius, 0, 1, th.Dim)
 		canvas.arc(cx, cy, radius, 0, vals[i], styles[i])
+		for _, tick := range panelTicks(i == 1) {
+			x0, y0 := panelPoint(cx, cy, radius+2, tick.fraction)
+			x1, y1 := panelPoint(cx, cy, radius+5, tick.fraction)
+			canvas.line(x0, y0, x1, y1, th.Dim)
+		}
+		nx, ny := panelPoint(cx, cy, radius*.78, vals[i])
+		canvas.line(cx, cy, nx, ny, th.Accent)
 		if i == 1 {
 			canvas.arc(cx, cy, radius+2, .85, 1, th.Bad)
 		}
 		in.Put(texts[i], x-len(texts[i])/2, 5, styles[i])
 	}
 	canvas.flush(th.ASCII)
+	for i, x := range centers {
+		for _, tick := range panelTicks(i == 1) {
+			px, py := panelPoint(float64(x*2), 18, radius+9, tick.fraction)
+			in.Put(tick.label, int(math.Round(px/2-float64(len(tick.label))/2)), int(math.Floor(py/4)), th.Dim)
+		}
+	}
 	m.systemText(in, 9, "CPU split by subsystem: not available yet", th.Dim)
 	mid, half := w/2, min(w/2-3, 34)
 	bar, empty := "█", "─"

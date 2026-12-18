@@ -83,3 +83,34 @@ func TestPanelPageAndLayout(t *testing.T) {
 		t.Fatal("System page shows panel content")
 	}
 }
+
+func TestPanelTicksAndNeedle(t *testing.T) {
+	for _, tc := range []struct{ f, x, y float64 }{{0, -math.Sqrt(.5), math.Sqrt(.5) * 1.1}, {.5, 0, -1.1}, {1, math.Sqrt(.5), math.Sqrt(.5) * 1.1}} {
+		x, y := panelPoint(0, 0, 1, tc.f)
+		if math.Abs(x-tc.x) > 1e-9 || math.Abs(y-tc.y) > 1e-9 {
+			t.Fatalf("point %v = %v,%v", tc.f, x, y)
+		}
+	}
+	for _, tc := range []struct {
+		cpu    bool
+		labels []string
+		values []float64
+	}{
+		{false, []string{"0", "1", "5", "10", "20", "40"}, []float64{0, 1, 5, 10, 20, 40}},
+		{true, []string{"0", "25", "50", "75", "100"}, []float64{0, .25, .5, .75, 1}},
+	} {
+		ticks := panelTicks(tc.cpu)
+		if len(ticks) != len(tc.labels) {
+			t.Fatal(ticks)
+		}
+		for i, tick := range ticks {
+			want := tc.values[i]
+			if !tc.cpu {
+				want = panelLevel(want)
+			}
+			if tick.label != tc.labels[i] || math.Abs(tick.fraction-want) > 1e-9 {
+				t.Fatal(tick)
+			}
+		}
+	}
+}
