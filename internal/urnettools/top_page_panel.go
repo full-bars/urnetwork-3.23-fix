@@ -77,6 +77,17 @@ func panelLampStates(stale bool, w *panelCPUWindow, extenderBps uint64, busy flo
 		valid && panelCPUValue(w, "idle") < 150}
 }
 
+// Gauges layouts. The full layout writes down to row 33 (the socket row), the
+// compact one down to row 18 (the trip line), so each needs one row more.
+const (
+	panelFullRows    = 34
+	panelCompactRows = 19
+	panelFullWidth   = 90
+)
+
+// panelCompact picks the compact layout when the full one does not fit.
+func panelCompact(rows, w int) bool { return rows < panelFullRows || w < panelFullWidth }
+
 // panelNeedle gives the needle position and whether it shows a live reading.
 // The CPU dial reads from the provider window or the host CPU, so cpuOK says if
 // either one has a measurement. A needle without one rests dimmed at zero.
@@ -186,7 +197,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	in := tui.DrawBox(b.Sub(content), "Gauges", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:panel", content)
 	w := in.Width()
-	if w < 30 || in.Height() < 14 {
+	if w < 30 || in.Height() < panelCompactRows {
 		m.systemText(in, 0, "Gauges need more room", th.Dim)
 		return
 	}
@@ -223,7 +234,7 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	}
 	canvas := panelCanvas{b: in, dots: make(map[[2]int]panelDot)}
 	radius := math.Min(float64(w)/4, 24)
-	compact := in.Height() < 22 || w < 90
+	compact := panelCompact(in.Height(), w)
 	if compact {
 		radius = 14
 	} else {

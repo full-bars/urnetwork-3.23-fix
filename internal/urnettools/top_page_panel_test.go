@@ -257,6 +257,51 @@ func TestPanelCarrierFrames(t *testing.T) {
 	}
 }
 
+// panelSizedModel is a model on the Gauges page with direction data.
+func panelSizedModel() *topModel {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.snap = &NodeSnapshot{}
+	m.snap.Resources.Host = &SnapshotHostResources{}
+	m.snapAt = topBase
+	m.snap.Traffic = &SnapshotTraffic{Directions: &SnapshotTrafficDirections{BillableTx: SnapshotTrafficDirection{NowBps: 1e6}, BillableRx: SnapshotTrafficDirection{NowBps: 2e6}}}
+	m.selectPageID("panel")
+	return m
+}
+
+// A layout is chosen only when the rows it writes fit. The full one writes down
+// to the socket row, the compact one to the trip line, and a smaller page says
+// it needs more room.
+func TestPanelLayoutFitsItsRows(t *testing.T) {
+	for _, tc := range []struct {
+		w, inner int
+		want     []string
+		unwanted []string
+	}{
+		{120, 35, []string{"SOCKETS RX", "coverage incomplete", "OUT TO THE INTERNET"}, nil},
+		{120, 34, []string{"SOCKETS RX", "coverage incomplete"}, nil},
+		{120, 33, []string{"TRIP", "SOCKETS RX"}, []string{"OUT TO THE INTERNET", "coverage incomplete"}},
+		{120, 22, []string{"TRIP", "SOCKETS RX"}, []string{"OUT TO THE INTERNET"}},
+		{80, 19, []string{"TRIP", "SOCKETS RX"}, nil},
+		{80, 18, []string{"Gauges need more room"}, []string{"TRIP", "CPU BUSY"}},
+		{120, 16, []string{"Gauges need more room"}, []string{"TRIP", "CPU BUSY"}},
+	} {
+		m := panelSizedModel()
+		b := tui.New(tc.w, tc.inner+5)
+		renderFresh(m, b)
+		frame := b.String()
+		for _, s := range tc.want {
+			if !strings.Contains(frame, s) {
+				t.Errorf("%dx%d inner: missing %q\n%s", tc.w, tc.inner, s, frame)
+			}
+		}
+		for _, s := range tc.unwanted {
+			if strings.Contains(frame, s) {
+				t.Errorf("%dx%d inner: unexpected %q\n%s", tc.w, tc.inner, s, frame)
+			}
+		}
+	}
+}
+
 func TestPanelThemeAndStaleFrames(t *testing.T) {
 	for _, name := range []string{"default", "mono", "high-contrast", "colorblind"} {
 		theme, ok := tui.ThemeByName(name)
