@@ -27,6 +27,15 @@ type panelCPUSource interface {
 	FetchCPUWindow(Provider) (*panelCPUWindow, error)
 }
 
+func panelCPUValidState(state string) bool {
+	switch state {
+	case "ok", "warming", "busy", "unavailable":
+		return true
+	default:
+		return false
+	}
+}
+
 func panelCPUFixture() *panelCPUWindow {
 	return &panelCPUWindow{State: "ok", Samples: 280, Rows: []panelCPURow{{"h3", 250}, {"h1", 40}, {"tls", 120}, {"proxy_dial", 30}, {"extender", 20}, {"contracts", 30}, {"gc", 70}, {"idle", 310}, {"other", 130}}}
 }

@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -107,6 +108,24 @@ type socketTopSource struct{}
 func (socketTopSource) Fetch(p Provider) (*NodeSnapshot, error) {
 	snap, _, err := fetchSnapshotFn(p)
 	return snap, err
+}
+
+func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
+	if p.StateDir == "" {
+		return nil, fmt.Errorf("provider has no state dir")
+	}
+	resp, err := sendSocketRequestTimeout(filepath.Join(p.StateDir, "provider.sock"), controlRequest{Cmd: "cpu_window"}, topLightTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		return &panelCPUWindow{State: "unavailable"}, nil
+	}
+	var window panelCPUWindow
+	if err := json.Unmarshal(resp.Raw, &window); err != nil || !panelCPUValidState(window.State) {
+		return nil, fmt.Errorf("invalid cpu window response")
+	}
+	return &window, nil
 }
 
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
