@@ -3,6 +3,7 @@ package urnettools
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
@@ -93,6 +94,42 @@ func (m *topModel) drawFlowPage(b *tui.Buffer, content tui.Rect) {
 			in.Put(line, rightX, row.y+1, row.style)
 		}
 	}
+	h1rx, h1tx, h3rx, h3tx := m.flowPlatformRates()
+	in.Put("Platform payload", rightX, 12, th.Accent)
+	in.Put(tui.Truncate("H1 rx/tx "+h1rx+" / "+h1tx, w-rightX, th.ASCII), rightX, 13, th.Graph)
+	in.Put(tui.Truncate("H3 rx/tx "+h3rx+" / "+h3tx, w-rightX, th.ASCII), rightX, 14, th.Graph)
+	in.Put(tui.Truncate("control: unavailable until counted", w-rightX, th.ASCII), rightX, 17, th.Dim)
+	socket := tui.DrawBox(in.Sub(tui.Rect{X: w / 2, Y: 20, W: w - w/2, H: 6}), "Observed socket I/O", th.Frame, th.Border, th.Accent, th.ASCII)
+	tx, rx, _, _, _, _, totalOK := m.directionData(false)
+	rxText, txText := "-", "-"
+	if totalOK && len(rx) > 0 {
+		rxText = tui.Rate(remoteAverage(rx))
+	}
+	if totalOK && len(tx) > 0 {
+		txText = tui.Rate(remoteAverage(tx))
+	}
+	socket.Put("RX "+rxText+"    TX "+txText, 0, 0, th.Graph)
+	socket.Put("Coverage incomplete", 0, 2, th.Warn)
+	legendY := in.Height() - 1
+	in.Put("Billable", 1, legendY, th.OK)
+	in.Put("Relayed by extender (bytes only)", 12, legendY, th.Warn)
+}
+
+func (m *topModel) flowPlatformRates() (string, string, string, string) {
+	prev, cur, ok := m.transportsHistory.window()
+	if !ok || cur.at <= prev.at {
+		return "-", "-", "-", "-"
+	}
+	seconds := float64(cur.at-prev.at) / float64(time.Second)
+	rate := func(before, after *LiveTransport) (string, string) {
+		if before == nil || after == nil || after.BytesRx < before.BytesRx || after.BytesTx < before.BytesTx {
+			return "-", "-"
+		}
+		return tui.Rate(float64(after.BytesRx-before.BytesRx) / seconds), tui.Rate(float64(after.BytesTx-before.BytesTx) / seconds)
+	}
+	h1rx, h1tx := rate(prev.transports.H1WebSocket, cur.transports.H1WebSocket)
+	h3rx, h3tx := rate(prev.transports.H3, cur.transports.H3)
+	return h1rx, h1tx, h3rx, h3tx
 }
 
 func flowBalance(up, down float64) (string, string) {
