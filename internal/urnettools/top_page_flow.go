@@ -19,8 +19,10 @@ type flowReading struct {
 
 func (m *topModel) flowReading() flowReading {
 	r := flowReading{}
-	up, down, _, _, _, _, ok := m.directionData(true)
-	if ok && len(up) > 0 && len(down) > 0 {
+	up, down, _, _, newest, _, ok := m.directionData(true)
+	// History whose newest sample is older than the graph window is not current,
+	// as on the remote panel, even when the provider keeps answering.
+	if ok && len(up) > 0 && len(down) > 0 && m.now().Sub(newest) < m.remoteWindow() {
 		r.known = true
 		r.out, r.back = remoteAverage(up), remoteAverage(down)
 	}

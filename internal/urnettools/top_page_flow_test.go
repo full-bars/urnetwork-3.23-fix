@@ -141,6 +141,25 @@ func TestFlowVerdict(t *testing.T) {
 	}
 }
 
+// A provider that keeps answering with a history that stopped advancing is
+// shown as no data once the newest sample is older than the graph window.
+func TestFlowReadingStaleWhenHistoryStopsAdvancing(t *testing.T) {
+	m, _, now := flowUpperModel(t, false, 4<<20, 4<<20)
+	if r := m.flowReading(); !r.known || r.stale {
+		t.Fatalf("fresh history is not known: %+v", r)
+	}
+	*now = now.Add(m.remoteWindow() + time.Second)
+	// every poll is accepted, so the snapshot itself is fresh
+	m.snapAt = *now
+	r := m.flowReading()
+	if r.connStale {
+		t.Fatalf("the snapshot should be fresh: %+v", r)
+	}
+	if r.known || !r.stale {
+		t.Fatalf("history older than the window is shown as current: %+v", r)
+	}
+}
+
 // In the compact layout each label keeps its own cells. A note that does not
 // fit beside the rate moves to a free row, and no heading is overwritten.
 func TestFlowCompactLabelsDoNotOverlap(t *testing.T) {
