@@ -118,6 +118,10 @@ func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodePanelCPUResponse(resp)
+}
+
+func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
 	if !resp.OK {
 		return &panelCPUWindow{State: "unavailable"}, nil
 	}

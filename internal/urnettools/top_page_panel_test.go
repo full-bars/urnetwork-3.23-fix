@@ -175,3 +175,42 @@ func TestPanelLamps(t *testing.T) {
 		})
 	}
 }
+
+func TestPanelCPUProviderResponses(t *testing.T) {
+	for _, state := range []string{"ok", "warming", "busy", "unavailable"} {
+		t.Run(state, func(t *testing.T) {
+			raw := `{"ok":true,"state":"` + state + `","age_ms":12,"samples":3,"lost":1,"truncated":true,"rows":[{"class":"h3","tenths":240}]}`
+			w, err := decodePanelCPUResponse(controlResponse{OK: true, Raw: []byte(raw)})
+			if err != nil || w.State != state || w.AgeMS != 12 || w.Samples != 3 || w.Lost != 1 || !w.Truncated || panelCPUValue(w, "h3") != 240 {
+				t.Fatalf("response: %#v, %v", w, err)
+			}
+		})
+	}
+	w, err := decodePanelCPUResponse(controlResponse{Error: "unknown command"})
+	if err != nil || w.State != "unavailable" {
+		t.Fatalf("old provider: %#v, %v", w, err)
+	}
+}
+
+func TestPanelCPUFrames(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		for _, state := range []string{"ok", "warming"} {
+			m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+			m.snap = &NodeSnapshot{}
+			m.snap.Resources.Host = &SnapshotHostResources{}
+			m.snapAt = topBase
+			m.panelCPU = panelCPUFixture()
+			m.panelCPU.State = state
+			m.selectPageID("panel")
+			b := tui.New(size[0], size[1])
+			renderFresh(m, b)
+			want := "25.0% H3"
+			if state == "warming" {
+				want = "Collecting"
+			}
+			if !strings.Contains(b.String(), want) {
+				t.Fatalf("%dx%d %s missing %q\n%s", size[0], size[1], state, want, b.String())
+			}
+		}
+	}
+}
