@@ -148,3 +148,65 @@ func tryLoadJSON(path string, target interface{}) (bool, error) {
 
 	return true, nil
 }
+
+// Seams for the raw-bytes helpers below. Tests replace them to fail one step
+// (a short disk, a refused rename) that a real filesystem cannot be asked for
+// on demand.
+var (
+	atomicFileRename = os.Rename
+	atomicFileSync   = func(f *os.File) error { return f.Sync() }
+)
+
+// writeSyncedFile writes data to path (created or truncated with perm) and
+// fsyncs it before returning. A partial file is removed on failure.
+func writeSyncedFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := atomicFileSync(f); err != nil {
+		f.Close()
+		os.Remove(path)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+// renameSynced renames tmp over path and fsyncs the parent directory so the new
+// name survives a crash. The file is left at tmp when the rename fails. A
+// directory sync that fails after the rename is not an error: the rename has
+// already happened.
+func renameSynced(tmp, path string) error {
+	if err := atomicFileRename(tmp, path); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		dir.Sync()
+		dir.Close()
+	}
+	return nil
+}
+
+// atomicWriteFileSynced replaces path with data without a reader ever seeing a
+// partial file: temp file, fsync, rename, fsync of the directory. The temp file
+// is removed when any step fails.
+func atomicWriteFileSynced(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := writeSyncedFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := renameSynced(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
