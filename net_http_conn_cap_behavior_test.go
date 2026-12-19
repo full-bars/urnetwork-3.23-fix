@@ -41,7 +41,7 @@ func TestAPIConnectionCapAndReset(t *testing.T) {
 			t.Errorf("old pool started %d dials, want 2", got)
 		}
 		NetworkChanged()
-		newClient := d.HttpClient()
+		newClient := strategy.httpClientForDialer(d)
 		if newClient == oldClient {
 			t.Error("close reused old client")
 		}
@@ -91,4 +91,35 @@ func TestAPIConnectionListenerStopsOnContextCancel(t *testing.T) {
 			t.Fatal("cancelled strategy still receives network changes")
 		}
 	})
+}
+
+// NetworkChanged must return while pool retirement is blocked on the strategy.
+func TestAPIConnectionNetworkChangeDoesNotBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := &clientDialer{settings: DefaultClientStrategySettings()}
+		strategy := &ClientStrategy{dialers: map[*clientDialer]bool{d: true}}
+		strategy.listenForNetworkChanges(ctx)
+		defer strategy.Close()
+		before := strategy.httpClientForDialer(d)
+		strategy.mutex.Lock()
+		NetworkChanged()
+		strategy.mutex.Unlock()
+		synctest.Wait()
+		if strategy.httpClientForDialer(d) == before {
+			t.Error("old pool survived network change")
+		}
+	})
+}
+
+func TestAPIConnectionStrategyCloseReleasesPools(t *testing.T) {
+	d := &clientDialer{settings: DefaultClientStrategySettings()}
+	strategy := &ClientStrategy{dialers: map[*clientDialer]bool{d: true}}
+	strategy.listenForNetworkChanges(context.Background())
+	_ = strategy.httpClientForDialer(d)
+	strategy.Close()
+	if d.httpClient != nil || d.plainHTTPTransport != nil {
+		t.Fatal("strategy close retained a pool")
+	}
 }
