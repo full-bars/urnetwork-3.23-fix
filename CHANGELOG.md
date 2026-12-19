@@ -4,6 +4,8 @@
 
 ### Added
 
+- **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
+
 - **The provider answers a `cpu_window` control request with its CPU split.** The provider samples about five seconds of the Go CPU profiler, reuses the result for 15 seconds, and reports tenths of a percent for `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The states are `ok`, `warming`, `busy` and `unavailable`.
 
 - **The Lanes page in `urnet-tools top` shows OUT and BACK lanes.** It also shows per-carrier extender lanes, marked as relayed by extender, bytes only, and the CPU subsystem split.

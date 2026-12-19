@@ -171,6 +171,9 @@ func fleetCommand(opts docopt.Opts) error {
 	// storage prepares what the writes below need, from no fleet at all. Its
 	// stdout is the one JSON document an operator saves, so the advice goes to
 	// the process's own stderr, which initGlog has left unredirected.
+	if mustBoolOpt(opts, "init") {
+		return fleetInit(opts, os.Stdout, processStderr, fleetInitRandom)
+	}
 	if mustBoolOpt(opts, "storage") {
 		return fleetStorage(context.Background(), opts, os.Stdout, processStderr)
 	}

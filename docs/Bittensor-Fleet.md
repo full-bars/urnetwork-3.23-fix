@@ -46,6 +46,7 @@ The commitment sha256 is the value the fleet hotkey writes to Subtensor's commit
         [-v...]
     provider fleet storage apply --plan=<path> --plan-sha256=<hash>
         [-v...]
+    provider fleet init --chain_id=<n> --coordinator=<0xhex> --hotkey=<hotkey> [--netuid=<n>] [--fleet_id=<0xhex>] [--generation=<n>] [--client_seed_file=<path>] [--client_id=<hex>] [--member=<client_id>:<client_key>]...
     provider fleet manifest --manifest=<path>
         [-v...]
     provider fleet register --manifest=<path> --hotkey_seed_file=<path> --coldkey_seed_file=<path> --substrate=<ws_url>...
@@ -76,6 +77,7 @@ The commitment sha256 is the value the fleet hotkey writes to Subtensor's commit
         [-v...]
 ```
 
+- `provider fleet init` builds a canonical manifest locally. Redirect stdout to a file; the commitment and member count go to stderr. Supply at least one member, or a private client seed file and its client ID.
 - `provider fleet manifest` prints the manifest's canonical form, its commitment sha256 and its member count. Reads only.
 - `provider fleet register` registers the manifest hotkey on the manifest netuid (the head-tier fleet's own burned registration), signed by the fleet coldkey through `--substrate` (repeatable, tried in order). It is a plan unless `--apply` is given: without it, the command reads the live burn economics and the coldkey balance, refuses a burn above the cap, builds and signs the `register_limit` extrinsic, quotes its fee and stops, and broadcasts nothing (`--dry-run` selects the same no-broadcast plan). With `--apply` it submits the write and waits for canonical finality. `--burn_limit_rao` caps the registration burn (default: the burn observed at the finalized read); `--fee_limit_rao` caps the native transaction fee (default 10,000,000 rao, sized above the observed registration fee). Every broadcast is journaled under the provider state, and a retained native write is replayed only with `--apply`. Writes.
 - `provider fleet publish` writes the fleet commitment (the manifest commitment hash) to the chain through `--substrate` and verifies the write is finalized. It has no plan flag: publish always writes.
