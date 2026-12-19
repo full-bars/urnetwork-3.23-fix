@@ -156,6 +156,21 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Fleet manifest builder
+
+**Purpose**: Let an operator build a canonical fleet manifest with `provider fleet init`, as the head tier guides tell them to, instead of writing the file by hand.
+
+**Files changed**: `provider/fleet_init.go` (new), `provider/fleet_init_test.go` (new), `provider/fleet.go`, `provider/main.go`, `provider/cli_front.go`, `docs/Bittensor-Fleet.md`, `docs/Bittensor-Head-Tier.md`, `CHANGELOG.md`.
+
+**Behavior**:
+- `provider fleet init --chain_id=<n> --coordinator=<0xhex> --hotkey=<hotkey> [--netuid=<n>] [--fleet_id=<0xhex>] [--generation=<n>] [--client_seed_file=<path>] [--client_id=<hex>] [--member=<client_id>:<client_key>]...` writes one manifest line to stdout. The commitment hash and member count go to stderr.
+- The client key is derived from the seed file. The seed is never printed or logged, and the file must be a private regular file.
+- For the same inputs the output is byte for byte what the upstream command prints, and `provider fleet manifest` accepts it unchanged. The tests `TestFleetInitOffline` and `TestFleetInitRefusals` cover the round trip and the refusals.
+
+**How to Identify in New Upstream**: Search for `fleetInit` in the upstream miner's `fleet_init.go`.
+
+---
+
 ## Provider share limiter
 
 **Purpose**: Let a provider owner cap the speed the device shares at.
