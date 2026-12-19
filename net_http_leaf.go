@@ -26,6 +26,9 @@ func (self *ClientStrategy) CloseIdleConnections() {
 // resolver and unregisters its network-change listener.
 func (self *ClientStrategy) Close() {
 	self.closeOnce.Do(func() {
+		if self.stopNetworkListener != nil {
+			self.stopNetworkListener()
+		}
 		if self.removeNetworkListener != nil {
 			self.removeNetworkListener()
 		}

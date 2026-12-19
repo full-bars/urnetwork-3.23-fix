@@ -242,6 +242,7 @@ type ClientStrategy struct {
 	// lived owner may also close.
 	closeOnce                sync.Once
 	removeNetworkListener    func()
+	stopNetworkListener      func() bool
 	networkChangeCancel      context.CancelFunc
 	networkChangeDone        chan struct{}
 	networkGeneration        *atomic.Uint64
@@ -547,8 +548,10 @@ func (self *ClientStrategy) listenForNetworkChanges(ctx context.Context) {
 	})
 	var once sync.Once
 	self.removeNetworkListener = func() { once.Do(remove) }
-	context.AfterFunc(ctx, self.removeNetworkListener)
+	stop := context.AfterFunc(ctx, self.removeNetworkListener)
+	self.stopNetworkListener = stop
 	runtime.AddCleanup(self, func(cleanup func()) { cleanup() }, func() {
+		stop()
 		remove()
 		cancel()
 	})

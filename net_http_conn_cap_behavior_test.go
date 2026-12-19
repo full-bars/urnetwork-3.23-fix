@@ -87,7 +87,7 @@ func TestAPIConnectionListenerStopsOnContextCancel(t *testing.T) {
 		cancel()
 		synctest.Wait()
 		NetworkChanged()
-		if got := d.HttpClient(); got != before {
+		if got := strategy.httpClientForDialer(d); got != before {
 			t.Fatal("cancelled strategy still receives network changes")
 		}
 	})
