@@ -47,6 +47,9 @@ func TestAPIConnectionCapAndReset(t *testing.T) {
 		}
 		newDone := start(newClient, 2)
 		synctest.Wait()
+		if strategy.httpClientForDialer(d) != newClient {
+			t.Error("worker retired the new pool twice")
+		}
 		if got := dials.Load(); got != 4 {
 			t.Errorf("new pool total dials %d, want 4", got)
 		}
