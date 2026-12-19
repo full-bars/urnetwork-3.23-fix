@@ -240,8 +240,12 @@ type ClientStrategy struct {
 	// the pooled connections and the internal DoH resolver, later calls do
 	// nothing. This matters when a transport owns a strategy that a shorter
 	// lived owner may also close.
-	closeOnce             sync.Once
-	removeNetworkListener func()
+	closeOnce                sync.Once
+	removeNetworkListener    func()
+	networkChangeCancel      context.CancelFunc
+	networkChangeDone        chan struct{}
+	networkGeneration        *atomic.Uint64
+	appliedNetworkGeneration uint64
 	// closed records that Close ran, so an owner can tell the strategy was
 	// released (PlatformTransportSettings.OwnClientStrategy).
 	closed atomic.Bool
@@ -505,19 +509,49 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 // The listener holds only a weak reference so it cannot retain a strategy.
 func (self *ClientStrategy) listenForNetworkChanges(ctx context.Context) {
 	ref := weak.Make(self)
-	remove := AddNetworkChangeListener(func() {
-		if strategy := ref.Value(); strategy != nil {
-			strategy.mutex.Lock()
-			defer strategy.mutex.Unlock()
-			for dialer := range strategy.dialers {
-				dialer.Close()
+	workerCtx, cancel := context.WithCancel(ctx)
+	work := make(chan struct{}, 1)
+	done := make(chan struct{})
+	self.networkChangeCancel = cancel
+	self.networkChangeDone = done
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-work:
+				if workerCtx.Err() != nil {
+					return
+				}
+				if strategy := ref.Value(); strategy != nil {
+					HandleError(func() {
+						strategy.mutex.Lock()
+						defer strategy.mutex.Unlock()
+						if !strategy.closed.Load() {
+							strategy.applyNetworkChangeWithLock()
+						}
+					})
+				}
 			}
+		}
+	}()
+	generation := new(atomic.Uint64)
+	self.networkGeneration = generation
+	remove := AddNetworkChangeListener(func() {
+		generation.Add(1)
+		select {
+		case work <- struct{}{}:
+		default:
 		}
 	})
 	var once sync.Once
 	self.removeNetworkListener = func() { once.Do(remove) }
 	context.AfterFunc(ctx, self.removeNetworkListener)
-	runtime.AddCleanup(self, func(remove func()) { remove() }, self.removeNetworkListener)
+	runtime.AddCleanup(self, func(cleanup func()) { cleanup() }, func() {
+		remove()
+		cancel()
+	})
 }
 
 func (self *ClientStrategy) SetCustomExtenders(extenderIpSecrets map[netip.Addr]string) {
@@ -1191,9 +1225,29 @@ func (self *ClientStrategy) serialEval(ctx context.Context, eval func(ctx contex
 
 }
 
+func (self *ClientStrategy) applyNetworkChangeWithLock() {
+	if self.networkGeneration != nil {
+		generation := self.networkGeneration.Load()
+		if generation != self.appliedNetworkGeneration {
+			for d := range self.dialers {
+				d.Close()
+			}
+			self.appliedNetworkGeneration = generation
+		}
+	}
+}
+
+// httpClientForDialer applies a pending path change before selecting a pool.
+func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.applyNetworkChangeWithLock()
+	return dialer.HttpClient()
+}
+
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
@@ -1237,7 +1291,7 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 	// 3. continue from 1 until timeout
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
@@ -1260,7 +1314,7 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 		return newEvalResultFromHttpResponse(response, err)
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
 		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
