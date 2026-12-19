@@ -25,10 +25,12 @@ func (self *ClientStrategy) CloseIdleConnections() {
 }
 
 // Close releases the strategy's pooled connections and its internal DoH
-// resolver. The fork's strategy carries no cancel or listener-unsubscribe
-// fields yet, so this closes what exists.
+// resolver and unregisters its network-change listener.
 func (self *ClientStrategy) Close() {
 	self.closeOnce.Do(func() {
+		if self.removeNetworkListener != nil {
+			self.removeNetworkListener()
+		}
 		self.CloseIdleConnections()
 		if self.internalDohResolver != nil {
 			self.internalDohResolver.Close()
