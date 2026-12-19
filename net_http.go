@@ -15,12 +15,14 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	// "golang.org/x/net/proxy"
 
@@ -238,7 +240,8 @@ type ClientStrategy struct {
 	// the pooled connections and the internal DoH resolver, later calls do
 	// nothing. This matters when a transport owns a strategy that a shorter
 	// lived owner may also close.
-	closeOnce sync.Once
+	closeOnce             sync.Once
+	removeNetworkListener func()
 	// closed records that Close ran, so an owner can tell the strategy was
 	// released (PlatformTransportSettings.OwnClientStrategy).
 	closed atomic.Bool
@@ -484,7 +487,7 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		}
 	}
 
-	return &ClientStrategy{
+	strategy := &ClientStrategy{
 		ctx:                 ctx,
 		log:                 loggerOrDefault(settings.Log),
 		settings:            settings,
@@ -494,7 +497,27 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		resolvedExtenderIps: resolvedExtenderIps,
 		extenderIpSecrets:   map[netip.Addr]string{},
 	}
+	strategy.listenForNetworkChanges(ctx)
+	return strategy
+}
 
+// listenForNetworkChanges retires pools bound to the old network path.
+// The listener holds only a weak reference so it cannot retain a strategy.
+func (self *ClientStrategy) listenForNetworkChanges(ctx context.Context) {
+	ref := weak.Make(self)
+	remove := AddNetworkChangeListener(func() {
+		if strategy := ref.Value(); strategy != nil {
+			strategy.mutex.Lock()
+			defer strategy.mutex.Unlock()
+			for dialer := range strategy.dialers {
+				dialer.Close()
+			}
+		}
+	})
+	var once sync.Once
+	self.removeNetworkListener = func() { once.Do(remove) }
+	context.AfterFunc(ctx, self.removeNetworkListener)
+	runtime.AddCleanup(self, func(remove func()) { remove() }, self.removeNetworkListener)
 }
 
 func (self *ClientStrategy) SetCustomExtenders(extenderIpSecrets map[netip.Addr]string) {

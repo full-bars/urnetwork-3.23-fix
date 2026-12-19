@@ -17,6 +17,11 @@ func TestAPIConnectionCapAndReset(t *testing.T) {
 		var dials atomic.Int32
 		release := make(chan struct{})
 		d := &clientDialer{settings: settings}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		strategy := &ClientStrategy{dialers: map[*clientDialer]bool{d: true}}
+		strategy.listenForNetworkChanges(ctx)
+		defer strategy.Close()
 		d.httpDialTlsContext = func(context.Context, string, string) (net.Conn, error) {
 			dials.Add(1)
 			<-release
@@ -35,7 +40,7 @@ func TestAPIConnectionCapAndReset(t *testing.T) {
 		if got := dials.Load(); got != 2 {
 			t.Errorf("old pool started %d dials, want 2", got)
 		}
-		d.Close()
+		NetworkChanged()
 		newClient := d.HttpClient()
 		if newClient == oldClient {
 			t.Error("close reused old client")
@@ -69,4 +74,21 @@ func TestAPIPlainHTTPPoolIsUncappedAndClosed(t *testing.T) {
 	if d.httpClient != nil || d.plainHTTPTransport != nil {
 		t.Fatal("close retained a transport")
 	}
+}
+
+func TestAPIConnectionListenerStopsOnContextCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		d := &clientDialer{settings: DefaultClientStrategySettings()}
+		strategy := &ClientStrategy{dialers: map[*clientDialer]bool{d: true}}
+		strategy.listenForNetworkChanges(ctx)
+		defer strategy.Close()
+		before := d.HttpClient()
+		cancel()
+		synctest.Wait()
+		NetworkChanged()
+		if got := d.HttpClient(); got != before {
+			t.Fatal("cancelled strategy still receives network changes")
+		}
+	})
 }
