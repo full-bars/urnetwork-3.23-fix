@@ -400,7 +400,11 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	}
 	in.Put(verdict, mid-len(verdict)/2, verdictY, th.Accent)
 	var ein, eout uint64
-	for _, c := range m.extender.CarrierBytes {
+	var carriers []ExtenderCarrierBytes
+	if !m.extender.Stale {
+		carriers = append(carriers, m.extender.CarrierBytes...)
+	}
+	for _, c := range carriers {
 		ein += c.RateInBps
 		eout += c.RateOutBps
 	}
@@ -411,7 +415,6 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if !compact {
 		in.Put("RELAYED BY EXTENDER  bytes only", 0, carrierY, th.Warn)
 	}
-	carriers := append([]ExtenderCarrierBytes(nil), m.extender.CarrierBytes...)
 	sort.SliceStable(carriers, func(i, j int) bool {
 		return carriers[i].RateInBps+carriers[i].RateOutBps > carriers[j].RateInBps+carriers[j].RateOutBps
 	})

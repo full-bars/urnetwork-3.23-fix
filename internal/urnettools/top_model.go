@@ -1411,6 +1411,10 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.proxyDetailAt = time.Time{}
 	m.proxyPopup = false
 	m.extender = ExtenderReading{}
+	if i < len(m.providerExt) && m.providerExt[i].Source == SourceControlSocket {
+		m.extender = m.providerExt[i]
+		m.extender.Stale = true
+	}
 	m.carriers.reset()
 	m.extenderBusy = false
 	m.lastExtender = time.Time{}
