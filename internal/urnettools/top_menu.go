@@ -188,6 +188,7 @@ func (m *topModel) menuCycle(d int) {
 	case topMenuResetLayout:
 		m.layout = topLayout{}
 		m.menuNote = "layout reset"
+		m.setNotice("layout reset")
 		if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
 			m.menuNote = "could not save: " + err.Error()
 		}
