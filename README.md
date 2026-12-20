@@ -173,6 +173,20 @@ On Windows, run the same commands in PowerShell but use a Windows path, e.g.
 `urnet-tools proxy add "$env:USERPROFILE\Downloads\proxies.txt"`. Full per-OS
 walkthrough, including the `.txt.txt` extension trap: [Adding Proxies](docs/Adding-Proxies.md).
 
+> [!IMPORTANT]
+> **Only SOCKS5 proxies are supported.** HTTP and HTTPS proxies cannot carry URnetwork provider traffic. Lines starting with `http://` or `https://` are parked at load time and never dialed. If a bare `host:port:user:pass` proxy answers a SOCKS5 handshake with an HTTP reply, or stays silent on the SOCKS5 greeting, the provider checks it once in the background with a single HTTP `CONNECT` to the URnetwork API and sends no traffic through it. Confirmed HTTP proxies are parked for the run (`http proxy (needs socks5), parked`) until you fix the proxy list and reload.
+>
+> When HTTP proxy lines are loaded, the provider logs:
+>
+> ```text
+> ==== PROXY CONFIG PROBLEM ====
+> N of M proxy lines start with http:// or https://. URnetwork providers only support SOCKS5 proxies.
+> HTTP proxies cannot carry provider traffic. Replace them with socks5:// (or host:port:user:pass for a SOCKS5 proxy).
+> Your provider will earn nothing through these proxies.
+> ```
+>
+> Replace HTTP proxies with SOCKS5 endpoints and run `urnet-tools proxy refresh`. See [Proxy Management](docs/Proxy-Management.md#socks5-only-http-proxies-are-parked).
+
 > [!NOTE]
 > Since v3.23.0-fix.27.0, `urnet-tools` is a Go binary that finds every provider on the box. The old POSIX shell and PowerShell versions are retired. It refuses to act on an ambiguous target. On a machine with several providers, pass `--unit`, `--user`, `--network`, `--network-id` or `--state-dir`. See [docs/urnet-tools-go.md](docs/urnet-tools-go.md).
 >

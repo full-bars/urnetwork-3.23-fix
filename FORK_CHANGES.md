@@ -8,6 +8,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 
 
+## HTTP proxy detection, active CONNECT confirmation, and parking
+
+**Purpose**: Operators who accidentally loaded HTTP proxies (either with `http://` or as bare `host:port:user:pass`) previously saw only generic API connectivity timeout errors and endless 5 minute retries. The provider now detects HTTP proxies from both config lines and SOCKS5 handshake behavior, confirms silent proxies once with an active HTTP `CONNECT` probe, logs a clear startup block, parks confirmed HTTP proxies, and surfaces the reason in `urnet-tools status` and `proxy_health.state`.
+
+**Files changed**: `proxy_dial_stage.go` (new), `proxy_dial_stage_test.go` (new), `net.go`, `proxy_health.go`, `provider/proxy_http_warn.go` (new), `provider/proxy_http_warn_test.go` (new), `provider/proxy_http_confirm.go` (new), `provider/proxy_http_confirm_test.go` (new), `provider/proxy_http_park_test.go` (new), `provider/proxy_source_line.go`, `provider/proxy_health_log.go`, `provider/proxy_health_log_test.go`, `provider/node_snapshot.go`, `provider/proxy_reload.go`, `provider/main.go`, `provider/main_test.go`, `internal/urnettools/snapshot.go`, `internal/urnettools/cli.go`, `internal/urnettools/status_panel_test.go`, `README.md`, `docs/Proxy-Management.md`, `CHANGELOG.md`.
+
+**Behavior**:
+- **Stage-tagged SOCKS5 dial errors.** `ProxySettings.NewDialContext` tags failures by stage (`tcp_connect`, `greeting_silent`, `greeting_http`, `greeting_non_socks`, `socks5_auth`, `socks5_connect`, `established`). `classifyAuthFailureCause` never blames `api.bringyour.com` for a proxied attempt unless the failure happened after `established`.
+- **Line and behavior warnings.** `http://` and `https://` lines trigger a startup `==== PROXY CONFIG PROBLEM ====` block (counts and line numbers only, never hosts or credentials). Silent greetings from at least 3 proxies and 80 percent of those reaching the handshake emit a matching block plus a 10 minute reminder.
+- **Bounded active confirmation.** After the first handshake cycle, silent or non-SOCKS proxies are checked once in the background with a single HTTP `CONNECT` to the URnetwork API (5 second timeout, 256 byte max read, immediate close on 200, no traffic sent, max 20 proxies per run, max 3 concurrent in list order).
+- **Park rule and status surfacing.** Scheme lines are never dialed. Proxies flagged by scheme, `HTTP/` greeting reply, or active `CONNECT` confirmation are parked for the run with no retries, excluded from `[pace] warmup` counters, shown as `http proxy (needs socks5), parked` in `proxy_health.state` and `urnet-tools status`, and released when the proxy list is reloaded.
+
+**How to Identify in New Upstream**: Search for `ProxyDialStage`, `httpProxyTracker`, `httpProxyConfirmer`, and `MarkProxyHTTPParked`.
+
+---
+
 ## Memory shed lowers the running-proxy cap under sustained memory pressure
 
 **Purpose**: A box can run out of memory before the thrash watchdog or the OOM cap acts. Memory shed watches the live heap and the host memory signal and lowers a running-proxy cap in small steps, so the pool shrinks before the provider is killed.

@@ -2,6 +2,26 @@
 
 This guide covers how to monitor, update, and prune your proxy list dynamically without restarting the provider.
 
+## SOCKS5 Only (HTTP Proxies Are Parked)
+
+URnetwork providers only support SOCKS5 proxies. HTTP and HTTPS proxies cannot carry provider traffic.
+
+When your proxy list contains lines starting with `http://` or `https://`, the provider logs a startup warning block with counts and line numbers only (never hosts or credentials):
+
+```text
+==== PROXY CONFIG PROBLEM ====
+N of M proxy lines start with http:// or https://. URnetwork providers only support SOCKS5 proxies.
+HTTP proxies cannot carry provider traffic. Replace them with socks5:// (or host:port:user:pass for a SOCKS5 proxy).
+Your provider will earn nothing through these proxies.
+```
+
+Bare `host:port:user:pass` HTTP proxies have no scheme prefix. The provider detects them from SOCKS5 handshake behavior:
+
+- **HTTP reply to SOCKS5 greeting**: if the proxy replies with `HTTP/...`, the provider logs a rate-limited warning (`proxy N (<addr>) answered a SOCKS5 handshake with an HTTP reply: this is an HTTP proxy, SOCKS5 is required`) and parks the proxy immediately.
+- **Silent SOCKS5 greeting**: if most proxies that reach the handshake accept TCP and stay silent (at least 3 proxies and at least 80 percent), the provider prints a `==== PROXY CONFIG PROBLEM ====` block and a reminder every 10 minutes.
+- **One-time active CONNECT confirmation**: for proxies that stay silent or send a non-SOCKS first byte, the provider checks up to 20 proxies per run (at most 3 at a time, 5 second timeout) in the background after the first handshake cycle. It opens one TCP connection, sends a single `CONNECT` to the URnetwork API, reads at most 256 bytes, closes the connection immediately, and sends no traffic through it. A `HTTP/1.` response confirms the proxy is an HTTP proxy (`proxy N is an HTTP proxy. URnetwork needs SOCKS5.`).
+- **Parking and reload**: any proxy flagged by an `http://`/`https://` scheme, an `HTTP/` greeting reply, or active `CONNECT` confirmation is parked for the run. Scheme lines are never dialed. Parked HTTP proxies are never retried, excluded from `[pace] warmup` counters, and shown in `urnet-tools status` and `proxy_health.state` as `http proxy (needs socks5), parked`. Replace the entries with SOCKS5 endpoints and run `urnet-tools proxy refresh` (or restart) to release them.
+
 ## Proxies and UDP
 
 A proxied identity sends its traffic through a SOCKS5 proxy. TCP works through any working SOCKS5 proxy. UDP works only when the proxy has a UDP relay. A relay is the SOCKS5 feature that forwards UDP packets. UDP carries DNS queries, STUN requests, QUIC, HTTP/3, and some game traffic. HTTP/3 is QUIC over UDP.

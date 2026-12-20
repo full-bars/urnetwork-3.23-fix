@@ -4,6 +4,8 @@
 
 ### Added
 
+- **HTTP proxy detection, active `CONNECT` confirmation, and automatic parking.** Proxies configured with `http://` or `https://` are parked at load time and never dialed, with a startup `==== PROXY CONFIG PROBLEM ====` warning block showing counts and line numbers only. SOCKS5 dial failures are now tagged by handshake stage so proxied failures never blame `api.bringyour.com` unless the tunnel was already established. For bare `host:port:user:pass` proxies that stay silent or return non-SOCKS bytes on the SOCKS5 greeting, the provider checks up to 20 proxies per run (3 at a time, 5 second timeout) once in the background with a single `CONNECT` to the URnetwork API and sends no traffic through it. Proxies flagged as HTTP proxies are parked for the run with no retries, excluded from `[pace] warmup` counters, shown as `http proxy (needs socks5), parked` in `proxy_health.state` and `urnet-tools status`, and released on proxy list reload.
+
 - **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
 
 - **The provider answers a `cpu_window` control request with its CPU split.** The provider samples about five seconds of the Go CPU profiler, reuses the result for 15 seconds, and reports tenths of a percent for `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The states are `ok`, `warming`, `busy` and `unavailable`.
