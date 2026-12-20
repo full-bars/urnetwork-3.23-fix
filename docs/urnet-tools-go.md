@@ -228,6 +228,14 @@ The Traffic chart and the direction pages use the same scale. They read the one-
 
 The overview graphs mark up to three spaced local peaks in view with `◆`, or `^` and `v` in ASCII and the TTY style, and place compact rate labels (such as `19.9K` or `53.5M`) beside each peak and at the live right edge. Labels flip left near the right edge and never overwrite the axis or border. Each theme gives Billable and Total distinct dark-background hues with a dimmer history gradient toward the left, a brighter live tail, a warm peak accent and a quiet zero line. The legend line under the box reads `Cube-root scale`. On a time scale it also prints the peak value, for example `Cube-root scale  ◆ peak 200 MiB/s`, when the line has room for it.
 
+Press `O` (or pick `Graphs` in the `m` menu) to cycle how Total and Billable are plotted on the Overview:
+
+- `split` (default): separate Billable and Total graphs (or Billable alone on short terminals under 14 rows).
+- `overlay`: Total and Billable on one shared cube-root y-axis, with Total drawn dim in the background and Billable bright on top so the gap between the lines reads as unbilled traffic. Peak and live-edge labels carry trace prefixes (`T` and `B`, for example `T 26K` and `B 20K`), and both series stay visible even on an 80x24 screen.
+- `overlay-mirrored`: Total in the upper half and Billable in the lower half on one shared cube-root scale, keeping the two traces separate while sharing one axis.
+
+The choice is saved in `top.conf` as `graph.mode` when set to an overlay mode; default `split` omits the key so a fresh config changes nothing. In `mono` (`NO_COLOR` / `TERM=dumb`) and TTY styles, Total uses `~` (`^` peaks) and Billable uses `*` (`+` or `v` peaks) with zero terminal attributes.
+
 ## Rates and bytes in the Now panel
 
 The panel opens with a `RATE` block. `billable` and `total` each show the current rate and the provider's one and five minute averages under `now`, `1m` and `5m`. The now column keeps the full unit and the two average columns use the short units (`K`, `M`, `G`, `T`). The billable rate is green while it moves and dim when it is idle or the connection is stale. When the panel is too narrow for all three columns, `5m` drops first and then `1m`; the now column always stays.
@@ -412,7 +420,7 @@ The style name appears in the legend row when the panel is wide enough; in narro
 
 ## Mouse and keyboard mode
 
-Press `m` and select `Reset layout` to restore the default box arrangement. The choice clears saved dividers and the side width. If a provider stops answering, the Extender box marks its last reading stale until a new reading arrives.
+Press `m` and select `Reset layout` to restore the default box arrangement and split graphs. The choice clears saved dividers, the side width, and any saved `graph.mode`. If a provider stops answering, the Extender box marks its last reading stale until a new reading arrives.
 
 `urnet-tools top` runs the terminal in one of two modes. In mouse mode the terminal reports clicks, hover and the wheel to top, so a click on a footer hint, a page tab or a divider works. In keyboard mode that reporting is off, so the terminal keeps the mouse and its own text selection works with an ordinary drag.
 

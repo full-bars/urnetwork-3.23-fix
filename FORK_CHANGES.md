@@ -5110,3 +5110,15 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: Windowed throughput columns sit on an absolute time grid so completed columns keep their values as the window slides. Between polls the trace advances in sub-cell braille dot columns driven by the render clock, and the axis ceiling eases with bounded per-frame steps (fast up, slow down) instead of snapping. Up to three spaced local peaks and the live-edge value are labeled inline with edge flipping and collision avoidance, keeping ASCII, TTY, block, mono and narrow 80-column layouts intact. Every built-in theme defines distinct dark-background hues for Billable and Total with a fading history gradient, bright live tail, warm peak accent and quiet zero line.
 
 **How to Identify in New Upstream**: search for `GraphAxisEase`, `GraphSeriesColors`, `drawTracePeaksAndLive`, `spreadSeriesAt` and `smoothViewEnd`.
+
+---
+
+## Overlay Graph Mode Toggle (`split` / `overlay` / `overlay-mirrored`) in `urnet-tools top`
+
+**Purpose**: Let operators plot Total and Billable throughput on one shared graph instead of two separate boxes, making unbilled traffic readable as the gap between the lines and keeping both series visible on compact 80x24 terminals.
+
+**Files changed**: `internal/tui/graph_overlay.go` (new), `internal/tui/graph_overlay_test.go` (new), `internal/urnettools/top_settings.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_overlay_test.go` (new), golden frames under `internal/urnettools/testdata/`, and `docs/urnet-tools-go.md`.
+
+**Behavior**: Pressing `O` or stepping the `Graphs` row in the `m` menu cycles between `split` (default), `overlay` (shared cube-root y-axis with dim Total in the background and bright Billable on top), and `overlay-mirrored` (Total above and Billable below one shared cube-root scale). The cube-root scale keeps Billable legible even at a 30x Total/Billable ratio while `split` remains the default and fallback. Peak and live-edge labels carry `T` and `B` trace prefixes with collision avoidance, and `mono` / `NO_COLOR` mode uses distinct ASCII glyphs (`~` and `*`) with zero styles. Non-default modes persist in `top.conf` as `graph.mode`, and `Reset layout` restores `split`.
+
+**How to Identify in New Upstream**: search for `DrawOverlayGraph`, `topGraphModeOverlay`, `topMenuGraphMode`, and `graph.mode`.
