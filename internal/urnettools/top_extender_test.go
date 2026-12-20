@@ -258,3 +258,38 @@ func TestTopExtenderDiscoveryVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestTopExtenderRetainsLastGoodReading(t *testing.T) {
+	m := &topModel{providerExt: make([]ExtenderReading, 1)}
+	m.applyExtender(0, ExtenderReading{Source: SourceUnknown})
+	if m.hasExtender() {
+		t.Fatal("never answered must remain hidden")
+	}
+	m.applyExtender(0, ExtenderReading{Source: SourceControlSocket, Known: true, Running: true})
+	m.applyExtender(0, ExtenderReading{Source: SourceUnknown})
+	if !m.hasExtender() || !m.extender.Stale || !m.providerExt[0].Stale {
+		t.Fatal("failed fetch lost or failed to mark reading")
+	}
+	if got := overviewExtender(m.extender); got != "stale" {
+		t.Fatalf("overview = %q", got)
+	}
+	if got := extenderBoxRows(m.extender, time.Time{}); len(got) != 1 || got[0].level != topWarn {
+		t.Fatalf("stale rows = %+v", got)
+	}
+	m.applyExtender(0, ExtenderReading{Source: SourceControlSocket, Known: true})
+	if !m.hasExtender() || m.extender.Stale || m.extender.Running {
+		t.Fatal("recovery did not replace stale reading")
+	}
+}
+
+func TestTopExtenderBoxSurvivesFailedFetch(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.apply(0, topFlowing(t), nil)
+	for i, reading := range []ExtenderReading{{Source: SourceControlSocket, Known: true, Running: true}, {Source: SourceUnknown}, {Source: SourceControlSocket, Known: true, Running: true}} {
+		m.applyExtender(m.gen, reading)
+		m.render(tui.New(120, 60))
+		if !m.showExtender {
+			t.Fatalf("box disappeared at step %d", i)
+		}
+	}
+}

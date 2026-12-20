@@ -1,5 +1,7 @@
 # Changelog
 
+
+- `urnet-tools top` keeps the Extender box when a provider stops answering and marks the reading stale. Select `Reset layout` in the menu to restore the default boxes.
 ## [Unreleased]
 
 ### Added

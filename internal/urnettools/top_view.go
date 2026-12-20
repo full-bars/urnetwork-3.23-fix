@@ -1601,7 +1601,7 @@ var helpLines = []string{
 	"w  W             graph time scale: 10s, 1m, 5m, 15m",
 	"r                show or hide the mirrored Traffic transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
-	"m                menu: color theme, graph style and heatmap style",
+	"m                menu: appearance, scan and reset layout",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",

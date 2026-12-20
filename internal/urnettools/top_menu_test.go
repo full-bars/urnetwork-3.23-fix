@@ -366,3 +366,19 @@ func TestTopMenuFitsSmallTerminals(t *testing.T) {
 		}
 	}
 }
+
+func TestTopMenuResetLayoutPersists(t *testing.T) {
+	m, path := menuModel(t)
+	m.layout = topLayout{SideWidth: 45, Dividers: map[string]int{"side:resources": 9, "left:events": 20}}
+	m.saveSettings()
+	pressKey(m, 'm')
+	m.menuSel = topMenuResetLayout
+	pressSpecial(m, tcellui.KeyEnter)
+	if m.layout.SideWidth != 0 || len(m.layout.Dividers) != 0 || m.menuNote != "layout reset" {
+		t.Fatalf("layout reset: %+v %q", m.layout, m.menuNote)
+	}
+	saved := loadTopSettings(path)
+	if saved.LayoutSideWidth != 0 || len(saved.LayoutDividers) != 0 {
+		t.Fatalf("saved layout = %+v", saved)
+	}
+}

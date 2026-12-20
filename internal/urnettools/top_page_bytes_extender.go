@@ -118,7 +118,7 @@ func (m *topModel) stackedBar(box *tui.Buffer, x, y, width int, frac, v4, v6 flo
 // reading is missing.
 func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
 	r := m.extender
-	if !m.hasExtender() || !r.Running || len(r.CarrierBytes) == 0 {
+	if !m.hasExtender() || r.Stale || !r.Running || len(r.CarrierBytes) == 0 {
 		return
 	}
 	th := m.theme

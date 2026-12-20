@@ -221,3 +221,43 @@ func TestTopSideDividerKeepsVisiblePanels(t *testing.T) {
 		t.Fatalf("boundary = %d", boxes[0].H)
 	}
 }
+
+func TestTopSavedInternalsDividerDoesNotStretchResources(t *testing.T) {
+	m := newTopModel(nil, 0, 0, tui.DefaultTheme(), nil)
+	m.nowRows, m.resRows = 10, 7
+	m.withInternals = true
+	m.layout.Dividers = map[string]int{"side:internals": 30}
+	boxes := m.splitSide(tui.Rect{W: 30, H: 38})
+	if boxes[1].H != 7 {
+		t.Fatalf("resources height = %d, want 7", boxes[1].H)
+	}
+}
+
+func TestTopSideDragExtremesAndResize(t *testing.T) {
+	m := newTopModel(nil, 0, 0, tui.DefaultTheme(), nil)
+	m.nowRows, m.resRows, m.extRows = 10, 7, 7
+	m.showExtender, m.withInternals = true, true
+	m.contentRect = tui.Rect{W: 100, H: 40}
+	for _, name := range []string{"side:resources", "side:extender", "side:internals"} {
+		for _, y := range []int{-100, 100} {
+			m.moveDivider(name, 0, y)
+			for _, h := range []int{40, 25, 60} {
+				boxes := m.splitSide(tui.Rect{W: 30, H: h})
+				for i, box := range boxes {
+					if box.H < topMinBoxRows {
+						t.Fatalf("%s y=%d h=%d box %d height %d", name, y, h, i, box.H)
+					}
+					if i > 0 && box.Y < boxes[i-1].Y+boxes[i-1].H {
+						t.Fatal("overlapping boxes")
+					}
+				}
+			}
+		}
+	}
+	m.showExtender = false
+	m.moveDivider("side:internals", 0, 25)
+	boxes := m.splitSide(tui.Rect{W: 30, H: 40})
+	if boxes[1].H == m.resRows {
+		t.Fatal("drag in hidden state did not resize resources")
+	}
+}

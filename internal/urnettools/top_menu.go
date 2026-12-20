@@ -21,6 +21,7 @@ const (
 	topMenuMotion
 	topMenuHeatmap
 	topMenuScan
+	topMenuResetLayout
 	topMenuResetLifetime
 	topMenuResetClients
 	topMenuRows
@@ -184,6 +185,14 @@ func (m *topModel) menuCycle(d int) {
 	case topMenuScan:
 		m.triggerProxyScan()
 		return
+	case topMenuResetLayout:
+		m.layout = topLayout{}
+		m.menuNote = "layout reset"
+		m.setNotice("layout reset")
+		if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
+			m.menuNote = "could not save: " + err.Error()
+		}
+		return
 	case topMenuResetLifetime:
 		m.resetLifetimeConfirm = true
 		m.menuNote = "Press uppercase R to reset lifetime traffic"
@@ -251,6 +260,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuMotion:        {"Dot motion", m.motionMode()},
 		topMenuHeatmap:       {"Heatmap style", m.proxyHeatmapStyle.String()},
 		topMenuScan:          {"Capability scan", "press Enter"},
+		topMenuResetLayout:   {"Reset layout", "press Enter"},
 		topMenuResetLifetime: {"Reset traffic", "confirm"},
 		topMenuResetClients:  {"Reset clients", "confirm"},
 	}
@@ -263,6 +273,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuMotion:        {"Animate active proxy dots.", "Choose off, flash, or pulse.", ""},
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
 		topMenuScan:          {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
+		topMenuResetLayout:   {"Restore the default box arrangement.", "", ""},
 		topMenuResetLifetime: {"Reset saved billed and moved totals.", "Confirm with uppercase R.", ""},
 		topMenuResetClients:  {"Reset the saved client count.", "Confirm with uppercase R.", ""},
 	}

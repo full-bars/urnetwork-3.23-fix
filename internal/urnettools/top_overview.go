@@ -80,6 +80,9 @@ func overviewExtender(r ExtenderReading) string {
 	if r.Source != SourceControlSocket {
 		return "—"
 	}
+	if r.Stale {
+		return "stale"
+	}
 	if r.Running {
 		return "serving"
 	}

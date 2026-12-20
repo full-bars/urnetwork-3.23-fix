@@ -52,6 +52,9 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 	if r.Source != SourceControlSocket {
 		return nil
 	}
+	if r.Stale {
+		return []topExtenderRow{{"status", "provider not answering (last reading stale)", topWarn}}
+	}
 	if !r.Running {
 		rows := []topExtenderRow{{"state", "OFF", topWarn}}
 		rows = append(rows, topExtenderRow{"turn on", "urnet-tools extender on", topInfo})
@@ -220,6 +223,17 @@ func (m *topModel) wantExtender(now time.Time) (gen int, p Provider, ok bool) {
 	return m.gen, m.provider(), true
 }
 
+// retainExtenderReading keeps the last socket reading until the provider answers
+// again. A provider that never answered remains hidden for old builds.
+func retainExtenderReading(previous, next ExtenderReading) ExtenderReading {
+	if next.Source != SourceControlSocket && previous.Source == SourceControlSocket {
+		previous.Stale = true
+		return previous
+	}
+	next.Stale = false
+	return next
+}
+
 // applyExtender stores one reading. A reading fetched for an earlier provider
 // selection is dropped.
 func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
@@ -230,6 +244,7 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 	for _, c := range reading.Carriers {
 		m.carriers.push(m.now(), c.Carrier, c.Served)
 	}
+	reading = retainExtenderReading(m.extender, reading)
 	m.extender = reading
 	if m.cur < len(m.providerExt) {
 		m.providerExt[m.cur] = reading

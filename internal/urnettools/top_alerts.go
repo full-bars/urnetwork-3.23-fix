@@ -49,7 +49,7 @@ func topAlerts(s *NodeSnapshot, e ExtenderReading, in *NodeInternals, now time.T
 			add("proxies", topWarn, "Fewer than half of configured proxies are up", "urnet-tools status")
 		}
 	}
-	if e.Source == SourceControlSocket && e.Known {
+	if e.Source == SourceControlSocket && e.Known && !e.Stale {
 		if e.Setting == "on" && !e.Running && !e.Activating {
 			add("extender-listen", topBad, "Extender enabled but not running", "urnet-tools extender status")
 		}
