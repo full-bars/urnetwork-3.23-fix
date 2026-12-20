@@ -366,10 +366,12 @@ type topModel struct {
 	proxyPopupRect           tui.Rect
 	proxyPopupIndices        []int
 
-	// graph is the graph glyph style. themeLocked is set when the environment
-	// forced a theme (NO_COLOR, a dumb terminal), which the menu does not
-	// override. settingsPath is where the menu saves; empty means nowhere.
+	// graph is the graph glyph style and graphMode picks split vs overlay.
+	// themeLocked is set when the environment forced a theme (NO_COLOR, a dumb
+	// terminal), which the menu does not override. settingsPath is where the
+	// menu saves; empty means nowhere.
 	graph        tui.GraphSymbols
+	graphMode    string
 	themeLocked  bool
 	savedTheme   string
 	settingsPath string
@@ -1261,6 +1263,9 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if len(m.providers) > 1 {
 				m.overview, m.overviewSel = true, m.cur
 			}
+		case 'O':
+			m.cycleGraphMode(1)
+			m.saveSettings()
 		case 'a':
 			m.panel = "alerts"
 		case 'l', 'L':

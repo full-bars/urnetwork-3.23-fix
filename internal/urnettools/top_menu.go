@@ -17,6 +17,7 @@ import (
 const (
 	topMenuTheme = iota
 	topMenuGraph
+	topMenuGraphMode
 	topMenuAfterglow
 	topMenuMotion
 	topMenuHeatmap
@@ -40,6 +41,11 @@ func (m *topModel) applySettings(s topSettings) {
 	if g, ok := tui.GraphSymbolsByName(s.Graph); ok {
 		m.graph = g
 	}
+	if mode, ok := parseTopGraphMode(s.GraphMode); ok && mode != topGraphModeSplit {
+		m.graphMode = mode
+	} else {
+		m.graphMode = ""
+	}
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
 	m.proxyMotion = s.ProxyMotion
 	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
@@ -55,7 +61,28 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+	return topSettings{Theme: theme, Graph: m.graph.String(), GraphMode: m.graphMode, GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+}
+
+func (m *topModel) currentGraphMode() string {
+	if mode, ok := parseTopGraphMode(m.graphMode); ok {
+		return mode
+	}
+	return topGraphModeSplit
+}
+
+func (m *topModel) cycleGraphMode(d int) {
+	n := len(topGraphModeNames)
+	i := slices.Index(topGraphModeNames, m.currentGraphMode())
+	if i < 0 {
+		i = 0
+	}
+	next := topGraphModeNames[((i+d)%n+n)%n]
+	if next == topGraphModeSplit {
+		m.graphMode = ""
+	} else {
+		m.graphMode = next
+	}
 }
 
 func (m *topModel) motionMode() string {
@@ -165,6 +192,8 @@ func (m *topModel) menuCycle(d int) {
 	case topMenuGraph:
 		n := len(tui.GraphSymbolNames)
 		m.graph = tui.GraphSymbols(((int(m.graph)+d)%n + n) % n)
+	case topMenuGraphMode:
+		m.cycleGraphMode(d)
 	case topMenuAfterglow:
 		seconds := m.proxyAfterglowSeconds
 		if seconds == 0 {
@@ -187,6 +216,7 @@ func (m *topModel) menuCycle(d int) {
 		return
 	case topMenuResetLayout:
 		m.layout = topLayout{}
+		m.graphMode = ""
 		m.menuNote = "layout reset"
 		m.setNotice("layout reset")
 		if err := saveTopSettings(m.settingsPath, m.settings()); err != nil {
@@ -256,6 +286,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 	rows := [topMenuRows]row{
 		topMenuTheme:         {"Theme", m.theme.Name},
 		topMenuGraph:         {"Graph style", m.graph.String()},
+		topMenuGraphMode:     {"Graphs", m.currentGraphMode()},
 		topMenuAfterglow:     {"Dot fade time", strconv.Itoa(seconds) + " s"},
 		topMenuMotion:        {"Dot motion", m.motionMode()},
 		topMenuHeatmap:       {"Heatmap style", m.proxyHeatmapStyle.String()},
@@ -269,11 +300,12 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 	hints := [topMenuRows][3]string{
 		topMenuTheme:         {"The colors of the whole dashboard.", "", ""},
 		topMenuGraph:         {"The symbols the graphs are drawn with.", "", ""},
+		topMenuGraphMode:     {"Plot Total and Billable split or overlaid", "on one shared scale. Shortcut: O.", ""},
 		topMenuAfterglow:     {fmt.Sprintf("A bright dot fades out over %d s after", seconds), "its proxy's traffic drops.", "Steady traffic stays lit."},
 		topMenuMotion:        {"Animate active proxy dots.", "Choose off, flash, or pulse.", ""},
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
 		topMenuScan:          {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
-		topMenuResetLayout:   {"Restore the default box arrangement.", "", ""},
+		topMenuResetLayout:   {"Restore default boxes and split graphs.", "", ""},
 		topMenuResetLifetime: {"Reset saved billed and moved totals.", "Confirm with uppercase R.", ""},
 		topMenuResetClients:  {"Reset the saved client count.", "Confirm with uppercase R.", ""},
 	}

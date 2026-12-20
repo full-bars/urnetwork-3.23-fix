@@ -268,7 +268,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	// untouched. See top_remote_panel.go.
 	graphArea, remoteArea, showRemote := m.remoteSplit(left[0])
 	secondGraphTitle := -1
-	if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
+	if sr.total != nil && m.currentGraphMode() != topGraphModeSplit {
+		m.drawOverlayThroughputBox(b.Sub(graphArea), sr, m.currentGraphMode() == topGraphModeOverlayMirrored)
+	} else if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
 		if m.directionHasSamples() {
 			// Upload above and download below one center line, filled and
@@ -512,6 +514,133 @@ func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, 
 	if tui.StringWidth(legend) <= room {
 		b.Put(" "+legend+" ", 1, b.Height()-1, th.Dim)
 	}
+}
+
+func (m *topModel) drawOverlayThroughputBox(b *tui.Buffer, sr topSeries, mirrored bool) {
+	th := m.theme
+	titleName := "Total / Billable"
+	if mirrored {
+		titleName = "Total / Billable (mirrored)"
+	}
+	inside := tui.DrawBox(b, m.throughputTitle(titleName, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	peakT, peakB := m.drawOverlayGraphStyled(inside, sr, mirrored)
+	if (len(sr.total) == 0 && len(sr.billable) == 0) || inside.Height() == 0 {
+		return
+	}
+	legend := "Cube-root scale"
+	room := b.Width() - 4
+	tMark, bMark := "◇", "◆"
+	if th.ASCII || m.graph == tui.GraphTTY {
+		tMark, bMark = "~", "*"
+	}
+	if mirrored {
+		legend += "  " + tMark + " T up  " + bMark + " B down"
+	} else {
+		legend += "  " + tMark + " T total  " + bMark + " B billable"
+	}
+	if sr.window && (peakT > 0 || peakB > 0) {
+		val := "  T " + tui.RateShort(peakT) + " / B " + tui.RateShort(peakB)
+		if tui.StringWidth(legend+val) <= room {
+			legend += val
+		}
+	}
+	if tui.StringWidth(legend) > room {
+		legend = "Cube-root scale"
+	}
+	if tui.StringWidth(legend) <= room {
+		b.Put(" "+legend+" ", 1, b.Height()-1, th.Dim)
+	}
+}
+
+func (m *topModel) drawOverlayGraphStyled(b *tui.Buffer, sr topSeries, mirrored bool) (peakT, peakB float64) {
+	th := m.theme
+	if len(sr.total) == 0 && len(sr.billable) == 0 {
+		msg := "waiting for the provider"
+		if sr.window {
+			msg = "collecting readings"
+		}
+		if m.conn == topDisconnected {
+			msg = "no data: " + m.lastErr
+		}
+		m.drawWatermark(b, 1)
+		b.Put(tui.Truncate(msg, b.Width(), th.ASCII), 0, 0, th.Dim)
+		return 0, 0
+	}
+	totalStyle, billStyle := th.Accent, th.Graph
+	totalColors, billColors := th.TotalGraph, th.BillableGraph
+	if m.conn == topDisconnected {
+		totalStyle, billStyle = th.Dim, th.Dim
+		totalColors, billColors = tui.GraphSeriesColors{}, tui.GraphSeriesColors{}
+	}
+	g := tui.OverlayGraph{
+		Binary:         !tui.DecimalUnits(),
+		Format:         tui.RateShort,
+		AxisStyle:      th.Dim,
+		TotalStyle:     totalStyle,
+		BillableStyle:  billStyle,
+		TotalColors:    totalColors,
+		BillableColors: billColors,
+		Symbols:        m.graph,
+		Mirrored:       mirrored,
+	}
+	n := g.OverlayColumns(b.Width(), th.ASCII)
+	hold := topScaleHold
+	totalSamples := sr.total
+	billSamples := sr.billable
+	scale := sr.scaleT
+	if scale == nil {
+		scale = sr.scaleB
+	}
+	if sr.window {
+		window := topGraphWindows[sr.level]
+		maxLead := m.interval
+		if maxLead <= 0 {
+			maxLead = time.Second
+		}
+		viewEnd := smoothViewEnd(scale, sr.anchor, m.now(), maxLead)
+		totalSamples = spreadSeriesSmooth(sr.at, sr.spans, totalSamples, sr.anchor, viewEnd, window, n)
+		billSamples = spreadSeriesSmooth(sr.at, sr.spans, billSamples, sr.anchor, viewEnd, window, n)
+		hold = min(hold, window)
+		sr.anchor, sr.capacity, sr.live = 0, len(totalSamples), false
+	} else if sr.columns {
+		if len(totalSamples) > 0 {
+			visible := min(n, len(totalSamples))
+			if sr.live && n > 0 {
+				visible = min(n-1, len(totalSamples))
+			}
+			totalSamples = totalSamples[len(totalSamples)-visible:]
+		}
+		if len(billSamples) > 0 {
+			visible := min(n, len(billSamples))
+			if sr.live && n > 0 {
+				visible = min(n-1, len(billSamples))
+			}
+			billSamples = billSamples[len(billSamples)-visible:]
+		}
+		sr.anchor, sr.capacity = 0, max(len(totalSamples), len(billSamples))
+	}
+	peakT = seriesPeak(totalSamples)
+	peakB = seriesPeak(billSamples)
+	if sr.live {
+		if sr.tailTotal > peakT {
+			peakT = sr.tailTotal
+		}
+		if sr.tailBillable > peakB {
+			peakB = sr.tailBillable
+		}
+	}
+	peak := max(peakT, peakB)
+	top := 0.0
+	if scale != nil {
+		top = smoothAxisTop(scale, peak, m.now(), g.Binary, hold)
+	} else if p := tui.NiceCeil(peak, g.Binary); p > top {
+		top = p
+	}
+	g.Total, g.Billable = totalSamples, billSamples
+	g.Anchor, g.Capacity = sr.anchor, sr.capacity
+	g.TotalTail, g.BillableTail, g.HasTail, g.Max = sr.tailTotal, sr.tailBillable, sr.live, top
+	tui.DrawOverlayGraph(b, g, th.ASCII)
+	return peakT, peakB
 }
 
 // drawGraph draws one rate series. sr.anchor is the absolute index of the newest
@@ -1615,7 +1744,7 @@ var helpLines = []string{
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",
-	"t                cycle graph history: 10m, 1h, 24h",
+	"t                cycle graph history: 10m, 1h, 24h   O  graphs: split / overlay",
 	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
 	"L                enable lingering for the provider's user",

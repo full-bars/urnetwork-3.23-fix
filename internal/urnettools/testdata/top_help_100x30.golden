@@ -12,7 +12,7 @@
 ╭│ S                start a UDP and IPv6 capability scan on the selected provider                │ │
 ││ K                mouse mode, or keyboard mode to select text                                  │ │
 ││ c                copy the screen to the clipboard                                             │1│
-││ t                cycle graph history: 10m, 1h, 24h                                            │ │
+││ t                cycle graph history: 10m, 1h, 24h   O  graphs: split / overlay               │ │
 ││ o                show all providers      g  list where goroutines are parked                  │ │
 ││ a / i / v        alerts / resource gauges / carriers                                          │ │
 ││ L                enable lingering for the provider's user                                     │─╯

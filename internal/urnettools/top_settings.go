@@ -19,9 +19,32 @@ import (
 // starting; writing reports its error so the menu can say the choice did not
 // stick.
 
+const (
+	topGraphModeSplit           = "split"
+	topGraphModeOverlay         = "overlay"
+	topGraphModeOverlayMirrored = "overlay-mirrored"
+)
+
+var topGraphModeNames = []string{
+	topGraphModeSplit,
+	topGraphModeOverlay,
+	topGraphModeOverlayMirrored,
+}
+
+func parseTopGraphMode(val string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(val))
+	for _, name := range topGraphModeNames {
+		if v == name {
+			return name, true
+		}
+	}
+	return "", false
+}
+
 type topSettings struct {
 	Theme                 string       // a tui.ThemeNames entry, or "" for the environment's choice
 	Graph                 string       // a tui.GraphSymbolNames entry, or "" for braille
+	GraphMode             string       // a topGraphModeNames entry, or "" for split
 	GraphWindow           string       // a topGraphWindowNames entry, or "" for the default level
 	ProxyAfterglowSeconds int          // 0 selects the default
 	ProxyMotion           string       // empty selects pulse
@@ -96,6 +119,10 @@ func loadTopSettings(path string) topSettings {
 			if _, ok := tui.GraphSymbolsByName(val); ok {
 				s.Graph = val
 			}
+		case key == "graph.mode":
+			if mode, ok := parseTopGraphMode(val); ok {
+				s.GraphMode = mode
+			}
 		case key == "proxy.heatmap_style":
 			s.ProxyHeatmapStyle = parseHeatmapStyle(val)
 		case key == "graph.window":
@@ -145,6 +172,9 @@ func saveTopSettings(path string, s topSettings) error {
 	}
 	defer os.Remove(tmp.Name()) // a no-op once renamed
 	out := "# urnet-tools top: chosen in the m menu\ntheme = " + s.Theme + "\ngraph = " + s.Graph + "\n"
+	if s.GraphMode != "" && s.GraphMode != topGraphModeSplit {
+		out += "graph.mode = " + s.GraphMode + "\n"
+	}
 	out += "graph.window = " + s.GraphWindow + "\n"
 	out += "proxy.heatmap_style = " + s.ProxyHeatmapStyle.String() + "\n"
 	if s.ProxyMotion != "" {
