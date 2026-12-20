@@ -112,13 +112,20 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 		m.directionScales = map[string]*remoteScale{}
 	}
 	bytesStyle, packetStyle := remotePalette(th)
+	seriesColors := th.TotalGraph
+	if billable {
+		seriesColors = th.BillableGraph
+	}
+	if !th.ASCII && seriesColors.History != (tui.Style{}) {
+		bytesStyle = seriesColors.History
+	}
 	upGroup, downGroup := directionGroups(id)
 	chart := remoteChart{
 		Up: []remoteSeries{
-			{Label: "upload", Style: bytesStyle, Group: upGroup, Values: up},
+			{Label: "upload", Style: bytesStyle, Colors: seriesColors, Group: upGroup, Values: up},
 		},
 		Down: []remoteSeries{
-			{Label: "download", Style: bytesStyle, Group: downGroup, Values: down},
+			{Label: "download", Style: bytesStyle, Colors: seriesColors, Group: downGroup, Values: down},
 		},
 		Now:      m.now(),
 		Newest:   newest,
@@ -127,8 +134,11 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 		Scales:   m.directionScales,
 		Solid:    solid,
 		ASCII:    th.ASCII,
+		Symbols:  m.graph,
 		Dim:      th.Dim,
 		Text:     th.Accent,
+		Peak:     seriesColors.Peak,
+		Zero:     seriesColors.Zero,
 	}
 	// Add the pink packet series on billable pages only, and only when the
 	// provider reports them (nil Packets means no pink and no packet figure).

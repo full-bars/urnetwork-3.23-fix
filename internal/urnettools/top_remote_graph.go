@@ -53,6 +53,7 @@ var (
 type remoteSeries struct {
 	Label        string
 	Style        tui.Style
+	Colors       tui.GraphSeriesColors
 	Group        string
 	Glyph        rune
 	OverlapGlyph rune
@@ -73,8 +74,11 @@ type remoteChart struct {
 	Window   time.Duration
 	Scales   map[string]*remoteScale
 	ASCII    bool
+	Symbols  tui.GraphSymbols
 	Dim      tui.Style // center line, legends and the peak labels
 	Text     tui.Style // the direction arrows when a direction is active
+	Peak     tui.Style // peak labels; falls back to Dim when zero
+	Zero     tui.Style // center baseline; falls back to Dim when zero
 
 	// Solid fills the area under every byte curve and shades it from dim at the
 	// center line to full color at the far edge, the way btop draws its graphs.
@@ -188,12 +192,16 @@ func drawRemoteChart(b *tui.Buffer, c remoteChart) {
 		return
 	}
 	c.drawAverages(b, l.header, c.Up, '▲')
+	zeroStyle := c.Zero
+	if zeroStyle == (tui.Style{}) {
+		zeroStyle = c.Dim
+	}
 	for x := 0; x < w; x++ {
 		ch := '─'
-		if c.ASCII {
+		if c.ASCII || c.Symbols == tui.GraphTTY {
 			ch = '-'
 		}
-		b.Set(x, l.center, tui.Cell{Rune: ch, Style: c.Dim})
+		b.Set(x, l.center, tui.Cell{Rune: ch, Style: zeroStyle})
 	}
 	c.drawHalf(b, l, c.Up, true, scales)
 	c.drawHalf(b, l, c.Down, false, scales)
@@ -486,7 +494,7 @@ func (c remoteChart) drawHalf(b *tui.Buffer, l remoteChartLayout, dir []remoteSe
 	if rows < 1 || len(dir) == 0 {
 		return
 	}
-	if c.ASCII {
+	if c.ASCII || c.Symbols == tui.GraphTTY {
 		// Draw from the back so the first series (the byte curve) lands on top
 		// of the packet curve in the cells they share.
 		for i := len(dir) - 1; i >= 0; i-- {
@@ -499,6 +507,20 @@ func (c remoteChart) drawHalf(b *tui.Buffer, l remoteChartLayout, dir []remoteSe
 				continue
 			}
 			c.drawHalfASCII(b, s, pts, scales[s.Group], up, y0, rows, i, dir)
+		}
+		return
+	}
+	if c.Symbols == tui.GraphBlock {
+		for i := len(dir) - 1; i >= 0; i-- {
+			s := dir[i]
+			if s.Packets && !anyPositive(s.Values) {
+				continue
+			}
+			pts := remotePointsOf(c, s.Values, 2*b.Width())
+			if len(pts) == 0 {
+				continue
+			}
+			c.drawHalfBlock(b, s, pts, scales[s.Group], up, y0, rows)
 		}
 		return
 	}
@@ -563,8 +585,78 @@ func (c remoteChart) drawHalfASCII(b *tui.Buffer, s remoteSeries, pts []remotePo
 					}
 				}
 			}
-			b.Set(x, y, tui.Cell{Rune: cellGlyph, Style: s.Style})
+			b.Set(x, y, tui.Cell{Rune: cellGlyph, Style: remoteSeriesStyle(s, x, b.Width(), false)})
 		}
+	}
+}
+
+var remoteBlockUp = [8]rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+
+// drawHalfBlock draws one series using block characters, one column per cell.
+func (c remoteChart) drawHalfBlock(b *tui.Buffer, s remoteSeries, pts []remotePoint, scale float64, up bool, y0, rows int) {
+	if scale <= 0 {
+		scale = 1
+	}
+	levels := rows * 8
+	for x := 0; x < b.Width(); x++ {
+		frac := max(0, remoteCurveAt(pts, float64(2*x))) / scale
+		rem := int(math.Round(min(frac, 1) * float64(levels)))
+		rem = min(max(rem, 0), levels)
+		for i := 0; i < rows && rem > 0; i++ {
+			take := min(rem, 8)
+			isFill := rem > 8
+			st := remoteSeriesStyle(s, x, b.Width(), isFill)
+			if up {
+				y := y0 + rows - 1 - i
+				b.Set(x, y, tui.Cell{Rune: remoteBlockUp[take-1], Style: st})
+			} else {
+				y := y0 + i
+				r := '█'
+				if take <= 4 {
+					r = '▀'
+				}
+				b.Set(x, y, tui.Cell{Rune: r, Style: st})
+			}
+			rem -= take
+		}
+	}
+}
+
+// remoteSeriesStyle picks the style for column x of width using s.Colors when
+// present, fading from HistoryDim on the left to Live at the right edge.
+func remoteSeriesStyle(s remoteSeries, x, width int, fill bool) tui.Style {
+	c := s.Colors
+	if c == (tui.GraphSeriesColors{}) {
+		return s.Style
+	}
+	liveStart := width - max(1, width/24)
+	if x >= liveStart {
+		if fill && c.History != (tui.Style{}) {
+			return c.History
+		}
+		if c.Live != (tui.Style{}) {
+			return c.Live
+		}
+	}
+	frac := 1.0
+	if width > 1 {
+		frac = float64(x) / float64(width-1)
+	}
+	switch {
+	case frac < 0.33 && c.HistoryDim != (tui.Style{}):
+		return c.HistoryDim
+	case frac < 0.67 && c.HistoryMid != (tui.Style{}):
+		if fill && c.HistoryDim != (tui.Style{}) {
+			return c.HistoryDim
+		}
+		return c.HistoryMid
+	case c.History != (tui.Style{}):
+		if fill && c.HistoryMid != (tui.Style{}) {
+			return c.HistoryMid
+		}
+		return c.History
+	default:
+		return s.Style
 	}
 }
 
@@ -607,15 +699,19 @@ func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row in
 	if !anyPeak {
 		return
 	}
+	peakStyle := c.Peak
+	if peakStyle == (tui.Style{}) {
+		peakStyle = c.Dim
+	}
 	text := strings.Join(figures, " ") + " " + string(arrow)
 	width := tui.StringWidth(text)
 	if width >= b.Width() {
-		b.Put(tui.Truncate(text, b.Width(), c.ASCII), 0, row, c.Dim)
+		b.Put(tui.Truncate(text, b.Width(), c.ASCII), 0, row, peakStyle)
 		return
 	}
 	x := int(math.Round(at / 2))
 	x = min(max(x-width/2, 0), b.Width()-width)
-	b.Put(text, x, row, c.Dim)
+	b.Put(text, x, row, peakStyle)
 }
 
 // remoteCanvas collects the dots of one half. A cell can carry only one color,
@@ -625,6 +721,7 @@ type remoteCanvas struct {
 	cells, rows int
 	curve, fill []int // series index + 1; 0 is empty
 	styles      []tui.Style
+	colors      []tui.GraphSeriesColors
 	packets     []bool // series that are packet rates, never filled solid
 	solid, up   bool
 }
@@ -632,8 +729,10 @@ type remoteCanvas struct {
 func newRemoteCanvas(cells, rows int, dir []remoteSeries) *remoteCanvas {
 	cv := &remoteCanvas{cells: cells, rows: rows, curve: make([]int, cells*2*rows*4), fill: make([]int, cells*2*rows*4)}
 	cv.styles = make([]tui.Style, len(dir))
+	cv.colors = make([]tui.GraphSeriesColors, len(dir))
 	for i, s := range dir {
 		cv.styles[i] = s.Style
+		cv.colors[i] = s.Colors
 	}
 	cv.packets = make([]bool, len(dir))
 	for i, s := range dir {
@@ -708,28 +807,34 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 		for x := 0; x < cv.cells; x++ {
 			var mask, fillMask rune
 			var st, fst tui.Style
+			var cIdx, fIdx int
 			for k := 0; k < 4; k++ {
 				y := r*4 + (3 - k) // k counts from the bottom dot of the cell
 				if idx := cv.curve[y*cv.cells*2+2*x]; idx != 0 {
 					mask |= remoteBrailleLeft[k]
 					st = cv.styles[idx-1]
+					cIdx = idx
 				}
 				if idx := cv.curve[y*cv.cells*2+2*x+1]; idx != 0 {
 					mask |= remoteBrailleRight[k]
 					st = cv.styles[idx-1]
+					cIdx = idx
 				}
 				if idx := cv.fill[y*cv.cells*2+2*x]; idx != 0 && mask == 0 {
 					fillMask |= remoteBrailleLeft[k]
 					fst = cv.styles[idx-1]
+					fIdx = idx
 				}
 				if idx := cv.fill[y*cv.cells*2+2*x+1]; idx != 0 && mask == 0 {
 					fillMask |= remoteBrailleRight[k]
 					fst = cv.styles[idx-1]
+					fIdx = idx
 				}
 			}
 			if cv.solid && fillMask != 0 || cv.solid && mask != 0 {
-				// A solid cell keeps its fill dots beside the curve dots, and its
-				// color follows its distance from the center line.
+				// A solid cell keeps its fill dots beside the curve dots. When
+				// series colors are set, the cell follows the theme gradient
+				// instead of dimming raw RGB below contrast targets.
 				var fm rune
 				for k := 0; k < 4; k++ {
 					y := r*4 + (3 - k)
@@ -742,19 +847,38 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 				}
 				if fm != 0 || mask != 0 {
 					base := st
+					idx := cIdx
+					isFill := false
 					if mask == 0 {
 						base = fst
+						idx = fIdx
+						isFill = true
 					}
-					b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask | fm, Style: remoteShade(base, cv.shadeAt(r))})
+					var cellStyle tui.Style
+					if idx > 0 && cv.colors[idx-1] != (tui.GraphSeriesColors{}) {
+						cellStyle = remoteSeriesStyle(remoteSeries{Style: base, Colors: cv.colors[idx-1]}, x, cv.cells, isFill)
+					} else {
+						cellStyle = remoteShade(base, cv.shadeAt(r))
+					}
+					b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask | fm, Style: cellStyle})
 					continue
 				}
 			}
 			switch {
 			case mask != 0:
-				b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask, Style: st})
+				cellStyle := st
+				if cIdx > 0 && cv.colors[cIdx-1] != (tui.GraphSeriesColors{}) {
+					cellStyle = remoteSeriesStyle(remoteSeries{Style: st, Colors: cv.colors[cIdx-1]}, x, cv.cells, false)
+				}
+				b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask, Style: cellStyle})
 			case fillMask != 0:
-				fst.Attrs |= tui.AttrDim
-				b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + fillMask, Style: fst})
+				cellStyle := fst
+				if fIdx > 0 && cv.colors[fIdx-1] != (tui.GraphSeriesColors{}) {
+					cellStyle = remoteSeriesStyle(remoteSeries{Style: fst, Colors: cv.colors[fIdx-1]}, x, cv.cells, true)
+				} else {
+					cellStyle.Attrs |= tui.AttrDim
+				}
+				b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + fillMask, Style: cellStyle})
 			}
 		}
 	}

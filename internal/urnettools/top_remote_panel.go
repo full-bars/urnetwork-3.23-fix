@@ -38,21 +38,27 @@ func (m *topModel) remoteSplit(r tui.Rect) (graphs, remote tui.Rect, ok bool) {
 	return rows[0], rows[1], true
 }
 
-// remotePalette is the pair of curve colors: bytes in the client app's green
-// and packets in its pink, or the theme's own two roles where the theme carries
-// no fixed palette. The pink is one value for every packet curve, so a theme
-// lane can swap it in one place.
+// remotePalette derives the byte and packet curve styles from the active theme
+// so every graph follows the selected theme rather than hard-coded indices.
 func remotePalette(th tui.Theme) (bytes, packets tui.Style) {
 	if th.ASCII {
 		return tui.Style{}, tui.Style{}
 	}
-	if th.Name == "colorblind" {
-		return th.OK, th.Warn
+	bytes = th.BillableGraph.History
+	if bytes == (tui.Style{}) {
+		if th.SeriesBytesFG != (tui.Color{}) {
+			bytes = tui.Style{FG: th.SeriesBytesFG}
+		} else {
+			bytes = th.Graph
+		}
 	}
-	if th.Name == "neon" {
-		return tui.Style{FG: th.SeriesBytesFG}, tui.Style{FG: th.SeriesPacketsFG}
+	switch {
+	case th.SeriesPacketsFG != (tui.Color{}):
+		packets = tui.Style{FG: th.SeriesPacketsFG}
+	default:
+		packets = th.Warn
 	}
-	return tui.Style{FG: tui.Xterm(120)}, tui.Style{FG: tui.Xterm(213)}
+	return bytes, packets
 }
 
 // remoteData is what the panel draws this frame: the two halves, the time of
@@ -115,22 +121,29 @@ func (m *topModel) drawRemote(b *tui.Buffer) {
 	if m.remoteScales == nil {
 		m.remoteScales = map[string]*remoteScale{}
 	}
-	bytesStyle, _ := remotePalette(th)
+	billStyle, _ := remotePalette(th)
+	totalStyle := billStyle
+	if !th.ASCII && th.TotalGraph.History != (tui.Style{}) {
+		totalStyle = th.TotalGraph.History
+	}
 	chart := remoteChart{
-		Up:       []remoteSeries{{Label: "billable", Style: bytesStyle, Group: "billable", Values: up}},
+		Up:       []remoteSeries{{Label: "billable", Style: billStyle, Colors: th.BillableGraph, Group: "billable", Values: up}},
 		Now:      m.now(),
 		Newest:   newest,
 		Interval: interval,
 		Window:   m.remoteWindow(),
 		Scales:   m.remoteScales,
 		ASCII:    th.ASCII,
+		Symbols:  m.graph,
 		Dim:      th.Dim,
 		Text:     th.Accent,
+		Peak:     th.BillableGraph.Peak,
+		Zero:     th.BillableGraph.Zero,
 	}
 	if len(down) > 0 {
 		// Its own scale group: total traffic is billable plus everything else,
 		// so one shared height would flatten the billable curve to nothing.
-		chart.Down = []remoteSeries{{Label: "total", Style: bytesStyle, Group: "total", Values: down}}
+		chart.Down = []remoteSeries{{Label: "total", Style: totalStyle, Colors: th.TotalGraph, Group: "total", Values: down}}
 	}
 	drawRemoteChart(b, chart)
 }

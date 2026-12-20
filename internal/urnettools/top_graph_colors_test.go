@@ -134,6 +134,16 @@ func newDemoColorModel(t *testing.T, th tui.Theme, sym tui.GraphSymbols, windowH
 		t.Fatalf("demo Fetch failed: %v", err)
 	}
 	m.apply(m.gen, snap, nil)
+	if windowHours > 0 {
+		// Seed the window ring with history samples so the zoomed trace path
+		// renders history gradient columns as well as the live edge.
+		const mib = 1 << 20
+		for i := 0; i < 60; i++ {
+			at := clock.Now().Add(-time.Duration(60-i) * time.Minute)
+			bRate := float64(10+i%25) * mib
+			m.winRing.push(at.UnixNano(), time.Minute, bRate, bRate*1.6)
+		}
+	}
 	return m
 }
 
@@ -218,5 +228,79 @@ func TestDumpOverviewGraphColorMatrix(t *testing.T) {
 	}
 	if err := os.WriteFile(outPath, []byte(sb.String()), 0o644); err != nil {
 		t.Fatalf("write matrix: %v", err)
+	}
+}
+
+// extractANSISequences returns the ordered list of ANSI SGR escape sequences
+// present in s.
+func extractANSISequences(s string) string {
+	var out []string
+	for i := 0; i < len(s); {
+		if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '[' {
+			end := strings.IndexByte(s[i:], 'm')
+			if end > 0 {
+				out = append(out, s[i:i+end+1])
+				i += end + 1
+				continue
+			}
+		}
+		i++
+	}
+	return strings.Join(out, ",")
+}
+
+func TestOverviewGraphFollowsThemeInEveryStyle(t *testing.T) {
+	t.Setenv("COLORTERM", "truecolor")
+	names := tui.ThemeNames()
+	themes := make([]tui.Theme, len(names))
+	for i, n := range names {
+		th, ok := tui.ThemeByName(n)
+		if !ok {
+			t.Fatalf("missing theme %q", n)
+		}
+		themes[i] = th
+	}
+
+	for _, symName := range tui.GraphSymbolNames {
+		sym, _ := tui.GraphSymbolsByName(symName)
+		for _, windowHours := range []int{0, 1} {
+			billSeqs := make([]string, len(themes))
+			totalSeqs := make([]string, len(themes))
+			for i, th := range themes {
+				m := newDemoColorModel(t, th, sym, windowHours)
+				b := tui.New(120, 36)
+				renderFresh(m, b)
+				billRect, totalRect := overviewGraphRects(t, m)
+				billInner := tui.Rect{X: billRect.X + 1, Y: billRect.Y + 1, W: billRect.W - 2, H: billRect.H - 2}
+				totalInner := tui.Rect{X: totalRect.X + 1, Y: totalRect.Y + 1, W: totalRect.W - 2, H: totalRect.H - 2}
+				billSeqs[i] = extractANSISequences(renderBufferANSI(b.Sub(billInner)))
+				totalSeqs[i] = extractANSISequences(renderBufferANSI(b.Sub(totalInner)))
+
+				if th.Name == "mono" {
+					if billSeqs[i] != "" || totalSeqs[i] != "" {
+						t.Errorf("style=%s window=%dh mono emitted ANSI codes: bill=%q total=%q", symName, windowHours, billSeqs[i], totalSeqs[i])
+					}
+					continue
+				}
+				if billSeqs[i] == "" || totalSeqs[i] == "" {
+					t.Errorf("style=%s window=%dh theme=%s emitted no ANSI codes in graph", symName, windowHours, th.Name)
+				}
+				if th.BillableGraph != th.TotalGraph && billSeqs[i] == totalSeqs[i] {
+					t.Errorf("style=%s window=%dh theme=%s: billable and total rendered identical ANSI sequences", symName, windowHours, th.Name)
+				}
+			}
+
+			for i := 0; i < len(themes); i++ {
+				for j := i + 1; j < len(themes); j++ {
+					a, b := themes[i], themes[j]
+					if a.BillableGraph != b.BillableGraph && billSeqs[i] == billSeqs[j] {
+						t.Errorf("style=%s window=%dh: themes %q and %q have different BillableGraph but rendered identical ANSI codes", symName, windowHours, a.Name, b.Name)
+					}
+					if a.TotalGraph != b.TotalGraph && totalSeqs[i] == totalSeqs[j] {
+						t.Errorf("style=%s window=%dh: themes %q and %q have different TotalGraph but rendered identical ANSI codes", symName, windowHours, a.Name, b.Name)
+					}
+				}
+			}
+		}
 	}
 }
