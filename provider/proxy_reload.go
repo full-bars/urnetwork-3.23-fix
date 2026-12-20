@@ -1113,6 +1113,7 @@ func (r *ProxyReloader) reload() {
 	sourceOf := resolved.sourceOf
 	urlCacheLoaded := resolved.urlCacheLoaded
 	anySourceConfigured := resolved.anySourceConfigured
+	globalHTTPProxyTracker.SetTotalProxies(len(desiredSet))
 
 	// Migrate any legacy (pre-identity, bare-address-keyed) entries in the
 	// persisted stores to their new identity key, for every identity the
@@ -1633,6 +1634,10 @@ func (r *ProxyReloader) reload() {
 		// lose its persisted health, downtime and grading history.
 		if !rotatedSet[addr] && !trimShedSet[addr] {
 			delete(r.state.Proxies, addr)
+		}
+		if !trimShedSet[addr] {
+			globalHTTPProxyTracker.Release(addr)
+			globalHTTPProxyConfirmer.ClearKey(addr)
 		}
 		// The goroutine for this address has now been cancelled; drop its
 		// recorded auth so a credential change is picked up on relaunch.

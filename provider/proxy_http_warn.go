@@ -145,6 +145,7 @@ type httpProxyRecord struct {
 	safeLabel        string
 	reachedHandshake bool
 	verdict          httpProxyVerdict
+	parked           bool
 }
 
 // httpProxyTracker aggregates per-run SOCKS5 handshake observations across all
@@ -154,6 +155,7 @@ type httpProxyTracker struct {
 	now                     func() time.Time
 	totalProxies            int
 	records                 map[string]*httpProxyRecord
+	parkedCh                map[string]chan struct{}
 	lastReplyLogAt          time.Time
 	lastAllHTTPLogAt        time.Time
 	silentBlockShown        bool
@@ -167,8 +169,9 @@ func newHTTPProxyTracker(now func() time.Time) *httpProxyTracker {
 		now = time.Now
 	}
 	return &httpProxyTracker{
-		now:     now,
-		records: make(map[string]*httpProxyRecord),
+		now:      now,
+		records:  make(map[string]*httpProxyRecord),
+		parkedCh: make(map[string]chan struct{}),
 	}
 }
 
@@ -190,12 +193,100 @@ func (t *httpProxyTracker) Reset() {
 	t.mu.Lock()
 	t.totalProxies = 0
 	t.records = make(map[string]*httpProxyRecord)
+	t.parkedCh = make(map[string]chan struct{})
 	t.lastReplyLogAt = time.Time{}
 	t.lastAllHTTPLogAt = time.Time{}
 	t.silentBlockShown = false
 	t.lastSilentReminderAt = time.Time{}
 	t.confirmedBlockShown = false
 	t.lastConfirmedReminderAt = time.Time{}
+	t.mu.Unlock()
+}
+
+func (t *httpProxyTracker) markParkedLocked(key string, rec *httpProxyRecord) {
+	if rec.parked {
+		return
+	}
+	rec.parked = true
+	if ch, ok := t.parkedCh[key]; ok {
+		close(ch)
+		delete(t.parkedCh, key)
+	}
+}
+
+// ParkScheme parks a proxy key at load time because its configured line carried
+// an http:// or https:// scheme. Scheme-parked proxies are never dialed.
+func (t *httpProxyTracker) ParkScheme(key string) {
+	if key == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rec, ok := t.records[key]
+	if !ok {
+		rec = &httpProxyRecord{}
+		t.records[key] = rec
+	}
+	rec.verdict = httpProxyVerdictScheme
+	t.markParkedLocked(key, rec)
+}
+
+// IsParked reports whether key is parked because it is an HTTP proxy.
+func (t *httpProxyTracker) IsParked(key string) bool {
+	if key == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if rec, ok := t.records[key]; ok {
+		return rec.parked
+	}
+	return false
+}
+
+// ParkedChan returns a channel that is closed once key becomes parked. If key
+// is already parked, the returned channel is already closed.
+func (t *httpProxyTracker) ParkedChan(key string) <-chan struct{} {
+	if key == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if rec, ok := t.records[key]; ok && rec.parked {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	ch, ok := t.parkedCh[key]
+	if !ok {
+		ch = make(chan struct{})
+		t.parkedCh[key] = ch
+	}
+	return ch
+}
+
+// ParkedCount returns the number of proxies currently parked as HTTP proxies.
+func (t *httpProxyTracker) ParkedCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, r := range t.records {
+		if r.parked {
+			n++
+		}
+	}
+	return n
+}
+
+// Release clears the cached verdict and parked state for key, used when a
+// proxy list reload removes or changes the entry.
+func (t *httpProxyTracker) Release(key string) {
+	if key == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.records, key)
+	delete(t.parkedCh, key)
 	t.mu.Unlock()
 }
 
@@ -244,6 +335,7 @@ func (t *httpProxyTracker) RecordConfirmedHTTP(index int, key, safeLabel string)
 	if rec.verdict != httpProxyVerdictScheme {
 		rec.verdict = httpProxyVerdictConfirmed
 	}
+	t.markParkedLocked(key, rec)
 
 	now := t.now()
 	var lines []string
@@ -378,6 +470,7 @@ func (t *httpProxyTracker) RecordOutcome(index int, key, safeLabel string, stage
 		if rec.verdict != httpProxyVerdictConfirmed && rec.verdict != httpProxyVerdictScheme {
 			rec.verdict = httpProxyVerdictHTTPReply
 		}
+		t.markParkedLocked(key, rec)
 	}
 
 	now := t.now()

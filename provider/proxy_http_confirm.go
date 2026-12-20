@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -311,6 +310,6 @@ var globalHTTPProxyConfirmer = newHTTPProxyConfirmer(func(job httpProxyConfirmJo
 		importantLogf("%s\n", line)
 	}
 	if job.ps != nil {
-		connect.SetProxyHealthLastError(job.ps.Index, fmt.Sprintf("proxy %d is an HTTP proxy. URnetwork needs SOCKS5.", job.index))
+		connect.MarkProxyHTTPParked(job.ps.Index, true)
 	}
 })

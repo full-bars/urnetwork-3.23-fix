@@ -246,6 +246,7 @@ type proxyHealth struct {
 	everUp          bool
 	connecting      bool      // registered and still trying to establish first WebSocket
 	parked          bool      // waiting its turn under the reconnect attempt budget: not broken
+	httpProxyParked bool      // parked for this run because the proxy is an HTTP proxy (needs SOCKS5)
 	connectingSince time.Time // when connecting was last set true (bounds stale connecting)
 	downSince       time.Time // when currentlyUp last went false (for recovery latency)
 	lastSeenUp      bool      // currentlyUp as of the previous heartbeat (baseline)
@@ -278,6 +279,9 @@ const connectingStaleAfter = 65 * time.Minute
 // window (true) or its connecting state has gone stale (false). A stale
 // connecting proxy is treated as degraded rather than "connecting".
 func (h *proxyHealth) connectingActive(now time.Time) bool {
+	if h.httpProxyParked {
+		return false
+	}
 	// a proxy waiting its turn under the reconnect attempt budget is neither
 	// degraded nor dead, whatever its history: reading it as connecting keeps the
 	// reaper, the dead-proxy cleanup and the URL-cache eviction away from it
@@ -496,6 +500,38 @@ func markProxyParked(index int, parked bool) {
 	if h, ok := proxyHealthByIndex[index]; ok {
 		h.parked = parked
 	}
+}
+
+// MarkProxyHTTPParked marks a proxy as parked because it is an HTTP proxy
+// (needs SOCKS5). Parked HTTP proxies are excluded from connecting and warmup
+// pace counters and show "http proxy (needs socks5), parked" in status output.
+func MarkProxyHTTPParked(index int, parked bool) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	if h, ok := proxyHealthByIndex[index]; ok {
+		h.httpProxyParked = parked
+		if parked {
+			h.currentlyUp = false
+			h.connecting = false
+			h.connectingSince = time.Time{}
+			h.lastError = "http proxy (needs socks5), parked"
+			h.lastErrorAt = time.Now()
+		}
+	}
+}
+
+// ProxyHTTPParkedCount returns the number of registered proxies currently
+// parked because they are HTTP proxies.
+func ProxyHTTPParkedCount() int {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	n := 0
+	for _, h := range proxyHealthByIndex {
+		if h.httpProxyParked {
+			n++
+		}
+	}
+	return n
 }
 
 // markProxyDown records that the proxy's platform transport went down, stamping

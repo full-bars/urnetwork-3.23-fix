@@ -143,6 +143,18 @@ func scheduleURLWarmupGraceReload() *time.Timer {
 	})
 }
 
+// paceMonitorEffectiveTotal excludes HTTP-parked proxies from warmup totals so
+// parked HTTP proxies never skew percentages or hold warmup open.
+func paceMonitorEffectiveTotal(total, parkedHTTP int) int {
+	if parkedHTTP <= 0 {
+		return total
+	}
+	if total <= parkedHTTP {
+		return 0
+	}
+	return total - parkedHTTP
+}
+
 // paceMonitor logs real-time warmup progress every 30s. It uses the health
 // snapshot to show the user how the proxy fleet is coming online. This is a
 // passive observer — the jittered stagger (backoffPacer) and per-transport
@@ -161,7 +173,7 @@ func paceMonitor(ctx context.Context) {
 		case <-ticker.C:
 		}
 		up, _, _, _, connecting := connect.ProxyHealthSnapshot()
-		total := connect.ProxyHealthCount()
+		total := paceMonitorEffectiveTotal(connect.ProxyHealthCount(), connect.ProxyHTTPParkedCount())
 		if total < 5 {
 			tlog("🔥 [pace] ✓ warmup: %d up, %d total (< 5) — done\n", up, total)
 			proxyWarmupDone.Store(true)
@@ -3767,6 +3779,27 @@ func provide(opts docopt.Opts) {
 			// drive the ramp math itself; this dedicated counter does.
 			genuineRetryCycles := 0
 
+			if proxySettings != nil && globalHTTPProxyTracker.IsParked(proxySettings.Key()) {
+				connect.MarkProxyHTTPParked(proxySettings.Index, true)
+				tlog("[proxy][init] proxy[%d] (%s) parked at load time: http proxy (needs socks5), skipping dial\n",
+					proxySettings.Index, redactedProxyAddress(proxySettings.Address))
+				<-proxyCtx.Done()
+				return "", connect.Id{}, false, proxyCtx.Err()
+			}
+			var parkedCh <-chan struct{}
+			if proxySettings != nil {
+				parkedCh = globalHTTPProxyTracker.ParkedChan(proxySettings.Key())
+			}
+			waitWhileParked := func() (string, connect.Id, bool, error) {
+				if proxySettings != nil {
+					connect.MarkProxyHTTPParked(proxySettings.Index, true)
+					tlog("[proxy][init] proxy[%d] (%s) parked: http proxy (needs socks5), will not retry\n",
+						proxySettings.Index, redactedProxyAddress(proxySettings.Address))
+				}
+				<-proxyCtx.Done()
+				return "", connect.Id{}, false, proxyCtx.Err()
+			}
+
 			// Restart storm guard: if persisted slow-retry state shows
 			// this proxy was recently attempted (or is dropped), skip the
 			// fast-retry phase entirely. Without this, 356 dead proxies
@@ -3778,6 +3811,9 @@ func provide(opts docopt.Opts) {
 				}
 			}
 			for {
+				if proxySettings != nil && globalHTTPProxyTracker.IsParked(proxySettings.Key()) {
+					return waitWhileParked()
+				}
 				var err error
 				var byClientJwt string
 				var clientId connect.Id
@@ -3907,6 +3943,9 @@ func provide(opts docopt.Opts) {
 						} else if stage, _, hasStage := connect.ProxyDialStageOf(err); hasStage {
 							for _, line := range globalHTTPProxyTracker.RecordOutcome(proxySettings.Index, proxySettings.Key(), redactedProxyAddress(proxySettings.Address), stage) {
 								importantLogf("%s\n", line)
+							}
+							if globalHTTPProxyTracker.IsParked(proxySettings.Key()) {
+								return waitWhileParked()
 							}
 						}
 						if !cutShortByDeadline {
@@ -4062,6 +4101,8 @@ func provide(opts docopt.Opts) {
 						select {
 						case <-proxyCtx.Done():
 							return "", connect.Id{}, false, proxyCtx.Err()
+						case <-parkedCh:
+							return waitWhileParked()
 						case <-time.After(slowDelay):
 							continue
 						}
@@ -4117,6 +4158,9 @@ func provide(opts docopt.Opts) {
 							case <-proxyCtx.Done():
 								dailyTimer.Stop()
 								return "", connect.Id{}, false, proxyCtx.Err()
+							case <-parkedCh:
+								dailyTimer.Stop()
+								return waitWhileParked()
 							case <-dailyTimer.C:
 								continue
 							}
@@ -4136,6 +4180,8 @@ func provide(opts docopt.Opts) {
 					select {
 					case <-proxyCtx.Done():
 						return "", connect.Id{}, false, proxyCtx.Err()
+					case <-parkedCh:
+						return waitWhileParked()
 					case <-time.After(slowDelay):
 						continue
 					}
@@ -4154,6 +4200,8 @@ func provide(opts docopt.Opts) {
 				select {
 				case <-proxyCtx.Done():
 					return "", connect.Id{}, false, proxyCtx.Err()
+				case <-parkedCh:
+					return waitWhileParked()
 				case <-time.After(retryDelay):
 				}
 			}
@@ -6920,6 +6968,9 @@ func readProxySettingsWithSummary() ([]*connect.ProxySettings, httpProxyLineSumm
 			// the entry that holds the credential.
 			tlog("[proxy] config entry rejected: invalid_address (expected host:port, host:port:user:pass or user:pass@host:port)\n")
 			continue
+		}
+		if kind, isProxy := classifyProxyLineScheme(proxyAddress); isProxy && kind == proxyLineSchemeHTTP {
+			globalHTTPProxyTracker.ParkScheme(settings.Key())
 		}
 		allProxySettings = append(allProxySettings, settings)
 	}
