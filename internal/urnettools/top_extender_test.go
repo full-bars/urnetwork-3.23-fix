@@ -281,3 +281,15 @@ func TestTopExtenderRetainsLastGoodReading(t *testing.T) {
 		t.Fatal("recovery did not replace stale reading")
 	}
 }
+
+func TestTopExtenderBoxSurvivesFailedFetch(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.apply(0, topFlowing(t), nil)
+	for i, reading := range []ExtenderReading{{Source: SourceControlSocket, Known: true, Running: true}, {Source: SourceUnknown}, {Source: SourceControlSocket, Known: true, Running: true}} {
+		m.applyExtender(m.gen, reading)
+		m.render(tui.New(120, 60))
+		if !m.showExtender {
+			t.Fatalf("box disappeared at step %d", i)
+		}
+	}
+}
