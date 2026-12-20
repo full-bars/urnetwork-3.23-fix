@@ -1,8 +1,8 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h    FLOWING    16:04:31
  [1 Overview] [2 Lanes] [3 Gauges] [4 Traffic] [5 Billable] [6 Total]
 ╭ Billable, 10m ─────────────────────────────────╮╭ Now ───────────────────────╮
-│    40 MiB/s┤   ⢀⣀⣠⠤⢤⣀⡀       ⢀⣀⣠◆⢤⣀⡀       ⢀⣀⣠⠤││RATE             now  1m    │
-│            │⡤⠖⠚⠉     ⠉⠙⠲⢤⣀⡤⠖⠚⠉     ⠉⠙⠲⢤⣀⡤⠖⠚⠉   ││ billable 38.2 MiB/s 41M    │
+│    40 MiB/s┤   ⢀⣀⣠◆⢤28.2M    ⢀⣀⣠◆⢤28.5M   28M⣠◆││RATE             now  1m    │
+│            │⡤⠖⠚⠉     ⠉⠙⠲⢤⣀⡤⠖⠚⠉     ⠉⠙⠲⢤⣀⡤⠖⠚⠉28M││ billable 38.2 MiB/s 41M    │
 │   5.8 MiB/s┤                                   ││ total    64.1 MiB/s 82M    │
 │            │                                   ││                            │
 │       0 B/s┤                                   ││BYTES     session lifetime  │
@@ -10,7 +10,7 @@
 │            │                                   ││ moved        90G        -  │
 │     5 MiB/s┤             ⣀⡀            ⣀⡀      ││                            │
 │            │⠉⠓⠦⣄⣀   ⢀⣠⠤⠖⠋⠁⠉⠓⠦⣄⣀   ⢀⣠⠤⠖⠋⠁⠉⠓⠦⣄⣀  ││clients   212               │
-│    40 MiB/s┤    ⠈⠉⠓⠋⠉         ⠈⠉⠓⠋⠉         ⠈⠉⠓││sessions  200 pqe / 12 cl   │
+│    40 MiB/s┤    ⠈⠉◆⠋⠉         ⠈⠉◆⠋⠉         ⠈⠉◆││sessions  200 pqe / 12 cl   │
 ╰ Cube-root scale  ◆ peak ───────────────────────╯│pressure  ██▊░░░░░░░░░░ 0.21│
 ╭ Proxies ───────────────────────────────────────╮│                            │
 │up         ████████████████████████████████▉░ 58││                            │

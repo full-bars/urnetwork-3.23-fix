@@ -1,22 +1,22 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h                        FLOWING    16:04:31
  [1 Overview] [2 Lanes] [3 Gauges] [4 Traffic] [5 Bytes] [6 Host]
 ╭ Billable, 10m ─────────────────────────────────────────────────────╮╭ Now ───────────────────────╮
-│    40 MiB/s┤   ⢀⣀⣀⣠⠤⠤⠤⠖⠲⠤⠤⠤⣄⣀⣀⡀      ⢀⣀⣀⣠⠤⠤⠤◆⠲⠤⠤⠤⣄⣀⣀⡀      ⢀⣀⣀⡤⠤⠤⠤⠖││RATE             now  1m    │
-│            │⠒⠋⠉⠉              ⠉⠉⠙⠒⠒⠋⠉⠉              ⠉⠉⠙⠒⠒⠋⠉⠉       ││ billable 38.2 MiB/s 41M    │
+│    40 MiB/s┤   ⢀⣀⣀⣠⠤⠤⠤⠖◆⠤28.3M⡀      ⢀⣀⣀⣠⠤⠤⠤◆⠲28.5M⣀⡀      ⢀28.1M⠤◆││RATE             now  1m    │
+│            │⠒⠋⠉⠉              ⠉⠉⠙⠒⠒⠋⠉⠉              ⠉⠉⠙⠒⠒⠋⠉⠉  28.1M││ billable 38.2 MiB/s 41M    │
 │            │                                                       ││ total    64.1 MiB/s 82M    │
 │       0 B/s┤             ╭ Menu ──────────────────────────────────────╮                          │
 │            │             │▸ Theme             ◂ default ▸             │TES     session lifetime  │
 │            │⠤⠤⢤⣀⣀        │  Graph style       ◂ braille ▸             │illable     45G     256T  │
-│    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒⠒⠒│  Dot fade time     ◂ 5 s ▸                 │oved        90G        -  │
+│    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒◆⠒│  Dot fade time     ◂ 5 s ▸                 │oved        90G        -  │
 ╰ Cube-root scale  ◆ peak ─│  Dot motion        ◂ pulse ▸               │                          │
 ╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ients   212               │
-│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒⠒⠲│  Capability scan   ◂ press Enter ▸         │ssions  200 pqe / 12 cl   │
+│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒◆⠲│  Capability scan   ◂ press Enter ▸         │ssions  200 pqe / 12 cl   │
 │            │⠚⠉⠉⠁         │  Reset layout      ◂ press Enter ▸         │essure  ██▊░░░░░░░░░░ 0.21│
 │            │             │  Reset traffic     ◂ confirm ▸             │                          │
 │       0 B/s┤             │  Reset clients     ◂ confirm ▸             │                          │
 │            │             │  The colors of the whole dashboard.        │                          │
 │            │⠤⢤⣀⣀⡀        │                                            │──────────────────────────╯
-│    60 MiB/s┤    ⠉⠉⠙⠒⠒⠒⠦⠤⠖│                                            │esources ─────────────────╮
+│    60 MiB/s┤    ⠉⠉⠙⠒⠒⠒⠦◆⠖│                                            │esources ─────────────────╮
 ╰ Cube-root scale  ◆ peak ─│                                            │ap  ████▌░░░░░ 1.8/4.0 GiB│
 ╭ Proxies ─────────────────│  ok warn bad accent graph dim              │s   ░░░░░░░░░░░░ 310/65536│
 │up         ███████████████│                                            │s   2.1 GiB               │

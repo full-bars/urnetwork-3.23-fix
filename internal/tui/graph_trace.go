@@ -62,7 +62,6 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		tailCol = len(cols) - 1
 	}
 	upper, lower := make([]int, len(cols)), make([]int, len(cols))
-	peak, peakCol := 0.0, -1
 	for x, v := range cols {
 		if math.IsNaN(v) {
 			continue
@@ -70,38 +69,66 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		f := math.Cbrt(min(v/top, 1))
 		upper[x] = center - traceOffset(f, center)
 		lower[x] = center + traceOffset(f, last-center)
-		if v > peak {
-			peak, peakCol = v, x
-		}
 	}
 
+	liveStart := len(cols) - max(horizontal, len(cols)/24)
+	if tailCol >= 0 && tailCol < liveStart {
+		liveStart = tailCol
+	}
 	for x, v := range cols {
 		if math.IsNaN(v) {
 			continue
 		}
 		cellX := gutter + x/horizontal
+		colStyle := traceColumnStyle(g, x, len(cols), liveStart, v)
 		// Join the ends halfway between readings. This keeps the trace
 		// continuous at steps without smoothing the rates or bridging gaps.
 		upperFirst, upperLast := traceSpan(cols, upper, x, tailCol)
 		lowerFirst, lowerLast := traceSpan(cols, lower, x, tailCol)
 		for d := upperFirst; d <= upperLast; d++ {
-			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, g.Style)
+			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, colStyle)
 		}
 		for d := max(lowerFirst, upperLast+1); d <= lowerLast; d++ {
-			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, g.Style)
+			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, colStyle)
 		}
 	}
 
-	if peakCol >= 0 {
-		x, y := gutter+peakCol/horizontal, upper[peakCol]/vertical
-		if y > 0 && b.Cell(x, y-1).Rune == ' ' {
-			y--
+	drawTracePeaksAndLive(b, g, cols, upper, lower, gutter, horizontal, vertical)
+}
+
+func traceColumnStyle(g Graph, x, total, liveStart int, value float64) Style {
+	c := g.TraceColors
+	if value == 0 {
+		if c.Zero != (Style{}) {
+			return c.Zero
 		}
-		marker := '◆'
-		if vertical == 1 {
-			marker = '^'
+		return g.Style
+	}
+	if x >= liveStart {
+		if c.Live != (Style{}) {
+			return c.Live
 		}
-		b.Set(x, y, Cell{Rune: marker, Style: g.Style})
+		if g.LiveStyle != (Style{}) {
+			return g.LiveStyle
+		}
+		return g.Style
+	}
+	if total <= 1 {
+		if c.History != (Style{}) {
+			return c.History
+		}
+		return g.Style
+	}
+	frac := float64(x) / float64(total-1)
+	switch {
+	case frac < 0.33 && c.HistoryDim != (Style{}):
+		return c.HistoryDim
+	case frac < 0.67 && c.HistoryMid != (Style{}):
+		return c.HistoryMid
+	case c.History != (Style{}):
+		return c.History
+	default:
+		return g.Style
 	}
 }
 

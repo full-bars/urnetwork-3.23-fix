@@ -220,13 +220,13 @@ The throughput graphs draw one fixed, round time span and fill the plot with it 
 
 `1m` is the default. Press `w` to step to the next scale and `W` to step back, and both wrap around the table. The footer names the scale (`w zoom 1m`). Clicking the footer hint or the graph title steps to the next scale. The choice is saved in `top.conf` as `graph.window`, and a missing or unknown value falls back to the default, so an older file keeps working.
 
-The graphs keep the readings of the longest scale, one reading per traffic poll, which is 9000 readings at the 100 ms refresh and more than enough at the slower ones. When a scale holds more readings than the plot has columns, each column shows the highest reading in it, so a spike stays visible. When it holds fewer, each reading covers its own share of the columns, so the plot is a set of step bars and no reading is smoothed away.
+The graphs keep the readings of the longest scale, one reading per traffic poll, which is 9000 readings at the 100 ms refresh and more than enough at the slower ones. Columns sit on an absolute time grid so a completed column keeps its value as the window slides. Between traffic polls the trace advances in sub-cell braille steps driven by the render clock, and the axis ceiling eases up quickly and down slowly instead of snapping. When a scale holds more readings than the plot has columns, each column keeps the highest reading in it so spikes stay visible. Light peak-preserving smoothing rounds step transitions without lowering peaks or bridging missing gaps.
 
 More columns than readings is the common case at the slower refresh speeds and the shorter scales. A scale whose readings do not reach the left edge yet says so in the title, for example `Billable, 15m (collecting 40s)`, and the data grows in from the right. The title switches to `Billable, 15m` when the readings cover the whole span.
 
 The Traffic chart and the direction pages use the same scale. They read the one-second history, which holds about ten minutes, so the 15 minute scale is drawn there as the ten minutes the history carries.
 
-The overview graphs mark their highest point with `◆`, or `^` in ASCII and the TTY style. The legend line under the box reads `Cube-root scale`. On a time scale it also prints the peak value, for example `Cube-root scale  ◆ peak 200 MiB/s`, when the line has room for it.
+The overview graphs mark up to three spaced local peaks in view with `◆`, or `^` and `v` in ASCII and the TTY style, and place compact rate labels (such as `19.9K` or `53.5M`) beside each peak and at the live right edge. Labels flip left near the right edge and never overwrite the axis or border. Each theme gives Billable and Total distinct dark-background hues with a dimmer history gradient toward the left, a brighter live tail, a warm peak accent and a quiet zero line. The legend line under the box reads `Cube-root scale`. On a time scale it also prints the peak value, for example `Cube-root scale  ◆ peak 200 MiB/s`, when the line has room for it.
 
 ## Rates and bytes in the Now panel
 
