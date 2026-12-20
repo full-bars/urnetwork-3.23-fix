@@ -172,7 +172,7 @@ func TestTopMenuThemeChangeRecolorsTheScreen(t *testing.T) {
 	before := tui.New(120, 40)
 	m.render(before)
 	pressKey(m, 'm')
-	pressSpecial(m, tcellui.KeyRight) // default -> nord
+	pressSpecial(m, tcellui.KeyRight) // default -> neon
 	pressSpecial(m, tcellui.KeyEsc)
 	after := tui.New(120, 40)
 	m.render(after)
@@ -180,19 +180,23 @@ func TestTopMenuThemeChangeRecolorsTheScreen(t *testing.T) {
 	if before.String() != after.String() {
 		t.Fatal("changing the theme changed the text on screen")
 	}
-	th, _ := tui.ThemeByName("nord")
+	th := m.theme
+	if th.Name != "neon" {
+		t.Fatalf("theme after one right press = %q, want neon", th.Name)
+	}
 	found := false
 	w, h := after.Width(), after.Height()
 	for y := 0; y < h && !found; y++ {
 		for x := 0; x < w; x++ {
-			if c := after.Cell(x, y); c.Style.FG == th.Graph.FG && c.Rune != ' ' {
+			c := after.Cell(x, y)
+			if c.Rune != ' ' && (c.Style.FG == th.BillableGraph.History.FG || c.Style.FG == th.Graph.FG) {
 				found = true
 				break
 			}
 		}
 	}
 	if !found {
-		t.Fatal("nord's graph color appears nowhere on the screen")
+		t.Fatalf("%s's graph color appears nowhere on the screen", th.Name)
 	}
 }
 

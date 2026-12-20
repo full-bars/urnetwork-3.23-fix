@@ -66,39 +66,31 @@ type Theme struct {
 	TotalGraph    GraphSeriesColors
 }
 
-// DefaultTheme uses the 16 base colors, which every color terminal maps to
-// the user's own palette, rather than fixed RGB values that could clash with
-// a light or unusual background.
+// DefaultTheme uses the 16 base colors for UI chrome, which every color
+// terminal maps to the user's own palette, and bright truecolor graph series
+// (cyan Total and green Billable) degraded to the terminal's advertised depth.
 func DefaultTheme() Theme {
+	return DefaultThemeDepth(DepthFromEnv(os.Getenv))
+}
+
+// DefaultThemeDepth returns the default theme with graph series colors
+// adapted to depth.
+func DefaultThemeDepth(depth Depth) Theme {
 	return Theme{
-		Name:     "default",
-		OK:       Style{FG: Ansi(2)},
-		Warn:     Style{FG: Ansi(3)},
-		Bad:      Style{FG: Ansi(1)}.With(AttrBold),
-		Dim:      Style{FG: Ansi(8)},
-		Accent:   Style{FG: Ansi(6)}.With(AttrBold),
-		Graph:    Style{FG: Ansi(10)},
-		Border:   Style{FG: Ansi(8)},
-		Frame:    BorderRounded,
-		IconOK:   '•',
-		IconWarn: '!',
-		IconBad:  '✗',
-		BillableGraph: GraphSeriesColors{
-			HistoryDim: Style{FG: Ansi(2)}.With(AttrDim),
-			HistoryMid: Style{FG: Ansi(2)},
-			History:    Style{FG: Ansi(10)},
-			Live:       Style{FG: Ansi(10)}.With(AttrBold),
-			Peak:       Style{FG: Ansi(11)}.With(AttrBold),
-			Zero:       Style{FG: Ansi(8)},
-		},
-		TotalGraph: GraphSeriesColors{
-			HistoryDim: Style{FG: Ansi(6)}.With(AttrDim),
-			HistoryMid: Style{FG: Ansi(6)},
-			History:    Style{FG: Ansi(14)},
-			Live:       Style{FG: Ansi(14)}.With(AttrBold),
-			Peak:       Style{FG: Ansi(11)}.With(AttrBold),
-			Zero:       Style{FG: Ansi(8)},
-		},
+		Name:          "default",
+		OK:            Style{FG: Ansi(2)},
+		Warn:          Style{FG: Ansi(3)},
+		Bad:           Style{FG: Ansi(1)}.With(AttrBold),
+		Dim:           Style{FG: Ansi(8)},
+		Accent:        Style{FG: Ansi(6)}.With(AttrBold),
+		Graph:         Style{FG: Ansi(10)},
+		Border:        Style{FG: Ansi(8)},
+		Frame:         BorderRounded,
+		IconOK:        '•',
+		IconWarn:      '!',
+		IconBad:       '✗',
+		BillableGraph: hexGraphSeriesDepth("#246B3A", "#2EA854", "#4ADE80", "#9BF6B8", "#FBBF24", "#475569", depth),
+		TotalGraph:    hexGraphSeriesDepth("#155E75", "#0891B2", "#22D3EE", "#A5F3FC", "#FB923C", "#475569", depth),
 	}
 }
 
@@ -110,7 +102,7 @@ func MonoTheme() Theme {
 
 // ThemeFromEnv picks the theme for the environment: mono when NO_COLOR is set
 // to anything non-empty (per no-color.org) or TERM is dumb or unset, otherwise
-// the default. getenv is injected so the choice can be tested.
+// the default adapted to the terminal's color depth.
 func ThemeFromEnv(getenv func(string) string) Theme {
 	if getenv("NO_COLOR") != "" {
 		return MonoTheme()
@@ -118,7 +110,7 @@ func ThemeFromEnv(getenv func(string) string) Theme {
 	if term := getenv("TERM"); term == "" || term == "dumb" {
 		return MonoTheme()
 	}
-	return DefaultTheme()
+	return DefaultThemeDepth(DepthFromEnv(getenv))
 }
 
 // Level picks OK, Warn or Bad for a load fraction against two thresholds.
@@ -175,90 +167,145 @@ func paletteTheme(name, ok, warn, bad, dim, accent, graph, border string) Theme 
 }
 
 func hexGraphSeries(dim, mid, recent, live, peak, zero string) GraphSeriesColors {
+	return hexGraphSeriesDepth(dim, mid, recent, live, peak, zero, DepthTrue)
+}
+
+func hexGraphSeriesDepth(dim, mid, recent, live, peak, zero string, depth Depth) GraphSeriesColors {
+	c := func(s string) Color { return ColorForDepth(hex(s), depth) }
 	return GraphSeriesColors{
-		HistoryDim: Style{FG: hex(dim)},
-		HistoryMid: Style{FG: hex(mid)},
-		History:    Style{FG: hex(recent)},
-		Live:       Style{FG: hex(live)}.With(AttrBold),
-		Peak:       Style{FG: hex(peak)}.With(AttrBold),
-		Zero:       Style{FG: hex(zero)},
+		HistoryDim: Style{FG: c(dim)},
+		HistoryMid: Style{FG: c(mid)},
+		History:    Style{FG: c(recent)},
+		Live:       Style{FG: c(live)}.With(AttrBold),
+		Peak:       Style{FG: c(peak)}.With(AttrBold),
+		Zero:       Style{FG: c(zero)},
 	}
 }
 
-// themeBuilders are the built-in themes in menu order. default follows the
-// terminal's own palette; mono carries no color at all.
+// ColorForDepth degrades a truecolor ColorRGB to the nearest xterm-256 or
+// ANSI-16 color when depth is Depth256 or Depth16. Non-RGB colors pass through.
+func ColorForDepth(c Color, depth Depth) Color {
+	if c.Kind != ColorRGB || depth == DepthTrue {
+		return c
+	}
+	r, g, b := c.Components()
+	if depth == Depth16 {
+		return Ansi(nearestAnsi16(r, g, b))
+	}
+	return Xterm(nearestXterm256(r, g, b))
+}
+
+var xtermCubeLevels = [6]uint8{0, 95, 135, 175, 215, 255}
+
+func nearestXterm256(r, g, b uint8) uint8 {
+	bestIdx := uint8(16)
+	bestDist := int(^uint(0) >> 1)
+	for ri, rv := range xtermCubeLevels {
+		for gi, gv := range xtermCubeLevels {
+			for bi, bv := range xtermCubeLevels {
+				dr := int(r) - int(rv)
+				dg := int(g) - int(gv)
+				db := int(b) - int(bv)
+				d := dr*dr + dg*dg + db*db
+				if d < bestDist {
+					bestDist = d
+					bestIdx = uint8(16 + 36*ri + 6*gi + bi)
+				}
+			}
+		}
+	}
+	for i := 0; i < 24; i++ {
+		v := 8 + 10*i
+		dr := int(r) - v
+		dg := int(g) - v
+		db := int(b) - v
+		d := dr*dr + dg*dg + db*db
+		if d < bestDist {
+			bestDist = d
+			bestIdx = uint8(232 + i)
+		}
+	}
+	return bestIdx
+}
+
+var ansi16RGB = [16][3]uint8{
+	{0, 0, 0},
+	{128, 0, 0},
+	{0, 128, 0},
+	{128, 128, 0},
+	{0, 0, 128},
+	{128, 0, 128},
+	{0, 128, 128},
+	{192, 192, 192},
+	{128, 128, 128},
+	{255, 0, 0},
+	{0, 255, 0},
+	{255, 255, 0},
+	{0, 0, 255},
+	{255, 0, 255},
+	{0, 255, 255},
+	{255, 255, 255},
+}
+
+func nearestAnsi16(r, g, b uint8) uint8 {
+	bestIdx := uint8(7)
+	bestDist := int(^uint(0) >> 1)
+	for i := 1; i < len(ansi16RGB); i++ { // skip black (0) so foreground stays visible
+		dr := int(r) - int(ansi16RGB[i][0])
+		dg := int(g) - int(ansi16RGB[i][1])
+		db := int(b) - int(ansi16RGB[i][2])
+		d := dr*dr + dg*dg + db*db
+		if d < bestDist {
+			bestDist = d
+			bestIdx = uint8(i)
+		}
+	}
+	return bestIdx
+}
+
+// themeBuilders are the built-in themes in menu order. default, neon, amber,
+// ice, high-contrast and colorblind lead the list, followed by classic dark
+// palettes, with mono last.
 var themeBuilders = []struct {
 	name  string
-	build func() Theme
+	build func(Depth) Theme
 }{
-	{"default", DefaultTheme},
-	{"nord", func() Theme {
-		t := paletteTheme("nord", "#a3be8c", "#ebcb8b", "#bf616a", "#616e88", "#88c0d0", "#a3be8c", "#4c566a")
-		t.BillableGraph = hexGraphSeries("#4e6357", "#759473", "#a3be8c", "#c5e0ae", "#ebcb8b", "#434c5e")
-		t.TotalGraph = hexGraphSeries("#435c69", "#6392a3", "#88c0d0", "#b4e3f0", "#d08770", "#434c5e")
+	{"default", DefaultThemeDepth},
+	{"neon", NeonThemeDepth},
+	{"amber", func(depth Depth) Theme {
+		t := paletteTheme("amber", "#5eead4", "#fbbf24", "#f87171", "#948979", "#f59e0b", "#5eead4", "#6b5e4e")
+		t.BillableGraph = hexGraphSeriesDepth("#1e635d", "#2d9a90", "#5eead4", "#a7f3d0", "#fde047", "#4f463b", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#854d0e", "#c27803", "#f59e0b", "#fde68a", "#fb7185", "#4f463b", depth)
 		return t
 	}},
-	{"gruvbox", func() Theme {
-		t := paletteTheme("gruvbox", "#b8bb26", "#fabd2f", "#fb4934", "#928374", "#8ec07c", "#b8bb26", "#665c54")
-		t.BillableGraph = hexGraphSeries("#595e22", "#8c9124", "#b8bb26", "#d7db58", "#fabd2f", "#504945")
-		t.TotalGraph = hexGraphSeries("#48664e", "#6b966f", "#8ec07c", "#b4e0a4", "#fe8019", "#504945")
+	{"ice", func(depth Depth) Theme {
+		t := paletteTheme("ice", "#7dd3fc", "#fb923c", "#f87171", "#7c8ea6", "#38bdf8", "#7dd3fc", "#475a73")
+		t.BillableGraph = hexGraphSeriesDepth("#2b5c82", "#4e8ec2", "#7dd3fc", "#e0f2fe", "#fb923c", "#3e4e63", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#1d4b7a", "#2b6cb0", "#4a90e2", "#93c5fd", "#f97316", "#3e4e63", depth)
 		return t
 	}},
-	{"dracula", func() Theme {
-		t := paletteTheme("dracula", "#50fa7b", "#f1fa8c", "#ff5555", "#6272a4", "#bd93f9", "#50fa7b", "#44475a")
-		t.BillableGraph = hexGraphSeries("#286e3b", "#3cb85b", "#50fa7b", "#8affaa", "#ffb86c", "#44475a")
-		t.TotalGraph = hexGraphSeries("#3a6c7a", "#62adc2", "#8be9fd", "#baf4ff", "#f1fa8c", "#44475a")
-		return t
-	}},
-	{"solarized-dark", func() Theme {
-		t := paletteTheme("solarized-dark", "#859900", "#b58900", "#dc322f", "#586e75", "#2aa198", "#859900", "#586e75")
-		t.BillableGraph = hexGraphSeries("#3d4a08", "#617304", "#859900", "#b5cc2b", "#cb4b16", "#073642")
-		t.TotalGraph = hexGraphSeries("#14524e", "#1f7a73", "#2aa198", "#52d1c7", "#b58900", "#073642")
-		return t
-	}},
-	{"tokyo-night", func() Theme {
-		t := paletteTheme("tokyo-night", "#9ece6a", "#e0af68", "#f7768e", "#565f89", "#7dcfff", "#9ece6a", "#414868")
-		t.BillableGraph = hexGraphSeries("#486135", "#739950", "#9ece6a", "#c3eb96", "#e0af68", "#3b4261")
-		t.TotalGraph = hexGraphSeries("#3b637a", "#5c99bd", "#7dcfff", "#b3e5ff", "#ff9e64", "#3b4261")
-		return t
-	}},
-	{"high-contrast", func() Theme {
+	{"high-contrast", func(depth Depth) Theme {
 		return Theme{
-			Name:     "high-contrast",
-			OK:       Style{FG: Ansi(10)},
-			Warn:     Style{FG: Ansi(11)},
-			Bad:      Style{FG: Ansi(9)}.With(AttrBold),
-			Dim:      Style{FG: Ansi(7)},
-			Accent:   Style{FG: Ansi(14)}.With(AttrBold),
-			Graph:    Style{FG: Ansi(10)},
-			Border:   Style{FG: Ansi(15)},
-			Frame:    BorderSingle,
-			IconOK:   '•',
-			IconWarn: '!',
-			IconBad:  '✗',
-			BillableGraph: GraphSeriesColors{
-				HistoryDim: Style{FG: Ansi(2)},
-				HistoryMid: Style{FG: Ansi(10)},
-				History:    Style{FG: Ansi(10)},
-				Live:       Style{FG: Ansi(15)}.With(AttrBold),
-				Peak:       Style{FG: Ansi(11)}.With(AttrBold),
-				Zero:       Style{FG: Ansi(8)},
-			},
-			TotalGraph: GraphSeriesColors{
-				HistoryDim: Style{FG: Ansi(6)},
-				HistoryMid: Style{FG: Ansi(14)},
-				History:    Style{FG: Ansi(14)},
-				Live:       Style{FG: Ansi(15)}.With(AttrBold),
-				Peak:       Style{FG: Ansi(11)}.With(AttrBold),
-				Zero:       Style{FG: Ansi(8)},
-			},
+			Name:          "high-contrast",
+			OK:            Style{FG: Ansi(10)},
+			Warn:          Style{FG: Ansi(11)},
+			Bad:           Style{FG: Ansi(9)}.With(AttrBold),
+			Dim:           Style{FG: Ansi(7)},
+			Accent:        Style{FG: Ansi(14)}.With(AttrBold),
+			Graph:         Style{FG: Ansi(10)},
+			Border:        Style{FG: Ansi(15)},
+			Frame:         BorderSingle,
+			IconOK:        '•',
+			IconWarn:      '!',
+			IconBad:       '✗',
+			BillableGraph: hexGraphSeriesDepth("#2d7a3e", "#3cb856", "#5cff7a", "#c4ffcf", "#ffee58", "#64748b", depth),
+			TotalGraph:    hexGraphSeriesDepth("#1b6b82", "#22a8c9", "#4deeff", "#c4faff", "#ffab40", "#64748b", depth),
 		}
 	}},
-	// colorblind uses the Okabe-Ito palette: the roles are blue, orange and
-	// yellow, never red against green, so they stay apart for the common
-	// forms of red-green color blindness. The state icons carry the meaning
-	// too, so nothing hangs on the color alone.
-	{"colorblind", func() Theme {
+	// colorblind uses the Okabe-Ito palette: blue, orange and yellow, never red
+	// against green, so roles and graph series stay apart for red-green color
+	// blindness. State icons carry the meaning too.
+	{"colorblind", func(depth Depth) Theme {
 		return Theme{
 			Name:          "colorblind",
 			OK:            Style{FG: hex("#0072b2")},                // blue
@@ -272,14 +319,41 @@ var themeBuilders = []struct {
 			IconOK:        '•',
 			IconWarn:      '!',
 			IconBad:       '✗',
-			BillableGraph: hexGraphSeries("#2a5770", "#4086ad", "#56b4e9", "#8fd2f7", "#e69f00", "#555555"),
-			TotalGraph:    hexGraphSeries("#00523c", "#007857", "#009e73", "#33cc9f", "#f0e442", "#555555"),
+			BillableGraph: hexGraphSeriesDepth("#285a7a", "#3e88b5", "#56b4e9", "#a6dcfa", "#f0e442", "#555555", depth),
+			TotalGraph:    hexGraphSeriesDepth("#825500", "#b87a00", "#e69f00", "#ffd166", "#ff8c42", "#555555", depth),
 		}
 	}},
-	{"neon", func() Theme {
-		return NeonThemeFromEnv(os.Getenv)
+	{"nord", func(depth Depth) Theme {
+		t := paletteTheme("nord", "#a3be8c", "#ebcb8b", "#bf616a", "#616e88", "#88c0d0", "#a3be8c", "#4c566a")
+		t.BillableGraph = hexGraphSeriesDepth("#4e6e58", "#759e78", "#a3be8c", "#cde6b8", "#ebcb8b", "#4c566a", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#436475", "#6396ad", "#88c0d0", "#bce6f2", "#e09172", "#4c566a", depth)
+		return t
 	}},
-	{"mono", MonoTheme},
+	{"gruvbox", func(depth Depth) Theme {
+		t := paletteTheme("gruvbox", "#b8bb26", "#fabd2f", "#fb4934", "#928374", "#8ec07c", "#b8bb26", "#665c54")
+		t.BillableGraph = hexGraphSeriesDepth("#64691e", "#8f9424", "#b8bb26", "#e0e368", "#fabd2f", "#5a524c", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#4a6e54", "#6b9c74", "#8ec07c", "#c0e8b2", "#fe8019", "#5a524c", depth)
+		return t
+	}},
+	{"dracula", func(depth Depth) Theme {
+		t := paletteTheme("dracula", "#50fa7b", "#f1fa8c", "#ff5555", "#6272a4", "#bd93f9", "#50fa7b", "#44475a")
+		t.BillableGraph = hexGraphSeriesDepth("#28703c", "#3cb85b", "#50fa7b", "#99ffb4", "#ffb86c", "#4d526b", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#3a6e7d", "#62adc2", "#8be9fd", "#c4f6ff", "#f1fa8c", "#4d526b", depth)
+		return t
+	}},
+	{"solarized-dark", func(depth Depth) Theme {
+		t := paletteTheme("solarized-dark", "#859900", "#b58900", "#dc322f", "#586e75", "#2aa198", "#859900", "#586e75")
+		t.BillableGraph = hexGraphSeriesDepth("#566608", "#758a05", "#9ab312", "#c7e04a", "#f28b50", "#3a5661", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#1c6660", "#228c84", "#2ec4b6", "#7be8de", "#f5c242", "#3a5661", depth)
+		return t
+	}},
+	{"tokyo-night", func(depth Depth) Theme {
+		t := paletteTheme("tokyo-night", "#9ece6a", "#e0af68", "#f7768e", "#565f89", "#7dcfff", "#9ece6a", "#414868")
+		t.BillableGraph = hexGraphSeriesDepth("#4e6b38", "#759c52", "#9ece6a", "#cbf0a3", "#e0af68", "#485175", depth)
+		t.TotalGraph = hexGraphSeriesDepth("#3b647d", "#5c99bd", "#7dcfff", "#bce8ff", "#ff9e64", "#485175", depth)
+		return t
+	}},
+	{"mono", func(Depth) Theme { return MonoTheme() }},
 }
 
 // Depth is the color depth of the terminal.
@@ -342,16 +416,16 @@ var neonGraphPalette = struct {
 	totDim, totMid, tot, totLive, totPeak      neonRole
 	zero                                       neonRole
 }{
-	billDim:  neonRole{"#3B7A2C", 28, 2},
-	billMid:  neonRole{"#5FB84A", 71, 2},
-	bill:     neonRole{"#87FB67", 119, 10},
-	billLive: neonRole{"#C4FFAC", 157, 10},
-	billPeak: neonRole{"#FFB86C", 215, 11},
-	totDim:   neonRole{"#185A85", 24, 6},
-	totMid:   neonRole{"#007ACC", 32, 6},
-	tot:      neonRole{"#0099FF", 33, 14},
-	totLive:  neonRole{"#70C8FF", 117, 14},
-	totPeak:  neonRole{"#EFF7BB", 229, 11},
+	billDim:  neonRole{"#0E6B78", 24, 6},
+	billMid:  neonRole{"#00A8C6", 38, 6},
+	bill:     neonRole{"#00E5FF", 45, 14},
+	billLive: neonRole{"#99F6FF", 159, 14},
+	billPeak: neonRole{"#FFD166", 221, 11},
+	totDim:   neonRole{"#8A1C5E", 89, 5},
+	totMid:   neonRole{"#C92A8A", 162, 5},
+	tot:      neonRole{"#FF4DC4", 206, 13},
+	totLive:  neonRole{"#FFA3E0", 218, 13},
+	totPeak:  neonRole{"#FFE066", 221, 11},
 	zero:     neonRole{"#3B4450", 238, 8},
 }
 
@@ -535,12 +609,18 @@ func ThemeNames() []string {
 	return out
 }
 
-// ThemeByName returns the built-in theme called name; ok is false for an
-// unknown name.
+// ThemeByName returns the built-in theme called name at the terminal's
+// advertised color depth; ok is false for an unknown name.
 func ThemeByName(name string) (Theme, bool) {
+	return ThemeByNameDepth(name, DepthFromEnv(os.Getenv))
+}
+
+// ThemeByNameDepth returns the built-in theme called name with graph series
+// colors adapted to depth; ok is false for an unknown name.
+func ThemeByNameDepth(name string, depth Depth) (Theme, bool) {
 	for _, t := range themeBuilders {
 		if t.name == name {
-			return t.build(), true
+			return t.build(depth), true
 		}
 	}
 	return Theme{}, false
