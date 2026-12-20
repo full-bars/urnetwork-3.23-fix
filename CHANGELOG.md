@@ -26,6 +26,8 @@
 
 ### Changed
 
+- **`urnet-tools top` graph colors now follow the active theme in every graph style.** Overview, Billable, Total and Traffic charts use each theme's `BillableGraph` and `TotalGraph` truecolor palettes (degrading to 256 color or 16 color when truecolor is not advertised) across `braille`, `block` and `tty` styles. Added the `amber` and `ice` themes, updated the `default`, `neon`, `high-contrast` and `colorblind` graph palettes for contrast on black, and ordered the theme menu `default`, `neon`, `amber`, `ice`, `high-contrast`, `colorblind`, classic palettes, and `mono`.
+
 - **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 
 ### Fixed

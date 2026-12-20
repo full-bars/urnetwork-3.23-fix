@@ -355,9 +355,9 @@ The provider reports billable and total bytes, but no separate upload and downlo
 
 Press `m` and step the `Theme` row, or name a theme on the command line with `--theme <name>`. The row applies the theme to the screen behind the menu as you step, so the screen is the preview. The choice is saved in `~/.config/urnet-tools/top.conf` as `theme` and the next start uses it. `urnet-tools top --theme neon` saves the same way.
 
-The names are `default`, `nord`, `gruvbox`, `dracula`, `solarized-dark`, `tokyo-night`, `high-contrast`, `colorblind`, `neon` and `mono`. `default` follows the terminal's own palette and is the choice on a fresh install. `mono` is what `NO_COLOR` or a dumb terminal selects, and that environment choice outranks a saved one.
+The names are `default`, `neon`, `amber`, `ice`, `high-contrast`, `colorblind`, `nord`, `gruvbox`, `dracula`, `solarized-dark`, `tokyo-night` and `mono`, cycled in that order. Every color theme drives the Overview, Billable, Total and Traffic graphs across all graph styles (`braille`, `block` and `tty`) using truecolor hex series palettes that degrade to 256 color or 16 color palettes when the terminal does not advertise truecolor (`COLORTERM=truecolor` or `24bit`). `default` pairs bright green Billable with bright cyan Total on black. `neon` pairs electric cyan Billable with hot magenta Total. `amber` pairs soft teal Billable with warm amber Total. `ice` pairs two brightness levels of blue with an orange peak. `colorblind` pairs Okabe-Ito sky blue and orange. `mono` is what `NO_COLOR` or a dumb terminal selects, and that environment choice outranks a saved one.
 
-`neon` is built from the URnetwork brand palette: green `#87FB67` for traffic, pale lime `#EFF7BB` for warnings, coral `#FF6F7A` for errors and packets, and blue `#007ACC` and `#0099FF` for IPv6 and H1+. It is drawn for a dark terminal. The theme carries its own approximation for a 256 color terminal and its own base 16 colors, so the accents keep their hue where the terminal cannot show truecolor.
+`neon` UI roles use the URnetwork brand palette: green `#87FB67`, pale lime `#EFF7BB`, coral `#FF6F7A`, and blue `#007ACC` and `#0099FF`, with electric cyan Billable and hot magenta Total graph series. It is drawn for a dark terminal and carries approximations for 256 color and 16 color terminals.
 
 ```bash
 urnet-tools top --theme neon
