@@ -4,6 +4,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // proxyLineSchemeKind classifies the protocol prefix on a raw proxy config line.
@@ -114,4 +118,211 @@ func logHTTPProxyConfigProblem(summary httpProxyLineSummary) {
 		return
 	}
 	importantLogf("%s\n", block)
+}
+
+const (
+	httpProxyReminderInterval = 10 * time.Minute
+	httpProxySilentMinCount   = 3
+	httpProxySilentMinPct     = 80
+)
+
+// httpProxyVerdict describes what the provider has observed about one proxy's
+// protocol behavior during this run.
+type httpProxyVerdict int
+
+const (
+	httpProxyVerdictUnknown httpProxyVerdict = iota
+	httpProxyVerdictSocks5
+	httpProxyVerdictSilent
+	httpProxyVerdictNonSocks
+	httpProxyVerdictHTTPReply
+	httpProxyVerdictConfirmed
+	httpProxyVerdictScheme
+)
+
+type httpProxyRecord struct {
+	index            int
+	safeLabel        string
+	reachedHandshake bool
+	verdict          httpProxyVerdict
+}
+
+// httpProxyTracker aggregates per-run SOCKS5 handshake observations across all
+// configured proxies and produces rate-limited operator warnings.
+type httpProxyTracker struct {
+	mu                   sync.Mutex
+	now                  func() time.Time
+	totalProxies         int
+	records              map[string]*httpProxyRecord
+	lastReplyLogAt       time.Time
+	lastAllHTTPLogAt     time.Time
+	silentBlockShown     bool
+	lastSilentReminderAt time.Time
+}
+
+func newHTTPProxyTracker(now func() time.Time) *httpProxyTracker {
+	if now == nil {
+		now = time.Now
+	}
+	return &httpProxyTracker{
+		now:     now,
+		records: make(map[string]*httpProxyRecord),
+	}
+}
+
+var globalHTTPProxyTracker = newHTTPProxyTracker(time.Now)
+
+// SetTotalProxies updates the configured proxy count used for all-proxies
+// detection.
+func (t *httpProxyTracker) SetTotalProxies(total int) {
+	t.mu.Lock()
+	if total < 0 {
+		total = 0
+	}
+	t.totalProxies = total
+	t.mu.Unlock()
+}
+
+// Reset clears all tracked observations (used on tests or full list resets).
+func (t *httpProxyTracker) Reset() {
+	t.mu.Lock()
+	t.totalProxies = 0
+	t.records = make(map[string]*httpProxyRecord)
+	t.lastReplyLogAt = time.Time{}
+	t.lastAllHTTPLogAt = time.Time{}
+	t.silentBlockShown = false
+	t.lastSilentReminderAt = time.Time{}
+	t.mu.Unlock()
+}
+
+// formatSilentGreetingProblemBlock builds the multi-line warning shown when
+// most proxies accept TCP and then stay silent on the SOCKS5 greeting. It
+// prints counts only, never proxy hosts, addresses, or credentials.
+func formatSilentGreetingProblemBlock(silentCount, reachedCount int) string {
+	lines := []string{
+		"==== PROXY CONFIG PROBLEM ====",
+		fmt.Sprintf("%d of %d proxies accepted the connection and then stayed silent.", silentCount, reachedCount),
+		"most of your proxies accepted the connection and then stayed silent. This is what an HTTP proxy does when it receives a SOCKS5 handshake. URnetwork providers only support SOCKS5 proxies.",
+		"HTTP proxies cannot carry provider traffic. Replace them with socks5:// (or host:port:user:pass for a SOCKS5 proxy).",
+		"Your provider will earn nothing through these proxies.",
+	}
+	return strings.Join(lines, "\n")
+}
+
+// RecordOutcome records one SOCKS5 dial stage for a proxy and returns any
+// operator-facing warning lines that should be emitted now.
+func (t *httpProxyTracker) RecordOutcome(index int, key, safeLabel string, stage connect.ProxyDialStage) []string {
+	if key == "" || stage == connect.ProxyDialStageUnknown {
+		return nil
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	rec, ok := t.records[key]
+	if !ok {
+		rec = &httpProxyRecord{index: index, safeLabel: safeLabel}
+		t.records[key] = rec
+	} else {
+		if index > 0 {
+			rec.index = index
+		}
+		if safeLabel != "" {
+			rec.safeLabel = safeLabel
+		}
+	}
+
+	switch stage {
+	case connect.ProxyDialStageTCPConnect:
+		// TCP failed before the SOCKS5 greeting was sent.
+	case connect.ProxyDialStageEstablished, connect.ProxyDialStageAuth, connect.ProxyDialStageConnect:
+		rec.reachedHandshake = true
+		if rec.verdict != httpProxyVerdictConfirmed && rec.verdict != httpProxyVerdictScheme {
+			rec.verdict = httpProxyVerdictSocks5
+		}
+	case connect.ProxyDialStageGreetingSilent:
+		rec.reachedHandshake = true
+		if rec.verdict == httpProxyVerdictUnknown || rec.verdict == httpProxyVerdictSocks5 {
+			rec.verdict = httpProxyVerdictSilent
+		}
+	case connect.ProxyDialStageGreetingNonSocks:
+		rec.reachedHandshake = true
+		if rec.verdict != httpProxyVerdictConfirmed && rec.verdict != httpProxyVerdictScheme && rec.verdict != httpProxyVerdictHTTPReply {
+			rec.verdict = httpProxyVerdictNonSocks
+		}
+	case connect.ProxyDialStageGreetingHTTP:
+		rec.reachedHandshake = true
+		if rec.verdict != httpProxyVerdictConfirmed && rec.verdict != httpProxyVerdictScheme {
+			rec.verdict = httpProxyVerdictHTTPReply
+		}
+	}
+
+	now := t.now()
+	var lines []string
+
+	if stage == connect.ProxyDialStageGreetingHTTP || stage == connect.ProxyDialStageGreetingNonSocks {
+		if t.lastReplyLogAt.IsZero() || now.Sub(t.lastReplyLogAt) >= httpProxyReminderInterval {
+			t.lastReplyLogAt = now
+			if stage == connect.ProxyDialStageGreetingHTTP {
+				lines = append(lines, fmt.Sprintf("proxy %d (%s) answered a SOCKS5 handshake with an HTTP reply: this is an HTTP proxy, SOCKS5 is required", rec.index, rec.safeLabel))
+			} else {
+				lines = append(lines, fmt.Sprintf("proxy %d (%s) answered a SOCKS5 handshake with a non-SOCKS reply: this looks like an HTTP proxy, SOCKS5 is required", rec.index, rec.safeLabel))
+			}
+		}
+	}
+
+	httpReplyCount := 0
+	silentCount := 0
+	reachedCount := 0
+	for _, r := range t.records {
+		if r.reachedHandshake {
+			reachedCount++
+		}
+		switch r.verdict {
+		case httpProxyVerdictHTTPReply, httpProxyVerdictNonSocks, httpProxyVerdictConfirmed, httpProxyVerdictScheme:
+			httpReplyCount++
+		case httpProxyVerdictSilent:
+			silentCount++
+		}
+	}
+
+	if t.totalProxies > 0 && httpReplyCount >= t.totalProxies {
+		if t.lastAllHTTPLogAt.IsZero() || now.Sub(t.lastAllHTTPLogAt) >= httpProxyReminderInterval {
+			t.lastAllHTTPLogAt = now
+			lines = append(lines, "every proxy looks like an HTTP proxy")
+		}
+	}
+
+	if silentCount >= httpProxySilentMinCount && reachedCount > 0 && silentCount*100 >= reachedCount*httpProxySilentMinPct {
+		if !t.silentBlockShown {
+			t.silentBlockShown = true
+			t.lastSilentReminderAt = now
+			lines = append(lines, formatSilentGreetingProblemBlock(silentCount, reachedCount))
+		} else if now.Sub(t.lastSilentReminderAt) >= httpProxyReminderInterval {
+			t.lastSilentReminderAt = now
+			lines = append(lines, fmt.Sprintf("reminder: %d of %d proxies accepted the connection and stayed silent on the SOCKS5 handshake (likely HTTP proxies, URnetwork needs SOCKS5)", silentCount, reachedCount))
+		}
+	}
+
+	return lines
+}
+
+// Stats returns the current per-run counts for HTTP replies, silent greetings,
+// proxies that reached the handshake, and total configured proxies.
+func (t *httpProxyTracker) Stats() (httpReplyCount, silentCount, reachedCount, totalProxies int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	totalProxies = t.totalProxies
+	for _, r := range t.records {
+		if r.reachedHandshake {
+			reachedCount++
+		}
+		switch r.verdict {
+		case httpProxyVerdictHTTPReply, httpProxyVerdictNonSocks, httpProxyVerdictConfirmed, httpProxyVerdictScheme:
+			httpReplyCount++
+		case httpProxyVerdictSilent:
+			silentCount++
+		}
+	}
+	return httpReplyCount, silentCount, reachedCount, totalProxies
 }

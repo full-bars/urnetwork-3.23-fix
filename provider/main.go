@@ -3890,12 +3890,17 @@ func provide(opts docopt.Opts) {
 					}
 					if proxySettings != nil {
 						if err == nil {
+							globalHTTPProxyTracker.RecordOutcome(proxySettings.Index, proxySettings.Key(), redactedProxyAddress(proxySettings.Address), connect.ProxyDialStageEstablished)
 							globalProvenProxies.MarkSucceeded(proxySettings.Key())
 							globalProxyFailureHistory.Reset(proxySettings.Key())
 							// Clear any slow-retry state for a proxy that
 							// just recovered — prevents stale "previously
 							// dropped" log messages on next restart.
 							globalProxySlowRetryState.ClearDropped(proxySettings.Key())
+						} else if stage, _, hasStage := connect.ProxyDialStageOf(err); hasStage {
+							for _, line := range globalHTTPProxyTracker.RecordOutcome(proxySettings.Index, proxySettings.Key(), redactedProxyAddress(proxySettings.Address), stage) {
+								importantLogf("%s\n", line)
+							}
 						}
 						if !cutShortByDeadline {
 							globalAuthRateLimiter.ReportResultForProxy(err, globalProvenProxies.HasSucceeded(proxySettings.Key()))
@@ -4688,6 +4693,7 @@ func provide(opts docopt.Opts) {
 	for _, s := range proxyDesiredSet {
 		allProxySettings = append(allProxySettings, s)
 	}
+	globalHTTPProxyTracker.SetTotalProxies(len(allProxySettings))
 	// Migrate any legacy (pre-identity) entries in proxyState before
 	// anything below reads or writes it by key — mirrors reload()'s
 	// adoption call, and is equally required here: this is the FIRST
