@@ -177,9 +177,15 @@ func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []in
 
 	peakStyle := g.PeakStyle
 	if peakStyle == (Style{}) {
+		peakStyle = g.TraceColors.Peak
+	}
+	if peakStyle == (Style{}) {
 		peakStyle = g.Style
 	}
 	liveStyle := g.LiveStyle
+	if liveStyle == (Style{}) {
+		liveStyle = g.TraceColors.Live
+	}
 	if liveStyle == (Style{}) {
 		liveStyle = g.Style
 	}

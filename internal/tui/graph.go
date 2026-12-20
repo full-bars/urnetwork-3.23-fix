@@ -142,11 +142,14 @@ type Graph struct {
 	// Nil uses CompactRate.
 	PeakFormat func(float64) string
 	// PeakStyle styles the peak markers and their inline value labels. Zero
-	// falls back to Style.
+	// falls back to TraceColors.Peak, then Style.
 	PeakStyle Style
 	// LiveStyle styles the live tail and live-edge current value label. Zero
-	// falls back to Style.
+	// falls back to TraceColors.Live, then Style.
 	LiveStyle Style
+	// TraceColors optionally supplies the history-to-live gradient, peak accent
+	// and quiet zero line for a MirroredTrace. Zero fields fall back to Style.
+	TraceColors GraphSeriesColors
 }
 
 // DrawGraph draws g into b and returns the value at the top of the axis (zero

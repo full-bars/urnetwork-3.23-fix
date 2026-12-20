@@ -71,24 +71,65 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		lower[x] = center + traceOffset(f, last-center)
 	}
 
+	liveStart := len(cols) - max(horizontal, len(cols)/24)
+	if tailCol >= 0 && tailCol < liveStart {
+		liveStart = tailCol
+	}
 	for x, v := range cols {
 		if math.IsNaN(v) {
 			continue
 		}
 		cellX := gutter + x/horizontal
+		colStyle := traceColumnStyle(g, x, len(cols), liveStart, v)
 		// Join the ends halfway between readings. This keeps the trace
 		// continuous at steps without smoothing the rates or bridging gaps.
 		upperFirst, upperLast := traceSpan(cols, upper, x, tailCol)
 		lowerFirst, lowerLast := traceSpan(cols, lower, x, tailCol)
 		for d := upperFirst; d <= upperLast; d++ {
-			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, g.Style)
+			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, colStyle)
 		}
 		for d := max(lowerFirst, upperLast+1); d <= lowerLast; d++ {
-			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, g.Style)
+			drawTraceDot(b, cellX, x%horizontal, d, vertical, v, colStyle)
 		}
 	}
 
 	drawTracePeaksAndLive(b, g, cols, upper, lower, gutter, horizontal, vertical)
+}
+
+func traceColumnStyle(g Graph, x, total, liveStart int, value float64) Style {
+	c := g.TraceColors
+	if value == 0 {
+		if c.Zero != (Style{}) {
+			return c.Zero
+		}
+		return g.Style
+	}
+	if x >= liveStart {
+		if c.Live != (Style{}) {
+			return c.Live
+		}
+		if g.LiveStyle != (Style{}) {
+			return g.LiveStyle
+		}
+		return g.Style
+	}
+	if total <= 1 {
+		if c.History != (Style{}) {
+			return c.History
+		}
+		return g.Style
+	}
+	frac := float64(x) / float64(total-1)
+	switch {
+	case frac < 0.33 && c.HistoryDim != (Style{}):
+		return c.HistoryDim
+	case frac < 0.67 && c.HistoryMid != (Style{}):
+		return c.HistoryMid
+	case c.History != (Style{}):
+		return c.History
+	default:
+		return g.Style
+	}
 }
 
 func traceOffset(f float64, available int) int {

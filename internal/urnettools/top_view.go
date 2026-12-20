@@ -277,8 +277,8 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			m.drawOverviewDirection(b.Sub(graphs[0]), "Billable", "billable", true, sr)
 			m.drawOverviewDirection(b.Sub(graphs[1]), "Total traffic", "total", false, sr)
 		} else {
-			m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
-			m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent)
+			m.drawThroughputBox(b.Sub(graphs[0]), "Billable", sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph, th.BillableGraph)
+			m.drawThroughputBox(b.Sub(graphs[1]), "Total traffic", sr, sr.total, sr.scaleT, sr.tailTotal, th.Accent, th.TotalGraph)
 		}
 		secondGraphTitle = graphs[1].Y
 	} else {
@@ -286,7 +286,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		if sr.total != nil {
 			title = "Billable"
 		}
-		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph)
+		m.drawThroughputBox(b.Sub(graphArea), title, sr, sr.billable, sr.scaleB, sr.tailBillable, th.Graph, th.BillableGraph)
 	}
 	if showRemote {
 		m.drawRemote(box(remoteArea, "remote", "Traffic"))
@@ -485,10 +485,10 @@ func (m *topModel) throughputTitle(name string, sr topSeries) string {
 	return title
 }
 
-func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) {
+func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style, colors tui.GraphSeriesColors) {
 	th := m.theme
 	inside := tui.DrawBox(b, m.throughputTitle(title, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
-	peak := m.drawGraph(inside, sr, samples, scale, tail, live)
+	peak := m.drawGraphStyled(inside, sr, samples, scale, tail, live, colors)
 	if len(samples) == 0 || inside.Height() == 0 {
 		return
 	}
@@ -521,6 +521,10 @@ func (m *topModel) drawThroughputBox(b *tui.Buffer, title string, sr topSeries, 
 // the axis steady: it never sits below what the series needs, and only comes
 // down after the peak has stayed low for a while.
 func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style) float64 {
+	return m.drawGraphStyled(b, sr, samples, scale, tail, live, tui.GraphSeriesColors{})
+}
+
+func (m *topModel) drawGraphStyled(b *tui.Buffer, sr topSeries, samples []float64, scale *topScale, tail float64, live tui.Style, colors tui.GraphSeriesColors) float64 {
 	th := m.theme
 	if len(samples) == 0 {
 		msg := "waiting for the provider"
@@ -535,12 +539,14 @@ func (m *topModel) drawGraph(b *tui.Buffer, sr topSeries, samples []float64, sca
 		return 0
 	}
 	style := live
+	traceColors := colors
 	if m.conn == topDisconnected {
 		style = th.Dim
+		traceColors = tui.GraphSeriesColors{}
 	}
 	g := tui.Graph{
 		Binary: !tui.DecimalUnits(), Format: tui.RateShort, Style: style, AxisStyle: th.Dim,
-		Symbols: m.graph, MirroredTrace: true,
+		Symbols: m.graph, MirroredTrace: true, TraceColors: traceColors,
 	}
 	n := g.TraceColumns(b.Width(), th.ASCII)
 	hold := topScaleHold

@@ -19,6 +19,18 @@ var (
 	BorderASCII = BorderSet{H: '-', V: '|', TL: '+', TR: '+', BL: '+', BR: '+'}
 )
 
+// GraphSeriesColors holds the colors for one throughput graph series on a dark
+// background: a history gradient that fades to the left, a brighter live tail,
+// a warm accent for peak markers and labels, and a quiet zero line.
+type GraphSeriesColors struct {
+	HistoryDim Style
+	HistoryMid Style
+	History    Style
+	Live       Style
+	Peak       Style
+	Zero       Style
+}
+
 // Theme maps the semantic roles the screen speaks in (this is fine, this is
 // worth a look, this is broken) onto concrete styles, so widgets and screens
 // never name a color. Swapping the Theme is the whole of NO_COLOR and dumb
@@ -48,6 +60,10 @@ type Theme struct {
 	// IPv6 and H1+. Zero means the theme has no fixed palette and callers fall
 	// back to their own colors.
 	SeriesBytesFG, SeriesPacketsFG, SeriesV6FG, SeriesH1FG Color
+	// BillableGraph and TotalGraph hold the dark-background trace palettes for
+	// the Overview Billable and Total traffic graphs.
+	BillableGraph GraphSeriesColors
+	TotalGraph    GraphSeriesColors
 }
 
 // DefaultTheme uses the 16 base colors, which every color terminal maps to
@@ -61,12 +77,28 @@ func DefaultTheme() Theme {
 		Bad:      Style{FG: Ansi(1)}.With(AttrBold),
 		Dim:      Style{FG: Ansi(8)},
 		Accent:   Style{FG: Ansi(6)}.With(AttrBold),
-		Graph:    Style{FG: Ansi(4)},
+		Graph:    Style{FG: Ansi(10)},
 		Border:   Style{FG: Ansi(8)},
 		Frame:    BorderRounded,
 		IconOK:   '•',
 		IconWarn: '!',
 		IconBad:  '✗',
+		BillableGraph: GraphSeriesColors{
+			HistoryDim: Style{FG: Ansi(2)}.With(AttrDim),
+			HistoryMid: Style{FG: Ansi(2)},
+			History:    Style{FG: Ansi(10)},
+			Live:       Style{FG: Ansi(10)}.With(AttrBold),
+			Peak:       Style{FG: Ansi(11)}.With(AttrBold),
+			Zero:       Style{FG: Ansi(8)},
+		},
+		TotalGraph: GraphSeriesColors{
+			HistoryDim: Style{FG: Ansi(6)}.With(AttrDim),
+			HistoryMid: Style{FG: Ansi(6)},
+			History:    Style{FG: Ansi(14)},
+			Live:       Style{FG: Ansi(14)}.With(AttrBold),
+			Peak:       Style{FG: Ansi(11)}.With(AttrBold),
+			Zero:       Style{FG: Ansi(8)},
+		},
 	}
 }
 
@@ -142,6 +174,17 @@ func paletteTheme(name, ok, warn, bad, dim, accent, graph, border string) Theme 
 	}
 }
 
+func hexGraphSeries(dim, mid, recent, live, peak, zero string) GraphSeriesColors {
+	return GraphSeriesColors{
+		HistoryDim: Style{FG: hex(dim)},
+		HistoryMid: Style{FG: hex(mid)},
+		History:    Style{FG: hex(recent)},
+		Live:       Style{FG: hex(live)}.With(AttrBold),
+		Peak:       Style{FG: hex(peak)}.With(AttrBold),
+		Zero:       Style{FG: hex(zero)},
+	}
+}
+
 // themeBuilders are the built-in themes in menu order. default follows the
 // terminal's own palette; mono carries no color at all.
 var themeBuilders = []struct {
@@ -150,19 +193,34 @@ var themeBuilders = []struct {
 }{
 	{"default", DefaultTheme},
 	{"nord", func() Theme {
-		return paletteTheme("nord", "#a3be8c", "#ebcb8b", "#bf616a", "#616e88", "#88c0d0", "#81a1c1", "#4c566a")
+		t := paletteTheme("nord", "#a3be8c", "#ebcb8b", "#bf616a", "#616e88", "#88c0d0", "#a3be8c", "#4c566a")
+		t.BillableGraph = hexGraphSeries("#4e6357", "#759473", "#a3be8c", "#c5e0ae", "#ebcb8b", "#434c5e")
+		t.TotalGraph = hexGraphSeries("#435c69", "#6392a3", "#88c0d0", "#b4e3f0", "#d08770", "#434c5e")
+		return t
 	}},
 	{"gruvbox", func() Theme {
-		return paletteTheme("gruvbox", "#b8bb26", "#fabd2f", "#fb4934", "#928374", "#8ec07c", "#83a598", "#665c54")
+		t := paletteTheme("gruvbox", "#b8bb26", "#fabd2f", "#fb4934", "#928374", "#8ec07c", "#b8bb26", "#665c54")
+		t.BillableGraph = hexGraphSeries("#595e22", "#8c9124", "#b8bb26", "#d7db58", "#fabd2f", "#504945")
+		t.TotalGraph = hexGraphSeries("#48664e", "#6b966f", "#8ec07c", "#b4e0a4", "#fe8019", "#504945")
+		return t
 	}},
 	{"dracula", func() Theme {
-		return paletteTheme("dracula", "#50fa7b", "#f1fa8c", "#ff5555", "#6272a4", "#bd93f9", "#8be9fd", "#44475a")
+		t := paletteTheme("dracula", "#50fa7b", "#f1fa8c", "#ff5555", "#6272a4", "#bd93f9", "#50fa7b", "#44475a")
+		t.BillableGraph = hexGraphSeries("#286e3b", "#3cb85b", "#50fa7b", "#8affaa", "#ffb86c", "#44475a")
+		t.TotalGraph = hexGraphSeries("#3a6c7a", "#62adc2", "#8be9fd", "#baf4ff", "#f1fa8c", "#44475a")
+		return t
 	}},
 	{"solarized-dark", func() Theme {
-		return paletteTheme("solarized-dark", "#859900", "#b58900", "#dc322f", "#586e75", "#2aa198", "#268bd2", "#586e75")
+		t := paletteTheme("solarized-dark", "#859900", "#b58900", "#dc322f", "#586e75", "#2aa198", "#859900", "#586e75")
+		t.BillableGraph = hexGraphSeries("#3d4a08", "#617304", "#859900", "#b5cc2b", "#cb4b16", "#073642")
+		t.TotalGraph = hexGraphSeries("#14524e", "#1f7a73", "#2aa198", "#52d1c7", "#b58900", "#073642")
+		return t
 	}},
 	{"tokyo-night", func() Theme {
-		return paletteTheme("tokyo-night", "#9ece6a", "#e0af68", "#f7768e", "#565f89", "#7dcfff", "#7aa2f7", "#414868")
+		t := paletteTheme("tokyo-night", "#9ece6a", "#e0af68", "#f7768e", "#565f89", "#7dcfff", "#9ece6a", "#414868")
+		t.BillableGraph = hexGraphSeries("#486135", "#739950", "#9ece6a", "#c3eb96", "#e0af68", "#3b4261")
+		t.TotalGraph = hexGraphSeries("#3b637a", "#5c99bd", "#7dcfff", "#b3e5ff", "#ff9e64", "#3b4261")
+		return t
 	}},
 	{"high-contrast", func() Theme {
 		return Theme{
@@ -172,12 +230,28 @@ var themeBuilders = []struct {
 			Bad:      Style{FG: Ansi(9)}.With(AttrBold),
 			Dim:      Style{FG: Ansi(7)},
 			Accent:   Style{FG: Ansi(14)}.With(AttrBold),
-			Graph:    Style{FG: Ansi(12)},
+			Graph:    Style{FG: Ansi(10)},
 			Border:   Style{FG: Ansi(15)},
 			Frame:    BorderSingle,
 			IconOK:   '•',
 			IconWarn: '!',
 			IconBad:  '✗',
+			BillableGraph: GraphSeriesColors{
+				HistoryDim: Style{FG: Ansi(2)},
+				HistoryMid: Style{FG: Ansi(10)},
+				History:    Style{FG: Ansi(10)},
+				Live:       Style{FG: Ansi(15)}.With(AttrBold),
+				Peak:       Style{FG: Ansi(11)}.With(AttrBold),
+				Zero:       Style{FG: Ansi(8)},
+			},
+			TotalGraph: GraphSeriesColors{
+				HistoryDim: Style{FG: Ansi(6)},
+				HistoryMid: Style{FG: Ansi(14)},
+				History:    Style{FG: Ansi(14)},
+				Live:       Style{FG: Ansi(15)}.With(AttrBold),
+				Peak:       Style{FG: Ansi(11)}.With(AttrBold),
+				Zero:       Style{FG: Ansi(8)},
+			},
 		}
 	}},
 	// colorblind uses the Okabe-Ito palette: the roles are blue, orange and
@@ -186,18 +260,20 @@ var themeBuilders = []struct {
 	// too, so nothing hangs on the color alone.
 	{"colorblind", func() Theme {
 		return Theme{
-			Name:     "colorblind",
-			OK:       Style{FG: hex("#0072b2")},                // blue
-			Warn:     Style{FG: hex("#e69f00")},                // orange
-			Bad:      Style{FG: hex("#f0e442")}.With(AttrBold), // yellow
-			Dim:      Style{FG: hex("#999999")},
-			Accent:   Style{FG: hex("#56b4e9")}.With(AttrBold), // sky blue
-			Graph:    Style{FG: hex("#0072b2")},
-			Border:   Style{FG: hex("#999999")},
-			Frame:    BorderRounded,
-			IconOK:   '•',
-			IconWarn: '!',
-			IconBad:  '✗',
+			Name:          "colorblind",
+			OK:            Style{FG: hex("#0072b2")},                // blue
+			Warn:          Style{FG: hex("#e69f00")},                // orange
+			Bad:           Style{FG: hex("#f0e442")}.With(AttrBold), // yellow
+			Dim:           Style{FG: hex("#999999")},
+			Accent:        Style{FG: hex("#56b4e9")}.With(AttrBold), // sky blue
+			Graph:         Style{FG: hex("#56b4e9")},
+			Border:        Style{FG: hex("#999999")},
+			Frame:         BorderRounded,
+			IconOK:        '•',
+			IconWarn:      '!',
+			IconBad:       '✗',
+			BillableGraph: hexGraphSeries("#2a5770", "#4086ad", "#56b4e9", "#8fd2f7", "#e69f00", "#555555"),
+			TotalGraph:    hexGraphSeries("#00523c", "#007857", "#009e73", "#33cc9f", "#f0e442", "#555555"),
 		}
 	}},
 	{"neon", func() Theme {
@@ -261,6 +337,24 @@ func (r neonRole) color(depth Depth) Color {
 	return hex(r.hex)
 }
 
+var neonGraphPalette = struct {
+	billDim, billMid, bill, billLive, billPeak neonRole
+	totDim, totMid, tot, totLive, totPeak      neonRole
+	zero                                       neonRole
+}{
+	billDim:  neonRole{"#3B7A2C", 28, 2},
+	billMid:  neonRole{"#5FB84A", 71, 2},
+	bill:     neonRole{"#87FB67", 119, 10},
+	billLive: neonRole{"#C4FFAC", 157, 10},
+	billPeak: neonRole{"#FFB86C", 215, 11},
+	totDim:   neonRole{"#185A85", 24, 6},
+	totMid:   neonRole{"#007ACC", 32, 6},
+	tot:      neonRole{"#0099FF", 33, 14},
+	totLive:  neonRole{"#70C8FF", 117, 14},
+	totPeak:  neonRole{"#EFF7BB", 229, 11},
+	zero:     neonRole{"#3B4450", 238, 8},
+}
+
 // NeonTheme returns the URnetwork Neon theme at truecolor depth.
 func NeonTheme() Theme { return NeonThemeDepth(DepthTrue) }
 
@@ -269,6 +363,7 @@ func NeonTheme() Theme { return NeonThemeDepth(DepthTrue) }
 // instead of being left to automatic downsampling.
 func NeonThemeDepth(depth Depth) Theme {
 	p := neonPalette
+	gp := neonGraphPalette
 	return Theme{
 		Name:            "neon",
 		OK:              Style{FG: p.ok.color(depth)},
@@ -286,6 +381,22 @@ func NeonThemeDepth(depth Depth) Theme {
 		SeriesPacketsFG: p.packets.color(depth),
 		SeriesV6FG:      p.v6.color(depth),
 		SeriesH1FG:      p.h1.color(depth),
+		BillableGraph: GraphSeriesColors{
+			HistoryDim: Style{FG: gp.billDim.color(depth)},
+			HistoryMid: Style{FG: gp.billMid.color(depth)},
+			History:    Style{FG: gp.bill.color(depth)},
+			Live:       Style{FG: gp.billLive.color(depth)}.With(AttrBold),
+			Peak:       Style{FG: gp.billPeak.color(depth)}.With(AttrBold),
+			Zero:       Style{FG: gp.zero.color(depth)},
+		},
+		TotalGraph: GraphSeriesColors{
+			HistoryDim: Style{FG: gp.totDim.color(depth)},
+			HistoryMid: Style{FG: gp.totMid.color(depth)},
+			History:    Style{FG: gp.tot.color(depth)},
+			Live:       Style{FG: gp.totLive.color(depth)}.With(AttrBold),
+			Peak:       Style{FG: gp.totPeak.color(depth)}.With(AttrBold),
+			Zero:       Style{FG: gp.zero.color(depth)},
+		},
 	}
 }
 
