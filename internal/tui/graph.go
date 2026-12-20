@@ -135,8 +135,18 @@ type Graph struct {
 	// otherwise the graph is drawn the usual way.
 	Mirror bool
 	// MirroredTrace draws the two edges of the series on a cube-root axis,
-	// with a marker at the highest plotted sample. It supports all symbol sets.
+	// with peak markers and inline peak and live-edge labels. It supports all
+	// symbol sets.
 	MirroredTrace bool
+	// PeakFormat formats inline peak and live-edge labels on a MirroredTrace.
+	// Nil uses CompactRate.
+	PeakFormat func(float64) string
+	// PeakStyle styles the peak markers and their inline value labels. Zero
+	// falls back to Style.
+	PeakStyle Style
+	// LiveStyle styles the live tail and live-edge current value label. Zero
+	// falls back to Style.
+	LiveStyle Style
 }
 
 // DrawGraph draws g into b and returns the value at the top of the axis (zero

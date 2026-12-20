@@ -62,7 +62,6 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		tailCol = len(cols) - 1
 	}
 	upper, lower := make([]int, len(cols)), make([]int, len(cols))
-	peak, peakCol := 0.0, -1
 	for x, v := range cols {
 		if math.IsNaN(v) {
 			continue
@@ -70,9 +69,6 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		f := math.Cbrt(min(v/top, 1))
 		upper[x] = center - traceOffset(f, center)
 		lower[x] = center + traceOffset(f, last-center)
-		if v > peak {
-			peak, peakCol = v, x
-		}
 	}
 
 	for x, v := range cols {
@@ -92,17 +88,7 @@ func drawGraphTrace(b *Buffer, g Graph, samples []float64, top float64, flat boo
 		}
 	}
 
-	if peakCol >= 0 {
-		x, y := gutter+peakCol/horizontal, upper[peakCol]/vertical
-		if y > 0 && b.Cell(x, y-1).Rune == ' ' {
-			y--
-		}
-		marker := '◆'
-		if vertical == 1 {
-			marker = '^'
-		}
-		b.Set(x, y, Cell{Rune: marker, Style: g.Style})
-	}
+	drawTracePeaksAndLive(b, g, cols, upper, lower, gutter, horizontal, vertical)
 }
 
 func traceOffset(f float64, available int) int {
