@@ -2943,6 +2943,13 @@ func authFailureRetrySuffix(err error) string {
 	return ""
 }
 
+func classifyAuthFailureCauseForProxy(err error, ps *connect.ProxySettings) string {
+	if ps != nil && globalHTTPProxyTracker.IsConfirmedHTTP(ps.Key()) {
+		return fmt.Sprintf("proxy %d is an HTTP proxy. URnetwork needs SOCKS5.", ps.Index)
+	}
+	return classifyAuthFailureCause(err, ps != nil)
+}
+
 func classifyAuthFailureCause(err error, viaProxy bool) string {
 	var stage connect.ProxyDialStage
 	var hasStage bool
@@ -3972,7 +3979,18 @@ func provide(opts docopt.Opts) {
 					// the 14-day drop (non-URL).
 					gaveUpOnSlow := cutShortByDeadline && cutShortAttempts >= maxAuthFailures && authFailures < maxAuthFailures
 					ladderAttempts := authFailures + cutShortAttempts
-					cause := classifyAuthFailureCause(err, proxySettings != nil)
+					if proxySettings != nil {
+						if stage, _, hasStage := connect.ProxyDialStageOf(err); hasStage &&
+							(stage == connect.ProxyDialStageGreetingSilent || stage == connect.ProxyDialStageGreetingNonSocks) {
+							globalHTTPProxyConfirmer.Schedule(
+								proxyCtx,
+								proxySettings,
+								apiUrl,
+								makeHTTPProxyConfirmDialFunc(&clientStrategySettings.ConnectSettings),
+							)
+						}
+					}
+					cause := classifyAuthFailureCauseForProxy(err, proxySettings)
 					// One diagnostic line per give-up, with the raw error and the
 					// measured split between waiting for an admission slot and the
 					// attempt itself, so latency can be told apart from a refusal.

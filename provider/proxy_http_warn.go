@@ -150,14 +150,16 @@ type httpProxyRecord struct {
 // httpProxyTracker aggregates per-run SOCKS5 handshake observations across all
 // configured proxies and produces rate-limited operator warnings.
 type httpProxyTracker struct {
-	mu                   sync.Mutex
-	now                  func() time.Time
-	totalProxies         int
-	records              map[string]*httpProxyRecord
-	lastReplyLogAt       time.Time
-	lastAllHTTPLogAt     time.Time
-	silentBlockShown     bool
-	lastSilentReminderAt time.Time
+	mu                      sync.Mutex
+	now                     func() time.Time
+	totalProxies            int
+	records                 map[string]*httpProxyRecord
+	lastReplyLogAt          time.Time
+	lastAllHTTPLogAt        time.Time
+	silentBlockShown        bool
+	lastSilentReminderAt    time.Time
+	confirmedBlockShown     bool
+	lastConfirmedReminderAt time.Time
 }
 
 func newHTTPProxyTracker(now func() time.Time) *httpProxyTracker {
@@ -192,7 +194,128 @@ func (t *httpProxyTracker) Reset() {
 	t.lastAllHTTPLogAt = time.Time{}
 	t.silentBlockShown = false
 	t.lastSilentReminderAt = time.Time{}
+	t.confirmedBlockShown = false
+	t.lastConfirmedReminderAt = time.Time{}
 	t.mu.Unlock()
+}
+
+// formatConfirmedHTTPProxyProblemBlock builds the multi-line warning shown
+// once active CONNECT confirmation or HTTP reply confirms one or more proxies
+// are HTTP proxies. It prints counts only, never hosts or credentials.
+func formatConfirmedHTTPProxyProblemBlock(confirmedCount, totalCount int) string {
+	if confirmedCount <= 0 {
+		return ""
+	}
+	if totalCount < confirmedCount {
+		totalCount = confirmedCount
+	}
+	lines := []string{
+		"==== PROXY CONFIG PROBLEM ====",
+		fmt.Sprintf("%d of %d proxies are HTTP proxies. URnetwork providers only support SOCKS5 proxies.", confirmedCount, totalCount),
+		"HTTP proxies cannot carry provider traffic. Replace them with socks5:// (or host:port:user:pass for a SOCKS5 proxy).",
+		"Your provider will earn nothing through these proxies.",
+	}
+	return strings.Join(lines, "\n")
+}
+
+// RecordConfirmedHTTP records a positive active CONNECT confirmation for a
+// proxy and returns any operator-facing warning lines to emit.
+func (t *httpProxyTracker) RecordConfirmedHTTP(index int, key, safeLabel string) []string {
+	if key == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	rec, ok := t.records[key]
+	if !ok {
+		rec = &httpProxyRecord{index: index, safeLabel: safeLabel}
+		t.records[key] = rec
+	} else {
+		if index > 0 {
+			rec.index = index
+		}
+		if safeLabel != "" {
+			rec.safeLabel = safeLabel
+		}
+	}
+	wasConfirmed := rec.verdict == httpProxyVerdictConfirmed
+	rec.reachedHandshake = true
+	if rec.verdict != httpProxyVerdictScheme {
+		rec.verdict = httpProxyVerdictConfirmed
+	}
+
+	now := t.now()
+	var lines []string
+	if !wasConfirmed {
+		lines = append(lines, fmt.Sprintf("proxy %d is an HTTP proxy. URnetwork needs SOCKS5.", rec.index))
+	}
+
+	confirmedCount := 0
+	httpCount := 0
+	for _, r := range t.records {
+		switch r.verdict {
+		case httpProxyVerdictConfirmed, httpProxyVerdictHTTPReply, httpProxyVerdictScheme:
+			confirmedCount++
+			httpCount++
+		case httpProxyVerdictNonSocks:
+			httpCount++
+		}
+	}
+	total := t.totalProxies
+	if total < confirmedCount {
+		total = confirmedCount
+	}
+
+	if confirmedCount > 0 {
+		if !t.confirmedBlockShown {
+			t.confirmedBlockShown = true
+			t.lastConfirmedReminderAt = now
+			lines = append(lines, formatConfirmedHTTPProxyProblemBlock(confirmedCount, total))
+		} else if now.Sub(t.lastConfirmedReminderAt) >= httpProxyReminderInterval {
+			t.lastConfirmedReminderAt = now
+			lines = append(lines, fmt.Sprintf("reminder: %d of %d proxies are HTTP proxies. URnetwork providers only support SOCKS5 proxies.", confirmedCount, total))
+		}
+	}
+
+	if t.totalProxies > 0 && httpCount >= t.totalProxies {
+		if t.lastAllHTTPLogAt.IsZero() || now.Sub(t.lastAllHTTPLogAt) >= httpProxyReminderInterval {
+			t.lastAllHTTPLogAt = now
+			lines = append(lines, "every proxy looks like an HTTP proxy")
+		}
+	}
+
+	return lines
+}
+
+// IsConfirmedHTTP reports whether key was confirmed to be an HTTP proxy via
+// active CONNECT probing, an HTTP reply, or an HTTP scheme line.
+func (t *httpProxyTracker) IsConfirmedHTTP(key string) bool {
+	if key == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rec, ok := t.records[key]
+	if !ok {
+		return false
+	}
+	return rec.verdict == httpProxyVerdictConfirmed ||
+		rec.verdict == httpProxyVerdictHTTPReply ||
+		rec.verdict == httpProxyVerdictScheme
+}
+
+// Verdict returns the cached per-run HTTP proxy verdict for key.
+func (t *httpProxyTracker) Verdict(key string) httpProxyVerdict {
+	if key == "" {
+		return httpProxyVerdictUnknown
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if rec, ok := t.records[key]; ok {
+		return rec.verdict
+	}
+	return httpProxyVerdictUnknown
 }
 
 // formatSilentGreetingProblemBlock builds the multi-line warning shown when

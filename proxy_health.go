@@ -549,6 +549,17 @@ func proxyHealthErrorSummary(err error) string {
 	return "connection error"
 }
 
+// SetProxyHealthLastError records a safe, fixed-vocabulary error reason for a
+// registered proxy without incrementing failure counters.
+func SetProxyHealthLastError(index int, reason string) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	if h, ok := proxyHealthByIndex[index]; ok {
+		h.lastError = reason
+		h.lastErrorAt = time.Now()
+	}
+}
+
 // RecordProxyAuthFailure increments the auth-failure counter for a proxy.
 func RecordProxyAuthFailure(index int, err error) {
 	proxyHealthMu.Lock()
