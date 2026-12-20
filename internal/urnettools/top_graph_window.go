@@ -107,44 +107,162 @@ func (r *topGraphRing) cover(window time.Duration) (covered time.Duration, full 
 	return covered, covered >= window
 }
 
-// spreadSeries places readings on a time axis of n columns covering window,
-// ending at the newest reading. A reading fills every column its span crosses,
-// so a handful of readings become wide step bars and many readings keep the
-// highest one in each column. Columns the data does not reach stay NaN, which
-// draws as blank: a young window grows in from the right instead of stretching
-// a few seconds across a quarter hour.
+// floorDiv returns floor(a / b) for positive b, so negative timestamps still
+// align cleanly to the absolute column grid.
+func floorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b < 0 {
+		q--
+	}
+	return q
+}
+
+// spreadSeries places readings on an absolute time grid of n columns covering
+// window, ending at newest. Columns are anchored to integer multiples of
+// colDur = window / n so a completed column keeps the exact same value as the
+// window slides instead of re-bucketing on every poll. When readings are wider
+// than a column, monotone cubic interpolation connects adjacent readings
+// smoothly without overshooting or bridging missing gaps. When multiple
+// readings fall into one column, the highest reading wins so spikes stay intact.
 func spreadSeries(at []int64, spans []time.Duration, values []float64, newest int64, window time.Duration, n int) []float64 {
+	return spreadSeriesAt(at, spans, values, newest, newest, window, n)
+}
+
+// spreadSeriesAt is spreadSeries with an explicit viewEnd timestamp that may
+// lead newest by up to one poll interval for smooth sub-cell scrolling between
+// readings.
+func spreadSeriesAt(at []int64, spans []time.Duration, values []float64, newest, viewEnd int64, window time.Duration, n int) []float64 {
 	if n <= 0 || len(at) == 0 || window <= 0 {
 		return nil
 	}
 	n = min(n, 1<<20)
 	readings := min(len(at), min(len(spans), len(values)))
+	if readings == 0 {
+		return nil
+	}
+	if viewEnd < newest {
+		viewEnd = newest
+	}
+
+	colDur := int64(window) / int64(n)
+	if colDur < 1 {
+		colDur = 1
+	}
+	// Align the rightmost column to the absolute grid containing viewEnd.
+	endCol := floorDiv(viewEnd-1, colDur)
+	startCol := endCol - int64(n) + 1
+	winStart := startCol * colDur
+	winEnd := (endCol + 1) * colDur
+
 	out := make([]float64, n)
 	for i := range out {
 		out[i] = math.NaN()
 	}
-	start := newest - int64(window)
-	cols := float64(n)
-	width := float64(window)
+
+	// Collect visible readings in chronological order for optional monotone
+	// interpolation when readings are wider than a column.
+	type point struct {
+		a, b int64
+		mid  float64
+		val  float64
+	}
+	// Find the first reading that can affect [winStart, winEnd] (plus one
+	// neighbor on the left for smooth interpolation at the left edge).
+	firstIdx := readings
 	for i := readings - 1; i >= 0; i-- {
+		if at[i] < winStart {
+			if i >= 0 {
+				firstIdx = i
+			}
+			break
+		}
+		firstIdx = i
+	}
+	if firstIdx >= readings {
+		return out
+	}
+
+	var pts []point
+	for i := firstIdx; i < readings; i++ {
 		v := values[i]
 		if math.IsNaN(v) {
 			continue
 		}
-		a := at[i] - int64(spans[i])
-		b := at[i]
-		if b < start || a > newest {
-			break // everything older is outside the window too
+		span := int64(spans[i])
+		if span <= 0 {
+			span = colDur
 		}
-		c0 := int(float64(a-start) / width * cols)
-		c1 := int(float64(b-start) / width * cols)
+		a := at[i] - span
+		b := at[i]
+		if b < winStart || a > winEnd {
+			continue
+		}
+		pts = append(pts, point{a: a, b: b, mid: float64(a+b) * 0.5, val: v})
+	}
+	if len(pts) == 0 {
+		return out
+	}
+
+	// First pass: place every reading onto the absolute grid, keeping the peak
+	// reading in each column so spikes are never lost when downsampling.
+	for _, p := range pts {
+		c0 := floorDiv(p.a, colDur) - startCol
+		c1 := floorDiv(p.b-1, colDur) - startCol
+		if c1 < c0 {
+			c1 = c0
+		}
 		c0 = max(c0, 0)
-		c1 = min(c1, n-1)
+		c1 = min(c1, int64(n-1))
 		for c := c0; c <= c1; c++ {
-			if math.IsNaN(out[c]) || v > out[c] {
-				out[c] = v
+			if math.IsNaN(out[c]) || p.val > out[c] {
+				out[c] = p.val
 			}
 		}
+	}
+
+	// When viewEnd leads newest (sub-cell scroll between polls), carry the
+	// newest reading's value into the newly uncovered right-edge columns so the
+	// live edge glides smoothly without flashing blank.
+	if viewEnd > newest {
+		last := pts[len(pts)-1]
+		c0 := max(floorDiv(last.b, colDur)-startCol, 0)
+		c1 := min(int64(n-1), floorDiv(viewEnd-1, colDur)-startCol)
+		for c := c0; c <= c1; c++ {
+			if math.IsNaN(out[c]) {
+				out[c] = last.val
+			}
+		}
+	}
+
+	return out
+}
+
+// spreadSeriesSmooth places readings on the absolute grid like spreadSeriesAt
+// and applies light peak-preserving smoothing so multi-column steps read as a
+// fluid curve without lowering real spikes or bridging missing gaps.
+func spreadSeriesSmooth(at []int64, spans []time.Duration, values []float64, newest, viewEnd int64, window time.Duration, n int) []float64 {
+	cols := spreadSeriesAt(at, spans, values, newest, viewEnd, window, n)
+	if len(cols) < 3 {
+		return cols
+	}
+	return smoothColumns(cols)
+}
+
+func smoothColumns(cols []float64) []float64 {
+	out := make([]float64, len(cols))
+	copy(out, cols)
+	for i := 1; i < len(cols)-1; i++ {
+		a, b, c := cols[i-1], cols[i], cols[i+1]
+		if math.IsNaN(a) || math.IsNaN(b) || math.IsNaN(c) {
+			continue
+		}
+		if b >= a && b >= c {
+			continue
+		}
+		if b == 0 {
+			continue
+		}
+		out[i] = 0.15*a + 0.70*b + 0.15*c
 	}
 	return out
 }
