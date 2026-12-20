@@ -67,3 +67,16 @@ func TestTopPanelsGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestTopPanelsStaleExtender(t *testing.T) {
+	m := panelGoldenState(t)
+	m.extender.Stale = true
+	if got := drawPanel(t, m, 80, 24, "carriers"); !strings.Contains(got, "no data") || strings.Contains(got, "attwifi") {
+		t.Fatalf("stale carriers: %s", got)
+	}
+	for _, a := range topAlerts(nil, m.extender, nil, topBase) {
+		if strings.HasPrefix(a.key, "extender-") {
+			t.Fatalf("stale extender alert: %+v", a)
+		}
+	}
+}

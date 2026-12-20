@@ -11,17 +11,17 @@
 ╰ Cube-root scale  ◆ peak ─│  Dot motion        ◂ pulse ▸               │                          │
 ╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ients   212               │
 │    60 MiB/s┤  ▁▂▃▃▄▅▅▆▆▆▅│  Capability scan   ◂ press Enter ▸         │ssions  200 pqe / 12 cl   │
-│            │███          │  Reset traffic     ◂ confirm ▸             │essure  ██▊░░░░░░░░░░ 0.21│
-│            │             │  Reset clients     ◂ confirm ▸             │                          │
-│       0 B/s┤             │  The symbols the graphs are drawn with.    │                          │
-│            │             │                                            │                          │
+│            │███          │  Reset layout      ◂ press Enter ▸         │essure  ██▊░░░░░░░░░░ 0.21│
+│            │             │  Reset traffic     ◂ confirm ▸             │                          │
+│       0 B/s┤             │  Reset clients     ◂ confirm ▸             │                          │
+│            │             │  The symbols the graphs are drawn with.    │                          │
 │            │▃▃▂▁         │                                            │──────────────────────────╯
 │    60 MiB/s┤   ██▇▆▆▅▅▄▅▅│                                            │esources ─────────────────╮
-╰ Cube-root scale  ◆ peak ─│  ok warn bad accent graph dim              │ap  ████▌░░░░░ 1.8/4.0 GiB│
-╭ Proxies ─────────────────│                                            │s   ░░░░░░░░░░░░ 310/65536│
-│up         ███████████████│ ↑↓ select   ←→ change   Esc close          │s   2.1 GiB               │
-│dropped    █▉░░░░░░░░░░░░░╰────────────────────────────────────────────╯r   1204                  │
-│connecting ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│╰────────────────────────────╯
+╰ Cube-root scale  ◆ peak ─│                                            │ap  ████▌░░░░░ 1.8/4.0 GiB│
+╭ Proxies ─────────────────│  ok warn bad accent graph dim              │s   ░░░░░░░░░░░░ 310/65536│
+│up         ███████████████│                                            │s   2.1 GiB               │
+│dropped    █▉░░░░░░░░░░░░░│ ↑↓ select   ←→ change   Esc close          │r   1204                  │
+│connecting ░░░░░░░░░░░░░░░╰────────────────────────────────────────────╯──────────────────────────╯
 │dead       ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0│
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Events ────────────────────────────────────────────────────────────╮
