@@ -134,8 +134,10 @@ func (m *topModel) splitSide(r tui.Rect) []tui.Rect {
 		// The Extender box keeps its own size; what is left stays empty.
 		return tui.SplitRows(r, tui.Fixed(dRes), tui.Fixed(dExt-dRes), tui.Fixed(dInt-dExt), tui.Flex(1))
 	case m.withInternals:
-		// An Internals divider saved with Extender visible cannot resize Resources.
-		return tui.SplitRows(r, tui.Fixed(dRes), tui.Fixed(min(m.resRows, h-dRes-topMinBoxRows)), tui.Flex(1))
+		// Only a drag made in this layout state can resize Resources.
+		end := m.layout.dividerRow("side:internals:no-extender", dRes+m.resRows)
+		end = clampRow(end, dRes+topMinBoxRows, h-topMinBoxRows)
+		return tui.SplitRows(r, tui.Fixed(dRes), tui.Fixed(end-dRes), tui.Flex(1))
 	default:
 		// Resources keeps its content, not the rest of the column: a box of
 		// blank rows says nothing. What is left stays empty.
@@ -174,6 +176,9 @@ func (m *topModel) moveDivider(name string, x, y int) {
 		boundary := dRes
 		if m.showExtender {
 			boundary = dExt
+		}
+		if !m.showExtender {
+			name = "side:internals:no-extender"
 		}
 		m.layout.Dividers[name] = clampRow(row, boundary+topMinBoxRows, h-topMinBoxRows)
 	}
