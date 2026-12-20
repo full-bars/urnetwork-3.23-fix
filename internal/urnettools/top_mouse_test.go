@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -337,5 +338,40 @@ func TestTopOverlayReleaseCancelsDrag(t *testing.T) {
 				t.Fatal("overlay retained released drag")
 			}
 		})
+	}
+}
+
+func TestTopSideMouseDragExtremesKeepsExtender(t *testing.T) {
+	for _, name := range []string{"side:resources", "side:extender", "side:internals"} {
+		for _, y := range []int{1, 58} {
+			t.Run(fmt.Sprintf("%s/%d", name, y), func(t *testing.T) {
+				m, b := mouseModel(t, 120, 60)
+				m.extender = ExtenderReading{Source: SourceControlSocket, Known: true, Running: true}
+				m.applyInternals(0, fakeInternals(1, 100, 1, 1), nil)
+				m.render(b)
+				if !m.showExtender || !m.withInternals {
+					t.Fatal("fixture needs both boxes")
+				}
+				d := regionRect(t, m, name)
+				m.handle(mouseEv(tcellui.MousePress, tcellui.MouseLeft, d.X+5, d.Y))
+				m.handle(mouseEv(tcellui.MouseDrag, tcellui.MouseLeft, d.X+5, y))
+				m.handle(mouseEv(tcellui.MouseRelease, tcellui.MouseLeft, d.X+5, y))
+				for _, h := range []int{60, 50, 70} {
+					m.render(tui.New(120, h))
+					if !m.showExtender {
+						t.Fatal("extender disappeared")
+					}
+					boxes := m.splitSide(tui.Rect{W: 30, H: m.contentRect.H})
+					for i, box := range boxes {
+						if box.H < topMinBoxRows {
+							t.Fatalf("box %d height %d", i, box.H)
+						}
+						if i > 0 && box.Y < boxes[i-1].Y+boxes[i-1].H {
+							t.Fatal("overlap")
+						}
+					}
+				}
+			})
+		}
 	}
 }
