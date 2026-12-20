@@ -1,16 +1,16 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h    FLOWING    16:05:31
  [1 Overview] [2 Lanes] [3 Gauges] [4 Traffic] [5 Bytes] [6 Host]
 ╭ Billable, 1m ──────────────────────────────────╮╭ Now ───────────────────────╮
-│    80 MiB/s+         ^                         ││RATE             now  1m    │
-│            |        *** *****      ****        ││ billable 38.2 MiB/s 41M    │
-│    10 MiB/s+       .* ***   **    **  **       ││ total    64.1 MiB/s 82M    │
-│            |******..   *     ******    *******.││                            │
-│       0 B/s+      ..                          .││BYTES     session lifetime  │
-│            |  ****..         **         ***  *.││ billable     45G     256T  │
-│            |*** ** .*  *    *******    ** **** ││ moved        90G        -  │
-│  17.3 MiB/s+        * ***   *     **  **       ││                            │
-│            |        *** *****      ****        ││clients   212               │
-│    80 MiB/s+                                   ││sessions  200 pqe / 12 cl   │
+│    80 MiB/s+         ^ 53.5M       ^ 52.2M     ││RATE             now  1m    │
+│            |       ***********    *****        ││ billable 38.2 MiB/s 41M    │
+│    10 MiB/s+      .*  *   *  **  **   **       ││ total    64.1 MiB/s 82M    │
+│            |*****..           ****     *******.││                            │
+│       0 B/s+     ..                          0B││BYTES     session lifetime  │
+│            |    *..                         ** ││ billable     45G     256T  │
+│            |***** .*         ******   *******  ││ moved        90G        -  │
+│  17.3 MiB/s+       * *** *****    ** **        ││                            │
+│            |       *** *** **      ***         ││clients   212               │
+│    80 MiB/s+         v             v           ││sessions  200 pqe / 12 cl   │
 ╰ Cube-root scale  ^ peak 53.5 MiB/s ────────────╯│pressure  ██▊░░░░░░░░░░ 0.21│
 ╭ Proxies ───────────────────────────────────────╮│                            │
 │up         ████████████████████████████████▉░ 58││                            │

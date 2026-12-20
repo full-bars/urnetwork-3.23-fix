@@ -5098,3 +5098,15 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: the request header and DATA frames go out on the QUIC stream with the v0.64.1 bytes. A reply whose body breaks its declared Content-Length fails the read. A GOAWAY that excludes the request, or a closed server control stream, fails the dial. Malformed SETTINGS or GOAWAY frames close the connection.
 
 **How to Identify in New Upstream**: search for `newExtenderH3Stream`, `openExtenderH3ControlStream`, `errExtenderH3Retryable` and `quic-go v0.66.0`.
+
+---
+
+## Smooth Overview Graphs, Inline Peak Labels and Dark-Background Graph Colors in `urnet-tools top`
+
+**Purpose**: Remove jitter and aliasing from the Overview Billable and Total traffic graphs, label local peaks and the live edge directly on the plot, and improve dark-background color contrast across every built-in theme.
+
+**Files changed**: `internal/tui/graph.go`, `internal/tui/graph_trace.go`, `internal/tui/graph_peaks.go` (new), `internal/tui/graph_smooth.go` (new), `internal/tui/theme.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_graph_window.go`, `internal/urnettools/top_graph_smooth.go` (new), their unit tests, golden frames under `internal/urnettools/testdata/`, and `docs/urnet-tools-go.md`.
+
+**Behavior**: Windowed throughput columns sit on an absolute time grid so completed columns keep their values as the window slides. Between polls the trace advances in sub-cell braille dot columns driven by the render clock, and the axis ceiling eases with bounded per-frame steps (fast up, slow down) instead of snapping. Up to three spaced local peaks and the live-edge value are labeled inline with edge flipping and collision avoidance, keeping ASCII, TTY, block, mono and narrow 80-column layouts intact. Every built-in theme defines distinct dark-background hues for Billable and Total with a fading history gradient, bright live tail, warm peak accent and quiet zero line.
+
+**How to Identify in New Upstream**: search for `GraphAxisEase`, `GraphSeriesColors`, `drawTracePeaksAndLive`, `spreadSeriesAt` and `smoothViewEnd`.
