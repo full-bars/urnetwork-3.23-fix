@@ -2936,7 +2936,36 @@ func isTimeoutFamilyError(err error) bool {
 		strings.Contains(errMsg, "deadline exceeded")
 }
 
+func authFailureRetrySuffix(err error) string {
+	if stage, _, ok := connect.ProxyDialStageOf(err); ok && stage.IsHandshakeIssue() {
+		return "; fix: use SOCKS5 proxies"
+	}
+	return ""
+}
+
 func classifyAuthFailureCause(err error, viaProxy bool) string {
+	var stage connect.ProxyDialStage
+	var hasStage bool
+	if viaProxy {
+		stage, _, hasStage = connect.ProxyDialStageOf(err)
+		if hasStage {
+			switch stage {
+			case connect.ProxyDialStageTCPConnect:
+				return "proxy TCP connect failed (proxy port unreachable or refused)"
+			case connect.ProxyDialStageGreetingSilent:
+				return "proxy accepted the connection but did not answer the SOCKS5 handshake (is it an HTTP proxy? URnetwork needs SOCKS5)"
+			case connect.ProxyDialStageGreetingHTTP:
+				return "proxy answered the SOCKS5 handshake with an HTTP reply (this is an HTTP proxy, URnetwork needs SOCKS5)"
+			case connect.ProxyDialStageGreetingNonSocks:
+				return "proxy answered the SOCKS5 handshake with a non-SOCKS reply (is it an HTTP proxy? URnetwork needs SOCKS5)"
+			case connect.ProxyDialStageAuth:
+				return "proxy rejected SOCKS5 authentication (check proxy username and password)"
+			case connect.ProxyDialStageConnect:
+				return "proxy tunnel to the API failed (proxy could not reach the destination)"
+			}
+		}
+	}
+
 	errMsg := err.Error()
 	switch {
 	case strings.Contains(errMsg, "proxy unreachable"):
@@ -2956,12 +2985,18 @@ func classifyAuthFailureCause(err error, viaProxy bool) string {
 		return "proxy tunnel reset the connection (the proxy path, not the API)"
 	case errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, context.Canceled),
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF),
 		strings.Contains(errMsg, "Timeout"),
 		strings.Contains(errMsg, "timeout"),
 		strings.Contains(errMsg, "deadline exceeded"),
 		strings.Contains(errMsg, "connection refused"),
-		strings.Contains(errMsg, "no such host"):
-		return "network error reaching API (check connectivity to api.bringyour.com)"
+		strings.Contains(errMsg, "no such host"),
+		strings.Contains(errMsg, "EOF"):
+		if !viaProxy || (hasStage && stage == connect.ProxyDialStageEstablished) {
+			return "network error reaching API (check connectivity to api.bringyour.com)"
+		}
+		return "proxy path timed out or failed before reaching the API (check proxy reachability and SOCKS5 support)"
 	default:
 		return "API rejected token (check JWT validity)"
 	}
@@ -3828,6 +3863,13 @@ func provide(opts docopt.Opts) {
 					attemptStart := time.Now()
 					byClientJwt, clientId, reused, err = provideAuth(proxyCtx, clientStrategy, apiUrl, opts, nodeName, identityKey)
 					attemptDuration = time.Since(attemptStart)
+					if proxySettings != nil && err != nil {
+						if _, _, hasStage := connect.ProxyDialStageOf(err); !hasStage {
+							if out, ok := connect.LastProxyDialOutcome(proxySettings.Key()); ok && !out.At.Before(attemptStart) {
+								err = connect.WrapProxyDialStage(proxySettings.Index, out.Stage, out.GreetingReply, err)
+							}
+						}
+					}
 					attemptErr = err
 					release()
 					// Decide, from the MEASURED duration, whether the connect
@@ -3987,8 +4029,8 @@ func provide(opts docopt.Opts) {
 						slowRetryCycles++
 						slowDelay := proxyAuthSlowRetryDelay(slowRetryCycles)
 						if proxySettings != nil {
-							tlog("[proxy][slow-retry] proxy[%d] (%s) auth slow after %d attempts (%s); retrying in %s (not counted as a drop)\n",
-								proxySettings.Index, redactedProxyAddress(proxySettings.Address), ladderAttempts, cause, formatDuration(slowDelay))
+							tlog("[proxy][slow-retry] proxy[%d] (%s) auth slow after %d attempts (%s); retrying in %s (not counted as a drop)%s\n",
+								proxySettings.Index, redactedProxyAddress(proxySettings.Address), ladderAttempts, cause, formatDuration(slowDelay), authFailureRetrySuffix(err))
 						} else if isNative {
 							tlog("[proxy][slow-retry] proxy[0] (direct) auth slow after %d attempts (%s); retrying in %s (not counted as a drop)\n",
 								ladderAttempts, cause, formatDuration(slowDelay))
@@ -4045,8 +4087,8 @@ func provide(opts docopt.Opts) {
 							// Not time yet — sleep precisely until the
 							// daily interval elapses from the last attempt.
 							waitTime := globalProxySlowRetryState.TimeUntilNextAttempt(proxySettings.Key())
-							tlog("[proxy][slow-retry] proxy[%d] (%s) auth still failing after %d cycles (%s); already attempted recently, next check in %s\n",
-								proxySettings.Index, redactedProxyAddress(proxySettings.Address), genuineRetryCycles, cause, formatDuration(waitTime))
+							tlog("[proxy][slow-retry] proxy[%d] (%s) auth still failing after %d cycles (%s); already attempted recently, next check in %s%s\n",
+								proxySettings.Index, redactedProxyAddress(proxySettings.Address), genuineRetryCycles, cause, formatDuration(waitTime), authFailureRetrySuffix(err))
 							dailyTimer := time.NewTimer(waitTime)
 							select {
 							case <-proxyCtx.Done():
@@ -4059,8 +4101,8 @@ func provide(opts docopt.Opts) {
 					}
 					slowDelay := proxyAuthSlowRetryDelay(genuineRetryCycles)
 					if proxySettings != nil {
-						tlog("[proxy][init] proxy[%d] (%s) auth still failing after %d cycles (%s); retrying in %s\n",
-							proxySettings.Index, redactedProxyAddress(proxySettings.Address), genuineRetryCycles, cause, formatDuration(slowDelay))
+						tlog("[proxy][init] proxy[%d] (%s) auth still failing after %d cycles (%s); retrying in %s%s\n",
+							proxySettings.Index, redactedProxyAddress(proxySettings.Address), genuineRetryCycles, cause, formatDuration(slowDelay), authFailureRetrySuffix(err))
 					} else if isNative {
 						tlog("[proxy][init] proxy[0] (direct) auth still failing after %d cycles (%s); retrying in %s\n",
 							genuineRetryCycles, cause, formatDuration(slowDelay))

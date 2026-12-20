@@ -955,8 +955,10 @@ func SplitProxyKey(key string) (address, user string) {
 // and reconnect accounting, which is a bigger blast radius than the bug this
 // guards. Unwrap keeps errors.Is and errors.As working through the marker.
 type proxyDialError struct {
-	index int
-	err   error
+	index         int
+	stage         ProxyDialStage
+	greetingReply []byte
+	err           error
 }
 
 func (self *proxyDialError) Error() string { return self.err.Error() }
@@ -1035,14 +1037,19 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 			}
 		}
 
+		observer := newSocks5StageObserver(self.Key())
+		stageForward := &socks5StageDialer{
+			forward:  forward,
+			observer: observer,
+		}
 		proxyDialer, err := proxy.SOCKS5(
 			self.Network,
 			self.Address,
 			self.Auth,
-			forward,
+			stageForward,
 		)
 		if err != nil {
-			return nil, &proxyDialError{index: self.Index, err: err}
+			return nil, &proxyDialError{index: self.Index, stage: ProxyDialStageTCPConnect, err: err}
 		}
 
 		dialCtx := ctx
@@ -1088,7 +1095,13 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 			// not this host's path: the family of the connection to the proxy
 			// says nothing about the family of the destination, and neither does
 			// the proxy's own upstream failure (see recordControlFamilyStrike).
-			return nil, &proxyDialError{index: self.Index, err: err}
+			stage, reply := observer.snapshot()
+			recordProxyDialOutcome(self.Key(), stage, reply)
+			return nil, &proxyDialError{index: self.Index, stage: stage, greetingReply: reply, err: err}
+		}
+		recordProxyDialOutcome(self.Key(), ProxyDialStageEstablished, nil)
+		if sc, ok := conn.(*socks5StageConn); ok {
+			conn = sc.unwrap()
 		}
 		if attempt != nil && targetUsesLocalAddress {
 			// the proxy reached the address this dial resolved: a stall from

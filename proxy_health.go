@@ -529,6 +529,20 @@ func proxyHealthErrorSummary(err error) string {
 	if err == nil {
 		return ""
 	}
+	if stage, _, ok := ProxyDialStageOf(err); ok {
+		switch stage {
+		case ProxyDialStageGreetingHTTP, ProxyDialStageGreetingNonSocks:
+			return "http proxy (needs socks5)"
+		case ProxyDialStageGreetingSilent:
+			return "socks5 handshake silent (http proxy?)"
+		case ProxyDialStageAuth:
+			return "socks5 auth rejected"
+		case ProxyDialStageTCPConnect:
+			return "proxy tcp connect failed"
+		case ProxyDialStageConnect:
+			return "proxy tunnel failed"
+		}
+	}
 	if isTimeoutError(err) {
 		return "timeout"
 	}
@@ -633,6 +647,7 @@ func UnregisterProxy(id int) {
 		if proxyHealthByKey[h.key] == h {
 			delete(proxyHealthByKey, h.key)
 		}
+		ClearProxyDialOutcome(h.key)
 	}
 	if h, ok := proxyHealthByIndex[id]; ok {
 		// Persist the final byte totals before the record goes away, so bytes

@@ -345,23 +345,72 @@ func TestClassifyAuthFailureCause(t *testing.T) {
 			want: "proxy itself is unreachable (dead/offline SOCKS endpoint — not an API issue)",
 		},
 		{
-			name: "context deadline exceeded is a real network error",
+			name:   "context deadline exceeded on DIRECT path is a real network error",
+			err:    context.DeadlineExceeded,
+			direct: true,
+			want:   "network error reaching API (check connectivity to api.bringyour.com)",
+		},
+		{
+			name:   "context canceled on DIRECT path is a real network error",
+			err:    context.Canceled,
+			direct: true,
+			want:   "network error reaching API (check connectivity to api.bringyour.com)",
+		},
+		{
+			name:   "Timeout substring on DIRECT path is a real network error",
+			err:    errors.New("request Timeout after 30s"),
+			direct: true,
+			want:   "network error reaching API (check connectivity to api.bringyour.com)",
+		},
+		{
+			name:   "connection refused on DIRECT path is a real network error",
+			err:    errors.New("dial tcp: connection refused"),
+			direct: true,
+			want:   "network error reaching API (check connectivity to api.bringyour.com)",
+		},
+		{
+			name: "untagged timeout through proxy never blames api.bringyour.com",
 			err:  context.DeadlineExceeded,
-			want: "network error reaching API (check connectivity to api.bringyour.com)",
+			want: "proxy path timed out or failed before reaching the API (check proxy reachability and SOCKS5 support)",
 		},
 		{
-			name: "context canceled is a real network error",
-			err:  context.Canceled,
-			want: "network error reaching API (check connectivity to api.bringyour.com)",
-		},
-		{
-			name: "Timeout substring is a real network error",
-			err:  errors.New("request Timeout after 30s"),
-			want: "network error reaching API (check connectivity to api.bringyour.com)",
-		},
-		{
-			name: "connection refused is a real network error",
+			name: "untagged connection refused through proxy never blames api.bringyour.com",
 			err:  errors.New("dial tcp: connection refused"),
+			want: "proxy path timed out or failed before reaching the API (check proxy reachability and SOCKS5 support)",
+		},
+		{
+			name: "stage TCP connect failed",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageTCPConnect, nil, errors.New("dial tcp: connection refused")),
+			want: "proxy TCP connect failed (proxy port unreachable or refused)",
+		},
+		{
+			name: "stage greeting silent",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageGreetingSilent, nil, context.DeadlineExceeded),
+			want: "proxy accepted the connection but did not answer the SOCKS5 handshake (is it an HTTP proxy? URnetwork needs SOCKS5)",
+		},
+		{
+			name: "stage greeting HTTP reply",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageGreetingHTTP, []byte("HTTP/1.1 400"), errors.New("unexpected protocol version 72")),
+			want: "proxy answered the SOCKS5 handshake with an HTTP reply (this is an HTTP proxy, URnetwork needs SOCKS5)",
+		},
+		{
+			name: "stage greeting non-SOCKS reply",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageGreetingNonSocks, []byte("SSH-2.0"), errors.New("unexpected protocol version 83")),
+			want: "proxy answered the SOCKS5 handshake with a non-SOCKS reply (is it an HTTP proxy? URnetwork needs SOCKS5)",
+		},
+		{
+			name: "stage SOCKS5 auth rejected",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageAuth, nil, errors.New("username/password authentication failed")),
+			want: "proxy rejected SOCKS5 authentication (check proxy username and password)",
+		},
+		{
+			name: "stage SOCKS5 connect failed",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageConnect, nil, errors.New("host unreachable")),
+			want: "proxy tunnel to the API failed (proxy could not reach the destination)",
+		},
+		{
+			name: "timeout after tunnel established may blame api.bringyour.com",
+			err:  connect.WrapProxyDialStage(1, connect.ProxyDialStageEstablished, nil, context.DeadlineExceeded),
 			want: "network error reaching API (check connectivity to api.bringyour.com)",
 		},
 		{
