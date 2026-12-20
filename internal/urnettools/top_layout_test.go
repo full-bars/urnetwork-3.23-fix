@@ -221,3 +221,14 @@ func TestTopSideDividerKeepsVisiblePanels(t *testing.T) {
 		t.Fatalf("boundary = %d", boxes[0].H)
 	}
 }
+
+func TestTopSavedInternalsDividerDoesNotStretchResources(t *testing.T) {
+	m := newTopModel(nil, 0, 0, tui.DefaultTheme(), nil)
+	m.nowRows, m.resRows = 10, 7
+	m.withInternals = true
+	m.layout.Dividers = map[string]int{"side:internals": 30}
+	boxes := m.splitSide(tui.Rect{W: 30, H: 38})
+	if boxes[1].H != 7 {
+		t.Fatalf("resources height = %d, want 7", boxes[1].H)
+	}
+}
