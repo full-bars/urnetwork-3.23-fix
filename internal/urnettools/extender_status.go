@@ -154,6 +154,7 @@ type ExtenderCarrierBytes struct {
 type ExtenderReading struct {
 	// Source is where the reading came from; set by this package.
 	Source string `json:"-"`
+	Stale  bool   `json:"-"`
 
 	Known         bool             `json:"known"`
 	Setting       string           `json:"setting"`

@@ -1467,7 +1467,7 @@ func (m *topModel) applyOverview(gen, idx int, snap *NodeSnapshot, err error, ex
 	}
 	m.providerSnaps[idx] = snap
 	if ext.Source != "" {
-		m.providerExt[idx] = ext
+		m.providerExt[idx] = retainExtenderReading(m.providerExt[idx], ext)
 	}
 }
 

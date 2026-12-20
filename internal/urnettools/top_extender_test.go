@@ -258,3 +258,26 @@ func TestTopExtenderDiscoveryVisibility(t *testing.T) {
 		}
 	}
 }
+
+func TestTopExtenderRetainsLastGoodReading(t *testing.T) {
+	m := &topModel{providerExt: make([]ExtenderReading, 1)}
+	m.applyExtender(0, ExtenderReading{Source: SourceUnknown})
+	if m.hasExtender() {
+		t.Fatal("never answered must remain hidden")
+	}
+	m.applyExtender(0, ExtenderReading{Source: SourceControlSocket, Known: true, Running: true})
+	m.applyExtender(0, ExtenderReading{Source: SourceUnknown})
+	if !m.hasExtender() || !m.extender.Stale || !m.providerExt[0].Stale {
+		t.Fatal("failed fetch lost or failed to mark reading")
+	}
+	if got := overviewExtender(m.extender); got != "stale" {
+		t.Fatalf("overview = %q", got)
+	}
+	if got := extenderBoxRows(m.extender, time.Time{}); len(got) != 1 || got[0].level != topWarn {
+		t.Fatalf("stale rows = %+v", got)
+	}
+	m.applyExtender(0, ExtenderReading{Source: SourceControlSocket, Known: true})
+	if !m.hasExtender() || m.extender.Stale || m.extender.Running {
+		t.Fatal("recovery did not replace stale reading")
+	}
+}

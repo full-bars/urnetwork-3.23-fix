@@ -109,7 +109,7 @@ func topRefusalReasons(m map[string]uint64) []string {
 }
 
 func (m *topModel) drawCarriers(b *tui.Buffer) {
-	if m.extender.Source != SourceControlSocket || !m.extender.Known {
+	if m.extender.Source != SourceControlSocket || !m.extender.Known || m.extender.Stale {
 		if b.Height() > 0 {
 			b.Put("no data", 0, 0, m.theme.Dim)
 		}

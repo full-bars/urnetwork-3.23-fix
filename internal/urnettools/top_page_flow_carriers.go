@@ -29,7 +29,7 @@ func flowCarrierName(name string) string {
 
 // flowCarriers lists the carriers that have data, busiest first.
 func (m *topModel) flowCarriers() []flowCarrier {
-	if !m.hasExtender() {
+	if !m.hasExtender() || m.extender.Stale {
 		return nil
 	}
 	var out []flowCarrier
