@@ -231,6 +231,40 @@ func TestDumpOverviewGraphColorMatrix(t *testing.T) {
 	}
 }
 
+func TestDumpOverviewGraphANSIFrames(t *testing.T) {
+	outDir := os.Getenv("URTOP_ANSI_DIR")
+	if outDir == "" {
+		t.Skip("set URTOP_ANSI_DIR to dump ANSI Overview graph frames")
+	}
+	t.Setenv("COLORTERM", "truecolor")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, name := range tui.ThemeNames() {
+		th, ok := tui.ThemeByNameDepth(name, tui.DepthTrue)
+		if !ok {
+			t.Fatalf("missing theme %q", name)
+		}
+		m := newDemoColorModel(t, th, tui.GraphBraille, 0)
+		b := tui.New(120, 36)
+		renderFresh(m, b)
+		billRect, totalRect := overviewGraphRects(t, m)
+		graphRect := tui.Rect{
+			X: billRect.X,
+			Y: billRect.Y,
+			W: billRect.W,
+			H: (totalRect.Y + totalRect.H) - billRect.Y,
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "=== theme: %s (Overview live demo, braille, truecolor) ===\n", name)
+		sb.WriteString(renderBufferANSI(b.Sub(graphRect)))
+		path := filepath.Join(outDir, "after-"+name+".ansi")
+		if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+}
+
 // extractANSISequences returns the ordered list of ANSI SGR escape sequences
 // present in s.
 func extractANSISequences(s string) string {
