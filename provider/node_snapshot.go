@@ -385,6 +385,8 @@ type SnapshotProxies struct {
 	Connecting   int                       `json:"connecting"`
 	Dead         int                       `json:"dead"`
 	Parked       int                       `json:"parked,omitempty"`
+	HTTPParked   int                       `json:"http_parked,omitempty"`
+	HTTPReason   string                    `json:"http_reason,omitempty"`
 	Held         int                       `json:"held,omitempty"`
 	HeldUntilMin int64                     `json:"held_until_min,omitempty"`
 	HeldUntilMax int64                     `json:"held_until_max,omitempty"`
@@ -1456,6 +1458,10 @@ func productionSnapshotSources() snapshotSources {
 				clients += p.Clients.Load()
 			}
 			sp := SnapshotProxies{Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
+			if httpParked := connect.ProxyHTTPParkedCount(); httpParked > 0 {
+				sp.HTTPParked = httpParked
+				sp.HTTPReason = "http proxy (needs socks5), parked"
+			}
 			for _, hold := range platformHolds {
 				sp.Held++
 				until := hold.Until.Unix()

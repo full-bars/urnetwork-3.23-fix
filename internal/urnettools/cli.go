@@ -797,6 +797,9 @@ func printProxyStatus(p Provider) {
 			b = "UP"
 		}
 		fmt.Printf("  %-*s %d up / %d total   [%s]\n", keyW+1, "PROXIES:", up, total, b)
+		if httpCount := readProxyHTTPCount(p.StateDir); httpCount > 0 {
+			fmt.Printf("  %-*s %d (http proxy (needs socks5), parked)\n", keyW+1, "HTTP proxies:", httpCount)
+		}
 	} else {
 		fmt.Printf("  %-*s n/a  (no proxy health state)\n", keyW+1, "PROXIES:")
 	}
@@ -857,6 +860,22 @@ func readProxyHealth(stateDir string) (up, total int, ok bool) {
 		return 0, 0, false
 	}
 	return up, total, true
+}
+
+// readProxyHTTPCount counts lines in proxy_health.state that report an HTTP
+// proxy failure reason.
+func readProxyHTTPCount(stateDir string) int {
+	b, err := os.ReadFile(filepath.Join(stateDir, "proxy_health.state"))
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, ln := range strings.Split(string(b), "\n") {
+		if strings.Contains(strings.ToLower(ln), "http proxy (needs socks5)") {
+			count++
+		}
+	}
+	return count
 }
 
 // readProxyURLSources returns the configured URL proxy sources from

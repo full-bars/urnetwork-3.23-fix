@@ -120,11 +120,33 @@ func capProxyList(items []string, cap int) string {
 }
 
 func parseProxyString(s string) (string, string) {
+	id, addr, _ := parseProxyStringWithReason(s)
+	return id, addr
+}
+
+// parseProxyStringWithReason splits a formatted proxy health entry such as
+// `proxy[2] (198.51.100.2:8080) [auth:1, last_err:"http proxy (needs socks5), parked" (5s ago)]`
+// into its proxy ID, address, and extracted last_err reason (if present).
+func parseProxyStringWithReason(s string) (id, addr, reason string) {
 	parts := strings.SplitN(s, " (", 2)
-	if len(parts) == 2 {
-		return parts[0], strings.TrimRight(parts[1], ")")
+	if len(parts) != 2 {
+		return s, "", ""
 	}
-	return s, ""
+	id = parts[0]
+	rest := parts[1]
+	if closeIdx := strings.Index(rest, ")"); closeIdx >= 0 {
+		addr = rest[:closeIdx]
+		tail := rest[closeIdx+1:]
+		const marker = `last_err:"`
+		if pos := strings.Index(tail, marker); pos >= 0 {
+			after := tail[pos+len(marker):]
+			if end := strings.Index(after, `"`); end >= 0 {
+				reason = after[:end]
+			}
+		}
+		return id, addr, reason
+	}
+	return id, strings.TrimRight(rest, ")"), ""
 }
 
 // formatStateFile renders the complete current-state snapshot (uncapped).
@@ -148,12 +170,12 @@ func formatStateFile(r connect.ProxyHealthReport, now time.Time) string {
 		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | until %s |\n", "HELD", p, ip, held.Until.Local().Format("15:04"))
 	}
 	for _, s := range r.Dead {
-		p, ip := parseProxyString(s)
-		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "NEVER UP", p, ip, "")
+		p, ip, reason := parseProxyStringWithReason(s)
+		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "NEVER UP", p, ip, reason)
 	}
 	for _, s := range r.Degraded {
-		p, ip := parseProxyString(s)
-		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "DROPPED", p, ip, "")
+		p, ip, reason := parseProxyStringWithReason(s)
+		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "DROPPED", p, ip, reason)
 	}
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
 	return b.String()

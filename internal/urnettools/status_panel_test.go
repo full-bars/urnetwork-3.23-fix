@@ -163,6 +163,20 @@ func TestReadProxyHealth(t *testing.T) {
 	})
 }
 
+func TestReadProxyHTTPCount(t *testing.T) {
+	dir := t.TempDir()
+	if got := readProxyHTTPCount(dir); got != 0 {
+		t.Fatalf("missing file count = %d, want 0", got)
+	}
+	writeFile(t, dir, "proxy_health.state",
+		"| NEVER UP | proxy[1] | 198.51.100.1:8080 | http proxy (needs socks5), parked |\n"+
+			"| NEVER UP | proxy[2] | 198.51.100.2:8080 | timeout |\n"+
+			"| NEVER UP | proxy[3] | 198.51.100.3:8080 | http proxy (needs socks5) |\n")
+	if got := readProxyHTTPCount(dir); got != 2 {
+		t.Fatalf("readProxyHTTPCount = %d, want 2", got)
+	}
+}
+
 // TestReadProxyURLSources covers the proxy_url.json reader.
 func TestReadProxyURLSources(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {

@@ -207,3 +207,19 @@ func TestWriteProxyTrafficState(t *testing.T) {
 		t.Fatalf("state file invalid:\n%s", state)
 	}
 }
+
+func TestFormatStateFile_HTTPProxyReason(t *testing.T) {
+	r := connect.ProxyHealthReport{
+		Dead: []string{
+			`proxy[1] (198.51.100.1:8080) [auth:1, last_err:"http proxy (needs socks5), parked" (4s ago)]`,
+			`proxy[2] (198.51.100.2:8080) [auth:1, last_err:"http proxy (needs socks5)" (2s ago)]`,
+		},
+	}
+	out := formatStateFile(r, time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	if !strings.Contains(out, "| NEVER UP | proxy[1]         | 198.51.100.1:8080                       | http proxy (needs socks5), parked |") {
+		t.Fatalf("missing parked HTTP proxy reason in:\n%s", out)
+	}
+	if !strings.Contains(out, "| NEVER UP | proxy[2]         | 198.51.100.2:8080                       | http proxy (needs socks5) |") {
+		t.Fatalf("missing HTTP proxy reason in:\n%s", out)
+	}
+}
