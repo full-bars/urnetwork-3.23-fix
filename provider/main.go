@@ -4594,11 +4594,16 @@ func provide(opts docopt.Opts) {
 		proxyFile = os.Getenv("PROXY_FILE")
 	}
 	var allProxySettings []*connect.ProxySettings
+	var httpLineSummary httpProxyLineSummary
 	if proxyFile != "" {
 		proxyFile = expandPath(proxyFile)
-		settings, err := readProxySettingsFromFile(proxyFile)
+		var settings []*connect.ProxySettings
+		settings, httpLineSummary, err = readProxySettingsFromFileWithSummary(proxyFile)
 		if err != nil {
 			shmLogFatal(20, "[proxy] could not read proxy file: %v", err)
+		}
+		if httpLineSummary.HTTPCount > 0 {
+			logHTTPProxyConfigProblem(httpLineSummary)
 		}
 		if len(settings) == 0 {
 			shmLogFatal(21, "[proxy] proxy file %s contained no valid proxies (expected one ip:port:user:pass per line)", proxyFile)
@@ -4606,7 +4611,10 @@ func provide(opts docopt.Opts) {
 		allProxySettings = settings
 		proxyState.Source = proxyFile
 	} else {
-		allProxySettings = readProxySettings()
+		allProxySettings, httpLineSummary = readProxySettingsWithSummary()
+		if httpLineSummary.HTTPCount > 0 {
+			logHTTPProxyConfigProblem(httpLineSummary)
+		}
 		proxyState.Source = ""
 	}
 
@@ -6824,14 +6832,21 @@ func internalServerSettings(proxyConfig *ProxyConfig, proxyAddress, authKey stri
 }
 
 func readProxySettings() []*connect.ProxySettings {
+	all, _ := readProxySettingsWithSummary()
+	return all
+}
+
+func readProxySettingsWithSummary() ([]*connect.ProxySettings, httpProxyLineSummary) {
 	proxyConfig := readProxyConfig()
 
 	if proxyConfig.Servers == nil {
-		return nil
+		return nil, httpProxyLineSummary{}
 	}
 
+	rawLines := make([]string, 0, len(proxyConfig.Servers))
 	var allProxySettings []*connect.ProxySettings
 	for proxyAddress, key := range proxyConfig.Servers {
+		rawLines = append(rawLines, proxyAddress)
 		settings := internalServerSettings(proxyConfig, proxyAddress, key)
 		if settings.Address == "" {
 			// The entry carries a credential in a shape no form accepts, so the
@@ -6843,7 +6858,7 @@ func readProxySettings() []*connect.ProxySettings {
 		allProxySettings = append(allProxySettings, settings)
 	}
 
-	return allProxySettings
+	return allProxySettings, scanProxyLinesForHTTP(rawLines, false)
 }
 
 // readProxySettingsFromFile reads proxy settings directly from an external file
@@ -6855,6 +6870,11 @@ func readProxySettings() []*connect.ProxySettings {
 func readProxySettingsFromFile(path string) ([]*connect.ProxySettings, error) {
 	all, _, err := readClassifiedProxySource(path)
 	return all, err
+}
+
+func readProxySettingsFromFileWithSummary(path string) ([]*connect.ProxySettings, httpProxyLineSummary, error) {
+	all, _, httpSummary, err := readClassifiedProxySourceWithHTTP(path)
+	return all, httpSummary, err
 }
 
 // readSHMLog reads the RAM log file. If n > 0, returns only the last n lines.

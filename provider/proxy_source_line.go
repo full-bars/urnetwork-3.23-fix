@@ -102,11 +102,17 @@ var proxySourceReports = struct {
 }{digests: make(map[string][32]byte)}
 
 func readClassifiedProxySource(path string) ([]*connect.ProxySettings, int, error) {
+	settings, rejected, _, err := readClassifiedProxySourceWithHTTP(path)
+	return settings, rejected, err
+}
+
+func readClassifiedProxySourceWithHTTP(path string) ([]*connect.ProxySettings, int, httpProxyLineSummary, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, 0, fmt.Errorf("could not read proxy file %s: %w", path, err)
+		return nil, 0, httpProxyLineSummary{}, fmt.Errorf("could not read proxy file %s: %w", path, err)
 	}
 	settings, rejected := parseProxySource(data)
+	httpSummary := scanProxyLinesForHTTP(strings.Split(string(data), "\n"), true)
 	digest := sha256.Sum256(data)
 	proxySourceReports.Lock()
 	old, exists := proxySourceReports.digests[path]
@@ -117,5 +123,5 @@ func readClassifiedProxySource(path string) ([]*connect.ProxySettings, int, erro
 		}
 	}
 	proxySourceReports.Unlock()
-	return settings, len(rejected), nil
+	return settings, len(rejected), httpSummary, nil
 }
