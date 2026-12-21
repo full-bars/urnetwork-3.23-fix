@@ -764,6 +764,53 @@ func TestBlendPeakAgeAdvancesWhenSnapshotStalls(t *testing.T) {
 	}
 }
 
+func TestBlendStatsExpireWithDisplayedWindow(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+
+	// A provider that stopped sampling 181 seconds ago has both samples outside
+	// the 3-minute window, matching the empty graph.
+	stalled := blendSeriesData{
+		intervalSec: 1,
+		histTotal:   []float64{100, 0},
+		histV4:      []float64{100, 0},
+		histV6:      []float64{0, 0},
+		hasV6:       true,
+		histNewest:  now.Add(-181 * time.Second),
+	}
+	computeBlendStats(&stalled, 180, now)
+	if stalled.volTotal != 0 || stalled.volV4 != 0 || stalled.volV6 != 0 ||
+		stalled.mean != 0 || stalled.p95 != 0 || stalled.peak != 0 ||
+		stalled.last30Mean != 0 || stalled.last30Peak != 0 {
+		t.Fatalf("expired stats = %+v, want all zero", stalled)
+	}
+
+	// Samples inside the 3-minute window but older than 30 seconds still count
+	// for the 3-minute figures and not for the last-30-second figures.
+	older := blendSeriesData{
+		intervalSec: 1,
+		histTotal:   []float64{10, 20, 30, 40},
+		histNewest:  now.Add(-60 * time.Second),
+	}
+	computeBlendStats(&older, 180, now)
+	if older.volTotal != 100 || older.mean != 25 || older.p95 != 40 || older.peak != 40 || older.peakAgeSec != 60 {
+		t.Fatalf("3m stats = %+v, want volume 100 mean 25 p95 40 peak 40 age 60", older)
+	}
+	if older.last30Mean != 0 || older.last30Peak != 0 {
+		t.Fatalf("last-30s stats = %+v, want zero for samples older than 30s", older)
+	}
+
+	// Samples inside both windows keep both sets of figures.
+	recent := blendSeriesData{
+		intervalSec: 1,
+		histTotal:   []float64{10, 20, 30, 40},
+		histNewest:  now.Add(-10 * time.Second),
+	}
+	computeBlendStats(&recent, 180, now)
+	if recent.volTotal != 100 || recent.last30Mean != 25 || recent.last30Peak != 40 || recent.peakAgeSec != 10 {
+		t.Fatalf("recent stats = %+v, want volume 100 last30 mean 25 peak 40 age 10", recent)
+	}
+}
+
 func TestTopBlendTrafficPage80x24LingerBannerShowsEveryBand(t *testing.T) {
 	m, _ := newBlendTestModel(t, true)
 	m.providers[0].User, m.providers[0].Unit = "alice", "urnetwork.service"

@@ -39,68 +39,99 @@ type blendSeriesData struct {
 }
 
 // computeBlendStats fills the 3-minute summary metrics on s from its history.
+// When the sample clock is known, only samples inside the displayed window
+// count, so a stalled provider ages out of the summary as it ages out of the
+// graph. The last-30-second figures use their own cutoff inside that window.
 func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 	if s.intervalSec <= 0 {
 		s.intervalSec = 1
 	}
+	s.peak = 0
+	s.peakAgeSec = 0
+	s.mean = 0
+	s.last30Mean = 0
+	s.last30Peak = 0
+	s.p95 = 0
+	s.volTotal = 0
+	s.volV4 = 0
+	s.volV6 = 0
 	n := len(s.histTotal)
 	if n == 0 {
 		s.peak = max(s.nowTotal, 0)
 		return
 	}
+	interval := time.Duration(s.intervalSec * float64(time.Second))
 	winSamples := int(math.Round(float64(windowSec) / s.intervalSec))
 	if winSamples < 1 {
 		winSamples = 1
 	}
 	start := max(0, n-winSamples)
-	win := s.histTotal[start:]
-
-	var sum, sum30, sumV4, sumV6 float64
 	n30 := int(math.Round(30.0 / s.intervalSec))
 	if n30 < 1 {
 		n30 = 1
 	}
-	start30 := max(0, len(win)-n30)
+	start30 := max(start, n-n30)
+	timed := !s.histNewest.IsZero() && !now.IsZero() && interval > 0
+	windowStart := now.Add(-time.Duration(windowSec) * time.Second)
+	cutoff30 := now.Add(-30 * time.Second)
 
-	sorted := make([]float64, len(win))
-	peakIdx := len(win) - 1
-	for i, v := range win {
+	var sum, sum30, sumV4, sumV6 float64
+	var sorted []float64
+	peakIdx := -1
+	peak := 0.0
+	countWin, count30 := 0, 0
+	for idx := 0; idx < n; idx++ {
+		inWin := idx >= start
+		in30 := idx >= start30
+		if timed {
+			ts := s.histNewest.Add(-time.Duration(n-1-idx) * interval)
+			inWin = ts.After(windowStart) && !ts.After(now)
+			in30 = inWin && ts.After(cutoff30)
+		}
+		if !inWin {
+			continue
+		}
+		v := s.histTotal[idx]
 		if v < 0 {
 			v = 0
 		}
-		sorted[i] = v
+		sorted = append(sorted, v)
 		sum += v
-		if v >= s.peak {
-			s.peak = v
-			peakIdx = i
+		countWin++
+		if v >= peak {
+			peak = v
+			peakIdx = idx
 		}
-		if i >= start30 {
+		if in30 {
 			sum30 += v
+			count30++
 			if v > s.last30Peak {
 				s.last30Peak = v
 			}
 		}
 		if s.hasV6 {
-			idx := start + i
 			v4, v6 := blendSampleSplit(s.histTotal, s.histV4, s.histV6, idx)
 			sumV4 += v4
 			sumV6 += v6
 		}
 	}
-	if s.nowTotal > s.peak {
+	if s.nowTotal > peak {
 		s.peak = s.nowTotal
 		s.peakAgeSec = 0
-	} else if len(win) > 0 {
-		age := float64(len(win)-1-peakIdx) * s.intervalSec
-		if !s.histNewest.IsZero() && !now.IsZero() {
+	} else if countWin > 0 {
+		s.peak = peak
+		age := float64(n-1-peakIdx) * s.intervalSec
+		if timed {
+			age = now.Sub(s.histNewest.Add(-time.Duration(n-1-peakIdx) * interval)).Seconds()
+		} else if !s.histNewest.IsZero() && !now.IsZero() {
 			if elapsed := now.Sub(s.histNewest).Seconds(); elapsed > 0 {
 				age += elapsed
 			}
 		}
-		s.peakAgeSec = int(math.Round(age))
+		s.peakAgeSec = int(math.Round(max(age, 0)))
 	}
-	if len(win) > 0 {
-		s.mean = sum / float64(len(win))
+	if countWin > 0 {
+		s.mean = sum / float64(countWin)
 		s.volTotal = sum * s.intervalSec
 		if s.hasV6 {
 			s.volV4 = sumV4 * s.intervalSec
@@ -111,7 +142,6 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 		p95Idx = max(0, min(p95Idx, len(sorted)-1))
 		s.p95 = sorted[p95Idx]
 	}
-	count30 := len(win) - start30
 	if count30 > 0 {
 		s.last30Mean = sum30 / float64(count30)
 	}
