@@ -99,7 +99,7 @@ type controlResponse struct {
 	InstanceID      string    `json:"instance_id,omitempty"`
 	PID             int       `json:"pid,omitempty"`
 	TookOverHotSwap bool      `json:"took_over_hotswap,omitempty"`
-	TakeoverAt      time.Time `json:"takeover_at,omitempty"`
+	TakeoverAt      time.Time `json:"takeover_at,omitzero"`
 	// MetricsAddrs are the addresses the provider's /metrics listens on,
 	// answered by "status". Empty when metrics is off or the provider
 	// predates the field.
