@@ -199,7 +199,7 @@ func TestUpdateVerification_HotSwapPreflightCandidateNotConfirmed(t *testing.T) 
 	if err == nil {
 		t.Fatal("preflight candidate must not confirm takeover")
 	}
-	if !strings.Contains(err.Error(), "could not confirm HotSwap") {
+	if !strings.Contains(err.Error(), "takeover is not confirmed") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !declined {
@@ -233,7 +233,7 @@ func TestUpdateVerification_HotSwapStaleTakeoverFlagNotConfirmed(t *testing.T) {
 	if err == nil {
 		t.Fatal("takeover predating the trigger must not confirm this handoff")
 	}
-	if !strings.Contains(err.Error(), "could not confirm HotSwap") {
+	if !strings.Contains(err.Error(), "takeover is not confirmed") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestUpdateVerification_HotSwapHungCandidateNotConfirmed(t *testing.T) {
 	if err == nil {
 		t.Fatal("hung candidate (parent still serving) must not confirm takeover")
 	}
-	if !strings.Contains(err.Error(), "could not confirm HotSwap") {
+	if !strings.Contains(err.Error(), "takeover is not confirmed") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -659,6 +659,53 @@ func TestUpdateVerification_HotSwapLateConfirmationAfterWindow(t *testing.T) {
 	}
 	if !recorded {
 		t.Error("expected late HotSwap success to be recorded")
+	}
+	assertBinaryNotRolledBack(t, p.Binary)
+}
+
+// A downgrade from a proof-capable provider to an older target that predates
+// the takeover-proof fields: the legacy successor's socket reply names the
+// target version without proof fields and must confirm the handoff.
+func TestUpdateVerification_HotSwapDowngradeToLegacyTargetConfirms(t *testing.T) {
+	stubVerifyLoop(t)
+
+	parentTag := "v3.23.0-fix.37.4"
+	targetTag := "v3.23.0-fix.37.3"
+	p := testProvider("/home/user/.urnetwork", 100)
+	cfg := testConfig(targetTag)
+	recorded := false
+	verifyRecordSuccessFn = func(string) { recorded = true }
+	parentProof := takeoverProof{BuildVersion: parentTag, InstanceID: "inst-parent", PID: 100}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		return takeoverProof{BuildVersion: targetTag, PID: 200}, true
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	if err := verifyRestartLoopWithProof(p, cfg, true, "", parentProof); err != nil {
+		t.Fatalf("downgrade to a legacy target must confirm from the legacy socket reply, got: %v", err)
+	}
+	if !recorded {
+		t.Error("expected downgrade success to be recorded")
+	}
+}
+
+// A proof-capable provider whose socket still answers from the parent cannot
+// be rolled back on timeout: the handoff can complete between the last poll
+// and the rollback decision, so the installed binary must stay untouched.
+func TestUpdateVerification_HotSwapProofCapableReachableParentNoRollback(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.4"
+	p, backup := setupHotSwapRollbackFiles(t, testProvider("/home/user/.urnetwork", 100))
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(int) bool { return true }
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) { return parentProof, true }
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof)
+	if err == nil || !strings.Contains(err.Error(), "takeover is not confirmed") || !strings.Contains(err.Error(), "not rolled back") {
+		t.Fatalf("want unconfirmed no-rollback error, got: %v", err)
 	}
 	assertBinaryNotRolledBack(t, p.Binary)
 }

@@ -1021,7 +1021,6 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 	if proofAnchor.PID == 0 {
 		proofAnchor.PID = oldPID
 	}
-	proofReachable := false
 	var lastProof takeoverProof
 	lastProofSeen := false
 	proofObservation := ""
@@ -1050,7 +1049,6 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		swapTime = fi.ModTime()
 	}
 	recordProofAnswer := func(proof takeoverProof, ok bool) bool {
-		proofReachable = ok
 		if !ok {
 			proofObservation = "control socket did not answer during the verification window"
 			return false
@@ -1059,6 +1057,20 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		lastProofSeen = true
 		proofObservation = fmt.Sprintf("control socket answered with version %q instance %q took_over_hotswap=%t", proof.BuildVersion, proof.InstanceID, proof.TookOverHotSwap)
 		if proof.InstanceID == "" {
+			// A target older than the takeover-proof fields answers without an
+			// instance id. Once the pre-trigger snapshot proves this provider is
+			// proof-capable, a legacy reply naming a different target version
+			// can only come from the downgraded successor that took the socket.
+			if hotSwapTriggered && proofAnchor.BuildVersion != "" && proofAnchor.BuildVersion != cfg.Tag && proof.BuildVersion == cfg.Tag {
+				proofPID := proof.PID
+				if proofPID == 0 {
+					proofPID = oldPID
+				}
+				fmt.Printf("verified %s running %s (pid %d; legacy control socket reply from the downgraded successor)\n", providerLabel(p), cfg.Tag, proofPID)
+				verifyRecordSuccessFn(p.StateDir)
+				verifyPruneBackupsFn(p.Binary, 2)
+				return true
+			}
 			return false
 		}
 		proofCapable = true
@@ -1323,6 +1335,21 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		// "takeover_failed" so operators can see it in Prometheus.
 		verifyRecordDeclineFn(p.StateDir, "takeover_failed")
 		fmt.Printf("❌ Could not confirm the HotSwap handoff during the verification window.\n")
+		// A different provider instance already owns the control socket
+		// (it answered with another instance id than the pre-trigger
+		// snapshot, or answered with proof fields when the snapshot was a
+		// legacy answer). Rolling the binary back under that instance
+		// would be wrong even while the old PID is still alive.
+		if lastProofSeen && lastProof.InstanceID != "" && lastProof.InstanceID != proofAnchor.InstanceID {
+			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; a different provider instance is answering on the control socket, so the installed binary was not rolled back. Check `urnet-tools status` and the provider logs", providerLabel(p), observation)
+		}
+		// A proof-capable provider can complete the handoff at any point between
+		// the last proof poll and this rollback decision (a durable same-PID
+		// execve or a baton handoff whose parent is draining), so never replace
+		// the installed binary underneath a possible successor. This also covers
+		// a failed pre-trigger snapshot where no parent instance anchor exists.
+		// Report not confirmed, leave the installed binary alone, and point at
+		// urnet-tools status.
 		// A provider that supports takeover proof but cannot be reached
 		// at the end of the window may well have completed the handoff
 		// (a successor that took traffic but failed its socket bind, or
@@ -1331,16 +1358,8 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		// snapshot failed and no parent instance anchor could
 		// confirm the successor. Report not confirmed, leave the
 		// installed binary alone, and point at urnet-tools status.
-		if proofSnapshotFailed || (proofCapable && !proofReachable) {
+		if proofSnapshotFailed || proofCapable {
 			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the takeover could not be confirmed over the control socket. Check `urnet-tools status` and the provider logs to see whether the handoff landed", providerLabel(p), observation)
-		}
-		// A different provider instance already owns the control socket
-		// (it answered with another instance id than the pre-trigger
-		// snapshot, or answered with proof fields when the snapshot was a
-		// legacy answer). Rolling the binary back under that instance
-		// would be wrong even while the old PID is still alive.
-		if lastProofSeen && lastProof.InstanceID != "" && lastProof.InstanceID != proofAnchor.InstanceID {
-			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; a different provider instance is answering on the control socket, so the installed binary was not rolled back. Check `urnet-tools status` and the provider logs", providerLabel(p), observation)
 		}
 		// A failed liveness probe does not prove an exit: on Unix even a
 		// permission error fails the probe. Do not roll back in that case.
