@@ -484,6 +484,17 @@ func proxyIPv6PolicyOnlyFailure(attempts []proxyIPv6Attempt) bool {
 	return rulesetRefusal
 }
 
+// proxyIPv6AttemptsHaveRulesetRefusal reports whether any attempt in the pass
+// got a SOCKS5 ruleset refusal (0x02).
+func proxyIPv6AttemptsHaveRulesetRefusal(attempts []proxyIPv6Attempt) bool {
+	for _, attempt := range attempts {
+		if attempt.err == nil && attempt.code == 0x02 {
+			return true
+		}
+	}
+	return false
+}
+
 // confirmProxyIPv6PolicyRefusal checks whether a ruleset refusal on the probe
 // targets also refuses unrelated IPv6 destinations. Reachability of any one
 // unrelated destination proves IPv6 works through the proxy and overrides the
