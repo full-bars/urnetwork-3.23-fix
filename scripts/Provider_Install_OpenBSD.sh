@@ -477,19 +477,38 @@ write_rc_script() {
     fi
 }
 
-# link_tool puts urnet-tools on the default PATH. The binary stays in the
-# root-owned install tree and /usr/local/bin only holds a symlink to it, so
-# `doas urnet-tools ...` resolves without any shell configuration.
+# link_tool puts urnet-tools and provider on the default PATH. The binaries
+# stay in the root-owned install tree and /usr/local/bin only holds symlinks
+# to them, so `doas urnet-tools ...` and `provider ...` resolve without any
+# shell configuration.
 link_tool() {
-    _link="/usr/local/bin/urnet-tools"
-    if [ -e "$_link" ] && [ ! -L "$_link" ]; then
-        pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
-        return 0
-    fi
-    priv ln -sf "$install_path/bin/urnet-tools" "$_link" || {
-        pr_err "Could not link %s; provider binary was not replaced" "$_link"
-        return 1
-    }
+    _dir="${1:-/usr/local/bin}"
+    for _pair in "urnet-tools:urnet-tools" "provider:urnetwork"; do
+        _name="${_pair%%:*}"
+        _target="${_pair#*:}"
+        _link="$_dir/$_name"
+        if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+            pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
+            continue
+        fi
+        priv ln -sfn "$install_path/bin/$_target" "$_link" || {
+            pr_err "Could not link %s; provider binary was not replaced" "$_link"
+            return 1
+        }
+    done
+}
+
+remove_tool_links() {
+    _dir="${1:-/usr/local/bin}"
+    for _pair in "urnet-tools:urnet-tools" "provider:urnetwork"; do
+        _name="${_pair%%:*}"
+        _target="${_pair#*:}"
+        _link="$_dir/$_name"
+        [ -L "$_link" ] || continue
+        if [ "$(priv readlink "$_link" 2>/dev/null)" = "$install_path/bin/$_target" ]; then
+            priv rm -f "$_link"
+        fi
+    done
 }
 
 # write_rc_script_body [user] emits the rc.d script on stdout so it can be piped
