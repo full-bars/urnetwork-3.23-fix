@@ -6,7 +6,7 @@
 ╰ Cube-root scale  ◆ peak ───────────────────────╯│ total    64.1 MiB/s 82M    │
 ╭ Proxies [Linked] ──────────────────────────────╮│                            │
 │Narrow stacked  v6:132/4227 (3.1%) 4084u 11np   ││BYTES     session lifetime  │
-│HEALTH  1-9 dead o conn + up                    ││ billable     45G     256T  │
+│HEALTH  1-9 dead ! drop o conn + up p park      ││ billable     45G     256T  │
 │322223222222322223222232322223222232222223222232││ moved        90G        -  │
 │223222232322223222232222223222232222323222232222││                            │
 │IPv6  * udp6 ! udp6 fail 6 yes - no             ││clients   212               │

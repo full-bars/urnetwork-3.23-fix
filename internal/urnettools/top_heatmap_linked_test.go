@@ -155,8 +155,8 @@ func TestHeatmapLinked60ColLegendsFit(t *testing.T) {
 	out := buf.String()
 	for _, want := range []string{
 		"* udp6 ! udp6 fail", "6 yes - no",
-		"1-9 fail * v6 !", "udp6 fail ? unk",
-		"1-9 dead o conn +", "up",
+		"1-9 fail * v6", "! udp6 fail ? unk",
+		"1-9 dead ! drop", "o conn + up p park",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("60-col linked legends missing %q:\n%s", want, out)
@@ -679,4 +679,23 @@ func renderBufferTruecolorANSI(b *tui.Buffer) string {
 		sb.WriteByte('\n')
 	}
 	return sb.String()
+}
+
+// The health legends explain both the degraded drop marker and the parked
+// group glyph in full and short forms.
+func TestLinkedMapLegendsExplainHealthStates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legend string
+	}{
+		{"health full", linkedMapLegend(linkedMapHealth, false)},
+		{"health full ascii", linkedMapLegend(linkedMapHealth, true)},
+		{"health short", linkedMapLegendShort(linkedMapHealth)},
+	} {
+		for _, want := range []string{"! drop", "p park"} {
+			if !strings.Contains(tc.legend, want) {
+				t.Errorf("%s legend %q does not explain %q", tc.name, tc.legend, want)
+			}
+		}
+	}
 }

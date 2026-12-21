@@ -385,7 +385,7 @@ func linkedMapLegend(kind linkedMapKind, ascii bool) string {
 	case linkedMapUDP:
 		return "1-9 fail  * udp6  ! udp6 fail  ? unres  " + dot + " v4"
 	default:
-		return "1-9 dead  ! drop  o conn  + up"
+		return "1-9 dead  ! drop  o conn  + up  p park"
 	}
 }
 
@@ -396,12 +396,14 @@ func linkedMapLegendShort(kind linkedMapKind) string {
 	case linkedMapUDP:
 		return "1-9 fail * v6 ! udp6 fail ? unk"
 	default:
-		return "1-9 dead o conn + up"
+		return "1-9 dead ! drop o conn + up p park"
 	}
 }
 
 // wrapLinkedLegend splits a legend at spaces so each line fits width. A word
-// longer than width stays on its own line and is truncated by the caller.
+// longer than width stays on its own line and is truncated by the caller. A
+// one-character glyph moves to the next line with its label instead of being
+// stranded at the end of the previous line.
 func wrapLinkedLegend(text string, width int) []string {
 	if width <= 0 || tui.StringWidth(text) <= width {
 		return []string{text}
@@ -416,6 +418,14 @@ func wrapLinkedLegend(text string, width int) []string {
 		if tui.StringWidth(cur)+1+tui.StringWidth(word) <= width {
 			cur += " " + word
 			continue
+		}
+		if idx := strings.LastIndexByte(cur, ' '); idx >= 0 {
+			glyph := cur[idx+1:]
+			if len([]rune(glyph)) == 1 && tui.StringWidth(glyph)+1+tui.StringWidth(word) <= width {
+				lines = append(lines, cur[:idx])
+				cur = glyph + " " + word
+				continue
+			}
 		}
 		lines = append(lines, cur)
 		cur = word
