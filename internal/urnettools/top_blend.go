@@ -2,9 +2,9 @@ package urnettools
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
 )
@@ -63,32 +63,36 @@ func (m *topModel) hasBlendV6Data() bool {
 	return m.liveFamilyBytes.ok
 }
 
-// blendSeriesSet builds the four directional series for the Scoreboard:
-// [0] ↑ TOTAL, [1] ↓ TOTAL, [2] ↑ BILLABLE, [3] ↓ BILLABLE.
-func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6 bool) {
-	upSym, downSym := "↑", "↓"
-	if m.theme.ASCII {
-		upSym, downSym = "^", "v"
-	}
-	series[0].label = upSym + " TOTAL"
-	series[1].label = downSym + " TOTAL"
-	series[2].label = upSym + " BILLABLE"
-	series[3].label = downSym + " BILLABLE"
-
+// blendSeriesSet builds the directional series for the Scoreboard:
+// [0] ↑ TOTAL, [1] ↓ TOTAL, [2] ↑ BILLABLE, [3] ↓ BILLABLE. Snapshots without
+// per-direction blocks return two explicitly combined series instead:
+// [0] COMBINED TOTAL, [1] COMBINED BILLABLE.
+func (m *topModel) blendSeriesSet() (series []blendSeriesData, hasV6 bool) {
 	if m.snap == nil {
-		return series, false
+		return nil, false
 	}
 	interval := 1.0
 	if m.snap.Rate.HistoryIntervalSeconds > 0 {
 		interval = m.snap.Rate.HistoryIntervalSeconds
 	}
+	intervalDur := time.Duration(interval * float64(time.Second))
 	hasV6 = m.hasBlendV6Data()
 
 	if m.snap.Traffic != nil && m.snap.Traffic.Directions != nil {
+		upSym, downSym := "↑", "↓"
+		if m.theme.ASCII {
+			upSym, downSym = "^", "v"
+		}
+		series = make([]blendSeriesData, 4)
+		series[0].label = upSym + " TOTAL"
+		series[1].label = downSym + " TOTAL"
+		series[2].label = upSym + " BILLABLE"
+		series[3].label = downSym + " BILLABLE"
 		d := m.snap.Traffic.Directions
 		f := d.Families
 		fill := func(dst *blendSeriesData, dir SnapshotTrafficDirection, fam *SnapshotFamilySplit) {
 			dst.intervalSec = interval
+			dst.histNewest = m.historyNewest(intervalDur)
 			dst.hasV6 = hasV6 && fam != nil
 			dst.nowTotal = max(dir.NowBps, 0)
 			dst.histTotal = dir.HistoryBps
@@ -117,21 +121,45 @@ func (m *topModel) blendSeriesSet() (series [4]blendSeriesData, hasV6 bool) {
 		return series, hasV6 && f != nil
 	}
 
-	// Fallback for snapshots without per-direction blocks: populate total and
-	// billable with combined rates.
+	// Fallback for snapshots without per-direction blocks: render combined
+	// total and billable series, never putting combined traffic in a
+	// directional download series.
 	rates := m.rates()
-	series[0].intervalSec, series[1].intervalSec = interval, interval
-	series[2].intervalSec, series[3].intervalSec = interval, interval
-	series[1].nowTotal = rates.total
-	if m.snap.Traffic != nil {
-		series[1].histTotal = m.snap.Traffic.TotalHistoryBps
+	newest := m.historyNewest(intervalDur)
+	total := blendSeriesData{
+		label:       "COMBINED TOTAL",
+		intervalSec: interval,
+		histNewest:  newest,
+		nowTotal:    rates.total,
 	}
-	series[3].nowTotal = rates.billable
-	series[3].histTotal = m.history()
+	if m.snap.Traffic != nil {
+		total.histTotal = m.snap.Traffic.TotalHistoryBps
+	}
+	billable := blendSeriesData{
+		label:       "COMBINED BILLABLE",
+		intervalSec: interval,
+		histNewest:  newest,
+		nowTotal:    rates.billable,
+		histTotal:   m.history(),
+	}
+	series = []blendSeriesData{total, billable}
 	for i := range series {
 		computeBlendStats(&series[i], blendStatsWindowSec)
 	}
 	return series, false
+}
+
+// blendTrafficAvailable reports whether the blend Traffic page has directional
+// or combined history to draw, including snapshots whose Rate.HistoryBps is
+// empty but whose Traffic.Directions histories are present.
+func (m *topModel) blendTrafficAvailable() bool {
+	series, _ := m.blendSeriesSet()
+	for _, s := range series {
+		if len(s.histTotal) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // drawBlendLegendBar paints the 1-row legend bar at the top of pages 1, 4, 5, 6.
@@ -214,12 +242,16 @@ func (m *topModel) drawBlendDashboard(b *tui.Buffer, content tui.Rect) {
 		rem.H -= blendSummaryCardRows
 	}
 
-	if wide {
-		cols := tui.SplitCols(rem, tui.Flex(1), tui.Flex(1), tui.Flex(1), tui.Flex(1))
-		for i := 0; i < 4; i++ {
+	if len(series) > 0 && wide {
+		tracks := make([]tui.Track, len(series))
+		for i := range tracks {
+			tracks[i] = tui.Flex(1)
+		}
+		cols := tui.SplitCols(rem, tracks...)
+		for i := range series {
 			m.drawBlendCard(b.Sub(cols[i]), series[i], windowSec, true)
 		}
-	} else {
+	} else if len(series) == 4 {
 		rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
 		topCols := tui.SplitCols(rows[0], tui.Flex(1), tui.Flex(1))
 		botCols := tui.SplitCols(rows[1], tui.Flex(1), tui.Flex(1))
@@ -227,6 +259,11 @@ func (m *topModel) drawBlendDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawBlendCard(b.Sub(topCols[1]), series[1], windowSec, false)
 		m.drawBlendCard(b.Sub(botCols[0]), series[2], windowSec, false)
 		m.drawBlendCard(b.Sub(botCols[1]), series[3], windowSec, false)
+	} else if len(series) == 2 {
+		rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
+		for i := range series {
+			m.drawBlendCard(b.Sub(rows[i]), series[i], windowSec, false)
+		}
 	}
 
 	if !summaryR.Empty() {
@@ -309,8 +346,7 @@ func (m *topModel) drawBlendCard(b *tui.Buffer, s blendSeriesData, windowSec int
 		axisY := h - 1
 		graphH := axisY - y
 		if graphH >= 1 {
-			winSamples := max(1, int(math.Round(float64(windowSec)/max(s.intervalSec, 0.1))))
-			bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples)
+			bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, s.histNewest, m.now(), s.intervalSec, float64(windowSec))
 			drawBlendStackedGraph(in.Sub(tui.Rect{Y: y, W: w, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 		}
 		if axisY >= y {
@@ -378,8 +414,7 @@ func (m *topModel) drawBlendCard(b *tui.Buffer, s blendSeriesData, windowSec int
 
 	graphH := h - y
 	if graphH >= 1 {
-		winSamples := max(1, int(math.Round(float64(windowSec)/max(s.intervalSec, 0.1))))
-		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, winSamples)
+		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, w, s.histNewest, m.now(), s.intervalSec, float64(windowSec))
 		drawBlendStackedGraph(in.Sub(tui.Rect{Y: y, W: w, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 	}
 }
@@ -643,8 +678,12 @@ func (m *topModel) drawBlendTrafficPage(b *tui.Buffer, content tui.Rect) {
 	if rem.H <= 0 {
 		return
 	}
-	rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1), tui.Flex(1), tui.Flex(1))
-	for i := 0; i < 4; i++ {
+	tracks := make([]tui.Track, len(series))
+	for i := range tracks {
+		tracks[i] = tui.Flex(1)
+	}
+	rows := tui.SplitRows(rem, tracks...)
+	for i := range series {
 		m.drawBlendBand(b.Sub(rows[i]), series[i], false)
 	}
 }
@@ -663,13 +702,23 @@ func (m *topModel) drawBlendDirectionPage(b *tui.Buffer, content tui.Rect, billa
 	if rem.H <= 0 {
 		return
 	}
-	rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
+	if len(series) == 4 {
+		rows := tui.SplitRows(rem, tui.Flex(1), tui.Flex(1))
+		if billable {
+			m.drawBlendBand(b.Sub(rows[0]), series[2], true)
+			m.drawBlendBand(b.Sub(rows[1]), series[3], true)
+		} else {
+			m.drawBlendBand(b.Sub(rows[0]), series[0], true)
+			m.drawBlendBand(b.Sub(rows[1]), series[1], true)
+		}
+		return
+	}
+	idx := 0
 	if billable {
-		m.drawBlendBand(b.Sub(rows[0]), series[2], true)
-		m.drawBlendBand(b.Sub(rows[1]), series[3], true)
-	} else {
-		m.drawBlendBand(b.Sub(rows[0]), series[0], true)
-		m.drawBlendBand(b.Sub(rows[1]), series[1], true)
+		idx = 1
+	}
+	if idx < len(series) {
+		m.drawBlendBand(b.Sub(rem), series[idx], true)
 	}
 }
 
@@ -679,7 +728,28 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	v4Style, v6Style, fallbackStyle, numStyle := blendPalette(th)
 	in := tui.DrawBox(b, "", th.Frame, th.Border, th.Border, th.ASCII)
 	w, h := in.Width(), in.Height()
-	if w < 20 || h < 3 {
+	if w < 20 || h < 1 {
+		return
+	}
+	if h < 3 {
+		// Short bands still show their label and rate instead of an empty box.
+		rateText := blendFormatRate(s.nowTotal)
+		labelW := max(0, w-tui.StringWidth(rateText)-1)
+		in.Put(tui.Truncate(s.label, labelW, th.ASCII), 0, 0, th.Accent)
+		if rx := w - tui.StringWidth(rateText); rx >= 0 {
+			in.Put(rateText, rx, 0, numStyle)
+		}
+		if h >= 2 {
+			if s.hasV6 {
+				v4Part := "v4 " + blendFormatSplit(s.nowV4)
+				v6Part := "v6 " + blendFormatSplit(s.nowV6)
+				sx := in.Put(v4Part, 0, 1, v4Style)
+				sx = in.Put(" / ", sx, 1, th.Dim)
+				in.Put(tui.Truncate(v6Part, max(0, w-sx), th.ASCII), sx, 1, v6Style)
+			} else {
+				in.Put("combined rate", 0, 1, th.Dim)
+			}
+		}
 		return
 	}
 
@@ -733,8 +803,7 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	graphY := 1
 	graphH := axisY - graphY
 	if graphH >= 1 {
-		winSamples := max(1, int(math.Round(float64(blendStatsWindowSec)/max(s.intervalSec, 0.1))))
-		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, midW, winSamples)
+		bTot, bV4, bV6 := bucketBlendSeries(s.histTotal, s.histV4, s.histV6, s.hasV6, midW, s.histNewest, m.now(), s.intervalSec, float64(blendStatsWindowSec))
 		drawBlendStackedGraph(in.Sub(tui.Rect{X: midX, Y: graphY, W: midW, H: graphH}), bTot, bV4, bV6, s.hasV6, s.peak, v4Style, v6Style, fallbackStyle, th.ASCII)
 	}
 	if axisY >= graphY {

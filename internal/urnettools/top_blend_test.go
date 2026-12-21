@@ -682,3 +682,90 @@ func TestTopPanelScrollResetsOnPanelChange(t *testing.T) {
 		t.Fatalf("mouse dismiss: panel=%q scroll=%d", m.panel, m.panelScroll)
 	}
 }
+
+func TestTopBlendBucketPlacesSamplesByTime(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 10, 0, time.UTC)
+	newest := now.Add(-5 * time.Second)
+	hist := []float64{10, 20, 30}
+	bTot, _, _ := bucketBlendSeries(hist, nil, nil, false, 10, newest, now, 1, 10)
+	for x := 0; x < 10; x++ {
+		want := 0.0
+		switch x {
+		case 3:
+			want = 10
+		case 4:
+			want = 20
+		case 5:
+			want = 30
+		}
+		if bTot[x] != want {
+			t.Fatalf("column %d = %v, want %v (%v)", x, bTot[x], want, bTot)
+		}
+	}
+	later := now.Add(4 * time.Second)
+	bTot, _, _ = bucketBlendSeries(hist, nil, nil, false, 10, newest, later, 1, 10)
+	want := []float64{20, 30, 0, 0, 0, 0, 0, 0, 0, 0}
+	for x := range want {
+		if bTot[x] != want[x] {
+			t.Fatalf("after time passes column %d = %v, want %v (%v)", x, bTot[x], want[x], bTot)
+		}
+	}
+}
+
+func TestTopBlendCombinedFallbackLabels(t *testing.T) {
+	m, _ := newBlendTestModel(t, false)
+	m.snap.Traffic.Directions = nil
+
+	series, _ := m.blendSeriesSet()
+	if len(series) != 2 || series[0].label != "COMBINED TOTAL" || series[1].label != "COMBINED BILLABLE" {
+		t.Fatalf("combined fallback series = %+v", series)
+	}
+	wantNewest := m.historyNewest(time.Second)
+	if wantNewest.IsZero() || !series[0].histNewest.Equal(wantNewest) || !series[1].histNewest.Equal(wantNewest) {
+		t.Fatalf("combined fallback timestamps = %v, %v, want %v", series[0].histNewest, series[1].histNewest, wantNewest)
+	}
+
+	b := tui.New(140, 40)
+	m.render(b)
+	txt := b.String()
+	for _, want := range []string{"COMBINED TOTAL", "COMBINED BILLABLE"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("combined overview missing %q:\n%s", want, txt)
+		}
+	}
+
+	m.page = pageByID("remote")
+	b = tui.New(140, 40)
+	m.render(b)
+	txt = b.String()
+	for _, want := range []string{"COMBINED TOTAL", "COMBINED BILLABLE"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("combined traffic page missing %q:\n%s", want, txt)
+		}
+	}
+	for _, unwanted := range []string{"↑ TOTAL", "↓ TOTAL", "↑ BILLABLE", "↓ BILLABLE"} {
+		if strings.Contains(txt, unwanted) {
+			t.Fatalf("combined traffic page showed directional label %q:\n%s", unwanted, txt)
+		}
+	}
+}
+
+func TestTopBlendTrafficPage80x24LingerBannerShowsEveryBand(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.providers[0].User, m.providers[0].Unit = "alice", "urnetwork.service"
+	m.linger = []topLingerReading{{User: "alice", Enabled: false, CheckedAt: topBase}}
+	m.lingerFixable = true
+	m.page = pageByID("remote")
+
+	b := tui.New(80, 24)
+	m.render(b)
+	txt := b.String()
+	if !strings.Contains(txt, "LINGERING") {
+		t.Fatalf("linger banner not shown:\n%s", txt)
+	}
+	for _, want := range []string{"↑ TOTAL", "↓ TOTAL", "↑ BILLABLE", "↓ BILLABLE"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("80x24 linger Traffic page omitted %q:\n%s", want, txt)
+		}
+	}
+}

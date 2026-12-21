@@ -134,3 +134,26 @@ func TestTopRemotePageBlendEmptyState(t *testing.T) {
 		t.Fatalf("blend Traffic page while disconnected must show the error:\n%s", b.String())
 	}
 }
+
+// The blend Traffic page draws from Traffic.Directions histories even when
+// Rate.HistoryBps is empty, which the non-blend remote chart needs.
+func TestTopRemotePageBlendDirectionsOnlySnapshot(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.snap.Rate.HistoryBps = nil
+	m.snap.Rate.HistorySeq = 0
+	m.page = pageByID("remote")
+	if !m.remotePageAvailable(m.pageArea()) {
+		t.Fatal("Directions-only snapshot must offer the blend Traffic page")
+	}
+	b := tui.New(120, 40)
+	m.render(b)
+	txt := b.String()
+	if strings.Contains(txt, "waiting for the provider") || strings.Contains(txt, "no data") {
+		t.Fatalf("blend Traffic page showed empty state for a Directions-only snapshot:\n%s", txt)
+	}
+	for _, want := range []string{"↑ TOTAL", "↓ TOTAL", "↑ BILLABLE", "↓ BILLABLE"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("blend Traffic page missing %q:\n%s", want, txt)
+		}
+	}
+}
