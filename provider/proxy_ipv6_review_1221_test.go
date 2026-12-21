@@ -771,6 +771,60 @@ func TestIPv6ReviewFreshTCPExitRecordsLookupTime(t *testing.T) {
 	}
 }
 
+// A forced refresh that waits for an in-flight refresh counts that wait in its
+// dispatch time, so an IPv4 proof that expires while it waits is not live.
+func TestIPv6ReviewForcedRefreshCountsInflightWait(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1"},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	})
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var calls atomic.Int32
+	seen := make(chan bool, 1)
+	store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		if calls.Add(1) == 1 {
+			close(firstStarted)
+			<-releaseFirst
+			return proxyIPv6Result{}.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+		}
+		_, ok := ipv4UDPStatusFromContext(ctx)
+		seen <- ok
+		return proxyIPv6Result{}.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+	}
+	var clock atomic.Int64
+	clock.Store(now.UnixNano())
+	oldClock := ipv6DispatchNow
+	ipv6DispatchNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	t.Cleanup(func() { ipv6DispatchNow = oldClock })
+	slots := make(chan struct{}, 2)
+	slots <- struct{}{}
+	slots <- struct{}{}
+	ctx := withScanSlots(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{IPv6: true}))), slots)
+	done1 := make(chan bool, 1)
+	go func() { done1 <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
+	<-slots
+	<-firstStarted
+	done2 := make(chan bool, 1)
+	go func() { done2 <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
+	// Let the second refresh park on the in-flight refresh before advancing
+	// the dispatch clock past the proof limit.
+	time.Sleep(50 * time.Millisecond)
+	clock.Store(now.Add(3 * time.Second).UnixNano())
+	close(releaseFirst)
+	if !<-done1 {
+		t.Fatal("first refreshIPv6 reported no completion")
+	}
+	if !<-done2 {
+		t.Fatal("second refreshIPv6 reported no completion")
+	}
+	if <-seen {
+		t.Fatal("IPv4 proof expired while the forced refresh waited for the in-flight refresh, but it still reached the probe as live proof")
+	}
+}
+
 // failSTUNPacketConn is a packet conn whose send or receive side fails with a
 // chosen error, so a test can model a closed socket at each step.
 type failSTUNPacketConn struct {

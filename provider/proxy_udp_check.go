@@ -957,6 +957,9 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
 	_, scan := scanStagesFromContext(ctx)
+	// Start the dispatch clock before waiting for an in-flight refresh or a
+	// worker slot, so the proof freshness check sees the time the probe starts.
+	waitStart := ipv6DispatchNow()
 	var entry *proxyUDPCheckEntry
 	for {
 		self.mu.Lock()
@@ -993,7 +996,6 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	entry.ipv6Token = token
 	entry.ipv6Done = ipv6Done
 	self.mu.Unlock()
-	waitStart := ipv6DispatchNow()
 
 	var measured proxyIPv6Result
 	measuredOK := false
