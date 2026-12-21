@@ -394,7 +394,13 @@ func TestProxyPopupGroupedShowsCountAndIPv6Info(t *testing.T) {
 }
 
 func TestFetchProxyCellDetailHandlesLargePoolOver1MiB(t *testing.T) {
-	dir := t.TempDir()
+	// Keep the socket directory short: t.TempDir() includes the full test name,
+	// which can push a unix socket path over the ~104 byte limit on macOS.
+	dir, dirErr := os.MkdirTemp("", "s")
+	if dirErr != nil {
+		t.Fatalf("temp dir: %v", dirErr)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	sockPath := filepath.Join(dir, "provider.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
