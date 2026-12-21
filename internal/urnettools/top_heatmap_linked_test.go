@@ -476,6 +476,31 @@ func TestHeatmapLinkedPaletteAndMono(t *testing.T) {
 	}
 }
 
+// The IPv6 and UDP capability legends must explain the ! glyph they draw for
+// IPv6 yes with a failed UDP over IPv6 check, in full and short forms.
+func TestLinkedMapLegendsExplainIPv6UDPFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		legend string
+	}{
+		{"ipv6 full", linkedMapLegend(linkedMapIPv6, false)},
+		{"ipv6 full ascii", linkedMapLegend(linkedMapIPv6, true)},
+		{"ipv6 short", linkedMapLegendShort(linkedMapIPv6)},
+		{"udp full", linkedMapLegend(linkedMapUDP, false)},
+		{"udp full ascii", linkedMapLegend(linkedMapUDP, true)},
+		{"udp short", linkedMapLegendShort(linkedMapUDP)},
+	} {
+		if !strings.Contains(tc.legend, "! udp6 fail") {
+			t.Errorf("%s legend %q does not explain ! udp6 fail", tc.name, tc.legend)
+		}
+	}
+	for _, kind := range []linkedMapKind{linkedMapIPv6, linkedMapUDP} {
+		if w := tui.StringWidth(linkedMapLegendShort(kind)); w > 31 {
+			t.Errorf("%v short legend width = %d, want <= 31 for three side-by-side panes", kind, w)
+		}
+	}
+}
+
 func TestDemoModeSupportsLinkedMaps(t *testing.T) {
 	src := newDemoTopSource(func() time.Time { return topBase })
 	gridSrc, ok := src.(topProxyGridSource)
