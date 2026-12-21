@@ -354,6 +354,43 @@ func TestProxyPopupGroupedShowsCountAndIPv6Info(t *testing.T) {
 			t.Errorf("2-proxy popup missing %q:\n%s", want, out2)
 		}
 	}
+
+	// Narrow 50-column popup must still reserve space for the IPv6 summary.
+	m2.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 50, H: 8}
+	bufNarrow := tui.New(50, 8)
+	m2.drawProxyPopup(bufNarrow)
+	outNarrow := bufNarrow.String()
+	for _, want := range []string{"2 proxies", "v6 yes (no udp)", "v6 unknown"} {
+		if !strings.Contains(outNarrow, want) {
+			t.Errorf("narrow 50-col popup clipped %q:\n%s", want, outNarrow)
+		}
+	}
+
+	// An open popup re-sorts when details arrive asynchronously.
+	m3 := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m3.proxyHeatmapIPv6 = true
+	m3.proxyCells = []proxyCell{
+		{index: 1, state: connect.ProxyCellUp, bucket: 1},
+		{index: 2, state: connect.ProxyCellUp, bucket: 1},
+		{index: 3, state: connect.ProxyCellUp, bucket: 1},
+		{index: 4, state: connect.ProxyCellUp, bucket: 1},
+		{index: 5, state: connect.ProxyCellUp, bucket: 1},
+	}
+	m3.drawProxyGrid(tui.New(1, 2))
+	m3.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 70, H: 10}
+	if !m3.proxyPopupAt(0, 0) {
+		t.Fatal("proxyPopupAt(0,0) returned false")
+	}
+	m3.proxyPopupFetch = false
+	m3.applyProxyCellDetail(m3.gen, map[int]ProxyCellDetail{
+		5: {Index: 5, Addr: "198.51.100.5:1080", UDP: "ok", IPv6: "yes", IPv6UDP: "yes"},
+	}, nil)
+	if len(m3.proxyPopupIndices) != 5 || m3.proxyPopupIndices[0] != 5 {
+		t.Fatalf("after detail load, popup order = %v, want index 5 first", m3.proxyPopupIndices)
+	}
+	if m3.proxyPopupFetch {
+		t.Fatal("applyProxyCellDetail unexpectedly re-armed proxyPopupFetch")
+	}
 }
 
 func TestFetchProxyCellDetailHandlesLargePoolOver1MiB(t *testing.T) {

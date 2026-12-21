@@ -1056,6 +1056,11 @@ func (m *topModel) applyProxyCellDetail(gen int, detail map[int]ProxyCellDetail,
 		return
 	}
 	m.proxyDetail = detail
+	if m.proxyPopup {
+		if indices := m.proxyCellAt(m.proxyPopupX-m.proxyPopupRect.X, m.proxyPopupY-m.proxyPopupRect.Y); len(indices) > 0 {
+			m.proxyPopupIndices = indices
+		}
+	}
 }
 
 // proxyCellAt maps a buffer position (text cell) to the proxy index that owns
@@ -1326,11 +1331,21 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 				lines = append(lines, info[2:]...)
 			}
 		} else {
+			prefix := lines[len(lines)-1]
 			if len(info) > 2 {
-				lines[len(lines)-1] += "  " + info[2]
+				prefix += "  " + info[2]
 			}
 			if v6 := m.proxyIPv6Compact(index); v6 != "" {
-				lines[len(lines)-1] += "  " + v6
+				full := prefix + "  " + v6
+				maxInner := r.W - 2
+				v6W := tui.StringWidth(v6)
+				if tui.StringWidth(full) > maxInner && maxInner > v6W+2 {
+					prefix = tui.Truncate(prefix, maxInner-v6W-2, m.theme.ASCII)
+					full = prefix + "  " + v6
+				}
+				lines[len(lines)-1] = full
+			} else {
+				lines[len(lines)-1] = prefix
 			}
 		}
 		if len(lines) >= 5 {
