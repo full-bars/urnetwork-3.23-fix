@@ -54,7 +54,7 @@ func TestTopOverlayToggleMenuAndResetLayout(t *testing.T) {
 		t.Fatalf("default split mode should not write graph.mode:\n%s", raw)
 	}
 
-	// O cycles split -> overlay -> overlay-mirrored -> split and persists each step.
+	// O cycles split -> overlay -> overlay-mirrored -> tide -> split and persists each step.
 	pressKey(m, 'O')
 	if m.currentGraphMode() != topGraphModeOverlay {
 		t.Fatalf("after first O: mode = %q, want %q", m.currentGraphMode(), topGraphModeOverlay)
@@ -72,8 +72,12 @@ func TestTopOverlayToggleMenuAndResetLayout(t *testing.T) {
 	}
 
 	pressKey(m, 'O')
+	if m.currentGraphMode() != topGraphModeTide || loadTopSettings(path).GraphMode != topGraphModeTide {
+		t.Fatal("third O did not persist tide")
+	}
+	pressKey(m, 'O')
 	if m.currentGraphMode() != topGraphModeSplit {
-		t.Fatalf("after third O: mode = %q, want %q", m.currentGraphMode(), topGraphModeSplit)
+		t.Fatalf("after fourth O: mode = %q, want %q", m.currentGraphMode(), topGraphModeSplit)
 	}
 	if got := loadTopSettings(path).GraphMode; got != "" {
 		t.Fatalf("saved split mode = %q, want empty", got)
@@ -85,6 +89,11 @@ func TestTopOverlayToggleMenuAndResetLayout(t *testing.T) {
 	pressSpecial(m, tcellui.KeyRight)
 	if m.currentGraphMode() != topGraphModeOverlay {
 		t.Fatalf("menu Right: mode = %q, want %q", m.currentGraphMode(), topGraphModeOverlay)
+	}
+	pressSpecial(m, tcellui.KeyRight)
+	pressSpecial(m, tcellui.KeyRight)
+	if m.currentGraphMode() != topGraphModeTide {
+		t.Fatal("menu missed tide")
 	}
 	// Reset layout must also reset graphs back to split.
 	m.layout.SideWidth = 36

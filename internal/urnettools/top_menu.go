@@ -300,7 +300,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 	hints := [topMenuRows][3]string{
 		topMenuTheme:         {"The colors of the whole dashboard.", "", ""},
 		topMenuGraph:         {"The symbols the graphs are drawn with.", "", ""},
-		topMenuGraphMode:     {"Plot Total and Billable split or overlaid", "on one shared scale. Shortcut: O.", ""},
+		topMenuGraphMode:     {"Choose split, overlays or Tide bars.", "Tide also changes pages 4-6. Key O.", ""},
 		topMenuAfterglow:     {fmt.Sprintf("A bright dot fades out over %d s after", seconds), "its proxy's traffic drops.", "Steady traffic stays lit."},
 		topMenuMotion:        {"Animate active proxy dots.", "Choose off, flash, or pulse.", ""},
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},

@@ -56,6 +56,11 @@ func (m *topModel) footerHints() []topFooterHint {
 	if m.lingerBannerActive() && m.lingerFixable {
 		hints = append(hints, topFooterHint{"footer:linger", "L fix"})
 	}
+	page := m.selectedPage().id
+	tide := m.currentGraphMode() == topGraphModeTide && (page == "overview" || page == "remote" || page == "billable" || page == "total")
+	if tide {
+		hints = append(hints, topFooterHint{"footer:graphs", "O graphs tide"})
+	}
 	// The mode hint names the mode K would switch to; the marker at the right
 	// end of the row names the mode that is on.
 	if m.mouse {
@@ -73,7 +78,7 @@ func (m *topModel) footerHints() []topFooterHint {
 	// Last, so a narrow footer drops it first and keeps the older hints. The
 	// graph mode key is only real where the Overview has a second series to
 	// overlay, so the hint names it there and nowhere else.
-	if m.selectedPage().id == "overview" && m.series().total != nil {
+	if !tide && page == "overview" && m.series().total != nil {
 		hints = append(hints, topFooterHint{"footer:graphs", "O graphs " + m.currentGraphMode()})
 	}
 	return hints

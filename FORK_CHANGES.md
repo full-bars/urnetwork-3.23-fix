@@ -5113,13 +5113,17 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 ---
 
+## Tide graphs in `urnet-tools top`
+
+Press `O` three times from split or choose `tide` under `m` then `Graphs`. The next press returns to split. Pages 1 and 4 show Billable and Total together. Pages 5 and 6 expand one panel. Each panel places uploads above downloads, scales each direction independently and separates live rates from peaks. The bars move one column at a time and use ASCII in mono. See `internal/urnettools/top_tide.go`.
+
 ## Overlay Graph Mode Toggle (`split` / `overlay` / `overlay-mirrored`) in `urnet-tools top`
 
 **Purpose**: Let operators plot Total and Billable throughput on one shared graph instead of two separate boxes, making unbilled traffic readable as the gap between the lines and keeping both series visible on compact 80x24 terminals.
 
 **Files changed**: `internal/tui/graph_overlay.go` (new), `internal/tui/graph_overlay_test.go` (new), `internal/urnettools/top_settings.go`, `internal/urnettools/top_menu.go`, `internal/urnettools/top_model.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_overlay_test.go` (new), golden frames under `internal/urnettools/testdata/`, and `docs/urnet-tools-go.md`.
 
-**Behavior**: Pressing `O` or stepping the `Graphs` row in the `m` menu cycles between `split` (default), `overlay` (shared cube-root y-axis with dim Total in the background and bright Billable on top), and `overlay-mirrored` (Total above and Billable below one shared cube-root scale). The cube-root scale keeps Billable legible even at a 30x Total/Billable ratio while `split` remains the default and fallback. Peak and live-edge labels carry `T` and `B` trace prefixes with collision avoidance, and `mono` / `NO_COLOR` mode uses distinct ASCII glyphs (`~` and `*`) with zero styles. Non-default modes persist in `top.conf` as `graph.mode`, and `Reset layout` restores `split`.
+**Behavior**: Pressing `O` or stepping the `Graphs` row in the `m` menu cycles between `split` (default), `overlay` (shared cube-root y-axis with dim Total in the background and bright Billable on top), `overlay-mirrored` (Total above and Billable below one shared cube-root scale) and `tide`. The cube-root scale keeps Billable legible even at a 30x Total/Billable ratio while `split` remains the default and fallback. Peak and live-edge labels carry `T` and `B` trace prefixes with collision avoidance, and `mono` / `NO_COLOR` mode uses distinct ASCII glyphs (`~` and `*`) with zero styles. Non-default modes persist in `top.conf` as `graph.mode`, and `Reset layout` restores `split`.
 
 ## Unified Mirrored Chart, Packet Diagnostics, Page 4 Rebuild and Peak-Label Suppression in `urnet-tools top`
 

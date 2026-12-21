@@ -115,6 +115,10 @@ func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval 
 // upload/download chart with packets; older providers fall back to billable
 // above and total below.
 func (m *topModel) drawRemote(b *tui.Buffer) {
+	if m.currentGraphMode() == topGraphModeTide && m.directionAvailable() && b.Height() >= 8 {
+		m.drawTidePair(b)
+		return
+	}
 	if m.directionAvailable() {
 		m.drawUnifiedDirectionChart(b, "remote", false)
 		return

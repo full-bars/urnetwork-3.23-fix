@@ -268,7 +268,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	// untouched. See top_remote_panel.go.
 	graphArea, remoteArea, showRemote := m.remoteSplit(left[0])
 	secondGraphTitle := -1
-	if sr.total != nil && m.currentGraphMode() != topGraphModeSplit {
+	if m.currentGraphMode() == topGraphModeTide && m.directionHasSamples() && graphArea.H >= 8 {
+		secondGraphTitle = graphArea.Y + m.drawTidePair(b.Sub(graphArea))
+	} else if sr.total != nil && m.currentGraphMode() != topGraphModeSplit {
 		if m.directionHasSamples() {
 			m.drawOverviewUnifiedDirection(b.Sub(graphArea), sr)
 		} else {

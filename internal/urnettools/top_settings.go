@@ -21,6 +21,7 @@ import (
 
 const (
 	topGraphModeSplit           = "split"
+	topGraphModeTide            = "tide"
 	topGraphModeOverlay         = "overlay"
 	topGraphModeOverlayMirrored = "overlay-mirrored"
 )
@@ -29,6 +30,7 @@ var topGraphModeNames = []string{
 	topGraphModeSplit,
 	topGraphModeOverlay,
 	topGraphModeOverlayMirrored,
+	topGraphModeTide,
 }
 
 func parseTopGraphMode(val string) (string, bool) {

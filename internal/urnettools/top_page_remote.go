@@ -23,7 +23,11 @@ func (m *topModel) remotePageAvailable(tui.Rect) bool {
 // drawRemotePage paints the Traffic page inside the content rectangle.
 func (m *topModel) drawRemotePage(b *tui.Buffer, content tui.Rect) {
 	th := m.theme
-	box := tui.DrawBox(b.Sub(content), "Traffic", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:remote", content)
+	if m.currentGraphMode() == topGraphModeTide && m.directionAvailable() && content.H >= 8 {
+		m.drawTidePair(b.Sub(content))
+		return
+	}
+	box := tui.DrawBox(b.Sub(content), "Traffic", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.drawRemote(box)
 }
