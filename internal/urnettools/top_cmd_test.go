@@ -236,6 +236,22 @@ func TestDemoSourceProducesValidSnapshotsThatMove(t *testing.T) {
 	}
 }
 
+// An explicitly empty --style is rejected like any other unknown style, even
+// though the flag's default value is also empty.
+func TestCmdTopRejectsExplicitEmptyStyleBeforeOpeningTheScreen(t *testing.T) {
+	for _, args := range [][]string{{"--style="}, {"--style", ""}} {
+		_, opened := stubTopCmd(t, true, []Provider{{Unit: "a", Running: true}}, nil)
+		t.Setenv("HOME", t.TempDir())
+		err := cmdTop(args)
+		if err == nil || !strings.Contains(err.Error(), "unknown style") {
+			t.Fatalf("%v: an empty --style should be rejected, got %v", args, err)
+		}
+		if *opened != 0 {
+			t.Fatalf("%v: the screen must not be opened for a rejected style, opened=%d", args, *opened)
+		}
+	}
+}
+
 // An unknown --theme is reported before the terminal is taken over, so the
 // error does not leave the terminal in raw mode on the alternate screen.
 func TestCmdTopRejectsAnUnknownThemeBeforeOpeningTheScreen(t *testing.T) {
