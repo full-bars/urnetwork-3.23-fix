@@ -582,3 +582,25 @@ func TestTopBlendLeavesOtherPagesUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestTopBlendPopupGoroutinesScroll(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	groups := make([]GoroutineGroup, 11)
+	for i := range groups {
+		groups[i] = GoroutineGroup{Count: 11 - i, Func: fmt.Sprintf("pkg.fn%d", i)}
+	}
+	m.rt.ok, m.rt.gOK, m.rt.showing = true, true, true
+	m.rt.groups = &GoroutineGroups{Total: 66, Groups: groups}
+	m.gorHeight = 10
+
+	// Internals popup showing goroutines must scroll gorScroll up to the final group (offset 1).
+	m.panel = "internals"
+	m.handle(tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyDown})
+	if m.gorScroll != 1 {
+		t.Fatalf("expected internals goroutines popup Down to reach offset 1, got %d", m.gorScroll)
+	}
+	m.handle(tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyUp})
+	if m.gorScroll != 0 {
+		t.Fatalf("expected Up to return to offset 0, got %d", m.gorScroll)
+	}
+}

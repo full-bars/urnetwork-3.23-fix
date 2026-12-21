@@ -168,10 +168,22 @@ func (m *topModel) scrollPopup(delta int) {
 	case "events":
 		m.scrollEvents(delta)
 	case "goroutines":
-		if m.rt.groups != nil {
-			m.gorScroll = clampScroll(m.gorScroll+delta, len(m.rt.groups.Groups)-m.gorHeight)
+		m.scrollGoroutines(delta)
+	case "internals":
+		if m.rt.showing {
+			m.scrollGoroutines(delta)
+		} else {
+			m.panelScroll = max(0, m.panelScroll+delta)
 		}
 	default:
 		m.panelScroll = max(0, m.panelScroll+delta)
 	}
+}
+
+func (m *topModel) scrollGoroutines(delta int) {
+	if m.rt.groups == nil {
+		return
+	}
+	maxOff := max(0, len(m.rt.groups.Groups)-m.gorHeight)
+	m.gorScroll = min(max(0, m.gorScroll+delta), maxOff)
 }
