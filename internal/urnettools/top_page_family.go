@@ -126,15 +126,7 @@ func (m *topModel) familyData() (v4Up, v6Up, v4Down, v6Down []float64, newest ti
 	// A provider that numbers its samples dates them on the sample clock, which
 	// does not move a sample between snapshots. Without the index the arrival
 	// second is the best date there is.
-	if t, ok := m.sampleClock.at(m.snap.Rate.HistorySeq); ok {
-		newest = t
-	} else {
-		newest = m.snapAt
-		if newest.IsZero() {
-			newest = m.now()
-		}
-		newest = newest.Truncate(interval)
-	}
+	newest = m.historyNewest(interval)
 	return f.BillableTx.V4.HistoryBps, f.BillableTx.V6.HistoryBps,
 		f.BillableRx.V4.HistoryBps, f.BillableRx.V6.HistoryBps,
 		newest, interval, true

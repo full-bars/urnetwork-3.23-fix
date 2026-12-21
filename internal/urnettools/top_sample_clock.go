@@ -1,6 +1,9 @@
 package urnettools
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // topSampleClock gives every provider history sample one local time that does
 // not change from one snapshot to the next.
@@ -26,6 +29,13 @@ type topSampleClock struct {
 	min      time.Duration // the smallest offset of the last topSampleClockKeep observations
 	cur      time.Duration // the offset samples are dated by: follows min, but only creeps up
 	ok       bool
+
+	// Unindexed fallback (providers that omit HistorySeq): keeps the newest
+	// sample's date monotonic and bounded by how many new samples actually
+	// arrived, so retained samples are never re-dated forward.
+	unindexedNewest   time.Time
+	unindexedInterval time.Duration
+	unindexedTail     []float64
 }
 
 // topSampleClockKeep is how many recent snapshots the minimum is taken over,
@@ -94,13 +104,86 @@ func (c *topSampleClock) at(seq uint64) (time.Time, bool) {
 	return c.base.Add(c.cur + time.Duration(seq)*c.interval), true
 }
 
+// observeUnindexed dates a snapshot from a provider that sends no HistorySeq.
+// It detects how many new samples arrived since the previous snapshot and caps
+// the new newest time so retained samples never move later (right) and the
+// newest time never decreases.
+func (c *topSampleClock) observeUnindexed(arrival time.Time, hist []float64, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	candidate := arrival.Truncate(interval)
+	if c.unindexedNewest.IsZero() || c.unindexedInterval != interval || len(c.unindexedTail) == 0 || len(hist) == 0 {
+		if !c.unindexedNewest.IsZero() && candidate.Before(c.unindexedNewest) {
+			candidate = c.unindexedNewest
+		}
+		c.unindexedNewest = candidate
+		c.unindexedInterval = interval
+		c.unindexedTail = append(c.unindexedTail[:0], hist...)
+		return
+	}
+	next := candidate
+	if shift, ok := unindexedHistoryShift(c.unindexedTail, hist); ok {
+		maxAllowed := c.unindexedNewest.Add(time.Duration(shift) * interval)
+		if next.After(maxAllowed) {
+			next = maxAllowed
+		}
+	}
+	if next.Before(c.unindexedNewest) {
+		next = c.unindexedNewest
+	}
+	c.unindexedNewest = next
+	c.unindexedTail = append(c.unindexedTail[:0], hist...)
+}
+
+// unindexedHistoryShift finds the smallest non-negative shift k such that prev
+// aligns with cur shifted left by k samples. It returns ok=false when the
+// overlapping region is constant (for example all zeros) or no shift matches.
+func unindexedHistoryShift(prev, cur []float64) (int, bool) {
+	if len(prev) == 0 || len(cur) == 0 {
+		return 0, false
+	}
+	minOverlap := min(len(prev), 4)
+	for k := 0; k < len(cur); k++ {
+		overlap := min(len(prev), len(cur)-k)
+		if overlap < minOverlap {
+			break
+		}
+		pStart := len(prev) - overlap
+		cStart := len(cur) - k - overlap
+		match := true
+		constant := true
+		first := prev[pStart]
+		for i := 0; i < overlap; i++ {
+			a, b := prev[pStart+i], cur[cStart+i]
+			if a != b && !(math.IsNaN(a) && math.IsNaN(b)) {
+				match = false
+				break
+			}
+			if a != first && !(math.IsNaN(a) && math.IsNaN(first)) {
+				constant = false
+			}
+		}
+		if match {
+			if constant {
+				return 0, false
+			}
+			return k, true
+		}
+	}
+	return 0, false
+}
+
 // historyNewest is the local time of the newest sample of the current snapshot's
 // history, for a graph that places the whole history on a time axis. It falls
-// back to the clock second for a provider that sends no sample index.
+// back to the unindexed monotonic clock for a provider that sends no sample index.
 func (m *topModel) historyNewest(interval time.Duration) time.Time {
 	if m.snap != nil {
 		if t, ok := m.sampleClock.at(m.snap.Rate.HistorySeq); ok {
 			return t
+		}
+		if !m.sampleClock.unindexedNewest.IsZero() && m.sampleClock.unindexedInterval == interval {
+			return m.sampleClock.unindexedNewest
 		}
 	}
 	// No sample count: date the history from when the snapshot was accepted, so

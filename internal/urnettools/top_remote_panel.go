@@ -55,54 +55,65 @@ func remotePalette(th tui.Theme) (bytes, packets tui.Style) {
 	return tui.Style{FG: tui.Xterm(120)}, tui.Style{FG: tui.Xterm(213)}
 }
 
-// remoteData is what the panel draws this frame: the two halves, the time of
-// the newest sample and the spacing between samples.
-func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval time.Duration, ok bool) {
+// remoteChartData is what the panel draws this frame: the two halves, the time
+// of the newest sample, the spacing between samples, and optional per-sample
+// arrival timestamps when samples are stored in the client-side ring.
+func (m *topModel) remoteChartData() (up, down []float64, newest time.Time, interval time.Duration, times []time.Time, ok bool) {
 	s := m.snap
 	if s == nil {
-		return nil, nil, time.Time{}, 0, false
+		return nil, nil, time.Time{}, 0, nil, false
 	}
 	interval = time.Second
 	if s.Rate.HistoryIntervalSeconds > 0 {
 		interval = time.Duration(s.Rate.HistoryIntervalSeconds * float64(time.Second))
 	}
 	// At the default poll of one second or slower, a provider that numbers its
-	// history samples gives every sample one fixed
-	// time on the sample clock, so the graph scrolls smoothly and never steps
-	// back. The client's own ring cannot do that: it adds a column per poll but
-	// is dated by the wall second, and the two only agree by luck.
+	// history samples gives every sample one fixed time on the sample clock,
+	// so the graph scrolls smoothly and never steps back.
 	if t, ok := m.sampleClock.at(s.Rate.HistorySeq); ok && len(s.Rate.HistoryBps) > 0 && m.interval >= time.Second &&
 		m.now().Sub(t) < m.remoteWindow() {
 		up = s.Rate.HistoryBps
 		if s.Traffic != nil {
 			down = s.Traffic.TotalHistoryBps
 		}
-		return up, down, t, interval, true
+		return up, down, t, interval, nil, true
 	}
-	// The client-side ring carries one slot per second and marks missed
-	// seconds as gaps; the provider's own ring is the fallback before the
-	// first traffic poll lands.
+	// The client-side ring records one fixed arrival time per sample so samples
+	// are never re-dated when the wall clock crosses a second boundary between
+	// polls; the provider's own ring is the fallback before the first traffic
+	// poll lands.
 	if len(m.trafficHistory.billable) > 0 {
 		down = m.trafficHistory.total
 		if s.Traffic == nil {
 			down = nil
 		}
-		return m.trafficHistory.billable, down, m.now().Truncate(time.Second), time.Second, true
+		if len(m.trafficHistory.times) == len(m.trafficHistory.billable) {
+			times = m.trafficHistory.times
+			return m.trafficHistory.billable, down, times[len(times)-1], time.Second, times, true
+		}
+		return m.trafficHistory.billable, down, m.historyNewest(time.Second), time.Second, nil, true
 	}
 	up = s.Rate.HistoryBps
 	if len(up) == 0 {
-		return nil, nil, time.Time{}, 0, false
+		return nil, nil, time.Time{}, 0, nil, false
 	}
 	if s.Traffic != nil {
 		down = s.Traffic.TotalHistoryBps
 	}
-	return up, down, m.historyNewest(interval), interval, true
+	return up, down, m.historyNewest(interval), interval, nil, true
+}
+
+// remoteData is what the panel draws this frame: the two halves, the time of
+// the newest sample and the spacing between samples.
+func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval time.Duration, ok bool) {
+	up, down, newest, interval, _, ok = m.remoteChartData()
+	return up, down, newest, interval, ok
 }
 
 // drawRemote draws the Remote panel from the model alone.
 func (m *topModel) drawRemote(b *tui.Buffer) {
 	th := m.theme
-	up, down, newest, interval, ok := m.remoteData()
+	up, down, newest, interval, times, ok := m.remoteChartData()
 	if !ok {
 		msg := "waiting for the provider"
 		if m.conn == topDisconnected {
@@ -121,6 +132,7 @@ func (m *topModel) drawRemote(b *tui.Buffer) {
 		Now:      m.now(),
 		Newest:   newest,
 		Interval: interval,
+		Times:    times,
 		Window:   m.remoteWindow(),
 		Scales:   m.remoteScales,
 		ASCII:    th.ASCII,
