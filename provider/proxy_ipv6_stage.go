@@ -306,7 +306,7 @@ func proxyIPv6STUNExitWith(
 	pc, err := openRelay(ctx, settings)
 	if err != nil {
 		if ctx.Err() == nil && isSocks5UDPAssociateRefused(err) {
-			return "", proxyIPv6UDPNoError{err}
+			return "", proxyIPv6UDPNoError{error: err, refused: true}
 		}
 		return "", err
 	}
@@ -348,7 +348,7 @@ func proxyIPv6STUNExitWith(
 			relayWorking = stunV4Alive(ctx, pc)
 		}
 		if relayWorking && ctx.Err() == nil {
-			return "", proxyIPv6UDPNoError{lastErr}
+			return "", proxyIPv6UDPNoError{error: lastErr}
 		}
 	}
 	return "", lastErr
@@ -458,7 +458,10 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 				}
 			} else if err != nil && stage3Ctx.Err() == nil && ctx.Err() == nil {
 				var udpNo proxyIPv6UDPNoError
-				if errors.As(err, &udpNo) {
+				if errors.As(err, &udpNo) && (udpNo.refused || tcpExit != "") {
+					// A relay refusal proves the proxy has no UDP relay even
+					// without a TCP exit. STUN silence only counts when Stage 2
+					// (or its fresh cache) proved the IPv6 TCP exit.
 					udp = "no"
 				}
 			}

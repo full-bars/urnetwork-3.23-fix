@@ -8,10 +8,15 @@ import (
 	"time"
 )
 
-// proxyIPv6UDPNoError marks a definitive IPv6 UDP negative verdict from Stage 3
-// (for example a SOCKS5 UDP ASSOCIATE refusal or both IPv6 STUN servers failing
-// over a proven working UDP relay).
-type proxyIPv6UDPNoError struct{ error }
+// proxyIPv6UDPNoError marks a definitive IPv6 UDP negative verdict from Stage 3:
+// the relay refused UDP ASSOCIATE (refused) or both IPv6 STUN servers failed
+// over a proven working UDP relay.
+type proxyIPv6UDPNoError struct {
+	error
+	// refused is true only when the relay itself failed to open or refused UDP
+	// ASSOCIATE, so the proxy has no UDP relay regardless of its IPv6 TCP exit.
+	refused bool
+}
 
 func (e proxyIPv6UDPNoError) Unwrap() error { return e.error }
 

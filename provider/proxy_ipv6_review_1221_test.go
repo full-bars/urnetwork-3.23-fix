@@ -54,8 +54,9 @@ func TestIPv6ReviewUDPWithoutTCPExit(t *testing.T) {
 		want   string
 		calls  int32
 	}{
-		{"no relay", true, nil, "no", 0},
-		{"proven udp failure", false, proxyIPv6UDPNoError{errors.New("no relay")}, "no", 1},
+		{"relay unavailable", true, nil, "no", 0},
+		{"associate refusal without tcp exit", false, proxyIPv6UDPNoError{error: errors.New("refused"), refused: true}, "no", 1},
+		{"stun silence without tcp exit", false, proxyIPv6UDPNoError{error: errors.New("timeout")}, "unknown", 1},
 		{"inconclusive", false, errors.New("timeout"), "unknown", 1},
 		{"udp exit alone", false, nil, "unknown", 1},
 	} {
@@ -70,6 +71,21 @@ func TestIPv6ReviewUDPWithoutTCPExit(t *testing.T) {
 				t.Fatalf("got %+v measured=%v calls=%d", got, ok, d.udpExitRuns.Load())
 			}
 		})
+	}
+}
+
+// Stage 3 STUN silence only means udp no when Stage 2 proved the IPv6 TCP exit.
+// Without that TCP exit the answer stays unknown even if the relay looked good.
+func TestIPv6ReviewStage3SilentStunWithoutTcpExitStaysUnknown(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	d := newIPv6StageDials(0, nil, nil, "", errors.New("TCP exit failed"), "", proxyIPv6UDPNoError{error: errors.New("stun timeout")})
+	res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, d.dials)
+	if !ok || res.Status != proxyIPv6Yes || res.UDP != "unknown" || res.TCPExit != "" || res.UDPExit != "" {
+		t.Fatalf("got %+v, %v; want yes with udp unknown", res, ok)
+	}
+	if d.udpExitRuns.Load() != 1 {
+		t.Fatalf("udp exit runs = %d, want 1", d.udpExitRuns.Load())
 	}
 }
 

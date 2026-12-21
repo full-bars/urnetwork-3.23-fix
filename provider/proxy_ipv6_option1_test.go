@@ -429,48 +429,60 @@ func TestOption1Stage3UDPAssociateRefusalProducesUDPNo(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
 	for _, replyCode := range []byte{0x02, 0x07, 0x08} {
-		t.Run("reply_"+string('0'+replyCode), func(t *testing.T) {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
+		for _, tcpFails := range []bool{false, true} {
+			name := "reply_" + string('0'+replyCode)
+			if tcpFails {
+				name += "_no_tcp_exit"
 			}
-			defer ln.Close()
-			go func() {
-				conn, err := ln.Accept()
+			t.Run(name, func(t *testing.T) {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
 				if err != nil {
-					return
+					t.Fatal(err)
 				}
-				defer conn.Close()
-				var greet [3]byte
-				if _, err := io.ReadFull(conn, greet[:]); err != nil {
-					return
-				}
-				_, _ = conn.Write([]byte{5, 0})
-				var req [10]byte
-				if _, err := io.ReadFull(conn, req[:]); err != nil {
-					return
-				}
-				_, _ = conn.Write([]byte{5, replyCode, 0, 1, 0, 0, 0, 0, 0, 0})
-			}()
+				defer ln.Close()
+				go func() {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					var greet [3]byte
+					if _, err := io.ReadFull(conn, greet[:]); err != nil {
+						return
+					}
+					_, _ = conn.Write([]byte{5, 0})
+					var req [10]byte
+					if _, err := io.ReadFull(conn, req[:]); err != nil {
+						return
+					}
+					_, _ = conn.Write([]byte{5, replyCode, 0, 1, 0, 0, 0, 0, 0, 0})
+				}()
 
-			settings := &connect.ProxySettings{Network: "tcp", Address: ln.Addr().String()}
-			dials := proxyIPv6Dials{
-				connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
-					return 0x00, nil
-				},
-				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				settings := &connect.ProxySettings{Network: "tcp", Address: ln.Addr().String()}
+				tcpExit := func(context.Context, *connect.ProxySettings) (string, error) {
 					return "2001:db8::1", nil
-				},
-				udpExit: proxyIPv6STUNExit,
-			}
-			res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
-			if !ok {
-				t.Fatal("stage reported no measurement")
-			}
-			if res.Status != proxyIPv6Yes || res.UDP != "no" {
-				t.Fatalf("got %+v, want status=yes udp=no", res)
-			}
-		})
+				}
+				if tcpFails {
+					tcpExit = func(context.Context, *connect.ProxySettings) (string, error) {
+						return "", errors.New("TCP exit lookup failed")
+					}
+				}
+				dials := proxyIPv6Dials{
+					connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+						return 0x00, nil
+					},
+					tcpExit: tcpExit,
+					udpExit: proxyIPv6STUNExit,
+				}
+				res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+				if !ok {
+					t.Fatal("stage reported no measurement")
+				}
+				if res.Status != proxyIPv6Yes || res.UDP != "no" {
+					t.Fatalf("got %+v, want status=yes udp=no", res)
+				}
+			})
+		}
 	}
 }
 
