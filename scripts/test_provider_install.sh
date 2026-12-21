@@ -331,7 +331,7 @@ test_link_tools_adds_provider_as_a_name_for_urnetwork() {
     # `provider sn-status` must work after an install.
     assert_eq "$PT_INSTALL/bin/urnetwork" "$(readlink "$PT_HOME/bin2/provider")" "provider points at the urnetwork binary"
     local out
-    out="$(env -i HOME="$PT_HOME" PATH="/usr/bin:/bin:$PT_HOME/bin2" bash -c 'provider' 2>&1)"
+    out="$(env -i HOME="$PT_HOME" PATH="$PT_HOME/bin2:/usr/bin:/bin" bash -c 'provider' 2>&1)"
     assert_eq "urnetwork-ok" "$out" "provider runs the urnetwork binary"
     # Someone else's real provider is never overwritten.
     rm -f "$PT_HOME/bin2/provider"
