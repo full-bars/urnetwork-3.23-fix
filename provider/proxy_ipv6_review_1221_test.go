@@ -21,7 +21,9 @@ func TestIPv6ReviewHangupErrors(t *testing.T) {
 	}{
 		{io.EOF, true}, {syscall.ECONNRESET, true},
 		{fmt.Errorf("wrapped: %w", syscall.Errno(10054)), true},
-		{syscall.Errno(10053), false}, {errors.New("other"), false},
+		{syscall.Errno(10053), true},
+		{fmt.Errorf("wrapped: %w", syscall.Errno(10053)), true},
+		{errors.New("other"), false},
 	} {
 		if got := isProxyIPv6ConnectHangupErr(tc.err); got != tc.want {
 			t.Errorf("%v: got %v, want %v", tc.err, got, tc.want)

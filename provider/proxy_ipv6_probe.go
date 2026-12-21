@@ -168,9 +168,14 @@ type proxyIPv6ConnectHangup struct{ error }
 
 func (e proxyIPv6ConnectHangup) Unwrap() error { return e.error }
 
-// winsockECONNRESET is Winsock's WSAECONNRESET (10054). Go's syscall.ECONNRESET
-// on Windows does not match it, so check the errno value directly without build tags.
-const winsockECONNRESET syscall.Errno = 10054
+// winsockECONNRESET is Winsock's WSAECONNRESET (10054) and
+// winsockECONNABORTED is WSAECONNABORTED (10053). Go's syscall.ECONNRESET on
+// Windows does not match them, so check the errno values directly without build
+// tags.
+const (
+	winsockECONNRESET   syscall.Errno = 10054
+	winsockECONNABORTED syscall.Errno = 10053
+)
 
 func isProxyIPv6ConnectHangupErr(err error) bool {
 	if errors.Is(err, io.EOF) ||
@@ -179,7 +184,7 @@ func isProxyIPv6ConnectHangupErr(err error) bool {
 		return true
 	}
 	var errno syscall.Errno
-	return errors.As(err, &errno) && errno == winsockECONNRESET
+	return errors.As(err, &errno) && (errno == winsockECONNRESET || errno == winsockECONNABORTED)
 }
 
 // proxyIPv6Reply classifies only replies that establish reachability or a
