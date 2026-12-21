@@ -417,19 +417,22 @@ func (d demoTopSource) FetchProxyCellDetail(Provider) (map[int]ProxyCellDetail, 
 	detail[0] = ProxyCellDetail{Index: 0, State: connect.ProxyCellUp, UDP: "direct", Clients: 12}
 	for i := 1; i <= 64; i++ {
 		state := uint8(connect.ProxyCellUp)
+		clients := int64(1 + i%6)
 		switch {
 		case i == 59 || i == 60:
 			state = connect.ProxyCellDegraded
 		case i == 61:
 			state = connect.ProxyCellConnecting
+			clients = 0
 		case i >= 62:
 			state = connect.ProxyCellDead
+			clients = 0
 		}
 		rec := ProxyCellDetail{
 			Index:      i,
 			Addr:       fmt.Sprintf("198.51.100.%d:1080", i),
 			State:      state,
-			Clients:    int64(1 + i%6),
+			Clients:    clients,
 			AgeSeconds: int64(3600 + i*120),
 		}
 		if i <= 60 {

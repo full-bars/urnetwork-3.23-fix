@@ -847,6 +847,40 @@ func TestDemoModeSupportsProbeCoverage(t *testing.T) {
 	}
 }
 
+func TestDemoDetailClientCountsMatchGrid(t *testing.T) {
+	src := newDemoTopSource(func() time.Time { return topBase })
+	gridSrc, ok := src.(topProxyGridSource)
+	if !ok {
+		t.Fatalf("demoTopSource must implement topProxyGridSource")
+	}
+	cells, err := gridSrc.FetchProxyCells(demoProvider())
+	if err != nil {
+		t.Fatalf("demo FetchProxyCells: %v", err)
+	}
+	detail, err := gridSrc.FetchProxyCellDetail(demoProvider())
+	if err != nil {
+		t.Fatalf("demo FetchProxyCellDetail: %v", err)
+	}
+	if len(cells) != len(detail) {
+		t.Fatalf("demo cells len=%d detail len=%d", len(cells), len(detail))
+	}
+	for _, c := range cells {
+		d, ok := detail[c.index]
+		if !ok {
+			t.Errorf("demo detail missing proxy index %d", c.index)
+			continue
+		}
+		if int64(c.clients) != d.Clients {
+			t.Errorf("demo index %d clients: grid=%d detail=%d, want equal", c.index, c.clients, d.Clients)
+		}
+	}
+	for _, i := range []int{61, 62, 63, 64} {
+		if detail[i].Clients != 0 {
+			t.Errorf("demo connecting/dead index %d detail clients = %d, want 0", i, detail[i].Clients)
+		}
+	}
+}
+
 func linkedDemoModel(snap *NodeSnapshot, cells []proxyCell, detail map[int]ProxyCellDetail) *topModel {
 	m := newTestModel(tui.DefaultTheme(), []Provider{demoProvider()}, &fakeClock{t: topBase})
 	m.apply(0, snap, nil)
