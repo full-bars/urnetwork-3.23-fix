@@ -403,7 +403,7 @@ func (m *topModel) drawBlendSummaryStrip(b *tui.Buffer) {
 	if m.snap != nil {
 		p := m.snap.Proxies
 		tot := p.Up + p.Degraded + p.Connecting + p.Dead + p.Held
-		kvRight(pBox, 0, "Online", fmt.Sprintf("%d / %d", p.Up, tot), th.OK)
+		kvRight(pBox, 0, "Online", fmt.Sprintf("%d / %d", p.Up+p.Degraded, tot), th.OK)
 		kvRight(pBox, 1, "Dropped", strconv.Itoa(p.Degraded), th.Warn)
 		kvRight(pBox, 2, "Connecting", strconv.Itoa(p.Connecting), tui.Style{})
 	} else {
