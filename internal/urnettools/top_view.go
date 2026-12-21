@@ -175,7 +175,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint that is on
 	// the row. While a message holds the row there are no hints to click.
-	for _, p := range footerHintPlaces(footer, m.footerHints()) {
+	for _, p := range m.footerPlaces(footer) {
 		if p.rect.W > 0 {
 			m.record(p.hint.name, p.rect)
 		}
@@ -415,7 +415,7 @@ func (m *topModel) drawFooter(f *tui.Buffer) {
 	if m.noticeActive() {
 		return
 	}
-	places := footerHintPlaces(f.Rect(), m.footerHints())
+	places := m.footerPlaces(f.Rect())
 	end := 0
 	for _, p := range places {
 		f.Put(p.hint.label, p.rect.X, p.rect.Y, m.hoverStyle(p.hint.name, m.theme.Dim))

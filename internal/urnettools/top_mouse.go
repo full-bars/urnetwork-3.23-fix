@@ -129,6 +129,10 @@ func (m *topModel) mouseClick(name string, ev tcellui.Event) topEffect {
 	case "footer:zoom", "title:graph":
 		m.stepGraphWindow(1)
 		m.saveSettings()
+	case "footer:graphs":
+		// The same step as the O key.
+		m.cycleGraphMode(1)
+		m.saveSettings()
 	case "footer:goroutines":
 		// Only where the provider can answer, like the g key.
 		if m.rt.gOK && m.rt.ok {
