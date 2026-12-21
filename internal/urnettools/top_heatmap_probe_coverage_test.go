@@ -17,7 +17,10 @@ import (
 // 4226 online, 212 dead, 11 connecting) plus direct index 0; IPv6 103 yes, 29
 // no, 4084 unknown, 11 not probed; IPv6 UDP 1 yes, 101 unknown, 1 without a
 // UDP6 record; UDP 3637 ok, 558 no UDP (540 no_relay + 18 mismatch), 30
-// unknown, 1 unchecked.
+// unknown, 1 unchecked. The IPv6 breakdown intentionally sums to 4227 against
+// the 4226 online count, mirroring the owner snapshot's one-off mismatch: the
+// decided percentage divides by online while each bar normalises by its own
+// totals, so the view is exercised against slightly inconsistent summaries.
 func probeCoverageOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 	t.Helper()
 	clock := &fakeClock{t: topBase}
@@ -655,6 +658,117 @@ func TestProbeCoverageColorsAndSegments(t *testing.T) {
 			if !strings.ContainsRune(asciiText, glyph) {
 				t.Errorf("ASCII coverage bar missing glyph %q:\n%s", glyph, asciiText)
 			}
+		}
+	}
+}
+
+// A parked cell derived from the grid must not make a zeroed snapshot look
+// populated: the fallback counts every non-direct cell once.
+func TestProbeCoverageTotalsFallbackWithParkedCells(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap := topFlowing(t)
+	snap.Proxies = SnapshotProxies{} // zeroed snapshot, nil Parked pointer
+	m.apply(0, snap, nil)
+	m.applyProxyCells(0, []proxyCell{
+		{index: 0, state: connect.ProxyCellUp},
+		{index: 1, state: connect.ProxyCellUp},
+		{index: 2, state: connect.ProxyCellParked},
+	}, nil)
+	got := m.probeCoverageTotals()
+	if got.total != 2 || got.online != 1 || got.up != 1 || got.parked != 1 || got.dead != 0 {
+		t.Fatalf("fallback totals = %+v, want total=2 online=1 up=1 parked=1 dead=0", got)
+	}
+
+	// Populated snapshot counters stay authoritative and still add parked
+	// cells when the provider omits the parked count.
+	snap.Proxies = SnapshotProxies{Up: 5}
+	m.apply(0, snap, nil)
+	got = m.probeCoverageTotals()
+	if got.total != 6 || got.online != 5 || got.parked != 1 {
+		t.Fatalf("snapshot totals = %+v, want total=6 online=5 parked=1", got)
+	}
+}
+
+// Without a snapshot IPv6 block the detail fallback used to count an empty
+// IPv6UDP as "unknown"; it is never tried and belongs in not probed.
+func TestProbeCoverageIPv6UDPEmptyIsNotProbed(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.colorDepth = tui.DepthTrue
+	snap := topFlowing(t)
+	snap.Proxies = SnapshotProxies{Up: 10}
+	m.apply(0, snap, nil)
+	cells := make([]proxyCell, 0, 11)
+	cells = append(cells, proxyCell{index: 0, state: connect.ProxyCellUp})
+	detail := map[int]ProxyCellDetail{0: {Index: 0, State: connect.ProxyCellUp, UDP: "direct"}}
+	for i := 1; i <= 10; i++ {
+		cells = append(cells, proxyCell{index: i, state: connect.ProxyCellUp, bucket: 1})
+		d := ProxyCellDetail{Index: i, State: connect.ProxyCellUp, IPv6: "unknown"}
+		switch i {
+		case 1:
+			d.IPv6, d.IPv6UDP = "yes", ""
+		case 2:
+			d.IPv6, d.IPv6UDP = "yes", "unknown"
+		case 3:
+			d.IPv6 = "no"
+		}
+		detail[i] = d
+	}
+	m.applyProxyCells(0, cells, nil)
+	m.applyProxyCellDetail(0, detail, nil)
+	m.setHeatmapView(heatmapViewProbeCoverage)
+
+	v6 := m.proxyIPv6Counts()
+	if v6.Yes != 2 || v6.No != 1 || v6.UDPYes != 0 || v6.UDPUnknown != 1 {
+		t.Fatalf("tallied IPv6 = %+v, want yes=2 no=1 udpYes=0 udpUnknown=1", v6)
+	}
+	got, _ := showOnSim(t, m, 80, 24)
+	for _, want := range []string{
+		"3 / 10  30%",
+		"2 yes  1 no  7 unknown  0 not probed",
+		"UDP decided: provider sends no UDP detail",
+		"UDP over IPv6 decided",
+		"0 ok  0 failed  1 unknown  1 not probed",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("detail-fallback coverage missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// A short pane keeps all three bars with their titles and bar rows, dropping
+// the breakdown lines only when the expanded layout cannot fit.
+func TestProbeCoverageCompactBarsFitShortPane(t *testing.T) {
+	m := probeCoverageOwnerFixture(t, tui.DefaultTheme())
+	short := tui.New(48, 7)
+	m.drawProbeCoverage(short, false)
+	out := short.String()
+	for _, want := range []string{"IPv6 decided", "UDP decided", "UDP over IPv6 decided", "4,449 proxies"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("7-row compact coverage missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "103 yes") {
+		t.Errorf("7-row compact coverage should drop breakdown rows first:\n%s", out)
+	}
+	for i, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if w := tui.StringWidth(line); w > 48 {
+			t.Errorf("7-row compact row %d is %d wide:\n%s", i, w, out)
+		}
+	}
+
+	// Eleven rows keep the breakdowns by compacting the note to one line.
+	eleven := tui.New(48, 11)
+	m.drawProbeCoverage(eleven, false)
+	got := eleven.String()
+	for _, want := range []string{
+		"IPv6 decided", "UDP decided", "UDP over IPv6 decided",
+		"103 yes", "3,637 ok", "101 unknown",
+		"unknown=probed,no answer; notprobed=never tried",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("11-row coverage missing %q:\n%s", want, got)
 		}
 	}
 }

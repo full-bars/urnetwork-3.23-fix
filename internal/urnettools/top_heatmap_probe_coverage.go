@@ -196,18 +196,14 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	p := m.snap.Proxies
 	t.up, t.degraded, t.connecting, t.dead = p.Up, p.Degraded, p.Connecting, p.Dead
 	t.held = p.Held
+	// Choose the fallback from the snapshot's own counters, before any
+	// parked count derived from the cells: one parked cell must not make a
+	// zeroed snapshot look populated and hide the rest of the pool.
+	snapshotTotal := p.Up + p.Degraded + p.Connecting + p.Dead + p.Held
 	if p.Parked != nil {
-		t.parked = *p.Parked
-	} else {
-		for _, c := range m.proxyCells {
-			if c.index != 0 && c.state == connect.ProxyCellParked {
-				t.parked++
-			}
-		}
+		snapshotTotal += *p.Parked
 	}
-	t.online = t.up + t.degraded
-	t.total = t.up + t.degraded + t.connecting + t.dead + t.parked + t.held
-	if t.total == 0 && len(m.proxyCells) > 0 {
+	if snapshotTotal == 0 && len(m.proxyCells) > 0 {
 		for _, c := range m.proxyCells {
 			if c.index == 0 {
 				continue
@@ -227,7 +223,19 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 			}
 		}
 		t.online = t.up + t.degraded
+		return t
 	}
+	if p.Parked != nil {
+		t.parked = *p.Parked
+	} else {
+		for _, c := range m.proxyCells {
+			if c.index != 0 && c.state == connect.ProxyCellParked {
+				t.parked++
+			}
+		}
+	}
+	t.online = t.up + t.degraded
+	t.total = t.up + t.degraded + t.connecting + t.dead + t.parked + t.held
 	return t
 }
 
@@ -388,32 +396,56 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 		}
 	}
 
-	required := 1 + 3*len(bars) + len(missing) + len(noteLines)
-	if required > h && len(noteLines) == 2 {
+	barRows := 3
+	compactBars := false
+	// Try to keep the breakdown rows by compacting the note first.
+	if 1+3*len(bars)+len(missing)+len(noteLines) > h && len(noteLines) == 2 {
 		compact := "unknown=probed,no answer; notprobed=never tried"
 		if tui.StringWidth(compact) <= barsW {
 			noteLines = []string{compact}
 		} else {
 			noteLines = noteLines[:1]
 		}
-		required--
 	}
-	showSecondary := required+1 <= h && tui.StringWidth(totalsSecondary) <= barsW
-	if showSecondary {
-		required++
+	if 1+3*len(bars)+len(missing)+len(noteLines) > h && 1+2*len(bars)+len(missing) <= h {
+		// A short pane keeps every bar with its title and bar row, dropping
+		// the breakdown lines first so no bar disappears off the bottom.
+		compactBars = true
+		barRows = 2
 	}
+	required := 1 + barRows*len(bars) + len(missing)
+	showSecondary, showHint := false, false
 	hint := probeCoverageHintFull
 	if tui.StringWidth(hint) > barsW {
 		hint = "view: m menu"
 	}
-	showHint := required+1 <= h && tui.StringWidth(hint) <= barsW
-	if showHint {
-		required++
-	}
-	if !showHint && len(noteLines) > 0 {
-		cand := noteLines[len(noteLines)-1] + " · m menu: view"
-		if tui.StringWidth(cand) <= barsW {
-			noteLines[len(noteLines)-1] = cand
+	if !compactBars {
+		required += len(noteLines)
+		showSecondary = required+1 <= h && tui.StringWidth(totalsSecondary) <= barsW
+		if showSecondary {
+			required++
+		}
+		showHint = required+1 <= h && tui.StringWidth(hint) <= barsW
+		if showHint {
+			required++
+		}
+		if !showHint && len(noteLines) > 0 {
+			cand := noteLines[len(noteLines)-1] + " · m menu: view"
+			if tui.StringWidth(cand) <= barsW {
+				noteLines[len(noteLines)-1] = cand
+			}
+		}
+	} else {
+		// Notes are all-or-nothing in the compact layout, and only when the
+		// expanded layout would have shown them.
+		if required+len(noteLines) <= h {
+			required += len(noteLines)
+		} else {
+			noteLines = nil
+		}
+		showHint = required+1 <= h && tui.StringWidth(hint) <= barsW
+		if showHint {
+			required++
 		}
 	}
 
@@ -446,6 +478,9 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 		}
 		m.drawCoverageBarRow(b, y, barsW, bar.segments)
 		y++
+		if barRows < 3 {
+			continue
+		}
 		if y >= h {
 			break
 		}

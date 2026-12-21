@@ -728,9 +728,12 @@ func (m *topModel) proxyIPv6Counts() SnapshotProxyIPv6 {
 				out.UDPYes++
 			case "no", "mismatch":
 				out.UDPNo++
-			default:
+			case "unknown":
 				out.UDPUnknown++
 			}
+			// An empty IPv6UDP is never tried. It stays out of the
+			// unknown count and the coverage view derives it as not
+			// probed from the IPv6 yes total.
 		case "no":
 			out.No++
 		case "unknown":

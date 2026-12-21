@@ -126,7 +126,12 @@ func (m *topModel) linkedAvailableMaps() (hasIPv6, hasUDP bool) {
 	if hasIPv6 && hasUDP {
 		return true, true
 	}
-	for _, d := range m.proxyDetail {
+	for index, d := range m.proxyDetail {
+		// Index 0 is the direct connection, not a proxy; its own UDP or IPv6
+		// reading must not make the proxy capability maps appear.
+		if index == 0 || d.Index == 0 {
+			continue
+		}
 		if d.IPv6 != "" || d.IPv6UDP != "" {
 			hasIPv6 = true
 		}
