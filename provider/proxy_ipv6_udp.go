@@ -73,8 +73,10 @@ func proxyIPv6UDPExit(ctx context.Context, pc net.PacketConn, destination *net.U
 		// context deadline, so a blocked local send cannot shorten the time a
 		// server has to answer.
 		deadline = proxyIPv6UDPNow().Add(udpCheckReplyTimeout)
+		cutByCaller := false
 		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 			deadline = d
+			cutByCaller = true
 		}
 		if err := pc.SetReadDeadline(deadline); err != nil {
 			return "", proxyIPv6STUNIncompleteError{err}
@@ -86,6 +88,9 @@ func proxyIPv6UDPExit(ctx context.Context, pc net.PacketConn, destination *net.U
 				if errors.As(err, &netErr) && netErr.Timeout() {
 					if ctx.Err() != nil {
 						return "", ctx.Err()
+					}
+					if cutByCaller {
+						return "", proxyIPv6STUNIncompleteError{err}
 					}
 					// the full receive window elapsed with no reply
 					break

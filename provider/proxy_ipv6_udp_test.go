@@ -91,3 +91,29 @@ func TestProxyIPv6UDPStatus(t *testing.T) {
 		}
 	}
 }
+
+type timeoutSTUNPacketConn struct{}
+
+func (*timeoutSTUNPacketConn) ReadFrom([]byte) (int, net.Addr, error) {
+	return 0, nil, ipv6TestTimeout{}
+}
+func (*timeoutSTUNPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) { return len(p), nil }
+func (*timeoutSTUNPacketConn) Close() error                              { return nil }
+func (*timeoutSTUNPacketConn) LocalAddr() net.Addr                       { return &net.UDPAddr{} }
+func (*timeoutSTUNPacketConn) SetDeadline(time.Time) error               { return nil }
+func (*timeoutSTUNPacketConn) SetReadDeadline(time.Time) error           { return nil }
+func (*timeoutSTUNPacketConn) SetWriteDeadline(time.Time) error          { return nil }
+
+func TestProxyIPv6UDPExitCallerDeadlineTimeoutIsIncomplete(t *testing.T) {
+	dst := &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 3478}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := proxyIPv6UDPExit(ctx, &timeoutSTUNPacketConn{}, dst)
+	if !isProxyIPv6STUNIncomplete(err) {
+		t.Fatalf("caller-capped receive timeout gave %v, want proxyIPv6STUNIncompleteError", err)
+	}
+	_, err = proxyIPv6UDPExit(context.Background(), &timeoutSTUNPacketConn{}, dst)
+	if err == nil || isProxyIPv6STUNIncomplete(err) {
+		t.Fatalf("full receive window gave %v, want a plain no-reply error", err)
+	}
+}
