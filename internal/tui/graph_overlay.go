@@ -405,13 +405,58 @@ func drawOverlayPeaksAndLive(
 
 	grid := newLabelGrid(gutter, w, h)
 
-	type placedPeak struct {
-		x, y   int
-		val    float64
-		prefix string
-		style  Style
+	// Place live-edge values first in the top-right header rows (row 0 for
+	// Billable, row 1 for Total) so peak labels never share or sit under them.
+	lastVal := func(cols []float64) (string, bool) {
+		for i := len(cols) - 1; i >= 0; i-- {
+			if !math.IsNaN(cols[i]) {
+				return formatPeak(cols[i]), true
+			}
+		}
+		return "", false
 	}
-	placeMarker := func(p tracePeak, dots []int, marker rune, prefix string, st Style, below bool) (placedPeak, bool) {
+	billLiveText, hasBillLive := lastVal(billCols)
+	totalLiveText, hasTotalLive := lastVal(totalCols)
+	liveStartX := w
+	maxLiveRow := -1
+	if plotW >= 18 {
+		placeHeaderLive := func(row int, prefix, val string, st Style) {
+			if row >= h {
+				return
+			}
+			text := prefix + val
+			lw := StringWidth(text)
+			lx := w - lw
+			if lx >= gutter && grid.place(b, lx, row, text, st) {
+				if lx < liveStartX {
+					liveStartX = lx
+				}
+				if row > maxLiveRow {
+					maxLiveRow = row
+				}
+			}
+		}
+		if hasBillLive {
+			placeHeaderLive(0, "B ", billLiveText, billLiveStyle)
+		}
+		if hasTotalLive {
+			row := 1
+			if !hasBillLive {
+				row = 0
+			}
+			placeHeaderLive(row, "T ", totalLiveText, totalLiveStyle)
+		}
+	}
+
+	type placedPeak struct {
+		x, y     int
+		val      float64
+		prefix   string
+		liveText string
+		hasLive  bool
+		style    Style
+	}
+	placeMarker := func(p tracePeak, dots []int, marker rune, prefix, liveText string, hasLive bool, st Style, below bool) (placedPeak, bool) {
 		px := gutter + p.col/horizontal
 		if px < gutter || px >= w {
 			return placedPeak{}, false
@@ -426,19 +471,21 @@ func drawOverlayPeaksAndLive(
 				py--
 			}
 		}
-		b.Set(px, py, Cell{Rune: marker, Style: st})
-		grid.mark(px, py, 1)
-		return placedPeak{x: px, y: py, val: p.val, prefix: prefix, style: st}, true
+		if py > maxLiveRow || px < liveStartX {
+			b.Set(px, py, Cell{Rune: marker, Style: st})
+			grid.mark(px, py, 1)
+		}
+		return placedPeak{x: px, y: py, val: p.val, prefix: prefix, liveText: liveText, hasLive: hasLive, style: st}, true
 	}
 
 	var placedTotal, placedBill []placedPeak
 	for _, p := range totalPeaks {
-		if pp, ok := placeMarker(p, totalDots, totalMarker, "T ", totalPeakStyle, false); ok {
+		if pp, ok := placeMarker(p, totalDots, totalMarker, "T ", totalLiveText, hasTotalLive, totalPeakStyle, false); ok {
 			placedTotal = append(placedTotal, pp)
 		}
 	}
 	for _, p := range billPeaks {
-		if pp, ok := placeMarker(p, billDots, billMarker, "B ", billPeakStyle, mirrored); ok {
+		if pp, ok := placeMarker(p, billDots, billMarker, "B ", billLiveText, hasBillLive, billPeakStyle, mirrored); ok {
 			placedBill = append(placedBill, pp)
 		}
 	}
@@ -447,25 +494,45 @@ func drawOverlayPeaksAndLive(
 		return
 	}
 
+	// Reserve live header rows and the columns directly under them on the next
+	// row so peak text never shares or sits under a live number.
+	for r := 0; r <= maxLiveRow && r < h; r++ {
+		grid.mark(gutter, r, w-gutter)
+	}
+	if maxLiveRow >= 0 && maxLiveRow+1 < h && liveStartX < w {
+		grid.mark(liveStartX, maxLiveRow+1, w-liveStartX)
+	}
+
 	placePeakLabel := func(p placedPeak) {
-		text := p.prefix + formatPeak(p.val)
-		lw := StringWidth(text)
-		candidates := []struct{ x, y int }{
-			{p.x + 2, p.y},
-			{p.x - lw - 1, p.y},
-			{p.x + 1, p.y},
-			{p.x - lw, p.y},
+		if p.x >= w-traceLiveEdgeMargin {
+			return
 		}
-		if p.y > 0 {
+		valText := formatPeak(p.val)
+		if p.hasLive && valText == p.liveText {
+			return
+		}
+		text := "peak " + p.prefix + valText
+		lw := StringWidth(text)
+		labelY := p.y
+		if labelY <= maxLiveRow && maxLiveRow+1 < h {
+			labelY = maxLiveRow + 1
+		}
+		candidates := []struct{ x, y int }{
+			{p.x + 2, labelY},
+			{p.x - lw - 1, labelY},
+			{p.x + 1, labelY},
+			{p.x - lw, labelY},
+		}
+		if labelY > maxLiveRow+1 {
 			candidates = append(candidates,
-				struct{ x, y int }{p.x + 2, p.y - 1},
-				struct{ x, y int }{p.x - lw - 1, p.y - 1},
+				struct{ x, y int }{p.x + 2, labelY - 1},
+				struct{ x, y int }{p.x - lw - 1, labelY - 1},
 			)
 		}
-		if p.y+1 < h {
+		if labelY+1 < h {
 			candidates = append(candidates,
-				struct{ x, y int }{p.x + 2, p.y + 1},
-				struct{ x, y int }{p.x - lw - 1, p.y + 1},
+				struct{ x, y int }{p.x + 2, labelY + 1},
+				struct{ x, y int }{p.x - lw - 1, labelY + 1},
 			)
 		}
 		for _, c := range candidates {
@@ -482,45 +549,6 @@ func drawOverlayPeaksAndLive(
 	if len(placedTotal) > 0 {
 		placePeakLabel(placedTotal[0])
 	}
-
-	// Live-edge current value labels near the right edge for both traces.
-	placeLive := func(cols []float64, dots []int, prefix string, st Style) {
-		liveCol := -1
-		for i := len(cols) - 1; i >= 0; i-- {
-			if !math.IsNaN(cols[i]) {
-				liveCol = i
-				break
-			}
-		}
-		if liveCol < 0 {
-			return
-		}
-		text := prefix + formatPeak(cols[liveCol])
-		lw := StringWidth(text)
-		lx := w - lw
-		if lx < gutter {
-			return
-		}
-		ly := dots[liveCol] / vertical
-		rowOrder := []int{ly}
-		if ly > 0 {
-			rowOrder = append(rowOrder, ly-1)
-		}
-		if ly+1 < h {
-			rowOrder = append(rowOrder, ly+1)
-		}
-		for y := 0; y < h; y++ {
-			rowOrder = append(rowOrder, y)
-		}
-		for _, ry := range rowOrder {
-			if grid.place(b, lx, ry, text, st) {
-				return
-			}
-		}
-	}
-	placeLive(billCols, billDots, "B ", billLiveStyle)
-	placeLive(totalCols, totalDots, "T ", totalLiveStyle)
-
 	for i := 1; i < len(placedBill); i++ {
 		placePeakLabel(placedBill[i])
 	}

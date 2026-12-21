@@ -165,9 +165,14 @@ func (g *labelGrid) place(b *Buffer, x, y int, text string, style Style) bool {
 	return true
 }
 
-// drawTracePeaksAndLive places peak markers (upper and mirrored lower), inline
-// peak value labels (flipped left when near the right edge, never overlapping
-// each other or the axis), and the current value at the live edge.
+const traceLiveEdgeMargin = 6
+
+// drawTracePeaksAndLive places peak markers (upper and mirrored lower), the
+// current live value in the top-right header row, and inline peak labels
+// written as "peak <value>" that follow the peak's column. Peaks within
+// traceLiveEdgeMargin columns of the live edge, equal to the live value within
+// display precision, or on/directly under the live header show only their
+// marker so they never read as a duplicate live number.
 func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []int, gutter, horizontal, vertical int) {
 	w, h := b.Width(), b.Height()
 	plotW := w - gutter
@@ -202,6 +207,27 @@ func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []in
 	peaks := findTracePeaks(cols, horizontal, plotW)
 	grid := newLabelGrid(gutter, w, h)
 
+	// Place the live-edge current value first in the top-right header row (row 0).
+	liveCol := -1
+	for i := len(cols) - 1; i >= 0; i-- {
+		if !math.IsNaN(cols[i]) {
+			liveCol = i
+			break
+		}
+	}
+	liveText := ""
+	liveRow := -1
+	liveStartX := w
+	if liveCol >= 0 && plotW >= 16 {
+		liveText = formatPeak(cols[liveCol])
+		lw := StringWidth(liveText)
+		lx := w - lw
+		if lx >= gutter && grid.place(b, lx, 0, liveText, liveStyle) {
+			liveRow = 0
+			liveStartX = lx
+		}
+	}
+
 	type placedPeak struct {
 		x, yUp, yDown int
 		val           float64
@@ -220,9 +246,11 @@ func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []in
 		if yDown < h-1 && b.Cell(px, yDown+1).Rune == ' ' {
 			yDown++
 		}
-		b.Set(px, yUp, Cell{Rune: upMarker, Style: peakStyle})
-		grid.mark(px, yUp, 1)
-		if yDown != yUp && h >= 3 {
+		if liveRow < 0 || yUp != liveRow || px < liveStartX {
+			b.Set(px, yUp, Cell{Rune: upMarker, Style: peakStyle})
+			grid.mark(px, yUp, 1)
+		}
+		if yDown != yUp && h >= 3 && (liveRow < 0 || yDown != liveRow || px < liveStartX) {
 			b.Set(px, yDown, Cell{Rune: downMarker, Style: peakStyle})
 			grid.mark(px, yDown, 1)
 		}
@@ -235,14 +263,41 @@ func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []in
 		return
 	}
 
+	// Reserve row 0 (the live-value row) and the columns directly beneath the
+	// live value on row 1 so a peak label never sits on, beside, or directly
+	// under the live number.
+	if liveRow >= 0 {
+		grid.mark(gutter, liveRow, w-gutter)
+		if liveRow+1 < h && liveStartX < w {
+			grid.mark(liveStartX, liveRow+1, w-liveStartX)
+		}
+	}
+
 	placePeakLabel := func(p placedPeak) {
-		text := formatPeak(p.val)
+		valText := formatPeak(p.val)
+		if p.x >= w-traceLiveEdgeMargin {
+			return
+		}
+		if liveCol >= 0 && valText == liveText {
+			return
+		}
+		text := "peak " + valText
 		lw := StringWidth(text)
+		labelY := p.yUp
+		if labelY == liveRow && labelY+1 < h {
+			labelY++
+		}
 		candidates := []struct{ x, y int }{
-			{p.x + 2, p.yUp},
-			{p.x - lw - 1, p.yUp},
-			{p.x + 1, p.yUp},
-			{p.x - lw, p.yUp},
+			{p.x + 2, labelY},
+			{p.x - lw - 1, labelY},
+			{p.x + 1, labelY},
+			{p.x - lw, labelY},
+		}
+		if labelY+1 < h {
+			candidates = append(candidates,
+				struct{ x, y int }{p.x + 2, labelY + 1},
+				struct{ x, y int }{p.x - lw - 1, labelY + 1},
+			)
 		}
 		if p.yDown != p.yUp && h >= 3 {
 			candidates = append(candidates,
@@ -259,49 +314,7 @@ func drawTracePeaksAndLive(b *Buffer, g Graph, cols []float64, upper, lower []in
 		}
 	}
 
-	// Place the largest peak label first so it always has priority.
-	if len(placed) > 0 {
-		placePeakLabel(placed[0])
-	}
-
-	// Place the live-edge current value label near the right edge.
-	liveCol := -1
-	for i := len(cols) - 1; i >= 0; i-- {
-		if !math.IsNaN(cols[i]) {
-			liveCol = i
-			break
-		}
-	}
-	if liveCol >= 0 {
-		liveText := formatPeak(cols[liveCol])
-		lw := StringWidth(liveText)
-		lx := w - lw
-		if lx >= gutter {
-			yUp := upper[liveCol] / vertical
-			yDown := lower[liveCol] / vertical
-			rowOrder := []int{yUp}
-			if yUp > 0 {
-				rowOrder = append(rowOrder, yUp-1)
-			}
-			if yUp+1 < h {
-				rowOrder = append(rowOrder, yUp+1)
-			}
-			if yDown != yUp {
-				rowOrder = append(rowOrder, yDown)
-			}
-			for y := 0; y < h; y++ {
-				rowOrder = append(rowOrder, y)
-			}
-			for _, ry := range rowOrder {
-				if grid.place(b, lx, ry, liveText, liveStyle) {
-					break
-				}
-			}
-		}
-	}
-
-	// Place secondary local peak labels wherever they fit without colliding.
-	for i := 1; i < len(placed); i++ {
-		placePeakLabel(placed[i])
+	for _, p := range placed {
+		placePeakLabel(p)
 	}
 }
