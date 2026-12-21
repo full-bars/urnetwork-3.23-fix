@@ -260,9 +260,10 @@ func proxyIPv6TCPExit(ctx context.Context, settings *connect.ProxySettings) (str
 }
 
 // proxyIPv6TCPExitAttemptLimit bounds one Stage 2 address attempt, including
-// its proxy dial, so a slow address cannot spend the whole 15 second stage
-// budget before the fallback host is tried. Three udpCheckReplyTimeout windows
-// cover greeting, CONNECT reply, and HTTP exchange.
+// the host lookup on its first attempt and its proxy dial, so a slow service
+// cannot spend the whole 15 second stage budget before the fallback host is
+// tried. Three udpCheckReplyTimeout windows cover greeting, CONNECT reply, and
+// HTTP exchange.
 const proxyIPv6TCPExitAttemptLimit = 6 * time.Second
 
 func proxyIPv6TCPExitWith(
@@ -277,54 +278,60 @@ func proxyIPv6TCPExitWith(
 		network = "tcp"
 	}
 	type hostAddresses struct {
-		host string
-		ips  []net.IP
+		host     string
+		ips      []net.IP
+		resolved bool
 	}
-	var resolved []hostAddresses
-	maxAddresses := 0
+	entries := make([]hostAddresses, len(hosts))
+	for i, host := range hosts {
+		entries[i] = hostAddresses{host: host}
+	}
 	var lastErr error
-	for _, host := range hosts {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		ips, err := resolve(ctx, host)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		var ipv6 []net.IP
-		for _, ip := range ips {
-			if ip != nil && ip.To4() == nil && ip.To16() != nil {
-				ipv6 = append(ipv6, ip)
-			}
-		}
-		if len(ipv6) == 0 {
-			continue
-		}
-		if len(ipv6) > maxAddresses {
-			maxAddresses = len(ipv6)
-		}
-		resolved = append(resolved, hostAddresses{host: host, ips: ipv6})
-	}
-	if len(resolved) == 0 {
-		if lastErr == nil {
-			lastErr = errors.New("the exit service has no IPv6 address")
-		}
-		return "", lastErr
-	}
+	// Resolve each host only when its first address attempt is needed, so a
+	// slow fallback lookup cannot run before a cached primary address is tried.
 	// Try one address per host per round so a slow service cannot use the whole
 	// stage budget before the fallback host gets a turn. Each address attempt
-	// has its own bounded context that also covers the proxy dial.
-	for index := 0; index < maxAddresses; index++ {
-		for _, entry := range resolved {
-			if index >= len(entry.ips) {
+	// has its own bounded context that covers the host lookup on its first
+	// attempt and the proxy dial.
+	for index := 0; ; index++ {
+		attempted := false
+		for i := range entries {
+			entry := &entries[i]
+			if !entry.resolved && index > 0 {
+				continue
+			}
+			if entry.resolved && index >= len(entry.ips) {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			ip := entry.ips[index]
 			attemptCtx, cancel := context.WithTimeout(ctx, proxyIPv6TCPExitAttemptLimit)
+			if !entry.resolved {
+				entry.resolved = true
+				ips, err := resolve(attemptCtx, entry.host)
+				if err != nil {
+					cancel()
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
+					lastErr = err
+					continue
+				}
+				var ipv6 []net.IP
+				for _, ip := range ips {
+					if ip != nil && ip.To4() == nil && ip.To16() != nil {
+						ipv6 = append(ipv6, ip)
+					}
+				}
+				entry.ips = ipv6
+				if index >= len(entry.ips) {
+					cancel()
+					continue
+				}
+			}
+			attempted = true
+			ip := entry.ips[index]
 			conn, err := dial(attemptCtx, network, settings.Address)
 			if err != nil {
 				cancel()
@@ -344,6 +351,9 @@ func proxyIPv6TCPExitWith(
 				return "", ctx.Err()
 			}
 			lastErr = err
+		}
+		if !attempted {
+			break
 		}
 	}
 	if lastErr == nil {

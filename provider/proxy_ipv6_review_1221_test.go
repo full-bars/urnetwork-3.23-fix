@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -403,5 +405,70 @@ func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
 		if a.remaining <= 0 || a.remaining > 10*time.Second {
 			t.Fatalf("attempt %d remaining = %v, want within the per-address bound below the 15s stage budget", i, a.remaining)
 		}
+	}
+}
+
+// Stage 2 resolves each host when that host's first address attempt is needed.
+// A cached primary that answers must return without resolving the fallback,
+// and a fallback lookup that stalls to the stage deadline must not consume
+// the primary's turn.
+func TestIPv6ReviewStage2ResolvesHostsLazily(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	hosts := []string{"api6.example", "ipv6.example"}
+	ctx := &deadlineCtx{Context: context.Background(), done: make(chan struct{})}
+	var mu sync.Mutex
+	var resolvedHosts []string
+	resolve := func(_ context.Context, host string) ([]net.IP, error) {
+		mu.Lock()
+		resolvedHosts = append(resolvedHosts, host)
+		mu.Unlock()
+		if host == hosts[0] {
+			return []net.IP{net.ParseIP("2001:db8::1")}, nil
+		}
+		// The fallback lookup stalls until the stage deadline.
+		close(ctx.done)
+		return nil, context.DeadlineExceeded
+	}
+	var dialedIP string
+	dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var greet [3]byte
+			if _, err := io.ReadFull(server, greet[:]); err != nil {
+				return
+			}
+			if _, err := server.Write([]byte{5, 0}); err != nil {
+				return
+			}
+			var req [22]byte
+			if _, err := io.ReadFull(server, req[:]); err != nil {
+				return
+			}
+			mu.Lock()
+			dialedIP = net.IP(req[4:20]).String()
+			mu.Unlock()
+			if _, err := server.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+				return
+			}
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				return
+			}
+			body := "2001:db8::77\n"
+			_, _ = fmt.Fprintf(server, "HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()
+		return client, nil
+	}
+	exit, err := proxyIPv6TCPExitWith(ctx, settings, hosts, resolve, dial)
+	if err != nil || exit != "2001:db8::77" {
+		t.Fatalf("got %q, %v; want 2001:db8::77, nil", exit, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(resolvedHosts) != 1 || resolvedHosts[0] != "api6.example" {
+		t.Fatalf("resolved hosts = %v, want only api6.example: a successful primary must not wait on fallback DNS", resolvedHosts)
+	}
+	if dialedIP != "2001:db8::1" {
+		t.Fatalf("dialed IP = %q, want 2001:db8::1", dialedIP)
 	}
 }
