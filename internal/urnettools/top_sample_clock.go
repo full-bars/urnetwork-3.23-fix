@@ -192,6 +192,11 @@ func unindexedHistoryPeriodic(hist []float64) bool {
 		return false
 	}
 	for period := 1; period < n; period++ {
+		// Require a meaningful overlap: a short prefix/tail match with a long
+		// uncompared middle is not evidence of a repeating pattern.
+		if n-period < (period+1)/2 {
+			continue
+		}
 		match := true
 		for i := period; i < n; i++ {
 			a, b := hist[i], hist[i-period]
