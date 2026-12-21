@@ -1631,11 +1631,21 @@ var helpLines = []string{
 // helpText is the key reference the ? overlay shows, less the copy line when
 // this view has no clipboard to copy to.
 func (m *topModel) helpText() []string {
-	if m.clip != nil {
-		return helpLines
+	lines := helpLines
+	if m.isBlendStyle() {
+		lines = make([]string, len(helpLines))
+		for i, l := range helpLines {
+			if strings.HasPrefix(l, "S ") {
+				l = "S                open the Resources popup; m menu: Capability scan"
+			}
+			lines[i] = l
+		}
 	}
-	out := make([]string, 0, len(helpLines))
-	for _, l := range helpLines {
+	if m.clip != nil {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
 		if strings.HasPrefix(l, "c ") {
 			continue
 		}
