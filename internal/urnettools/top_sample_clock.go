@@ -124,9 +124,18 @@ func (c *topSampleClock) observeUnindexed(arrival time.Time, hist []float64, int
 	}
 	next := candidate
 	if shift, ok := unindexedHistoryShift(c.unindexedTail, hist); ok {
-		maxAllowed := c.unindexedNewest.Add(time.Duration(shift) * interval)
-		if next.After(maxAllowed) {
-			next = maxAllowed
+		if shift == 0 && unindexedHistoryPeriodic(hist) {
+			// A repeated periodic history could be the same snapshot or a
+			// full period of new samples. Treat it as ambiguous and fall back
+			// to the elapsed arrival time instead of freezing the clock.
+			if next.Before(c.unindexedNewest) {
+				next = c.unindexedNewest
+			}
+		} else {
+			maxAllowed := c.unindexedNewest.Add(time.Duration(shift) * interval)
+			if next.After(maxAllowed) {
+				next = maxAllowed
+			}
 		}
 	}
 	if next.Before(c.unindexedNewest) {
@@ -172,6 +181,30 @@ func unindexedHistoryShift(prev, cur []float64) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// unindexedHistoryPeriodic reports whether hist repeats with a shorter period,
+// so an unchanged history is ambiguous between a duplicate snapshot and a full
+// period of new samples.
+func unindexedHistoryPeriodic(hist []float64) bool {
+	n := len(hist)
+	if n < 2 {
+		return false
+	}
+	for period := 1; period <= n/2; period++ {
+		match := true
+		for i := period; i < n; i++ {
+			a, b := hist[i], hist[i-period]
+			if a != b && !(math.IsNaN(a) && math.IsNaN(b)) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // historyNewest is the local time of the newest sample of the current snapshot's

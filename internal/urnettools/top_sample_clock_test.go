@@ -474,3 +474,30 @@ func TestTopSampleClockForwardWallJump(t *testing.T) {
 		t.Fatalf("date = %v, want %v", got, base)
 	}
 }
+
+func TestTopSampleClockAmbiguousPeriodicHistoryAdvances(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	hist := []float64{1, 2, 1, 2}
+	var c topSampleClock
+	c.observeUnindexed(base, hist, time.Second)
+	first := c.unindexedNewest
+	c.observeUnindexed(base.Add(2*time.Second), hist, time.Second)
+	if !c.unindexedNewest.After(first) {
+		t.Fatalf("periodic history froze the newest time at %v", c.unindexedNewest)
+	}
+	if want := base.Add(2 * time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("periodic history newest = %v, want elapsed fallback %v", c.unindexedNewest, want)
+	}
+}
+
+func TestTopSampleClockDuplicateSnapshotStaysPut(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	hist := []float64{1, 4, 2, 8}
+	var c topSampleClock
+	c.observeUnindexed(base, hist, time.Second)
+	first := c.unindexedNewest
+	c.observeUnindexed(base.Add(2*time.Second), hist, time.Second)
+	if !c.unindexedNewest.Equal(first) {
+		t.Fatalf("identifiable duplicate moved newest from %v to %v", first, c.unindexedNewest)
+	}
+}
