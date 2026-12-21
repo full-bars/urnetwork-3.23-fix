@@ -1,9 +1,12 @@
 package urnettools
 
 import (
+	"fmt"
 	"math"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // Demo mode (`urnet-tools top --demo`, deliberately not in the help text) draws
@@ -284,7 +287,16 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 				},
 			},
 		},
-		Proxies:  SnapshotProxies{Up: 58, Degraded: 2},
+		Proxies: SnapshotProxies{
+			Up: 58, Degraded: 2, Connecting: 1, Dead: 3,
+			UDP: &SnapshotProxyUDP{
+				OK: 46, NoRelay: 8, Mismatch: 2, Unknown: 3, Unchecked: 1,
+			},
+			IPv6: &SnapshotProxyIPv6{
+				Yes: 12, No: 8, Unknown: 38, NotProbed: 2,
+				UDPYes: 3, UDPNo: 1, UDPUnknown: 8,
+			},
+		},
 		Pressure: math.Round((0.21+0.1*math.Sin(s/120))*100) / 100,
 		Restart:  SnapshotRestart{Reason: "update", CleanShutdown: true},
 		Resources: SnapshotResources{
@@ -370,4 +382,91 @@ func (d demoTopSource) FetchExtender(Provider) ExtenderReading {
 		{Carrier: "udp-4053", RateInBps: 30000, RateOutBps: 12000, LiveConns: 2},
 		{Carrier: "udp-53", RateInBps: 8000, RateOutBps: 4000, LiveConns: 1},
 	}}
+}
+
+// FetchProxyCells returns a deterministic 64-proxy synthetic pool (plus direct
+// index 0) matching demoTopSource.Fetch's proxy counts so --demo exercises the
+// heatmap, IPv6 layer and three linked maps.
+func (d demoTopSource) FetchProxyCells(Provider) ([]proxyCell, error) {
+	cells := make([]proxyCell, 0, 65)
+	cells = append(cells, proxyCell{index: 0, state: connect.ProxyCellUp, bucket: 4, clients: 12})
+	for i := 1; i <= 64; i++ {
+		state := uint8(connect.ProxyCellUp)
+		bucket := uint8((i*3 + 1) % 7)
+		clients := uint8(1 + i%6)
+		switch {
+		case i == 59 || i == 60:
+			state = connect.ProxyCellDegraded
+			bucket = 1
+		case i == 61:
+			state = connect.ProxyCellConnecting
+			bucket, clients = 0, 0
+		case i >= 62:
+			state = connect.ProxyCellDead
+			bucket, clients = 0, 0
+		}
+		cells = append(cells, proxyCell{index: i, state: state, bucket: bucket, clients: clients})
+	}
+	return cells, nil
+}
+
+// FetchProxyCellDetail returns synthetic per-proxy UDP and IPv6 verdicts
+// matching demoTopSource.Fetch's UDP and IPv6 summaries.
+func (d demoTopSource) FetchProxyCellDetail(Provider) (map[int]ProxyCellDetail, error) {
+	detail := make(map[int]ProxyCellDetail, 65)
+	detail[0] = ProxyCellDetail{Index: 0, State: connect.ProxyCellUp, UDP: "direct", Clients: 12}
+	for i := 1; i <= 64; i++ {
+		state := uint8(connect.ProxyCellUp)
+		switch {
+		case i == 59 || i == 60:
+			state = connect.ProxyCellDegraded
+		case i == 61:
+			state = connect.ProxyCellConnecting
+		case i >= 62:
+			state = connect.ProxyCellDead
+		}
+		rec := ProxyCellDetail{
+			Index:      i,
+			Addr:       fmt.Sprintf("198.51.100.%d:1080", i),
+			State:      state,
+			Clients:    int64(1 + i%6),
+			AgeSeconds: int64(3600 + i*120),
+		}
+		if i <= 60 {
+			switch {
+			case i <= 46:
+				rec.UDP = "ok"
+			case i <= 54:
+				rec.UDP = "no_relay"
+			case i <= 56:
+				rec.UDP = "mismatch"
+			case i <= 59:
+				rec.UDP = "unknown"
+			default:
+				rec.UDP = "unchecked"
+			}
+			switch {
+			case i <= 3:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "yes"
+				rec.IPv6Exit = fmt.Sprintf("2001:db8::%x", i)
+			case i == 4:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "no"
+				rec.IPv6Exit = "2001:db8::4"
+			case i <= 12:
+				rec.IPv6 = "yes"
+				rec.IPv6UDP = "unknown"
+				rec.IPv6Exit = fmt.Sprintf("2001:db8::%x", i)
+			case i <= 20:
+				rec.IPv6 = "no"
+			case i <= 58:
+				rec.IPv6 = "unknown"
+			default:
+				// 59, 60: not probed (empty IPv6 field)
+			}
+		}
+		detail[i] = rec
+	}
+	return detail, nil
 }

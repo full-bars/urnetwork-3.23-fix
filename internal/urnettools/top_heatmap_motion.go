@@ -90,7 +90,7 @@ func (m *topModel) wantMotionTick(now time.Time) bool {
 	if m.sonarVisible {
 		return true
 	}
-	if !m.heatmapVisible {
+	if !m.heatmapVisible || m.proxyHeatmapLinked {
 		return false
 	}
 	mode := m.motionMode()

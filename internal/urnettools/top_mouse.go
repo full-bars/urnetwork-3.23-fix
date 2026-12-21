@@ -50,14 +50,30 @@ func (m *topModel) mouseHandle(ev tcellui.Event) topEffect {
 	name := hitRegion(m.regions, ev.X, ev.Y)
 	switch ev.Action {
 	case tcellui.MouseMove:
-		m.proxyPopupAt(ev.X, ev.Y)
+		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+			if cx, cy, ok := m.linkedCellAt(ev.X, ev.Y); ok {
+				m.proxyLinkedCurX, m.proxyLinkedCurY = cx, cy
+			}
+		} else {
+			m.proxyPopupAt(ev.X, ev.Y)
+		}
 		m.hover = name
 		return topNone
 	case tcellui.MousePress:
 		if ev.Button != tcellui.MouseLeft {
 			return topNone
 		}
-		if m.proxyPopupAt(ev.X, ev.Y) {
+		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+			if cx, cy, ok := m.linkedCellAt(ev.X, ev.Y); ok {
+				m.proxyLinkedCurX, m.proxyLinkedCurY = cx, cy
+				m.openLinkedPopupAt(ev.X, ev.Y)
+				return topNone
+			}
+			if m.proxyPopup {
+				m.proxyPopup = false
+				return topNone
+			}
+		} else if m.proxyPopupAt(ev.X, ev.Y) {
 			return topNone
 		}
 		now := m.now()
@@ -239,5 +255,5 @@ func (m *topModel) drawHover(b *tui.Buffer) {
 // highlight and the proxy popup. The run loop redraws for a move only when it
 // changed, so a pointer drifting inside one region costs nothing.
 func (m *topModel) hoverSignature() string {
-	return fmt.Sprint(m.hover, "|", m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices)
+	return fmt.Sprint(m.hover, "|", m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices, "|", m.proxyHeatmapLinked, m.proxyLinkedCurX, m.proxyLinkedCurY)
 }
