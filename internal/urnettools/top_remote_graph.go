@@ -35,6 +35,10 @@ const (
 	remoteDefaultWindow = 60 * time.Second
 	// remoteMinWidth is the narrowest plot that still reads as a chart.
 	remoteMinWidth = 8
+	// remoteLiveEdgeMargin is how many columns from the right (live) edge a
+	// peak must clear before its text label is drawn. Inside this margin only
+	// a marker dot is drawn so the peak does not duplicate the header.
+	remoteLiveEdgeMargin = 6
 )
 
 // Braille dot bits for one cell, bottom row first, the same packing the
@@ -52,6 +56,7 @@ var (
 // second in the corner figures.
 type remoteSeries struct {
 	Label        string
+	Prefix       string // optional short tag (e.g. "B", "T") in unified headers and peaks
 	Style        tui.Style
 	Group        string
 	Glyph        rune
@@ -66,6 +71,8 @@ type remoteSeries struct {
 // peak into it, so the same map is passed again next frame.
 type remoteChart struct {
 	Up, Down []remoteSeries
+	Title    string // optional left-side label on header row 0
+	Note     string // optional muted note on header row 1 left (e.g. missing packet data)
 	Now      time.Time
 	Newest   time.Time
 	Interval time.Duration
@@ -119,28 +126,42 @@ func (s *remoteScale) valueAt(now time.Time) float64 {
 	return s.from + (s.to-s.from)*eased
 }
 
-// remoteLayout places the parts of one frame: the legends and the up averages
-// on the first row, the up plot, the center line, the down plot and the down
-// averages on the last row. A peak label row is reserved inside a half when the
-// half is tall enough, so a label never sits on the curve.
+// remoteLayout places the parts of one frame: a two-line top-right header
+// (upload live rate on row 0, download live rate on row 1, matching the mobile
+// app), then the upload plot above the center line and the download plot below
+// it. A peak label row is reserved inside each half when tall enough, so a
+// peak label never sits on the curve or shares a row with the live header.
+// Very short heights (3 or 4 rows) collapse the header to one compact row.
 type remoteChartLayout struct {
-	header, footer, center int
-	upY, upRows            int
-	downY, downRows        int
-	upPeak, downPeak       int // -1 when the half has no room for a label
+	headerUp, headerDown int // -1 when collapsed into headerUp
+	compactHeader        bool
+	center               int
+	upY, upRows          int
+	downY, downRows      int
+	upPeak, downPeak     int // -1 when the half has no room for a label
 }
 
 func remoteLayout(h int) remoteChartLayout {
-	l := remoteChartLayout{header: 0, footer: h - 1, upPeak: -1, downPeak: -1}
+	l := remoteChartLayout{headerUp: 0, headerDown: -1, upPeak: -1, downPeak: -1}
 	if h < 3 {
-		l.footer = -1
 		return l
 	}
-	plotRows := h - 3
+	if h < 5 {
+		l.compactHeader = true
+		plotRows := h - 2
+		l.upRows = (plotRows + 1) / 2
+		l.downRows = plotRows - l.upRows
+		l.upY = 1
+		l.center = 1 + l.upRows
+		l.downY = l.center + 1
+		return l
+	}
+	l.headerDown = 1
+	plotRows := h - 3 // 2 header rows + 1 center line
 	l.upRows = (plotRows + 1) / 2
 	l.downRows = plotRows - l.upRows
-	l.center = 1 + l.upRows
-	l.upY = 1
+	l.upY = 2
+	l.center = 2 + l.upRows
 	l.downY = l.center + 1
 	if l.upRows >= 2 {
 		l.upPeak, l.upY, l.upRows = l.upY, l.upY+1, l.upRows-1
@@ -184,10 +205,17 @@ func drawRemoteChart(b *tui.Buffer, c remoteChart) {
 	l := remoteLayout(h)
 
 	if len(c.Up) == 0 && len(c.Down) == 0 {
-		b.Put(tui.Truncate("remote: waiting for traffic", w, c.ASCII), 0, l.header, c.Dim)
+		b.Put(tui.Truncate("remote: waiting for traffic", w, c.ASCII), 0, l.headerUp, c.Dim)
 		return
 	}
-	c.drawAverages(b, l.header, c.Up, '▲')
+	headerLiveX := w
+	if l.compactHeader {
+		headerLiveX = c.drawCompactHeader(b, l.headerUp)
+	} else {
+		upX := c.drawHeaderUp(b, l.headerUp, c.Up, '▲')
+		downX := c.drawHeaderDown(b, l.headerDown, c.Down, '▼')
+		headerLiveX = min(upX, downX)
+	}
 	for x := 0; x < w; x++ {
 		ch := '─'
 		if c.ASCII {
@@ -197,15 +225,8 @@ func drawRemoteChart(b *tui.Buffer, c remoteChart) {
 	}
 	c.drawHalf(b, l, c.Up, true, scales)
 	c.drawHalf(b, l, c.Down, false, scales)
-	c.drawPeak(b, c.Up, true, l.upPeak)
-	c.drawPeak(b, c.Down, false, l.downPeak)
-	if l.footer >= 0 {
-		if len(c.Down) == 0 {
-			b.Put(tui.Truncate("total not reported", w, c.ASCII), 0, l.footer, c.Dim)
-			return
-		}
-		c.drawAverages(b, l.footer, c.Down, '▼')
-	}
+	c.drawPeak(b, c.Up, true, l.upPeak, headerLiveX)
+	c.drawPeak(b, c.Down, false, l.downPeak, w)
 }
 
 // drawRemoteSummary is the whole panel for a height that cannot hold the
@@ -397,7 +418,11 @@ func (c remoteChart) averageSegments(dir []remoteSeries, arrow rune) ([]remoteSe
 		} else {
 			active = true
 		}
-		segs = append(segs, remoteSegment{text: tui.Rate(avg), style: st})
+		txt := tui.Rate(avg)
+		if s.Prefix != "" {
+			txt = s.Prefix + " " + txt
+		}
+		segs = append(segs, remoteSegment{text: txt, style: st})
 	}
 	st := c.Dim
 	if active {
@@ -428,26 +453,13 @@ func (c remoteChart) putSegments(b *tui.Buffer, row, x int, segs []remoteSegment
 	}
 }
 
-// drawAverages prints the corner figures right-aligned, dropping the legend and
-// then the leftmost figures when the row cannot hold everything.
-func (c remoteChart) drawAverages(b *tui.Buffer, row int, dir []remoteSeries, arrow rune) {
-	if row < 0 || len(dir) == 0 {
-		return
-	}
-	segs, _ := c.averageSegments(dir, arrow)
+// fitSegments trims segments until they fit inside maxW, dropping packet rates
+// first and secondary byte series next, keeping the primary byte rate and the
+// direction arrow last.
+func fitSegments(segs []remoteSegment, maxW int) ([]remoteSegment, int) {
 	width := segmentsWidth(segs)
-	if width <= b.Width() {
-		if legend := c.legendWidth(dir); legend+1+width <= b.Width() {
-			c.drawLegend(b, row, dir, arrow)
-		}
-		c.putSegments(b, row, b.Width()-width, segs)
-		return
-	}
-	// Narrower than the figures: drop the packet figure first, then the bytes
-	// figure. The bytes reading is the primary one and the arrow is the last to
-	// go, since that pair still says which way the traffic goes.
-	for len(segs) > 2 && width > b.Width() {
-		drop := 0
+	for len(segs) > 2 && width > maxW {
+		drop := len(segs) - 2 // last non-arrow segment by default
 		for i, sg := range segs[:len(segs)-1] {
 			if sg.packets {
 				drop = i
@@ -457,7 +469,96 @@ func (c remoteChart) drawAverages(b *tui.Buffer, row int, dir []remoteSeries, ar
 		width -= tui.StringWidth(segs[drop].text) + 2
 		segs = append(segs[:drop], segs[drop+1:]...)
 	}
-	c.putSegments(b, row, max(b.Width()-width, 0), segs)
+	return segs, width
+}
+
+// drawHeaderUp paints header row 0: optional title or legend on the left,
+// upload live figures right-aligned, and returns the starting column of the
+// live figures.
+func (c remoteChart) drawHeaderUp(b *tui.Buffer, row int, dir []remoteSeries, arrow rune) int {
+	w := b.Width()
+	if row < 0 || len(dir) == 0 {
+		return w
+	}
+	segs, _ := c.averageSegments(dir, arrow)
+	segs, width := fitSegments(segs, w)
+	liveX := max(w-width, 0)
+	if c.Title != "" {
+		if tui.StringWidth(c.Title)+1 <= liveX {
+			b.Put(c.Title, 0, row, c.Dim)
+		}
+	} else if legend := c.legendWidth(dir); legend > 0 && legend+1 <= liveX {
+		c.drawLegend(b, row, dir, arrow)
+	}
+	c.putSegments(b, row, liveX, segs)
+	return liveX
+}
+
+// drawHeaderDown paints header row 1: optional note (such as missing packet
+// data) on the left, download live figures right-aligned, and returns the
+// starting column of the live figures.
+func (c remoteChart) drawHeaderDown(b *tui.Buffer, row int, dir []remoteSeries, arrow rune) int {
+	w := b.Width()
+	if row < 0 {
+		return w
+	}
+	if len(dir) == 0 {
+		b.Put(tui.Truncate("total not reported", w, c.ASCII), 0, row, c.Dim)
+		return w
+	}
+	segs, _ := c.averageSegments(dir, arrow)
+	segs, width := fitSegments(segs, w)
+	liveX := max(w-width, 0)
+	if c.Note != "" {
+		if avail := liveX - 2; avail >= 8 {
+			b.Put(tui.Truncate(c.Note, avail, c.ASCII), 0, row, c.Dim)
+		}
+	} else if c.Title == "" {
+		if legend := c.legendWidth(dir); legend > 0 && legend+1 <= liveX {
+			c.drawLegend(b, row, dir, arrow)
+		}
+	}
+	c.putSegments(b, row, liveX, segs)
+	return liveX
+}
+
+// drawCompactHeader paints both directions on one row when the chart height
+// cannot spare two header rows.
+func (c remoteChart) drawCompactHeader(b *tui.Buffer, row int) int {
+	w := b.Width()
+	if row < 0 {
+		return w
+	}
+	var segs []remoteSegment
+	if len(c.Up) > 0 {
+		upSegs, _ := c.averageSegments(c.Up, '▲')
+		segs = append(segs, upSegs...)
+	}
+	if len(c.Down) > 0 {
+		dnSegs, _ := c.averageSegments(c.Down, '▼')
+		segs = append(segs, dnSegs...)
+	}
+	if len(segs) == 0 {
+		return w
+	}
+	width := segmentsWidth(segs)
+	for len(segs) > 2 && width > w {
+		drop := -1
+		for i, sg := range segs {
+			if sg.packets {
+				drop = i
+				break
+			}
+		}
+		if drop < 0 {
+			drop = len(segs) - 1
+		}
+		width -= tui.StringWidth(segs[drop].text) + 2
+		segs = append(segs[:drop], segs[drop+1:]...)
+	}
+	liveX := max(w-width, 0)
+	c.putSegments(b, row, liveX, segs)
+	return liveX
 }
 
 // legendWidth is how many cells a direction's legend occupies.
@@ -568,23 +669,29 @@ func (c remoteChart) drawHalfASCII(b *tui.Buffer, s remoteSeries, pts []remotePo
 	}
 }
 
-// drawPeak labels the window peak of a half. When any series has a peak, every
-// byte-rate series gets a figure in the label, in series order, so each figure
-// lines up with the legend. An idle series shows 0. The label sits at the
-// column where the first positive peak is: two curves that move together still
-// print both figures without one label covering the other. The label slides
-// sideways with the peak's column and stays inside the plot.
-func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row int) {
-	if row < 0 || len(dir) == 0 {
+// drawPeak labels the window peak of a half on its dedicated peak row. The
+// label follows the peak's column as the chart scrolls left. When the peak is
+// at or within remoteLiveEdgeMargin columns of the live edge, directly under
+// the top-right live header, or equal to the live header value within display
+// precision, only a marker dot is drawn so the peak never reads as a second
+// copy of the live number. Otherwise the label is written "peak <value> ▲/▼".
+func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row, headerLiveX int) {
+	w := b.Width()
+	if row < 0 || w <= 0 || len(dir) == 0 {
 		return
 	}
 	arrow := '▲'
 	if !up {
 		arrow = '▼'
 	}
+	marker := '•'
+	if c.ASCII {
+		marker = '*'
+	}
 	figures := make([]string, 0, len(dir))
 	at := 0.0
 	anyPeak := false
+	allMatchLive := true
 	for _, s := range dir {
 		// Packet rates have a separate scale and are not byte-rate peaks.
 		if s.Packets {
@@ -594,7 +701,7 @@ func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row in
 		// The label states the real reading, not the value the curve has glided to.
 		raw := c
 		raw.noEase = true
-		for _, p := range remotePointsOf(raw, s.Values, 2*b.Width()) {
+		for _, p := range remotePointsOf(raw, s.Values, 2*w) {
 			if p.v > peak {
 				peak, x = p.v, p.x
 			}
@@ -602,19 +709,38 @@ func (c remoteChart) drawPeak(b *tui.Buffer, dir []remoteSeries, up bool, row in
 		if peak > 0 && !anyPeak {
 			anyPeak, at = true, x
 		}
-		figures = append(figures, tui.Rate(peak))
+		peakRate := tui.Rate(peak)
+		liveRate := tui.Rate(c.windowAverage(s.Values))
+		if peakRate != liveRate {
+			allMatchLive = false
+		}
+		if s.Prefix != "" {
+			figures = append(figures, s.Prefix+" "+peakRate)
+		} else {
+			figures = append(figures, peakRate)
+		}
 	}
 	if !anyPeak {
 		return
 	}
-	text := strings.Join(figures, " ") + " " + string(arrow)
-	width := tui.StringWidth(text)
-	if width >= b.Width() {
-		b.Put(tui.Truncate(text, b.Width(), c.ASCII), 0, row, c.Dim)
+	peakCol := min(max(int(math.Round(at/2)), 0), w-1)
+	nearLiveEdge := peakCol >= w-remoteLiveEdgeMargin
+	underHeader := up && row == 2 && peakCol >= headerLiveX
+	if nearLiveEdge || allMatchLive || underHeader {
+		b.Set(peakCol, row, tui.Cell{Rune: marker, Style: c.Dim})
 		return
 	}
-	x := int(math.Round(at / 2))
-	x = min(max(x-width/2, 0), b.Width()-width)
+	text := "peak " + strings.Join(figures, " ") + " " + string(arrow)
+	width := tui.StringWidth(text)
+	maxEnd := w
+	if up && row == 2 && headerLiveX < maxEnd {
+		maxEnd = headerLiveX - 1
+	}
+	if width > maxEnd {
+		b.Set(peakCol, row, tui.Cell{Rune: marker, Style: c.Dim})
+		return
+	}
+	x := min(max(peakCol-width/2, 0), maxEnd-width)
 	b.Put(text, x, row, c.Dim)
 }
 
@@ -683,12 +809,14 @@ func (cv *remoteCanvas) plot(pts []remotePoint, scale float64, up bool, idx int)
 		} else {
 			lo, hi = base, y-1
 		}
-		for yy := lo; yy <= hi; yy++ {
-			// A diagonal stipple, one dot in three: a wash under the curve that
-			// reads as a filled area without competing with the line. A solid
-			// graph fills every dot under a byte curve.
-			if cv.solid && !cv.packets[idx] || (x+yy)%3 == 0 {
-				cv.setFill(x, yy, idx)
+		if !cv.packets[idx] {
+			for yy := lo; yy <= hi; yy++ {
+				// A diagonal stipple, one dot in three: a wash under the curve that
+				// reads as a filled area without competing with the line. A solid
+				// graph fills every dot under a byte curve.
+				if cv.solid || (x+yy)%3 == 0 {
+					cv.setFill(x, yy, idx)
+				}
 			}
 		}
 		a, z := y, y
@@ -708,15 +836,18 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 		for x := 0; x < cv.cells; x++ {
 			var mask, fillMask rune
 			var st, fst tui.Style
+			var curvePacket bool
 			for k := 0; k < 4; k++ {
 				y := r*4 + (3 - k) // k counts from the bottom dot of the cell
 				if idx := cv.curve[y*cv.cells*2+2*x]; idx != 0 {
 					mask |= remoteBrailleLeft[k]
 					st = cv.styles[idx-1]
+					curvePacket = cv.packets[idx-1]
 				}
 				if idx := cv.curve[y*cv.cells*2+2*x+1]; idx != 0 {
 					mask |= remoteBrailleRight[k]
 					st = cv.styles[idx-1]
+					curvePacket = cv.packets[idx-1]
 				}
 				if idx := cv.fill[y*cv.cells*2+2*x]; idx != 0 && mask == 0 {
 					fillMask |= remoteBrailleLeft[k]
@@ -727,7 +858,13 @@ func (cv *remoteCanvas) draw(b *tui.Buffer, y0 int) {
 					fst = cv.styles[idx-1]
 				}
 			}
-			if cv.solid && fillMask != 0 || cv.solid && mask != 0 {
+			// A packet curve is a crisp thin line with no fill, even over a
+			// solid byte area.
+			if mask != 0 && curvePacket {
+				b.Set(x, y0+r, tui.Cell{Rune: 0x2800 + mask, Style: st})
+				continue
+			}
+			if cv.solid && (fillMask != 0 || mask != 0) {
 				// A solid cell keeps its fill dots beside the curve dots, and its
 				// color follows its distance from the center line.
 				var fm rune
@@ -912,6 +1049,21 @@ func (cv *remoteCanvas) shadeAt(r int) float64 {
 		d = float64(cv.rows-1-r) + 0.5
 	}
 	return 0.3 + 0.7*min(d/float64(cv.rows), 1)
+}
+
+// remoteDimStyle returns the dim version of st in the same hue, used for
+// Total alongside bright Billable in unified mirrored mode.
+func remoteDimStyle(st tui.Style) tui.Style {
+	if st == (tui.Style{}) {
+		return st
+	}
+	if st.FG.Kind == tui.ColorRGB {
+		r, g, b := st.FG.Components()
+		scale := func(v uint8) uint8 { return uint8(math.Round(float64(v) * 0.55)) }
+		st.FG = tui.RGB(scale(r), scale(g), scale(b))
+	}
+	st.Attrs |= tui.AttrDim
+	return st
 }
 
 // remoteShade scales a style's color by f, 0 to 1. A truecolor foreground gets a
