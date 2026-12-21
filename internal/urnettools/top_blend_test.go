@@ -615,3 +615,30 @@ func TestTopBlendOnlineCountIncludesDegraded(t *testing.T) {
 		t.Fatalf("online count should include degraded proxies over the full pool:\n%s", out)
 	}
 }
+
+func TestTopBlendBandsKeepIPv6RateAt80Columns(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	for _, tc := range []struct {
+		page string
+		want []string
+	}{
+		{"remote", []string{"v4 21.74 / v6 13.33", "v4 27.64 / v6 21.71", "v4 2.13 / v6 1.54", "v4 10.28 / v6 7.15"}},
+		{"billable", []string{"v4 2.13 / v6 1.54", "v4 10.28 / v6 7.15"}},
+		{"total", []string{"v4 21.74 / v6 13.33", "v4 27.64 / v6 21.71"}},
+	} {
+		t.Run(tc.page, func(t *testing.T) {
+			m.selectPageID(tc.page)
+			b := tui.New(80, 24)
+			m.render(b)
+			out := b.String()
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("80-col %s band missing %q:\n%s", tc.page, want, out)
+				}
+			}
+			if strings.Contains(out, "v6 …") {
+				t.Errorf("80-col %s band truncated the IPv6 rate:\n%s", tc.page, out)
+			}
+		})
+	}
+}

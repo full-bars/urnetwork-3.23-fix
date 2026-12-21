@@ -683,10 +683,24 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 		return
 	}
 
+	v4Part, v6Part := "", ""
+	if s.hasV6 {
+		v4Part = "v4 " + blendFormatSplit(s.nowV4)
+		v6Part = "v6 " + blendFormatSplit(s.nowV6)
+	}
 	leftW := min(24, max(16, w/5))
 	rightW := 0
 	if w >= 96 {
 		rightW = min(28, max(22, w/5))
+	}
+	if s.hasV6 {
+		// Keep both formatted rates in the left column while leaving the
+		// graph its minimum width.
+		pairW := tui.StringWidth(v4Part+" / "+v6Part) + 1
+		maxLeftW := max(16, w-rightW-2-8)
+		if pairW > leftW {
+			leftW = min(pairW, maxLeftW)
+		}
 	}
 	midW := max(8, w-leftW-rightW-2)
 
@@ -703,8 +717,6 @@ func (m *topModel) drawBlendBand(b *tui.Buffer, s blendSeriesData, detail bool) 
 	}
 	if ly < h {
 		if s.hasV6 {
-			v4Part := "v4 " + blendFormatSplit(s.nowV4)
-			v6Part := "v6 " + blendFormatSplit(s.nowV6)
 			sx := in.Put(v4Part, 1, ly, v4Style)
 			sx = in.Put(" / ", sx, ly, th.Dim)
 			in.Put(tui.Truncate(v6Part, max(0, leftW-sx), th.ASCII), sx, ly, v6Style)
