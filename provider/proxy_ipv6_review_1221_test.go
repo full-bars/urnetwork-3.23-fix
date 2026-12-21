@@ -838,6 +838,61 @@ func TestIPv6ReviewForcedRefreshCountsInflightWait(t *testing.T) {
 	}
 }
 
+// stunTimeoutErr is a net.Error timeout for ReadFrom in the reply-window test.
+type stunTimeoutErr struct{}
+
+func (stunTimeoutErr) Error() string   { return "stun timeout" }
+func (stunTimeoutErr) Timeout() bool   { return true }
+func (stunTimeoutErr) Temporary() bool { return true }
+
+// blockedSendSTUNConn advances the injected clock during WriteTo so a test can
+// see whether the reply window starts before or after the send.
+type blockedSendSTUNConn struct {
+	now        time.Time
+	advance    time.Duration
+	writeDeads []time.Time
+	readDeads  []time.Time
+}
+
+func (c *blockedSendSTUNConn) ReadFrom([]byte) (int, net.Addr, error) {
+	return 0, nil, stunTimeoutErr{}
+}
+func (c *blockedSendSTUNConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	c.now = c.now.Add(c.advance)
+	return len(p), nil
+}
+func (*blockedSendSTUNConn) Close() error                { return nil }
+func (*blockedSendSTUNConn) LocalAddr() net.Addr         { return &net.UDPAddr{} }
+func (*blockedSendSTUNConn) SetDeadline(time.Time) error { return nil }
+func (c *blockedSendSTUNConn) SetReadDeadline(t time.Time) error {
+	c.readDeads = append(c.readDeads, t)
+	return nil
+}
+func (c *blockedSendSTUNConn) SetWriteDeadline(t time.Time) error {
+	c.writeDeads = append(c.writeDeads, t)
+	return nil
+}
+
+// A blocked local STUN send must not shorten the reply window: the read
+// deadline is set after WriteTo returns, still capped by the context deadline.
+func TestIPv6ReviewBlockedSTUNSendKeepsReplyWindow(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	oldNow := proxyIPv6UDPNow
+	conn := &blockedSendSTUNConn{now: base, advance: 3 * time.Second}
+	proxyIPv6UDPNow = func() time.Time { return conn.now }
+	t.Cleanup(func() { proxyIPv6UDPNow = oldNow })
+	dst := &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 3478}
+	if _, err := proxyIPv6UDPExit(context.Background(), conn, dst); err == nil {
+		t.Fatal("want timeout error, got nil")
+	}
+	if len(conn.readDeads) == 0 || len(conn.writeDeads) == 0 {
+		t.Fatal("no deadlines recorded")
+	}
+	if got := conn.readDeads[0].Sub(conn.writeDeads[0]); got != conn.advance {
+		t.Fatalf("reply window starts %s after the write deadline, want %s: the read deadline was computed before the send", got, conn.advance)
+	}
+}
+
 // failSTUNPacketConn is a packet conn whose send or receive side fails with a
 // chosen error, so a test can model a closed socket at each step.
 type failSTUNPacketConn struct {

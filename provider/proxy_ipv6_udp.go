@@ -41,6 +41,9 @@ func isSocks5UDPAssociateRefused(err error) bool {
 	return replyErr.Reply == 0x02 || replyErr.Reply == 0x07 || replyErr.Reply == 0x08
 }
 
+// proxyIPv6UDPNow is the clock used for STUN send and reply windows.
+var proxyIPv6UDPNow = time.Now
+
 // proxyIPv6UDPExit asks a pre-resolved IPv6 STUN server through an existing
 // SOCKS relay. Any reply from the expected port carrying the matching 96-bit
 // STUN transaction ID and an IPv6 mapped address is accepted.
@@ -54,7 +57,7 @@ func proxyIPv6UDPExit(ctx context.Context, pc net.PacketConn, destination *net.U
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		deadline := time.Now().Add(udpCheckReplyTimeout)
+		deadline := proxyIPv6UDPNow().Add(udpCheckReplyTimeout)
 		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 			deadline = d
 		}
@@ -65,6 +68,13 @@ func proxyIPv6UDPExit(ctx context.Context, pc net.PacketConn, destination *net.U
 		}
 		if _, err := pc.WriteTo(request, destination); err != nil {
 			return "", proxyIPv6STUNIncompleteError{err}
+		}
+		// Start the reply window after the send returns, still capped by the
+		// context deadline, so a blocked local send cannot shorten the time a
+		// server has to answer.
+		deadline = proxyIPv6UDPNow().Add(udpCheckReplyTimeout)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
 		}
 		if err := pc.SetReadDeadline(deadline); err != nil {
 			return "", proxyIPv6STUNIncompleteError{err}
