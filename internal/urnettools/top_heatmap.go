@@ -1320,8 +1320,8 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 		return
 	}
 	lines := []string{}
-	// the number of trailing lines that are the exit details of a single proxy
-	exitCount := 0
+	// the trailing exit address and IPv6 status lines of a single proxy
+	exitCount, statusCount := 0, 0
 	if len(m.proxyPopupIndices) > 1 {
 		if m.proxyHeatmapIPv6 {
 			lines = append(lines, fmt.Sprintf("%d proxies. IPv6 first", len(m.proxyPopupIndices)))
@@ -1341,8 +1341,17 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 			if len(info) >= 8 {
 				lines = append(lines, info[4:7]...)
 				lines = append(lines, info[2]+"  "+info[3]+"  "+info[7])
-				lines = append(lines, info[8:]...)
-				exitCount = len(info[8:])
+				var exitLines, statusLines []string
+				for _, line := range info[8:] {
+					if strings.HasPrefix(line, "TCP exit") || strings.HasPrefix(line, "UDP exit") {
+						exitLines = append(exitLines, line)
+					} else {
+						statusLines = append(statusLines, line)
+					}
+				}
+				lines = append(lines, exitLines...)
+				lines = append(lines, statusLines...)
+				exitCount, statusCount = len(exitLines), len(statusLines)
 			} else {
 				lines = append(lines, info[2:]...)
 			}
@@ -1371,12 +1380,16 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	if len(lines) == 0 {
 		return
 	}
-	// A short popup has too few rows for every line, and the exit details are
-	// the last lines, so they would be the ones clipped. Keep the title and the
-	// exit details and drop the middle fields that do not fit. A tall popup
-	// keeps the complete layout.
-	if inner := r.H - 2; exitCount > 0 && inner > 0 && len(lines) > inner {
-		lines = fitPopupLines(lines, inner, exitCount)
+	// A short popup has too few rows for every line. Keep the exit addresses
+	// before the IPv6 status lines and drop the middle fields first. A tall
+	// popup keeps the complete layout.
+	if inner := r.H - 2; inner > 0 && len(lines) > inner {
+		switch {
+		case exitCount > 0:
+			lines = fitProxyPopupLines(lines, inner, exitCount, statusCount)
+		case statusCount > 0:
+			lines = fitPopupLines(lines, inner, statusCount)
+		}
 	}
 	w := 0
 	for _, line := range lines {
@@ -1391,6 +1404,37 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	for i, line := range lines {
 		in.Put(tui.Truncate(line, in.Width(), m.theme.ASCII), 0, i, tui.Style{})
 	}
+}
+
+// fitProxyPopupLines fits a single-proxy popup to rows rows. The exit address
+// lines take priority over the IPv6 status lines that follow them, and the
+// title is kept when room remains after the exit addresses. Spare rows go to
+// the IPv6 status lines and then the middle fields, in their original order.
+func fitProxyPopupLines(lines []string, rows, exitCount, statusCount int) []string {
+	if rows <= 0 || len(lines) <= rows {
+		return lines
+	}
+	trailing := exitCount + statusCount
+	if exitCount <= 0 || trailing <= 0 || trailing >= len(lines) {
+		return lines
+	}
+	statusStart := len(lines) - statusCount
+	exitStart := statusStart - exitCount
+	exits := lines[exitStart:statusStart]
+	status := lines[statusStart:]
+	if rows <= exitCount {
+		return append([]string(nil), exits[exitCount-rows:]...)
+	}
+	out := make([]string, 0, rows)
+	out = append(out, lines[0])
+	remaining := rows - 1 - exitCount
+	statusKeep := min(statusCount, remaining)
+	remaining -= statusKeep
+	middleKeep := min(exitStart-1, remaining)
+	out = append(out, lines[1:1+middleKeep]...)
+	out = append(out, exits...)
+	out = append(out, status[:statusKeep]...)
+	return out
 }
 
 // fitPopupLines cuts lines to fit rows rows: the first line (the title) and the
