@@ -62,11 +62,15 @@ func (m *topModel) directionData(billable bool) (up, down []float64, pUp, pDown 
 }
 
 // billablePageAvailable offers the billable direction page when the provider
-// reports the block.
-func (m *topModel) billablePageAvailable(tui.Rect) bool { return m.directionAvailable() }
+// reports the block, or when blend style has combined history to draw.
+func (m *topModel) billablePageAvailable(tui.Rect) bool {
+	return m.directionAvailable() || (m.isBlendStyle() && m.blendTrafficAvailable())
+}
 
 // totalPageAvailable offers the total direction page on the same condition.
-func (m *topModel) totalPageAvailable(tui.Rect) bool { return m.directionAvailable() }
+func (m *topModel) totalPageAvailable(tui.Rect) bool {
+	return m.directionAvailable() || (m.isBlendStyle() && m.blendTrafficAvailable())
+}
 
 // drawBillablePage paints the billable direction page.
 func (m *topModel) drawBillablePage(b *tui.Buffer, content tui.Rect) {
