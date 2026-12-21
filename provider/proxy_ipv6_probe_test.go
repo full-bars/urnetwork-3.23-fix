@@ -80,7 +80,7 @@ func TestProxyIPv6Reply(t *testing.T) {
 		code byte
 		want proxyIPv6Status
 	}{
-		{0, proxyIPv6Yes}, {1, proxyIPv6Unknown}, {2, proxyIPv6Unknown},
+		{0, proxyIPv6Yes}, {1, proxyIPv6Unknown}, {2, proxyIPv6No},
 		{3, proxyIPv6No}, {4, proxyIPv6No}, {5, proxyIPv6Yes},
 		{6, proxyIPv6Unknown}, {7, proxyIPv6Unknown}, {8, proxyIPv6No}, {255, proxyIPv6Unknown},
 	} {
@@ -214,7 +214,8 @@ func TestProxyIPv6FallbackAndTimeout(t *testing.T) {
 		{"timeout with control", true, []byte{0, 0}, []error{proxyIPv6ConnectTimeout{ipv6TestTimeout{}}, proxyIPv6ConnectTimeout{ipv6TestTimeout{}}}, proxyIPv6No, 2},
 		{"timeout without control", false, []byte{0, 0}, []error{proxyIPv6ConnectTimeout{ipv6TestTimeout{}}, proxyIPv6ConnectTimeout{ipv6TestTimeout{}}}, proxyIPv6Unknown, 2},
 		{"proxy timeout with control", true, []byte{0, 0}, []error{ipv6TestTimeout{}, ipv6TestTimeout{}}, proxyIPv6Unknown, 2},
-		{"inconclusive fallback", true, []byte{4, 1}, []error{nil, nil}, proxyIPv6Unknown, 2},
+		{"general failure with control", true, []byte{4, 1}, []error{nil, nil}, proxyIPv6No, 2},
+		{"inconclusive fallback", true, []byte{4, 6}, []error{nil, nil}, proxyIPv6Unknown, 2},
 		{"other failure", true, []byte{0, 0}, []error{errors.New("failure"), errors.New("failure")}, proxyIPv6Unknown, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -288,21 +289,22 @@ func TestProxyIPv6ConnectReplyCutByTheCallerIsInconclusive(t *testing.T) {
 	}
 }
 
-// A yes whose UDP exit could not be learned is retried in an hour and never
-// backs off, because ipv6UDPAllowed needs UDP == "yes".
+// A yes whose UDP exit could not be learned backs off exponentially
+// (1h -> 2h -> 4h -> 12h) instead of retrying hourly forever.
 func TestProxyIPv6YesWithUnknownUDPRetriesSoon(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	var result proxyIPv6Result
-	for i := 0; i < 4; i++ {
+	want := []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour, 12 * time.Hour, 12 * time.Hour}
+	for i, w := range want {
 		result = result.measured(now, proxyIPv6Yes, "unknown", "2001:db8::1", "")
-		if result.Interval != time.Hour {
-			t.Fatalf("run %d: yes/unknown interval %s, want 1h", i, result.Interval)
+		if result.Interval != w {
+			t.Fatalf("run %d: yes/unknown interval %s, want %s", i, result.Interval, w)
 		}
-		now = now.Add(time.Hour)
+		now = now.Add(w)
 	}
 	// once the UDP exit is learned the normal schedule applies
 	result = result.measured(now, proxyIPv6Yes, "yes", "2001:db8::1", "2001:db8::1")
-	if result.Interval == time.Hour {
-		t.Fatalf("yes/yes must leave the one hour retry, got %s", result.Interval)
+	if result.Interval != 12*time.Hour {
+		t.Fatalf("yes/yes must reset to the normal base interval (12h), got %s", result.Interval)
 	}
 }

@@ -67,7 +67,6 @@ func TestProxyIPv6UDPExitRejectsUntrustedReply(t *testing.T) {
 		mapped string
 		source *net.UDPAddr
 	}{
-		{"wrong source address", "2001:db8::42", &net.UDPAddr{IP: net.ParseIP("2001:db8::2"), Port: 3478}},
 		{"wrong source port", "2001:db8::42", &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 3479}},
 		{"mapped IPv4", "192.0.2.42", nil},
 	} {

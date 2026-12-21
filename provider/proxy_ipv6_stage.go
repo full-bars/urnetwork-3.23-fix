@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -130,32 +131,156 @@ func proxyIPv4ControlAlive(ctx context.Context, settings *connect.ProxySettings,
 	return false
 }
 
-// proxyIPv6TCPExit learns the IPv6 TCP exit address of the proxy (stage 2) by
-// asking the IPv6 address service through the proxy.
-func proxyIPv6TCPExit(ctx context.Context, settings *connect.ProxySettings) (string, error) {
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, proxyIPv6ExitHost)
-	if err != nil {
-		return "", err
+const (
+	proxyIPv6AAAACacheTTL        = 10 * time.Minute
+	proxyIPv6AAAACacheMaxEntries = 64
+)
+
+type proxyIPv6AAAACacheEntry struct {
+	ips     []net.IP
+	expires time.Time
+}
+
+type proxyIPv6AAAACache struct {
+	mu      sync.Mutex
+	entries map[string]proxyIPv6AAAACacheEntry
+	ttl     time.Duration
+	now     func() time.Time
+	lookup  func(context.Context, string) ([]net.IPAddr, error)
+}
+
+func newProxyIPv6AAAACache(ttl time.Duration, now func() time.Time, lookup func(context.Context, string) ([]net.IPAddr, error)) *proxyIPv6AAAACache {
+	if ttl <= 0 {
+		ttl = proxyIPv6AAAACacheTTL
 	}
+	if now == nil {
+		now = time.Now
+	}
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupIPAddr
+	}
+	return &proxyIPv6AAAACache{
+		entries: make(map[string]proxyIPv6AAAACacheEntry),
+		ttl:     ttl,
+		now:     now,
+		lookup:  lookup,
+	}
+}
+
+func (c *proxyIPv6AAAACache) resolve(ctx context.Context, host string) ([]net.IP, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.To4() != nil {
+			return nil, errors.New("host has no IPv6 address")
+		}
+		return []net.IP{ip}, nil
+	}
+	now := c.now()
+	c.mu.Lock()
+	if entry, ok := c.entries[host]; ok && now.Before(entry.expires) {
+		out := append([]net.IP(nil), entry.ips...)
+		c.mu.Unlock()
+		return out, nil
+	}
+	c.mu.Unlock()
+
+	addrs, err := c.lookup(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	for _, addr := range addrs {
+		if addr.IP != nil && addr.IP.To4() == nil && addr.IP.To16() != nil {
+			ips = append(ips, addr.IP)
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("host has no IPv6 address")
+	}
+	c.mu.Lock()
+	if len(c.entries) >= proxyIPv6AAAACacheMaxEntries {
+		for k, v := range c.entries {
+			if !now.Before(v.expires) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= proxyIPv6AAAACacheMaxEntries {
+			c.entries = make(map[string]proxyIPv6AAAACacheEntry)
+		}
+	}
+	c.entries[host] = proxyIPv6AAAACacheEntry{
+		ips:     append([]net.IP(nil), ips...),
+		expires: now.Add(c.ttl),
+	}
+	c.mu.Unlock()
+	return ips, nil
+}
+
+var defaultProxyIPv6AAAACache = newProxyIPv6AAAACache(proxyIPv6AAAACacheTTL, time.Now, nil)
+
+func proxyIPv6ExitHosts() []string {
+	hosts := make([]string, 0, 1+len(proxyIPv6ExitFallbackHosts))
+	if proxyIPv6ExitHost != "" {
+		hosts = append(hosts, proxyIPv6ExitHost)
+	}
+	for _, h := range proxyIPv6ExitFallbackHosts {
+		if h != "" && h != proxyIPv6ExitHost {
+			hosts = append(hosts, h)
+		}
+	}
+	return hosts
+}
+
+// proxyIPv6TCPExit learns the IPv6 TCP exit address of the proxy (stage 2) by
+// asking the configured IPv6 address services through the proxy.
+func proxyIPv6TCPExit(ctx context.Context, settings *connect.ProxySettings) (string, error) {
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	return proxyIPv6TCPExitWith(ctx, settings, proxyIPv6ExitHosts(), defaultProxyIPv6AAAACache.resolve, dial)
+}
+
+func proxyIPv6TCPExitWith(
+	ctx context.Context,
+	settings *connect.ProxySettings,
+	hosts []string,
+	resolve func(context.Context, string) ([]net.IP, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) (string, error) {
 	network := settings.Network
 	if network == "" {
 		network = "tcp"
 	}
 	var lastErr error
-	for _, addr := range addrs {
-		if addr.IP.To4() != nil {
-			continue
-		}
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, settings.Address)
-		if err != nil {
+	for _, host := range hosts {
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		exit, err := proxyIPv6HTTPExitOnConn(ctx, conn, settings, addr.IP)
-		conn.Close()
-		if err == nil {
-			return exit, nil
+		ips, err := resolve(ctx, host)
+		if err != nil {
+			lastErr = err
+			continue
 		}
-		lastErr = err
+		for _, ip := range ips {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if ip == nil || ip.To4() != nil {
+				continue
+			}
+			conn, err := dial(ctx, network, settings.Address)
+			if err != nil {
+				return "", err
+			}
+			exit, err := proxyIPv6HTTPExitOnConnHost(ctx, conn, settings, ip, host)
+			conn.Close()
+			if err == nil {
+				return exit, nil
+			}
+			lastErr = err
+		}
 	}
 	if lastErr == nil {
 		lastErr = errors.New("the exit service has no IPv6 address")
@@ -164,35 +289,78 @@ func proxyIPv6TCPExit(ctx context.Context, settings *connect.ProxySettings) (str
 }
 
 // proxyIPv6STUNExit learns the IPv6 UDP exit address of the proxy (stage 3) by
-// asking an IPv6 STUN service through the relay.
+// asking IPv6 STUN services through the relay.
 func proxyIPv6STUNExit(ctx context.Context, settings *connect.ProxySettings) (string, error) {
-	pc, err := probeProxyUDPRelay(ctx, settings)
+	return proxyIPv6STUNExitWith(ctx, settings, proxyIPv6StunServers, probeProxyUDPRelay, resolveProxyIPv6UDPAddr, proxyIPv6UDPExit, proxyIPv4STUNAlive)
+}
+
+func proxyIPv6STUNExitWith(
+	ctx context.Context,
+	settings *connect.ProxySettings,
+	servers []string,
+	openRelay func(context.Context, *connect.ProxySettings) (net.PacketConn, error),
+	resolve func(context.Context, string) (*net.UDPAddr, error),
+	stunV6 func(context.Context, net.PacketConn, *net.UDPAddr) (string, error),
+	stunV4Alive func(context.Context, net.PacketConn) bool,
+) (string, error) {
+	pc, err := openRelay(ctx, settings)
 	if err != nil {
+		if ctx.Err() == nil && isSocks5UDPAssociateRefused(err) {
+			return "", proxyIPv6UDPNoError{err}
+		}
 		return "", err
 	}
 	defer pc.Close()
 	var lastErr error
-	for _, server := range proxyIPv6StunServers {
-		destination, err := resolveProxyIPv6UDPAddr(ctx, server)
+	attempted := 0
+	for _, server := range servers {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		destination, err := resolve(ctx, server)
 		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			lastErr = err
 			continue
 		}
-		exit, err := proxyIPv6UDPExit(ctx, pc, destination)
+		attempted++
+		exit, err := stunV6(ctx, pc, destination)
 		if err == nil {
 			return exit, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 		lastErr = err
 	}
 	if lastErr == nil {
 		lastErr = errors.New("the relay did not return an IPv6 STUN address")
 	}
+	// Only declare IPv6 UDP "no" when all configured IPv6 STUN servers were
+	// actually attempted and failed, the context was not cut short, AND the
+	// UDP relay is proven working (fresh IPv4 ok or a live IPv4 STUN check).
+	if ctx.Err() == nil && len(servers) > 0 && attempted == len(servers) {
+		ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(ctx)
+		relayWorking := hasIPv4 && ipv4Status == proxyUDPOK
+		if !relayWorking && stunV4Alive != nil {
+			relayWorking = stunV4Alive(ctx, pc)
+		}
+		if relayWorking && ctx.Err() == nil {
+			return "", proxyIPv6UDPNoError{lastErr}
+		}
+	}
 	return "", lastErr
 }
 
 // resolveProxyIPv6UDPAddr resolves a host:port to an IPv6 UDP address with the
-// probe's context, so a slow lookup ends with the probe.
+// probe's context and the short AAAA cache, so a slow lookup ends with the probe.
 func resolveProxyIPv6UDPAddr(ctx context.Context, server string) (*net.UDPAddr, error) {
+	return resolveProxyIPv6UDPAddrWith(ctx, server, defaultProxyIPv6AAAACache.resolve)
+}
+
+func resolveProxyIPv6UDPAddrWith(ctx context.Context, server string, resolve func(context.Context, string) ([]net.IP, error)) (*net.UDPAddr, error) {
 	host, portText, err := net.SplitHostPort(server)
 	if err != nil {
 		return nil, err
@@ -201,13 +369,13 @@ func resolveProxyIPv6UDPAddr(ctx context.Context, server string) (*net.UDPAddr, 
 	if err != nil || port <= 0 || port > 65535 {
 		return nil, errors.New("invalid STUN port")
 	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	ips, err := resolve(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	for _, addr := range addrs {
-		if addr.IP.To4() == nil {
-			return &net.UDPAddr{IP: addr.IP, Port: port}, nil
+	for _, ip := range ips {
+		if ip.To4() == nil {
+			return &net.UDPAddr{IP: ip, Port: port}, nil
 		}
 	}
 	return nil, errors.New("the STUN host has no IPv6 address")
@@ -220,42 +388,101 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	if ctx.Err() != nil {
 		return previous, false
 	}
-	// Stage 1: connect-only probe without IPv4 control.
-	status := probeProxyIPv6With(ctx, settings, false, proxyIPv6Targets, dials.connect)
-	// If unknown, run a fresh IPv4 control. Only if the control succeeds does
-	// a timeout in stage 1 count as "no" (ipv4Control=true).
-	if status == proxyIPv6Unknown && ctx.Err() == nil {
-		if proxyIPv4ControlAlive(ctx, settings, proxyIPv4ControlTargets, dials.control) {
-			status = probeProxyIPv6With(ctx, settings, true, proxyIPv6Targets, dials.connect)
+	// Stage 1: own 15s budget, single pass over IPv6 targets.
+	stage1Ctx, cancel1 := context.WithTimeout(ctx, udpCheckOverallLimit)
+	defer cancel1()
+	status, attempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
+	// If pass 1 was inconclusive but can become "no" when IPv4 control proves
+	// the proxy forwards traffic, run IPv4 control once without re-running the
+	// IPv6 dials.
+	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
+		if proxyIPv4ControlAlive(stage1Ctx, settings, proxyIPv4ControlTargets, dials.control) {
+			status = proxyIPv6No
 		}
 	}
-	// Stages 2 and 3 only run after a stage 1 yes.
+	if err := stage1Ctx.Err(); err != nil && status != proxyIPv6Yes {
+		return previous, false
+	}
+
+	// Stages 2 and 3 only run after a stage 1 yes, and get their own 15s budget.
 	udp := "unknown"
 	var tcpExit, udpExit string
+	var tcpExitAt time.Time
 	if status == proxyIPv6Yes {
-		if exit, err := dials.tcpExit(ctx, settings); err == nil && exit != "" {
+		stage23Ctx, cancel23 := context.WithTimeout(ctx, udpCheckOverallLimit)
+		defer cancel23()
+
+		reusedTCPExit := false
+		if cached, observedAt, ok := previous.freshTCPExit(now); ok {
+			tcpExit = cached
+			tcpExitAt = observedAt
+			reusedTCPExit = true
+		} else if exit, err := dials.tcpExit(stage23Ctx, settings); err == nil && exit != "" {
 			tcpExit = exit
-			if exit6, err := dials.udpExit(ctx, settings); err == nil && exit6 != "" {
-				udpExit = exit6
-				udp = proxyIPv6UDPStatus(tcpExit, udpExit)
+			tcpExitAt = now
+		}
+
+		if tcpExit != "" {
+			ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(stage23Ctx)
+			if hasIPv4 && ipv4Status == proxyUDPNoRelay {
+				udp = "no"
+			} else if exit6, err := dials.udpExit(stage23Ctx, settings); err == nil && exit6 != "" {
+				if reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch" {
+					// Confirm a mismatch against a fresh TCP exit in case the
+					// proxy rotated its IPv6 exit address.
+					if freshExit, freshErr := dials.tcpExit(stage23Ctx, settings); freshErr == nil && freshExit != "" {
+						tcpExit = freshExit
+						tcpExitAt = now
+						udpExit = exit6
+						udp = proxyIPv6UDPStatus(tcpExit, udpExit)
+					}
+				} else {
+					udpExit = exit6
+					udp = proxyIPv6UDPStatus(tcpExit, udpExit)
+				}
+			} else if err != nil && stage23Ctx.Err() == nil && ctx.Err() == nil {
+				var udpNo proxyIPv6UDPNoError
+				if errors.As(err, &udpNo) {
+					udp = "no"
+				}
 			}
 		}
 	}
+
 	// A stage budget that ran out after IPv6 TCP was established does not undo
 	// that evidence: the exit checks stopped, so record the yes with what was
-	// learned and the UDP result as unknown (UDP relay stays off until both
-	// exits match, and the next run retries soon). A run that was cancelled, or
-	// that had no yes yet, observed nothing reliable: keep the previous result
-	// instead of recording the interruption as an answer.
+	// learned and the UDP result as unknown (unless Stage 3 already finished).
+	// A run that was cancelled, or that had no yes yet, observed nothing
+	// reliable: keep the previous result instead of recording the interruption
+	// as an answer.
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && status == proxyIPv6Yes {
-			// the udp result is unknown only when that lookup did not finish:
-			// a completed matching pair is evidence the deadline cannot undo
-			return previous.measured(now, status, udp, tcpExit, udpExit), true
+			res := previous.measured(now, status, udp, tcpExit, udpExit)
+			if !tcpExitAt.IsZero() {
+				res.tcpExitAt = tcpExitAt
+			}
+			return res, true
 		}
 		return previous, false
 	}
-	return previous.measured(now, status, udp, tcpExit, udpExit), true
+	res := previous.measured(now, status, udp, tcpExit, udpExit)
+	if !tcpExitAt.IsZero() {
+		res.tcpExitAt = tcpExitAt
+	}
+	return res, true
+}
+
+// ipv4UDPStatusKey carries the store's fresh IPv4 UDP verdict into Stage 3 so
+// it can classify IPv6 UDP without redundant relay checks.
+type ipv4UDPStatusKey struct{}
+
+func withIPv4UDPStatus(ctx context.Context, status proxyUDPStatus) context.Context {
+	return context.WithValue(ctx, ipv4UDPStatusKey{}, status)
+}
+
+func ipv4UDPStatusFromContext(ctx context.Context) (proxyUDPStatus, bool) {
+	status, ok := ctx.Value(ipv4UDPStatusKey{}).(proxyUDPStatus)
+	return status, ok
 }
 
 // ipv6SweepKey marks a context that belongs to a check the background UDP sweep

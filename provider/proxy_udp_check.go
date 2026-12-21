@@ -963,6 +963,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		break
 	}
 	previous := entry.ipv6
+	ipv4UDPStatus := proxyUDPUnknown
+	hasFreshIPv4UDP := false
+	if entry.done == nil && !entry.at.IsZero() && !entry.at.After(now) && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
+		ipv4UDPStatus = entry.result.Status
+		hasFreshIPv4UDP = true
+	}
 	self.ipv6Seq++
 	token := self.ipv6Seq
 	ipv6Done := make(chan struct{})
@@ -991,7 +997,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			endedErr = ctx.Err()
 			break
 		}
-		stageCtx, cancel := context.WithTimeout(ctx, udpCheckOverallLimit)
+		// Stage 1 and Stages 2+3 each get their own udpCheckOverallLimit (15s)
+		// budget inside runProxyIPv6Stage, bounded here by 2*udpCheckOverallLimit.
+		stageCtx, cancel := context.WithTimeout(ctx, 2*udpCheckOverallLimit)
+		if hasFreshIPv4UDP {
+			stageCtx = withIPv4UDPStatus(stageCtx, ipv4UDPStatus)
+		}
 		func() {
 			defer func() {
 				probePanic = recover()
