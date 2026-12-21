@@ -541,11 +541,25 @@ func (m *topModel) drawProxyLinkedStacked(b *tui.Buffer, pool []proxyCell, kinds
 	paneW := w
 	m.clampLinkedCursor(paneW, mapH)
 
-	// Row 0: narrow note + coverage summary.
-	note := "Narrow stacked  "
-	nx := b.Put(note, 0, 0, th.Dim)
-	if nx < w {
-		m.drawLinkedCoverageCompact(b, nx, 0, w-nx, pool, hasIPv6, hasUDP)
+	// Row 0: narrow note + coverage summary (preserving decided, unknown and
+	// not-probed/unchecked counts). When an extra row is available (e.g. 80x24
+	// with 12 inner rows), give UDP coverage its own line so nothing is cramped.
+	extraCovRow := hasIPv6 && hasUDP && h >= 3+3*numMaps
+	if extraCovRow {
+		mapH = (h - 3 - numMaps) / numMaps
+		if mapH < 1 {
+			mapH = 1
+		}
+		m.clampLinkedCursor(paneW, mapH)
+		nx := b.Put("Narrow stacked  ", 0, 0, th.Dim)
+		if nx < w {
+			m.drawLinkedCoverageCompact(b, nx, 0, w-nx, pool, true, false)
+		}
+	} else {
+		nx := b.Put("Narrow: ", 0, 0, th.Dim)
+		if nx < w {
+			m.drawLinkedCoverageCompact(b, nx, 0, w-nx, pool, hasIPv6, hasUDP)
+		}
 	}
 
 	panes := make([]linkedMapPane, numMaps)
@@ -586,6 +600,10 @@ func (m *topModel) drawProxyLinkedStacked(b *tui.Buffer, pool []proxyCell, kinds
 		pool:  pool,
 	}
 
+	if extraCovRow && rowY < h {
+		m.drawLinkedCoverageCompact(b, 0, rowY, w, pool, false, true)
+		rowY++
+	}
 	if rowY < h {
 		m.drawLinkedDetailLine(b, rowY, pool, capacity, hasIPv6, hasUDP)
 	}
@@ -621,9 +639,9 @@ func (m *topModel) drawLinkedCoverageLine(b *tui.Buffer, y int, pool []proxyCell
 			v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed, v6.Yes, v6.UDPYes,
 			udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline), udp.Unknown, udp.Unchecked)
 		if tui.StringWidth(line) > w {
-			line = fmt.Sprintf("v6: %d/%d (%s) %d unk %d unp (%d yes, %d u6) | udp: %d/%d (%s) %d fail",
-				v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed, v6.Yes, v6.UDPYes,
-				udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline), udpFail)
+			line = fmt.Sprintf("v6:%d/%d(%s) %du %dnp | udp:%d/%d(%s) %du %dc",
+				v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed,
+				udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline), udp.Unknown, udp.Unchecked)
 		}
 	case hasIPv6:
 		line = fmt.Sprintf("Cov v6: %d/%d decided (%s) %d unk %d unprobed (%d yes, %d udp6) | no UDP detail",
@@ -649,16 +667,19 @@ func (m *topModel) drawLinkedCoverageCompact(b *tui.Buffer, x, y, avail int, poo
 	var text string
 	switch {
 	case hasIPv6 && hasUDP:
-		text = fmt.Sprintf("v6 %d/%d (%s) %du %dnp | udp %d/%d",
-			v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed, udpDecided, udpOnline)
+		text = fmt.Sprintf("v6:%d/%d %du %dnp | udp:%d/%d %du %dc",
+			v6Decided, v6Online, v6.Unknown, v6.NotProbed, udpDecided, udpOnline, udp.Unknown, udp.Unchecked)
 		if tui.StringWidth(text) > avail {
-			text = fmt.Sprintf("v6:%d/%d(%s) udp:%s",
-				v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), formatIPv6Pct(udpDecided, udpOnline))
+			text = fmt.Sprintf("v6:%d/%d %du %dnp u:%d/%d %du %dc",
+				v6Decided, v6Online, v6.Unknown, v6.NotProbed, udpDecided, udpOnline, udp.Unknown, udp.Unchecked)
 		}
 	case hasIPv6:
-		text = fmt.Sprintf("v6 %d/%d (%s) %du %dnp", v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed)
+		text = fmt.Sprintf("v6:%d/%d (%s) %du %dnp", v6Decided, v6Online, formatIPv6Pct(v6Decided, v6Online), v6.Unknown, v6.NotProbed)
 	default:
-		text = fmt.Sprintf("udp %d/%d (%s)", udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline))
+		text = fmt.Sprintf("UDP cov: %d/%d (%s) %d unk %d unch", udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline), udp.Unknown, udp.Unchecked)
+		if tui.StringWidth(text) > avail {
+			text = fmt.Sprintf("udp:%d/%d(%s) %du %dc", udpDecided, udpOnline, formatIPv6Pct(udpDecided, udpOnline), udp.Unknown, udp.Unchecked)
+		}
 	}
 	b.Put(tui.Truncate(text, avail, th.ASCII), x, y, th.Dim)
 }
@@ -797,13 +818,30 @@ func (m *topModel) drawLinkedProxyPopup(b *tui.Buffer) {
 	if st.lastID != st.firstID {
 		idRange = fmt.Sprintf("#%d..#%d", st.firstID, st.lastID)
 	}
+	maxInner := r.W - 2
 	lines := []string{
 		fmt.Sprintf("Group [%d,%d]  %s  (%d proxies)", m.proxyLinkedCurX, m.proxyLinkedCurY, idRange, st.count),
-		fmt.Sprintf("Health: %d up, %d dead, %d drop, %d conn, %d park", st.up, st.dead, st.degraded, st.connecting, st.parked),
+	}
+	healthLine := fmt.Sprintf("Health: %d up, %d dead, %d drop, %d conn, %d park", st.up, st.dead, st.degraded, st.connecting, st.parked)
+	if tui.StringWidth(healthLine) > maxInner {
+		lines = append(lines,
+			fmt.Sprintf("Health: %d up, %d dead, %d drop", st.up, st.dead, st.degraded),
+			fmt.Sprintf("  conn %d, park %d", st.connecting, st.parked),
+		)
+	} else {
+		lines = append(lines, healthLine)
 	}
 	if hasIPv6 {
-		lines = append(lines, fmt.Sprintf("IPv6: %d yes (%d udp6 ok, %d no, %d unch), %d no, %d unk, %d unp",
-			st.v6Yes, st.v6UDPYes, st.v6UDPNo, st.v6UDPUnch, st.v6No, st.v6Unknown, st.v6NotProbed))
+		v6Line := fmt.Sprintf("IPv6: %d yes (%d udp6 ok, %d no, %d unch), %d no, %d unk, %d unp",
+			st.v6Yes, st.v6UDPYes, st.v6UDPNo, st.v6UDPUnch, st.v6No, st.v6Unknown, st.v6NotProbed)
+		if tui.StringWidth(v6Line) > maxInner {
+			lines = append(lines,
+				fmt.Sprintf("IPv6: %d yes (%d udp6 ok, %d no, %d unch)", st.v6Yes, st.v6UDPYes, st.v6UDPNo, st.v6UDPUnch),
+				fmt.Sprintf("  %d no, %d unk, %d unp", st.v6No, st.v6Unknown, st.v6NotProbed),
+			)
+		} else {
+			lines = append(lines, v6Line)
+		}
 	}
 	if hasUDP {
 		lines = append(lines, fmt.Sprintf("UDP: %d ok, %d fail, %d unk, %d unch",

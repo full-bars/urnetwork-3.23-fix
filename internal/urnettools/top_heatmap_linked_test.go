@@ -171,7 +171,7 @@ func TestHeatmapLinkedMapsGolden80x24(t *testing.T) {
 			t.Fatalf("row %d is %d cells in an 80 wide screen", i, w)
 		}
 	}
-	for _, want := range []string{"Proxies [Linked]", "Narrow stacked", "HEALTH", "IPv6", "UDP", "v6:132/4227(3.1%)"} {
+	for _, want := range []string{"Proxies [Linked]", "Narrow stacked", "HEALTH", "IPv6", "UDP", "v6:132/4227 (3.1%) 4084u 11np", "UDP cov: 4195/4226 (99%) 30 unk 1 unch"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("80x24 linked render missing %q", want)
 		}
@@ -188,6 +188,41 @@ func TestHeatmapLinkedNarrowShortFallbackToSingleMap(t *testing.T) {
 	}
 	if len(m.proxyLinkedState.panes) != 0 {
 		t.Fatalf("expected empty linked panes in single-map fallback, got %d", len(m.proxyLinkedState.panes))
+	}
+}
+
+func TestHeatmapLinkedNarrowPopupWrapsAndRenderClearsStaleState(t *testing.T) {
+	m := linkedMapsOwnerFixture(t, tui.DefaultTheme())
+	buf := tui.New(80, 24)
+	m.render(buf)
+	if len(m.proxyLinkedState.panes) != 3 {
+		t.Fatalf("expected 3 stacked panes at 80x24, got %d", len(m.proxyLinkedState.panes))
+	}
+	// Open popup at 80x24: IPv6 summary must wrap so no/unk/unp stay visible.
+	m.handle(tcellui.Event{Kind: tcellui.EventKey, Key: tcellui.KeyEnter})
+	buf = tui.New(80, 24)
+	m.render(buf)
+	popOut := buf.String()
+	for _, want := range []string{"Group [0,0]", "Health:", "IPv6:", "no,", "unk,", "unp", "UDP:"} {
+		if !strings.Contains(popOut, want) {
+			t.Errorf("80x24 linked popup missing %q:\n%s", want, popOut)
+		}
+	}
+
+	// Render a compact screen (< topMin): stale linked panes must be cleared so
+	// a mouse click on an old pane coordinate does not open a linked popup.
+	oldPane := m.proxyLinkedState.panes[0]
+	clickX := m.proxyPopupRect.X + oldPane.rect.X
+	clickY := m.proxyPopupRect.Y + oldPane.rect.Y
+	m.proxyPopup = false
+	small := tui.New(50, 12)
+	m.render(small)
+	if len(m.proxyLinkedState.panes) != 0 {
+		t.Fatalf("expected render in compact mode to clear proxyLinkedState, got %d panes", len(m.proxyLinkedState.panes))
+	}
+	m.handle(tcellui.Event{Kind: tcellui.EventMouse, Action: tcellui.MousePress, Button: tcellui.MouseLeft, X: clickX, Y: clickY})
+	if m.proxyPopup {
+		t.Fatalf("click after compact render must not open stale linked popup")
 	}
 }
 
