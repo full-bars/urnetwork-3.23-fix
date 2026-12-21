@@ -14,6 +14,7 @@ func TestProxyIPv6Coverage(t *testing.T) {
 	store.entries = map[string]*proxyUDPCheckEntry{
 		"v6-yes-udp-yes": {ipv6: proxyIPv6Result{Status: proxyIPv6Yes, TCPExit: "2001:db8::1", At: now, Interval: time.Hour, UDP: "yes"}},
 		"v6-yes-udp-no":  {ipv6: proxyIPv6Result{Status: proxyIPv6Yes, TCPExit: "2001:db8::2", At: now, Interval: time.Hour, UDP: "no"}},
+		"v6-yes-untried": {ipv6: proxyIPv6Result{Status: proxyIPv6Yes, TCPExit: "2001:db8::4", At: now, Interval: time.Hour}},
 		"v6-no":          {ipv6: proxyIPv6Result{Status: proxyIPv6No, At: now, Interval: time.Hour}},
 		"v6-unknown":     {ipv6: proxyIPv6Result{Status: proxyIPv6Unknown, At: now, Interval: time.Hour}},
 		"v6-expired":     {ipv6: proxyIPv6Result{Status: proxyIPv6Yes, TCPExit: "2001:db8::3", At: now.Add(-3 * time.Hour), Interval: time.Hour}},
@@ -22,9 +23,9 @@ func TestProxyIPv6Coverage(t *testing.T) {
 	}
 	store.ipv6ProbesRun.Store(42)
 
-	got := store.ipv6Coverage([]string{"v6-yes-udp-yes", "v6-yes-udp-no", "v6-no", "v6-unknown", "v6-expired", "running", "missing"}, now)
+	got := store.ipv6Coverage([]string{"v6-yes-udp-yes", "v6-yes-udp-no", "v6-yes-untried", "v6-no", "v6-unknown", "v6-expired", "running", "missing"}, now)
 	want := &SnapshotProxyIPv6{
-		Yes:        2,
+		Yes:        3,
 		No:         1,
 		Unknown:    1,
 		NotProbed:  3,

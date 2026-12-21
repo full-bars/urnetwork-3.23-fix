@@ -1359,9 +1359,12 @@ func (self *proxyUDPCheckStore) ipv6Coverage(online []string, now time.Time) *Sn
 				out.UDPYes++
 			case "no", "mismatch":
 				out.UDPNo++
-			default:
+			case "unknown":
 				out.UDPUnknown++
 			}
+			// An empty UDP value is a proxy never tried for IPv6 UDP. Leave it
+			// out of the unknown bucket so the view derives it as not probed
+			// from the IPv6 yes total.
 		case proxyIPv6No:
 			out.No++
 		case proxyIPv6Unknown:
