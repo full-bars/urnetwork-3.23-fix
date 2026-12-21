@@ -8,7 +8,7 @@
 │4,449 proxies  4,226 online  212 dead  11 conn  ││BYTES     session lifetime  │
 │IPv6 decided                  132 / 4,226  3.12%││ billable     45G     256T  │
 │█▓▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░││ moved        90G        -  │
-│103 yes  29 no  4,084 unknown  11 not probed    ││                            │
+│103 yes  29 no  4,083 unknown  11 not probed    ││                            │
 │UDP decided                4,195 / 4,226  99.27%││clients   212               │
 │████████████████████████████████████████▓▓▓▓▓▓▒░││sessions  200 pqe / 12 cl   │
 │3,637 ok  558 no UDP  30 unknown  1 unchecked   ││pressure  ██▊░░░░░░░░░░ 0.21│
