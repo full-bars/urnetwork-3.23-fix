@@ -67,6 +67,28 @@ log_dir="$HOME/Library/Logs/$label"
 github_api="https://api.github.com/repos/full-bars/urnetwork-3.23-fix"
 github_raw="https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/refs/heads/main"
 
+# --- provider alias ---
+
+link_provider() {
+    _link="$install_path/bin/provider"
+    if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+        pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
+        return 0
+    fi
+    ln -sfn urnetwork "$_link" || {
+        pr_warn "Could not link %s -> urnetwork" "$_link"
+        return 1
+    }
+}
+
+remove_provider_link() {
+    _link="$install_path/bin/provider"
+    [ -L "$_link" ] || return 0
+    if [ "$(readlink "$_link" 2>/dev/null)" = "urnetwork" ]; then
+        rm -f "$_link"
+    fi
+}
+
 # --- launchd ---
 
 load_service() {
@@ -206,6 +228,7 @@ do_install() {
     mkdir -p "$install_path/bin"
     cp "$provider_src" "$provider_bin" || { pr_err "Failed to install binary"; rm -rf "$tmpdir"; exit 1; }
     chmod 755 "$provider_bin"
+    link_provider || true
 
     # Write version file
     echo "$tag" > "$install_path/version"

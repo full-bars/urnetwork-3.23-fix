@@ -4,6 +4,8 @@
 
 ### Added
 
+- **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
+
 - **Mainnet fleet runtime 600 test coverage.** `provider fleet` commands admit Finney runtime 600 (`node-subtensor/600/3/1`, enacted at block 9,751,811) when given the reviewed `runtime-600.json` authority document (SHA-256 `b7eafed4b6e3c4d5059312b072e2f25638a1a61b51073d094dd122ae7b22a3df`) via `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Added deterministic test coverage pinning admission across all seven fleet runtime purposes and refusal when an older authority document is passed.
 
 - **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
