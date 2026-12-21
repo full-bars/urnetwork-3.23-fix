@@ -794,11 +794,6 @@ func TestIPv6ReviewForcedRefreshCountsInflightWait(t *testing.T) {
 		seen <- ok
 		return proxyIPv6Result{}.measured(at, proxyIPv6Yes, "unknown", "", ""), true
 	}
-	var clock atomic.Int64
-	clock.Store(now.UnixNano())
-	oldClock := ipv6DispatchNow
-	ipv6DispatchNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
-	t.Cleanup(func() { ipv6DispatchNow = oldClock })
 	slots := make(chan struct{}, 2)
 	slots <- struct{}{}
 	slots <- struct{}{}
@@ -807,12 +802,30 @@ func TestIPv6ReviewForcedRefreshCountsInflightWait(t *testing.T) {
 	go func() { done1 <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
 	<-slots
 	<-firstStarted
+	// Install the dispatch clock after the first refresh read its own start.
+	// The second refresh's first clock read (its wait start) happens before it
+	// parks on the in-flight refresh and returns now; every later read returns
+	// now plus three seconds, which is the time that passed while it waited.
+	clockFirst := make(chan struct{})
+	var clockCalls atomic.Int32
+	oldClock := ipv6DispatchNow
+	ipv6DispatchNow = func() time.Time {
+		if clockCalls.Add(1) == 1 {
+			close(clockFirst)
+			return now
+		}
+		return now.Add(3 * time.Second)
+	}
+	t.Cleanup(func() { ipv6DispatchNow = oldClock })
 	done2 := make(chan bool, 1)
 	go func() { done2 <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
-	// Let the second refresh park on the in-flight refresh before advancing
-	// the dispatch clock past the proof limit.
-	time.Sleep(50 * time.Millisecond)
-	clock.Store(now.Add(3 * time.Second).UnixNano())
+	select {
+	case <-clockFirst:
+	case <-time.After(5 * time.Second):
+		close(releaseFirst)
+		<-done1
+		t.Fatal("second refresh did not read its wait start before waiting on the in-flight refresh")
+	}
 	close(releaseFirst)
 	if !<-done1 {
 		t.Fatal("first refreshIPv6 reported no completion")
