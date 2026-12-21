@@ -1062,11 +1062,11 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 			// proof-capable, a legacy reply naming a different target version
 			// can only come from the downgraded successor that took the socket.
 			if hotSwapTriggered && proofAnchor.BuildVersion != "" && proofAnchor.BuildVersion != cfg.Tag && proof.BuildVersion == cfg.Tag {
-				proofPID := proof.PID
-				if proofPID == 0 {
-					proofPID = oldPID
+				if proof.PID != 0 {
+					fmt.Printf("verified %s running %s (pid %d; legacy control socket reply from the downgraded successor)\n", providerLabel(p), cfg.Tag, proof.PID)
+				} else {
+					fmt.Printf("verified %s running %s (pid unknown; legacy control socket reply from the downgraded successor)\n", providerLabel(p), cfg.Tag)
 				}
-				fmt.Printf("verified %s running %s (pid %d; legacy control socket reply from the downgraded successor)\n", providerLabel(p), cfg.Tag, proofPID)
 				verifyRecordSuccessFn(p.StateDir)
 				verifyPruneBackupsFn(p.Binary, 2)
 				return true

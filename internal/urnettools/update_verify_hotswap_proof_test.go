@@ -689,6 +689,36 @@ func TestUpdateVerification_HotSwapDowngradeToLegacyTargetConfirms(t *testing.T)
 	}
 }
 
+// A legacy successor reply without a PID must not report the retiring parent's
+// PID as the successor PID; the message says the PID is unknown instead.
+func TestUpdateVerification_HotSwapDowngradeLegacyWithoutPID(t *testing.T) {
+	stubVerifyLoop(t)
+
+	parentTag := "v3.23.0-fix.37.4"
+	targetTag := "v3.23.0-fix.37.3"
+	p := testProvider("/home/user/.urnetwork", 100)
+	cfg := testConfig(targetTag)
+	parentProof := takeoverProof{BuildVersion: parentTag, InstanceID: "inst-parent", PID: 100}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		return takeoverProof{BuildVersion: targetTag}, true
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	var err error
+	out := captureStdout(t, func() {
+		err = verifyRestartLoopWithProof(p, cfg, true, "", parentProof)
+	})
+	if err != nil {
+		t.Fatalf("downgrade without successor PID must still confirm, got: %v", err)
+	}
+	if !strings.Contains(out, "pid unknown") {
+		t.Errorf("expected pid unknown in output, got: %s", out)
+	}
+	if strings.Contains(out, "pid 100;") {
+		t.Errorf("reported retiring parent PID as successor PID: %s", out)
+	}
+}
+
 // A proof-capable provider whose socket still answers from the parent cannot
 // be rolled back on timeout: the handoff can complete between the last poll
 // and the rollback decision, so the installed binary must stay untouched.
