@@ -4,6 +4,8 @@
 
 ### Added
 
+- **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update, and allowed by `enforce_install_tree_perms` so updates that swap `urnetwork` continue to pass while foreign symlinks are still refused. A real file named `provider` is left alone.
+
 - **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
 
 - **Mainnet fleet runtime 600 test coverage.** `provider fleet` commands admit Finney runtime 600 (`node-subtensor/600/3/1`, enacted at block 9,751,811) when given the reviewed `runtime-600.json` authority document (SHA-256 `b7eafed4b6e3c4d5059312b072e2f25638a1a61b51073d094dd122ae7b22a3df`) via `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Added deterministic test coverage pinning admission across all seven fleet runtime purposes and refusal when an older authority document is passed.
