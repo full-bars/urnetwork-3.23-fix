@@ -36,7 +36,7 @@ chmod 755 "$provider_bin"
 # 1. Link created as relative symlink to urnetwork and resolves on PATH.
 link_provider
 assert_eq "urnetwork" "$(readlink "$install_path/bin/provider")" "mac: provider links relatively to urnetwork"
-out="$(env -i HOME="$HOME" PATH="/usr/bin:/bin:$install_path/bin" sh -c 'provider' 2>&1)"
+out="$(env -i HOME="$HOME" PATH="$install_path/bin:/usr/bin:/bin" sh -c 'provider' 2>&1)"
 assert_eq "urnetwork-ok" "$out" "mac: provider runs urnetwork via PATH"
 
 # 2. Stale/broken symlink is repointed.

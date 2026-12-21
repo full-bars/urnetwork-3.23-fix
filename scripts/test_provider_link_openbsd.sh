@@ -44,7 +44,7 @@ chmod 755 "$provider_bin" "$install_path/bin/urnet-tools"
 link_tool "$bindir"
 assert_eq "$install_path/bin/urnet-tools" "$(readlink "$bindir/urnet-tools")" "openbsd: urnet-tools links to install tree"
 assert_eq "$install_path/bin/urnetwork" "$(readlink "$bindir/provider")" "openbsd: provider links to urnetwork in install tree"
-out="$(env -i HOME="$HOME" PATH="/usr/bin:/bin:$bindir" sh -c 'provider' 2>&1)"
+out="$(env -i HOME="$HOME" PATH="$bindir:/usr/bin:/bin" sh -c 'provider' 2>&1)"
 assert_eq "urnetwork-ok" "$out" "openbsd: provider runs urnetwork via PATH"
 
 # 2. Stale/broken symlink is repointed.

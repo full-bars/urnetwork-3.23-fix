@@ -676,12 +676,16 @@ enforce_install_tree_perms() {
         _old_ifs="$IFS"
         IFS='
 '
+        # A link name may hold glob characters (bin/[p]rovider): turn pathname
+        # expansion off so each line is inspected as the name it is.
+        set -f
         for _l in $_links; do
             if [ "$_l" = "$_tree/bin/provider" ] && [ "$(priv readlink "$_l" 2>/dev/null)" = "urnetwork" ]; then
                 continue
             fi
             _bad_links="${_bad_links:+$_bad_links }$_l"
         done
+        set +f
         IFS="$_old_ifs"
         if [ -n "$_bad_links" ]; then
             pr_err "symlink in install tree; refusing to repair: %s" "$_bad_links"
