@@ -745,6 +745,17 @@ func (m *topModel) proxyIPv6Counts() SnapshotProxyIPv6 {
 	return out
 }
 
+// ipv6UDPUnchecked returns the IPv6 yes proxies whose UDP relay result is not
+// settled: explicit unknown results plus never-tried proxies that the detail
+// fallback leaves in the Yes total with no UDP result.
+func ipv6UDPUnchecked(v6 SnapshotProxyIPv6) int {
+	neverTried := v6.Yes - v6.UDPYes - v6.UDPNo - v6.UDPUnknown
+	if neverTried < 0 {
+		neverTried = 0
+	}
+	return v6.UDPUnknown + neverTried
+}
+
 // drawProxyIPv6Legend draws the IPv6 layer counts and UDP split on row y in
 // colors matching the IPv6 heatmap layer.
 func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
@@ -753,6 +764,7 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 	}
 	th := m.theme
 	v6 := m.proxyIPv6Counts()
+	unch := ipv6UDPUnchecked(v6)
 	yesStyle := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
 	unchStyle := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
 	noUDPStyle := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
@@ -801,8 +813,8 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 			okSt = th.Dim
 		}
 		udpParts = append(udpParts, piece{fmt.Sprintf("%d ok", v6.UDPYes), okSt})
-		if v6.UDPUnknown > 0 {
-			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", v6.UDPUnknown), unchStyle})
+		if unch > 0 {
+			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", unch), unchStyle})
 		}
 		if v6.UDPNo > 0 {
 			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d no", v6.UDPNo), noUDPStyle})
@@ -904,13 +916,14 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 	}
 	th := m.theme
 	v6 := m.proxyIPv6Counts()
+	unch := ipv6UDPUnchecked(v6)
 	okSt := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
 	unchSt := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
 	noUDPSt := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
 	if v6.UDPYes == 0 {
 		okSt = th.Dim
 	}
-	if v6.UDPUnknown == 0 {
+	if unch == 0 {
 		unchSt = th.Dim
 	}
 	if v6.UDPNo == 0 {
@@ -919,7 +932,7 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 	x := b.Put("IPv6 UDP: ", 0, y, th.Dim)
 	x = b.Put(fmt.Sprintf("%d ok", v6.UDPYes), x, y, okSt)
 	x = b.Put("  ", x, y, tui.Style{})
-	x = b.Put(fmt.Sprintf("%d unchecked", v6.UDPUnknown), x, y, unchSt)
+	x = b.Put(fmt.Sprintf("%d unchecked", unch), x, y, unchSt)
 	x = b.Put("  ", x, y, tui.Style{})
 	b.Put(fmt.Sprintf("%d no UDP", v6.UDPNo), x, y, noUDPSt)
 	if y+1 < b.Height() {

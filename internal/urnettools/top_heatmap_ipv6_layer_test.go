@@ -196,6 +196,72 @@ func TestHeatmapIPv6LayerLegendSwitchesAndMatchesColors(t *testing.T) {
 	}
 }
 
+// The IPv6 UDP footer and legend must account for every IPv6 yes proxy as ok,
+// unchecked or no UDP. A never-tried UDP result (empty IPv6UDP) is unchecked
+// alongside explicit unknown results, both in the detail fallback and when the
+// snapshot supplies the counts.
+func TestHeatmapIPv6UDPUncheckedIncludesNeverTried(t *testing.T) {
+	makeModel := func() *topModel {
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+		m.colorDepth = tui.DepthTrue
+		m.proxyCells = []proxyCell{
+			{index: 0, state: connect.ProxyCellUp, bucket: 1},
+			{index: 1, state: connect.ProxyCellUp, bucket: 1},
+			{index: 2, state: connect.ProxyCellUp, bucket: 1},
+			{index: 3, state: connect.ProxyCellUp, bucket: 1},
+			{index: 4, state: connect.ProxyCellUp, bucket: 1},
+			{index: 5, state: connect.ProxyCellUp, bucket: 1},
+		}
+		m.proxyDetail = map[int]ProxyCellDetail{
+			0: {Index: 0, State: connect.ProxyCellUp, UDP: "direct"},
+			1: {Index: 1, State: connect.ProxyCellUp, IPv6: "yes", IPv6UDP: "yes"},
+			2: {Index: 2, State: connect.ProxyCellUp, IPv6: "yes", IPv6UDP: "unknown"},
+			3: {Index: 3, State: connect.ProxyCellUp, IPv6: "yes", IPv6UDP: ""},
+			4: {Index: 4, State: connect.ProxyCellUp, IPv6: "yes", IPv6UDP: "no"},
+			5: {Index: 5, State: connect.ProxyCellUp, IPv6: "no"},
+		}
+		return m
+	}
+	check := func(t *testing.T, m *topModel, wantFooter, wantLegend []string) {
+		t.Helper()
+		fb := tui.New(120, 2)
+		m.drawIPv6LayerFooter(fb, 0)
+		footer := fb.String()
+		for _, want := range wantFooter {
+			if !strings.Contains(footer, want) {
+				t.Errorf("IPv6 footer missing %q:\n%s", want, footer)
+			}
+		}
+		lb := tui.New(88, 2)
+		m.drawProxyIPv6Legend(lb, 0)
+		legend := lb.String()
+		for _, want := range wantLegend {
+			if !strings.Contains(legend, want) {
+				t.Errorf("IPv6 legend missing %q:\n%s", want, legend)
+			}
+		}
+	}
+
+	t.Run("detail fallback", func(t *testing.T) {
+		m := makeModel()
+		m.snap = &NodeSnapshot{}
+		check(t, m,
+			[]string{"1 ok  2 unchecked  1 no UDP"},
+			[]string{"4 yes", "(udp: 1 ok, 2 unch, 1 no)"},
+		)
+	})
+
+	t.Run("snapshot residual", func(t *testing.T) {
+		m := makeModel()
+		m.snap = &NodeSnapshot{}
+		m.snap.Proxies.IPv6 = &SnapshotProxyIPv6{Yes: 5, No: 1, UDPYes: 2, UDPNo: 1, UDPUnknown: 1}
+		check(t, m,
+			[]string{"2 ok  2 unchecked  1 no UDP"},
+			[]string{"5 yes", "(udp: 2 ok, 2 unch, 1 no)"},
+		)
+	})
+}
+
 func TestHeatmapIPv6LayerHitTestingPopupAndAllStyles(t *testing.T) {
 	m := topHeatGridModel(t, tui.DefaultTheme(), 900)
 	m.proxyDetail = map[int]ProxyCellDetail{
