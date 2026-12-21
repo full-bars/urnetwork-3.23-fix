@@ -161,3 +161,38 @@ func TestTopNowStateReasonVisibleWithLifetimeAndUniqueClients(t *testing.T) {
 		}
 	})
 }
+
+// The Now popup keeps diagnostics visible at 80x20 by yielding optional rows,
+// and still shows every optional section when the popup is tall enough.
+func TestTopNowPopupKeepsStateReasonAt80x20(t *testing.T) {
+	reason := "no route"
+	newPopup := func() (*topModel, *fakeClock) {
+		clock := &fakeClock{t: topBase}
+		m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+		snap, lt := topFlowingWithFamily(t)
+		snap.State = "degraded"
+		snap.StateReason = &reason
+		snap.UniqueClients = &SnapshotUniqueClients{Lifetime: 134, Hour: 7, Day: 22}
+		m.apply(0, snap, nil)
+		m.applyTraffic(0, lt, nil)
+		m.peaks.billable.live = 1 << 20
+		m.panel = "now"
+		return m, clock
+	}
+
+	short, _ := newPopup()
+	got, _ := showOnSim(t, short, 80, 20)
+	for _, want := range []string{"Now", reason, "clients", "sessions", "pressure"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("80x20 Now popup missing %q:\n%s", want, got)
+		}
+	}
+
+	tall, _ := newPopup()
+	gotTall, _ := showOnSim(t, tall, 120, 32)
+	for _, want := range []string{reason, "family", "BYTES", "peak/s", "uniq"} {
+		if !strings.Contains(gotTall, want) {
+			t.Errorf("120x32 Now popup missing %q:\n%s", want, gotTall)
+		}
+	}
+}

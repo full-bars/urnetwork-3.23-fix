@@ -114,6 +114,50 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 	} else {
 		m.uniqueClientRows = 0
 	}
+	// Optional sections yield rows until the diagnostics (pressure and the
+	// state reason) stay inside the popup; tall popups keep every section.
+	reasonLines := 0
+	if m.snap != nil {
+		if _, text, ok := m.snap.whyRow(); ok {
+			reasonLines = len(wrapText(text, content.Width(), 2, m.theme.ASCII))
+		}
+	}
+	popupRows := func() int {
+		n := 0
+		if m.hasTraffic() {
+			n += 3 // RATE header, billable and total
+			if m.showFamilyRates {
+				n++
+			}
+			if !m.hideNowBytes {
+				n += 5 // blanks, BYTES header and two rows
+			}
+			if m.showPeaks {
+				n += topPeakRows
+			}
+		} else {
+			n += 3 // current, 1m and 5m average
+		}
+		n += 3 // clients, sessions and pressure
+		n++    // reserved row for restart pending
+		n += m.uniqueClientRows
+		return n + reasonLines
+	}
+	if popupRows() > content.Height() && m.showPeaks {
+		m.showPeaks = false
+	}
+	if popupRows() > content.Height() && m.uniqueClientRows == 2 {
+		m.uniqueClientRows = 1
+	}
+	if popupRows() > content.Height() && m.uniqueClientRows > 0 {
+		m.uniqueClientRows = 0
+	}
+	if popupRows() > content.Height() && m.showFamilyRates {
+		m.showFamilyRates = false
+	}
+	if popupRows() > content.Height() && !m.hideNowBytes {
+		m.hideNowBytes = true
+	}
 	m.drawNow(content)
 }
 
