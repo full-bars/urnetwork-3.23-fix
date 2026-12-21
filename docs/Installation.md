@@ -84,7 +84,7 @@ With that set, the installer installs nothing. It reports the missing piece ("no
 
 After installation, source your terminal profile so the new commands work in the terminal you installed from. Then authenticate the provider and load your proxy list.
 
-New terminals, `ssh host urnet-tools ...` and root find the commands without the `source` step. The installer links `urnet-tools` and `urnetwork` into `~/.local/bin` and `/usr/local/bin`, and it writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`.
+New terminals, `ssh host urnet-tools ...` and root find the commands without the `source` step. The installer links `urnet-tools`, `urnetwork` and `provider` (unless a real `provider` file already exists) into `~/.local/bin` and `/usr/local/bin`, and it writes the PATH block to `~/.bashrc`, `~/.profile` and `~/.zshenv`. All five OS installers expose `provider` on PATH alongside `urnetwork` so `provider <subcmd>` works after install without renaming the binary.
 
 Cron jobs often run with a short PATH such as `/usr/bin:/bin`, which holds neither link. In a cron job, set `PATH` explicitly or use the absolute path of the command.
 
@@ -132,6 +132,7 @@ rm -rf ~/.urnetwork
 | Component | Location |
 |-----------|----------|
 | Provider binary | `~/.local/share/urnetwork-provider/bin/urnetwork` |
+| Provider command alias | `~/.local/share/urnetwork-provider/bin/provider` (relative symlink to `urnetwork`, unless a real `provider` file already exists) |
 | launchd plist | `~/Library/LaunchAgents/com.urnetwork.provider.plist` |
 | Logs | `~/Library/Logs/com.urnetwork.provider/stdout.log` + `stderr.log` |
 | State directory | `~/.urnetwork/` (same as Linux) |
@@ -252,6 +253,7 @@ irm https://dl.fullbars.xyz/uninstall-win.ps1 | iex
 | Component | Location |
 |-----------|----------|
 | Provider binary | `%LOCALAPPDATA%\urnetwork\provider\urnetwork.exe` |
+| Provider command shim | `%LOCALAPPDATA%\urnetwork\provider\provider.cmd` (runs `urnetwork.exe`, unless a foreign `provider.exe` or `provider.cmd` already exists) |
 | Management tool | `urnet-tools` (Go binary, v3.23.0-fix.27.0+) |
 | State directory | `%USERPROFILE%\.urnetwork\` |
 | Startup (optional) | Task Scheduler logon task `urnetwork-autostart` |

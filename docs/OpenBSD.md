@@ -48,7 +48,7 @@ The installer:
 
 - downloads `urnetwork-provider-<tag>-openbsd-<arch>.tar.gz` and verifies its SHA-256 digest before it extracts anything
 - installs the provider to `/usr/local/libexec/urnetwork-provider/bin/urnetwork`, owned by root
-- installs `urnet-tools` after verifying its digest
+- installs `urnet-tools` after verifying its digest and links `/usr/local/bin/urnet-tools` and `/usr/local/bin/provider` into `/usr/local/bin` (leaving any existing real file untouched)
 - writes `/etc/rc.d/urnetwork`, runs `rcctl enable urnetwork` on a fresh install, and starts the service
 - keeps state in the service account's `~/.urnetwork`
 

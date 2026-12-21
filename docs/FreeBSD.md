@@ -71,6 +71,7 @@ The installer does not create the account. Create it first, once, with `pw usera
 | What | Where |
 |---|---|
 | Provider binary | `/usr/local/libexec/urnetwork-provider/bin/urnetwork` (root-owned) |
+| Provider command alias | `/usr/local/libexec/urnetwork-provider/bin/provider` (relative symlink to `urnetwork`, unless a real `provider` file already exists) |
 | Installed version tag | `/usr/local/libexec/urnetwork-provider/version` |
 | `urnet-tools` | `/usr/local/libexec/urnetwork-provider/bin/urnet-tools` (root-owned) |
 | State, including the login token | `~/.urnetwork` (service user's home) |
@@ -87,7 +88,7 @@ The steps, in order:
 5. Starts the service. On a fresh install it always starts; on `update` it restarts only a service that was already running, so a provider you stopped on purpose is not resurrected by an unattended update.
 6. Adds the install `bin` directory to the service user's shell profile once (`.profile`, `.zshrc`, `.bash_profile` or `.cshrc`, by the user's login shell).
 
-Before either binary is renamed into place, the installer checks the install tree. It makes the tree root-owned and takes group and other write access away, and it stops with an error naming the path if a repair cannot be made or does not hold. **A symlink anywhere inside the tree is not removed or repaired: the install stops with `symlink in install tree; refusing to repair` and lists the links**, leaving the live binaries untouched. Remove the link by hand and run the install again. The same applies to the install directory itself, which must not be a symlink.
+Before either binary is renamed into place, the installer checks the install tree. It makes the tree root-owned and takes group and other write access away, and it stops with an error naming the path if a repair cannot be made or does not hold. **Any symlink inside the tree other than the expected `bin/provider -> urnetwork` link is not removed or repaired: the install stops with `symlink in install tree; refusing to repair` and lists the links**, leaving the live binaries untouched. Remove the link by hand and run the install again. The same applies to the install directory itself, which must not be a symlink.
 
 `urnet-tools` discovery on FreeBSD only accepts a provider file the invoking user can execute (an `access(2)` `X_OK` check, which honours owner, group and other bits), so a file with a stray execute bit that belongs to someone else is skipped, and the `libexec` binary must also carry the other-execute bit, because the service user is not its owner. This is read from the code and the test is skipped when run as root; it has not been run on a FreeBSD host.
 

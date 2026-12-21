@@ -11,7 +11,7 @@ A fork of the **UrNetwork Connect** provider, tuned for people who run many prox
 
 ## 👋 New here? Do this
 
-1. **Install.** Pick your system in [Quick Start](#-quick-start) below. On Linux the one-liner is `curl -fSsL https://dl.fullbars.xyz/install.sh | sh`.
+1. **Install.** Pick your system in [Quick Start](#-quick-start) below. On Linux the one-liner is `curl -fSsL https://dl.fullbars.xyz/install.sh | sh`. All installers put `provider` on PATH alongside `urnetwork` (unless a real `provider` file already exists), so `provider` subcommands such as `provider fleet init` and `provider sn-status` work directly.
 2. **Log in.** Run `urnetwork auth` and paste your auth code from the UrNetwork app when asked.
 3. **Add proxies (optional).** `urnet-tools proxy add ~/proxies.txt`, then `urnet-tools proxy refresh`. See [Adding Proxies](docs/Adding-Proxies.md).
 4. **Check that it works.** Run `urnet-tools status`. It shows a one-screen health summary (version, update check, proxies, UDP coverage, extender, unit, resources). For continuous refresh, run `urnet-tools status --live` (or `urnet-tools top`). Run `urnet-tools logs` to watch it start.

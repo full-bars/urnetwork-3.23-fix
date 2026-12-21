@@ -4,7 +4,27 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.37.2 (see [releases/v3.23.0-fix.37.2.md](releases/v3.23.0-fix.37.2.md))
+**Latest published release**: v3.23.0-fix.37.4 (see [releases/v3.23.0-fix.37.4.md](releases/v3.23.0-fix.37.4.md))
+
+## `provider` command on PATH across all installers
+
+**Purpose**: Docs and release tarballs call the binary `provider`, while installer setups exposed only `urnetwork` on PATH.
+
+**Files changed**: `scripts/Provider_Install_Linux.sh`, `scripts/Provider_Install_Mac.sh`, `scripts/Provider_Install_FreeBSD.sh`, `scripts/Provider_Install_OpenBSD.sh`, `scripts/Provider_Install_Win32.ps1`, `scripts/Provider_Uninstall_Win32.ps1`, `internal/urnettools/tool_path_unix.go`, `scripts/test_provider_link_{mac,freebsd,openbsd}.sh`, `scripts/test_provider_install.sh`, `scripts/test_uninstall_windows_guard.py`.
+
+**Behavior**: Each installer exposes `provider` on PATH alongside `urnetwork` (a symlink on Unix, a `provider.cmd` shim on Windows) without replacing any existing real `provider` file, and uninstall removes only links or shims owned by the install.
+
+---
+
+## `urnet-tools top` Lanes, Gauges, Host pages, and `cpu_window` control request
+
+**Purpose**: Give operators per-carrier traffic lanes, dials, host CPU/memory telemetry, and a sampled Go CPU profile split by subsystem.
+
+**Files changed**: `provider/cpuwindow/` (new), `provider/control_socket.go`, `provider/extender_bytes_tally.go` (new), `internal/urnettools/top_page_flow*.go`, `internal/urnettools/top_page_panel.go`, `internal/urnettools/top_page_system.go`, `internal/urnettools/top_host.go`, `internal/urnettools/top_page_bytes_extender.go`, `internal/urnettools/top_sample_clock.go`.
+
+**Behavior**: The provider answers `cpu_window` with a 5-second sampled CPU split reused for 15 seconds, persists lifetime relayed extender bytes per port in `extender_bytes_tally.json`, and exports `urnet_cpu_seconds_total`. `top` adds Lanes, Gauges, and Host pages with number keys `1` to `0` by strip position.
+
+---
 
 
 
