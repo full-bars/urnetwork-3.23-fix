@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -96,5 +99,46 @@ func TestVersionResponseReportsTakeoverAfterMark(t *testing.T) {
 	}
 	if after.TakeoverAt.Before(markStart) || after.TakeoverAt.After(markEnd) {
 		t.Errorf("TakeoverAt = %v, want within [%v, %v]", after.TakeoverAt, markStart, markEnd)
+	}
+}
+
+// The raw "version" reply omits takeover_at while no takeover is stamped, so
+// existing control clients see the same JSON shape as before this field.
+func TestVersionResponseOmitsZeroTakeoverAt(t *testing.T) {
+	withTempHome(t)
+	resetGlobalControlStateForTest()
+	origTakeover := hotSwapTakeoverAtUnixNano.Load()
+	hotSwapTakeoverAtUnixNano.Store(0)
+	t.Cleanup(func() { hotSwapTakeoverAtUnixNano.Store(origTakeover) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cleanup, err := startControlSocket(ctx, globalControlState)
+	if err != nil {
+		t.Fatalf("startControlSocket: %v", err)
+	}
+	defer cleanup()
+
+	sockPath, err := controlSocketPath()
+	if err != nil {
+		t.Fatalf("controlSocketPath: %v", err)
+	}
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("{\"cmd\":\"version\"}\n")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(line, `"instance_id"`) || !strings.Contains(line, `"ok":true`) {
+		t.Fatalf("version reply missing expected fields: %s", line)
+	}
+	if strings.Contains(line, `"takeover_at"`) {
+		t.Fatalf("zero takeover_at must be omitted from the reply: %s", line)
 	}
 }

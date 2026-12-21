@@ -1,7 +1,9 @@
 package urnettools
 
 import (
+	"bufio"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +67,19 @@ func TestTakeoverProofConfirms(t *testing.T) {
 	now.TookOverHotSwap = true
 	if takeoverProofConfirms(now, takeoverProof{}, tag) {
 		t.Error("no anchor at all in the pure check: want false (the loop supplies the parent PID anchor)")
+	}
+
+	// A pre-trigger snapshot that answered from a legacy provider (no
+	// proof fields) anchors on the proof-capable reply itself: the
+	// successor that now carries an instance id and the flag is post-trigger,
+	// even when it kept the parent PID across a Docker execve.
+	legacy := takeoverProof{BuildVersion: tag, snapshotAnswered: true, PID: 100}
+	now = takeoverProof{BuildVersion: tag, InstanceID: "inst-new-image", PID: 100, TookOverHotSwap: true}
+	if !takeoverProofConfirms(now, legacy, tag) {
+		t.Error("legacy answered snapshot + proof-capable successor on the same PID: want true")
+	}
+	if takeoverProofConfirms(takeoverProof{BuildVersion: tag, PID: 100}, legacy, tag) {
+		t.Error("legacy answered snapshot + legacy reply without proof fields: want false")
 	}
 }
 
@@ -582,4 +597,110 @@ func TestUpdateVerification_HotSwapNoSnapshotSamePIDNotConfirmedNoRollback(t *te
 		}
 	}
 	assertBinaryNotRolledBack(t, p.Binary)
+}
+
+// A legacy (pre-proof) provider answering the pre-trigger snapshot, then a
+// Docker in-place execve to a proof-capable binary on the same PID: the
+// successor's socket reply (new instance id + flag) must confirm.
+func TestUpdateVerification_HotSwapLegacySnapshotSamePIDExecveConfirms(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.4"
+	p := testProvider("/home/user/.urnetwork", 100)
+	cfg := testConfig(tag)
+	recorded := false
+	verifyRecordSuccessFn = func(string) { recorded = true }
+	verifyDiscoverFn = func() []Provider {
+		rp := testProvider(p.StateDir, 100)
+		rp.BinaryDeleted = true
+		return []Provider{rp}
+	}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		return takeoverProof{BuildVersion: tag, InstanceID: "inst-new-image", PID: 100, TookOverHotSwap: true}, true
+	}
+	legacySnapshot := takeoverProof{BuildVersion: tag, snapshotAnswered: true, PID: 100}
+	if err := verifyRestartLoopWithProof(p, cfg, true, "", legacySnapshot); err != nil {
+		t.Fatalf("legacy snapshot -> proof-capable same-PID execve: %v", err)
+	}
+	if !recorded {
+		t.Fatal("success was not recorded")
+	}
+}
+
+// A different provider instance already answering the socket must prevent a
+// rollback even while the old PID is still alive and verification timed out.
+func TestUpdateVerification_HotSwapDifferentInstanceNoRollback(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.4"
+	p := testProvider("/home/user/.urnetwork", 100)
+	p, backup := setupHotSwapRollbackFiles(t, p)
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(pid int) bool { return true }
+	verifyProviderVersionFn = func(binary string) string { return tag }
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		// Another instance owns the socket but did not report a completed
+		// takeover (for example a restarted successor), so verification
+		// cannot confirm yet.
+		return takeoverProof{BuildVersion: tag, InstanceID: "inst-other", PID: 200}, true
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof)
+	if err == nil {
+		t.Fatal("unconfirmed takeover must fail")
+	}
+	if !strings.Contains(err.Error(), "different provider instance") || !strings.Contains(err.Error(), "not rolled back") {
+		t.Fatalf("want different-instance no-rollback error, got: %v", err)
+	}
+	assertBinaryNotRolledBack(t, p.Binary)
+}
+
+// providerTakeoverProofFromSocket decodes a proof-capable version reply and a
+// legacy reply without proof fields over a real local unix socket.
+func TestProviderTakeoverProofFromSocketRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		wantID   string
+		wantFlag bool
+	}{
+		{"proof capable", `{"ok":true,"build_version":"v3.23.0-fix.37.4","instance_id":"inst-1","pid":42,"took_over_hotswap":true}` + "\n", "inst-1", true},
+		{"legacy", `{"ok":true,"build_version":"v3.23.0-fix.31.2"}` + "\n", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ln, err := net.Listen("unix", filepath.Join(dir, "provider.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				line, _ := bufio.NewReader(conn).ReadString('\n')
+				if !strings.Contains(line, `"version"`) {
+					return
+				}
+				_, _ = conn.Write([]byte(tc.reply))
+			}()
+			proof, ok := providerTakeoverProofFromSocket(Provider{StateDir: dir})
+			<-done
+			if !ok {
+				t.Fatal("providerTakeoverProofFromSocket returned ok=false")
+			}
+			if proof.InstanceID != tc.wantID || proof.TookOverHotSwap != tc.wantFlag {
+				t.Fatalf("proof = %+v, want instance %q flag %t", proof, tc.wantID, tc.wantFlag)
+			}
+			if tc.name == "proof capable" && proof.PID != 42 {
+				t.Fatalf("PID = %d, want 42", proof.PID)
+			}
+		})
+	}
 }
