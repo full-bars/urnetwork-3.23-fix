@@ -490,6 +490,39 @@ func TestTopSampleClockAmbiguousPeriodicHistoryAdvances(t *testing.T) {
 	}
 }
 
+func TestTopSampleClockAmbiguousPeriod3HistoryAdvances(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	hist := []float64{1, 2, 3, 1, 2}
+	if !unindexedHistoryPeriodic(hist) {
+		t.Fatal("period-3 history was not detected as periodic")
+	}
+	var c topSampleClock
+	c.observeUnindexed(base, hist, time.Second)
+	first := c.unindexedNewest
+	c.observeUnindexed(base.Add(3*time.Second), hist, time.Second)
+	if !c.unindexedNewest.After(first) {
+		t.Fatalf("period-3 history froze the newest time at %v", c.unindexedNewest)
+	}
+	if want := base.Add(3 * time.Second); !c.unindexedNewest.Equal(want) {
+		t.Fatalf("period-3 history newest = %v, want elapsed fallback %v", c.unindexedNewest, want)
+	}
+}
+
+func TestTopSampleClockNonPeriodicDuplicateStaysPut(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	hist := []float64{1, 2, 3, 4, 5}
+	if unindexedHistoryPeriodic(hist) {
+		t.Fatal("non-periodic history was detected as periodic")
+	}
+	var c topSampleClock
+	c.observeUnindexed(base, hist, time.Second)
+	first := c.unindexedNewest
+	c.observeUnindexed(base.Add(2*time.Second), hist, time.Second)
+	if !c.unindexedNewest.Equal(first) {
+		t.Fatalf("non-periodic duplicate moved newest from %v to %v", first, c.unindexedNewest)
+	}
+}
+
 func TestTopSampleClockDuplicateSnapshotStaysPut(t *testing.T) {
 	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	hist := []float64{1, 4, 2, 8}

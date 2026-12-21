@@ -191,7 +191,7 @@ func unindexedHistoryPeriodic(hist []float64) bool {
 	if n < 2 {
 		return false
 	}
-	for period := 1; period <= n/2; period++ {
+	for period := 1; period < n; period++ {
 		match := true
 		for i := period; i < n; i++ {
 			a, b := hist[i], hist[i-period]
