@@ -118,6 +118,8 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 				} else {
 					value = "DOWN: " + text
 				}
+			} else if port.Reason == "" && port.Error != "" {
+				value = "DOWN: " + port.Error
 			}
 		}
 		rows = append(rows, topExtenderRow{port.Name, value, level})
