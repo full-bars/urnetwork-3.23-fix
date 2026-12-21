@@ -312,14 +312,22 @@ func TestOption1Stage2CachedTCPExitReuseAndExpiry(t *testing.T) {
 	}
 }
 
+// The shortcut runs on the real IPv4 open path: a loopback SOCKS5 server that
+// refuses UDP ASSOCIATE with 0x07 makes checkProxyUDP set the typed refusal
+// flag, skips Stage 3, and records udp no.
 func TestOption1Stage3FreshIPv4NoRelayRefusedProducesUDPNo(t *testing.T) {
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.5:1080"}
+	server := startFakeSocks5(t, "", "", true)
+	settings := proxySettingsFor(server)
 
 	var udpStageCalls atomic.Int32
-	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
-		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true}
-	})
+	store := newProxyUDPCheckStore(checkProxyUDP)
 	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
 		dials := proxyIPv6Dials{
 			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
@@ -339,6 +347,12 @@ func TestOption1Stage3FreshIPv4NoRelayRefusedProducesUDPNo(t *testing.T) {
 	res := store.Check(withIPv6Sweep(context.Background()), settings, now)
 	if res.Status != proxyUDPNoRelay {
 		t.Fatalf("IPv4 UDP status = %v, want no_relay", res.Status)
+	}
+	store.mu.Lock()
+	relayUnavailable := store.entries[settings.Key()].result.relayUnavailable
+	store.mu.Unlock()
+	if !relayUnavailable {
+		t.Fatal("typed UDP ASSOCIATE refusal did not set relayUnavailable on the IPv4 result")
 	}
 	if udpStageCalls.Load() != 0 {
 		t.Fatalf("Stage 3 udpExit called %d times, want 0", udpStageCalls.Load())
@@ -707,27 +721,34 @@ func TestOption1StateFileRoundTripOldFormat(t *testing.T) {
 	}
 }
 
+// The IPv4 UDP verdicts come from the real check against loopback proxies, not
+// canned results: ok, associate refusal, exit mismatch and unknown tcp exit.
 func TestOption1IPv4UDPUnchanged(t *testing.T) {
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	cases := []struct {
-		name   string
-		result proxyUDPResult
-		want   proxyUDPStatus
+		name             string
+		refuseUDP        bool
+		tcpExitBody      string
+		want             proxyUDPStatus
+		wantRelayUnavail bool
 	}{
-		{"ok", proxyUDPResult{Status: proxyUDPOK, TCPExit: "198.51.100.1", UDPExit: "198.51.100.1"}, proxyUDPOK},
-		{"no_relay", proxyUDPResult{Status: proxyUDPNoRelay}, proxyUDPNoRelay},
-		{"mismatch", proxyUDPResult{Status: proxyUDPExitMismatch, TCPExit: "198.51.100.1", UDPExit: "198.51.100.2"}, proxyUDPExitMismatch},
-		{"unknown", proxyUDPResult{Status: proxyUDPUnknown}, proxyUDPUnknown},
+		{"ok", false, "127.0.0.1", proxyUDPOK, false},
+		{"no_relay", true, "", proxyUDPNoRelay, true},
+		{"mismatch", false, "203.0.113.77", proxyUDPExitMismatch, false},
+		{"unknown", false, "", proxyUDPUnknown, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.30:1080"}
-			store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
-				return tc.result
-			})
-			got := store.Check(context.Background(), settings, now)
+			withUdpCheckTargets(t, startFakeStun(t))
+			server := startFakeSocks5(t, "", "", tc.refuseUDP)
+			server.tcpExitBody = tc.tcpExitBody
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			got := checkProxyUDP(ctx, proxySettingsFor(server))
 			if got.Status != tc.want {
-				t.Fatalf("status = %v, want %v", got.Status, tc.want)
+				t.Fatalf("status = %v, want %v (err=%v)", got.Status, tc.want, got.Err)
+			}
+			if got.relayUnavailable != tc.wantRelayUnavail {
+				t.Fatalf("relayUnavailable = %v, want %v", got.relayUnavailable, tc.wantRelayUnavail)
 			}
 		})
 	}

@@ -126,8 +126,11 @@ func TestIPv6ReviewIPv4StatusExpiresWaitingForSlot(t *testing.T) {
 		wantStatus  proxyUDPStatus
 	}{
 		{
-			name:        "expired while waiting for a slot is dropped",
-			at:          now.Add(-proxyUDPTTL(proxyUDPNoRelay) + time.Second),
+			// Starts at 4m59s and the dispatch clock advances two seconds, so
+			// the five minute proof limit (not the 24 hour status TTL) is what
+			// drops it while waiting for a slot.
+			name:        "proof past five minutes while waiting for a slot is dropped",
+			at:          now.Add(-proxyIPv4UDPProofMaxAge + time.Second),
 			wantPresent: false,
 		},
 		{
@@ -330,7 +333,21 @@ func TestIPv6ReviewStage1SoftFailureNeedsSecondObservation(t *testing.T) {
 func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	hosts := []string{"api6.example", "ipv6.example"}
-	resolve := func(_ context.Context, host string) ([]net.IP, error) {
+	type attempt struct {
+		hasDeadline bool
+		remaining   time.Duration
+	}
+	var mu sync.Mutex
+	var resolveAttempts []attempt
+	resolve := func(ctx context.Context, host string) ([]net.IP, error) {
+		deadline, hasDeadline := ctx.Deadline()
+		remaining := time.Duration(0)
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		mu.Lock()
+		resolveAttempts = append(resolveAttempts, attempt{hasDeadline: hasDeadline, remaining: remaining})
+		mu.Unlock()
 		if host == "api6.example" {
 			return []net.IP{
 				net.ParseIP("2001:db8:1::1"),
@@ -340,11 +357,6 @@ func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
 		}
 		return []net.IP{net.ParseIP("2001:db8:2::1")}, nil
 	}
-	type attempt struct {
-		hasDeadline bool
-		remaining   time.Duration
-	}
-	var mu sync.Mutex
 	var dialed []string
 	var attempts []attempt
 	var wg sync.WaitGroup
@@ -395,15 +407,20 @@ func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
 			t.Fatalf("dialed order = %v, want %v", dialed, wantOrder)
 		}
 	}
+	if len(resolveAttempts) != len(hosts) {
+		t.Fatalf("resolve deadline records = %d, want %d (one per lazily resolved host)", len(resolveAttempts), len(hosts))
+	}
 	if len(attempts) != len(wantOrder) {
 		t.Fatalf("attempt deadline records = %d, want %d", len(attempts), len(wantOrder))
 	}
-	for i, a := range attempts {
-		if !a.hasDeadline {
-			t.Fatalf("attempt %d dial context had no deadline, want a bounded per-address deadline", i)
-		}
-		if a.remaining <= 0 || a.remaining > 10*time.Second {
-			t.Fatalf("attempt %d remaining = %v, want within the per-address bound below the 15s stage budget", i, a.remaining)
+	for name, records := range map[string][]attempt{"resolve": resolveAttempts, "dial": attempts} {
+		for i, a := range records {
+			if !a.hasDeadline {
+				t.Fatalf("%s %d context had no deadline, want a bounded per-address deadline", name, i)
+			}
+			if a.remaining <= proxyIPv6TCPExitAttemptLimit-time.Second || a.remaining > proxyIPv6TCPExitAttemptLimit {
+				t.Fatalf("%s %d remaining = %v, want the %v per-address bound", name, i, a.remaining, proxyIPv6TCPExitAttemptLimit)
+			}
 		}
 	}
 }
