@@ -628,6 +628,41 @@ func TestUpdateVerification_HotSwapLegacySnapshotSamePIDExecveConfirms(t *testin
 	}
 }
 
+// A takeover that lands after the main verification loop's last poll (the
+// successor ACKs while the retiring parent is draining) must still confirm
+// during the bounded settle window instead of rolling the binary back.
+func TestUpdateVerification_HotSwapLateConfirmationAfterWindow(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.4"
+	p, backup := setupHotSwapRollbackFiles(t, testProvider("/home/user/.urnetwork", 100))
+	cfg := testConfig(tag)
+	recorded := false
+	verifyRecordSuccessFn = func(string) { recorded = true }
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	successorProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-candidate", PID: 200, TookOverHotSwap: true}
+	calls := 0
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		calls++
+		if calls <= 40 {
+			return parentProof, true
+		}
+		return successorProof, true
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	if err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof); err != nil {
+		t.Fatalf("late takeover after the main window must confirm, got: %v", err)
+	}
+	if calls != 41 {
+		t.Fatalf("expected the confirmation on the first settle poll (call 41), got %d calls", calls)
+	}
+	if !recorded {
+		t.Error("expected late HotSwap success to be recorded")
+	}
+	assertBinaryNotRolledBack(t, p.Binary)
+}
+
 // A different provider instance already answering the socket must prevent a
 // rollback even while the old PID is still alive and verification timed out.
 func TestUpdateVerification_HotSwapDifferentInstanceNoRollback(t *testing.T) {

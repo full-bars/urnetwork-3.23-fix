@@ -1049,6 +1049,31 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 	if fi, err := os.Stat(p.Binary); err == nil {
 		swapTime = fi.ModTime()
 	}
+	recordProofAnswer := func(proof takeoverProof, ok bool) bool {
+		proofReachable = ok
+		if !ok {
+			proofObservation = "control socket did not answer during the verification window"
+			return false
+		}
+		lastProof = proof
+		lastProofSeen = true
+		proofObservation = fmt.Sprintf("control socket answered with version %q instance %q took_over_hotswap=%t", proof.BuildVersion, proof.InstanceID, proof.TookOverHotSwap)
+		if proof.InstanceID == "" {
+			return false
+		}
+		proofCapable = true
+		if !takeoverProofConfirms(proof, proofAnchor, cfg.Tag) {
+			return false
+		}
+		proofPID := proof.PID
+		if proofPID == 0 {
+			proofPID = oldPID
+		}
+		fmt.Printf("verified %s running %s (pid %d; provider reported the HotSwap takeover over its control socket)\n", providerLabel(p), cfg.Tag, proofPID)
+		verifyRecordSuccessFn(p.StateDir)
+		verifyPruneBackupsFn(p.Binary, 2)
+		return true
+	}
 	for i := 0; i < maxIterations; i++ {
 		// Adaptive sleep: poll every 2s while waiting for the restart to
 		// land (old PID still alive), then every 3s once a new PID appears
@@ -1076,26 +1101,8 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		suppressImageConfirm := false
 		if hotSwapTriggered {
 			proof, ok := verifyTakeoverProofFn(p)
-			proofReachable = ok
-			if ok {
-				lastProof = proof
-				lastProofSeen = true
-				proofObservation = fmt.Sprintf("control socket answered with version %q instance %q took_over_hotswap=%t", proof.BuildVersion, proof.InstanceID, proof.TookOverHotSwap)
-			} else {
-				proofObservation = "control socket did not answer during the verification window"
-			}
-			if ok && proof.InstanceID != "" {
-				proofCapable = true
-				if takeoverProofConfirms(proof, proofAnchor, cfg.Tag) {
-					proofPID := proof.PID
-					if proofPID == 0 {
-						proofPID = oldPID
-					}
-					fmt.Printf("verified %s running %s (pid %d; provider reported the HotSwap takeover over its control socket)\n", providerLabel(p), cfg.Tag, proofPID)
-					verifyRecordSuccessFn(p.StateDir)
-					verifyPruneBackupsFn(p.Binary, 2)
-					return nil
-				}
+			if recordProofAnswer(proof, ok) {
+				return nil
 			}
 			suppressImageConfirm = proofCapable || proofSnapshotFailed
 		}
@@ -1285,6 +1292,25 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		if !hotSwapTriggered && i > 10 && oldPID > 0 && !pidChanged && !verifyPidIsAliveFn(oldPID) {
 			fmt.Printf("provider %s (pid %d) exited but no new provider found after ~%ds — restart may have failed\n", providerLabel(p), oldPID, 3+i*2)
 			break
+		}
+	}
+
+	if hotSwapTriggered {
+		// The last loop poll runs just before the window ends. A successor
+		// ACK can still land after it while the retiring parent drains, so
+		// keep asking for the takeover proof for a short bounded settle
+		// window. A completed takeover is confirmed here (or a different
+		// instance is remembered for the rollback guard below) instead of
+		// replacing the installed binary underneath the new instance.
+		const settlePolls = 5
+		for settle := 0; settle < settlePolls; settle++ {
+			if settle > 0 {
+				verifySleepFn(1 * time.Second)
+			}
+			proof, ok := verifyTakeoverProofFn(p)
+			if recordProofAnswer(proof, ok) {
+				return nil
+			}
 		}
 	}
 
