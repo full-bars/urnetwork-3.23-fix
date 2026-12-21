@@ -464,3 +464,32 @@ func TestFetchProxyCellDetailHandlesLargePoolOver1MiB(t *testing.T) {
 		t.Fatalf("got[43] = %+v, want IPv6=yes IPv6UDP=yes", got[43])
 	}
 }
+
+func TestIPv6CachedPopupOrderIPv6ClassThenSeverity(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyHeatmapIPv6 = true
+	m.proxyCells = []proxyCell{
+		{index: 10, state: connect.ProxyCellDegraded, bucket: 1},
+		{index: 11, state: connect.ProxyCellUp, bucket: 1},
+		{index: 12, state: connect.ProxyCellUp, bucket: 1},
+		{index: 13, state: connect.ProxyCellDegraded, bucket: 1},
+	}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		10: {Index: 10, IPv6: "no"},
+		11: {Index: 11, IPv6: "yes", IPv6UDP: "yes"},
+		12: {Index: 12, IPv6: "yes", IPv6UDP: "unknown"},
+		13: {Index: 13, IPv6: "yes", IPv6UDP: "unknown"},
+	}
+	p := proxyHeatmapPoint{x: 0, y: 0}
+	m.proxyHeatmapHits = map[proxyHeatmapPoint][]int{p: {10, 11, 12, 13}}
+	got := m.proxyCellAt(p.x, p.y)
+	want := []int{11, 13, 12, 10}
+	if len(got) != len(want) {
+		t.Fatalf("cached popup order = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("cached popup order = %v, want %v (IPv6 class first, severity tie-break)", got, want)
+		}
+	}
+}
