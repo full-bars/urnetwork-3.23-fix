@@ -105,7 +105,7 @@ func (m *topModel) blendSeriesSet() (series []blendSeriesData, hasV6 bool) {
 					dst.nowTotal = dst.nowV4 + dst.nowV6
 				}
 			}
-			computeBlendStats(dst, blendStatsWindowSec)
+			computeBlendStats(dst, blendStatsWindowSec, m.now())
 		}
 		if f != nil {
 			fill(&series[0], d.TotalTx, &f.TotalTx)
@@ -144,7 +144,7 @@ func (m *topModel) blendSeriesSet() (series []blendSeriesData, hasV6 bool) {
 	}
 	series = []blendSeriesData{total, billable}
 	for i := range series {
-		computeBlendStats(&series[i], blendStatsWindowSec)
+		computeBlendStats(&series[i], blendStatsWindowSec, m.now())
 	}
 	return series, false
 }

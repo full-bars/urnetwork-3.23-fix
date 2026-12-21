@@ -750,6 +750,20 @@ func TestTopBlendCombinedFallbackLabels(t *testing.T) {
 	}
 }
 
+func TestBlendPeakAgeAdvancesWhenSnapshotStalls(t *testing.T) {
+	now := time.Unix(1_790_000_000, 0)
+	s := blendSeriesData{intervalSec: 1, histTotal: []float64{1, 5, 2, 3}, histNewest: now.Add(-30 * time.Second)}
+	computeBlendStats(&s, 180, now)
+	if s.peak != 5 || s.peakAgeSec != 32 {
+		t.Fatalf("stalled peak = %v age %ds, want 5 age 32s (two sample steps plus 30s stall)", s.peak, s.peakAgeSec)
+	}
+	fresh := blendSeriesData{intervalSec: 1, histTotal: []float64{1, 5, 2, 3}, histNewest: now}
+	computeBlendStats(&fresh, 180, now)
+	if fresh.peakAgeSec != 2 {
+		t.Fatalf("fresh peak age = %d, want 2s", fresh.peakAgeSec)
+	}
+}
+
 func TestTopBlendTrafficPage80x24LingerBannerShowsEveryBand(t *testing.T) {
 	m, _ := newBlendTestModel(t, true)
 	m.providers[0].User, m.providers[0].Unit = "alice", "urnetwork.service"

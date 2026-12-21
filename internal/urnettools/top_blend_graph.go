@@ -39,7 +39,7 @@ type blendSeriesData struct {
 }
 
 // computeBlendStats fills the 3-minute summary metrics on s from its history.
-func computeBlendStats(s *blendSeriesData, windowSec int) {
+func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 	if s.intervalSec <= 0 {
 		s.intervalSec = 1
 	}
@@ -91,7 +91,13 @@ func computeBlendStats(s *blendSeriesData, windowSec int) {
 		s.peak = s.nowTotal
 		s.peakAgeSec = 0
 	} else if len(win) > 0 {
-		s.peakAgeSec = int(math.Round(float64(len(win)-1-peakIdx) * s.intervalSec))
+		age := float64(len(win)-1-peakIdx) * s.intervalSec
+		if !s.histNewest.IsZero() && !now.IsZero() {
+			if elapsed := now.Sub(s.histNewest).Seconds(); elapsed > 0 {
+				age += elapsed
+			}
+		}
+		s.peakAgeSec = int(math.Round(age))
 	}
 	if len(win) > 0 {
 		s.mean = sum / float64(len(win))
