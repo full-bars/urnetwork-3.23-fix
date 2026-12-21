@@ -843,6 +843,37 @@ func TestDemoModeSupportsProbeCoverage(t *testing.T) {
 	}
 }
 
+// Switching from a health grid that populated hit targets to bars-only probe
+// coverage must not leave the old grid's popup targets active.
+func TestProbeCoverageBarsOnlyClearsStaleGridHits(t *testing.T) {
+	m := probeCoverageOwnerFixture(t, tui.DefaultTheme())
+	m.setHeatmapView(heatmapViewHealth)
+	m.proxyHeatmapStyle = heatmapBlocks
+	wide, _ := showOnSim(t, m, 140, 40)
+	if len(m.proxyHeatmapHits) == 0 {
+		t.Fatalf("health grid render at 140x40 did not populate hit targets:\n%s", wide)
+	}
+	var stale proxyHeatmapPoint
+	for p := range m.proxyHeatmapHits {
+		stale = p
+		break
+	}
+	m.setHeatmapView(heatmapViewProbeCoverage)
+	narrow, _ := showOnSim(t, m, 80, 24)
+	if !strings.Contains(narrow, "Probe coverage") || !strings.Contains(narrow, "IPv6 decided") {
+		t.Fatalf("narrow frame did not draw probe coverage bars:\n%s", narrow)
+	}
+	if strings.Contains(narrow, "map:") {
+		t.Fatalf("narrow probe coverage should be bars only:\n%s", narrow)
+	}
+	if m.proxyHeatmapHits != nil {
+		t.Fatalf("health grid hit map survived a bars-only coverage render: %d stale cells", len(m.proxyHeatmapHits))
+	}
+	if got := m.proxyCellAt(stale.x, stale.y); len(got) != 0 {
+		t.Fatalf("stale hit at (%d,%d) still resolves %d proxies after bars-only coverage render", stale.x, stale.y, len(got))
+	}
+}
+
 func TestDemoDetailClientCountsMatchGrid(t *testing.T) {
 	src := newDemoTopSource(func() time.Time { return topBase })
 	gridSrc, ok := src.(topProxyGridSource)

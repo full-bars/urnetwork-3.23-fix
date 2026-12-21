@@ -65,6 +65,7 @@ func (m *topModel) render(b *tui.Buffer) {
 	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
+	m.proxyHeatmapHits = nil
 	m.compact = false
 	if m.splashActive(b.Rect()) {
 		// The splash is the whole frame. The polls run behind it as usual.
