@@ -1441,15 +1441,16 @@ rm -f /tmp/urnet-tools-t
 # this release just above, so this check runs with the tool users actually
 # get; the old-tool leg above documents the pre-33 verification gap it
 # replaces.
-T_BIN_VER_BEFORE_REPIN=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-if echo "$T_BIN_VER_BEFORE_REPIN" | grep -qF "$EXPECTED_BASE"; then
+T_BIN_VER_BEFORE_REPIN=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9A-Za-z.-]+" || true)
+T_EXPECTED_FULL=$(echo "$EXPECTED_VERSION" | grep -oE "v3\.23\.0-fix\.[0-9A-Za-z.-]+" | head -1)
+if [ -n "$T_BIN_VER_BEFORE_REPIN" ] && [ "$T_BIN_VER_BEFORE_REPIN" = "$T_EXPECTED_FULL" ]; then
   # cmdUpdate skips with reportAlreadyCurrent when the target is already
   # installed; -f does not bypass that. Run the command and verify it stays on
   # the target, but record that the update path was not exercised.
   T_REPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_REPIN_RC=$?
   echo "$T_REPIN_OUT" | tail -8 | sed 's/^/    | /' | tee -a "$REPORT"
   BIN_VER_REPINNED=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-  if [ "$T_REPIN_RC" -eq 0 ] && [ -n "$BIN_VER_REPINNED" ] && echo "$BIN_VER_REPINNED" | grep -qF "$EXPECTED_BASE"; then
+  if [ "$T_REPIN_RC" -eq 0 ] && [ -n "$BIN_VER_REPINNED" ] && [ "$BIN_VER_REPINNED" = "$T_EXPECTED_FULL" ]; then
     skip "T: gated re-pin to $EXPECTED_BASE was a same-version no-op (provider already on $T_BIN_VER_BEFORE_REPIN); update path not exercised"
   else
     t1bad "T: same-version re-pin to $EXPECTED_BASE failed (exit $T_REPIN_RC, got $BIN_VER_REPINNED) -- later sections would test the wrong binary"
