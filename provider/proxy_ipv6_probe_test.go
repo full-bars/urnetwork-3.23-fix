@@ -311,6 +311,14 @@ func TestProxyIPv6YesWithUnknownUDPRetriesSoon(t *testing.T) {
 
 func TestProxyIPv6GreetUserOnlyCredentials(t *testing.T) {
 	client, server := net.Pipe()
+	deadline := time.Now().Add(5 * time.Second)
+	if err := client.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
 	done := make(chan error, 1)
 	go func() {
 		defer server.Close()
@@ -342,7 +350,6 @@ func TestProxyIPv6GreetUserOnlyCredentials(t *testing.T) {
 	if err := proxyIPv6Greet(client, "u", ""); err != nil {
 		t.Fatalf("user-only greet failed: %v", err)
 	}
-	client.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
