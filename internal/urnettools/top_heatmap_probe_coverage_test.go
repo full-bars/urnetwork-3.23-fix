@@ -769,6 +769,32 @@ func TestProbeCoverageCompactBarsFitShortPane(t *testing.T) {
 	}
 }
 
+// At a 60x6 Proxies panel the three capability bars need every row, so the
+// totals line gives way instead of dropping the UDP over IPv6 result.
+func TestProbeCoverageKeepsAllBarsAt60x6(t *testing.T) {
+	m := probeCoverageOwnerFixture(t, tui.DefaultTheme())
+	buf := tui.New(60, 6)
+	m.drawProxies(buf)
+	out := buf.String()
+	for _, want := range []string{"IPv6 decided", "UDP decided", "UDP over IPv6 decided"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("60x6 coverage missing %q:\n%s", want, out)
+		}
+	}
+	barRows := 0
+	for i, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if strings.ContainsAny(line, "█▓▒░") {
+			barRows++
+		}
+		if w := tui.StringWidth(line); w > 60 {
+			t.Errorf("60x6 row %d is %d wide:\n%s", i, w, out)
+		}
+	}
+	if barRows != 3 {
+		t.Errorf("60x6 coverage drew %d bar rows, want 3:\n%s", barRows, out)
+	}
+}
+
 func TestProbeCoverageHintAndHelpMentionViewAndKey(t *testing.T) {
 	joined := strings.Join(helpLines, "\n")
 	for _, want := range []string{

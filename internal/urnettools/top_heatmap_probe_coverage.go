@@ -398,6 +398,7 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 
 	barRows := 3
 	compactBars := false
+	showTotals := true
 	// Try to keep the breakdown rows by compacting the note first.
 	if 1+3*len(bars)+len(missing)+len(noteLines) > h && len(noteLines) == 2 {
 		compact := "unknown=probed,no answer; notprobed=never tried"
@@ -407,13 +408,25 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 			noteLines = noteLines[:1]
 		}
 	}
-	if 1+3*len(bars)+len(missing)+len(noteLines) > h && 1+2*len(bars)+len(missing) <= h {
-		// A short pane keeps every bar with its title and bar row, dropping
-		// the breakdown lines first so no bar disappears off the bottom.
-		compactBars = true
-		barRows = 2
+	if 1+3*len(bars)+len(missing)+len(noteLines) > h {
+		switch {
+		case 1+2*len(bars)+len(missing) <= h:
+			// A short pane keeps every bar with its title and bar row, dropping
+			// the breakdown lines first so no bar disappears off the bottom.
+			compactBars = true
+			barRows = 2
+		case len(bars) > 0 && 2*len(bars)+len(missing) <= h:
+			// At the tightest height the bars alone fill the pane; drop the
+			// totals rows so all three results still fit.
+			compactBars = true
+			barRows = 2
+			showTotals = false
+		}
 	}
-	required := 1 + barRows*len(bars) + len(missing)
+	required := barRows*len(bars) + len(missing)
+	if showTotals {
+		required++
+	}
 	showSecondary, showHint := false, false
 	hint := probeCoverageHintFull
 	if tui.StringWidth(hint) > barsW {
@@ -457,9 +470,11 @@ func (m *topModel) drawProbeCoverage(b *tui.Buffer, allowMap bool) {
 		b.Put(tui.Truncate(text, barsW, th.ASCII), 0, y, style)
 		y++
 	}
-	put(totalsPrimary, tui.Style{})
-	if showSecondary {
-		put(totalsSecondary, th.Dim)
+	if showTotals {
+		put(totalsPrimary, tui.Style{})
+		if showSecondary {
+			put(totalsSecondary, th.Dim)
+		}
 	}
 	for _, bar := range bars {
 		if y >= h {
