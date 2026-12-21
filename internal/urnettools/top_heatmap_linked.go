@@ -396,7 +396,7 @@ func linkedMapLegendShort(kind linkedMapKind) string {
 	case linkedMapUDP:
 		return "1-9 fail * v6 ! udp6 fail ? unk"
 	default:
-		return "1-9 dead ! drop o conn + up p park"
+		return "1-9 dead !drop oconn +up p park"
 	}
 }
 
