@@ -169,6 +169,25 @@ func TestHeatmapLinked60ColLegendsFit(t *testing.T) {
 	}
 }
 
+// At a popup height of five rows the compact summary still shows the UDP
+// counts (the disclaimer is the only line that cannot fit).
+func TestHeatmapLinkedCompactPopupFiveRowsKeepsUDP(t *testing.T) {
+	m := linkedMapsOwnerFixture(t, tui.DefaultTheme())
+	base := tui.New(60, 5)
+	m.drawProxyLinkedMaps(base)
+	m.proxyPopup = true
+	m.proxyLinkedCurX, m.proxyLinkedCurY = 0, 0
+	m.proxyPopupRect = tui.Rect{W: 60, H: 5}
+	buf := tui.New(60, 5)
+	m.drawLinkedProxyPopup(buf)
+	out := buf.String()
+	for _, want := range []string{"G[0,0]", "v6:", "udp:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("five-row compact popup missing %q:\n%s", want, out)
+		}
+	}
+}
+
 // A dense pool in a 60x6 linked pane keeps the popup summary complete: compact
 // lines still name health, IPv6, UDP counts and the identity disclaimer.
 func TestHeatmapLinkedDensePopupCompactFitsHeight(t *testing.T) {

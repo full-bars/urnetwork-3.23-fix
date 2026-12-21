@@ -463,7 +463,16 @@ func (m *topModel) drawProxyLinkedMaps(b *tui.Buffer) {
 	// single-map fallback with a clear note.
 	if numMaps > 1 && w < minSideW {
 		stackedNeed := 2 + 3*numMaps // note/coverage + numMaps*(header+2 rows) + detail
-		if h >= stackedNeed && w >= 24 {
+		// Stacked rows put the short legend after the map title, so only use
+		// the stacked layout when every legend fits without truncation.
+		stackedLegendW := 0
+		for _, k := range kinds {
+			title, _ := m.linkedMapHeader(k)
+			if need := tui.StringWidth(title) + tui.StringWidth("  "+linkedMapLegendShort(k)); need > stackedLegendW {
+				stackedLegendW = need
+			}
+		}
+		if h >= stackedNeed && w >= stackedLegendW {
 			m.drawProxyLinkedStacked(b, pool, kinds, hasIPv6, hasUDP)
 			return
 		}
