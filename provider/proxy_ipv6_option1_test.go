@@ -41,6 +41,16 @@ func serveSocks5ConnectAction(conn net.Conn, action string, replyCode byte) {
 	_, _ = conn.Write([]byte{5, replyCode, 0, 1, 0, 0, 0, 0, 0, 0})
 }
 
+func enableOption1IPv6Probe(t *testing.T) {
+	t.Helper()
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOption1Stage1RulesetRefusalNoControl(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
@@ -372,6 +382,7 @@ func TestOption1Stage3FreshIPv4NoRelayRefusedProducesUDPNo(t *testing.T) {
 // A proxy that opens the UDP relay and carries IPv6 UDP but answers no IPv4
 // STUN must still run the IPv6 STUN probe and decide on its own evidence.
 func TestOption1Stage3FreshIPv4STUNSilentStillProbesIPv6(t *testing.T) {
+	enableOption1IPv6Probe(t)
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.6:1080"}
 	for _, tc := range []struct {
@@ -598,6 +609,7 @@ func TestOption1BackoffScheduleTable(t *testing.T) {
 }
 
 func TestOption1SnapshotCoverageAndGateInvariants(t *testing.T) {
+	enableOption1IPv6Probe(t)
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.10:1080"}
 
@@ -633,6 +645,7 @@ func TestOption1SnapshotCoverageAndGateInvariants(t *testing.T) {
 }
 
 func TestOption1StateFileRoundTripOldFormat(t *testing.T) {
+	enableOption1IPv6Probe(t)
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "proxy_udp_state.json")
