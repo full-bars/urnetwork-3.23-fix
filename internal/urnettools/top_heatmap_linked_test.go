@@ -146,6 +146,53 @@ func linkedMapsOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 	return m
 }
 
+// At 60 columns three side-by-side maps get 19 columns each; the short
+// legends must wrap instead of being truncated so every glyph stays explained.
+func TestHeatmapLinked60ColLegendsFit(t *testing.T) {
+	m := linkedMapsOwnerFixture(t, tui.DefaultTheme())
+	buf := tui.New(60, 6)
+	m.drawProxyLinkedMaps(buf)
+	out := buf.String()
+	for _, want := range []string{
+		"* udp6 ! udp6 fail", "6 yes - no",
+		"1-9 fail * v6 !", "udp6 fail ? unk",
+		"1-9 dead o conn +", "up",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("60-col linked legends missing %q:\n%s", want, out)
+		}
+	}
+	for i, line := range strings.Split(out, "\n") {
+		if w := tui.StringWidth(line); w > 60 {
+			t.Fatalf("row %d is %d cells in 60 columns", i, w)
+		}
+	}
+}
+
+// A dense pool in a 60x6 linked pane keeps the popup summary complete: compact
+// lines still name health, IPv6, UDP counts and the identity disclaimer.
+func TestHeatmapLinkedDensePopupCompactFitsHeight(t *testing.T) {
+	m := linkedMapsOwnerFixture(t, tui.DefaultTheme())
+	base := tui.New(60, 6)
+	m.drawProxyLinkedMaps(base)
+	m.proxyPopup = true
+	m.proxyLinkedCurX, m.proxyLinkedCurY = 0, 0
+	m.proxyPopupRect = tui.Rect{W: 60, H: 6}
+	buf := tui.New(60, 6)
+	m.drawLinkedProxyPopup(buf)
+	out := buf.String()
+	for _, want := range []string{"G[0,0]", "H:", "v6:", "udp:", "Shared location does not prove shared identity."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("compact 60x6 popup missing %q:\n%s", want, out)
+		}
+	}
+	for i, line := range strings.Split(out, "\n") {
+		if w := tui.StringWidth(line); w > 60 {
+			t.Fatalf("compact popup row %d is %d cells in 60 columns", i, w)
+		}
+	}
+}
+
 func TestHeatmapLinkedMapsGolden140x40(t *testing.T) {
 	m := linkedMapsOwnerFixture(t, tui.DefaultTheme())
 	got, _ := showOnSim(t, m, 140, 40)

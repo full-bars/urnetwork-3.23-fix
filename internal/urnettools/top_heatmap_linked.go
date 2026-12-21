@@ -3,6 +3,7 @@ package urnettools
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/internal/tui"
@@ -399,6 +400,35 @@ func linkedMapLegendShort(kind linkedMapKind) string {
 	}
 }
 
+// wrapLinkedLegend splits a legend at spaces so each line fits width. A word
+// longer than width stays on its own line and is truncated by the caller.
+func wrapLinkedLegend(text string, width int) []string {
+	if width <= 0 || tui.StringWidth(text) <= width {
+		return []string{text}
+	}
+	var lines []string
+	cur := ""
+	for _, word := range strings.Fields(text) {
+		if cur == "" {
+			cur = word
+			continue
+		}
+		if tui.StringWidth(cur)+1+tui.StringWidth(word) <= width {
+			cur += " " + word
+			continue
+		}
+		lines = append(lines, cur)
+		cur = word
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	return lines
+}
+
 // drawProxyLinkedMaps renders the linked maps view inside the Proxies panel.
 func (m *topModel) drawProxyLinkedMaps(b *tui.Buffer) {
 	th := m.theme
@@ -457,16 +487,6 @@ func (m *topModel) drawProxyLinkedMaps(b *tui.Buffer) {
 		m.drawProxyHeatmap(b)
 		return
 	}
-	showLegend := h >= 6
-	footerRows := 3
-	if !showLegend {
-		footerRows = 2
-	}
-	mapH := h - 1 - footerRows
-	if mapH < 1 {
-		mapH = 1
-	}
-
 	gap := 1
 	if numMaps > 1 && w >= 70 {
 		gap = 2
@@ -474,6 +494,40 @@ func (m *topModel) drawProxyLinkedMaps(b *tui.Buffer) {
 	paneW := (w - gap*(numMaps-1)) / numMaps
 	if paneW < 1 {
 		paneW = 1
+	}
+	showLegend := h >= 6
+	legendRows := 0
+	legends := make([][]string, numMaps)
+	if showLegend {
+		legendRows = 1
+		for i, k := range kinds {
+			leg := linkedMapLegend(k, th.ASCII)
+			if tui.StringWidth(leg) > paneW {
+				leg = linkedMapLegendShort(k)
+			}
+			legends[i] = wrapLinkedLegend(leg, paneW)
+			if len(legends[i]) > legendRows {
+				legendRows = len(legends[i])
+			}
+		}
+		if legendRows > 2 {
+			legendRows = 2
+		}
+	}
+	footerRows := 2 + legendRows
+	if !showLegend {
+		footerRows = 2
+	}
+	mapH := h - 1 - footerRows
+	if showLegend && mapH < 1 && legendRows > 1 {
+		// One legend row plus the coverage and detail rows already use the
+		// space; keep a one-row legend (truncated) so the maps stay visible.
+		legendRows = 1
+		footerRows = 2 + legendRows
+		mapH = h - 1 - footerRows
+	}
+	if mapH < 1 {
+		mapH = 1
 	}
 	m.clampLinkedCursor(paneW, mapH)
 
@@ -511,15 +565,17 @@ func (m *topModel) drawProxyLinkedMaps(b *tui.Buffer) {
 	}
 
 	curY := 1 + mapH
-	if showLegend {
-		for _, pane := range panes {
-			leg := linkedMapLegend(pane.kind, th.ASCII)
-			if tui.StringWidth(leg) > pane.rect.W {
-				leg = linkedMapLegendShort(pane.kind)
+	if showLegend && legendRows > 0 {
+		for i, pane := range panes {
+			lines := legends[i]
+			if len(lines) > legendRows {
+				lines = lines[:legendRows]
 			}
-			b.Put(tui.Truncate(leg, pane.rect.W, th.ASCII), pane.rect.X, curY, th.Dim)
+			for li, line := range lines {
+				b.Put(tui.Truncate(line, pane.rect.W, th.ASCII), pane.rect.X, curY+li, th.Dim)
+			}
 		}
-		curY++
+		curY += legendRows
 	}
 	if curY < h {
 		m.drawLinkedCoverageLine(b, curY, pool, hasIPv6, hasUDP, false)
@@ -876,6 +932,26 @@ func (m *topModel) drawLinkedProxyPopup(b *tui.Buffer) {
 			row := fmt.Sprintf("proxy[%d] %s  udp %s  %s", c.index, proxyCellStateName(c.state), udpTxt, m.proxyIPv6Compact(c.index))
 			lines = append(lines, row)
 		}
+	}
+
+	// When the full summary does not fit, use a compact layout that still
+	// shows health, IPv6, UDP and the identity disclaimer in the available rows.
+	if r.H-2 > 0 && len(lines) > r.H-2 {
+		compact := []string{
+			fmt.Sprintf("G[%d,%d] %s (%d)  H:%du %dd %ddr %dc %dp",
+				m.proxyLinkedCurX, m.proxyLinkedCurY, idRange, st.count,
+				st.up, st.dead, st.degraded, st.connecting, st.parked),
+		}
+		if hasIPv6 {
+			compact = append(compact, fmt.Sprintf("v6: %dy(%dok %dno %du) %dn %d? %d-",
+				st.v6Yes, st.v6UDPYes, st.v6UDPNo, st.v6UDPUnch, st.v6No, st.v6Unknown, st.v6NotProbed))
+		}
+		if hasUDP {
+			compact = append(compact, fmt.Sprintf("udp: %dok %dfail %d? %du",
+				st.udpOK, st.udpFail, st.udpUnknown, st.udpUnch))
+		}
+		compact = append(compact, "Shared location does not prove shared identity.")
+		lines = compact
 	}
 
 	w := 0
