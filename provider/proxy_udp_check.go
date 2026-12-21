@@ -415,6 +415,11 @@ const proxyIPv6StopBackoff = 15 * time.Minute
 // between the sweep picking its batch and this refresh running.
 var ipv6CompletionTime = func(now time.Time) time.Time { return time.Now() }
 
+// ipv6DispatchNow measures time spent waiting for an IPv6 probe worker slot so
+// IPv4 UDP TTL freshness is re-checked at dispatch. A variable so tests can
+// advance time while holding a slot without sleeping.
+var ipv6DispatchNow = time.Now
+
 // ipv6StageCompletedAt is the stamp base for a retry. It never lands before the
 // sweep's own time, so a pinned synthetic clock stays consistent with it.
 func ipv6StageCompletedAt(now time.Time) time.Time {
@@ -963,12 +968,6 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		break
 	}
 	previous := entry.ipv6
-	ipv4UDPStatus := proxyUDPUnknown
-	hasFreshIPv4UDP := false
-	if entry.done == nil && !entry.at.IsZero() && !entry.at.After(now) && now.Sub(entry.at) < proxyUDPTTL(entry.result.Status) {
-		ipv4UDPStatus = entry.result.Status
-		hasFreshIPv4UDP = true
-	}
 	self.ipv6Seq++
 	token := self.ipv6Seq
 	ipv6Done := make(chan struct{})
@@ -976,6 +975,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	entry.ipv6Token = token
 	entry.ipv6Done = ipv6Done
 	self.mu.Unlock()
+	waitStart := ipv6DispatchNow()
 
 	var measured proxyIPv6Result
 	measuredOK := false
@@ -997,9 +997,22 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			endedErr = ctx.Err()
 			break
 		}
-		// Stage 1 and Stages 2+3 each get their own udpCheckOverallLimit (15s)
-		// budget inside runProxyIPv6Stage, bounded here by 2*udpCheckOverallLimit.
-		stageCtx, cancel := context.WithTimeout(ctx, 2*udpCheckOverallLimit)
+		dispatchNow := now
+		if waited := ipv6DispatchNow().Sub(waitStart); waited > 0 {
+			dispatchNow = now.Add(waited)
+		}
+		self.mu.Lock()
+		current := self.cachedEntryLocked(key)
+		ipv4UDPStatus := proxyUDPUnknown
+		hasFreshIPv4UDP := false
+		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchNow) && dispatchNow.Sub(current.at) < proxyUDPTTL(current.result.Status) {
+			ipv4UDPStatus = current.result.Status
+			hasFreshIPv4UDP = true
+		}
+		self.mu.Unlock()
+		// Stages 1, 2, and 3 each get their own udpCheckOverallLimit (15s)
+		// budget inside runProxyIPv6Stage, bounded here by 3*udpCheckOverallLimit.
+		stageCtx, cancel := context.WithTimeout(ctx, 3*udpCheckOverallLimit)
 		if hasFreshIPv4UDP {
 			stageCtx = withIPv4UDPStatus(stageCtx, ipv4UDPStatus)
 		}

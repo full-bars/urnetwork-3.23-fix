@@ -475,17 +475,24 @@ func TestRunProxyIPv6StageStages23GetOwnBudget(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
-	var stage1Deadline, stage2Deadline time.Time
+	var stage1Deadline, stage2Deadline, stage3Deadline time.Time
+	clock := time.Now()
+	oldClock := proxyIPv6StageNow
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldClock })
 	dials := proxyIPv6Dials{
 		connect: func(ctx context.Context, _ *connect.ProxySettings, _ string) (byte, error) {
 			stage1Deadline, _ = ctx.Deadline()
+			clock = clock.Add(time.Second)
 			return 0x00, nil
 		},
 		tcpExit: func(ctx context.Context, _ *connect.ProxySettings) (string, error) {
 			stage2Deadline, _ = ctx.Deadline()
+			clock = clock.Add(time.Second)
 			return "2001:db8::1", nil
 		},
-		udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+		udpExit: func(ctx context.Context, _ *connect.ProxySettings) (string, error) {
+			stage3Deadline, _ = ctx.Deadline()
 			return "2001:db8::1", nil
 		},
 	}
@@ -497,7 +504,7 @@ func TestRunProxyIPv6StageStages23GetOwnBudget(t *testing.T) {
 	if stage1Deadline.IsZero() || stage2Deadline.IsZero() {
 		t.Fatalf("expected non-zero deadlines: stage1=%v stage2=%v", stage1Deadline, stage2Deadline)
 	}
-	if stage2Deadline.Before(stage1Deadline) {
-		t.Fatalf("stage23 deadline %v is before stage1 deadline %v", stage2Deadline, stage1Deadline)
+	if !stage2Deadline.After(stage1Deadline) || !stage3Deadline.After(stage2Deadline) {
+		t.Fatalf("stage deadlines are not independent: %v, %v, %v", stage1Deadline, stage2Deadline, stage3Deadline)
 	}
 }

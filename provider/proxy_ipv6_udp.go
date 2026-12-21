@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -79,18 +80,71 @@ func proxyIPv6UDPStatus(tcpExit, udpExit string) string {
 	return "yes"
 }
 
+// resolveProxyIPv4UDPAddr resolves a host:port to an IPv4 UDP address with the
+// probe's context so a slow DNS lookup ends with the probe.
+func resolveProxyIPv4UDPAddr(ctx context.Context, server string) (*net.UDPAddr, error) {
+	return resolveProxyIPv4UDPAddrWith(ctx, server, net.DefaultResolver.LookupIP)
+}
+
+func resolveProxyIPv4UDPAddrWith(
+	ctx context.Context,
+	server string,
+	lookup func(context.Context, string, string) ([]net.IP, error),
+) (*net.UDPAddr, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	host, portText, err := net.SplitHostPort(server)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, errors.New("invalid STUN port")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		ip4 := ip.To4()
+		if ip4 == nil {
+			return nil, errors.New("the STUN host has no IPv4 address")
+		}
+		return &net.UDPAddr{IP: ip4, Port: port}, nil
+	}
+	ips, err := lookup(ctx, "ip4", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if ip4 := ip.To4(); ip4 != nil {
+			return &net.UDPAddr{IP: ip4, Port: port}, nil
+		}
+	}
+	return nil, errors.New("the STUN host has no IPv4 address")
+}
+
 // proxyIPv4STUNAlive checks whether an already-opened SOCKS5 UDP relay carries
 // IPv4 STUN datagrams right now. Used by Stage 3 when the store has no fresh
 // IPv4 UDP verdict so IPv6 STUN silence is only classified as "no" on a proven
 // working relay.
 func proxyIPv4STUNAlive(ctx context.Context, pc net.PacketConn) bool {
+	return proxyIPv4STUNAliveWith(ctx, pc, udpCheckStunServers, resolveProxyIPv4UDPAddr)
+}
+
+func proxyIPv4STUNAliveWith(
+	ctx context.Context,
+	pc net.PacketConn,
+	servers []string,
+	resolve func(context.Context, string) (*net.UDPAddr, error),
+) bool {
 	buffer := make([]byte, 2048)
-	for _, server := range udpCheckStunServers {
+	for _, server := range servers {
 		if ctx.Err() != nil {
 			return false
 		}
-		destination, err := net.ResolveUDPAddr("udp4", server)
+		destination, err := resolve(ctx, server)
 		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
 			continue
 		}
 		request, transaction := newStunBindingRequest()

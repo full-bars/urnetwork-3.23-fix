@@ -78,7 +78,8 @@ func (r proxyIPv6Result) valid(now time.Time) bool {
 }
 
 // freshTCPExit returns the cached IPv6 TCP exit address and when it was
-// observed if it is still within proxyTCPExitMaxAge.
+// observed if it is still within proxyTCPExitMaxAge. Like the IPv4 path, reuse
+// requires a non-zero observation time so a restart cannot extend the window.
 func (r proxyIPv6Result) freshTCPExit(now time.Time) (string, time.Time, bool) {
 	if r.TCPExit == "" {
 		return "", time.Time{}, false
@@ -88,9 +89,6 @@ func (r proxyIPv6Result) freshTCPExit(now time.Time) (string, time.Time, bool) {
 		return "", time.Time{}, false
 	}
 	observedAt := r.tcpExitAt
-	if observedAt.IsZero() {
-		observedAt = r.At
-	}
 	if observedAt.IsZero() || observedAt.After(now) || now.Sub(observedAt) >= proxyTCPExitMaxAge {
 		return "", time.Time{}, false
 	}
@@ -170,10 +168,18 @@ type proxyIPv6ConnectHangup struct{ error }
 
 func (e proxyIPv6ConnectHangup) Unwrap() error { return e.error }
 
+// winsockECONNRESET is Winsock's WSAECONNRESET (10054). Go's syscall.ECONNRESET
+// on Windows does not match it, so check the errno value directly without build tags.
+const winsockECONNRESET syscall.Errno = 10054
+
 func isProxyIPv6ConnectHangupErr(err error) bool {
-	return errors.Is(err, io.EOF) ||
+	if errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET)
+		errors.Is(err, syscall.ECONNRESET) {
+		return true
+	}
+	var errno syscall.Errno
+	return errors.As(err, &errno) && errno == winsockECONNRESET
 }
 
 // proxyIPv6Reply classifies only replies that establish reachability or a

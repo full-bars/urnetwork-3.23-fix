@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+func TestIPv6ReviewHangupErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{io.EOF, true}, {syscall.ECONNRESET, true},
+		{fmt.Errorf("wrapped: %w", syscall.Errno(10054)), true},
+		{syscall.Errno(10053), false}, {errors.New("other"), false},
+	} {
+		if got := isProxyIPv6ConnectHangupErr(tc.err); got != tc.want {
+			t.Errorf("%v: got %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestIPv6ReviewTCPExitObservationTime(t *testing.T) {
+	now := time.Now()
+	r := proxyIPv6Result{TCPExit: "2001:db8::1", At: now.Add(-time.Hour)}
+	if _, _, ok := r.freshTCPExit(now); ok {
+		t.Fatal("restored exit without observation time was reused")
+	}
+	r.tcpExitAt = now.Add(-proxyTCPExitMaxAge)
+	if _, _, ok := r.freshTCPExit(now); ok {
+		t.Fatal("expired observation was reused")
+	}
+	r.tcpExitAt = now.Add(-time.Hour)
+	if _, at, ok := r.freshTCPExit(now); !ok || !at.Equal(r.tcpExitAt) {
+		t.Fatal("fresh observation was not reused")
+	}
+}
+
+func TestIPv6ReviewUDPWithoutTCPExit(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	for _, tc := range []struct {
+		name   string
+		v4     bool
+		udpErr error
+		want   string
+		calls  int32
+	}{
+		{"no relay", true, nil, "no", 0},
+		{"proven udp failure", false, proxyIPv6UDPNoError{errors.New("no relay")}, "no", 1},
+		{"inconclusive", false, errors.New("timeout"), "unknown", 1},
+		{"udp exit alone", false, nil, "unknown", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newIPv6StageDials(0, nil, nil, "", errors.New("TCP exit failed"), "2001:db8::1", tc.udpErr)
+			ctx := context.Background()
+			if tc.v4 {
+				ctx = withIPv4UDPStatus(ctx, proxyUDPNoRelay)
+			}
+			got, ok := runProxyIPv6Stage(ctx, settings, proxyIPv6Result{}, time.Now(), d.dials)
+			if !ok || got.UDP != tc.want || got.TCPExit != "" || got.UDPExit != "" || d.udpExitRuns.Load() != tc.calls {
+				t.Fatalf("got %+v measured=%v calls=%d", got, ok, d.udpExitRuns.Load())
+			}
+		})
+	}
+}
+
+func TestIPv6ReviewIPv4ResolverContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	called := false
+	_, err := resolveProxyIPv4UDPAddrWith(ctx, "stun.example:3478", func(got context.Context, network, host string) ([]net.IP, error) {
+		called = true
+		if got != ctx || network != "ip4" || host != "stun.example" {
+			t.Fatal("wrong lookup arguments")
+		}
+		cancel()
+		return nil, got.Err()
+	})
+	if !called || !errors.Is(err, context.Canceled) {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+}
+
+func TestIPv6ReviewIPv4StatusExpiresWaitingForSlot(t *testing.T) {
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newProxyUDPCheckStore(nil)
+	store.entries[settings.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPNoRelay}, at: now.Add(-proxyUDPTTL(proxyUDPNoRelay) + time.Second)}
+	var ticks atomic.Int32
+	started := make(chan struct{})
+	oldClock := ipv6DispatchNow
+	ipv6DispatchNow = func() time.Time {
+		if ticks.Add(1) == 1 {
+			close(started)
+			return now
+		}
+		return now.Add(2 * time.Second)
+	}
+	t.Cleanup(func() { ipv6DispatchNow = oldClock })
+	seen := make(chan bool, 1)
+	store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		_, ok := ipv4UDPStatusFromContext(ctx)
+		seen <- ok
+		return proxyIPv6Result{}.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+	}
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	ctx := withScanSlots(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{IPv6: true}))), slots)
+	done := make(chan bool, 1)
+	go func() { done <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
+	<-started
+	<-slots
+	<-done
+	if <-seen {
+		t.Fatal("expired IPv4 verdict reached the IPv6 probe")
+	}
+}

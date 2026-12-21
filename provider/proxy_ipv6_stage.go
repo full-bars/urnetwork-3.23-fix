@@ -381,6 +381,14 @@ func resolveProxyIPv6UDPAddrWith(ctx context.Context, server string, resolve fun
 	return nil, errors.New("the STUN host has no IPv6 address")
 }
 
+// proxyIPv6StageNow returns the clock used to compute per-stage deadlines.
+// Tests can replace it to verify independent stage budgets without sleeping.
+var proxyIPv6StageNow = time.Now
+
+func newProxyIPv6StageContext(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, proxyIPv6StageNow().Add(limit))
+}
+
 // runProxyIPv6Stage measures the IPv6 capability of one identity and returns
 // the new result. The second return value is false when the run stopped before
 // it could measure anything, so the caller keeps the previous result.
@@ -389,8 +397,7 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 		return previous, false
 	}
 	// Stage 1: own 15s budget, single pass over IPv6 targets.
-	stage1Ctx, cancel1 := context.WithTimeout(ctx, udpCheckOverallLimit)
-	defer cancel1()
+	stage1Ctx, cancel1 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
 	status, attempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
 	// If pass 1 was inconclusive but can become "no" when IPv4 control proves
 	// the proxy forwards traffic, run IPv4 control once without re-running the
@@ -400,37 +407,44 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 			status = proxyIPv6No
 		}
 	}
-	if err := stage1Ctx.Err(); err != nil && status != proxyIPv6Yes {
+	stage1Err := stage1Ctx.Err()
+	cancel1()
+	if stage1Err != nil && status != proxyIPv6Yes {
 		return previous, false
 	}
 
-	// Stages 2 and 3 only run after a stage 1 yes, and get their own 15s budget.
+	// Stages 2 and 3 only run after a stage 1 yes, and each gets its own 15s
+	// budget so a slow TCP exit lookup cannot starve Stage 3's STUN check.
 	udp := "unknown"
 	var tcpExit, udpExit string
 	var tcpExitAt time.Time
 	if status == proxyIPv6Yes {
-		stage23Ctx, cancel23 := context.WithTimeout(ctx, udpCheckOverallLimit)
-		defer cancel23()
-
 		reusedTCPExit := false
 		if cached, observedAt, ok := previous.freshTCPExit(now); ok {
 			tcpExit = cached
 			tcpExitAt = observedAt
 			reusedTCPExit = true
-		} else if exit, err := dials.tcpExit(stage23Ctx, settings); err == nil && exit != "" {
-			tcpExit = exit
-			tcpExitAt = now
+		} else {
+			stage2Ctx, cancel2 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
+			if exit, err := dials.tcpExit(stage2Ctx, settings); err == nil && exit != "" {
+				tcpExit = exit
+				tcpExitAt = now
+			}
+			cancel2()
 		}
 
-		if tcpExit != "" {
-			ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(stage23Ctx)
-			if hasIPv4 && ipv4Status == proxyUDPNoRelay {
-				udp = "no"
-			} else if exit6, err := dials.udpExit(stage23Ctx, settings); err == nil && exit6 != "" {
+		ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(ctx)
+		if hasIPv4 && ipv4Status == proxyUDPNoRelay {
+			// A fresh IPv4 no-relay verdict proves the proxy has no UDP relay
+			// even if the IPv6 TCP exit lookup failed.
+			udp = "no"
+		} else {
+			stage3Ctx, cancel3 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
+			if exit6, err := dials.udpExit(stage3Ctx, settings); err == nil && exit6 != "" && tcpExit != "" {
 				if reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch" {
 					// Confirm a mismatch against a fresh TCP exit in case the
 					// proxy rotated its IPv6 exit address.
-					if freshExit, freshErr := dials.tcpExit(stage23Ctx, settings); freshErr == nil && freshExit != "" {
+					if freshExit, freshErr := dials.tcpExit(stage3Ctx, settings); freshErr == nil && freshExit != "" {
 						tcpExit = freshExit
 						tcpExitAt = now
 						udpExit = exit6
@@ -440,12 +454,13 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 					udpExit = exit6
 					udp = proxyIPv6UDPStatus(tcpExit, udpExit)
 				}
-			} else if err != nil && stage23Ctx.Err() == nil && ctx.Err() == nil {
+			} else if err != nil && stage3Ctx.Err() == nil && ctx.Err() == nil {
 				var udpNo proxyIPv6UDPNoError
 				if errors.As(err, &udpNo) {
 					udp = "no"
 				}
 			}
+			cancel3()
 		}
 	}
 
