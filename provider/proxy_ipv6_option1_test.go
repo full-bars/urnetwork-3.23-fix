@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -668,6 +670,40 @@ func TestOption1StateFileRoundTripOldFormat(t *testing.T) {
 	cov2 := reloaded.ipv6Coverage([]string{settings.Key()}, now.Add(time.Minute))
 	if cov2.Yes != 1 || cov2.UDPNo != 1 {
 		t.Fatalf("reloaded coverage = %+v, want Yes=1 UDPNo=1", cov2)
+	}
+
+	// The state file schema must keep exactly the fields it always had: new
+	// in-memory evidence fields must never be serialized.
+	stateRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]any
+	if err := json.Unmarshal(stateRaw, &file); err != nil {
+		t.Fatal(err)
+	}
+	keys := func(m map[string]any) []string {
+		out := make([]string, 0, len(m))
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	if got, want := keys(file), []string{"entries", "scan_start", "version"}; !slices.Equal(got, want) {
+		t.Fatalf("state file keys = %v, want %v", got, want)
+	}
+	entries, _ := file["entries"].([]any)
+	if len(entries) != 1 {
+		t.Fatalf("state file entries = %d, want 1", len(entries))
+	}
+	entry, _ := entries[0].(map[string]any)
+	if got, want := keys(entry), []string{"at", "ipv6", "key", "scan_ipv6_at", "scan_udp_at", "status", "tcp_exit", "udp_exit"}; !slices.Equal(got, want) {
+		t.Fatalf("entry keys = %v, want %v", got, want)
+	}
+	v6, _ := entry["ipv6"].(map[string]any)
+	if got, want := keys(v6), []string{"at", "interval", "source", "status", "tcp_exit", "udp"}; !slices.Equal(got, want) {
+		t.Fatalf("ipv6 keys = %v, want %v", got, want)
 	}
 }
 
