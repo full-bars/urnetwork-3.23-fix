@@ -67,8 +67,8 @@ func TestOption1Stage1RulesetRefusalNoControl(t *testing.T) {
 	if res.Status != proxyIPv6No {
 		t.Fatalf("status = %s, want no", res.Status)
 	}
-	if connectCalls.Load() != 2 {
-		t.Fatalf("connect calls = %d, want 2 (single pass)", connectCalls.Load())
+	if connectCalls.Load() != 4 {
+		t.Fatalf("connect calls = %d, want 4 (two targets plus two confirmation destinations)", connectCalls.Load())
 	}
 	if controlCalls.Load() != 0 {
 		t.Fatalf("control calls = %d, want 0", controlCalls.Load())

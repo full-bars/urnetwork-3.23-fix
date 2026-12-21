@@ -302,7 +302,7 @@ func TestIPv6ReviewStage1SoftFailureNeedsSecondObservation(t *testing.T) {
 		}
 	})
 
-	t.Run("deterministic routing refusal stays immediate", func(t *testing.T) {
+	t.Run("deterministic ruleset refusal confirms and stays immediate", func(t *testing.T) {
 		waits := stubIPv6ConfirmWait(t)
 		var connectCalls, controlCalls atomic.Int32
 		dials := proxyIPv6Dials{
@@ -319,8 +319,8 @@ func TestIPv6ReviewStage1SoftFailureNeedsSecondObservation(t *testing.T) {
 		if !ok || res.Status != proxyIPv6No {
 			t.Fatalf("got %+v, %v; want no", res, ok)
 		}
-		if connectCalls.Load() != 2 || controlCalls.Load() != 0 || waits.Load() != 0 {
-			t.Fatalf("connect=%d control=%d waits=%d, want 2,0,0", connectCalls.Load(), controlCalls.Load(), waits.Load())
+		if connectCalls.Load() != 4 || controlCalls.Load() != 0 || waits.Load() != 0 {
+			t.Fatalf("connect=%d control=%d waits=%d, want 4,0,0 (two targets plus two confirmations)", connectCalls.Load(), controlCalls.Load(), waits.Load())
 		}
 	})
 }
@@ -774,6 +774,82 @@ func TestIPv6ReviewSTUNLocalIOFailureIsNotServerEvidence(t *testing.T) {
 			var udpNo proxyIPv6UDPNoError
 			if got := errors.As(err, &udpNo); got != tc.wantNo {
 				t.Fatalf("got err %v (udp no = %v), want udp no = %v", err, got, tc.wantNo)
+			}
+		})
+	}
+}
+
+// A Stage 1 pass that fails only with ruleset refusals (0x02) on the two
+// probe targets must be confirmed against an unrelated IPv6 destination before
+// recording no, because the proxy's rules may block only those targets.
+func TestIPv6ReviewPolicyRefusalNeedsUnrelatedDestinations(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		confirmCode byte
+		confirmErr  error
+		wantStatus  proxyIPv6Status
+		wantConnect int32
+		wantControl int32
+		wantExits   int32
+	}{
+		{
+			name:        "unrelated destination reachable yields yes",
+			confirmCode: 0x05,
+			wantStatus:  proxyIPv6Yes,
+			wantConnect: 3,
+			wantExits:   2,
+		},
+		{
+			name:        "unrelated destinations refused yields no",
+			confirmCode: 0x02,
+			wantStatus:  proxyIPv6No,
+			wantConnect: 4,
+		},
+		{
+			name:        "unrelated confirmation timeout stays unknown",
+			confirmErr:  errors.New("confirm timeout"),
+			wantStatus:  proxyIPv6Unknown,
+			wantConnect: 4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var connectCalls, controlCalls, exitCalls atomic.Int32
+			probeTargets := map[string]bool{}
+			for _, target := range proxyIPv6Targets {
+				probeTargets[target] = true
+			}
+			dials := proxyIPv6Dials{
+				connect: func(_ context.Context, _ *connect.ProxySettings, target string) (byte, error) {
+					connectCalls.Add(1)
+					if probeTargets[target] {
+						return 0x02, nil
+					}
+					return tc.confirmCode, tc.confirmErr
+				},
+				control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+					controlCalls.Add(1)
+					return 0x00, nil
+				},
+				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+				udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+			}
+			res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+			if !ok {
+				t.Fatal("stage reported no measurement")
+			}
+			if res.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", res.Status, tc.wantStatus)
+			}
+			if connectCalls.Load() != tc.wantConnect || controlCalls.Load() != tc.wantControl || exitCalls.Load() != tc.wantExits {
+				t.Fatalf("calls connect=%d control=%d exits=%d, want %d,%d,%d", connectCalls.Load(), controlCalls.Load(), exitCalls.Load(), tc.wantConnect, tc.wantControl, tc.wantExits)
 			}
 		})
 	}

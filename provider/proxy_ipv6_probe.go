@@ -150,7 +150,17 @@ const (
 	proxyIPv6No      proxyIPv6Status = "no"
 )
 
+// proxyIPv6Targets are the IPv6 endpoints for the Stage 1 reachability probe.
+// They are public DNS resolvers, so a proxy whose rules block only these
+// destinations must not read as having no IPv6: see
+// proxyIPv6PolicyConfirmTargets.
 var proxyIPv6Targets = []string{"2606:4700:4700::1111", "2001:4860:4860::8888"}
+
+// proxyIPv6PolicyConfirmTargets are unrelated public IPv6 destinations used to
+// confirm a Stage 1 pass that failed only with ruleset refusals (0x02). Quad9
+// addresses are a different operator and network from both probe targets, so a
+// destination policy that blocks the probe targets alone still reaches them.
+var proxyIPv6PolicyConfirmTargets = []string{"2620:fe::fe", "2620:fe::9"}
 
 var proxyIPv6ExitHost = "api6.ipify.org"
 
@@ -447,6 +457,55 @@ func probeProxyIPv6Attempts(ctx context.Context, settings *connect.ProxySettings
 		}
 	}
 	return classifyProxyIPv6Attempts(attempts, false), attempts
+}
+
+// proxyIPv6PolicyOnlyFailure is whether every attempt in a pass failed with a
+// SOCKS5 ruleset refusal (0x02) and nothing else. That refusal names the
+// proxy's policy, which may cover only the probe destinations.
+func proxyIPv6PolicyOnlyFailure(attempts []proxyIPv6Attempt) bool {
+	if len(attempts) == 0 {
+		return false
+	}
+	for _, attempt := range attempts {
+		if attempt.err != nil || attempt.code != 0x02 {
+			return false
+		}
+	}
+	return true
+}
+
+// confirmProxyIPv6PolicyRefusal checks whether a ruleset refusal on the probe
+// targets also refuses unrelated IPv6 destinations. Reachability of any one
+// unrelated destination proves IPv6 works through the proxy and overrides the
+// refusals, refusing every one keeps no, and anything inconclusive stays
+// unknown.
+func confirmProxyIPv6PolicyRefusal(ctx context.Context, settings *connect.ProxySettings, targets []string, dial func(context.Context, *connect.ProxySettings, string) (byte, error)) proxyIPv6Status {
+	if len(targets) == 0 {
+		return proxyIPv6Unknown
+	}
+	inconclusive := false
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			return proxyIPv6Unknown
+		}
+		code, err := dial(ctx, settings, target)
+		if err != nil {
+			inconclusive = true
+			continue
+		}
+		switch proxyIPv6Reply(code) {
+		case proxyIPv6Yes:
+			return proxyIPv6Yes
+		case proxyIPv6No:
+			continue
+		default:
+			inconclusive = true
+		}
+	}
+	if inconclusive {
+		return proxyIPv6Unknown
+	}
+	return proxyIPv6No
 }
 
 func classifyProxyIPv6Attempts(attempts []proxyIPv6Attempt, ipv4Control bool) proxyIPv6Status {

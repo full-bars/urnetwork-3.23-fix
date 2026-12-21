@@ -362,6 +362,16 @@ func proxyIPv6TCPExitWith(
 	return "", lastErr
 }
 
+// probeProxyIPv6StagePass runs one Stage 1 pass and confirms a ruleset-only
+// refusal on the probe targets against unrelated IPv6 destinations.
+func probeProxyIPv6StagePass(ctx context.Context, settings *connect.ProxySettings, dial func(context.Context, *connect.ProxySettings, string) (byte, error)) (proxyIPv6Status, []proxyIPv6Attempt) {
+	status, attempts := probeProxyIPv6Attempts(ctx, settings, proxyIPv6Targets, dial)
+	if status == proxyIPv6No && ctx.Err() == nil && proxyIPv6PolicyOnlyFailure(attempts) {
+		status = confirmProxyIPv6PolicyRefusal(ctx, settings, proxyIPv6PolicyConfirmTargets, dial)
+	}
+	return status, attempts
+}
+
 // proxyIPv6STUNExit learns the IPv6 UDP exit address of the proxy (stage 3) by
 // asking IPv6 STUN services through the relay.
 func proxyIPv6STUNExit(ctx context.Context, settings *connect.ProxySettings) (string, error) {
@@ -529,21 +539,24 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	// 0x01) needs a second independent pass after a short pause, so transient
 	// load does not become a hard no.
 	stage1Ctx, cancel1 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
-	status, attempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
+	status, attempts := probeProxyIPv6StagePass(stage1Ctx, settings, dials.connect)
 	// If pass 1 was inconclusive but can become "no" when IPv4 control proves
-	// the proxy forwards traffic, run IPv4 control once.
-	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
+	// the proxy forwards traffic, run IPv4 control once. A pass that failed
+	// only with ruleset refusals stays out of this path: its confirmation
+	// result already decides it, and the control cannot tell destination
+	// policy from missing IPv6.
+	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && !proxyIPv6PolicyOnlyFailure(attempts) && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
 		if proxyIPv4ControlAlive(stage1Ctx, settings, proxyIPv4ControlTargets, dials.control) {
 			// Confirm a soft negative with a second full pass: a single reset,
 			// hangup or 0x01 under load must not record a 24 hour hard no.
 			if waitErr := proxyIPv6ConfirmWait(stage1Ctx, proxyIPv6ConfirmDelay); waitErr == nil && stage1Ctx.Err() == nil {
-				secondStatus, secondAttempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
+				secondStatus, secondAttempts := probeProxyIPv6StagePass(stage1Ctx, settings, dials.connect)
 				switch {
 				case secondStatus == proxyIPv6Yes:
 					status = proxyIPv6Yes
 				case secondStatus == proxyIPv6No:
 					status = proxyIPv6No
-				case stage1Ctx.Err() == nil && classifyProxyIPv6Attempts(secondAttempts, true) == proxyIPv6No:
+				case stage1Ctx.Err() == nil && !proxyIPv6PolicyOnlyFailure(secondAttempts) && classifyProxyIPv6Attempts(secondAttempts, true) == proxyIPv6No:
 					status = proxyIPv6No
 				}
 			}
