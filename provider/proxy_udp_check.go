@@ -113,6 +113,11 @@ const (
 	// check when traffic returns after 30 minutes (5 minutes for unknown).
 	proxyUDPLazyTTL        = 30 * time.Minute
 	proxyUDPLazyUnknownTTL = 5 * time.Minute
+	// proxyIPv4UDPProofMaxAge bounds how old an IPv4 UDP verdict may be and
+	// still count as live proof for the IPv6 stages. The IPv4 status TTL still
+	// governs reuse of the UDP result itself; this keeps a stale relay proof
+	// from classifying IPv6 STUN silence as no.
+	proxyIPv4UDPProofMaxAge = 5 * time.Minute
 
 	stunMagicCookie      = 0x2112A442
 	stunBindingRequest   = 0x0001
@@ -1013,9 +1018,16 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		current := self.cachedEntryLocked(key)
 		var ipv4Proof ipv4UDPEvidence
 		hasFreshIPv4UDP := false
-		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchNow) && dispatchNow.Sub(current.at) < proxyUDPTTL(current.result.Status) {
-			ipv4Proof = ipv4UDPEvidence{status: current.result.Status, relayUnavailable: current.result.relayUnavailable}
-			hasFreshIPv4UDP = true
+		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchNow) {
+			age := dispatchNow.Sub(current.at)
+			// Only a recent IPv4 verdict counts as live proof for the IPv6
+			// stages. An older OK or no-relay result still has its own TTL for
+			// UDP admission, but Stage 3 must recheck the relay before using it
+			// to classify IPv6 STUN silence.
+			if age < proxyUDPTTL(current.result.Status) && age < proxyIPv4UDPProofMaxAge {
+				ipv4Proof = ipv4UDPEvidence{status: current.result.Status, relayUnavailable: current.result.relayUnavailable}
+				hasFreshIPv4UDP = true
+			}
 		}
 		self.mu.Unlock()
 		// Stages 1, 2, and 3 each get their own udpCheckOverallLimit (15s)

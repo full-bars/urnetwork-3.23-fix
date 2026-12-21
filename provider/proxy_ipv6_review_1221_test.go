@@ -98,19 +98,78 @@ func TestIPv6ReviewIPv4StatusExpiresWaitingForSlot(t *testing.T) {
 	}
 	now := time.Now()
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
-	store := newProxyUDPCheckStore(nil)
-	store.entries[settings.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPNoRelay}, at: now.Add(-proxyUDPTTL(proxyUDPNoRelay) + time.Second)}
-	var ticks atomic.Int32
-	started := make(chan struct{})
-	oldClock := ipv6DispatchNow
-	ipv6DispatchNow = func() time.Time {
-		if ticks.Add(1) == 1 {
-			close(started)
-			return now
-		}
-		return now.Add(2 * time.Second)
+	for _, tc := range []struct {
+		name        string
+		at          time.Time
+		wantPresent bool
+		wantStatus  proxyUDPStatus
+	}{
+		{
+			name:        "expired while waiting for a slot is dropped",
+			at:          now.Add(-proxyUDPTTL(proxyUDPNoRelay) + time.Second),
+			wantPresent: false,
+		},
+		{
+			name:        "fresh status attaches to the probe context",
+			at:          now.Add(-time.Minute),
+			wantPresent: true,
+			wantStatus:  proxyUDPOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newProxyUDPCheckStore(nil)
+			store.entries[settings.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK}, at: tc.at}
+			var ticks atomic.Int32
+			started := make(chan struct{})
+			oldClock := ipv6DispatchNow
+			ipv6DispatchNow = func() time.Time {
+				if ticks.Add(1) == 1 {
+					close(started)
+					return now
+				}
+				return now.Add(2 * time.Second)
+			}
+			t.Cleanup(func() { ipv6DispatchNow = oldClock })
+			seen := make(chan proxyUDPStatus, 1)
+			present := make(chan bool, 1)
+			store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+				status, ok := ipv4UDPStatusFromContext(ctx)
+				seen <- status
+				present <- ok
+				return proxyIPv6Result{}.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+			}
+			slots := make(chan struct{}, 1)
+			slots <- struct{}{}
+			ctx := withScanSlots(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{IPv6: true}))), slots)
+			done := make(chan bool, 1)
+			go func() { done <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
+			<-started
+			<-slots
+			<-done
+			gotStatus, gotPresent := <-seen, <-present
+			if gotPresent != tc.wantPresent {
+				t.Fatalf("status present = %v, want %v", gotPresent, tc.wantPresent)
+			}
+			if tc.wantPresent && gotStatus != tc.wantStatus {
+				t.Fatalf("status = %v, want %v", gotStatus, tc.wantStatus)
+			}
+		})
 	}
-	t.Cleanup(func() { ipv6DispatchNow = oldClock })
+}
+
+// A cached IPv4 OK older than a few minutes is not live proof for the IPv6
+// stage: it must be dropped so Stage 3 runs its own live IPv4 STUN check.
+func TestIPv6ReviewStaleIPv4OKIsNotLiveProof(t *testing.T) {
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newProxyUDPCheckStore(nil)
+	store.entries[settings.Key()] = &proxyUDPCheckEntry{result: proxyUDPResult{Status: proxyUDPOK}, at: now.Add(-(proxyIPv4UDPProofMaxAge + time.Minute))}
 	seen := make(chan bool, 1)
 	store.ipv6Probe = func(ctx context.Context, _ *connect.ProxySettings, _ proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
 		_, ok := ipv4UDPStatusFromContext(ctx)
@@ -122,10 +181,11 @@ func TestIPv6ReviewIPv4StatusExpiresWaitingForSlot(t *testing.T) {
 	ctx := withScanSlots(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{IPv6: true}))), slots)
 	done := make(chan bool, 1)
 	go func() { done <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
-	<-started
 	<-slots
-	<-done
+	if !<-done {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
 	if <-seen {
-		t.Fatal("expired IPv4 verdict reached the IPv6 probe")
+		t.Fatal("a stale IPv4 OK reached the IPv6 probe as live proof")
 	}
 }
