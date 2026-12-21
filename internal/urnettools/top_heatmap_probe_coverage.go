@@ -184,10 +184,25 @@ func coverageDenominator(preferred, sum int) int {
 	return sum
 }
 
-// probeCoverageTotals reads the pool totals from the snapshot, excluding the
-// direct connection as the provider's proxy counters do. A model without
-// snapshot counts still counts the decoded cells so a direct fixture renders
-// something true.
+// directProxyCellState returns the direct connection's health cell when it is
+// present, so snapshot totals can drop its entry the same way the cell
+// fallback does.
+func (m *topModel) directProxyCellState() (uint8, bool) {
+	for _, c := range m.proxyCells {
+		if c.index == 0 {
+			return c.state, true
+		}
+	}
+	if d, ok := m.proxyDetail[0]; ok {
+		return d.State, true
+	}
+	return 0, false
+}
+
+// probeCoverageTotals reads the pool totals from the snapshot, removing the
+// direct connection contribution because the provider state counters include
+// every health entry. A model without snapshot counts still counts the decoded
+// cells so a direct fixture renders something true.
 func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	var t probeCoverageTotals
 	if m.snap == nil {
@@ -195,6 +210,18 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	}
 	p := m.snap.Proxies
 	t.up, t.degraded, t.connecting, t.dead = p.Up, p.Degraded, p.Connecting, p.Dead
+	if state, ok := m.directProxyCellState(); ok {
+		switch state {
+		case connect.ProxyCellUp:
+			t.up = max(0, t.up-1)
+		case connect.ProxyCellDegraded:
+			t.degraded = max(0, t.degraded-1)
+		case connect.ProxyCellConnecting:
+			t.connecting = max(0, t.connecting-1)
+		case connect.ProxyCellDead:
+			t.dead = max(0, t.dead-1)
+		}
+	}
 	t.held = p.Held
 	// Choose the fallback from the snapshot's own counters, before any
 	// parked count derived from the cells: one parked cell must not make a

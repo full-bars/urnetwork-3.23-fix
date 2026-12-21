@@ -14,7 +14,8 @@ import (
 
 // probeCoverageOwnerFixture builds a deterministic model shaped like the
 // owner's ~4450-proxy production node: 4449 proxies (4213 up + 13 degraded =
-// 4226 online, 212 dead, 11 connecting) plus direct index 0; IPv6 103 yes, 29
+// 4226 online, 212 dead, 11 connecting) plus direct index 0 (counted in the
+// snapshot up total, as the provider's health counters do); IPv6 103 yes, 29
 // no, 4083 unknown, 11 not probed; IPv6 UDP 1 yes, 101 unknown, 1 without a
 // UDP6 record; UDP 3637 ok, 558 no UDP (540 no_relay + 18 mismatch), 30
 // unknown, 1 unchecked. The IPv6 and UDP breakdowns both sum to the 4226
@@ -26,7 +27,7 @@ func probeCoverageOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 	m.colorDepth = tui.DepthTrue
 	snap := topFlowing(t)
 	snap.Proxies = SnapshotProxies{
-		Up:         4213,
+		Up:         4214, // 4213 proxies plus the direct entry
 		Degraded:   13,
 		Connecting: 11,
 		Dead:       212,
@@ -674,13 +675,35 @@ func TestProbeCoverageTotalsFallbackWithParkedCells(t *testing.T) {
 		t.Fatalf("fallback totals = %+v, want total=2 online=1 up=1 parked=1 dead=0", got)
 	}
 
-	// Populated snapshot counters stay authoritative and still add parked
-	// cells when the provider omits the parked count.
-	snap.Proxies = SnapshotProxies{Up: 5}
+	// Populated snapshot counters stay authoritative, drop the direct entry,
+	// and still add parked cells when the provider omits the parked count.
+	snap.Proxies = SnapshotProxies{Up: 6} // 5 up proxies plus direct
 	m.apply(0, snap, nil)
 	got = m.probeCoverageTotals()
-	if got.total != 6 || got.online != 5 || got.parked != 1 {
-		t.Fatalf("snapshot totals = %+v, want total=6 online=5 parked=1", got)
+	if got.total != 6 || got.online != 5 || got.up != 5 || got.parked != 1 {
+		t.Fatalf("snapshot totals = %+v, want total=6 online=5 up=5 parked=1", got)
+	}
+}
+
+// The provider snapshot counts include the direct connection, so the coverage
+// totals must exclude it just as the cell fallback does.
+func TestProbeCoverageTotalsExcludeDirectFromSnapshot(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap := topFlowing(t)
+	snap.Proxies = SnapshotProxies{
+		Up:   2, // direct plus one up proxy
+		UDP:  &SnapshotProxyUDP{OK: 1},
+		IPv6: &SnapshotProxyIPv6{Yes: 1, UDPYes: 1},
+	}
+	m.apply(0, snap, nil)
+	m.applyProxyCells(0, []proxyCell{
+		{index: 0, state: connect.ProxyCellUp},
+		{index: 1, state: connect.ProxyCellUp},
+	}, nil)
+	got := m.probeCoverageTotals()
+	if got.total != 1 || got.online != 1 || got.up != 1 {
+		t.Fatalf("totals = %+v, want total=1 online=1 up=1", got)
 	}
 }
 
