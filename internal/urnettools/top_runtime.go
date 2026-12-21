@@ -92,16 +92,21 @@ func seriesPeak(v []float64) float64 {
 // Slow polling uses one-second slots and leaves missing seconds unknown.
 type topTrafficHistory struct {
 	billable, total []float64
+	times           []time.Time
 	second          int64
 	spans           []time.Duration
 	seq             int64
 }
 
 func (h *topTrafficHistory) push(at int64, b, t float64) {
-	h.pushSlot(at, b, t)
+	h.pushSlot(at, time.Unix(0, at), b, t)
 }
 
-func (h *topTrafficHistory) pushSlot(at int64, b, t float64) {
+func (h *topTrafficHistory) pushAt(at int64, stamp time.Time, b, t float64) {
+	h.pushSlot(at, stamp, b, t)
+}
+
+func (h *topTrafficHistory) pushSlot(at int64, stamp time.Time, b, t float64) {
 	second := at / int64(time.Second)
 	if len(h.billable) > 0 && second < h.second {
 		return
@@ -109,42 +114,70 @@ func (h *topTrafficHistory) pushSlot(at int64, b, t float64) {
 	if len(h.billable) == 0 {
 		h.second = second
 		h.billable, h.total = []float64{b}, []float64{t}
+		h.times = []time.Time{stamp}
 		h.spans = []time.Duration{time.Second}
 		h.seq++
 		return
 	}
 	gap := second - h.second
 	if gap >= topGraphCapacity {
-		h.billable, h.total, h.spans = nil, nil, nil
+		h.billable, h.total, h.times, h.spans = nil, nil, nil, nil
 		gap = topGraphCapacity
 	}
-	for i := int64(0); i < gap; i++ {
-		h.billable = append(h.billable, math.NaN())
-		h.total = append(h.total, math.NaN())
-		h.spans = append(h.spans, time.Second)
-		h.seq++
+	if gap > 0 {
+		var prev time.Time
+		if len(h.times) > 0 {
+			prev = h.times[len(h.times)-1]
+			if stamp.Before(prev) {
+				stamp = prev
+			}
+		}
+		for i := int64(0); i < gap; i++ {
+			slotTime := stamp.Add(-time.Duration(gap-1-i) * time.Second)
+			if !prev.IsZero() && slotTime.Before(prev) {
+				slotTime = prev
+			}
+			h.billable = append(h.billable, math.NaN())
+			h.total = append(h.total, math.NaN())
+			h.times = append(h.times, slotTime)
+			h.spans = append(h.spans, time.Second)
+			h.seq++
+			prev = slotTime
+		}
 	}
 	if len(h.billable) > topGraphCapacity {
-		h.billable = h.billable[len(h.billable)-topGraphCapacity:]
-		h.total = h.total[len(h.total)-topGraphCapacity:]
-		h.spans = h.spans[len(h.spans)-topGraphCapacity:]
+		trim := len(h.billable) - topGraphCapacity
+		h.billable = h.billable[trim:]
+		h.total = h.total[trim:]
+		if len(h.times) > topGraphCapacity {
+			h.times = h.times[len(h.times)-topGraphCapacity:]
+		}
+		h.spans = h.spans[trim:]
 	}
 	h.second = second
 	h.billable[len(h.billable)-1], h.total[len(h.total)-1] = b, t
 }
 
-// pushColumn retains a reading with its actual elapsed span.
-func (h *topTrafficHistory) pushColumn(at int64, span time.Duration, b, t float64) {
+// pushColumn retains a reading with its actual elapsed span and arrival time.
+func (h *topTrafficHistory) pushColumn(at int64, stamp time.Time, span time.Duration, b, t float64) {
 	const keep = 8192
+	if len(h.times) > 0 && stamp.Before(h.times[len(h.times)-1]) {
+		stamp = h.times[len(h.times)-1]
+	}
 	h.billable = append(h.billable, b)
 	h.total = append(h.total, t)
+	h.times = append(h.times, stamp)
 	h.spans = append(h.spans, span)
 	h.second = at / int64(time.Second)
 	h.seq++
 	if len(h.billable) > keep {
-		h.billable = h.billable[len(h.billable)-keep:]
-		h.total = h.total[len(h.total)-keep:]
-		h.spans = h.spans[len(h.spans)-keep:]
+		trim := len(h.billable) - keep
+		h.billable = h.billable[trim:]
+		h.total = h.total[trim:]
+		if len(h.times) > keep {
+			h.times = h.times[len(h.times)-keep:]
+		}
+		h.spans = h.spans[trim:]
 	}
 }
 
