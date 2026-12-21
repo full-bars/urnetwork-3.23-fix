@@ -642,3 +642,43 @@ func TestTopBlendBandsKeepIPv6RateAt80Columns(t *testing.T) {
 		})
 	}
 }
+
+func TestTopPanelScrollResetsOnPanelChange(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.rt.ok, m.rt.gOK = true, true
+
+	for _, tc := range []struct {
+		name  string
+		key   rune
+		panel string
+	}{
+		{"alerts", 'a', "alerts"},
+		{"gauges", 'i', "gauges"},
+		{"carriers", 'v', "carriers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.panel, m.panelScroll = "extender", 3
+			m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: tc.key})
+			if m.panel != tc.panel || m.panelScroll != 0 {
+				t.Fatalf("panel=%q scroll=%d, want %q at 0", m.panel, m.panelScroll, tc.panel)
+			}
+		})
+	}
+
+	m.panel, m.panelScroll = "extender", 3
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'g'})
+	if m.panel != "goroutines" || m.panelScroll != 0 {
+		t.Fatalf("goroutines open: panel=%q scroll=%d", m.panel, m.panelScroll)
+	}
+	m.panelScroll = 3
+	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'g'})
+	if m.panel != "" || m.panelScroll != 0 {
+		t.Fatalf("goroutines close: panel=%q scroll=%d", m.panel, m.panelScroll)
+	}
+
+	m.panel, m.panelScroll = "extender", 3
+	m.handle(tcellui.Event{Kind: tcellui.EventMouse, Action: tcellui.MousePress, Button: tcellui.MouseLeft})
+	if m.panel != "" || m.panelScroll != 0 {
+		t.Fatalf("mouse dismiss: panel=%q scroll=%d", m.panel, m.panelScroll)
+	}
+}

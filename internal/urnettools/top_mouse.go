@@ -38,6 +38,7 @@ func (m *topModel) mouseHandle(ev tcellui.Event) topEffect {
 				m.rt.showing = false
 			}
 			m.panel = ""
+			m.panelScroll = 0
 		case ev.Action == tcellui.MouseWheel && m.panel == "goroutines" && m.rt.groups != nil:
 			dir := 1
 			if ev.Button == tcellui.MouseWheelUp {
