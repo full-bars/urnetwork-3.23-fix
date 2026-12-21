@@ -1478,16 +1478,18 @@ func (m *topModel) drawInternals(b *tui.Buffer) {
 // follows the larger side so a long-running node stays inside the panel at TiB
 // scale instead of truncating the unit off the end of the value.
 func topBytePair(one, all uint64) string {
-	unit, scale := "B", float64(1)
-	switch {
-	case all >= 1<<40:
-		unit, scale = "TiB", 1<<40
-	case all >= 1<<30:
-		unit, scale = "GiB", 1<<30
-	case all >= 1<<20:
-		unit, scale = "MiB", 1<<20
-	case all >= 1<<10:
-		unit, scale = "KiB", 1<<10
+	base := tui.UnitBase()
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	if tui.DecimalUnits() {
+		units = []string{"KB", "MB", "GB", "TB"}
+	}
+	unit, scale := "B", 1.0
+	threshold := base
+	for _, name := range units {
+		if float64(all) >= threshold {
+			unit, scale = name, threshold
+		}
+		threshold *= base
 	}
 	return fmt.Sprintf("%.1f/%.1f %s", float64(one)/scale, float64(all)/scale, unit)
 }
