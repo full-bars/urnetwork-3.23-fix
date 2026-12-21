@@ -1157,3 +1157,74 @@ func TestIPv6ReviewStage2ResolvesHostsLazily(t *testing.T) {
 		t.Fatalf("dialed IP = %q, want 2001:db8::1", dialedIP)
 	}
 }
+
+// A Stage 1 pass that mixes a ruleset refusal (0x02) with a host-unreachable
+// reply (0x04) still needs confirmation on unrelated IPv6 destinations before
+// recording a hard no.
+func TestIPv6ReviewMixedPolicyRefusalNeedsConfirmation(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		confirmCode byte
+		wantStatus  proxyIPv6Status
+		wantConnect int32
+		wantExits   int32
+	}{
+		{"unrelated destination reachable yields yes", 0x05, proxyIPv6Yes, 3, 2},
+		{"unrelated destinations refused yields no", 0x02, proxyIPv6No, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probeTargets := map[string]bool{}
+			for _, target := range proxyIPv6Targets {
+				probeTargets[target] = true
+			}
+			probeIndex := map[string]int{}
+			for i, target := range proxyIPv6Targets {
+				probeIndex[target] = i
+			}
+			var connectCalls, controlCalls, exitCalls atomic.Int32
+			dials := proxyIPv6Dials{
+				connect: func(_ context.Context, _ *connect.ProxySettings, target string) (byte, error) {
+					connectCalls.Add(1)
+					if probeTargets[target] {
+						if probeIndex[target] == 0 {
+							return 0x02, nil
+						}
+						return 0x04, nil
+					}
+					return tc.confirmCode, nil
+				},
+				control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+					controlCalls.Add(1)
+					return 0x00, nil
+				},
+				tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+				udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+					exitCalls.Add(1)
+					return "2001:db8::1", nil
+				},
+			}
+			res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+			if !ok {
+				t.Fatal("stage reported no measurement")
+			}
+			if res.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s", res.Status, tc.wantStatus)
+			}
+			if connectCalls.Load() != tc.wantConnect || controlCalls.Load() != 0 || exitCalls.Load() != tc.wantExits {
+				t.Fatalf("calls connect=%d control=%d exits=%d, want %d,0,%d", connectCalls.Load(), controlCalls.Load(), exitCalls.Load(), tc.wantConnect, tc.wantExits)
+			}
+		})
+	}
+
+	if proxyIPv6PolicyOnlyFailure([]proxyIPv6Attempt{{code: 0x04}, {code: 0x04}}) {
+		t.Fatal("host-unreachable replies without a ruleset refusal must not trigger policy confirmation")
+	}
+	if !proxyIPv6PolicyOnlyFailure([]proxyIPv6Attempt{{code: 0x02}, {code: 0x04}}) {
+		t.Fatal("a mixed ruleset refusal and host-unreachable pass must trigger policy confirmation")
+	}
+}

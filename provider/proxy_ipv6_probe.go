@@ -459,19 +459,29 @@ func probeProxyIPv6Attempts(ctx context.Context, settings *connect.ProxySettings
 	return classifyProxyIPv6Attempts(attempts, false), attempts
 }
 
-// proxyIPv6PolicyOnlyFailure is whether every attempt in a pass failed with a
-// SOCKS5 ruleset refusal (0x02) and nothing else. That refusal names the
-// proxy's policy, which may cover only the probe destinations.
+// proxyIPv6PolicyOnlyFailure is whether a pass failed with a SOCKS5 ruleset
+// refusal (0x02) on at least one target and every other attempt was a
+// host-unreachable reply (0x04). A ruleset refusal names the proxy's policy,
+// which may cover only the probe destinations, so it still needs confirmation
+// against unrelated destinations when another target was host-unreachable.
 func proxyIPv6PolicyOnlyFailure(attempts []proxyIPv6Attempt) bool {
 	if len(attempts) == 0 {
 		return false
 	}
+	rulesetRefusal := false
 	for _, attempt := range attempts {
-		if attempt.err != nil || attempt.code != 0x02 {
+		if attempt.err != nil {
+			return false
+		}
+		switch attempt.code {
+		case 0x02:
+			rulesetRefusal = true
+		case 0x04:
+		default:
 			return false
 		}
 	}
-	return true
+	return rulesetRefusal
 }
 
 // confirmProxyIPv6PolicyRefusal checks whether a ruleset refusal on the probe
