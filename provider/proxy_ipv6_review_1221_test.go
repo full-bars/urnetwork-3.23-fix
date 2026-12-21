@@ -205,3 +205,117 @@ func TestIPv6ReviewStaleIPv4OKIsNotLiveProof(t *testing.T) {
 		t.Fatal("a stale IPv4 OK reached the IPv6 probe as live proof")
 	}
 }
+
+func stubIPv6ConfirmWait(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	oldWait := proxyIPv6ConfirmWait
+	var calls atomic.Int32
+	proxyIPv6ConfirmWait = func(context.Context, time.Duration) error {
+		calls.Add(1)
+		return nil
+	}
+	t.Cleanup(func() { proxyIPv6ConfirmWait = oldWait })
+	return &calls
+}
+
+// A single soft Stage 1 failure under load must not record a hard no: it
+// requires a second negative pass after the confirmation pause.
+func TestIPv6ReviewStage1SoftFailureNeedsSecondObservation(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	t.Run("transient soft failure recovers on the confirmation pass", func(t *testing.T) {
+		oldWait := proxyIPv6ConfirmWait
+		var waits atomic.Int32
+		proxyIPv6ConfirmWait = func(_ context.Context, delay time.Duration) error {
+			if delay != proxyIPv6ConfirmDelay || delay <= 0 {
+				t.Errorf("confirmation delay = %v, want %v", delay, proxyIPv6ConfirmDelay)
+			}
+			waits.Add(1)
+			return nil
+		}
+		t.Cleanup(func() { proxyIPv6ConfirmWait = oldWait })
+		var connectCalls, controlCalls atomic.Int32
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				// first pass: both targets answer 0x01; second pass: first target answers 0x00
+				if connectCalls.Add(1) <= 2 {
+					return 0x01, nil
+				}
+				return 0x00, nil
+			},
+			control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				controlCalls.Add(1)
+				return 0x00, nil
+			},
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				return "2001:db8::1", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				return "2001:db8::1", nil
+			},
+		}
+		res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+		if !ok || res.Status != proxyIPv6Yes || res.UDP != "yes" {
+			t.Fatalf("got %+v, %v; want yes/yes", res, ok)
+		}
+		if connectCalls.Load() != 3 || controlCalls.Load() != 1 || waits.Load() != 1 {
+			t.Fatalf("connect=%d control=%d waits=%d, want 3,1,1", connectCalls.Load(), controlCalls.Load(), waits.Load())
+		}
+	})
+
+	t.Run("two soft passes record no after the pause", func(t *testing.T) {
+		waits := stubIPv6ConfirmWait(t)
+		var connectCalls, controlCalls, exitCalls atomic.Int32
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				connectCalls.Add(1)
+				return 0x01, nil
+			},
+			control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				controlCalls.Add(1)
+				return 0x00, nil
+			},
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				exitCalls.Add(1)
+				return "2001:db8::1", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				exitCalls.Add(1)
+				return "2001:db8::1", nil
+			},
+		}
+		res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+		if !ok || res.Status != proxyIPv6No || res.UDP != "unknown" {
+			t.Fatalf("got %+v, %v; want no/unknown", res, ok)
+		}
+		if connectCalls.Load() != 4 || controlCalls.Load() != 1 || waits.Load() != 1 {
+			t.Fatalf("connect=%d control=%d waits=%d, want 4,1,1", connectCalls.Load(), controlCalls.Load(), waits.Load())
+		}
+		if exitCalls.Load() != 0 {
+			t.Fatalf("stage 2/3 ran %d times after a no, want 0", exitCalls.Load())
+		}
+	})
+
+	t.Run("deterministic routing refusal stays immediate", func(t *testing.T) {
+		waits := stubIPv6ConfirmWait(t)
+		var connectCalls, controlCalls atomic.Int32
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				connectCalls.Add(1)
+				return 0x02, nil
+			},
+			control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+				controlCalls.Add(1)
+				return 0x00, nil
+			},
+		}
+		res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+		if !ok || res.Status != proxyIPv6No {
+			t.Fatalf("got %+v, %v; want no", res, ok)
+		}
+		if connectCalls.Load() != 2 || controlCalls.Load() != 0 || waits.Load() != 0 {
+			t.Fatalf("connect=%d control=%d waits=%d, want 2,0,0", connectCalls.Load(), controlCalls.Load(), waits.Load())
+		}
+	})
+}

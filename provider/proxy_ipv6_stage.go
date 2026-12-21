@@ -20,6 +20,23 @@ var proxyIPv4ControlTargets = []string{"1.1.1.1", "8.8.8.8"}
 // proxyIPv6StunServers are the STUN services for stage 3, resolved as IPv6.
 var proxyIPv6StunServers = []string{"stun.l.google.com:19302", "stun.cloudflare.com:3478"}
 
+// proxyIPv6ConfirmDelay is the pause between two negative Stage 1 passes so a
+// transient reset, hangup or general failure under load cannot become a hard no.
+var proxyIPv6ConfirmDelay = 250 * time.Millisecond
+
+// proxyIPv6ConfirmWait sleeps for the confirmation pause. A variable so tests
+// can observe the delay or skip the wait without sleeping.
+var proxyIPv6ConfirmWait = func(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // proxyIPv6Dials groups the functions of the three stages so a test can
 // replace them and keep the probe deterministic.
 type proxyIPv6Dials struct {
@@ -396,15 +413,28 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	if ctx.Err() != nil {
 		return previous, false
 	}
-	// Stage 1: own 15s budget, single pass over IPv6 targets.
+	// Stage 1: own 15s budget. A negative from soft failures (timeout, reset,
+	// 0x01) needs a second independent pass after a short pause, so transient
+	// load does not become a hard no.
 	stage1Ctx, cancel1 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
 	status, attempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
 	// If pass 1 was inconclusive but can become "no" when IPv4 control proves
-	// the proxy forwards traffic, run IPv4 control once without re-running the
-	// IPv6 dials.
+	// the proxy forwards traffic, run IPv4 control once.
 	if status == proxyIPv6Unknown && stage1Ctx.Err() == nil && classifyProxyIPv6Attempts(attempts, true) == proxyIPv6No {
 		if proxyIPv4ControlAlive(stage1Ctx, settings, proxyIPv4ControlTargets, dials.control) {
-			status = proxyIPv6No
+			// Confirm a soft negative with a second full pass: a single reset,
+			// hangup or 0x01 under load must not record a 24 hour hard no.
+			if waitErr := proxyIPv6ConfirmWait(stage1Ctx, proxyIPv6ConfirmDelay); waitErr == nil && stage1Ctx.Err() == nil {
+				secondStatus, secondAttempts := probeProxyIPv6Attempts(stage1Ctx, settings, proxyIPv6Targets, dials.connect)
+				switch {
+				case secondStatus == proxyIPv6Yes:
+					status = proxyIPv6Yes
+				case secondStatus == proxyIPv6No:
+					status = proxyIPv6No
+				case stage1Ctx.Err() == nil && classifyProxyIPv6Attempts(secondAttempts, true) == proxyIPv6No:
+					status = proxyIPv6No
+				}
+			}
 		}
 	}
 	stage1Err := stage1Ctx.Err()

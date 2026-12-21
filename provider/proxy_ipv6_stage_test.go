@@ -50,6 +50,7 @@ func newIPv6StageDials(code byte, connectErr error, controlErr error, tcpExit st
 }
 
 func TestRunProxyIPv6Stage(t *testing.T) {
+	stubIPv6ConfirmWait(t)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	timeout := proxyIPv6ConnectTimeout{errors.New("connect reply timeout")}
@@ -217,6 +218,7 @@ func TestRunProxyIPv6StageDoublesAStableInterval(t *testing.T) {
 
 // Only a reply that proves forwarding counts as the IPv4 control.
 func TestIPv4ControlNeedsAReplyThatProvesForwarding(t *testing.T) {
+	stubIPv6ConfirmWait(t)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	timeout := proxyIPv6ConnectTimeout{errors.New("connect reply timeout")}

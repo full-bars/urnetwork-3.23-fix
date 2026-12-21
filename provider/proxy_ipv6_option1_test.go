@@ -73,7 +73,7 @@ func TestOption1Stage1RulesetRefusalNoControl(t *testing.T) {
 	}
 }
 
-func TestOption1Stage1GeneralFailureAndHangupSinglePass(t *testing.T) {
+func TestOption1Stage1GeneralFailureAndHangupNeedsSecondPass(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
@@ -87,6 +87,7 @@ func TestOption1Stage1GeneralFailureAndHangupSinglePass(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			waits := stubIPv6ConfirmWait(t)
 			var connectCalls, controlCalls atomic.Int32
 			dials := proxyIPv6Dials{
 				connect: func(ctx context.Context, s *connect.ProxySettings, target string) (byte, error) {
@@ -108,20 +109,24 @@ func TestOption1Stage1GeneralFailureAndHangupSinglePass(t *testing.T) {
 			if res.Status != proxyIPv6No {
 				t.Fatalf("status = %s, want no", res.Status)
 			}
-			if connectCalls.Load() != 2 {
-				t.Fatalf("IPv6 connect calls = %d, want 2 (no second pass)", connectCalls.Load())
+			if connectCalls.Load() != 4 {
+				t.Fatalf("IPv6 connect calls = %d, want 4 (two passes over two targets)", connectCalls.Load())
 			}
 			if controlCalls.Load() != 1 {
 				t.Fatalf("IPv4 control calls = %d, want 1", controlCalls.Load())
+			}
+			if waits.Load() != 1 {
+				t.Fatalf("confirmation waits = %d, want 1", waits.Load())
 			}
 		})
 	}
 }
 
-func TestOption1Stage1TimeoutSinglePass(t *testing.T) {
+func TestOption1Stage1TimeoutNeedsSecondPass(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
+	waits := stubIPv6ConfirmWait(t)
 	var connectCalls, controlCalls atomic.Int32
 	dials := proxyIPv6Dials{
 		connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
@@ -140,11 +145,14 @@ func TestOption1Stage1TimeoutSinglePass(t *testing.T) {
 	if res.Status != proxyIPv6No {
 		t.Fatalf("status = %s, want no", res.Status)
 	}
-	if connectCalls.Load() != 2 {
-		t.Fatalf("IPv6 connect calls = %d, want 2 (no second pass)", connectCalls.Load())
+	if connectCalls.Load() != 4 {
+		t.Fatalf("IPv6 connect calls = %d, want 4 (two passes over two targets)", connectCalls.Load())
 	}
 	if controlCalls.Load() != 1 {
 		t.Fatalf("IPv4 control calls = %d, want 1", controlCalls.Load())
+	}
+	if waits.Load() != 1 {
+		t.Fatalf("confirmation waits = %d, want 1", waits.Load())
 	}
 }
 
