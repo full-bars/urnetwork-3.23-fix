@@ -55,12 +55,29 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 	s.volTotal = 0
 	s.volV4 = 0
 	s.volV6 = 0
+	interval := time.Duration(s.intervalSec * float64(time.Second))
+	timed := !s.histNewest.IsZero() && !now.IsZero() && interval > 0
+	// The current rate is an observation at the snapshot's sample time, so it
+	// expires with the history instead of restoring a peak after a stall.
+	nowPeak := max(s.nowTotal, 0)
+	nowEligible := nowPeak > 0
+	nowAge := 0.0
+	if nowEligible && timed {
+		age := now.Sub(s.histNewest).Seconds()
+		if age >= float64(windowSec) {
+			nowEligible = false
+		} else {
+			nowAge = max(age, 0)
+		}
+	}
 	n := len(s.histTotal)
 	if n == 0 {
-		s.peak = max(s.nowTotal, 0)
+		if nowEligible {
+			s.peak = nowPeak
+			s.peakAgeSec = int(math.Round(nowAge))
+		}
 		return
 	}
-	interval := time.Duration(s.intervalSec * float64(time.Second))
 	winSamples := int(math.Round(float64(windowSec) / s.intervalSec))
 	if winSamples < 1 {
 		winSamples = 1
@@ -71,7 +88,6 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 		n30 = 1
 	}
 	start30 := max(start, n-n30)
-	timed := !s.histNewest.IsZero() && !now.IsZero() && interval > 0
 	windowStart := now.Add(-time.Duration(windowSec) * time.Second)
 	cutoff30 := now.Add(-30 * time.Second)
 
@@ -115,9 +131,9 @@ func computeBlendStats(s *blendSeriesData, windowSec int, now time.Time) {
 			sumV6 += v6
 		}
 	}
-	if s.nowTotal > peak {
-		s.peak = s.nowTotal
-		s.peakAgeSec = 0
+	if nowEligible && nowPeak > peak {
+		s.peak = nowPeak
+		s.peakAgeSec = int(math.Round(nowAge))
 	} else if countWin > 0 {
 		s.peak = peak
 		age := float64(n-1-peakIdx) * s.intervalSec
