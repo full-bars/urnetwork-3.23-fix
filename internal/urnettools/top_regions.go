@@ -213,7 +213,7 @@ func (m *topModel) blendStyleAppliesToPage() bool {
 // crowd out the mode marker at the right end of the row.
 func (m *topModel) footerPlaces(f tui.Rect) []footerHintPlace {
 	places := footerHintPlaces(f, m.footerHintsForWidth(f.W))
-	if !m.isBlendStyle() {
+	if !m.isBlendStyle() || !m.blendStyleAppliesToPage() {
 		return places
 	}
 	label := m.modeMarker()
