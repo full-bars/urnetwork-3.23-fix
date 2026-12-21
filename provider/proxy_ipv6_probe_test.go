@@ -308,3 +308,42 @@ func TestProxyIPv6YesWithUnknownUDPRetriesSoon(t *testing.T) {
 		t.Fatalf("yes/yes must reset to the normal base interval (12h), got %s", result.Interval)
 	}
 }
+
+func TestProxyIPv6GreetUserOnlyCredentials(t *testing.T) {
+	client, server := net.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		defer server.Close()
+		var greeting [4]byte
+		if _, err := io.ReadFull(server, greeting[:]); err != nil {
+			done <- err
+			return
+		}
+		if greeting != [4]byte{5, 2, 0, 2} {
+			done <- fmt.Errorf("greeting %v, want user-only password auth offered", greeting)
+			return
+		}
+		if _, err := server.Write([]byte{5, 2}); err != nil {
+			done <- err
+			return
+		}
+		var auth [4]byte
+		if _, err := io.ReadFull(server, auth[:]); err != nil {
+			done <- err
+			return
+		}
+		if auth != [4]byte{1, 1, 'u', 0} {
+			done <- fmt.Errorf("auth %v, want user u with an empty password", auth)
+			return
+		}
+		_, err := server.Write([]byte{1, 0})
+		done <- err
+	}()
+	if err := proxyIPv6Greet(client, "u", ""); err != nil {
+		t.Fatalf("user-only greet failed: %v", err)
+	}
+	client.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

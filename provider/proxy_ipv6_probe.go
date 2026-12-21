@@ -386,7 +386,7 @@ func proxyIPv6Greet(conn net.Conn, user, password string) error {
 		return errors.New("invalid SOCKS credentials")
 	}
 	greeting := []byte{5, 1, 0}
-	if user != "" && password != "" {
+	if user != "" {
 		greeting = []byte{5, 2, 0, 2}
 	}
 	if _, err := conn.Write(greeting); err != nil {
@@ -403,7 +403,7 @@ func proxyIPv6Greet(conn net.Conn, user, password string) error {
 	case 0:
 		return nil
 	case 2:
-		if user == "" || password == "" {
+		if user == "" {
 			return errors.New("SOCKS authentication unavailable")
 		}
 		auth := append([]byte{1, byte(len(user))}, user...)
