@@ -5121,4 +5121,17 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 **Behavior**: Pressing `O` or stepping the `Graphs` row in the `m` menu cycles between `split` (default), `overlay` (shared cube-root y-axis with dim Total in the background and bright Billable on top), and `overlay-mirrored` (Total above and Billable below one shared cube-root scale). The cube-root scale keeps Billable legible even at a 30x Total/Billable ratio while `split` remains the default and fallback. Peak and live-edge labels carry `T` and `B` trace prefixes with collision avoidance, and `mono` / `NO_COLOR` mode uses distinct ASCII glyphs (`~` and `*`) with zero styles. Non-default modes persist in `top.conf` as `graph.mode`, and `Reset layout` restores `split`.
 
+## Unified Mirrored Chart, Packet Diagnostics, Page 4 Rebuild and Peak-Label Suppression in `urnet-tools top`
+
+**Purpose**: Match the URnetwork client app's mirrored Client statistics chart across Overview unified mode, Page 4 (Traffic), and Page 5 (Billable), restore packet visibility in `--demo` and on Page 4, surface missing packet data explicitly, and stop peak labels from duplicating live values.
+
+**Files changed**: `internal/tui/graph_peaks.go`, `internal/tui/graph_overlay.go`, `internal/urnettools/top_remote_graph.go`, `internal/urnettools/top_page_direction.go`, `internal/urnettools/top_remote_panel.go`, `internal/urnettools/top_page_remote.go`, `internal/urnettools/top_view.go`, `internal/urnettools/top_demo.go`, `internal/urnettools/top_unified_test.go` (new), golden frames under `internal/urnettools/testdata/`, and `docs/urnet-tools-go.md`.
+
+**Behavior**:
+- Unified mirrored mode (`O` / `m` menu `Graphs` on live direction-capable providers) plots Billable (bright) and Total (dim, same hue) together with upload above the center line, download below it, and the thin pink billable packet line (no fill, independent scale) in each half. `split` remains the default and `Reset layout` returns to `split`.
+- Page 4 (Traffic) and the Overview `r` panel rebuild on `Traffic.Directions` to draw the same unified mirrored chart, falling back to billable-above / total-below only for older providers that omit `Traffic.Directions`.
+- Live rates render in a two-line top-right header (`▲` on row 0, `▼` on row 1). Peak labels follow the peak column written as `peak <value>`, never occupy or sit under a live-value row, and collapse to a marker dot (`•` / `*`) when near the live edge or matching the live rate within display precision.
+- Missing `Traffic.Packets` displays `no packet data from this provider` instead of staying silent, and `top --demo` now emits synthetic billable packet histories.
+- Merges `fix/urtop-graph-no-right-step-1220` so sample timestamps remain fixed and curves never step right under jittered polls.
+
 **How to Identify in New Upstream**: search for `DrawOverlayGraph`, `topGraphModeOverlay`, `topMenuGraphMode`, and `graph.mode`.

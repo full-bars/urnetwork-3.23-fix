@@ -147,12 +147,15 @@ func TestTopDirectionPageFigures(t *testing.T) {
 		for _, want := range []string{
 			tui.Rate(remoteAverage(up)) + "  ▲",
 			tui.Rate(remoteAverage(down)) + "  ▼",
-			tui.Rate(peakTail(up, 60)) + " ▲",
-			tui.Rate(peakTail(down, 60)) + " ▼",
 		} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("%s page is missing the figure %q:\n%s", id, want, text)
 			}
+		}
+		// directionFixture rises toward the right edge, so the peak sits near
+		// the live edge and draws a marker dot rather than repeating the live rate.
+		if !strings.Contains(text, "•") {
+			t.Fatalf("%s page is missing the peak marker dot:\n%s", id, text)
 		}
 		// The dashboard's panels stay off the page.
 		for _, unwanted := range []string{"Proxies", "Events", "Resources"} {

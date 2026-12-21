@@ -230,11 +230,13 @@ The overview graphs mark up to three spaced local peaks in view with `◆`, or `
 
 Press `O` (or pick `Graphs` in the `m` menu) to cycle how Total and Billable are plotted on the Overview:
 
-- `split` (default): separate Billable and Total graphs (or Billable alone on short terminals under 14 rows).
-- `overlay`: Total and Billable on one shared cube-root y-axis, with Total drawn dim in the background and Billable bright on top so the gap between the lines reads as unbilled traffic. Peak and live-edge labels carry trace prefixes (`T` and `B`, for example `T 26K` and `B 20K`), and both series stay visible even on an 80x24 screen.
-- `overlay-mirrored`: Total in the upper half and Billable in the lower half on one shared cube-root scale, keeping the two traces separate while sharing one axis.
+- `split` (default): separate Billable and Total graphs (or Billable alone on short terminals under 14 rows). When the provider reports direction history on the live zoom, each box draws upload above the center line and download below it, with the pink billable packet curve on Billable.
+- `overlay`: on live direction-capable providers, plots Billable (bright) and Total (dim, same hue) together on one unified mirrored chart with upload above the center line, download below it, and the thin pink billable packet line (no fill, own scale) in each half. On 1h/24h zooms or older providers without direction history, plots Total and Billable on one shared cube-root y-axis.
+- `overlay-mirrored`: on live direction-capable providers, draws the same unified mirrored chart; on non-direction zooms, plots Total in the upper half and Billable in the lower half on one shared cube-root scale.
 
-The choice is saved in `top.conf` as `graph.mode` when set to an overlay mode; default `split` omits the key so a fresh config changes nothing. In `mono` (`NO_COLOR` / `TERM=dumb`) and TTY styles, Total uses `~` (`^` peaks) and Billable uses `*` (`+` or `v` peaks) with zero terminal attributes.
+Live rates sit in a two-line top-right header (upload `▲` on row 0, download `▼` on row 1, bytes in green and packets in pink). Peak labels follow the peak's column as `peak <value>` and never occupy or sit directly under a live-value row; when a peak is near the live edge or matches the live rate within display precision, only a marker dot (`•` / `*`) is drawn. When a provider omits `traffic.packets`, billable charts show `no packet data from this provider` in the header instead of staying silent.
+
+The choice is saved in `top.conf` as `graph.mode` when set to a non-split mode; default `split` omits the key so a fresh config changes nothing. `Reset layout` returns to `split`. In `mono` (`NO_COLOR` / `TERM=dumb`) and TTY styles, Billable uses `#` (`*` on overlap), Total uses `~`, and Packets use `+` with zero terminal attributes.
 
 ## Rates and bytes in the Now panel
 
@@ -275,7 +277,9 @@ Two pages split the traffic figures into the two directions. The Billable page d
 
 The packet path in `ip.go` and the socket path in `net.go` count them the same way.
 
-The Billable page also draws the billable packet rate as a pink curve beside each byte curve, with the packet curve smaller and drawn under the byte curve so the bytes stay readable. The packet curve scales on its own peak, because a packet rate shares no unit with a byte rate. The corner then shows both figures per direction, bytes first, for example `1.77 KiB/s  42 pkt/s ▲`. The packet figure is muted while that direction carries no packets, and a direction with no packets at all draws no pink curve. The peak labels stay bytes. The Total page has no packet curve: packets are counted for billable traffic only, and total traffic counts socket reads, which have no packet count.
+The Traffic page (page 4) and the Overview `r` panel use the same unified mirrored chart when the provider reports `traffic.directions`: upload above, download below, bright Billable over dim Total, and the thin pink billable packet line in each half (or a visible `no packet data from this provider` note when `traffic.packets` is absent). Providers that predate `traffic.directions` fall back to billable above and total below.
+
+The Billable page also draws the billable packet rate as a thin pink line (no fill) in each half, scaled on its own peak because a packet rate shares no unit with a byte rate. The top-right header shows both figures per direction on two rows, bytes first, for example `1.00 KiB/s  11 pkt/s ▲` above `2.25 KiB/s  17 pkt/s ▼`. The packet figure is muted while that direction carries no packets, and a direction with no packets at all draws no pink curve. When the provider omits `traffic.packets`, the chart prints `no packet data from this provider` on header row 1 instead of staying silent. The peak labels stay bytes. The Total page has no packet curve: packets are counted for billable traffic only, and total traffic counts socket reads, which have no packet count.
 
 Both pages use the mirrored chart renderer, so the direction labels, the corner averages and the peak labels work as they do on the Traffic page. Each half scales to its own peak, because upload is a fraction of download on most links.
 

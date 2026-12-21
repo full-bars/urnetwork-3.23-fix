@@ -92,8 +92,8 @@ func TestTopRemoteUsesLiveHistory(t *testing.T) {
 	m.apply(0, topFlowing(t), nil)
 	m.trafficHistory.billable = remoteFlat(60, 0)
 	m.trafficHistory.total = remoteFlat(60, 0)
-	m.trafficHistory.billable[59] = 512 * 1024
-	m.trafficHistory.total[59] = 1024 * 1024
+	m.trafficHistory.billable[25] = 512 * 1024
+	m.trafficHistory.total[25] = 1024 * 1024
 	up, down, _, interval, ok := m.remoteData()
 	if !ok || interval != time.Second {
 		t.Fatalf("live history not used: ok=%v interval=%v", ok, interval)
@@ -104,10 +104,10 @@ func TestTopRemoteUsesLiveHistory(t *testing.T) {
 	b := tui.New(78, 11)
 	m.drawRemote(b)
 	text := b.String()
-	if !strings.Contains(text, "512.0 KiB/s") && !strings.Contains(text, "512 KiB/s") {
+	if !strings.Contains(text, "peak 512.0 KiB/s") && !strings.Contains(text, "peak 512 KiB/s") {
 		t.Fatalf("the live billable peak is not labelled:\n%s", text)
 	}
-	if !strings.Contains(text, "1.0 MiB/s") && !strings.Contains(text, "1 MiB/s") {
+	if !strings.Contains(text, "peak 1.0 MiB/s") && !strings.Contains(text, "peak 1 MiB/s") {
 		t.Fatalf("the live total peak is not labelled:\n%s", text)
 	}
 }

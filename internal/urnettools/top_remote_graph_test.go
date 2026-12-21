@@ -490,14 +490,14 @@ func TestRemotePeakLabelKeepsIdleSeriesFigure(t *testing.T) {
 		{Label: "IPv6", Style: remotePink, Group: "family", Values: remoteSpike(60, 30, 72*1024, 0)},
 	}
 	b := tui.New(60, 1)
-	c.drawPeak(b, c.Up, true, 0)
-	if got := strings.TrimSpace(b.String()); got != "0 B/s 72.0 KiB/s ▲" {
+	c.drawPeak(b, c.Up, true, 0, b.Width())
+	if got := strings.TrimSpace(b.String()); got != "peak 0 B/s 72.0 KiB/s ▲" {
 		t.Fatalf("peak label = %q, want the idle IPv4 figure first", got)
 	}
 	// Both idle: no label at all.
 	c.Up[1].Values = remoteFlat(60, 0)
 	b = tui.New(60, 1)
-	c.drawPeak(b, c.Up, true, 0)
+	c.drawPeak(b, c.Up, true, 0, b.Width())
 	if got := strings.TrimSpace(b.String()); got != "" {
 		t.Fatalf("idle peak label = %q, want none", got)
 	}

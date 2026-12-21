@@ -208,12 +208,13 @@ func TestTopFamilyPageFigures(t *testing.T) {
 	for _, want := range []string{
 		tui.Rate(remoteAverage(v4Up)) + "  " + tui.Rate(remoteAverage(v6Up)) + "  ▲",
 		tui.Rate(remoteAverage(v4Down)) + "  " + tui.Rate(remoteAverage(v6Down)) + "  ▼",
-		tui.Rate(peakTail(v4Up, 60)) + " " + tui.Rate(peakTail(v6Up, 60)) + " ▲",
-		tui.Rate(peakTail(v4Down, 60)) + " " + tui.Rate(peakTail(v6Down, 60)) + " ▼",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the page is missing the figure %q:\n%s", want, text)
 		}
+	}
+	if !strings.Contains(text, "•") {
+		t.Fatalf("the page is missing the peak marker dot:\n%s", text)
 	}
 	for _, unwanted := range []string{"Proxies", "Events", "Resources"} {
 		if strings.Contains(text, unwanted) {
@@ -612,9 +613,9 @@ func TestTopFamilySplitIndependentScales(t *testing.T) {
 		t.Fatalf("IPv6 pane title row not found:\n%s", text)
 	}
 	// Layout of an 8-row chart under the title row:
-	// +1 header, +2 upPeak, +3 up plot top row.
-	topPlotRow := lines[v6Title+3]
+	// +1 headerUp, +2 headerDown, +3 upPeak, +4 up plot top row.
+	topPlotRow := lines[v6Title+4]
 	if !strings.Contains(topPlotRow, "+") {
-		t.Fatalf("IPv6 curve did not reach top of its upload half (row %d = %q):\n%s", v6Title+3, topPlotRow, text)
+		t.Fatalf("IPv6 curve did not reach top of its upload half (row %d = %q):\n%s", v6Title+4, topPlotRow, text)
 	}
 }

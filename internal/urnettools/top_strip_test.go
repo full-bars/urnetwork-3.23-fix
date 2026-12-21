@@ -295,8 +295,9 @@ func TestTopRemotePageInsideItsRectangle(t *testing.T) {
 			t.Fatalf("%s: the page box %+v is not the content rect %+v", state, box, shown.contentRect)
 		}
 		text := b.String()
-		for _, want := range []string{"Traffic", "billable", "total", "▲", "▼"} {
-			if !strings.Contains(text, want) {
+		lower := strings.ToLower(text)
+		for _, want := range []string{"traffic", "billable", "total", "▲", "▼"} {
+			if !strings.Contains(lower, want) {
 				t.Fatalf("page 2 %s is missing %q:\n%s", state, want, text)
 			}
 		}
