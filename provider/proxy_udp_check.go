@@ -1028,9 +1028,16 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			// Only a recent IPv4 verdict counts as live proof for the IPv6
 			// stages. An older OK or no-relay result still has its own TTL for
 			// UDP admission, but Stage 3 must recheck the relay before using it
-			// to classify IPv6 STUN silence.
-			if age < proxyUDPTTL(current.result.Status) && age < proxyIPv4UDPProofMaxAge {
-				ipv4Proof = ipv4UDPEvidence{status: current.result.Status, relayUnavailable: current.result.relayUnavailable}
+			// to classify IPv6 STUN silence. Carry the expiry with the
+			// evidence so the stage rechecks it at each decision instead of
+			// trusting the dispatch snapshot after Stage 2 or STUN ran.
+			proofTTL := min(proxyUDPTTL(current.result.Status), proxyIPv4UDPProofMaxAge)
+			if age < proofTTL {
+				ipv4Proof = ipv4UDPEvidence{
+					status:           current.result.Status,
+					relayUnavailable: current.result.relayUnavailable,
+					expires:          current.at.Add(proofTTL),
+				}
 				hasFreshIPv4UDP = true
 			}
 		}
@@ -1041,6 +1048,10 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		if hasFreshIPv4UDP {
 			stageCtx = withIPv4UDPEvidence(stageCtx, ipv4Proof)
 		}
+		// dispatchNow includes the wait for a worker slot, so freshness
+		// decisions use the time the probe actually starts while the recorded
+		// sweep stamp stays now.
+		stageCtx = withProxyIPv6StageBase(stageCtx, dispatchNow)
 		func() {
 			defer func() {
 				probePanic = recover()

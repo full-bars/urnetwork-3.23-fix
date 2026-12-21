@@ -69,7 +69,7 @@ func TestIPv6ReviewUDPWithoutTCPExit(t *testing.T) {
 			d := newIPv6StageDials(0, nil, nil, "", errors.New("TCP exit failed"), "2001:db8::1", tc.udpErr)
 			ctx := context.Background()
 			if tc.v4 {
-				ctx = withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: proxyUDPNoRelay, relayUnavailable: true})
+				ctx = withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: proxyUDPNoRelay, relayUnavailable: true, expires: proxyIPv6StageNow().Add(proxyIPv4UDPProofMaxAge)})
 			}
 			got, ok := runProxyIPv6Stage(ctx, settings, proxyIPv6Result{}, time.Now(), d.dials)
 			if !ok || got.UDP != tc.want || got.TCPExit != "" || got.UDPExit != "" || d.udpExitRuns.Load() != tc.calls {
@@ -492,6 +492,229 @@ func TestIPv6ReviewTransientIPv4OpenFailureStillRunsStage3(t *testing.T) {
 				t.Fatalf("ipv6Coverage = %+v, want Yes=1 UDPYes=1", cov)
 			}
 		})
+	}
+}
+
+// newIPv6EvidenceTestStore enables the IPv6 probe and installs one entry.
+func newIPv6EvidenceTestStore(t *testing.T, settings *connect.ProxySettings, entry *proxyUDPCheckEntry) *proxyUDPCheckStore {
+	t.Helper()
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
+	store := newProxyUDPCheckStore(nil)
+	store.entries[settings.Key()] = entry
+	return store
+}
+
+// runRefreshIPv6 runs one forced IPv6 refresh with a free worker slot and the
+// supplied dispatch clock.
+func runRefreshIPv6(t *testing.T, store *proxyUDPCheckStore, settings *connect.ProxySettings, now time.Time, dispatchNow func() time.Time) bool {
+	t.Helper()
+	oldClock := ipv6DispatchNow
+	ipv6DispatchNow = dispatchNow
+	t.Cleanup(func() { ipv6DispatchNow = oldClock })
+	slots := make(chan struct{}, 1)
+	slots <- struct{}{}
+	ctx := withScanSlots(withIPv6Sweep(withForceCheck(withScanStages(context.Background(), proxyScanStages{IPv6: true}))), slots)
+	done := make(chan bool, 1)
+	go func() { done <- store.refreshIPv6(ctx, settings, settings.Key(), now) }()
+	<-slots
+	return <-done
+}
+
+func storedIPv6(store *proxyUDPCheckStore, key string) proxyIPv6Result {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.entries[key].ipv6
+}
+
+// A reused TCP exit must be checked against the time the probe actually starts
+// after waiting for a worker slot, not the sweep's earlier timestamp.
+func TestIPv6ReviewTCPExitReuseChecksQueueTime(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	previous := proxyIPv6Result{
+		Status: proxyIPv6Yes, Source: "measured", UDP: "yes",
+		TCPExit: "2001:db8::1", UDPExit: "2001:db8::1",
+		At: now.Add(-time.Hour), Interval: 12 * time.Hour,
+		tcpExitAt: now.Add(-(proxyTCPExitMaxAge - time.Second)),
+	}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1"},
+		at:     now,
+		ipv6:   previous,
+	})
+	var tcpExitCalls atomic.Int32
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				tcpExitCalls.Add(1)
+				return "2001:db8::2", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				// Match whichever TCP exit the stage used, so only the lookup
+				// count shows whether the cached exit was reused.
+				if tcpExitCalls.Load() == 0 {
+					return "2001:db8::1", nil
+				}
+				return "2001:db8::2", nil
+			},
+		}
+		return runProxyIPv6Stage(ctx, s, prev, at, dials)
+	}
+	var ticks atomic.Int32
+	dispatchNow := func() time.Time {
+		if ticks.Add(1) == 1 {
+			return now
+		}
+		return now.Add(2 * time.Second)
+	}
+	if !runRefreshIPv6(t, store, settings, now, dispatchNow) {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
+	if tcpExitCalls.Load() != 1 {
+		t.Fatalf("TCP exit lookups = %d, want 1: the reused exit expired while the refresh waited for a slot", tcpExitCalls.Load())
+	}
+	if got := storedIPv6(store, settings.Key()); got.TCPExit != "2001:db8::2" || got.UDP != "yes" {
+		t.Fatalf("stored ipv6 = %+v, want fresh TCP exit 2001:db8::2 with udp yes", got)
+	}
+}
+
+// The cached IPv4 proof can expire while Stage 2 runs; the Stage 3 shortcut
+// must then be skipped and Stage 3 decides on its own evidence.
+func TestIPv6ReviewIPv4ProofExpiryDuringStage2SkipsShortcut(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	})
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+	var udpExitCalls atomic.Int32
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				clock = clock.Add(2 * time.Second)
+				return "2001:db8::1", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				udpExitCalls.Add(1)
+				return "2001:db8::1", nil
+			},
+		}
+		return runProxyIPv6Stage(ctx, s, prev, at, dials)
+	}
+	if !runRefreshIPv6(t, store, settings, now, func() time.Time { return now }) {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
+	if udpExitCalls.Load() != 1 {
+		t.Fatalf("Stage 3 ran %d times, want 1 after the IPv4 proof expired during Stage 2", udpExitCalls.Load())
+	}
+	if got := storedIPv6(store, settings.Key()); got.Status != proxyIPv6Yes || got.UDP != "yes" {
+		t.Fatalf("stored ipv6 = %+v, want yes/yes", got)
+	}
+}
+
+// The cached IPv4 proof can expire while the STUN exchange runs; the decision
+// must recheck it and fall back to the live IPv4 STUN check or unknown.
+func TestIPv6ReviewIPv4ProofExpiryDuringSTUNFallsBackToLiveCheck(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1", UDPExit: "2001:db8::1"},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	})
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+	var v4AliveCalls atomic.Int32
+	servers := []string{"[2001:db8::1]:19302", "[2001:db8::2]:3478"}
+	openOK := func(context.Context, *connect.ProxySettings) (net.PacketConn, error) {
+		return &ipv6STUNPacketConn{}, nil
+	}
+	resolveOK := func(_ context.Context, server string) (*net.UDPAddr, error) {
+		return resolveProxyIPv6UDPAddr(context.Background(), server)
+	}
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) { return "2001:db8::1", nil },
+			udpExit: func(ctx context.Context, s *connect.ProxySettings) (string, error) {
+				stunSilent := func(context.Context, net.PacketConn, *net.UDPAddr) (string, error) {
+					clock = clock.Add(2 * time.Second)
+					return "", errors.New("stun timeout")
+				}
+				v4Alive := func(context.Context, net.PacketConn) bool {
+					v4AliveCalls.Add(1)
+					return false
+				}
+				return proxyIPv6STUNExitWith(ctx, s, servers, openOK, resolveOK, stunSilent, v4Alive)
+			},
+		}
+		return runProxyIPv6Stage(ctx, s, prev, at, dials)
+	}
+	if !runRefreshIPv6(t, store, settings, now, func() time.Time { return now }) {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
+	if v4AliveCalls.Load() != 1 {
+		t.Fatalf("live IPv4 STUN check ran %d times, want 1 after the cached proof expired during STUN", v4AliveCalls.Load())
+	}
+	if got := storedIPv6(store, settings.Key()); got.Status != proxyIPv6Yes || got.UDP != "unknown" {
+		t.Fatalf("stored ipv6 = %+v, want yes/unknown", got)
+	}
+}
+
+// A reused TCP exit that expires while Stage 3 runs must not turn STUN silence
+// into a udp no negative.
+func TestIPv6ReviewReusedTCPExitExpiryDuringStage3BlocksNegative(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	previous := proxyIPv6Result{
+		Status: proxyIPv6Yes, Source: "measured", UDP: "unknown",
+		TCPExit: "2001:db8::1", At: now.Add(-time.Hour), Interval: time.Hour,
+		tcpExitAt: now.Add(-(proxyTCPExitMaxAge - time.Second)),
+	}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1", UDPExit: "2001:db8::1"},
+		at:     now,
+		ipv6:   previous,
+	})
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+	var tcpExitCalls atomic.Int32
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				tcpExitCalls.Add(1)
+				return "2001:db8::2", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				clock = clock.Add(2 * time.Second)
+				return "", proxyIPv6UDPNoError{error: errors.New("stun timeout")}
+			},
+		}
+		return runProxyIPv6Stage(ctx, s, prev, at, dials)
+	}
+	if !runRefreshIPv6(t, store, settings, now, func() time.Time { return now }) {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
+	if tcpExitCalls.Load() != 0 {
+		t.Fatalf("TCP exit lookups = %d, want 0: the reused exit was still fresh when Stage 2 began", tcpExitCalls.Load())
+	}
+	if got := storedIPv6(store, settings.Key()); got.Status != proxyIPv6Yes || got.UDP != "unknown" {
+		t.Fatalf("stored ipv6 = %+v, want yes/unknown: an expired reused TCP exit must not support udp no", got)
 	}
 }
 

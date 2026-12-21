@@ -422,8 +422,11 @@ func proxyIPv6STUNExitWith(
 	// completed an unanswered request, the context was not cut short, AND the
 	// UDP relay is proven working (fresh IPv4 ok or a live IPv4 STUN check).
 	if ctx.Err() == nil && len(servers) > 0 && conclusive == len(servers) {
+		// Recheck the cached IPv4 proof at the moment of the decision: it may
+		// have passed its five minute limit while earlier stages or STUN ran.
+		stageNow := proxyIPv6StageClockFrom(ctx)()
 		ipv4Evidence, hasIPv4 := ipv4UDPEvidenceFromContext(ctx)
-		relayWorking := hasIPv4 && ipv4Evidence.status == proxyUDPOK
+		relayWorking := hasIPv4 && ipv4Evidence.status == proxyUDPOK && ipv4Evidence.live(stageNow)
 		if !relayWorking && stunV4Alive != nil {
 			relayWorking = stunV4Alive(ctx, pc)
 		}
@@ -465,6 +468,40 @@ func resolveProxyIPv6UDPAddrWith(ctx context.Context, server string, resolve fun
 // Tests can replace it to verify independent stage budgets without sleeping.
 var proxyIPv6StageNow = time.Now
 
+// proxyIPv6StageBaseKey carries the sweep time the stage actually starts at,
+// including any wait for a worker slot. runProxyIPv6Stage keeps its now
+// argument as the sweep timestamp it records, while freshness decisions use
+// this base plus elapsed stage clock time so a cached proof cannot outlive its
+// limit behind a queue delay.
+type proxyIPv6StageBaseKey struct{}
+
+func withProxyIPv6StageBase(ctx context.Context, base time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6StageBaseKey{}, base)
+}
+
+func proxyIPv6StageBaseFrom(ctx context.Context, fallback time.Time) time.Time {
+	if base, ok := ctx.Value(proxyIPv6StageBaseKey{}).(time.Time); ok && !base.IsZero() {
+		return base
+	}
+	return fallback
+}
+
+// proxyIPv6StageClockKey carries the stage's logical clock into Stage 3 so a
+// decision made after STUN compares evidence expiry against the same time base
+// as the sweep, including time spent in earlier stages.
+type proxyIPv6StageClockKey struct{}
+
+func withProxyIPv6StageClock(ctx context.Context, clock func() time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6StageClockKey{}, clock)
+}
+
+func proxyIPv6StageClockFrom(ctx context.Context) func() time.Time {
+	if clock, ok := ctx.Value(proxyIPv6StageClockKey{}).(func() time.Time); ok && clock != nil {
+		return clock
+	}
+	return proxyIPv6StageNow
+}
+
 func newProxyIPv6StageContext(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(ctx, proxyIPv6StageNow().Add(limit))
 }
@@ -475,6 +512,18 @@ func newProxyIPv6StageContext(ctx context.Context, limit time.Duration) (context
 func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, previous proxyIPv6Result, now time.Time, dials proxyIPv6Dials) (proxyIPv6Result, bool) {
 	if ctx.Err() != nil {
 		return previous, false
+	}
+	// Decision time inside the stage: the dispatch time plus the injectable
+	// clock elapsed since the stage started, so a cached proof that expires
+	// during Stage 1, 2 or 3 is rechecked before it can produce a negative.
+	stageStart := proxyIPv6StageNow()
+	stageBase := proxyIPv6StageBaseFrom(ctx, now)
+	currentTime := func() time.Time {
+		elapsed := proxyIPv6StageNow().Sub(stageStart)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		return stageBase.Add(elapsed)
 	}
 	// Stage 1: own 15s budget. A negative from soft failures (timeout, reset,
 	// 0x01) needs a second independent pass after a short pause, so transient
@@ -513,7 +562,7 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	var tcpExitAt time.Time
 	if status == proxyIPv6Yes {
 		reusedTCPExit := false
-		if cached, observedAt, ok := previous.freshTCPExit(now); ok {
+		if cached, observedAt, ok := previous.freshTCPExit(currentTime()); ok {
 			tcpExit = cached
 			tcpExitAt = observedAt
 			reusedTCPExit = true
@@ -527,14 +576,16 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 		}
 
 		ipv4Evidence, hasIPv4 := ipv4UDPEvidenceFromContext(ctx)
-		if hasIPv4 && ipv4Evidence.status == proxyUDPNoRelay && ipv4Evidence.relayUnavailable {
-			// A fresh IPv4 relay-open failure or UDP ASSOCIATE refusal proves
-			// the proxy has no UDP relay even if the IPv6 TCP exit lookup failed.
-			// A relay that opened but answered no IPv4 STUN may still carry
-			// IPv6 UDP, so it must run Stage 3 and decide on its own evidence.
+		if hasIPv4 && ipv4Evidence.status == proxyUDPNoRelay && ipv4Evidence.relayUnavailable && ipv4Evidence.live(currentTime()) {
+			// A fresh typed UDP ASSOCIATE refusal proves the proxy has no UDP
+			// relay even if the IPv6 TCP exit lookup failed. A relay that
+			// opened but answered no IPv4 STUN may still carry IPv6 UDP, and
+			// proof past its limit must not decide the stage, so both run
+			// Stage 3 on its own evidence.
 			udp = "no"
 		} else {
 			stage3Ctx, cancel3 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
+			stage3Ctx = withProxyIPv6StageClock(stage3Ctx, currentTime)
 			if exit6, err := dials.udpExit(stage3Ctx, settings); err == nil && exit6 != "" && tcpExit != "" {
 				if reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch" {
 					// Confirm a mismatch against a fresh TCP exit in case the
@@ -551,11 +602,17 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 				}
 			} else if err != nil && stage3Ctx.Err() == nil && ctx.Err() == nil {
 				var udpNo proxyIPv6UDPNoError
-				if errors.As(err, &udpNo) && (udpNo.refused || tcpExit != "") {
-					// A relay refusal proves the proxy has no UDP relay even
-					// without a TCP exit. STUN silence only counts when Stage 2
-					// (or its fresh cache) proved the IPv6 TCP exit.
-					udp = "no"
+				if errors.As(err, &udpNo) {
+					// Recheck the reused TCP exit before a negative: it may
+					// have expired while Stage 1, 2 or 3 ran.
+					tcpExitFresh := tcpExit != "" && !tcpExitAt.IsZero() && currentTime().Sub(tcpExitAt) < proxyTCPExitMaxAge
+					if udpNo.refused || tcpExitFresh {
+						// A relay refusal proves the proxy has no UDP relay
+						// even without a TCP exit. STUN silence only counts
+						// when Stage 2 (or its fresh cache) proved the IPv6
+						// TCP exit and that proof is still fresh now.
+						udp = "no"
+					}
 				}
 			}
 			cancel3()
@@ -596,10 +653,17 @@ type ipv4UDPStatusKey struct{}
 type ipv4UDPEvidence struct {
 	status           proxyUDPStatus
 	relayUnavailable bool
+	// expires is when this verdict stops counting as live proof for the IPv6
+	// stages. Zero is never live: evidence must carry its expiry.
+	expires time.Time
+}
+
+func (e ipv4UDPEvidence) live(now time.Time) bool {
+	return !e.expires.IsZero() && now.Before(e.expires)
 }
 
 func withIPv4UDPStatus(ctx context.Context, status proxyUDPStatus) context.Context {
-	return withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: status})
+	return withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: status, expires: proxyIPv6StageNow().Add(proxyIPv4UDPProofMaxAge)})
 }
 
 func withIPv4UDPEvidence(ctx context.Context, evidence ipv4UDPEvidence) context.Context {
