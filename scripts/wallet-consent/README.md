@@ -4,6 +4,8 @@ Release settlement pays only a wallet that its coldkey has consented to. The con
 
 Run it on your own computer, never on a fleet node. A fleet node needs nothing.
 
+After the Linux installer, `provider` is the same program as `urnetwork`, and `urnet-tools wallet ...` also works. On a computer without either name on PATH, run the program by its full path.
+
 ## Steps
 
 1. Save a network login on this computer: `provider auth` (an auth code from the app, or your email and password).

@@ -18,9 +18,12 @@ type toolLink struct{ name, target string }
 // toolLinks are the names linked from PATH directories into the install dir.
 // urtop is not a binary of its own: it is a link to urnet-tools, which reads
 // the name it was started under and behaves as `top` (see cmd/urnet-tools).
+// provider is a second name for urnetwork: the docs and the release download
+// call the program `provider`, so `provider sn-status` works after an install.
 var toolLinks = []toolLink{
 	{"urnet-tools", "urnet-tools"},
 	{"urnetwork", "urnetwork"},
+	{"provider", "urnetwork"},
 	{"urtop", "urnet-tools"},
 	{"urlogs", "urnet-tools"},
 }

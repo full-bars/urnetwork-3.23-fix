@@ -323,6 +323,25 @@ test_link_tools_idempotent_and_never_clobbers_a_real_file() {
 }
 test_link_tools_idempotent_and_never_clobbers_a_real_file
 
+test_link_tools_adds_provider_as_a_name_for_urnetwork() {
+    path_test_env
+    mkdir -p "$PT_HOME/bin2"
+    link_tools_into_dir "$PT_HOME/bin2" "$PT_INSTALL/bin"
+    # The docs and the release download call the program `provider`, so
+    # `provider sn-status` must work after an install.
+    assert_eq "$PT_INSTALL/bin/urnetwork" "$(readlink "$PT_HOME/bin2/provider")" "provider points at the urnetwork binary"
+    local out
+    out="$(env -i HOME="$PT_HOME" PATH="/usr/bin:/bin:$PT_HOME/bin2" bash -c 'provider' 2>&1)"
+    assert_eq "urnetwork-ok" "$out" "provider runs the urnetwork binary"
+    # Someone else's real provider is never overwritten.
+    rm -f "$PT_HOME/bin2/provider"
+    printf 'theirs\n' > "$PT_HOME/bin2/provider"
+    link_tools_into_dir "$PT_HOME/bin2" "$PT_INSTALL/bin"
+    assert_eq "theirs" "$(cat "$PT_HOME/bin2/provider")" "a real provider file that is not a symlink is left alone"
+    rm -rf "$PT_HOME"
+}
+test_link_tools_adds_provider_as_a_name_for_urnetwork
+
 test_link_tools_adds_urtop_as_a_name_for_urnet_tools() {
     path_test_env
     mkdir -p "$PT_HOME/bin2"
@@ -437,10 +456,14 @@ test_remove_tool_links_only_removes_our_links() {
     mkdir -p "$PT_HOME/.local/bin"
     ln -sfn "$PT_INSTALL/bin/urnet-tools" "$PT_HOME/.local/bin/urnet-tools"      # ours
     ln -sfn /usr/bin/true "$PT_HOME/.local/bin/urnetwork"                         # someone else's
+    ln -sfn "$PT_INSTALL/bin/urnetwork" "$PT_HOME/.local/bin/provider"           # ours, a second name
+    ln -sfn "$PT_INSTALL/bin/urnet-tools" "$PT_HOME/.local/bin/urtop"            # ours, a second name
     (
         HOME="$PT_HOME"
         remove_tool_links "$PT_INSTALL"
     )
+    assert_eq "0" "$([ -L "$PT_HOME/.local/bin/provider" ] && echo 1 || echo 0)" "our provider link is removed on uninstall"
+    assert_eq "0" "$([ -L "$PT_HOME/.local/bin/urtop" ] && echo 1 || echo 0)" "our urtop link is removed on uninstall"
     assert_eq "0" "$([ -L "$PT_HOME/.local/bin/urnet-tools" ] && echo 1 || echo 0)" "our link is removed on uninstall"
     assert_eq "/usr/bin/true" "$(readlink "$PT_HOME/.local/bin/urnetwork")" "a link that points elsewhere is left alone"
     rm -rf "$PT_HOME"

@@ -22,12 +22,12 @@ func mkInstall(t *testing.T) string {
 func TestLinkToolsIntoDirCreatesAndIsIdempotent(t *testing.T) {
 	src, dir := mkInstall(t), filepath.Join(t.TempDir(), "bin")
 	changed, err := linkToolsIntoDir(dir, src)
-	if err != nil || len(changed) != 4 {
+	if err != nil || len(changed) != 5 {
 		t.Fatalf("first run: changed=%v err=%v", changed, err)
 	}
 	// urtop is not a binary of its own: it is a name urnet-tools answers to, so
 	// it points at the urnet-tools binary.
-	for link, target := range map[string]string{"urnet-tools": "urnet-tools", "urnetwork": "urnetwork", "urtop": "urnet-tools", "urlogs": "urnet-tools"} {
+	for link, target := range map[string]string{"urnet-tools": "urnet-tools", "urnetwork": "urnetwork", "provider": "urnetwork", "urtop": "urnet-tools", "urlogs": "urnet-tools"} {
 		if got, _ := os.Readlink(filepath.Join(dir, link)); got != filepath.Join(src, target) {
 			t.Fatalf("%s -> %q, want %q", link, got, filepath.Join(src, target))
 		}
@@ -55,8 +55,8 @@ func TestLinkToolsIntoDirNeverClobbersAndRepointsStale(t *testing.T) {
 	if got, _ := os.Readlink(filepath.Join(dir, "urnetwork")); got != filepath.Join(src, "urnetwork") {
 		t.Fatalf("stale link not repointed: %q", got)
 	}
-	if len(changed) != 3 || changed[0] != "urnetwork" || changed[1] != "urtop" || changed[2] != "urlogs" {
-		t.Fatalf("changed = %v, want urnetwork (repointed), urtop and urlogs (new)", changed)
+	if len(changed) != 4 || changed[0] != "urnetwork" || changed[1] != "provider" || changed[2] != "urtop" || changed[3] != "urlogs" {
+		t.Fatalf("changed = %v, want urnetwork (repointed), provider, urtop and urlogs (new)", changed)
 	}
 }
 
@@ -71,8 +71,8 @@ func TestLinkToolsIntoDirAddsUrtopToAnOlderInstall(t *testing.T) {
 		}
 	}
 	changed, err := linkToolsIntoDir(dir, src)
-	if err != nil || len(changed) != 2 || changed[0] != "urtop" || changed[1] != "urlogs" {
-		t.Fatalf("an older install should gain urtop and urlogs: changed=%v err=%v", changed, err)
+	if err != nil || len(changed) != 3 || changed[0] != "provider" || changed[1] != "urtop" || changed[2] != "urlogs" {
+		t.Fatalf("an older install should gain provider, urtop and urlogs: changed=%v err=%v", changed, err)
 	}
 
 	// A urtop left pointing at an old install path is repointed at urnet-tools.
