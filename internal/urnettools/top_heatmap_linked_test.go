@@ -588,7 +588,12 @@ func renderBufferTruecolorANSI(b *tui.Buffer) string {
 			case tui.Color256:
 				codes = append(codes, fmt.Sprintf("38;5;%d", c.Style.FG.Value))
 			case tui.Color16:
-				codes = append(codes, fmt.Sprintf("%d", 30+int(c.Style.FG.Value)%8))
+				v := int(c.Style.FG.Value) % 16
+				if v < 8 {
+					codes = append(codes, fmt.Sprintf("%d", 30+v))
+				} else {
+					codes = append(codes, fmt.Sprintf("%d", 90+v-8))
+				}
 			}
 			switch c.Style.BG.Kind {
 			case tui.ColorRGB:
