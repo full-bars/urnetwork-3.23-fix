@@ -111,3 +111,26 @@ func TestTopRemotePage(t *testing.T) {
 		t.Fatalf("a provider with no history offers %v, want Overview and Lanes", pages)
 	}
 }
+
+// The blend style Traffic page keeps the same waiting and disconnected message
+// as the non-blend page when the provider has no history.
+func TestTopRemotePageBlendEmptyState(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.viewStyle = topStyleBlend
+	m.page = pageByID("remote")
+
+	b := tui.New(120, 40)
+	m.render(b)
+	if !strings.Contains(b.String(), "waiting for the provider") {
+		t.Fatalf("blend Traffic page without data must show the waiting message:\n%s", b.String())
+	}
+
+	m.conn = topDisconnected
+	m.lastErr = "socket closed"
+	b = tui.New(120, 40)
+	m.render(b)
+	if !strings.Contains(b.String(), "no data: socket closed") {
+		t.Fatalf("blend Traffic page while disconnected must show the error:\n%s", b.String())
+	}
+}

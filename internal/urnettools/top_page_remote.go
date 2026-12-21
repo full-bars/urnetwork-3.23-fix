@@ -20,8 +20,10 @@ func (m *topModel) remotePageAvailable(tui.Rect) bool {
 // drawRemotePage paints the Traffic page inside the content rectangle.
 func (m *topModel) drawRemotePage(b *tui.Buffer, content tui.Rect) {
 	if m.isBlendStyle() {
-		m.drawBlendTrafficPage(b, content)
-		return
+		if _, _, _, _, ok := m.remoteData(); ok {
+			m.drawBlendTrafficPage(b, content)
+			return
+		}
 	}
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), "Traffic", th.Frame, th.Border, th.Accent, th.ASCII)
