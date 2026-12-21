@@ -627,9 +627,13 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 			stage3Ctx, cancel3 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
 			stage3Ctx = withProxyIPv6StageClock(stage3Ctx, currentTime)
 			if exit6, err := dials.udpExit(stage3Ctx, settings); err == nil && exit6 != "" && tcpExit != "" {
-				if reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch" {
+				decisionNow := currentTime()
+				tcpExitFresh := !tcpExitAt.IsZero() && !tcpExitAt.After(decisionNow) && decisionNow.Sub(tcpExitAt) < proxyTCPExitMaxAge
+				if !tcpExitFresh || (reusedTCPExit && proxyIPv6UDPStatus(tcpExit, exit6) == "mismatch") {
 					// Confirm a mismatch against a fresh TCP exit in case the
-					// proxy rotated its IPv6 exit address.
+					// proxy rotated its IPv6 exit address, and refresh a TCP
+					// observation that expired while Stage 3 ran before trusting
+					// a matching UDP exit. If the refresh fails, keep udp unknown.
 					if freshExit, freshErr := dials.tcpExit(stage3Ctx, settings); freshErr == nil && freshExit != "" {
 						tcpExit = freshExit
 						tcpExitAt = currentTime()

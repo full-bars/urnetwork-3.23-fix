@@ -741,6 +741,98 @@ func TestIPv6ReviewReusedTCPExitExpiryDuringStage3BlocksNegative(t *testing.T) {
 	}
 }
 
+// A reused TCP exit that expires while Stage 3 runs must be refreshed before a
+// matching UDP exit is accepted. A failed refresh leaves UDP unknown, while an
+// unexpired matching observation keeps the fast path.
+func TestIPv6ReviewReusedTCPExitExpiryDuringStage3Refreshes(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	for _, tc := range []struct {
+		name         string
+		tcpExitAt    time.Time
+		advance      time.Duration
+		refreshExit  string
+		refreshErr   error
+		wantUDP      string
+		wantTCPExit  string
+		wantUDPExit  string
+		wantTCPCalls int32
+	}{
+		{
+			name:         "expired matching exit refreshes to a mismatch",
+			tcpExitAt:    now.Add(-(proxyTCPExitMaxAge - time.Second)),
+			advance:      2 * time.Second,
+			refreshExit:  "2001:db8::2",
+			wantUDP:      "mismatch",
+			wantTCPExit:  "2001:db8::2",
+			wantUDPExit:  "2001:db8::1",
+			wantTCPCalls: 1,
+		},
+		{
+			name:         "expired matching exit refresh failure stays unknown",
+			tcpExitAt:    now.Add(-(proxyTCPExitMaxAge - time.Second)),
+			advance:      2 * time.Second,
+			refreshErr:   errors.New("TCP exit failed"),
+			wantUDP:      "unknown",
+			wantTCPExit:  "2001:db8::1",
+			wantUDPExit:  "",
+			wantTCPCalls: 1,
+		},
+		{
+			name:         "unexpired matching exit keeps the fast path",
+			tcpExitAt:    now.Add(-(proxyTCPExitMaxAge - 10*time.Second)),
+			advance:      2 * time.Second,
+			refreshExit:  "2001:db8::9",
+			wantUDP:      "yes",
+			wantTCPExit:  "2001:db8::1",
+			wantUDPExit:  "2001:db8::1",
+			wantTCPCalls: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := proxyIPv6Result{
+				Status: proxyIPv6Yes, Source: "measured", UDP: "unknown",
+				TCPExit: "2001:db8::1", At: now.Add(-time.Hour), Interval: time.Hour,
+				tcpExitAt: tc.tcpExitAt,
+			}
+			store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+				result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1", UDPExit: "2001:db8::1"},
+				at:     now,
+				ipv6:   previous,
+			})
+			oldStageNow := proxyIPv6StageNow
+			clock := time.Now()
+			proxyIPv6StageNow = func() time.Time { return clock }
+			t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+			var tcpExitCalls atomic.Int32
+			store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+				dials := proxyIPv6Dials{
+					connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+					tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+						tcpExitCalls.Add(1)
+						return tc.refreshExit, tc.refreshErr
+					},
+					udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+						clock = clock.Add(tc.advance)
+						return "2001:db8::1", nil
+					},
+				}
+				return runProxyIPv6Stage(ctx, s, prev, at, dials)
+			}
+			if !runRefreshIPv6(t, store, settings, now, func() time.Time { return now }) {
+				t.Fatal("refreshIPv6 reported no completion")
+			}
+			if tcpExitCalls.Load() != tc.wantTCPCalls {
+				t.Fatalf("TCP exit lookups = %d, want %d", tcpExitCalls.Load(), tc.wantTCPCalls)
+			}
+			got := storedIPv6(store, settings.Key())
+			if got.Status != proxyIPv6Yes || got.UDP != tc.wantUDP || got.TCPExit != tc.wantTCPExit || got.UDPExit != tc.wantUDPExit {
+				t.Fatalf("stored ipv6 = %+v, want yes/%s tcp %q udp %q", got, tc.wantUDP, tc.wantTCPExit, tc.wantUDPExit)
+			}
+		})
+	}
+}
+
 // A fresh Stage 2 TCP exit lookup is recorded at the decision clock, not the
 // earlier sweep stamp: a long Stage 2 lookup must not age the exit early and
 // turn STUN silence into unknown.
