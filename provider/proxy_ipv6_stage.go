@@ -405,7 +405,13 @@ func proxyIPv6STUNExitWith(
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		destination, err := resolve(ctx, server)
+		// Bound each lookup so a stalled resolver cannot spend the whole stage
+		// budget before the fallback host is tried. One server's full STUN
+		// exchange is 2*udpCheckReplyTimeout; the stage context still caps the
+		// lookup when less time remains.
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, 2*udpCheckReplyTimeout)
+		destination, err := resolve(lookupCtx, server)
+		cancelLookup()
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()

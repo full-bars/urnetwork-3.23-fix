@@ -166,7 +166,11 @@ func proxyIPv4STUNAliveWith(
 		if ctx.Err() != nil {
 			return false
 		}
-		destination, err := resolve(ctx, server)
+		// Bound each lookup like the IPv6 STUN lookups so a stalled first
+		// resolver leaves the remaining stage time for the fallback host.
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, 2*udpCheckReplyTimeout)
+		destination, err := resolve(lookupCtx, server)
+		cancelLookup()
 		if err != nil {
 			if ctx.Err() != nil {
 				return false

@@ -779,6 +779,69 @@ func TestIPv6ReviewSTUNLocalIOFailureIsNotServerEvidence(t *testing.T) {
 	}
 }
 
+// One stalled STUN host lookup must not consume Stage 3: the lookup is bounded
+// so the fallback host is still resolved and tried within the stage budget.
+func TestIPv6ReviewSTUNLookupStallLeavesTimeForFallback(t *testing.T) {
+	oldTimeout := udpCheckReplyTimeout
+	udpCheckReplyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { udpCheckReplyTimeout = oldTimeout })
+
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	servers := []string{"stall.example:19302", "good.example:3478"}
+	stageCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	resolve := func(ctx context.Context, server string) (*net.UDPAddr, error) {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 3478}, nil
+	}
+	openOK := func(context.Context, *connect.ProxySettings) (net.PacketConn, error) {
+		return &ipv6STUNPacketConn{}, nil
+	}
+	stunV6 := func(_ context.Context, _ net.PacketConn, dst *net.UDPAddr) (string, error) {
+		if dst.IP.String() != "2001:db8::1" {
+			return "", errors.New("unexpected destination")
+		}
+		return "2001:db8::42", nil
+	}
+	if exit, err := proxyIPv6STUNExitWith(stageCtx, settings, servers, openOK, resolve, stunV6, nil); err != nil || exit != "2001:db8::42" {
+		t.Fatalf("got %q, %v; want 2001:db8::42, nil", exit, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("resolve calls = %d, want 2", calls.Load())
+	}
+}
+
+// The live IPv4 STUN control in Stage 3 bounds each lookup the same way, so a
+// stalled first host does not hide a working fallback.
+func TestIPv6ReviewIPv4STUNLookupStallLeavesTimeForFallback(t *testing.T) {
+	oldTimeout := udpCheckReplyTimeout
+	udpCheckReplyTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { udpCheckReplyTimeout = oldTimeout })
+
+	servers := []string{"stall.example:19302", "good.example:3478"}
+	stageCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	resolve := func(ctx context.Context, server string) (*net.UDPAddr, error) {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 3478}, nil
+	}
+	pc := &ipv6STUNPacketConn{mapped: net.ParseIP("2001:db8::42")}
+	if !proxyIPv4STUNAliveWith(stageCtx, pc, servers, resolve) {
+		t.Fatal("live IPv4 STUN check returned false after a stalled first lookup left time for the fallback")
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("resolve calls = %d, want 2", calls.Load())
+	}
+}
+
 // A Stage 1 pass that fails only with ruleset refusals (0x02) on the two
 // probe targets must be confirmed against an unrelated IPv6 destination before
 // recording no, because the proxy's rules may block only those targets.
