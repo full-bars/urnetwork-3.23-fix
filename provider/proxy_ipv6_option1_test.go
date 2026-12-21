@@ -302,13 +302,13 @@ func TestOption1Stage2CachedTCPExitReuseAndExpiry(t *testing.T) {
 	}
 }
 
-func TestOption1Stage3FreshIPv4NoRelayProducesUDPNo(t *testing.T) {
+func TestOption1Stage3FreshIPv4NoRelayRefusedProducesUDPNo(t *testing.T) {
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.5:1080"}
 
 	var udpStageCalls atomic.Int32
 	store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
-		return proxyUDPResult{Status: proxyUDPNoRelay}
+		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true}
 	})
 	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
 		dials := proxyIPv6Dials{
@@ -320,7 +320,7 @@ func TestOption1Stage3FreshIPv4NoRelayProducesUDPNo(t *testing.T) {
 			},
 			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
 				udpStageCalls.Add(1)
-				return "", errors.New("should not be called when IPv4 is fresh no_relay")
+				return "", errors.New("should not be called when the relay itself refused")
 			},
 		}
 		return runProxyIPv6Stage(ctx, s, prev, at, dials)
@@ -336,6 +336,92 @@ func TestOption1Stage3FreshIPv4NoRelayProducesUDPNo(t *testing.T) {
 	cov := store.ipv6Coverage([]string{settings.Key()}, now)
 	if cov.Yes != 1 || cov.UDPNo != 1 || cov.UDPUnknown != 0 {
 		t.Fatalf("ipv6Coverage = %+v, want Yes=1 UDPNo=1 UDPUnknown=0", cov)
+	}
+}
+
+// A proxy that opens the UDP relay and carries IPv6 UDP but answers no IPv4
+// STUN must still run the IPv6 STUN probe and decide on its own evidence.
+func TestOption1Stage3FreshIPv4STUNSilentStillProbesIPv6(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.6:1080"}
+	for _, tc := range []struct {
+		name    string
+		udpExit func(context.Context, *connect.ProxySettings) (string, error)
+		wantUDP string
+	}{
+		{
+			name: "ipv6 stun works through the relay",
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				return "2001:db8::1", nil
+			},
+			wantUDP: "yes",
+		},
+		{
+			name: "ipv6 stun silent over a live relay",
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				return "", proxyIPv6UDPNoError{error: errors.New("stun timeout")}
+			},
+			wantUDP: "no",
+		},
+		{
+			name: "ipv6 stun inconclusive stays unknown",
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				return "", errors.New("stun timeout")
+			},
+			wantUDP: "unknown",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var udpStageCalls atomic.Int32
+			store := newProxyUDPCheckStore(func(context.Context, *connect.ProxySettings) proxyUDPResult {
+				// relay opened, IPv4 STUN silent: relayUnavailable is false
+				return proxyUDPResult{Status: proxyUDPNoRelay}
+			})
+			store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+				dials := proxyIPv6Dials{
+					connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+						return 0x00, nil
+					},
+					tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+						return "2001:db8::1", nil
+					},
+					udpExit: func(ctx context.Context, s *connect.ProxySettings) (string, error) {
+						udpStageCalls.Add(1)
+						return tc.udpExit(ctx, s)
+					},
+				}
+				return runProxyIPv6Stage(ctx, s, prev, at, dials)
+			}
+			res := store.Check(withIPv6Sweep(context.Background()), settings, now)
+			if res.Status != proxyUDPNoRelay {
+				t.Fatalf("IPv4 UDP status = %v, want no_relay", res.Status)
+			}
+			if udpStageCalls.Load() != 1 {
+				t.Fatalf("Stage 3 udpExit called %d times, want 1", udpStageCalls.Load())
+			}
+			v6cov := store.ipv6Coverage([]string{settings.Key()}, now)
+			if v6cov.Yes != 1 {
+				t.Fatalf("ipv6Coverage = %+v, want Yes=1", v6cov)
+			}
+			detail := store.detailFor(settings.Key(), now)
+			if detail.IPv6UDP != tc.wantUDP {
+				t.Fatalf("IPv6 UDP = %q, want %q (detail %+v)", detail.IPv6UDP, tc.wantUDP, detail)
+			}
+			switch tc.wantUDP {
+			case "yes":
+				if v6cov.UDPYes != 1 || v6cov.UDPNo != 0 || v6cov.UDPUnknown != 0 {
+					t.Fatalf("ipv6Coverage = %+v, want UDPYes=1 only", v6cov)
+				}
+			case "no":
+				if v6cov.UDPNo != 1 || v6cov.UDPYes != 0 || v6cov.UDPUnknown != 0 {
+					t.Fatalf("ipv6Coverage = %+v, want UDPNo=1 only", v6cov)
+				}
+			case "unknown":
+				if v6cov.UDPUnknown != 1 || v6cov.UDPYes != 0 || v6cov.UDPNo != 0 {
+					t.Fatalf("ipv6Coverage = %+v, want UDPUnknown=1 only", v6cov)
+				}
+			}
+		})
 	}
 }
 

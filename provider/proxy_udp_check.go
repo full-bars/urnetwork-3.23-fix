@@ -71,6 +71,12 @@ type proxyUDPResult struct {
 	// stored result to the dual stack gate (measurement), so the gate can tell
 	// a new check from a repeated poll of the same one. A probe leaves it zero.
 	CheckedAt time.Time
+	// relayUnavailable is true only when the check could not open the UDP relay
+	// itself (dial, handshake or UDP ASSOCIATE refused). A relay that opened but
+	// answered no IPv4 STUN leaves it false, because it may still carry IPv6 UDP.
+	// In memory only: the state file records Status only, so old state files
+	// load and the file field set does not change.
+	relayUnavailable bool
 }
 
 type udpCheckTcpExitServer struct {
@@ -334,11 +340,13 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	defer cancel()
 	pc, err := probeProxyUDPRelay(ctx, settings)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPNoRelay, Err: err}
+		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true, Err: err}
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
 	if err != nil {
+		// the relay opened but IPv4 STUN got no answer, so the proxy may still
+		// carry IPv6 UDP and must not be recorded as lacking a relay
 		return proxyUDPResult{Status: proxyUDPNoRelay, Err: err}
 	}
 	tcpExit := reusableCachedTCPExit(ctx)
@@ -1003,10 +1011,10 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		}
 		self.mu.Lock()
 		current := self.cachedEntryLocked(key)
-		ipv4UDPStatus := proxyUDPUnknown
+		var ipv4Proof ipv4UDPEvidence
 		hasFreshIPv4UDP := false
 		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchNow) && dispatchNow.Sub(current.at) < proxyUDPTTL(current.result.Status) {
-			ipv4UDPStatus = current.result.Status
+			ipv4Proof = ipv4UDPEvidence{status: current.result.Status, relayUnavailable: current.result.relayUnavailable}
 			hasFreshIPv4UDP = true
 		}
 		self.mu.Unlock()
@@ -1014,7 +1022,7 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		// budget inside runProxyIPv6Stage, bounded here by 3*udpCheckOverallLimit.
 		stageCtx, cancel := context.WithTimeout(ctx, 3*udpCheckOverallLimit)
 		if hasFreshIPv4UDP {
-			stageCtx = withIPv4UDPStatus(stageCtx, ipv4UDPStatus)
+			stageCtx = withIPv4UDPEvidence(stageCtx, ipv4Proof)
 		}
 		func() {
 			defer func() {

@@ -63,7 +63,7 @@ func TestIPv6ReviewUDPWithoutTCPExit(t *testing.T) {
 			d := newIPv6StageDials(0, nil, nil, "", errors.New("TCP exit failed"), "2001:db8::1", tc.udpErr)
 			ctx := context.Background()
 			if tc.v4 {
-				ctx = withIPv4UDPStatus(ctx, proxyUDPNoRelay)
+				ctx = withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: proxyUDPNoRelay, relayUnavailable: true})
 			}
 			got, ok := runProxyIPv6Stage(ctx, settings, proxyIPv6Result{}, time.Now(), d.dials)
 			if !ok || got.UDP != tc.want || got.TCPExit != "" || got.UDPExit != "" || d.udpExitRuns.Load() != tc.calls {

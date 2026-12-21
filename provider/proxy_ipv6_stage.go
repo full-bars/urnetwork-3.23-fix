@@ -342,8 +342,8 @@ func proxyIPv6STUNExitWith(
 	// actually attempted and failed, the context was not cut short, AND the
 	// UDP relay is proven working (fresh IPv4 ok or a live IPv4 STUN check).
 	if ctx.Err() == nil && len(servers) > 0 && attempted == len(servers) {
-		ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(ctx)
-		relayWorking := hasIPv4 && ipv4Status == proxyUDPOK
+		ipv4Evidence, hasIPv4 := ipv4UDPEvidenceFromContext(ctx)
+		relayWorking := hasIPv4 && ipv4Evidence.status == proxyUDPOK
 		if !relayWorking && stunV4Alive != nil {
 			relayWorking = stunV4Alive(ctx, pc)
 		}
@@ -433,10 +433,12 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 			cancel2()
 		}
 
-		ipv4Status, hasIPv4 := ipv4UDPStatusFromContext(ctx)
-		if hasIPv4 && ipv4Status == proxyUDPNoRelay {
-			// A fresh IPv4 no-relay verdict proves the proxy has no UDP relay
-			// even if the IPv6 TCP exit lookup failed.
+		ipv4Evidence, hasIPv4 := ipv4UDPEvidenceFromContext(ctx)
+		if hasIPv4 && ipv4Evidence.status == proxyUDPNoRelay && ipv4Evidence.relayUnavailable {
+			// A fresh IPv4 relay-open failure or UDP ASSOCIATE refusal proves
+			// the proxy has no UDP relay even if the IPv6 TCP exit lookup failed.
+			// A relay that opened but answered no IPv4 STUN may still carry
+			// IPv6 UDP, so it must run Stage 3 and decide on its own evidence.
 			udp = "no"
 		} else {
 			stage3Ctx, cancel3 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
@@ -487,17 +489,35 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	return res, true
 }
 
-// ipv4UDPStatusKey carries the store's fresh IPv4 UDP verdict into Stage 3 so
-// it can classify IPv6 UDP without redundant relay checks.
+// ipv4UDPStatusKey carries the store's fresh IPv4 UDP verdict into the IPv6
+// stages so they can classify IPv6 UDP without redundant relay checks.
 type ipv4UDPStatusKey struct{}
 
+// ipv4UDPEvidence is the store's fresh IPv4 UDP verdict and whether the relay
+// itself could not be opened or refused UDP ASSOCIATE. A relay that opened but
+// answered no IPv4 STUN leaves relayUnavailable false, because it may still
+// carry IPv6 UDP.
+type ipv4UDPEvidence struct {
+	status           proxyUDPStatus
+	relayUnavailable bool
+}
+
 func withIPv4UDPStatus(ctx context.Context, status proxyUDPStatus) context.Context {
-	return context.WithValue(ctx, ipv4UDPStatusKey{}, status)
+	return withIPv4UDPEvidence(ctx, ipv4UDPEvidence{status: status})
+}
+
+func withIPv4UDPEvidence(ctx context.Context, evidence ipv4UDPEvidence) context.Context {
+	return context.WithValue(ctx, ipv4UDPStatusKey{}, evidence)
+}
+
+func ipv4UDPEvidenceFromContext(ctx context.Context) (ipv4UDPEvidence, bool) {
+	evidence, ok := ctx.Value(ipv4UDPStatusKey{}).(ipv4UDPEvidence)
+	return evidence, ok
 }
 
 func ipv4UDPStatusFromContext(ctx context.Context) (proxyUDPStatus, bool) {
-	status, ok := ctx.Value(ipv4UDPStatusKey{}).(proxyUDPStatus)
-	return status, ok
+	evidence, ok := ipv4UDPEvidenceFromContext(ctx)
+	return evidence.status, ok
 }
 
 // ipv6SweepKey marks a context that belongs to a check the background UDP sweep
