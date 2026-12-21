@@ -583,10 +583,10 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 // stages so they can classify IPv6 UDP without redundant relay checks.
 type ipv4UDPStatusKey struct{}
 
-// ipv4UDPEvidence is the store's fresh IPv4 UDP verdict and whether the relay
-// itself could not be opened or refused UDP ASSOCIATE. A relay that opened but
-// answered no IPv4 STUN leaves relayUnavailable false, because it may still
-// carry IPv6 UDP.
+// ipv4UDPEvidence is the store's fresh IPv4 UDP verdict and whether the proxy
+// refused UDP ASSOCIATE with a typed reply. A relay that opened but answered
+// no IPv4 STUN, or an open error that may pass later, leaves relayUnavailable
+// false, because the proxy may still carry IPv6 UDP.
 type ipv4UDPEvidence struct {
 	status           proxyUDPStatus
 	relayUnavailable bool

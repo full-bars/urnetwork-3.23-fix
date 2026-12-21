@@ -408,6 +408,93 @@ func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
 	}
 }
 
+// startUDPAssociateFailProxy serves SOCKS5 UDP ASSOCIATE on loopback and fails
+// the association with replyCode, or closes the control connection when
+// replyCode is zero.
+func startUDPAssociateFailProxy(t *testing.T, replyCode byte) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var greet [3]byte
+				if _, err := io.ReadFull(conn, greet[:]); err != nil {
+					return
+				}
+				if greet != [3]byte{5, 1, 0} {
+					return
+				}
+				if _, err := conn.Write([]byte{5, 0}); err != nil {
+					return
+				}
+				var req [10]byte
+				if _, err := io.ReadFull(conn, req[:]); err != nil {
+					return
+				}
+				if replyCode == 0 {
+					return
+				}
+				_, _ = conn.Write([]byte{5, replyCode, 0, 1, 0, 0, 0, 0, 0, 0})
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// An IPv4 relay-open error that is not an ASSOCIATE refusal must keep the
+// IPv4 verdict and still run Stage 3, where a working IPv6 relay records yes.
+func TestIPv6ReviewTransientIPv4OpenFailureStillRunsStage3(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		reply byte
+	}{
+		{"associate general failure 0x01", 0x01},
+		{"control closed before the associate reply", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings := &connect.ProxySettings{Network: "tcp", Address: startUDPAssociateFailProxy(t, tc.reply)}
+			var udpExitCalls atomic.Int32
+			store := newProxyUDPCheckStore(checkProxyUDP)
+			store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+				dials := proxyIPv6Dials{
+					connect: func(context.Context, *connect.ProxySettings, string) (byte, error) {
+						return 0x00, nil
+					},
+					tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+						return "2001:db8::1", nil
+					},
+					udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+						udpExitCalls.Add(1)
+						return "2001:db8::1", nil
+					},
+				}
+				return runProxyIPv6Stage(ctx, s, prev, at, dials)
+			}
+			res := store.Check(withIPv6Sweep(context.Background()), settings, now)
+			if res.Status != proxyUDPNoRelay {
+				t.Fatalf("IPv4 status = %v, want no_relay", res.Status)
+			}
+			if udpExitCalls.Load() != 1 {
+				t.Fatalf("Stage 3 ran %d times, want 1: a non-refusal IPv4 open error must not skip Stage 3", udpExitCalls.Load())
+			}
+			cov := store.ipv6Coverage([]string{settings.Key()}, now)
+			if cov.Yes != 1 || cov.UDPYes != 1 {
+				t.Fatalf("ipv6Coverage = %+v, want Yes=1 UDPYes=1", cov)
+			}
+		})
+	}
+}
+
 // Stage 2 resolves each host when that host's first address attempt is needed.
 // A cached primary that answers must return without resolving the fallback,
 // and a fallback lookup that stalls to the stage deadline must not consume

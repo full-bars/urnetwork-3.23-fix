@@ -71,9 +71,11 @@ type proxyUDPResult struct {
 	// stored result to the dual stack gate (measurement), so the gate can tell
 	// a new check from a repeated poll of the same one. A probe leaves it zero.
 	CheckedAt time.Time
-	// relayUnavailable is true only when the check could not open the UDP relay
-	// itself (dial, handshake or UDP ASSOCIATE refused). A relay that opened but
-	// answered no IPv4 STUN leaves it false, because it may still carry IPv6 UDP.
+	// relayUnavailable is true only when the proxy refused UDP ASSOCIATE with a
+	// typed reply that holds for its settings (0x02, 0x07 or 0x08). A dial
+	// error, handshake error, local socket error, stale check or a relay that
+	// opened but answered no IPv4 STUN leaves it false, because it may pass
+	// later or still carry IPv6 UDP.
 	// In memory only: the state file records Status only, so old state files
 	// load and the file field set does not change.
 	relayUnavailable bool
@@ -345,7 +347,10 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	defer cancel()
 	pc, err := probeProxyUDPRelay(ctx, settings)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true, Err: err}
+		// Only a typed UDP ASSOCIATE refusal is a property of the proxy that
+		// also rules out IPv6 UDP. A dial error, handshake error, local socket
+		// error or cut-short check may pass later and must not skip Stage 3.
+		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: isSocks5UDPAssociateRefused(err), Err: err}
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
