@@ -70,6 +70,12 @@ func (m *topModel) footerHints() []topFooterHint {
 		hints = append(hints, topFooterHint{"footer:goroutines", "g goroutines"})
 	}
 	hints = append(hints, topFooterHint{"footer:interval", "- " + topIntervalText(m.interval) + " +"})
+	// Last, so a narrow footer drops it first and keeps the older hints. The
+	// graph mode key is only real where the Overview has a second series to
+	// overlay, so the hint names it there and nowhere else.
+	if m.selectedPage().id == "overview" && m.series().total != nil {
+		hints = append(hints, topFooterHint{"footer:graphs", "O graphs " + m.currentGraphMode()})
+	}
 	return hints
 }
 
@@ -108,4 +114,25 @@ func footerHintPlaces(f tui.Rect, hints []topFooterHint) []footerHintPlace {
 		x += w
 	}
 	return out
+}
+
+// footerPlaces places the footer hints, and drops the graph mode hint when it
+// would crowd out the mode marker at the right end of the row. That hint is
+// the newest and the least important, so it never costs the older ones their
+// room.
+func (m *topModel) footerPlaces(f tui.Rect) []footerHintPlace {
+	places := footerHintPlaces(f, m.footerHints())
+	n := len(places)
+	if n == 0 || places[n-1].hint.name != "footer:graphs" {
+		return places
+	}
+	label := m.modeMarker()
+	if label == "" {
+		return places
+	}
+	last := places[n-1]
+	if sx := f.W - 1 - tui.StringWidth(label); sx < last.rect.X-f.X+last.rect.W+2 {
+		return places[:n-1]
+	}
+	return places
 }
