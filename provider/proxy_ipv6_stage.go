@@ -259,6 +259,12 @@ func proxyIPv6TCPExit(ctx context.Context, settings *connect.ProxySettings) (str
 	return proxyIPv6TCPExitWith(ctx, settings, proxyIPv6ExitHosts(), defaultProxyIPv6AAAACache.resolve, dial)
 }
 
+// proxyIPv6TCPExitAttemptLimit bounds one Stage 2 address attempt, including
+// its proxy dial, so a slow address cannot spend the whole 15 second stage
+// budget before the fallback host is tried. Three udpCheckReplyTimeout windows
+// cover greeting, CONNECT reply, and HTTP exchange.
+const proxyIPv6TCPExitAttemptLimit = 6 * time.Second
+
 func proxyIPv6TCPExitWith(
 	ctx context.Context,
 	settings *connect.ProxySettings,
@@ -270,6 +276,12 @@ func proxyIPv6TCPExitWith(
 	if network == "" {
 		network = "tcp"
 	}
+	type hostAddresses struct {
+		host string
+		ips  []net.IP
+	}
+	var resolved []hostAddresses
+	maxAddresses := 0
 	var lastErr error
 	for _, host := range hosts {
 		if err := ctx.Err(); err != nil {
@@ -280,21 +292,56 @@ func proxyIPv6TCPExitWith(
 			lastErr = err
 			continue
 		}
+		var ipv6 []net.IP
 		for _, ip := range ips {
+			if ip != nil && ip.To4() == nil && ip.To16() != nil {
+				ipv6 = append(ipv6, ip)
+			}
+		}
+		if len(ipv6) == 0 {
+			continue
+		}
+		if len(ipv6) > maxAddresses {
+			maxAddresses = len(ipv6)
+		}
+		resolved = append(resolved, hostAddresses{host: host, ips: ipv6})
+	}
+	if len(resolved) == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("the exit service has no IPv6 address")
+		}
+		return "", lastErr
+	}
+	// Try one address per host per round so a slow service cannot use the whole
+	// stage budget before the fallback host gets a turn. Each address attempt
+	// has its own bounded context that also covers the proxy dial.
+	for index := 0; index < maxAddresses; index++ {
+		for _, entry := range resolved {
+			if index >= len(entry.ips) {
+				continue
+			}
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			if ip == nil || ip.To4() != nil {
+			ip := entry.ips[index]
+			attemptCtx, cancel := context.WithTimeout(ctx, proxyIPv6TCPExitAttemptLimit)
+			conn, err := dial(attemptCtx, network, settings.Address)
+			if err != nil {
+				cancel()
+				if ctx.Err() != nil {
+					return "", ctx.Err()
+				}
+				lastErr = err
 				continue
 			}
-			conn, err := dial(ctx, network, settings.Address)
-			if err != nil {
-				return "", err
-			}
-			exit, err := proxyIPv6HTTPExitOnConnHost(ctx, conn, settings, ip, host)
+			exit, err := proxyIPv6HTTPExitOnConnHost(attemptCtx, conn, settings, ip, entry.host)
 			conn.Close()
+			cancel()
 			if err == nil {
 				return exit, nil
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
 			}
 			lastErr = err
 		}

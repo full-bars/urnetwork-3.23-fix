@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -320,4 +321,87 @@ func TestIPv6ReviewStage1SoftFailureNeedsSecondObservation(t *testing.T) {
 			t.Fatalf("connect=%d control=%d waits=%d, want 2,0,0", connectCalls.Load(), controlCalls.Load(), waits.Load())
 		}
 	})
+}
+
+// Stage 2 bounds each address attempt and interleaves the hosts, so a slow
+// first service cannot exhaust the stage budget before the fallback is tried.
+func TestIPv6ReviewStage2BoundsEachAddressAndInterleavesHosts(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	hosts := []string{"api6.example", "ipv6.example"}
+	resolve := func(_ context.Context, host string) ([]net.IP, error) {
+		if host == "api6.example" {
+			return []net.IP{
+				net.ParseIP("2001:db8:1::1"),
+				net.ParseIP("2001:db8:1::2"),
+				net.ParseIP("2001:db8:1::3"),
+			}, nil
+		}
+		return []net.IP{net.ParseIP("2001:db8:2::1")}, nil
+	}
+	type attempt struct {
+		hasDeadline bool
+		remaining   time.Duration
+	}
+	var mu sync.Mutex
+	var dialed []string
+	var attempts []attempt
+	var wg sync.WaitGroup
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		deadline, hasDeadline := ctx.Deadline()
+		remaining := time.Duration(0)
+		if hasDeadline {
+			remaining = time.Until(deadline)
+		}
+		mu.Lock()
+		attempts = append(attempts, attempt{hasDeadline: hasDeadline, remaining: remaining})
+		mu.Unlock()
+		client, server := net.Pipe()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer server.Close()
+			var greet [3]byte
+			if _, err := io.ReadFull(server, greet[:]); err != nil {
+				return
+			}
+			if _, err := server.Write([]byte{5, 0}); err != nil {
+				return
+			}
+			var req [22]byte
+			if _, err := io.ReadFull(server, req[:]); err != nil {
+				return
+			}
+			mu.Lock()
+			dialed = append(dialed, net.IP(req[4:20]).String())
+			mu.Unlock()
+			_, _ = server.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		}()
+		return client, nil
+	}
+	if _, err := proxyIPv6TCPExitWith(context.Background(), settings, hosts, resolve, dial); err == nil {
+		t.Fatal("expected every CONNECT to fail")
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	wantOrder := []string{"2001:db8:1::1", "2001:db8:2::1", "2001:db8:1::2", "2001:db8:1::3"}
+	if len(dialed) != len(wantOrder) {
+		t.Fatalf("dialed = %v, want %v", dialed, wantOrder)
+	}
+	for i := range wantOrder {
+		if dialed[i] != wantOrder[i] {
+			t.Fatalf("dialed order = %v, want %v", dialed, wantOrder)
+		}
+	}
+	if len(attempts) != len(wantOrder) {
+		t.Fatalf("attempt deadline records = %d, want %d", len(attempts), len(wantOrder))
+	}
+	for i, a := range attempts {
+		if !a.hasDeadline {
+			t.Fatalf("attempt %d dial context had no deadline, want a bounded per-address deadline", i)
+		}
+		if a.remaining <= 0 || a.remaining > 10*time.Second {
+			t.Fatalf("attempt %d remaining = %v, want within the per-address bound below the 15s stage budget", i, a.remaining)
+		}
+	}
 }
