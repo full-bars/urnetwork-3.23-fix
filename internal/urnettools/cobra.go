@@ -309,7 +309,7 @@ Keys:
   g                show where the provider's goroutines are parked
   m                menu for the color theme and graph style (remembered)
   V                cycle dashboard style (split, blend)
-  N X I E S        open or close Now, Extender, Internals, Events, Resources popups
+  N X I E S        toggle Now, Extender, Internals, Events, Resources popups
   ?                help`,
 		"  urnet-tools top\n  urnet-tools top --interval 500ms\n  urnet-tools top --style blend\n  urnet-tools top --network mynetwork --copy",
 		helpFlag{name: "interval", value: true, usage: "refresh every `duration`, default 1s, minimum 100ms"},
