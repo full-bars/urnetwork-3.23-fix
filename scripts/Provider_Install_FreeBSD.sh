@@ -417,6 +417,28 @@ set_rc_conf_default() {
     fi
 }
 
+# --- provider alias ---
+
+link_provider() {
+    _link="$install_path/bin/provider"
+    if [ -e "$_link" ] && [ ! -L "$_link" ]; then
+        pr_warn "%s exists and is not a symlink; leaving it alone" "$_link"
+        return 0
+    fi
+    priv ln -sfn urnetwork "$_link" || {
+        pr_warn "Could not link %s -> urnetwork" "$_link"
+        return 1
+    }
+}
+
+remove_provider_link() {
+    _link="$install_path/bin/provider"
+    [ -L "$_link" ] || return 0
+    if [ "$(priv readlink "$_link" 2>/dev/null)" = "urnetwork" ]; then
+        priv rm -f "$_link"
+    fi
+}
+
 # --- rc.d script ---
 #
 # One template, emitted on stdout by write_rc_script_body so the root and
@@ -650,8 +672,21 @@ enforce_install_tree_perms() {
         return 1
     }
     if [ -n "$_links" ]; then
-        pr_err "symlink in install tree; refusing to repair: %s" "$_links"
-        return 1
+        _bad_links=""
+        _old_ifs="$IFS"
+        IFS='
+'
+        for _l in $_links; do
+            if [ "$_l" = "$_tree/bin/provider" ] && [ "$(priv readlink "$_l" 2>/dev/null)" = "urnetwork" ]; then
+                continue
+            fi
+            _bad_links="${_bad_links:+$_bad_links }$_l"
+        done
+        IFS="$_old_ifs"
+        if [ -n "$_bad_links" ]; then
+            pr_err "symlink in install tree; refusing to repair: %s" "$_bad_links"
+            return 1
+        fi
     fi
     _tree_conforms() {
         _dirs=$(priv find "$_tree" -type d -print) || return 1
@@ -994,6 +1029,7 @@ do_install() {
     # Renamed into place: forget the name, or the EXIT trap would delete the
     # binary that is now the installed provider.
     staged_bin=""
+    link_provider || true
 
 
     if [ "$(id -u)" != "0" ]; then
