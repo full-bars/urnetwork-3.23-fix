@@ -613,17 +613,13 @@ func TestProbeCoverageColorsAndSegments(t *testing.T) {
 	m.drawProbeCoverage(b, false)
 	rows := strings.Split(b.String(), "\n")
 	rowHas := func(y int, fg tui.Color, glyph rune) bool {
-		foundColor, foundGlyph := false, false
 		for x := 0; x < b.Width(); x++ {
 			c := b.Cell(x, y)
-			if c.Style.FG == fg {
-				foundColor = true
-			}
-			if c.Rune == glyph {
-				foundGlyph = true
+			if c.Style.FG == fg && c.Rune == glyph {
+				return true
 			}
 		}
-		return foundColor && foundGlyph
+		return false
 	}
 	if !rowHas(3, pal.IPv6YesUDPOK, '█') || !rowHas(3, pal.IPv6YesNoUDP, '▓') ||
 		!rowHas(3, pal.IPv6Unknown, '▒') || !rowHas(3, pal.Parked, '░') {
