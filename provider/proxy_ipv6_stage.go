@@ -484,22 +484,28 @@ func resolveProxyIPv6UDPAddrWith(ctx context.Context, server string, resolve fun
 // Tests can replace it to verify independent stage budgets without sleeping.
 var proxyIPv6StageNow = time.Now
 
-// proxyIPv6StageBaseKey carries the sweep time the stage actually starts at,
-// including any wait for a worker slot. runProxyIPv6Stage keeps its now
-// argument as the sweep timestamp it records, while freshness decisions use
-// this base plus elapsed stage clock time so a cached proof cannot outlive its
-// limit behind a queue delay.
-type proxyIPv6StageBaseKey struct{}
+// proxyIPv6StageDispatchKey carries the dispatch time and the stage clock
+// reading when it was sampled. The stage derives its base at its own start by
+// adding the time elapsed since that reading, so the wait for the store lock,
+// context setup and the probe call are all counted before a cached proof is
+// trusted.
+type proxyIPv6StageDispatchKey struct{}
 
-func withProxyIPv6StageBase(ctx context.Context, base time.Time) context.Context {
-	return context.WithValue(ctx, proxyIPv6StageBaseKey{}, base)
+type proxyIPv6StageDispatch struct {
+	base time.Time
+	ref  time.Time
 }
 
-func proxyIPv6StageBaseFrom(ctx context.Context, fallback time.Time) time.Time {
-	if base, ok := ctx.Value(proxyIPv6StageBaseKey{}).(time.Time); ok && !base.IsZero() {
-		return base
+func withProxyIPv6StageDispatch(ctx context.Context, base, ref time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6StageDispatchKey{}, proxyIPv6StageDispatch{base: base, ref: ref})
+}
+
+func proxyIPv6StageDispatchFrom(ctx context.Context) (proxyIPv6StageDispatch, bool) {
+	dispatch, ok := ctx.Value(proxyIPv6StageDispatchKey{}).(proxyIPv6StageDispatch)
+	if !ok || dispatch.base.IsZero() {
+		return proxyIPv6StageDispatch{}, false
 	}
-	return fallback
+	return dispatch, true
 }
 
 // proxyIPv6StageClockKey carries the stage's logical clock into Stage 3 so a
@@ -531,9 +537,18 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 	}
 	// Decision time inside the stage: the dispatch time plus the injectable
 	// clock elapsed since the stage started, so a cached proof that expires
-	// during Stage 1, 2 or 3 is rechecked before it can produce a negative.
+	// during the wait for the stage, Stage 1, 2 or 3 is rechecked before it can
+	// produce a negative.
 	stageStart := proxyIPv6StageNow()
-	stageBase := proxyIPv6StageBaseFrom(ctx, now)
+	stageBase := now
+	if dispatch, ok := proxyIPv6StageDispatchFrom(ctx); ok {
+		stageBase = dispatch.base
+		if !dispatch.ref.IsZero() {
+			if elapsed := stageStart.Sub(dispatch.ref); elapsed > 0 {
+				stageBase = stageBase.Add(elapsed)
+			}
+		}
+	}
 	currentTime := func() time.Time {
 		elapsed := proxyIPv6StageNow().Sub(stageStart)
 		if elapsed < 0 {

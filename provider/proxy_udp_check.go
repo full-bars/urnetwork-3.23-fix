@@ -1021,12 +1021,18 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		if waited := ipv6DispatchNow().Sub(waitStart); waited > 0 {
 			dispatchNow = now.Add(waited)
 		}
+		dispatchRef := proxyIPv6StageNow()
 		self.mu.Lock()
+		stageRef := proxyIPv6StageNow()
+		dispatchAt := dispatchNow
+		if elapsed := stageRef.Sub(dispatchRef); elapsed > 0 {
+			dispatchAt = dispatchNow.Add(elapsed)
+		}
 		current := self.cachedEntryLocked(key)
 		var ipv4Proof ipv4UDPEvidence
 		hasFreshIPv4UDP := false
-		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchNow) {
-			age := dispatchNow.Sub(current.at)
+		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchAt) {
+			age := dispatchAt.Sub(current.at)
 			// Only a recent IPv4 verdict counts as live proof for the IPv6
 			// stages. An older OK or no-relay result still has its own TTL for
 			// UDP admission, but Stage 3 must recheck the relay before using it
@@ -1050,10 +1056,11 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 		if hasFreshIPv4UDP {
 			stageCtx = withIPv4UDPEvidence(stageCtx, ipv4Proof)
 		}
-		// dispatchNow includes the wait for a worker slot, so freshness
+		// dispatchAt includes the wait for a worker slot and the store lock, and
+		// the stage adds the remaining time to its own start, so freshness
 		// decisions use the time the probe actually starts while the recorded
 		// sweep stamp stays now.
-		stageCtx = withProxyIPv6StageBase(stageCtx, dispatchNow)
+		stageCtx = withProxyIPv6StageDispatch(stageCtx, dispatchAt, stageRef)
 		func() {
 			defer func() {
 				probePanic = recover()
