@@ -4,6 +4,8 @@
 
 ### Added
 
+- **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
+
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` now creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` with the same not-a-symlink guard, leaving any real `provider` file untouched.
 
 - **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update, and allowed by `enforce_install_tree_perms` so updates that swap `urnetwork` continue to pass while foreign symlinks are still refused. A real file named `provider` is left alone.

@@ -251,6 +251,32 @@ if (Test-Path $InstalledBinaryPath) {
 Write-Host "Installing $BinaryPath => $InstalledBinaryPath"
 Move-Item -Path $BinaryPath $InstalledBinaryPath
 
+# Create a provider.cmd shim so `provider` resolves in PowerShell and cmd
+# without needing admin rights for symlinks. Because it invokes urnetwork.exe
+# in the same directory, it survives future updates automatically.
+if ($OS -eq "windows") {
+    $ProviderShimMarker = "rem urnetwork-provider-shim"
+    $ProviderExePath = Join-Path $Destination -ChildPath "provider.exe"
+    $ProviderShimPath = Join-Path $Destination -ChildPath "provider.cmd"
+    if (Test-Path $ProviderExePath) {
+        Write-Warning "$ProviderExePath already exists; leaving it alone and not creating provider.cmd"
+    }
+    else {
+        $WriteShim = $true
+        if (Test-Path $ProviderShimPath) {
+            $ExistingShim = Get-Content -Path $ProviderShimPath -Raw -ErrorAction SilentlyContinue
+            if (-not $ExistingShim -or ($ExistingShim -notmatch [regex]::Escape($ProviderShimMarker))) {
+                Write-Warning "$ProviderShimPath exists and is not an urnetwork shim; leaving it alone"
+                $WriteShim = $false
+            }
+        }
+        if ($WriteShim) {
+            $ProviderShimContent = "@echo off`r`n$ProviderShimMarker`r`n`"%~dp0urnetwork.exe`" %*`r`n"
+            Set-Content -Path $ProviderShimPath -Value $ProviderShimContent -Encoding Ascii -NoNewline
+        }
+    }
+}
+
 $InstalledToolsBinaryPath = Join-Path $Destination -ChildPath "urnet-tools.exe"
 
 # The tool is a Go binary shipped as a standalone release asset

@@ -105,12 +105,42 @@ if (Test-Path $StalePid) {
 schtasks /Delete /TN "urnetwork-update" /F *>$null
 schtasks /Delete /TN "urnetwork-autostart" /F *>$null
 
-Write-Host "Removing installation directory: $InstallDir"
-Remove-Item -Path $InstallDir -Recurse -Force
+$ProviderShimMarker = "rem urnetwork-provider-shim"
+$ProviderShimPath = Join-Path -Path $InstallDir -ChildPath "provider.cmd"
+$ForeignProviderExe = Join-Path -Path $InstallDir -ChildPath "provider.exe"
+$KeepForeignProvider = @()
 
-if (!$?) {
-    Write-Error "Could not remove the installation directory"
-    exit 1
+if (Test-Path $ProviderShimPath) {
+    $ShimContent = Get-Content -Path $ProviderShimPath -Raw -ErrorAction SilentlyContinue
+    if ($ShimContent -and ($ShimContent -match [regex]::Escape($ProviderShimMarker))) {
+        Remove-Item -Path $ProviderShimPath -Force
+    }
+    else {
+        Write-Warning "$ProviderShimPath is not an urnetwork shim; leaving it alone"
+        $KeepForeignProvider += "provider.cmd"
+    }
+}
+if (Test-Path $ForeignProviderExe) {
+    Write-Warning "$ForeignProviderExe is not owned by urnetwork; leaving it alone"
+    $KeepForeignProvider += "provider.exe"
+}
+
+if ($KeepForeignProvider.Count -gt 0) {
+    Write-Host "Removing urnetwork files from $InstallDir (preserving: $($KeepForeignProvider -join ', '))"
+    Get-ChildItem -Path $InstallDir -Force | Where-Object { $KeepForeignProvider -notcontains $_.Name } | Remove-Item -Recurse -Force
+    if (!$?) {
+        Write-Error "Could not remove urnetwork files from the installation directory"
+        exit 1
+    }
+}
+else {
+    Write-Host "Removing installation directory: $InstallDir"
+    Remove-Item -Path $InstallDir -Recurse -Force
+
+    if (!$?) {
+        Write-Error "Could not remove the installation directory"
+        exit 1
+    }
 }
 
 if (Test-Path $DataDir) {

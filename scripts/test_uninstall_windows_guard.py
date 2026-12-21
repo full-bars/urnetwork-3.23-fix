@@ -106,5 +106,26 @@ function Invoke-CimMethod { [CmdletBinding()] param($InputObject, $MethodName) W
         self.assertIn("CLEANUP_REACHED", result.stdout)
 
 
+class WindowsProviderShimTest(unittest.TestCase):
+    """Static checks for the Windows provider.cmd shim in installer and uninstaller."""
+
+    def test_installer_creates_guarded_provider_shim(self):
+        source = (ROOT / "scripts/Provider_Install_Win32.ps1").read_text(encoding="utf-8")
+        self.assertIn('rem urnetwork-provider-shim', source)
+        self.assertIn('"%~dp0urnetwork.exe" %*', source.replace('`"', '"'))
+        self.assertIn('-ChildPath "provider.exe"', source)
+        self.assertIn('-ChildPath "provider.cmd"', source)
+        self.assertIn('-notmatch [regex]::Escape($ProviderShimMarker)', source)
+        self.assertIn('-Encoding Ascii -NoNewline', source)
+
+    def test_uninstaller_removes_only_our_provider_shim(self):
+        source = (ROOT / "scripts/Provider_Uninstall_Win32.ps1").read_text(encoding="utf-8")
+        self.assertIn('rem urnetwork-provider-shim', source)
+        self.assertIn('-ChildPath "provider.cmd"', source)
+        self.assertIn('-ChildPath "provider.exe"', source)
+        self.assertIn('-match [regex]::Escape($ProviderShimMarker)', source)
+        self.assertIn('$KeepForeignProvider', source)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
