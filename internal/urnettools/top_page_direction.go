@@ -80,6 +80,10 @@ func (m *topModel) drawTotalPage(b *tui.Buffer, content tui.Rect) {
 
 // drawDirectionPage paints one direction page inside the content rectangle.
 func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title string, billable bool) {
+	if m.isBlendStyle() {
+		m.drawBlendDirectionPage(b, content, billable)
+		return
+	}
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), title, th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:"+id, content)

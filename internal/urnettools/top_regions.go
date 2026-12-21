@@ -37,6 +37,21 @@ type topFooterHint struct {
 // draw order. The mode hint comes early so a narrow terminal drops the zoom
 // and interval hints before it.
 func (m *topModel) footerHints() []topFooterHint {
+	if m.isBlendStyle() && m.blendStyleAppliesToPage() {
+		hints := []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X extender"},
+			{"footer:internals", "I internals"},
+			{"footer:events", "E events"},
+			{"footer:resources", "S resources"},
+			{"footer:style", "V style " + m.styleName()},
+		}
+		if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
+			hints = append(hints, topFooterHint{"footer:pages", "[/] page"})
+		}
+		hints = append(hints, topFooterHint{"footer:menu", "m menu"}, topFooterHint{"footer:quit", "q quit"})
+		return hints
+	}
 	hints := []topFooterHint{{"footer:quit", "q quit"}}
 	if len(m.providers) > 1 {
 		hints = append(hints, topFooterHint{"footer:provider", "tab provider"})
@@ -108,4 +123,37 @@ func footerHintPlaces(f tui.Rect, hints []topFooterHint) []footerHintPlace {
 		x += w
 	}
 	return out
+}
+
+// blendStyleAppliesToPage reports whether the active page is one of the pages
+// that the style selector controls (page 1 Overview, pages 4/5/6 Traffic,
+// Billable, Total). Pages 2, 3, 7, 8, 9, 0 are always unchanged.
+func (m *topModel) blendStyleAppliesToPage() bool {
+	switch m.selectedPage().id {
+	case "overview", "remote", "billable", "total":
+		return true
+	}
+	return false
+}
+
+// footerPlaces places the footer hints and drops trailing hints that would
+// crowd out the mode marker at the right end of the row.
+func (m *topModel) footerPlaces(f tui.Rect) []footerHintPlace {
+	places := footerHintPlaces(f, m.footerHints())
+	if !m.isBlendStyle() {
+		return places
+	}
+	label := m.modeMarker()
+	if label == "" {
+		return places
+	}
+	sx := f.W - 1 - tui.StringWidth(label)
+	for len(places) > 0 {
+		last := places[len(places)-1]
+		if sx >= last.rect.X-f.X+last.rect.W+2 {
+			break
+		}
+		places = places[:len(places)-1]
+	}
+	return places
 }
