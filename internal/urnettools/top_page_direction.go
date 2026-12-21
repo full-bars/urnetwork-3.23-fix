@@ -120,6 +120,7 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 		Down: []remoteSeries{
 			{Label: "download", Style: bytesStyle, Group: downGroup, Values: down},
 		},
+		Title:    "upload / download",
 		Now:      m.now(),
 		Newest:   newest,
 		Interval: interval,
@@ -130,9 +131,81 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 		Dim:      th.Dim,
 		Text:     th.Accent,
 	}
-	// Add the pink packet series on billable pages only, and only when the
-	// provider reports them (nil Packets means no pink and no packet figure).
-	if billable && m.snap.Traffic != nil && m.snap.Traffic.Packets != nil {
+	// Add the pink packet series on billable pages only, and show a visible
+	// note when the provider omits Traffic.Packets instead of staying silent.
+	if billable {
+		if m.snap.Traffic != nil && m.snap.Traffic.Packets != nil {
+			chart.Up = append(chart.Up, remoteSeries{
+				Label:   "",
+				Style:   packetStyle,
+				Group:   upGroup + " packets",
+				Glyph:   '+',
+				Packets: true,
+				Values:  pUp,
+			})
+			chart.Down = append(chart.Down, remoteSeries{
+				Label:   "",
+				Style:   packetStyle,
+				Group:   downGroup + " packets",
+				Glyph:   '+',
+				Packets: true,
+				Values:  pDown,
+			})
+		} else {
+			chart.Note = "no packet data from this provider"
+		}
+	}
+	drawRemoteChart(box, chart)
+}
+
+// drawUnifiedDirectionChart draws Billable (bright) and Total (dim, same hue)
+// together on one mirrored upload/download chart, with the billable pink packet
+// series in each half when the provider reports Traffic.Packets.
+func (m *topModel) drawUnifiedDirectionChart(box *tui.Buffer, id string, solid bool) {
+	th := m.theme
+	bUp, bDown, pUp, pDown, newest, interval, ok := m.directionData(true)
+	if !ok {
+		msg := "waiting for the provider"
+		if m.conn == topDisconnected {
+			msg = "no data: " + m.lastErr
+		}
+		m.drawWatermark(box, 1)
+		box.Put(tui.Truncate(msg, box.Width(), th.ASCII), 0, 0, th.Dim)
+		return
+	}
+	tUp, tDown, _, _, _, _, _ := m.directionData(false)
+	if len(bUp) == 0 && len(bDown) == 0 && len(tUp) == 0 && len(tDown) == 0 {
+		m.drawWatermark(box, 1)
+		box.Put(tui.Truncate("waiting for the first direction samples", box.Width(), th.ASCII), 0, 0, th.Dim)
+		return
+	}
+	if m.directionScales == nil {
+		m.directionScales = map[string]*remoteScale{}
+	}
+	bytesStyle, packetStyle := remotePalette(th)
+	dimBytesStyle := remoteDimStyle(bytesStyle)
+	upGroup, downGroup := directionGroups(id)
+	chart := remoteChart{
+		Up: []remoteSeries{
+			{Label: "billable", Prefix: "B", Style: bytesStyle, Group: upGroup, Glyph: '#', OverlapGlyph: '*', Values: bUp},
+			{Label: "total", Prefix: "T", Style: dimBytesStyle, Group: upGroup, Glyph: '~', Values: tUp},
+		},
+		Down: []remoteSeries{
+			{Label: "billable", Prefix: "B", Style: bytesStyle, Group: downGroup, Glyph: '#', OverlapGlyph: '*', Values: bDown},
+			{Label: "total", Prefix: "T", Style: dimBytesStyle, Group: downGroup, Glyph: '~', Values: tDown},
+		},
+		Title:    "Billable / Total",
+		Now:      m.now(),
+		Newest:   newest,
+		Interval: interval,
+		Window:   m.remoteWindow(),
+		Scales:   m.directionScales,
+		Solid:    solid,
+		ASCII:    th.ASCII,
+		Dim:      th.Dim,
+		Text:     th.Accent,
+	}
+	if m.snap.Traffic != nil && m.snap.Traffic.Packets != nil {
 		chart.Up = append(chart.Up, remoteSeries{
 			Label:   "",
 			Style:   packetStyle,
@@ -149,8 +222,18 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 			Packets: true,
 			Values:  pDown,
 		})
+	} else {
+		chart.Note = "no packet data from this provider"
 	}
 	drawRemoteChart(box, chart)
+}
+
+// drawOverviewUnifiedDirection draws the unified Overview graph box: Billable
+// and Total plotted together with upload above and download below.
+func (m *topModel) drawOverviewUnifiedDirection(b *tui.Buffer, sr topSeries) {
+	th := m.theme
+	box := tui.DrawBox(b, m.throughputTitle("Total / Billable", sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	m.drawUnifiedDirectionChart(box, "overview unified", true)
 }
 
 // drawOverviewDirection draws one Overview graph box: a frame titled with the

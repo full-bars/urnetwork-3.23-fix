@@ -13,6 +13,9 @@ import "github.com/urnetwork/connect/internal/tui"
 // strip while the provider has never answered, so the strip never offers an
 // empty page.
 func (m *topModel) remotePageAvailable(tui.Rect) bool {
+	if m.directionAvailable() {
+		return true
+	}
 	_, _, _, _, ok := m.remoteData()
 	return ok
 }

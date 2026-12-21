@@ -6,16 +6,16 @@ import (
 	"github.com/urnetwork/connect/internal/tui"
 )
 
-// The Remote panel is the mirrored transfer chart, wired to the same provider
-// history the throughput graphs draw. Billable traffic goes above the center
-// line and total traffic below it, which is what the provider reports today:
-// there is no separate upload and download counter and no packet counter, so
-// the pink packet curve and the two halves per direction are left out rather
-// than filled with made-up data. The renderer already takes a list of series
-// per half, so those slot in unchanged once the provider reports them.
+// The Remote panel (Page 4 Traffic and the Overview `r` panel) draws the
+// mirrored transfer chart. When the provider reports Traffic.Directions, it
+// renders the unified upload-above / download-below chart with bright Billable,
+// dim Total, and pink Billable packets (when Traffic.Packets is present). For
+// older providers that predate Traffic.Directions, it falls back to billable
+// above and total below from remoteData.
 //
-// The panel shares the graph band instead of taking a band of its own, so the
-// layout of the rest of the screen is untouched. Key r shows and hides it.
+// On the Overview page, the panel shares the graph band instead of taking a
+// band of its own, so the layout of the rest of the screen is untouched. Key r
+// shows and hides it.
 
 const (
 	// topRemoteRows is the box height the Remote panel asks for: a frame plus
@@ -110,8 +110,15 @@ func (m *topModel) remoteData() (up, down []float64, newest time.Time, interval 
 	return up, down, newest, interval, ok
 }
 
-// drawRemote draws the Remote panel from the model alone.
+// drawRemote draws the Remote panel (Page 4 Traffic and Overview r panel) from
+// the model alone. Providers with Traffic.Directions get the unified mirrored
+// upload/download chart with packets; older providers fall back to billable
+// above and total below.
 func (m *topModel) drawRemote(b *tui.Buffer) {
+	if m.directionAvailable() {
+		m.drawUnifiedDirectionChart(b, "remote", false)
+		return
+	}
 	th := m.theme
 	up, down, newest, interval, times, ok := m.remoteChartData()
 	if !ok {

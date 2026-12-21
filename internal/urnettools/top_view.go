@@ -269,7 +269,11 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	graphArea, remoteArea, showRemote := m.remoteSplit(left[0])
 	secondGraphTitle := -1
 	if sr.total != nil && m.currentGraphMode() != topGraphModeSplit {
-		m.drawOverlayThroughputBox(b.Sub(graphArea), sr, m.currentGraphMode() == topGraphModeOverlayMirrored)
+		if m.directionHasSamples() {
+			m.drawOverviewUnifiedDirection(b.Sub(graphArea), sr)
+		} else {
+			m.drawOverlayThroughputBox(b.Sub(graphArea), sr, m.currentGraphMode() == topGraphModeOverlayMirrored)
+		}
 	} else if sr.total != nil && graphArea.H >= topTwoGraphsMinRows {
 		graphs := tui.SplitRows(graphArea, tui.Flex(1), tui.Flex(1))
 		if m.directionHasSamples() {

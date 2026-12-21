@@ -111,19 +111,23 @@ func (d demoTopSource) FetchTraffic(Provider) (*LiveTraffic, error) {
 	// four counters add up to the two sums a reader that predates them sees.
 	billableRx := billable * 3 / 4
 	billableTx := billable - billableRx
+	billableRxPkts := billableRx / 1200
+	billableTxPkts := billableTx / 900
 	totalRx := total * 7 / 10
 	totalTx := total - totalRx
 	// Give the direct H3 connection a small share of the demo traffic.
 	h3Rx, h3Tx := totalRx/200, totalTx/200
 	minutes := uint64(max(now.Sub(demoAnchor)/time.Minute, 0))
 	return &LiveTraffic{
-		AtUnixNano:      now.UnixNano(),
-		BillableBytes:   billable,
-		TotalBytes:      total,
-		BillableRxBytes: &billableRx,
-		BillableTxBytes: &billableTx,
-		TotalRxBytes:    &totalRx,
-		TotalTxBytes:    &totalTx,
+		AtUnixNano:        now.UnixNano(),
+		BillableBytes:     billable,
+		TotalBytes:        total,
+		BillableRxBytes:   &billableRx,
+		BillableTxBytes:   &billableTx,
+		TotalRxBytes:      &totalRx,
+		TotalTxBytes:      &totalTx,
+		BillableRxPackets: &billableRxPkts,
+		BillableTxPackets: &billableTxPkts,
 		Transports: &LiveTransports{
 			H3: &LiveTransport{
 				BytesRx: h3Rx, BytesTx: h3Tx, Up: new(int64(1)),
@@ -250,6 +254,39 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			TotalRx:    family(totalDown),
 			TotalTx:    family(totalUp),
 		},
+	}
+	// Populate synthetic billable packet rates with a distinct wave so demo
+	// mode renders the pink packet curve on Overview, Traffic, and Billable.
+	packetRate := func(src []float64, bytesPerPkt, phase float64) SnapshotPacketRate {
+		pps := make([]float64, len(src))
+		var p1, p5 float64
+		for i, v := range src {
+			mod := 1.0 + 0.35*math.Sin(float64(i)/7.0+phase)
+			p := math.Round((v / bytesPerPkt) * mod)
+			if p < 0 {
+				p = 0
+			}
+			pps[i] = p
+			if len(src)-i <= 60 {
+				p1 += p
+			}
+			if len(src)-i <= 300 {
+				p5 += p
+			}
+		}
+		if len(pps) == 0 {
+			return SnapshotPacketRate{}
+		}
+		return SnapshotPacketRate{
+			NowPps:     pps[len(pps)-1],
+			Avg1mPps:   math.Round(p1 / float64(min(60, len(pps)))),
+			Avg5mPps:   math.Round(p5 / float64(min(300, len(pps)))),
+			HistoryPps: pps,
+		}
+	}
+	traffic.Packets = &SnapshotTrafficPackets{
+		BillableRx: packetRate(billableDown, 1200, 0.4),
+		BillableTx: packetRate(billableUp, 900, 1.9),
 	}
 
 	// The load swings between 0.3 and 0.9 of a core, so the CPU seconds are its
