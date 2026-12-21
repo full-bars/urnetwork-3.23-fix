@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"runtime"
 	"os"
 	"path/filepath"
 	"strings"
@@ -660,6 +661,9 @@ func TestUpdateVerification_HotSwapDifferentInstanceNoRollback(t *testing.T) {
 // providerTakeoverProofFromSocket decodes a proof-capable version reply and a
 // legacy reply without proof fields over a real local unix socket.
 func TestProviderTakeoverProofFromSocketRoundTrip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix control socket round trip is not used on Windows")
+	}
 	for _, tc := range []struct {
 		name     string
 		reply    string
