@@ -16,7 +16,7 @@ import (
 // linkedMapsOwnerFixture builds a deterministic model shaped like the owner's
 // ~4450-proxy production node: 4214 up + 13 degraded (4227 online), 11
 // connecting, 212 dead, 103 IPv6 yes (1 UDP6 ok, 102 UDP6 unchecked), 29 IPv6
-// no, 4084 unknown, 11 not probed, UDP 3637 ok, 558 no UDP (540 no_relay + 18
+// no, 4084 unknown, 11 not probed, UDP 3655 ok, 541 no UDP (523 no_relay + 18
 // mismatch), 30 unknown, 1 unchecked (plus direct index 0).
 func linkedMapsOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 	t.Helper()
@@ -30,8 +30,8 @@ func linkedMapsOwnerFixture(t *testing.T, th tui.Theme) *topModel {
 		Connecting: 11,
 		Dead:       212,
 		UDP: &SnapshotProxyUDP{
-			OK:        3637,
-			NoRelay:   540,
+			OK:        3655,
+			NoRelay:   523,
 			Mismatch:  18,
 			Unknown:   30,
 			Unchecked: 1,
@@ -171,7 +171,7 @@ func TestHeatmapLinkedMapsGolden80x24(t *testing.T) {
 			t.Fatalf("row %d is %d cells in an 80 wide screen", i, w)
 		}
 	}
-	for _, want := range []string{"Proxies [Linked]", "Narrow stacked", "HEALTH", "IPv6", "UDP", "v6:132/4227 (3.1%) 4084u 11np", "UDP cov: 4195/4226 (99%) 30 unk 1 unch"} {
+	for _, want := range []string{"Proxies [Linked]", "Narrow stacked", "HEALTH", "IPv6", "UDP", "v6:132/4227 (3.1%) 4084u 11np", "UDP cov: 4196/4227 (99%) 30 unk 1 unch"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("80x24 linked render missing %q", want)
 		}
