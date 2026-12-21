@@ -262,6 +262,12 @@ func TestOption1Stage1MixedTargetSucceeds(t *testing.T) {
 func TestOption1Stage2CachedTCPExitReuseAndExpiry(t *testing.T) {
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	// Pin the stage clock so the recorded exit time is exactly the passed
+	// sweep time and the 6 hour boundary is deterministic.
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
 
 	var tcpCalls atomic.Int32
 	tcpAnswer := "2001:db8::1"

@@ -735,6 +735,42 @@ func TestIPv6ReviewReusedTCPExitExpiryDuringStage3BlocksNegative(t *testing.T) {
 	}
 }
 
+// A fresh Stage 2 TCP exit lookup is recorded at the decision clock, not the
+// earlier sweep stamp: a long Stage 2 lookup must not age the exit early and
+// turn STUN silence into unknown.
+func TestIPv6ReviewFreshTCPExitRecordsLookupTime(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	store := newIPv6EvidenceTestStore(t, settings, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPOK, TCPExit: "2001:db8::1"},
+		at:     now,
+	})
+	oldStageNow := proxyIPv6StageNow
+	clock := time.Now()
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldStageNow })
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		dials := proxyIPv6Dials{
+			connect: func(context.Context, *connect.ProxySettings, string) (byte, error) { return 0x00, nil },
+			tcpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				clock = clock.Add(4 * time.Second)
+				return "2001:db8::1", nil
+			},
+			udpExit: func(context.Context, *connect.ProxySettings) (string, error) {
+				clock = clock.Add(proxyTCPExitMaxAge - 2*time.Second)
+				return "", proxyIPv6UDPNoError{error: errors.New("stun timeout")}
+			},
+		}
+		return runProxyIPv6Stage(ctx, s, prev, at, dials)
+	}
+	if !runRefreshIPv6(t, store, settings, now, func() time.Time { return now }) {
+		t.Fatal("refreshIPv6 reported no completion")
+	}
+	if got := storedIPv6(store, settings.Key()); got.Status != proxyIPv6Yes || got.UDP != "no" {
+		t.Fatalf("stored ipv6 = %+v, want yes/no: the fresh TCP exit was still under six hours old at the decision", got)
+	}
+}
+
 // failSTUNPacketConn is a packet conn whose send or receive side fails with a
 // chosen error, so a test can model a closed socket at each step.
 type failSTUNPacketConn struct {

@@ -589,7 +589,9 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 			stage2Ctx, cancel2 := newProxyIPv6StageContext(ctx, udpCheckOverallLimit)
 			if exit, err := dials.tcpExit(stage2Ctx, settings); err == nil && exit != "" {
 				tcpExit = exit
-				tcpExitAt = now
+				// Record the decision clock, not the earlier sweep stamp, so
+				// queue time and Stage 2 lookup time do not age the exit early.
+				tcpExitAt = currentTime()
 			}
 			cancel2()
 		}
@@ -611,7 +613,7 @@ func runProxyIPv6Stage(ctx context.Context, settings *connect.ProxySettings, pre
 					// proxy rotated its IPv6 exit address.
 					if freshExit, freshErr := dials.tcpExit(stage3Ctx, settings); freshErr == nil && freshExit != "" {
 						tcpExit = freshExit
-						tcpExitAt = now
+						tcpExitAt = currentTime()
 						udpExit = exit6
 						udp = proxyIPv6UDPStatus(tcpExit, udpExit)
 					}
