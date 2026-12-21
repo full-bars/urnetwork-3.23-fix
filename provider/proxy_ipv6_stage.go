@@ -386,7 +386,11 @@ func proxyIPv6STUNExitWith(
 	}
 	defer pc.Close()
 	var lastErr error
-	attempted := 0
+	// conclusive counts STUN servers that completed a sent request and a full
+	// reply window with no answer. A server whose exchange failed on local I/O
+	// (closed socket, failed deadline setter, non-timeout read error) says
+	// nothing about the proxy or its path to that server.
+	conclusive := 0
 	for _, server := range servers {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -399,7 +403,6 @@ func proxyIPv6STUNExitWith(
 			lastErr = err
 			continue
 		}
-		attempted++
 		exit, err := stunV6(ctx, pc, destination)
 		if err == nil {
 			return exit, nil
@@ -407,15 +410,18 @@ func proxyIPv6STUNExitWith(
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		if !isProxyIPv6STUNIncomplete(err) {
+			conclusive++
+		}
 		lastErr = err
 	}
 	if lastErr == nil {
 		lastErr = errors.New("the relay did not return an IPv6 STUN address")
 	}
-	// Only declare IPv6 UDP "no" when all configured IPv6 STUN servers were
-	// actually attempted and failed, the context was not cut short, AND the
+	// Only declare IPv6 UDP "no" when every configured IPv6 STUN server
+	// completed an unanswered request, the context was not cut short, AND the
 	// UDP relay is proven working (fresh IPv4 ok or a live IPv4 STUN check).
-	if ctx.Err() == nil && len(servers) > 0 && attempted == len(servers) {
+	if ctx.Err() == nil && len(servers) > 0 && conclusive == len(servers) {
 		ipv4Evidence, hasIPv4 := ipv4UDPEvidenceFromContext(ctx)
 		relayWorking := hasIPv4 && ipv4Evidence.status == proxyUDPOK
 		if !relayWorking && stunV4Alive != nil {

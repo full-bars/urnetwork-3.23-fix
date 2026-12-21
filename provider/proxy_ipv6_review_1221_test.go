@@ -495,6 +495,67 @@ func TestIPv6ReviewTransientIPv4OpenFailureStillRunsStage3(t *testing.T) {
 	}
 }
 
+// failSTUNPacketConn is a packet conn whose send or receive side fails with a
+// chosen error, so a test can model a closed socket at each step.
+type failSTUNPacketConn struct {
+	setWriteErr error
+	writeErr    error
+	readErr     error
+}
+
+func (c *failSTUNPacketConn) ReadFrom([]byte) (int, net.Addr, error) {
+	return 0, nil, c.readErr
+}
+func (c *failSTUNPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	if c.writeErr != nil {
+		return 0, c.writeErr
+	}
+	return len(p), nil
+}
+func (*failSTUNPacketConn) Close() error                      { return nil }
+func (*failSTUNPacketConn) LocalAddr() net.Addr               { return &net.UDPAddr{} }
+func (*failSTUNPacketConn) SetDeadline(time.Time) error       { return nil }
+func (c *failSTUNPacketConn) SetReadDeadline(time.Time) error { return nil }
+func (c *failSTUNPacketConn) SetWriteDeadline(time.Time) error {
+	return c.setWriteErr
+}
+
+// A local socket failure at send or receive is not evidence that the STUN
+// servers stayed silent, even when a cached IPv4 verdict says the relay works.
+// A completed send with full timeout windows still counts.
+func TestIPv6ReviewSTUNLocalIOFailureIsNotServerEvidence(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	servers := []string{"[2001:db8::1]:19302", "[2001:db8::2]:3478"}
+	resolveOK := func(_ context.Context, server string) (*net.UDPAddr, error) {
+		return resolveProxyIPv6UDPAddr(context.Background(), server)
+	}
+	stunV6 := func(ctx context.Context, pc net.PacketConn, dst *net.UDPAddr) (string, error) {
+		return proxyIPv6UDPExit(ctx, pc, dst)
+	}
+	for _, tc := range []struct {
+		name   string
+		pc     *failSTUNPacketConn
+		wantNo bool
+	}{
+		{"deadline setter fails before send", &failSTUNPacketConn{setWriteErr: net.ErrClosed}, false},
+		{"write fails before send", &failSTUNPacketConn{writeErr: net.ErrClosed}, false},
+		{"read fails after send", &failSTUNPacketConn{readErr: net.ErrClosed}, false},
+		{"silent servers still count", &failSTUNPacketConn{readErr: ipv6TestTimeout{}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := withIPv4UDPStatus(context.Background(), proxyUDPOK)
+			open := func(context.Context, *connect.ProxySettings) (net.PacketConn, error) {
+				return tc.pc, nil
+			}
+			_, err := proxyIPv6STUNExitWith(ctx, settings, servers, open, resolveOK, stunV6, nil)
+			var udpNo proxyIPv6UDPNoError
+			if got := errors.As(err, &udpNo); got != tc.wantNo {
+				t.Fatalf("got err %v (udp no = %v), want udp no = %v", err, got, tc.wantNo)
+			}
+		})
+	}
+}
+
 // Stage 2 resolves each host when that host's first address attempt is needed.
 // A cached primary that answers must return without resolving the fallback,
 // and a fallback lookup that stalls to the stage deadline must not consume

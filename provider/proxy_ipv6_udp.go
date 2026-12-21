@@ -20,6 +20,19 @@ type proxyIPv6UDPNoError struct {
 
 func (e proxyIPv6UDPNoError) Unwrap() error { return e.error }
 
+// proxyIPv6STUNIncompleteError marks a STUN exchange that ended before the
+// request was sent and a full reply window elapsed, such as a deadline setter
+// or write failure, a non-timeout read error or a closed packet socket. It is
+// a transport failure, not evidence that the server stayed silent.
+type proxyIPv6STUNIncompleteError struct{ error }
+
+func (e proxyIPv6STUNIncompleteError) Unwrap() error { return e.error }
+
+func isProxyIPv6STUNIncomplete(err error) bool {
+	var incomplete proxyIPv6STUNIncompleteError
+	return errors.As(err, &incomplete)
+}
+
 func isSocks5UDPAssociateRefused(err error) bool {
 	var replyErr *socks5ReplyError
 	if !errors.As(err, &replyErr) {
@@ -48,18 +61,26 @@ func proxyIPv6UDPExit(ctx context.Context, pc net.PacketConn, destination *net.U
 		// the send is bounded like the read: a full local send buffer must not
 		// hold the probe past its context
 		if err := pc.SetWriteDeadline(deadline); err != nil {
-			return "", err
+			return "", proxyIPv6STUNIncompleteError{err}
 		}
 		if _, err := pc.WriteTo(request, destination); err != nil {
-			return "", err
+			return "", proxyIPv6STUNIncompleteError{err}
 		}
 		if err := pc.SetReadDeadline(deadline); err != nil {
-			return "", err
+			return "", proxyIPv6STUNIncompleteError{err}
 		}
 		for {
 			n, source, err := pc.ReadFrom(buffer)
 			if err != nil {
-				break
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
+					// the full receive window elapsed with no reply
+					break
+				}
+				return "", proxyIPv6STUNIncompleteError{err}
 			}
 			peer, ok := source.(*net.UDPAddr)
 			if !ok || peer.Port != destination.Port {
