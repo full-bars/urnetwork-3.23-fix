@@ -591,7 +591,7 @@ func TestDemoModeSupportsLinkedMaps(t *testing.T) {
 	m.applyProxyCellDetail(0, detail, nil)
 	m.handle(tcellui.Event{Kind: tcellui.EventRune, Rune: 'x'})
 	got, _ := showOnSim(t, m, 140, 40)
-	for _, want := range []string{"Proxies [Linked]", "HEALTH", "IPv6", "UDP", "Cov v6:"} {
+	for _, want := range []string{"Proxies [Linked]", "HEALTH", "IPv6", "UDP", "v6:1380/4128", "udp:3856/4128"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("demo linked maps render missing %q", want)
 		}

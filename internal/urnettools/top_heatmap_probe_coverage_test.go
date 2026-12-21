@@ -865,14 +865,17 @@ func TestDemoModeSupportsProbeCoverage(t *testing.T) {
 	}
 	m.menu = false
 	got, _ := showOnSim(t, m, 140, 40)
+	if len(cells) <= 4000 || len(cells) != len(detail) {
+		t.Fatalf("demo proxy pool = %d cells and %d details, want a large matching pool", len(cells), len(detail))
+	}
 	for _, want := range []string{
 		"Proxies [Probe coverage]",
 		"IPv6 decided",
-		"20 / 60  33.33%",
+		"1,380 / 4,128  33.43%",
 		"UDP decided",
-		"56 / 60  93.33%",
+		"3,856 / 4,128  93.41%",
 		"UDP over IPv6 decided",
-		"4 / 12  33.33%",
+		"276 / 828  33.33%",
 		"map: health",
 	} {
 		if !strings.Contains(got, want) {
