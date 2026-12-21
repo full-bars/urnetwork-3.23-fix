@@ -25,6 +25,133 @@ var (
 	impTrimWarnTime  time.Time
 )
 
+const ramLogRestartPrefix = "--- provider restarted at "
+
+// hasRAMLogRestartLine reports whether b contains a complete line starting
+// with the provider restart delimiter.
+func hasRAMLogRestartLine(b []byte) bool {
+	marker := []byte(ramLogRestartPrefix)
+	for offset := 0; offset < len(b); {
+		i := bytes.Index(b[offset:], marker)
+		if i < 0 {
+			return false
+		}
+		pos := offset + i
+		if (pos == 0 || b[pos-1] == '\n') && bytes.IndexByte(b[pos+len(marker):], '\n') >= 0 {
+			return true
+		}
+		offset = pos + 1
+	}
+	return false
+}
+
+// findNewlineBefore returns the offset of the first newline in f[from:end).
+func findNewlineBefore(f *os.File, from, end int64) (int64, bool, error) {
+	const chunkSize int64 = 4096
+	for from < end {
+		n := end - from
+		if n > chunkSize {
+			n = chunkSize
+		}
+		buf := make([]byte, n)
+		if _, err := f.ReadAt(buf, from); err != nil {
+			return 0, false, fmt.Errorf("read log prefix: %w", err)
+		}
+		if i := bytes.IndexByte(buf, '\n'); i >= 0 {
+			return from + int64(i), true, nil
+		}
+		from += n
+	}
+	return 0, false, nil
+}
+
+// findNewestRAMLogRestartLine returns the newest complete delimiter line in
+// f[0:end), including its trailing newline, or nil when there is none. It
+// scans backward from end in bounded chunks so a large prefix is never loaded
+// into memory at once.
+func findNewestRAMLogRestartLine(f *os.File, end int64) ([]byte, error) {
+	marker := []byte(ramLogRestartPrefix)
+	const chunkSize int64 = 64 * 1024
+	scanEnd := end
+	for scanEnd > 0 {
+		start := scanEnd - chunkSize
+		if start < 0 {
+			start = 0
+		}
+		buf := make([]byte, scanEnd-start)
+		if _, err := f.ReadAt(buf, start); err != nil {
+			return nil, fmt.Errorf("read log prefix: %w", err)
+		}
+		for searchEnd := len(buf); searchEnd > 0; {
+			idx := bytes.LastIndex(buf[:searchEnd], marker)
+			if idx < 0 {
+				break
+			}
+			pos := start + int64(idx)
+			searchEnd = idx
+			lineStart := pos == 0
+			if !lineStart {
+				if idx > 0 {
+					lineStart = buf[idx-1] == '\n'
+				} else {
+					var prev [1]byte
+					if _, err := f.ReadAt(prev[:], pos-1); err != nil {
+						return nil, fmt.Errorf("read log prefix: %w", err)
+					}
+					lineStart = prev[0] == '\n'
+				}
+			}
+			if !lineStart {
+				continue
+			}
+			lineEnd, ok, err := findNewlineBefore(f, pos+int64(len(marker)), end)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			line := make([]byte, lineEnd+1-pos)
+			if _, err := f.ReadAt(line, pos); err != nil {
+				return nil, fmt.Errorf("read restart line: %w", err)
+			}
+			return line, nil
+		}
+		if start == 0 {
+			break
+		}
+		// Overlap by the marker length so a marker spanning the chunk
+		// boundary is still seen in the next, earlier chunk.
+		scanEnd = start + int64(len(marker)) - 1
+	}
+	return nil, nil
+}
+
+// preserveRAMLogRestartLine keeps the newest provider restart delimiter in a
+// trimmed log. The shakedown and log readers use that delimiter as the start
+// of the current provider run; if the kept tail has none, the newest complete
+// delimiter before prefixEnd is prepended with a leading newline.
+func preserveRAMLogRestartLine(f *os.File, kept []byte, prefixEnd int64) ([]byte, error) {
+	if hasRAMLogRestartLine(kept) {
+		return kept, nil
+	}
+	line, err := findNewestRAMLogRestartLine(f, prefixEnd)
+	if err != nil {
+		return nil, fmt.Errorf("find restart delimiter: %w", err)
+	}
+	if len(line) == 0 {
+		return kept, nil
+	}
+	out := make([]byte, 0, 1+len(line)+len(kept))
+	out = append(out, '\n')
+	out = append(out, line...)
+	if line[len(line)-1] != '\n' {
+		out = append(out, '\n')
+	}
+	out = append(out, kept...)
+	return out, nil
+}
+
 // trimRAMLog bounds a RAM log file by discarding its oldest 1/ratio and
 // keeping the newest (ratio-1)/ratio. The trim replaces the file rather than
 // emptying it in place, so a follower has to reopen by name: `tail -F`, not
@@ -65,8 +192,9 @@ func trimRAMLog(f *os.File, maxSize int64, ratio int64) error {
 		return nil
 	}
 
+	start := fi.Size() - keep
 	b := make([]byte, keep)
-	if _, err := f.ReadAt(b, fi.Size()-keep); err != nil {
+	if _, err := f.ReadAt(b, start); err != nil {
 		// Nothing is written: the oversized file survives intact.
 		return fmt.Errorf("read newest %d bytes: %w", keep, err)
 	}
@@ -75,6 +203,11 @@ func trimRAMLog(f *os.File, maxSize int64, ratio int64) error {
 	// on half a line is confusing to read and breaks line-oriented tooling.
 	if i := bytes.IndexByte(b, '\n'); i >= 0 && i+1 < len(b) {
 		b = b[i+1:]
+		start += int64(i + 1)
+	}
+	b, err = preserveRAMLogRestartLine(f, b, start)
+	if err != nil {
+		return fmt.Errorf("preserve restart delimiter: %w", err)
 	}
 
 	if err := f.Truncate(0); err != nil {
@@ -157,8 +290,9 @@ func trimRAMLogByRename(path string, maxSize int64, ratio int64) (bool, error) {
 		return false, nil
 	}
 
+	start := fi.Size() - keep
 	b := make([]byte, keep)
-	if _, err := source.ReadAt(b, fi.Size()-keep); err != nil {
+	if _, err := source.ReadAt(b, start); err != nil {
 		// Nothing has been written: the oversized log survives intact.
 		return false, fmt.Errorf("read newest %d bytes: %w", keep, err)
 	}
@@ -166,6 +300,11 @@ func trimRAMLogByRename(path string, maxSize int64, ratio int64) (bool, error) {
 	// reason trimRAMLog does: line-oriented tooling must not open on half a line.
 	if i := bytes.IndexByte(b, '\n'); i >= 0 && i+1 < len(b) {
 		b = b[i+1:]
+		start += int64(i + 1)
+	}
+	b, err = preserveRAMLogRestartLine(source, b, start)
+	if err != nil {
+		return false, fmt.Errorf("preserve restart delimiter: %w", err)
 	}
 
 	// A fixed `path + ".trim"` is a liability where the log lives in a shared
