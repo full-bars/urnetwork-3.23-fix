@@ -1445,7 +1445,9 @@ sanitize_restart_dropins ()
 # that exists.
 
 # link_tools_into_dir DIR SRC_BIN [RUNNER...]
-# Symlink urnet-tools, urnetwork, urtop and urlogs from SRC_BIN into DIR, creating DIR.
+# Symlink urnet-tools, urnetwork, provider, urtop and urlogs from SRC_BIN into DIR, creating DIR.
+# provider is a second name for urnetwork: the docs and the release download call
+# the program `provider`, so `provider sn-status` must work after an install.
 # urtop is not a binary of its own: it is a second name for urnet-tools, which
 # behaves as `top` when started under that name. Each entry is NAME:TARGET.
 # RUNNER (for example "sudo -n") prefixes the commands that need privilege.
@@ -1455,7 +1457,7 @@ link_tools_into_dir ()
     local dir="$1" src="$2" entry name target
     shift 2
     "$@" mkdir -p "$dir" 2>/dev/null || return 1
-    for entry in urnet-tools:urnet-tools urnetwork:urnetwork urtop:urnet-tools urlogs:urnet-tools; do
+    for entry in urnet-tools:urnet-tools urnetwork:urnetwork provider:urnetwork urtop:urnet-tools urlogs:urnet-tools; do
         name="${entry%%:*}"
         target="${entry#*:}"
         [ -e "$src/$target" ] || continue
@@ -1475,7 +1477,7 @@ ensure_tools_on_path ()
     # Non-interactive and login shells: ~/.local/bin is on the default PATH of
     # most distributions and of every systemd user session.
     if link_tools_into_dir "$HOME/.local/bin" "$src"; then
-        pr_info "Linked urnet-tools, urnetwork, urtop and urlogs into %s" "$HOME/.local/bin"
+        pr_info "Linked urnet-tools, urnetwork, provider, urtop and urlogs into %s" "$HOME/.local/bin"
     else
         pr_err "warning: could not link the tools into %s" "$HOME/.local/bin"
     fi
@@ -1541,7 +1543,7 @@ ensure_tools_on_path ()
         link_tools_into_dir /usr/local/bin "$src" || pr_err "warning: could not link the tools into /usr/local/bin"
     elif command -v sudo > /dev/null 2>&1 && sudo -n true 2> /dev/null; then
         if link_tools_into_dir /usr/local/bin "$src" sudo -n; then
-            pr_info "Linked urnet-tools, urnetwork, urtop and urlogs into /usr/local/bin (works for root)"
+            pr_info "Linked urnet-tools, urnetwork, provider, urtop and urlogs into /usr/local/bin (works for root)"
         else
             pr_err "warning: could not link the tools into /usr/local/bin"
         fi
@@ -1600,12 +1602,12 @@ remove_tool_links ()
 {
     local src="$1/bin" dir name t
     for dir in "$HOME/.local/bin" /usr/local/bin; do
-        for name in urnet-tools urnetwork urtop urlogs; do
+        for name in urnet-tools urnetwork provider urtop urlogs; do
             [ -L "$dir/$name" ] || continue
             t="$(readlink "$dir/$name" 2>/dev/null)"
             # match the install tree, or the OpenRC root-owned staging dir
             case "$t" in
-                "$src/$name"|"$openrc_root_tool_dir"/*)
+                "$src/$name"|"$src/urnet-tools"|"$src/urnetwork"|"$openrc_root_tool_dir"/*)
                     rm -f "$dir/$name" 2> /dev/null || { command -v sudo > /dev/null 2>&1 && sudo -n rm -f "$dir/$name" 2> /dev/null; } || true
                     ;;
             esac
