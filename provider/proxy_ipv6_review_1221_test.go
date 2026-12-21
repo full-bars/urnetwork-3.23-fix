@@ -470,6 +470,12 @@ func startUDPAssociateFailProxy(t *testing.T, replyCode byte) string {
 // An IPv4 relay-open error that is not an ASSOCIATE refusal must keep the
 // IPv4 verdict and still run Stage 3, where a working IPv6 relay records yes.
 func TestIPv6ReviewTransientIPv4OpenFailureStillRunsStage3(t *testing.T) {
+	oldState := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() { globalControlState = oldState })
+	if err := globalControlState.set("proxy_ipv6_probe", "on"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
