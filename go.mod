@@ -29,13 +29,13 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/urfoundation/sn v0.0.0-20261211080457-1a15f43a2d5a
+	github.com/urfoundation/sn v0.0.0-20261219092307-fb995abbd628
 	github.com/urnetwork/glog v1.2.10-0.20260227220536-1de77fab89bd
 	github.com/vedhavyas/go-subkey/v2 v2.0.0
 	github.com/wlynxg/anet v0.0.5
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/exp v0.0.0-20261201173642-769317750722
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
@@ -152,3 +152,25 @@ replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./third_party/go-sub
 replace gopkg.in/natefinch/npipe.v2 => ./third_party/npipe
 
 replace github.com/libp2p/go-yamux/v5 => ./third_party/go-yamux
+
+// Replaces that upstream sn (github.com/urfoundation/sn) relies on and that a
+// dependency's own go.mod cannot hand to us. Same commits as full-bars/sn main.
+replace github.com/urnetwork/server => github.com/full-bars/server v0.0.0-20261216231747-8f1159f8444f
+
+replace github.com/urnetwork/warp => github.com/urnetwork/warp v0.0.0-20260926170351-89a47cb6561d
+
+replace github.com/urnetwork/operator-proxy => github.com/urnetwork/operator-proxy v0.0.0-20260925161145-18967d687ec5
+
+replace github.com/urnetwork/proxy => github.com/urnetwork/proxy v0.0.0-20261213042610-fbc51b4dacff
+
+replace github.com/urnetwork/userwireguard => github.com/urnetwork/userwireguard v0.0.3-0.20261114081016-342f0aa66546
+
+replace github.com/urnetwork/sdk => github.com/full-bars/sdk v0.0.0-20261218044302-eb9a9b6d0088
+
+replace github.com/urnetwork/glog => github.com/urnetwork/glog v1.2.10-0.20260921102920-80a11b434ae9
+
+replace github.com/urnetwork/goidenticons => github.com/urnetwork/goidenticons v0.0.0-20260925081816-06eb779a691e
+
+replace github.com/urnetwork/quic-go => github.com/urnetwork/quic-go v0.0.0-20261123174147-dea870c3e5e6
+
+replace gvisor.dev/gvisor => github.com/urnetwork/gvisor v0.0.0-20261206164923-0e19706f06fb
