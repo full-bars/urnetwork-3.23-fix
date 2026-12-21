@@ -714,7 +714,8 @@ func TestProbeCoverageIPv6UDPEmptyIsNotProbed(t *testing.T) {
 	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
 	m.colorDepth = tui.DepthTrue
 	snap := topFlowing(t)
-	snap.Proxies = SnapshotProxies{Up: 10}
+	// The provider snapshot counters include the direct entry at index 0.
+	snap.Proxies = SnapshotProxies{Up: 11}
 	m.apply(0, snap, nil)
 	cells := make([]proxyCell, 0, 11)
 	cells = append(cells, proxyCell{index: 0, state: connect.ProxyCellUp})
