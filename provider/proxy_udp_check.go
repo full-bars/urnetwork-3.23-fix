@@ -438,6 +438,27 @@ var ipv6CompletionTime = func(now time.Time) time.Time { return time.Now() }
 // advance time while holding a slot without sleeping.
 var ipv6DispatchNow = time.Now
 
+// proxyIPv6DispatchOrigin dates the caller's sweep timestamp against the clock
+// at the point it was taken, so queue wait before the probe starts is counted.
+type proxyIPv6DispatchOrigin struct {
+	base time.Time
+	ref  time.Time
+}
+
+type proxyIPv6DispatchOriginKey struct{}
+
+func withProxyIPv6DispatchOrigin(ctx context.Context, base, ref time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6DispatchOriginKey{}, proxyIPv6DispatchOrigin{base: base, ref: ref})
+}
+
+func proxyIPv6DispatchOriginFrom(ctx context.Context) (proxyIPv6DispatchOrigin, bool) {
+	origin, ok := ctx.Value(proxyIPv6DispatchOriginKey{}).(proxyIPv6DispatchOrigin)
+	if !ok || origin.base.IsZero() || origin.ref.IsZero() {
+		return proxyIPv6DispatchOrigin{}, false
+	}
+	return origin, true
+}
+
 // ipv6StageCompletedAt is the stamp base for a retry. It never lands before the
 // sweep's own time, so a pinned synthetic clock stays consistent with it.
 func ipv6StageCompletedAt(now time.Time) time.Time {
@@ -745,6 +766,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 	key := settings.Key()
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
+	if ipv6SweepFromContext(ctx) {
+		if _, ok := proxyIPv6DispatchOriginFrom(ctx); !ok {
+			ctx = withProxyIPv6DispatchOrigin(ctx, now, ipv6DispatchNow())
+		}
+	}
 	// The reuse clock starts here, before any wait on an in-flight entry.done
 	// or a probe slot, so waiting counts against the six-hour cache lifetime
 	// without changing injected-time semantics for now.
@@ -959,7 +985,10 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	_, scan := scanStagesFromContext(ctx)
 	// Start the dispatch clock before waiting for an in-flight refresh or a
 	// worker slot, so the proof freshness check sees the time the probe starts.
-	waitStart := ipv6DispatchNow()
+	origin, hasOrigin := proxyIPv6DispatchOriginFrom(ctx)
+	if !hasOrigin {
+		origin = proxyIPv6DispatchOrigin{base: now, ref: ipv6DispatchNow()}
+	}
 	var entry *proxyUDPCheckEntry
 	for {
 		self.mu.Lock()
@@ -1017,9 +1046,9 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			endedErr = ctx.Err()
 			break
 		}
-		dispatchNow := now
-		if waited := ipv6DispatchNow().Sub(waitStart); waited > 0 {
-			dispatchNow = now.Add(waited)
+		dispatchNow := origin.base
+		if waited := ipv6DispatchNow().Sub(origin.ref); waited > 0 {
+			dispatchNow = origin.base.Add(waited)
 		}
 		dispatchRef := proxyIPv6StageNow()
 		self.mu.Lock()

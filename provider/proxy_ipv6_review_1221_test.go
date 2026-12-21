@@ -1538,3 +1538,67 @@ func TestIPv6ReviewRetryMixedPolicyRefusalAndTransientFailure(t *testing.T) {
 		})
 	}
 }
+
+// A sweep candidate that waits in the job queue must count that wait from the
+// sweep timestamp through to probe start, so an IPv4 proof expiring in the
+// queue is not treated as live proof by the IPv6 stage.
+func TestIPv6ReviewSweepQueueWaitExpiresIPv4Proof(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	settings1 := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	settings2 := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.2:1080"}
+	store := newIPv6EvidenceTestStore(t, settings1, &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	})
+	store.entries[settings2.Key()] = &proxyUDPCheckEntry{
+		result: proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: true},
+		at:     now.Add(-(proxyIPv4UDPProofMaxAge - time.Second)),
+	}
+	store.slots = make(chan struct{}, 1)
+
+	var mu sync.Mutex
+	clockNow := now
+	oldClock := ipv6DispatchNow
+	ipv6DispatchNow = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clockNow
+	}
+	t.Cleanup(func() { ipv6DispatchNow = oldClock })
+
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var firstOnce sync.Once
+	seenSecond := make(chan bool, 1)
+	store.ipv6Probe = func(ctx context.Context, s *connect.ProxySettings, prev proxyIPv6Result, at time.Time, _ proxyIPv6Dials) (proxyIPv6Result, bool) {
+		if s.Key() == settings1.Key() {
+			firstOnce.Do(func() { close(firstStarted) })
+			<-releaseFirst
+			return prev.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+		}
+		_, ok := ipv4UDPStatusFromContext(ctx)
+		seenSecond <- ok
+		return prev.measured(at, proxyIPv6Yes, "unknown", "", ""), true
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runUDPProbeTick(context.Background(), store, []*connect.ProxySettings{settings1, settings2}, now, time.Hour, time.Hour, 0, true)
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first sweep probe did not start")
+	}
+	clockNow = now.Add(2 * time.Second)
+	close(releaseFirst)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sweep tick did not finish")
+	}
+	if <-seenSecond {
+		t.Fatal("IPv4 proof expired while the candidate waited in the sweep queue, but it still reached the probe as live proof")
+	}
+}
