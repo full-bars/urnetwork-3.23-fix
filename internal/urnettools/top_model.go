@@ -338,21 +338,23 @@ type topModel struct {
 
 	// proxyCells is the decoded proxy_cells grid payload and when it was
 	// fetched. The Proxies panel draws it as a heatmap when tall enough.
-	proxyCells            []proxyCell
-	proxyCellsAt          time.Time
-	proxyGlow             map[int]proxyGlowSample
-	proxyFlashes          map[int]time.Time
-	proxyAfterglowSeconds int
-	proxyMotion           string
-	proxyHeatmapStyle     heatmapStyle
-	proxyHeatmapIPv6      bool
-	proxyHeatmapLinked    bool
-	proxyLinkedCurX       int
-	proxyLinkedCurY       int
-	proxyLinkedState      linkedMapsState
-	proxyLayerFetch       bool
-	proxyTimeline         []proxyTimelineSample
-	proxyTimelineGroups   int
+	proxyCells                []proxyCell
+	proxyCellsAt              time.Time
+	proxyGlow                 map[int]proxyGlowSample
+	proxyFlashes              map[int]time.Time
+	proxyAfterglowSeconds     int
+	proxyMotion               string
+	proxyHeatmapStyle         heatmapStyle
+	proxyHeatmapView          heatmapView
+	proxyHeatmapIPv6          bool
+	proxyHeatmapLinked        bool
+	proxyHeatmapProbeCoverage bool
+	proxyLinkedCurX           int
+	proxyLinkedCurY           int
+	proxyLinkedState          linkedMapsState
+	proxyLayerFetch           bool
+	proxyTimeline             []proxyTimelineSample
+	proxyTimelineGroups       int
 	// remote shows the mirrored transfer chart in the graph band (key r), and
 	// remoteScales holds the easing state of each of its scales by group.
 	remote       bool
@@ -1393,6 +1395,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys {
 				m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
 				if m.proxyHeatmapIPv6 {
+					m.proxyHeatmapProbeCoverage = false
 					m.proxyLayerFetch = true
 				}
 			}

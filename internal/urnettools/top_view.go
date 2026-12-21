@@ -300,6 +300,8 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); gridOK {
 		if m.proxyHeatmapLinked {
 			proxiesTitle = "Proxies [Linked]"
+		} else if m.proxyHeatmapProbeCoverage {
+			proxiesTitle = "Proxies [Probe coverage]"
 		} else if m.proxyHeatmapIPv6 {
 			proxiesTitle = "Proxies [IPv6]"
 		}
@@ -977,6 +979,10 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 			m.drawProxyLinkedMaps(b)
 			return
 		}
+		if m.proxyHeatmapProbeCoverage && !scanRunning {
+			m.drawProbeCoverage(b, true)
+			return
+		}
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
 		} else if m.proxyHeatmapIPv6 {
@@ -992,6 +998,11 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 				m.drawIPv6ProxyCoverage(b, curY)
 			}
 		}
+		return
+	}
+	if m.proxyHeatmapProbeCoverage {
+		m.heatmapVisible = false
+		m.drawProbeCoverage(b, false)
 		return
 	}
 	p := m.snap.Proxies
@@ -1616,7 +1627,7 @@ var helpLines = []string{
 	"w  W             graph time scale: 10s, 1m, 5m, 15m",
 	"r                show or hide the mirrored Traffic transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
-	"m                menu: color theme, graph style and heatmap style",
+	"m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",

@@ -26,6 +26,7 @@ type topSettings struct {
 	ProxyAfterglowSeconds int          // 0 selects the default
 	ProxyMotion           string       // empty selects pulse
 	ProxyHeatmapStyle     heatmapStyle // zero selects Glow
+	ProxyHeatmapView      heatmapView  // zero selects Health
 	// The operator's arrangement of the top screen, drawn by their own hand:
 	// how wide the right column is and where the box dividers sit. Zero or a
 	// missing value means the default for the terminal size.
@@ -98,6 +99,8 @@ func loadTopSettings(path string) topSettings {
 			}
 		case key == "proxy.heatmap_style":
 			s.ProxyHeatmapStyle = parseHeatmapStyle(val)
+		case key == "proxy.heatmap_view":
+			s.ProxyHeatmapView = parseHeatmapView(val)
 		case key == "graph.window":
 			if _, ok := topGraphWindowIndex(val); ok {
 				s.GraphWindow = val
@@ -147,6 +150,7 @@ func saveTopSettings(path string, s topSettings) error {
 	out := "# urnet-tools top: chosen in the m menu\ntheme = " + s.Theme + "\ngraph = " + s.Graph + "\n"
 	out += "graph.window = " + s.GraphWindow + "\n"
 	out += "proxy.heatmap_style = " + s.ProxyHeatmapStyle.String() + "\n"
+	out += "proxy.heatmap_view = " + s.ProxyHeatmapView.setting() + "\n"
 	if s.ProxyMotion != "" {
 		out += "proxy.motion = " + s.ProxyMotion + "\n"
 	}
