@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Forward sequences are capped with idle reclaim.** `ForwardBufferSettings.MaxSequenceCount` defaults to 4096 (40 on the low-memory tier) and bounds live forward sequences. A frame to a new destination at the cap waits within its timeout while the least recently active idle sequence retires, then is refused like a full channel; sequences idle past `IdleTimeout` retire on their own.
+
+- **Always-use-extenders strategy option.** `ClientStrategy.SetAlwaysUseExtenders(true)` restricts strategy and platform dials to extender dialers, waits on H3 until an extender path is named, reads the extender hint through an extender, closes pooled connections and re-dials live platform transports when enabled, and exposes `ExtenderUnreachableMonitor`. The default remains off.
+
+- **Extender spoof resources and country tables build on first use.** Startup no longer builds those tables when a process does not use them.
+
 - **Extender B5 probe attestation and reporter lifecycle in native providers.** Native providers run a process-lifetime `ExtenderNetworkClient` over the shared `extender_directory.json` store. Direct and proxied slots attach their own Ed25519 client key and live client JWT and keep direct and proxied probe paths separate. `ServeProbePeers` refuses peer checks before attachment and after shutdown starts, vouched peer retention keeps only room evictions and honors revocations (bounded at 256), and `ForgetGatedRecords` clears held and vouched gated keys.
 
 - **Whodis `ww.dev.` TLD support beside `ur.xyz.`.** DNS listeners, pump state, and extender records decode and accept `ww.dev.` alongside `ur.xyz.`.
