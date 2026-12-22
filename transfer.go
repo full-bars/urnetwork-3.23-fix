@@ -178,8 +178,11 @@ func DefaultSendBufferSettings() *SendBufferSettings {
 		// provider-side unreachable-source release to act first. A platform
 		// outage longer than this fails retained owners that the item
 		// backstop alone would have kept for up to 10x AckTimeout.
-		RetainedAckTimeout: retainedAckTimeoutDefault(),
-		IdleTimeout:        300 * time.Second,
+		RetainedAckTimeout:  retainedAckTimeoutDefault(),
+		IdleTimeout:         300 * time.Second,
+		ControlIdleTimeout:  120 * time.Second,
+		DataLaneIdleTimeout: 120 * time.Second,
+		ServerIdleTimeout:   120 * time.Second,
 		// pause on resend for selectively acked messaged
 		SelectiveAckTimeout:                  60 * time.Second,
 		SelectiveAckGapThreshold:             3,
@@ -1898,7 +1901,14 @@ type SendBufferSettings struct {
 	// timeout does and fails every retained owner. Zero leaves retained items
 	// bound only by their per-item backstop.
 	RetainedAckTimeout time.Duration
-	IdleTimeout        time.Duration
+	// IdleTimeout bounds every send sequence and is the default for
+	// client-role lane zero to a peer (300 s). Class timeouts below
+	// (ControlIdleTimeout, DataLaneIdleTimeout, ServerIdleTimeout) shorten
+	// their class when positive and below IdleTimeout.
+	IdleTimeout         time.Duration
+	ControlIdleTimeout  time.Duration
+	DataLaneIdleTimeout time.Duration
+	ServerIdleTimeout   time.Duration
 
 	SelectiveAckTimeout      time.Duration
 	SelectiveAckGapThreshold int
@@ -3208,7 +3218,32 @@ func resendBackoff(scaledRtt time.Duration, sendCount int, maxResendInterval tim
 	return scaledRtt
 }
 
+func (self *SendBufferSettings) sequenceIdleTimeout(
+	destination Id,
+	encryptionRole sequenceTlsRole,
+	logicalLane uint32,
+) time.Duration {
+	classIdleTimeout := time.Duration(0)
+	switch {
+	case destination == ControlId:
+		classIdleTimeout = self.ControlIdleTimeout
+	case logicalLane != 0:
+		classIdleTimeout = self.DataLaneIdleTimeout
+	case encryptionRole == sequenceTlsRoleServer:
+		classIdleTimeout = self.ServerIdleTimeout
+	}
+	if 0 < classIdleTimeout && classIdleTimeout < self.IdleTimeout {
+		return classIdleTimeout
+	}
+	return self.IdleTimeout
+}
+
 func (self *SendSequence) Run() {
+	idleTimeout := self.sendBufferSettings.sequenceIdleTimeout(
+		self.destination.DestinationId,
+		self.encryptionRole,
+		0,
+	)
 	exitReason := sendExitClosed
 	defer func() {
 		if self.sendBufferSettings.SendSequenceExitRecorderForTest != nil {
@@ -3365,7 +3400,7 @@ func (self *SendSequence) Run() {
 		}
 
 		if self.resendQueue.IsEmpty() {
-			timeout = self.sendBufferSettings.IdleTimeout
+			timeout = idleTimeout
 		} else {
 			timeout = self.sendBufferSettings.AckTimeout
 
