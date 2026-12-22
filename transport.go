@@ -663,6 +663,17 @@ type PlatformTransportSettings struct {
 	// StartDisabled constructs the transport held (see SetEnabled): it dials
 	// nothing until its owner enables it. The provider group's standby uses it.
 	StartDisabled bool
+	// Whether a transport constructed disabled (StartDisabled) acquires its
+	// required h1 claim as it starts, before it is ever released to dial.
+	// Default false: the claim waits until the transport is first released,
+	// enabled and not held by its family.
+	AcquireH1ClaimWhileDisabled bool
+	// Whether an Auto transport holds its optional h3 lease while every one of
+	// its h3 modes stands down for a strictly better active mode (an h1 ranked
+	// above them that connected). Default false: once no superseded h3
+	// connection is left to drain, the group stops its h3 runners and yields
+	// the lease, and acquires it again once a mode no longer stands down.
+	HoldAutoH3LeaseWhileStoodDown bool
 	// PinnedReconnectMaxTimeout caps a pinned transport's own exponential
 	// dial backoff. Non-positive resolves to five minutes.
 	PinnedReconnectMaxTimeout time.Duration
@@ -816,6 +827,10 @@ type PlatformTransportSettings struct {
 	// credential refusal hold, right before it waits, so a test can hold the
 	// exact point after which no dial with the refused credential can happen.
 	credentialRefusalHoldForTest func()
+	// Nil outside package tests. Called when a transport constructed disabled
+	// parks its h1 claim until its first release to dial, right before it
+	// waits (AcquireH1ClaimWhileDisabled).
+	firstReleaseWaitForTest func()
 	// The constrained mobile policy composes receive, send, socket, and queue
 	// ownership inside one carrier claim. H1 keeps its independent queue depth.
 	h3RetainedByteAccounting bool
@@ -896,6 +911,8 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		QuicVersionPolicy:                         QuicVersionPolicyPreferV2,
 		H3DatagramSettings:                        DefaultH3DatagramSettings(),
 		H3QuicPacketStats:                         &H3QuicPacketStats{},
+		AcquireH1ClaimWhileDisabled:               false,
+		HoldAutoH3LeaseWhileStoodDown:             false,
 	}
 	applyPlatformH3MemoryPolicy(settings, MemoryBudget())
 	return settings
@@ -1188,7 +1205,11 @@ type PlatformTransport struct {
 	// (refreshFamilyHold)
 	familyHoldLock sync.Mutex
 	held           *MonitorValue[bool]
-	pinnedBackoff  *pinnedDialBackoff
+	// whether the h1 claim waits for the transport's first release to dial
+	// (AcquireH1ClaimWhileDisabled): true from a disabled construction until
+	// then
+	h1ClaimDeferred atomic.Bool
+	pinnedBackoff   *pinnedDialBackoff
 	// a pinned transport's no-route hold, which puts it to sleep while the
 	// routing refuses its family. Nil for a family-agnostic transport, which
 	// holds nothing.
@@ -1287,6 +1308,9 @@ func (self *PlatformTransport) IsConnected() bool {
 // therefore not reported once its required H1 path can run. It is diagnostic;
 // policy migration uses CanMakeBeforeBreakFrom for its terminal decision.
 func (self *PlatformTransport) IsWaitingForBudget() bool {
+	if self.h1ClaimDeferred.Load() {
+		return false
+	}
 	switch self.targetMode {
 	case TransportModeH1:
 		return self.h1BudgetReservation.IsWaiting()
@@ -1697,6 +1721,10 @@ func NewPlatformTransportWithTargetMode(
 				true,
 			)
 		}
+		// registered now, acquired once the transport is first released
+		transport.h1ClaimDeferred.Store(
+			transport.h1BudgetReservation != nil && settings.StartDisabled && !settings.AcquireH1ClaimWhileDisabled,
+		)
 		if h3Enabled {
 			nestedByteCount := transport.h3NestedMemoryByteCount()
 			if 0 < nestedByteCount {
@@ -1929,6 +1957,10 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 		if reservation != nil {
 			defer reservation.Release()
 		}
+		// an Auto group holds its optional lease only while one of its modes
+		// would dial: while every mode stands down for a better active mode,
+		// the lease stays with the budget (HoldAutoH3LeaseWhileStoodDown)
+		standDownYields := auto && reservation != nil && !self.settings.HoldAutoH3LeaseWhileStoodDown
 		for self.ctx.Err() == nil {
 			// a held transport neither dials nor holds an optional lease
 			if !self.waitDialAdmission(self.ctx) {
@@ -1941,6 +1973,9 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			}
 			proxyChanged, ready := self.waitProxyH3UDP(self.ctx)
 			if !ready {
+				return
+			}
+			if standDownYields && !self.waitH3ModesWouldDial(self.ctx, modes) {
 				return
 			}
 			if reservation != nil && !reservation.Acquire(self.ctx) {
@@ -1993,22 +2028,47 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			preempted := false
 			heldNow := false
 			proxyRevoked := false
-			select {
-			case <-self.ctx.Done():
-			case <-groupDone:
-			case <-preempt:
-				preempted = true
-			case <-holdNotify:
-				heldNow = true
-			case <-proxyChanged:
-				proxyRevoked = true
+			stoodDown := false
+		watch:
+			for {
+				// every mode standing down for a better active mode, with no
+				// connection left to drain, stops the runners and yields the
+				// lease as a hold does; a mode that would dial again acquires
+				// it again
+				var modeNotify chan struct{}
+				var availableNotify chan struct{}
+				if standDownYields {
+					var standDown bool
+					standDown, modeNotify, availableNotify = self.h3ModesStoodDown(modes)
+					if standDown {
+						stoodDown = true
+						break watch
+					}
+				}
+				select {
+				case <-self.ctx.Done():
+					break watch
+				case <-groupDone:
+					break watch
+				case <-preempt:
+					preempted = true
+					break watch
+				case <-holdNotify:
+					heldNow = true
+					break watch
+				case <-proxyChanged:
+					proxyRevoked = true
+					break watch
+				case <-modeNotify:
+				case <-availableNotify:
+				}
 			}
 			cancelGroup()
 			waitGroup.Wait()
 			if proxyRevoked {
 				self.proxyH3Resolver.closeIdleConnections()
 			}
-			if self.ctx.Err() != nil || (!preempted && !heldNow && !proxyRevoked) {
+			if self.ctx.Err() != nil || (!preempted && !heldNow && !proxyRevoked && !stoodDown) {
 				return
 			}
 			// Routes and sockets are gone before the accounting lease is
@@ -2073,6 +2133,12 @@ func (self *PlatformTransport) run() {
 		self.h3BudgetReservation.Release()
 	}()
 	if self.h1BudgetReservation != nil {
+		if self.h1ClaimDeferred.Load() {
+			if !self.waitFirstRelease(self.ctx) {
+				return
+			}
+			self.h1ClaimDeferred.Store(false)
+		}
 		if !self.h1BudgetReservation.Acquire(self.ctx) {
 			return
 		}
@@ -2104,6 +2170,76 @@ func (self *PlatformTransport) run() {
 	}
 
 	self.runModeElection(self.ctx)
+}
+
+// Waits until the transport is first released to dial: neither its owner nor
+// its family holds it. A transport constructed disabled defers its required h1
+// claim until then (AcquireH1ClaimWhileDisabled). False means the transport is
+// closing.
+func (self *PlatformTransport) waitFirstRelease(ctx context.Context) bool {
+	for {
+		held, notify := self.held.Get()
+		if !held {
+			return true
+		}
+		if self.settings.firstReleaseWaitForTest != nil {
+			self.settings.firstReleaseWaitForTest()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-notify:
+		}
+	}
+}
+
+// Whether every one of the h3 modes stands down for a strictly better active
+// mode, and the channel that closes when the active mode changes. An Auto
+// group whose modes all stand down dials nothing on its optional lease
+// (HoldAutoH3LeaseWhileStoodDown).
+func (self *PlatformTransport) h3ModesStandDown(modes []TransportMode) (bool, chan struct{}) {
+	activeMode, notify := self.activeMode()
+	for _, mode := range modes {
+		if !self.isBetterMode(activeMode, mode) {
+			return false, notify
+		}
+	}
+	return true, notify
+}
+
+// Whether every one of the h3 modes stands down and none of them still has a
+// connection: a superseded carrier keeps its connection until the inactive
+// drain ends it, and carries what is in flight meanwhile. The channels close
+// when the active mode and when the available modes change.
+func (self *PlatformTransport) h3ModesStoodDown(modes []TransportMode) (bool, chan struct{}, chan struct{}) {
+	available, availableNotify := self.modesAvailable()
+	standDown, modeNotify := self.h3ModesStandDown(modes)
+	if standDown {
+		for _, mode := range modes {
+			if available[mode] {
+				standDown = false
+				break
+			}
+		}
+	}
+	return standDown, modeNotify, availableNotify
+}
+
+// Waits until one of the h3 modes no longer stands down, so an Auto group
+// acquires its optional lease only for a mode that would dial
+// (HoldAutoH3LeaseWhileStoodDown). False means the transport is closing.
+func (self *PlatformTransport) waitH3ModesWouldDial(ctx context.Context, modes []TransportMode) bool {
+	for {
+		standDown, notify := self.h3ModesStandDown(modes)
+		if !standDown {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-notify:
+		}
+	}
 }
 
 // Starts one owned mode runner. All runners are registered before run can

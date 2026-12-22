@@ -1804,7 +1804,13 @@ func (self *FamilyPlatformTransportGroup) CanMakeBeforeBreakFrom(previous *Famil
 		return true
 	}
 	if !self.standbyTransport.CanMakeBeforeBreakFrom(previous.standbyTransport) {
-		return false
+		hasPinned := self.ipv4Transport != nil || self.ipv6Transport != nil
+		pairsPinned := func(pinned *PlatformTransport) bool {
+			return pinned != nil && self.standbyTransport.CanMakeBeforeBreakFrom(pinned)
+		}
+		if hasPinned || !(pairsPinned(previous.ipv4Transport) || pairsPinned(previous.ipv6Transport)) {
+			return false
+		}
 	}
 	if self.ipv4Transport != nil && previous.ipv4Transport != nil &&
 		!self.ipv4Transport.CanMakeBeforeBreakFrom(previous.ipv4Transport) {
