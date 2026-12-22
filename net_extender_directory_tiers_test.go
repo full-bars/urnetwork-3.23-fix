@@ -3,7 +3,6 @@ package connect
 import (
 	"bytes"
 	"crypto/ed25519"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -483,22 +482,14 @@ func TestExtenderVantageKeyIsThePrefix(t *testing.T) {
 	}
 }
 
-// A gated fleet of `count` keys, hex and sorted.
+// A seeded gated fleet, hex and sorted, with its population pinned per partition.
 func testGatedKeyHexes(t *testing.T, count int) []string {
 	t.Helper()
-	keyHexes := []string{}
-	for i := range count {
-		// The seed only fixes the fixture; the expected release count comes from
-		// the release policy, not from any special property of these keys.
-		seed := sha256.Sum256([]byte(fmt.Sprintf("extender-gated-test-key-v1:%d", i)))
-		publicKey, err := ExtenderPublicKeyFromSeed(seed[:])
-		if err != nil {
-			t.Fatal(err)
-		}
-		keyHexes = append(keyHexes, hex.EncodeToString(publicKey))
+	partitionSizes := make([]int, ExtenderPartitionCount(count))
+	for index := range count {
+		partitionSizes[index%len(partitionSizes)]++
 	}
-	slices.Sort(keyHexes)
-	return keyHexes
+	return testGatedKeyHexesByPartition(t, partitionSizes)
 }
 
 // One policy over a memory ledger with the fake clock and the test secret.
