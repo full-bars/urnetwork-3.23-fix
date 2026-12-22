@@ -342,7 +342,20 @@ func dialExtenderTcp(
 		}
 	}()
 
-	streamConn, response, err := dialExtenderTcpLegacyConn(ctx, connectSettings, extenderConfig, extenderTlsConfig, headerBytes, roundTrip)
+	legacyDial := func(ctx context.Context, roundTrip *ExtenderRoundTrip) (net.Conn, *protocol.ExtenderResponse, error) {
+		return dialExtenderTcpLegacyConn(ctx, connectSettings, extenderConfig, extenderTlsConfig, headerBytes, roundTrip)
+	}
+
+	var streamConn net.Conn
+	var response *protocol.ExtenderResponse
+	if frontName := extenderCamouflageFrontName(extenderConfig); extenderCamouflageApplies(connectSettings, extenderConfig) && frontName != "" {
+		camoDial := func(ctx context.Context, roundTrip *ExtenderRoundTrip) (net.Conn, *protocol.ExtenderResponse, error) {
+			return dialExtenderTcpCamouflageConn(ctx, connectSettings, extenderConfig, frontName, headerBytes, roundTrip)
+		}
+		streamConn, response, err = raceExtenderTcpCamouflage(ctx, roundTrip, extenderTcpCamouflageStaggerC, camoDial, legacyDial)
+	} else {
+		streamConn, response, err = legacyDial(ctx, roundTrip)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -407,7 +420,7 @@ func dialExtenderTcpLegacyConn(
 			return nil, nil, err
 		}
 		// once the stream is established, no longer need the resilient features
-		if err := withConnWritePhaseDeadline(ctx, rconn, connectSettings.ConnectTimeout, rconn.Off); err != nil {
+		if err := offResilientTlsConn(ctx, rconn, connectSettings.ConnectTimeout); err != nil {
 			return nil, nil, err
 		}
 
