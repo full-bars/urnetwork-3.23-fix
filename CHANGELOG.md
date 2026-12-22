@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Extender B5 probe attestation and reporter lifecycle in native providers.** Native providers run a process-lifetime `ExtenderNetworkClient` over the shared `extender_directory.json` store. Direct and proxied slots attach their own Ed25519 client key and live client JWT and keep direct and proxied probe paths separate. `ServeProbePeers` refuses peer checks before attachment and after shutdown starts, vouched peer retention keeps only room evictions and honors revocations (bounded at 256), and `ForgetGatedRecords` clears held and vouched gated keys.
+
+- **Whodis `ww.dev.` TLD support beside `ur.xyz.`.** DNS listeners, pump state, and extender records decode and accept `ww.dev.` alongside `ur.xyz.`.
+
+- **Platform clock measurement and API wiring.** `Id.Time()`, `BringYourApi.SetPlatformClock`, and `observeHttpDate` in `HttpPostWithStrategyRaw` track platform clock readings and wire them into `ConnectControl`.
+
+- **Low-memory tier caps when `SetMemoryBudget <= 32 MiB`.** Scales down `DmcaSecurityPolicySettings.MaxFlows` (4096 vs 65536), `ReceiveBufferSettings.MaxPeerSequenceCount` (40 vs 4096), `EncryptionSettings.MaxSessionCount` (32 vs 4096), and `StreamBufferSettings.MaxStreamSequenceCount` (16 vs 1024). Defaults at 64 MiB and above are unchanged.
+
+- **Configurable security stats destination cap.** `SecurityPolicyStatsSettings` (`DefaultSecurityPolicyStatsSettings`, `MemoryScaledCount(..., 128)`) bounds tracked destinations in `NewSecurityPolicyStatsCollector` and `MultiClientSettings`.
+
 - **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
 
 - **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` now creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` with the same not-a-symlink guard, leaving any real `provider` file untouched.
@@ -36,11 +46,25 @@
 
 ### Changed
 
+- **Idle send sequences for control, data lanes, and server-role traffic retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. Client-role lane zero keeps `IdleTimeout` (300s).
+
 - **Blocklist data refreshed.** The CFAA egress table holds 46,018 IPv4 and 663 IPv6 ranges, and the blocked host set holds 182,069 hosts (`b1c21addbb`).
 
 - **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 
 ### Fixed
+
+- **Installers check temporary space and extract only host binaries.** Linux, macOS, FreeBSD, OpenBSD, and Windows installers create a private work directory (honoring `TMPDIR`/`TEMP`), check free space against the measured release size (with a 1 GiB advisory), extract only the host's `provider` and `urnet-tools` binaries, and remove the work directory on exit.
+
+- **CFAA reputation feeds exclude well-known exempt endpoints.** `CfaaReputationExemptAddrs` and `security/main.go` subtract published resolvers and Telegram endpoints from generated reputation feeds.
+
+- **Non-blocking NAT send shards and per-protocol flow stats.** `LocalUserNat.runShard` sets `flowHandoffTimeout = 0` and uses `sendReportingFull` so one stalled upstream flow drops and counts in `LocalUserNatFlowStats` instead of blocking healthy flows on the same shard.
+
+- **Bounded contract close-report concurrency and twice-share hold.** Below 64 MiB memory target, `MaxConcurrentCloseReportSyncs` is 8 (unlimited at 64 MiB+); waiting close reports use lightweight `closeReportDelivery` records (`CloseReportQueueByteCount` 2 MiB scaled to 512 KiB floor); `CloseContractWithCheckpoint` never waits on callers; and `CreateContract` pauses while unretired reports reach `CloseReportHoldByteCount` (2x share).
+
+- **Encryption session capacity retires idle sessions instead of refusing new peers.** Reaching `MaxSessionCount` retires the least recently active idle, unreferenced, non-establishing session first.
+
+- **Per-host API connection cap, DoH cache cleanup, single interface dump, and dial-time carrier claims.** `HttpMaxConnsPerHost` defaults to 2; `DohCache.Close()` releases held dial owners and caches DoH and plain-DNS server lists once per cache; Linux and Android read interface tables with one address dump; and `PlatformTransportBudget` claims carrier budget only when dialing (supporting `SetWithheld`).
 
 - **Providers limit each authenticated remote client to 60 SMTP submission connections per rolling hour.** Refused connections do not count. The fixed table holds 1,024 clients and refuses a new client when full. Alternate submission ports follow the same encryption rules and limit. This line has no memory-ledger charge for the table.
 

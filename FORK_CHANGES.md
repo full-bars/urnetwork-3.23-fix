@@ -6,6 +6,23 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
 **Latest published release**: v3.23.0-fix.37.4 (see [releases/v3.23.0-fix.37.4.md](releases/v3.23.0-fix.37.4.md))
 
+## December 2026 provider upstream batch (extender B5, SMTP/CFAA, data-path, DNS/API, installer)
+
+**Purpose**: Port the December 2026 provider-relevant upstream connect/sdk fixes and wire the native provider B5 extender probe attestor and reporter lifecycle, while hardening installer temporary-space checks and selective binary extraction.
+
+**Files changed**: `extender/`, `net_extender_*`, `provider/extender_*`, `provider/main.go`, `protocol/extender.*`, `ip_smtp_*`, `ip.go`, `ip_security*`, `security/`, `ip_nat_flow_stats.go`, `ip_icmp.go`, `transfer.go`, `transfer_contract_manager.go`, `transfer_encrypt.go`, `transfer_stream_manager.go`, `memory_budget.go`, `transport.go`, `transport_pt.go`, `transport_pt_queue.go`, `transport_family.go`, `platform_transport_budget.go`, `net_http.go`, `net_http_doh*.go`, `platform_clock.go`, `api.go`, `id.go`, `control_family_interfaces_*.go`, `control_family_rib_*.go`, `scripts/Provider_Install_*`, and `docs/IP_SECURITY.md`.
+
+**Behavior**:
+- **Extender B5 attestor and vouch:** Native providers run one process-lifetime `ExtenderNetworkClient` over shared `extender_directory.json`, attach direct and proxied slots under their own Ed25519 keys and live JWTs without mixing paths, gate `ServeProbePeers` before attachment and after shutdown, retain vouched probe peers only on room eviction, and clear gated records via `ForgetGatedRecords`.
+- **SMTP and CFAA safety:** Providers limit each authenticated remote client to 60 SMTP submission connections per rolling hour across ports 465, 587, 2465, 2525, 2587, and 3535 (1,024-owner and 1,024-flow tables). `CfaaReputationExemptAddrs` and `security/main.go` subtract well-known exempt endpoints from generated reputation feeds.
+- **Data-path, NAT, and low-memory safety:** NAT send shards hand packets to flows non-blockingly (`flowHandoffTimeout = 0`) with `LocalUserNatFlowStats`; control, data-lane, and server-role send sequences retire after 120s idle; contract close reports bound concurrency (8 below 64 MiB), use lightweight queue records, never block callers, and hold `CreateContract` at 2x share; `SetMemoryBudget <= 32 MiB` applies low-tier caps; and `MaxSessionCount` retires the least recently active idle unreferenced session.
+- **DNS, API, and carrier budgets:** `ww.dev.` decodes beside `ur.xyz.`; `HttpMaxConnsPerHost` defaults to 2; `DohCache.Close()` releases held dial owners and caches server lists; `platform_clock.go` measures HTTP Date clock; Linux/Android interface reads use one address dump; `SecurityPolicyStatsSettings` caps tracked destinations; and carrier budgets claim only when dialing.
+- **Installers:** All five OS installers check `TMPDIR`/`TEMP` free space (1 GiB advisory and measured archive size) and extract only the host binary into a private work directory cleaned on exit.
+
+**How to Identify in New Upstream**: Search for `extenderProbeManager`, `CfaaReputationExemptAddrs`, `LocalUserNatFlowStats`, `MemoryLowTierCount`, `WhodisDnsTld`, `SetPlatformClock`, and `prepare_release`.
+
+---
+
 ## `provider` command on PATH across all installers
 
 **Purpose**: Docs and release tarballs call the binary `provider`, while installer setups exposed only `urnetwork` on PATH.
