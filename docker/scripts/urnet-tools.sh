@@ -64,6 +64,14 @@ ensure_extender_cap ()
     return 0
 )
 
+running_installed_provider() {
+    local pid
+    for pid in $(pgrep -f "$provider_pattern" 2>/dev/null || true); do
+        [ "/proc/$pid/exe" -ef "$provider_bin" ] && return 0
+    done
+    return 1
+}
+
 do_update() {
     requested_tag="${1:-}"
     # Pelican mode: updates are owned by the panel (image re-pull). A
@@ -80,9 +88,7 @@ do_update() {
     esac
 
     provider_bin="/app/urnetwork_${arch}_stable"
-    # The startup loop may launch via symlink; target the symlink too for
-    # pkill/pgrep so old-provider detection works regardless of argv[0].
-    provider_pattern="urnetwork_${arch}_stable provide"
+    provider_pattern="^(/app/urnetwork_${arch}_stable|/usr/local/bin/provider) (auth-)?provide([[:space:]]|$)"
 
     echo "Checking for provider updates..."
 
@@ -122,17 +128,20 @@ do_update() {
     primary_url="$(echo "$download_url" | sed 's|https://github.com/full-bars/urnetwork-3.23-fix/releases/download/|https://dl.fullbars.xyz/releases/download/|')"
 
     # Use --version for version check — consistent with the rest of this script.
-    # Strip whitespace/newlines for clean comparison.
-    current_version="unknown"
+    current_version=""
     if [ -x "$provider_bin" ]; then
-        current_version="$($provider_bin --version 2>/dev/null | tr -d '[:space:]' || echo "unknown")"
+        current_version=$("$provider_bin" --version 2>/dev/null) || current_version=""
     fi
     echo "Current version: $current_version"
     echo "Latest version: $version"
 
     if [ "$current_version" = "$version" ]; then
-        echo "Already at latest version. Nothing to update."
-        exit 0
+        if running_installed_provider; then
+            echo "Already running $version. Nothing to update."
+            exit 0
+        fi
+        echo "ERROR: $version is installed but the running provider could not be verified." >&2
+        exit 1
     fi
 
     echo "Downloading $version..."
@@ -206,13 +215,25 @@ do_update() {
         exit 1
     fi
 
+    # Check the exact file that will be renamed, including its final capabilities.
+    ensure_extender_cap "$staged_provider" || {
+        echo "ERROR: Could not verify provider file capabilities; update stopped" >&2
+        rm -rf "$tmpdir" "$staged_provider"
+        exit 1
+    }
+    if ! staged_version=$("$staged_provider" --version 2>/dev/null) || [ "$staged_version" != "$version" ]; then
+        echo "ERROR: staged provider did not report $version; nothing installed." >&2
+        rm -rf "$tmpdir" "$staged_provider"
+        exit 1
+    fi
+
     marker_dir="$HOME/.urnetwork"
     mkdir -p "$marker_dir" || { echo "ERROR: could not create $marker_dir"; rm -rf "$tmpdir" "$staged_provider"; exit 1; }
     touch "$marker_dir/update-pending" || { echo "ERROR: could not write update-pending marker"; rm -rf "$tmpdir" "$staged_provider"; exit 1; }
 
     # Trap: remove update-pending marker on any exit after creation.
     # This prevents stale markers if the script is killed or crashes.
-    trap 'rm -f "'"$marker_dir"'/update-pending"' EXIT
+    trap 'rm -f "$marker_dir/update-pending"' EXIT
 
     if ! mv -f "$staged_provider" "$provider_bin"; then
         rm -f "$marker_dir/update-pending"
@@ -220,7 +241,6 @@ do_update() {
         exit 1
     fi
 
-    ensure_extender_cap "$provider_bin" || { echo "ERROR: Could not verify provider file capabilities; update stopped" >&2; rm -rf "$tmpdir"; exit 1; }
     echo "Provider binary updated to $version."
     rm -rf "$tmpdir"
 
@@ -279,48 +299,22 @@ do_update() {
 
     echo "Startup loop will respawn provider with the new binary."
 
-    # --- Post-respawn verification ---
-    # The binary swap succeeded but we need to confirm the new binary actually
-    # started. Check the ramlog for the provider's startup version line (strongest
-    # signal — proves the process loaded and initialized). Fall back to pgrep +
-    # -v if ramlog is unavailable (e.g. no RAMLOGS). WARNING only — the
-    # swap already happened, exit 1 doesn't roll anything back.
-    ramlog="/dev/shm/urnetwork.log"
+    # Old log lines and the installed file alone say nothing about the
+    # running process. Match its executable to the version-checked inode.
     respawn_timeout=30
     waited=0
-    verified=0
     echo "Waiting for provider to respawn on new binary..."
     while [ "$waited" -lt "$respawn_timeout" ]; do
-        if pgrep -f "$provider_pattern" >/dev/null 2>&1; then
-            # Check ramlog for startup version line (RAMLOGS mode)
-            # Use grep -F for fixed-string match — version may contain dots
-            # that BRE regex would interpret as "any character".
-            if [ -f "$ramlog" ] && grep -aF "provider version=$version" "$ramlog" >/dev/null 2>&1; then
-                echo "Update verified: provider started with version $version (confirmed via ramlog)."
-                verified=1
-                break
-            fi
-            # Fallback: binary parses -v with expected version
-            running_version="$($provider_bin --version 2>/dev/null | tr -d '[:space:]' || echo "")"
-            if [ "$running_version" = "$version" ]; then
-                echo "Update verified: provider binary reports version $version."
-                verified=1
-                break
-            fi
+        if running_installed_provider; then
+            echo "Update verified: provider runs the installed version $version."
+            exit 0
         fi
         sleep 2
         waited=$((waited + 2))
     done
 
-    if [ "$verified" -eq 0 ]; then
-        echo "WARNING: could not confirm version $version within ${respawn_timeout}s."
-        echo "Binary on disk is version $version but the running process could not be verified."
-        echo "Check startup loop logs or run: urnet-tools version"
-    fi
-
-    rm -f "$marker_dir/update-pending"
-    trap - EXIT
-    exit 0
+    echo "ERROR: installed $version but could not verify the running provider within ${respawn_timeout}s." >&2
+    exit 1
 }
 
 case "$operation" in

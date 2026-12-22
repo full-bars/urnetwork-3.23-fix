@@ -87,7 +87,11 @@ assert_matches() {
 APP_DIR="$TEMP_DIR/app"
 mkdir -p "$APP_DIR"
 SCRIPT_COPY="$TEMP_DIR/urnet-tools.sh"
-sed "s#/app/urnetwork_#${APP_DIR}/urnetwork_#" "$ORIG_SCRIPT" > "$SCRIPT_COPY"
+# Keep all signals, process checks and verification waits inside the fixture.
+{
+    printf '%s\n' 'kill() { return 1; }' 'sleep() { :; }'
+    sed -e "s#/app/urnetwork_#${APP_DIR}/urnetwork_#" -e 's#"/proc/\$pid/#"'"$TEMP_DIR"'/proc/$pid/#' "$ORIG_SCRIPT"
+} > "$SCRIPT_COPY"
 chmod +x "$SCRIPT_COPY"
 
 # urnet-tools.sh sources update_verify.sh from its own directory (with an
@@ -336,6 +340,8 @@ reset_fixture() {
     MOCK_PROVIDER_VERSION=""
     MOCK_PGREP_FOUND=1
     MOCK_PGREP_PID=4242
+    mkdir -p "$TEMP_DIR/proc/4242"
+    ln -sfn "$APP_DIR/urnetwork_amd64_stable" "$TEMP_DIR/proc/4242/exe"
     # do_update writes its update-pending marker under "$HOME/.urnetwork".
     # Point HOME at a disposable per-fixture dir so tests never touch the
     # real invoking user's home directory, and so each test starts with a
@@ -412,6 +418,31 @@ test_primary_success() {
     assert_eq "$before" "$after" "Primary success: no leaked urnetwork-update-* artifacts under /tmp"
 }
 test_primary_success
+assert_matches "$out" "Update verified" "matching executable verifies"
+
+reset_fixture
+MOCK_VERSION="v9.9.9-mock-1"
+MOCK_DOWNLOAD_URL="https://github.com/urfoundation/meso-miner/releases/download/v9.9.9-mock-1/urnetwork-linux-amd64.tar.gz"
+MOCK_PROVIDER_VERSION="wrong"
+echo previous > "$APP_DIR/urnetwork_amd64_stable"
+unset ec
+run_update
+assert_exit_code 1 "$ec" "wrong staged version fails"
+assert_eq previous "$(cat "$APP_DIR/urnetwork_amd64_stable")" "wrong staged version leaves installed file alone"
+MOCK_PROVIDER_VERSION=""
+ln -sfn "$TEMP_DIR/update_verify.sh" "$TEMP_DIR/proc/4242/exe"
+unset ec
+run_update
+assert_exit_code 1 "$ec" "unrelated running image cannot verify an installed update"
+assert_matches "$out" "could not verify the running provider" "unverified respawn reported"
+assert_file_absent "$MOCK_HOME/.urnetwork/update-pending" "unverified respawn clears marker"
+unset ec
+run_update
+assert_exit_code 1 "$ec" "retry cannot verify by installed version alone"
+ln -sfn "$APP_DIR/urnetwork_amd64_stable" "$TEMP_DIR/proc/4242/exe"
+unset ec
+run_update
+assert_exit_code 0 "$ec" "already running the installed version"
 
 # ============================================================================
 # SECTION 2: Primary fails, GitHub mirror fallback succeeds
@@ -863,6 +894,7 @@ test_arch_x86_64_maps_to_amd64
 test_arch_aarch64_maps_to_arm64() {
     reset_fixture
     MOCK_ARCH=aarch64
+    ln -sfn "$APP_DIR/urnetwork_arm64_stable" "$TEMP_DIR/proc/4242/exe"
     MOCK_VERSION="v9.9.9-mock-11b"
     MOCK_DOWNLOAD_URL="https://github.com/full-bars/urnetwork-3.23-fix/releases/download/v9.9.9-mock-11b/urnetwork-linux-arm64.tar.gz"
     MOCK_PRIMARY_FAIL=0
