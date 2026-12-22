@@ -102,8 +102,8 @@ func TestSmtpGuardEvictionPrefersRejectedSecureFlow(t *testing.T) {
 	}
 }
 
-// The eviction fix scopes candidates to the INSERTING owner. A client that
-// fills the shared table with secure flows must not cause another client's
+// The eviction fix scopes candidates to the INSERTING owner. Clients that
+// fill the shared table with secure flows must not cause another client's
 // established secure flow to be evicted (which would reset a live TLS
 // session). Owner B's new flow, with no expendable flow of its own, must not
 // be stored (the table stays at the cap) and must not evict owner A's flows.
@@ -112,10 +112,15 @@ func TestSmtpGuardEvictionScopedToOwner(t *testing.T) {
 	ownerA := Id{1}
 	ownerB := Id{2}
 
-	// Owner A fills the table to the cap with established secure flows.
+	// Owner A and as many others as it takes fill the table to the cap with
+	// established secure flows; no owner holds more than its share.
 	for index := 0; index < smtpMaxFlowCount-1; index++ {
+		filler := ownerA
+		if share := index / (smtpMaxOwnerFlowCount - 1); 0 < share {
+			filler = Id{3, byte(share)}
+		}
 		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
-			ownerA,
+			filler,
 			smtpTestPath(20000+index, smtpImplicitTlsPort, uint32(index+1)),
 			smtpTestClientHello,
 		))

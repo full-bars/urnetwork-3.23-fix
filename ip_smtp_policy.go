@@ -26,10 +26,14 @@ const (
 	smtpMaxCommandLineBytes       = 510 // RFC 5321's 512 includes CRLF.
 	smtpMaxFlowCount              = 1024
 	smtpMaxOwnerCount             = 1024
-	smtpMaxConnectionsPerHour     = 60
-	smtpConnectionWindow          = time.Hour
-	smtpFinLinger                 = 2 * time.Minute
-	smtpFlowIdleTimeout           = 5 * time.Minute
+	// One owner's share of the flow table. It is above
+	// smtpMaxConnectionsPerHour, so admitted connections always fit, and
+	// keeps refused and malformed flows from filling the table for others.
+	smtpMaxOwnerFlowCount     = 96
+	smtpMaxConnectionsPerHour = 60
+	smtpConnectionWindow      = time.Hour
+	smtpFinLinger             = 2 * time.Minute
+	smtpFlowIdleTimeout       = 5 * time.Minute
 )
 
 var smtpLimitLogThrottle = newLogThrottle(time.Minute)
@@ -389,6 +393,9 @@ func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort in
 			}
 		}
 	}
+	if _, held := self.flows[key]; !held && key.ownerId != (Id{}) && smtpMaxOwnerFlowCount <= self.ownerFlowCountWithLock(key.ownerId) {
+		self.evictFlowWithLock(key.ownerId)
+	}
 	if smtpMaxFlowCount <= len(self.flows) {
 		if !self.evictFlowWithLock(key.ownerId) {
 			// No expendable flow belonging to THIS owner. Do not evict another
@@ -402,6 +409,16 @@ func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort in
 	}
 	self.flows[key] = flow
 	return flow
+}
+
+func (self *smtpEgressGuard) ownerFlowCountWithLock(ownerId Id) int {
+	count := 0
+	for key := range self.flows {
+		if key.ownerId == ownerId {
+			count += 1
+		}
+	}
+	return count
 }
 
 // evictFlowWithLock removes one flow to make room for a new one. It prefers

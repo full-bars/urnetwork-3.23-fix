@@ -199,7 +199,7 @@ func TestUpdateVerification_HotSwapPreflightCandidateNotConfirmed(t *testing.T) 
 	if err == nil {
 		t.Fatal("preflight candidate must not confirm takeover")
 	}
-	if !strings.Contains(err.Error(), "takeover is not confirmed") {
+	if !strings.Contains(err.Error(), "could not confirm HotSwap version") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !declined {
@@ -233,7 +233,7 @@ func TestUpdateVerification_HotSwapStaleTakeoverFlagNotConfirmed(t *testing.T) {
 	if err == nil {
 		t.Fatal("takeover predating the trigger must not confirm this handoff")
 	}
-	if !strings.Contains(err.Error(), "takeover is not confirmed") {
+	if !strings.Contains(err.Error(), "could not confirm HotSwap version") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -285,7 +285,7 @@ func TestUpdateVerification_HotSwapHungCandidateNotConfirmed(t *testing.T) {
 	if err == nil {
 		t.Fatal("hung candidate (parent still serving) must not confirm takeover")
 	}
-	if !strings.Contains(err.Error(), "takeover is not confirmed") {
+	if !strings.Contains(err.Error(), "could not confirm HotSwap version") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -719,10 +719,9 @@ func TestUpdateVerification_HotSwapDowngradeLegacyWithoutPID(t *testing.T) {
 	}
 }
 
-// A proof-capable provider whose socket still answers from the parent cannot
-// be rolled back on timeout: the handoff can complete between the last poll
-// and the rollback decision, so the installed binary must stay untouched.
-func TestUpdateVerification_HotSwapProofCapableReachableParentNoRollback(t *testing.T) {
+// A socket that still answers from the parent on the last poll proves the
+// candidate did not take over, so the failed binary is rolled back.
+func TestUpdateVerification_HotSwapParentStillServingRollsBack(t *testing.T) {
 	stubVerifyLoop(t)
 
 	tag := "v3.23.0-fix.37.4"
@@ -734,7 +733,38 @@ func TestUpdateVerification_HotSwapProofCapableReachableParentNoRollback(t *test
 	verifyDiscoverFn = func() []Provider { return nil }
 
 	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof)
-	if err == nil || !strings.Contains(err.Error(), "takeover is not confirmed") || !strings.Contains(err.Error(), "not rolled back") {
+	if err == nil || !strings.Contains(err.Error(), "previous binary restored") {
+		t.Fatalf("want rollback error, got: %v", err)
+	}
+	restored, rerr := os.ReadFile(p.Binary)
+	want, werr := os.ReadFile(backup)
+	if rerr != nil || werr != nil || string(restored) != string(want) {
+		t.Fatalf("binary was not restored from the backup: %q (%v, %v)", restored, rerr, werr)
+	}
+}
+
+// Parent answers followed by silence may be a completed handoff whose
+// successor has no socket, so the installed binary stays.
+func TestUpdateVerification_HotSwapParentThenSilentNoRollback(t *testing.T) {
+	stubVerifyLoop(t)
+
+	tag := "v3.23.0-fix.37.4"
+	p, backup := setupHotSwapRollbackFiles(t, testProvider("/home/user/.urnetwork", 100))
+	cfg := testConfig(tag)
+	verifyPidIsAliveFn = func(int) bool { return true }
+	parentProof := takeoverProof{BuildVersion: tag, InstanceID: "inst-parent", PID: 100}
+	polls := 0
+	verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) {
+		polls++
+		if polls > 3 {
+			return takeoverProof{}, false
+		}
+		return parentProof, true
+	}
+	verifyDiscoverFn = func() []Provider { return nil }
+
+	err := verifyRestartLoopWithProof(p, cfg, true, backup, parentProof)
+	if err == nil || !strings.Contains(err.Error(), "not rolled back") {
 		t.Fatalf("want unconfirmed no-rollback error, got: %v", err)
 	}
 	assertBinaryNotRolledBack(t, p.Binary)

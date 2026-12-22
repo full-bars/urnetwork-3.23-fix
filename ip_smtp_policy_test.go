@@ -1275,3 +1275,23 @@ func TestSmtpReopenAfterFinCountsAgainstConnectionLimit(t *testing.T) {
 	}
 	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
 }
+
+// Refused and malformed flows count against their own client only, so one
+// client cannot fill the shared table and leave others without a flow.
+func TestSmtpOwnerFlowShareIsBounded(t *testing.T) {
+	var guard smtpEgressGuard
+	noisy := NewId()
+	for i := 0; i < 2*smtpMaxFlowCount; i++ {
+		guard.inspectForOwner(noisy, smtpTestSyn(20000+i, 465, uint32(i)), nil)
+	}
+	for i := 0; i < 2*smtpMaxFlowCount; i++ {
+		guard.inspectForOwner(noisy, smtpTestPath(30000+i, 465, 1), []byte("junk data"))
+	}
+	if got := len(guard.flows); got > smtpMaxOwnerFlowCount {
+		t.Fatalf("one client holds %d flows, want at most %d", got, smtpMaxOwnerFlowCount)
+	}
+	other := NewId()
+	syn := smtpTestSyn(40000, 465, 7)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(other, syn, nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(other, syn, nil))
+}
