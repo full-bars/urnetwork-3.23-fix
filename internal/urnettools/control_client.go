@@ -941,7 +941,7 @@ func providerTakeoverProofFromSocket(p Provider) (takeoverProof, bool) {
 	}
 	sockPath := filepath.Join(p.StateDir, "provider.sock")
 	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 2*time.Second, nil)
-	if err != nil || !resp.OK {
+	if err != nil || !resp.OK || strings.TrimSpace(resp.BuildVersion) == "" {
 		return takeoverProof{}, false
 	}
 	return takeoverProof{

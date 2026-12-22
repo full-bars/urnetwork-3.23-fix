@@ -847,6 +847,7 @@ func TestProviderTakeoverProofFromSocketRoundTrip(t *testing.T) {
 		wantFlag bool
 	}{
 		{"proof capable", `{"ok":true,"build_version":"v3.23.0-fix.37.4","instance_id":"inst-1","pid":42,"took_over_hotswap":true}` + "\n", "inst-1", true},
+		{"missing version", `{"ok":true}` + "\n", "", false},
 		{"legacy", `{"ok":true,"build_version":"v3.23.0-fix.31.2"}` + "\n", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -872,6 +873,12 @@ func TestProviderTakeoverProofFromSocketRoundTrip(t *testing.T) {
 			}()
 			proof, ok := providerTakeoverProofFromSocket(Provider{StateDir: dir})
 			<-done
+			if tc.name == "missing version" {
+				if ok {
+					t.Fatal("empty answer accepted as a legacy snapshot")
+				}
+				return
+			}
 			if !ok {
 				t.Fatal("providerTakeoverProofFromSocket returned ok=false")
 			}
@@ -882,5 +889,46 @@ func TestProviderTakeoverProofFromSocketRoundTrip(t *testing.T) {
 				t.Fatalf("PID = %d, want 42", proof.PID)
 			}
 		})
+	}
+}
+
+func TestUpdateVerification_LegacyParentNeedsPeerEvidenceToRestore(t *testing.T) {
+	const old, target = "v3.23.0-fix.37.2", "v3.23.0-fix.37.3"
+	for _, tc := range []struct {
+		name, peer string
+		restore    bool
+	}{
+		{"silent", "", false}, {"successor", target, false}, {"parent", old, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubVerifyLoop(t)
+			p, backup := setupHotSwapRollbackFiles(t, testProvider(t.TempDir(), 100))
+			verifyDiscoverFn = func() []Provider { return nil }
+			verifyPidIsAliveFn = func(int) bool { return true }
+			verifyProviderVersionFn = func(string) string { return old }
+			verifyTakeoverProofFn = func(Provider) (takeoverProof, bool) { return takeoverProof{BuildVersion: tc.peer}, tc.peer != "" }
+			verifySocketVersionFn = func(_ Provider, pid int) (string, bool) { return tc.peer, pid == 100 && tc.peer != "" }
+			err := verifyRestartLoopWithProof(p, testConfig(target), true, backup, takeoverProof{snapshotAnswered: true, BuildVersion: old})
+			if err == nil || strings.Contains(err.Error(), "previous binary restored") != tc.restore {
+				t.Fatalf("restore=%v, got %v", tc.restore, err)
+			}
+			if !tc.restore {
+				assertBinaryNotRolledBack(t, p.Binary)
+			}
+		})
+	}
+}
+
+func TestUpdateVerification_StampCannotOverridePeer(t *testing.T) {
+	stubVerifyLoop(t)
+	p, _ := setupHotSwapRollbackFiles(t, testProvider(t.TempDir(), 100))
+	cfg := testConfig("v3.23.0-fix.37.3")
+	verifyDiscoverFn = func() []Provider { return []Provider{testProvider(p.StateDir, 200)} }
+	verifyRunningImageHandleFn = func(int) (string, error) { return "", errTestImageUnreadable }
+	verifyProcessStartedAfterFn = func(int, time.Time) (bool, error) { return true, nil }
+	verifyProviderVersionReadOnlyFn = func(string) string { return cfg.Tag }
+	verifySocketVersionFn = func(Provider, int) (string, bool) { return "older", true }
+	if err := verifyRestartLoop(p, cfg, false, ""); err == nil {
+		t.Fatal("disk stamp overrode running version")
 	}
 }
