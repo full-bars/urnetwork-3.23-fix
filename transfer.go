@@ -3244,6 +3244,9 @@ func (self *SendBufferSettings) sequenceIdleTimeout(
 }
 
 func (self *SendSequence) Run() {
+	// This fork has no logical data-lane subsystem, so lane zero is the only
+	// client-role send sequence. Control and server-role sequences still take
+	// their shorter class timeouts here; a logical-lane port passes its lane.
 	idleTimeout := self.sendBufferSettings.sequenceIdleTimeout(
 		self.destination.DestinationId,
 		self.encryptionRole,
