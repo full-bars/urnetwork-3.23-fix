@@ -73,7 +73,10 @@ func newForwardAdmissionFixture(
 		busyPaths = append(busyPaths, DestinationId(destination))
 	}
 	routeManager := fixture.client.RouteManager()
-	routeManager.UpdateTransport(NewSendClientTransportWithComplement(true, busyPaths...), []Route{fixture.out})
+	// out takes every other destination but the platform's: the client's own
+	// control traffic, such as its key publication, goes to the blackhole only
+	excluded := append([]TransferPath{DestinationId(ControlId)}, busyPaths...)
+	routeManager.UpdateTransport(NewSendClientTransportWithComplement(true, excluded...), []Route{fixture.out})
 	if 0 < len(busyPaths) {
 		routeManager.UpdateTransport(NewSendClientTransport(busyPaths...), []Route{fixture.busyRoute})
 	}
