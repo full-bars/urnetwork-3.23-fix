@@ -195,6 +195,21 @@ func (self *smtpEgressGuard) inspect(ipPath *IpPath, payload []byte) smtpEgressV
 	return self.inspectForOwner(Id{}, ipPath, payload)
 }
 
+// closeOwnerConnectionWithLock marks the owner's active connection record for
+// key ended so a later SYN on the same tuple and sequence opens and counts a
+// new downstream connection. Retained records still expire by window.
+func (self *smtpEgressGuard) closeOwnerConnectionWithLock(ownerId Id, key smtpFlowKey) {
+	if ownerId == (Id{}) {
+		return
+	}
+	times := self.ownerConnections[ownerId]
+	for i := range times {
+		if times[i].key == key {
+			times[i].closed = true
+		}
+	}
+}
+
 func (self *smtpEgressGuard) currentTimeWithLock() time.Time {
 	if self.timeNow != nil {
 		return self.timeNow()
@@ -226,14 +241,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 	}
 	if ipPath.Rst {
 		delete(self.flows, key)
-		if ownerId != (Id{}) {
-			times := self.ownerConnections[ownerId]
-			for i := range times {
-				if times[i].key == key {
-					times[i].closed = true
-				}
-			}
-		}
+		self.closeOwnerConnectionWithLock(ownerId, key)
 		return smtpEgressAllow
 	}
 
@@ -242,6 +250,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 	now := self.currentTimeWithLock()
 	flow := self.flows[key]
 	if flow != nil && !flow.finUntil.IsZero() && !now.Before(flow.finUntil) {
+		self.closeOwnerConnectionWithLock(ownerId, key)
 		delete(self.flows, key)
 		flow = nil
 	}
@@ -253,7 +262,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 	newOwnerConnection := false
 	if ipPath.Syn {
 		segmentSequence += 1
-		if flow == nil || !flow.synSeen || flow.synSeq != ipPath.SequenceNumber {
+		if flow == nil || !flow.synSeen || flow.synSeq != ipPath.SequenceNumber || !flow.finUntil.IsZero() {
 			if ownerId != (Id{}) {
 				if self.ownerConnections == nil {
 					self.ownerConnections = make(map[Id][]smtpConnectionRecord)
@@ -346,6 +355,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 	flow.lastUsed = self.clock
 	if ipPath.Fin && flow.finUntil.IsZero() {
 		flow.finUntil = now.Add(smtpFinLinger)
+		self.closeOwnerConnectionWithLock(ownerId, key)
 	}
 	if flow.rejected {
 		return smtpEgressRejectLatched

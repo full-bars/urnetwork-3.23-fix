@@ -1238,3 +1238,21 @@ func TestSmtpReopenAfterRstCountsAgainstConnectionLimit(t *testing.T) {
 	}
 	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
 }
+
+func TestSmtpReopenAfterFinCountsAgainstConnectionLimit(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	syn := smtpTestSyn(46000, smtpImplicitTlsPort, 23456)
+	fin := smtpTestPath(46000, smtpImplicitTlsPort, 23457)
+	fin.Fin = true
+
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, fin, nil))
+	}
+	if got := len(guard.ownerConnections[owner]); got != smtpMaxConnectionsPerHour {
+		t.Fatalf("ownerConnections recorded %d entries, want %d", got, smtpMaxConnectionsPerHour)
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+}
