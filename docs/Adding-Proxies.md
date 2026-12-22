@@ -23,11 +23,14 @@ Install the provider and authenticate first. Then load your proxy file:
 
 ```text
 urnet-tools proxy add <path-to-your-proxy-file>
-urnet-tools proxy refresh
+urnet-tools start
 ```
 
 `proxy add` merges the file contents (it never replaces what is already there).
-`proxy refresh` reloads the file into the running provider.
+A running provider loads the new proxies within seconds. A stopped provider loads
+them when it starts, so `start` is only needed when the provider is not running.
+On macOS, FreeBSD and OpenBSD the installer starts the service before you sign in.
+There, run `urnet-tools restart` after your first login.
 
 Verify a moment later with one of:
 
@@ -36,8 +39,10 @@ urnet-tools proxy traffic
 urnet-tools proxy health
 ```
 
-If it has been under 8-12 hours since a provider restart, `proxy refresh` may
-refuse to load (a warmup lockout). Add `--force` to bypass it:
+You do not need `proxy refresh` after `proxy add`. Use it when you edited the
+proxy list by hand and the provider is running. It stops with an error when the
+provider is stopped, and it refuses in the first 8 hours after a start (a warmup
+lockout). Add `--force` to bypass the lockout:
 
 ```text
 urnet-tools proxy refresh --force
@@ -118,7 +123,6 @@ Put the list in your home directory and point at it with a tilde or full path:
 
 ```bash
 urnet-tools proxy add ~/proxies.txt
-urnet-tools proxy refresh
 ```
 
 Both `~/proxies.txt` and `/home/you/proxies.txt` work.
@@ -130,7 +134,6 @@ as on Linux. Only the startup mechanism differs: launchd instead of systemd.
 
 ```bash
 urnet-tools proxy add ~/proxies.txt
-urnet-tools proxy refresh
 ```
 
 ### Windows (PowerShell)
@@ -144,7 +147,6 @@ instead, for example `C:\Users\yourname\Downloads\proxies.txt`.
 
 ```powershell
 urnet-tools proxy add "$env:USERPROFILE\Downloads\proxies.txt"
-urnet-tools proxy refresh
 ```
 
 Two Windows-only pitfalls:
@@ -174,7 +176,6 @@ host-side file directly:
 
 ```bash
 urnet-docker proxy add --unit urfix ~/proxies.txt
-urnet-docker proxy refresh --unit urfix
 ```
 
 You can pass straight file paths (with automatic `~` home directory expansion),
@@ -202,13 +203,12 @@ docker cp ~/proxies.txt urfix:/tmp/proxies.txt
 
 # 2. add it from inside the container
 docker exec -it urfix urnet-tools proxy add /tmp/proxies.txt
-docker exec -it urfix urnet-tools proxy refresh
 ```
 
 `urnet-tools proxy add` accepts straight file paths directly (as well as `--file=` and `--proxy_file=`).
 
-All options trigger immediate reload or can be followed by a `refresh` (use `--force` if the warmup
-lockout applies). Verify with `urnet-docker proxy traffic --unit urfix` or
+With every option, a running provider loads the new proxies within seconds. No
+`proxy refresh` is needed. Verify with `urnet-docker proxy traffic --unit urfix` or
 `docker exec -it urfix urnet-tools proxy traffic`.
 
 > [!NOTE]

@@ -131,10 +131,12 @@ Same file format as the systemd method above. Since v3.23.0-fix.27.0, `urnet-too
 urnet-tools proxy add ~/proxies.txt
 ```
 
-### 4. Start and verify
+### 4. Restart and verify
+
+The installer started the service before you signed in. Restart it so it uses your login:
 
 ```sh
-urnet-tools start
+urnet-tools restart
 urnet-tools proxy summary
 ```
 
@@ -302,14 +304,13 @@ These work across all platforms via the Go `urnet-tools` binary (or on Docker vi
 
 ## 🔄 Hot-reload (changing proxies without restart)
 
-Instead of restarting the provider to apply proxy changes, add or remove proxies and then refresh (on macOS, use the direct binary invocation from step 3 for `add`):
+Instead of restarting the provider to apply proxy changes, add or remove proxies while it runs:
 
 ```sh
 urnet-tools proxy add ~/proxies.txt
-urnet-tools proxy refresh
 ```
 
-`refresh` writes the reload trigger; the running provider is the one that diffs against the current proxy set, applies the add/remove changes, and revalidates health — without interrupting active connections.
+`proxy add` writes the reload trigger itself, so no `proxy refresh` is needed. Use `urnet-tools proxy refresh` after you edit the proxy list by hand (add `--force` in the first 8 hours after a start). The running provider is the one that diffs against the current proxy set, applies the add/remove changes, and revalidates health — without interrupting active connections.
 
 ---
 

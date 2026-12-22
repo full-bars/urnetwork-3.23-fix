@@ -119,10 +119,16 @@ urnetwork auth <your-auth-code>
 
 ## 4️⃣ Start providing
 
-If the install script didn't start the provider automatically:
+On Linux and Windows:
 
 ```sh
 urnet-tools start
+```
+
+On macOS, FreeBSD and OpenBSD the installer already started the service, before you signed in. Restart it so it uses your login:
+
+```sh
+urnet-tools restart
 ```
 
 Your provider is now running and starting authentication.

@@ -66,6 +66,7 @@ Each server runs its own provider instance. Standard deployment (Linux shown; se
 curl -fSsL https://dl.fullbars.xyz/install.sh | sh
 urnetwork auth                       # interactive, prompts for code
 # or: urnetwork auth <your-auth-code>
+urnet-tools start                    # a new install does not start the service
 ```
 
 > [!TIP]
@@ -77,10 +78,9 @@ Proxy changes propagate without restart:
 
 ```sh
 urnet-tools proxy add ~/proxies.txt   # or: proxy clear to remove all
-urnet-tools proxy refresh             # triggers reload on the current node
 ```
 
-`refresh` writes to the `~/.urnetwork/proxy.reload` trigger file, which the running provider watches and uses to apply add/remove diffs against the current proxy set. Active connections are not interrupted.
+`proxy add` and `proxy clear` write to the `~/.urnetwork/proxy.reload` trigger file, which the running provider watches and uses to apply add/remove diffs against the current proxy set. Active connections are not interrupted. Run `urnet-tools proxy refresh` only after you edit the proxy list by hand (add `--force` in the first 8 hours after a start).
 
 ### Automated proxy sources
 
@@ -137,7 +137,6 @@ urnet-tools proxy refresh   # force immediate fetch
 ```sh
 urnet-tools proxy add ~/proxies.txt
 urnet-tools proxy clear               # removes all proxies
-urnet-tools proxy refresh
 ```
 
 The provider diffs against the current running set and applies only the changes — no restart, no connection drops.

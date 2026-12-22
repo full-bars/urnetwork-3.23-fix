@@ -36,8 +36,11 @@ Docker deployments can use email/password instead (see [Docker Deployment](docs/
 ```bash
 urnet-tools proxy add proxies.txt           # one ip:port per line (file path, no "file" keyword)
 urnet-tools proxy add-source https://...    # auto-refreshing URL source (separate subcommand)
+urnet-tools start                           # a new Linux install does not start by itself
 urnet-tools proxy summary                    # fleet-wide proxy overview
 ```
+
+On macOS, FreeBSD and OpenBSD the installer already started the service, so run `urnet-tools restart` after the first login. A running provider loads added proxies within seconds. `urnet-tools proxy refresh` is only for a list the user edited by hand. It fails when the provider is stopped, and it needs `--force` in the first 8 hours after a start.
 
 Full proxy docs: [docs/Proxy-Management.md](docs/Proxy-Management.md), [docs/Proxy-URL-Sources.md](docs/Proxy-URL-Sources.md).
 
