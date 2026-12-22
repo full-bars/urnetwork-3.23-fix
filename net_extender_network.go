@@ -2024,7 +2024,13 @@ func (self *ExtenderNetworkClient) probeFamily(
 			self.log.Infof("🌉 [extender]probe %s err = %s\n", candidate.Ip, err)
 			continue
 		}
-		self.directory.RecordLatency(candidate.Ip, rtt, outcome == ExtenderPingCosigned)
+		attested := outcome == ExtenderPingCosigned
+		if attested {
+			if currentAttestor, _ := self.probeAttestorValue(); currentAttestor != attestor {
+				attested = false
+			}
+		}
+		self.directory.RecordLatency(candidate.Ip, rtt, attested)
 		if self.log.V(1).Enabled() {
 			self.log.Infof("🌉 [extender]probe %s rtt=%s outcome=%q\n", candidate.Ip, rtt, outcome)
 		}

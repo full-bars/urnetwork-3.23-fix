@@ -120,6 +120,10 @@ type extenderRoleConfig struct {
 	// request, which is the server's default and upstream's network-space
 	// behaviour; an open provider names its hosts here.
 	allowedHosts []string
+	// directory, when supplied by extenderManager, shares one process-wide
+	// ExtenderDirectory with the provider's ExtenderNetworkClient instead of
+	// creating a second directory over the same state file.
+	directory *connect.ExtenderDirectory
 	// configureActivator, when set, adjusts the activation settings before the
 	// loop starts. Tests use it to pin the address families and shorten the
 	// backoff; production leaves it nil.

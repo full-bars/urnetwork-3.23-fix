@@ -244,19 +244,14 @@ const (
 // it rejects every record the platform returns, one log line each.
 func (r *extenderRole) rootKeyDirectory(apiUrl string) *connect.ExtenderDirectory {
 	r.directoryOnce.Do(func() {
-		settings := connect.DefaultExtenderDirectorySettings()
-		if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
-			settings.NetworkHosts = []string{connect.ExtenderNetworkHostName(apiHost)}
-		}
-		if path, err := providerStatePath(extenderDirectoryFileName); err != nil {
-			tlog("🌉⚠️ [extender] the platform's records will not survive a restart: no state directory: %v\n", err)
+		var networkHost string
+		if r.config.directory != nil {
+			r.directory = r.config.directory
+			if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
+				networkHost = connect.ExtenderNetworkHostName(apiHost)
+			}
 		} else {
-			settings.Store = extenderDirectoryFileStore{path: path}
-		}
-		r.directory = connect.NewExtenderDirectory(r.ctx, settings)
-		networkHost := ""
-		if 0 < len(settings.NetworkHosts) {
-			networkHost = settings.NetworkHosts[0]
+			r.directory, networkHost = newProviderExtenderDirectory(r.ctx, apiUrl)
 		}
 		r.setDiscoveryDirectory(r.directory, networkHost)
 	})

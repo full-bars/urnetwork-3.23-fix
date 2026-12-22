@@ -4522,6 +4522,25 @@ func provide(opts docopt.Opts) {
 			})
 		}
 
+		// Every authenticated provider slot attests its own extender latency
+		// probes under its own client key and reports them under its own live
+		// client JWT (GEOMAP B5): the direct slot on the process network
+		// client, each proxied slot through its own paced runner over the
+		// shared directory and its own proxy strategy.
+		if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
+			detachProbe := globalExtenderManager.AttachProviderProbe(&extenderProbeSlotInputs{
+				ctx:            proxyCtx,
+				slotKey:        identityKey,
+				direct:         proxySettings == nil,
+				clientId:       clientId,
+				sign:           keyManager.Sign,
+				apiUrl:         apiUrl,
+				byJwt:          extenderJwt.Get,
+				clientStrategy: clientStrategy,
+			})
+			defer detachProbe()
+		}
+
 		localUserNat := connect.NewLocalUserNat(proxyCtx, clientId.String(), bw, localUserNatSettings)
 		defer localUserNat.Close()
 		remoteUserNatProvider := connect.NewRemoteUserNatProvider(connectClient, localUserNat, bw, remoteUserNatProviderSettings)
