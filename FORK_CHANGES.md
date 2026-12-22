@@ -6,6 +6,19 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
 **Latest published release**: v3.23.0-fix.37.4 (see [releases/v3.23.0-fix.37.4.md](releases/v3.23.0-fix.37.4.md))
 
+## TCP NAT, ICE candidate and TLS hello fixes (2026-12-22)
+
+**Files changed**: `ip.go`, `transport_p2p_webrtc.go`, `transport_p2p_webrtc_candidate.go`, `net.go`, `net_tls_hello.go`, `net_tls_hello_gate.go`.
+
+**Behavior**:
+- The NAT compares TCP sequence numbers as serial numbers, so a flow survives the 2^32 wrap, and it answers a keepalive (the empty segment one behind the next sequence).
+- A peer's ICE candidates must be public addresses of another host unless the peer is on the same network (`ProvideMode_Network`, trust bounded at 1024 peers).
+- The Chrome TLS hello is the default for the library too: an empty setting and an unset gate select it, and `go` turns it off.
+
+**How to Identify in New Upstream**: `remoteIceCandidateAllowed`, `trustNetworkPeer`, `keepAliveAck`, `TlsClientHelloFingerprintChrome` in `DefaultConnectSettings`.
+
+---
+
 ## December 2026 provider upstream batch (extender B5, SMTP/CFAA, data-path, DNS/API, installer)
 
 **Purpose**: Port the December 2026 provider-relevant upstream connect/sdk fixes and wire the native provider B5 extender probe attestor and reporter lifecycle, while hardening installer temporary-space checks and selective binary extraction.
