@@ -114,6 +114,9 @@ type testActivateOperator struct {
 	// keeps each signed record newer than the last, which is what the newest
 	// wins rule of B5 needs when two activations land in the same instant
 	issueSerial int
+	// the `address_ports` an activation carries (S10), false as an operator
+	// that predates the field sends
+	addressPorts bool
 }
 
 func newTestActivateOperator(
@@ -260,6 +263,7 @@ func (self *testActivateOperator) activateResult(
 		ip = publishedIp
 	}
 	refusedCarriers := self.refusedCarriers
+	addressPorts := self.addressPorts
 	self.activatedIps[ipVersion] = ip
 	activatedIps := []string{}
 	for _, activatedIpVersion := range []int{4, 6} {
@@ -294,6 +298,7 @@ func (self *testActivateOperator) activateResult(
 		Record:          record,
 		Bootstrap:       []string{bootstrapRecord},
 		RefusedCarriers: refusedCarriers,
+		AddressPorts:    addressPorts,
 	}, nil
 }
 
@@ -538,6 +543,10 @@ func newTestActivatorFixtureWithPrepare(
 	settings.AddressCheckTimeout = 1 * time.Minute
 	settings.RequestTimeout = 20 * time.Second
 	settings.Now = clock.Now
+	// the tick at exactly ActivateTimeout and every family due at start, which is
+	// what these tests step through; net_extender_activate_slot_test.go turns the
+	// identity's slot on
+	settings.ReactivateSpread = -1
 	settings.IpVersionSupported = fixture.ipVersionSupported
 	settings.AddNetworkChangeListener = func(listener func()) func() {
 		fixture.networkChanged = listener

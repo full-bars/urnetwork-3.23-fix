@@ -1963,6 +1963,9 @@ func (self *PlatformTransport) h3ExtenderDestination(
 	if extenderConfig == nil {
 		return nil, "", nil
 	}
+	if ptMode == TransportModeH3DnsPump {
+		ptMode = TransportModeH3Dns
+	}
 	host, ports, err := self.h3CarrierDestination(ptMode, serverName)
 	if err != nil {
 		return nil, "", err
@@ -2339,6 +2342,9 @@ func (self *PlatformTransport) dialH3(
 
 // randomDnsTld picks the tld one dns carrier attempt encodes with.
 func (self *PlatformTransport) randomDnsTld() []byte {
+	if len(self.settings.DnsTlds) == 0 {
+		return []byte(DefaultDnsTld)
+	}
 	return self.settings.DnsTlds[mathrand.Intn(len(self.settings.DnsTlds))]
 }
 

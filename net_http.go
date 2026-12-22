@@ -1056,7 +1056,13 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 }
 
 func (self *ClientStrategy) serialEval(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult) *evalResult {
-	handleCtx, handleCancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	return self.serialEvalWithTimeout(ctx, eval, helloEval, 0)
+}
+func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult, requestTimeout time.Duration) *evalResult {
+	if requestTimeout <= 0 {
+		requestTimeout = self.settings.RequestTimeout
+	}
+	handleCtx, handleCancel := context.WithTimeout(ctx, requestTimeout)
 	defer handleCancel()
 	// merge handleCtx with self.ctx
 	go HandleError(func() {
@@ -1203,6 +1209,9 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 }
 
 func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http.Request) (*httpResult, error) {
+	return self.httpSerial(request, helloRequest, 0)
+}
+func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http.Request, requestTimeout time.Duration) (*httpResult, error) {
 	// in this order:
 	// 1. try all dialers that previously worked sequentially
 	// 2. retest and expand dialers using get of the hello request.
@@ -1211,6 +1220,18 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		httpClient := dialer.HttpClient()
+		if requestTimeout > 0 {
+			// Isolate the activation budget from pooled requests and hello probes.
+			owned := *httpClient
+			owned.Timeout = requestTimeout
+			if transport, ok := owned.Transport.(*http.Transport); ok {
+				private := transport.Clone()
+				private.ResponseHeaderTimeout = requestTimeout
+				owned.Transport = private
+				defer private.CloseIdleConnections()
+			}
+			httpClient = &owned
+		}
 		startDial := time.Now()
 		timing := &dialTiming{}
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
@@ -1256,7 +1277,7 @@ func (self *ClientStrategy) HttpSerial(request *http.Request, helloRequest *http
 		return newEvalResultFromHttpResponse(response, err)
 	}
 
-	result := self.serialEval(request.Context(), eval, helloEval)
+	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
 	if result == nil {
 		return nil, fmt.Errorf("Timeout.")
 	}
@@ -2057,6 +2078,15 @@ func HttpPostWithStrategyRaw(
 	requestBodyBytes []byte,
 	byJwt string,
 ) ([]byte, error) {
+	return httpPostWithStrategyRaw(ctx, clientStrategy, requestUrl, requestBodyBytes, byJwt, 0)
+}
+func httpPostWithStrategyRaw(
+	ctx context.Context,
+	clientStrategy *ClientStrategy,
+	requestUrl string,
+	requestBodyBytes []byte,
+	byJwt string,
+	requestTimeout time.Duration) ([]byte, error) {
 	request, err := http.NewRequestWithContext(
 		ctx,
 		"POST",
@@ -2086,7 +2116,7 @@ func HttpPostWithStrategyRaw(
 		return nil, err
 	}
 
-	r, err := clientStrategy.HttpSerial(request, helloRequest)
+	r, err := clientStrategy.httpSerial(request, helloRequest, requestTimeout)
 	if err != nil {
 		return nil, err
 	}

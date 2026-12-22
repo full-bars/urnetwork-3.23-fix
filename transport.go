@@ -122,7 +122,9 @@ func platformWebSocketWriteBatchNextReady(
 const (
 	platformH3WriteBatchMaxMessageCount = 16
 	platformH3WriteBatchMaxByteCount    = 64 * 1024
-	DefaultDnsPumpHost                  = "whodis.bringyour.com"
+	DefaultDnsPumpHost                  = LegacyDnsPumpHost
+	WhodisDnsPumpHost                   = "whodis.ww.dev"
+	LegacyDnsPumpHost                   = "whodis.bringyour.com"
 )
 
 func transportTypeFromMode(mode TransportMode) TransportType {
@@ -850,7 +852,7 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		DnsPort:         DefaultDnsPort,
 		DnsPumpHost:     DefaultDnsPumpHost,
 		// FIXME
-		DnsTlds: [][]byte{[]byte("ur.xyz.")},
+		DnsTlds: [][]byte{[]byte(DefaultDnsTld)},
 		// servers are migrated on 2025-06-12. We can remove this and always use true.
 		V2H1Auth: true,
 		// H1+ is opt-out (H1PLUS.md). Each dial tries the authenticated custom

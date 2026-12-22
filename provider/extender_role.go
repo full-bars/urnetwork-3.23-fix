@@ -286,6 +286,9 @@ type extenderRole struct {
 	// directory holds the platform's root keys, which verify the signed record each
 	// activation returns so renewals follow its lifetime. One per role, shared by
 	// every slot's activation.
+	probeVerify   func([]byte) bool
+	probeRelease  func()
+	probeClosed   bool
 	directoryOnce sync.Once
 	directory     *connect.ExtenderDirectory
 	// discovery serves the directory feed and takes part in the gossip mesh
@@ -694,6 +697,8 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 
 	settings := extender.DefaultExtenderSettings()
 	settings.IdentityKeySeed = seed
+	// Activation attaches the shared directory after the listeners start.
+	settings.ProbePeerVerifier = r.verifyProbePeer
 	settings.DnsPrivilegedPort = r.config.dnsPrivilegedPort
 	settings.ListenErrorHandler = r.recordListenError
 	settings.ListenPacket = r.config.listenPacket
@@ -938,7 +943,21 @@ func (r *extenderRole) waitRetry() bool {
 	}
 }
 
+func (r *extenderRole) verifyProbePeer(key []byte) bool {
+	r.mu.Lock()
+	verify := r.probeVerify
+	r.mu.Unlock()
+	return verify != nil && verify(key)
+}
+
 func (r *extenderRole) shutdown() {
+	r.mu.Lock()
+	r.probeClosed = true
+	if r.probeRelease != nil {
+		defer r.probeRelease()
+		r.probeRelease, r.probeVerify = nil, nil
+	}
+	r.mu.Unlock()
 	// detach the discovery handlers and drain their streams before the
 	// servers close
 	if r.discovery != nil {
