@@ -1873,7 +1873,21 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 		if self.fallback {
 			answers[i] = self.activateFallback(carriers, keyDnsPorts[key], now)
 		} else {
+			wasAddressPorts := self.addressPorts
+			prevTcp, prevUdp, prevDns := self.offeredPorts(key)
+			prevDnsPorts := keyDnsPorts[key]
 			answers[i] = self.activateFamily(key, carriers, keyDnsPorts[key], measurementCarried, now)
+			if !wasAddressPorts && self.addressPorts &&
+				answers[i].outcome == extenderActivateRefused &&
+				!answers[i].keyOtherNetwork && answers[i].retryAfter == 0 {
+				nextTcp, nextUdp, nextDns := self.offeredPorts(key)
+				nextDnsPorts := self.dnsPorts(key)
+				if nextTcp != prevTcp || nextUdp != prevUdp || nextDns != prevDns ||
+					!slices.Equal(nextDnsPorts, prevDnsPorts) {
+					keyDnsPorts[key] = nextDnsPorts
+					answers[i] = self.activateFamily(key, carriers, keyDnsPorts[key], measurementCarried, now)
+				}
+			}
 		}
 		measurementCarried = measurementCarried || answers[i].carried
 	}
@@ -1899,6 +1913,8 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 			renewal := answer.renewal
 			if renewal.IsZero() {
 				renewal = self.tickTime(now)
+			} else {
+				renewal = self.renewalSlotTime(now, renewal)
 			}
 			schedule.tick(now, self.settings, renewal)
 			schedule.postedCarriers = carriers

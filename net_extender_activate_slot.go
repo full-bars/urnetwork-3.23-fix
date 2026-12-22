@@ -115,6 +115,22 @@ func (self *ExtenderActivator) tickTime(now time.Time) time.Time {
 	return extenderReactivateSlotAtOrBefore(tickTime, self.reactivateOffset, spread)
 }
 
+// Moves a signed-record renewal point onto this identity's slot within
+// ReactivateSpread, at or before the record's renewal point (and therefore
+// before record expiry). Falls back to the unslotted renewal when the spread
+// does not apply or would land at or before now.
+func (self *ExtenderActivator) renewalSlotTime(now time.Time, renewal time.Time) time.Time {
+	spread, ok := self.reactivateSpread()
+	if !ok {
+		return renewal
+	}
+	slotted := extenderReactivateSlotAtOrBefore(renewal, self.reactivateOffset, spread)
+	if slotted.After(now) {
+		return slotted
+	}
+	return renewal
+}
+
 // When a new process posts a family a recent process of this identity saved
 // (continueFromSaved): at the first slot from `now`, and never after the
 // operator's record expires.

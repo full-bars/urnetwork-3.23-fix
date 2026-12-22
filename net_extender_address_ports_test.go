@@ -339,3 +339,56 @@ func TestExtenderActivatorComparesEachFamilyWithItsDnsPorts(t *testing.T) {
 	fixture.step(time.Minute)
 	fixture.expectFamilyPostCounts("with the v6 port returned", 1, 2)
 }
+
+// When the first family reaching the operator is refused with AddressPorts=true
+// because it offered family 0's mapped ports rather than its own, the activator
+// retries that family with its own ports in the same pass instead of holding it.
+func TestExtenderActivatorRetriesFirstFamilyAfterAddressPortsDiscovery(t *testing.T) {
+	fixture := newTestActivatorFixtureWithOperator(t, func(operator *testActivateOperator) {
+		operator.addressPorts = true
+		operator.refuseIf = func(ipVersion int, args *ExtenderActivateArgs) *ExtenderActivateResult {
+			if ipVersion == 6 && args.TcpPort != ExtenderTcpPort {
+				return &ExtenderActivateResult{
+					Activated:    false,
+					AddressPorts: true,
+					Error:        "tcp probe failed on mapped port",
+				}
+			}
+			return nil
+		}
+	}, func(settings *ExtenderActivatorSettings) {
+		settings.IpVersionSupported = func(ipVersion int) bool {
+			return ipVersion == 6
+		}
+		settings.FamilyOfferedPorts = func(ipVersion int) (int, int, int) {
+			if ipVersion == 6 {
+				return ExtenderTcpPort, ExtenderQuicPort, ExtenderDnsPort
+			}
+			return 40443, 40443, 40053
+		}
+	})
+	firstPost := fixture.waitPost()
+	retryPost := fixture.waitPost()
+	fixture.waitActivation()
+	fixture.step(time.Minute)
+
+	if firstPost.ipVersion != 6 || firstPost.args.TcpPort != 40443 {
+		t.Fatalf("first v6 post = v%d tcp=%d, want v6 tcp=40443", firstPost.ipVersion, firstPost.args.TcpPort)
+	}
+	if retryPost.ipVersion != 6 || retryPost.args.TcpPort != ExtenderTcpPort {
+		t.Fatalf("retry v6 post = v%d tcp=%d, want v6 tcp=%d", retryPost.ipVersion, retryPost.args.TcpPort, ExtenderTcpPort)
+	}
+	status := fixture.activator.Status()
+	foundV6 := false
+	for _, family := range status.Families {
+		if family.IpVersion == 6 {
+			foundV6 = true
+			if !family.Activated {
+				t.Fatalf("expected v6 to activate on immediate retry, got error=%q", family.LastError)
+			}
+		}
+	}
+	if !foundV6 {
+		t.Fatal("v6 family missing from activator status")
+	}
+}

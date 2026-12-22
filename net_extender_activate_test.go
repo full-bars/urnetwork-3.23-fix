@@ -104,6 +104,8 @@ type testActivateOperator struct {
 	// family's fixed address while unset
 	publishedIps map[int]string
 	postCounts   map[int]int
+	// when non-nil, overrides the response for a post when it returns non-nil
+	refuseIf func(ipVersion int, args *ExtenderActivateArgs) *ExtenderActivateResult
 	// how an activation that is not refused is answered
 	answer testActivateAnswer
 	// while set, an activation is answered only once this closes, or its caller goes
@@ -186,6 +188,7 @@ func (self *testActivateOperator) familyHandler(ipVersion int) http.Handler {
 		refusalCode := self.refusalCode
 		probeSteps := self.probeSteps
 		answer := self.answer
+		refuseIf := self.refuseIf
 		self.postCounts[ipVersion] += 1
 		self.stateLock.Unlock()
 		select {
@@ -204,6 +207,12 @@ func (self *testActivateOperator) familyHandler(ipVersion int) http.Handler {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		if refuseIf != nil {
+			if custom := refuseIf(ipVersion, args); custom != nil {
+				json.NewEncoder(w).Encode(custom)
+				return
+			}
+		}
 		if refusal != "" {
 			json.NewEncoder(w).Encode(&ExtenderActivateResult{
 				Activated:         false,
