@@ -121,9 +121,11 @@ func chromeGreaseValue() uint16 {
 // configuration is one it carries exactly, and a path that offers h2 has a
 // net/http that reads the negotiated protocol off the uTLS connection.
 func chromeClientHelloApplies(fingerprint string, config *tls.Config, readsTlsConnectionState bool) bool {
-	// only the explicit chrome value opts in: a zero-value settings literal
-	// must keep Go's hello, the same as DefaultConnectSettings
-	if fingerprint != TlsClientHelloFingerprintChrome {
+	// an unset value takes the default, chrome; "go" or an unknown value keeps
+	// Go's hello
+	switch fingerprint {
+	case "", TlsClientHelloFingerprintChrome:
+	default:
 		return false
 	}
 	if len(config.Certificates) != 0 || config.GetClientCertificate != nil {

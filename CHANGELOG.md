@@ -57,6 +57,7 @@
 
 ### Changed
 
+- **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
 
 - **Blocklist data refreshed.** The CFAA egress table holds 46,018 IPv4 and 663 IPv6 ranges, and the blocked host set holds 182,069 hosts (`b1c21addbb`).

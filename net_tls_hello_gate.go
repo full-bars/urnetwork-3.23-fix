@@ -44,7 +44,7 @@ func SetTlsClientHelloChrome(chrome bool) (previous bool) {
 	if chrome {
 		next = tlsHelloChrome
 	}
-	return tlsHelloGate.Swap(next) == tlsHelloChrome
+	return tlsHelloGate.Swap(next) != tlsHelloGo
 }
 
 // ResetTlsClientHelloGate returns the process to the unset state, where each
@@ -55,10 +55,10 @@ func ResetTlsClientHelloGate() {
 	tlsHelloGate.Store(tlsHelloUnset)
 }
 
-// TlsClientHelloChrome reports whether the gate has been set to the Chrome
-// hello. An unset gate reads false: its effective default is Go's hello.
+// TlsClientHelloChrome reports whether the process presents the Chrome hello.
+// An unset gate reads true: the default settings carry the Chrome hello.
 func TlsClientHelloChrome() bool {
-	return tlsHelloGate.Load() == tlsHelloChrome
+	return tlsHelloGate.Load() != tlsHelloGo
 }
 
 // ChromeClientHelloReferenceVersion is the Chrome release whose captured hello
@@ -70,7 +70,7 @@ const ChromeClientHelloReferenceVersion = 158
 
 // TlsClientHelloInfo reports the hello new connections present now, "chrome" or
 // "go", and the Chrome release the Chrome profile follows. An unset gate reads
-// "go", as `TlsClientHelloChrome` does: the provider sets the gate at startup.
+// "chrome", as `TlsClientHelloChrome` does.
 func TlsClientHelloInfo() (hello string, chromeVersion int) {
 	hello = TlsClientHelloFingerprintGo
 	if TlsClientHelloChrome() {

@@ -136,8 +136,10 @@ func TestResilientDialStillVerifiesTheServerCertificate(t *testing.T) {
 		conn.Close()
 		t.Fatal("a server outside the pinned roots must be refused")
 	}
-	if streamMetrics.tlsHandshakeTotal(tlsResultFailed)-failedBefore != 1 {
-		t.Fatal("the refused handshake must be counted as failed")
+	// the Chrome hello retries a refused certificate once without the trust
+	// anchors extension, so the default dial makes two handshakes
+	if failed := streamMetrics.tlsHandshakeTotal(tlsResultFailed) - failedBefore; failed != 2 {
+		t.Fatal("each refused handshake must be counted as failed, got", failed)
 	}
 }
 

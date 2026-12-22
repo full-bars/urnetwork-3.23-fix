@@ -86,11 +86,11 @@ func tlsHelloGateWebSocketHello(
 func TestTlsClientHelloGateSetReportsPrevious(t *testing.T) {
 	tlsHelloGateForTest(t)
 
-	if TlsClientHelloChrome() {
-		t.Fatal("a fresh gate must read off")
+	if !TlsClientHelloChrome() {
+		t.Fatal("a fresh gate must read on")
 	}
-	if previous := SetTlsClientHelloChrome(true); previous {
-		t.Error("the first `on` reported a previous on")
+	if previous := SetTlsClientHelloChrome(true); !previous {
+		t.Error("the first `on` did not report the default as on")
 	}
 	if !TlsClientHelloChrome() {
 		t.Error("the gate did not turn on")
@@ -181,15 +181,14 @@ func TestTlsClientHelloGateReadPerDial(t *testing.T) {
 	}
 }
 
-// only the explicit chrome value opts in: a zero-value settings literal must
-// keep Go's hello, matching DefaultConnectSettings
-func TestChromeClientHelloAppliesRequiresExplicitChrome(t *testing.T) {
+// an unset value takes the default, chrome, as DefaultConnectSettings does
+func TestChromeClientHelloAppliesByDefault(t *testing.T) {
 	config := &tls.Config{ServerName: "example.com"}
 	for _, tc := range []struct {
 		fingerprint string
 		want        bool
 	}{
-		{"", false},
+		{"", true},
 		{TlsClientHelloFingerprintGo, false},
 		{"anything-else", false},
 		{TlsClientHelloFingerprintChrome, true},
@@ -214,8 +213,8 @@ func TestTlsClientHelloGateReset(t *testing.T) {
 		t.Fatalf("gated fingerprint = %q, want chrome", got)
 	}
 	ResetTlsClientHelloGate()
-	if TlsClientHelloChrome() {
-		t.Fatal("reset gate still reads on")
+	if !TlsClientHelloChrome() {
+		t.Fatal("reset gate does not read the default, on")
 	}
 	if got := tlsClientHelloFingerprint(TlsClientHelloFingerprintChrome); got != TlsClientHelloFingerprintChrome {
 		t.Fatalf("after reset a chrome base = %q, want chrome", got)
