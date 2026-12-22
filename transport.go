@@ -122,10 +122,20 @@ func platformWebSocketWriteBatchNextReady(
 const (
 	platformH3WriteBatchMaxMessageCount = 16
 	platformH3WriteBatchMaxByteCount    = 64 * 1024
-	DefaultDnsPumpHost                  = LegacyDnsPumpHost
-	WhodisDnsPumpHost                   = "whodis.ww.dev"
-	LegacyDnsPumpHost                   = "whodis.bringyour.com"
+	// The pump host of every build before WhodisDnsPumpHost.
+	LegacyDnsPumpHost = "whodis.bringyour.com"
+	// The whodis domain's pump host.
+	WhodisDnsPumpHost = "whodis.ww.dev"
+	// The pump host clients dial. Staged on LegacyDnsPumpHost with
+	// DefaultDnsTld (whodis deploy order, step 1).
+	DefaultDnsPumpHost = LegacyDnsPumpHost
 )
+
+// Whether the host is one of the operator's live public pump hosts.
+func publicDnsPumpHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return host == LegacyDnsPumpHost || host == WhodisDnsPumpHost
+}
 
 func transportTypeFromMode(mode TransportMode) TransportType {
 	switch mode {
@@ -851,8 +861,7 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		H3Port:          443,
 		DnsPort:         DefaultDnsPort,
 		DnsPumpHost:     DefaultDnsPumpHost,
-		// FIXME
-		DnsTlds: [][]byte{[]byte(DefaultDnsTld)},
+		DnsTlds:         [][]byte{[]byte(DefaultDnsTld)},
 		// servers are migrated on 2025-06-12. We can remove this and always use true.
 		V2H1Auth: true,
 		// H1+ is opt-out (H1PLUS.md). Each dial tries the authenticated custom
