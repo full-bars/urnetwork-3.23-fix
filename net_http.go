@@ -211,6 +211,15 @@ type ClientStrategySettings struct {
 	// connections uncapped, net/http's zero.
 	HttpMaxConnsPerHost int
 
+	// PlatformApiHosts are the hosts of the platform's own api, normalized
+	// (PlatformApiHostNames). The Date of a response from one of them whose tls
+	// chain verified corrects the clock a camouflaged hello seals with, on every
+	// route to the api, an extender's included, since the chain is the api's
+	// (net_extender_camouflage_clock.go). Empty reads no clock. It is meant only
+	// for hosts this strategy's owner trusts to be the platform: a host named
+	// here can move the seal time, and so at worst fail a camouflaged attempt.
+	PlatformApiHosts []string
+
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
 
@@ -1227,7 +1236,9 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		httpClient := dialer.HttpClient()
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http parallel %s %s = %s\n", request.Method, request.URL, errText(err))
@@ -1286,7 +1297,9 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http serial %s %s = %s\n", request.Method, request.URL, errText(err))
@@ -1309,7 +1322,9 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		httpClient := dialer.HttpClient()
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http serial hello %s %s = %s\n", helloRequest.Method, helloRequest.URL, errText(err))
@@ -1740,6 +1755,9 @@ func (self *clientDialer) HttpClient() *http.Client {
 			// a burst on a cold pool waits for the first connections instead of
 			// dialing one a request; HTTP/2 carries them all (HttpMaxConnsPerHost)
 			MaxConnsPerHost: self.settings.HttpMaxConnsPerHost,
+		}
+		if self.extenderConfig == nil && self.vlessConfig == nil {
+			transport.DialContext = self.settings.ConnectSettings.DialContext
 		}
 		self.httpClient = &http.Client{
 			Transport: transport,
