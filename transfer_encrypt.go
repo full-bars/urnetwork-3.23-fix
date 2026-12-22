@@ -1851,7 +1851,7 @@ func (self *peerEncryptionSession) deliverHandshake(payload []byte, epochId Id) 
 	e := func() *tlsHandshakeEpoch {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.ctx.Err() != nil {
+		if self.ctx.Err() != nil || self.capacityRetired {
 			return nil
 		}
 		e := self.epoch
@@ -3235,8 +3235,18 @@ func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
 	if retireSession == nil {
 		return false
 	}
-	delete(self.sessions, retireKey)
+	// Recheck under the session lock and mark retirement there so a handshake
+	// cannot start between the eligibility check above and the commit.
+	retireSession.stateLock.Lock()
+	if retireSession.ctx.Err() != nil || retireSession.capacityRetired ||
+		0 < retireSession.refs || retireSession.handshakeInFlightLocked() ||
+		(retireSession.establishedEpoch != nil && 0 < idleTimeout && now.Sub(retireSession.lastActivityTime) < idleTimeout) {
+		retireSession.stateLock.Unlock()
+		return false
+	}
 	retireSession.capacityRetired = true
+	retireSession.stateLock.Unlock()
+	delete(self.sessions, retireKey)
 	self.liveSessionCount -= 1
 	retireSession.cancelCause(tlsSessionRetired)
 	if self.client.log.V(1).Enabled() {
