@@ -88,6 +88,17 @@ func memoryScale() float64 {
 	return memoryTargetScale(memoryBudgetByteCount.Load())
 }
 
+// isLowMemoryTarget reports whether an explicit memory target below the 64 MiB
+// reference is active (e.g. a phone/low-memory tier). Zero (unset) and targets
+// at or above 64 MiB return false.
+func isLowMemoryTarget(budgetByteCount ByteCount) bool {
+	return 0 < budgetByteCount && budgetByteCount < referenceMemoryBudgetByteCount
+}
+
+func isLowMemoryBudget() bool {
+	return isLowMemoryTarget(memoryBudgetByteCount.Load())
+}
+
 // MemoryTargetScaledByteCount scales one default byte count from an explicit
 // owner target instead of the process-global target. A nonpositive target
 // retains the unscaled default; floorByteCount preserves the working minimum.
