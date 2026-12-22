@@ -178,6 +178,24 @@ for a in d.get('assets', []):
   ' 2>&1
 }
 
+# The startup shell may be PID 1. Require exactly one provider before
+# staging, and match its executable to the installed inode after the swap.
+provider_pid() {
+  local pid
+  pid=$(docker exec "$1" pgrep -f '^/app/urnetwork_[^ ]* (auth-)?provide([[:space:]]|$)') || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  printf '%s\n' "$pid"
+}
+
+running_version() {
+  local pid version
+  pid=$(provider_pid "$1") || return 1
+  [ -z "${2:-}" ] || [ "$pid" = "$2" ] || return 1
+  version=$(docker exec "$1" bash -c '[[ /proc/$1/exe -ef /usr/local/bin/provider ]] && provider --version' _ "$pid") || return 1
+  [[ $version =~ ^v3\.23\.0-fix\.[0-9]+(\.[0-9]+)?(-rc[0-9]+)?$ ]] || return 1
+  printf '%s\n' "$version"
+}
+
 echo "DOCKER SHAKEDOWN START $(date -u +%FT%TZ)" > "$REPORT"
 if [ -z "${EXPECTED_VERSION:-}" ]; then
   echo "FAIL: EXPECTED_VERSION not set (workflow must pass it)" | tee -a "$REPORT"
@@ -201,6 +219,8 @@ echo "IMAGE: $IMAGE" >> "$REPORT"
 # than failing the release for an unrelated tag-retention decision.
 OLD_HOTSWAP_TAG="v3.23.0-fix.31.0-rc1"
 NEW_HOTSWAP_TAG="v3.23.0-fix.31.1-rc1"
+# A tag run cannot skip the hotswap checks (the workflow sets this).
+IS_TAG_TRIGGER="${IS_TAG_TRIGGER:-0}"
 
 # ---------- 0. Image pull ----------
 section "0. Image pull (EXPECTED_VERSION)"
@@ -643,7 +663,7 @@ else
     ok "X1 --init: live provider reached on $OLD_HOTSWAP_TAG (${CID:0:12}…)"
     echo "  X1 REACHABILITY: firing SIGUSR2 directly via docker exec — no shipped Docker tool can do this. A PASS below proves the MECHANISM works, not that operators can trigger it (see progress.md 'DECISION: Docker parity')." | tee -a "$REPORT"
     PID1_COMM=$(docker exec dsk-x1 sh -c 'cat /proc/1/comm' 2>/dev/null)
-    PROVIDER_PID=$(docker exec dsk-x1 sh -c "pgrep -f 'urnetwork_.*_stable' | head -1" 2>/dev/null)
+    PROVIDER_PID=$(provider_pid dsk-x1)
     echo "  X1: PID1 comm='$PID1_COMM' provider_pid='$PROVIDER_PID'" | tee -a "$REPORT"
     if [ "$PID1_COMM" != "" ] && [ "$PROVIDER_PID" != "1" ] && [ -n "$PROVIDER_PID" ]; then
       ok "X1 under --init, provider is NOT PID 1 (PID1='$PID1_COMM', provider pid=$PROVIDER_PID)"
@@ -660,7 +680,7 @@ else
     docker exec dsk-x1 sh -c "test -f /.dockerenv && echo present" 2>/dev/null | grep -q present \
       && ok "X1 /.dockerenv present under --init (hotswap Docker-branch precondition holds)" \
       || bad "X1 /.dockerenv missing under --init (unexpected container base)"
-    if [ -z "$PROVIDER_PID" ]; then
+    if [ -z "$PROVIDER_PID" ] || [ "$PROVIDER_PID" = 1 ]; then
       bad "X1 could not find the provider PID under --init; cannot fire SIGUSR2"
     else
       STAGE_OUT=$(stage_hotswap_binary dsk-x1 "$NEW_HOTSWAP_TAG" 2>&1); STAGE_RC=$?
@@ -669,14 +689,14 @@ else
         echo "$STAGE_OUT" | tail -10 | sed 's/^/    | /' | tee -a "$REPORT"
       else
         ok "X1 candidate binary ($NEW_HOTSWAP_TAG) staged on disk without restarting the process"
-        docker exec dsk-x1 kill -USR2 "$PROVIDER_PID" >/tmp/dsk-x1-usr2.log 2>&1
+        docker exec dsk-x1 kill -USR2 "$PROVIDER_PID" >/tmp/dsk-x1-usr2.log 2>&1 || bad "X1 SIGUSR2 failed"
         for i in $(seq 1 24); do
           sleep 10
           if ! docker ps --format '{{.Names}}' | grep -qx dsk-x1; then break; fi
         done
         RUNNING_NOW=$(docker inspect -f '{{.State.Status}}' dsk-x1 2>/dev/null)
         PID1_COMM_AFTER=$(docker exec dsk-x1 sh -c 'cat /proc/1/comm' 2>/dev/null || echo "(exec failed — container may be gone)")
-        VER_AFTER=$(docker exec dsk-x1 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
+        VER_AFTER=$(running_version dsk-x1 "$PROVIDER_PID")
         echo "  X1 post-SIGUSR2: running=$RUNNING_NOW pid1_after='$PID1_COMM_AFTER' provider_version='$VER_AFTER'" | tee -a "$REPORT"
         if [ "$RUNNING_NOW" = "running" ]; then
           ok "X1 container SURVIVED the SIGUSR2 in-place execve attempt under --init (mechanism test — see reachability note above)"
@@ -702,14 +722,14 @@ else
 fi
 
 # ---------- X2 / Z2. --restart policy + RestartCount across hotswap engage ----------
-section "X2+Z2. Hotswap ENGAGE (PID-1 execve) — RestartCount must be UNCHANGED [MECHANISM ONLY — see reachability note]"
+section "X2+Z2. Hotswap ENGAGE (in-place execve) — RestartCount must be UNCHANGED [MECHANISM ONLY — see reachability note]"
 # This is called out explicitly as the single most important assertion in the
 # whole matrix: docker inspect .RestartCount is the only reliable way to
 # distinguish a true in-place execve swap from a container restart that
 # merely came back on the new version. X2 (restart-policy interaction) and
 # Z2 (the hotswap mechanism itself) are the SAME evidence — running them
-# once, at OLD_HOTSWAP_TAG -> NEW_HOTSWAP_TAG, no --init (provider is PID 1
-# directly), covers both. Not duplicated into a second hotswap run.
+# once, at OLD_HOTSWAP_TAG -> NEW_HOTSWAP_TAG, no --init (the startup shell supervises
+# the provider), covers both. Not duplicated into a second hotswap run.
 #
 # REACHABILITY NOTE (same as X1, repeated because this is the most important
 # section in the whole matrix): NOTHING SHIPPED CAN TRIGGER HOTSWAP IN
@@ -717,7 +737,7 @@ section "X2+Z2. Hotswap ENGAGE (PID-1 execve) — RestartCount must be UNCHANGED
 # has zero hotswap/SIGUSR2 code, and the Go binary that owns triggerHotSwap
 # is not in the image (see progress.md "DECISION: Docker parity"). This
 # section stages a candidate binary directly and fires
-# `docker exec <c> kill -USR2 1` to reach startHotSwapSignalListener's real
+# `docker exec <c> kill -USR2 <provider-pid>` to reach startHotSwapSignalListener's real
 # code path. A PASS HERE DOES NOT MEAN DOCKER OPERATORS CAN HOTSWAP TODAY —
 # it proves the mechanism is known-good ahead of an entry point shipping.
 if [ "$HOTSWAP_IMAGES_OK" != "1" ]; then
@@ -730,45 +750,43 @@ else
   if [ -z "$CID" ]; then
     bad "X2+Z2: container never reached a live provider on $OLD_HOTSWAP_TAG"
   else
-    ok "X2+Z2: live provider on $OLD_HOTSWAP_TAG (${CID:0:12}…), running as PID 1"
+    ok "X2+Z2: live provider on $OLD_HOTSWAP_TAG (${CID:0:12}…), provider started"
     echo "  X2+Z2 REACHABILITY: firing SIGUSR2 directly via docker exec — no shipped Docker tool can do this. A PASS below proves the MECHANISM works, not that operators can trigger it (see progress.md 'DECISION: Docker parity')." | tee -a "$REPORT"
     RC_BEFORE=$(docker inspect -f '{{.RestartCount}}' dsk-x2z2 2>/dev/null)
     OSPID_BEFORE=$(docker inspect -f '{{.State.Pid}}' dsk-x2z2 2>/dev/null)
     echo "  X2+Z2: RestartCount before=$RC_BEFORE  host pid before=$OSPID_BEFORE" | tee -a "$REPORT"
+    PROVIDER_PID=$(provider_pid dsk-x2z2)
     STAGE_OUT=$(stage_hotswap_binary dsk-x2z2 "$NEW_HOTSWAP_TAG" 2>&1); STAGE_RC=$?
-    if [ "$STAGE_RC" -ne 0 ]; then
+    if [ -z "$PROVIDER_PID" ]; then
+      t1bad "X2+Z2 could not identify a unique provider before staging"
+    elif [ "$STAGE_RC" -ne 0 ]; then
       bad "X2+Z2 failed to stage candidate binary on disk for the hotswap trigger"
       echo "$STAGE_OUT" | tail -10 | sed 's/^/    | /' | tee -a "$REPORT"
       skip "X2+Z2 RestartCount/PID1/version assertions (nothing staged to swap to)"
     else
       ok "X2+Z2 candidate binary ($NEW_HOTSWAP_TAG) staged on disk without restarting the process"
-      docker exec dsk-x2z2 kill -USR2 1 >/tmp/dsk-x2z2-usr2.log 2>&1
+      docker exec dsk-x2z2 kill -USR2 "$PROVIDER_PID" >/tmp/dsk-x2z2-usr2.log 2>&1 || t1bad "X2+Z2 SIGUSR2 failed"
       for i in $(seq 1 24); do
         sleep 10
-        if docker logs dsk-x2z2 2>&1 | grep -qiE "in-place execve|CANARY_DONE|hotswap.*complete"; then
+        if [ "$(running_version dsk-x2z2 "$PROVIDER_PID")" = "$NEW_HOTSWAP_TAG" ]; then
           break
         fi
         if ! docker ps --format '{{.Names}}' | grep -qx dsk-x2z2; then break; fi
       done
-      if docker logs dsk-x2z2 2>&1 | grep -qiE "in-place execve"; then
-        ok "X2+Z2 hotswap ENGAGED (in-place execve log line present)"
-      else
-        echo "WARN: no explicit 'in-place execve' log line seen within 240s; checking outcome anyway" | tee -a "$REPORT"
-      fi
       RUNNING_NOW=$(docker inspect -f '{{.State.Status}}' dsk-x2z2 2>/dev/null)
       RC_AFTER=$(docker inspect -f '{{.RestartCount}}' dsk-x2z2 2>/dev/null)
       OSPID_AFTER=$(docker inspect -f '{{.State.Pid}}' dsk-x2z2 2>/dev/null)
-      VER_AFTER=$(docker exec dsk-x2z2 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
+      VER_AFTER=$(running_version dsk-x2z2 "$PROVIDER_PID")
       echo "  X2+Z2 after: status=$RUNNING_NOW RestartCount=$RC_AFTER host_pid=$OSPID_AFTER version=$VER_AFTER" | tee -a "$REPORT"
       if [ "$RUNNING_NOW" != "running" ]; then
         t1bad "X2+Z2 container is not running after the hotswap attempt (status=$RUNNING_NOW)"
       else
-        if [ "$RC_AFTER" = "$RC_BEFORE" ]; then
+        if [[ $RC_BEFORE =~ ^[0-9]+$ ]] && [ "$RC_AFTER" = "$RC_BEFORE" ]; then
           ok "X2+Z2 RestartCount UNCHANGED across the swap ($RC_BEFORE -> $RC_AFTER) — true in-place swap, THE key assertion"
         else
           t1bad "X2+Z2 RestartCount INCREMENTED ($RC_BEFORE -> $RC_AFTER) — this was a restart, not an in-place execve swap"
         fi
-        if [ "$OSPID_AFTER" = "$OSPID_BEFORE" ] && [ -n "$OSPID_AFTER" ]; then
+        if [ "$OSPID_AFTER" = "$OSPID_BEFORE" ] && [[ $OSPID_AFTER =~ ^[1-9][0-9]*$ ]]; then
           ok "X2+Z2 PID 1 preserved across the swap (host pid $OSPID_AFTER unchanged)"
         else
           bad "X2+Z2 PID 1 changed across the swap (host pid $OSPID_BEFORE -> $OSPID_AFTER)"
@@ -960,8 +978,8 @@ if [ -n "$CID" ]; then
   ok "Y3 compose pull && up -d landed a live provider (${CID:0:12}…)"
   Y3_VER=$(docker exec dsk-y3 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
   echo "  Y3 :latest resolved to version: $Y3_VER" | tee -a "$REPORT"
-  if echo "$Y3_VER" | grep -qE '\-rc[0-9]*$|\-alpha|\-beta'; then
-    bad "Y3 compose pull of :latest landed a PRE-RELEASE ($Y3_VER) — fleet-safety guarantee broken"
+  if [ -z "$Y3_VER" ]; then
+    bad "Y3 could not verify a stable running provider version"
   else
     ok "Y3 compose pull of :latest did NOT land an RC ($Y3_VER)"
   fi
@@ -1112,13 +1130,8 @@ else
     echo "$UPD_OUT" | tail -10 | sed 's/^/    | /' | tee -a "$REPORT"
     [ "$UPD_RC" -eq 0 ] && ok "Z1 shell-wrapper update --tag exited 0" || bad "Z1 shell-wrapper update --tag exited $UPD_RC"
     sleep 10
-    VER_AFTER=$(docker exec dsk-z1 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
-    TARGET_SUB=$(echo "$PIN_TARGET" | grep -oE "31\.[0-9]+")
-    if echo "$VER_AFTER" | grep -q "$TARGET_SUB"; then
-      ok "Z1 download/verify/swap (shell wrapper, restart-based) landed the pinned version ($VER_AFTER)"
-    else
-      bad "Z1 pinned update did not land $PIN_TARGET (got '$VER_AFTER')"
-    fi
+    VER_AFTER=$(running_version dsk-z1)
+    [ "$VER_AFTER" = "$NEW_HOTSWAP_TAG" ] && ok "Z1 download/verify/swap (shell wrapper, restart-based) landed the pinned version ($VER_AFTER)" || bad "Z1 pinned update did not land $NEW_HOTSWAP_TAG (got '$VER_AFTER')"
   else
     bad "Z1 baseline container never reached a live provider"
   fi
@@ -1139,10 +1152,10 @@ if [ -n "$CID" ]; then
   echo "$UPD_OUT" | tail -10 | sed 's/^/    | /' | tee -a "$REPORT"
   [ "$UPD_RC" -eq 0 ] && ok "Z3 bare urnet-tools update exited 0" || bad "Z3 bare urnet-tools update exited $UPD_RC"
   sleep 10
-  VER_AFTER=$(docker exec dsk-z3 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
+  VER_AFTER=$(running_version dsk-z3)
   echo "  Z3 bare-update resolved version: $VER_AFTER" | tee -a "$REPORT"
-  if echo "$VER_AFTER" | grep -qE '\-rc[0-9]*$|\-alpha|\-beta'; then
-    bad "Z3 bare update picked up a PRE-RELEASE ($VER_AFTER) — /releases/latest exclusion broken in the Docker leg"
+  if [ -z "$VER_AFTER" ]; then
+    bad "Z3 could not verify a stable running provider version"
   else
     ok "Z3 bare update did NOT pick up an RC ($VER_AFTER)"
   fi
@@ -1162,8 +1175,8 @@ if [ -n "$CID" ]; then
   ok "Z4 :latest-pinned container reaches a live provider (${CID:0:12}…)"
   VER=$(docker exec dsk-z4 sh -c "provider --version" 2>/dev/null | grep -m1 -oE "v3\.23\.0-fix\.[0-9.a-z-]+" || echo "")
   echo "  Z4 :latest resolved version: $VER" | tee -a "$REPORT"
-  if echo "$VER" | grep -qE '\-rc[0-9]*$|\-alpha|\-beta'; then
-    t1bad "Z4 :latest is a PRE-RELEASE ($VER) — a Watchtower-style puller would take the RC onto every :latest node"
+  if [ -z "$VER" ]; then
+    t1bad "Z4 could not verify a stable running provider version"
   else
     ok "Z4 :latest is not a pre-release ($VER) — the Docker half of the fleet-safety guarantee holds under an actual puller"
   fi

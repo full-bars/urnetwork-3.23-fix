@@ -167,7 +167,9 @@ jobs:
           # catchable 124 exit (so the verdict logic below works) instead of
           # a raw job kill that leaves no report.
           set +e
-          sudo --preserve-env=EXPECTED_VERSION,GAUNTLET_USER,GAUNTLET_PW timeout 6600 bash .github/scripts/docker-shakedown.sh /tmp/gauntlet.jwt > /tmp/docker-shakedown.out 2>&1
+          export IS_TAG_TRIGGER=0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then export IS_TAG_TRIGGER=1; fi
+          sudo --preserve-env=EXPECTED_VERSION,GAUNTLET_USER,GAUNTLET_PW,IS_TAG_TRIGGER timeout 6600 bash .github/scripts/docker-shakedown.sh /tmp/gauntlet.jwt > /tmp/docker-shakedown.out 2>&1
           DS_EXIT=$?
           set -e
           echo "::group::Docker Shakedown Report"
