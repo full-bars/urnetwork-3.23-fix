@@ -161,6 +161,7 @@ type smtpConnectionRecord struct {
 	key      smtpFlowKey
 	sequence uint32
 	at       time.Time
+	closed   bool
 }
 
 // smtpEgressGuard keeps only the bounded, pre-encryption prefix of each SMTP
@@ -225,6 +226,14 @@ func (self *smtpEgressGuard) inspectForOwner(
 	}
 	if ipPath.Rst {
 		delete(self.flows, key)
+		if ownerId != (Id{}) {
+			times := self.ownerConnections[ownerId]
+			for i := range times {
+				if times[i].key == key {
+					times[i].closed = true
+				}
+			}
+		}
 		return smtpEgressAllow
 	}
 
@@ -272,7 +281,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 				times, exists := self.ownerConnections[ownerId]
 				known := false
 				for _, record := range times {
-					if record.key == key && record.sequence == ipPath.SequenceNumber {
+					if !record.closed && record.key == key && record.sequence == ipPath.SequenceNumber {
 						known = true
 						break
 					}
@@ -288,7 +297,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 					} else if !exists && !self.nextOwnerExpiry.IsZero() {
 						limitUntil = self.nextOwnerExpiry
 					}
-					flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
+					flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort), now)
 					flow.synSeen = true
 					flow.synSeq = ipPath.SequenceNumber
 					flow.rejected = true
@@ -305,7 +314,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 				}
 				newOwnerConnection = !known
 			}
-			flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
+			flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort), now)
 			flow.synSeen = true
 			flow.synSeq = ipPath.SequenceNumber
 			flow.baseSequence = segmentSequence
@@ -315,7 +324,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 		if len(payload) == 0 {
 			return smtpEgressAllow
 		}
-		flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
+		flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort), now)
 	}
 
 	// A provider flow that could not be retained cannot safely carry later
@@ -355,8 +364,16 @@ func (self *smtpEgressGuard) inspectForOwner(
 	return smtpEgressAllow
 }
 
-func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort int) *smtpFlowState {
+func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort int, now time.Time) *smtpFlowState {
 	flow := &smtpFlowState{destinationPort: destinationPort}
+	if smtpMaxFlowCount <= len(self.flows) {
+		for candidateKey, candidate := range self.flows {
+			if (!candidate.finUntil.IsZero() && !now.Before(candidate.finUntil)) ||
+				(!candidate.limitUntil.IsZero() && !now.Before(candidate.limitUntil)) {
+				delete(self.flows, candidateKey)
+			}
+		}
+	}
 	if smtpMaxFlowCount <= len(self.flows) {
 		if !self.evictFlowWithLock(key.ownerId) {
 			// No expendable flow belonging to THIS owner. Do not evict another
