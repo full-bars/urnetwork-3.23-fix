@@ -153,6 +153,8 @@ jobs:
       - name: Syntax-check shakedown script
         run: |
           bash -n .github/scripts/shakedown.sh || { echo "::error::shakedown.sh syntax error"; exit 1; }
+          bash .github/scripts/test-shakedown-report.sh
+          bash .github/scripts/test-shakedown-evidence.sh
 
       - name: Run shakedown on the GH runner
         env:
@@ -186,12 +188,8 @@ jobs:
             sudo tail -n 200 /tmp/shakedown.out 2>/dev/null || echo "(no output captured)"
             echo "::endgroup::"
           fi
-          if ! grep -q "===== SUMMARY =====" /tmp/shakedown-report.txt 2>/dev/null; then
-            echo "::warning::shakedown report has no SUMMARY — the suite aborted mid-section and later checks never ran"
-          fi
-          REPORT_FAILS=$(grep -c "^FAIL:" /tmp/shakedown-report.txt 2>/dev/null || true)
-          if [ "$SHAKE_EXIT" = "0" ] && [ "${REPORT_FAILS:-0}" -gt 0 ]; then
-            echo "::error::shakedown reported $REPORT_FAILS FAIL(s) but exited 0 — RELEASE_BLOCKED"
+          if [ "$SHAKE_EXIT" = "0" ] && ! bash .github/scripts/check-shakedown-report.sh /tmp/shakedown-report.txt ""; then
+            echo "::error::shakedown report incomplete or failed despite zero exit"
             SHAKE_EXIT=1
           fi
           echo "$SHAKE_EXIT" > /tmp/shakedown.exit

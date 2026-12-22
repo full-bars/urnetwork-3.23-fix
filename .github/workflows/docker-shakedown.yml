@@ -156,6 +156,8 @@ jobs:
       - name: Syntax-check docker-shakedown script
         run: |
           bash -n .github/scripts/docker-shakedown.sh || { echo "::error::docker-shakedown.sh syntax error"; exit 1; }
+          bash .github/scripts/test-shakedown-report.sh
+          bash .github/scripts/test-docker-shakedown-proof.sh
 
       - name: Run docker shakedown on the GH runner
         env:
@@ -184,12 +186,8 @@ jobs:
             sudo tail -n 200 /tmp/docker-shakedown.out 2>/dev/null || echo "(no output captured)"
             echo "::endgroup::"
           fi
-          if ! grep -q "===== SUMMARY =====" /tmp/docker-shakedown-report.txt 2>/dev/null; then
-            echo "::warning::docker-shakedown report has no SUMMARY — the suite aborted mid-section and later checks never ran"
-          fi
-          REPORT_FAILS=$(grep -c "^FAIL:" /tmp/docker-shakedown-report.txt 2>/dev/null || true)
-          if [ "$DS_EXIT" = "0" ] && [ "${REPORT_FAILS:-0}" -gt 0 ]; then
-            echo "::error::docker-shakedown reported $REPORT_FAILS FAIL(s) but exited 0 — RELEASE_BLOCKED"
+          if [ "$DS_EXIT" = "0" ] && ! bash .github/scripts/check-shakedown-report.sh /tmp/docker-shakedown-report.txt "DOCKER "; then
+            echo "::error::docker-shakedown report incomplete or failed despite zero exit"
             DS_EXIT=1
           fi
           echo "$DS_EXIT" > /tmp/docker-shakedown.exit
