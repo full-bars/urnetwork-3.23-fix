@@ -728,9 +728,12 @@ func (m *topModel) proxyIPv6Counts() SnapshotProxyIPv6 {
 				out.UDPYes++
 			case "no", "mismatch":
 				out.UDPNo++
-			default:
+			case "unknown":
 				out.UDPUnknown++
 			}
+			// An empty IPv6UDP is never tried. It stays out of the
+			// unknown count and the coverage view derives it as not
+			// probed from the IPv6 yes total.
 		case "no":
 			out.No++
 		case "unknown":
@@ -742,6 +745,17 @@ func (m *topModel) proxyIPv6Counts() SnapshotProxyIPv6 {
 	return out
 }
 
+// ipv6UDPUnchecked returns the IPv6 yes proxies whose UDP relay result is not
+// settled: explicit unknown results plus never-tried proxies that the detail
+// fallback leaves in the Yes total with no UDP result.
+func ipv6UDPUnchecked(v6 SnapshotProxyIPv6) int {
+	neverTried := v6.Yes - v6.UDPYes - v6.UDPNo - v6.UDPUnknown
+	if neverTried < 0 {
+		neverTried = 0
+	}
+	return v6.UDPUnknown + neverTried
+}
+
 // drawProxyIPv6Legend draws the IPv6 layer counts and UDP split on row y in
 // colors matching the IPv6 heatmap layer.
 func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
@@ -750,16 +764,19 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 	}
 	th := m.theme
 	v6 := m.proxyIPv6Counts()
+	unch := ipv6UDPUnchecked(v6)
 	yesStyle := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
 	unchStyle := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
 	noUDPStyle := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
 	noStyle := m.proxyIPv6Style(proxyIPv6ClassNo)
+	unkStyle := m.proxyIPv6Style(proxyIPv6ClassUnknown)
 	if v6.Yes == 0 {
 		yesStyle = th.Dim
 	}
 	if v6.No == 0 {
 		noStyle = th.Dim
 	}
+	showSwatch := !th.ASCII && m.usesPaletteA()
 
 	type piece struct {
 		text  string
@@ -785,23 +802,35 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 			unkLabel, npLabel = "unk", "unprobed"
 		}
 		var segs []seg
-		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d yes", v6.Yes), yesStyle}}, keep: true})
+		yesParts := []piece{{fmt.Sprintf("%d yes", v6.Yes), yesStyle}}
+		if showSwatch && !short {
+			yesParts = append([]piece{{"■ ", m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)}}, yesParts...)
+		}
+		segs = append(segs, seg{parts: yesParts, keep: true})
 		udpParts := []piece{{"(udp: ", th.Dim}}
 		okSt := yesStyle
 		if v6.UDPYes == 0 {
 			okSt = th.Dim
 		}
 		udpParts = append(udpParts, piece{fmt.Sprintf("%d ok", v6.UDPYes), okSt})
-		if v6.UDPUnknown > 0 {
-			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", v6.UDPUnknown), unchStyle})
+		if unch > 0 {
+			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d unch", unch), unchStyle})
 		}
 		if v6.UDPNo > 0 {
 			udpParts = append(udpParts, piece{", ", th.Dim}, piece{fmt.Sprintf("%d no", v6.UDPNo), noUDPStyle})
 		}
 		udpParts = append(udpParts, piece{")", th.Dim})
 		segs = append(segs, seg{parts: udpParts, keep: true, optional: true})
-		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d no", v6.No), noStyle}}})
-		segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d %s", v6.Unknown, unkLabel), th.Dim}}})
+		noParts := []piece{{fmt.Sprintf("%d no", v6.No), noStyle}}
+		if showSwatch && !short {
+			noParts = append([]piece{{"■ ", m.proxyIPv6Style(proxyIPv6ClassNo)}}, noParts...)
+		}
+		segs = append(segs, seg{parts: noParts})
+		unkParts := []piece{{fmt.Sprintf("%d %s", v6.Unknown, unkLabel), th.Dim}}
+		if showSwatch {
+			unkParts = append([]piece{{"■ ", unkStyle}}, unkParts...)
+		}
+		segs = append(segs, seg{parts: unkParts})
 		if v6.NotProbed > 0 {
 			segs = append(segs, seg{parts: []piece{{fmt.Sprintf("%d %s", v6.NotProbed, npLabel), th.Dim}}})
 		}
@@ -859,6 +888,26 @@ func (m *topModel) drawProxyIPv6Legend(b *tui.Buffer, y int) {
 	}
 }
 
+// formatIPv6Pct formats num/den as a compact percentage that never rounds a
+// non-zero share down to "0%": values in (0, 1) print "<1%", values in
+// [1, 9.95) print one decimal place, and larger values print a rounded integer.
+func formatIPv6Pct(num, den int) string {
+	if den <= 0 {
+		return "n/a"
+	}
+	if num <= 0 {
+		return "0%"
+	}
+	pct := float64(num) * 100 / float64(den)
+	if pct < 1 {
+		return "<1%"
+	}
+	if pct < 9.95 {
+		return fmt.Sprintf("%.1f%%", pct)
+	}
+	return fmt.Sprintf("%d%%", int(math.Round(pct)))
+}
+
 // drawIPv6LayerFooter fills the extra coverage rows under the IPv6 heatmap
 // with the IPv6 UDP split and dead count in matching colors.
 func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
@@ -867,13 +916,14 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 	}
 	th := m.theme
 	v6 := m.proxyIPv6Counts()
+	unch := ipv6UDPUnchecked(v6)
 	okSt := m.proxyIPv6Style(proxyIPv6ClassYesUDPOK)
 	unchSt := m.proxyIPv6Style(proxyIPv6ClassYesUnchecked)
 	noUDPSt := m.proxyIPv6Style(proxyIPv6ClassYesNoUDP)
 	if v6.UDPYes == 0 {
 		okSt = th.Dim
 	}
-	if v6.UDPUnknown == 0 {
+	if unch == 0 {
 		unchSt = th.Dim
 	}
 	if v6.UDPNo == 0 {
@@ -882,7 +932,7 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 	x := b.Put("IPv6 UDP: ", 0, y, th.Dim)
 	x = b.Put(fmt.Sprintf("%d ok", v6.UDPYes), x, y, okSt)
 	x = b.Put("  ", x, y, tui.Style{})
-	x = b.Put(fmt.Sprintf("%d unchecked", v6.UDPUnknown), x, y, unchSt)
+	x = b.Put(fmt.Sprintf("%d unchecked", unch), x, y, unchSt)
 	x = b.Put("  ", x, y, tui.Style{})
 	b.Put(fmt.Sprintf("%d no UDP", v6.UDPNo), x, y, noUDPSt)
 	if y+1 < b.Height() {
@@ -892,11 +942,24 @@ func (m *topModel) drawIPv6LayerFooter(b *tui.Buffer, y int) {
 				dead++
 			}
 		}
-		pct := "n/a of IPv6 yes"
-		if v6.Yes > 0 {
-			pct = fmt.Sprintf("%d%% of IPv6 yes", v6.UDPYes*100/v6.Yes)
+		online := v6.Yes + v6.No + v6.Unknown + v6.NotProbed
+		yesShare := formatIPv6Pct(v6.Yes, online)
+		udpShare := formatIPv6Pct(v6.UDPYes, v6.Yes)
+		var line string
+		if online > 0 && v6.Yes > 0 {
+			line = fmt.Sprintf("%s IPv6 yes (of %d online)  UDP ok %s (of %d yes)  %d dead  h health layer",
+				yesShare, online, udpShare, v6.Yes, dead)
+			if tui.StringWidth(line) > b.Width() {
+				line = fmt.Sprintf("%s v6 yes (%d)  UDP %s (%d)  %d dead  h health",
+					yesShare, online, udpShare, v6.Yes, dead)
+			}
+		} else if online > 0 {
+			line = fmt.Sprintf("%s IPv6 yes (of %d online)  %d dead  h health layer",
+				yesShare, online, dead)
+		} else {
+			line = fmt.Sprintf("n/a IPv6 yes  %d dead  h health layer", dead)
 		}
-		b.Put(fmt.Sprintf("%s  %d dead  h health layer", pct, dead), 0, y+1, th.Dim)
+		b.Put(line, 0, y+1, th.Dim)
 	}
 }
 
@@ -1009,6 +1072,11 @@ func (m *topModel) applyProxyCellDetail(gen int, detail map[int]ProxyCellDetail,
 		return
 	}
 	m.proxyDetail = detail
+	if m.proxyPopup {
+		if indices := m.proxyCellAt(m.proxyPopupX-m.proxyPopupRect.X, m.proxyPopupY-m.proxyPopupRect.Y); len(indices) > 0 {
+			m.proxyPopupIndices = indices
+		}
+	}
 }
 
 // proxyCellAt maps a buffer position (text cell) to the proxy index that owns
@@ -1096,11 +1164,43 @@ func (m *topModel) proxyCellInfo(index int) []string {
 		} else {
 			lines = append(lines, fmt.Sprintf("IPv6 exit: %s", st))
 		}
-		if d.IPv6 == "yes" && d.IPv6UDP != "" {
+		if d.IPv6 == "yes" {
 			lines = append(lines, fmt.Sprintf("IPv6 UDP: %s", proxyIPv6UDPDisplay(d.IPv6UDP)))
 		}
+	} else if index != 0 {
+		lines = append(lines, "IPv6: ?")
 	}
 	return lines
+}
+
+// proxyIPv6Compact returns a short inline IPv6 + IPv6-UDP summary for grouped
+// hover popup rows.
+func (m *topModel) proxyIPv6Compact(index int) string {
+	if index == 0 {
+		return ""
+	}
+	d, ok := m.proxyDetail[index]
+	if !ok {
+		return "v6 ?"
+	}
+	switch d.IPv6 {
+	case "yes":
+		switch d.IPv6UDP {
+		case "yes":
+			return "v6 yes (udp ok)"
+		case "no":
+			return "v6 yes (no udp)"
+		case "mismatch":
+			return "v6 yes (udp mismatch)"
+		default:
+			return "v6 yes (udp unch)"
+		}
+	case "no":
+		return "v6 no"
+	case "unknown":
+		return "v6 unknown"
+	}
+	return "v6 unprobed"
 }
 
 func proxyIPv6UDPDisplay(state string) string {
@@ -1141,21 +1241,20 @@ func proxyUDPDisplay(state string) string {
 func (m *topModel) proxyCellAt(x, y int) []int {
 	if m.proxyHeatmapHits != nil {
 		indices := append([]int(nil), m.proxyHeatmapHits[proxyHeatmapPoint{x: x, y: y}]...)
-		if len(indices) > 2 {
+		if (m.proxyHeatmapIPv6 && len(indices) > 1) || len(indices) > 2 {
 			cellsByIndex := make(map[int]proxyCell, len(m.proxyCells))
 			for _, cell := range m.proxyCells {
 				cellsByIndex[cell.index] = cell
 			}
 			sort.SliceStable(indices, func(i, j int) bool {
 				left, right := cellsByIndex[indices[i]], cellsByIndex[indices[j]]
-				leftSeverity, rightSeverity := proxyCellSeverity(left.state), proxyCellSeverity(right.state)
-				if leftSeverity != rightSeverity {
-					return leftSeverity > rightSeverity
-				}
 				if m.proxyHeatmapIPv6 {
-					return m.proxyIPv6ClassFor(left) > m.proxyIPv6ClassFor(right)
+					leftV6, rightV6 := m.proxyIPv6ClassFor(left), m.proxyIPv6ClassFor(right)
+					if leftV6 != rightV6 {
+						return leftV6 > rightV6
+					}
 				}
-				return false
+				return proxyCellSeverity(left.state) > proxyCellSeverity(right.state)
 			})
 		}
 		return indices
@@ -1178,8 +1277,18 @@ func (m *topModel) proxyCellAt(x, y int) []int {
 			positions = append(positions, i)
 		}
 	}
-	// In grouped cells the most severe entries are shown first.
-	if len(positions) > 2 {
+	// On the IPv6 layer, show highest IPv6 class first (matching the cell color).
+	// On the health layer, show most severe states first in grouped cells.
+	if m.proxyHeatmapIPv6 && len(positions) > 1 {
+		sort.SliceStable(positions, func(i, j int) bool {
+			left, right := m.proxyCells[positions[i]], m.proxyCells[positions[j]]
+			leftV6, rightV6 := m.proxyIPv6ClassFor(left), m.proxyIPv6ClassFor(right)
+			if leftV6 != rightV6 {
+				return leftV6 > rightV6
+			}
+			return proxyCellSeverity(left.state) > proxyCellSeverity(right.state)
+		})
+	} else if len(positions) > 2 {
 		sort.SliceStable(positions, func(i, j int) bool {
 			return proxyCellSeverity(m.proxyCells[positions[i]].state) > proxyCellSeverity(m.proxyCells[positions[j]].state)
 		})
@@ -1211,10 +1320,16 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 		return
 	}
 	lines := []string{}
-	// the number of trailing lines that are the exit details of a single proxy
-	exitCount := 0
-	if len(m.proxyPopupIndices) > 2 {
-		lines = append(lines, fmt.Sprintf("%d proxies. Worst first", len(m.proxyPopupIndices)))
+	// the trailing exit address and IPv6 status lines of a single proxy
+	exitCount, statusCount := 0, 0
+	if len(m.proxyPopupIndices) > 1 {
+		if m.proxyHeatmapIPv6 {
+			lines = append(lines, fmt.Sprintf("%d proxies. IPv6 first", len(m.proxyPopupIndices)))
+		} else if len(m.proxyPopupIndices) > 2 {
+			lines = append(lines, fmt.Sprintf("%d proxies. Worst first", len(m.proxyPopupIndices)))
+		} else {
+			lines = append(lines, fmt.Sprintf("%d proxies", len(m.proxyPopupIndices)))
+		}
 	}
 	for _, index := range m.proxyPopupIndices {
 		info := m.proxyCellInfo(index)
@@ -1226,13 +1341,37 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 			if len(info) >= 8 {
 				lines = append(lines, info[4:7]...)
 				lines = append(lines, info[2]+"  "+info[3]+"  "+info[7])
-				lines = append(lines, info[8:]...)
-				exitCount = len(info[8:])
+				var exitLines, statusLines []string
+				for _, line := range info[8:] {
+					if strings.HasPrefix(line, "TCP exit") || strings.HasPrefix(line, "UDP exit") {
+						exitLines = append(exitLines, line)
+					} else {
+						statusLines = append(statusLines, line)
+					}
+				}
+				lines = append(lines, exitLines...)
+				lines = append(lines, statusLines...)
+				exitCount, statusCount = len(exitLines), len(statusLines)
 			} else {
 				lines = append(lines, info[2:]...)
 			}
-		} else if len(info) > 2 {
-			lines[len(lines)-1] += "  " + info[2]
+		} else {
+			prefix := lines[len(lines)-1]
+			if len(info) > 2 {
+				prefix += "  " + info[2]
+			}
+			if v6 := m.proxyIPv6Compact(index); v6 != "" {
+				full := prefix + "  " + v6
+				maxInner := r.W - 2
+				v6W := tui.StringWidth(v6)
+				if tui.StringWidth(full) > maxInner && maxInner > v6W+2 {
+					prefix = tui.Truncate(prefix, maxInner-v6W-2, m.theme.ASCII)
+					full = prefix + "  " + v6
+				}
+				lines[len(lines)-1] = full
+			} else {
+				lines[len(lines)-1] = prefix
+			}
 		}
 		if len(lines) >= 5 {
 			break
@@ -1241,12 +1380,16 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	if len(lines) == 0 {
 		return
 	}
-	// A short popup has too few rows for every line, and the exit details are
-	// the last lines, so they would be the ones clipped. Keep the title and the
-	// exit details and drop the middle fields that do not fit. A tall popup
-	// keeps the complete layout.
-	if inner := r.H - 2; exitCount > 0 && inner > 0 && len(lines) > inner {
-		lines = fitPopupLines(lines, inner, exitCount)
+	// A short popup has too few rows for every line. Keep the exit addresses
+	// before the IPv6 status lines and drop the middle fields first. A tall
+	// popup keeps the complete layout.
+	if inner := r.H - 2; inner > 0 && len(lines) > inner {
+		switch {
+		case exitCount > 0:
+			lines = fitProxyPopupLines(lines, inner, exitCount, statusCount)
+		case statusCount > 0:
+			lines = fitPopupLines(lines, inner, statusCount)
+		}
 	}
 	w := 0
 	for _, line := range lines {
@@ -1261,6 +1404,37 @@ func (m *topModel) drawProxyPopup(b *tui.Buffer) {
 	for i, line := range lines {
 		in.Put(tui.Truncate(line, in.Width(), m.theme.ASCII), 0, i, tui.Style{})
 	}
+}
+
+// fitProxyPopupLines fits a single-proxy popup to rows rows. The exit address
+// lines take priority over the IPv6 status lines that follow them, and the
+// title is kept when room remains after the exit addresses. Spare rows go to
+// the IPv6 status lines and then the middle fields, in their original order.
+func fitProxyPopupLines(lines []string, rows, exitCount, statusCount int) []string {
+	if rows <= 0 || len(lines) <= rows {
+		return lines
+	}
+	trailing := exitCount + statusCount
+	if exitCount <= 0 || trailing <= 0 || trailing >= len(lines) {
+		return lines
+	}
+	statusStart := len(lines) - statusCount
+	exitStart := statusStart - exitCount
+	exits := lines[exitStart:statusStart]
+	status := lines[statusStart:]
+	if rows <= exitCount {
+		return append([]string(nil), exits[exitCount-rows:]...)
+	}
+	out := make([]string, 0, rows)
+	out = append(out, lines[0])
+	remaining := rows - 1 - exitCount
+	statusKeep := min(statusCount, remaining)
+	remaining -= statusKeep
+	middleKeep := min(exitStart-1, remaining)
+	out = append(out, lines[1:1+middleKeep]...)
+	out = append(out, exits...)
+	out = append(out, status[:statusKeep]...)
+	return out
 }
 
 // fitPopupLines cuts lines to fit rows rows: the first line (the title) and the

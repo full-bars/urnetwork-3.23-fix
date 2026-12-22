@@ -223,3 +223,34 @@ func TestTopProxyPopupShowsTheExitInAShortBox(t *testing.T) {
 		t.Fatalf("the short popup clipped the exit details:\n%s", out)
 	}
 }
+
+// A three-row popup cannot hold both exit addresses and both IPv6 status lines.
+// The IPv6 status lines yield first, so TCP and UDP exit addresses both stay.
+func TestTopProxyPopupKeepsBothExitAddressesInAShortBox(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	m.proxyCells = []proxyCell{{index: 0}, {index: 1}}
+	m.proxyDetail = map[int]ProxyCellDetail{
+		1: {IPv6: "yes", IPv6Exit: "2001:db8::1", IPv6UDP: "yes", TCPExit: "192.0.2.1", UDPExit: "192.0.2.2"},
+	}
+	m.proxyPopup = true
+	m.proxyPopupIndices = []int{1}
+	m.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 70, H: 5}
+	buf := tui.New(70, 5)
+	m.drawProxyPopup(buf)
+	out := buf.String()
+	for _, want := range []string{"TCP exit (IPv4) 192.0.2.1", "UDP exit (IPv4) 192.0.2.2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("three-row popup dropped %q:\n%s", want, out)
+		}
+	}
+
+	m.proxyPopupRect = tui.Rect{X: 0, Y: 0, W: 70, H: 11}
+	buf = tui.New(70, 11)
+	m.drawProxyPopup(buf)
+	out = buf.String()
+	for _, want := range []string{"IPv6 exit: yes (2001:db8::1)", "IPv6 UDP: ok"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("tall popup dropped %q:\n%s", want, out)
+		}
+	}
+}
