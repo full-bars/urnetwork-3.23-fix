@@ -258,6 +258,19 @@ func (self *ExtenderDirectory) vouchKeyRecordWithLock(keyRecord *extenderDirecto
 	heap.Push(&self.vouched, entry)
 }
 
+// Forgets any vouched entry for `publicKey` when a newer record for the same
+// key is stored in the directory.
+func (self *ExtenderDirectory) unvouchKeyWithLock(publicKey []byte) {
+	if len(publicKey) != ed25519.PublicKeySize {
+		return
+	}
+	i, ok := self.vouched.keyIndexes[[ed25519.PublicKeySize]byte(publicKey)]
+	if !ok {
+		return
+	}
+	heap.Remove(&self.vouched, i)
+}
+
 // Forgets the vouched key a revocation reaches: one whose record was issued at
 // or before it (B5).
 func (self *ExtenderDirectory) unvouchRevokedWithLock(revocationBody *protocol.ExtenderRevocationBody) {

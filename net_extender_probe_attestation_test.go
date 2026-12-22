@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"slices"
@@ -350,5 +351,42 @@ func TestExtenderProbeAttestationLooksAgainForAWindow(t *testing.T) {
 	wait.fire <- time.Time{}
 	if wait := testNextAttestationWait(t, waits); wait.wait != settings.ProbeInterval || probeAttestation.ProbeCount() != 1 {
 		t.Fatalf("once the window was there the runner waits %s after %d probes, expected one probe", wait.wait, probeAttestation.ProbeCount())
+	}
+}
+
+// The attestation runner must never mutate the shared directory's health state
+// (RecordLimited, RecordFailure, RecordSuccess) when probing candidates.
+func TestExtenderProbeAttestationDoesNotMutateDirectoryHealth(t *testing.T) {
+	probes := &testLatencyProbes{
+		outcomes: map[string][]ExtenderPingOutcome{
+			"192.0.2.10": {ExtenderPingCosigned},
+		},
+	}
+	networkClient, directory, _ := newTestReportingProbeClient(t, probes, "192.0.2.10")
+	ip := testCandidateByIp(t, directory, "192.0.2.10").Ip
+	directory.RecordLatency(ip, 10*time.Millisecond, false)
+
+	settings := ExtenderProbeAttestationSettingsFor(networkClient.settings)
+	after, waits := newTestAttestationAfter()
+	settings.After = after
+	settings.ProbeLatency = func(
+		ctx context.Context,
+		extenderConfig *ExtenderConfig,
+		attestor *ExtenderProbeAttestor,
+	) (*ExtenderLatencyProbe, error) {
+		return nil, &ExtenderLimitedError{RetryAfter: time.Hour}
+	}
+	probeAttestation := NewExtenderProbeAttestation(t.Context(), directory, nil, settings)
+	t.Cleanup(probeAttestation.Close)
+	_ = testNextAttestationWait(t, waits)
+
+	reporter := newTestPingReporter(t, newTestPingPosts(), nil)
+	attestor, _ := newTestProbeAttestor(t)
+	probeAttestation.Add(attestor, reporter)
+	_ = testNextAttestationWait(t, waits)
+
+	candidate := testCandidateByIp(t, directory, "192.0.2.10")
+	if !candidate.LimitedUntil.IsZero() {
+		t.Fatalf("attestation runner mutated directory LimitedUntil=%s", candidate.LimitedUntil)
 	}
 }

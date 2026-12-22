@@ -408,6 +408,7 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 		self.ctx,
 		self.connectSettings,
 		self.directory,
+		false,
 		pickedCandidate,
 		self.settings.ProbeCountPerExtender,
 		self.settings.ProbeTimeout,

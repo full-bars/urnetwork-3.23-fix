@@ -413,6 +413,33 @@ func TestExtenderDirectoryVouchKeepsTheNewestRecord(t *testing.T) {
 	}
 }
 
+// Storing a newer record supersedes any older vouch for the same key so
+// IsVouchedKey cannot fall back to the older vouch once the newer record
+// expires.
+func TestExtenderDirectoryNewerRecordDropsOlderVouch(t *testing.T) {
+	clock := newTestClock()
+	directory, rootPrivateKey, verify := newTestVouchDirectory(t, clock, nil)
+
+	peerPublicKey := newTestExtenderKey(t)
+	olderRecord := signTestVouchRecord(
+		t, rootPrivateKey, peerPublicKey, clock.Now(), clock.Now().Add(4*time.Hour), testVouchIp(1),
+	)
+	evictTestVouchPeer(t, directory, rootPrivateKey, clock, olderRecord, peerPublicKey, 2)
+	if !verify(peerPublicKey) {
+		t.Fatal("evicted older record was not vouched")
+	}
+
+	// Store a newer record with a shorter expiry; it must drop the older vouch.
+	newerRecord := signTestVouchRecord(
+		t, rootPrivateKey, peerPublicKey, clock.Now().Add(time.Second), clock.Now().Add(time.Hour), testVouchIp(1),
+	)
+	applyTestVouchRecord(t, directory, newerRecord)
+	clock.advance(2 * time.Hour)
+	if verify(peerPublicKey) {
+		t.Fatal("older vouch kept key admitted after newer record expired")
+	}
+}
+
 // An active record the address cap leaves without an address is pruned for
 // room alone, and its key stays vouched.
 func TestExtenderDirectoryVouchesARecordTheAddressCapPruned(t *testing.T) {
