@@ -7,3 +7,7 @@ The guard retains up to 1,024 active flow markers. A FIN keeps its marker for a 
 # IP security: CFAA reputation feed exemptions
 
 `CfaaReputationExemptAddrs` (`ip_security_cfaa_exempt.go`) and `security/main.go` subtract well-known exempt endpoints (such as published resolvers and Telegram endpoints) from generated reputation feeds so those endpoints are not blocked by CFAA feeds.
+
+# IP security: peer-to-peer candidates
+
+The policy judges tunneled packets. A peer-to-peer connection is another way a peer can make this host send packets: its ICE candidates name the addresses this host sends connectivity checks to. So a peer's candidates are checked before use (`transport_p2p_webrtc_candidate.go`), both trickled ones and the candidate lines of its offer or answer. The address must be public unicast and not this host or on one of its links, and a hostname candidate is dropped. A same-network peer (`ProvideMode_Network`, the user's own device) may offer any address, its LAN included, so a user's devices still connect directly.
