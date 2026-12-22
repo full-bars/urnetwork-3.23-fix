@@ -163,24 +163,6 @@ On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloa
 
 ## 🗺 How it fits together
 
-**Concept A**
-
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/diagram-providers-narrow-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/images/diagram-providers-narrow-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagram-providers-wide-dark.svg">
-  <img src="docs/images/diagram-providers-wide-light.svg" width="100%" alt="Each proxy, and your own line, is its own provider with its own ID. A proxy carries the traffic on both sides of your machine.">
-</picture>
-
-**Concept B** (preview only)
-
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/diagram-pay-narrow-dark.svg">
-  <source media="(max-width: 600px)" srcset="docs/images/diagram-pay-narrow-light.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagram-pay-wide-dark.svg">
-  <img src="docs/images/diagram-pay-wide-light.svg" width="100%" alt="How a byte you carry is chosen, reserved, carried, counted and paid.">
-</picture>
-
 Your machine connects out to the platform. Traffic then leaves through your own connection (the *direct* slot) and through each proxy you add. `urnet-tools direct off` turns the direct slot off, so only the proxies carry traffic.
 
 ## 🔧 Daily commands
