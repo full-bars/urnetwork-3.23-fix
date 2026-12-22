@@ -3053,6 +3053,29 @@ func (self *ExtenderDirectory) Snapshot() *ExtenderDirectorySnapshot {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 
+	return self.snapshotWithLock(now)
+}
+
+// The entries of Snapshot a public path may carry: every one whose address no
+// gated or channel-restricted record names. Both are read under one lock, so a
+// record applied between the two never slips through.
+func (self *ExtenderDirectory) publicSnapshotEntries() []*ExtenderDirectoryEntry {
+	now := self.settings.Now()
+
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+
+	return slices.DeleteFunc(self.snapshotWithLock(now).Entries, func(entry *ExtenderDirectoryEntry) bool {
+		address := self.ipAddresses[entry.Ip]
+		if address == nil || address.publicKeyHex == "" {
+			return false
+		}
+		keyRecord := self.keyHexRecords[address.publicKeyHex]
+		return keyRecord != nil && keyRecord.recordBody != nil && !ExtenderRecordOpen(keyRecord.recordBody)
+	})
+}
+
+func (self *ExtenderDirectory) snapshotWithLock(now time.Time) *ExtenderDirectorySnapshot {
 	snapshot := &ExtenderDirectorySnapshot{
 		Entries: []*ExtenderDirectoryEntry{},
 	}
