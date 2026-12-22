@@ -321,19 +321,17 @@ try {
                 if (-not $Members.ContainsKey("provider$BinarySuffix")) {
                     throw "Missing provider for $OS/$Arch in $FilePath"
                 }
-                if (-not $Reuse) {
-                    $Free = Get-AvailableBytes $ExtractPath
-                    if ($null -eq $Free -and $Pass -eq 'measured') {
-                        $Deferred += $Base
-                        continue
-                    }
-                    if ($null -ne $Free -and $Free -lt $Required) {
-                        Write-Warning "$Base has $Free bytes available, extraction requires $Required bytes"
-                        continue
-                    }
-                    if ($null -ne $Before -and $Before -lt $AdvisoryFreeBytes) {
-                        Write-Warning "Low space at $Base ($Before bytes before download, below 1 GiB), continuing"
-                    }
+                $Free = Get-AvailableBytes $ExtractPath
+                if ($null -eq $Free -and $Pass -eq 'measured') {
+                    $Deferred += $Base
+                    continue
+                }
+                if ($null -ne $Free -and $Free -lt $Required) {
+                    Write-Warning "$Base has $Free bytes available, extraction requires $Required bytes"
+                    continue
+                }
+                if (-not $Reuse -and $null -ne $Before -and $Before -lt $AdvisoryFreeBytes) {
+                    Write-Warning "Low space at $Base ($Before bytes before download, below 1 GiB), continuing"
                 }
                 $Names = @($Members.Values)
                 tar -xzf $FilePath -C $ExtractPath @Names
@@ -343,7 +341,7 @@ try {
                     (Get-Item -LiteralPath $BinaryPath).Length -eq 0) { throw "Invalid provider at $BinaryPath" }
                 if ($NoCleanup -and -not $Reuse) {
                     $PublishCache = Join-Path $Base $FileName
-                    Copy-Item -LiteralPath $FilePath -Destination $PublishCache -Force
+                    Move-Item -LiteralPath $FilePath -Destination $PublishCache -Force
                 } elseif (-not $NoCleanup -and -not $Reuse) {
                     Remove-Item -LiteralPath $FilePath -Force
                 }
