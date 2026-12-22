@@ -125,6 +125,7 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 		DohSettings: DefaultDohSettings(),
 
 		HttpRateLimitSettings: DefaultHttpRateLimitSettings(),
+		HttpMaxConnsPerHost:   2,
 
 		HelloRetryTimeout: 5 * time.Second,
 
@@ -202,6 +203,13 @@ type ClientStrategySettings struct {
 	// its rate, a 429 (net_http_rate_limit.go). The limit is the process's,
 	// whichever strategy sends the request. Nil takes the defaults.
 	HttpRateLimitSettings *HttpRateLimitSettings
+
+	// HttpMaxConnsPerHost caps the connections each api client the strategy
+	// builds over net/http has to one host: dialing, in use and idle together
+	// (http.Transport.MaxConnsPerHost). Two connections: HTTP/2 carries every
+	// request on one, and the second is a spare. Non-positive leaves the
+	// connections uncapped, net/http's zero.
+	HttpMaxConnsPerHost int
 
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
@@ -1685,6 +1693,9 @@ func (self *clientDialer) HttpClient() *http.Client {
 			// (net_tls.go clientHttpNextProtos). Without it the transport
 			// would speak http/1.1 into an h2-negotiated connection.
 			ForceAttemptHTTP2: true,
+			// a burst on a cold pool waits for the first connections instead of
+			// dialing one a request; HTTP/2 carries them all (HttpMaxConnsPerHost)
+			MaxConnsPerHost: self.settings.HttpMaxConnsPerHost,
 		}
 		self.httpClient = &http.Client{
 			Transport: transport,
