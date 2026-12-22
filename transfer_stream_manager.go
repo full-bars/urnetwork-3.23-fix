@@ -112,7 +112,13 @@ func (self *StreamManager) handleControlFrame(frame *protocol.Frame) error {
 					return err
 				}
 
-				self.streamBuffer.OpenStream(sourceId, destinationId, streamId)
+				opened, err := self.streamBuffer.OpenStream(sourceId, destinationId, streamId)
+				if err != nil {
+					return err
+				}
+				if !opened {
+					return fmt.Errorf("stream buffer at capacity for stream %s", streamId)
+				}
 				return nil
 			}
 
@@ -233,6 +239,7 @@ type StreamBuffer struct {
 	liveSequenceCount         int
 	streamSequences           map[streamSequenceId]*StreamSequence
 	streamSequencesByStreamId map[Id]*StreamSequence
+	sequenceReaped            *Monitor
 }
 
 func NewStreamBuffer(ctx context.Context, streamManager *StreamManager, streamBufferSettings *StreamBufferSettings) *StreamBuffer {
@@ -242,93 +249,124 @@ func NewStreamBuffer(ctx context.Context, streamManager *StreamManager, streamBu
 		streamBufferSettings:      streamBufferSettings,
 		streamSequences:           map[streamSequenceId]*StreamSequence{},
 		streamSequencesByStreamId: map[Id]*StreamSequence{},
+		sequenceReaped:            NewMonitor(),
 	}
 }
 
 func (self *StreamBuffer) ResetStreams() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	for _, streamSequence := range self.streamSequences {
+	for k, streamSequence := range self.streamSequences {
 		streamSequence.Cancel()
+		delete(self.streamSequences, k)
 	}
+	clear(self.streamSequencesByStreamId)
 }
 
 func (self *StreamBuffer) OpenStream(sourceId *Id, destinationId *Id, streamId Id) (bool, error) {
 	streamSequenceId := newStreamSequenceId(sourceId, destinationId, streamId)
 
 	initStreamSequence := func(skip *StreamSequence) *StreamSequence {
-		self.mutex.Lock()
-		defer self.mutex.Unlock()
+		counted := false
+		for {
+			self.mutex.Lock()
 
-		replaced := false
-		streamSequence, ok := self.streamSequences[streamSequenceId]
-		if ok {
-			if skip == nil || skip != streamSequence {
-				streamMetrics.openRequests[streamOpenExisting].Add(1)
-				return streamSequence
-			} else {
-				streamSequence.Cancel()
-				delete(self.streamSequences, streamSequenceId)
-				replaced = true
-			}
-		}
-
-		if streamSequenceByStreamId, ok := self.streamSequencesByStreamId[streamId]; ok {
-			streamSequenceByStreamId.Cancel()
-			delete(self.streamSequencesByStreamId, streamId)
-			replaced = true
-		}
-		if replaced {
-			streamMetrics.openRequests[streamOpenReplaced].Add(1)
-		} else {
-			streamMetrics.openRequests[streamOpenCreated].Add(1)
-		}
-
-		if !replaced && self.streamBufferSettings.MaxStreamSequenceCount > 0 &&
-			self.liveSequenceCount >= self.streamBufferSettings.MaxStreamSequenceCount {
-			return nil
-		}
-
-		streamSequence = NewStreamSequence(self.ctx, self.streamManager, sourceId, destinationId, streamId, self.streamBufferSettings)
-
-		self.liveSequenceCount += 1
-		self.streamSequences[streamSequenceId] = streamSequence
-		self.streamSequencesByStreamId[streamId] = streamSequence
-		streamSequencesLive.Add(1)
-		kind := streamKindOf(sourceId, destinationId)
-		streamMetrics.opened[kind].Add(1)
-		startedAt := time.Now()
-		go HandleError(func() {
-			defer func() {
-				func() {
-					self.mutex.Lock()
-					defer self.mutex.Unlock()
-					streamSequence.Close()
-					// clean up
-					if streamSequence == self.streamSequences[streamSequenceId] {
-						delete(self.streamSequences, streamSequenceId)
-					}
-					if streamSequence == self.streamSequencesByStreamId[streamId] {
+			replaced := false
+			streamSequence, ok := self.streamSequences[streamSequenceId]
+			if ok {
+				if skip == nil || skip != streamSequence {
+					self.mutex.Unlock()
+					streamMetrics.openRequests[streamOpenExisting].Add(1)
+					return streamSequence
+				} else {
+					streamSequence.Cancel()
+					delete(self.streamSequences, streamSequenceId)
+					if self.streamSequencesByStreamId[streamId] == streamSequence {
 						delete(self.streamSequencesByStreamId, streamId)
 					}
-					self.liveSequenceCount -= 1
-					streamSequencesLive.Add(-1)
-					reason := streamEndCancelled
-					if streamSequence.endedByTransport.Load() {
-						reason = streamEndTransportEnded
-					}
-					streamMetrics.closed[kind][reason].Add(1)
-					streamMetrics.observeLifetime(kind, time.Since(startedAt))
-				}()
-				// the seam runs with the mutex released so a test hook can
-				// read the maps
-				if reaped := self.streamBufferSettings.StreamSequenceReapedForTest; reaped != nil {
-					reaped(streamSequence)
+					replaced = true
 				}
-			}()
-			streamSequence.Run()
-		})
-		return streamSequence
+			}
+
+			if streamSequenceByStreamId, ok := self.streamSequencesByStreamId[streamId]; ok {
+				streamSequenceByStreamId.Cancel()
+				delete(self.streamSequencesByStreamId, streamId)
+				if existingKey := newStreamSequenceId(streamSequenceByStreamId.sourceId, streamSequenceByStreamId.destinationId, streamId); self.streamSequences[existingKey] == streamSequenceByStreamId {
+					delete(self.streamSequences, existingKey)
+				}
+				replaced = true
+			}
+			if replaced && !counted {
+				streamMetrics.openRequests[streamOpenReplaced].Add(1)
+				counted = true
+			}
+
+			if self.streamBufferSettings.MaxStreamSequenceCount > 0 &&
+				self.liveSequenceCount >= self.streamBufferSettings.MaxStreamSequenceCount {
+				// If retiring generations are still exiting (from a replacement
+				// or reset), wait outside the mutex for a slot to free rather
+				// than bypassing MaxStreamSequenceCount or dropping a reset.
+				if len(self.streamSequences) < self.liveSequenceCount {
+					reaped := self.sequenceReaped.NotifyChannel()
+					self.mutex.Unlock()
+					select {
+					case <-self.ctx.Done():
+						return nil
+					case <-reaped:
+						continue
+					}
+				}
+				self.mutex.Unlock()
+				return nil
+			}
+			if !counted {
+				streamMetrics.openRequests[streamOpenCreated].Add(1)
+				counted = true
+			}
+
+			streamSequence = NewStreamSequence(self.ctx, self.streamManager, sourceId, destinationId, streamId, self.streamBufferSettings)
+
+			self.liveSequenceCount += 1
+			self.streamSequences[streamSequenceId] = streamSequence
+			self.streamSequencesByStreamId[streamId] = streamSequence
+			self.mutex.Unlock()
+			streamSequencesLive.Add(1)
+			kind := streamKindOf(sourceId, destinationId)
+			streamMetrics.opened[kind].Add(1)
+			startedAt := time.Now()
+			go HandleError(func() {
+				defer func() {
+					func() {
+						self.mutex.Lock()
+						defer self.mutex.Unlock()
+						streamSequence.Close()
+						// clean up
+						if streamSequence == self.streamSequences[streamSequenceId] {
+							delete(self.streamSequences, streamSequenceId)
+						}
+						if streamSequence == self.streamSequencesByStreamId[streamId] {
+							delete(self.streamSequencesByStreamId, streamId)
+						}
+						self.liveSequenceCount -= 1
+						streamSequencesLive.Add(-1)
+						reason := streamEndCancelled
+						if streamSequence.endedByTransport.Load() {
+							reason = streamEndTransportEnded
+						}
+						streamMetrics.closed[kind][reason].Add(1)
+						streamMetrics.observeLifetime(kind, time.Since(startedAt))
+					}()
+					self.sequenceReaped.NotifyAll()
+					// the seam runs with the mutex released so a test hook can
+					// read the maps
+					if reaped := self.streamBufferSettings.StreamSequenceReapedForTest; reaped != nil {
+						reaped(streamSequence)
+					}
+				}()
+				streamSequence.Run()
+			})
+			return streamSequence
+		}
 	}
 
 	var streamSequence *StreamSequence
