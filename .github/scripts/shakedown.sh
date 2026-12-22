@@ -301,7 +301,7 @@ gate_selftest() {
   [ "${rp_out%% *}" = "-" ] && [ "${rp_out##* }" = "4321" ] || { t1bad "SELF-TEST-FAIL: delimiter-free data line is '$rp_out', want '- 4321'"; gf=1; }
   [ "$(printf '%s\n' "$rp_out" | wc -l)" = "1" ] || { t1bad "SELF-TEST-FAIL: delimiter-free data line has extra lines: '$rp_out'"; gf=1; }
   grep -q "systemctl-noise" "$tf.rperr" || { t1bad "SELF-TEST-FAIL: delimiter-free stub noise did not land on stderr: $(head -1 "$tf.rperr")"; gf=1; }
-  rm -f "$tf.rperr"
+  rm -f "$tf" "$tf.rperr" "$tf.werr" "${tf}.cnt"
   RAMLOG="$saved"
   [ "$gf" = "0" ] && ok "gate self-test: RAM-log freshness predicate verified (identity gate, trim-safe)"
 }
@@ -424,18 +424,20 @@ restart_provider() {
 # SIGTERM lands are past the mark and count as post-restart samples, carrying
 # pre-clear ids into the cleared-cache window. Both fired on the rc5 run (2
 # of 12 sampled ids carried over). Bounded like restart_provider: a unit that
-# refuses to stop must not kill the job; the caller's assertions then report
-# it.
+# refuses to stop must not kill the job, but stop_provider returns failure so
+# callers skip the race-prone identity checks instead of running them against
+# a still-live old process.
 stop_provider() {
   timeout 180 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user stop urnetwork.service >&2
   local end=$(( $(date +%s) + 60 ))
   while pgrep -u urnet -f 'urnetwork provide' >/dev/null 2>&1; do
     if [ "$(date +%s)" -ge "$end" ]; then
-      echo "WARN: urnetwork provide still running 60s after stop; the next mark may include its lines" >&2
-      break
+      echo "WARN: urnetwork provide still running 60s after stop; caller must skip the next identity check" >&2
+      return 1
     fi
     sleep 1
   done
+  return 0
 }
 
 # start_provider: start the unit and return the pre-start marks in
@@ -763,9 +765,20 @@ fi
 curl -fSsL https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/refs/heads/main/scripts/install-urnet-docker.sh -o /tmp/install-docker.sh
 sh /tmp/install-docker.sh 2>&1 | grep -q "sha256 verified" && ok "install-urnet-docker.sh verified" || bad "docker installer"
 run_check "urnet-docker version" /usr/local/bin/urnet-docker version 2>&1
-mkdir -p /tmp/docker-state && cp /home/urnet/.urnetwork/jwt /tmp/docker-state/jwt && cp /home/urnet/.urnetwork/network.json /tmp/docker-state/network.json
+rm -rf /tmp/docker-state && install -d -m 700 /tmp/docker-state && cp /home/urnet/.urnetwork/jwt /tmp/docker-state/jwt && cp /home/urnet/.urnetwork/network.json /tmp/docker-state/network.json && chmod 600 /tmp/docker-state/jwt /tmp/docker-state/network.json
 # MUST-FIX 10: pull the EXPECTED image tag, not :latest (which lags a tag
 # push). The image tag follows the release tag.
+DOCKER_READY=0
+for _ in $(seq 1 20); do
+  if timeout 60 docker manifest inspect "ghcr.io/full-bars/urnetwork-3.23-fix:${EXPECTED_VERSION}" >/dev/null 2>&1; then
+    DOCKER_READY=1
+    break
+  fi
+  sleep 30
+done
+if [ "$DOCKER_READY" != "1" ]; then
+  echo "INFO: image manifest for ${EXPECTED_VERSION} not ready after wait; attempting pull anyway" | tee -a "$REPORT"
+fi
 run_check "image pulled" timeout 300 docker pull "ghcr.io/full-bars/urnetwork-3.23-fix:${EXPECTED_VERSION}" 2>&1
 # MUST-FIX 6 (docker): pass the cap into the container via env var.
 docker run -d --name urnetwork-test -v /tmp/docker-state:/root/.urnetwork -e PROXY_URL_MAX=200 -e BUILD=jwt "ghcr.io/full-bars/urnetwork-3.23-fix:${EXPECTED_VERSION}" >/dev/null 2>&1
@@ -814,20 +827,24 @@ N_BEFORE=$(wc -l < "$CIDS_BEFORE")
 #    restart: the mark must sit on a quiescent boundary (see stop_provider),
 #    otherwise lines the old process emits during the stop window can satisfy
 #    this check by themselves (it would then pass with reuse broken).
-stop_provider
-__RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
-wait_client_id "$MARK" 120 >/dev/null
-# wait_client_id returns on the FIRST id; settle so several proxies have
-# re-authed and the set comparison has more than one sample to work with.
-sleep 20
-cids_since "$MARK" > "$CIDS_AFTER"
-N_AFTER=$(wc -l < "$CIDS_AFTER")
-N_REUSED=$(markers_since "$MARK" | grep -c "reused" || true)
-N_OVERLAP=$(comm -12 "$CIDS_BEFORE" "$CIDS_AFTER" | wc -l)
-if [ "$N_AFTER" -gt 0 ] && [ "${N_REUSED:-0}" -gt 0 ] && [ "$N_OVERLAP" -gt 0 ]; then
-  ok "hot-restart reused client_ids ($N_REUSED reused markers, $N_OVERLAP of $N_AFTER ids carried over)"
+N_AFTER=0
+if ! stop_provider; then
+  bad "hot-restart reuse test skipped: urnetwork provide did not stop within 60s"
 else
-  bad "hot-restart did NOT reuse client_ids (after=$N_AFTER reused_markers=${N_REUSED:-0} overlap=$N_OVERLAP)"
+  __RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
+  wait_client_id "$MARK" 120 >/dev/null
+  # wait_client_id returns on the FIRST id; settle so several proxies have
+  # re-authed and the set comparison has more than one sample to work with.
+  sleep 20
+  cids_since "$MARK" > "$CIDS_AFTER"
+  N_AFTER=$(wc -l < "$CIDS_AFTER")
+  N_REUSED=$(markers_since "$MARK" | grep -c "reused" || true)
+  N_OVERLAP=$(comm -12 "$CIDS_BEFORE" "$CIDS_AFTER" | wc -l)
+  if [ "$N_AFTER" -gt 0 ] && [ "${N_REUSED:-0}" -gt 0 ] && [ "$N_OVERLAP" -gt 0 ]; then
+    ok "hot-restart reused client_ids ($N_REUSED reused markers, $N_OVERLAP of $N_AFTER ids carried over)"
+  else
+    bad "hot-restart did NOT reuse client_ids (after=$N_AFTER reused_markers=${N_REUSED:-0} overlap=$N_OVERLAP)"
+  fi
 fi
 
 # 2) Clear the persisted client-JWT cache, restart -> ids must mint NEW, and
@@ -836,22 +853,25 @@ fi
 #    rm (a missing file makes flushBatchLocked rewrite the whole map), and
 #    its tail client_id lines land past the mark as if post-restart. That
 #    race is the rc5 false fail (2 of 12 sampled ids carried over).
-stop_provider
-rm -f /home/urnet/.urnetwork/.client_jwts.json
-__RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
-wait_client_id "$MARK" 120 >/dev/null
-sleep 20
-cids_since "$MARK" > "$CIDS_FRESH"
-N_FRESH=$(wc -l < "$CIDS_FRESH")
-N_NEW=$(markers_since "$MARK" | grep -c "new" || true)
-# Union of BOTH pre-clear sets: CIDS_AFTER is only a 20s sample, so an
-# identity present in CIDS_BEFORE but not sampled into CIDS_AFTER could
-# reappear after the cache clear without ever raising N_CARRIED.
-N_CARRIED=$(comm -12 <(sort -u "$CIDS_BEFORE" "$CIDS_AFTER") "$CIDS_FRESH" | wc -l)
-if [ "$N_FRESH" -gt 0 ] && [ "${N_NEW:-0}" -gt 0 ] && [ "$N_CARRIED" -eq 0 ]; then
-  ok "cleared cache minted NEW client_ids ($N_NEW new markers, 0 of $N_AFTER carried over)"
+if ! stop_provider; then
+  bad "hot-restart cache-clear test skipped: urnetwork provide did not stop within 60s"
 else
-  bad "cleared cache did NOT mint new client_ids (fresh=$N_FRESH new_markers=${N_NEW:-0} carried_over=$N_CARRIED)"
+  rm -f /home/urnet/.urnetwork/.client_jwts.json
+  __RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
+  wait_client_id "$MARK" 120 >/dev/null
+  sleep 20
+  cids_since "$MARK" > "$CIDS_FRESH"
+  N_FRESH=$(wc -l < "$CIDS_FRESH")
+  N_NEW=$(markers_since "$MARK" | grep -c "new" || true)
+  # Union of BOTH pre-clear sets: CIDS_AFTER is only a 20s sample, so an
+  # identity present in CIDS_BEFORE but not sampled into CIDS_AFTER could
+  # reappear after the cache clear without ever raising N_CARRIED.
+  N_CARRIED=$(comm -12 <(sort -u "$CIDS_BEFORE" "$CIDS_AFTER") "$CIDS_FRESH" | wc -l)
+  if [ "$N_FRESH" -gt 0 ] && [ "${N_NEW:-0}" -gt 0 ] && [ "$N_CARRIED" -eq 0 ]; then
+    ok "cleared cache minted NEW client_ids ($N_NEW new markers, 0 of ${N_AFTER:-0} carried over)"
+  else
+    bad "cleared cache did NOT mint new client_ids (fresh=$N_FRESH new_markers=${N_NEW:-0} carried_over=$N_CARRIED)"
+  fi
 fi
 rm -f "$CIDS_BEFORE" "$CIDS_AFTER" "$CIDS_FRESH"
 
@@ -918,22 +938,25 @@ L_SNAP_OFF=$(mktemp); L_SNAP_ON=$(mktemp)
 # 1) Toggle OFF + cleared cache: every identity must be freshly minted, and
 #    nothing may be reused. Stop/clear/start, the same quiescent order as H
 #    step 2: the clear must not race the running process (see stop_provider).
-stop_provider
-rm -f /home/urnet/.urnetwork/.client_jwts.json
-__RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
-wait_client_id "$MARK" 120 >/dev/null
-# wait_client_id returns on the FIRST id; settle so several proxies have
-# re-authed and the marker counts have more than one sample.
-sleep 20
-markers_snapshot "$MARK" > "$L_SNAP_OFF"
-awk '{print $2}' "$L_SNAP_OFF" | sort -u > "$L_CIDS_OFF"
-N_OFF=$(wc -l < "$L_CIDS_OFF")
-N_OFF_NEW=$(awk '{print $3}' "$L_SNAP_OFF" | grep -c "new" || true)
-N_OFF_REUSED=$(awk '{print $3}' "$L_SNAP_OFF" | grep -c "reused" || true)
-if [ "$N_OFF" -gt 0 ] && [ "${N_OFF_NEW:-0}" -gt 0 ] && [ "${N_OFF_REUSED:-0}" -eq 0 ]; then
-  ok "hot-restart OFF minted new client_ids ($N_OFF_NEW new, 0 reused)"
+if ! stop_provider; then
+  bad "L: hot-restart OFF test skipped: urnetwork provide did not stop within 60s"
 else
-  bad "hot-restart OFF did not mint fresh identities (ids=$N_OFF new=${N_OFF_NEW:-0} reused=${N_OFF_REUSED:-0})"
+  rm -f /home/urnet/.urnetwork/.client_jwts.json
+  __RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
+  wait_client_id "$MARK" 120 >/dev/null
+  # wait_client_id returns on the FIRST id; settle so several proxies have
+  # re-authed and the marker counts have more than one sample.
+  sleep 20
+  markers_snapshot "$MARK" > "$L_SNAP_OFF"
+  awk '{print $2}' "$L_SNAP_OFF" | sort -u > "$L_CIDS_OFF"
+  N_OFF=$(wc -l < "$L_CIDS_OFF")
+  N_OFF_NEW=$(awk '{print $3}' "$L_SNAP_OFF" | grep -c "new" || true)
+  N_OFF_REUSED=$(awk '{print $3}' "$L_SNAP_OFF" | grep -c "reused" || true)
+  if [ "$N_OFF" -gt 0 ] && [ "${N_OFF_NEW:-0}" -gt 0 ] && [ "${N_OFF_REUSED:-0}" -eq 0 ]; then
+    ok "hot-restart OFF minted new client_ids ($N_OFF_NEW new, 0 reused)"
+  else
+    bad "hot-restart OFF did not mint fresh identities (ids=$N_OFF new=${N_OFF_NEW:-0} reused=${N_OFF_REUSED:-0})"
+  fi
 fi
 
 # 2) Restore the default (remove override) so the rest of the run reuses
@@ -942,21 +965,26 @@ fi
 #    the toggle back ON must reuse those very ids. Stop before touching the
 #    override: the new process must be the only one writing the store or the
 #    log during the sampled window (see stop_provider).
-stop_provider
-rm -f "$OVERRIDE_DIR/override.conf"
-runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
-__RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
-wait_client_id "$MARK" 120 >/dev/null
-sleep 20
-markers_snapshot "$MARK" > "$L_SNAP_ON"
-awk '{print $2}' "$L_SNAP_ON" | sort -u > "$L_CIDS_ON"
-N_ON=$(wc -l < "$L_CIDS_ON")
-N_ON_REUSED=$(awk '{print $3}' "$L_SNAP_ON" | grep -c "reused" || true)
-N_ON_OVERLAP=$(comm -12 "$L_CIDS_OFF" "$L_CIDS_ON" | wc -l)
-if [ "$N_ON" -gt 0 ] && [ "${N_ON_REUSED:-0}" -gt 0 ] && [ "$N_ON_OVERLAP" -gt 0 ]; then
-  ok "hot-restart back ON reused client_ids ($N_ON_REUSED reused markers, $N_ON_OVERLAP of $N_ON carried over)"
+if ! stop_provider; then
+  bad "L: hot-restart back ON test skipped: urnetwork provide did not stop within 60s"
+  rm -f "$OVERRIDE_DIR/override.conf"
+  runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
 else
-  bad "hot-restart back ON did not reuse (ids=$N_ON reused=${N_ON_REUSED:-0} overlap=$N_ON_OVERLAP)"
+  rm -f "$OVERRIDE_DIR/override.conf"
+  runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
+  __RP_OUT=$(start_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
+  wait_client_id "$MARK" 120 >/dev/null
+  sleep 20
+  markers_snapshot "$MARK" > "$L_SNAP_ON"
+  awk '{print $2}' "$L_SNAP_ON" | sort -u > "$L_CIDS_ON"
+  N_ON=$(wc -l < "$L_CIDS_ON")
+  N_ON_REUSED=$(awk '{print $3}' "$L_SNAP_ON" | grep -c "reused" || true)
+  N_ON_OVERLAP=$(comm -12 "$L_CIDS_OFF" "$L_CIDS_ON" | wc -l)
+  if [ "$N_ON" -gt 0 ] && [ "${N_ON_REUSED:-0}" -gt 0 ] && [ "$N_ON_OVERLAP" -gt 0 ]; then
+    ok "hot-restart back ON reused client_ids ($N_ON_REUSED reused markers, $N_ON_OVERLAP of $N_ON carried over)"
+  else
+    bad "hot-restart back ON did not reuse (ids=$N_ON reused=${N_ON_REUSED:-0} overlap=$N_ON_OVERLAP)"
+  fi
 fi
 rm -f "$L_CIDS_OFF" "$L_CIDS_ON" "$L_SNAP_OFF" "$L_SNAP_ON"
 
@@ -1375,7 +1403,7 @@ echo "  tool version before re-pin refresh: $T_OLD_TOOL_VER" | tee -a "$REPORT"
 # skipped. (It failed 37.0 and 36.0 for that reason: a same-version re-pin could
 # not confirm the handoff within its window while the gated one passed.)
 if echo "$T_OLD_TOOL_VER" | grep -qF "$EXPECTED_BASE"; then
-  echo "SKIP: T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below" | tee -a "$REPORT"
+  skip "T: (old-tool coverage) the pre-refresh tool is already $EXPECTED_BASE, so this leg would repeat the gated re-pin below"
 else
   T_OLD_RPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_OLD_RPIN_RC=$?
   # Always keep the tail of the output so a failure can be read from the report.
@@ -1413,12 +1441,28 @@ rm -f /tmp/urnet-tools-t
 # this release just above, so this check runs with the tool users actually
 # get; the old-tool leg above documents the pre-33 verification gap it
 # replaces.
-run_check "T: re-pin to $EXPECTED_VERSION after fetchLatestRelease exercise" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
-BIN_VER_REPINNED=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
-if [ -n "$BIN_VER_REPINNED" ] && echo "$BIN_VER_REPINNED" | grep -qF "$EXPECTED_BASE"; then
-  ok "T: re-pinned to $EXPECTED_BASE after fetchLatestRelease exercise ($BIN_VER_REPINNED)"
+T_BIN_VER_BEFORE_REPIN=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9A-Za-z.-]+" || true)
+T_EXPECTED_FULL=$(echo "$EXPECTED_VERSION" | grep -oE "v3\.23\.0-fix\.[0-9A-Za-z.-]+" | head -1)
+if [ -n "$T_BIN_VER_BEFORE_REPIN" ] && [ "$T_BIN_VER_BEFORE_REPIN" = "$T_EXPECTED_FULL" ]; then
+  # cmdUpdate skips with reportAlreadyCurrent when the target is already
+  # installed; -f does not bypass that. Run the command and verify it stays on
+  # the target, but record that the update path was not exercised.
+  T_REPIN_OUT=$(timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1); T_REPIN_RC=$?
+  echo "$T_REPIN_OUT" | tail -8 | sed 's/^/    | /' | tee -a "$REPORT"
+  BIN_VER_REPINNED=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+  if [ "$T_REPIN_RC" -eq 0 ] && [ -n "$BIN_VER_REPINNED" ] && [ "$BIN_VER_REPINNED" = "$T_EXPECTED_FULL" ]; then
+    skip "T: gated re-pin to $EXPECTED_BASE was a same-version no-op (provider already on $T_BIN_VER_BEFORE_REPIN); update path not exercised"
+  else
+    t1bad "T: same-version re-pin to $EXPECTED_BASE failed (exit $T_REPIN_RC, got $BIN_VER_REPINNED) -- later sections would test the wrong binary"
+  fi
 else
-  t1bad "T: re-pin to $EXPECTED_BASE failed after fetchLatestRelease exercise (got $BIN_VER_REPINNED) -- later sections would test the wrong binary"
+  run_check "T: re-pin to $EXPECTED_VERSION after fetchLatestRelease exercise" timeout 300 urnet-tools update --tag "$EXPECTED_VERSION" -f 2>&1
+  BIN_VER_REPINNED=$(/home/urnet/.local/share/urnetwork-provider/bin/urnetwork --version 2>&1 | grep -m1 -oE "v3\.23\.0-fix\.[0-9.]+" || true)
+  if [ -n "$BIN_VER_REPINNED" ] && echo "$BIN_VER_REPINNED" | grep -qF "$EXPECTED_BASE"; then
+    ok "T: re-pinned to $EXPECTED_BASE after fetchLatestRelease exercise ($BIN_VER_REPINNED)"
+  else
+    t1bad "T: re-pin to $EXPECTED_BASE failed after fetchLatestRelease exercise (got $BIN_VER_REPINNED) -- later sections would test the wrong binary"
+  fi
 fi
 __RP_OUT=$(restart_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
 CID=$(wait_client_id "$MARK" 120)
@@ -1570,8 +1614,16 @@ CID_U=$(wait_client_id "$U1_MARK" 120)
 # U2: `systemctl --user status` shows a live STATUS= line (sd_notify
 # extended status), e.g. "N/M proxies authenticated". This never appeared
 # pre-fix.
-U2_STATUS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user status urnetwork.service 2>&1)
-if echo "$U2_STATUS" | grep -qE '[0-9]+/[0-9]+ proxies'; then
+U2_OK=0
+for _ in $(seq 1 20); do
+  U2_STATUS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user status urnetwork.service 2>&1)
+  if echo "$U2_STATUS" | grep -qE '[0-9]+/[0-9]+ proxies'; then
+    U2_OK=1
+    break
+  fi
+  sleep 1
+done
+if [ "$U2_OK" = "1" ]; then
   ok "U2: systemctl status shows a live proxy-count STATUS= line"
 else
   echo "$U2_STATUS" | grep -i "Status:" | tee -a "$REPORT"
@@ -2104,10 +2156,10 @@ EOF
   chown -R urnet:urnet /home/urnet/.config
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
-  timeout 90 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
+  timeout 60 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
   W8_RESTART_RC=$?
   if [ "$W8_RESTART_RC" -eq 124 ]; then
-    echo "INFO: W8 (T8): unit restart under Type=$w8_type timed out at 90s -- systemd's own semantics for a non-forking binary under Type=$w8_type, not a hotswap bug. Recording and moving on." | tee -a "$REPORT"
+    echo "INFO: W8 (T8): unit restart under Type=$w8_type timed out at 60s -- systemd's own semantics for a non-forking binary under Type=$w8_type, not a hotswap bug. Recording and moving on." | tee -a "$REPORT"
     skip "W8 (T8): Type=$w8_type restart timed out (systemd Type=$w8_type semantics, not exercised further)"
     continue
   fi
@@ -2344,6 +2396,7 @@ Z_XDG="/run/user/$(id -u $Z_USER)"
 # No such file or directory" -- the exact failure that made 8 Z checks fail
 # on every recent tag. Start the manager explicitly as root and WAIT for its
 # private bus socket before any --user call for this user.
+mkdir -p "$Z_XDG" && chmod 700 "$Z_XDG" && chown "$Z_USER:$Z_USER" "$Z_XDG"
 systemctl start "user@$(id -u "$Z_USER").service" 2>/dev/null || true
 Z_BUS_OK=0
 for _ in $(seq 1 30); do
@@ -2355,7 +2408,6 @@ if [ "$Z_BUS_OK" = "1" ]; then
 else
   bad "Z: user manager for $Z_USER never came up ($Z_XDG/bus missing) -- --user calls will fail"
 fi
-mkdir -p "$Z_XDG" && chown "$Z_USER:$Z_USER" "$Z_XDG"
 runuser -u "$Z_USER" -- env XDG_RUNTIME_DIR="$Z_XDG" systemctl --user daemon-reload
 # Bounded: the copied unit may be Type=notify (the base unit is migrated for a
 # >=31 binary), under which `systemctl start` blocks until READY=1. A bounded
@@ -2447,7 +2499,7 @@ if id "$Z_USER" >/dev/null 2>&1; then
 else
   ok "Z: second-provider user removed, single-provider state restored"
 fi
-if urnet-tools status >/dev/null 2>&1; then
+if urnet-tools status --json >/dev/null 2>&1; then
   ok "Z: no-target invocation works again with a single provider (teardown verified)"
 else
   bad "Z: no-target invocation still refuses after teardown -- second provider not fully gone"
@@ -2455,6 +2507,11 @@ fi
 
 # ============ PHASE 2: long observation (20-100m) ============
 section "PHASE 2 START: long observation window"
+# Capture a journald cursor for the kernel log at Phase 2 start; the end
+# check reads only entries after it, so earlier OOM lines (including Section
+# X's intentional low-memory test) cannot skew the result.
+P2_OOM_CURSOR_OUT=$(journalctl -k --no-pager -n 0 --show-cursor 2>/dev/null); P2_OOM_CURSOR_RC=$?
+P2_OOM_CURSOR=$(printf '%s\n' "$P2_OOM_CURSOR_OUT" | sed -n 's/^-- cursor: //p' | tail -1)
 # MUST-FIX 3/Q5: remove-dead needs >= 65m of UNINTERRUPTED uptime. The final
 # restart below resets StartedAt, and NO further restarts happen until the
 # remove-dead call at the end (~110m in). Seed the blackhole NOW so the
@@ -2546,8 +2603,27 @@ N_RESTARTS=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) sy
 if [ -n "${N_RESTARTS:-}" ] && [ "${N_RESTARTS:-0}" -gt 12 ]; then
   t1bad "NRestarts=$N_RESTARTS. Provider crash-looping beyond script restarts"
 fi
-OOM_HITS=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory")
-[ "${OOM_HITS:-0}" -gt 0 ] && t1bad "kernel OOM kill detected ($OOM_HITS)" || ok "no kernel OOM kills"
+P2_OOM_INCONCLUSIVE=0
+OOM_HITS=0
+if [ -z "${P2_OOM_CURSOR:-}" ] || [ "${P2_OOM_CURSOR_RC:-1}" -ne 0 ]; then
+  P2_OOM_INCONCLUSIVE=1
+  echo "WARN: Phase 2 kernel OOM check inconclusive: could not capture a journald cursor (exit ${P2_OOM_CURSOR_RC:-unknown})" | tee -a "$REPORT"
+else
+  OOM_AFTER_OUT=$(journalctl -k --no-pager --after-cursor "$P2_OOM_CURSOR" 2>&1); OOM_AFTER_RC=$?
+  if [ "$OOM_AFTER_RC" -ne 0 ]; then
+    P2_OOM_INCONCLUSIVE=1
+    echo "WARN: Phase 2 kernel OOM check inconclusive: journalctl --after-cursor failed (exit $OOM_AFTER_RC): $(printf '%s' "$OOM_AFTER_OUT" | head -2 | tr '\n' ' ')" | tee -a "$REPORT"
+  else
+    OOM_HITS=$(printf '%s\n' "$OOM_AFTER_OUT" | grep -ci "out of memory" || true)
+  fi
+fi
+if [ "$P2_OOM_INCONCLUSIVE" = "1" ]; then
+  t1bad "Phase 2 kernel OOM check inconclusive (journald cursor unavailable or after-cursor read failed)"
+elif [ "${OOM_HITS:-0}" -gt 0 ]; then
+  t1bad "kernel OOM kill detected during Phase 2 ($OOM_HITS)"
+else
+  ok "no kernel OOM kills during Phase 2"
+fi
 
 # Q4 admission gates (after the long window): cache + Up, with the
 # inconsistency case as the real block (healthy cache, zero admissions =
@@ -2615,11 +2691,12 @@ section "AB. Command surface coverage"
 # because this battery exercised ten commands and none of the surface added
 # after it was written.
 #
-# The assertion is deliberately weak on OUTPUT and strict on REACHABILITY: a
-# command may legitimately report that a feature is off or that there is
-# nothing to show, but it must not die because it was never wired up. The
-# three failures below are the ones that mean "this command is broken", not
-# "this node has nothing to report".
+# The assertion is strict on exit status and reachability: every command must
+# exit 0 on a healthy node, except `proxy health`, which streams its event log
+# and is allowed to run until the bounded timeout. A non-zero exit, a
+# command-not-found or exec failure, a missing-socket dial or connection
+# refusal, an unknown command, or a panic/fatal output all mean the command is
+# broken.
 # Invoked directly, not through runuser, matching every other call site in
 # this script. urnet-tools self-elevates and resolves its own target; routing
 # it through another user depends on a PATH this script never establishes,
@@ -2627,18 +2704,22 @@ section "AB. Command surface coverage"
 cmd_reachable() {
   local name="$1"; shift
   local out rc
-  # Bounded: a streaming command (`proxy health` tails its event log) would
-  # otherwise block the whole suite until the job timeout. 124 = it started
-  # streaming, which is reachable; the output checks below still apply.
+  # Bounded: `proxy health` tails its event log, so it would otherwise block
+  # the whole suite until the job timeout. Exit 124 is accepted ONLY for that
+  # streaming command; any other command timing out is a failure.
   out=$(timeout 20 "$@" 2>&1); rc=$?
-  [ "$rc" = 124 ] && rc=0
   if echo "$out" | grep -qiE "unknown command|unknown proxy subcommand|unknown key"; then
     bad "AB: $name is not wired up (unknown command)"
     echo "$out" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
     return 1
   fi
-  if echo "$out" | grep -qiE "dial unix .*: connect: no such file or directory"; then
-    bad "AB: $name dialled a socket the provider does not open"
+  if echo "$out" | grep -qiE "dial unix .*: connect: no such file or directory|connect: no such file or directory|connect: connection refused|connection refused"; then
+    bad "AB: $name could not reach the provider (socket dial or connection refused)"
+    echo "$out" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
+    return 1
+  fi
+  if echo "$out" | grep -qiE "command not found|executable file not found|exec format error|failed to execute"; then
+    bad "AB: $name could not be executed (command not found or exec failure)"
     echo "$out" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
     return 1
   fi
@@ -2647,7 +2728,21 @@ cmd_reachable() {
     echo "$out" | head -5 | sed 's/^/    | /' | tee -a "$REPORT"
     return 1
   fi
-  ok "AB: $name reachable (exit $rc)"
+  if [ "$rc" -eq 124 ]; then
+    if [ "$name" = "proxy health" ]; then
+      ok "AB: $name reachable (streaming, still running at 20s timeout)"
+      return 0
+    fi
+    bad "AB: $name timed out at 20s without exiting (exit 124)"
+    echo "$out" | head -5 | sed 's/^/    | /' | tee -a "$REPORT"
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    bad "AB: $name failed (exit $rc)"
+    echo "$out" | head -5 | sed 's/^/    | /' | tee -a "$REPORT"
+    return 1
+  fi
+  ok "AB: $name reachable (exit 0)"
   return 0
 }
 
@@ -2670,18 +2765,32 @@ cmd_reachable "sn-status"      urnet-tools sn-status
 cmd_reachable "show-ip status" urnet-tools show-ip status
 cmd_reachable "set (list all)" urnet-tools set
 
-# `metrics on` legitimately refuses when URNETWORK_METRICS is unset: the
-# listener has no address to bind. That refusal is by design, so assert the
-# command REACHES the provider and refuses for the right reason, rather than
-# failing because it cannot find the socket at all.
-METRICS_OUT=$(urnet-tools metrics on 2>&1 || true)
-if echo "$METRICS_OUT" | grep -qiE "dial unix .*: connect: no such file or directory"; then
-  bad "AB: metrics dialled a socket the provider does not open"
+# `metrics on` must reach the provider and exit 0 on a healthy node. The one
+# documented refusal is when URNETWORK_METRICS disables the endpoint
+# (off/false/no/0/none): applyMetricsLive returns
+# "metrics on: disabled by URNETWORK_METRICS" (provider/control_socket.go).
+# Accept only that refusal or success; reject panics, connect/exec errors,
+# unknown command, and any other non-zero exit.
+METRICS_OUT=$(timeout 20 urnet-tools metrics on 2>&1); METRICS_RC=$?
+if echo "$METRICS_OUT" | grep -qiE "unknown command|unknown key"; then
+  bad "AB: metrics is not wired up (unknown command)"
   echo "$METRICS_OUT" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
-elif echo "$METRICS_OUT" | grep -qiE "unknown command"; then
-  bad "AB: metrics is not wired up"
+elif echo "$METRICS_OUT" | grep -qiE "dial unix .*: connect: no such file or directory|connect: no such file or directory|connect: connection refused|connection refused"; then
+  bad "AB: metrics could not reach the provider (socket dial or connection refused)"
+  echo "$METRICS_OUT" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
+elif echo "$METRICS_OUT" | grep -qiE "command not found|executable file not found|exec format error|failed to execute"; then
+  bad "AB: metrics could not be executed (command not found or exec failure)"
+  echo "$METRICS_OUT" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
+elif echo "$METRICS_OUT" | grep -qiE "^panic:|fatal error:"; then
+  bad "AB: metrics panicked"
+  echo "$METRICS_OUT" | head -5 | sed 's/^/    | /' | tee -a "$REPORT"
+elif [ "$METRICS_RC" -eq 0 ]; then
+  ok "AB: metrics reaches the provider (exit 0)"
+elif echo "$METRICS_OUT" | grep -qF "metrics on: disabled by URNETWORK_METRICS"; then
+  ok "AB: metrics on refused because URNETWORK_METRICS disables the endpoint (documented refusal)"
 else
-  ok "AB: metrics reaches the provider (refusal without URNETWORK_METRICS is by design)"
+  bad "AB: metrics on failed unexpectedly (exit $METRICS_RC)"
+  echo "$METRICS_OUT" | head -5 | sed 's/^/    | /' | tee -a "$REPORT"
 fi
 
 # The help menu is hand maintained and has drifted twice, hiding working
