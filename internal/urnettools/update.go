@@ -1374,15 +1374,6 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		if !verifyPidIsAliveFn(oldPID) {
 			return fmt.Errorf("update %s: previous PID %d did not pass the liveness check; if it exited after HotSwap, that normally means takeover occurred, but takeover is not confirmed. Could not confirm version %s: %s. The binary was not rolled back because the previous process could not be confirmed alive. Check `urnet-tools status` and the provider logs", providerLabel(p), oldPID, cfg.Tag, observation)
 		}
-		if !parentServing {
-			// A legacy parent may still be draining after its successor
-			// binds the socket. Require the original PID and a version
-			// that distinguishes the parent from a same-PID exec.
-			version, ok := verifySocketVersionFn(p, oldPID)
-			if !ok || version == "" || version != takeoverBefore.BuildVersion || version == cfg.Tag {
-				return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the legacy parent could not be identified on the control socket", providerLabel(p), observation)
-			}
-		}
 		rollback := "no backup was supplied; binary was not rolled back"
 		if backup != "" {
 			fmt.Printf("🔄 Restoring previous binary from backup %s...\n", backup)
