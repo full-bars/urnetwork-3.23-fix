@@ -78,3 +78,56 @@ func TestEncryptionSessionLimitRetiresLeastRecentlyActiveIdleSession(t *testing.
 	s5.Release()
 	s6.Release()
 }
+
+func TestEncryptionSessionLimitPreservesEstablishedSessionBeforeIdleTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	clientSettings := DefaultClientSettings()
+	clientSettings.Log = NewNoopLogger()
+	clientSettings.EncryptionSettings.Mode = EncryptionModeOpportunistic
+	clientSettings.EncryptionSettings.MaxSessionCount = 2
+	clientSettings.EncryptionSettings.IdleTimeout = 5 * time.Minute
+
+	client := NewClient(ctx, NewId(), &closeReportTestOob{}, clientSettings)
+	defer client.Close()
+
+	mgr := client.EncryptionSessionManager()
+	p1, p2, p3 := NewId(), NewId(), NewId()
+
+	s1 := mgr.Acquire(p1, sequenceTlsRoleServer, false)
+	s2 := mgr.Acquire(p2, sequenceTlsRoleServer, false)
+	if s1 == nil || s2 == nil {
+		t.Fatalf("expected initial 2 sessions to be admitted")
+	}
+
+	// Mark s1 as established and unreferenced, but still within IdleTimeout.
+	s1.Release()
+	s1.stateLock.Lock()
+	s1.establishedEpoch = &tlsHandshakeEpoch{}
+	s1.lastActivityTime = time.Now().Add(-1 * time.Minute)
+	s1.stateLock.Unlock()
+
+	// Capacity retirement must not drop an established session before IdleTimeout.
+	if s3 := mgr.Acquire(p3, sequenceTlsRoleServer, false); s3 != nil {
+		t.Fatalf("expected refusal while established session s1 is within IdleTimeout")
+	}
+	if mgr.Lookup(p1, sequenceTlsRoleServer, false) != s1 {
+		t.Fatalf("expected established session s1 to remain registered before IdleTimeout")
+	}
+
+	// Once IdleTimeout elapses, s1 may be retired for capacity.
+	s1.stateLock.Lock()
+	s1.lastActivityTime = time.Now().Add(-6 * time.Minute)
+	s1.stateLock.Unlock()
+
+	s3 := mgr.Acquire(p3, sequenceTlsRoleServer, false)
+	if s3 == nil {
+		t.Fatalf("expected admission once established session s1 exceeded IdleTimeout")
+	}
+	if mgr.Lookup(p1, sequenceTlsRoleServer, false) != nil {
+		t.Fatalf("expected expired established session s1 to be retired")
+	}
+	s2.Release()
+	s3.Release()
+}
