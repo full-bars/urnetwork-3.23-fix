@@ -217,7 +217,7 @@ func TestExtenderDirectoryStoreEnvelopeFieldsAreTheOnesSaveWrites(t *testing.T) 
 		},
 		{
 			storeType:  reflect.TypeFor[extenderDirectoryStoreRecord](),
-			expectTags: []string{"public_key", "record,omitempty", "revocation,omitempty"},
+			expectTags: []string{"public_key", "record,omitempty", "revocation,omitempty", "record_source,omitempty"},
 		},
 	}
 	for _, c := range cases {

@@ -86,9 +86,10 @@ func main() {
 	flag.StringVar(&chromeBinary, "chrome-binary", "", "run this local Chrome binary instead of the Docker image (a Chrome for Testing build)")
 	flag.Var(toleratedFlag{}, "tolerate-extension", "an extension the capture may send beyond the golden, as TYPE=HEXPAYLOAD in hex (repeatable). The payload must match, so a changed one still drifts")
 	failOnDrift := flag.Bool("fail-on-drift", false, "exit non-zero when the capture differs from the committed golden (the scheduled drift job sets it)")
+	localBrowser := flag.String("local-browser", "", "capture a locally installed Chromium browser instead of Docker; \"auto\" or a browser binary path")
 	flag.Parse()
 
-	if err := run(*synthetic, *chromeImage, *chromeVersion, *goldenDir, *captureQuic, *timeout, *failOnDrift); err != nil {
+	if err := run(*synthetic, *localBrowser, *chromeImage, *chromeVersion, *goldenDir, *captureQuic, *timeout, *failOnDrift); err != nil {
 		fmt.Fprintf(os.Stderr, "capture: %s\n", err)
 		if errors.Is(err, errDrift) {
 			os.Exit(3)
@@ -97,9 +98,18 @@ func main() {
 	}
 }
 
-func run(synthetic bool, chromeImage string, chromeVersion string, goldenDir string, captureQuic bool, timeout time.Duration, failOnDrift bool) error {
+func run(synthetic bool, localBrowser string, chromeImage string, chromeVersion string, goldenDir string, captureQuic bool, timeout time.Duration, failOnDrift bool) error {
 	if synthetic {
 		return writeSyntheticGolden(goldenDir)
+	}
+	if localBrowser != "" {
+		browserPath := localBrowser
+		if localBrowser == "auto" {
+			browserPath = ""
+		}
+		// QUIC capture from a local browser is not wired; the TLS hello is what
+		// the camouflage carrier needs (QUIC conformance is out of scope here).
+		return captureLocalBrowserTlsClientHello(browserPath, chromeVersion, goldenDir, timeout)
 	}
 	if chromeVersion == "" {
 		return fmt.Errorf("-chrome-version is required (stamp the golden with the real Chrome version)")

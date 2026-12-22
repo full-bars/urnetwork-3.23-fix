@@ -62,6 +62,10 @@ type ExtenderConfig struct {
 	// switch ConnectSettings.TlsClientHelloFingerprint is not "go". Empty, or
 	// an identity-only config, dials the legacy attempt alone.
 	RealityPublicKey []byte
+	// The country the directory places this client in (SpoofCountryCode),
+	// whose borrow list the camouflaged attempt selects its front name from
+	// (EXTENDER-UPDATE2 §3.1). Empty selects from the global list.
+	CamouflageCountryCode string
 	// DnsPorts are the ports one dns carrier dial races, in launch order
 	// (L2), with Profile.Port the first of them. A config drawn from a
 	// directory candidate carries the ports its record lists (and the
