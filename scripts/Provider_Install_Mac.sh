@@ -158,6 +158,25 @@ plist_rm_env() {
 
 # --- install ---
 
+# check_provider_digest <file> <expected "sha256:<hex>" or ""> stops the
+# install on a mismatch. A release with no digest is reported and accepted.
+check_provider_digest() {
+    _want=${2#sha256:}
+    case $_want in ''|null|None)
+        pr_warn "No sha256 digest for the provider archive; continuing without verification"
+        return 0 ;;
+    esac
+    if command -v shasum >/dev/null 2>&1; then
+        _got=$(shasum -a 256 "$1" | awk '{print $1}')
+    else
+        _got=$(openssl dgst -sha256 "$1" | awk '{print $NF}')
+    fi
+    if [ "$_got" != "$_want" ]; then
+        pr_err "SHA-256 digest mismatch for the provider archive: expected %s, got %s. Nothing was installed." "$_want" "${_got:-<unknown>}"
+        return 1
+    fi
+}
+
 # Standalone installers are piped to sh. Keep this block identical across Unix.
 release_bytes() {
     _size=
@@ -336,6 +355,11 @@ do_install() {
     pr_info "Downloading %s..." "$tarball_url"
 
     provider_asset="urnetwork-provider-$tag.tar.gz"
+    if command -v jq >/dev/null 2>&1; then
+        provider_digest=$(printf '%s' "$release_json" | jq -r --arg a "$provider_asset" '.assets[] | select(.name == $a) | .digest // ""' 2>/dev/null) || provider_digest=
+    else
+        provider_digest=$(printf '%s' "$release_json" | python3 -c 'import sys,json; print(next((a.get("digest") or "" for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1]), ""))' "$provider_asset" 2>/dev/null) || provider_digest=
+    fi
     tmpdir=
     trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -348,6 +372,7 @@ do_install() {
                 exit 1
             fi
         fi
+        check_provider_digest "$tmpdir/provider.tar.gz" "$provider_digest" || exit 1
     }
     prepare_release "darwin/$goarch" 0 "$tarball_url" "$mirror_url"
 

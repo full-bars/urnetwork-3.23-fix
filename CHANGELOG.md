@@ -66,6 +66,9 @@
 
 ### Fixed
 
+- The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
+- A client keeps a bounded share of the mail flow table (128 entries), and refusal markers give way to connections. A legacy takeover is confirmed only against a known earlier instance.
+
 - **A download no longer stalls when its TCP sequence number wraps.** A flow that crossed 2^32 stopped for good.
 - **A provider answers TCP keepalives.** Idle connections through a provider are no longer dropped by apps that use keepalives.
 - **A peer can no longer aim connectivity checks at the provider or its LAN.** Private and local ICE candidates are refused unless the peer is on your own network.

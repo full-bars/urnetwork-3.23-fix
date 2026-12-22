@@ -299,6 +299,16 @@ try {
                     }
                 }
 
+                $Expected = if ($ReleaseAsset) { "$($ReleaseAsset.digest)" -replace '^sha256:', '' } else { '' }
+                if ($Expected) {
+                    $Actual = (Get-FileHash -Path $FilePath -Algorithm SHA256).Hash
+                    if ($Actual -ne $Expected) {
+                        throw "SHA-256 digest mismatch for the provider archive: expected $Expected, got $Actual. Nothing was installed."
+                    }
+                } else {
+                    Write-Warning "No sha256 digest for the provider archive; continuing without verification"
+                }
+
                 $Listing = tar -tzvf $FilePath
                 if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $FilePath" }
                 $Members = @{}
