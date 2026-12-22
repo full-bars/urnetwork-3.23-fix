@@ -89,7 +89,7 @@ type PlatformClock struct {
 	// was made: the reading's own monotonic time outside tests, so a read
 	// costs one time.Now. A test steps the wall clock alone by reading the
 	// monotonic clock apart from it.
-	monotonicOf func(deviceTime time.Time) time.Duration
+	monotonicOf func(deviceTime time.Time) (time.Duration, bool)
 
 	stateLock sync.Mutex
 	state     platformClockState
@@ -186,14 +186,19 @@ type platformClockInterval struct {
 
 // A reading of both device clocks at once.
 type platformClockAnchor struct {
-	wall      time.Time
-	monotonic time.Duration
+	wall         time.Time
+	monotonic    time.Duration
+	hasMonotonic bool
 }
 
 // The wall clock's move from `self` to `other` beyond the monotonic clock's:
-// negative when the wall clock went back. Zero unless `other` is later on the
-// monotonic clock: a step is judged going forward only.
+// negative when the wall clock went back. Zero unless both anchors have a
+// monotonic reading and `other` is later on the monotonic clock: a step is
+// judged going forward only.
 func (self platformClockAnchor) jump(other platformClockAnchor) time.Duration {
+	if !self.hasMonotonic || !other.hasMonotonic {
+		return 0
+	}
 	monotonic := other.monotonic - self.monotonic
 	if monotonic <= 0 {
 		return 0
@@ -229,25 +234,28 @@ type platformClockView struct {
 
 func NewPlatformClock(settings *PlatformClockSettings) *PlatformClock {
 	monotonicBase := time.Now()
-	return newPlatformClock(settings, time.Now, func(deviceTime time.Time) time.Duration {
-		// a time with no monotonic reading reads its wall time, which never
-		// counts as a step
-		return deviceTime.Sub(monotonicBase)
+	return newPlatformClock(settings, time.Now, func(deviceTime time.Time) (time.Duration, bool) {
+		// a time with no monotonic reading cannot be compared against the
+		// monotonic clock, so step detection is skipped for it
+		if deviceTime == deviceTime.Round(0) {
+			return 0, false
+		}
+		return deviceTime.Sub(monotonicBase), true
 	})
 }
 
 // A clock on a test's device wall clock, whose monotonic clock runs apart.
 func newPlatformClockWithDeviceNow(settings *PlatformClockSettings, deviceNow func() time.Time) *PlatformClock {
 	monotonicBase := time.Now()
-	return newPlatformClock(settings, deviceNow, func(time.Time) time.Duration {
-		return time.Since(monotonicBase)
+	return newPlatformClock(settings, deviceNow, func(time.Time) (time.Duration, bool) {
+		return time.Since(monotonicBase), true
 	})
 }
 
 func newPlatformClock(
 	settings *PlatformClockSettings,
 	deviceNow func() time.Time,
-	monotonicOf func(deviceTime time.Time) time.Duration,
+	monotonicOf func(deviceTime time.Time) (time.Duration, bool),
 ) *PlatformClock {
 	if settings == nil {
 		settings = DefaultPlatformClockSettings()
@@ -264,9 +272,11 @@ func newPlatformClock(
 
 // Both device clocks at a reading of the wall clock.
 func (self *PlatformClock) anchorAt(deviceTime time.Time) platformClockAnchor {
+	monotonic, hasMonotonic := self.monotonicOf(deviceTime)
 	return platformClockAnchor{
-		wall:      deviceTime.Round(0),
-		monotonic: self.monotonicOf(deviceTime),
+		wall:         deviceTime.Round(0),
+		monotonic:    monotonic,
+		hasMonotonic: hasMonotonic,
 	}
 }
 
@@ -462,6 +472,9 @@ func (self *PlatformClock) appliedOffsetAt(deviceTime time.Time) time.Duration {
 func (self *PlatformClock) advanceWithLock(now platformClockAnchor) {
 	state := &self.state
 	advance := func(interval *platformClockInterval) bool {
+		if !now.hasMonotonic || !interval.anchor.hasMonotonic {
+			return true
+		}
 		monotonic := now.monotonic - interval.anchor.monotonic
 		if monotonic <= 0 {
 			return true

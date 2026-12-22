@@ -1,7 +1,10 @@
 package connect
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,6 +212,80 @@ func TestPlatformClockHttpDate(t *testing.T) {
 	assertPlatformTimeNear(t, clock, 1500*time.Millisecond)
 	if clock.observeHttpDate(http.Header{}, sendTime, device.now()) {
 		t.Fatal("an answer with no Date was a sample")
+	}
+}
+
+func TestSameHttpOrigin(t *testing.T) {
+	mustParse := func(raw string) *url.URL {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	if !sameHttpOrigin(mustParse("https://api.example.com/a"), mustParse("https://api.example.com:443/b")) {
+		t.Fatal("default https port did not match explicit :443")
+	}
+	if !sameHttpOrigin(mustParse("http://api.example.com:80/a"), mustParse("http://API.EXAMPLE.COM/b")) {
+		t.Fatal("default http port and case-insensitive host did not match")
+	}
+	if sameHttpOrigin(mustParse("https://api.example.com/a"), mustParse("https://other.example.com/a")) {
+		t.Fatal("different host matched origin")
+	}
+	if sameHttpOrigin(mustParse("https://api.example.com/a"), mustParse("http://api.example.com/a")) {
+		t.Fatal("different scheme matched origin")
+	}
+	if sameHttpOrigin(mustParse("https://api.example.com:8443/a"), mustParse("https://api.example.com/a")) {
+		t.Fatal("different port matched origin")
+	}
+}
+
+func TestHttpPostWithStrategyRawIgnoresCrossOriginRedirectDate(t *testing.T) {
+	forgedDate := time.Now().UTC().Add(-6 * time.Hour).Format(http.TimeFormat)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", forgedDate)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clock := NewPlatformClock(nil)
+	ctx = withPlatformClock(ctx, clock)
+	strategy := NewClientStrategyWithDefaults(ctx)
+	if _, err := HttpPostWithStrategyRaw(ctx, strategy, origin.URL+"/test", []byte(`{}`), ""); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if clock.Skew().Known {
+		t.Fatalf("cross-origin redirect Date polluted platform clock: %+v", clock.Skew())
+	}
+}
+
+func TestPlatformClockAtWithoutMonotonicSkipsStepDetection(t *testing.T) {
+	clock := NewPlatformClock(nil)
+	sendTime := time.Now()
+	platformTime := sendTime.Add(-2 * time.Hour)
+	if !clock.Observe(platformTime, time.Second, sendTime, sendTime.Add(10*time.Millisecond)) {
+		t.Fatal("sample was not recorded")
+	}
+	before := clock.Skew()
+	if !before.Known || !before.Applied {
+		t.Fatalf("expected known applied skew, got %+v", before)
+	}
+	// Strip monotonic reading and jump wall clock backward by 3 hours: must not
+	// be treated as a device clock step or alter the published offset.
+	wallOnly := sendTime.Round(0).Add(-3 * time.Hour)
+	_ = clock.At(wallOnly)
+	after := clock.Skew()
+	if absDuration(after.DeviceAhead-before.DeviceAhead) > time.Second {
+		t.Fatalf("wall-only time shifted DeviceAhead from %s to %s", before.DeviceAhead, after.DeviceAhead)
 	}
 }
 
