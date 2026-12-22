@@ -80,6 +80,19 @@ type controlResponse struct {
 	// "version" command. Distinct from Version, which is the control
 	// protocol's version, not the binary's.
 	BuildVersion string `json:"build_version,omitempty"`
+	// InstanceID identifies this process image (fresh per start, also
+	// across an in-place execve), answered by "version" so update
+	// verification can tell a HotSwap successor from the parent it
+	// replaced — no peer credentials or PID comparison needed.
+	InstanceID string `json:"instance_id,omitempty"`
+	// PID is this process's pid, answered by "version" alongside
+	// InstanceID.
+	PID int `json:"pid,omitempty"`
+	// TookOverHotSwap is true when this process took over from a HotSwap
+	// handoff and bound its own control socket as the successor.
+	TookOverHotSwap bool `json:"took_over_hotswap,omitempty"`
+	// TakeoverAt is when that takeover completed (the socket bind).
+	TakeoverAt time.Time `json:"takeover_at,omitzero"`
 	// MetricsAddrs are the addresses /metrics is listening on, answered by
 	// "status". Empty when metrics is off.
 	MetricsAddrs []string `json:"metrics_addrs,omitempty"`
@@ -863,7 +876,20 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// caller would have to guess the meaning of.
 			v = "dev"
 		}
-		return controlResponse{OK: true, BuildVersion: v}
+		// Report who is answering alongside the version: this process
+		// image's instance and pid, and whether it took over from a
+		// HotSwap handoff (and when). Update verification uses these to
+		// confirm a triggered handoff landed — including a same-version
+		// swap and a same-PID in-place execve — without peer credentials.
+		tookOver, takeoverAt := hotSwapTakeover()
+		return controlResponse{
+			OK:              true,
+			BuildVersion:    v,
+			InstanceID:      processInstanceID,
+			PID:             os.Getpid(),
+			TookOverHotSwap: tookOver,
+			TakeoverAt:      takeoverAt,
+		}
 
 	case "snapshot":
 		return controlResponse{OK: true, Snapshot: nodeSnapshots.Get()}

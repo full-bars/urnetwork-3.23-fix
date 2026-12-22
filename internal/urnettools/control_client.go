@@ -93,6 +93,13 @@ type controlResponse struct {
 	// BuildVersion is the provider's own release version, answered by the
 	// "version" command. Mirrors the provider-side field of the same name.
 	BuildVersion string `json:"build_version,omitempty"`
+	// InstanceID, PID, TookOverHotSwap and TakeoverAt mirror the
+	// provider's takeover-proof fields on the "version" reply. Empty on
+	// a provider that predates them.
+	InstanceID      string    `json:"instance_id,omitempty"`
+	PID             int       `json:"pid,omitempty"`
+	TookOverHotSwap bool      `json:"took_over_hotswap,omitempty"`
+	TakeoverAt      time.Time `json:"takeover_at,omitzero"`
 	// MetricsAddrs are the addresses the provider's /metrics listens on,
 	// answered by "status". Empty when metrics is off or the provider
 	// predates the field.
@@ -896,6 +903,47 @@ func providerVersionFromSocketForPID(p Provider, wantPID int) (string, bool) {
 		return "", false
 	}
 	return resp.BuildVersion, true
+}
+
+// takeoverProof is what a provider reports about itself on the
+// "version" command beyond the build version: which process image is
+// answering (instance, pid) and whether it took over from a HotSwap
+// handoff, and when. A provider that predates the fields answers with
+// them empty.
+type takeoverProof struct {
+	snapshotAnswered bool
+	BuildVersion     string
+	InstanceID       string
+	PID              int
+	TookOverHotSwap  bool
+	TakeoverAt       time.Time
+}
+
+// providerTakeoverProofFromSocket asks the provider at p's control
+// socket who is answering. Unlike providerVersionFromSocketForPID it
+// performs no peer-credential check: the proof is the reply's own
+// instance/takeover fields, which the retiring parent cannot produce
+// for its successor, and which work where peer-PID lookup is
+// unavailable (FreeBSD, macOS) and across a same-PID execve takeover.
+// Returns ok=false when the socket does not answer. The short timeout
+// keeps a wedged socket from eating the verification window one poll
+// at a time.
+func providerTakeoverProofFromSocket(p Provider) (takeoverProof, bool) {
+	if p.StateDir == "" {
+		return takeoverProof{}, false
+	}
+	sockPath := filepath.Join(p.StateDir, "provider.sock")
+	resp, err := sendSocketRequestCheckedRaw(sockPath, controlRequest{Cmd: "version"}, 2*time.Second, nil)
+	if err != nil || !resp.OK {
+		return takeoverProof{}, false
+	}
+	return takeoverProof{
+		BuildVersion:    resp.BuildVersion,
+		InstanceID:      resp.InstanceID,
+		PID:             resp.PID,
+		TookOverHotSwap: resp.TookOverHotSwap,
+		TakeoverAt:      resp.TakeoverAt,
+	}, true
 }
 
 // validPprofControlValue accepts on, off or a literal loopback ip:port, the

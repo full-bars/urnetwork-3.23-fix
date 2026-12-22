@@ -38,6 +38,8 @@ func hotswapDeclineReason(err error) string {
 		return "trigger_find"
 	case strings.Contains(err.Error(), "send SIGUSR2"):
 		return "trigger_signal"
+	case strings.Contains(err.Error(), "control socket did not answer the pre-HotSwap version query"):
+		return "preflight_socket"
 	default:
 		return "other"
 	}

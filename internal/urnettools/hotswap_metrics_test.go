@@ -22,6 +22,7 @@ func TestHotswapDeclineReasonMapping(t *testing.T) {
 		{"trigger_pid", errors.New("provider has no valid PID"), "trigger_pid"},
 		{"trigger_find", errors.New("find process 1234: no such process"), "trigger_find"},
 		{"trigger_signal", errors.New("send SIGUSR2 to PID 1234: operation not permitted"), "trigger_signal"},
+		{"preflight_socket", errors.New("control socket did not answer the pre-HotSwap version query after 3 attempts"), "preflight_socket"},
 		{"unknown", errors.New("something completely unexpected"), "other"},
 	}
 	for _, tt := range tests {
