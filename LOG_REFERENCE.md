@@ -4,6 +4,10 @@ A plain-language guide to every log line you'll regularly see running urnetwork 
 
 ---
 
+## SMTP security
+
+`[security][smtp] block reason=smtp connection limit` means an authenticated remote client reached 60 submission connections in a rolling hour on this provider, or the provider's 1,024-client table has no free slot for a new client. Refused connections do not count. The fixed table has no memory-ledger charge in this line. The log is sampled.
+
 ## Extender discovery
 
 The `[extender] discovery started` line says the feed and gossip mesh are active. `discovery started in feed-only mode` says the feed is active and gossip is refused. `discovery stopped` says both services are refused again. `discovery could not start` gives the reason and the next retry delay; both services remain refused while it retries.
