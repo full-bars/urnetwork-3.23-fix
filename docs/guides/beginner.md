@@ -9,13 +9,13 @@ This guide gets you from zero to a running provider in about five minutes. No ja
 ## 1️⃣ What you need
 
 - A computer or server running **Linux, macOS, Windows, or FreeBSD** with internet access
-- An **auth code** (generate one from the [web dashboard](https://app.ur.network), the [ur.io site](https://ur.io/), or the URnetwork mobile app)
+- An **auth code** (generate one from the [web dashboard](https://ur.io/app), the [ur.io site](https://ur.io/), or the URnetwork mobile app)
 - A terminal (macOS/Linux/FreeBSD) or PowerShell (Windows)
 
 That's it.
 
 > [!TIP]
-> **Need an auth code?** Generate one at [app.ur.network](https://app.ur.network), the [ur.io](https://ur.io/) landing page, or from the URnetwork mobile app. When generating via the web dashboard you can set expiration and usage limits; the mobile app and ur.io default to 5-minute expiration and single use. The auth code is a one-time token exchanged for a JWT — it's safe to type or paste in the terminal (unlike the JWT itself, which is stored on disk after authentication).
+> **Need an auth code?** Generate one at [ur.io/app](https://ur.io/app), the [ur.io](https://ur.io/) landing page, or from the URnetwork mobile app. When generating via the web dashboard you can set expiration and usage limits; the mobile app and ur.io default to 5-minute expiration and single use. The auth code is a one-time token exchanged for a JWT — it's safe to type or paste in the terminal (unlike the JWT itself, which is stored on disk after authentication).
 
 ---
 
@@ -154,7 +154,7 @@ When you see a client ID logged, the provider has successfully authenticated wit
 | Problem | Solution |
 |---------|----------|
 | `curl: command not found` | Install curl (`apt install curl` on Debian/Ubuntu; macOS ships curl by default) |
-| Auth code fails | The code may have expired (most auth codes default to 5-minute expiration). Generate a new one from [app.ur.network](https://app.ur.network), [ur.io](https://ur.io/), or the mobile app |
+| Auth code fails | The code may have expired (most auth codes default to 5-minute expiration). Generate a new one from [ur.io/app](https://ur.io/app), [ur.io](https://ur.io/), or the mobile app |
 | Provider won't start | Run `urnet-tools status` to see any error messages |
 
 ---

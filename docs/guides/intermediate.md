@@ -10,7 +10,7 @@ This guide walks you through a complete provider setup with explanations at each
 
 You need:
 - A Linux, macOS, Windows, or FreeBSD machine with a **wired ethernet connection** — the provider relays traffic in real time, so connection quality matters more than raw CPU/RAM. Avoid wireless backhaul, VPNs on the provider machine, carrier-grade NAT, or anything that adds latency or jitter between the provider and the peers it serves.
-- An **auth code** (generate one from the [web dashboard](https://app.ur.network), the [ur.io site](https://ur.io/), or the URnetwork mobile app)
+- An **auth code** (generate one from the [web dashboard](https://ur.io/app), the [ur.io site](https://ur.io/), or the URnetwork mobile app)
 - Optional: a list of SOCKS5 proxies you want the provider to manage. Resource needs scale with proxy count — for very large proxy pools, allocate more RAM accordingly.
 
 > [!TIP]
