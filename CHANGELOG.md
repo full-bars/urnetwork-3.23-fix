@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Advertised receive window follows the RX budget root live limit.** `ReceiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount` (default 16 KiB) scales the advertised receive window by the root budget share, bounded below by that floor, and the ACK worker resends the current advertisement when a budget resize changes it.
+
 - **Forward sequences are capped with idle reclaim.** `ForwardBufferSettings.MaxSequenceCount` defaults to 4096 (40 on the low-memory tier) and bounds live forward sequences. A frame to a new destination at the cap waits within its timeout while the least recently active idle sequence retires, then is refused like a full channel; sequences idle past `IdleTimeout` retire on their own.
 
 - **Always-use-extenders strategy option.** `ClientStrategy.SetAlwaysUseExtenders(true)` restricts strategy and platform dials to extender dialers, waits on H3 until an extender path is named, reads the extender hint through an extender, closes pooled connections and re-dials live platform transports when enabled, and exposes `ExtenderUnreachableMonitor`. The default remains off.
