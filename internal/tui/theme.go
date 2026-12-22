@@ -358,11 +358,11 @@ var heatmapPaletteRoles = struct {
 		{"#74CB5C", 113, 2},
 		{"#7CD363", 114, 2},
 	},
-	ipv6YesUDPOK:     neonRole{"#0099FF", 33, 12},
-	ipv6YesUnchecked: neonRole{"#2F6F9F", 25, 4},
-	ipv6YesNoUDP:     neonRole{"#EFF7BB", 229, 11},
-	ipv6No:           neonRole{"#5B6674", 242, 7},
-	ipv6Unknown:      neonRole{"#16324D", 17, 6},
+	ipv6YesUDPOK:     neonRole{"#C1F28C", 156, 10},
+	ipv6YesUnchecked: neonRole{"#6ED96A", 77, 2},
+	ipv6YesNoUDP:     neonRole{"#F5C451", 221, 11},
+	ipv6No:           neonRole{"#508CEE", 69, 4},
+	ipv6Unknown:      neonRole{"#333A44", 237, 7},
 }
 
 // HeatmapPaletteDepth returns the Palette A heatmap colors for depth.

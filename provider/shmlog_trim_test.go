@@ -328,6 +328,116 @@ func TestTrimRAMLogByRenameRejectsABadRatio(t *testing.T) {
 	}
 }
 
+// writeRestartDelimiter writes the provider start delimiter the same way the
+// RAM logger does, with a leading newline.
+func writeRestartDelimiter(t *testing.T, f *os.File, delimiter string) {
+	t.Helper()
+	if _, err := fmt.Fprintf(f, "\n%s\n", delimiter); err != nil {
+		t.Fatalf("write delimiter: %v", err)
+	}
+}
+
+// TestTrimRAMLogKeepsNewestRestartDelimiter covers the shakedown freshness
+// gate: the delimiter marking the current provider run can be older than the
+// kept tail, and dropping it closes the gate. With a small cap the trim must
+// carry the newest complete delimiter line forward with the kept bytes.
+func TestTrimRAMLogKeepsNewestRestartDelimiter(t *testing.T) {
+	f, path := openTestLog(t, os.O_RDWR)
+	const maxSize = 4 * 1024
+	const delimiter = "--- provider restarted at 2026-01-02T03:04:05Z ---"
+	writeRestartDelimiter(t, f, delimiter)
+	writeLines(t, f, 4*maxSize)
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+	keep := int64(len(before)) * (shmLogTrimRatio - 1) / shmLogTrimRatio
+	if maxKeep := int64(maxSize) * (shmLogTrimRatio - 1) / shmLogTrimRatio; keep > maxKeep {
+		keep = maxKeep
+	}
+	delimiterPos := int64(bytes.LastIndex(before, []byte(delimiter)))
+	if delimiterPos < 0 || delimiterPos >= int64(len(before))-keep {
+		t.Fatalf("test setup: delimiter at %d is not older than the kept tail starting at %d", delimiterPos, int64(len(before))-keep)
+	}
+
+	if err := trimRAMLog(f, maxSize, shmLogTrimRatio); err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if !bytes.HasPrefix(after, []byte("\n"+delimiter+"\n")) {
+		t.Fatalf("trimmed log does not start with the newest restart delimiter: %q", string(after[:min(80, len(after))]))
+	}
+	if n := bytes.Count(after, []byte("--- provider restarted at ")); n != 1 {
+		t.Errorf("restart delimiter count after trim = %d, want 1", n)
+	}
+	if len(after) > maxSize {
+		t.Errorf("trimmed log with delimiter is %d bytes, over the %d cap", len(after), maxSize)
+	}
+}
+
+// TestTrimRAMLogByRenameKeepsNewestRestartDelimiter is the rename-trim
+// counterpart: the active main-log path must also retain the newest
+// delimiter when it lies before the kept tail.
+func TestTrimRAMLogByRenameKeepsNewestRestartDelimiter(t *testing.T) {
+	f, path := openTestLog(t, os.O_RDWR)
+	const maxSize = 4 * 1024
+	const delimiter = "--- provider restarted at 2026-01-02T03:04:05Z ---"
+	writeRestartDelimiter(t, f, delimiter)
+	writeLines(t, f, 4*maxSize)
+	f.Close()
+
+	trimmed, err := trimRAMLogByRename(path, maxSize, shmLogTrimRatio)
+	if err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	if !trimmed {
+		t.Fatal("an oversized log reported nothing trimmed")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if !bytes.HasPrefix(after, []byte("\n"+delimiter+"\n")) {
+		t.Fatalf("trimmed log does not start with the newest restart delimiter: %q", string(after[:min(80, len(after))]))
+	}
+	if n := bytes.Count(after, []byte("--- provider restarted at ")); n != 1 {
+		t.Errorf("restart delimiter count after trim = %d, want 1", n)
+	}
+	if len(after) > maxSize {
+		t.Errorf("trimmed log with delimiter is %d bytes, over the %d cap", len(after), maxSize)
+	}
+}
+
+// TestTrimRAMLogUnderCapWithRestartDelimiterIsNoOp ensures the delimiter
+// carry-over never rewrites an under-cap log.
+func TestTrimRAMLogUnderCapWithRestartDelimiterIsNoOp(t *testing.T) {
+	f, path := openTestLog(t, os.O_RDWR)
+	const delimiter = "--- provider restarted at 2026-01-02T03:04:05Z ---"
+	writeRestartDelimiter(t, f, delimiter)
+	if _, err := f.WriteString("short\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+	if err := trimRAMLog(f, 64*1024, shmLogTrimRatio); err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Errorf("under-cap log changed: %q -> %q", before, after)
+	}
+}
+
 // TestTrimRAMLogByRenameIsSilentOnTheReplacement pins the fact the trimmer has
 // to work around: after a rename the path holds a small file, so the next pass
 // reports "not trimmed". That is why the descriptor swap is driven by a

@@ -153,6 +153,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			res.cpuWindow, res.err = cpu.FetchCPUWindow(p)
 		}()
 	}
+	proxyGridSrc, hasProxyGrid := src.(topProxyGridSource)
 	var detailBusy bool
 	fetchDetail := func(gen int, p Provider) {
 		detailBusy = true
@@ -168,7 +169,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				case <-ctx.Done():
 				}
 			}()
-			res.proxyDetail, res.err = fetchProxyCellDetail(p)
+			res.proxyDetail, res.err = proxyGridSrc.FetchProxyCellDetail(p)
 		}()
 	}
 	var proxyBusy bool
@@ -185,7 +186,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 				case <-ctx.Done():
 				}
 			}()
-			res.proxyCells, res.err = fetchProxyCells(p)
+			res.proxyCells, res.err = proxyGridSrc.FetchProxyCells(p)
 		}()
 	}
 
@@ -368,10 +369,8 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			scr.SetMouse(m.mouse)
 			lastMouse = m.mouse
 		}
-		if !detailBusy && m.cur >= 0 && m.cur < len(m.providers) {
-			if _, ok := src.(socketTopSource); ok && m.wantProxyDetail(m.now()) {
-				fetchDetail(m.gen, m.providers[m.cur])
-			}
+		if hasProxyGrid && !detailBusy && m.cur >= 0 && m.cur < len(m.providers) && m.wantProxyDetail(m.now()) {
+			fetchDetail(m.gen, m.providers[m.cur])
 		}
 		if gen, sockPath, menu, ok := m.wantProxyScan(); ok {
 			dispatchProxyScan(gen, sockPath, menu)
@@ -381,7 +380,7 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 		if gen, p, ok := m.wantFetch(m.now()); ok {
 			fetch(gen, p)
-			if _, ok := src.(socketTopSource); ok && !proxyBusy {
+			if hasProxyGrid && !proxyBusy {
 				fetchCells(gen, p)
 			}
 		}

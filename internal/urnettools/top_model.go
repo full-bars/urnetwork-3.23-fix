@@ -96,6 +96,12 @@ type topInternalsSource interface {
 	FetchGoroutines(p Provider) (*GoroutineGroups, error)
 }
 
+// topProxyGridSource is the optional proxy grid and per-proxy detail feed.
+type topProxyGridSource interface {
+	FetchProxyCells(p Provider) ([]proxyCell, error)
+	FetchProxyCellDetail(p Provider) (map[int]ProxyCellDetail, error)
+}
+
 // topSourceFunc adapts a function to topSource.
 type topSourceFunc func(Provider) (*NodeSnapshot, error)
 
@@ -142,6 +148,14 @@ func (socketTopSource) FetchInternals(p Provider) (*NodeInternals, error) {
 
 func (socketTopSource) FetchGoroutines(p Provider) (*GoroutineGroups, error) {
 	return fetchGoroutines(p)
+}
+
+func (socketTopSource) FetchProxyCells(p Provider) ([]proxyCell, error) {
+	return fetchProxyCells(p)
+}
+
+func (socketTopSource) FetchProxyCellDetail(p Provider) (map[int]ProxyCellDetail, error) {
+	return fetchProxyCellDetail(p)
 }
 
 type topConn int
@@ -324,17 +338,23 @@ type topModel struct {
 
 	// proxyCells is the decoded proxy_cells grid payload and when it was
 	// fetched. The Proxies panel draws it as a heatmap when tall enough.
-	proxyCells            []proxyCell
-	proxyCellsAt          time.Time
-	proxyGlow             map[int]proxyGlowSample
-	proxyFlashes          map[int]time.Time
-	proxyAfterglowSeconds int
-	proxyMotion           string
-	proxyHeatmapStyle     heatmapStyle
-	proxyHeatmapIPv6      bool
-	proxyLayerFetch       bool
-	proxyTimeline         []proxyTimelineSample
-	proxyTimelineGroups   int
+	proxyCells                []proxyCell
+	proxyCellsAt              time.Time
+	proxyGlow                 map[int]proxyGlowSample
+	proxyFlashes              map[int]time.Time
+	proxyAfterglowSeconds     int
+	proxyMotion               string
+	proxyHeatmapStyle         heatmapStyle
+	proxyHeatmapView          heatmapView
+	proxyHeatmapIPv6          bool
+	proxyHeatmapLinked        bool
+	proxyHeatmapProbeCoverage bool
+	proxyLinkedCurX           int
+	proxyLinkedCurY           int
+	proxyLinkedState          linkedMapsState
+	proxyLayerFetch           bool
+	proxyTimeline             []proxyTimelineSample
+	proxyTimelineGroups       int
 	// remote shows the mirrored transfer chart in the graph band (key r), and
 	// remoteScales holds the easing state of each of its scales by group.
 	remote       bool
@@ -1141,7 +1161,9 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 	if eff, done := m.aboutHandle(ev); done {
 		return eff
 	}
+	popupWasOpen := false
 	if ev.Kind == tcellui.EventKey || ev.Kind == tcellui.EventRune {
+		popupWasOpen = m.proxyPopup
 		m.proxyPopup = false
 	}
 	if (m.menu || m.help || m.panel != "") && ev.Kind == tcellui.EventMouse && ev.Action == tcellui.MouseRelease {
@@ -1185,6 +1207,9 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			m.quit = true
 			return topQuit
 		case tcellui.KeyEsc:
+			if popupWasOpen {
+				return topNone
+			}
 			if m.panel != "" {
 				if m.panel == "goroutines" {
 					m.rt.showing = false
@@ -1198,8 +1223,33 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.help = false
 				return topNone
 			}
+			if m.proxyHeatmapLinked {
+				m.proxyHeatmapLinked = false
+				m.proxyLinkedState = linkedMapsState{}
+				return topNone
+			}
 			m.quit = true
 			return topQuit
+		case tcellui.KeyLeft:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(-1, 0)
+			}
+		case tcellui.KeyRight:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(1, 0)
+			}
+		case tcellui.KeyUp:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(0, -1)
+			}
+		case tcellui.KeyDown:
+			if pageKeys && m.proxyHeatmapLinked {
+				m.moveLinkedCursor(0, 1)
+			}
+		case tcellui.KeyEnter:
+			if pageKeys && m.proxyHeatmapLinked && !popupWasOpen {
+				m.openLinkedPopupAt(m.proxyPopupRect.X, m.proxyPopupRect.Y)
+			}
 		case tcellui.KeyTab:
 			return m.selectProvider(1)
 		case tcellui.KeyBacktab:
@@ -1345,7 +1395,17 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys {
 				m.proxyHeatmapIPv6 = !m.proxyHeatmapIPv6
 				if m.proxyHeatmapIPv6 {
+					m.proxyHeatmapProbeCoverage = false
 					m.proxyLayerFetch = true
+				}
+			}
+		case 'x', 'X':
+			if pageKeys {
+				m.proxyHeatmapLinked = !m.proxyHeatmapLinked
+				if m.proxyHeatmapLinked {
+					m.proxyLayerFetch = true
+				} else {
+					m.proxyLinkedState = linkedMapsState{}
 				}
 			}
 		default:
@@ -1406,6 +1466,8 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.trafficOK, m.trafficBusy, m.lastTraffic = true, false, time.Time{}
 	m.proxyCells, m.proxyCellsAt = nil, time.Time{}
 	m.proxyHeatmapHits = nil
+	m.proxyLinkedState = linkedMapsState{}
+	m.proxyLinkedCurX, m.proxyLinkedCurY = 0, 0
 	m.proxyGlow = nil
 	m.proxyDetail = nil
 	m.proxyDetailAt = time.Time{}

@@ -62,8 +62,10 @@ const (
 func (m *topModel) render(b *tui.Buffer) {
 	m.sonarVisible = false
 	m.heatmapVisible = false
+	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
 	m.proxyGridW, m.proxyGridH = 0, 0
+	m.proxyHeatmapHits = nil
 	m.compact = false
 	if m.splashActive(b.Rect()) {
 		// The splash is the whole frame. The polls run behind it as usual.
@@ -103,7 +105,11 @@ func (m *topModel) render(b *tui.Buffer) {
 	}
 	m.drawFrame(b)
 	if m.proxyPopup {
-		m.drawProxyPopup(b)
+		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+			m.drawLinkedProxyPopup(b)
+		} else {
+			m.drawProxyPopup(b)
+		}
 	}
 	if m.panel != "" {
 		m.drawDetails(b)
@@ -292,8 +298,14 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		m.drawRemote(box(remoteArea, "remote", "Traffic"))
 	}
 	proxiesTitle := "Proxies"
-	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); m.proxyHeatmapIPv6 && gridOK {
-		proxiesTitle = "Proxies [IPv6]"
+	if _, _, gridOK := m.proxiesGridLayout(max(0, left[1].W-2), max(0, left[1].H-2)); gridOK {
+		if m.proxyHeatmapLinked {
+			proxiesTitle = "Proxies [Linked]"
+		} else if m.proxyHeatmapProbeCoverage {
+			proxiesTitle = "Proxies [Probe coverage]"
+		} else if m.proxyHeatmapIPv6 {
+			proxiesTitle = "Proxies [IPv6]"
+		}
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
@@ -963,6 +975,15 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 	// Grid mode: the provider feeds proxy_cells and the box is tall enough.
 	if gridH, extra, ok := m.proxiesGridLayout(b.Width(), b.Height()); ok {
 		m.heatmapVisible = true
+		scanRunning := m.snap != nil && m.snap.Proxies.Scan != nil && m.snap.Proxies.Scan.Running
+		if m.proxyHeatmapLinked && !scanRunning {
+			m.drawProxyLinkedMaps(b)
+			return
+		}
+		if m.proxyHeatmapProbeCoverage && !scanRunning {
+			m.drawProbeCoverage(b, true)
+			return
+		}
 		if extra == 0 {
 			m.drawProxyHeatmap(b)
 		} else if m.proxyHeatmapIPv6 {
@@ -978,6 +999,11 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 				m.drawIPv6ProxyCoverage(b, curY)
 			}
 		}
+		return
+	}
+	if m.proxyHeatmapProbeCoverage {
+		m.heatmapVisible = false
+		m.drawProbeCoverage(b, false)
 		return
 	}
 	p := m.snap.Proxies
@@ -1595,28 +1621,28 @@ var helpLines = []string{
 	"q, Esc, Ctrl-C   quit                    Tab, Shift-Tab   next or previous provider",
 	"]  [             next or previous page   1 - 9, 0         go to a page",
 	"h                toggle Proxies heatmap between health and IPv6",
-	"p                show or hide the page tabs",
+	"x                toggle three linked maps (health, IPv6, UDP; arrows move, Enter popup)",
+	"p                show or hide the page tabs   L  enable lingering for the provider's user",
 	"s                IPv4 / IPv6 page: switch between one combined chart and one chart per family",
 	"+  -             change refresh interval, down to 100ms",
 	"w  W             graph time scale: 10s, 1m, 5m, 15m",
 	"r                show or hide the mirrored Traffic transfer chart",
 	"u                switch units between GiB (binary) and GB (decimal)",
-	"m                menu: color theme, graph style and heatmap style",
+	"m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)",
 	"S                start a UDP and IPv6 capability scan on the selected provider",
 	"K                mouse mode, or keyboard mode to select text",
 	"c                copy the screen to the clipboard",
 	"t                cycle graph history: 10m, 1h, 24h",
 	"o                show all providers      g  list where goroutines are parked",
 	"a / i / v        alerts / resource gauges / carriers",
-	"L                enable lingering for the provider's user",
 	"b                bytes page: session, lifetime, proxy counter sums, moved counts socket bytes",
 	"A                about and h3:<mode> tag details   ?  show or hide this help",
 	"Grid state: up green (UDP ok bright, unch mid, no UDP lime), dead slate.",
 	"Connecting/dropped blue, parked dim. Green brightness is throughput.",
-	"IPv6 layer (h): yes+UDP blue, unch mid blue, no UDP lime, no gray, unk navy.",
+	"IPv6 layer (h): yes+UDP leaf green, unch green, no UDP amber, no blue, unk slate.",
 	"A bright dot fades after recent traffic. proxy.afterglow_seconds sets the time.",
-	"One dot is one proxy. A cell has upper and lower dots.",
-	"Groups show the worst state. Hover or click for addresses.",
+	"One dot is one proxy (upper and lower); groups show worst state. Hover or click for detail.",
+	"Linked maps (x): 1-9+ counts, steady cells. Shared location does not prove shared identity.",
 	"Mono/colorblind: health blocks (bold and dim); IPv6 uses 6 v ! . ? x symbols.",
 	"Heatmap styles: Glow, Aurora, Sonar, Locality, Blocks, Timeline. ASCII uses symbols.",
 	"The page tabs need a 20 row terminal. Smaller screens keep the compact view.",

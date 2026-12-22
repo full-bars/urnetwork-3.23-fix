@@ -16,11 +16,11 @@ func TestHeatmapPaletteDepthTrueColors(t *testing.T) {
 		{"Connecting", p.Connecting, "#0099FF"},
 		{"Degraded", p.Degraded, "#007ACC"},
 		{"Parked", p.Parked, "#4B5563"},
-		{"IPv6YesUDPOK", p.IPv6YesUDPOK, "#0099FF"},
-		{"IPv6YesUnchecked", p.IPv6YesUnchecked, "#2F6F9F"},
-		{"IPv6YesNoUDP", p.IPv6YesNoUDP, "#EFF7BB"},
-		{"IPv6No", p.IPv6No, "#5B6674"},
-		{"IPv6Unknown", p.IPv6Unknown, "#16324D"},
+		{"IPv6YesUDPOK", p.IPv6YesUDPOK, "#C1F28C"},
+		{"IPv6YesUnchecked", p.IPv6YesUnchecked, "#6ED96A"},
+		{"IPv6YesNoUDP", p.IPv6YesNoUDP, "#F5C451"},
+		{"IPv6No", p.IPv6No, "#508CEE"},
+		{"IPv6Unknown", p.IPv6Unknown, "#333A44"},
 	}
 	for _, tc := range checks {
 		want := hex(tc.want)
@@ -50,11 +50,11 @@ func TestHeatmapPaletteDepth256And16(t *testing.T) {
 		{"Connecting", p256.Connecting, 33},
 		{"Degraded", p256.Degraded, 32},
 		{"Parked", p256.Parked, 240},
-		{"IPv6YesUDPOK", p256.IPv6YesUDPOK, 33},
-		{"IPv6YesUnchecked", p256.IPv6YesUnchecked, 25},
-		{"IPv6YesNoUDP", p256.IPv6YesNoUDP, 229},
-		{"IPv6No", p256.IPv6No, 242},
-		{"IPv6Unknown", p256.IPv6Unknown, 17},
+		{"IPv6YesUDPOK", p256.IPv6YesUDPOK, 156},
+		{"IPv6YesUnchecked", p256.IPv6YesUnchecked, 77},
+		{"IPv6YesNoUDP", p256.IPv6YesNoUDP, 221},
+		{"IPv6No", p256.IPv6No, 69},
+		{"IPv6Unknown", p256.IPv6Unknown, 237},
 	}
 	for _, tc := range want256 {
 		if tc.got != Xterm(tc.idx) {
@@ -75,11 +75,11 @@ func TestHeatmapPaletteDepth256And16(t *testing.T) {
 		{"Connecting", p16.Connecting, 12},
 		{"Degraded", p16.Degraded, 6},
 		{"Parked", p16.Parked, 7},
-		{"IPv6YesUDPOK", p16.IPv6YesUDPOK, 12},
-		{"IPv6YesUnchecked", p16.IPv6YesUnchecked, 4},
+		{"IPv6YesUDPOK", p16.IPv6YesUDPOK, 10},
+		{"IPv6YesUnchecked", p16.IPv6YesUnchecked, 2},
 		{"IPv6YesNoUDP", p16.IPv6YesNoUDP, 11},
-		{"IPv6No", p16.IPv6No, 7},
-		{"IPv6Unknown", p16.IPv6Unknown, 6},
+		{"IPv6No", p16.IPv6No, 4},
+		{"IPv6Unknown", p16.IPv6Unknown, 7},
 	}
 	for _, tc := range want16 {
 		if tc.got != Ansi(tc.idx) {
@@ -134,6 +134,24 @@ func TestHeatmapPaletteStatesDistinctAndLightnessSeparated(t *testing.T) {
 	} {
 		if lum := relativeLuminance(h); lum <= deadLum*4 {
 			t.Errorf("%s luminance %.3f is too close to dead %.3f", name, lum, deadLum)
+		}
+	}
+
+	// IPv6-yes classes must stand out strongly in lightness over unknown and no,
+	// so they remain legible in dark/light terminals and for colorblind viewers.
+	unkLum := relativeLuminance("#333A44")
+	noLum := relativeLuminance("#508CEE")
+	for name, h := range map[string]string{
+		"IPv6YesUDPOK":     "#C1F28C",
+		"IPv6YesUnchecked": "#6ED96A",
+		"IPv6YesNoUDP":     "#F5C451",
+	} {
+		lum := relativeLuminance(h)
+		if lum <= unkLum*8 {
+			t.Errorf("%s luminance %.3f is too close to IPv6Unknown %.3f", name, lum, unkLum)
+		}
+		if lum <= noLum*1.8 {
+			t.Errorf("%s luminance %.3f is too close to IPv6No %.3f", name, lum, noLum)
 		}
 	}
 }

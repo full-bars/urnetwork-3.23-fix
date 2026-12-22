@@ -20,6 +20,7 @@ const (
 	topMenuAfterglow
 	topMenuMotion
 	topMenuHeatmap
+	topMenuView
 	topMenuScan
 	topMenuResetLifetime
 	topMenuResetClients
@@ -42,6 +43,8 @@ func (m *topModel) applySettings(s topSettings) {
 	m.proxyAfterglowSeconds = s.ProxyAfterglowSeconds
 	m.proxyMotion = s.ProxyMotion
 	m.proxyHeatmapStyle = s.ProxyHeatmapStyle
+	m.proxyHeatmapView = s.ProxyHeatmapView
+	m.setHeatmapView(s.ProxyHeatmapView)
 	if level, ok := topGraphWindowIndex(s.GraphWindow); ok {
 		m.winLevel = level
 	}
@@ -54,7 +57,7 @@ func (m *topModel) settings() topSettings {
 	if m.themeLocked {
 		theme = m.savedTheme
 	}
-	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
+	return topSettings{Theme: theme, Graph: m.graph.String(), GraphWindow: topGraphWindowNames[m.winLevel], ProxyAfterglowSeconds: m.proxyAfterglowSeconds, ProxyMotion: m.proxyMotion, ProxyHeatmapStyle: m.proxyHeatmapStyle, ProxyHeatmapView: m.proxyHeatmapView, LayoutSideWidth: m.layout.SideWidth, LayoutDividers: m.layout.Dividers, Logo: m.logoSetting}
 }
 
 func (m *topModel) motionMode() string {
@@ -181,6 +184,15 @@ func (m *topModel) menuCycle(d int) {
 			i = 0
 		}
 		m.proxyHeatmapStyle = heatmapStyles[((i+d)%n+n)%n]
+	case topMenuView:
+		n := len(heatmapViews)
+		i := slices.Index(heatmapViews[:], m.activeHeatmapView())
+		if i < 0 {
+			i = 0
+		}
+		v := heatmapViews[((i+d)%n+n)%n]
+		m.proxyHeatmapView = v
+		m.setHeatmapView(v)
 	case topMenuScan:
 		m.triggerProxyScan()
 		return
@@ -250,6 +262,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuAfterglow:     {"Dot fade time", strconv.Itoa(seconds) + " s"},
 		topMenuMotion:        {"Dot motion", m.motionMode()},
 		topMenuHeatmap:       {"Heatmap style", m.proxyHeatmapStyle.String()},
+		topMenuView:          {"Heatmap view", m.activeHeatmapView().String()},
 		topMenuScan:          {"Capability scan", "press Enter"},
 		topMenuResetLifetime: {"Reset traffic", "confirm"},
 		topMenuResetClients:  {"Reset clients", "confirm"},
@@ -262,6 +275,7 @@ func (m *topModel) drawMenu(b *tui.Buffer) {
 		topMenuAfterglow:     {fmt.Sprintf("A bright dot fades out over %d s after", seconds), "its proxy's traffic drops.", "Steady traffic stays lit."},
 		topMenuMotion:        {"Animate active proxy dots.", "Choose off, flash, or pulse.", ""},
 		topMenuHeatmap:       {"How the proxy dots are laid out and drawn.", "Glow is the classic grid.", ""},
+		topMenuView:          {"What the Proxies heatmap shows.", "Health, IPv6, linked maps, probe coverage.", ""},
 		topMenuScan:          {"Start a UDP and IPv6 scan on the selected provider.", "The heatmap sweeps until it finishes.", ""},
 		topMenuResetLifetime: {"Reset saved billed and moved totals.", "Confirm with uppercase R.", ""},
 		topMenuResetClients:  {"Reset the saved client count.", "Confirm with uppercase R.", ""},

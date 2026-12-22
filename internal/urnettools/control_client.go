@@ -546,18 +546,25 @@ func sendSocketRequestCheckedRaw(sockPath string, req controlRequest, timeout ti
 	var resp controlResponse
 	// Cap the response read: provider.sock can be attacker-replaced (it
 	// lives in a user-owned dir), so an unbounded read lets a hostile socket
-	// stream gigabytes into memory within the 5s deadline. The
-	// provider's real replies are short (a few KB at most); reading through
-	// an io.LimitReader bounds the allocation AND the newline scan, and a
-	// response that fills the budget without a newline is a protocol error.
-	const maxSocketResponse = 1 << 20 // 1 MiB
-	reader := bufio.NewReader(io.LimitReader(conn, maxSocketResponse+1))
+	// stream gigabytes into memory within the 5s deadline. Most provider
+	// replies are a few KB; proxy_cell_detail carries one JSON record per
+	// proxy and exceeds 1 MiB on pools of ~3,500+ proxies, so it gets its own
+	// bounded ceiling while every other command stays at 1 MiB.
+	const (
+		maxSocketResponse            = 1 << 20  // 1 MiB
+		maxProxyDetailSocketResponse = 16 << 20 // 16 MiB (~50k proxies)
+	)
+	maxResp := maxSocketResponse
+	if req.Cmd == "proxy_cell_detail" {
+		maxResp = maxProxyDetailSocketResponse
+	}
+	reader := bufio.NewReader(io.LimitReader(conn, int64(maxResp)+1))
 	line, err := reader.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return controlResponse{}, err
 	}
-	if len(line) > maxSocketResponse {
-		return controlResponse{}, fmt.Errorf("control socket response from %s exceeds %d bytes — refusing (possible hostile socket)", sockPath, maxSocketResponse)
+	if len(line) > maxResp {
+		return controlResponse{}, fmt.Errorf("control socket response from %s exceeds %d bytes — refusing (possible hostile socket)", sockPath, maxResp)
 	}
 	if err := json.Unmarshal(line, &resp); err != nil {
 		return controlResponse{}, err
