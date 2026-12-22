@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,10 @@ import (
 
 // serveSocks5ConnectAction runs a local net.Pipe SOCKS5 server that performs
 // the requested action at greeting or CONNECT reply. No network, no sleeps.
-func serveSocks5ConnectAction(conn net.Conn, action string, replyCode byte) {
+// For eof-connect-reply it waits for the client to set its reply read deadline
+// before closing, so the hangup arrives as EOF on the read rather than as an
+// ErrClosedPipe from net.Pipe's deadline setter.
+func serveSocks5ConnectAction(conn net.Conn, action string, replyCode byte, readDeadlineSet <-chan struct{}) {
 	defer conn.Close()
 	var greeting [3]byte
 	if _, err := io.ReadFull(conn, greeting[:]); err != nil {
@@ -36,9 +40,42 @@ func serveSocks5ConnectAction(conn net.Conn, action string, replyCode byte) {
 		return
 	}
 	if action == "eof-connect-reply" {
+		if readDeadlineSet != nil {
+			select {
+			case <-readDeadlineSet:
+			case <-time.After(5 * time.Second):
+			}
+		}
 		return
 	}
 	_, _ = conn.Write([]byte{5, replyCode, 0, 1, 0, 0, 0, 0, 0, 0})
+}
+
+// readDeadlineSignalConn closes signal once the client sets a read deadline,
+// letting the pipe server order a peer hangup after the deadline call the way
+// a real socket does.
+type readDeadlineSignalConn struct {
+	net.Conn
+	once   sync.Once
+	signal chan struct{}
+}
+
+func (c *readDeadlineSignalConn) SetReadDeadline(t time.Time) error {
+	err := c.Conn.SetReadDeadline(t)
+	c.once.Do(func() { close(c.signal) })
+	return err
+}
+
+func dialSocks5ConnectAction(ctx context.Context, settings *connect.ProxySettings, target, action string, replyCode byte) (byte, error) {
+	client, server := net.Pipe()
+	defer client.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	_ = client.SetDeadline(deadline)
+	_ = server.SetDeadline(deadline)
+	readDeadlineSet := make(chan struct{})
+	go serveSocks5ConnectAction(server, action, replyCode, readDeadlineSet)
+	wrapped := &readDeadlineSignalConn{Conn: client, signal: readDeadlineSet}
+	return proxyIPv6ConnectOnConn(ctx, wrapped, settings, net.ParseIP(target))
 }
 
 func enableOption1IPv6Probe(t *testing.T) {
@@ -104,10 +141,7 @@ func TestOption1Stage1GeneralFailureAndHangupNeedsSecondPass(t *testing.T) {
 			dials := proxyIPv6Dials{
 				connect: func(ctx context.Context, s *connect.ProxySettings, target string) (byte, error) {
 					connectCalls.Add(1)
-					client, server := net.Pipe()
-					defer client.Close()
-					go serveSocks5ConnectAction(server, tc.action, tc.code)
-					return proxyIPv6ConnectOnConn(ctx, client, s, net.ParseIP(target))
+					return dialSocks5ConnectAction(ctx, s, target, tc.action, tc.code)
 				},
 				control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
 					controlCalls.Add(1)
@@ -176,10 +210,7 @@ func TestOption1Stage1GreetingFailureAndFailedControlStayUnknown(t *testing.T) {
 		var controlCalls atomic.Int32
 		dials := proxyIPv6Dials{
 			connect: func(ctx context.Context, s *connect.ProxySettings, target string) (byte, error) {
-				client, server := net.Pipe()
-				defer client.Close()
-				go serveSocks5ConnectAction(server, "eof-greeting", 0)
-				return proxyIPv6ConnectOnConn(ctx, client, s, net.ParseIP(target))
+				return dialSocks5ConnectAction(ctx, s, target, "eof-greeting", 0)
 			},
 			control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
 				controlCalls.Add(1)
@@ -216,10 +247,7 @@ func TestOption1Stage1GreetingFailureAndFailedControlStayUnknown(t *testing.T) {
 	t.Run("CONNECT reply EOF with failed IPv4 control stays unknown", func(t *testing.T) {
 		dials := proxyIPv6Dials{
 			connect: func(ctx context.Context, s *connect.ProxySettings, target string) (byte, error) {
-				client, server := net.Pipe()
-				defer client.Close()
-				go serveSocks5ConnectAction(server, "eof-connect-reply", 0)
-				return proxyIPv6ConnectOnConn(ctx, client, s, net.ParseIP(target))
+				return dialSocks5ConnectAction(ctx, s, target, "eof-connect-reply", 0)
 			},
 			control: func(context.Context, *connect.ProxySettings, string) (byte, error) {
 				return 0, errors.New("proxy unreachable")
@@ -243,14 +271,10 @@ func TestOption1Stage1MixedTargetSucceeds(t *testing.T) {
 				connect: func(ctx context.Context, s *connect.ProxySettings, target string) (byte, error) {
 					n := calls.Add(1)
 					if n == 1 {
-						client, server := net.Pipe()
-						defer client.Close()
 						if firstAction == "0x01" {
-							go serveSocks5ConnectAction(server, "reply", 0x01)
-						} else {
-							go serveSocks5ConnectAction(server, "eof-connect-reply", 0)
+							return dialSocks5ConnectAction(ctx, s, target, "reply", 0x01)
 						}
-						return proxyIPv6ConnectOnConn(ctx, client, s, net.ParseIP(target))
+						return dialSocks5ConnectAction(ctx, s, target, "eof-connect-reply", 0)
 					}
 					return 0x00, nil
 				},
