@@ -244,10 +244,13 @@ func DefaultReceiveBufferSettings() *ReceiveBufferSettings {
 		WriteTimeout:             15 * time.Second,
 		ReceiveQueueMaxByteCount: MemoryScaledByteCount(mib(2)+kib(512), kib(320)),
 		ReceiveQueueMinByteCount: kib(320),
-		ReceiveHoldPolicy:        ReceiveHoldCommittedPrefix,
-		AllowLegacyNack:          true,
-		MaxOpenReceiveContract:   4,
-		ProtocolVersion:          DefaultProtocolVersion,
+		// above one complete H1 Pack, so a root limit cut to nothing
+		// still leaves every sender a message per round trip
+		AdvertisedReceiveWindowRootFloorByteCount: kib(16),
+		ReceiveHoldPolicy:                         ReceiveHoldCommittedPrefix,
+		AllowLegacyNack:                           true,
+		MaxOpenReceiveContract:                    4,
+		ProtocolVersion:                           DefaultProtocolVersion,
 	}
 }
 
@@ -5197,6 +5200,23 @@ type ReceiveBufferSettings struct {
 	// parented ReceiveQueueBudget forces it on in NewReceiveSequence.
 	ReceiveQueueRetainedByteAccounting bool
 
+	// Positive: the attached RX budget's term of the advertisement follows
+	// its root's live limit (the sdk's memory brake or a measured reserve),
+	// scaled by the root's total over its nominal total, but never below this
+	// many bytes. A root limit below its nominal total then slows the peers
+	// rather than refusing what they send: a full-speed transfer holds about
+	// the RX leaf's backing, and a root below the leaf refused those packets
+	// at physical admission while the window still promised them. Arrivals
+	// are never judged against the advertisement, so data already sent under
+	// a larger one is admitted as physical capacity allows.
+	//
+	// A sender admits a message while its unacknowledged bytes are below the
+	// advertisement, so a positive floor always admits one message to a
+	// sender with nothing outstanding, and its acknowledgement carries the
+	// window back. The default, 16 KiB, is above one complete H1 Pack.
+	// Nonpositive: the advertisement ignores the root, as before.
+	AdvertisedReceiveWindowRootFloorByteCount ByteCount
+
 	// H1PackHandoffTimeout applies bounded reader backpressure only after an
 	// unclassified legacy H1 handoff is full. A positive value is a total wait
 	// bound, not a per-retry delay. A negative value waits until capacity or
@@ -5882,12 +5902,28 @@ func (self *ReceiveSequence) Run() {
 		multiRouteWriter := self.client.RouteManager().OpenMultiRouteWriter(self.source.Reverse())
 		defer self.client.RouteManager().CloseMultiRouteWriter(multiRouteWriter)
 
+		// The receive window the last acknowledgement put to a write carried,
+		// which a window update below compares against.
+		writtenWindowByteCount := ByteCount(0)
+		writtenWindowSet := false
+		var lastAck sequenceAck
+		hasLastAck := false
+		var lastHeadAck sequenceAck
+		hasLastHeadAck := false
 		writeAck := func(sendAck *sequenceAck) {
 			path := self.source.Reverse().AddSource(self.client.ClientId())
 			// every Ack states the receive hold capacity, starting with the
 			// first: the platform's capability probe classifies a provider as
 			// having resizable windows from the first Ack it sees
 			receiveWindow := self.receiveWindowAdvertisement()
+			// Recorded whether or not the write succeeds: a failed
+			// acknowledgement is retried with the window current then,
+			// and a window update is not retried in a loop.
+			writtenWindowByteCount, writtenWindowSet = receiveWindow, true
+			lastAck, hasLastAck = *sendAck, true
+			if !sendAck.selective {
+				lastHeadAck, hasLastHeadAck = *sendAck, true
+			}
 
 			var transferFrameBytes []byte
 			if 2 <= self.receiveBufferSettings.ProtocolVersion {
@@ -6074,11 +6110,37 @@ func (self *ReceiveSequence) Run() {
 
 			ackSnapshot := self.ackWindow.Snapshot(false)
 			if ackSnapshot.ackUpdateCount == 0 && len(ackSnapshot.selectiveAcks) == 0 {
+				// A change of the RX budget tree's totals (the root's live
+				// limit, a role's leaf) moves the window this receiver
+				// advertises. Subscribe, then read: a window the last
+				// acknowledgement did not carry is published at once, so a
+				// root that grows back reopens its peers within a write.
+				var resized <-chan struct{}
+				if budget := self.receiveQueue.Budget(); budget != nil && writtenWindowSet &&
+					0 < self.receiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount &&
+					(hasLastAck || hasLastHeadAck) {
+					resized = budget.TotalNotify()
+					if self.receiveWindowAdvertisement() != writtenWindowByteCount {
+						update := lastAck
+						if !hasLastAck {
+							update = lastHeadAck
+						}
+						// A window update repeats the latest
+						// acknowledgement with the current window, as
+						// eviction feedback repeats the latest head. It drops
+						// the tag, so it is no round-trip evidence.
+						update.tag = nil
+						writeAck(&update)
+						continue
+					}
+				}
 				// wait for one ack
 				select {
 				case <-self.ctx.Done():
 					return
 				case <-ackSnapshot.ackNotify:
+				case <-resized:
+					continue
 				}
 			}
 
@@ -6466,7 +6528,21 @@ func (self *ReceiveSequence) receive(receivePack *ReceivePack) (bool, error) {
 func (self *ReceiveSequence) receiveWindowAdvertisement() ByteCount {
 	window := self.receiveBufferSettings.ReceiveQueueMaxByteCount
 	if budget := self.receiveBufferSettings.ReceiveQueueBudget; budget != nil {
-		window = min(window, budget.TotalByteCount())
+		// The RX term follows the budget root's live limit, its share of the
+		// root's nominal total, down to
+		// AdvertisedReceiveWindowRootFloorByteCount: a root cut by the memory
+		// brake or a measured reserve lowers what the peers may send, so they
+		// slow down instead of having it refused. The limit is a capacity
+		// too, never current free bytes.
+		capacity := budget.TotalByteCount()
+		if floor := self.receiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount; 0 < floor {
+			// The floor bounds only how far the root takes this term down.
+			// It never raises the leaf's own capacity or the other terms.
+			if followed := budget.rootShareByteCount(capacity); followed < capacity {
+				capacity = max(followed, min(capacity, floor))
+			}
+		}
+		window = min(window, capacity)
 	}
 	return max(0, window)
 }
