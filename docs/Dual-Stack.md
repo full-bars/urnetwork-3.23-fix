@@ -31,7 +31,7 @@ Nothing needs to be configured for this today, and it does not affect earnings.
 
 ## The one gap: the provider's egress *through* a proxy
 
-By default in this line (v3.23.0-fix.33.x), `ProxySettings.NewDialContext` resolves a
+By default in this line, `ProxySettings.NewDialContext` resolves a
 hostname target itself, with an **A (IPv4) query only**, and rewrites the
 SOCKS5 CONNECT target to an IPv4 literal (`net.go`, `lookupProxyTarget`). The
 proxy therefore never chooses the family for that connection.
@@ -150,7 +150,7 @@ A proxied identity reaches the platform through its proxy, so these settings do 
 
 | Line | Provider platform connection | Proxy egress family | Proxy data plane |
 |---|---|---|---|
-| v3.23.0-fix.33.x | v4 + v6, v4 primary | IPv4 by default, chosen by the proxy with `proxy_target_family=proxy` | v4 and v6 |
+| This line | v4 + v6, v4 primary | IPv4 by default, chosen by the proxy with `proxy_target_family=proxy` | v4 and v6 |
 | v2026 engine | v4 + v6, v4 primary, demotion ledger | chosen by the proxy | v4 and v6 |
 
 The IPv6 and dual-stack rollout is still in its early stages. IPv4 remains the

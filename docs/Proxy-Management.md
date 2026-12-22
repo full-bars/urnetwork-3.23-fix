@@ -105,7 +105,7 @@ docker exec -it urfix urnet-tools proxy refresh
 **What it does:** The command reads your updated configuration, compares it against the live running state, and displays a diff of what will be added and removed. It will then ask for your confirmation before applying the changes to the live provider.
 
 > [!TIP]
-> Triggering a reload that results in an **empty proxy list** will exit the provider cleanly. This can be used as a controlled shutdown mechanism without sending a hard `SIGTERM`.
+> A reload that finds an **empty proxy list** does not stop the provider. It logs `[proxy] reload skipped: 0 proxies found in source`, stops the proxies that were removed (a proxy with live clients drains first) and keeps running. To stop the provider, run `urnet-tools stop`.
 
 ---
 

@@ -20,7 +20,7 @@ The installer must reach the GitHub release API. When the metadata cannot be fet
 Choose an existing non-root service account and replace `urnet` in these commands with its name. Pass it explicitly so an existing `urnetwork` account is not selected instead:
 
 ```sh
-ftp -o urnet-install.sh https://dl.fullbars.xyz/install-openbsd.sh
+ftp -o urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/scripts/Provider_Install_OpenBSD.sh
 doas env SERVICE_USER_OVERRIDE=urnet sh urnet-install.sh install
 ```
 
@@ -30,7 +30,7 @@ The `install.fullbars.xyz` one-liner also detects OpenBSD and runs the same scri
 ftp -o - https://install.fullbars.xyz | doas env SERVICE_USER_OVERRIDE=urnet sh -s -- install
 ```
 
-`dl.fullbars.xyz/install-openbsd.sh` serves `scripts/Provider_Install_OpenBSD.sh` from the `main` branch.
+That URL serves `scripts/Provider_Install_OpenBSD.sh` from the `main` branch.
 
 The release also ships the same script as `urnet-tools` inside each `urnetwork-provider-<version>-openbsd-<arch>.tar.gz` asset. To install a specific release, pass the tag:
 

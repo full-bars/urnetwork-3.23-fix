@@ -101,7 +101,7 @@ Publish the port on an address Prometheus can reach. Metrics are on by default i
 docker run -d --name urnetwork -p 100.64.0.10:9100:9100 ... ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-The container's `urnet-tools` is a shell wrapper that does not carry the `metrics` subcommand, so `docker exec urnetwork urnet-tools metrics on` fails.
+To check the listener, run `urnet-docker metrics status` on the host, or `docker exec urnetwork urnet-tools metrics status`.
 
 Here `100.64.0.10` is the host's Tailscale address, and the Prometheus target is `100.64.0.10:9100`. For several containers on one host, publish each on its own host port (`-p 100.64.0.10:9101:9100`) and use that port as the target.
 

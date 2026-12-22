@@ -50,11 +50,11 @@ All values compared across upstream defaults and fork profiles. "Fork default" i
 
 | Parameter | Upstream | Fork default | Lowmem | Eco | Auto Extreme | Turbo V4 | Turbo V8 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `InitialContractTransferByteCount` | 16 KiB | 2 MiB | 256 KiB (auto tier 1: 128 KiB) | 2 MiB | 2 MiB | 2 MiB | 2 MiB |
-| `ContractTransferByteSeqScale` | 4 | 3 | 4 | 4 | 3 | 2 | 3 |
+| `InitialContractTransferByteCount` | 1 MiB | 2 MiB | 256 KiB (auto tier 1: 128 KiB) | 2 MiB | 2 MiB | 2 MiB | 2 MiB |
+| `ContractTransferByteSeqScale` | 4 | 3 | 3 | 3 | 3 | 3 | 3 |
 | `ContractFillFraction` | 0.8 | dynamic* | 0.7 | 0.7 | dynamic* | dynamic* | dynamic* |
 | `CreateContractTimeout` | 30 s | 60 s | 60 s | 60 s | 60 s | 60 s | 60 s |
-| `ResendQueueMaxByteCount` | 2 MiB | 2 MiB | reduced | 2 MiB | 16 MiB | 8 MiB | 16 MiB |
+| `ResendQueueMaxByteCount` | 2 MiB | up to 4 MiB, by RAM | up to 4 MiB, by RAM | up to 4 MiB, by RAM | 16 MiB | 8 MiB | 16 MiB |
 | `ReceiveQueueMaxByteCount` | ~2.5 MiB | ~2.5 MiB | reduced | ~2.5 MiB | 16 MiB | 8 MiB | 16 MiB |
 | `MaxResendCount` | unlimited | 16 | 16 | 16 | 16 | 16 | 16 |
 | Transfer `SequenceBufferSize` | 16 | 16 | reduced | 16 | 64 | 64 | 64 |
@@ -109,7 +109,7 @@ The `auto` profile is the recommended setting for most users. It detects availab
 
 ### 🏎️ Turbo Mode (V4 / V8)
 
-The default 1 MiB TCP Accordion window creates a theoretical per-connection throughput ceiling based on latency: `ceiling = window / RTT`. At a typical 10ms RTT, the protocol is mathematically capped at about 840 Mbps regardless of available bandwidth. Turbo mode raises this mathematical ceiling by scaling the window and all dependent buffers.
+The TCP Accordion window sets a theoretical per-connection throughput ceiling based on latency: `ceiling = window / RTT`. With the default 4 MiB window and a 10 ms RTT, the ceiling is about 3.4 Gbps. Turbo mode raises this mathematical ceiling by scaling the window and all dependent buffers.
 
 **Theoretical Window Ceilings (Mathematical Maximums):**
 
@@ -124,12 +124,12 @@ The default 1 MiB TCP Accordion window creates a theoretical per-connection thro
 
 
 **What turbo changes:**
-- TCP/UDP Accordion window ceiling: 1 MiB → 4 MiB (V4) / 8 MiB (V8)
-- Transfer resend and receive queues: 2 MiB → 8/16 MiB (so they don't become the new bottleneck)
+- TCP/UDP Accordion window ceiling: 8 MiB (V8). V4 keeps the default 4 MiB
+- Transfer resend and receive queues: 8 MiB (V4) / 16 MiB (V8) (so they don't become the new bottleneck)
 - IP sequence buffer depth: 256 → 512
 - Transfer goroutine buffer depth: 16 → 64
 - WebRTC DataChannel buffer: 4 MiB → 8/16 MiB per peer
-- Contract ramp (`ContractTransferByteSeqScale`): 4 → 3 (full speed in 3 contracts instead of 4)
+- Contract ramp (`ContractTransferByteSeqScale`): stays at the fork default of 3 (upstream uses 4)
 - GOGC raised to 200, GOMEMLIMIT set to 80% of available RAM as a safety ceiling for RAM-rich boxes (prevents unbounded heap growth during outages without impacting normal throughput)
 
 **Enabling:**
@@ -177,7 +177,7 @@ Lowmem mode is for the most RAM-constrained environments where the provider must
 - Buffer sizes reduced (IP, transfer, TCP/UDP windows)
 - GOMEMLIMIT: 85% of detected RAM (cgroup-aware)
 - RAM logging enabled unconditionally (logs go to `/dev/shm/urnetwork.log`, 1 MB cap)
-- `InitialContractTransferByteCount`: kept at 256 KiB (not reduced to stock 16 KiB) — throughput ramp-up is preserved even in low-memory mode
+- `InitialContractTransferByteCount`: kept at 256 KiB (the default is 2 MiB) — throughput ramp-up is preserved even in low-memory mode
 
 **Enabling:**
 ```bash
@@ -204,9 +204,9 @@ This means the provider can hold many concurrent idle connections cheaply while 
 
 ## 📝 Contract Management
 
-**`InitialContractTransferByteCount`** controls how many bytes are authorized per contract on the first request. The upstream default of 16 KiB means a new connection hits its quota almost immediately and must renegotiate — under heavy load this creates a signaling storm. The fork raises this to 2 MiB, so a new connection can transfer a meaningful amount before the first renegotiation.
+**`InitialContractTransferByteCount`** controls how many bytes are authorized per contract on the first request. The upstream default is 1 MiB. A small first contract makes a new connection renegotiate early, and under heavy load that adds signaling traffic. The fork raises this to 2 MiB, so a new connection can transfer a meaningful amount before the first renegotiation.
 
-**`ContractTransferByteSeqScale`** controls how many contracts it takes to reach full (`StandardContractTransferByteCount`) speed. The fork default is 3 (full speed in 3 contracts, 4 steps: 2 MiB → ~44 MiB → ~86 MiB → 128 MiB). Turbo profiles override to 2 for faster ramp-up. Lowmem and eco use 4 to reduce signaling frequency on constrained nodes.
+**`ContractTransferByteSeqScale`** controls how many contracts it takes to reach full (`StandardContractTransferByteCount`) speed. The fork default is 3 (full speed in 3 contracts, 4 steps: 2 MiB → ~44 MiB → ~86 MiB → 128 MiB). No profile changes it. Upstream uses 4.
 
 **`ContractFillFraction`** (`dynamic` starting v3.23.0-fix.24) adapts to the observed transfer RTT. At low RTT (≤100ms) it fills to 0.85 — refills arrive quickly so we can pack close to capacity. At high RTT (≥1000ms) it drops to 0.50 — bytes drain faster relative to API round-trip so more headroom is needed. Falls back to the static 0.7 when no RTT data is available (e.g. cold start). Lowmem and eco profiles still use the static 0.7 to avoid the per-sequence RTT window allocation.
 

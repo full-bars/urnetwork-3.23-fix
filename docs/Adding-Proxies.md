@@ -166,7 +166,7 @@ Two Windows-only pitfalls:
 
 The provider runs *inside* a container. The container cannot see files on the
 Docker host, so the plain `urnet-tools proxy add /host/path/list.txt` command
-does not work by itself. You have two options.
+does not work by itself. You have three options.
 
 #### Option A: `urnet-docker` (recommended)
 

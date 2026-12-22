@@ -37,7 +37,7 @@ fetch -qo - https://install.fullbars.xyz | env SERVICE_USER_OVERRIDE=urnet sh -s
 | Linux with OpenRC (Alpine and friends) | the same Linux installer, which uses `rc-service` instead of `systemctl` |
 | macOS | `Provider_Install_Mac.sh` |
 | FreeBSD | `Provider_Install_FreeBSD.sh` |
-| OpenBSD | `Provider_Install_OpenBSD.sh`, also served as `https://dl.fullbars.xyz/install-openbsd.sh` (see the [OpenBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD)) |
+| OpenBSD | `Provider_Install_OpenBSD.sh`, at `https://raw.githubusercontent.com/full-bars/urnetwork-3.23-fix/main/scripts/Provider_Install_OpenBSD.sh` (see the [OpenBSD guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD)) |
 | Windows from Git Bash, MSYS or Cygwin | hands over to the PowerShell installer |
 
 Windows has no `sh`, so a normal PowerShell window uses that installer directly:

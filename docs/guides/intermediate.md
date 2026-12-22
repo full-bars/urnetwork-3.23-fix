@@ -352,7 +352,7 @@ urnet-tools stop
 ```
 
 **Where are the logs?**
-- Systemd (Linux): `journalctl -u urnetwork -n 100 -f`
+- Systemd (Linux): `journalctl --user -u urnetwork -n 100 -f` (drop `--user` for a system unit)
 - launchd (macOS): `~/Library/Logs/com.urnetwork.provider/stdout.log` + `stderr.log`
 - Windows: `urnet-tools logs`
 - Docker: `docker logs -f urnetwork`
