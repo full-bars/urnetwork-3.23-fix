@@ -184,25 +184,34 @@ func coverageDenominator(preferred, sum int) int {
 	return sum
 }
 
-// directProxyCellState returns the direct connection's health cell when it is
-// present, so snapshot totals can drop its entry the same way the cell
-// fallback does.
-func (m *topModel) directProxyCellState() (uint8, bool) {
-	for _, c := range m.proxyCells {
-		if c.index == 0 {
-			return c.state, true
+// directProxyCellState returns the direct connection's health state when the
+// grid or a detail record describes it. cellsKnown is true when a grid or
+// detail snapshot has arrived: if it has no index 0 entry, direct is disabled
+// and the snapshot counters do not include it.
+func (m *topModel) directProxyCellState() (state uint8, stateKnown, cellsKnown bool) {
+	if len(m.proxyCells) > 0 {
+		for _, c := range m.proxyCells {
+			if c.index == 0 {
+				return c.state, true, true
+			}
 		}
+		return 0, false, true
 	}
-	if d, ok := m.proxyDetail[0]; ok {
-		return d.State, true
+	if len(m.proxyDetail) > 0 {
+		if d, ok := m.proxyDetail[0]; ok {
+			return d.State, true, true
+		}
+		return 0, false, true
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // probeCoverageTotals reads the pool totals from the snapshot, removing the
 // direct connection contribution because the provider state counters include
-// every health entry. A model without snapshot counts still counts the decoded
-// cells so a direct fixture renders something true.
+// every health entry. When no cell data has arrived its state cannot be read;
+// the provider enables and brings up the direct slot by default, so assume it
+// is up and remove one from the up count. A model without snapshot counts
+// still counts the decoded cells so a direct fixture renders something true.
 func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	var t probeCoverageTotals
 	if m.snap == nil {
@@ -210,8 +219,9 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 	}
 	p := m.snap.Proxies
 	t.up, t.degraded, t.connecting, t.dead = p.Up, p.Degraded, p.Connecting, p.Dead
-	if state, ok := m.directProxyCellState(); ok {
-		switch state {
+	directState, directStateKnown, directCellsKnown := m.directProxyCellState()
+	if directStateKnown {
+		switch directState {
 		case connect.ProxyCellUp:
 			t.up = max(0, t.up-1)
 		case connect.ProxyCellDegraded:
@@ -221,6 +231,8 @@ func (m *topModel) probeCoverageTotals() probeCoverageTotals {
 		case connect.ProxyCellDead:
 			t.dead = max(0, t.dead-1)
 		}
+	} else if !directCellsKnown {
+		t.up = max(0, t.up-1)
 	}
 	t.held = p.Held
 	// Choose the fallback from the snapshot's own counters, before any

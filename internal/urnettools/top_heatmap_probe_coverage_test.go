@@ -315,7 +315,7 @@ func TestProbeCoverageRendersPercentageEdges(t *testing.T) {
 	m.colorDepth = tui.DepthTrue
 	snap := topFlowing(t)
 	snap.Proxies = SnapshotProxies{
-		Up: 1000,
+		Up: 1001, // 1000 proxies plus direct, which the snapshot counts in Up
 		UDP: &SnapshotProxyUDP{
 			OK: 0, Unknown: 1000,
 		},
@@ -1003,5 +1003,34 @@ func TestProbeCoverageOwnerFixtureBucketsMatchOnline(t *testing.T) {
 	udpSum := udp.OK + udp.NoRelay + udp.Mismatch + udp.Unknown + udp.Unchecked
 	if v6Sum != totals.online || udpSum != totals.online {
 		t.Fatalf("coverage buckets v6=%d udp=%d, want online=%d", v6Sum, udpSum, totals.online)
+	}
+}
+
+// With a populated snapshot but no proxy cells yet, the direct slot's state
+// cannot be read. The provider enables and brings up direct by default, so
+// the view assumes it is up and removes one from Up, Online and Total. Once
+// cells arrive without an index 0 entry, direct is disabled and the snapshot
+// counts stay unchanged.
+func TestProbeCoverageTotalsExcludesDirectWithoutCells(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	snap := topFlowing(t)
+	snap.Proxies = SnapshotProxies{Up: 2, Degraded: 1, Connecting: 1, Dead: 1}
+	m.apply(0, snap, nil)
+	got := m.probeCoverageTotals()
+	if got.total != 4 || got.online != 2 || got.up != 1 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
+		t.Fatalf("no-cell totals = %+v, want total=4 online=2 up=1 degraded=1 connecting=1 dead=1", got)
+	}
+
+	m.applyProxyCells(0, []proxyCell{
+		{index: 1, state: connect.ProxyCellUp},
+		{index: 2, state: connect.ProxyCellUp},
+		{index: 3, state: connect.ProxyCellDegraded},
+		{index: 4, state: connect.ProxyCellConnecting},
+		{index: 5, state: connect.ProxyCellDead},
+	}, nil)
+	got = m.probeCoverageTotals()
+	if got.total != 5 || got.online != 3 || got.up != 2 || got.degraded != 1 || got.connecting != 1 || got.dead != 1 {
+		t.Fatalf("direct-disabled totals = %+v, want total=5 online=3 up=2 degraded=1 connecting=1 dead=1", got)
 	}
 }
