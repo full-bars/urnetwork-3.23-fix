@@ -20,9 +20,10 @@ func DefaultStreamManagerSettings() *StreamManagerSettings {
 
 func DefaultStreamBufferSettings() *StreamBufferSettings {
 	return &StreamBufferSettings{
-		ReadTimeout:          time.Duration(-1),
-		WriteTimeout:         time.Duration(-1),
-		P2pTransportSettings: DefaultP2pTransportSettings(),
+		ReadTimeout:            time.Duration(-1),
+		WriteTimeout:           time.Duration(-1),
+		MaxStreamSequenceCount: MemoryLowTierCount(1024, 16),
+		P2pTransportSettings:   DefaultP2pTransportSettings(),
 	}
 }
 
@@ -157,6 +158,10 @@ type StreamBufferSettings struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 
+	// MaxStreamSequenceCount bounds live stream sequences in this StreamBuffer,
+	// including retiring generations still exiting. <= 0 leaves it unbounded.
+	MaxStreamSequenceCount int
+
 	P2pTransportSettings *P2pTransportSettings
 
 	// Test seams. Nil in production.
@@ -225,6 +230,7 @@ type StreamBuffer struct {
 	streamBufferSettings *StreamBufferSettings
 
 	mutex                     sync.Mutex
+	liveSequenceCount         int
 	streamSequences           map[streamSequenceId]*StreamSequence
 	streamSequencesByStreamId map[Id]*StreamSequence
 }
@@ -278,8 +284,14 @@ func (self *StreamBuffer) OpenStream(sourceId *Id, destinationId *Id, streamId I
 			streamMetrics.openRequests[streamOpenCreated].Add(1)
 		}
 
+		if !replaced && self.streamBufferSettings.MaxStreamSequenceCount > 0 &&
+			self.liveSequenceCount >= self.streamBufferSettings.MaxStreamSequenceCount {
+			return nil
+		}
+
 		streamSequence = NewStreamSequence(self.ctx, self.streamManager, sourceId, destinationId, streamId, self.streamBufferSettings)
 
+		self.liveSequenceCount += 1
 		self.streamSequences[streamSequenceId] = streamSequence
 		self.streamSequencesByStreamId[streamId] = streamSequence
 		streamSequencesLive.Add(1)
@@ -299,6 +311,7 @@ func (self *StreamBuffer) OpenStream(sourceId *Id, destinationId *Id, streamId I
 					if streamSequence == self.streamSequencesByStreamId[streamId] {
 						delete(self.streamSequencesByStreamId, streamId)
 					}
+					self.liveSequenceCount -= 1
 					streamSequencesLive.Add(-1)
 					reason := streamEndCancelled
 					if streamSequence.endedByTransport.Load() {
@@ -328,6 +341,9 @@ func (self *StreamBuffer) OpenStream(sourceId *Id, destinationId *Id, streamId I
 		default:
 		}
 		streamSequence = initStreamSequence(streamSequence)
+		if streamSequence == nil {
+			return false, nil
+		}
 		if success, err = streamSequence.Open(); err == nil {
 			return success, nil
 		}

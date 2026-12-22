@@ -214,7 +214,7 @@ func DefaultSendBufferSettings() *SendBufferSettings {
 
 func DefaultReceiveBufferSettings() *ReceiveBufferSettings {
 	return &ReceiveBufferSettings{
-		MaxPeerSequenceCount: defaultPeerSlotLimit(),
+		MaxPeerSequenceCount: MemoryLowTierCount(defaultPeerSlotLimit(), 40),
 		GapTimeout:           60 * time.Second,
 		// the receive idle timeout should be a bit longer than the send idle timeout
 		IdleTimeout:        120 * time.Second,

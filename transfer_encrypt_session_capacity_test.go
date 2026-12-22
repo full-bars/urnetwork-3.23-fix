@@ -1,0 +1,80 @@
+package connect
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestEncryptionSessionLimitRetiresLeastRecentlyActiveIdleSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	clientSettings := DefaultClientSettings()
+	clientSettings.Log = NewNoopLogger()
+	clientSettings.EncryptionSettings.Mode = EncryptionModeOpportunistic
+	clientSettings.EncryptionSettings.MaxSessionCount = 3
+	clientSettings.EncryptionSettings.IdleTimeout = 5 * time.Minute
+
+	client := NewClient(ctx, NewId(), &closeReportTestOob{}, clientSettings)
+	defer client.Close()
+
+	mgr := client.EncryptionSessionManager()
+
+	p1, p2, p3, p4, p5 := NewId(), NewId(), NewId(), NewId(), NewId()
+
+	// Create 3 sessions: p1 (idle oldest), p2 (idle newer), p3 (referenced).
+	s1 := mgr.Acquire(p1, sequenceTlsRoleServer, false)
+	s2 := mgr.Acquire(p2, sequenceTlsRoleServer, false)
+	s3 := mgr.Acquire(p3, sequenceTlsRoleServer, false)
+	if s1 == nil || s2 == nil || s3 == nil {
+		t.Fatalf("expected initial 3 sessions to be admitted")
+	}
+
+	// Release s1 and s2 so both are idle with distinct lastActivityTime; keep s3 referenced.
+	s1.Release()
+	s1.stateLock.Lock()
+	s1.lastActivityTime = time.Now().Add(-2 * time.Minute)
+	s1.stateLock.Unlock()
+
+	s2.Release()
+	s2.stateLock.Lock()
+	s2.lastActivityTime = time.Now().Add(-1 * time.Minute)
+	s2.stateLock.Unlock()
+
+	// Admitting p4 at limit=3 must retire s1 (oldest idle), keeping s2 and s3.
+	s4 := mgr.Acquire(p4, sequenceTlsRoleServer, false)
+	if s4 == nil {
+		t.Fatalf("expected p4 to retire oldest idle session s1")
+	}
+	if mgr.Lookup(p1, sequenceTlsRoleServer, false) != nil {
+		t.Fatalf("expected s1 to be retired from sessions map")
+	}
+	if mgr.Lookup(p2, sequenceTlsRoleServer, false) == nil {
+		t.Fatalf("expected s2 to remain")
+	}
+
+	// Admitting p5 at limit=3 must retire s2 (remaining idle).
+	s5 := mgr.Acquire(p5, sequenceTlsRoleServer, false)
+	if s5 == nil {
+		t.Fatalf("expected p5 to retire idle session s2")
+	}
+	if mgr.Lookup(p2, sequenceTlsRoleServer, false) != nil {
+		t.Fatalf("expected s2 to be retired from sessions map")
+	}
+
+	// Now all 3 live sessions (s3, s4, s5) are referenced: a 6th peer must be refused.
+	if s6 := mgr.Acquire(NewId(), sequenceTlsRoleServer, false); s6 != nil {
+		t.Fatalf("expected refusal when all 3 sessions are referenced")
+	}
+
+	// Releasing s3 makes room for a new peer immediately.
+	s3.Release()
+	s6 := mgr.Acquire(NewId(), sequenceTlsRoleServer, false)
+	if s6 == nil {
+		t.Fatalf("expected admission after releasing s3")
+	}
+	s4.Release()
+	s5.Release()
+	s6.Release()
+}
