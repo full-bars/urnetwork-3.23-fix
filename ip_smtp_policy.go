@@ -5,14 +5,18 @@ import (
 	"encoding/binary"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/glog"
 )
 
 // SMTP routing and encryption policy is enforced before the general CFAA
 // policy. Port 25 is deliberately local-only. Port 465 must begin with a TLS
 // ClientHello; port 587 may send only bounded SMTP negotiation until STARTTLS
-// is immediately followed by a TLS ClientHello.
+// is immediately followed by a TLS ClientHello. Alternate submission ports
+// take their standard port's rules: 2465 follows 465, and 2525, 2587 and 3535
+// follow 587 (smtpStandardPort).
 const (
 	smtpLocalPort                 = 25
 	smtpImplicitTlsPort           = 465
@@ -21,7 +25,13 @@ const (
 	smtpMaxNegotiationBytes       = 2048
 	smtpMaxCommandLineBytes       = 510 // RFC 5321's 512 includes CRLF.
 	smtpMaxFlowCount              = 1024
+	smtpMaxOwnerCount             = 1024
+	smtpMaxConnectionsPerHour     = 60
+	smtpConnectionWindow          = time.Hour
+	smtpFinLinger                 = 2 * time.Minute
 )
+
+var smtpLimitLogThrottle = newLogThrottle(time.Minute)
 
 type smtpEgressVerdict uint8
 
@@ -34,6 +44,7 @@ const (
 	// reset (avoids provider egress amplification for a client that ignores
 	// the RST and keeps transmitting).
 	smtpEgressRejectLatched
+	smtpEgressConnectionLimit
 )
 
 // permitsSend reports whether the client send path may forward the packet. A
@@ -54,8 +65,17 @@ func smtpNeedsEncryptionInspection(ipPath *IpPath) bool {
 	if ipPath == nil || ipPath.Protocol != IpProtocolTcp {
 		return false
 	}
-	return ipPath.DestinationPort == smtpImplicitTlsPort ||
-		ipPath.DestinationPort == smtpStartTlsPort
+	return smtpStandardPort(ipPath.DestinationPort) != 0
+}
+
+func smtpStandardPort(port int) int {
+	switch port {
+	case 465, 2465:
+		return smtpImplicitTlsPort
+	case 587, 2525, 2587, 3535:
+		return smtpStartTlsPort
+	}
+	return 0
 }
 
 // smtpFlowKey is the exact outbound tuple. The IP version is explicit so an
@@ -127,27 +147,58 @@ type smtpFlowState struct {
 	parseOffset  int
 	phase587     smtp587Phase
 
-	secure   bool
-	rejected bool
-	lastUsed uint64
+	secure     bool
+	rejected   bool
+	limitUntil time.Time
+	finUntil   time.Time
+	lastUsed   uint64
+}
+
+// smtpConnectionRecord is one admitted mail connection of an owner: the
+// tuple, its SYN sequence and the time it opened, kept apart from the flow
+// table so a retransmitted SYN is still recognized after flow eviction.
+type smtpConnectionRecord struct {
+	key      smtpFlowKey
+	sequence uint32
+	at       time.Time
 }
 
 // smtpEgressGuard keeps only the bounded, pre-encryption prefix of each SMTP
 // flow. Once TLS is identified the prefix remains as a retransmission guard:
 // bytes that overlap the validated negotiation must match, while later TLS
 // sequence space stays opaque. A fresh SYN replaces the marker on tuple reuse.
+// A FIN retains the marker for a bounded linger so retransmitted encrypted
+// data still passes; RST removes it immediately.
 //
-// One lock is intentionally sufficient: it is touched only by ports 465/587,
-// and a single SMTP stream's packets are ordered through the lock. The map and
-// every field have useful zero values, which keeps fixture-built clients safe.
+// The guard also limits how many mail connections each authenticated provider
+// owner opens in a rolling window (smtpMaxConnectionsPerHour), so a client
+// cannot send bulk mail from a provider address. It counts the SYNs that open
+// a flow and keeps each owner's admitted SYN identities apart from its flows;
+// the zero owner (client-side guards) has no connection limit.
+//
+// One lock is intentionally sufficient: it is touched only by submission
+// ports (465, 587 and their alternates), and a single SMTP stream's packets
+// are ordered through the lock. The map and every field have useful zero
+// values, which keeps fixture-built clients safe.
 type smtpEgressGuard struct {
 	stateLock sync.Mutex
 	flows     map[smtpFlowKey]*smtpFlowState
 	clock     uint64
+	timeNow   func() time.Time
+	// Production has no natMemoryReservation ledger; the fixed table and per-owner cap bound memory.
+	ownerConnections map[Id][]smtpConnectionRecord
+	nextOwnerExpiry  time.Time
 }
 
 func (self *smtpEgressGuard) inspect(ipPath *IpPath, payload []byte) smtpEgressVerdict {
 	return self.inspectForOwner(Id{}, ipPath, payload)
+}
+
+func (self *smtpEgressGuard) currentTimeWithLock() time.Time {
+	if self.timeNow != nil {
+		return self.timeNow()
+	}
+	return time.Now()
 }
 
 // inspectForOwner is the provider-side form of inspect. The authenticated
@@ -177,23 +228,116 @@ func (self *smtpEgressGuard) inspectForOwner(
 		return smtpEgressAllow
 	}
 
+	// Retain half-closed flows for retransmissions. The bounded flow table
+	// evicts old entries when space is needed. RST still removes immediately.
+	now := self.currentTimeWithLock()
 	flow := self.flows[key]
+	if flow != nil && !flow.finUntil.IsZero() && !now.Before(flow.finUntil) {
+		delete(self.flows, key)
+		flow = nil
+	}
+	if flow != nil && !flow.limitUntil.IsZero() && !now.Before(flow.limitUntil) {
+		delete(self.flows, key)
+		flow = nil
+	}
 	segmentSequence := ipPath.SequenceNumber
+	newOwnerConnection := false
 	if ipPath.Syn {
 		segmentSequence += 1
 		if flow == nil || !flow.synSeen || flow.synSeq != ipPath.SequenceNumber {
-			flow = self.newFlowWithLock(key, ipPath.DestinationPort)
+			if ownerId != (Id{}) {
+				if self.ownerConnections == nil {
+					self.ownerConnections = make(map[Id][]smtpConnectionRecord)
+				}
+				if !self.nextOwnerExpiry.IsZero() && !now.Before(self.nextOwnerExpiry) {
+					self.nextOwnerExpiry = time.Time{}
+					for owner, times := range self.ownerConnections {
+						n := 0
+						for n < len(times) && !times[n].at.Add(smtpConnectionWindow).After(now) {
+							n++
+						}
+						if n == len(times) {
+							delete(self.ownerConnections, owner)
+						} else if n > 0 {
+							self.ownerConnections[owner] = times[n:]
+						}
+						if n < len(times) {
+							expiry := times[n].at.Add(smtpConnectionWindow)
+							if self.nextOwnerExpiry.IsZero() || expiry.Before(self.nextOwnerExpiry) {
+								self.nextOwnerExpiry = expiry
+							}
+						}
+					}
+				}
+				times, exists := self.ownerConnections[ownerId]
+				known := false
+				for _, record := range times {
+					if record.key == key && record.sequence == ipPath.SequenceNumber {
+						known = true
+						break
+					}
+				}
+				if !known && (len(times) >= smtpMaxConnectionsPerHour || (!exists && len(self.ownerConnections) >= smtpMaxOwnerCount)) {
+					// The refusal marker latches this tuple until the
+					// owner's oldest connection leaves the window, or a
+					// slot frees in the owner table, so retries do not
+					// prolong the wait.
+					limitUntil := now.Add(smtpConnectionWindow)
+					if exists && len(times) >= smtpMaxConnectionsPerHour {
+						limitUntil = times[0].at.Add(smtpConnectionWindow)
+					} else if !exists && !self.nextOwnerExpiry.IsZero() {
+						limitUntil = self.nextOwnerExpiry
+					}
+					flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
+					flow.synSeen = true
+					flow.synSeq = ipPath.SequenceNumber
+					flow.rejected = true
+					flow.limitUntil = limitUntil
+					// Without a retained marker, silently drop this and later
+					// packets rather than repeatedly emitting resets at saturation.
+					if self.flows[key] != flow {
+						return smtpEgressRejectLatched
+					}
+					if ok, suppressed := smtpLimitLogThrottle.Allow(now); ok {
+						glog.Infof("[security][smtp] block reason=smtp connection limit dst_port=%d (%d more since last sample)\n", ipPath.DestinationPort, suppressed)
+					}
+					return smtpEgressConnectionLimit
+				}
+				newOwnerConnection = !known
+			}
+			flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
 			flow.synSeen = true
 			flow.synSeq = ipPath.SequenceNumber
 			flow.baseSequence = segmentSequence
 			flow.baseSet = true
 		}
 	} else if flow == nil {
-		flow = self.newFlowWithLock(key, ipPath.DestinationPort)
+		if len(payload) == 0 {
+			return smtpEgressAllow
+		}
+		flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort))
 	}
 
+	// A provider flow that could not be retained cannot safely carry later
+	// packets. Drop it without resets until capacity is available.
+	if ownerId != (Id{}) && self.flows[key] != flow {
+		return smtpEgressRejectLatched
+	}
+	if newOwnerConnection {
+		self.ownerConnections[ownerId] = append(
+			self.ownerConnections[ownerId],
+			smtpConnectionRecord{key: key, sequence: ipPath.SequenceNumber, at: now},
+		)
+		expiry := now.Add(smtpConnectionWindow)
+		if self.nextOwnerExpiry.IsZero() || expiry.Before(self.nextOwnerExpiry) {
+			self.nextOwnerExpiry = expiry
+		}
+	}
 	self.clock += 1
 	flow.lastUsed = self.clock
+	if ipPath.Fin && flow.finUntil.IsZero() {
+		flow.finUntil = now.Add(smtpFinLinger)
+	}
 	if flow.rejected {
 		return smtpEgressRejectLatched
 	}

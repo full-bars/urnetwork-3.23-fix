@@ -3889,7 +3889,7 @@ func (self *RemoteUserNatProvider) ClientReceive(source TransferPath, frames []*
 					ipPath,
 					payload,
 				)
-				if smtpVerdict == smtpEgressReject {
+				if smtpVerdict == smtpEgressReject || smtpVerdict == smtpEgressConnectionLimit {
 					// First reject: send the reset once.
 					self.deliverSmtpPolicyReset(source, peer.ProvideMode, ipPath, ipPacketToProvider.IpPacket.PacketBytes)
 					continue
@@ -4535,6 +4535,7 @@ type IpPath struct {
 	SequenceNumber uint32
 	Syn            bool
 	Rst            bool
+	Fin            bool
 	Ack            bool
 }
 
@@ -4595,6 +4596,7 @@ func ParseIpPathWithPayload(ipPacket []byte) (*IpPath, []byte, error) {
 				SequenceNumber:  tcpPacket.seq,
 				Syn:             tcpPacket.syn,
 				Rst:             tcpPacket.rst,
+				Fin:             tcpPacket.fin,
 				Ack:             tcpPacket.ack,
 			}, tcpPacket.payload, nil
 		default:
@@ -4648,6 +4650,7 @@ func ParseIpPathWithPayload(ipPacket []byte) (*IpPath, []byte, error) {
 				SequenceNumber:  tcpPacket.seq,
 				Syn:             tcpPacket.syn,
 				Rst:             tcpPacket.rst,
+				Fin:             tcpPacket.fin,
 				Ack:             tcpPacket.ack,
 			}, tcpPacket.payload, nil
 		default:
