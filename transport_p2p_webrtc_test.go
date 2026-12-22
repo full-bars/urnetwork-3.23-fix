@@ -322,7 +322,11 @@ func TestWebRtcMessageRoundTrip(t *testing.T) {
 	defer cancel()
 
 	settingsA := DefaultWebRtcSettings()
+	// same-host: untrusted private candidates are refused
+	settingsA.UseLoopbackOnlyIceInterfaces = true
 	settingsB := DefaultWebRtcSettings()
+	// same-host: untrusted private candidates are refused
+	settingsB.UseLoopbackOnlyIceInterfaces = true
 
 	signalPipeA := newSignalPipe(nil)
 	signalPipeB := newSignalPipe(nil)

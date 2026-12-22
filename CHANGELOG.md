@@ -65,6 +65,10 @@
 
 ### Fixed
 
+- **A download no longer stalls when its TCP sequence number wraps.** A flow that crossed 2^32 stopped for good.
+- **A provider answers TCP keepalives.** Idle connections through a provider are no longer dropped by apps that use keepalives.
+- **A peer can no longer aim connectivity checks at the provider or its LAN.** Private and local ICE candidates are refused unless the peer is on your own network.
+
 - **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
 
 - **One client cannot fill the SMTP flow table.** Each client holds at most 96 of the 1024 entries, so refused or malformed connections from one client no longer block mail connections of others.

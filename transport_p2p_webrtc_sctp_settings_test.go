@@ -71,8 +71,12 @@ func TestWebRtcWithSctpProgressWatchdogEnabledPassesRealTraffic(t *testing.T) {
 	defer cancel()
 
 	settingsA := DefaultWebRtcSettings()
+	// same-host: untrusted private candidates are refused
+	settingsA.UseLoopbackOnlyIceInterfaces = true
 	settingsA.SctpNoProgressTimeout = 5 * time.Second
 	settingsB := DefaultWebRtcSettings()
+	// same-host: untrusted private candidates are refused
+	settingsB.UseLoopbackOnlyIceInterfaces = true
 	settingsB.SctpNoProgressTimeout = 5 * time.Second
 
 	signalPipeA := newSignalPipe(nil)

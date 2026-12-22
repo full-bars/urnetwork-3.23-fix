@@ -3185,12 +3185,26 @@ func (self *TcpSequence) Run() {
 			}
 
 			drop := false
+			var keepAliveAck []byte
 
 			func() {
 				self.mutex.Lock()
 				defer self.mutex.Unlock()
 
 				if self.sendSeq != sendItem.tcp.seq || sendItem.tcp.syn {
+					// A keepalive is an empty segment one sequence number behind
+					// the source's next, and RFC 9293 3.10.7.4 answers it. No other
+					// empty segment is answered: a source that uploads sends
+					// acknowledgements behind its data, and duplicates of ours
+					// would read to it as loss.
+					if sendItem.tcp.ack && !sendItem.tcp.syn && !sendItem.tcp.fin &&
+						len(sendItem.tcp.payload) == 0 && sendItem.tcp.seq == self.sendSeq-1 {
+						var err error
+						keepAliveAck, err = self.PureAck()
+						if err != nil {
+							self.log.Infof("[r]keepalive ack err = %s\n", err)
+						}
+					}
 					// a retransmit
 					// since the transfer from local to remote is lossless and preserves order,
 					// the packet is already pending. Ignore.
@@ -3200,7 +3214,8 @@ func (self *TcpSequence) Run() {
 					// we do not need to resend receive packets on missing acks
 					// note the window size can be be adjusted at any time for the same receive seq number,
 					// e.g. ->0 then ->full on receiver full
-					if self.receiveSeqAck <= sendItem.tcp.ackNumber {
+					// serial number compare: the sequence space wraps at 2^32
+					if 0 <= int32(sendItem.tcp.ackNumber-self.receiveSeqAck) {
 						self.receiveWindowSize = uint32(sendItem.tcp.windowSize) << self.receiveWindowScale
 						self.receiveSeqAck = sendItem.tcp.ackNumber
 						self.updateTimestampRecentWithLock(sendItem.tcp)
@@ -3208,6 +3223,11 @@ func (self *TcpSequence) Run() {
 					}
 				}
 			}()
+
+			if keepAliveAck != nil {
+				// sent with no lock held
+				receive(keepAliveAck)
+			}
 
 			if drop {
 				MessagePoolReturn(sendItem.ipPacket)

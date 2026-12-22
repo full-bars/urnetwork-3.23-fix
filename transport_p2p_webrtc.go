@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/datachannel"
@@ -130,6 +131,13 @@ func ReceiveSignalsFromClient(client *Client, receiver SignalReceiver) func() {
 
 // ReceiveFunction
 func (self *clientSignalReceiver) Receive(source TransferPath, frames []*protocol.Frame, peer Peer) {
+	// the user's own devices may offer any address, their lan included
+	// (transport_p2p_webrtc_candidate.go)
+	if peer.ProvideMode == protocol.ProvideMode_Network {
+		if truster, ok := self.receiver.(interface{ trustNetworkPeer(Id) }); ok {
+			truster.trustNetworkPeer(source.SourceId)
+		}
+	}
 	for _, frame := range frames {
 		self.handleControlFrame(source, frame)
 	}
@@ -598,6 +606,8 @@ type WebRtcManager struct {
 
 	stateLock sync.Mutex
 	peerConns map[peerConnKey]*peerConn
+	// authenticated same-network peers, guarded by stateLock
+	networkPeers map[Id]bool
 }
 
 func NewWebRtcManager(ctx context.Context, signalSender SignalSender, settings *WebRtcSettings) *WebRtcManager {
@@ -611,6 +621,30 @@ func NewWebRtcManager(ctx context.Context, signalSender SignalSender, settings *
 }
 
 // SignalReceiver
+// more own devices than this signal their candidates checked like any peer's
+const maxWebRtcNetworkPeers = 1024
+
+// trustNetworkPeer records an authenticated same-network peer, whose remote
+// ICE candidates are applied as offered.
+func (self *WebRtcManager) trustNetworkPeer(peerId Id) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if !self.networkPeers[peerId] {
+		if maxWebRtcNetworkPeers <= len(self.networkPeers) {
+			return
+		}
+		if self.networkPeers == nil {
+			self.networkPeers = map[Id]bool{}
+		}
+		self.networkPeers[peerId] = true
+	}
+	for key, conn := range self.peerConns {
+		if key.PeerId == peerId {
+			conn.trustedNetworkPeer.Store(true)
+		}
+	}
+}
+
 func (self *WebRtcManager) ReceiveSignal(source TransferPath, frame *protocol.Frame) error {
 	message, err := FromFrame(frame)
 	if err != nil {
@@ -707,6 +741,9 @@ func (self *WebRtcManager) newP2pConn(ctx context.Context, path TransferPath, ac
 	if replacedConn != nil {
 		replacedConn.Cancel()
 	}
+	if self.networkPeers[key.PeerId] {
+		conn.trustedNetworkPeer.Store(true)
+	}
 	self.peerConns[key] = conn
 	return
 }
@@ -724,9 +761,12 @@ func (self peerConnKey) String() string {
 
 // conforms to WebRtcConn
 type peerConn struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	log    Logger
+	// set for an authenticated same-network peer and never cleared; any
+	// other peer's remote candidates are checked before use
+	trustedNetworkPeer atomic.Bool
+	ctx                context.Context
+	cancel             context.CancelFunc
+	log                Logger
 
 	key      peerConnKey
 	sourceId Id
@@ -800,6 +840,12 @@ func newPeerConn(ctx context.Context, key peerConnKey, sourceId Id, active bool,
 		cancelIceResolve:   cancelIceResolve,
 	}
 	return conn, nil
+}
+
+// Whether this association applies its peer's candidates as offered: the peer
+// is a same-network peer, or the caller owns the ICE topology (tests).
+func (self *peerConn) remoteCandidatesTrusted() bool {
+	return self.trustedNetworkPeer.Load() || self.settings.callerOwnsIceTopology()
 }
 
 func (self *peerConn) Run() {
@@ -921,6 +967,7 @@ func (self *peerConn) ReceiveSignalFromPeer(
 			if err != nil {
 				return err
 			}
+			offer.SDP = filterRemoteSdpCandidates(offer.SDP, self.remoteCandidatesTrusted(), processProviderLocalNetworks)
 			err = self.pc.SetRemoteDescription(offer)
 			if err != nil {
 				return err
@@ -953,6 +1000,7 @@ func (self *peerConn) ReceiveSignalFromPeer(
 			if err != nil {
 				return err
 			}
+			answer.SDP = filterRemoteSdpCandidates(answer.SDP, self.remoteCandidatesTrusted(), processProviderLocalNetworks)
 			err = self.pc.SetRemoteDescription(answer)
 			if err != nil {
 				return err
@@ -963,6 +1011,12 @@ func (self *peerConn) ReceiveSignalFromPeer(
 		err := json.Unmarshal(signal.IceCandidate, &candidate)
 		if err != nil {
 			return err
+		}
+		// a peer that is not a same-network peer may not point this host's
+		// checks at itself or its lan (transport_p2p_webrtc_candidate.go)
+		if !remoteIceCandidateAllowed(candidate.Candidate, self.remoteCandidatesTrusted(), processProviderLocalNetworks) {
+			self.log.V(1).Infof("[peerconn]remote ICE candidate refused: not a public address of another host\n")
+			return nil
 		}
 		err = self.pc.AddICECandidate(candidate)
 		if err != nil {
