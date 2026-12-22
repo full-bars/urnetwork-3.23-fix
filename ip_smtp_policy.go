@@ -25,15 +25,12 @@ const (
 	smtpMaxNegotiationBytes       = 2048
 	smtpMaxCommandLineBytes       = 510 // RFC 5321's 512 includes CRLF.
 	smtpMaxFlowCount              = 1024
+	smtpMaxOwnerFlowCount         = 128
 	smtpMaxOwnerCount             = 1024
-	// One owner's share of the flow table. It is above
-	// smtpMaxConnectionsPerHour, so admitted connections always fit, and
-	// keeps refused and malformed flows from filling the table for others.
-	smtpMaxOwnerFlowCount     = 96
-	smtpMaxConnectionsPerHour = 60
-	smtpConnectionWindow      = time.Hour
-	smtpFinLinger             = 2 * time.Minute
-	smtpFlowIdleTimeout       = 5 * time.Minute
+	smtpMaxConnectionsPerHour     = 60
+	smtpConnectionWindow          = time.Hour
+	smtpFinLinger                 = 2 * time.Minute
+	smtpFlowIdleTimeout           = 5 * time.Minute
 )
 
 var smtpLimitLogThrottle = newLogThrottle(time.Minute)
@@ -177,6 +174,10 @@ type smtpConnectionRecord struct {
 // A FIN retains the marker for a bounded linger so retransmitted encrypted
 // data still passes; RST removes it immediately.
 //
+// A provider's flow table is shared by all of its clients, so one owner keeps at
+// most smtpMaxOwnerFlowCount of the smtpMaxFlowCount entries, whatever the
+// entries are. At its share an owner makes room among its own flows.
+//
 // The guard also limits how many mail connections each authenticated provider
 // owner opens in a rolling window (smtpMaxConnectionsPerHour), so a client
 // cannot send bulk mail from a provider address. It counts the SYNs that open
@@ -190,8 +191,10 @@ type smtpConnectionRecord struct {
 type smtpEgressGuard struct {
 	stateLock sync.Mutex
 	flows     map[smtpFlowKey]*smtpFlowState
-	clock     uint64
-	timeNow   func() time.Time
+	// the flows of each provider owner; the zero owner is not counted
+	ownerFlowCounts map[Id]int
+	clock           uint64
+	timeNow         func() time.Time
 	// Production has no natMemoryReservation ledger; the fixed table and per-owner cap bound memory.
 	ownerConnections map[Id][]smtpConnectionRecord
 	nextOwnerExpiry  time.Time
@@ -246,7 +249,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 		self.flows = map[smtpFlowKey]*smtpFlowState{}
 	}
 	if ipPath.Rst {
-		delete(self.flows, key)
+		self.deleteFlowWithLock(key)
 		self.closeOwnerConnectionWithLock(ownerId, key)
 		return smtpEgressAllow
 	}
@@ -257,11 +260,11 @@ func (self *smtpEgressGuard) inspectForOwner(
 	flow := self.flows[key]
 	if flow != nil && !flow.finUntil.IsZero() && !now.Before(flow.finUntil) {
 		self.closeOwnerConnectionWithLock(ownerId, key)
-		delete(self.flows, key)
+		self.deleteFlowWithLock(key)
 		flow = nil
 	}
 	if flow != nil && !flow.limitUntil.IsZero() && !now.Before(flow.limitUntil) {
-		delete(self.flows, key)
+		self.deleteFlowWithLock(key)
 		flow = nil
 	}
 	segmentSequence := ipPath.SequenceNumber
@@ -381,44 +384,84 @@ func (self *smtpEgressGuard) inspectForOwner(
 	return smtpEgressAllow
 }
 
+// newFlowWithLock returns a new flow for key, in place of the one the tuple had.
+// The flow is kept in the table only when there is room for it: in the owner's
+// share (smtpMaxOwnerFlowCount) and in the table (smtpMaxFlowCount). Room is
+// made from expired entries, then from the owner's own flows, then from the
+// refusal markers of any owner, which stand for no connection. Another owner's
+// flow is never evicted: that would kill its live session. A flow that is not
+// kept guards only the current packet; the callers see that it is not in the
+// table.
 func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort int, now time.Time) *smtpFlowState {
 	flow := &smtpFlowState{destinationPort: destinationPort}
-	if smtpMaxFlowCount <= len(self.flows) {
-		for candidateKey, candidate := range self.flows {
-			if (!candidate.finUntil.IsZero() && !now.Before(candidate.finUntil)) ||
-				(!candidate.limitUntil.IsZero() && !now.Before(candidate.limitUntil)) ||
-				(!candidate.lastUsedTime.IsZero() && !now.Before(candidate.lastUsedTime.Add(smtpFlowIdleTimeout))) {
-				self.closeOwnerConnectionWithLock(candidateKey.ownerId, candidateKey)
-				delete(self.flows, candidateKey)
-			}
-		}
+	self.deleteFlowWithLock(key)
+	if self.ownerShareFullWithLock(key.ownerId) || smtpMaxFlowCount <= len(self.flows) {
+		self.deleteExpiredFlowsWithLock(now)
 	}
-	if _, held := self.flows[key]; !held && key.ownerId != (Id{}) && smtpMaxOwnerFlowCount <= self.ownerFlowCountWithLock(key.ownerId) {
-		self.evictFlowWithLock(key.ownerId)
+	if self.ownerShareFullWithLock(key.ownerId) && !self.evictFlowWithLock(key.ownerId) {
+		return flow
 	}
-	if smtpMaxFlowCount <= len(self.flows) {
-		if !self.evictFlowWithLock(key.ownerId) {
-			// No expendable flow belonging to THIS owner. Do not evict another
-			// owner's flow (that would kill another client's live session).
-			// The flow is NOT inserted into the table: it guards only the
-			// current packet, and the next packet re-creates it. The global
-			// 1024 cap stays intact (memory bounded) and the callers keep a
-			// non-nil flow (no nil-deref).
-			return flow
-		}
+	if smtpMaxFlowCount <= len(self.flows) &&
+		!self.evictFlowWithLock(key.ownerId) &&
+		!self.evictRefusalMarkerWithLock() {
+		return flow
 	}
 	self.flows[key] = flow
+	if key.ownerId != (Id{}) {
+		if self.ownerFlowCounts == nil {
+			self.ownerFlowCounts = map[Id]int{}
+		}
+		self.ownerFlowCounts[key.ownerId] += 1
+	}
 	return flow
 }
 
-func (self *smtpEgressGuard) ownerFlowCountWithLock(ownerId Id) int {
-	count := 0
-	for key := range self.flows {
-		if key.ownerId == ownerId {
-			count += 1
+// ownerShareFullWithLock reports whether a provider owner holds its whole share
+// of the flow table. The zero owner, a client's own guard, has the table to
+// itself.
+func (self *smtpEgressGuard) ownerShareFullWithLock(ownerId Id) bool {
+	return ownerId != (Id{}) && smtpMaxOwnerFlowCount <= self.ownerFlowCounts[ownerId]
+}
+
+// deleteFlowWithLock is the one place a flow leaves the table, so that the
+// owner's count follows it.
+func (self *smtpEgressGuard) deleteFlowWithLock(key smtpFlowKey) {
+	if _, ok := self.flows[key]; !ok {
+		return
+	}
+	delete(self.flows, key)
+	if self.ownerFlowCounts[key.ownerId] <= 1 {
+		delete(self.ownerFlowCounts, key.ownerId)
+	} else {
+		self.ownerFlowCounts[key.ownerId] -= 1
+	}
+}
+
+// deleteExpiredFlowsWithLock removes the flows whose FIN linger, refusal or idle
+// time is over.
+func (self *smtpEgressGuard) deleteExpiredFlowsWithLock(now time.Time) {
+	for key, flow := range self.flows {
+		if (!flow.finUntil.IsZero() && !now.Before(flow.finUntil)) ||
+			(!flow.limitUntil.IsZero() && !now.Before(flow.limitUntil)) ||
+			(!flow.lastUsedTime.IsZero() && !now.Before(flow.lastUsedTime.Add(smtpFlowIdleTimeout))) {
+			self.closeOwnerConnectionWithLock(key.ownerId, key)
+			self.deleteFlowWithLock(key)
 		}
 	}
-	return count
+}
+
+// evictRefusalMarkerWithLock removes one refusal marker, whichever owner it
+// belongs to. A marker stands for a connection that was never opened, so no
+// session depends on it: without it the client's next retry of that tuple is
+// refused with one more reset.
+func (self *smtpEgressGuard) evictRefusalMarkerWithLock() bool {
+	for key, flow := range self.flows {
+		if !flow.limitUntil.IsZero() {
+			self.deleteFlowWithLock(key)
+			return true
+		}
+	}
+	return false
 }
 
 // evictFlowWithLock removes one flow to make room for a new one. It prefers
@@ -432,10 +475,7 @@ func (self *smtpEgressGuard) ownerFlowCountWithLock(ownerId Id) int {
 // deterministic.
 //
 // Scoping the scan to the inserting owner's flows means one client can never
-// evict another client's flow. A client that fills its own share and has no
-// expendable flow simply cannot add more until one of its own flows becomes
-// expendable (or the owner's insertion returns nil and the flow is unguarded).
-// The global 1024-flow cap is unchanged, so total memory stays bounded.
+// evict another client's flow.
 func (self *smtpEgressGuard) evictFlowWithLock(ownerId Id) bool {
 	var oldestKey smtpFlowKey
 	var oldestUse uint64
@@ -466,7 +506,7 @@ func (self *smtpEgressGuard) evictFlowWithLock(ownerId Id) bool {
 		}
 	}
 	if found {
-		delete(self.flows, oldestKey)
+		self.deleteFlowWithLock(oldestKey)
 		return true
 	}
 	return false

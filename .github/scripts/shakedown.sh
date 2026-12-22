@@ -2510,7 +2510,8 @@ section "PHASE 2 START: long observation window"
 # Capture a journald cursor for the kernel log at Phase 2 start; the end
 # check reads only entries after it, so earlier OOM lines (including Section
 # X's intentional low-memory test) cannot skew the result.
-P2_OOM_CURSOR_OUT=$(journalctl -k --no-pager -n 0 --show-cursor 2>/dev/null); P2_OOM_CURSOR_RC=$?
+# -n 1, not -n 0: journalctl prints the cursor of the last entry it showed.
+P2_OOM_CURSOR_OUT=$(journalctl -k --no-pager -n 1 --show-cursor 2>/dev/null); P2_OOM_CURSOR_RC=$?
 P2_OOM_CURSOR=$(printf '%s\n' "$P2_OOM_CURSOR_OUT" | sed -n 's/^-- cursor: //p' | tail -1)
 # MUST-FIX 3/Q5: remove-dead needs >= 65m of UNINTERRUPTED uptime. The final
 # restart below resets StartedAt, and NO further restarts happen until the
@@ -2701,6 +2702,7 @@ section "AB. Command surface coverage"
 # this script. urnet-tools self-elevates and resolves its own target; routing
 # it through another user depends on a PATH this script never establishes,
 # which would report working commands as broken.
+SOCKET_DIAL_FAILED='dial unix [^ ]*: connect: (no such file or directory|connection refused)'
 cmd_reachable() {
   local name="$1"; shift
   local out rc
@@ -2713,7 +2715,9 @@ cmd_reachable() {
     echo "$out" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
     return 1
   fi
-  if echo "$out" | grep -qiE "dial unix .*: connect: no such file or directory|connect: no such file or directory|connect: connection refused|connection refused"; then
+  # Only this command's own dial of the control socket. `proxy health` and
+  # `status` print the proxies' dial errors, which say "connection refused" too.
+  if echo "$out" | grep -qiE "$SOCKET_DIAL_FAILED"; then
     bad "AB: $name could not reach the provider (socket dial or connection refused)"
     echo "$out" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
     return 1
@@ -2775,7 +2779,7 @@ METRICS_OUT=$(timeout 20 urnet-tools metrics on 2>&1); METRICS_RC=$?
 if echo "$METRICS_OUT" | grep -qiE "unknown command|unknown key"; then
   bad "AB: metrics is not wired up (unknown command)"
   echo "$METRICS_OUT" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
-elif echo "$METRICS_OUT" | grep -qiE "dial unix .*: connect: no such file or directory|connect: no such file or directory|connect: connection refused|connection refused"; then
+elif echo "$METRICS_OUT" | grep -qiE "$SOCKET_DIAL_FAILED"; then
   bad "AB: metrics could not reach the provider (socket dial or connection refused)"
   echo "$METRICS_OUT" | head -3 | sed 's/^/    | /' | tee -a "$REPORT"
 elif echo "$METRICS_OUT" | grep -qiE "command not found|executable file not found|exec format error|failed to execute"; then

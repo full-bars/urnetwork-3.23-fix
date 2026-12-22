@@ -1,6 +1,9 @@
 package connect
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // The provider guard shares one flow table across all authenticated sources.
 // When the table is full, eviction must spare established secure flows:
@@ -102,39 +105,34 @@ func TestSmtpGuardEvictionPrefersRejectedSecureFlow(t *testing.T) {
 	}
 }
 
-// The eviction fix scopes candidates to the INSERTING owner. Clients that
-// fill the shared table with secure flows must not cause another client's
-// established secure flow to be evicted (which would reset a live TLS
-// session). Owner B's new flow, with no expendable flow of its own, must not
-// be stored (the table stays at the cap) and must not evict owner A's flows.
+// Eviction is scoped to the INSERTING owner. Clients that together fill the
+// shared table with secure flows must not have one evicted for another client's
+// new flow (which would reset a live TLS session). Owner B's new flow, with no
+// expendable flow of its own, must not be stored (the table stays at the cap)
+// and must not evict the other owners' flows. No owner can fill the table alone:
+// ip_smtp_owner_share_test.go.
 func TestSmtpGuardEvictionScopedToOwner(t *testing.T) {
 	var guard smtpEgressGuard
-	ownerA := Id{1}
-	ownerB := Id{2}
+	ownerB := Id{0xff}
+	fillingOwner := func(index int) Id { return Id{1, byte(index / smtpMaxOwnerFlowCount)} }
+	fillingPath := func(index int) *IpPath {
+		return smtpTestPath(20000+index, smtpImplicitTlsPort, uint32(index+1))
+	}
 
-	// Owner A and as many others as it takes fill the table to the cap with
-	// established secure flows; no owner holds more than its share.
-	for index := 0; index < smtpMaxFlowCount-1; index++ {
-		filler := ownerA
-		if share := index / (smtpMaxOwnerFlowCount - 1); 0 < share {
-			filler = Id{3, byte(share)}
-		}
+	// As many owners as have shares in the table fill it to the cap with
+	// established secure flows; the last flow is still negotiating (SYN only).
+	last := smtpMaxFlowCount - 1
+	for index := 0; index < last; index++ {
 		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
-			filler,
-			smtpTestPath(20000+index, smtpImplicitTlsPort, uint32(index+1)),
-			smtpTestClientHello,
+			fillingOwner(index), fillingPath(index), smtpTestClientHello,
 		))
 	}
-	// Owner A also holds one still-negotiating flow (SYN only).
 	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
-		ownerA,
-		smtpTestSyn(30000, smtpImplicitTlsPort, 1), nil,
+		fillingOwner(last),
+		smtpTestSyn(20000+last, smtpImplicitTlsPort, 1), nil,
 	))
 
-	// Owner B inserts a new flow at the cap. With owner-scoped eviction,
-	// B has no expendable flow of its own, so B's flow is NOT stored and
-	// owner A's flows (secure AND negotiating) are all preserved. The new
-	// flow is silently dropped because its state cannot be retained.
+	// Owner B's flow is silently dropped because its state cannot be retained.
 	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(
 		ownerB,
 		smtpTestSyn(31000, smtpImplicitTlsPort, 1), nil,
@@ -148,23 +146,17 @@ func TestSmtpGuardEvictionScopedToOwner(t *testing.T) {
 	if len(guard.flows) != smtpMaxFlowCount {
 		t.Fatalf("flow table size = %d, want %d (cap must stay bounded)", len(guard.flows), smtpMaxFlowCount)
 	}
-	// Owner A's first secure flow must still be present.
-	firstSecureKey, ok := smtpFlowKeyForOwnerPath(ownerA, smtpTestPath(20000, smtpImplicitTlsPort, 1))
-	if !ok {
-		t.Fatal("could not build owner A secure flow key")
+	// Every flow of the other owners, secure or negotiating, is still present,
+	// and owner B's was not stored.
+	for index := 0; index <= last; index++ {
+		key, ok := smtpFlowKeyForOwnerPath(fillingOwner(index), fillingPath(index))
+		if !ok {
+			t.Fatal("could not build a flow key")
+		}
+		if _, exists := guard.flows[key]; !exists {
+			t.Fatalf("flow %d was evicted by owner B's insert", index)
+		}
 	}
-	if _, exists := guard.flows[firstSecureKey]; !exists {
-		t.Fatal("owner A's secure flow was evicted by owner B's insert")
-	}
-	// Owner A's negotiating flow must still be present too.
-	negotiatingKey, ok := smtpFlowKeyForOwnerPath(ownerA, smtpTestSyn(30000, smtpImplicitTlsPort, 1))
-	if !ok {
-		t.Fatal("could not build owner A negotiating flow key")
-	}
-	if _, exists := guard.flows[negotiatingKey]; !exists {
-		t.Fatal("owner A's negotiating flow was evicted by owner B's insert")
-	}
-	// Owner B's flow must NOT be stored (transient; table stayed at cap).
 	ownerBKey, ok := smtpFlowKeyForOwnerPath(ownerB, smtpTestSyn(31000, smtpImplicitTlsPort, 1))
 	if !ok {
 		t.Fatal("could not build owner B flow key")
@@ -172,4 +164,51 @@ func TestSmtpGuardEvictionScopedToOwner(t *testing.T) {
 	if _, exists := guard.flows[ownerBKey]; exists {
 		t.Fatal("owner B's flow was stored past the cap (eviction should not evict another owner to make room)")
 	}
+}
+
+// requireSmtpOwnerFlowCount checks that an owner holds want flows, and that the
+// guard's own count of them agrees with the table.
+func requireSmtpOwnerFlowCount(t *testing.T, guard *smtpEgressGuard, ownerId Id, want int) {
+	t.Helper()
+	guard.stateLock.Lock()
+	defer guard.stateLock.Unlock()
+	held := 0
+	for key := range guard.flows {
+		if key.ownerId == ownerId {
+			held += 1
+		}
+	}
+	if held != want || guard.ownerFlowCounts[ownerId] != want {
+		t.Fatalf("owner holds %d flows and is counted with %d, want %d", held, guard.ownerFlowCounts[ownerId], want)
+	}
+}
+
+// A closed or replaced flow gives its place in the owner's share back.
+func TestSmtpGuardOwnerShareFollowsItsFlows(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := &smtpEgressGuard{timeNow: func() time.Time { return now }}
+	ownerId := NewId()
+
+	openSmtpTestConnections(t, guard, ownerId, 3)
+	requireSmtpOwnerFlowCount(t, guard, ownerId, 3)
+	// the same tuple with a new sequence replaces its flow
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
+		ownerId, smtpTestSyn(10000, smtpImplicitTlsPort, 500), nil,
+	))
+	requireSmtpOwnerFlowCount(t, guard, ownerId, 3)
+
+	rst := smtpTestPath(10001, smtpImplicitTlsPort, 2)
+	rst.Rst = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(ownerId, rst, nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(ownerId, rst, nil))
+	requireSmtpOwnerFlowCount(t, guard, ownerId, 2)
+
+	fin := smtpTestPath(10002, smtpImplicitTlsPort, 3)
+	fin.Fin = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(ownerId, fin, nil))
+	now = now.Add(smtpFinLinger)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
+		ownerId, smtpTestPath(10002, smtpImplicitTlsPort, 4), nil,
+	))
+	requireSmtpOwnerFlowCount(t, guard, ownerId, 1)
 }

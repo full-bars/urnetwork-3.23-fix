@@ -1023,7 +1023,9 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 	}
 	var lastProof takeoverProof
 	lastProofSeen := false
-	lastPollAnswered := false
+	// True while the newest poll was answered by the instance the pre-trigger
+	// snapshot saw: the parent still serves, so no successor owns the socket.
+	parentServing := false
 	proofObservation := ""
 	// Give the old process time to exit before the first check: during CI
 	// or slow systemd restarts the old process is often still alive when
@@ -1050,7 +1052,7 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		swapTime = fi.ModTime()
 	}
 	recordProofAnswer := func(proof takeoverProof, ok bool) bool {
-		lastPollAnswered = ok
+		parentServing = ok && proof.InstanceID != "" && proof.InstanceID == takeoverBefore.InstanceID
 		if !ok {
 			proofObservation = "control socket did not answer during the verification window"
 			return false
@@ -1063,7 +1065,10 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 			// instance id. Once the pre-trigger snapshot proves this provider is
 			// proof-capable, a legacy reply naming a different target version
 			// can only come from the downgraded successor that took the socket.
-			if hotSwapTriggered && proofAnchor.BuildVersion != "" && proofAnchor.BuildVersion != cfg.Tag && proof.BuildVersion == cfg.Tag {
+			// A legacy snapshot proves nothing of the kind: there the reply says
+			// only what version string the socket sends, so the image evidence
+			// below, which checks the peer's pid, has to confirm.
+			if hotSwapTriggered && proofAnchor.InstanceID != "" && proofAnchor.BuildVersion != "" && proofAnchor.BuildVersion != cfg.Tag && proof.BuildVersion == cfg.Tag {
 				if proof.PID != 0 {
 					fmt.Printf("verified %s running %s (pid %d; legacy control socket reply from the downgraded successor)\n", providerLabel(p), cfg.Tag, proof.PID)
 				} else {
@@ -1345,27 +1350,22 @@ func verifyRestartLoopWithProof(p Provider, cfg updateConfig, hotSwapTriggered b
 		if lastProofSeen && lastProof.InstanceID != "" && lastProof.InstanceID != proofAnchor.InstanceID {
 			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; a different provider instance is answering on the control socket, so the installed binary was not rolled back. Check `urnet-tools status` and the provider logs", providerLabel(p), observation)
 		}
-		// A proof-capable provider can complete the handoff at any point between
-		// the last proof poll and this rollback decision (a durable same-PID
-		// execve or a baton handoff whose parent is draining), so never replace
-		// the installed binary underneath a possible successor. This also covers
-		// a failed pre-trigger snapshot where no parent instance anchor exists.
-		// Report not confirmed, leave the installed binary alone, and point at
-		// urnet-tools status.
-		// A provider that supports takeover proof but cannot be reached
-		// at the end of the window may well have completed the handoff
-		// (a successor that took traffic but failed its socket bind, or
-		// a parent still draining) — rolling the binary back under it
-		// would be wrong. The same applies when the pre-trigger
-		// snapshot failed and no parent instance anchor could
-		// confirm the successor. Report not confirmed, leave the
-		// installed binary alone, and point at urnet-tools status.
-		// The exception is a socket that, on the last poll, still answered
-		// with the pre-trigger instance: the old provider is serving, so
-		// the candidate failed and must not stay on disk for the next
-		// restart to run. A silent socket stays on the no-rollback path.
-		parentStillServing := lastPollAnswered && proofAnchor.InstanceID != "" && lastProof.InstanceID == proofAnchor.InstanceID
-		if (proofSnapshotFailed || proofCapable) && !parentStillServing {
+		// The parent answered the last poll with its own instance id: the
+		// candidate never took over, and the usual reason is that the new
+		// binary does not start. Left installed, it is what the next restart
+		// runs, with nothing serving. So go on to the rollback. A successor
+		// that takes over in the moment after the poll already has its image
+		// loaded and keeps running; only its next restart is on the old one.
+		//
+		// Anything else a proof-capable provider says is not evidence that the
+		// parent still serves. When the socket is silent, or the pre-trigger
+		// snapshot failed and there is no instance to compare, the handoff may
+		// well have landed (a successor that took traffic but failed its
+		// socket bind, a parent still draining), and the installed binary is
+		// the successor's.
+		if parentServing {
+			observation = "takeover is not confirmed, the previous provider still answers on its control socket; " + observation
+		} else if proofSnapshotFailed || proofCapable {
 			return fmt.Errorf("update %s: HotSwap takeover is not confirmed: %s; the installed binary was not rolled back because the takeover could not be confirmed over the control socket. Check `urnet-tools status` and the provider logs to see whether the handoff landed", providerLabel(p), observation)
 		}
 		// A failed liveness probe does not prove an exit: on Unix even a
