@@ -1019,7 +1019,8 @@ func TestSmtpGuardConnectionOwnerTableRefusesNewOwnersWithoutDroppingOthers(t *t
 	for i := 1; i < 60; i++ {
 		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(first, smtpTestSyn(20000+i, 465, uint32(i+1)), nil))
 	}
-	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(first, smtpTestSyn(20100, 465, 101), nil))
+	// No space for a refusal marker without evicting a connection.
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(first, smtpTestSyn(20100, 465, 101), nil))
 }
 
 func TestSmtpZeroOwnerHasNoConnectionLimit(t *testing.T) {

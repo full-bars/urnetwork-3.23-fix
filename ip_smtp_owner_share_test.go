@@ -106,3 +106,29 @@ func TestSmtpGuardRefusalMarkersYieldToConnections(t *testing.T) {
 		t.Fatalf("%d refusal markers left, want %d: only a marker may make room", markers, want)
 	}
 }
+
+func TestSmtpRefusalCannotDisplaceFullShareOfLiveFlows(t *testing.T) {
+	guard := newSmtpShareGuard()
+	owner := Id{1}
+	openSmtpTestConnections(t, guard, owner, smtpMaxConnectionsPerHour)
+	for i := 0; i < smtpMaxOwnerFlowCount; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(10000+i, smtpImplicitTlsPort, uint32(i+1)), smtpTestClientHello))
+	}
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(owner, smtpTestSyn(30000, smtpImplicitTlsPort, 1), nil))
+	for i := 0; i < smtpMaxOwnerFlowCount; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(10000+i, smtpImplicitTlsPort, uint32(i+1+len(smtpTestClientHello))), []byte("opaque TLS")))
+	}
+}
+
+func TestSmtpFullTablePrefersMarkerToReturningOwnersSession(t *testing.T) {
+	guard := newSmtpShareGuard()
+	owner := Id{1}
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(10000, smtpImplicitTlsPort, 1), smtpTestClientHello))
+	for i := 0; i < smtpMaxFlowCount/smtpMaxOwnerFlowCount; i++ {
+		other := Id{2, byte(i)}
+		openSmtpTestConnections(t, guard, other, smtpMaxConnectionsPerHour)
+		refuseSmtpTestConnections(t, guard, other, min(smtpMaxOwnerFlowCount-smtpMaxConnectionsPerHour, smtpMaxFlowCount-len(guard.flows)))
+	}
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(10001, smtpImplicitTlsPort, 1), nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(10000, smtpImplicitTlsPort, 1+uint32(len(smtpTestClientHello))), []byte("opaque TLS")))
+}

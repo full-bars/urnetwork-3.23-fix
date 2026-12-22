@@ -315,6 +315,15 @@ func (self *smtpEgressGuard) inspectForOwner(
 					} else if !exists && !self.nextOwnerExpiry.IsZero() {
 						limitUntil = self.nextOwnerExpiry
 					}
+					// A refusal on a new tuple may replace another marker,
+					// never a connection. Drop silently if no marker fits.
+					if flow == nil && (self.ownerShareFullWithLock(ownerId) || len(self.flows) >= smtpMaxFlowCount) {
+						self.deleteExpiredFlowsWithLock(now)
+						if (self.ownerShareFullWithLock(ownerId) || len(self.flows) >= smtpMaxFlowCount) &&
+							!self.evictRefusalMarkerWithLock(&ownerId) {
+							return smtpEgressRejectLatched
+						}
+					}
 					flow = self.newFlowWithLock(key, smtpStandardPort(ipPath.DestinationPort), now)
 					flow.synSeen = true
 					flow.synSeq = ipPath.SequenceNumber
@@ -387,8 +396,8 @@ func (self *smtpEgressGuard) inspectForOwner(
 // newFlowWithLock returns a new flow for key, in place of the one the tuple had.
 // The flow is kept in the table only when there is room for it: in the owner's
 // share (smtpMaxOwnerFlowCount) and in the table (smtpMaxFlowCount). Room is
-// made from expired entries, then from the owner's own flows, then from the
-// refusal markers of any owner, which stand for no connection. Another owner's
+// made from expired entries, then from refusal markers before live flows
+// when the table is full and the owner has room in its share. Another owner's
 // flow is never evicted: that would kill its live session. A flow that is not
 // kept guards only the current packet; the callers see that it is not in the
 // table.
@@ -402,8 +411,8 @@ func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort in
 		return flow
 	}
 	if smtpMaxFlowCount <= len(self.flows) &&
-		!self.evictFlowWithLock(key.ownerId) &&
-		!self.evictRefusalMarkerWithLock() {
+		!self.evictRefusalMarkerWithLock(nil) &&
+		!self.evictFlowWithLock(key.ownerId) {
 		return flow
 	}
 	self.flows[key] = flow
@@ -450,12 +459,15 @@ func (self *smtpEgressGuard) deleteExpiredFlowsWithLock(now time.Time) {
 	}
 }
 
-// evictRefusalMarkerWithLock removes one refusal marker, whichever owner it
-// belongs to. A marker stands for a connection that was never opened, so no
+// evictRefusalMarkerWithLock removes one refusal marker, restricted to ownerId
+// when supplied. A marker stands for a connection that was never opened, so no
 // session depends on it: without it the client's next retry of that tuple is
 // refused with one more reset.
-func (self *smtpEgressGuard) evictRefusalMarkerWithLock() bool {
+func (self *smtpEgressGuard) evictRefusalMarkerWithLock(ownerId *Id) bool {
 	for key, flow := range self.flows {
+		if ownerId != nil && key.ownerId != *ownerId {
+			continue
+		}
 		if !flow.limitUntil.IsZero() {
 			self.deleteFlowWithLock(key)
 			return true
