@@ -187,8 +187,8 @@ func TestExtenderCamouflageApplies(t *testing.T) {
 		t.Fatal("camouflage should apply with both keys and the chrome fingerprint")
 	}
 	emptySettings := &ConnectSettings{}
-	if !extenderCamouflageApplies(emptySettings, base()) {
-		t.Fatal("camouflage should apply with the default (empty) fingerprint")
+	if extenderCamouflageApplies(emptySettings, base()) {
+		t.Fatal("an empty fingerprint keeps the go hello, so no camouflaged attempt")
 	}
 	goSettings := &ConnectSettings{TlsClientHelloFingerprint: TlsClientHelloFingerprintGo}
 	if extenderCamouflageApplies(goSettings, base()) {
@@ -226,5 +226,32 @@ func TestExtenderCamouflageFrontName(t *testing.T) {
 	defer restoreEmpty()
 	if got := extenderCamouflageFrontName(&ExtenderConfig{PublicKey: identityKey}); got != "" {
 		t.Fatalf("front name = %q, expected empty with no borrow list", got)
+	}
+}
+
+// The camouflaged attempt follows the same fingerprint as every other dial: the
+// runtime gate when set, otherwise the settings' base, where empty keeps Go's.
+func TestExtenderCamouflageFollowsTlsHelloGate(t *testing.T) {
+	config := &ExtenderConfig{
+		RealityPublicKey: make([]byte, extenderRealityX25519PublicKeyByteCount),
+		PublicKey:        make([]byte, 32),
+	}
+	bases := []string{"", TlsClientHelloFingerprintGo, TlsClientHelloFingerprintChrome}
+	applies := func(base string) bool {
+		return extenderCamouflageApplies(&ConnectSettings{TlsClientHelloFingerprint: base}, config)
+	}
+	tlsHelloGateForTest(t)
+	for _, base := range bases {
+		if got, want := applies(base), base == TlsClientHelloFingerprintChrome; got != want {
+			t.Errorf("gate unset, base %q: applies = %t, want %t", base, got, want)
+		}
+	}
+	for _, chrome := range []bool{true, false} {
+		SetTlsClientHelloChrome(chrome)
+		for _, base := range bases {
+			if got := applies(base); got != chrome {
+				t.Errorf("gate chrome=%t, base %q: applies = %t", chrome, base, got)
+			}
+		}
 	}
 }

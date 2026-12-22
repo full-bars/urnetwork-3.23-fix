@@ -24,6 +24,7 @@ func measuredBorrowList(countryCode string, now time.Time) *ExtenderBorrowList {
 // A client with a measured, current borrow list and the Chrome hello claims
 // tcp-camouflage-v1 (§3.2).
 func TestExtenderClientCapabilitiesReadyClaimsCamouflage(t *testing.T) {
+	SetTlsHelloGateForTest(t, true)
 	now := time.Unix(1_800_000_000, 0)
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{measuredBorrowList("", now)})
 	defer restore()
@@ -41,6 +42,7 @@ func TestExtenderClientCapabilitiesReadyClaimsCamouflage(t *testing.T) {
 // The "go" kill switch drops the capability: a client that sends the Go-TLS
 // hello cannot authenticate, so it must not be issued Phase B records (§3.2).
 func TestExtenderClientCapabilitiesFingerprintOverrideDropsCamouflage(t *testing.T) {
+	tlsHelloGateForTest(t)
 	now := time.Unix(1_800_000_000, 0)
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{measuredBorrowList("", now)})
 	defer restore()
@@ -58,6 +60,7 @@ func TestExtenderClientCapabilitiesFingerprintOverrideDropsCamouflage(t *testing
 // An unknown fingerprint value is not the Chrome hello either, so it drops the
 // capability (conservative reading of §3.2).
 func TestExtenderClientCapabilitiesUnknownFingerprintDropsCamouflage(t *testing.T) {
+	tlsHelloGateForTest(t)
 	now := time.Unix(1_800_000_000, 0)
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{measuredBorrowList("", now)})
 	defer restore()
@@ -71,6 +74,7 @@ func TestExtenderClientCapabilitiesUnknownFingerprintDropsCamouflage(t *testing.
 // With no borrowed name there is nothing to front, so the client does not claim
 // the capability — the empty-resource state on origin/main today (§3.2).
 func TestExtenderClientCapabilitiesNoBorrowListDropsCamouflage(t *testing.T) {
+	SetTlsHelloGateForTest(t, true)
 	now := time.Unix(1_800_000_000, 0)
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{})
 	defer restore()
@@ -84,6 +88,7 @@ func TestExtenderClientCapabilitiesNoBorrowListDropsCamouflage(t *testing.T) {
 // An unmeasured borrow list (names but no manifest) is not camouflage
 // compatible: it may front names a cohort no longer covers (§3.1, §3.2).
 func TestExtenderClientCapabilitiesUnmeasuredListIncompatible(t *testing.T) {
+	SetTlsHelloGateForTest(t, true)
 	now := time.Unix(1_800_000_000, 0)
 	unmeasured := &ExtenderBorrowList{Names: []ExtenderBorrowName{{Name: "front.example"}}}
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{unmeasured})
@@ -98,6 +103,7 @@ func TestExtenderClientCapabilitiesUnmeasuredListIncompatible(t *testing.T) {
 // A measured list past its maximum measurement age is stale, so the client
 // stops claiming the capability until the resource is refreshed (§3.1, §3.3).
 func TestExtenderClientCapabilitiesStaleListDropsCamouflage(t *testing.T) {
+	SetTlsHelloGateForTest(t, true)
 	now := time.Unix(1_800_000_000, 0)
 	stale := measuredBorrowList("", now)
 	stale.MeasuredAt = now.Add(-48 * time.Hour)
@@ -114,6 +120,7 @@ func TestExtenderClientCapabilitiesStaleListDropsCamouflage(t *testing.T) {
 // A client in a country selects its country's list; a country with no list of
 // its own falls back to the global list (§3.1).
 func TestExtenderClientCapabilitiesCountryList(t *testing.T) {
+	SetTlsHelloGateForTest(t, true)
 	now := time.Unix(1_800_000_000, 0)
 	restore := setExtenderCamouflageBorrowListsForTest([]*ExtenderBorrowList{
 		measuredBorrowList("", now),

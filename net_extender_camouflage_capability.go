@@ -77,13 +77,11 @@ type ExtenderTcpCamouflageReadinessResult struct {
 // Whether a fingerprint setting selects the Chrome hello the camouflaged attempt
 // presents. Shared by the dial (extenderCamouflageApplies) and the capability,
 // so a client never claims a capability its dial would not exercise.
-func extenderCamouflageFingerprintAllows(fingerprint string) bool {
-	switch fingerprint {
-	case "", TlsClientHelloFingerprintChrome:
-		return true
-	default:
-		return false
-	}
+//
+// The argument is the settings' base. The process gate (SetTlsClientHelloChrome)
+// overrides it, as on every other dial, and an empty base keeps Go's hello.
+func extenderCamouflageFingerprintAllows(base string) bool {
+	return tlsClientHelloFingerprint(base) == TlsClientHelloFingerprintChrome
 }
 
 // ExtenderTcpCamouflageReadiness decides whether a client in countryCode may
