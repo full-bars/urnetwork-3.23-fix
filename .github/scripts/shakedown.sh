@@ -2221,6 +2221,21 @@ section "X. Low-memory edge case (scoped MemoryMax sweep)"
 # for the duration of this section. The constraint is removed and its
 # removal is ASSERTED before the section returns; no later section may
 # inherit it.
+memory_limit_matches() {
+  case "$1:$2" in
+    512M:536870912|1G:1073741824|2G:2147483648) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+kernel_cursor() {
+  local out cursor
+  out=$(journalctl -k --no-pager -n 1 --show-cursor 2>/dev/null) || return 1
+  cursor=$(printf '%s\n' "$out" | sed -n 's/^-- cursor: //p' | tail -1)
+  [ -n "$cursor" ] || return 1
+  printf '%s\n' "$cursor"
+}
+
 X_ORIG_MEMORYMAX=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p MemoryMax --value urnetwork.service 2>/dev/null)
 echo "  MemoryMax before this section: $X_ORIG_MEMORYMAX (expect 'infinity')" | tee -a "$REPORT"
 for MEMLIMIT in 512M 1G 2G; do
@@ -2232,7 +2247,14 @@ EOF
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user daemon-reload
   X_APPLIED=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p MemoryMax --value urnetwork.service 2>/dev/null)
   echo "  applying MemoryMax=$MEMLIMIT (systemd reports: $X_APPLIED)" | tee -a "$REPORT"
-  X_OOM_BEFORE=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory")
+  if ! memory_limit_matches "$MEMLIMIT" "$X_APPLIED"; then
+    bad "X: systemd did not confirm MemoryMax=$MEMLIMIT"
+    continue
+  fi
+  if ! X_CURSOR=$(kernel_cursor); then
+    bad "X: missing kernel journal cursor for MemoryMax=$MEMLIMIT"
+    continue
+  fi
   X_MARK=$(journal_line_count)
   RAMLOG_MARK=$(ramlog_mark_snapshot)
   runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
@@ -2247,10 +2269,18 @@ timeout 150 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) sys
   # both via the unit's own Result and the kernel's OOM log (Phase 2's
   # journalctl -k sweep is global/unscoped by limit; this is scoped).
   sleep 120
-  X_OOM_AFTER=$(journalctl -k --no-pager 2>/dev/null | grep -ci "out of memory")
+  if ! X_KERNEL=$(journalctl -k --no-pager --after-cursor "$X_CURSOR" 2>/dev/null); then
+    bad "X: kernel journal read failed under MemoryMax=$MEMLIMIT"
+    continue
+  fi
   X_RESULT=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p Result --value urnetwork.service 2>/dev/null)
   X_OOM=0
-  { [ "${X_OOM_AFTER:-0}" -gt "${X_OOM_BEFORE:-0}" ] || [ "$X_RESULT" = "oom-kill" ]; } && X_OOM=1
+  if [ "$X_RESULT" = oom-kill ] || grep -qi "out of memory" <<< "$X_KERNEL"; then
+    X_OOM=1
+  elif [ "$X_RESTART_RC" -ne 0 ] || [ "$X_RESULT" != success ]; then
+    bad "X: MemoryMax=$MEMLIMIT restart exit $X_RESTART_RC, service result ${X_RESULT:-unknown}"
+    continue
+  fi
   if [ -z "$X_CID" ] && [ "$X_OOM" = "0" ]; then
     bad "X: MemoryMax=$MEMLIMIT never produced a client_id and no OOM was observed either (unclear failure)"
   elif [ "$X_OOM" = "1" ]; then
@@ -2284,6 +2314,8 @@ X_MARK2=$(journal_line_count)
 RAMLOG_MARK=$(ramlog_mark_snapshot)
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user reset-failed urnetwork.service >/dev/null 2>&1 || true
 timeout 150 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user restart urnetwork.service
+X_LOW_RC=$?
+X_LOW_LIMIT=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p MemoryMax --value urnetwork.service 2>/dev/null)
 X_CID2=$(wait_client_id "$X_MARK2" 150)   # resolved from the RAM log under lowmem
 PROC_PID=$(pgrep -u urnet -f 'urnetwork provide' | head -1)
 X_PROFILE_APPLIED=0
@@ -2300,10 +2332,10 @@ X_RAM_CID=$(ramlog_since_last_start | grep -oE "client_id: [0-9a-f-]+ \((new|reu
 # whose process stays up and whose control socket answers but that never
 # authenticates is exactly the failure the MemoryMax=1G floor can produce.
 # X_CID2 (waited, RAM-log freshness-gated) is the identity signal here.
-if [ "$X_PROFILE_APPLIED" = "1" ] && [ "$X_ALIVE" = "1" ] && [ -n "$X_CID2" ]; then
+if [ "$X_LOW_RC" -eq 0 ] && memory_limit_matches 1G "$X_LOW_LIMIT" && [ "$X_PROFILE_APPLIED" = "1" ] && [ "$X_ALIVE" = "1" ] && [ -n "$X_CID2" ]; then
   ok "X: lowmem profile applied and healthy at MemoryMax=1G (process up, control socket reachable, client_id ${X_CID2:0:12}...)"
 else
-  bad "X: lowmem profile NOT healthy (or not applied) at MemoryMax=1G (profile_applied=$X_PROFILE_APPLIED alive=$X_ALIVE cid=${X_CID2:-none})"
+  bad "X: lowmem profile NOT healthy (or not applied) at MemoryMax=1G (restart=$X_LOW_RC limit=$X_LOW_LIMIT profile_applied=$X_PROFILE_APPLIED alive=$X_ALIVE cid=${X_CID2:-none})"
 fi
 
 # Remove the constraint. Assert it is actually gone before returning; no
@@ -2314,10 +2346,10 @@ __RP_OUT=$(restart_provider); RAMLOG_MARK=${__RP_OUT%% *}; MARK=${__RP_OUT##* }
 CID=$(wait_client_id "$MARK" 120)
 [ -n "$CID" ] && ok "X: cleanup restart ok" || bad "X: cleanup restart produced no client_id"
 X_MEMORYMAX_AFTER=$(runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user show -p MemoryMax --value urnetwork.service 2>/dev/null)
-if [ "$X_MEMORYMAX_AFTER" = "$X_ORIG_MEMORYMAX" ] || [ "$X_MEMORYMAX_AFTER" = "infinity" ]; then
+if [ -n "$X_MEMORYMAX_AFTER" ] && [ "$X_MEMORYMAX_AFTER" = "$X_ORIG_MEMORYMAX" ]; then
   ok "X: MemoryMax constraint removed and confirmed gone ($X_MEMORYMAX_AFTER) -- no later section inherits it"
 else
-  bad "X: MemoryMax still constrained after cleanup ($X_MEMORYMAX_AFTER, want infinity/$X_ORIG_MEMORYMAX)"
+  bad "X: MemoryMax still constrained after cleanup ($X_MEMORYMAX_AFTER, want $X_ORIG_MEMORYMAX)"
 fi
 
 # ---------- Y. Large proxy list ----------
@@ -2573,7 +2605,9 @@ while [ "$(date +%s)" -lt "$P2_END" ]; do
     echo "SAMPLE $SAMPLE_N/$P2_TOTAL: provider process NOT RUNNING (pid missing!)" | tee -a "$REPORT"
   fi
   # MUST-FIX 11: panic/fatal/SIGSEGV grep. This is the highest-value zero-cost check.
-  PANICS=$(j | grep -cE "panic:|fatal error:|SIGSEGV|goroutine [0-9]+ \[running\]")
+  PANICS=$(set -o pipefail; j | awk '/panic:|fatal error:|SIGSEGV|goroutine [0-9]+ \[running\]/ { n++ } END { print n+0 }')
+  PANIC_RC=$?
+  [ "$PANIC_RC" -ne 0 ] && { t1bad "Phase 2 journal scan failed"; break; }
   [ "${PANICS:-0}" -gt 0 ] && { t1bad "panic/fatal/SIGSEGV in journal ($PANICS hits)"; break; }
   sleep 300
 done
@@ -2815,13 +2849,18 @@ fi
 section "Final. Clean shutdown (SIGTERM)"
 STOP_T0=$(date +%s)
 runuser -u urnet -- env XDG_RUNTIME_DIR=/run/user/$(id -u urnet) systemctl --user stop urnetwork.service
+STOP_RC=$?
 STOP_ELAPSED=$(( $(date +%s) - STOP_T0 ))
-if [ "$STOP_ELAPSED" -le 10 ]; then
+if [ "$STOP_RC" -ne 0 ]; then
+  bad "provider stop failed (exit $STOP_RC)"
+elif [ "$STOP_ELAPSED" -le 10 ]; then
   ok "provider stopped cleanly in ${STOP_ELAPSED}s"
 else
   bad "provider took ${STOP_ELAPSED}s to stop (SIGTERM hang?)"
 fi
-if j | grep -qE "panic:|fatal error:"; then
+if ! STOP_PANICS=$(set -o pipefail; j | awk '/panic:|fatal error:/ { n++ } END { print n+0 }'); then
+  t1bad "shutdown journal scan failed"
+elif [ "$STOP_PANICS" -gt 0 ]; then
   t1bad "panic/fatal splatter during shutdown"
 else
   ok "no panic/fatal during shutdown"
