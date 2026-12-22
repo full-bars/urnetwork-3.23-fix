@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect/protocol"
+	"time"
 )
 
 // Share payload tests (EXTENDER.md K7). The payload is what one app writes and
@@ -400,5 +401,48 @@ func TestExtenderShareApplyCreatesImportEntries(t *testing.T) {
 	}
 	if added := ApplyExtenderShare(nil, otherShare, ""); added != 0 {
 		t.Fatalf("added = %d with no directory, want 0", added)
+	}
+}
+
+// A share is a public path: an address a gated or channel record names stays
+// out of it, even while it carries a connection.
+func TestExtenderShareLeavesOutRestrictedRecords(t *testing.T) {
+	clock := newTestClock()
+	directory, rootPrivateKey := newTestExtenderDirectory(t, clock, nil)
+
+	for i, c := range []struct {
+		tier   uint32
+		canary string
+	}{{ExtenderDirectoryTierOpen, ""}, {ExtenderDirectoryTierGated, ""}, {ExtenderDirectoryTierOpen, "canary"}} {
+		record, err := SignExtenderRecord(rootPrivateKey, &protocol.ExtenderRecordBody{
+			PublicKey:     newTestExtenderKey(t),
+			Addresses:     []*protocol.ExtenderAddress{testExtenderAddress(testVouchIp(i + 1))},
+			TcpPort:       443,
+			CountryCode:   "zz",
+			IssueTimeMs:   uint64(clock.Now().UnixMilli()),
+			ExpireTimeMs:  uint64(clock.Now().Add(24 * time.Hour).UnixMilli()),
+			NetworkHost:   testExtenderNetworkHost,
+			DirectoryTier: c.tier,
+			CanaryChannel: c.canary,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := directory.ApplyRecord(record, ExtenderSourceRelease); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range directory.Snapshot().Entries {
+		directory.SetInUse(entry.Ip, 1)
+	}
+	if count := len(directory.Snapshot().Entries); count != 3 {
+		t.Fatalf("directory holds %d entries, want 3", count)
+	}
+
+	share := BuildExtenderShare(directory, testExtenderNetworkHost, "", "", nil, false, 0)
+	ips := testExtenderShareIps(t, share)
+	open := testExtenderAddress(testVouchIp(1))
+	if len(ips) != 1 {
+		t.Fatalf("shared %v (open record is %v), want only the open address", ips, open)
 	}
 }

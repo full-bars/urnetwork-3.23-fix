@@ -214,7 +214,7 @@ func BuildExtenderShare(
 	// the snapshot is already ordered by address, so the sort inside a tier is
 	// stable and two shares of the same directory are the same payload
 	entries := []*ExtenderDirectoryEntry{}
-	for _, entry := range directory.Snapshot().Entries {
+	for _, entry := range directory.publicSnapshotEntries() {
 		if 0 <= tier(entry) {
 			entries = append(entries, entry)
 		}
