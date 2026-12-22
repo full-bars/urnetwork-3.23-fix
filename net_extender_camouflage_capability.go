@@ -79,9 +79,15 @@ type ExtenderTcpCamouflageReadinessResult struct {
 // so a client never claims a capability its dial would not exercise.
 //
 // The argument is the settings' base. The process gate (SetTlsClientHelloChrome)
-// overrides it, as on every other dial, and an empty base keeps Go's hello.
+// overrides it, as on every other dial, and an empty base takes the default,
+// chrome.
 func extenderCamouflageFingerprintAllows(base string) bool {
-	return tlsClientHelloFingerprint(base) == TlsClientHelloFingerprintChrome
+	switch tlsClientHelloFingerprint(base) {
+	case "", TlsClientHelloFingerprintChrome:
+		return true
+	default:
+		return false
+	}
 }
 
 // ExtenderTcpCamouflageReadiness decides whether a client in countryCode may
