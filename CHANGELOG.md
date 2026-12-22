@@ -8,7 +8,7 @@
 
 - **Forward sequences are capped with idle reclaim.** `ForwardBufferSettings.MaxSequenceCount` defaults to the peer-slot limit (4096 to 32768, scaled by RAM; 40 on the low-memory tier) and bounds live forward sequences. A frame to a new destination at the cap waits within its timeout while the least recently active idle sequence retires, then is refused like a full channel; sequences idle past `IdleTimeout` retire on their own.
 
-- **Always-use-extenders strategy option.** `ClientStrategy.SetAlwaysUseExtenders(true)` restricts strategy and platform dials to extender dialers, waits on H3 until an extender path is named, reads the extender hint through an extender, closes pooled connections and re-dials live platform transports when enabled, and exposes `ExtenderUnreachableMonitor`. The default remains off.
+- **Always-use-extenders strategy option.** `ClientStrategy.SetAlwaysUseExtenders(true)` restricts strategy and platform dials to extender dialers, pauses H3 carriers that require an extender path, reads the extender hint through an extender, closes pooled connections and re-dials live platform transports when enabled, and exposes `ExtenderUnreachableMonitor`. The default remains off.
 
 - **Extender spoof resources and country tables build on first use.** Startup no longer builds those tables when a process does not use them.
 
