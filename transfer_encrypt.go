@@ -3221,7 +3221,7 @@ func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
 			// Never drop an established peer session before IdleTimeout expires:
 			// the peer may still send wrapped frames for that session and this
 			// side has no receive-side recovery path.
-			if s.establishedEpoch != nil && 0 < idleTimeout && now.Sub(s.lastActivityTime) < idleTimeout {
+			if s.establishedEpoch != nil && (idleTimeout < 0 || (0 < idleTimeout && now.Sub(s.lastActivityTime) < idleTimeout)) {
 				return false, time.Time{}
 			}
 			return true, s.lastActivityTime
@@ -3240,7 +3240,7 @@ func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
 	retireSession.stateLock.Lock()
 	if retireSession.ctx.Err() != nil || retireSession.capacityRetired ||
 		0 < retireSession.refs || retireSession.handshakeInFlightLocked() ||
-		(retireSession.establishedEpoch != nil && 0 < idleTimeout && now.Sub(retireSession.lastActivityTime) < idleTimeout) {
+		(retireSession.establishedEpoch != nil && (idleTimeout < 0 || (0 < idleTimeout && now.Sub(retireSession.lastActivityTime) < idleTimeout))) {
 		retireSession.stateLock.Unlock()
 		return false
 	}
@@ -3248,7 +3248,7 @@ func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
 	retireSession.stateLock.Unlock()
 	delete(self.sessions, retireKey)
 	self.liveSessionCount -= 1
-	retireSession.cancelCause(tlsSessionRetired)
+	retireSession.closeFor(tlsSessionRetired)
 	if self.client.log.V(1).Enabled() {
 		self.client.log.Infof("[tls]%s retired idle session for peer %s as %s c=%t for capacity\n",
 			self.client.ClientTag(), retireSession.peerId, retireSession.role, retireSession.companion)
