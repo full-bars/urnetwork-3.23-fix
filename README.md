@@ -297,4 +297,4 @@ Do this by hand. See the [FreeBSD Guide](docs/FreeBSD.md#uninstall) or the [Open
 
 ---
 
-<sub>This is a private, custom modification for professional provider use. It is not affiliated with the official UrNetwork project.</sub>
+<sub>A community-maintained URnetwork provider. Changes are developed and tested here before they reach Meso Miner. This is not the official upstream provider.</sub>
