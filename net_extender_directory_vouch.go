@@ -258,14 +258,15 @@ func (self *ExtenderDirectory) vouchKeyRecordWithLock(keyRecord *extenderDirecto
 	heap.Push(&self.vouched, entry)
 }
 
-// Forgets any vouched entry for `publicKey` when a newer record for the same
-// key is stored in the directory.
-func (self *ExtenderDirectory) unvouchKeyWithLock(publicKey []byte) {
+// Forgets a vouched entry strictly older than a record just stored for the
+// same key, so IsVouchedKey cannot fall back to the old record's vouch. A
+// record older than the vouch leaves the newer vouch in place.
+func (self *ExtenderDirectory) unvouchKeyWithLock(publicKey []byte, issueTimeMs uint64) {
 	if len(publicKey) != ed25519.PublicKeySize {
 		return
 	}
 	i, ok := self.vouched.keyIndexes[[ed25519.PublicKeySize]byte(publicKey)]
-	if !ok {
+	if !ok || issueTimeMs <= self.vouched.entries[i].issueTimeMs {
 		return
 	}
 	heap.Remove(&self.vouched, i)

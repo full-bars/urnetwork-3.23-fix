@@ -1124,7 +1124,7 @@ func (self *ExtenderDirectory) applyVerifiedRecord(
 	// A newer record supersedes any earlier evicted vouch for this key so
 	// IsVouchedKey cannot fall back to an older vouch if the newer record
 	// expires earlier or is gated and forgotten.
-	self.unvouchKeyWithLock(body.PublicKey)
+	self.unvouchKeyWithLock(body.PublicKey, body.IssueTimeMs)
 	keyRecord.applySerial = self.nextApplySerial
 	self.nextApplySerial += 1
 	if keyRecord.ips == nil {
