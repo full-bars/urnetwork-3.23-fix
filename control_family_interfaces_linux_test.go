@@ -19,17 +19,19 @@ import (
 
 // The bytes one call of f allocates, the least of five calls. Read in a process
 // of the test's own (allocationsInFreshProcess).
-func hostInterfaceTableAllocatedByteCount(f func()) int64 {
+func hostInterfaceTableAllocatedByteCount(f func() error) (int64, error) {
 	least := int64(math.MaxInt64)
 	var before runtime.MemStats
 	var after runtime.MemStats
 	for range 5 {
 		runtime.ReadMemStats(&before)
-		f()
+		if err := f(); err != nil {
+			return 0, err
+		}
 		runtime.ReadMemStats(&after)
 		least = min(least, int64(after.TotalAlloc-before.TotalAlloc))
 	}
-	return least
+	return least, nil
 }
 
 // Reading the table costs the interface dump and one address dump, whatever
@@ -54,15 +56,27 @@ func TestHostInterfaceTableReadsTheAddressesOnce(t *testing.T) {
 		// with so few interfaces a dump each is no more than twice one dump
 		t.Skipf("this host has %d interfaces, the cost of a dump per interface needs 4", len(interfaces))
 	}
-	tableByteCount := hostInterfaceTableAllocatedByteCount(func() {
-		hostControlFamilyInterfaces()
+	tableByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
+		_, err := hostControlFamilyInterfaces()
+		return err
 	})
-	interfacesByteCount := hostInterfaceTableAllocatedByteCount(func() {
-		net.Interfaces()
+	if err != nil {
+		t.Fatalf("host interface table read failed: %v", err)
+	}
+	interfacesByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
+		_, err := net.Interfaces()
+		return err
 	})
-	addrsByteCount := hostInterfaceTableAllocatedByteCount(func() {
-		net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("interface enumeration failed: %v", err)
+	}
+	addrsByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
+		_, err := net.InterfaceAddrs()
+		return err
 	})
+	if err != nil {
+		t.Fatalf("address enumeration failed: %v", err)
+	}
 	t.Logf("the table of %d interfaces allocates %d bytes; the interfaces alone %d and every address %d",
 		len(interfaces), tableByteCount, interfacesByteCount, addrsByteCount)
 	if interfacesByteCount+2*addrsByteCount < tableByteCount {

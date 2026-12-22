@@ -383,7 +383,11 @@ func TestExtenderProbeAttestationDoesNotMutateDirectoryHealth(t *testing.T) {
 	reporter := newTestPingReporter(t, newTestPingPosts(), nil)
 	attestor, _ := newTestProbeAttestor(t)
 	probeAttestation.Add(attestor, reporter)
-	_ = testNextAttestationWait(t, waits)
+	wait := testNextAttestationWait(t, waits)
+	if wait.wait != settings.ProbeInterval || probeAttestation.ProbeCount() != 1 {
+		t.Fatalf("the runner waits %s after %d probes, expected one probe and the interval %s",
+			wait.wait, probeAttestation.ProbeCount(), settings.ProbeInterval)
+	}
 
 	candidate := testCandidateByIp(t, directory, "192.0.2.10")
 	if !candidate.LimitedUntil.IsZero() {
