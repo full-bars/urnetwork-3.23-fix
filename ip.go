@@ -462,6 +462,8 @@ type LocalUserNat struct {
 
 	// Fixed-size local diagnostics, shared by all dispatch shards and families.
 	egressRealism egressRealismCounters
+	// flows held, peaks, drops and evictions (FlowStats), shared likewise
+	flowCounters natFlowCounters
 
 	sendShards []chan *SendPacket
 	numShards  int
@@ -570,6 +572,7 @@ func NewLocalUserNat(ctx context.Context, clientTag string, bw *ProxyBandwidth, 
 		bw:                 bw,
 		receiveCallbacks:   NewCallbackList[ReceivePacketFunction](),
 	}
+	localUserNat.flowCounters.init()
 
 	for i := 0; i < numShards; i++ {
 		go func(shard int) {
@@ -758,8 +761,16 @@ func (self *LocalUserNat) receive(source TransferPath, provideMode protocol.Prov
 	}
 }
 
+// One shard serves every flow pinned to it, so it never waits on one flow: it
+// hands each packet to its flow's send queue without waiting
+// (flowHandoffTimeout), and a flow whose queue is full, its upstream having
+// stopped reading, drops the packet, counted (FlowQueueFullDropCount). The
+// source's TCP resends a dropped segment, a SYN or FIN among them, as after
+// any loss. A dropped UDP datagram or echo is lost, as at any full queue.
 func (self *LocalUserNat) runShard(shard int) {
 	defer self.cancel()
+	// never wait on a flow's send queue (above)
+	const flowHandoffTimeout time.Duration = 0
 
 	udp4Buffer := NewUdp4Buffer(self.ctx, self.receive, self.settings.UdpBufferSettings, self.bw)
 	udp6Buffer := NewUdp6Buffer(self.ctx, self.receive, self.settings.UdpBufferSettings, self.bw)
@@ -769,12 +780,18 @@ func (self *LocalUserNat) runShard(shard int) {
 	udp6Buffer.egressRealism = &self.egressRealism
 	tcp4Buffer.egressRealism = &self.egressRealism
 	tcp6Buffer.egressRealism = &self.egressRealism
+	udp4Buffer.flowCounters = &self.flowCounters.udp
+	udp6Buffer.flowCounters = &self.flowCounters.udp
+	tcp4Buffer.flowCounters = &self.flowCounters.tcp
+	tcp6Buffer.flowCounters = &self.flowCounters.tcp
 	// the icmp echo path is provider-side only: these buffers are all a ping
 	// can reach, and the client send path stays off. the pair shares the
 	// nat's flow tracker with every other shard's pair, so the flow caps
 	// hold across the nat instead of once per shard and family
 	icmp4Buffer := newIcmp4BufferShared(self.ctx, self.receive, self.settings.IcmpBufferSettings, self.icmpFlowTracker)
 	icmp6Buffer := newIcmp6BufferShared(self.ctx, self.receive, self.settings.IcmpBufferSettings, self.icmpFlowTracker)
+	icmp4Buffer.flowCounters = &self.flowCounters.icmp
+	icmp6Buffer.flowCounters = &self.flowCounters.icmp
 	shardCh := self.sendShards[shard]
 	// Fragments are reassembled before they are parsed: a non-first fragment
 	// has no transport header and a first fragment has a truncated payload.
@@ -837,7 +854,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&udpPacket,
-							self.settings.UdpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -862,7 +879,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&tcpPacket,
-							self.settings.TcpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -901,7 +918,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&icmpPacket,
-							self.settings.IcmpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -941,7 +958,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&udpPacket,
-							self.settings.UdpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -966,7 +983,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&tcpPacket,
-							self.settings.TcpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -1002,7 +1019,7 @@ func (self *LocalUserNat) runShard(shard int) {
 							sendPacket.source,
 							sendPacket.provideMode,
 							&icmpPacket,
-							self.settings.IcmpBufferSettings.WriteTimeout,
+							flowHandoffTimeout,
 							ipPacket,
 						)
 						return success && err == nil
@@ -1200,6 +1217,8 @@ type UdpBuffer[BufferId comparable] struct {
 	// the owning NAT's egress diagnostics, handed to each sequence; nil leaves
 	// egress realism at its zero value
 	egressRealism *egressRealismCounters
+	// the owning nat's udp flow counters; nil for a standalone buffer
+	flowCounters *natProtocolFlowCounters
 
 	mutex sync.Mutex
 
@@ -1214,6 +1233,7 @@ func (self *UdpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, seque
 		return
 	}
 	delete(self.sequences, bufferId)
+	self.flowCounters.unindexed()
 	sourceSequences := self.sourceSequences[sequence.source]
 	delete(sourceSequences, bufferId)
 	if 0 == len(sourceSequences) {
@@ -1304,6 +1324,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 							),
 						)
 					}
+					self.flowCounters.flowLimitEvicted()
 					return true
 				})
 			}
@@ -1335,6 +1356,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 		)
 		sequence.bw = self.bw
 		self.sequences[bufferId] = sequence
+		self.flowCounters.indexed()
 		sourceEntries, ok := self.sourceSequences[source]
 		if !ok {
 			sourceEntries = map[BufferId]*UdpSequence{}
@@ -1383,11 +1405,14 @@ func (self *UdpBuffer[BufferId]) udpSend(
 	if before := self.udpBufferSettings.beforeSequenceSendForTest; before != nil {
 		before(sequence)
 	}
-	if success, err := sequence.send(sendItem, timeout); err == nil {
+	if success, full, err := sequence.sendReportingFull(sendItem, timeout); err == nil {
 		// send() only enqueues ipPacket into sendItems on success — on every
 		// drop path (idle-close, full channel, timeout) ownership never
 		// transferred, so the caller (runShard) never sees a reason to
 		// return it to the pool. Free it here or it leaks on backpressure.
+		if full {
+			self.flowCounters.flowQueueFullDropped()
+		}
 		if !success {
 			MessagePoolReturn(ipPacket)
 		}
@@ -1402,7 +1427,10 @@ func (self *UdpBuffer[BufferId]) udpSend(
 	} else {
 		// sequence closed, retry against a fresh one
 		retrySequence := initSequence(sequence)
-		success, err := retrySequence.send(sendItem, timeout)
+		success, full, err := retrySequence.sendReportingFull(sendItem, timeout)
+		if full {
+			self.flowCounters.flowQueueFullDropped()
+		}
 		if err != nil && retrySequence == createdSequence {
 			// the replacement flow this retry opened has closed too; retire it
 			self.mutex.Lock()
@@ -1502,53 +1530,62 @@ func (self *UdpSequence) ensureSendItems() {
 }
 
 func (self *UdpSequence) send(sendItem *UdpSendItem, timeout time.Duration) (bool, error) {
+	accepted, _, err := self.sendReportingFull(sendItem, timeout)
+	return accepted, err
+}
+
+// sendReportingFull enqueues sendItem into the flow's send queue. full is true
+// only when the flow is open and its queue could not accept the item within
+// timeout.
+func (self *UdpSequence) sendReportingFull(sendItem *UdpSendItem, timeout time.Duration) (bool, bool, error) {
 	if self.sharedSocketLifecycle {
-		return self.sendSharedSocket(sendItem)
+		accepted, err := self.sendSharedSocket(sendItem)
+		return accepted, false, err
 	}
 	self.sendMutex.Lock()
 	defer self.sendMutex.Unlock()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	if !self.idleCondition.UpdateOpen() {
-		return false, nil
+		return false, false, nil
 	}
 	defer self.idleCondition.UpdateClose()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	if timeout < 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		}
 	} else if timeout == 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		default:
-			return false, nil
+			return false, true, nil
 		}
 	} else {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		case <-time.After(timeout):
-			return false, nil
+			return false, true, nil
 		}
 	}
 }
@@ -2167,6 +2204,9 @@ type TcpBufferSettings struct {
 	// uses an lru cleanup where new sockets over the limit close old sockets
 	UserLimit int
 
+	// test hook: invoked on the sequence just before tcpSend hands off sendItem
+	beforeSequenceSendForTest func(*TcpSequence)
+
 	ConnectSettings
 }
 
@@ -2243,6 +2283,8 @@ type TcpBuffer[BufferId comparable] struct {
 	// the owning NAT's egress diagnostics, handed to each sequence; nil leaves
 	// egress realism at its zero value
 	egressRealism *egressRealismCounters
+	// the owning nat's tcp flow counters; nil for a standalone buffer
+	flowCounters *natProtocolFlowCounters
 
 	mutex sync.Mutex
 
@@ -2304,6 +2346,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 			if tcp.rst {
 				sequence.Cancel()
 				delete(self.sequences, bufferId)
+				self.flowCounters.unindexed()
 				sourceSequences := self.sourceSequences[sequence.source]
 				delete(sourceSequences, bufferId)
 				if 0 == len(sourceSequences) {
@@ -2340,6 +2383,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 							),
 						)
 					}
+					self.flowCounters.flowLimitEvicted()
 					return true
 				})
 			}
@@ -2366,6 +2410,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 		sequence.bw = self.bw
 		sequence.egressRealism = self.egressRealism
 		self.sequences[bufferId] = sequence
+		self.flowCounters.indexed()
 		sourceEntries, ok := self.sourceSequences[source]
 		if !ok {
 			sourceEntries = map[BufferId]*TcpSequence{}
@@ -2383,6 +2428,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 				sequence.Close()
 				if sequence == self.sequences[bufferId] {
 					delete(self.sequences, bufferId)
+					self.flowCounters.unindexed()
 					sourceSequences := self.sourceSequences[sequence.source]
 					delete(sourceSequences, bufferId)
 					if 0 == len(sourceSequences) {
@@ -2409,9 +2455,15 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 		// again here would double-return a possibly still-shared buffer.
 		return false, nil
 	} else {
+		if before := self.tcpBufferSettings.beforeSequenceSendForTest; before != nil {
+			before(sequence)
+		}
 		// send() only enqueues ipPacket into sendItems on success — free it
 		// here on every drop path or it leaks on backpressure.
-		success, err := sequence.send(sendItem, timeout)
+		success, full, err := sequence.sendReportingFull(sendItem, timeout)
+		if full {
+			self.flowCounters.flowQueueFullDropped()
+		}
 		if !success {
 			MessagePoolReturn(ipPacket)
 		}
@@ -2505,50 +2557,58 @@ func NewTcpSequence(ctx context.Context, receiveCallback ReceivePacketFunction,
 }
 
 func (self *TcpSequence) send(sendItem *TcpSendItem, timeout time.Duration) (bool, error) {
+	accepted, _, err := self.sendReportingFull(sendItem, timeout)
+	return accepted, err
+}
+
+// sendReportingFull enqueues sendItem into the flow's send queue. full is true
+// only when the flow is open and its queue could not accept the item within
+// timeout.
+func (self *TcpSequence) sendReportingFull(sendItem *TcpSendItem, timeout time.Duration) (bool, bool, error) {
 	self.sendMutex.Lock()
 	defer self.sendMutex.Unlock()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	if !self.idleCondition.UpdateOpen() {
-		return false, nil
+		return false, false, nil
 	}
 	defer self.idleCondition.UpdateClose()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	if timeout < 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		}
 	} else if timeout == 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		default:
-			return false, nil
+			return false, true, nil
 		}
 	} else {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		case <-time.After(timeout):
-			return false, nil
+			return false, true, nil
 		}
 	}
 }
