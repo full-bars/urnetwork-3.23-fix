@@ -7980,6 +7980,9 @@ func (self *ForwardSequence) Run() {
 	defer idleTimer.Stop()
 
 	lastPackTime := time.Now()
+	// Idle life runs from the last frame taken, not from reclaim requests or
+	// declined passes; Close failing on a pending Pack re-arms the next check.
+	idleDeadline := lastPackTime.Add(self.forwardBufferSettings.IdleTimeout)
 	// A capped buffer's idle reclaim (ForwardBuffer.openForwardSequence) and
 	// the idle start this loop last published for it.
 	idleReclaim := self.idleReclaim
@@ -8011,7 +8014,11 @@ func (self *ForwardSequence) Run() {
 				}
 			}
 		}
-		idleTimer.Reset(self.forwardBufferSettings.IdleTimeout)
+		if remaining := time.Until(idleDeadline); 0 < remaining {
+			idleTimer.Reset(remaining)
+		} else {
+			idleTimer.Reset(0)
+		}
 		select {
 		case <-self.ctx.Done():
 			return
@@ -8022,6 +8029,7 @@ func (self *ForwardSequence) Run() {
 			}
 			self.writeForwardPack(forwardPack)
 			lastPackTime = time.Now()
+			idleDeadline = lastPackTime.Add(self.forwardBufferSettings.IdleTimeout)
 		case requestedIdleSince := <-idleReclaim:
 			// A forwarder waiting for a sequence slot (MaxSequenceCount) asked
 			// the least recently active idle sequence to retire now. It closes
@@ -8079,6 +8087,9 @@ func (self *ForwardSequence) Run() {
 				self.log.V(2).Infof("[f]exit idle timeout %s->%s s(%s)", self.clientTag, self.destination.DestinationId, self.destination.StreamId)
 				return
 			}
+			// a pending Pack update held the sequence open; check again after
+			// another idle period, not on every loop turn
+			idleDeadline = time.Now().Add(self.forwardBufferSettings.IdleTimeout)
 		}
 	}
 }

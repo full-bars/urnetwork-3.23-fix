@@ -420,3 +420,36 @@ func TestForwardSequenceAdmissionOneDestinationUnaffected(t *testing.T) {
 		})
 	}
 }
+
+// A declined reclaim request is a waiter asking, not activity: it must not
+// postpone the sequence's own idle deadline. A Pack held open when the request
+// arrives makes the sequence decline; once the Pack closes and the original
+// idle period has passed, the sequence still retires.
+func TestForwardSequenceAdmissionDeclinedReclaimKeepsIdleDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newForwardAdmissionFixture(t, 1, 0)
+		destination := NewId()
+		idleTimeout := fixture.client.settings.ForwardBufferSettings.IdleTimeout
+		fixture.requireForward(destination)
+		sequence := fixture.sequence(destination)
+
+		time.Sleep(idleTimeout - 10*time.Second)
+		if !sequence.idleCondition.UpdateOpen() {
+			t.Fatal("destination sequence already retired")
+		}
+		if success, err := fixture.forward(NewId(), time.Second); success || err != nil {
+			t.Fatalf("a forwarder with only a held-idle sequence to reclaim: %t %v", success, err)
+		}
+		if sequence.reclaimDeclinedModId.Load() == 0 {
+			t.Fatal("the held sequence did not decline")
+		}
+		sequence.idleCondition.UpdateClose()
+
+		// The decline happened 9s before the original idle deadline; wait past
+		// it. A reclaim that reset the timer would keep the sequence alive for
+		// another idle period.
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		fixture.requireLive(nil, []Id{destination})
+	})
+}
