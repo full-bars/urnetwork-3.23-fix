@@ -29,6 +29,7 @@ const (
 	smtpMaxConnectionsPerHour     = 60
 	smtpConnectionWindow          = time.Hour
 	smtpFinLinger                 = 2 * time.Minute
+	smtpFlowIdleTimeout           = 5 * time.Minute
 )
 
 var smtpLimitLogThrottle = newLogThrottle(time.Minute)
@@ -147,11 +148,12 @@ type smtpFlowState struct {
 	parseOffset  int
 	phase587     smtp587Phase
 
-	secure     bool
-	rejected   bool
-	limitUntil time.Time
-	finUntil   time.Time
-	lastUsed   uint64
+	secure       bool
+	rejected     bool
+	limitUntil   time.Time
+	finUntil     time.Time
+	lastUsed     uint64
+	lastUsedTime time.Time
 }
 
 // smtpConnectionRecord is one admitted mail connection of an owner: the
@@ -353,6 +355,7 @@ func (self *smtpEgressGuard) inspectForOwner(
 	}
 	self.clock += 1
 	flow.lastUsed = self.clock
+	flow.lastUsedTime = now
 	if ipPath.Fin && flow.finUntil.IsZero() {
 		flow.finUntil = now.Add(smtpFinLinger)
 		self.closeOwnerConnectionWithLock(ownerId, key)
@@ -379,7 +382,9 @@ func (self *smtpEgressGuard) newFlowWithLock(key smtpFlowKey, destinationPort in
 	if smtpMaxFlowCount <= len(self.flows) {
 		for candidateKey, candidate := range self.flows {
 			if (!candidate.finUntil.IsZero() && !now.Before(candidate.finUntil)) ||
-				(!candidate.limitUntil.IsZero() && !now.Before(candidate.limitUntil)) {
+				(!candidate.limitUntil.IsZero() && !now.Before(candidate.limitUntil)) ||
+				(!candidate.lastUsedTime.IsZero() && !now.Before(candidate.lastUsedTime.Add(smtpFlowIdleTimeout))) {
+				self.closeOwnerConnectionWithLock(candidateKey.ownerId, candidateKey)
 				delete(self.flows, candidateKey)
 			}
 		}

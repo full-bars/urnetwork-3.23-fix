@@ -415,7 +415,7 @@ func TestSmtpGuardNamespacesProviderFlowsBySource(t *testing.T) {
 
 func TestSmtpGuardBoundsFlowTable(t *testing.T) {
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	guard := smtpEgressGuard{timeNow: func() time.Time { now = now.Add(time.Minute); return now }}
+	guard := smtpEgressGuard{timeNow: func() time.Time { now = now.Add(time.Millisecond); return now }}
 	for index := 0; index < smtpMaxFlowCount+1; index++ {
 		requireSmtpVerdict(t, smtpEgressAllow, guard.inspect(
 			smtpTestSyn(10000+index, smtpImplicitTlsPort, uint32(index+1)), nil,
@@ -1237,6 +1237,25 @@ func TestSmtpReopenAfterRstCountsAgainstConnectionLimit(t *testing.T) {
 		t.Fatalf("ownerConnections recorded %d entries, want %d", got, smtpMaxConnectionsPerHour)
 	}
 	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+}
+
+func TestSmtpIdleSecureFlowsRetireAtCapacity(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }, flows: map[smtpFlowKey]*smtpFlowState{}}
+	oldOwner := NewId()
+	for i := 0; i < smtpMaxFlowCount; i++ {
+		key := smtpFlowKey{ownerId: oldOwner, sourcePort: uint16(1000 + i), destinationPort: smtpImplicitTlsPort}
+		guard.flows[key] = &smtpFlowState{
+			destinationPort: smtpImplicitTlsPort,
+			secure:          true,
+			lastUsedTime:    now.Add(-smtpFlowIdleTimeout - time.Second),
+		}
+	}
+	newOwner := NewId()
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(newOwner, smtpTestSyn(48000, smtpImplicitTlsPort, 88), nil))
+	if len(guard.flows) != 1 {
+		t.Fatalf("idle secure flows were not retired at capacity: %d flows remain", len(guard.flows))
+	}
 }
 
 func TestSmtpReopenAfterFinCountsAgainstConnectionLimit(t *testing.T) {
