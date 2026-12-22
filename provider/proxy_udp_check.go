@@ -71,6 +71,14 @@ type proxyUDPResult struct {
 	// stored result to the dual stack gate (measurement), so the gate can tell
 	// a new check from a repeated poll of the same one. A probe leaves it zero.
 	CheckedAt time.Time
+	// relayUnavailable is true only when the proxy refused UDP ASSOCIATE with a
+	// typed reply that holds for its settings (0x02, 0x07 or 0x08). A dial
+	// error, handshake error, local socket error, stale check or a relay that
+	// opened but answered no IPv4 STUN leaves it false, because it may pass
+	// later or still carry IPv6 UDP.
+	// In memory only: the state file records Status only, so old state files
+	// load and the file field set does not change.
+	relayUnavailable bool
 }
 
 type udpCheckTcpExitServer struct {
@@ -107,6 +115,11 @@ const (
 	// check when traffic returns after 30 minutes (5 minutes for unknown).
 	proxyUDPLazyTTL        = 30 * time.Minute
 	proxyUDPLazyUnknownTTL = 5 * time.Minute
+	// proxyIPv4UDPProofMaxAge bounds how old an IPv4 UDP verdict may be and
+	// still count as live proof for the IPv6 stages. The IPv4 status TTL still
+	// governs reuse of the UDP result itself; this keeps a stale relay proof
+	// from classifying IPv6 STUN silence as no.
+	proxyIPv4UDPProofMaxAge = 5 * time.Minute
 
 	stunMagicCookie      = 0x2112A442
 	stunBindingRequest   = 0x0001
@@ -334,11 +347,16 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	defer cancel()
 	pc, err := probeProxyUDPRelay(ctx, settings)
 	if err != nil {
-		return proxyUDPResult{Status: proxyUDPNoRelay, Err: err}
+		// Only a typed UDP ASSOCIATE refusal is a property of the proxy that
+		// also rules out IPv6 UDP. A dial error, handshake error, local socket
+		// error or cut-short check may pass later and must not skip Stage 3.
+		return proxyUDPResult{Status: proxyUDPNoRelay, relayUnavailable: isSocks5UDPAssociateRefused(err), Err: err}
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
 	if err != nil {
+		// the relay opened but IPv4 STUN got no answer, so the proxy may still
+		// carry IPv6 UDP and must not be recorded as lacking a relay
 		return proxyUDPResult{Status: proxyUDPNoRelay, Err: err}
 	}
 	tcpExit := reusableCachedTCPExit(ctx)
@@ -414,6 +432,32 @@ const proxyIPv6StopBackoff = 15 * time.Minute
 // can pin it; production reads the real clock, which also counts the time
 // between the sweep picking its batch and this refresh running.
 var ipv6CompletionTime = func(now time.Time) time.Time { return time.Now() }
+
+// ipv6DispatchNow measures time spent waiting for an IPv6 probe worker slot so
+// IPv4 UDP TTL freshness is re-checked at dispatch. A variable so tests can
+// advance time while holding a slot without sleeping.
+var ipv6DispatchNow = time.Now
+
+// proxyIPv6DispatchOrigin dates the caller's sweep timestamp against the clock
+// at the point it was taken, so queue wait before the probe starts is counted.
+type proxyIPv6DispatchOrigin struct {
+	base time.Time
+	ref  time.Time
+}
+
+type proxyIPv6DispatchOriginKey struct{}
+
+func withProxyIPv6DispatchOrigin(ctx context.Context, base, ref time.Time) context.Context {
+	return context.WithValue(ctx, proxyIPv6DispatchOriginKey{}, proxyIPv6DispatchOrigin{base: base, ref: ref})
+}
+
+func proxyIPv6DispatchOriginFrom(ctx context.Context) (proxyIPv6DispatchOrigin, bool) {
+	origin, ok := ctx.Value(proxyIPv6DispatchOriginKey{}).(proxyIPv6DispatchOrigin)
+	if !ok || origin.base.IsZero() || origin.ref.IsZero() {
+		return proxyIPv6DispatchOrigin{}, false
+	}
+	return origin, true
+}
 
 // ipv6StageCompletedAt is the stamp base for a retry. It never lands before the
 // sweep's own time, so a pinned synthetic clock stays consistent with it.
@@ -722,6 +766,11 @@ func (self *proxyUDPCheckStore) Check(ctx context.Context, settings *connect.Pro
 	key := settings.Key()
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
+	if ipv6SweepFromContext(ctx) {
+		if _, ok := proxyIPv6DispatchOriginFrom(ctx); !ok {
+			ctx = withProxyIPv6DispatchOrigin(ctx, now, ipv6DispatchNow())
+		}
+	}
 	// The reuse clock starts here, before any wait on an in-flight entry.done
 	// or a probe slot, so waiting counts against the six-hour cache lifetime
 	// without changing injected-time semantics for now.
@@ -934,6 +983,12 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 	slots := self.slotsForCheck(ctx)
 	force := forceCheckFromContext(ctx)
 	_, scan := scanStagesFromContext(ctx)
+	// Start the dispatch clock before waiting for an in-flight refresh or a
+	// worker slot, so the proof freshness check sees the time the probe starts.
+	origin, hasOrigin := proxyIPv6DispatchOriginFrom(ctx)
+	if !hasOrigin {
+		origin = proxyIPv6DispatchOrigin{base: now, ref: ipv6DispatchNow()}
+	}
 	var entry *proxyUDPCheckEntry
 	for {
 		self.mu.Lock()
@@ -991,7 +1046,50 @@ func (self *proxyUDPCheckStore) refreshIPv6(ctx context.Context, settings *conne
 			endedErr = ctx.Err()
 			break
 		}
-		stageCtx, cancel := context.WithTimeout(ctx, udpCheckOverallLimit)
+		dispatchNow := origin.base
+		if waited := ipv6DispatchNow().Sub(origin.ref); waited > 0 {
+			dispatchNow = origin.base.Add(waited)
+		}
+		dispatchRef := proxyIPv6StageNow()
+		self.mu.Lock()
+		stageRef := proxyIPv6StageNow()
+		dispatchAt := dispatchNow
+		if elapsed := stageRef.Sub(dispatchRef); elapsed > 0 {
+			dispatchAt = dispatchNow.Add(elapsed)
+		}
+		current := self.cachedEntryLocked(key)
+		var ipv4Proof ipv4UDPEvidence
+		hasFreshIPv4UDP := false
+		if current != nil && current.done == nil && !current.at.IsZero() && !current.at.After(dispatchAt) {
+			age := dispatchAt.Sub(current.at)
+			// Only a recent IPv4 verdict counts as live proof for the IPv6
+			// stages. An older OK or no-relay result still has its own TTL for
+			// UDP admission, but Stage 3 must recheck the relay before using it
+			// to classify IPv6 STUN silence. Carry the expiry with the
+			// evidence so the stage rechecks it at each decision instead of
+			// trusting the dispatch snapshot after Stage 2 or STUN ran.
+			proofTTL := min(proxyUDPTTL(current.result.Status), proxyIPv4UDPProofMaxAge)
+			if age < proofTTL {
+				ipv4Proof = ipv4UDPEvidence{
+					status:           current.result.Status,
+					relayUnavailable: current.result.relayUnavailable,
+					expires:          current.at.Add(proofTTL),
+				}
+				hasFreshIPv4UDP = true
+			}
+		}
+		self.mu.Unlock()
+		// Stages 1, 2, and 3 each get their own udpCheckOverallLimit (15s)
+		// budget inside runProxyIPv6Stage, bounded here by 3*udpCheckOverallLimit.
+		stageCtx, cancel := context.WithTimeout(ctx, 3*udpCheckOverallLimit)
+		if hasFreshIPv4UDP {
+			stageCtx = withIPv4UDPEvidence(stageCtx, ipv4Proof)
+		}
+		// dispatchAt includes the wait for a worker slot and the store lock, and
+		// the stage adds the remaining time to its own start, so freshness
+		// decisions use the time the probe actually starts while the recorded
+		// sweep stamp stays now.
+		stageCtx = withProxyIPv6StageDispatch(stageCtx, dispatchAt, stageRef)
 		func() {
 			defer func() {
 				probePanic = recover()

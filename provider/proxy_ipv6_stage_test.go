@@ -1,8 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,6 +50,7 @@ func newIPv6StageDials(code byte, connectErr error, controlErr error, tcpExit st
 }
 
 func TestRunProxyIPv6Stage(t *testing.T) {
+	stubIPv6ConfirmWait(t)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	timeout := proxyIPv6ConnectTimeout{errors.New("connect reply timeout")}
@@ -116,12 +122,12 @@ func TestRunProxyIPv6Stage(t *testing.T) {
 			wantInterval: 24 * time.Hour,
 		},
 		{
-			name:         "ruleset refusal says nothing",
+			name:         "ruleset refusal means no without ipv4 control",
 			dials:        newIPv6StageDials(2, nil, nil, "", nil, "", nil),
-			wantStatus:   proxyIPv6Unknown,
+			wantStatus:   proxyIPv6No,
 			wantUDP:      "unknown",
-			wantInterval: time.Hour,
-			wantControl:  true,
+			wantInterval: 24 * time.Hour,
+			wantControl:  false,
 		},
 		{
 			name:         "timeout with a working ipv4 control means no",
@@ -145,7 +151,7 @@ func TestRunProxyIPv6Stage(t *testing.T) {
 			wantStatus:   proxyIPv6Unknown,
 			wantUDP:      "unknown",
 			wantInterval: time.Hour,
-			wantControl:  true,
+			wantControl:  false,
 		},
 	}
 	for _, tt := range tests {
@@ -212,6 +218,7 @@ func TestRunProxyIPv6StageDoublesAStableInterval(t *testing.T) {
 
 // Only a reply that proves forwarding counts as the IPv4 control.
 func TestIPv4ControlNeedsAReplyThatProvesForwarding(t *testing.T) {
+	stubIPv6ConfirmWait(t)
 	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	timeout := proxyIPv6ConnectTimeout{errors.New("connect reply timeout")}
@@ -308,5 +315,198 @@ func TestRunProxyIPv6StageKeepsACompletedUdpExitAtTheDeadline(t *testing.T) {
 	}
 	if result.UDP != "yes" {
 		t.Fatalf("udp = %q, want yes: a completed exit pair must survive the stage deadline", result.UDP)
+	}
+}
+
+func TestProxyIPv6AAAACacheHitAndExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	var lookups atomic.Int32
+	cache := newProxyIPv6AAAACache(10*time.Minute, func() time.Time { return now }, func(_ context.Context, host string) ([]net.IPAddr, error) {
+		lookups.Add(1)
+		return []net.IPAddr{
+			{IP: net.ParseIP("192.0.2.1")},
+			{IP: net.ParseIP("2001:db8::10")},
+		}, nil
+	})
+
+	ips, err := cache.resolve(context.Background(), "api6.ipify.org")
+	if err != nil || len(ips) != 1 || ips[0].String() != "2001:db8::10" || lookups.Load() != 1 {
+		t.Fatalf("first resolve = %v, %v, lookups=%d", ips, err, lookups.Load())
+	}
+
+	// Within TTL: cached hit.
+	now = now.Add(9 * time.Minute)
+	ips, err = cache.resolve(context.Background(), "api6.ipify.org")
+	if err != nil || len(ips) != 1 || lookups.Load() != 1 {
+		t.Fatalf("cached resolve = %v, %v, lookups=%d", ips, err, lookups.Load())
+	}
+
+	// Past TTL: re-queries.
+	now = now.Add(2 * time.Minute)
+	ips, err = cache.resolve(context.Background(), "api6.ipify.org")
+	if err != nil || len(ips) != 1 || lookups.Load() != 2 {
+		t.Fatalf("expired resolve = %v, %v, lookups=%d", ips, err, lookups.Load())
+	}
+}
+
+func TestProxyIPv6TCPExitFallbackToSecondaryHost(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	hosts := []string{"api6.ipify.org", "ipv6.icanhazip.com"}
+	resolve := func(_ context.Context, host string) ([]net.IP, error) {
+		if host == "api6.ipify.org" {
+			return []net.IP{net.ParseIP("2001:db8::1")}, nil
+		}
+		return []net.IP{net.ParseIP("2001:db8::2")}, nil
+	}
+	var dialedHosts []string
+	dial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			var greet [3]byte
+			if _, err := io.ReadFull(server, greet[:]); err != nil {
+				return
+			}
+			_, _ = server.Write([]byte{5, 0})
+			var req [22]byte
+			if _, err := io.ReadFull(server, req[:]); err != nil {
+				return
+			}
+			_, _ = server.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+			httpReq, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
+				return
+			}
+			dialedHosts = append(dialedHosts, httpReq.Host)
+			if httpReq.Host == "api6.ipify.org" {
+				_, _ = fmt.Fprint(server, "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+				return
+			}
+			body := "2001:db8::77\n"
+			_, _ = fmt.Fprintf(server, "HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+		}()
+		return client, nil
+	}
+
+	exit, err := proxyIPv6TCPExitWith(context.Background(), settings, hosts, resolve, dial)
+	if err != nil || exit != "2001:db8::77" {
+		t.Fatalf("got %q, %v; want 2001:db8::77, nil", exit, err)
+	}
+	if len(dialedHosts) != 2 || dialedHosts[0] != "api6.ipify.org" || dialedHosts[1] != "ipv6.icanhazip.com" {
+		t.Fatalf("dialed hosts = %v, want [api6.ipify.org ipv6.icanhazip.com]", dialedHosts)
+	}
+}
+
+func TestProxyIPv6STUNExitClassification(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	servers := []string{"[2001:db8::1]:19302", "[2001:db8::2]:3478"}
+	openOK := func(context.Context, *connect.ProxySettings) (net.PacketConn, error) {
+		return &ipv6STUNPacketConn{}, nil
+	}
+	resolveOK := func(_ context.Context, server string) (*net.UDPAddr, error) {
+		return resolveProxyIPv6UDPAddr(context.Background(), server)
+	}
+	stunFail := func(context.Context, net.PacketConn, *net.UDPAddr) (string, error) {
+		return "", errors.New("timeout")
+	}
+
+	t.Run("fresh IPv4 ok plus both IPv6 STUN silent returns udp no", func(t *testing.T) {
+		ctx := withIPv4UDPStatus(context.Background(), proxyUDPOK)
+		_, err := proxyIPv6STUNExitWith(ctx, settings, servers, openOK, resolveOK, stunFail, func(context.Context, net.PacketConn) bool {
+			t.Fatal("stunV4Alive should not run when IPv4 UDP is freshly ok")
+			return false
+		})
+		var udpNo proxyIPv6UDPNoError
+		if !errors.As(err, &udpNo) {
+			t.Fatalf("got err %v, want proxyIPv6UDPNoError", err)
+		}
+	})
+
+	t.Run("unknown IPv4 plus live IPv4 STUN alive plus both IPv6 STUN silent returns udp no", func(t *testing.T) {
+		var v4Called atomic.Int32
+		_, err := proxyIPv6STUNExitWith(context.Background(), settings, servers, openOK, resolveOK, stunFail, func(context.Context, net.PacketConn) bool {
+			v4Called.Add(1)
+			return true
+		})
+		var udpNo proxyIPv6UDPNoError
+		if !errors.As(err, &udpNo) || v4Called.Load() != 1 {
+			t.Fatalf("got err %v, v4Called=%d; want proxyIPv6UDPNoError and v4Called=1", err, v4Called.Load())
+		}
+	})
+
+	t.Run("unproven relay plus both IPv6 STUN silent stays unknown", func(t *testing.T) {
+		_, err := proxyIPv6STUNExitWith(context.Background(), settings, servers, openOK, resolveOK, stunFail, func(context.Context, net.PacketConn) bool {
+			return false
+		})
+		var udpNo proxyIPv6UDPNoError
+		if err == nil || errors.As(err, &udpNo) {
+			t.Fatalf("got err %v, want plain error (unknown)", err)
+		}
+	})
+
+	t.Run("DNS failure on one STUN server stays unknown", func(t *testing.T) {
+		ctx := withIPv4UDPStatus(context.Background(), proxyUDPOK)
+		resolveOneFail := func(_ context.Context, server string) (*net.UDPAddr, error) {
+			if server == servers[0] {
+				return nil, errors.New("dns failure")
+			}
+			return resolveProxyIPv6UDPAddr(context.Background(), server)
+		}
+		_, err := proxyIPv6STUNExitWith(ctx, settings, servers, openOK, resolveOneFail, stunFail, nil)
+		var udpNo proxyIPv6UDPNoError
+		if err == nil || errors.As(err, &udpNo) {
+			t.Fatalf("got err %v, want plain error (unknown)", err)
+		}
+	})
+
+	t.Run("deadline exceeded during STUN stays unknown", func(t *testing.T) {
+		ctx := &deadlineCtx{Context: withIPv4UDPStatus(context.Background(), proxyUDPOK), done: make(chan struct{})}
+		stunDeadline := func(context.Context, net.PacketConn, *net.UDPAddr) (string, error) {
+			close(ctx.done)
+			return "", context.DeadlineExceeded
+		}
+		_, err := proxyIPv6STUNExitWith(ctx, settings, servers, openOK, resolveOK, stunDeadline, nil)
+		var udpNo proxyIPv6UDPNoError
+		if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &udpNo) {
+			t.Fatalf("got err %v, want context.DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestRunProxyIPv6StageStages23GetOwnBudget(t *testing.T) {
+	settings := &connect.ProxySettings{Network: "tcp", Address: "192.0.2.1:1080"}
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	var stage1Deadline, stage2Deadline, stage3Deadline time.Time
+	clock := time.Now()
+	oldClock := proxyIPv6StageNow
+	proxyIPv6StageNow = func() time.Time { return clock }
+	t.Cleanup(func() { proxyIPv6StageNow = oldClock })
+	dials := proxyIPv6Dials{
+		connect: func(ctx context.Context, _ *connect.ProxySettings, _ string) (byte, error) {
+			stage1Deadline, _ = ctx.Deadline()
+			clock = clock.Add(time.Second)
+			return 0x00, nil
+		},
+		tcpExit: func(ctx context.Context, _ *connect.ProxySettings) (string, error) {
+			stage2Deadline, _ = ctx.Deadline()
+			clock = clock.Add(time.Second)
+			return "2001:db8::1", nil
+		},
+		udpExit: func(ctx context.Context, _ *connect.ProxySettings) (string, error) {
+			stage3Deadline, _ = ctx.Deadline()
+			return "2001:db8::1", nil
+		},
+	}
+
+	res, ok := runProxyIPv6Stage(context.Background(), settings, proxyIPv6Result{}, now, dials)
+	if !ok || res.Status != proxyIPv6Yes || res.UDP != "yes" {
+		t.Fatalf("got %+v, %v; want yes/yes", res, ok)
+	}
+	if stage1Deadline.IsZero() || stage2Deadline.IsZero() {
+		t.Fatalf("expected non-zero deadlines: stage1=%v stage2=%v", stage1Deadline, stage2Deadline)
+	}
+	if !stage2Deadline.After(stage1Deadline) || !stage3Deadline.After(stage2Deadline) {
+		t.Fatalf("stage deadlines are not independent: %v, %v, %v", stage1Deadline, stage2Deadline, stage3Deadline)
 	}
 }

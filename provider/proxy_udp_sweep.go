@@ -237,6 +237,7 @@ func runUDPProbeTick(ctx context.Context, store *proxyUDPCheckStore, online []*c
 	if workers == 0 {
 		return
 	}
+	dispatchRef := ipv6DispatchNow()
 	jobs := make(chan udpProbeCandidate)
 	var wg sync.WaitGroup
 	wg.Add(workers)
@@ -247,7 +248,11 @@ func runUDPProbeTick(ctx context.Context, store *proxyUDPCheckStore, online []*c
 				if ctx.Err() != nil {
 					return
 				}
-				store.Check(withIPv6Sweep(ctx), settingsByKey[candidate.key], now)
+				checkCtx := withIPv6Sweep(ctx)
+				if _, ok := proxyIPv6DispatchOriginFrom(checkCtx); !ok {
+					checkCtx = withProxyIPv6DispatchOrigin(checkCtx, now, dispatchRef)
+				}
+				store.Check(checkCtx, settingsByKey[candidate.key], now)
 			}
 		}()
 	}
