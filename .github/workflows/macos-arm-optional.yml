@@ -1,0 +1,106 @@
+name: macOS arm64 optional
+
+# Advisory only: GitHub's arm64 hosted macOS runners are frequently cancelled
+# for capacity, so the required macOS jobs run on macos-15-intel. This
+# scheduled/manual workflow keeps arm64 coverage without gating PRs.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ROOT_TESTS: 'Fragment|Reassembl|DialFailure|DialErrno|IcmpParse|IpPacket|DualStack|ParseIpPath|NatFragment'
+  PROVIDER_TESTS: 'Wallet|FamilyServiceUrl|UseFamilyTransports|ProbeIpv6|NewProviderPlatformTransport'
+
+jobs:
+  macos-lifecycle-arm64:
+    name: urnet-tools macOS lifecycle (launchd, arm64 optional)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+
+      - name: Build the tool
+        env:
+          GOPROXY: "https://proxy.golang.org|https://goproxy.io,direct"
+        run: |
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt..."
+            if go build -o urnet-tools ./cmd/urnet-tools/; then
+              echo "Build succeeded"; break
+            fi
+            if [ $attempt -lt 3 ]; then echo "Build failed, retrying in 10s..."; sleep 10
+            else echo "Build failed after 3 attempts"; exit 1; fi
+          done
+
+      - name: Create a fake install so discovery finds a target
+        run: |
+          mkdir -p "$HOME/.urnetwork"
+          cp ./urnet-tools "$HOME/.urnetwork/urnetwork"
+          echo "test-jwt-for-discovery" > "$HOME/.urnetwork/jwt"
+
+      - name: Verify discovery finds the fake provider
+        run: ./urnet-tools providers
+
+      - name: auto-update weekly
+        run: |
+          ./urnet-tools auto-update weekly || \
+            echo "NOTE: launchd bootstrap may require a session on the runner; treat as informational"
+
+      - name: Verify the weekly LaunchAgent plist exists
+        run: |
+          if [ -f "$HOME/Library/LaunchAgents/com.urnetwork.update.plist" ]; then
+            echo "OK: update agent plist written"
+            grep -A2 "StartCalendarInterval" "$HOME/Library/LaunchAgents/com.urnetwork.update.plist" | head -4
+          else
+            echo "WARN: no plist (runner limitation); informational"
+          fi
+
+      - name: auto-update off
+        run: ./urnet-tools auto-update off || true
+
+      - name: Verify the agent plist removed
+        run: |
+          if [ -f "$HOME/Library/LaunchAgents/com.urnetwork.update.plist" ]; then
+            echo "WARN: plist still present after off"
+          else
+            echo "OK: agent plist removed"
+          fi
+
+      - name: auto-start on (LaunchAgent)
+        run: ./urnet-tools auto-start on || true
+
+      - name: auto-start off
+        run: ./urnet-tools auto-start off || true
+
+      - name: Verify no agent plists remain
+        run: |
+          ls "$HOME/Library/LaunchAgents/" 2>/dev/null | grep -c "urnetwork" || echo "OK: no urnetwork agent plists"
+
+  native-tests-macos-arm64:
+    name: focused tests on macos-latest (arm64 optional)
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.5"
+      - name: Root package, platform-sensitive ip tests
+        shell: bash
+        run: go test -count=1 -timeout 300s -run "$ROOT_TESTS" .
+      - name: Provider package, wallet consent and family transport
+        shell: bash
+        run: go test -count=1 -timeout 300s -run "$PROVIDER_TESTS" ./provider/

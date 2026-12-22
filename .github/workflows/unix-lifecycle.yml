@@ -153,7 +153,10 @@ jobs:
 
   macos-lifecycle:
     name: urnet-tools macOS lifecycle (launchd)
-    runs-on: macos-latest
+    # Required macOS checks stay on Intel: GitHub's arm64 hosted runner
+    # capacity is unreliable (jobs cancelled mid-run). Arm64 coverage lives
+    # in the non-blocking scheduled macOS arm64 optional workflow.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
