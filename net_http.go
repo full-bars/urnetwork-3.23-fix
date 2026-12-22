@@ -262,6 +262,24 @@ type ClientStrategy struct {
 	reconnectFastPathCount int
 
 	probes probeWindow
+
+	// Always use extenders (EXTENDER.md E9, SetAlwaysUseExtenders): while true,
+	// every request and platform dial goes through an extender dialer and never
+	// a direct, VLESS or alt one. Set at construction, so never nil on a
+	// constructed strategy. A bare test strategy has none, which reads as off.
+	alwaysUseExtenders *MonitorValue[bool]
+	// While alwaysUseExtenders is on: whether the last complete dial round
+	// reached no extender. An extender's win clears it, and so does any change
+	// of the setting (ExtenderUnreachableMonitor).
+	extenderUnreachable *MonitorValue[bool]
+	// Called with no lock held each time alwaysUseExtenders turns on: the
+	// platform transports on this strategy, which re-dial their live connection
+	// through an extender (addAlwaysUseExtendersListener).
+	alwaysUseExtendersListeners *CallbackList[func()]
+	// Orders a change of alwaysUseExtenders with the reach state it clears and
+	// the failed-round notice that sets it, so a notice cannot publish
+	// unreachable after the setting turned off.
+	extenderStateLock sync.Mutex
 }
 
 func (self *ClientStrategy) getBackoffTimeout() time.Duration {
@@ -497,6 +515,10 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		dialers:             dialers,
 		resolvedExtenderIps: resolvedExtenderIps,
 		extenderIpSecrets:   map[netip.Addr]string{},
+
+		alwaysUseExtenders:          NewMonitorValue(false),
+		extenderUnreachable:         NewMonitorValue(false),
+		alwaysUseExtendersListeners: NewCallbackList[func()](),
 	}
 
 }
@@ -717,6 +739,15 @@ func (self *ClientStrategy) dialerWeights() map[*clientDialer]float32 {
 				if dialer.IsExtender() {
 					weights[dialer] = 1.0
 					extenderDialerIps[dialer] = dialer.extenderConfig.Ip
+				}
+			}
+		}
+		if self.AlwaysUseExtenders() {
+			// every dial goes through an extender (E9): no normal,
+			// resilient, VLESS or alt dialer is drawn
+			for dialer := range weights {
+				if dialer.extenderConfig == nil {
+					delete(weights, dialer)
 				}
 			}
 		}
@@ -966,6 +997,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 				if result != nil {
 					if result.err == nil || result.terminal {
 						self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(nil))
+						self.noteExtenderReached(dialer)
 						return result, nil
 					}
 					self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(result.err))
@@ -990,6 +1022,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 					if result != nil {
 						if result.err == nil || result.terminal {
 							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
+							self.noteExtenderReached(result.dialer)
 							return result, nil
 						}
 						self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
@@ -1018,6 +1051,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 					if result != nil {
 						if result.err == nil || result.terminal {
 							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
+							self.noteExtenderReached(result.dialer)
 							return result, nil
 						}
 						self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
@@ -1037,12 +1071,16 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 			case result := <-out:
 				if result != nil {
 					if result.err == nil || result.terminal {
+						self.noteExtenderReached(result.dialer)
 						return result, nil
 					}
 					result.Close()
 				}
 			}
 		}
+
+		// a round with every extender tried, or none to try, and no winner
+		self.noteExtenderRoundFailed()
 
 		// the rate limit is important when when the connect timeout is small
 		// e.g. local closes due to disconnected network
@@ -1097,7 +1135,12 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 		serialDialers := []*clientDialer{}
 
-		for dialer, _ := range dialerWeights {
+		// in the weighted order a race draws, so among the dialers of one
+		// health rank the delivery and path weights choose here too
+		// (EXTENDER.md E8); before, the map's random order chose
+		weightedDialers := maps.Keys(dialerWeights)
+		self.shuffleDialers(weightedDialers, dialerWeights)
+		for _, dialer := range weightedDialers {
 			if dialer.IsLastSuccess() {
 				serialDialers = append(serialDialers, dialer)
 			}
@@ -1120,6 +1163,7 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 					self.failureCount = 0
 					self.mutex.Unlock()
 					self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
+					self.noteExtenderReached(dialer)
 					return result
 				}
 				if ok, suppressed := shouldLogSelectErr(); ok {

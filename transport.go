@@ -1192,6 +1192,11 @@ type PlatformTransport struct {
 	// unsubNetworkChange removes this transport from the process
 	// network-change listeners when the run loop exits.
 	unsubNetworkChange func()
+	// unsubAlwaysUseExtenders removes it from its strategy's always use
+	// extenders listeners, at the same points. Never nil once constructed.
+	unsubAlwaysUseExtenders func()
+	// h3ExtenderWaiters counts the h3 runners parked in waitH3ExtenderPath.
+	h3ExtenderWaiters atomic.Int32
 
 	// ipFamily is the pin: 4, 6, or 0. Immutable after construction.
 	ipFamily int
@@ -1283,6 +1288,49 @@ func newPlatformQuicConfig(
 		config.Tracer = settings.H3QuicPacketStats.Tracer
 	}
 	return config
+}
+
+// Waits while the transport's strategy dials only extenders and names none for
+// the h3 carrier (EXTENDER.md E9): every h3 mode, direct h3 and the dns
+// carriers, leaves from this host to the platform, which always use extenders
+// rules out, so the mode dials nothing and h1 carries the transport through an
+// extender. A strategy that names an extender for the carrier (H3ExtenderConfig)
+// keeps h3 through it. Returns whether it waited, and false for ok when ctx
+// ended.
+func (self *PlatformTransport) waitH3ExtenderPath(ctx context.Context, mode TransportMode) (waited bool, ok bool) {
+	if self.clientStrategy == nil {
+		return false, true
+	}
+	for {
+		alwaysUseExtenders, notify := self.clientStrategy.alwaysUseExtendersNotify()
+		if !alwaysUseExtenders || self.clientStrategy.H3ExtenderConfig() != nil {
+			return waited, true
+		}
+		if !waited {
+			waited = true
+			if self.log.V(1).Enabled() {
+				self.log.Infof("[t]%s waits: every dial goes through an extender\n", mode)
+			}
+		}
+		self.h3ExtenderWaiters.Add(1)
+		select {
+		case <-ctx.Done():
+			self.h3ExtenderWaiters.Add(-1)
+			return waited, false
+		case <-notify:
+			self.h3ExtenderWaiters.Add(-1)
+		}
+	}
+}
+
+// Whether the strategy rules out a direct h3 path now: it dials only extenders
+// and names none for the carrier. The same test waitH3ExtenderPath waits on.
+func (self *PlatformTransport) h3DirectPathRuledOut() bool {
+	if self.clientStrategy == nil {
+		return false
+	}
+	alwaysUseExtenders, _ := self.clientStrategy.alwaysUseExtendersNotify()
+	return alwaysUseExtenders && self.clientStrategy.H3ExtenderConfig() == nil
 }
 
 // Kick closes the transport's live connection (if any) and skips any pending
@@ -1747,6 +1795,12 @@ func NewPlatformTransportWithTargetMode(
 	// unsubscribe rides the run loop exit (ctx cancel), not just Close — most
 	// owners tear transports down by canceling the client ctx.
 	transport.unsubNetworkChange = AddNetworkChangeListener(transport.Kick)
+	// turning always use extenders on re-dials the live connection now, so a
+	// direct one does not outlive the change
+	transport.unsubAlwaysUseExtenders = func() {}
+	if clientStrategy != nil {
+		transport.unsubAlwaysUseExtenders = clientStrategy.addAlwaysUseExtendersListener(transport.Kick)
+	}
 	if transport.pinned() {
 		// the initial hold is in place before any runner can dial, so a
 		// pinned transport on a device without its family never dials once
@@ -1756,6 +1810,7 @@ func NewPlatformTransportWithTargetMode(
 	go HandleError(func() {
 		defer close(transport.done)
 		defer transport.unsubNetworkChange()
+		defer transport.unsubAlwaysUseExtenders()
 		if transport.proxyH3Resolver != nil {
 			defer transport.proxyH3Resolver.close()
 		}
@@ -3410,6 +3465,15 @@ func (self *PlatformTransport) runH3(
 		if ctx.Err() != nil {
 			return
 		}
+		// a strategy that dials only extenders has no direct h3 path: the mode
+		// waits while it does, and h1 carries the transport through an extender
+		if waited, ok := self.waitH3ExtenderPath(ctx, ptMode); !ok {
+			return
+		} else if waited {
+			// what is active may have changed meanwhile
+			hadConnection = false
+			continue
+		}
 		if _, ready := self.waitProxyH3UDP(ctx); !ready {
 			return
 		}
@@ -3857,6 +3921,13 @@ func (self *PlatformTransport) runH3(
 					conn.CloseWithError(0, reason)
 				})
 			})
+			// always use extenders may have turned on during admission or the
+			// dial, before this connection subscribed to the kick, so the
+			// notice was missed. Read after subscribing: a later change kicks.
+			if self.h3DirectPathRuledOut() {
+				handleCancel()
+				conn.CloseWithError(0, "always use extenders")
+			}
 
 			// fork: connection count and drop accounting per mode. A connection
 			// closed because the operator switched the gate is not a drop.
@@ -4565,6 +4636,9 @@ func (self *PlatformTransport) Close() {
 	// unsubscribe eagerly (idempotent; the run loop's deferred unsubscribe
 	// also fires) so a NetworkChanged broadcast racing Close cannot kick a
 	// transport whose owner already considers it dead.
+	if self.unsubAlwaysUseExtenders != nil {
+		self.unsubAlwaysUseExtenders()
+	}
 	if self.unsubNetworkChange != nil {
 		self.unsubNetworkChange()
 	}
