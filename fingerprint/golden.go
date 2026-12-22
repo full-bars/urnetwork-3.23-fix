@@ -68,6 +68,23 @@ var GoldenChrome133Synthetic = GoldenRef{
 	Synthetic:     true,
 }
 
+// GoldenChrome156Real is the committed REAL-browser golden: the ClientHello of
+// Google Chrome 156 captured at the local fingerprint endpoint by the
+// -local-browser capture (EXTENDER-UPDATE2 §3.4, fingerprint/README.md). It is
+// the real-browser evidence the carrier and probe paths are exercised against;
+// its sidecar chrome-156-clienthello.meta.json carries the version metadata. It
+// drifts from the uTLS Chrome_133 parrot in signature_algorithms (real Chrome
+// now sends a GREASE value and the ML-DSA scheme codepoints) and in the
+// extension set (an added codepoint), which is the measured parrot gap, not
+// equivalence.
+var GoldenChrome156Real = GoldenRef{
+	Path:          "testdata/fingerprints/chrome-156-clienthello.bin",
+	ChromeVersion: "156",
+	CaptureDate:   "2026-11-02",
+	Source:        "real Google Chrome 156, captured at the local fingerprint endpoint (no Docker)",
+	Synthetic:     false,
+}
+
 // GoldenChrome158 is the committed real-browser golden: the first flight of
 // Google Chrome 158.0.8127.107 for Linux (the official desktop build, run with
 // a fresh profile against the local endpoint by `capture.sh`). A Windows

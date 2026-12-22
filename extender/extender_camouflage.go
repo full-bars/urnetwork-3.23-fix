@@ -61,13 +61,19 @@ type extenderCamouflage struct {
 
 	replay *extenderCamouflageReplaySet
 
-	// the live splice slots of the total and per-target caps (P3)
-	spliceLock         sync.Mutex
+	// retirement and the live splice slots of the total and per-target caps
+	// (P3); resolver construction and shutdown never hold this lock
+	stateLock          sync.Mutex
+	closed             bool
 	spliceCount        int
 	spliceTargetCounts map[string]int
+	// the cumulative per-borrowed-name splice load (EXTENDER-UPDATE2 §3.3):
+	// begins and relayed bytes, so a fleet telemetry can sum one target's load
+	// across extenders. Keyed on the lower-cased borrowed name.
+	targetLoadCounts map[string]*extenderCamouflageTargetLoad
 
-	// the lazily built DoH cache the default splice dial resolves over, and the
-	// once that builds it
+	// the lazily built DoH cache the default splice dial resolves over; every
+	// access follows dohOnce.Do, including retirement joining its constructor
 	dohOnce  sync.Once
 	dohCache *connect.DohCache
 }
@@ -82,6 +88,7 @@ func newExtenderCamouflage(server *ExtenderServer, settings *ExtenderSettings) (
 		server:             server,
 		settings:           settings,
 		spliceTargetCounts: map[string]int{},
+		targetLoadCounts:   map[string]*extenderCamouflageTargetLoad{},
 		replay:             newExtenderCamouflageReplaySet(settings),
 	}
 	borrowNames := []string{}
@@ -112,12 +119,23 @@ func (self *extenderCamouflage) StaticPublicKey() []byte {
 	return slices.Clone(self.staticPublicKey)
 }
 
-// Releases the DoH cache the default splice dial built, if any.
+// Retires splice admission before joining lazy construction and closing the
+// resolver. A cold owner stays cold, and an in-flight constructor is joined.
 func (self *extenderCamouflage) close() {
+	self.stateLock.Lock()
+	self.closed = true
+	self.stateLock.Unlock()
 	self.dohOnce.Do(func() {})
 	if self.dohCache != nil {
 		self.dohCache.Close()
 	}
+}
+
+// Reports retirement without holding a splice lock during resolver or dial I/O.
+func (self *extenderCamouflage) isClosed() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.closed
 }
 
 // The clock the camouflage reads (P1, P2).
@@ -132,23 +150,37 @@ func (self *extenderCamouflage) now() time.Time {
 // connection (P3). It returns the connection the rest of the handler should
 // terminate with the peeked bytes replayed, whether that termination is the
 // authenticated path (http/1.1 alone, P4), and whether the connection was
-// already handled (a splice). When camouflage is off it is a no-op returning the
-// connection unchanged.
+// already handled (a splice). When camouflage is off it is a no-op returning
+// the connection unchanged.
 func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.Conn) (net.Conn, bool, bool) {
 	camouflage := self.camouflage
-	if camouflage == nil || !self.settings.CamouflageEnabled || camouflage.staticPrivateKey == nil {
+	camouflageOn := camouflage != nil && self.settings.CamouflageEnabled && camouflage.staticPrivateKey != nil
+	if !camouflageOn {
 		return conn, false, false
 	}
 
 	// the peek reads under the same budget the handshake has (A9); tls.Server
 	// resets the deadline for the handshake and the request that follow
 	conn.SetDeadline(time.Now().Add(self.settings.HeaderTimeout))
+	peekCanceled := make(chan struct{})
+	stopPeekCancel := context.AfterFunc(ctx, func() {
+		defer close(peekCanceled)
+		conn.Close()
+	})
 
 	maxByteCount := self.settings.ExtenderCamouflageHelloMaxByteCount
 	if maxByteCount <= 0 {
 		maxByteCount = DefaultExtenderSettings().ExtenderCamouflageHelloMaxByteCount
 	}
 	readBytes, parsed, ok := peekClientHello(conn, maxByteCount)
+	// Join a running cancellation before handing the connection to tls or the
+	// splice, so no late callback can interfere with the next phase's deadline.
+	if !stopPeekCancel() {
+		<-peekCanceled
+	}
+	if ctx.Err() != nil {
+		return nil, false, true
+	}
 	if !ok {
 		// not a parseable ClientHello: terminate it as today, the peeked bytes
 		// replayed so tls.Server sees whatever the peer sent
@@ -162,13 +194,31 @@ func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.
 		return newConnWithInitialBytes(conn, readBytes, ""), true, false
 	}
 
-	// unauthenticated: splice to the real borrowed site when splice mode is on
-	// and a target is reachable (P3), else terminate as today. splice counts the
-	// connection when it begins, since the relay then blocks until it ends
-	if self.settings.ExtenderCamouflageSplice {
-		if camouflage.splice(ctx, conn, readBytes, parsed.ServerName) {
+	// unauthenticated: splice to the real borrowed site when the runtime splice
+	// posture and the record gate allow it and a target is reachable (P3,
+	// EXTENDER-UPDATE2 §3.2, §3.3), else terminate as today. splice counts the
+	// connection when it begins, since the relay then blocks until it ends.
+	if self.camouflageSpliceEnabled() {
+		switch camouflage.splice(ctx, conn, readBytes, parsed.ServerName) {
+		case extenderCamouflageSpliced:
 			camouflage.reportOutcome(parsed, ExtenderCamouflageOutcomeSpliced)
 			return nil, false, true
+		case extenderCamouflageSpliceNoTarget:
+			// splice on but no borrowed target was reachable (none configured,
+			// or every candidate dial failed): the hello is terminated and
+			// shown the old self-signed probe response. This is the degraded
+			// fallback of §3.3, counted apart from the Phase-A terminate so a
+			// deployment in it is visible and not reported as coverage.
+			self.camouflageSpliceFallbackTerminatedCount.Add(1)
+			camouflage.reportOutcome(parsed, ExtenderCamouflageOutcomeSpliceFallbackTerminated)
+			return newConnWithInitialBytes(conn, readBytes, ""), false, false
+		default:
+			// a per-target or total cap refused this hello while other
+			// connections are being spliced (P3): a working bound, not a
+			// coverage failure, so it is the ordinary terminate.
+			self.camouflageTerminatedCount.Add(1)
+			camouflage.reportOutcome(parsed, ExtenderCamouflageOutcomeTerminated)
+			return newConnWithInitialBytes(conn, readBytes, ""), false, false
 		}
 	}
 	self.camouflageTerminatedCount.Add(1)
@@ -266,12 +316,14 @@ func (self *extenderCamouflage) preferredEphemeral(parsed *utls.PubClientHelloMs
 // candidate borrowed sites was reachable or a cap refused the splice, in which
 // case the caller terminates the connection instead. A spliced byte is never
 // added to the O1 relay counters (P10).
-func (self *extenderCamouflage) splice(ctx context.Context, clientConn net.Conn, initialBytes []byte, serverName string) bool {
+func (self *extenderCamouflage) splice(ctx context.Context, clientConn net.Conn, initialBytes []byte, serverName string) extenderCamouflageSpliceResult {
 	targets := self.spliceTargets(serverName)
 	if len(targets) == 0 {
-		return false
+		// nothing verified to splice to: the degraded no-coverage state (§3.3)
+		return extenderCamouflageSpliceNoTarget
 	}
 	network := forwardNetwork(clientConn.RemoteAddr().String())
+	dialAttempted := false
 	for _, target := range targets {
 		// the per-target and total caps are reserved before the dial, so a
 		// refusal never opens a connection to the site (P3)
@@ -285,6 +337,7 @@ func (self *extenderCamouflage) splice(ctx context.Context, clientConn net.Conn,
 			}
 			self.endSplice(target)
 			self.server.camouflageSpliceDialFailedCount.Add(1)
+			dialAttempted = true
 			// a borrowed site the extender cannot reach falls to another
 			// reachable borrowed target of the same family (P3)
 			continue
@@ -292,12 +345,31 @@ func (self *extenderCamouflage) splice(ctx context.Context, clientConn net.Conn,
 		// counted when the splice begins, since relaySplice then blocks until the
 		// connection ends; a spliced byte is never added to the O1 relay counts
 		self.server.camouflageSplicedCount.Add(1)
-		self.relaySplice(ctx, clientConn, siteConn, initialBytes)
+		self.recordTargetSpliceBegin(target)
+		relayedByteCount := self.relaySplice(ctx, clientConn, siteConn, initialBytes)
+		self.recordTargetSpliceBytes(target, relayedByteCount)
 		self.endSplice(target)
-		return true
+		return extenderCamouflageSpliced
 	}
-	return false
+	if dialAttempted {
+		// a reachable target was tried and failed: no splice target succeeded,
+		// the degraded fallback of §3.3
+		return extenderCamouflageSpliceNoTarget
+	}
+	// every candidate was refused by a cap before any dial: a working bound,
+	// since other connections hold those slots and are being spliced
+	return extenderCamouflageSpliceCapRefused
 }
+
+// What a splice attempt came to (§3.3): spliced, refused by a bound (other
+// connections are being spliced), or no reachable target (the degraded state).
+type extenderCamouflageSpliceResult int
+
+const (
+	extenderCamouflageSpliced extenderCamouflageSpliceResult = iota
+	extenderCamouflageSpliceCapRefused
+	extenderCamouflageSpliceNoTarget
+)
 
 // The borrowed sites to try, in order (P3): the sni first when it is a verified
 // borrowed name, then the other verified names, so a reachable real site is
@@ -323,8 +395,11 @@ func (self *extenderCamouflage) spliceTargets(serverName string) []string {
 // full, which refuses the splice to that target.
 func (self *extenderCamouflage) beginSplice(target string) bool {
 	settings := self.settings
-	self.spliceLock.Lock()
-	defer self.spliceLock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.closed {
+		return false
+	}
 	if 0 < settings.ExtenderCamouflageSpliceMaxCount && settings.ExtenderCamouflageSpliceMaxCount <= self.spliceCount {
 		return false
 	}
@@ -338,8 +413,8 @@ func (self *extenderCamouflage) beginSplice(target string) bool {
 
 // Releases a splice slot.
 func (self *extenderCamouflage) endSplice(target string) {
-	self.spliceLock.Lock()
-	defer self.spliceLock.Unlock()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	self.spliceCount -= 1
 	if count := self.spliceTargetCounts[target] - 1; 0 < count {
 		self.spliceTargetCounts[target] = count
@@ -348,11 +423,67 @@ func (self *extenderCamouflage) endSplice(target string) {
 	}
 }
 
+// The cumulative splice load of one borrowed name (EXTENDER-UPDATE2 §3.3).
+type extenderCamouflageTargetLoad struct {
+	spliceCount      int64
+	relayedByteCount int64
+}
+
+// Counts one splice begun to a target.
+func (self *extenderCamouflage) recordTargetSpliceBegin(target string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	load := self.targetLoadCounts[target]
+	if load == nil {
+		load = &extenderCamouflageTargetLoad{}
+		self.targetLoadCounts[target] = load
+	}
+	load.spliceCount += 1
+}
+
+// Adds the bytes a splice to a target relayed.
+func (self *extenderCamouflage) recordTargetSpliceBytes(target string, relayedByteCount int64) {
+	if relayedByteCount <= 0 {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if load := self.targetLoadCounts[target]; load != nil {
+		load.relayedByteCount += relayedByteCount
+	}
+}
+
+// A snapshot of the per-target splice load.
+func (self *extenderCamouflage) targetLoads() map[string]ExtenderCamouflageTargetLoad {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	targetLoads := make(map[string]ExtenderCamouflageTargetLoad, len(self.targetLoadCounts))
+	for target, load := range self.targetLoadCounts {
+		targetLoads[target] = ExtenderCamouflageTargetLoad{
+			SpliceCount:      load.spliceCount,
+			RelayedByteCount: load.relayedByteCount,
+		}
+	}
+	return targetLoads
+}
+
+// The number of verified borrowed names this extender can splice to (§3.3): a
+// splice pilot with none is degraded, never coverage.
+func (self *extenderCamouflage) verifiedTargetCount() int {
+	return len(self.borrowNames)
+}
+
 // Opens the tcp connection to a borrowed site for the splice (P3). The injected
 // seam takes precedence; the default resolves the name over a DoH cache on the
 // client's family and dials the result over the forward egress, falling back to
 // an egress dial by name.
 func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, target string) (net.Conn, error) {
+	if self.isClosed() {
+		return nil, net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if self.settings.CamouflageSpliceDialContext != nil {
 		return self.settings.CamouflageSpliceDialContext(ctx, network, net.JoinHostPort(target, "443"))
 	}
@@ -360,10 +491,27 @@ func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, 
 	if network == "tcp6" {
 		recordType = "AAAA"
 	}
-	for _, addr := range self.spliceDohCache().Query(ctx, recordType, target) {
+	dohCache := self.spliceDohCache()
+	if dohCache == nil {
+		return nil, net.ErrClosed
+	}
+	addrs := dohCache.Query(ctx, recordType, target)
+	if self.isClosed() {
+		return nil, net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for _, addr := range addrs {
 		if conn, err := self.server.dialContext()(ctx, network, net.JoinHostPort(addr.String(), "443")); err == nil {
 			return conn, nil
 		}
+	}
+	if self.isClosed() {
+		return nil, net.ErrClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// the egress resolver, so a borrowed name the DoH cache could not resolve
 	// still reaches its site over the family-narrowed egress
@@ -371,38 +519,84 @@ func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, 
 }
 
 // The DoH cache the default splice dial resolves over, built once from the
-// server's DoH settings.
+// server's DoH settings. Retirement may consume the once before first use;
+// callers must treat nil as a closed owner, never as a missing initialization.
 func (self *extenderCamouflage) spliceDohCache() *connect.DohCache {
 	self.dohOnce.Do(func() {
+		if self.isClosed() {
+			return
+		}
 		dohSettings := self.settings.DohSettings
 		if dohSettings == nil {
 			dohSettings = connect.DefaultDohSettings()
 		}
 		self.dohCache = connect.NewDohCache(dohSettings)
 	})
+	if self.isClosed() {
+		return nil
+	}
 	return self.dohCache
 }
 
 // relaySplice copies the spliced bytes both ways until either side ends or a
 // bound is hit (P3): the peeked ClientHello is written to the site first, then
 // each direction is copied with the A5 per-connection byte bound and idle
-// timeout. None of it touches the O1 relay counters (P10).
-func (self *extenderCamouflage) relaySplice(ctx context.Context, clientConn net.Conn, siteConn net.Conn, initialBytes []byte) {
+// timeout. Owns and joins cancellation from before the first write, including
+// failed and partial hello writes. None of it touches the O1 relay counters
+// (P10). It returns the bytes relayed each way, summed, for the per-target load
+// (§3.3); the initial hello is not counted, as it is not relay traffic.
+//
+// Native deadlines bound each socket read or write, including the hello,
+// without canceling an operation that already completed while its caller was
+// descheduled. A non-positive idle timeout leaves both directions unbounded.
+func (self *extenderCamouflage) relaySplice(ctx context.Context, clientConn net.Conn, siteConn net.Conn, initialBytes []byte) int64 {
 	idle := self.settings.ProxyIdleTimeout
 	maxByteCount := self.settings.ProxyMaxResponseByteCount
 
-	if 0 < len(initialBytes) {
-		if 0 < idle {
-			siteConn.SetWriteDeadline(time.Now().Add(idle))
-		}
-		if _, err := siteConn.Write(initialBytes); err != nil {
-			return
-		}
-	}
-
+	var relayedByteCount atomicInt64
 	relayCtx, relayCancel := context.WithCancel(ctx)
 	var relayWorkers sync.WaitGroup
-	var relayedByteCount atomicInt64
+	connectionsClosed := make(chan struct{})
+	context.AfterFunc(relayCtx, func() {
+		defer close(connectionsClosed)
+		clientConn.Close()
+		siteConn.Close()
+	})
+	defer func() {
+		relayCancel()
+		<-connectionsClosed
+		relayWorkers.Wait()
+	}()
+	// The peek's header budget ends at this handoff, including when the
+	// splice's own idle budget is disabled.
+	if err := clientConn.SetDeadline(time.Time{}); err != nil {
+		return relayedByteCount.get()
+	}
+	if err := siteConn.SetDeadline(time.Time{}); err != nil {
+		return relayedByteCount.get()
+	}
+	writeAll := func(dst net.Conn, writeBytes []byte) bool {
+		for 0 < len(writeBytes) {
+			if relayCtx.Err() != nil {
+				return false
+			}
+			if 0 < idle {
+				if err := dst.SetWriteDeadline(time.Now().Add(idle)); err != nil {
+					return false
+				}
+			}
+			n, err := dst.Write(writeBytes)
+			if err != nil || n <= 0 {
+				return false
+			}
+			writeBytes = writeBytes[n:]
+		}
+		return true
+	}
+	if !writeAll(siteConn, initialBytes) {
+		return relayedByteCount.get()
+	}
+
 	copyDirection := func(dst net.Conn, src net.Conn) {
 		defer relayWorkers.Done()
 		defer relayCancel()
@@ -414,7 +608,9 @@ func (self *extenderCamouflage) relaySplice(ctx context.Context, clientConn net.
 			default:
 			}
 			if 0 < idle {
-				src.SetReadDeadline(time.Now().Add(idle))
+				if err := src.SetReadDeadline(time.Now().Add(idle)); err != nil {
+					return
+				}
 			}
 			n, err := src.Read(buffer)
 			if 0 < n {
@@ -423,18 +619,8 @@ func (self *extenderCamouflage) relaySplice(ctx context.Context, clientConn net.
 					// splice, never counting the byte as O1 relay traffic
 					return
 				}
-				if 0 < idle {
-					dst.SetWriteDeadline(time.Now().Add(idle))
-				}
-				toWrite := buffer[0:n]
-				for 0 < len(toWrite) {
-					nw, werr := dst.Write(toWrite)
-					if 0 < nw {
-						toWrite = toWrite[nw:]
-					}
-					if werr != nil {
-						return
-					}
+				if !writeAll(dst, buffer[:n]) {
+					return
 				}
 			}
 			if err != nil {
@@ -446,9 +632,7 @@ func (self *extenderCamouflage) relaySplice(ctx context.Context, clientConn net.
 	go connect.HandleError(func() { copyDirection(siteConn, clientConn) }, relayCancel)
 	go connect.HandleError(func() { copyDirection(clientConn, siteConn) }, relayCancel)
 	<-relayCtx.Done()
-	clientConn.Close()
-	siteConn.Close()
-	relayWorkers.Wait()
+	return relayedByteCount.get()
 }
 
 // A small atomic int64 so the splice relay sums its two directions without a
@@ -465,6 +649,12 @@ func (self *atomicInt64) add(delta int64) int64 {
 	return self.value
 }
 
+func (self *atomicInt64) get() int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.value
+}
+
 // peekClientHello reassembles the first tls handshake record or records into the
 // complete ClientHello without consuming them (P3). It returns every byte read
 // from the socket, to replay to whatever serves the connection next, the parsed
@@ -478,10 +668,11 @@ func peekClientHello(conn net.Conn, maxByteCount int) ([]byte, *utls.PubClientHe
 	handshakeBytes := []byte{}
 	for {
 		recordHeader := make([]byte, 5)
-		if _, err := io.ReadFull(conn, recordHeader); err != nil {
+		n, err := io.ReadFull(conn, recordHeader)
+		readBytes = append(readBytes, recordHeader[:n]...)
+		if err != nil {
 			return readBytes, nil, false
 		}
-		readBytes = append(readBytes, recordHeader...)
 		// tls record: content type 22 is handshake; anything else is not a
 		// ClientHello flight
 		if recordHeader[0] != 22 {
@@ -492,10 +683,11 @@ func peekClientHello(conn net.Conn, maxByteCount int) ([]byte, *utls.PubClientHe
 			return readBytes, nil, false
 		}
 		fragment := make([]byte, recordByteCount)
-		if _, err := io.ReadFull(conn, fragment); err != nil {
+		n, err = io.ReadFull(conn, fragment)
+		readBytes = append(readBytes, fragment[:n]...)
+		if err != nil {
 			return readBytes, nil, false
 		}
-		readBytes = append(readBytes, fragment...)
 		handshakeBytes = append(handshakeBytes, fragment...)
 
 		if len(handshakeBytes) < 4 {
