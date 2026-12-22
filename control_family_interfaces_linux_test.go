@@ -34,6 +34,48 @@ func hostInterfaceTableAllocatedByteCount(f func() error) (int64, error) {
 	return least, nil
 }
 
+type hostInterfaceTableEntry struct {
+	name  string
+	flags net.Flags
+	addrs []string
+}
+
+func snapshotHostInterfaceTable() ([]hostInterfaceTableEntry, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]hostInterfaceTableEntry, len(interfaces))
+	for i, iface := range interfaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			return nil, err
+		}
+		entry := hostInterfaceTableEntry{
+			name:  iface.Name,
+			flags: iface.Flags,
+			addrs: make([]string, 0, len(addrs)),
+		}
+		for _, addr := range addrs {
+			entry.addrs = append(entry.addrs, addr.String())
+		}
+		entries[i] = entry
+	}
+	return entries, nil
+}
+
+func hostInterfaceTablesEqual(a, b []hostInterfaceTableEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].name != b[i].name || a[i].flags != b[i].flags || !slices.Equal(a[i].addrs, b[i].addrs) {
+			return false
+		}
+	}
+	return true
+}
+
 // Reading the table costs the interface dump and one address dump, whatever
 // the number of interfaces. Until 2026-12-18 each interface was asked for its
 // own addresses, and linux answers that with a dump of every interface's: on
@@ -48,40 +90,56 @@ func TestHostInterfaceTableReadsTheAddressesOnce(t *testing.T) {
 		}
 		return
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Skipf("this host's interface table cannot be read: %v", err)
+	var tableByteCount, interfacesByteCount, addrsByteCount int64
+	interfaceCount := 0
+	stable := false
+	for attempt := 0; attempt < 5 && !stable; attempt++ {
+		before, err := snapshotHostInterfaceTable()
+		if err != nil {
+			t.Skipf("this host's interface table cannot be read: %v", err)
+		}
+		if len(before) < 4 {
+			// with so few interfaces a dump each is no more than twice one dump
+			t.Skipf("this host has %d interfaces, the cost of a dump per interface needs 4", len(before))
+		}
+		tableByteCount, err = hostInterfaceTableAllocatedByteCount(func() error {
+			_, err := hostControlFamilyInterfaces()
+			return err
+		})
+		if err != nil {
+			t.Fatalf("host interface table read failed: %v", err)
+		}
+		interfacesByteCount, err = hostInterfaceTableAllocatedByteCount(func() error {
+			_, err := net.Interfaces()
+			return err
+		})
+		if err != nil {
+			t.Fatalf("interface enumeration failed: %v", err)
+		}
+		addrsByteCount, err = hostInterfaceTableAllocatedByteCount(func() error {
+			_, err := net.InterfaceAddrs()
+			return err
+		})
+		if err != nil {
+			t.Fatalf("address enumeration failed: %v", err)
+		}
+		after, err := snapshotHostInterfaceTable()
+		if err != nil {
+			t.Skipf("this host's interface table cannot be read: %v", err)
+		}
+		if hostInterfaceTablesEqual(before, after) {
+			interfaceCount = len(before)
+			stable = true
+		}
 	}
-	if len(interfaces) < 4 {
-		// with so few interfaces a dump each is no more than twice one dump
-		t.Skipf("this host has %d interfaces, the cost of a dump per interface needs 4", len(interfaces))
-	}
-	tableByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
-		_, err := hostControlFamilyInterfaces()
-		return err
-	})
-	if err != nil {
-		t.Fatalf("host interface table read failed: %v", err)
-	}
-	interfacesByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
-		_, err := net.Interfaces()
-		return err
-	})
-	if err != nil {
-		t.Fatalf("interface enumeration failed: %v", err)
-	}
-	addrsByteCount, err := hostInterfaceTableAllocatedByteCount(func() error {
-		_, err := net.InterfaceAddrs()
-		return err
-	})
-	if err != nil {
-		t.Fatalf("address enumeration failed: %v", err)
+	if !stable {
+		t.Skip("this host's interface table changed during every allocation measurement")
 	}
 	t.Logf("the table of %d interfaces allocates %d bytes; the interfaces alone %d and every address %d",
-		len(interfaces), tableByteCount, interfacesByteCount, addrsByteCount)
+		interfaceCount, tableByteCount, interfacesByteCount, addrsByteCount)
 	if interfacesByteCount+2*addrsByteCount < tableByteCount {
 		t.Fatalf("the table of %d interfaces allocates %d bytes, more than the interfaces (%d) and twice every address (%d)",
-			len(interfaces), tableByteCount, interfacesByteCount, addrsByteCount)
+			interfaceCount, tableByteCount, interfacesByteCount, addrsByteCount)
 	}
 }
 

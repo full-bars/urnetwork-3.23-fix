@@ -298,10 +298,13 @@ func TestClientStrategyAlwaysUseExtendersClosesThePooledDirectConnections(t *tes
 	if directDialCount.Load() == 0 {
 		t.Fatal("off: the request was served without a direct dial")
 	}
-	// the direct connections that served the request and stay pooled
-	pooledAddrs := func() []string {
+	// the direct connections that served the request and stay pooled. Wait
+	// until the server has recorded the idle transition, which happens after
+	// the response is flushed.
+	pooledAddrsSnapshot := func() ([]string, chan struct{}) {
 		stateLock.Lock()
 		defer stateLock.Unlock()
+		update := stateChanged.NotifyChannel()
 		addrs := []string{}
 		directAddrs.Range(func(key any, _ any) bool {
 			if addr := key.(string); connStates[addr] == http.StateIdle {
@@ -309,10 +312,21 @@ func TestClientStrategyAlwaysUseExtendersClosesThePooledDirectConnections(t *tes
 			}
 			return true
 		})
-		return addrs
-	}()
-	if len(pooledAddrs) == 0 {
-		t.Fatal("off: the request left no direct connection pooled")
+		return addrs, update
+	}
+	var pooledAddrs []string
+	poolDeadline := time.After(5 * time.Second)
+	for {
+		var update chan struct{}
+		pooledAddrs, update = pooledAddrsSnapshot()
+		if len(pooledAddrs) > 0 {
+			break
+		}
+		select {
+		case <-update:
+		case <-poolDeadline:
+			t.Fatal("off: the request left no direct connection pooled")
+		}
 	}
 
 	// a stand-in extender whose plain dial reaches the same server
