@@ -163,16 +163,9 @@ On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloa
 
 ## 🗺 How it fits together
 
-```mermaid
-flowchart LR
-    U([People using URnetwork]) --> N[URnetwork platform]
-    P[Your provider] -- dials out --> N
-    P -- direct --> W([Internet])
-    P -- proxy 1 --> W
-    P -- proxy 2 ... n --> W
-    T[urnet-tools] -. manages .-> P
-    P -. metrics .-> G[Prometheus and Grafana]
-```
+<p align="center">
+  <img src="docs/images/how-it-fits.svg" width="100%" alt="People use the URnetwork platform. Your provider dials out to it and sends their traffic to the internet, directly and through each of your proxies.">
+</p>
 
 Your machine connects out to the platform. Traffic then leaves through your own connection (the *direct* slot) and through each proxy you add. `urnet-tools direct off` turns the direct slot off, so only the proxies carry traffic.
 
