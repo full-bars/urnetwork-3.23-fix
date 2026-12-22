@@ -191,7 +191,33 @@ if (-not $DownloadURL) {
 
 function Get-AvailableBytes([string]$Path) {
     try {
-        $Root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+        $FullPath = [IO.Path]::GetFullPath($Path)
+        if (-not ('UrWin32Volume' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class UrWin32Volume {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetVolumePathName(string lpszFileName, StringBuilder lpszVolumePathName, uint cchBufferLength);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetDiskFreeSpaceEx(string lpDirectoryName, out ulong lpFreeBytesAvailable, out ulong lpTotalNumberOfBytes, out ulong lpTotalNumberOfFreeBytes);
+}
+"@ -ErrorAction Stop
+        }
+        $VolBuf = [Text.StringBuilder]::new(1024)
+        $QueryPath = if ([UrWin32Volume]::GetVolumePathName($FullPath, $VolBuf, [uint32]$VolBuf.Capacity)) {
+            $VolBuf.ToString()
+        } else {
+            $FullPath
+        }
+        [uint64]$Free = 0
+        [uint64]$Total = 0
+        [uint64]$TotalFree = 0
+        if ([UrWin32Volume]::GetDiskFreeSpaceEx($QueryPath, [ref]$Free, [ref]$Total, [ref]$TotalFree)) {
+            return [int64]$Free
+        }
+        $Root = [IO.Path]::GetPathRoot($FullPath)
         return [IO.DriveInfo]::new($Root).AvailableFreeSpace
     } catch {
         Write-Warning "Cannot measure free space at $Path"
@@ -220,8 +246,17 @@ if ($Override) {
     $Candidates = @($env:ProgramData, (Split-Path -Parent $Destination), [IO.Path]::GetTempPath()) |
         Where-Object { $_ } | Select-Object -Unique
 }
-$Cache = if ($Override) { Join-Path $Override $FileName }
-$Reuse = $NoRestartDownload -and $Cache -and (Test-Path -LiteralPath $Cache -PathType Leaf)
+$Cache = $null
+if ($NoRestartDownload) {
+    foreach ($Candidate in $Candidates) {
+        $CandidateCache = Join-Path $Candidate $FileName
+        if (Test-Path -LiteralPath $CandidateCache -PathType Leaf) {
+            $Cache = $CandidateCache
+            break
+        }
+    }
+}
+$Reuse = $null -ne $Cache
 if (-not $Reuse) { $Compressed = Get-DownloadBytes }
 $ExtractPath = $null
 $Complete = $false
@@ -306,7 +341,12 @@ try {
                 $BinaryPath = Join-Path $ExtractPath $Members["provider$BinarySuffix"]
                 if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf) -or
                     (Get-Item -LiteralPath $BinaryPath).Length -eq 0) { throw "Invalid provider at $BinaryPath" }
-                if (-not $NoCleanup -and -not $Reuse) { Remove-Item -LiteralPath $FilePath -Force }
+                if ($NoCleanup -and -not $Reuse) {
+                    $PublishCache = Join-Path $Base $FileName
+                    Copy-Item -LiteralPath $FilePath -Destination $PublishCache -Force
+                } elseif (-not $NoCleanup -and -not $Reuse) {
+                    Remove-Item -LiteralPath $FilePath -Force
+                }
                 $Selected = $true
                 break passes
             } finally {
