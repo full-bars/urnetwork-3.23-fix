@@ -139,3 +139,86 @@ func TestContractCloseReportsQueueNeverWaitAndHoldNewContracts(t *testing.T) {
 		t.Fatalf("SendControl calls after hold cleared = %d, want 1", got)
 	}
 }
+
+// A close report that sees failed acks must keep retrying until the platform
+// acknowledges it, and only then retire its slot and bytes. Before the
+// ControlSync context fix, the sync context was cancelled as soon as a frame
+// was enqueued, so the first ack timeout made the retry return without an ack
+// callback and permanently leaked the active slot and byte counters.
+func TestContractCloseReportRetriesAfterFailedAcks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	aSettings := DefaultClientSettings()
+	aSettings.Log = NewNoopLogger()
+	aSettings.EncryptionSettings.Mode = EncryptionModeOff
+	aSettings.SendBufferSettings.AckTimeout = 150 * time.Millisecond
+	aSettings.SendBufferSettings.MinResendInterval = 20 * time.Millisecond
+	aSettings.SendBufferSettings.MaxResendInterval = 40 * time.Millisecond
+	aSettings.SendBufferSettings.IdleTimeout = time.Minute
+	a := NewClient(ctx, NewId(), NewNoContractClientOob(), aSettings)
+	defer a.Close()
+
+	cSettings := DefaultClientSettings()
+	cSettings.Log = NewNoopLogger()
+	cSettings.EncryptionSettings.Mode = EncryptionModeOff
+	cSettings.SendBufferSettings.AckTimeout = 150 * time.Millisecond
+	cSettings.SendBufferSettings.MinResendInterval = 20 * time.Millisecond
+	cSettings.SendBufferSettings.MaxResendInterval = 40 * time.Millisecond
+	cSettings.SendBufferSettings.IdleTimeout = time.Minute
+	control := NewClient(ctx, ControlId, NewNoContractClientOob(), cSettings)
+	defer control.Close()
+	control.ContractManager().AddNoContractPeer(a.ClientId())
+
+	// Forward path only: frames reach the platform, but a has no receive route
+	// for the platform's acks yet, so the first sends time out.
+	aSend := make(chan []byte, 1024)
+	a.RouteManager().UpdateTransport(NewSendGatewayTransport(), []Route{aSend})
+	control.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{aSend})
+
+	received := make(chan struct{}, 64)
+	control.AddReceiveCallback(func(source TransferPath, frames []*protocol.Frame, peer Peer) {
+		for range frames {
+			select {
+			case received <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	ackSend := make(chan []byte, 1024)
+	control.RouteManager().UpdateTransport(NewSendGatewayTransport(), []Route{ackSend})
+
+	cm := a.ContractManager()
+	cm.CloseContract(NewId(), ByteCount(100), ByteCount(10))
+
+	// Let at least two ack-timeout rounds fail before the ack path is attached.
+	deadline := time.Now().Add(2 * time.Second)
+	for len(received) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("close report never reached the control peer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	// Attach a's receive side so the buffered acks are delivered and the
+	// retried report can retire.
+	a.RouteManager().UpdateTransport(NewReceiveGatewayTransport(), []Route{ackSend})
+
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		cm.mutex.Lock()
+		active := cm.activeCloseReportSyncCount
+		held := cm.closeReportsByteCount
+		over := cm.closeReportOverShareByteCount
+		cm.mutex.Unlock()
+		if active == 0 && held == 0 && over == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("close report did not retire after retry: active=%d bytes=%d over_share=%d", active, held, over)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
