@@ -66,6 +66,12 @@
 
 ### Fixed
 
+- `urnet-tools update` confirms a legacy takeover, or restores the previous binary, only on consistent evidence from the control socket.
+- The Docker updater checks the staged file and the running provider. It fails when it cannot confirm the new version.
+- A refused mail connection no longer pushes out a live one.
+- One source holds at most 8 of the 16 fragment reassembly slots, so it cannot push out another source's fragments.
+- The shakedown checks fail on an incomplete report, and check the provider that is actually running.
+
 - The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
 - A client keeps a bounded share of the mail flow table (128 entries), and refusal markers give way to connections. A legacy takeover is confirmed only against a known earlier instance.
 
