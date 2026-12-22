@@ -11,7 +11,8 @@ import (
 
 func TestDohCacheClosedLetsGoOfItsOwner(t *testing.T) {
 	type ownerMarker struct {
-		id int
+		id  int
+		pad [24]byte // keep >16 bytes so Go's tiny allocator does not share this block
 	}
 
 	var clientRef any

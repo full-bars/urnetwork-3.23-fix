@@ -73,34 +73,84 @@ func TestHostInterfaceTableReadsTheAddressesOnce(t *testing.T) {
 
 // Each interface holds the addresses net.Interface.Addrs gives it, in order.
 func TestHostInterfaceTableHoldsWhatNetGives(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Skipf("this host's interface table cannot be read: %v", err)
-	}
-	probed, err := hostControlFamilyInterfaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(probed) != len(interfaces) {
-		t.Fatalf("the table has %d interfaces, net gives %d", len(probed), len(interfaces))
+	type ifaceSnapshot struct {
+		name  string
+		flags net.Flags
+		addrs []string
 	}
 	addrStrings := func(addrs []net.Addr) []string {
-		values := []string{}
+		values := make([]string, 0, len(addrs))
 		for _, addr := range addrs {
 			values = append(values, addr.String())
 		}
 		return values
 	}
-	for i, iface := range interfaces {
-		addrs, err := iface.Addrs()
+	snapshotNet := func() ([]ifaceSnapshot, error) {
+		interfaces, err := net.Interfaces()
+		if err != nil {
+			return nil, err
+		}
+		out := make([]ifaceSnapshot, len(interfaces))
+		for i, iface := range interfaces {
+			addrs, err := iface.Addrs()
+			if err != nil {
+				return nil, err
+			}
+			out[i] = ifaceSnapshot{
+				name:  iface.Name,
+				flags: iface.Flags,
+				addrs: addrStrings(addrs),
+			}
+		}
+		return out, nil
+	}
+	snapshotsEqual := func(a, b []ifaceSnapshot) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i].name != b[i].name || a[i].flags != b[i].flags || !slices.Equal(a[i].addrs, b[i].addrs) {
+				return false
+			}
+		}
+		return true
+	}
+
+	var baseline []ifaceSnapshot
+	var probed []controlFamilyInterface
+	stable := false
+	for range 5 {
+		before, err := snapshotNet()
+		if err != nil {
+			t.Skipf("this host's interface table cannot be read: %v", err)
+		}
+		got, err := hostControlFamilyInterfaces()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if probed[i].name != iface.Name || probed[i].flags != iface.Flags {
+		after, err := snapshotNet()
+		if err != nil {
+			t.Skipf("this host's interface table cannot be read: %v", err)
+		}
+		if snapshotsEqual(before, after) {
+			baseline = before
+			probed = got
+			stable = true
+			break
+		}
+	}
+	if !stable {
+		t.Skip("this host's interface table changed during every probe attempt")
+	}
+	if len(probed) != len(baseline) {
+		t.Fatalf("the table has %d interfaces, net gives %d", len(probed), len(baseline))
+	}
+	for i, iface := range baseline {
+		if probed[i].name != iface.name || probed[i].flags != iface.flags {
 			t.Fatalf("interface %d differs from net's", i)
 		}
-		if !slices.Equal(addrStrings(probed[i].addrs), addrStrings(addrs)) {
-			t.Fatalf("interface %d holds %d addresses that are not the %d net gives", i, len(probed[i].addrs), len(addrs))
+		if !slices.Equal(addrStrings(probed[i].addrs), iface.addrs) {
+			t.Fatalf("interface %d holds %d addresses that are not the %d net gives", i, len(probed[i].addrs), len(iface.addrs))
 		}
 	}
 }
