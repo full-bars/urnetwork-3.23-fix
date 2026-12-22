@@ -111,6 +111,8 @@ The role keeps four small files in `~/.urnetwork/` (in Docker, `/root/.urnetwork
 
 After a restart a family whose listing is still valid shows ACTIVE straight away. The provider then asks the platform once more at a random moment in the next 30 minutes, so a fleet that restarts together does not ask together. A family with no valid listing asks as soon as it is allowed.
 
+Native providers also run a process-lifetime `ExtenderNetworkClient` over the shared `extender_directory.json` store for B5 latency probe attestation. Every authenticated direct or proxied slot attaches under its own Ed25519 client key and live client JWT, keeping direct and proxied probe paths separate. The extender role gates `ServeProbePeers` so peer checks are refused before attachment and after shutdown starts, retains vouched probe peers only on room eviction while honoring revocations (bounded at 256), and clears gated records via `ForgetGatedRecords`.
+
 ## Turn it on or off
 
 ```sh

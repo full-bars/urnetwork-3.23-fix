@@ -25,6 +25,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +77,7 @@ const ExtenderContentType = "application/x-ur-extender"
 const ExtenderMaxHeaderByteCount = 1024
 
 // Encoding tld of the dns carrier when a record does not carry one (A1).
-const DefaultExtenderDnsTld = "ur.xyz."
+const DefaultExtenderDnsTld = LegacyDnsTld
 
 // The connect mode of a carrier name, and whether the name is one this client
 // can dial.
@@ -365,3 +366,15 @@ func extenderRetryAfter(header http.Header, now time.Time) time.Duration {
 // (net_extender_proximity.go). The directory reads the pair through
 // NetworkCountryCode alone, so nothing of that file but this pair is needed
 // here.
+func ExtenderDnsTlds(advertisedTld string) []string {
+	if advertisedTld == "" {
+		advertisedTld = DefaultDnsTld
+	}
+	dnsTlds := []string{advertisedTld}
+	for _, dnsTld := range []string{WhodisDnsTld, LegacyDnsTld} {
+		if !slices.Contains(dnsTlds, dnsTld) {
+			dnsTlds = append(dnsTlds, dnsTld)
+		}
+	}
+	return dnsTlds
+}

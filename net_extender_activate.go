@@ -37,8 +37,12 @@ import (
 // the caller address either way, so the answer names the family that was
 // activated and the outcome is recorded under it.
 //
-// Each family keeps its own schedule (G3). It is posted at start, on its own 24
-// hour tick, and when a trigger makes it due: the own key observed revoked in
+// Each family keeps its own schedule (G3). It is posted at start, on its own
+// daily tick, and when a trigger makes it due. The tick, and the start of a
+// process whose predecessor saved the family as the operator still holds it,
+// wait for the identity's slot within the hour, so a fleet that activated or
+// restarted together does not post together (net_extender_activate_slot.go).
+// The triggers post at once: the own key observed revoked in
 // the directory and a network change make every family due, and a caller
 // address from hello that the family no longer matches makes that family due.
 // A refusal or a failure holds only the family that had it, for ten minutes
@@ -112,6 +116,15 @@ type ExtenderActivateArgs struct {
 // false and `Error` naming the carrier that failed its probe, not a request
 // error, so the caller can act on it rather than on an http status.
 type ExtenderActivateResult struct {
+	// whether the operator keeps each address's ports (S10): it stores the
+	// ports a post offers with that family's address alone and signs them per
+	// address, so each family's post may offer its own
+	// (ExtenderActivatorSettings.FamilyOfferedPorts). On every answer of an
+	// operator that does. False from one that predates it, which keeps one port
+	// per carrier for every address of an extender, so a post there offers the
+	// same ports whatever its family.
+	AddressPorts bool `json:"address_ports,omitempty"`
+
 	Activated bool `json:"activated"`
 	// the operator's id of this extender, one per identity key and the same at
 	// every activation (lag.dev/PLAN.md N4). The extender's measurement name
@@ -308,12 +321,22 @@ func (self *ExtenderActivateResult) KeyHeldByAnotherNetwork() bool {
 // PostExtenderActivate posts one activation to one family api url (C2). The
 // strategy must be direct-only: an activation that crossed an extender would
 // publish that extender's address as this host's.
+//
+// `requestTimeout` is the post's own budget, which replaces the strategy's
+// bounds for this post alone where it is longer (ClientStrategy.httpSerial).
+// The operator answers only once its probe of this host has run: for a host
+// whose tcp carrier it does not reach, the tcp challenge and then the webrtc
+// test, which ends up to 15 s after the judging began, and the store after it
+// (S8). That can outlast the strategy's 15 s, which gave up on such an
+// activation before its answer came (support inbox 8791). ctx still ends the
+// post.
 func PostExtenderActivate(
 	ctx context.Context,
 	clientStrategy *ClientStrategy,
 	apiUrl string,
 	byJwt string,
 	args *ExtenderActivateArgs,
+	requestTimeout time.Duration,
 ) (*ExtenderActivateResult, error) {
 	if clientStrategy == nil {
 		return nil, fmt.Errorf("the extender activation needs a client strategy")
@@ -325,9 +348,11 @@ func PostExtenderActivate(
 	if apiUrl == "" {
 		return nil, fmt.Errorf("the extender activation needs an api url")
 	}
-	return HttpPostWithStrategy(
+	return HttpPostWithRawFunction(
 		ctx,
-		clientStrategy,
+		func(ctx context.Context, requestUrl string, requestBodyBytes []byte, byJwt string) ([]byte, error) {
+			return httpPostWithStrategyRaw(ctx, clientStrategy, requestUrl, requestBodyBytes, byJwt, requestTimeout)
+		},
 		apiUrl+ExtenderActivatePath,
 		args,
 		byJwt,
@@ -337,6 +362,22 @@ func PostExtenderActivate(
 }
 
 type ExtenderActivatorSettings struct {
+	OfferedPorts func() (int, int, int)
+	// FamilyOfferedPorts, when set, is read at each post in place of OfferedPorts,
+	// with the family the post activates: a router's mapping forwards the carriers
+	// of the family behind it, ipv4, on the ports it picks, while the other
+	// family's address answers on the bound ports, and an operator that keeps
+	// each address's ports signs each address's own (S10; protocol.
+	// ExtenderAddress TcpPort, UdpPort, DnsPorts). It is asked for family 0 --
+	// the one set of ports every family offers -- for a post to the plain api
+	// url, whose family the operator derives from the caller address, and for
+	// every post until an answer says the operator keeps each address's ports
+	// (ExtenderActivateResult.AddressPorts): one that keeps one port per carrier
+	// for the extender would otherwise publish one family on the other's ports.
+	// A zero port leaves the configured one. FamilyDnsPorts answers the dns
+	// ports beside it. It runs on the loop goroutine and must not block.
+	FamilyOfferedPorts func(ipVersion int) (tcpPort int, udpPort int, dnsPort int)
+
 	Log Logger
 
 	// The family api urls (C2). An activation is posted to the url of the
@@ -397,6 +438,12 @@ type ExtenderActivatorSettings struct {
 	// The dns ports that are listening right now (L2), which is what the
 	// operator probes and the record lists. Nil offers DnsPort alone.
 	DnsPorts func() []int
+	// FamilyDnsPorts, when set, is read in place of DnsPorts with the family a
+	// post activates, or whose standing post a carrier change is compared with,
+	// and asked for family 0 as FamilyOfferedPorts is: the dns ports that
+	// family's address is reached on. Nil or empty offers DnsPort alone. It runs
+	// on the loop goroutine and must not block.
+	FamilyDnsPorts func(ipVersion int) []int
 
 	// The directory the signed record and the bootstrap records are applied
 	// into (C2, E1). It is also where a revocation of this extender's own key
@@ -442,6 +489,42 @@ type ExtenderActivatorSettings struct {
 
 	// The re-activation period of each family (G3).
 	ActivateTimeout time.Duration
+	// The spread of this identity's re-activation slot (net_extender_activate_slot.go):
+	// a family that stands activated is posted again at the moment within the last
+	// spread before ActivateTimeout whose phase within the spread is the identity's
+	// offset, which the public key decides, and a new process posts a family a
+	// recent process saved at the first such moment from its start. An hour spreads
+	// a fleet that restarts together over an hour (owner, 2026-12-18). Zero takes
+	// the default; a negative value, or one not under ActivateTimeout, posts at
+	// ActivateTimeout and every family at start, as before.
+	ReactivateSpread time.Duration
+	// What a recent process of this identity saved (SaveActivations), which a new
+	// process continues from (continueFromSaved). Nil, or the state of another
+	// identity, starts with every family due. A host passes it only to the first
+	// role of a process; a role the user turned on starts without it, so it posts at
+	// once. PreviousState, when set, wins.
+	SavedActivations *ExtenderSavedActivations
+	// Called on the loop goroutine with what the next process of this identity
+	// should continue from: when the families change, every
+	// SaveActivationsInterval, and as the loop ends. It must not block for long.
+	// Nil saves nothing.
+	SaveActivations func(saved *ExtenderSavedActivations)
+	// How often the loop saves while nothing changes, so the save time says the
+	// process was running. Non-positive takes the default.
+	SaveActivationsInterval time.Duration
+	// The oldest a save may be at start for a new process to continue from it.
+	// Ten minutes, with five between saves, is well within the half hour of failed
+	// uptime probes (six, five minutes apart) after which the operator stops
+	// serving a host that went away; a host down longer posts at once.
+	// Non-positive takes the default.
+	SavedActivationsMaxAge time.Duration
+	// The least a process must have run, by its last save, for the next process
+	// to continue from what it saved. A host whose runs are shorter -- a restart
+	// loop -- posts every run at once, as before, so each run reaches the
+	// operator's activation rows, which its restart counts and lag.dev's
+	// exclusion of restarting extenders read. An hour is the spread: a process
+	// that ran it has posted at its slot. Non-positive takes the default.
+	SavedActivationsMinRunTime time.Duration
 	// The caller address check period (G3).
 	AddressCheckTimeout time.Duration
 	// The spread of the post a returned carrier owes a family (TcpCarrierReturned,
@@ -480,7 +563,11 @@ type ExtenderActivatorSettings struct {
 	// minute keeps an operator's short answer from turning the loop into a
 	// poll. Non-positive takes the default.
 	MinRetryAfter time.Duration
-	// Budget of one activation post and of one hello.
+	// Budget of one activation post, which replaces the strategy's own bounds
+	// for that post alone (PostExtenderActivate): the operator answers once its
+	// probe of this host has run, which can outlast them. It also bounds one
+	// hello, which the strategy's bounds hold to theirs as any api call.
+	// Non-positive takes the default.
 	RequestTimeout time.Duration
 	// A resume from a sleep of at least ResumeMinSleep pulls the address
 	// check and the re-activation forward by the time slept, so each comes
@@ -517,11 +604,16 @@ type ExtenderActivatorSettings struct {
 
 func DefaultExtenderActivatorSettings() *ExtenderActivatorSettings {
 	return &ExtenderActivatorSettings{
-		TcpPort:             ExtenderTcpPort,
-		UdpPort:             ExtenderQuicPort,
-		DnsPort:             ExtenderDnsPort,
-		DnsTld:              DefaultExtenderDnsTld,
-		ActivateTimeout:     24 * time.Hour,
+		TcpPort:                    ExtenderTcpPort,
+		UdpPort:                    ExtenderQuicPort,
+		DnsPort:                    ExtenderDnsPort,
+		DnsTld:                     DefaultExtenderDnsTld,
+		ActivateTimeout:            24 * time.Hour,
+		ReactivateSpread:           1 * time.Hour,
+		SaveActivationsInterval:    5 * time.Minute,
+		SavedActivationsMaxAge:     10 * time.Minute,
+		SavedActivationsMinRunTime: 1 * time.Hour,
+
 		AddressCheckTimeout: 1 * time.Hour,
 		MinBackoff:          10 * time.Minute,
 		MaxBackoff:          6 * time.Hour,
@@ -602,6 +694,14 @@ func (self *ExtenderActivatorStatus) Family(ipVersion int) *ExtenderFamilyActiva
 }
 
 type ExtenderActivator struct {
+
+	// this identity's phase within ReactivateSpread (extenderReactivateOffset),
+	// fixed at construction
+	reactivateOffset time.Duration
+	// the families of the last save and its time (saveActivations). The loop's.
+	savedFamilies string
+	saveTime      time.Time
+
 	ctx       context.Context
 	cancel    context.CancelFunc
 	closeOnce sync.Once
@@ -644,6 +744,12 @@ type ExtenderActivator struct {
 	// other. Both are read and written by the loop goroutine alone.
 	extenderId          Id
 	measurementFollowUp bool
+
+	// whether the operator's last answer said it keeps each address's ports
+	// (ExtenderActivateResult.AddressPorts, S10), which is when a family's post
+	// offers the family's own (portsFamily). Read and written by the loop
+	// goroutine alone.
+	addressPorts bool
 
 	// The schedule of each family (G3), keyed by ip version, or by 0 for the
 	// one post a cycle of the fallback mode; and the address the caller address
@@ -898,6 +1004,28 @@ func NewExtenderActivator(
 	ctx context.Context,
 	settings *ExtenderActivatorSettings,
 ) *ExtenderActivator {
+	self := newExtenderActivator(ctx, settings)
+
+	addNetworkChangeListener := self.settings.AddNetworkChangeListener
+	if addNetworkChangeListener == nil {
+		addNetworkChangeListener = AddNetworkChangeListener
+	}
+	// a path change can move this host's public address, which is the address
+	// the operator published for it
+	self.unsubNetworkChange = addNetworkChangeListener(self.networkChanged)
+
+	go HandleError(func() {
+		defer close(self.done)
+		self.run()
+	}, self.cancel)
+	return self
+}
+
+// The activator as it starts, with every family scheduled, before its loop runs.
+func newExtenderActivator(
+	ctx context.Context,
+	settings *ExtenderActivatorSettings,
+) *ExtenderActivator {
 	if settings == nil {
 		settings = DefaultExtenderActivatorSettings()
 	}
@@ -927,7 +1055,19 @@ func NewExtenderActivator(
 		copied.ReplacedPostJitter = DefaultExtenderActivatorSettings().ReplacedPostJitter
 	}
 	if copied.RequestTimeout <= 0 {
-		copied.RequestTimeout = 60 * time.Second
+		copied.RequestTimeout = DefaultExtenderActivatorSettings().RequestTimeout
+	}
+	if copied.ReactivateSpread == 0 {
+		copied.ReactivateSpread = DefaultExtenderActivatorSettings().ReactivateSpread
+	}
+	if copied.SaveActivationsInterval <= 0 {
+		copied.SaveActivationsInterval = DefaultExtenderActivatorSettings().SaveActivationsInterval
+	}
+	if copied.SavedActivationsMaxAge <= 0 {
+		copied.SavedActivationsMaxAge = DefaultExtenderActivatorSettings().SavedActivationsMaxAge
+	}
+	if copied.SavedActivationsMinRunTime <= 0 {
+		copied.SavedActivationsMinRunTime = DefaultExtenderActivatorSettings().SavedActivationsMinRunTime
 	}
 	if copied.PacingLoadTimeout <= 0 {
 		copied.PacingLoadTimeout = extenderPacingLoadTimeout
@@ -972,27 +1112,17 @@ func NewExtenderActivator(
 	if self.fallback {
 		self.counters[0] = &ExtenderFamilyCounters{}
 	}
-	// every family is due at start
+	self.reactivateOffset = extenderReactivateOffset(settings.PublicKey, settings.ReactivateSpread)
 	for _, key := range self.scheduleKeys() {
 		self.schedules[key] = &extenderActivateSchedule{backoff: settings.MinBackoff}
 	}
 	if settings.PreviousState != nil {
 		self.continueFrom(settings.PreviousState)
+	} else if settings.SavedActivations != nil {
+		self.continueFromSaved(settings.SavedActivations)
 	}
 	self.startPacingLoad()
 
-	addNetworkChangeListener := settings.AddNetworkChangeListener
-	if addNetworkChangeListener == nil {
-		addNetworkChangeListener = AddNetworkChangeListener
-	}
-	// a path change can move this host's public address, which is the address
-	// the operator published for it
-	self.unsubNetworkChange = addNetworkChangeListener(self.networkChanged)
-
-	go HandleError(func() {
-		defer close(self.done)
-		self.run()
-	}, cancel)
 	return self
 }
 
@@ -1147,6 +1277,12 @@ func (self *ExtenderActivator) changedWithLock() {
 // ResumeCheckTimeout, to tell a resume (hostResumeWatch). A resume pulls every
 // deadline forward by the time slept and starts a pass.
 func (self *ExtenderActivator) run() {
+	// the last save says when this process stopped, which tells the next one a
+	// restart from a host that was down (SavedActivationsMaxAge)
+	defer func() {
+		self.saveActivations(self.settings.Now(), true)
+	}()
+
 	passAfter := self.settings.PassAfter
 	if passAfter == nil {
 		passAfter = time.After
@@ -1224,7 +1360,12 @@ func (self *ExtenderActivator) run() {
 		}
 		self.logPeriodicNotActivated(self.settings.Now())
 
+		self.saveActivations(now, false)
 		wait := self.nextActivateWait(now)
+		if self.settings.SaveActivations != nil {
+			wait = min(wait, self.saveTime.Add(self.settings.SaveActivationsInterval).Sub(now))
+		}
+
 		if self.settings.HelloUrl != "" {
 			wait = min(wait, self.nextAddressCheckTime.Sub(now))
 		}
@@ -1343,9 +1484,9 @@ func (self *ExtenderActivator) takeCarriersChanged() bool {
 // less than is serving now (CarriersChanged). A sooner post stands.
 func (self *ExtenderActivator) scheduleFamiliesMissingACarrier(now time.Time) {
 	carriers := self.carriers()
-	dnsPorts := self.dnsPorts()
-	for _, schedule := range self.schedules {
-		if !schedule.missesACarrier(carriers, dnsPorts) {
+	for key, schedule := range self.schedules {
+		// each family against the dns ports its own post offers (FamilyDnsPorts)
+		if !schedule.missesACarrier(carriers, self.dnsPorts(key)) {
 			continue
 		}
 		postTime := now.Add(uniformJitter(self.settings.CarrierReturnJitter, self.settings.postJitterForTest))
@@ -1367,11 +1508,10 @@ func (self *ExtenderActivator) scheduleFamiliesMissingACarrier(now time.Time) {
 // indefinitely, where the tick is one a day.
 func (self *ExtenderActivator) skipCarrierPostsNotOwed(now time.Time) {
 	carriers := self.carriers()
-	dnsPorts := self.dnsPorts()
-	for _, schedule := range self.schedules {
+	for key, schedule := range self.schedules {
 		if schedule.owedOnlyForACarrier() &&
 			!now.Before(schedule.nextActivateTime) &&
-			!schedule.missesACarrier(carriers, dnsPorts) {
+			!schedule.missesACarrier(carriers, self.dnsPorts(key)) {
 			schedule.nextActivateTime = schedule.carrierTickTime
 			schedule.carrierPostTime = time.Time{}
 			schedule.carrierTickTime = time.Time{}
@@ -1565,8 +1705,8 @@ func (self *ExtenderActivator) byJwt() string {
 	return self.settings.ByJwt()
 }
 
-// The dns ports this extender is listening on, ascending (L2). Nil when the
-// caller offers none, which leaves the operator on DnsPort alone.
+// The carriers that are listening right now (G2), none when the caller offers
+// none.
 func (self *ExtenderActivator) carriers() []string {
 	if self.settings.Carriers == nil {
 		return []string{}
@@ -1574,14 +1714,64 @@ func (self *ExtenderActivator) carriers() []string {
 	return self.settings.Carriers()
 }
 
-func (self *ExtenderActivator) dnsPorts() []int {
-	if self.settings.DnsPorts == nil {
+// The carrier ports a post offers: OfferedPorts' where it answers one, else the
+// configured port.
+//
+// FamilyOfferedPorts takes OfferedPorts' place when it is set, asked for the
+// family posted, 0 for the plain api url's (S10, portsFamily).
+func (self *ExtenderActivator) offeredPorts(ipVersion int) (tcpPort int, udpPort int, dnsPort int) {
+	tcpPort, udpPort, dnsPort = self.settings.TcpPort, self.settings.UdpPort, self.settings.DnsPort
+	var offeredTcpPort, offeredUdpPort, offeredDnsPort int
+	switch {
+	case self.settings.FamilyOfferedPorts != nil:
+		offeredTcpPort, offeredUdpPort, offeredDnsPort = self.settings.FamilyOfferedPorts(self.portsFamily(ipVersion))
+	case self.settings.OfferedPorts != nil:
+		offeredTcpPort, offeredUdpPort, offeredDnsPort = self.settings.OfferedPorts()
+	default:
+		return
+	}
+	if 0 < offeredTcpPort {
+		tcpPort = offeredTcpPort
+	}
+	if 0 < offeredUdpPort {
+		udpPort = offeredUdpPort
+	}
+	if 0 < offeredDnsPort {
+		dnsPort = offeredDnsPort
+	}
+	return
+}
+
+// The dns ports a post of the family offers, ascending (L2), 0 for the plain
+// api url's: FamilyDnsPorts' (portsFamily), else DnsPorts'. Nil when the caller
+// offers none, which leaves the operator on DnsPort alone.
+func (self *ExtenderActivator) dnsPorts(ipVersion int) []int {
+	var dnsPorts []int
+	switch {
+	case self.settings.FamilyDnsPorts != nil:
+		dnsPorts = self.settings.FamilyDnsPorts(self.portsFamily(ipVersion))
+	case self.settings.DnsPorts != nil:
+		dnsPorts = self.settings.DnsPorts()
+	default:
 		return nil
 	}
-	if dnsPorts := orderedDnsPorts(self.settings.DnsPorts()); 0 < len(dnsPorts) {
+	if dnsPorts = orderedDnsPorts(dnsPorts); 0 < len(dnsPorts) {
 		return dnsPorts
 	}
 	return nil
+}
+
+// The family whose ports a post of the family offers (S10): its own once the
+// operator's last answer said it keeps each address's ports, else 0, the one
+// set of ports every family offers. An operator that keeps one port per
+// carrier for the extender takes the latest post's for every address, so
+// families that offered their own would each publish the other on the wrong
+// port.
+func (self *ExtenderActivator) portsFamily(ipVersion int) int {
+	if self.addressPorts {
+		return ipVersion
+	}
+	return 0
 }
 
 // What one post, or one family's turn in a pass, came to.
@@ -1665,7 +1855,9 @@ type extenderActivateAnswer struct {
 // own on it when it can (OnRefused), and a trigger still posts at once.
 func (self *ExtenderActivator) activate(now time.Time, due []int) {
 	carriers := self.carriers()
-	dnsPorts := self.dnsPorts()
+	// the dns ports each family's post offered, which a router's mapping may
+	// make differ by family (FamilyDnsPorts)
+	keyDnsPorts := map[int][]int{}
 	// a pass forced to carry the measurement request is followed by no
 	// other, so a request that keeps missing cannot hold the loop (C4)
 	followUp := self.measurementFollowUp
@@ -1675,10 +1867,27 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 	// whether a post of this pass delivered the measurement request
 	measurementCarried := false
 	for i, key := range due {
+		// read at the post, after the answers before it, which say whether the
+		// operator keeps each address's ports (portsFamily)
+		keyDnsPorts[key] = self.dnsPorts(key)
 		if self.fallback {
-			answers[i] = self.activateFallback(carriers, dnsPorts, now)
+			answers[i] = self.activateFallback(carriers, keyDnsPorts[key], now)
 		} else {
-			answers[i] = self.activateFamily(key, carriers, dnsPorts, measurementCarried, now)
+			wasAddressPorts := self.addressPorts
+			prevTcp, prevUdp, prevDns := self.offeredPorts(key)
+			prevDnsPorts := keyDnsPorts[key]
+			answers[i] = self.activateFamily(key, carriers, keyDnsPorts[key], measurementCarried, now)
+			if !wasAddressPorts && self.addressPorts &&
+				answers[i].outcome == extenderActivateRefused &&
+				!answers[i].keyOtherNetwork && answers[i].retryAfter == 0 {
+				nextTcp, nextUdp, nextDns := self.offeredPorts(key)
+				nextDnsPorts := self.dnsPorts(key)
+				if nextTcp != prevTcp || nextUdp != prevUdp || nextDns != prevDns ||
+					!slices.Equal(nextDnsPorts, prevDnsPorts) {
+					keyDnsPorts[key] = nextDnsPorts
+					answers[i] = self.activateFamily(key, carriers, keyDnsPorts[key], measurementCarried, now)
+				}
+			}
 		}
 		measurementCarried = measurementCarried || answers[i].carried
 	}
@@ -1701,9 +1910,15 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 		case outcome == extenderActivateCarrierHeld:
 			schedule.holdForCarrier(now, self.settings)
 		case outcome == extenderActivateActivated:
-			schedule.tick(now, self.settings, answer.renewal)
+			renewal := answer.renewal
+			if renewal.IsZero() {
+				renewal = self.tickTime(now)
+			} else {
+				renewal = self.renewalSlotTime(now, renewal)
+			}
+			schedule.tick(now, self.settings, renewal)
 			schedule.postedCarriers = carriers
-			schedule.postedDnsPorts = dnsPorts
+			schedule.postedDnsPorts = keyDnsPorts[key]
 			activated = append(activated, key)
 		case outcome == extenderActivateSkipped:
 			schedule.recheck(now, self.settings)
@@ -1720,7 +1935,7 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 		case outcome == extenderActivateRefused && answer.keyOtherNetwork:
 			// another network holds the key (C2c), which no wait changes: the
 			// family waits for its tick, and its hold stays as it was
-			schedule.nextActivateTime = now.Add(self.settings.ActivateTimeout)
+			schedule.nextActivateTime = self.tickTime(now)
 		case outcome == extenderActivateRefused &&
 			!self.fallback &&
 			!schedule.activatedInRun &&
@@ -1729,7 +1944,7 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 			// a NAT that never forwarded, or a host the operator's required
 			// test found no answer from, refuses every retry alike, so the
 			// family waits for its tick; its hold stays as it was
-			schedule.nextActivateTime = now.Add(self.settings.ActivateTimeout)
+			schedule.nextActivateTime = self.tickTime(now)
 			schedule.unreachableHeld = answer.unreachable
 		default:
 			schedule.hold(now, self.settings)
@@ -2010,12 +2225,13 @@ func (self *ExtenderActivator) activateUrl(
 	measurementCsr string,
 	now time.Time,
 ) extenderActivateAnswer {
+	tcpPort, udpPort, dnsPort := self.offeredPorts(ipVersion)
 	runStartTime := self.settings.Run.StartTime.UTC()
 	args := &ExtenderActivateArgs{
 		PublicKeyHex:        hex.EncodeToString(self.settings.PublicKey),
-		TcpPort:             self.settings.TcpPort,
-		UdpPort:             self.settings.UdpPort,
-		DnsPort:             self.settings.DnsPort,
+		TcpPort:             tcpPort,
+		UdpPort:             udpPort,
+		DnsPort:             dnsPort,
 		DnsPorts:            dnsPorts,
 		DnsTld:              self.settings.DnsTld,
 		Carriers:            carriers,
@@ -2053,6 +2269,7 @@ func (self *ExtenderActivator) activateUrl(
 		apiUrl,
 		jwt,
 		args,
+		self.settings.RequestTimeout,
 	)
 	duration := self.settings.Now().Sub(start)
 	if duration < 0 {
@@ -2075,6 +2292,7 @@ func (self *ExtenderActivator) activateUrl(
 	if ipVersion == 0 {
 		ipVersion = extenderActivateResultIpVersion(result)
 	}
+	self.addressPorts = result.AddressPorts
 	if !result.Activated {
 		message := activationLogText(result.Error, jwt, apiUrl)
 		if message == "" {

@@ -131,7 +131,7 @@ release_asset_scan() {
             }
             bad=1; return ""
         }
-        function value(kind,    c,k,v,t,name,digest,hasname,hasdigest,count) {
+        function value(kind,    c,k,v,t,name,digest,hasname,hasdigest,count,size,hassize) {
             ws(); c=substr(doc,pos,1); scalar=""; scalar_string=0
             if (c == "{") {
                 if (kind == "assets") { bad=1; return }
@@ -143,11 +143,15 @@ release_asset_scan() {
                     t="other"; if (kind == "root" && k == "assets") t="assets"
                     value(t); if (bad) return
                     if (kind == "asset" && k == "name") { if (hasname++) { bad=1; return }; if (scalar_string) name=scalar }
+                    if (kind == "asset" && k == "size" && ENVIRON["M"] == "size") {
+                        if (hassize++) { bad=1; return }
+                        if (!scalar_string && scalar ~ /^[1-9][0-9]*$/) size=scalar
+                    }
                     if (kind == "asset" && k == "digest") { if (hasdigest++) { bad=1; return }; if (scalar_string) digest=scalar }
                     ws()
                 }
-                pos++; scalar_string=0
-                if (kind == "asset" && name == ENVIRON["A"]) { found++; answer=digest }
+                pos++; scalar=""; scalar_string=0
+                if (kind == "asset" && name == ENVIRON["A"]) { found++; answer=digest; asset_size=size }
                 return
             }
             if (c == "[") {
@@ -158,17 +162,18 @@ release_asset_scan() {
                     t="other"; if (kind == "assets") t="asset"
                     value(t); if (bad) return; ws()
                 }
-                pos++; scalar_string=0; return
+                pos++; scalar=""; scalar_string=0; return
             }
             if (kind == "root" || kind == "assets" || kind == "asset") { bad=1; return }
             if (c == "\"") { scalar=string(); scalar_string=1; return }
             t=substr(doc,pos); if (match(t,/^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)/) != 1) { bad=1; return }
-            pos+=RLENGTH
+            scalar=substr(t,1,RLENGTH); pos+=RLENGTH
         }
         { doc=doc $0 "\n" }
         END {
             pos=1; value("root"); ws()
             if (bad || pos <= length(doc) || found != 1) exit 1
+            if (ENVIRON["M"] == "size") print asset_size
             if (ENVIRON["M"] == "digest") {
                 sub(/^sha256:/,"",answer)
                 if (length(answer)==64 && answer ~ /^[0-9a-fA-F]+$/) print answer
@@ -765,11 +770,147 @@ enforce_install_tree_perms() {
     return 0
 }
 
+# Standalone installers are piped to sh. Keep this block identical across Unix.
+release_bytes() {
+    _size=
+    if command -v release_asset_scan >/dev/null 2>&1; then
+        _size=$(release_asset_scan "$release_json" "$provider_asset" size)
+    elif command -v jq >/dev/null 2>&1; then
+        _size=$(printf '%s' "$release_json" | jq -r --arg a "$provider_asset" '
+            [.assets[] | select(.name == $a)] | select(length == 1) |
+            .[0].size | numbers' 2>/dev/null)
+    elif command -v python3 >/dev/null 2>&1; then
+        _size=$(printf '%s' "$release_json" | python3 -c '
+import json,sys
+asset, = (a for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1])
+if type(asset["size"]) is int: print(asset["size"])' "$provider_asset" 2>/dev/null)
+    fi
+    case $_size in ''|0*|*[!0-9]*|????????????????*) ;; *) echo "$_size"; return ;; esac
+    for _url_size in "$1" "$2"; do
+        if command -v curl >/dev/null 2>&1; then
+            _headers=$(curl -fsSIL "$_url_size" 2>/dev/null) || continue
+        elif command -v fetch >/dev/null 2>&1; then
+            _headers="Content-Length: $(fetch -qs "$_url_size" 2>/dev/null)" || continue
+        else
+            _headers=$(wget --spider -S "$_url_size" 2>&1) || continue
+        fi
+        _size=$(printf '%s\n' "$_headers" | awk '
+            $1 ~ /^HTTP\// { n="" }
+            tolower($1)=="content-length:" { n=$2; sub(/\r$/, "", n) }
+            END { if (n ~ /^[1-9][0-9]*$/ && length(n)<16) print n }')
+        if [ -n "$_size" ]; then echo "$_size"; return; fi
+    done
+    pr_err "Cannot determine download size for %s from metadata or Content-Length" "$provider_asset" >&2
+    return 1
+}
+
+available_bytes() {
+    _df=$(LC_ALL=C df -Pk "$1" 2>/dev/null) || return 0
+    printf '%s\n' "$_df" | awk '
+        NR==2 && $4 ~ /^-?[0-9]+$/ { printf "%.0f", ($4>0 ? $4*1024 : 0) }'
+}
+
+# GNU tar uses owner/group, BSD tar uses separate owner and group fields.
+# Emit only validated regular file names. Reject duplicate entries.
+selected_members() {
+    _listing=$(LC_ALL=C tar -tzvf "$tarball") || return 1
+    printf '%s\n' "$_listing" | awk -v platform="$1" -v flat="$2" '
+        /^-/ {
+            path=$NF; sub(/^\.\//,"",path)
+            if (path==platform "/provider" || (flat && path=="provider")) {
+                if (++providers>1) exit 1
+                binary=$NF
+            } else if (path=="urnet-tools") {
+                if (tool!="") exit 1
+                tool=$NF
+            } else next
+            bytes=($2 ~ /\// ? $3 : $5)
+            if (bytes !~ /^[0-9]+$/ || (!bytes && path!="urnet-tools")) exit 1
+            total+=bytes
+        }
+        END {
+            if (!providers) exit 1
+            printf "%.0f %s %s\n",total,binary,tool
+        }'
+}
+
+prepare_release() {
+    _platform=$1
+    _flat=$2
+    _advisory_bytes=1073741824
+    _compressed=$(release_bytes "$3" "$4") || exit 1
+    if [ -n "${TMPDIR:-}" ]; then
+        set -- "$TMPDIR"
+    else
+        set -- /var/tmp "$(dirname "$install_path")" /tmp
+    fi
+    _deferred=
+    for _pass in measured unknown; do
+        [ "$_pass" = measured ] || [ -n "$_deferred" ] || break
+        _index=0
+        for _base do
+            _index=$((_index+1))
+            if [ "$_pass" = unknown ]; then
+                case " $_deferred " in *" $_index "*) ;; *) continue ;; esac
+            fi
+            case $_base in /*) ;; *) _base=$PWD/$_base ;; esac
+            if ! tmpdir=$(mktemp -d "$_base/urnetwork.XXXXXXXX"); then
+                pr_warn "%s missing or unwritable (download requires %s bytes)" "$_base" "$_compressed" >&2
+                continue
+            fi
+            tarball=$tmpdir/provider.tar.gz
+            _before=$(available_bytes "$tmpdir")
+            _free=$_before
+            _need=$_compressed
+            for _stage in download extraction; do
+                if [ -z "$_free" ]; then
+                    pr_warn "%s free space unknown for %s (requires %s bytes)" "$_base" "$_stage" "$_need" >&2
+                    if [ "$_pass" = measured ]; then
+                        _deferred="$_deferred $_index"
+                        break
+                    fi
+                elif [ "$_free" -lt "$_need" ]; then
+                    pr_warn "%s has %s bytes available, %s requires %s bytes" "$_base" "$_free" "$_stage" "$_need" >&2
+                    break
+                fi
+                if [ "$_stage" = download ]; then
+                    fetch_provider || exit 1
+                    _members=$(selected_members "$_platform" "$_flat") || {
+                        pr_err "Cannot inspect %s or missing valid provider for %s" "$tarball" "$_platform"
+                        exit 1
+                    }
+                    _need=${_members%% *}
+                    _free=$(available_bytes "$tmpdir")
+                    continue
+                fi
+                if [ -n "$_before" ] && [ "$_before" -lt "$_advisory_bytes" ]; then
+                    pr_warn "Low space at %s (%s bytes free before download, below 1 GiB), continuing" "$_base" "$_before" >&2
+                fi
+                # Only the fixed paths accepted by selected_members can reach tar.
+                # shellcheck disable=SC2086
+                set -- ${_members#* }
+                if ! tar -xzf "$tarball" -C "$tmpdir" "$@" || [ ! -f "$tmpdir/$1" ] || [ ! -s "$tmpdir/$1" ]; then
+                    pr_err "Failed to extract provider from %s into %s" "$tarball" "$tmpdir"
+                    exit 1
+                fi
+                rm -f "$tarball" || exit 1
+                return 0
+            done
+            rm -rf "$tmpdir" || exit 1
+            tmpdir=
+        done
+    done
+    pr_err "No usable work directory. Set TMPDIR to a writable filesystem with enough space. A nonempty TMPDIR is binding."
+    exit 1
+}
+# End release preflight
+
 do_install() {
     # Every exit from here on removes a staged file that priv created, so the
     # cleanup runs on all of them. The signal traps exit normally (130 = SIGINT,
     # 143 = SIGTERM, 129 = SIGHUP) so the EXIT trap runs and the status still
     # says the install was interrupted rather than reporting success.
+    tmpdir=
     trap install_cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -868,29 +1009,25 @@ do_install() {
 
     pr_info "Downloading %s..." "$tarball_url"
 
-    tmpdir="$(mktemp -d)"
-    if ! http_fetch "$tarball_url" "$tmpdir/provider.tar.gz"; then
-        pr_warn "Primary download failed, trying GitHub mirror..."
-        if ! http_fetch "$mirror_url" "$tmpdir/provider.tar.gz"; then
-            pr_err "Failed to download from both primary and mirror"
+    fetch_provider() {
+        if ! http_fetch "$tarball_url" "$tmpdir/provider.tar.gz"; then
+            pr_warn "Primary download failed, trying GitHub mirror..."
+            if ! http_fetch "$mirror_url" "$tmpdir/provider.tar.gz"; then
+                pr_err "Failed to download from both primary and mirror"
+                rm -rf "$tmpdir"
+                exit 1
+            fi
+        fi
+
+        if ! verify_sha256_file "$tmpdir/provider.tar.gz" "$provider_digest"; then
+            actual="$(compute_sha256_file "$tmpdir/provider.tar.gz")"
+            pr_err "SHA-256 digest mismatch for provider asset '%s': expected %s, got %s" "$provider_asset" "$provider_digest" "${actual:-<unknown>}"
             rm -rf "$tmpdir"
             exit 1
         fi
-    fi
-
-    if ! verify_sha256_file "$tmpdir/provider.tar.gz" "$provider_digest"; then
-        actual="$(compute_sha256_file "$tmpdir/provider.tar.gz")"
-        pr_err "SHA-256 digest mismatch for provider asset '%s': expected %s, got %s" "$provider_asset" "$provider_digest" "${actual:-<unknown>}"
-        rm -rf "$tmpdir"
-        exit 1
-    fi
-    pr_info "Provider asset sha256 verified (%s)" "$provider_asset"
-
-    tar -xzf "$tmpdir/provider.tar.gz" -C "$tmpdir" || {
-        pr_err "Extract failed"
-        rm -rf "$tmpdir"
-        exit 1
+        pr_info "Provider asset sha256 verified (%s)" "$provider_asset"
     }
+    prepare_release "freebsd/$goarch" 1 "$tarball_url" "$mirror_url"
 
     # The FreeBSD archives ship the binary at the archive root; older layouts
     # nested it under freebsd/<arch>/. Accept both rather than exiting on a

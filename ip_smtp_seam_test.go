@@ -453,6 +453,44 @@ func smtpSeamTcp4Packet(
 	return packet
 }
 
+func TestProviderSmtpConnectionLimitReturnsReset(t *testing.T) {
+	policy := &smtpSeamPolicy{stats: DefaultSecurityPolicyStatsCollector(), result: SecurityPolicyResultDrop}
+	provider, client := newSmtpSeamProviderWithClient(t, policy)
+	source := SourceId(NewId())
+	id := sendSequenceId{Destination: source.Reverse(), CompanionContract: true, EncryptionCompanion: true}
+	sequence := &SendSequence{ctx: client.Ctx(), cancel: func() {}, packs: make(chan *SendPack, 1), idleCondition: NewIdleCondition()}
+	client.sendBuffer.mutex.Lock()
+	client.sendBuffer.sendSequences[id] = sequence
+	client.sendBuffer.mutex.Unlock()
+	t.Cleanup(func() {
+		client.sendBuffer.mutex.Lock()
+		delete(client.sendBuffer.sendSequences, id)
+		client.sendBuffer.mutex.Unlock()
+	})
+	for i := 0; i <= smtpMaxConnectionsPerHour; i++ {
+		packet := smtpSeamTcp4Packet(30000+i, 465, byte(tcpFlagSyn), uint32(i), 0, nil)
+		sendSmtpSeamProviderPacket(t, provider, source, packet)
+	}
+	if got := policy.calls.Load(); got != smtpMaxConnectionsPerHour {
+		t.Fatalf("general policy received %d packets, want %d", got, smtpMaxConnectionsPerHour)
+	}
+	select {
+	case queued := <-sequence.packs:
+		defer MessagePoolReturn(queued.Frame.MessageBytes)
+		msg, err := FromFrame(queued.Frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet := msg.(*protocol.IpPacketFromProvider).IpPacket.PacketBytes
+		path, _, err := ParseIpPathWithPayload(packet)
+		if err != nil || !path.Rst || path.SourcePort != 465 || path.DestinationPort != 30060 {
+			t.Fatalf("invalid reset: path=%+v err=%v", path, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("provider did not enqueue reset")
+	}
+}
+
 func TestMultiClientPort25RoutesLocallyBeforePolicy(t *testing.T) {
 	policy := &smtpSeamPolicy{
 		stats:  DefaultSecurityPolicyStatsCollector(),

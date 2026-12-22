@@ -75,8 +75,12 @@ func startRetainedLiveRig(
 	}
 
 	if withRoute {
+		// Count only data-destination writes: control frames (client-key
+		// registration) retry until acknowledged and would otherwise be
+		// counted as sequence resends.
 		route := make(chan []byte, 4096)
-		transport := NewSendGatewayTransport()
+		transport := newDataGatewayTransport()
+		blackholeControlId(ctx, client.RouteManager())
 		client.RouteManager().UpdateTransport(transport, []Route{route})
 		t.Cleanup(func() { client.RouteManager().RemoveTransport(transport) })
 		go func() {

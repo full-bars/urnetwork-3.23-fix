@@ -95,7 +95,7 @@ func DefaultExtenderSettings() *ExtenderSettings {
 		DnsForwardWorkerCount:     64,
 		DnsForwardTimeout:         5 * time.Second,
 
-		DnsTlds: []string{connect.DefaultExtenderDnsTld},
+		DnsTlds: connect.ExtenderDnsTlds(connect.DefaultDnsTld),
 
 		ProbeRttTolerance:       20 * time.Millisecond,
 		ProbeAttestationTimeout: 5 * time.Second,
@@ -207,7 +207,9 @@ type ExtenderSettings struct {
 	DohSettings *connect.DohSettings
 
 	// Encoding tlds of the dns carrier. A query that does not use one of them
-	// is not part of the translation.
+	// is not part of the translation. The first names a reply to a peer the
+	// carrier has no query from, so it is the tld the extender advertises
+	// (connect.ExtenderDnsTlds). Empty takes connect.ExtenderDnsTlds("").
 	DnsTlds []string
 
 	// DnsPrivilegedPort also binds the dns carrier on 53, beside the
@@ -234,11 +236,13 @@ type ExtenderSettings struct {
 	FeedConnHandler func(conn net.Conn)
 
 	// ProbePeerVerifier reports whether an extender pinger's identity key is
-	// an active record this extender knows (GEOMAP §2.4) -- the directory's
-	// IsActiveKey, which holds only what the operator's root key vouched
-	// for. Nil admits no extender pinger: its claims are refused as an
-	// unknown pinger. A provider pinger is never asked, since the operator
-	// verifies it. It runs on the request goroutine and must not block.
+	// one the operator's root key vouched for through a record this extender
+	// knows (GEOMAP §2.4) -- the verifier of the directory's ServeProbePeers,
+	// IsVouchedKey: a record it holds active, or one its caps let go for room
+	// alone that has neither expired nor been revoked since. Nil admits no
+	// extender pinger: its claims are refused as an unknown pinger. A
+	// provider pinger is never asked, since the operator verifies it. It runs
+	// on the request goroutine and must not block.
 	ProbePeerVerifier func(publicKey []byte) bool
 	// How far a claimed rtt may fall below the interval this extender
 	// observed before the claim is refused, which is also the most a pinger
@@ -1374,7 +1378,9 @@ func (self *ExtenderServer) serveQuicCarrier(
 			dnsTlds = append(dnsTlds, []byte(dnsTld))
 		}
 		if len(dnsTlds) == 0 {
-			dnsTlds = append(dnsTlds, []byte(connect.DefaultExtenderDnsTld))
+			for _, dnsTld := range connect.ExtenderDnsTlds("") {
+				dnsTlds = append(dnsTlds, []byte(dnsTld))
+			}
 		}
 		ptSettings.DnsTlds = dnsTlds
 		// every query that is not the translation is resolved and answered on

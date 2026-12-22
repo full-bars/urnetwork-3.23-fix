@@ -13,6 +13,7 @@ import (
 	// "errors"
 	// "strings"
 	"sync"
+	"sync/atomic"
 )
 
 // FIXME rename to Api
@@ -26,6 +27,9 @@ type BringYourApi struct {
 
 	mutex sync.Mutex
 	byJwt string
+
+	// the clock each control answer's Date is a sample of (SetPlatformClock)
+	platformClock atomic.Pointer[PlatformClock]
 }
 
 // func NewBringYourApi(clientStrategy *ClientStrategy, apiUrl string) *BringYourApi {
@@ -41,6 +45,14 @@ func NewBringYourApi(ctx context.Context, clientStrategy *ClientStrategy, apiUrl
 		clientStrategy: clientStrategy,
 		apiUrl:         apiUrl,
 	}
+}
+
+// Measures the platform's clock into `clock` from the Date of each answer to
+// this api's control calls (/connect/control), which every provider makes as
+// it registers and as it closes contracts, before it makes any contract of its
+// own (platform_clock.go). Nil measures nothing, the default.
+func (self *BringYourApi) SetPlatformClock(clock *PlatformClock) {
+	self.platformClock.Store(clock)
 }
 
 // this gets attached to api calls that need it
@@ -392,9 +404,10 @@ type ConnectControlError struct {
 }
 
 func (self *BringYourApi) ConnectControl(connectControl *ConnectControlArgs, callback ConnectControlCallback) {
+	ctx := withPlatformClock(self.ctx, self.platformClock.Load())
 	go HandleError(func() {
 		HttpPostWithStrategy(
-			self.ctx,
+			ctx,
 			self.clientStrategy,
 			fmt.Sprintf("%s/connect/control", self.apiUrl),
 			connectControl,

@@ -98,8 +98,9 @@ func (self *ControlSync) Send(frame *protocol.Frame, updateFrame func() *protoco
 
 	var controlSync func(*protocol.Frame)
 	controlSync = func(updatedFrame *protocol.Frame) {
-		defer handleCancel()
-
+		// handleCtx must outlive a successful enqueue: the queued frame carries
+		// Ctx(handleCtx) and a failed ack retries through the same context.
+		// Cancel only on terminal exits or after the ack succeeds.
 		defer func() {
 			self.sendLock.Lock()
 			defer self.sendLock.Unlock()
@@ -142,6 +143,7 @@ func (self *ControlSync) Send(frame *protocol.Frame, updateFrame func() *protoco
 						if err == nil {
 							safeAckCallback(nil)
 							MessagePoolReturn(updatedFrame.MessageBytes)
+							handleCancel()
 						} else {
 							go HandleError(func() {
 								controlSync(updatedFrame)
@@ -157,6 +159,7 @@ func (self *ControlSync) Send(frame *protocol.Frame, updateFrame func() *protoco
 			}()
 			if done {
 				MessagePoolReturn(updatedFrame.MessageBytes)
+				handleCancel()
 				return
 			}
 			if success {
@@ -167,9 +170,11 @@ func (self *ControlSync) Send(frame *protocol.Frame, updateFrame func() *protoco
 				select {
 				case <-handleCtx.Done():
 					MessagePoolReturn(updatedFrame.MessageBytes)
+					handleCancel()
 					return
 				case <-self.client.Done():
 					MessagePoolReturn(updatedFrame.MessageBytes)
+					handleCancel()
 					return
 				default:
 				}
@@ -196,6 +201,7 @@ func (self *ControlSync) Send(frame *protocol.Frame, updateFrame func() *protoco
 			if err == nil {
 				safeAckCallback(nil)
 				MessagePoolReturn(frame.MessageBytes)
+				handleCancel()
 			} else {
 				go HandleError(func() {
 					controlSync(frame)

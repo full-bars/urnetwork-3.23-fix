@@ -1804,7 +1804,13 @@ func (self *FamilyPlatformTransportGroup) CanMakeBeforeBreakFrom(previous *Famil
 		return true
 	}
 	if !self.standbyTransport.CanMakeBeforeBreakFrom(previous.standbyTransport) {
-		return false
+		hasPinned := self.ipv4Transport != nil || self.ipv6Transport != nil
+		pairsPinned := func(pinned *PlatformTransport) bool {
+			return pinned != nil && self.standbyTransport.CanMakeBeforeBreakFrom(pinned)
+		}
+		if hasPinned || !(pairsPinned(previous.ipv4Transport) || pairsPinned(previous.ipv6Transport)) {
+			return false
+		}
 	}
 	if self.ipv4Transport != nil && previous.ipv4Transport != nil &&
 		!self.ipv4Transport.CanMakeBeforeBreakFrom(previous.ipv4Transport) {
@@ -1962,6 +1968,9 @@ func (self *PlatformTransport) h3ExtenderDestination(
 	extenderConfig := self.clientStrategy.H3ExtenderConfig()
 	if extenderConfig == nil {
 		return nil, "", nil
+	}
+	if ptMode == TransportModeH3DnsPump {
+		ptMode = TransportModeH3Dns
 	}
 	host, ports, err := self.h3CarrierDestination(ptMode, serverName)
 	if err != nil {
@@ -2339,6 +2348,9 @@ func (self *PlatformTransport) dialH3(
 
 // randomDnsTld picks the tld one dns carrier attempt encodes with.
 func (self *PlatformTransport) randomDnsTld() []byte {
+	if len(self.settings.DnsTlds) == 0 {
+		return []byte(DefaultDnsTld)
+	}
 	return self.settings.DnsTlds[mathrand.Intn(len(self.settings.DnsTlds))]
 }
 

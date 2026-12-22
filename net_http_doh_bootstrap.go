@@ -32,17 +32,21 @@ func bootstrapPlainDnsServers(settings *DohSettings, network string) []string {
 }
 
 func newBootstrapPlainDnsLookup(settings *DohSettings, dialer *net.Dialer) func(context.Context, string, string) ([]net.IP, error) {
+	return newBootstrapPlainDnsLookupWithServers(settings, newDohServerLists(settings), dialer)
+}
+
+func newBootstrapPlainDnsLookupWithServers(settings *DohSettings, servers *dohServerLists, dialer *net.Dialer) func(context.Context, string, string) ([]net.IP, error) {
 	next := new(atomic.Uint64)
 	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 		_, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
-		servers := bootstrapPlainDnsServers(settings, network)
-		if len(servers) == 0 {
+		addrs := servers.bootstrapPlainDnsServers(settings, network)
+		if len(addrs) == 0 {
 			return nil, fmt.Errorf("no bootstrap DNS resolvers")
 		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(dnsResolverAddrPick(ctx, servers, next), port))
+		return dialer.DialContext(ctx, network, net.JoinHostPort(dnsResolverAddrPick(ctx, addrs, next), port))
 	}}
 	return rootedBootstrapLookup(resolver.LookupIP)
 }

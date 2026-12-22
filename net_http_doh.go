@@ -330,6 +330,11 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 	// dialed once more without a name, its certificate verified against the
 	// address, inside what is left of TlsTimeout (net_http_doh_tls_name.go).
 	log := loggerOrDefault(settings.Log)
+	// The dial reads its timeouts from these and never settings, which reach
+	// the cache's owner: net/http keeps the transport, and this dial with it,
+	// after its connections end (dohHeldDial).
+	tlsTimeout := settings.TlsTimeout
+	namedTlsTimeout := settings.NamedTlsTimeout
 	tr.DialTLSContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(address)
 		if err != nil {
@@ -338,8 +343,8 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		// the handshake timers start after the tcp dial, so a slow dial does not
 		// spend the time a handshake needs
 		handshakeBound := func() (context.Context, context.CancelFunc) {
-			if 0 < settings.TlsTimeout {
-				return context.WithTimeout(ctx, settings.TlsTimeout)
+			if 0 < tlsTimeout {
+				return context.WithTimeout(ctx, tlsTimeout)
 			}
 			return context.WithCancel(ctx)
 		}
@@ -386,9 +391,9 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		handshakeCtx, handshakeCancel := handshakeBound()
 		defer handshakeCancel()
 		namedCtx := handshakeCtx
-		if 0 < settings.NamedTlsTimeout && (settings.TlsTimeout <= 0 || settings.NamedTlsTimeout < settings.TlsTimeout) {
+		if 0 < namedTlsTimeout && (tlsTimeout <= 0 || namedTlsTimeout < tlsTimeout) {
 			var namedCancel context.CancelFunc
-			namedCtx, namedCancel = context.WithTimeout(handshakeCtx, settings.NamedTlsTimeout)
+			namedCtx, namedCancel = context.WithTimeout(handshakeCtx, namedTlsTimeout)
 			defer namedCancel()
 		}
 		namedStart := time.Now()
@@ -414,9 +419,9 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 			// An address as the server name sends none, and verifies the
 			// certificate against the address
 			retryCtx, retryCancel := handshakeBound()
-			if 0 < settings.TlsTimeout {
+			if 0 < tlsTimeout {
 				retryCancel()
-				retryCtx, retryCancel = context.WithTimeout(ctx, max(settings.TlsTimeout-namedSpent, time.Millisecond))
+				retryCtx, retryCancel = context.WithTimeout(ctx, max(tlsTimeout-namedSpent, time.Millisecond))
 			}
 			defer retryCancel()
 			tlsConn, _, err = handshake(retryCtx, retryConn, host)
@@ -496,12 +501,83 @@ type DohCache struct {
 	// query (see dohQueryReserveByteCount). nil = unbounded.
 	memoryTarget MemoryTarget
 
+	// the server lists of the settings, built once for the cache's life
+	servers *dohServerLists
+
+	// the dial paths held until Close lets go of them (dohHeldDial)
+	heldDials []*dohHeldDial
+
 	// lifecycleCtx is cancelled by Close(); in-flight DoH queries are derived
 	// from it so a Close aborts them (and the merged h2 connection) promptly
 	// instead of leaving goroutines parked until their own timeout.
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
 	closeOnce       sync.Once
+}
+
+// A dial path a cache's dials go through until Close. net/http keeps an
+// HTTP/2 connection's transport, and the transport's dial functions with it,
+// until the connection's health check timer fires, so Close lets go of the
+// path and a closed cache's dial functions keep none of its owner live.
+type dohHeldDial struct {
+	dialContext atomic.Pointer[DialContextFunction]
+}
+
+func newDohHeldDial(dialContext DialContextFunction) (*dohHeldDial, DialContextFunction) {
+	held := &dohHeldDial{}
+	if dialContext != nil {
+		held.dialContext.Store(&dialContext)
+	}
+	return held, func(ctx context.Context, network string, address string) (net.Conn, error) {
+		dc := held.dialContext.Load()
+		if dc == nil || *dc == nil {
+			return nil, context.Canceled
+		}
+		return (*dc)(ctx, network, address)
+	}
+}
+
+func (self *dohHeldDial) release() {
+	self.dialContext.Store(nil)
+}
+
+// dohServerLists caches the DoH and plain-DNS server lists built from
+// DohSettings so queries and resolver dials do not rebuild them each time.
+type dohServerLists struct {
+	remoteDoh      []DohServer
+	localDoh       []DohServer
+	remotePlain    []string
+	localPlain     []string
+	bootstrapPlain []string
+}
+
+func newDohServerLists(settings *DohSettings) *dohServerLists {
+	return &dohServerLists{
+		remoteDoh:      remoteDohServers(settings, settings.IpVersion),
+		localDoh:       localDohServers(settings, settings.IpVersion),
+		remotePlain:    dnsResolverAddrs(settings, true, ""),
+		localPlain:     dnsResolverAddrs(settings, false, ""),
+		bootstrapPlain: bootstrapPlainDnsServers(settings, ""),
+	}
+}
+
+func (self *dohServerLists) dnsResolverAddrs(settings *DohSettings, remote bool, network string) []string {
+	if strings.HasSuffix(network, "6") || settings.IpVersion == 6 ||
+		strings.HasSuffix(network, "4") || settings.IpVersion == 4 {
+		return dnsResolverAddrs(settings, remote, network)
+	}
+	if remote {
+		return self.remotePlain
+	}
+	return self.localPlain
+}
+
+func (self *dohServerLists) bootstrapPlainDnsServers(settings *DohSettings, network string) []string {
+	if strings.HasSuffix(network, "6") || settings.IpVersion == 6 ||
+		strings.HasSuffix(network, "4") || settings.IpVersion == 4 {
+		return bootstrapPlainDnsServers(settings, network)
+	}
+	return self.bootstrapPlain
 }
 
 // dohFlight is one in-flight resolution shared by every caller waiting on the same query. the
@@ -635,6 +711,13 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	// can land on the same unreachable family every time a name is retried,
 	// and the caller pays a full resolver timeout for each miss. A lookup's
 	// attempts rotate its own counter (dnsLookupCtx), seeded from these.
+	servers := newDohServerLists(settings)
+	remoteResolverHeld, remoteResolverDial := newDohHeldDial(settings.DialContext)
+	remoteHttpHeld, remoteHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext))
+	netDialer := settings.NetDialer()
+	localHttpHeld, localHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohPathHost, netDialer.DialContext))
+	heldDials := []*dohHeldDial{remoteResolverHeld, remoteHttpHeld, localHttpHeld}
+
 	remoteDnsNext := new(atomic.Uint64)
 	localDnsNext := new(atomic.Uint64)
 	remoteResolver := &net.Resolver{
@@ -644,17 +727,16 @@ func NewDohCache(settings *DohSettings) *DohCache {
 			if err != nil {
 				return nil, err
 			}
-			localAddrs := dnsResolverAddrs(settings, true, network)
+			localAddrs := servers.dnsResolverAddrs(settings, true, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no remote DNS resolvers configured")
 			}
 			localAddr := dnsResolverAddrPick(ctx, localAddrs, remoteDnsNext)
 			addr = net.JoinHostPort(localAddr, port)
-			return settings.DialContext(ctx, network, addr)
+			return remoteResolverDial(ctx, network, addr)
 		},
 	}
 
-	netDialer := settings.NetDialer()
 	localResolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network string, addr string) (net.Conn, error) {
@@ -662,7 +744,7 @@ func NewDohCache(settings *DohSettings) *DohCache {
 			if err != nil {
 				return nil, err
 			}
-			localAddrs := dnsResolverAddrs(settings, false, network)
+			localAddrs := servers.dnsResolverAddrs(settings, false, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no local DNS resolvers configured")
 			}
@@ -685,16 +767,18 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	tlsNameCounts := &dohTlsNameCounts{}
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &DohCache{
-		httpClient:            httpClientWithDialerCounts(settings, wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext), tlsNameCounts),
-		localHttpClient:       httpClientWithDialerCounts(settings, wrapDohDial(settings.Log, dohPathHost, settings.NetDialer().DialContext), tlsNameCounts),
+		httpClient:            httpClientWithDialerCounts(settings, remoteHttpDial, tlsNameCounts),
+		localHttpClient:       httpClientWithDialerCounts(settings, localHttpDial, tlsNameCounts),
 		tlsNameCounts:         tlsNameCounts,
 		remoteResolver:        remoteResolver,
 		localResolver:         localResolver,
-		bootstrapLookupIP:     newBootstrapPlainDnsLookup(settings, netDialer),
+		bootstrapLookupIP:     newBootstrapPlainDnsLookupWithServers(settings, servers, netDialer),
 		remoteDnsNext:         remoteDnsNext,
 		localDnsNext:          localDnsNext,
 		settings:              settings,
 		log:                   loggerOrDefault(settings.Log),
+		servers:               servers,
+		heldDials:             heldDials,
 		queryResultExpiration: map[DohKey]*DohResult{},
 		inflight:              map[DohKey]*dohFlight{},
 		stats:                 stats,
@@ -731,7 +815,7 @@ func (self *DohCache) Warm() {
 		}
 		// probe the top servers (already ranked by any seed) rather than every
 		// configured server to keep the warm-up cheap.
-		servers := remoteDohServers(self.settings, self.settings.IpVersion)
+		servers := self.servers.remoteDoh
 		if len(servers) == 0 {
 			return
 		}
@@ -784,13 +868,13 @@ func (self *DohCache) Forward(ctx context.Context, qType dnsmessage.Type, domain
 
 	rs := self.settings.DnsResolverSettings
 	if rs.EnableRemoteDoh {
-		servers := remoteDohServers(self.settings, self.settings.IpVersion)
+		servers := self.servers.remoteDoh
 		if response, ok := self.forwardRaw(forwardCtx, self.httpClient, servers, qType, name); ok {
 			return response, true
 		}
 	}
 	if rs.EnableLocalDoh {
-		servers := localDohServers(self.settings, self.settings.IpVersion)
+		servers := self.servers.localDoh
 		return self.forwardRaw(forwardCtx, self.localHttpClient, servers, qType, name)
 	}
 	return nil, false
@@ -878,6 +962,9 @@ func (self *DohCache) Close() {
 		self.lifecycleCancel()
 		self.httpClient.CloseIdleConnections()
 		self.localHttpClient.CloseIdleConnections()
+		for _, held := range self.heldDials {
+			held.release()
+		}
 	})
 }
 
@@ -1045,7 +1132,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	var bootstrapHardExpiration time.Time
 
 	if self.settings.DnsResolverSettings.EnableRemoteDoh {
-		queryResult := dohQueryWithClientResult(resolverCtx, self.httpClient, self.stats, remoteDohServers(self.settings, self.settings.IpVersion), self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
+		queryResult := dohQueryWithClientResult(resolverCtx, self.httpClient, self.stats, self.servers.remoteDoh, self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
@@ -1056,7 +1143,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	}
 
 	if len(addrExpirations) == 0 && self.settings.DnsResolverSettings.EnableLocalDoh {
-		queryResult := dohQueryWithClientResult(resolverCtx, self.localHttpClient, self.stats, localDohServers(self.settings, self.settings.IpVersion), self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
+		queryResult := dohQueryWithClientResult(resolverCtx, self.localHttpClient, self.stats, self.servers.localDoh, self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))

@@ -764,7 +764,7 @@ func DefaultEncryptionSettings() *EncryptionSettings {
 		TlsTimeout:                    60 * time.Second,
 		RequiredCipherPollInterval:    DefaultRequiredCipherPollInterval,
 		EncryptionControlUseCompanion: true,
-		MaxSessionCount:               defaultPeerSlotLimit(),
+		MaxSessionCount:               MemoryLowTierCount(defaultPeerSlotLimit(), 32),
 		// 0 reaps a standalone session immediately at refs==0 (<0 keeps it
 		// forever, >0 idle-reaps after the timeout). DefaultClientSettings
 		// overrides this with max(send-sequence idle, receive-sequence idle) so
@@ -916,6 +916,10 @@ type peerEncryptionSession struct {
 	// rekey.
 	priorEstablishedEpoch *tlsHandshakeEpoch
 	refs                  int // protected by stateLock
+	// true once the manager retired this idle session to admit another at the
+	// session limit (retireIdleSessionWithLock), which took it out of the live
+	// count. Guarded by the manager's stateLock.
+	capacityRetired bool
 	// lastActivityTime is the last time a sequence acquired or released this
 	// session (retain/Release). While refs is zero, the Run loop periodically
 	// calls CancelIfIdle, which reaps the session once now-lastActivityTime
@@ -1847,7 +1851,7 @@ func (self *peerEncryptionSession) deliverHandshake(payload []byte, epochId Id) 
 	e := func() *tlsHandshakeEpoch {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.ctx.Err() != nil {
+		if self.ctx.Err() != nil || self.capacityRetired {
 			return nil
 		}
 		e := self.epoch
@@ -3163,7 +3167,7 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 	if s, ok := self.sessions[key]; ok {
 		return s
 	}
-	if self.liveSessionCount >= self.settings.sessionLimit() {
+	if self.settings.sessionLimit() <= self.liveSessionCount && !self.retireIdleSessionWithLock() {
 		return nil
 	}
 	s := newPeerEncryptionSession(self.ctx, self, self.client, peerId, role, self.settings, companion)
@@ -3175,7 +3179,10 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 			func() {
 				self.stateLock.Lock()
 				defer self.stateLock.Unlock()
-				self.liveSessionCount--
+				// a session retired for capacity left the count then
+				if !s.capacityRetired {
+					self.liveSessionCount--
+				}
 				if self.sessions[key] == s {
 					delete(self.sessions, key)
 				}
@@ -3186,6 +3193,67 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 		s.Run()
 	}()
 	return s
+}
+
+// retireIdleSessionWithLock makes room at the session limit: it retires the
+// least recently active session that no sequence references, has no handshake
+// in flight, and (if already established) has been idle for at least
+// IdleTimeout, and reports whether there was one. Caller holds stateLock.
+func (self *EncryptionSessionManager) retireIdleSessionWithLock() bool {
+	idleTimeout := time.Duration(0)
+	if self.settings != nil {
+		idleTimeout = self.settings.IdleTimeout
+	}
+	now := time.Now()
+	var retireKey sessionKey
+	var retireSession *peerEncryptionSession
+	var retireActivityTime time.Time
+	for key, s := range self.sessions {
+		if s.capacityRetired {
+			continue
+		}
+		idle, activityTime := func() (bool, time.Time) {
+			s.stateLock.Lock()
+			defer s.stateLock.Unlock()
+			if 0 < s.refs || s.handshakeInFlightLocked() {
+				return false, time.Time{}
+			}
+			// Never drop an established peer session before IdleTimeout expires:
+			// the peer may still send wrapped frames for that session and this
+			// side has no receive-side recovery path.
+			if s.establishedEpoch != nil && (idleTimeout < 0 || (0 < idleTimeout && now.Sub(s.lastActivityTime) < idleTimeout)) {
+				return false, time.Time{}
+			}
+			return true, s.lastActivityTime
+		}()
+		if idle && (retireSession == nil || activityTime.Before(retireActivityTime)) {
+			retireKey = key
+			retireSession = s
+			retireActivityTime = activityTime
+		}
+	}
+	if retireSession == nil {
+		return false
+	}
+	// Recheck under the session lock and mark retirement there so a handshake
+	// cannot start between the eligibility check above and the commit.
+	retireSession.stateLock.Lock()
+	if retireSession.ctx.Err() != nil || retireSession.capacityRetired ||
+		0 < retireSession.refs || retireSession.handshakeInFlightLocked() ||
+		(retireSession.establishedEpoch != nil && (idleTimeout < 0 || (0 < idleTimeout && now.Sub(retireSession.lastActivityTime) < idleTimeout))) {
+		retireSession.stateLock.Unlock()
+		return false
+	}
+	retireSession.capacityRetired = true
+	retireSession.stateLock.Unlock()
+	delete(self.sessions, retireKey)
+	self.liveSessionCount -= 1
+	retireSession.closeFor(tlsSessionRetired)
+	if self.client.log.V(1).Enabled() {
+		self.client.log.Infof("[tls]%s retired idle session for peer %s as %s c=%t for capacity\n",
+			self.client.ClientTag(), retireSession.peerId, retireSession.role, retireSession.companion)
+	}
+	return true
 }
 
 // Lookup returns the existing (peerId, companion, role) session without

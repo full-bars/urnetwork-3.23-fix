@@ -3,8 +3,10 @@ package connect
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect/protocol"
 )
@@ -50,10 +52,25 @@ func TestSmtpPortClassification(t *testing.T) {
 		t.Fatal("TCP/25 entered the encrypted SMTP inspector")
 	}
 
-	for _, port := range []int{smtpImplicitTlsPort, smtpStartTlsPort} {
+	for _, port := range []int{
+		smtpImplicitTlsPort,
+		smtpStartTlsPort,
+		2465,
+		2525,
+		2587,
+		3535,
+	} {
 		path.DestinationPort = port
 		if smtpRoutesLocally(path) || !smtpNeedsEncryptionInspection(path) {
 			t.Fatalf("TCP/%d SMTP classification is wrong", port)
+		}
+	}
+	if got := smtpStandardPort(2465); got != smtpImplicitTlsPort {
+		t.Fatalf("TCP/2465 maps to TCP/%d, want 465", got)
+	}
+	for _, port := range []int{2525, 2587, 3535} {
+		if got := smtpStandardPort(port); got != smtpStartTlsPort {
+			t.Fatalf("TCP/%d maps to TCP/%d, want 587", port, got)
 		}
 	}
 
@@ -165,6 +182,18 @@ func TestSmtpSecureFlowValidatesNegotiationRetransmissions(t *testing.T) {
 	requireSmtpVerdict(t, smtpEgressReject, guard.inspect(
 		smtpTestPath(41004, smtpImplicitTlsPort, sequence), conflict,
 	))
+}
+
+func TestSmtpSecureFlowRetainsStateAfterFin(t *testing.T) {
+	var guard smtpEgressGuard
+	owner := NewId()
+	const seq = uint32(3500)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(41004, 465, seq), nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(41004, 465, seq+1), smtpTestClientHello))
+	fin := smtpTestPath(41004, 465, seq+1+uint32(len(smtpTestClientHello)))
+	fin.Fin = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, fin, nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, fin, []byte{0x17, 0x03, 0x03}))
 }
 
 func TestSmtp587AllowsNegotiationThenRequiresClientHello(t *testing.T) {
@@ -385,7 +414,8 @@ func TestSmtpGuardNamespacesProviderFlowsBySource(t *testing.T) {
 }
 
 func TestSmtpGuardBoundsFlowTable(t *testing.T) {
-	var guard smtpEgressGuard
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { now = now.Add(time.Millisecond); return now }}
 	for index := 0; index < smtpMaxFlowCount+1; index++ {
 		requireSmtpVerdict(t, smtpEgressAllow, guard.inspect(
 			smtpTestSyn(10000+index, smtpImplicitTlsPort, uint32(index+1)), nil,
@@ -963,4 +993,285 @@ func TestSmtpSecureFlowAllowsSequenceWrapPastHalfSpace(t *testing.T) {
 		smtpTestPath(48001, port, startSeq+1),
 		conflicting,
 	))
+}
+
+func TestSmtpGuardLimitsEachOwnersMailConnectionsPerHour(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	for i := 0; i < 60; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(20000+i, 465, uint32(i)), nil))
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, smtpTestSyn(20100, 465, 100), nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(NewId(), smtpTestSyn(20100, 465, 100), nil))
+	now = now.Add(time.Hour)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(20101, 465, 101), nil))
+}
+
+func TestSmtpGuardConnectionOwnerTableRefusesNewOwnersWithoutDroppingOthers(t *testing.T) {
+	var guard smtpEgressGuard
+	first := NewId()
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(first, smtpTestSyn(20000, 465, 1), nil))
+	for i := 1; i < 1024; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(NewId(), smtpTestSyn(20000, 465, 1), nil))
+	}
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(NewId(), smtpTestSyn(20000, 465, 1), nil))
+	for i := 1; i < 60; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(first, smtpTestSyn(20000+i, 465, uint32(i+1)), nil))
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(first, smtpTestSyn(20100, 465, 101), nil))
+}
+
+func TestSmtpZeroOwnerHasNoConnectionLimit(t *testing.T) {
+	guard := &smtpEgressGuard{}
+	for i := 0; i < 100; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspect(smtpTestSyn(30000+i, 465, uint32(i)), nil))
+	}
+}
+
+func TestSmtpOwnerConnectionLifecycle(t *testing.T) {
+	var guard smtpEgressGuard
+	owner := NewId()
+	syn := smtpTestSyn(30000, 465, 100)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+	if got := len(guard.ownerConnections[owner]); got != 1 {
+		t.Fatalf("retransmitted SYN counted %d times", got)
+	}
+	fin := smtpTestPath(30000, 465, 101)
+	fin.Fin = true
+	// A data-bearing FIN still needs the existing flow to inspect its payload.
+	requireSmtpVerdict(t, smtpEgressReject, guard.inspectForOwner(owner, fin, []byte("plaintext")))
+	if len(guard.flows) != 1 {
+		t.Fatal("FIN lost the flow")
+	}
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(owner, smtpTestPath(30000, 465, 110), nil))
+	for i := 1; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(30000+i, 465, uint32(i)), nil))
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, smtpTestSyn(31000, 465, 1), nil))
+	if got := len(guard.ownerConnections[owner]); got != smtpMaxConnectionsPerHour {
+		t.Fatalf("refused connection changed count to %d", got)
+	}
+}
+
+func TestSmtpAlternatePortsShareRulesAndOwnerLimit(t *testing.T) {
+	for _, port := range []int{2465, 2525, 2587, 3535} {
+		t.Run(fmt.Sprint(port), func(t *testing.T) {
+			var guard smtpEgressGuard
+			owner := NewId()
+			requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(30000, port, 1), nil))
+			payload := []byte("EHLO mail.example\r\n")
+			want := smtpEgressAllow
+			if port == 2465 {
+				want = smtpEgressReject
+			}
+			requireSmtpVerdict(t, want, guard.inspectForOwner(owner, smtpTestPath(30000, port, 2), payload))
+			for i := 1; i < smtpMaxConnectionsPerHour; i++ {
+				requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(30000+i, 465, uint32(i)), nil))
+			}
+			requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, smtpTestSyn(31000, port, 1), nil))
+		})
+	}
+}
+
+func TestSmtpRetransmittedSynSurvivesFlowEviction(t *testing.T) {
+	var guard smtpEgressGuard
+	owner := NewId()
+	syn := smtpTestSyn(30000, 465, 100)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+	key, _ := smtpFlowKeyForOwnerPath(owner, syn)
+	delete(guard.flows, key)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+	if got := len(guard.ownerConnections[owner]); got != 1 {
+		t.Fatalf("retransmission counted %d times", got)
+	}
+}
+
+func TestSmtpRefusedSynLatches(t *testing.T) {
+	var guard smtpEgressGuard
+	owner := NewId()
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(20000+i, 465, uint32(i)), nil))
+	}
+	syn := smtpTestSyn(31000, 465, 99)
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(owner, syn, nil))
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(owner, smtpTestPath(31000, 465, 100), []byte("data")))
+}
+
+func TestSmtpRefusedSynExpires(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(20000+i, 465, uint32(i)), nil))
+	}
+	syn := smtpTestSyn(31000, 465, 99)
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+	now = now.Add(time.Hour)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+}
+
+func TestSmtpRefusedSynExpiresAtOldestConnection(t *testing.T) {
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	now := start
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(20000+i, 465, uint32(i)), nil))
+		now = now.Add(30 * time.Second)
+	}
+	syn := smtpTestSyn(31000, 465, 99)
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+	now = start.Add(time.Hour - time.Second)
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(owner, syn, nil))
+	now = start.Add(time.Hour)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+}
+
+func TestSmtpBarePacketsOfUnheldTupleOpenNoFlow(t *testing.T) {
+	var guard smtpEgressGuard
+	owner := NewId()
+	bareAck := smtpTestPath(42000, smtpImplicitTlsPort, 700)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, bareAck, nil))
+	bareFin := smtpTestPath(42001, smtpStartTlsPort, 700)
+	bareFin.Fin = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, bareFin, nil))
+	bareRst := smtpTestPath(42002, smtpImplicitTlsPort, 700)
+	bareRst.Rst = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, bareRst, nil))
+	if len(guard.flows) != 0 {
+		t.Fatalf("payload-less packets opened %d flows", len(guard.flows))
+	}
+	payloadPath := smtpTestPath(42003, smtpImplicitTlsPort, 700)
+	requireSmtpVerdict(t, smtpEgressReject, guard.inspectForOwner(owner, payloadPath, []byte("AUTH PLAIN secret\r\n")))
+}
+
+func TestSmtpFinLingerBoundsHalfClosedFlow(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestSyn(43000, smtpImplicitTlsPort, 100), nil))
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, smtpTestPath(43000, smtpImplicitTlsPort, 101), smtpTestClientHello))
+	fin := smtpTestPath(43000, smtpImplicitTlsPort, 102)
+	fin.Fin = true
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, fin, nil))
+	if len(guard.flows) != 1 {
+		t.Fatalf("FIN left %d flows, want 1 retained for linger", len(guard.flows))
+	}
+	now = now.Add(smtpFinLinger)
+	late := smtpTestPath(43000, smtpImplicitTlsPort, 103)
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, late, nil))
+	if len(guard.flows) != 0 {
+		t.Fatalf("FIN linger left %d flows after expiry", len(guard.flows))
+	}
+}
+
+func TestSmtpExpiredMarkersSweptBeforeCapacityRefusal(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{
+		timeNow:          func() time.Time { return now },
+		flows:            make(map[smtpFlowKey]*smtpFlowState, smtpMaxFlowCount),
+		ownerConnections: make(map[Id][]smtpConnectionRecord),
+	}
+
+	otherOwner := NewId()
+	unexpiredOwner := NewId()
+	unexpiredKey := smtpFlowKey{
+		ownerId:         unexpiredOwner,
+		destinationPort: smtpImplicitTlsPort,
+		sourcePort:      49000,
+	}
+	guard.flows[unexpiredKey] = &smtpFlowState{
+		destinationPort: smtpImplicitTlsPort,
+		finUntil:        now.Add(smtpFinLinger),
+	}
+	guard.ownerConnections[otherOwner] = []smtpConnectionRecord{
+		{key: smtpFlowKey{ownerId: otherOwner, sourcePort: 1000, destinationPort: smtpImplicitTlsPort}, sequence: 1, at: now},
+	}
+
+	for i := 0; i < smtpMaxFlowCount-1; i++ {
+		k := smtpFlowKey{
+			ownerId:         otherOwner,
+			destinationPort: smtpImplicitTlsPort,
+			sourcePort:      uint16(1000 + i),
+		}
+		if i%2 == 0 {
+			guard.flows[k] = &smtpFlowState{
+				destinationPort: smtpImplicitTlsPort,
+				finUntil:        now,
+			}
+		} else {
+			guard.flows[k] = &smtpFlowState{
+				destinationPort: smtpImplicitTlsPort,
+				rejected:        true,
+				limitUntil:      now,
+			}
+		}
+	}
+
+	newOwner := NewId()
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(newOwner, smtpTestSyn(44000, smtpImplicitTlsPort, 77), nil))
+	if _, ok := guard.flows[unexpiredKey]; !ok {
+		t.Fatalf("unexpired flow was evicted during expired marker sweep")
+	}
+	if len(guard.ownerConnections[otherOwner]) != 1 {
+		t.Fatalf("expired flow sweep altered ownerConnections: got %d, want 1", len(guard.ownerConnections[otherOwner]))
+	}
+}
+
+func TestSmtpReopenAfterRstCountsAgainstConnectionLimit(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	syn := smtpTestSyn(45000, smtpImplicitTlsPort, 12345)
+	rst := smtpTestPath(45000, smtpImplicitTlsPort, 12346)
+	rst.Rst = true
+
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, rst, nil))
+	}
+	if got := len(guard.ownerConnections[owner]); got != smtpMaxConnectionsPerHour {
+		t.Fatalf("ownerConnections recorded %d entries, want %d", got, smtpMaxConnectionsPerHour)
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
+}
+
+func TestSmtpIdleSecureFlowsRetireAtCapacity(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }, flows: map[smtpFlowKey]*smtpFlowState{}}
+	oldOwner := NewId()
+	for i := 0; i < smtpMaxFlowCount; i++ {
+		key := smtpFlowKey{ownerId: oldOwner, sourcePort: uint16(1000 + i), destinationPort: smtpImplicitTlsPort}
+		guard.flows[key] = &smtpFlowState{
+			destinationPort: smtpImplicitTlsPort,
+			secure:          true,
+			lastUsedTime:    now.Add(-smtpFlowIdleTimeout - time.Second),
+		}
+	}
+	newOwner := NewId()
+	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(newOwner, smtpTestSyn(48000, smtpImplicitTlsPort, 88), nil))
+	if len(guard.flows) != 1 {
+		t.Fatalf("idle secure flows were not retired at capacity: %d flows remain", len(guard.flows))
+	}
+}
+
+func TestSmtpReopenAfterFinCountsAgainstConnectionLimit(t *testing.T) {
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	guard := smtpEgressGuard{timeNow: func() time.Time { return now }}
+	owner := NewId()
+	syn := smtpTestSyn(46000, smtpImplicitTlsPort, 23456)
+	fin := smtpTestPath(46000, smtpImplicitTlsPort, 23457)
+	fin.Fin = true
+
+	for i := 0; i < smtpMaxConnectionsPerHour; i++ {
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, syn, nil))
+		requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(owner, fin, nil))
+	}
+	if got := len(guard.ownerConnections[owner]); got != smtpMaxConnectionsPerHour {
+		t.Fatalf("ownerConnections recorded %d entries, want %d", got, smtpMaxConnectionsPerHour)
+	}
+	requireSmtpVerdict(t, smtpEgressConnectionLimit, guard.inspectForOwner(owner, syn, nil))
 }

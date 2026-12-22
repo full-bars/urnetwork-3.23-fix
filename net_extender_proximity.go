@@ -75,6 +75,23 @@ func GetExtenderHint(
 		// is not the one request that does
 		return nil, fmt.Errorf("the extender hint has no direct path: the strategy relays every request")
 	}
+	if clientStrategy.AlwaysUseExtenders() {
+		// A strategy that always uses extenders reads the hint through them,
+		// never directly. Where the platform is does not depend on the path
+		// that asks, so the platform's point is kept and the rest, which placed
+		// the extender's address, is dropped.
+		bodyBytes, err := HttpGetWithStrategyRaw(ctx, clientStrategy, apiUrl+ExtenderHintPath, "")
+		if err != nil {
+			return nil, err
+		}
+		result := &ExtenderHintResult{}
+		if err := json.Unmarshal(bodyBytes, result); err != nil {
+			return nil, err
+		}
+		return &ExtenderHintResult{
+			PlatformCoordinates: extenderValidCoordinates(result.PlatformCoordinates),
+		}, nil
+	}
 	directClientStrategy := clientStrategy.newDirectClientStrategy(ctx)
 	defer directClientStrategy.Close()
 	bodyBytes, err := HttpGetWithStrategyRaw(ctx, directClientStrategy, apiUrl+ExtenderHintPath, "")

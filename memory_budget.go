@@ -88,6 +88,17 @@ func memoryScale() float64 {
 	return memoryTargetScale(memoryBudgetByteCount.Load())
 }
 
+// isLowMemoryTarget reports whether an explicit memory target below the 64 MiB
+// reference is active (e.g. a phone/low-memory tier). Zero (unset) and targets
+// at or above 64 MiB return false.
+func isLowMemoryTarget(budgetByteCount ByteCount) bool {
+	return 0 < budgetByteCount && budgetByteCount < referenceMemoryBudgetByteCount
+}
+
+func isLowMemoryBudget() bool {
+	return isLowMemoryTarget(memoryBudgetByteCount.Load())
+}
+
 // MemoryTargetScaledByteCount scales one default byte count from an explicit
 // owner target instead of the process-global target. A nonpositive target
 // retains the unscaled default; floorByteCount preserves the working minimum.
@@ -114,6 +125,34 @@ func MemoryScaledByteCount(unscaledByteCount ByteCount, floorByteCount ByteCount
 func MemoryScaledCount(unscaledCount int, floorCount int) int {
 	scaledCount := int(memoryScale() * float64(unscaledCount))
 	return max(floorCount, scaledCount)
+}
+
+// The sizing target at and below which a low-tier count
+// (memoryTargetLowTierCount) takes its low-memory value (32 MiB).
+var lowMemoryTierBudgetByteCount = mib(32)
+
+// MemoryLowTierCount sizes a default count from the process sizing target
+// (memoryTargetLowTierCount).
+func MemoryLowTierCount(unscaledCount int, lowTierCount int) int {
+	return memoryTargetLowTierCount(MemoryBudget(), unscaledCount, lowTierCount)
+}
+
+// memoryTargetLowTierCount sizes a count that no ledger charges, whose
+// linearly scaled value would still be far past what the low-memory tier can
+// hold: lowTierCount at a target at or below lowMemoryTierBudgetByteCount,
+// unscaledCount with no target or at or above the reference, and linear
+// between the two, so Android's 64 MiB, the desktop and an unset target keep
+// the unscaled default.
+func memoryTargetLowTierCount(memoryTargetByteCount ByteCount, unscaledCount int, lowTierCount int) int {
+	if memoryTargetByteCount <= 0 || referenceMemoryBudgetByteCount <= memoryTargetByteCount {
+		return unscaledCount
+	}
+	if memoryTargetByteCount <= lowMemoryTierBudgetByteCount {
+		return lowTierCount
+	}
+	fraction := float64(memoryTargetByteCount-lowMemoryTierBudgetByteCount) /
+		float64(referenceMemoryBudgetByteCount-lowMemoryTierBudgetByteCount)
+	return lowTierCount + int(fraction*float64(unscaledCount-lowTierCount))
 }
 
 // scaledPow2WindowSize scales a base window size by the memory budget and

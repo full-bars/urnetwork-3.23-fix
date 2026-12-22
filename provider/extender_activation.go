@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -198,6 +200,27 @@ func (s extenderDirectoryFileStore) Save(b []byte) error {
 	return atomicWriteFile(s.path, b, 0600)
 }
 
+// SaveStream writes a complete snapshot before replacing the previous file.
+func (s extenderDirectoryFileStore) SaveStream(write func(io.Writer) error) error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(s.path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := write(f); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), s.path)
+}
+
 // extenderFixedRenewalInterval is the renewal period used while the platform's root
 // keys are not loaded. The platform's record lasts 24 hours, so a 24 hour period
 // renews with about ten seconds to spare and a slow post lets the listing lapse.
@@ -221,19 +244,14 @@ const (
 // it rejects every record the platform returns, one log line each.
 func (r *extenderRole) rootKeyDirectory(apiUrl string) *connect.ExtenderDirectory {
 	r.directoryOnce.Do(func() {
-		settings := connect.DefaultExtenderDirectorySettings()
-		if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
-			settings.NetworkHosts = []string{connect.ExtenderNetworkHostName(apiHost)}
-		}
-		if path, err := providerStatePath(extenderDirectoryFileName); err != nil {
-			tlog("🌉⚠️ [extender] the platform's records will not survive a restart: no state directory: %v\n", err)
+		var networkHost string
+		if r.config.directory != nil {
+			r.directory = r.config.directory
+			if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
+				networkHost = connect.ExtenderNetworkHostName(apiHost)
+			}
 		} else {
-			settings.Store = extenderDirectoryFileStore{path: path}
-		}
-		r.directory = connect.NewExtenderDirectory(r.ctx, settings)
-		networkHost := ""
-		if 0 < len(settings.NetworkHosts) {
-			networkHost = settings.NetworkHosts[0]
+			r.directory, networkHost = newProviderExtenderDirectory(r.ctx, apiUrl)
 		}
 		r.setDiscoveryDirectory(r.directory, networkHost)
 	})
@@ -379,6 +397,17 @@ func (r *extenderRole) activatorSettings(inputs *extenderActivationInputs) *conn
 		tlog("🌉⚠️ [extender] activation pacing will not survive a restart: no state directory: %v\n", err)
 	} else {
 		settings.PacingStore = store
+		path := store.path + ".activations"
+		saved, err := connect.ReadExtenderSavedActivationsFile(path)
+		if err != nil {
+			tlog("🌉 [extender] read saved activations: %v\n", err)
+		}
+		settings.SavedActivations = saved
+		settings.SaveActivations = func(saved *connect.ExtenderSavedActivations) {
+			if err := connect.WriteExtenderSavedActivationsFile(path, saved); err != nil {
+				tlog("🌉 [extender] save activations: %v\n", err)
+			}
+		}
 	}
 	settings.OnRefused = func(ipVersion int, result *connect.ExtenderActivateResult) {
 		if result != nil && result.KeyHeldByAnotherNetwork() {

@@ -294,13 +294,26 @@ func isSpecialUseIpv6(ip net.IP) bool {
 type SecurityPolicyStats = map[SecurityPolicyResult]map[SecurityDestination]uint64
 
 const (
-	// securityPolicyStatsMaxDestinationsPerResult includes one overflow
-	// destination. Security-policy statistics are diagnostics, not flow state:
-	// a long-lived provider must not retain every ephemeral port it has ever
-	// relayed or clone that growing set whenever statistics are inspected.
+	// securityPolicyStatsMaxDestinationsPerResult is the unscaled
+	// SecurityPolicyStatsSettings.MaxDestinationsPerResult default.
 	securityPolicyStatsMaxDestinationsPerResult = 1024
 	securityPolicyStatsUnknownResult            = SecurityPolicyResult(-1)
 )
+
+// SecurityPolicyStatsSettings sizes a SecurityPolicyStatsCollector.
+type SecurityPolicyStatsSettings struct {
+	// The most destinations the collector keeps under each result, the overflow
+	// destination ("other destinations") included. Non-positive uses
+	// securityPolicyStatsMaxDestinationsPerResult.
+	MaxDestinationsPerResult int
+}
+
+// DefaultSecurityPolicyStatsSettings reads the process sizing target when it runs.
+func DefaultSecurityPolicyStatsSettings() *SecurityPolicyStatsSettings {
+	return &SecurityPolicyStatsSettings{
+		MaxDestinationsPerResult: MemoryScaledCount(securityPolicyStatsMaxDestinationsPerResult, 128),
+	}
+}
 
 var securityPolicyStatsOverflowDestination = SecurityDestination{}
 
@@ -389,16 +402,34 @@ func (self *SecurityDestination) String() string {
 // get current counts of outcomes per (protocol, destination port)
 type SecurityPolicyStatsCollector struct {
 	includeIp bool
+	settings  SecurityPolicyStatsSettings
 
 	stateLock               sync.Mutex
 	resultDestinationCounts SecurityPolicyStats
 }
 
+// A collector with the default settings (DefaultSecurityPolicyStatsSettings).
 func DefaultSecurityPolicyStatsCollector() *SecurityPolicyStatsCollector {
+	return NewSecurityPolicyStatsCollector(DefaultSecurityPolicyStatsSettings())
+}
+
+// A collector sized by settings; nil takes DefaultSecurityPolicyStatsSettings.
+func NewSecurityPolicyStatsCollector(settings *SecurityPolicyStatsSettings) *SecurityPolicyStatsCollector {
+	if settings == nil {
+		settings = DefaultSecurityPolicyStatsSettings()
+	}
 	return &SecurityPolicyStatsCollector{
 		includeIp:               false,
+		settings:                *settings,
 		resultDestinationCounts: SecurityPolicyStats{},
 	}
+}
+
+func (self *SecurityPolicyStatsCollector) maxDestinationsWithLock() int {
+	if self.settings.MaxDestinationsPerResult <= 0 {
+		return securityPolicyStatsMaxDestinationsPerResult
+	}
+	return self.settings.MaxDestinationsPerResult
 }
 
 // add records one diagnostic count while bounding every result's destination
@@ -430,7 +461,7 @@ func (self *SecurityPolicyStatsCollector) add(
 		self.resultDestinationCounts[result] = destinationCounts
 	}
 	if _, ok := destinationCounts[destination]; !ok &&
-		securityPolicyStatsMaxDestinationsPerResult <= len(destinationCounts)+1 {
+		self.maxDestinationsWithLock() <= len(destinationCounts)+1 {
 		// Reserve the final slot for all later destinations. A real IpPath has
 		// version 4 or 6, so the zero destination cannot collide with one.
 		destination = securityPolicyStatsOverflowDestination

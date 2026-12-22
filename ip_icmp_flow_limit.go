@@ -31,7 +31,7 @@ func newIcmpFlowTracker() *icmpFlowTracker {
 // Evictions are canceled after the tracker lock is released, so a victim's
 // own exit path can settle its counts. A caller that holds no limit always
 // admits.
-func (self *icmpFlowTracker) register(sequence *IcmpSequence, settings *IcmpBufferSettings) {
+func (self *icmpFlowTracker) register(sequence *IcmpSequence, settings *IcmpBufferSettings) int {
 	self.mutex.Lock()
 	victims := self.evictFor(sequence.source, settings)
 	self.perSource[sequence.source] += 1
@@ -45,6 +45,7 @@ func (self *icmpFlowTracker) register(sequence *IcmpSequence, settings *IcmpBuff
 	for _, victim := range victims {
 		victim.Cancel()
 	}
+	return len(victims)
 }
 
 // evictFor frees room for one new flow of `source`: oldest flows of that

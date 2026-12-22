@@ -128,10 +128,14 @@ func TestSmtpGuardEvictionScopedToOwner(t *testing.T) {
 
 	// Owner B inserts a new flow at the cap. With owner-scoped eviction,
 	// B has no expendable flow of its own, so B's flow is NOT stored and
-	// owner A's flows (secure AND negotiating) are all preserved.
-	requireSmtpVerdict(t, smtpEgressAllow, guard.inspectForOwner(
+	// owner A's flows (secure AND negotiating) are all preserved. The new
+	// flow is silently dropped because its state cannot be retained.
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(
 		ownerB,
 		smtpTestSyn(31000, smtpImplicitTlsPort, 1), nil,
+	))
+	requireSmtpVerdict(t, smtpEgressRejectLatched, guard.inspectForOwner(
+		ownerB, smtpTestPath(31000, smtpImplicitTlsPort, 2), []byte("plaintext"),
 	))
 
 	guard.stateLock.Lock()

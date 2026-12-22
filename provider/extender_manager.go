@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // extenderManager owns the extender role for the life of the process. The role
@@ -31,6 +33,10 @@ type extenderManager struct {
 
 	role   *extenderRole
 	inputs *extenderActivationInputs
+
+	// Shared process-lifetime directory and B5 probe attestation manager.
+	directory *connect.ExtenderDirectory
+	probes    *extenderProbeManager
 
 	// the platform api url, which names the platform's own hosts the extender
 	// must forward to for the platform to prove it (extender_hosts.go)
@@ -75,6 +81,7 @@ func newExtenderManager() *extenderManager {
 		directEnabled: isDirectEnabled,
 		newConfig:     defaultExtenderRoleConfig,
 		startRole:     startExtenderRole,
+		probes:        newExtenderProbeManager(),
 	}
 }
 
@@ -107,7 +114,9 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 		for {
 			select {
 			case <-ctx.Done():
+				m.probes.Close()
 				m.stop("the provider is shutting down")
+				m.closeDirectory()
 				m.SaveTally()
 				return
 			case <-ticker.C:
@@ -251,6 +260,9 @@ func (m *extenderManager) startLocked(why string, source string) error {
 	// the platform's own hosts are always allowed, with any the operator added
 	// on top: its activation probe forwards to its api host through this role
 	config.allowedHosts = mergeExtenderHosts(extenderPlatformAllowedHosts(m.apiUrl), config.allowedHosts)
+	if config.directory == nil && m.apiUrl != "" {
+		config.directory = m.ensureDirectoryLocked()
+	}
 	role, err := m.startRole(m.ctx, config)
 	if err != nil {
 		m.offReason = "the role could not start: " + err.Error()
@@ -381,6 +393,47 @@ func (m *extenderManager) DetachActivation(inputs *extenderActivationInputs) {
 	if role != nil {
 		role.StopActivation(inputs)
 	}
+}
+
+func (m *extenderManager) ensureDirectoryLocked() *connect.ExtenderDirectory {
+	if m.directory == nil && m.ctx != nil && m.ctx.Err() == nil {
+		m.directory, _ = newProviderExtenderDirectory(m.ctx, m.apiUrl)
+	}
+	return m.directory
+}
+
+func (m *extenderManager) closeDirectory() {
+	m.mu.Lock()
+	dir := m.directory
+	m.directory = nil
+	m.mu.Unlock()
+	if dir != nil {
+		dir.Close()
+	}
+}
+
+// AttachProviderProbe installs an authenticated provider slot's B5 probe
+// attestor and ping reporter on the process-lifetime ExtenderNetworkClient
+// (direct slots) or a per-slot ExtenderProbeAttestation runner over the shared
+// directory (proxied slots). The returned func detaches and closes the slot's
+// reporter/runner cleanly and is idempotent.
+func (m *extenderManager) AttachProviderProbe(inputs *extenderProbeSlotInputs) func() {
+	m.mu.Lock()
+	processCtx := m.ctx
+	apiUrl := m.apiUrl
+	if apiUrl == "" && inputs != nil {
+		apiUrl = inputs.apiUrl
+	}
+	if m.apiUrl == "" && apiUrl != "" {
+		m.apiUrl = apiUrl
+	}
+	directory := m.ensureDirectoryLocked()
+	probes := m.probes
+	m.mu.Unlock()
+	if probes == nil {
+		return func() {}
+	}
+	return probes.attach(processCtx, apiUrl, directory, inputs)
 }
 
 // Role is the running role, nil when the extender is off.

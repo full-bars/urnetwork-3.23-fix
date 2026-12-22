@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect/protocol"
 )
 
 // The lifetime tests drive StreamSequence.Run through P2pTransportNewForTest,
@@ -472,4 +474,90 @@ func TestStreamSequenceReapReturnsGoroutinesToBaseline(t *testing.T) {
 		runtime.Gosched()
 	}
 	t.Fatalf("goroutines must return to baseline %d, got %d", baseline, runtime.NumGoroutine())
+}
+
+// TestStreamBufferReplacementBoundsLiveSequenceCount verifies that replacing
+// an existing stream at MaxStreamSequenceCount=1 waits for the retiring
+// generation to release its slot instead of exceeding MaxStreamSequenceCount.
+func TestStreamBufferReplacementBoundsLiveSequenceCount(t *testing.T) {
+	settings := &StreamBufferSettings{
+		MaxStreamSequenceCount: 1,
+		P2pTransportNewForTest: func(sequence *StreamSequence) []*P2pTransport {
+			transport, _ := fakeChildTransport(sequence)
+			return []*P2pTransport{transport}
+		},
+	}
+	buffer := newLifetimeTestBuffer(t, settings)
+
+	streamId := NewId()
+	for i := 0; i < 8; i++ {
+		sourceId := NewId()
+		opened, err := buffer.OpenStream(&sourceId, nil, streamId)
+		if err != nil || !opened {
+			t.Fatalf("replacement %d failed: opened=%v err=%v", i, opened, err)
+		}
+		buffer.mutex.Lock()
+		live := buffer.liveSequenceCount
+		buffer.mutex.Unlock()
+		if live > settings.MaxStreamSequenceCount {
+			t.Fatalf("replacement %d exceeded MaxStreamSequenceCount=%d: liveSequenceCount=%d", i, settings.MaxStreamSequenceCount, live)
+		}
+	}
+}
+
+// TestStreamManagerResetAtCapacityReopensAndReportsOverflowError verifies that
+// a StreamReset at capacity waits for retiring sequences to reopen within the
+// cap and returns an error if the reset tries to open more streams than fit.
+func TestStreamManagerResetAtCapacityReopensAndReportsOverflowError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	settings := &StreamManagerSettings{
+		StreamBufferSettings: &StreamBufferSettings{
+			MaxStreamSequenceCount: 1,
+			P2pTransportNewForTest: func(sequence *StreamSequence) []*P2pTransport {
+				transport, _ := fakeChildTransport(sequence)
+				return []*P2pTransport{transport}
+			},
+		},
+	}
+	manager := NewStreamManager(ctx, nil, nil, settings)
+
+	dest := NewId()
+	streamA := NewId()
+	if opened, err := manager.streamBuffer.OpenStream(nil, &dest, streamA); err != nil || !opened {
+		t.Fatalf("initial open failed: opened=%v err=%v", opened, err)
+	}
+
+	// Resetting at capacity to a single replacement stream must succeed.
+	streamB := NewId()
+	resetOne, err := ToFrame(&protocol.StreamReset{
+		Streams: []*protocol.StreamOpen{
+			{DestinationId: dest.Bytes(), StreamId: streamB.Bytes()},
+		},
+	}, DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.handleControlFrame(resetOne); err != nil {
+		t.Fatalf("reset within capacity failed: %v", err)
+	}
+	if !manager.IsStreamOpen(streamB) {
+		t.Fatal("expected streamB to be open after reset at capacity")
+	}
+
+	// Resetting to two streams when MaxStreamSequenceCount=1 must return an error.
+	streamC, streamD := NewId(), NewId()
+	resetTwo, err := ToFrame(&protocol.StreamReset{
+		Streams: []*protocol.StreamOpen{
+			{DestinationId: dest.Bytes(), StreamId: streamC.Bytes()},
+			{DestinationId: dest.Bytes(), StreamId: streamD.Bytes()},
+		},
+	}, DefaultProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.handleControlFrame(resetTwo); err == nil {
+		t.Fatal("expected error when StreamReset exceeds MaxStreamSequenceCount")
+	}
 }

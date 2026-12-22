@@ -377,6 +377,15 @@ func (r *extenderRole) reconcileDiscovery() {
 // setDiscoveryDirectory is called once the platform's directory exists.
 func (r *extenderRole) setDiscoveryDirectory(directory *connect.ExtenderDirectory, networkHost string) {
 	r.mu.Lock()
+	if directory != r.discoveryDirectory && !r.probeClosed {
+		if r.probeRelease != nil {
+			r.probeRelease()
+			r.probeRelease, r.probeVerify = nil, nil
+		}
+		if directory != nil {
+			r.probeVerify, r.probeRelease = directory.ServeProbePeers()
+		}
+	}
 	r.discoveryDirectory = directory
 	r.discoveryNetworkHost = networkHost
 	r.mu.Unlock()

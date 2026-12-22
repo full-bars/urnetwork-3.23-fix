@@ -19,7 +19,10 @@ package connect
 //
 // The blocked-IP ranges (cfaaBlockedPrefixData) are generated; see
 // ip_security_cfaa_block.go and security/main.go. cfaaBlockedIp4, below, binary-
-// searches that packed table and allocates nothing.
+// searches that packed table and allocates nothing. The generator subtracts the
+// addresses of CfaaReputationExemptAddrs from every feed, so the reputation
+// check that runs first can never turn off an exact endpoint exception or a
+// resolver.
 
 import (
 	"encoding/binary"
@@ -49,7 +52,8 @@ type CfaaSecurityPolicySettings struct {
 	// exception in ip_security_telegram.go. It applies only to Telegram's
 	// published IPv4 reflector endpoints on TCP or UDP ports 596-599 plus its
 	// exact protocol-v12 TCP fallback on port 595. It never overrides the IP
-	// blocklist.
+	// blocklist, which the table generator keeps clear of these endpoints
+	// (CfaaReputationExemptAddrs).
 	AllowTelegramCalls bool
 }
 
@@ -131,7 +135,8 @@ func (self *cfaaDetector) inspectReason(ip net.IP, port int, protocol IpProtocol
 	// Telegram's call reflectors use privileged ports 596-599, with one exact
 	// TCP/595 fallback. Keep this as a named endpoint-and-port exception instead
 	// of weakening the privileged-port rule for every host. The reputation check
-	// above intentionally remains authoritative if an address is also blocked.
+	// above intentionally remains authoritative; the table generator keeps the
+	// published endpoints out of the table (CfaaReputationExemptAddrs).
 	if self.settings.AllowTelegramCalls && isTelegramCallReflector(ip, port, protocol, version) {
 		return cfaaAllow, SecurityPolicyReasonCfaaAllow
 	}

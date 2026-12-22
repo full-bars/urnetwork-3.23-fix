@@ -41,7 +41,7 @@ The tables are as new as the last table commit upstream. Upstream can go several
 A blocked notice means one of two things.
 
 - **Upstream changed the format.** Our decoder in `ip_blocker.go` and our generator in `blocker/` must change first. The sync cannot do that. Port the decoder change, then run the sync again. The December 2026 change is an example. See "Data set version and signed updates" below.
-- **Upstream shipped a table that its own tests reject.** For example, a table can list an address that is also a published Telegram call reflector. The Telegram tests fail on it. Wait for upstream to fix the table, or report it to them. Do not copy the table by hand.
+- **Upstream shipped a table that its own tests reject.** For example, a table can list an address that is also a published Telegram call reflector. The Telegram tests fail on it. `CfaaReputationExemptAddrs` and `security/main.go` exclude exempt endpoints from generated reputation feeds, and `TestCfaaTableHoldsNoExemptAddr` verifies the embedded table holds none. Wait for upstream to fix the table, or report it to them. Do not copy the table by hand.
 
 While the sync is blocked, the tables stay at the last refresh that passed. The provider keeps working. It only misses the newest entries.
 

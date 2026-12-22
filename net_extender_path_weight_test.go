@@ -229,7 +229,7 @@ func TestExtenderValidCoordinatesRefusesWhatIsNotAPoint(t *testing.T) {
 // two-letter code, and a code the table lacks, or one that is not a code, has
 // no point.
 func TestExtenderCountryPointsAreWellFormed(t *testing.T) {
-	for countryCode, point := range extenderCountryPoints {
+	for countryCode, point := range extenderCountryPoints() {
 		if NormalizeSpoofCountryCode(countryCode) != countryCode {
 			t.Errorf("code %q is not a lower case two-letter code", countryCode)
 		}
@@ -237,7 +237,7 @@ func TestExtenderCountryPointsAreWellFormed(t *testing.T) {
 			t.Errorf("point of %s %+v is not a wgs84 point", countryCode, point)
 		}
 	}
-	if point := extenderCountryPoint(" RU "); point == nil || *point != extenderCountryPoints["ru"] {
+	if point := extenderCountryPoint(" RU "); point == nil || *point != extenderCountryPoints()["ru"] {
 		t.Errorf("point of RU = %v, expected the table's ru", point)
 	}
 	for _, countryCode := range []string{"", "aq", "zz", "rus"} {

@@ -1,6 +1,7 @@
 package tcellui
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -11,21 +12,23 @@ import (
 // until PollEvent resumes after observing the closed quit channel.
 type errorCloseScreen struct {
 	tcell.Screen
-	quit     chan struct{}
-	polled   chan struct{}
-	release  chan struct{}
-	finished chan struct{}
+	quit        chan struct{}
+	polled      chan struct{}
+	release     chan struct{}
+	finished    chan struct{}
+	polledOnce  sync.Once
+	releaseOnce sync.Once
 }
 
 func (s *errorCloseScreen) PollEvent() tcell.Event {
 	<-s.quit
 	select {
 	case <-s.polled:
-		close(s.release)
+		s.releaseOnce.Do(func() { close(s.release) })
 		<-s.finished
 		return nil
 	default:
-		close(s.polled)
+		s.polledOnce.Do(func() { close(s.polled) })
 		return nil
 	}
 }
@@ -53,7 +56,7 @@ func TestCloseDrainsAfterReaderError(t *testing.T) {
 		select {
 		case <-f.release:
 		case <-time.After(time.Second):
-			close(f.release)
+			f.releaseOnce.Do(func() { close(f.release) })
 			<-done
 			t.Fatal("event pump stopped before the parser finished")
 		}

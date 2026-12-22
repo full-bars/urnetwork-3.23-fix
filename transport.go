@@ -122,8 +122,20 @@ func platformWebSocketWriteBatchNextReady(
 const (
 	platformH3WriteBatchMaxMessageCount = 16
 	platformH3WriteBatchMaxByteCount    = 64 * 1024
-	DefaultDnsPumpHost                  = "whodis.bringyour.com"
+	// The pump host of every build before WhodisDnsPumpHost.
+	LegacyDnsPumpHost = "whodis.bringyour.com"
+	// The whodis domain's pump host.
+	WhodisDnsPumpHost = "whodis.ww.dev"
+	// The pump host clients dial. Staged on LegacyDnsPumpHost with
+	// DefaultDnsTld (whodis deploy order, step 1).
+	DefaultDnsPumpHost = LegacyDnsPumpHost
 )
+
+// Whether the host is one of the operator's live public pump hosts.
+func publicDnsPumpHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return host == LegacyDnsPumpHost || host == WhodisDnsPumpHost
+}
 
 func transportTypeFromMode(mode TransportMode) TransportType {
 	switch mode {
@@ -651,6 +663,17 @@ type PlatformTransportSettings struct {
 	// StartDisabled constructs the transport held (see SetEnabled): it dials
 	// nothing until its owner enables it. The provider group's standby uses it.
 	StartDisabled bool
+	// Whether a transport constructed disabled (StartDisabled) acquires its
+	// required h1 claim as it starts, before it is ever released to dial.
+	// Default false: the claim waits until the transport is first released,
+	// enabled and not held by its family.
+	AcquireH1ClaimWhileDisabled bool
+	// Whether an Auto transport holds its optional h3 lease while every one of
+	// its h3 modes stands down for a strictly better active mode (an h1 ranked
+	// above them that connected). Default false: once no superseded h3
+	// connection is left to drain, the group stops its h3 runners and yields
+	// the lease, and acquires it again once a mode no longer stands down.
+	HoldAutoH3LeaseWhileStoodDown bool
 	// PinnedReconnectMaxTimeout caps a pinned transport's own exponential
 	// dial backoff. Non-positive resolves to five minutes.
 	PinnedReconnectMaxTimeout time.Duration
@@ -804,6 +827,10 @@ type PlatformTransportSettings struct {
 	// credential refusal hold, right before it waits, so a test can hold the
 	// exact point after which no dial with the refused credential can happen.
 	credentialRefusalHoldForTest func()
+	// Nil outside package tests. Called when a transport constructed disabled
+	// parks its h1 claim until its first release to dial, right before it
+	// waits (AcquireH1ClaimWhileDisabled).
+	firstReleaseWaitForTest func()
 	// The constrained mobile policy composes receive, send, socket, and queue
 	// ownership inside one carrier claim. H1 keeps its independent queue depth.
 	h3RetainedByteAccounting bool
@@ -849,8 +876,7 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		H3Port:          443,
 		DnsPort:         DefaultDnsPort,
 		DnsPumpHost:     DefaultDnsPumpHost,
-		// FIXME
-		DnsTlds: [][]byte{[]byte("ur.xyz.")},
+		DnsTlds:         [][]byte{[]byte(DefaultDnsTld)},
 		// servers are migrated on 2025-06-12. We can remove this and always use true.
 		V2H1Auth: true,
 		// H1+ is opt-out (H1PLUS.md). Each dial tries the authenticated custom
@@ -885,6 +911,8 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		QuicVersionPolicy:                         QuicVersionPolicyPreferV2,
 		H3DatagramSettings:                        DefaultH3DatagramSettings(),
 		H3QuicPacketStats:                         &H3QuicPacketStats{},
+		AcquireH1ClaimWhileDisabled:               false,
+		HoldAutoH3LeaseWhileStoodDown:             false,
 	}
 	applyPlatformH3MemoryPolicy(settings, MemoryBudget())
 	return settings
@@ -1164,6 +1192,11 @@ type PlatformTransport struct {
 	// unsubNetworkChange removes this transport from the process
 	// network-change listeners when the run loop exits.
 	unsubNetworkChange func()
+	// unsubAlwaysUseExtenders removes it from its strategy's always use
+	// extenders listeners, at the same points. Never nil once constructed.
+	unsubAlwaysUseExtenders func()
+	// h3ExtenderWaiters counts the h3 runners parked in waitH3ExtenderPath.
+	h3ExtenderWaiters atomic.Int32
 
 	// ipFamily is the pin: 4, 6, or 0. Immutable after construction.
 	ipFamily int
@@ -1177,7 +1210,11 @@ type PlatformTransport struct {
 	// (refreshFamilyHold)
 	familyHoldLock sync.Mutex
 	held           *MonitorValue[bool]
-	pinnedBackoff  *pinnedDialBackoff
+	// whether the h1 claim waits for the transport's first release to dial
+	// (AcquireH1ClaimWhileDisabled): true from a disabled construction until
+	// then
+	h1ClaimDeferred atomic.Bool
+	pinnedBackoff   *pinnedDialBackoff
 	// a pinned transport's no-route hold, which puts it to sleep while the
 	// routing refuses its family. Nil for a family-agnostic transport, which
 	// holds nothing.
@@ -1253,6 +1290,49 @@ func newPlatformQuicConfig(
 	return config
 }
 
+// Waits while the transport's strategy dials only extenders and names none for
+// the h3 carrier (EXTENDER.md E9): every h3 mode, direct h3 and the dns
+// carriers, leaves from this host to the platform, which always use extenders
+// rules out, so the mode dials nothing and h1 carries the transport through an
+// extender. A strategy that names an extender for the carrier (H3ExtenderConfig)
+// keeps h3 through it. Returns whether it waited, and false for ok when ctx
+// ended.
+func (self *PlatformTransport) waitH3ExtenderPath(ctx context.Context, mode TransportMode) (waited bool, ok bool) {
+	if self.clientStrategy == nil {
+		return false, true
+	}
+	for {
+		alwaysUseExtenders, notify := self.clientStrategy.alwaysUseExtendersNotify()
+		if !alwaysUseExtenders || self.clientStrategy.H3ExtenderConfig() != nil {
+			return waited, true
+		}
+		if !waited {
+			waited = true
+			if self.log.V(1).Enabled() {
+				self.log.Infof("[t]%s waits: every dial goes through an extender\n", mode)
+			}
+		}
+		self.h3ExtenderWaiters.Add(1)
+		select {
+		case <-ctx.Done():
+			self.h3ExtenderWaiters.Add(-1)
+			return waited, false
+		case <-notify:
+			self.h3ExtenderWaiters.Add(-1)
+		}
+	}
+}
+
+// Whether the strategy rules out a direct h3 path now: it dials only extenders
+// and names none for the carrier. The same test waitH3ExtenderPath waits on.
+func (self *PlatformTransport) h3DirectPathRuledOut() bool {
+	if self.clientStrategy == nil {
+		return false
+	}
+	alwaysUseExtenders, _ := self.clientStrategy.alwaysUseExtendersNotify()
+	return alwaysUseExtenders && self.clientStrategy.H3ExtenderConfig() == nil
+}
+
 // Kick closes the transport's live connection (if any) and skips any pending
 // reconnect backoff so the run loop re-dials immediately over the new path.
 // The transport itself stays up; an in-flight dial is unaffected. A pinned
@@ -1276,6 +1356,9 @@ func (self *PlatformTransport) IsConnected() bool {
 // therefore not reported once its required H1 path can run. It is diagnostic;
 // policy migration uses CanMakeBeforeBreakFrom for its terminal decision.
 func (self *PlatformTransport) IsWaitingForBudget() bool {
+	if self.h1ClaimDeferred.Load() {
+		return false
+	}
 	switch self.targetMode {
 	case TransportModeH1:
 		return self.h1BudgetReservation.IsWaiting()
@@ -1686,6 +1769,10 @@ func NewPlatformTransportWithTargetMode(
 				true,
 			)
 		}
+		// registered now, acquired once the transport is first released
+		transport.h1ClaimDeferred.Store(
+			transport.h1BudgetReservation != nil && settings.StartDisabled && !settings.AcquireH1ClaimWhileDisabled,
+		)
 		if h3Enabled {
 			nestedByteCount := transport.h3NestedMemoryByteCount()
 			if 0 < nestedByteCount {
@@ -1708,6 +1795,12 @@ func NewPlatformTransportWithTargetMode(
 	// unsubscribe rides the run loop exit (ctx cancel), not just Close — most
 	// owners tear transports down by canceling the client ctx.
 	transport.unsubNetworkChange = AddNetworkChangeListener(transport.Kick)
+	// turning always use extenders on re-dials the live connection now, so a
+	// direct one does not outlive the change
+	transport.unsubAlwaysUseExtenders = func() {}
+	if clientStrategy != nil {
+		transport.unsubAlwaysUseExtenders = clientStrategy.addAlwaysUseExtendersListener(transport.Kick)
+	}
 	if transport.pinned() {
 		// the initial hold is in place before any runner can dial, so a
 		// pinned transport on a device without its family never dials once
@@ -1717,6 +1810,7 @@ func NewPlatformTransportWithTargetMode(
 	go HandleError(func() {
 		defer close(transport.done)
 		defer transport.unsubNetworkChange()
+		defer transport.unsubAlwaysUseExtenders()
 		if transport.proxyH3Resolver != nil {
 			defer transport.proxyH3Resolver.close()
 		}
@@ -1918,6 +2012,10 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 		if reservation != nil {
 			defer reservation.Release()
 		}
+		// an Auto group holds its optional lease only while one of its modes
+		// would dial: while every mode stands down for a better active mode,
+		// the lease stays with the budget (HoldAutoH3LeaseWhileStoodDown)
+		standDownYields := auto && reservation != nil && !self.settings.HoldAutoH3LeaseWhileStoodDown
 		for self.ctx.Err() == nil {
 			// a held transport neither dials nor holds an optional lease
 			if !self.waitDialAdmission(self.ctx) {
@@ -1930,6 +2028,9 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			}
 			proxyChanged, ready := self.waitProxyH3UDP(self.ctx)
 			if !ready {
+				return
+			}
+			if standDownYields && !self.waitH3ModesWouldDial(self.ctx, modes) {
 				return
 			}
 			if reservation != nil && !reservation.Acquire(self.ctx) {
@@ -1982,22 +2083,47 @@ func (self *PlatformTransport) startH3ModeGroup(modes []TransportMode, auto bool
 			preempted := false
 			heldNow := false
 			proxyRevoked := false
-			select {
-			case <-self.ctx.Done():
-			case <-groupDone:
-			case <-preempt:
-				preempted = true
-			case <-holdNotify:
-				heldNow = true
-			case <-proxyChanged:
-				proxyRevoked = true
+			stoodDown := false
+		watch:
+			for {
+				// every mode standing down for a better active mode, with no
+				// connection left to drain, stops the runners and yields the
+				// lease as a hold does; a mode that would dial again acquires
+				// it again
+				var modeNotify chan struct{}
+				var availableNotify chan struct{}
+				if standDownYields {
+					var standDown bool
+					standDown, modeNotify, availableNotify = self.h3ModesStoodDown(modes)
+					if standDown {
+						stoodDown = true
+						break watch
+					}
+				}
+				select {
+				case <-self.ctx.Done():
+					break watch
+				case <-groupDone:
+					break watch
+				case <-preempt:
+					preempted = true
+					break watch
+				case <-holdNotify:
+					heldNow = true
+					break watch
+				case <-proxyChanged:
+					proxyRevoked = true
+					break watch
+				case <-modeNotify:
+				case <-availableNotify:
+				}
 			}
 			cancelGroup()
 			waitGroup.Wait()
 			if proxyRevoked {
 				self.proxyH3Resolver.closeIdleConnections()
 			}
-			if self.ctx.Err() != nil || (!preempted && !heldNow && !proxyRevoked) {
+			if self.ctx.Err() != nil || (!preempted && !heldNow && !proxyRevoked && !stoodDown) {
 				return
 			}
 			// Routes and sockets are gone before the accounting lease is
@@ -2062,6 +2188,12 @@ func (self *PlatformTransport) run() {
 		self.h3BudgetReservation.Release()
 	}()
 	if self.h1BudgetReservation != nil {
+		if self.h1ClaimDeferred.Load() {
+			if !self.waitFirstRelease(self.ctx) {
+				return
+			}
+			self.h1ClaimDeferred.Store(false)
+		}
 		if !self.h1BudgetReservation.Acquire(self.ctx) {
 			return
 		}
@@ -2093,6 +2225,76 @@ func (self *PlatformTransport) run() {
 	}
 
 	self.runModeElection(self.ctx)
+}
+
+// Waits until the transport is first released to dial: neither its owner nor
+// its family holds it. A transport constructed disabled defers its required h1
+// claim until then (AcquireH1ClaimWhileDisabled). False means the transport is
+// closing.
+func (self *PlatformTransport) waitFirstRelease(ctx context.Context) bool {
+	for {
+		held, notify := self.held.Get()
+		if !held {
+			return true
+		}
+		if self.settings.firstReleaseWaitForTest != nil {
+			self.settings.firstReleaseWaitForTest()
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-notify:
+		}
+	}
+}
+
+// Whether every one of the h3 modes stands down for a strictly better active
+// mode, and the channel that closes when the active mode changes. An Auto
+// group whose modes all stand down dials nothing on its optional lease
+// (HoldAutoH3LeaseWhileStoodDown).
+func (self *PlatformTransport) h3ModesStandDown(modes []TransportMode) (bool, chan struct{}) {
+	activeMode, notify := self.activeMode()
+	for _, mode := range modes {
+		if !self.isBetterMode(activeMode, mode) {
+			return false, notify
+		}
+	}
+	return true, notify
+}
+
+// Whether every one of the h3 modes stands down and none of them still has a
+// connection: a superseded carrier keeps its connection until the inactive
+// drain ends it, and carries what is in flight meanwhile. The channels close
+// when the active mode and when the available modes change.
+func (self *PlatformTransport) h3ModesStoodDown(modes []TransportMode) (bool, chan struct{}, chan struct{}) {
+	available, availableNotify := self.modesAvailable()
+	standDown, modeNotify := self.h3ModesStandDown(modes)
+	if standDown {
+		for _, mode := range modes {
+			if available[mode] {
+				standDown = false
+				break
+			}
+		}
+	}
+	return standDown, modeNotify, availableNotify
+}
+
+// Waits until one of the h3 modes no longer stands down, so an Auto group
+// acquires its optional lease only for a mode that would dial
+// (HoldAutoH3LeaseWhileStoodDown). False means the transport is closing.
+func (self *PlatformTransport) waitH3ModesWouldDial(ctx context.Context, modes []TransportMode) bool {
+	for {
+		standDown, notify := self.h3ModesStandDown(modes)
+		if !standDown {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-notify:
+		}
+	}
 }
 
 // Starts one owned mode runner. All runners are registered before run can
@@ -2557,6 +2759,12 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 			// reader/writer parked in a socket call that handleCancel alone
 			// cannot wake.
 			kick := self.kickMonitor.NotifyChannel()
+			if alwaysUseExtenders, _ := self.clientStrategy.alwaysUseExtendersNotify(); alwaysUseExtenders && !dialExtenderIp.IsValid() {
+				// The setting turned on while this H1 dial was in flight, before
+				// this connection subscribed to the kick notice.
+				handleCancel()
+				ws.Close()
+			}
 			startConnectionWorker(func() {
 				self.runConnectionWatch(handleCtx, kick, func(reason string) {
 					handleCancel()
@@ -3263,6 +3471,15 @@ func (self *PlatformTransport) runH3(
 		if ctx.Err() != nil {
 			return
 		}
+		// a strategy that dials only extenders has no direct h3 path: the mode
+		// waits while it does, and h1 carries the transport through an extender
+		if waited, ok := self.waitH3ExtenderPath(ctx, ptMode); !ok {
+			return
+		} else if waited {
+			// what is active may have changed meanwhile
+			hadConnection = false
+			continue
+		}
 		if _, ready := self.waitProxyH3UDP(ctx); !ready {
 			return
 		}
@@ -3505,6 +3722,15 @@ func (self *PlatformTransport) runH3(
 			cancelConnect()
 			continue
 		}
+		// always use extenders may have turned on while this dial waited for
+		// its schedule, admission, or the h3 gate. Return to the top of the
+		// loop, where waitH3ExtenderPath parks the mode.
+		if self.h3DirectPathRuledOut() {
+			releaseAttempt()
+			releaseReconnect()
+			cancelConnect()
+			continue
+		}
 
 		var connStream *ConnStream
 		var err error
@@ -3710,6 +3936,13 @@ func (self *PlatformTransport) runH3(
 					conn.CloseWithError(0, reason)
 				})
 			})
+			// always use extenders may have turned on during admission or the
+			// dial, before this connection subscribed to the kick, so the
+			// notice was missed. Read after subscribing: a later change kicks.
+			if self.h3DirectPathRuledOut() {
+				handleCancel()
+				conn.CloseWithError(0, "always use extenders")
+			}
 
 			// fork: connection count and drop accounting per mode. A connection
 			// closed because the operator switched the gate is not a drop.
@@ -4418,6 +4651,9 @@ func (self *PlatformTransport) Close() {
 	// unsubscribe eagerly (idempotent; the run loop's deferred unsubscribe
 	// also fires) so a NetworkChanged broadcast racing Close cannot kick a
 	// transport whose owner already considers it dead.
+	if self.unsubAlwaysUseExtenders != nil {
+		self.unsubAlwaysUseExtenders()
+	}
 	if self.unsubNetworkChange != nil {
 		self.unsubNetworkChange()
 	}

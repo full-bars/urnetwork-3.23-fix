@@ -214,6 +214,8 @@ type IcmpBuffer[BufferId comparable] struct {
 	icmpBufferSettings     *IcmpBufferSettings
 
 	flowTracker *icmpFlowTracker
+	// the owning nat's icmp flow counters; nil for a standalone buffer
+	flowCounters *natProtocolFlowCounters
 
 	mutex sync.Mutex
 
@@ -264,6 +266,7 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 			} else {
 				sequence.Cancel()
 				delete(self.sequences, bufferId)
+				self.flowCounters.unindexed()
 				sourceSequences := self.sourceSequences[sequence.source]
 				delete(sourceSequences, bufferId)
 				if 0 == len(sourceSequences) {
@@ -287,6 +290,7 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 								sequence.destinationIp,
 							)
 						}
+						self.flowCounters.flowLimitEvicted()
 						self.removeSequenceWithLock(bufferId, sequence)
 						return true
 					})
@@ -304,6 +308,7 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 								sequence.destinationIp,
 							)
 						}
+						self.flowCounters.flowLimitEvicted()
 						self.removeSequenceWithLock(bufferId, sequence)
 						return true
 					})
@@ -332,9 +337,12 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 		sequence.receivePacketsCallback = self.receivePacketsCallback
 		sequence.flowTracker = self.flowTracker
 		if self.flowTracker != nil {
-			self.flowTracker.register(sequence, self.icmpBufferSettings)
+			for range self.flowTracker.register(sequence, self.icmpBufferSettings) {
+				self.flowCounters.flowLimitEvicted()
+			}
 		}
 		self.sequences[bufferId] = sequence
+		self.flowCounters.indexed()
 		sourceSequences := self.sourceSequences[source]
 		if sourceSequences == nil {
 			sourceSequences = map[BufferId]*IcmpSequence{}
@@ -349,6 +357,7 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 				// clean up
 				if sequence == self.sequences[bufferId] {
 					delete(self.sequences, bufferId)
+					self.flowCounters.unindexed()
 					sourceSequences := self.sourceSequences[sequence.source]
 					delete(sourceSequences, bufferId)
 					if 0 == len(sourceSequences) {
@@ -370,11 +379,14 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 	if before := self.icmpBufferSettings.beforeSequenceSendForTest; before != nil {
 		before(sequence)
 	}
-	if success, err := sequence.send(sendItem, timeout); err == nil {
+	if success, full, err := sequence.sendReportingFull(sendItem, timeout); err == nil {
 		// send() only enqueues ipPacket into sendItems on success — on every
 		// drop path (idle-close, full channel, timeout) ownership never
 		// transferred, so the caller (runShard) never sees a reason to
 		// return it to the pool. Free it here or it leaks on backpressure.
+		if full {
+			self.flowCounters.flowQueueFullDropped()
+		}
 		if !success {
 			MessagePoolReturn(ipPacket)
 		}
@@ -385,7 +397,10 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 		return false, err
 	} else {
 		// sequence closed, retry against a fresh one
-		success, err := initSequence(sequence).send(sendItem, timeout)
+		success, full, err := initSequence(sequence).sendReportingFull(sendItem, timeout)
+		if full {
+			self.flowCounters.flowQueueFullDropped()
+		}
 		if !success {
 			MessagePoolReturn(ipPacket)
 		}
@@ -400,6 +415,7 @@ func (self *IcmpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, sequ
 		return
 	}
 	delete(self.sequences, bufferId)
+	self.flowCounters.unindexed()
 	sourceSequences := self.sourceSequences[sequence.source]
 	delete(sourceSequences, bufferId)
 	if len(sourceSequences) == 0 {
@@ -500,60 +516,68 @@ func (self *IcmpSequence) IpPath() *IpPath {
 }
 
 func (self *IcmpSequence) send(sendItem *IcmpSendItem, timeout time.Duration) (bool, error) {
+	accepted, _, err := self.sendReportingFull(sendItem, timeout)
+	return accepted, err
+}
+
+// sendReportingFull enqueues sendItem into the flow's send queue. full is true
+// only when the flow is open and its queue could not accept the item within
+// timeout.
+func (self *IcmpSequence) sendReportingFull(sendItem *IcmpSendItem, timeout time.Duration) (bool, bool, error) {
 	self.sendMutex.Lock()
 	defer self.sendMutex.Unlock()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	if !self.idleCondition.UpdateOpen() {
-		return false, nil
+		return false, false, nil
 	}
 	defer self.idleCondition.UpdateClose()
 
 	select {
 	case <-self.ctx.Done():
-		return false, errors.New("Done.")
+		return false, false, errors.New("Done.")
 	default:
 	}
 
 	// fast path without arming a timer
 	select {
 	case self.sendItems <- sendItem:
-		return true, nil
+		return true, false, nil
 	default:
 	}
 
 	if timeout < 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		}
 	} else if timeout == 0 {
 		select {
 		case <-self.ctx.Done():
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
-			return true, nil
+			return true, false, nil
 		default:
-			return false, nil
+			return false, true, nil
 		}
 	} else {
 		timeoutChan := resetOrCreateTimer(&self.sendTimer, timeout)
 		select {
 		case <-self.ctx.Done():
 			self.sendTimer.Stop()
-			return false, errors.New("Done.")
+			return false, false, errors.New("Done.")
 		case self.sendItems <- sendItem:
 			self.sendTimer.Stop()
-			return true, nil
+			return true, false, nil
 		case <-timeoutChan:
-			return false, nil
+			return false, true, nil
 		}
 	}
 }

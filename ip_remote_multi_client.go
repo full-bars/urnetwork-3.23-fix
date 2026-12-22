@@ -116,8 +116,9 @@ func defaultMultiRaceClientCount() int {
 
 func DefaultMultiClientSettings() *MultiClientSettings {
 	return &MultiClientSettings{
-		SequenceBufferSize:  defaultTransferBufferSize,
-		SequenceIdleTimeout: 120 * time.Second,
+		SequenceBufferSize:          defaultTransferBufferSize,
+		SequenceIdleTimeout:         120 * time.Second,
+		SecurityPolicyStatsSettings: *DefaultSecurityPolicyStatsSettings(),
 
 		WindowSizes: map[WindowType]WindowSizeSettings{
 			// TODO increase `WindowSizeMinP2pOnly` when p2p is deployed
@@ -313,6 +314,8 @@ type MultiClientSettings struct {
 	IngressSecurityPolicyGenerator func(*SecurityPolicyStatsCollector) SecurityPolicy
 	EgressSecurityPolicyGenerator  func(context.Context, *SecurityPolicyStatsCollector) SecurityPolicy
 
+	SecurityPolicyStatsSettings SecurityPolicyStatsSettings
+
 	// Log, when set, is used by this multi client and nested components.
 	// nil resolves to DefaultLogger().
 	Log Logger
@@ -506,7 +509,7 @@ func NewRemoteUserNatMultiClient(
 
 	log := loggerOrDefault(settings.Log)
 
-	securityPolicyStats := DefaultSecurityPolicyStatsCollector()
+	securityPolicyStats := NewSecurityPolicyStatsCollector(&settings.SecurityPolicyStatsSettings)
 
 	localUserNatSettings := DefaultLocalUserNatSettings()
 	// no ulimit for local traffic

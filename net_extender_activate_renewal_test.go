@@ -98,3 +98,44 @@ func TestExtenderSignedRenewalSchedule(t *testing.T) {
 		})
 	}
 }
+
+func TestExtenderSignedRenewalUsesIdentitySlot(t *testing.T) {
+	spread := DefaultExtenderActivatorSettings().ReactivateSpread
+	now := time.Unix(1800000000, 0).UTC()
+	renewal := now.Add(23 * time.Hour)
+
+	pubA := make([]byte, ed25519.PublicKeySize)
+	pubA[0] = 1
+	pubB := make([]byte, ed25519.PublicKeySize)
+	pubB[0] = 2
+
+	makeActivator := func(pub []byte) *ExtenderActivator {
+		settings := DefaultExtenderActivatorSettings()
+		settings.PublicKey = pub
+		settings.ReactivateSpread = spread
+		return &ExtenderActivator{
+			settings:         settings,
+			reactivateOffset: extenderReactivateOffset(pub, spread),
+		}
+	}
+
+	actA := makeActivator(pubA)
+	actB := makeActivator(pubB)
+	slotA := actA.renewalSlotTime(now, renewal)
+	slotB := actB.renewalSlotTime(now, renewal)
+
+	if slotA.After(renewal) || !slotA.After(renewal.Add(-spread)) {
+		t.Fatalf("slotA=%s outside (%s, %s]", slotA, renewal.Add(-spread), renewal)
+	}
+	if got := extenderReactivatePhase(slotA, spread); got != actA.reactivateOffset {
+		t.Fatalf("slotA phase=%s, want identity offset %s", got, actA.reactivateOffset)
+	}
+	if slotA.Equal(slotB) && actA.reactivateOffset != actB.reactivateOffset {
+		t.Fatalf("distinct identities shared renewal slot %s", slotA)
+	}
+	// Very short renewal within spread of now falls back to renewal rather than <= now.
+	shortRenewal := now.Add(5 * time.Minute)
+	if got := actA.renewalSlotTime(now, shortRenewal); !got.After(now) || got.After(shortRenewal) {
+		t.Fatalf("short renewal slot=%s out of (%s, %s]", got, now, shortRenewal)
+	}
+}
