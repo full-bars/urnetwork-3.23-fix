@@ -782,6 +782,20 @@ func extractShellFunc(t *testing.T, script, name string) string {
 		return ""
 	}
 	body := rest[:endIdx]
+	// These isolated staging tests use opaque payloads and a fake tar.
+	// Supply matching size and member fixtures without issuing HTTP requests.
+	if name == "do_install" && strings.Contains(body, "prepare_release ") {
+		body = extractShellFunc(t, script, "available_bytes") + "\n" +
+			extractShellFunc(t, script, "prepare_release") + `
+release_bytes() { echo 1; }
+selected_members() {
+    case "$1" in
+        linux/*) echo "1 $1/provider" ;;
+        *) echo "1 provider" ;;
+    esac
+}
+` + body
+	}
 	// Isolated installer functions still need the real capability helper.
 	// The helper uses a subshell body rather than a brace-delimited body.
 	if strings.Contains(body, `ensure_extender_cap "`) {
@@ -1434,6 +1448,7 @@ mv() {
 }
 tar() {
     echo "tar $*" >> %q
+    workdir="$4"
     if [ -d "$workdir" ]; then
         mkdir -p "$workdir/linux/amd64"
         echo "extracted-new-binary" > "$workdir/linux/amd64/provider"

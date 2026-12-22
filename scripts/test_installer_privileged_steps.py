@@ -499,11 +499,11 @@ cp() { printf 'copy denied\\n' >&2; return 1; }
             result = subprocess.run(["sh", "-c", harness, "sh", tmp], text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((root / "bin/urnet-tools.old").read_text(), "old")
-            self.assertTrue(source.exists(), "Download was deleted by EXIT trap; trap - EXIT did not disarm cleanup")
+            self.assertFalse(workdir.exists(), "Tool copy failure leaked the work directory")
             self.assertIn("copy denied", result.stderr)
             self.assertIn("provider binary is installed", result.stdout)
             self.assertIn("service may be stopped", result.stdout)
-            self.assertIn("sudo cp", result.stdout)
+            self.assertIn("rerun the installer", result.stdout)
 
     def test_firewall_queries_expose_failure_and_recovery(self):
         for name, expected in (("firewall-cmd", "sudo firewall-cmd --state"), ("nft", "sudo nft list tables")):

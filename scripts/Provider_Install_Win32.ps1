@@ -189,47 +189,137 @@ if (-not $DownloadURL) {
     $MirrorURL = "https://github.com/full-bars/urnetwork-3.23-fix/releases/download/$ReleaseVersion/$FileName"
 }
 
-$FilePath = Join-Path -Path $env:TEMP -ChildPath ([string]$FileName)
-
-if (-not $NoRestartDownload -or -not (Test-Path $FilePath)) {
+function Get-AvailableBytes([string]$Path) {
     try {
-        Download-File -URL $DownloadURL -Destination $FilePath
-    }
-    catch {
-        Write-Warning "Primary download failed, trying GitHub mirror..."
-        Download-File -URL $MirrorURL -Destination $FilePath
-    }
-}
-
-$ExtractPath = Join-Path $env:TEMP -ChildPath "urnetwork-extracted"
-
-if (Test-Path $ExtractPath) {
-    Remove-Item -Path $ExtractPath -Recurse -Force
-}
-
-$null = New-Item -Path $ExtractPath -ItemType Directory
-
-Write-Host "Extracting $FilePath => $ExtractPath"
-tar -xzf $FilePath -C $ExtractPath
-
-$BinarySuffix = switch ($OS) {
-    "linux" { "" }
-    "windows" { ".exe" }
-}
-
-$BinaryPath = Join-Path $ExtractPath -ChildPath "provider$BinarySuffix"
-if (-not (Test-Path $BinaryPath)) {
-    # Some release tarballs nest the binary under <os>/<arch>/.
-    $NestedBinaryPath = Join-Path $ExtractPath -ChildPath "$OS/$Arch/provider$BinarySuffix"
-    if (Test-Path $NestedBinaryPath) {
-        $BinaryPath = $NestedBinaryPath
+        $Root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+        return [IO.DriveInfo]::new($Root).AvailableFreeSpace
+    } catch {
+        Write-Warning "Cannot measure free space at $Path"
+        return $null
     }
 }
 
-if (-not (Test-Path $BinaryPath)) {
-    Write-Error "File $BinaryPath not found: The downloaded archive file is most likely corrupt"
-    exit 1
+function Get-DownloadBytes {
+    if ($ReleaseAsset.size -match '^[1-9][0-9]{0,14}$') { return [long]$ReleaseAsset.size }
+    foreach ($Url in @($DownloadURL, $MirrorURL)) {
+        try {
+            $Response = Invoke-WebRequest -UseBasicParsing -Method Head -Uri $Url -ErrorAction Stop
+            $Length = [string]$Response.Headers['Content-Length']
+            if ($Length -match '^[1-9][0-9]{0,14}$') { return [long]$Length }
+        } catch { continue }
+    }
+    throw "Cannot determine download size for $FileName from metadata or Content-Length"
 }
+
+$AdvisoryFreeBytes = 1GB
+$BinarySuffix = if ($OS -eq "windows") { ".exe" } else { "" }
+$Override = if ($env:TEMP) { $env:TEMP } else { $env:TMP }
+if ($Override) {
+    $Candidates = @($Override)
+} else {
+    $Candidates = @($env:ProgramData, (Split-Path -Parent $Destination), [IO.Path]::GetTempPath()) |
+        Where-Object { $_ } | Select-Object -Unique
+}
+$Cache = if ($Override) { Join-Path $Override $FileName }
+$Reuse = $NoRestartDownload -and $Cache -and (Test-Path -LiteralPath $Cache -PathType Leaf)
+if (-not $Reuse) { $Compressed = Get-DownloadBytes }
+$ExtractPath = $null
+$Complete = $false
+$Deferred = @()
+try {
+    :passes foreach ($Pass in 'measured', 'unknown') {
+        if ($Pass -eq 'unknown') { $Candidates = $Deferred }
+        foreach ($Base in $Candidates) {
+            if (-not (Test-Path -LiteralPath $Base -PathType Container)) {
+                Write-Warning "$Base is missing or inaccessible (download requires $Compressed bytes)"
+                continue
+            }
+            $Trial = Join-Path $Base ("urnetwork-install-" + [guid]::NewGuid())
+            try {
+                $null = New-Item -ItemType Directory -Path $Trial -ErrorAction Stop
+            } catch {
+                Write-Warning "$Base is not writable (download requires $Compressed bytes)"
+                continue
+            }
+            $ExtractPath = $Trial
+            $Selected = $false
+            try {
+                if ($Reuse) {
+                    $FilePath = $Cache
+                } else {
+                    $Before = Get-AvailableBytes $ExtractPath
+                    if ($null -eq $Before -and $Pass -eq 'measured') {
+                        $Deferred += $Base
+                        continue
+                    }
+                    if ($null -ne $Before -and $Before -lt $Compressed) {
+                        Write-Warning "$Base has $Before bytes available, download requires $Compressed bytes"
+                        continue
+                    }
+                    $FilePath = Join-Path $ExtractPath 'provider.tar.gz'
+                    try { Download-File -URL $DownloadURL -Destination $FilePath }
+                    catch {
+                        Write-Warning "Primary download failed, trying GitHub mirror..."
+                        Download-File -URL $MirrorURL -Destination $FilePath
+                    }
+                }
+
+                $Listing = tar -tzvf $FilePath
+                if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $FilePath" }
+                $Members = @{}
+                [long]$Required = 0
+                foreach ($Line in $Listing) {
+                    if ($Line -notmatch '^-') { continue }
+                    $Fields = $Line -split '\s+'
+                    $Name = $Fields[-1] -replace '^\./', ''
+                    if ($Name -cnotin @("provider$BinarySuffix", "$OS/$Arch/provider$BinarySuffix",
+                                       "urnet-tools.exe", "$OS/$Arch/urnet-tools.exe")) { continue }
+                    $Leaf = ($Name -split '/')[-1]
+                    # GNU tar combines owner/group. Windows bsdtar lists both separately.
+                    $Size = if ($Fields[1] -match '/') { $Fields[2] } else { $Fields[4] }
+                    if ($Members.ContainsKey($Leaf) -or $Size -notmatch '^[0-9]+$') {
+                        throw "Invalid or duplicate $Name in $FilePath"
+                    }
+                    $Required += [long]$Size
+                    $Members[$Leaf] = $Fields[-1]
+                }
+                if (-not $Members.ContainsKey("provider$BinarySuffix")) {
+                    throw "Missing provider for $OS/$Arch in $FilePath"
+                }
+                if (-not $Reuse) {
+                    $Free = Get-AvailableBytes $ExtractPath
+                    if ($null -eq $Free -and $Pass -eq 'measured') {
+                        $Deferred += $Base
+                        continue
+                    }
+                    if ($null -ne $Free -and $Free -lt $Required) {
+                        Write-Warning "$Base has $Free bytes available, extraction requires $Required bytes"
+                        continue
+                    }
+                    if ($null -ne $Before -and $Before -lt $AdvisoryFreeBytes) {
+                        Write-Warning "Low space at $Base ($Before bytes before download, below 1 GiB), continuing"
+                    }
+                }
+                $Names = @($Members.Values)
+                tar -xzf $FilePath -C $ExtractPath @Names
+                if ($LASTEXITCODE -ne 0) { throw "Failed to extract $FilePath into $ExtractPath" }
+                $BinaryPath = Join-Path $ExtractPath $Members["provider$BinarySuffix"]
+                if (-not (Test-Path -LiteralPath $BinaryPath -PathType Leaf) -or
+                    (Get-Item -LiteralPath $BinaryPath).Length -eq 0) { throw "Invalid provider at $BinaryPath" }
+                if (-not $NoCleanup -and -not $Reuse) { Remove-Item -LiteralPath $FilePath -Force }
+                $Selected = $true
+                break passes
+            } finally {
+                if (-not $Selected) {
+                    Remove-Item -LiteralPath $ExtractPath -Recurse -Force
+                    $ExtractPath = $null
+                }
+            }
+        }
+    }
+    if (-not $ExtractPath) {
+        throw "No usable work directory. Set TEMP or TMP to a writable volume with enough space. TEMP takes precedence and the first nonempty override is binding."
+    }
 
 # The release tarballs name the binary provider<.exe> (both the flat per-arch
 # tarball and the nested universal one), but the fork installs it under the
@@ -359,7 +449,7 @@ if (Test-Path $ExtractedTool) {
 if (-not $ToolGoInstalled -and $ToolAsset -and $ToolDigest) {
     $ToolDownloadURL = "https://dl.fullbars.xyz/releases/download/$ReleaseVersion/$ToolAssetName"
     $ToolMirrorURL = "https://github.com/full-bars/urnetwork-3.23-fix/releases/download/$ReleaseVersion/$ToolAssetName"
-    $ToolTemp = Join-Path $env:TEMP $ToolAssetName
+    $ToolTemp = Join-Path $ExtractPath $ToolAssetName
     Write-Host "Installing Go urnet-tools binary ($ToolAssetName) via download..."
     try {
         try {
@@ -442,10 +532,11 @@ else {
     Write-Host "Add the following path to your `$PATH: $Destination"
 }
 
-if (-not $NoCleanup) {
-    Write-Host "Cleaning up temporary files"
-    Remove-Item -Path $FilePath
-    Remove-Item -Path $ExtractPath -Recurse -Force
+    $Complete = $true
+} finally {
+    if ($ExtractPath -and (-not $Complete -or -not $NoCleanup)) {
+        Remove-Item -LiteralPath $ExtractPath -Recurse -Force
+    }
 }
 
 Write-Host "Installation complete! Restart your terminal or command-line for the changes to take effect."
