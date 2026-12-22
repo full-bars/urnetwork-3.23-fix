@@ -181,27 +181,29 @@ func (self *ipv6FragmentReassembler) processResultAt(
 
 	datagram := self.datagrams[key]
 	if datagram == nil {
-		self.makeDatagramRoom(now)
 		// the fragment's own bytes are charged, not the pool allocation's
 		// capacity (see the ipv4 admission): capacity held only ~7 fragments
 		// of a 16 KiB budget regardless of their size
 		packetCost := len(packet)
-		if self.maxRetainedBytes < packetCost {
+		if self.maxRetainedBytes < packetCost ||
+			(self.maxRetainedBytesPerSource > 0 && packetCost > self.maxRetainedBytesPerSource) {
 			MessagePoolReturn(packet)
 			return ipFragmentProcessResult{fragment: true}
 		}
-		for self.retainedByteCount+packetCost > self.maxRetainedBytes {
-			if !self.releaseOldestDatagram() {
-				MessagePoolReturn(packet)
-				return ipFragmentProcessResult{fragment: true}
-			}
-		}
+		// Shed this source's excess before evicting anyone else's work.
 		if 0 < self.maxRetainedBytesPerSource {
 			for self.retainedBytesForSource(key.source)+packetCost > self.maxRetainedBytesPerSource {
 				if !self.releaseOldestDatagramForSource(key.source) {
 					MessagePoolReturn(packet)
 					return ipFragmentProcessResult{fragment: true}
 				}
+			}
+		}
+		self.makeDatagramRoom(key.source)
+		for self.retainedByteCount+packetCost > self.maxRetainedBytes {
+			if !self.releaseOldestDatagram() {
+				MessagePoolReturn(packet)
+				return ipFragmentProcessResult{fragment: true}
 			}
 		}
 		datagram = &ipv6FragmentDatagram{
@@ -356,8 +358,21 @@ func (self *ipv6FragmentReassembler) processResultAt(
 	}
 }
 
-func (self *ipv6FragmentReassembler) makeDatagramRoom(now time.Time) {
-	self.expire(now)
+func (self *ipv6FragmentReassembler) makeDatagramRoom(source TransferPath) {
+	// Small out-of-order tails can exhaust the count well below the byte
+	// quota. Apply the provider's half-share to slots as well as bytes.
+	const share = ipv6FragmentReassemblyMaxDatagrams / 2
+	if self.maxRetainedBytesPerSource > 0 && len(self.datagrams) >= share {
+		count := 0
+		for key := range self.datagrams {
+			if key.source == source {
+				count++
+			}
+		}
+		if count >= share {
+			self.releaseOldestDatagramForSource(source)
+		}
+	}
 	for len(self.datagrams) >= ipv6FragmentReassemblyMaxDatagrams {
 		if !self.releaseOldestDatagram() {
 			return

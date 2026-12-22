@@ -145,3 +145,30 @@ func TestFragmentGatePerSourceQuotaProtectsOtherSources(t *testing.T) {
 		returnFragments(goodFragments[0])
 	}
 }
+
+func TestFragmentGateSmallTailsCannotDisplaceOtherSource(t *testing.T) {
+	for _, version := range []int{4, 6} {
+		r := newFragmentReassembler(version)
+		defer r.close()
+		setFragmentMaxRetainedBytes(r, providerIngressFragmentMaxRetainedBytes)
+		setFragmentPerSourceMaxRetainedBytes(t, r, providerIngressFragmentMaxRetainedBytesPerSource)
+		base := time.Unix(1, 0)
+		good, busy := TransferPath{SourceId: Id{1}}, TransferPath{SourceId: Id{2}}
+		goodSet, _ := fragmentSet(t, version, 2400, 1280)
+		feedFragmentFrom(r, good, goodSet[0], base)
+		for i := 1; i <= ipv4FragmentReassemblyMaxDatagrams; i++ {
+			fragments, _ := fragmentSet(t, version, 1300, 1280)
+			if len(fragments) != 2 || len(fragments[1])*ipv4FragmentReassemblyMaxDatagrams >= providerIngressFragmentMaxRetainedBytesPerSource {
+				t.Fatal("expected small trailing fragments")
+			}
+			MessagePoolReturn(fragments[0])
+			feedFragmentFrom(r, busy, fragments[1], base.Add(time.Duration(i)*time.Millisecond))
+		}
+		result := feedFragmentFrom(r, good, goodSet[1], base.Add(time.Second))
+		if result.packet == nil {
+			t.Errorf("v%d: small tails displaced another source", version)
+		} else {
+			MessagePoolReturn(result.packet)
+		}
+	}
+}
