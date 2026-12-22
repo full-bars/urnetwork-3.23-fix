@@ -436,3 +436,23 @@ func TestSecurityPolicyStatsCollectorConcurrentAddIsSafe(t *testing.T) {
 		t.Fatalf("expected total count %d after concurrent adds, got %d", want, total)
 	}
 }
+
+func TestSecurityPolicyStatsCollectorCustomCapSettings(t *testing.T) {
+	collector := NewSecurityPolicyStatsCollector(&SecurityPolicyStatsSettings{
+		MaxDestinationsPerResult: 128,
+	})
+	for port := 1; port <= 200; port++ {
+		collector.AddDestination(&IpPath{
+			Version:         4,
+			Protocol:        IpProtocolTcp,
+			DestinationPort: port,
+		}, SecurityPolicyResultAllow, 1)
+	}
+	stats := collector.Stats(false)[SecurityPolicyResultAllow]
+	if len(stats) != 128 {
+		t.Fatalf("expected 128 destination entries, got %d", len(stats))
+	}
+	if stats[securityPolicyStatsOverflowDestination] != 73 {
+		t.Fatalf("expected overflow count 73, got %d", stats[securityPolicyStatsOverflowDestination])
+	}
+}
