@@ -103,6 +103,7 @@ func TestExtenderDirectoryCounterSaveAllocatesForTheAddressesAlone(t *testing.T)
 		store := &testExtenderDirectoryStreamStore{}
 		directory, rootPrivateKey := newTestExtenderDirectory(t, clock, func(settings *ExtenderDirectorySettings) {
 			settings.Store = store
+			settings.KeepPostQuantumProofs = true
 		})
 		signRecord := func(publicKey ed25519.PublicKey, ip netip.Addr, issueTime time.Time, fill byte) *protocol.ExtenderRecord {
 			record := signTestRecord(

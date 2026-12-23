@@ -131,6 +131,7 @@ func newTestFormatDirectory(
 	t.Helper()
 	directory, rootPrivateKey := newTestExtenderDirectory(t, clock, func(settings *ExtenderDirectorySettings) {
 		settings.Store = store
+		settings.KeepPostQuantumProofs = true
 	})
 	messages := &testFormatMessages{
 		keyHexRecords:     map[string]*protocol.ExtenderRecord{},
@@ -194,6 +195,7 @@ func newTestLoadedDirectory(t *testing.T, clock *testClock, stateBytes []byte) (
 	settings.Now = clock.Now
 	settings.NetworkHosts = []string{testExtenderNetworkHost}
 	settings.Store = store
+	settings.KeepPostQuantumProofs = true
 	ctx, cancel := context.WithCancel(context.Background())
 	directory := NewExtenderDirectory(ctx, settings)
 	t.Cleanup(func() {
