@@ -4,6 +4,9 @@
 
 ### Changed
 
+- Restrict an owned control socket directory before creating the socket.
+- Enforce the per-source TCP and UDP flow limit when admitting a new flow.
+
 - **A signed-in operator directory registers its client by itself.** A child of `provide --all-operators` whose directory holds a network sign-in that names no client, and no client history, no longer needs `--allow-client-registration` for its first start. A missing `.provider.key` beside client history, a sign-in that names a client, or no sign-in still refuses. `provider start` help no longer says it asks first, since a new device has always registered itself.
 
 - **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.

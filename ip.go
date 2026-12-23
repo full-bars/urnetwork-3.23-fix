@@ -19,8 +19,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/exp/maps"
-
 	// "google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect/protocol"
@@ -1372,8 +1370,8 @@ func (self *UdpBuffer[BufferId]) udpSend(
 		}
 
 		if 0 < self.udpBufferSettings.UserLimit {
-			if sourceSequences := self.sourceSequences[source]; self.udpBufferSettings.UserLimit < len(sourceSequences) {
-				applyLruUserLimit(maps.Values(sourceSequences), self.udpBufferSettings.UserLimit, func(sequence *UdpSequence) bool {
+			if sourceSequences := self.sourceSequences[source]; self.udpBufferSettings.UserLimit <= len(sourceSequences) {
+				applyLruMapLimit(sourceSequences, self.udpBufferSettings.UserLimit-1, func(bufferId BufferId, sequence *UdpSequence) bool {
 					if v := self.log.V(1); v.Enabled() {
 						v.Infof(
 							"[lnr]udp limit source %s->%s\n",
@@ -1385,6 +1383,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 						)
 					}
 					self.flowCounters.flowLimitEvicted()
+					self.removeSequenceWithLock(bufferId, sequence)
 					return true
 				})
 			}
@@ -2408,6 +2407,25 @@ type TcpBuffer[BufferId comparable] struct {
 	sourceSequences map[TransferPath]map[BufferId]*TcpSequence
 }
 
+// removeSequenceWithLock retires a TCP sequence before canceling it.
+// The identity check makes deferred worker cleanup idempotent.
+func (self *TcpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, sequence *TcpSequence) {
+	if self.sequences[bufferId] != sequence {
+		return
+	}
+	delete(self.sequences, bufferId)
+	sourceSequences := self.sourceSequences[sequence.source]
+	delete(sourceSequences, bufferId)
+	if len(sourceSequences) == 0 {
+		delete(self.sourceSequences, sequence.source)
+		if self.bw != nil {
+			self.bw.Clients.Add(-1)
+			self.bw.RemoveSession(sequence.source)
+		}
+	}
+	sequence.Cancel()
+}
+
 // CancelSource cancels every flow of one source client and returns how many. It
 // only cancels: each sequence's own exit path removes it from the maps.
 func (self *TcpBuffer[BufferId]) CancelSource(sourceId Id) int {
@@ -2488,8 +2506,8 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 		}
 
 		if 0 < self.tcpBufferSettings.UserLimit {
-			if sourceSequences := self.sourceSequences[source]; self.tcpBufferSettings.UserLimit < len(sourceSequences) {
-				applyLruUserLimit(maps.Values(sourceSequences), self.tcpBufferSettings.UserLimit, func(sequence *TcpSequence) bool {
+			if sourceSequences := self.sourceSequences[source]; self.tcpBufferSettings.UserLimit <= len(sourceSequences) {
+				applyLruMapLimit(sourceSequences, self.tcpBufferSettings.UserLimit-1, func(bufferId BufferId, sequence *TcpSequence) bool {
 					if v := self.log.V(1); v.Enabled() {
 						v.Infof(
 							"[lnr]tcp limit source %s->%s\n",
@@ -2501,6 +2519,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 						)
 					}
 					self.flowCounters.flowLimitEvicted()
+					self.removeSequenceWithLock(bufferId, sequence)
 					return true
 				})
 			}
