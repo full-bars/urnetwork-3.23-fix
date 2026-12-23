@@ -67,6 +67,8 @@ type updateConfig struct {
 	// release API. Empty means the release predates tool assets — the
 	// self-update leg then skips rather than unverified-downloads.
 	ToolDigest string
+	// ToolPinnedByURL is set when the operator gave --url and no --tag.
+	ToolPinnedByURL bool
 	// ToolAssetURL is the download URL for the tool's own asset. Distinct
 	// from AssetURL (the provider tarball): the self-update leg must NEVER
 	// reuse AssetURL, which is provider-scoped.
@@ -496,6 +498,8 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 			return err
 		}
 	}
+
+	cfg.ToolPinnedByURL = cfg.ToolAssetURL != "" && cfg.Tag == ""
 
 	// Resolve the release + tool asset digest.
 	var rel *releaseInfo
@@ -1879,7 +1883,7 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 		}
 		fmt.Println("tool sha256 verified")
 	}
-	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, "urnetwork-provider-"+cfg.Tag+".tar.gz"); err != nil {
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...); err != nil {
 		return fmt.Errorf("release signature: %w", err)
 	}
 	if !isRecognizedExecutable(staged) {
@@ -2443,4 +2447,13 @@ func urlpkgParseReleaseAsset(raw string) (string, error) {
 		return "", err
 	}
 	return path.Base(u.Path), nil
+}
+
+// toolMustList is what a signed manifest must also name before urnet-tools is
+// installed: the tool has the same file name in every release.
+func toolMustList(cfg updateConfig) []string {
+	if cfg.ToolPinnedByURL {
+		return nil
+	}
+	return []string{"urnetwork-provider-" + cfg.Tag + ".tar.gz"}
 }

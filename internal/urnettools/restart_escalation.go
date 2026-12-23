@@ -195,7 +195,7 @@ func stageToolForEscalation(cfg updateConfig) string {
 		fmt.Printf("note: staged-restart escalation unavailable (%v)\n", err)
 		return ""
 	}
-	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, "urnetwork-provider-"+cfg.Tag+".tar.gz"); err != nil {
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...); err != nil {
 		fmt.Printf("note: staged-restart escalation unavailable (release signature: %v)\n", err)
 		return ""
 	}
