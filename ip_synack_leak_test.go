@@ -73,7 +73,7 @@ func TestTcpSequenceRunReturnsPacketOnDialFailure(t *testing.T) {
 	// Drive the SYN that makes Run allocate the SynAck packet, then dial (and
 	// fail). synPacket is freed by Run itself at the post-SYN MessagePoolReturn
 	// (ip.go:2078) — it is not part of the leak under test.
-	seq.sendItems <- &TcpSendItem{
+	seq.sendItems.in() <- &TcpSendItem{
 		tcp:      &parsedTcp{syn: true},
 		ipPacket: MessagePoolGet(2048),
 	}

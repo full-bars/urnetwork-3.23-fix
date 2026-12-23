@@ -57,6 +57,8 @@
 
 ### Changed
 
+- **Each TCP and UDP flow starts with small queues.** A flow allocated its three full packet queues up front. They now hold 8 packets and grow to the same maximum the first time they fill, which saves about 24 KiB for each flow that never builds a backlog.
+
 - **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
 

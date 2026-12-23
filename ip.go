@@ -1469,7 +1469,7 @@ type UdpSequence struct {
 	closeOnce             sync.Once
 
 	sendMutex sync.Mutex
-	sendItems chan *UdpSendItem
+	sendItems *flowQueue[*UdpSendItem]
 
 	idleCondition *IdleCondition
 
@@ -1514,18 +1514,18 @@ func NewUdpSequence(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 // newUdpSendItemQueue allocates the per-flow send queue, or nothing for the
 // shared socket lifecycle, whose datagrams are written by their sender.
-func newUdpSendItemQueue(udpBufferSettings *UdpBufferSettings) chan *UdpSendItem {
+func newUdpSendItemQueue(udpBufferSettings *UdpBufferSettings) *flowQueue[*UdpSendItem] {
 	if udpBufferSettings.SharedSocketLifecycle {
 		return nil
 	}
-	return make(chan *UdpSendItem, udpBufferSettings.SequenceBufferSize)
+	return newFlowQueue[*UdpSendItem](udpBufferSettings.SequenceBufferSize)
 }
 
 // ensureSendItems repairs the send queue for a flow that fell back to the
 // per-flow Run loop after a shared-lifecycle registration failed.
 func (self *UdpSequence) ensureSendItems() {
 	if self.sendItems == nil {
-		self.sendItems = make(chan *UdpSendItem, self.udpBufferSettings.SequenceBufferSize)
+		self.sendItems = newFlowQueue[*UdpSendItem](self.udpBufferSettings.SequenceBufferSize)
 	}
 }
 
@@ -1562,19 +1562,21 @@ func (self *UdpSequence) sendReportingFull(sendItem *UdpSendItem, timeout time.D
 	default:
 	}
 
+	if self.sendItems.offer(sendItem) {
+		return true, false, nil
+	}
+
 	if timeout < 0 {
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
+		case self.sendItems.in() <- sendItem:
 			return true, false, nil
 		}
 	} else if timeout == 0 {
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
-			return true, false, nil
 		default:
 			return false, true, nil
 		}
@@ -1582,7 +1584,7 @@ func (self *UdpSequence) sendReportingFull(sendItem *UdpSendItem, timeout time.D
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
+		case self.sendItems.in() <- sendItem:
 			return true, false, nil
 		case <-time.After(timeout):
 			return false, true, nil
@@ -1664,7 +1666,9 @@ func (self *UdpSequence) Run() {
 		payload  []byte
 		ipPacket []byte
 	}
-	var writePayloads chan writePayload
+	var writePayloads *flowQueue[writePayload]
+	// this goroutine's place in the send queue
+	items := self.sendItems.head()
 
 	defer func() {
 		self.Close()
@@ -1672,15 +1676,18 @@ func (self *UdpSequence) Run() {
 		func() {
 			self.sendMutex.Lock()
 			defer self.sendMutex.Unlock()
-			close(self.sendItems)
+			self.sendItems.close()
 		}()
 
 		// drain the channel
 		func() {
 			for {
 				select {
-				case sendItem, ok := <-self.sendItems:
+				case sendItem, ok := <-items.out():
 					if !ok {
+						if items.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(sendItem.ipPacket)
@@ -1693,10 +1700,14 @@ func (self *UdpSequence) Run() {
 		// drain write payloads after the main send loop exits, catching any
 		// items the loop enqueued after the write goroutine's own drain ran
 		if writePayloads != nil {
+			queued := writePayloads.head()
 			for {
 				select {
-				case p, ok := <-writePayloads:
+				case p, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(p.ipPacket)
@@ -1732,17 +1743,21 @@ func (self *UdpSequence) Run() {
 
 	// pipelines
 
-	writePayloads = make(chan writePayload, self.udpBufferSettings.SequenceBufferSize)
+	writePayloads = newFlowQueue[writePayload](self.udpBufferSettings.SequenceBufferSize)
 	go HandleError(func() {
 		defer self.cancel()
+		queued := writePayloads.head()
 
 		// on exit, return any buffers still queued so they aren't leaked from
 		// the message pool (mirrors the readPackets drain below)
 		defer func() {
 			for {
 				select {
-				case writePayload, ok := <-writePayloads:
+				case writePayload, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(writePayload.ipPacket)
@@ -1756,8 +1771,11 @@ func (self *UdpSequence) Run() {
 			select {
 			case <-self.ctx.Done():
 				return
-			case writePayload, ok := <-writePayloads:
+			case writePayload, ok := <-queued.out():
 				if !ok {
+					if queued.advance() {
+						continue
+					}
 					return
 				}
 				payload := writePayload.payload
@@ -1815,15 +1833,19 @@ func (self *UdpSequence) Run() {
 	if self.socketReadPoller != nil && self.socketReadPoller.register(self, socket) {
 		defer self.socketReadPoller.unregister(self)
 	} else {
-		readPackets := make(chan []byte, self.udpBufferSettings.SequenceBufferSize)
+		readPackets := newFlowQueue[[]byte](self.udpBufferSettings.SequenceBufferSize)
 		go HandleError(func() {
 			defer self.cancel()
+			queued := readPackets.head()
 
 			defer func() {
 				for {
 					select {
-					case packet, ok := <-readPackets:
+					case packet, ok := <-queued.out():
 						if !ok {
+							if queued.advance() {
+								continue
+							}
 							return
 						}
 						self.receivePacket(packet)
@@ -1835,8 +1857,11 @@ func (self *UdpSequence) Run() {
 				select {
 				case <-self.ctx.Done():
 					return
-				case packet, ok := <-readPackets:
+				case packet, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					self.receivePacket(packet)
@@ -1847,7 +1872,7 @@ func (self *UdpSequence) Run() {
 		go HandleError(func() {
 			defer func() {
 				self.cancel()
-				close(readPackets)
+				readPackets.close()
 			}()
 
 			buffer := make([]byte, self.udpBufferSettings.ReadBufferByteCount)
@@ -1886,10 +1911,12 @@ func (self *UdpSequence) Run() {
 						if v := self.log.V(1); v.Enabled() {
 							v.Infof("[f%d]udp receive %d\n", forwardIter, len(packet))
 						}
-						select {
-						case <-self.ctx.Done():
-							MessagePoolReturn(packet)
-						case readPackets <- packet:
+						if !readPackets.offer(packet) {
+							select {
+							case <-self.ctx.Done():
+								MessagePoolReturn(packet)
+							case readPackets.in() <- packet:
+							}
 						}
 					}
 				}
@@ -1923,8 +1950,11 @@ func (self *UdpSequence) Run() {
 		select {
 		case <-self.ctx.Done():
 			return
-		case sendItem, ok := <-self.sendItems:
+		case sendItem, ok := <-items.out():
 			if !ok {
+				if items.advance() {
+					continue
+				}
 				return
 			}
 			payload := sendItem.udp.payload
@@ -1935,11 +1965,13 @@ func (self *UdpSequence) Run() {
 					sendIter: sendIter,
 					ipPacket: sendItem.ipPacket,
 				}
-				select {
-				case writePayloads <- writePayload:
-				case <-self.ctx.Done():
-					MessagePoolReturn(sendItem.ipPacket)
-					return
+				if !writePayloads.offer(writePayload) {
+					select {
+					case writePayloads.in() <- writePayload:
+					case <-self.ctx.Done():
+						MessagePoolReturn(sendItem.ipPacket)
+						return
+					}
 				}
 			} else {
 				MessagePoolReturn(sendItem.ipPacket)
@@ -2494,7 +2526,7 @@ type TcpSequence struct {
 	bw *ProxyBandwidth
 
 	sendMutex sync.Mutex
-	sendItems chan *TcpSendItem
+	sendItems *flowQueue[*TcpSendItem]
 
 	idleCondition *IdleCondition
 
@@ -2529,7 +2561,7 @@ func NewTcpSequence(ctx context.Context, receiveCallback ReceivePacketFunction,
 		log:               loggerOrDefault(tcpBufferSettings.Log),
 		receiveCallback:   receiveCallback,
 		tcpBufferSettings: tcpBufferSettings,
-		sendItems:         make(chan *TcpSendItem, tcpBufferSettings.SequenceBufferSize),
+		sendItems:         newFlowQueue[*TcpSendItem](tcpBufferSettings.SequenceBufferSize),
 		idleCondition:     NewIdleCondition(),
 		ConnectionState: ConnectionState{
 			source:          source,
@@ -2585,19 +2617,21 @@ func (self *TcpSequence) sendReportingFull(sendItem *TcpSendItem, timeout time.D
 	default:
 	}
 
+	if self.sendItems.offer(sendItem) {
+		return true, false, nil
+	}
+
 	if timeout < 0 {
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
+		case self.sendItems.in() <- sendItem:
 			return true, false, nil
 		}
 	} else if timeout == 0 {
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
-			return true, false, nil
 		default:
 			return false, true, nil
 		}
@@ -2605,7 +2639,7 @@ func (self *TcpSequence) sendReportingFull(sendItem *TcpSendItem, timeout time.D
 		select {
 		case <-self.ctx.Done():
 			return false, false, errors.New("Done.")
-		case self.sendItems <- sendItem:
+		case self.sendItems.in() <- sendItem:
 			return true, false, nil
 		case <-time.After(timeout):
 			return false, true, nil
@@ -2619,7 +2653,9 @@ func (self *TcpSequence) Run() {
 		payload  []byte
 		ipPacket []byte
 	}
-	var writePayloads chan writePayload
+	var writePayloads *flowQueue[writePayload]
+	// this goroutine's place in the send queue
+	items := self.sendItems.head()
 
 	defer func() {
 		atomic.AddInt64(&activeConnectionCount, -1)
@@ -2628,15 +2664,18 @@ func (self *TcpSequence) Run() {
 		func() {
 			self.sendMutex.Lock()
 			defer self.sendMutex.Unlock()
-			close(self.sendItems)
+			self.sendItems.close()
 		}()
 
 		// drain the channel
 		func() {
 			for {
 				select {
-				case sendItem, ok := <-self.sendItems:
+				case sendItem, ok := <-items.out():
 					if !ok {
+						if items.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(sendItem.ipPacket)
@@ -2648,10 +2687,14 @@ func (self *TcpSequence) Run() {
 
 		// drain write payloads after the main send loop exits
 		if writePayloads != nil {
+			queued := writePayloads.head()
 			for {
 				select {
-				case p, ok := <-writePayloads:
+				case p, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(p.ipPacket)
@@ -2680,7 +2723,13 @@ func (self *TcpSequence) Run() {
 		select {
 		case <-self.ctx.Done():
 			return
-		case sendItem := <-self.sendItems:
+		case sendItem, ok := <-items.out():
+			if !ok {
+				if items.advance() {
+					continue
+				}
+				return
+			}
 			self.log.V(2).Infof("[init]send(%d)\n", len(sendItem.tcp.payload))
 			// the first packet must be a syn
 			if sendItem.tcp.syn {
@@ -2837,17 +2886,21 @@ func (self *TcpSequence) Run() {
 
 	// pipelines
 
-	writePayloads = make(chan writePayload, self.tcpBufferSettings.SequenceBufferSize)
+	writePayloads = newFlowQueue[writePayload](self.tcpBufferSettings.SequenceBufferSize)
 	go HandleError(func() {
 		defer self.cancel()
+		queued := writePayloads.head()
 
 		// on exit, return any buffers still queued so they aren't leaked from
 		// the message pool (mirrors the readPackets drain below)
 		defer func() {
 			for {
 				select {
-				case writePayload, ok := <-writePayloads:
+				case writePayload, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					MessagePoolReturn(writePayload.ipPacket)
@@ -2861,8 +2914,11 @@ func (self *TcpSequence) Run() {
 			select {
 			case <-self.ctx.Done():
 				return
-			case writePayload, ok := <-writePayloads:
+			case writePayload, ok := <-queued.out():
 				if !ok {
+					if queued.advance() {
+						continue
+					}
 					return
 				}
 				payload := writePayload.payload
@@ -2923,15 +2979,19 @@ func (self *TcpSequence) Run() {
 		}
 	}, self.cancel)
 
-	readPackets := make(chan []byte, self.tcpBufferSettings.SequenceBufferSize)
+	readPackets := newFlowQueue[[]byte](self.tcpBufferSettings.SequenceBufferSize)
 	go HandleError(func() {
 		defer self.cancel()
+		queued := readPackets.head()
 
 		defer func() {
 			for {
 				select {
-				case packet, ok := <-readPackets:
+				case packet, ok := <-queued.out():
 					if !ok {
+						if queued.advance() {
+							continue
+						}
 						return
 					}
 					receive(packet)
@@ -2943,8 +3003,11 @@ func (self *TcpSequence) Run() {
 			select {
 			case <-self.ctx.Done():
 				return
-			case packet, ok := <-readPackets:
+			case packet, ok := <-queued.out():
 				if !ok {
+					if queued.advance() {
+						continue
+					}
 					return
 				}
 				receive(packet)
@@ -2967,14 +3030,14 @@ func (self *TcpSequence) Run() {
 					packet, err = self.RstAck()
 				}()
 				if err == nil {
-					select {
-					case readPackets <- packet:
-						fin = true
+					if !readPackets.offer(packet) {
+						readPackets.in() <- packet
 					}
+					fin = true
 				}
 			}
 
-			close(readPackets)
+			readPackets.close()
 		}()
 
 		buffer := make([]byte, self.tcpBufferSettings.ReadBufferByteCount)
@@ -3056,10 +3119,12 @@ func (self *TcpSequence) Run() {
 				}
 
 				for _, packet := range packets {
-					select {
-					case <-self.ctx.Done():
-						MessagePoolReturn(packet)
-					case readPackets <- packet:
+					if !readPackets.offer(packet) {
+						select {
+						case <-self.ctx.Done():
+							MessagePoolReturn(packet)
+						case readPackets.in() <- packet:
+						}
 					}
 				}
 			}
@@ -3079,10 +3144,14 @@ func (self *TcpSequence) Run() {
 						self.receiveSeq += 1
 					}()
 					if finErr == nil {
-						select {
-						case <-self.ctx.Done():
-							MessagePoolReturn(finPacket)
-						case readPackets <- finPacket:
+						if !readPackets.offer(finPacket) {
+							select {
+							case <-self.ctx.Done():
+								MessagePoolReturn(finPacket)
+							case readPackets.in() <- finPacket:
+								fin = true
+							}
+						} else {
 							fin = true
 						}
 					}
@@ -3169,7 +3238,13 @@ func (self *TcpSequence) Run() {
 		select {
 		case <-self.ctx.Done():
 			return
-		case sendItem := <-self.sendItems:
+		case sendItem, ok := <-items.out():
+			if !ok {
+				if items.advance() {
+					continue
+				}
+				return
+			}
 			lastActivityTime = time.Now()
 			if self.log.V(2).Enabled() {
 				if "ACK" != tcpFlagsString(sendItem.tcp) {
@@ -3252,12 +3327,11 @@ func (self *TcpSequence) Run() {
 					sendIter: sendIter,
 					ipPacket: sendItem.ipPacket,
 				}
-				select {
-				case writePayloads <- writePayload:
+				if writePayloads.offer(writePayload) {
 					nonBlockingByteCount += uint32(len(payload))
-				default:
+				} else {
 					select {
-					case writePayloads <- writePayload:
+					case writePayloads.in() <- writePayload:
 						blockingByteCount += uint32(len(payload))
 					case <-self.ctx.Done():
 						MessagePoolReturn(sendItem.ipPacket)
@@ -3295,7 +3369,7 @@ func (self *TcpSequence) Run() {
 
 			if sendItem.tcp.fin {
 				// flush the write channel to propage the FIN and close the sequence
-				close(writePayloads)
+				writePayloads.close()
 				fin = true
 			}
 

@@ -39,7 +39,7 @@ func dialFailureAnswer(t *testing.T, dialErr error) [][]byte {
 	)
 	done := make(chan struct{})
 	go func() { tcp.Run(); close(done) }()
-	tcp.sendItems <- &TcpSendItem{tcp: &parsedTcp{syn: true}, ipPacket: MessagePoolGet(2048)}
+	tcp.sendItems.in() <- &TcpSendItem{tcp: &parsedTcp{syn: true}, ipPacket: MessagePoolGet(2048)}
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
