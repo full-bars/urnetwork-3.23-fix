@@ -1879,7 +1879,7 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 		}
 		fmt.Println("tool sha256 verified")
 	}
-	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest); err != nil {
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, "urnetwork-provider-"+cfg.Tag+".tar.gz"); err != nil {
 		return fmt.Errorf("release signature: %w", err)
 	}
 	if !isRecognizedExecutable(staged) {

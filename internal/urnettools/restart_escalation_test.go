@@ -431,7 +431,7 @@ func TestStageToolForEscalationSignature(t *testing.T) {
 	t.Cleanup(func() { releasesignature.PublicKeys = old })
 	content := []byte("tool")
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
-	manifest := []byte(digest + "  tool\n")
+	manifest := []byte(digest + "  tool\n" + digest + "  urnetwork-provider-v1.tar.gz\n")
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, manifest))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -446,10 +446,15 @@ func TestStageToolForEscalationSignature(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	cfg := updateConfig{StageDir: t.TempDir(), ToolAsset: "tool", ToolDigest: digest, ToolAssetURL: srv.URL + "/tool"}
+	cfg := updateConfig{Tag: "v1", StageDir: t.TempDir(), ToolAsset: "tool", ToolDigest: digest, ToolAssetURL: srv.URL + "/tool"}
 	if stageToolForEscalation(cfg) == "" {
 		t.Fatal("valid signature rejected")
 	}
+	cfg.Tag = "v2"
+	if stageToolForEscalation(cfg) != "" {
+		t.Fatal("a signed list from another release was accepted")
+	}
+	cfg.Tag = "v1"
 	sig = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
 	if stageToolForEscalation(cfg) != "" {
 		t.Fatal("invalid signature accepted for escalation")

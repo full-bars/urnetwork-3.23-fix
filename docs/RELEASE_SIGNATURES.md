@@ -9,3 +9,7 @@ The shell and PowerShell installers do not verify these signatures. The Docker i
 ## After a release
 
 Sign the release, then run `bash scripts/post-tag-check.sh <owner/repo> <tag>`. It fails when the published release has no SHA256SUMS or no SHA256SUMS.sig. It does not verify the signature.
+
+`urnet-tools` has the same file name in every release. The updater therefore also
+requires a signed list to name `urnetwork-provider-<tag>.tar.gz` of the version it
+is installing, so a signed list from another release is refused.
