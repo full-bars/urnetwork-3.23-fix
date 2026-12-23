@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The extender asks the home router to forward its ports.** Behind a home or mobile router the extender had no inbound path, so the platform's probe could not reach TCP 443. The extender now asks the router by PCP, NAT-PMP or UPnP IGD to forward TCP 443, UDP 443 and UDP 4053, for the carriers that are bound. It never asks for UDP 53. A host with a public IPv4 address maps nothing. The IPv4 activation offers the external ports the router gives, and the IPv6 activation offers the bound ports. A mapping that lands or moves is posted at once. The extender renews the mappings and removes them when it stops. The record carries optional ports per address (`TcpPort`, `UdpPort`, `DnsPorts`), which an older record and an older operator leave as before. `urnet-tools extender status` shows a `Port mapping` row. The mapping is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off, and the flag reaches every child of `provide --all-operators`.
+
 ### Changed
 
 - Restrict an owned control socket directory before creating the socket.
@@ -60,7 +64,6 @@
 - **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
 
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
-
 ### Fixed
 
 - **Clients that require encryption get the first reply.** The provider answered on an encryption session of its own, which was still in its handshake. Its first reply left unencrypted and such a client discarded it. The provider now answers on the session that carried the request. Contracts and counted bytes do not change.

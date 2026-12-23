@@ -357,3 +357,18 @@ func TestExtenderBlockRendersCarrierStats(t *testing.T) {
 		}
 	}
 }
+
+func TestExtenderBlockShowsThePortMapping(t *testing.T) {
+	r := ExtenderReading{
+		Source: SourceControlSocket, Known: true, Setting: "on", Running: true, RoleState: "serving", Activating: true,
+		PortMapping: &ExtenderPortMapping{Enabled: true, State: "mapped", Text: "the router forwards TCP 40443 to 443 (upnp)"},
+	}
+	if out := renderExtender(t, r); !strings.Contains(out, "Port mapping:      the router forwards TCP 40443 to 443 (upnp)") {
+		t.Fatalf("block is missing the port mapping row:\n%s", out)
+	}
+	// a provider that predates the reading prints no row
+	r.PortMapping = nil
+	if out := renderExtender(t, r); strings.Contains(out, "Port mapping") {
+		t.Fatalf("block names a port mapping nobody reported:\n%s", out)
+	}
+}
