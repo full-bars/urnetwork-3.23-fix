@@ -421,25 +421,57 @@ func readControlQueueFile(path string) ([]byte, bool, error) {
 // The drain removed the queued ops for the mutation's keys before the mutation
 // persisted; if that persist fails the mutation never happened, so the queued
 // value must not be lost. The caller still holds the queue lock.
-func (d *controlMutationDrain) restoreFreshQueue() {
+//
+// A restore that fails must not drop the value. The backup is written and
+// fsynced to a temp file first. If only the final rename fails, the temp file
+// is kept under a named file next to the queue, logged, and the error names it
+// so the operator can move it back. If the backup cannot be written at all, the
+// error says which keys the queue lost. Callers put the error in their reply.
+func (d *controlMutationDrain) restoreFreshQueue() error {
 	if !d.freshQueueChanged {
-		return
+		return nil
 	}
+	base := filepath.Base(d.QueuePath)
 	if !d.freshQueueExisted {
 		if err := os.Remove(d.QueuePath); err != nil && !os.IsNotExist(err) {
-			tlog("[control] could not clear %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
+			tlog("[control] could not clear %s after a failed change: %s\n", base, err)
+			return fmt.Errorf("could not clear %s after the failed change: %w", base, err)
 		}
-		return
+		return nil
 	}
 	tmp := d.QueuePath + ".restore.tmp"
-	if err := os.WriteFile(tmp, d.freshQueueBackup, 0o600); err != nil {
-		tlog("[control] could not restore the queued overrides in %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
-		return
+	if err := writeSyncedFile(tmp, d.freshQueueBackup, 0o600); err != nil {
+		keys := queuedKeysOf(d.freshQueueBackup)
+		tlog("[control] could not restore the queued overrides in %s after a failed change, and no copy could be kept (keys: %s): %s\n", base, keys, err)
+		return fmt.Errorf("could not restore the queued overrides in %s (keys: %s) and could not keep a copy: %w", base, keys, err)
 	}
-	if err := os.Rename(tmp, d.QueuePath); err != nil {
-		os.Remove(tmp)
-		tlog("[control] could not restore the queued overrides in %s after a failed change: %s\n", filepath.Base(d.QueuePath), err)
+	if err := renameSynced(tmp, d.QueuePath); err != nil {
+		kept := d.QueuePath + ".restore.kept"
+		if kerr := atomicFileRename(tmp, kept); kerr != nil {
+			kept = tmp
+		}
+		tlog("[control] could not restore the queued overrides in %s after a failed change: %s. The original queue is kept in %s\n", base, err, filepath.Base(kept))
+		return fmt.Errorf("could not restore the queued overrides in %s: %w. The original queue is kept in %s", base, err, filepath.Base(kept))
 	}
+	return nil
+}
+
+// queuedKeysOf lists the keys of the ops in a queue file's bytes, for a log or
+// an error. Values are left out because they can be secrets.
+func queuedKeysOf(data []byte) string {
+	var ops []pendingOp
+	if json.Unmarshal(data, &ops) != nil {
+		return "unreadable"
+	}
+	seen := map[string]bool{}
+	var keys []string
+	for _, op := range ops {
+		if !seen[op.Key] {
+			seen[op.Key] = true
+			keys = append(keys, op.Key)
+		}
+	}
+	return strings.Join(keys, ", ")
 }
 
 // supersedeFreshQueueOps removes the queued ops for keys from the queue file.
@@ -994,8 +1026,9 @@ func checkRejectedOverridesArchive(dir string) error {
 // recordRejectedPendingOverrides appends the ops this merge refused to
 // pending_overrides.rejected.json, keeping the newest
 // maxRejectedPendingOverrides entries. The caller already holds the queue lock,
-// so no second lock is needed; the write is temp-file-and-rename so a reader
-// never sees a half-written file.
+// so no second lock is needed; the write is temp file, fsync, rename and
+// directory fsync, so a reader never sees a half-written file and a crash
+// cannot lose an archive the caller counted on.
 //
 // A failure is returned, not only logged: the caller still holds the queue and
 // has to keep the refused ops there, or the refusal exists nowhere. An archive
@@ -1044,11 +1077,14 @@ func recordRejectedPendingOverrides(queuePath string, rejected []rejectedPending
 		return fmt.Errorf("encode %s: %w", pendingOverridesRejectedFile, err)
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
+	// The file and its directory entry are fsynced: the caller removes the
+	// refused ops from the queue once this returns, so the archive must be on
+	// disk before it does.
+	if err := writeSyncedFile(tmp, append(encoded, '\n'), 0o600); err != nil {
 		tlog("[control] failed to write %s: %s\n", pendingOverridesRejectedFile, err)
 		return fmt.Errorf("write %s: %w", pendingOverridesRejectedFile, err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := renameSynced(tmp, path); err != nil {
 		os.Remove(tmp)
 		tlog("[control] failed to replace %s: %s\n", pendingOverridesRejectedFile, err)
 		return fmt.Errorf("replace %s: %w", pendingOverridesRejectedFile, err)
