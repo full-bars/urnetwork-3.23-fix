@@ -1,8 +1,8 @@
 # Changelog
 
-- Release assets include SHA256SUMS for offline signing. Update signature checks remain inactive until public keys are configured. During the warning stage, an attacker can delete the signature and force digest-only verification.
-
 ## [Unreleased]
+
+- Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
 
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
