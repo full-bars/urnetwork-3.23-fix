@@ -138,6 +138,8 @@ type extenderControlReading struct {
 	// when the tally has not seen the extender yet.
 	CarrierBytesSinceUnixMs int64                     `json:"carrier_bytes_since_unix_ms,omitempty"`
 	Discovery               extenderDiscoverySnapshot `json:"discovery"`
+	// the router port mapping, nil when no role runs
+	PortMapping *extenderPortMappingReading `json:"port_mapping,omitempty"`
 }
 
 func unixMs(t time.Time) int64 {
@@ -175,6 +177,7 @@ func (m *extenderManager) Reading() extenderControlReading {
 	reading.TcpBlockedSinceMs = unixMs(snapshot.TcpBlockedSince)
 	reading.TcpHolder = snapshot.TcpHolder
 	reading.DnsPorts = snapshot.DnsPorts
+	reading.PortMapping = snapshot.PortMapping
 	reading.LiveClients = snapshot.Connections
 	reading.RelayBytesIn = snapshot.Stats.IngressByteCount
 	reading.RelayBytesOut = snapshot.Stats.EgressByteCount
@@ -381,6 +384,10 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 	}
 	if tcpDown {
 		b.WriteString(" | tcp 443 is down, so this host is NOT listed and gets no clients")
+	}
+	// the mapping is named only while it is on: an off mapping is the operator's choice
+	if mapping := reading.PortMapping; mapping != nil && mapping.Enabled && mapping.State != "" {
+		b.WriteString(" | port mapping: " + mapping.text())
 	}
 
 	for _, family := range reading.Families {

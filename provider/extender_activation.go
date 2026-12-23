@@ -386,6 +386,11 @@ func (r *extenderRole) activatorSettings(inputs *extenderActivationInputs) *conn
 	settings.PublicKey = r.identityPublicKey()
 	settings.Carriers = r.activationCarriers
 	settings.DnsPorts = r.activationDnsPorts
+	if r.portMappingEnabled() {
+		// an ipv4 post offers the router's ports, an ipv6 post the bound ones
+		settings.FamilyOfferedPorts = r.familyOfferedPorts
+		settings.FamilyDnsPorts = r.familyOfferedDnsPorts
+	}
 	// After a restart a still-valid listing is posted once more at a random moment
 	// within this window, so many hosts that restart together do not all post at
 	// the same time. It is half of connect's default window of one hour.
@@ -489,6 +494,10 @@ func (r *extenderRole) StartActivation(inputs *extenderActivationInputs) {
 	// Keep the old loop alive while a replacement waits for the platform.
 	r.primeRootKeys(inputs, extenderRootKeysPrimeTimeout)
 	if inputs.ctx.Err() != nil {
+		return
+	}
+	// the first post offers what the router gave, so it waits for the answer
+	if !r.waitPortMapping(inputs.ctx.Done()) {
 		return
 	}
 	r.mu.Lock()
