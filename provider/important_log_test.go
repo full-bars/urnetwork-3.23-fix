@@ -33,6 +33,16 @@ func TestIsImportantLogLine(t *testing.T) {
 		"1005 00:00:00 📡 [stun] ok=12 fail=0 | google: v4=ok v6=ok · meteredca: v4=ok v6=fail",
 		// The per-source reason behind "N failed" in the cycle summary.
 		"1024 18:00:00 [proxy][url] fetch failed for raw.githubusercontent.com/x/y/socks5.txt: fetch: context deadline exceeded (skipping this cycle)",
+		// Memory-pressure decisions: the only record of why a box ran a
+		// smaller pool than its list.
+		"1206 18:00:00 🧯 [proxy][pressure] Pool size target lowered 4127 -> 3714: pressure has been high (0.71), shrinking to fit. (pressure=0.71 cache=4127)",
+		"1206 18:00:00 🧯 [proxy][pressure] Pool size target raised 3714 -> 5442: pressure is low (0.12), growing toward the allowed maximum. (pressure=0.12 cache=5000)",
+		// Thrash-watchdog state changes, both namespaces: the prefixed monitor
+		// lines and the bare escape/restart lines.
+		"1206 18:00:00 [proxy][thrash] memory pressure rising: rss=1.4 GiB swap=0 B",
+		"1206 18:00:00 [thrash] still thrashing 90s after onset (rss=1.4 GiB); restart capability: yes",
+		// The cleanup line that reports an eviction.
+		"1206 18:00:00 [proxy][cleanup] automatically removed 12 dead/inactive/degraded proxies (scope=url, degraded_threshold=72h0m0s)",
 	}
 	for _, l := range important {
 		if !isImportantLogLine(l) {
@@ -50,6 +60,16 @@ func TestIsImportantLogLine(t *testing.T) {
 		// A bare "[stun]" without the aggregate's emoji is not the aggregate
 		// line and must not ride into the important buffer.
 		"1005 00:00:01 [stun] unrelated line mentioning stun in prose",
+		// The other [proxy][cleanup] lines are per-pass warnings, not a shed or
+		// an eviction, so they stay on the RAM log.
+		"1206 18:00:00 [proxy][cleanup] warning: could not acquire proxy lock: locked by pid 42",
+		"1206 18:00:00 [proxy][cleanup] warning: could not read proxy.state: open /home/x/.urnetwork/proxy.state: no such file",
+		// Per-proxy launch lines stay out: they are high volume on a fleet and
+		// Task 1 covers them through the launch reason field.
+		"1206 18:00:00 [proxy][init] proxy[42] (1.2.3.4:1080) auth failed (attempt 1/10): proxy unreachable. Will retry in 2.48s",
+		"1206 18:00:00 [proxy][slow-retry] proxy[42] (1.2.3.4:1080) auth slow after 3 attempts (timeout); retrying in 5m0s (not counted as a drop)",
+		// Prose about thrashing is not a thrash line.
+		"1206 18:00:00 [proxy] note: the box was thrashing earlier, memory has recovered",
 	}
 	for _, l := range noise {
 		if isImportantLogLine(l) {
