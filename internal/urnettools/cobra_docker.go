@@ -545,8 +545,8 @@ func newDockerDiagCmd() *cobra.Command {
 	return withHelp(newCobraCmd("diag", "capture a diagnostic profile bundle inside a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerDelegate("diag", args)
 	}),
-		"Ask the running provider inside the targeted container to write a profile\nbundle (heap, goroutines, 30s CPU profile, and summary) into its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
-		"  urnet-docker diag --unit mynetwork-provider")
+		"Ask the running provider inside the targeted container to write a diagnostic\nbundle (light by default; --profile adds a forced GC and a 30 second CPU\nprofile; --share also writes one redacted archive that is safe to send)\ninto its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
+		"  urnet-docker diag --unit mynetwork-provider\n  urnet-docker diag --profile --share --unit mynetwork-provider")
 }
 
 func newDockerUnsupportedCmd(name string, aliases []string, short, message string) *cobra.Command {

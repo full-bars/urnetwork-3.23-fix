@@ -350,6 +350,7 @@ var clientLimitMetricsNow = time.Now
 func providerExtraMetrics() string {
 	detectStartup()
 	var b strings.Builder
+	writeVitalsMetrics(&b)
 	b.WriteString(authOutcomeMetrics())
 	heldClients, holdRemaining := clientLimitHoldMetrics(clientLimitMetricsNow())
 	udpSlots := proxyUDPSlotCounts()
@@ -548,75 +549,9 @@ func providerExtraMetrics() string {
 	fmt.Fprintf(&b, "# TYPE urnet_doh_failures_total counter\n")
 	fmt.Fprintf(&b, "urnet_doh_failures_total %d\n", dohFails)
 
-	// --- Proxy grades ---
-	state, stateErr := readProxyState()
+	// Grade summaries are refreshed by the vitals loop, never per scrape.
+	b.WriteString(proxyStateMetricsForScrape())
 	urlState, urlErr := readProxyURLState()
-
-	if stateErr == nil {
-		fmt.Fprintf(&b, "# HELP urnet_proxies_known Proxies in the provider's proxy state.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxies_known gauge\n")
-		fmt.Fprintf(&b, "urnet_proxies_known %d\n", len(state.Proxies))
-
-		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "F": 0, "pending": 0, "ungraded": 0}
-		healthDist := map[string]int{}
-		var totalAuthFailures int64
-		for _, entry := range state.Proxies {
-			if entry.Pending {
-				gradeDist["pending"]++
-			} else if entry.Graded {
-				tier := proxyGradeTier(entry.Score)
-				gradeDist[tier]++
-			} else {
-				gradeDist["ungraded"]++
-			}
-			healthDist[entry.Health]++
-			totalAuthFailures += entry.AuthFailures
-		}
-		fmt.Fprintf(&b, "# HELP urnet_proxy_grades Count by grade tier.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_grades gauge\n")
-		for _, tier := range slices.Sorted(maps.Keys(gradeDist)) {
-			fmt.Fprintf(&b, "urnet_proxy_grades{tier=%s} %d\n", connect.PrometheusLabelValue(tier), gradeDist[tier])
-		}
-
-		fmt.Fprintf(&b, "# HELP urnet_proxy_health Count by health status.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_health gauge\n")
-		for _, health := range slices.Sorted(maps.Keys(healthDist)) {
-			fmt.Fprintf(&b, "urnet_proxy_health{status=%s} %d\n", connect.PrometheusLabelValue(health), healthDist[health])
-		}
-
-		if !state.StartedAt.IsZero() {
-			providerAge := time.Since(state.StartedAt).Seconds()
-			fmt.Fprintf(&b, "# HELP urnet_provider_proxy_age_seconds How long managing current proxy set.\n")
-			fmt.Fprintf(&b, "# TYPE urnet_provider_proxy_age_seconds gauge\n")
-			fmt.Fprintf(&b, "urnet_provider_proxy_age_seconds %g\n", providerAge)
-		}
-
-		// Grading churn
-		var recentlyGraded, staleGraded int
-		cutoff := time.Now().Add(-1 * time.Hour)
-		for _, entry := range state.Proxies {
-			if entry.Graded && !entry.LastGraded.IsZero() {
-				if entry.LastGraded.After(cutoff) {
-					recentlyGraded++
-				} else {
-					staleGraded++
-				}
-			}
-		}
-		fmt.Fprintf(&b, "# HELP urnet_proxy_graded_recent Proxies graded in last hour.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_graded_recent gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_graded_recent %d\n", recentlyGraded)
-
-		fmt.Fprintf(&b, "# HELP urnet_proxy_graded_stale Proxies with stale grade.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_graded_stale gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_graded_stale %d\n", staleGraded)
-
-		// A sum over the proxies currently in state: removing a proxy drops
-		// it, so this is a gauge, not a counter.
-		fmt.Fprintf(&b, "# HELP urnet_proxy_auth_failures Auth failures summed over the proxies currently in state.\n")
-		fmt.Fprintf(&b, "# TYPE urnet_proxy_auth_failures gauge\n")
-		fmt.Fprintf(&b, "urnet_proxy_auth_failures %d\n", totalAuthFailures)
-	}
 
 	// Report live UDP and IPv6 coverage independently of the proxy state file.
 	held := trimHeldSnapshot()
@@ -736,4 +671,66 @@ func writeNodeGauges(b *strings.Builder, reason string, res SnapshotResources) {
 		fmt.Fprintf(b, "# TYPE urnet_fd_limit gauge\n")
 		fmt.Fprintf(b, "urnet_fd_limit %d\n", res.FDLimit)
 	}
+}
+
+// renderProxyStateMetrics builds the credential-free grade summary once per refresh.
+func renderProxyStateMetrics(state *ProxyState) string {
+	var b strings.Builder
+	if state != nil {
+		fmt.Fprintf(&b, "# HELP urnet_proxies_known Proxies in the provider's proxy state.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxies_known gauge\n")
+		fmt.Fprintf(&b, "urnet_proxies_known %d\n", len(state.Proxies))
+
+		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "F": 0, "pending": 0, "ungraded": 0}
+		healthDist := map[string]int{}
+		var totalAuthFailures int64
+		var recentlyGraded, staleGraded int
+		cutoff := time.Now().Add(-time.Hour)
+		for _, entry := range state.Proxies {
+			if entry.Pending {
+				gradeDist["pending"]++
+			} else if entry.Graded {
+				tier := proxyGradeTier(entry.Score)
+				gradeDist[tier]++
+			} else {
+				gradeDist["ungraded"]++
+			}
+			healthDist[entry.Health]++
+			totalAuthFailures += entry.AuthFailures
+			if entry.Graded && !entry.LastGraded.IsZero() {
+				if entry.LastGraded.After(cutoff) {
+					recentlyGraded++
+				} else {
+					staleGraded++
+				}
+			}
+		}
+		fmt.Fprintf(&b, "# HELP urnet_proxy_grades Count by grade tier.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_grades gauge\n")
+		for _, tier := range slices.Sorted(maps.Keys(gradeDist)) {
+			fmt.Fprintf(&b, "urnet_proxy_grades{tier=%s} %d\n", connect.PrometheusLabelValue(tier), gradeDist[tier])
+		}
+
+		fmt.Fprintf(&b, "# HELP urnet_proxy_health Count by health status.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_health gauge\n")
+		for _, health := range slices.Sorted(maps.Keys(healthDist)) {
+			fmt.Fprintf(&b, "urnet_proxy_health{status=%s} %d\n", connect.PrometheusLabelValue(health), healthDist[health])
+		}
+
+		fmt.Fprintf(&b, "# HELP urnet_proxy_graded_recent Proxies graded in last hour.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_graded_recent gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_graded_recent %d\n", recentlyGraded)
+
+		fmt.Fprintf(&b, "# HELP urnet_proxy_graded_stale Proxies with stale grade.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_graded_stale gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_graded_stale %d\n", staleGraded)
+
+		// A sum over the proxies currently in state: removing a proxy drops
+		// it, so this is a gauge, not a counter.
+		fmt.Fprintf(&b, "# HELP urnet_proxy_auth_failures Auth failures summed over the proxies currently in state.\n")
+		fmt.Fprintf(&b, "# TYPE urnet_proxy_auth_failures gauge\n")
+		fmt.Fprintf(&b, "urnet_proxy_auth_failures %d\n", totalAuthFailures)
+	}
+
+	return b.String()
 }
