@@ -21,6 +21,8 @@
 
 - **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.
 
+- Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
+
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.

@@ -1,9 +1,13 @@
 package urnettools
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"github.com/urnetwork/connect/internal/releasesignature"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -346,6 +350,10 @@ func TestStageToolForEscalation_ChmodsExecutable(t *testing.T) {
 	stageDir := t.TempDir()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/SHA256SUMS.sig" {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = w.Write(content)
 	}))
 	defer srv.Close()
@@ -413,5 +421,54 @@ func TestStageToolForEscalation_BadDigestReturnsEmpty(t *testing.T) {
 func TestIsAuthRestartFailure_BroadMarkersAreIntentional(t *testing.T) {
 	if !isAuthRestartFailure(errors.New("stat backup: access denied")) {
 		t.Fatal("broad-marker behavior changed — revisit the classifier contract")
+	}
+}
+
+func TestStageToolForEscalationSignature(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	old := releasesignature.PublicKeys
+	releasesignature.PublicKeys = []string{base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))}
+	t.Cleanup(func() { releasesignature.PublicKeys = old })
+	content := []byte("tool")
+	digest := fmt.Sprintf("%x", sha256.Sum256(content))
+	manifest := []byte(digest + "  tool\n" + digest + "  urnetwork-provider-v1.tar.gz\n")
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, manifest))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/tool":
+			w.Write(content)
+		case "/SHA256SUMS":
+			w.Write(manifest)
+		case "/SHA256SUMS.sig":
+			w.Write([]byte(sig))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cfg := updateConfig{Tag: "v1", StageDir: t.TempDir(), ToolAsset: "tool", ToolDigest: digest, ToolAssetURL: srv.URL + "/tool"}
+	if stageToolForEscalation(cfg) == "" {
+		t.Fatal("valid signature rejected")
+	}
+	cfg.Tag = "v2"
+	if stageToolForEscalation(cfg) != "" {
+		t.Fatal("a signed list from another release was accepted")
+	}
+	cfg.Tag = "v1"
+	sig = base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))
+	if stageToolForEscalation(cfg) != "" {
+		t.Fatal("invalid signature accepted for escalation")
+	}
+}
+
+// A signed list must name the provider of the tag being installed. An operator
+// who pins a file by --url without a tag chose those exact bytes, and the tag
+// filled in from the latest release says nothing about them.
+func TestToolMustList(t *testing.T) {
+	if got := toolMustList(updateConfig{Tag: "v2"}); len(got) != 1 || got[0] != "urnetwork-provider-v2.tar.gz" {
+		t.Fatalf("tagged update = %v", got)
+	}
+	if got := toolMustList(updateConfig{Tag: "v2", ToolPinnedByURL: true}); got != nil {
+		t.Fatalf("pinned url = %v, want none", got)
 	}
 }

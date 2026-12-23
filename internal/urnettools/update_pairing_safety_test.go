@@ -59,7 +59,13 @@ func TestUpdateUnitReconcileFailureNeverRestarts(t *testing.T) {
 			if err := gz.Close(); err != nil {
 				t.Fatal(err)
 			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(gzData.Bytes()) }))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "SHA256SUMS") {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write(gzData.Bytes())
+			}))
 			defer srv.Close()
 			cfg := updateConfig{Tag: "v9.9.9-test", Digest: fmt.Sprintf("%x", sha256.Sum256(gzData.Bytes())), AssetURL: srv.URL, StageDir: filepath.Join(dir, "stage")}
 			err := updateProvider(p, cfg)

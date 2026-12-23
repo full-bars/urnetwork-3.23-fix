@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/urnetwork/connect/internal/releasesignature"
 )
 
 // The update flow used to die on boxes where restarting the provider unit
@@ -192,6 +193,10 @@ func stageToolForEscalation(cfg updateConfig) string {
 	}
 	if err := verifySHA256(sp, cfg.ToolDigest); err != nil {
 		fmt.Printf("note: staged-restart escalation unavailable (%v)\n", err)
+		return ""
+	}
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...); err != nil {
+		fmt.Printf("note: staged-restart escalation unavailable (release signature: %v)\n", err)
 		return ""
 	}
 	if err := os.Chmod(sp, 0o755); err != nil {
