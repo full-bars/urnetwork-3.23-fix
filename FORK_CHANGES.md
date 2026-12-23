@@ -35,6 +35,21 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
+
+**Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.
+
+**Files changed**: `ip.go`, `provider/main.go`, `provider/proxy_reload.go`, `provider/proxy_scout.go`, `transport_sessions.go`. **Files added**: `provider/proxy_identity_prune.go`.
+
+**Behavior**:
+- An ending TCP flow is canceled before it wakes its acknowledgement sender and socket reader.
+- The health heartbeat drops the source tag and the H3 launch record of each proxy that is neither wanted nor registered. A launch registers a proxy before it tags it.
+- The same day's changes also judge contract deadlines on measured platform time, ask named DNS-over-HTTPS resolvers first, discard unused extender proofs, count returns discarded by full pool shards and refresh the blocklists (see CHANGELOG.md).
+
+**How to Identify in New Upstream**: search for `pruneProxyIdentityStores` and for the `self.cancel()` at the start of the deferred cleanup in the TCP sequence.
+
+---
+
 ## Faster retained-item scan, smaller flow queues, orphan file cleanup (2026-12-22)
 
 **Purpose**: Raise download speed, lower per-flow memory and free disk space.
