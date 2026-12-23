@@ -800,11 +800,11 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	if err := verifySHA256(tarball, cfg.Digest); err != nil {
 		return err
 	}
-	assetURL, err := urlpkgParseReleaseAsset(url)
+	assetName, err := providerManifestName(url, cfg.Tag)
 	if err != nil {
 		return err
 	}
-	if err := releasesignature.VerifyDownload(url, assetURL, cfg.Digest); err != nil {
+	if err := releasesignature.VerifyDownload(url, assetName, cfg.Digest); err != nil {
 		return fmt.Errorf("release signature: %w", err)
 	}
 	fmt.Println("sha256 verified")
@@ -2465,12 +2465,17 @@ func rewriteUnitContentToSimple(content string) (string, bool) {
 	return strings.Join(lines, "\n"), changed
 }
 
-func urlpkgParseReleaseAsset(raw string) (string, error) {
+// providerManifestName is the name a signed list uses for the provider archive
+// at raw. A mirror may serve it under another name.
+func providerManifestName(raw, tag string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", err
 	}
-	return path.Base(u.Path), nil
+	if name := path.Base(u.Path); strings.HasPrefix(name, "urnetwork-provider-") {
+		return name, nil
+	}
+	return "urnetwork-provider-" + tag + ".tar.gz", nil
 }
 
 // toolMustList is what a signed manifest must also name before urnet-tools is

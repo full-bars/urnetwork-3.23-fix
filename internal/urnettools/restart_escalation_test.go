@@ -472,3 +472,18 @@ func TestToolMustList(t *testing.T) {
 		t.Fatalf("pinned url = %v, want none", got)
 	}
 }
+
+// A provider archive may be served under another name by a mirror. The signed
+// list names it by its release name, so that name is what gets checked.
+func TestProviderManifestName(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://m.example/releases/v1/current.tar.gz":                           "urnetwork-provider-v1.tar.gz",
+		"https://m.example/releases/v1/urnetwork-provider-v1.tar.gz?x=1":         "urnetwork-provider-v1.tar.gz",
+		"https://m.example/releases/v1/urnetwork-provider-v1-linux-amd64.tar.gz": "urnetwork-provider-v1-linux-amd64.tar.gz",
+	} {
+		got, err := providerManifestName(url, "v1")
+		if err != nil || got != want {
+			t.Errorf("%s = %q, %v; want %q", url, got, err, want)
+		}
+	}
+}
