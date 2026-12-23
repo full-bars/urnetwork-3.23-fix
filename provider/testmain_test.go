@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/urnetwork/connect/extender"
 )
 
 // providerTestExecEnv makes the test binary behave as the provider itself, so
@@ -44,6 +47,12 @@ func TestMain(m *testing.M) {
 	globalClientJWTStore = newClientJWTStore(filepath.Join(dir, ".urnetwork", ".client_jwts.json"))
 	lifetimeStore = loadLifetimeMetrics(filepath.Join(dir, ".urnetwork", "lifetime_metrics.json"))
 	globalProxyEarningsStore = newProxyEarningsStore(filepath.Join(dir, ".urnetwork", "proxy_earnings.json"))
+	// an extender role in a test verifies no borrowed name, so none dials a
+	// real site; the camouflage tests install their own verification
+	configureExtenderCamouflageRole = func(settings *extender.ExtenderCamouflageRoleSettings) {
+		settings.VerifyBorrowName = func(context.Context, string, string) bool { return false }
+		settings.After = func(time.Duration) <-chan time.Time { return nil }
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

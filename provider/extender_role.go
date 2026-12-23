@@ -110,6 +110,9 @@ type extenderRoleConfig struct {
 	keyPath           string
 	ports             map[int][]connect.ExtenderConnectMode
 	dnsPrivilegedPort bool
+	// camouflage runs the tcp carrier camouflage (extender_camouflage.go),
+	// captured for this role's lifetime.
+	camouflage bool
 	// disabledCarriers records settings captured for this role's lifetime.
 	disabledCarriers map[string]bool
 	retryInterval    time.Duration
@@ -167,6 +170,9 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 			KeepAlive: 30 * time.Second,
 			Control:   connect.ProviderDialControl,
 		},
+	}
+	if value, ok := globalControlState.get(extenderCamouflageControlKey); !ok || !strings.EqualFold(value, "off") {
+		config.camouflage = true
 	}
 	config.disabledCarriers = make(map[string]bool)
 	for _, item := range []struct{ key, name string }{
@@ -285,6 +291,13 @@ type extenderRole struct {
 	// the activation loop, attached late by the direct slot (extender_activation.go)
 	activator       *connect.ExtenderActivator
 	activatorInputs *extenderActivationInputs
+	// the tcp carrier camouflage and the server it feeds, both nil while off
+	// (extender_camouflage.go)
+	camouflage       *extender.ExtenderCamouflageRole
+	camouflageServer *extender.ExtenderServer
+	// the camouflage's standing as last logged, read and written by the
+	// manager's tick alone
+	camouflageStanding string
 	// serializes attach, detach and replacement of the activation (extender_activation.go)
 	activationMu sync.Mutex
 	// directory holds the platform's root keys, which verify the signed record each
@@ -546,7 +559,7 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	if len(ports) == 0 {
 		return nil, nil, fmt.Errorf("no extender carrier is configured")
 	}
-	server, err := r.newServer(ports, held)
+	server, camouflage, err := r.newServer(ports, held)
 	if err != nil {
 		if held != nil {
 			held.Close()
@@ -558,6 +571,7 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	errCh := r.serve(server)
 	select {
 	case <-server.Listening():
+		r.startCamouflage(server, camouflage)
 		return server, errCh, nil
 	case err := <-errCh:
 		server.CloseAndWait()
@@ -587,7 +601,7 @@ func (r *extenderRole) startTcpRetry() (*extender.ExtenderServer, chan error) {
 		r.remindTcpStillHeld(err)
 		return nil, nil
 	}
-	server, err := r.newServer(map[int][]connect.ExtenderConnectMode{
+	server, camouflage, err := r.newServer(map[int][]connect.ExtenderConnectMode{
 		connect.ExtenderTcpPort: {connect.ExtenderConnectModeTcpTls},
 	}, held)
 	if err != nil {
@@ -601,6 +615,7 @@ func (r *extenderRole) startTcpRetry() (*extender.ExtenderServer, chan error) {
 	go connect.HandleError(func() { errCh <- server.ListenAndServe() }, r.cancel)
 	select {
 	case <-server.Listening():
+		r.startCamouflage(server, camouflage)
 		return server, errCh
 	case err := <-errCh:
 		server.CloseAndWait()
@@ -690,13 +705,15 @@ func (r *extenderRole) ports(includeTcp bool) map[int][]connect.ExtenderConnectM
 }
 
 // newServer builds one core server. held, when not nil, is the already-bound
-// tcp 443 listener the server takes ownership of on its first Listen call.
-func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, held net.Listener) (*extender.ExtenderServer, error) {
+// tcp 443 listener the server takes ownership of on its first Listen call. A
+// server that holds it also gets a camouflage, which the caller starts once the
+// server is listening (startCamouflage).
+func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, held net.Listener) (*extender.ExtenderServer, *extender.ExtenderCamouflageRole, error) {
 	r.mu.Lock()
 	seed := slices.Clone(r.keySeed)
 	r.mu.Unlock()
 	if len(seed) == 0 {
-		return nil, errors.New("extender identity seed is missing")
+		return nil, nil, errors.New("extender identity seed is missing")
 	}
 
 	settings := extender.DefaultExtenderSettings()
@@ -714,6 +731,14 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		held = nil
 		return listener, nil
 	}
+	var camouflage *extender.ExtenderCamouflageRole
+	if r.config.camouflage && held != nil {
+		var err error
+		if camouflage, err = newProviderExtenderCamouflage(seed); err != nil {
+			return nil, nil, err
+		}
+		camouflage.ConfigureServer(settings)
+	}
 	return extender.NewExtenderServer(
 		r.ctx,
 		nil,
@@ -721,7 +746,7 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		ports,
 		r.config.forwardDialer,
 		settings,
-	), nil
+	), camouflage, nil
 }
 
 // serve starts the server goroutine and returns the channel its error arrives
@@ -842,6 +867,8 @@ func (r *extenderRole) foldCountsLocked(
 }
 
 func (r *extenderRole) retireServer(server *extender.ExtenderServer) {
+	// before the server goes, whose splice dial the camouflage's passes use
+	r.stopCamouflage(server)
 	// the counters are atomic and survive close, so sample after the drain:
 	// requests that finish while CloseAndWait runs must count
 	server.CloseAndWait()
@@ -984,6 +1011,7 @@ func (r *extenderRole) shutdown() {
 	// survive close, and requests that finish while CloseAndWait drains must
 	// count. Reading before the close lost them, and the service and refusal
 	// counts were never folded at all, so a stopped role forgot its history.
+	r.stopCamouflage(nil)
 	for _, server := range servers {
 		server.CloseAndWait()
 	}

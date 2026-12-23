@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Extender
+
+- **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.
+- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
+- **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
+
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.

@@ -395,6 +395,7 @@ func (r *extenderRole) activatorSettings(inputs *extenderActivationInputs) *conn
 	// stay well inside the record's 24 hours (the platform issues exactly 24h).
 	settings.ActivateTimeout = extenderFixedRenewalInterval
 	settings.Directory = r.rootKeyDirectory(inputs.apiUrl)
+	r.configureCamouflageActivation(inputs.ctx, settings)
 	if store, err := newExtenderPacingFileStore(); err != nil {
 		tlog("🌉⚠️ [extender] activation pacing will not survive a restart: no state directory: %v\n", err)
 	} else {
@@ -511,7 +512,12 @@ func (r *extenderRole) StartActivation(inputs *extenderActivationInputs) {
 	}
 	r.activator = activator
 	r.activatorInputs = inputs
+	camouflage := r.camouflage
 	r.mu.Unlock()
+	// a name that verifies after a post went out with no key is posted at once
+	if camouflage != nil {
+		camouflage.SetReactivate(activator.Reactivate)
+	}
 	// reads the platform's root keys for as long as this slot lives
 	go connect.HandleError(func() { r.loadRootKeys(inputs) }, r.cancel)
 	importantLogf("🌉✅ [extender] activation started: this host now asks the platform to list it for IPv4 and IPv6. Each family is tried separately; results are logged as they happen.\n")
@@ -557,8 +563,12 @@ func (r *extenderRole) currentActivator() *connect.ExtenderActivator {
 // maximum count) that could route the post through another extender. The
 // platform publishes the address it sees, so a post that crossed an extender
 // would list the wrong host.
-func newExtenderActivationStrategy(ctx context.Context) *connect.ClientStrategy {
-	return connect.NewClientStrategy(ctx, extenderActivationStrategySettings())
+func newExtenderActivationStrategy(ctx context.Context, apiUrls ...string) *connect.ClientStrategy {
+	settings := extenderActivationStrategySettings()
+	for _, apiUrl := range apiUrls {
+		setPlatformApiHosts(settings, apiUrl)
+	}
+	return connect.NewClientStrategy(ctx, settings)
 }
 
 // extenderActivationStrategySettings is the direct-only settings, apart from
