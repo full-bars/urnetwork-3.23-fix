@@ -137,27 +137,41 @@ func (r *extenderRole) portMappingEnabled() bool {
 	return r.config.portMapping
 }
 
-// startPortMapping asks the router for the carriers that bound, once, unless
-// the mapping is off or this host has a public IPv4 address. The tcp carrier
-// comes first, the one the platform requires, and without it nothing is asked:
-// the next start of the primary server tries again. Then the udp carriers that
-// bound.
-func (r *extenderRole) startPortMapping() {
+// reconcilePortMapping asks the router for the carriers that are bound, unless
+// the mapping is off or this host has a public IPv4 address. It runs after each
+// start of a server and does nothing while the set is the one already asked for.
+// A changed set closes the mapper, which removes its mappings, and starts
+// another. The tcp carrier comes first, the one the platform requires, and
+// without it nothing changes: a later start tries again. Only the role's
+// supervisor calls it.
+func (r *extenderRole) reconcilePortMapping() {
 	if !r.portMappingEnabled() {
 		return
 	}
 	r.mu.Lock()
-	if r.portMapStarted || r.ctx.Err() != nil || !r.carriers[connect.ExtenderCarrierTcp] {
+	if r.portMapNotNeeded || r.ctx.Err() != nil || !r.carriers[connect.ExtenderCarrierTcp] {
 		r.mu.Unlock()
 		return
 	}
-	r.portMapStarted = true
-	carriers := make(map[string]bool, len(r.carriers))
-	for carrier, up := range r.carriers {
-		carriers[carrier] = up
+	requests := []portmap.PortMapRequest{{Protocol: portmap.ProtocolTcp, InternalPort: connect.ExtenderTcpPort}}
+	if r.carriers[connect.ExtenderCarrierQuic] {
+		requests = append(requests, portmap.PortMapRequest{Protocol: portmap.ProtocolUdp, InternalPort: connect.ExtenderQuicPort})
 	}
-	dnsPorts := slices.Clone(r.dnsPorts)
+	if r.carriers[connect.ExtenderCarrierDns] && slices.Contains(r.dnsPorts, connect.ExtenderDnsPort) {
+		requests = append(requests, portmap.PortMapRequest{Protocol: portmap.ProtocolUdp, InternalPort: connect.ExtenderDnsPort})
+	}
+	if slices.Equal(requests, r.portMapRequests) {
+		r.mu.Unlock()
+		return
+	}
+	r.portMapRequests = requests
+	// cleared before the close, which is how its watcher knows to end
+	previous := r.portMapper
+	r.portMapper = nil
 	r.mu.Unlock()
+	if previous != nil {
+		previous.Close()
+	}
 
 	public := r.config.portMappingPublicAddress
 	if public == nil {
@@ -170,14 +184,6 @@ func (r *extenderRole) startPortMapping() {
 		r.mu.Unlock()
 		r.publishStatus("port mapping not needed")
 		return
-	}
-
-	requests := []portmap.PortMapRequest{{Protocol: portmap.ProtocolTcp, InternalPort: connect.ExtenderTcpPort}}
-	if carriers[connect.ExtenderCarrierQuic] {
-		requests = append(requests, portmap.PortMapRequest{Protocol: portmap.ProtocolUdp, InternalPort: connect.ExtenderQuicPort})
-	}
-	if carriers[connect.ExtenderCarrierDns] && slices.Contains(dnsPorts, connect.ExtenderDnsPort) {
-		requests = append(requests, portmap.PortMapRequest{Protocol: portmap.ProtocolUdp, InternalPort: connect.ExtenderDnsPort})
 	}
 
 	settings := portmap.DefaultPortMapperSettings()
@@ -217,18 +223,23 @@ func (r *extenderRole) waitPortMapping(done <-chan struct{}) bool {
 	return r.ctx.Err() == nil
 }
 
-// watchPortMapping follows the mapper until the role ends. A mapping that lands
-// or moves after a post is posted at once, so the record names the ports the
-// router forwards. A lost one posts nothing: the bound ports reach nothing
-// behind the router either.
+// watchPortMapping follows the mapper until the role ends or replaces it. A
+// mapping that lands or moves after a post is posted at once, so the record
+// names the ports the router forwards. A lost one posts nothing: the bound ports
+// reach nothing behind the router either.
 func (r *extenderRole) watchPortMapping(mapper *portmap.PortMapper) {
-	offered := r.offeredPortsArray()
-	mapped := r.portMapped()
+	// nothing is mapped yet, so the first mapping is posted even when the router
+	// answered before this read
+	offered := [3]int{connect.ExtenderTcpPort, connect.ExtenderQuicPort, connect.ExtenderDnsPort}
+	mapped := false
 	logged := ""
 	for {
 		// subscribe before the reads below, so a change in between is carried
 		// by the channel rather than lost
 		_, update := mapper.ChangeMonitor().Get()
+		if r.currentPortMapper() != mapper {
+			return
+		}
 		status := mapper.Status()
 		if line := extenderPortMappingLogLine(status); line != "" && line != logged {
 			logged = line

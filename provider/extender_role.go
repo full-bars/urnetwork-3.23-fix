@@ -333,9 +333,9 @@ type extenderRole struct {
 	carrierSig      string
 	// when the "tcp 443 is still held" reminder was last written
 	lastTcpReminder time.Time
-	// the router port mapping (extender_portmap.go): asked once the first
-	// server serves, and closed with the role
-	portMapStarted   bool
+	// the router port mapping (extender_portmap.go): asked for the bound
+	// carriers, asked again when they change, and closed with the role
+	portMapRequests  []portmap.PortMapRequest
 	portMapNotNeeded bool
 	portMapper       *portmap.PortMapper
 
@@ -469,10 +469,10 @@ func (r *extenderRole) run() {
 		r.mu.Unlock()
 		r.reconcileDiscovery()
 		r.markReady()
+		// before the status, which tells the activation about the carriers: it
+		// must not offer a port of a mapping about to be removed
+		r.reconcilePortMapping()
 		r.publishStatus("listening")
-		// the router is asked for the carriers that bound; once is enough, so a
-		// restarted primary server keeps the mapping it holds
-		r.startPortMapping()
 
 		// The primary server only exists once tcp 443 was bound. If that carrier is
 		// lost later while the role runs, retry it on its own server so rebinding it
@@ -505,6 +505,7 @@ func (r *extenderRole) run() {
 						r.refreshLocked()
 						r.mu.Unlock()
 						r.reconcileDiscovery()
+						r.reconcilePortMapping()
 						r.publishStatus("tcp carrier recovered")
 					}
 				}
