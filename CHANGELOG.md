@@ -150,6 +150,8 @@
 
 ### Fixed
 
+- **A failed queue restore no longer drops a queued override silently.** When a `set`, `clear` or audit change fails to save, the provider puts back the queued override it had replaced. If that restore itself fails, the reply now says so and names the keys, or names the file that keeps the original queue (`pending_overrides.json.restore.kept`). The rejected-overrides archive is now written with a file and directory fsync.
+
 - **The ed25519 public key checks refuse small-order and non-canonical keys.** Extender records, transfer keys and the wire verifier now reject keys that can sign for any message and keys with a second encoding.
 
 - **A WebRTC carrier toggle publishes through the directory version.** The toggle changed the change monitor but not the version, so a record that landed right after it waited for a later change before it was saved. It now publishes like any other change.
