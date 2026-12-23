@@ -553,6 +553,9 @@ func (self *extenderFixture) extenderConfig(carrier string) *connect.ExtenderCon
 // Client settings that trust the destination certificate and nothing else.
 func (self *extenderFixture) connectSettings() *connect.ConnectSettings {
 	connectSettings := connect.DefaultConnectSettings()
+	// this tree defaults to Go's hello with Chrome opt-in; the camouflage
+	// tests, like the upstream suite they came from, expect the browser hello
+	connectSettings.TlsClientHelloFingerprint = connect.TlsClientHelloFingerprintChrome
 	connectSettings.TlsConfig = &tls.Config{
 		RootCAs: self.destination.rootCas,
 	}
