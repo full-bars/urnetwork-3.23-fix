@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
+- Named DNS-over-HTTPS resolvers get two reserved request slots when capacity permits. This lets IPv4 and IPv6 queries proceed together when other resolvers stall.
+- Extender directories discard unused proof data. Active feed servers keep proofs for their subscribers.
+- Pool statistics count discarded returns. The provider can compute its security policy hash without copying the full blocklists.
+
 ### Added
 
 - **Advertised receive window follows the RX budget root live limit.** `ReceiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount` (default 16 KiB) scales the advertised receive window by the root budget share, bounded below by that floor, and the ACK worker resends the current advertisement when a budget resize changes it.
