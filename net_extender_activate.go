@@ -2316,7 +2316,7 @@ func (self *ExtenderActivator) activateUrl(
 		// spent nothing, so the same post goes again at once without the
 		// carrier, and no later post names it
 		self.webRtcUnknown.Store(true)
-		self.log.Infof("[extender]activate v%d: the operator predates the webrtc carrier, posting without it\n", ipVersion)
+		self.log.Infof("🌉⚠️ [extender] activate v%d: the operator predates the webrtc carrier, posting without it\n", ipVersion)
 		withoutWebRtc := extenderActivateWithoutWebRtc(carriers)
 		if message := extenderActivateCarrierFailure(withoutWebRtc); message != "" {
 			self.recordCarrierHeld(ipVersion, now, message)
