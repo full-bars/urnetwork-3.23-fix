@@ -181,6 +181,20 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 - **Linger:** the installer tries to enable lingering for the owner of the systemd user service. The final summary checks again and gives the command if lingering is off. Assisted root setup checks the dedicated service user. The installer asks before it uses sudo. For non-interactive installs, set `URNET_INSTALL_LINGER=sudo` to permit `sudo -n loginctl enable-linger USER` without a password prompt. `urnet-tools auto-start on` refuses to enable a user unit when lingering is off.
 - **Root guard:** if installed as root, the script can create a restricted `urnet` user and add it to the appropriate admin group.
 
+### System service on TCP 443 (`--system`)
+A user service may not listen on ports below 1024, and the extender needs TCP 443. On a systemd host, add `--system` to the installer to run the provider from a system unit instead:
+
+```sh
+curl -fSsL https://install.fullbars.xyz | sh -s -- install --system
+```
+
+- **User and privilege:** the unit runs the provider as you, not as root. It grants only `CAP_NET_BIND_SERVICE` (`AmbientCapabilities`, `CapabilityBoundingSet` and `NoNewPrivileges`). systemd grants it at every start, so updates that replace the binary keep it.
+- **Sudo:** the installer asks for `sudo` once to write `/etc/systemd/system/urnetwork.service`. Root needs none.
+- **One service:** the installer stops and removes your user `urnetwork.service`, so two providers never run for one identity.
+- **Updates:** the update timer stays your user timer. `urnet-tools update` cannot restart a system service, so it writes `~/.local/share/urnetwork-provider/.restart-request` and a root path unit (`urnetwork-restart.path`) restarts the provider.
+- **Commands:** `start` and `stop` use `sudo systemctl`. Logs are `journalctl -u urnetwork`. Your user needs the `adm` or `systemd-journal` group to read them. `urnet-tools uninstall` removes the system units.
+- **Needs systemd as init.** OpenRC and hosts without systemd refuse `--system`.
+
 ## 🛠️ Post-Install Commands
 
 The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 it is the **provider-aware Go binary**. On a machine with more than one provider, pass a target (`--unit`, `--user`, `--network`, `--network-id` or `--state-dir`) or the tool refuses to run. See [urnet-tools-go.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
