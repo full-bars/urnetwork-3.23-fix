@@ -55,7 +55,7 @@ func writeUsageHistory(dir string, r connect.ProxyHealthReport, now time.Time) {
 	for key, bw := range r.Bandwidth {
 		entries[key] = usageHistoryCounters{bw.TotalRx.Load(), bw.TotalTx.Load(), bw.BillableRx.Load(), bw.BillableTx.Load()}
 	}
-	usageHistoryAccumulator.observe(entries, isDirectAddr)
+	usageHistoryAccumulator.observe(entries, r.BandwidthIdentities, isDirectAddr, connect.ProxyCounterStoredKeys())
 	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
 	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
 	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]

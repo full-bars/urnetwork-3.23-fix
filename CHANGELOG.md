@@ -80,6 +80,8 @@
 
 - **Records of removed proxies are released.** The provider kept the source tag and the H3 launch record of every proxy it ever launched, so a pool fed from URL lists grew them for the life of the process. The heartbeat now drops them once a proxy has left the pool and finished draining.
 
+- **Usage history forgets proxies whose stored totals are gone.** The provider kept the last counters of every proxy it ever reported, even after the per-proxy stored total it could be seeded from had expired or been evicted. The heartbeat now drops a baseline once that stored total is gone, so the map stays bounded without counting seeded bytes again.
+
 - **A download no longer stalls when its TCP sequence number wraps.** A flow that crossed 2^32 stopped for good.
 
 - **A provider answers TCP keepalives.** Idle connections through a provider are no longer dropped by apps that use keepalives.

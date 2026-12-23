@@ -220,6 +220,26 @@ var (
 	metricsPersistNow   = time.Now
 )
 
+// ProxyCounterStoredKeys returns the proxy identity keys that currently have
+// a stored counter total, meaning a returning proxy of that identity would be
+// seeded from it by seedProxyBandwidthLocked. A key leaves this set when
+// retention pruning drops it from metricsProxyBase, or when its pending bytes
+// are zero and it has no base entry. The returned set is a snapshot.
+func ProxyCounterStoredKeys() map[string]struct{} {
+	metricsPersistMu.Lock()
+	defer metricsPersistMu.Unlock()
+	keys := make(map[string]struct{}, len(metricsProxyBase))
+	for key := range metricsProxyBase {
+		keys[key] = struct{}{}
+	}
+	for key, pending := range metricsProxyPending {
+		if pending != (metricsProxyCounters{}) {
+			keys[key] = struct{}{}
+		}
+	}
+	return keys
+}
+
 // ResetMetricsPersistForTesting clears the in-memory persistence state so tests
 // in other packages can exercise RestoreMetricsCounters and CatchUpMetricsCounters
 // across multiple simulated process starts.

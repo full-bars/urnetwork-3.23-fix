@@ -324,6 +324,10 @@ type ProxyHealthReport struct {
 	LifetimeLost      int
 
 	Bandwidth map[string]*ProxyBandwidth
+	// BandwidthIdentities maps each Bandwidth display key ("proxy[N] (addr)")
+	// to the proxy identity key (ProxySettings.Key()) its persisted counter
+	// total is stored under.
+	BandwidthIdentities map[string]string
 }
 
 var (
@@ -1170,8 +1174,15 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 		}
 
 		if h.bw != nil {
+			entry := formatProxyEntry(idx, h.address)
 			pb := proxyBandwidthSnapshot(h.bw)
-			r.Bandwidth[formatProxyEntry(idx, h.address)] = pb
+			r.Bandwidth[entry] = pb
+			if h.key != "" {
+				if r.BandwidthIdentities == nil {
+					r.BandwidthIdentities = make(map[string]string)
+				}
+				r.BandwidthIdentities[entry] = h.key
+			}
 		}
 
 		if !first {
