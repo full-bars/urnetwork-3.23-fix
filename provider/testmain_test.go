@@ -41,6 +41,9 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", dir)
 	os.Setenv("USERPROFILE", dir)
+	// no test asks a real router to forward a port: the ones that exercise the
+	// mapping set their own router and settings
+	os.Setenv(portMappingEnv, "0")
 	// globalClientJWTStore, lifetimeStore and globalProxyEarningsStore are built
 	// at package init from the real home, before TestMain runs; replace them all
 	// so an un-isolated test can never read or write the developer's real state.

@@ -3,6 +3,7 @@ package urnettools
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -167,10 +168,31 @@ func isToolNewerThanRunning(candidateTag, toolDigest string) bool {
 		return false
 	}
 	exe := resolvedExecutablePath()
+	if findPackageManager(exe, runtime.GOOS) != nil {
+		// its package manager updates the tool, so there is no tool-first leg
+		return false
+	}
 	if cur, ferr := fileSHA256(exe); ferr == nil && strings.EqualFold(cur, toolDigest) {
 		return false
 	}
 	return isToolNewerFn(candidateTag, ToolVersion)
+}
+
+// sameReleaseVersion reports whether a binary's version stamp and a release
+// tag name one release. The stamp is the tag the release was built from, but a
+// stamp read from a binary's build info or an operator's --tag can differ from
+// the tag in the leading "v" or in surrounding space, and a stamp that is
+// empty never matches. Treating the spellings as different would reinstall a
+// current binary, or fail the check that proves a new one is running.
+func sameReleaseVersion(stamp, tag string) bool {
+	stamp, tag = normalizeReleaseVersion(stamp), normalizeReleaseVersion(tag)
+	return stamp != "" && stamp == tag
+}
+
+func normalizeReleaseVersion(version string) string {
+	version = strings.TrimSpace(version)
+	version = strings.TrimPrefix(version, "v")
+	return strings.TrimPrefix(version, "V")
 }
 
 // compareVersionTags compares two version strings (e.g. "v3.23.0-fix.35.6" vs "v3.23.0-fix.35.5").

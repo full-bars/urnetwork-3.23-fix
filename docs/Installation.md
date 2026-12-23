@@ -181,6 +181,20 @@ Unlike traditional services that run as root, this build defaults to a **systemd
 - **Linger:** the installer tries to enable lingering for the owner of the systemd user service. The final summary checks again and gives the command if lingering is off. Assisted root setup checks the dedicated service user. The installer asks before it uses sudo. For non-interactive installs, set `URNET_INSTALL_LINGER=sudo` to permit `sudo -n loginctl enable-linger USER` without a password prompt. `urnet-tools auto-start on` refuses to enable a user unit when lingering is off.
 - **Root guard:** if installed as root, the script can create a restricted `urnet` user and add it to the appropriate admin group.
 
+### System service on TCP 443 (`--system`)
+A user service may not listen on ports below 1024, and the extender needs TCP 443. On a systemd host, add `--system` to the installer to run the provider from a system unit instead:
+
+```sh
+curl -fSsL https://install.fullbars.xyz | sh -s -- install --system
+```
+
+- **User and privilege:** the unit runs the provider as you, not as root. It grants only `CAP_NET_BIND_SERVICE` (`AmbientCapabilities`, `CapabilityBoundingSet` and `NoNewPrivileges`). systemd grants it at every start, so updates that replace the binary keep it.
+- **Sudo:** the installer asks for `sudo` once to write `/etc/systemd/system/urnetwork.service`. Root needs none.
+- **One service:** the installer stops and removes your user `urnetwork.service`, so two providers never run for one identity.
+- **Updates:** the update timer stays your user timer. `urnet-tools update` cannot restart a system service, so it writes `~/.local/share/urnetwork-provider/.restart-request` and a root path unit (`urnetwork-restart.path`) restarts the provider.
+- **Commands:** `start` and `stop` use `sudo systemctl`. Logs are `journalctl -u urnetwork`. Your user needs the `adm` or `systemd-journal` group to read them. `urnet-tools uninstall` removes the system units.
+- **Needs systemd as init.** OpenRC and hosts without systemd refuse `--system`.
+
 ## 🛠️ Post-Install Commands
 
 The installation includes the `urnet-tools` suite for management. Since v3.23.0-fix.27.0 it is the **provider-aware Go binary**. On a machine with more than one provider, pass a target (`--unit`, `--user`, `--network`, `--network-id` or `--state-dir`) or the tool refuses to run. See [urnet-tools-go.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-go).
@@ -202,6 +216,10 @@ From 35.7, `urnet-tools update` installs a newer tool first when one is availabl
 
 - The update from 35.6 to 35.7 still uses the order of the 35.6 tool.
 - On 35.5 with port-443 file permission, run `urnet-tools self-update` first. This avoids a possible false failure of the old tool.
+
+A binary that a package manager installed (apt, dnf, Homebrew, winget or Chocolatey) is never replaced by `urnet-tools update` or `urnet-tools self-update`. The package marks it with a `managed-by` file in `<prefix>/share/urnetwork-provider/`, whose first line is the update command, and `update` prints that command instead. Winget's portable installs are found by their package folder. An unattended run (the update timer, `-f`) prints the command and exits with success. A run at a terminal exits with an error so you see it.
+
+Two minutes after start and every six hours, the provider reads the release feed and writes a warning to its log when it runs an older release than the latest and nothing has installed it. Outside a container the warning waits until the release is more than eight days old, so the weekly update timer has time to run. It names `urnet-tools update`, or the package manager's command. Set `URNETWORK_NO_RELEASE_CHECK=1` to stop the provider from reading the feed.
 
 The Linux installer reads restart confirmation from the terminal even when the script is piped. Without a terminal, pass `-y` to approve the restart.
 

@@ -8,6 +8,19 @@
 - **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
 - **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
 
+### Added
+
+- **The extender asks the home router to forward its ports.** Behind a home or mobile router the extender had no inbound path, so the platform's probe could not reach TCP 443. The extender now asks the router by PCP, NAT-PMP or UPnP IGD to forward TCP 443, UDP 443 and UDP 4053, for the carriers that are bound. It never asks for UDP 53. A host with a public IPv4 address maps nothing. The IPv4 activation offers the external ports the router gives, and the IPv6 activation offers the bound ports. A mapping that lands or moves is posted at once. The extender renews the mappings and removes them when it stops. The record carries optional ports per address (`TcpPort`, `UdpPort`, `DnsPorts`), which an older record and an older operator leave as before. `urnet-tools extender status` shows a `Port mapping` row. The mapping is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off, and the flag reaches every child of `provide --all-operators`.
+
+### Changed
+
+- Restrict an owned control socket directory before creating the socket.
+- Enforce the per-source TCP and UDP flow limit when admitting a new flow.
+
+- **A signed-in operator directory registers its client by itself.** A child of `provide --all-operators` whose directory holds a network sign-in that names no client, and no client history, no longer needs `--allow-client-registration` for its first start. A missing `.provider.key` beside client history, a sign-in that names a client, or no sign-in still refuses. `provider start` help no longer says it asks first, since a new device has always registered itself.
+
+- **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.
+
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
@@ -57,7 +70,6 @@
 - **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
 
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
-
 ### Fixed
 
 - **Clients that require encryption get the first reply.** The provider answered on an encryption session of its own, which was still in its handshake. Its first reply left unencrypted and such a client discarded it. The provider now answers on the session that carried the request. Contracts and counted bytes do not change.
@@ -151,6 +163,8 @@
 ### Changed
 
 - **Blocklist data refreshed.** The CFAA egress table holds 46,018 IPv4 and 663 IPv6 ranges, and the blocked host set holds 182,069 hosts (`b1c21addbb`).
+
+- API clients limit concurrent HTTPS connections per host to reduce handshake bursts after network changes.
 
 - **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 
