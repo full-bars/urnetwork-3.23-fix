@@ -150,6 +150,7 @@ const MessagePoolMaxRefusedShareCount = uint8(0x7F) // 127, saturating cap
 var InitialMessagePoolByteCount = mib(2)
 
 type poolShard struct {
+	dropped      uint64
 	mutex        sync.Mutex
 	pool         [][]byte
 	count        int
@@ -305,13 +306,15 @@ func (self *messagePool) Put(poolMessage []byte) {
 		shard.pool[shard.count] = poolMessage
 		shard.count += 1
 		globalPoolMetrics.Returns.Add(1)
+	} else {
+		shard.dropped++
 	}
-	// else no capacity, discard the message
 }
 
 // MessagePoolBucket holds aggregate taken/returned/created counts for one
 // pool size class. All 5 pool sizes are returned by MessagePoolSummary.
 type MessagePoolBucket struct {
+	Dropped  uint64
 	Size     int
 	Taken    uint64
 	Returned uint64
@@ -324,11 +327,12 @@ type MessagePoolBucket struct {
 func MessagePoolSummary() []MessagePoolBucket {
 	buckets := make([]MessagePoolBucket, 0, 5)
 	for _, pool := range orderedMessagePools() {
-		var taken, returned, created uint64
+		var taken, returned, created, dropped uint64
 		for _, shard := range pool.shards {
 			func() {
 				shard.mutex.Lock()
 				defer shard.mutex.Unlock()
+				dropped += shard.dropped
 				for tag := range 256 {
 					taken += shard.takenTags[tag]
 					returned += shard.returnedTags[tag]
@@ -338,6 +342,7 @@ func MessagePoolSummary() []MessagePoolBucket {
 		}
 		buckets = append(buckets, MessagePoolBucket{
 			Size:     pool.size,
+			Dropped:  dropped,
 			Taken:    taken,
 			Returned: returned,
 			Created:  created,
@@ -657,6 +662,7 @@ func ResetMessagePoolStats() {
 			func() {
 				shard.mutex.Lock()
 				defer shard.mutex.Unlock()
+				shard.dropped = 0
 				for tag := range 256 {
 					shard.takenTags[tag] = 0
 					shard.returnedTags[tag] = 0
@@ -1072,13 +1078,14 @@ func DecodeBase64(enc *base64.Encoding, s string) ([]byte, error) {
 // sum live capacity, so it is intended for occasional operator pulls, not
 // tight polling.
 func EnhancedMetrics() map[string]any {
-	totalPooled := uint64(0)
+	var totalPooled, dropped uint64
 	for _, pool := range orderedMessagePools() {
 		for _, shard := range pool.shards {
 			func() {
 				shard.mutex.Lock()
 				defer shard.mutex.Unlock()
 				totalPooled += uint64(shard.count)
+				dropped += shard.dropped
 			}()
 		}
 	}
@@ -1096,6 +1103,7 @@ func EnhancedMetrics() map[string]any {
 	sizeDistMu.RUnlock()
 
 	return map[string]any{
+		"dropped":           dropped,
 		"hits":              globalPoolMetrics.Hits.Load(),
 		"misses":            globalPoolMetrics.Misses.Load(),
 		"returns":           globalPoolMetrics.Returns.Load(),
