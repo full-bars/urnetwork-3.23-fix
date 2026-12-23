@@ -8409,14 +8409,18 @@ Options:
     --all-operators                  provide: run one provider per operator in the operator list, each in its
                                      own state directory operators/<domain> below the provider state directory.
                                      Excludes --api_url, --connect_url, and the wallet flags.
-    --operators-url=<url>            Operator list URL. Defaults to the published list.
+    --operators-url=<url>            Operator list URL. Defaults to the published list. Only a list signed by
+                                     the subnet owner's key is taken, never one older than the list held. The
+                                     last good copy is kept in the state directory and each operator's endpoints
+                                     are pinned at first use.
     --operators-refresh=<duration>   How often to refresh the operator list; at least 1m. Default: 1h.
     --operator=<domain>              auth: sign in to this listed operator and write its jwt below its directory.
     --auto-register                  Provide --all-operators: sign in with the hotkey for every operator that
                                      has no jwt yet. Needs --hotkey_seed_file.
     --allow-client-registration      With provide --all-operators: allow a new operator's provider to create its
                                      client identity when that operator's state directory has no .provider.key
-                                     yet. Without it a new operator directory is refused. Plain provide is unchanged.
+                                     yet. A signed-in operator directory with no client history registers by itself;
+                                     the flag is needed for any other new directory. Plain provide is unchanged.
     --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.
