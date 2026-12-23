@@ -1,6 +1,6 @@
 # Commands
 
-The everyday `urnet-tools` and `urnetwork` commands. See [urnet-tools](urnet-tools-go.md) for the full tool reference.
+The everyday `urnet-tools` and `urnetwork` commands. See [urnet-tools](urnet-tools-go) for the full tool reference.
 
 | Command | Use this when... |
 | :--- | :--- |
@@ -18,9 +18,9 @@ The everyday `urnet-tools` and `urnetwork` commands. See [urnet-tools](urnet-too
 | `urnet-tools optimize` | You just added many proxies and need higher OS and kernel network limits (socket buffers, open files, port range) |
 | `urnet-tools summary` | You want a single-pane fleet overview -- sources, health, URL cache status |
 | `urnet-tools proxy refresh [--force]` | You edited your proxy list by hand and want the running node to reload it. It refuses in the first 8 hours after a start unless you pass `--force`. `proxy add` and `proxy paste` reload by themselves |
-| `urnet-tools set hot-restart on/off` | Toggle client JWT reuse across restarts (on by default; there is no standalone `hot-restart` command). See [docs/Hot-Restart.md](Hot-Restart.md) |
+| `urnet-tools set hot-restart on/off` | Toggle client JWT reuse across restarts (on by default; there is no standalone `hot-restart` command). See [docs/Hot-Restart.md](Hot-Restart) |
 | `urnet-tools set [<key> [<value>]]` | Show or change a runtime tuning override live, without editing a drop-in or restarting |
-| `urnet-tools hotswap` | Swap to an updated binary without a gap where no process is running (needs a `Type=notify` unit; otherwise `update` falls back to a restart). Proxy connections still ramp back over about 30 s. Procedure and measured costs: [docs/HotSwap.md](HotSwap.md) |
+| `urnet-tools hotswap` | Swap to an updated binary without a gap where no process is running (needs a `Type=notify` unit; otherwise `update` falls back to a restart). Proxy connections still ramp back over about 30 s. Procedure and measured costs: [docs/HotSwap.md](HotSwap) |
 | `urnet-tools config [--json]` | Show every provider setting with the source it came from, so you can see which writer won |
 | `urnet-tools history [limit]` | Read the provider's command audit trail, now including lifecycle events (start, hotswap, shutdown) alongside `set`/`clear` changes |
 | `urnet-tools top` (or `urtop` on Linux) | Live full-screen dashboard with ten pages (Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4/IPv6, Bytes, Host), fixed graph scales, color themes, clipboard copy and a fix for systemd lingering |
