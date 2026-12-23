@@ -72,3 +72,30 @@ func TestSweepKeepsTheFileAWriterHolds(t *testing.T) {
 		t.Fatalf("Load() = %q, %v", b, err)
 	}
 }
+
+func TestSweepUsesLiteralStateDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir, sibling := filepath.Join(root, "state[1]"), filepath.Join(root, "state1")
+	now := time.Now()
+	old := now.Add(-2 * time.Hour)
+	for _, d := range []string{dir, sibling} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := extenderDirectoryFileName + ".123.tmp"
+	orphan := writeDirectoryTestFile(t, dir, name, old)
+	other := writeDirectoryTestFile(t, sibling, name, old)
+	backup := writeDirectoryTestFile(t, dir, extenderDirectoryFileName+".backup.tmp", old)
+	if sweepExtenderDirectoryOrphans(dir, now) != 1 {
+		t.Fatal("expected exactly one orphan")
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatal("orphan remains")
+	}
+	for _, path := range []string{other, backup} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

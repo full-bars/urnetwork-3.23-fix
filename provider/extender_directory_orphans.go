@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -16,12 +17,21 @@ import (
 const extenderDirectoryOrphanAge = time.Hour
 
 func sweepExtenderDirectoryOrphans(dir string, now time.Time) int {
-	paths, err := filepath.Glob(filepath.Join(dir, extenderDirectoryFileName+".*.tmp"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0
 	}
 	removed := 0
-	for _, path := range paths {
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), extenderDirectoryFileName+".")
+		if !ok {
+			continue
+		}
+		digits, ok := strings.CutSuffix(suffix, ".tmp")
+		if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < extenderDirectoryOrphanAge {
 			continue
