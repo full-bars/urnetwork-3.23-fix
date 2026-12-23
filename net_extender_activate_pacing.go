@@ -67,6 +67,16 @@ type ExtenderActivationPacing struct {
 	// restart (CarriersChanged). Nil for a family that holds no record.
 	PostedCarriers []string `json:"posted_carriers,omitempty"`
 	PostedDnsPorts []int    `json:"posted_dns_ports,omitempty"`
+	// The carriers and dns ports the platform accepted, and the carriers it
+	// refused, in the answer that made the record. Restored into the family on
+	// start so the status reports the platform's answer instead of leaving every
+	// bound port unconfirmed. PortsKnown is false on a record written before
+	// these were stored: nothing says what the platform accepted, and the status
+	// says the ports have not been checked since the restart.
+	AcceptedCarriers []string              `json:"accepted_carriers,omitempty"`
+	AcceptedDnsPorts []int                 `json:"accepted_dns_ports,omitempty"`
+	RefusedCarriers  []ExtenderCarrierPort `json:"refused_carriers,omitempty"`
+	PortsKnown       bool                  `json:"ports_known,omitempty"`
 }
 
 // The record valid at `now`: the operator's record expires at its expiry, not after.
@@ -251,6 +261,10 @@ func (self *ExtenderActivator) adoptPacingWithLock(
 		family.ExpireTime = pacing.RecordExpireTime
 		family.LastActivationTime = pacing.LastAttemptAt
 		family.Ip = pacing.Ip
+		family.Carriers = slices.Clone(pacing.AcceptedCarriers)
+		family.DnsPorts = slices.Clone(pacing.AcceptedDnsPorts)
+		family.RefusedCarriers = slices.Clone(pacing.RefusedCarriers)
+		family.PortsKnown = pacing.PortsKnown
 	}
 }
 
@@ -355,6 +369,10 @@ func clearPacingRecord(pacing ExtenderActivationPacing) ExtenderActivationPacing
 	pacing.Ip = netip.Addr{}
 	pacing.PostedCarriers = nil
 	pacing.PostedDnsPorts = nil
+	pacing.AcceptedCarriers = nil
+	pacing.AcceptedDnsPorts = nil
+	pacing.RefusedCarriers = nil
+	pacing.PortsKnown = false
 	if !pacing.Hold {
 		pacing.NextAllowedAttemptAt = time.Time{}
 	}
@@ -389,6 +407,9 @@ func (self *ExtenderActivator) recordPacing(
 	budgetHeld bool,
 	postedCarriers []string,
 	postedDnsPorts []int,
+	acceptedCarriers []string,
+	acceptedDnsPorts []int,
+	refusedCarriers []ExtenderCarrierPort,
 ) {
 	self.stateLock.Lock()
 	delete(self.unverifiedPacing, key)
@@ -406,6 +427,10 @@ func (self *ExtenderActivator) recordPacing(
 		}
 		pacing.PostedCarriers = slices.Clone(postedCarriers)
 		pacing.PostedDnsPorts = slices.Clone(postedDnsPorts)
+		pacing.AcceptedCarriers = slices.Clone(acceptedCarriers)
+		pacing.AcceptedDnsPorts = slices.Clone(acceptedDnsPorts)
+		pacing.RefusedCarriers = slices.Clone(refusedCarriers)
+		pacing.PortsKnown = true
 	} else {
 		// a failed renewal does not clear the record: it stands until it expires
 		if previous.RecordValid(now) {
@@ -413,6 +438,10 @@ func (self *ExtenderActivator) recordPacing(
 			pacing.Ip = previous.Ip
 			pacing.PostedCarriers = previous.PostedCarriers
 			pacing.PostedDnsPorts = previous.PostedDnsPorts
+			pacing.AcceptedCarriers = slices.Clone(previous.AcceptedCarriers)
+			pacing.AcceptedDnsPorts = slices.Clone(previous.AcceptedDnsPorts)
+			pacing.RefusedCarriers = slices.Clone(previous.RefusedCarriers)
+			pacing.PortsKnown = previous.PortsKnown
 		}
 		valid := pacing.RecordValid(now)
 		switch {
