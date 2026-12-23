@@ -460,3 +460,15 @@ func TestStageToolForEscalationSignature(t *testing.T) {
 		t.Fatal("invalid signature accepted for escalation")
 	}
 }
+
+// A signed list must name the provider of the tag being installed. An operator
+// who pins a file by --url without a tag chose those exact bytes, and the tag
+// filled in from the latest release says nothing about them.
+func TestToolMustList(t *testing.T) {
+	if got := toolMustList(updateConfig{Tag: "v2"}); len(got) != 1 || got[0] != "urnetwork-provider-v2.tar.gz" {
+		t.Fatalf("tagged update = %v", got)
+	}
+	if got := toolMustList(updateConfig{Tag: "v2", ToolPinnedByURL: true}); got != nil {
+		t.Fatalf("pinned url = %v, want none", got)
+	}
+}
