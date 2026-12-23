@@ -29,8 +29,8 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	put(1, "session moved", tui.Bytes(float64(tr.TotalBytes)))
 	put(2, "lifetime billable", value(tr.LifetimeBillableBytes))
 	put(3, "lifetime moved", value(tr.LifetimeTotalBytes))
-	if since := tr.LifetimeTrafficSince; since != nil && !since.IsZero() {
-		box.Put(tui.Truncate("lifetime moved since "+since.UTC().Format("2006-01-02"), box.Width(), th.ASCII), 0, 4, th.Dim)
+	if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
+		box.Put(tui.Truncate("lifetime moved "+label, box.Width(), th.ASCII), 0, 4, th.Dim)
 	}
 	box.Put(tui.Truncate("proxy counter sums, restored history included", box.Width(), th.ASCII), 0, 5, th.Dim)
 	fb := m.liveFamilyBytes

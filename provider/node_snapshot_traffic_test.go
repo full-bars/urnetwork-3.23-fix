@@ -763,3 +763,23 @@ func TestSnapshotSessionIgnoresHotswapCatchUp(t *testing.T) {
 		t.Fatalf("lifetime deltas = %d / %d, session = %d / %d", gotBillable, gotMoved, tr.BillableBytes, tr.TotalBytes)
 	}
 }
+
+func TestSnapshotLifetimeMovedSince(t *testing.T) {
+	start := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	for _, approx := range []bool{false, true} {
+		env := &fakeSnapshotEnv{now: snapT0.Add(time.Hour), proxies: SnapshotProxies{Up: 1}}
+		src := env.sources()
+		src.lifetimeMovedSince = func() (time.Time, bool) { return start, approx }
+		snap := newNodeSnapshotCollector(src).Get()
+		if snap.Traffic.LifetimeMovedSince == nil || !snap.Traffic.LifetimeMovedSince.Equal(start) || snap.Traffic.LifetimeMovedSinceApprox != approx {
+			t.Fatalf("moved start = %v approx=%v", snap.Traffic.LifetimeMovedSince, snap.Traffic.LifetimeMovedSinceApprox)
+		}
+		body, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), `"lifetime_moved_since"`) || strings.Contains(string(body), `"lifetime_moved_since_approx"`) != approx {
+			t.Fatalf("wire fields: %s", body)
+		}
+	}
+}

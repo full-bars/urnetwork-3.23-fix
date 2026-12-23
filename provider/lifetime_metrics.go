@@ -61,6 +61,16 @@ type lifetimeMetrics struct {
 	TrafficSince       time.Time `json:"traffic_since,omitempty"`
 	TrafficSinceApprox bool      `json:"traffic_since_approx,omitempty"`
 
+	// MovedSince dates the moved total alone. Billable was saved long
+	// before moved bytes were, so the moved total needs its own start or
+	// it reads as covering the same history as billable. It is exact when
+	// the counter started under a build that records it, and approximate
+	// (pinned to the first load that understood the field) when the store
+	// already carried moved bytes with no recorded start. A traffic reset
+	// restarts it with the traffic totals.
+	MovedSince       time.Time `json:"moved_since,omitempty"`
+	MovedSinceApprox bool      `json:"moved_since_approx,omitempty"`
+
 	// UniqueClients is the number of clients served since ClientsSince. The
 	// count is all the store keeps about clients: their IDs stay in memory, in
 	// clientIdentityTracker. A client reset restarts both fields.
@@ -102,6 +112,10 @@ type persistedLifetimeMetrics struct {
 	SinceApprox   bool    `json:"since_approx,omitempty"`
 	TrafficSince  string  `json:"traffic_since,omitempty"`
 	TrafficApprox bool    `json:"traffic_since_approx,omitempty"`
+	// The moved start came after the traffic fields, so an older process
+	// drops it the same way and an absent value reads as unknown.
+	MovedSince       string `json:"moved_since,omitempty"`
+	MovedSinceApprox bool   `json:"moved_since_approx,omitempty"`
 	// The client fields came later still, and an older process drops them in
 	// the same way, so an absent count also reads as unknown.
 	UniqueClients *uint64 `json:"unique_clients,omitempty"`
@@ -210,7 +224,7 @@ func lifetimeTimeMatches(persisted string, at time.Time) bool {
 // holdsMerged reports whether the record on disk already carries exactly the
 // totals and dates a flush would write. Such a flush skips the write, so an
 // uncertain-commit retry a peer already completed costs one directory sync.
-func (p persistedLifetimeMetrics) holdsMerged(merged [8]uint64, epoch uint64, since time.Time, sinceApprox bool, trafficSince time.Time, trafficApprox bool, clients uint64, clientsSince time.Time) bool {
+func (p persistedLifetimeMetrics) holdsMerged(merged [8]uint64, epoch uint64, since time.Time, sinceApprox bool, trafficSince time.Time, trafficApprox bool, movedSince time.Time, movedApprox bool, clients uint64, clientsSince time.Time) bool {
 	if p.MovedBytes == nil || *p.MovedBytes != merged[7] || p.TrafficEpoch == nil || *p.TrafficEpoch != epoch {
 		return false
 	}
@@ -222,7 +236,8 @@ func (p persistedLifetimeMetrics) holdsMerged(merged [8]uint64, epoch uint64, si
 		return false
 	}
 	return p.SinceApprox == sinceApprox && lifetimeTimeMatches(p.Since, since) &&
-		p.TrafficApprox == trafficApprox && lifetimeTimeMatches(p.TrafficSince, trafficSince)
+		p.TrafficApprox == trafficApprox && lifetimeTimeMatches(p.TrafficSince, trafficSince) &&
+		p.MovedSinceApprox == movedApprox && lifetimeTimeMatches(p.MovedSince, movedSince)
 }
 
 type lifetimeDirectorySyncError struct{ err error }
@@ -285,7 +300,7 @@ func lifetimeMetricsPath() string {
 // provider; these are operator-visible stats, not consensus state).
 func loadLifetimeMetrics(path string) *lifetimeMetrics {
 	now := time.Now()
-	lm := &lifetimeMetrics{path: path, flushEvery: 30 * time.Second, lastFlush: now, Since: now, TrafficSince: now, ClientsSince: now}
+	lm := &lifetimeMetrics{path: path, flushEvery: 30 * time.Second, lastFlush: now, Since: now, TrafficSince: now, MovedSince: now, ClientsSince: now}
 	if path == "" {
 		return lm
 	}
@@ -332,6 +347,19 @@ func loadLifetimeMetrics(path string) *lifetimeMetrics {
 	} else {
 		lm.TrafficSince, lm.TrafficSinceApprox = lm.Since, lm.SinceApprox
 	}
+	// The moved total has its own start. A record that carries one keeps
+	// it. A record with moved bytes but no start predates the field (or an
+	// older build rewrote it away): the total includes history from before
+	// any date this build can name, so pin the start to now and say so.
+	// A record with no moved bytes has no moved history, so its counter
+	// starts fresh here, exactly. Persist the pin even if no counter
+	// moves, as for Since above.
+	if movedSince, perr := time.Parse(time.RFC3339, persisted.MovedSince); perr == nil && !movedSince.IsZero() {
+		lm.MovedSince, lm.MovedSinceApprox = movedSince, persisted.MovedSinceApprox
+	} else {
+		lm.MovedSinceApprox = persisted.MovedBytes != nil
+		lm.dirty = true
+	}
 	// A store from before the client count has no client history, so the count
 	// starts now. Save that start even if no client comes, as for Since above.
 	lm.UniqueClients, lm.ClientsSince = persisted.clientCount(0, lm.ClientsSince)
@@ -367,6 +395,15 @@ func (lm *lifetimeMetrics) TrafficStarted() (since time.Time, approx bool) {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
 	return lm.TrafficSince, lm.TrafficSinceApprox
+}
+
+// MovedStarted reports when the moved total began and whether that start is
+// approximate. A false approximation means the date is exact; true means the
+// total includes bytes moved before this build recorded a start.
+func (lm *lifetimeMetrics) MovedStarted() (since time.Time, approx bool) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.MovedSince, lm.MovedSinceApprox
 }
 
 // sinceLabel renders a start time for an operator-facing log line, e.g.
@@ -603,6 +640,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	// whole point of the reset.
 	since, sinceApprox := lm.Since, lm.SinceApprox
 	trafficSince, trafficApprox := lm.TrafficSince, lm.TrafficSinceApprox
+	movedSince, movedApprox := lm.MovedSince, lm.MovedSinceApprox
 	if exists {
 		if parsedSince, perr := time.Parse(time.RFC3339, disk.Since); perr == nil && !parsedSince.IsZero() {
 			since, sinceApprox = parsedSince, disk.SinceApprox
@@ -610,6 +648,9 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 		if !resetTraffic && !staleTraffic {
 			if parsed, perr := time.Parse(time.RFC3339, disk.TrafficSince); perr == nil && !parsed.IsZero() {
 				trafficSince, trafficApprox = parsed, disk.TrafficApprox
+			}
+			if parsed, perr := time.Parse(time.RFC3339, disk.MovedSince); perr == nil && !parsed.IsZero() {
+				movedSince, movedApprox = parsed, disk.MovedSinceApprox
 			}
 		}
 	}
@@ -623,18 +664,23 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	if !trafficSince.IsZero() {
 		trafficSinceValue = trafficSince.UTC().Format(time.RFC3339)
 	}
+	movedSinceValue := ""
+	if !movedSince.IsZero() {
+		movedSinceValue = movedSince.UTC().Format(time.RFC3339)
+	}
 	clientsSinceValue := ""
 	if !clientsSince.IsZero() {
 		clientsSinceValue = clientsSince.UTC().Format(time.RFC3339)
 	}
 	movedBytes, trafficEpoch := merged[7], diskEpoch
 	savedAt := time.Now().UTC()
-	if exists && disk.ClientsEpoch != nil && *disk.ClientsEpoch == clientEpoch && disk.holdsMerged(merged, diskEpoch, since, sinceApprox, trafficSince, trafficApprox, clients, clientsSince) {
+	if exists && disk.ClientsEpoch != nil && *disk.ClientsEpoch == clientEpoch && disk.holdsMerged(merged, diskEpoch, since, sinceApprox, trafficSince, trafficApprox, movedSince, movedApprox, clients, clientsSince) {
 		// The record on disk is already the merge. Rewriting it would only
 		// duplicate the bytes, and an uncertain-commit retry that a peer
 		// already completed keeps its single directory sync.
 		lm.Since, lm.SinceApprox = since, sinceApprox
 		lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
+		lm.MovedSince, lm.MovedSinceApprox = movedSince, movedApprox
 		lm.applyTotalsLocked(merged)
 		lm.committed, lm.trafficEpoch = merged, diskEpoch
 		lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
@@ -652,23 +698,25 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 		return nil
 	}
 	blob, err := json.MarshalIndent(persistedLifetimeMetrics{
-		PQEOpens:      merged[0],
-		ClasOpens:     merged[1],
-		ContractsUp:   merged[2],
-		ContractsDeny: merged[3],
-		ProxiesRecov:  merged[4],
-		ProxiesLost:   merged[5],
-		BillableBytes: merged[6],
-		MovedBytes:    &movedBytes,
-		TrafficEpoch:  &trafficEpoch,
-		SavedAt:       savedAt.Format(time.RFC3339Nano),
-		Since:         sinceValue,
-		SinceApprox:   sinceApprox,
-		TrafficSince:  trafficSinceValue,
-		TrafficApprox: trafficApprox,
-		UniqueClients: &clients,
-		ClientsEpoch:  &clientEpoch,
-		ClientsSince:  clientsSinceValue,
+		PQEOpens:         merged[0],
+		ClasOpens:        merged[1],
+		ContractsUp:      merged[2],
+		ContractsDeny:    merged[3],
+		ProxiesRecov:     merged[4],
+		ProxiesLost:      merged[5],
+		BillableBytes:    merged[6],
+		MovedBytes:       &movedBytes,
+		TrafficEpoch:     &trafficEpoch,
+		SavedAt:          savedAt.Format(time.RFC3339Nano),
+		Since:            sinceValue,
+		SinceApprox:      sinceApprox,
+		TrafficSince:     trafficSinceValue,
+		TrafficApprox:    trafficApprox,
+		MovedSince:       movedSinceValue,
+		MovedSinceApprox: movedApprox,
+		UniqueClients:    &clients,
+		ClientsEpoch:     &clientEpoch,
+		ClientsSince:     clientsSinceValue,
 	}, "", " ")
 	if err != nil {
 		return err
@@ -683,6 +731,7 @@ func (lm *lifetimeMetrics) writeMergedLockedTimeout(reset lifetimeReset, lockTim
 	}
 	lm.Since, lm.SinceApprox = since, sinceApprox
 	lm.TrafficSince, lm.TrafficSinceApprox = trafficSince, trafficApprox
+	lm.MovedSince, lm.MovedSinceApprox = movedSince, movedApprox
 	lm.applyTotalsLocked(merged)
 	lm.committed, lm.trafficEpoch = merged, diskEpoch
 	lm.UniqueClients, lm.clientsCommitted, lm.ClientsSince = clients, clients, clientsSince
@@ -781,7 +830,7 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 					}
 				}
 			}
-			if disk.MovedBytes == nil || disk.TrafficEpoch == nil {
+			if disk.MovedBytes == nil || disk.TrafficEpoch == nil || disk.MovedSince == "" {
 				lm.dirty = true
 			}
 			lm.applyTotalsLocked(totals)
@@ -794,6 +843,9 @@ func (lm *lifetimeMetrics) syncTrafficEpoch() {
 			}
 			if parsed, perr := time.Parse(time.RFC3339, disk.TrafficSince); !staleTraffic && perr == nil && !parsed.IsZero() {
 				lm.TrafficSince, lm.TrafficSinceApprox = parsed, disk.TrafficApprox
+			}
+			if parsed, perr := time.Parse(time.RFC3339, disk.MovedSince); !staleTraffic && perr == nil && !parsed.IsZero() {
+				lm.MovedSince, lm.MovedSinceApprox = parsed, disk.MovedSinceApprox
 			}
 			// A clean process has no clients of its own left to add, so it
 			// takes the saved count: a peer's clients, or its reset.
@@ -842,11 +894,15 @@ func (lm *lifetimeMetrics) ResetTraffic() error {
 	// The traffic period starts over at the reset, so the log can date the
 	// new totals. The other counters keep their own start.
 	prevTrafficSince, prevTrafficApprox := lm.TrafficSince, lm.TrafficSinceApprox
-	lm.TrafficSince, lm.TrafficSinceApprox = time.Now().UTC(), false
+	prevMovedSince, prevMovedApprox := lm.MovedSince, lm.MovedSinceApprox
+	resetAt := time.Now().UTC()
+	lm.TrafficSince, lm.TrafficSinceApprox = resetAt, false
+	lm.MovedSince, lm.MovedSinceApprox = resetAt, false
 	err := lm.writeMergedLocked(lifetimeResetTraffic)
 	var syncErr *lifetimeDirectorySyncError
 	if err != nil && !errors.As(err, &syncErr) {
 		lm.TrafficSince, lm.TrafficSinceApprox = prevTrafficSince, prevTrafficApprox
+		lm.MovedSince, lm.MovedSinceApprox = prevMovedSince, prevMovedApprox
 		return err
 	}
 	lm.dirty = false
