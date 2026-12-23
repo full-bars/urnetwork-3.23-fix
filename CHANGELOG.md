@@ -3,12 +3,11 @@
 ## [Unreleased]
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
-- Named DNS-over-HTTPS resolvers get two reserved request slots when capacity permits. This lets IPv4 and IPv6 queries proceed together when other resolvers stall.
-- Extender directories discard unused proof data. Active feed servers keep proofs for their subscribers.
+- The provider asks named DNS-over-HTTPS resolvers before the default resolvers.
+- Extender directories discard unused proof data. A provider that runs the extender role keeps the proofs it serves, also across a restart.
 - Pool statistics count discarded returns. The provider can compute its security policy hash without copying the full blocklists.
 
 ### Added
-
 
 - **Advertised receive window follows the RX budget root live limit.** `ReceiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount` (default 16 KiB) scales the advertised receive window by the root budget share, bounded below by that floor, and the ACK worker resends the current advertisement when a budget resize changes it.
 
@@ -44,7 +43,6 @@
 - **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
 
 - **`urnet-tools top` adds a selectable dashboard style with the new `blend` layout.** The classic `split` layout stays the default. Pass `--style blend`, set `style = blend` in `~/.config/urnet-tools/top.conf`, or press `V` to cycle styles. In `blend` mode, Overview (page 1) shows four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) and a two-line Extender ribbon with a compact IPv4/IPv6 split; Traffic, Billable and Total (pages 4, 5 and 6) show three-minute stacked bands; pages 2, 3, 7, 8, 9 and 0 stay unchanged. Stacked graphs draw IPv4 (`#508CEE`) below IPv6 (`#C1F28C`), guarantee at least one visible IPv6 cell whenever `v6 > 0`, add a dedicated one-row IPv6 strip on its own scale, and fall back to combined single-colour bars when the provider snapshot has nil IPv6 counters. Press `N`, `X`, `I`, `E` or `S` to toggle the Now, Extender, Internals, Events and Resources popups (`Esc` closes; `R` stays the Traffic chart toggle).
-
 
 - **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
 
@@ -133,7 +131,6 @@
 ## [v3.23.0-fix.37.3] - 2026-12-15
 
 ### Added
-
 
 - **Heatmap dot motion and onset flashes in `urnet-tools top`.** Busy up cells breathe faster and deeper with traffic, while idle and non-up cells stay still. An up proxy flashes white for 350 ms on traffic onset or a three-bucket jump, with a two-second per-proxy cooldown and a frame strobe guard when more than a quarter of visible up cells would flash. The `m` menu adds `Dot motion` (`proxy.motion`: `off`, `flash`, `pulse`, default `pulse`). `mono` and `ASCII` use bold, dim and reverse. A shared 150 ms redraw ticker runs only when Sonar or active heatmap motion needs it.
 
