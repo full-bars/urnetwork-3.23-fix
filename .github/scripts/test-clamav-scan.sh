@@ -80,7 +80,7 @@ done
 # The definitions are refreshed before the scan, and the scan is strict.
 run clean "$tmp/artifacts"
 [[ $(sed -n 1p "$tmp/calls") == freshclam && $(sed -n 2p "$tmp/calls") == clamscan* ]] || { echo "FAIL freshclam did not run before the scan: $(<"$tmp/calls")"; exit 1; }
-for flag in --alert-exceeds-max=yes --fail-if-cvd-older-than= --max-filesize= --max-scansize=; do
+for flag in --alert-exceeds-max=yes --fail-if-cvd-older-than= --max-filesize= --max-scansize= --max-scantime=600000; do
   [[ $(<"$tmp/calls") == *"$flag"* ]] || { echo "FAIL scan did not pass $flag: $(<"$tmp/calls")"; exit 1; }
 done
 echo 'PASS refresh-before-scan'

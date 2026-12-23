@@ -18,6 +18,8 @@
 #        CLAMAV_MIN_FILES        fail if fewer files were scanned (default 1)
 #        CLAMAV_MAX_FILESIZE, CLAMAV_MAX_SCANSIZE   scan limits (defaults 3000M and 8000M, sized so the
 #                                combined release archive is scanned, not flagged as over the limit)
+#        CLAMAV_MAX_SCANTIME    time limit per file in milliseconds (default 600000; the clamscan
+#                                default of two minutes is too short for a release archive)
 # A file over a limit is reported as a detection (--alert-exceeds-max), so a
 # large file is never skipped and assumed clean.
 set -euo pipefail
@@ -29,6 +31,7 @@ max_db_age=${CLAMAV_MAX_DB_AGE_DAYS:-3}
 min_files=${CLAMAV_MIN_FILES:-1}
 max_filesize=${CLAMAV_MAX_FILESIZE:-3000M}
 max_scansize=${CLAMAV_MAX_SCANSIZE:-8000M}
+max_scantime=${CLAMAV_MAX_SCANTIME:-600000}
 
 eicar=$(mktemp)
 trap 'rm -f "$eicar"' EXIT
@@ -112,7 +115,7 @@ if [[ -d $target ]]; then
 fi
 
 if scan_output=$(clamscan --infected --alert-exceeds-max=yes \
-    --max-filesize="$max_filesize" --max-scansize="$max_scansize" \
+    --max-filesize="$max_filesize" --max-scansize="$max_scansize" --max-scantime="$max_scantime" \
     --fail-if-cvd-older-than="$max_db_age" -r "$target" 2>&1); then
   scan_rc=0
 else
