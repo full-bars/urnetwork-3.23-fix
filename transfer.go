@@ -105,6 +105,9 @@ type ReceiveFunction = func(source TransferPath, frames []*protocol.Frame, peer 
 
 type Peer struct {
 	ProvideMode protocol.ProvideMode
+	// TransferKey names the encryption session the frames came in on. Pass it
+	// as a send option to answer on the same session.
+	TransferKey TransferKey
 }
 
 type NetworkPeer struct {
@@ -382,6 +385,21 @@ func decodeTransferOptions(base TransferOptions, opts []any, ctx *context.Contex
 		}
 	}
 	return base
+}
+
+// decodeEncryptionSession returns the per-peer encryption session that a send
+// uses. A TransferKey option names it, wherever it is in opts. Without one the
+// send uses this client's own session, whose companion bit is the contract's.
+func decodeEncryptionSession(transferOpts TransferOptions, opts []any) (role sequenceTlsRole, companion bool) {
+	role, companion = sequenceTlsRoleClient, transferOpts.CompanionContract
+	for _, opt := range opts {
+		if transferKey, ok := opt.(TransferKey); ok {
+			if keyRole, ok := sequenceTlsRoleFromProtobuf(transferKey.EncryptionRole); ok {
+				role, companion = keyRole, transferKey.EncryptionCompanion
+			}
+		}
+	}
+	return role, companion
 }
 
 type transferOptionsSetAck struct {
@@ -1137,19 +1155,19 @@ func (self *Client) sendWithTimeoutDetailed(
 
 	ctx := self.ctx
 	transferOpts := decodeTransferOptions(self.settings.DefaultTransferOpts, opts, &ctx)
+	encryptionRole, encryptionCompanion := decodeEncryptionSession(transferOpts, opts)
 
 	messageByteCount := ByteCount(len(frame.MessageBytes))
 	sendPack := &SendPack{
-		TransferOptions:  transferOpts,
-		Frame:            frame,
-		Destination:      destination,
-		IntermediaryIds:  intermediaryIds,
-		AckCallback:      ackCallback,
-		MessageByteCount: messageByteCount,
-		Ctx:              ctx,
-		// Ordinary application data: the session identity companion is the
-		// sequence's own contract-companion bit (no client/server split here).
-		EncryptionCompanion: transferOpts.CompanionContract,
+		TransferOptions:     transferOpts,
+		Frame:               frame,
+		Destination:         destination,
+		IntermediaryIds:     intermediaryIds,
+		AckCallback:         ackCallback,
+		MessageByteCount:    messageByteCount,
+		Ctx:                 ctx,
+		EncryptionRole:      encryptionRole,
+		EncryptionCompanion: encryptionCompanion,
 	}
 
 	if sendPack.Destination.DestinationId == self.clientId {
@@ -1386,7 +1404,13 @@ func (self *Client) run() {
 					self.receive(
 						SourceId(self.clientId),
 						[]*protocol.Frame{sendPack.Frame},
-						Peer{ProvideMode: protocol.ProvideMode_Network},
+						Peer{
+							ProvideMode: protocol.ProvideMode_Network,
+							TransferKey: TransferKey{
+								EncryptionRole:      sendPack.EncryptionRole.complement().toProtobuf(),
+								EncryptionCompanion: sendPack.EncryptionCompanion,
+							},
+						},
 					)
 					safeAck(sendPack.AckCallback, nil)
 					MessagePoolReturn(sendPack.Frame.MessageBytes)
@@ -3586,6 +3610,7 @@ func (self *SendSequence) Run() {
 				// resend uses the same path the item was originally sent on
 				resendPath := self.destination.AddSource(self.client.ClientId())
 				resendBytes := transferFrameBytes
+				self.pinContractControl(item)
 				resendForceUnwrapped := item.forceUnwrapped
 				var disposition transferWriteDisposition
 				var resendWriteErr error
@@ -3850,7 +3875,8 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 
 				// Append the contract to the sequence. The contract-open
 				// ride-along carries only the contract frame — no application
-				// payload — so pre-cipher it is pinned plaintext
+				// payload — so pre-cipher, and while a new handshake replaces
+				// the cipher (the peer may have lost it), it is pinned plaintext
 				// (ForceUnwrapped, sticky across resends like the handshake
 				// controls): under EncryptionModeRequired the fail-closed
 				// write path would otherwise refuse it, and a refused open
@@ -3860,7 +3886,7 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 				// peer's has not (the EC-frame rationale). Once the cipher is
 				// up the open pack is queued unpinned and wraps normally,
 				// re-sealed per write like any other frame.
-				forceUnwrapped := self.session != nil && self.session.Cipher() == nil
+				forceUnwrapped := self.session != nil && self.session.contractControlNeedsPlaintext()
 				self.sendWithSetContract(
 					nil,
 					self.contractOpenAckCallback(nextSendContract),
@@ -4235,6 +4261,7 @@ func (self *SendSequence) sendWithSetContract(
 		transferFrameBytes:    transferFrameBytes,
 		ackCallback:           ackCallback,
 		forceUnwrapped:        forceUnwrapped,
+		contractControl:       frame == nil && setContract,
 		retainAfterAckTimeout: retainAfterAckTimeout,
 	}
 	if retainAfterAckTimeout {
@@ -4657,6 +4684,17 @@ func (self *SendSequence) ackItemWithErrDropped(item *sendItem, err error) {
 	item.messagePoolReturn()
 }
 
+// pinContractControl pins a contract-only item to plaintext when a new
+// handshake started after the item was queued. The peer may have lost the
+// established cipher, and an item it cannot read would hold back the handshake
+// frames behind it. Application data never gets this pin.
+func (self *SendSequence) pinContractControl(item *sendItem) {
+	if !item.forceUnwrapped && item.contractControl && self.session != nil &&
+		self.session.contractControlNeedsPlaintext() {
+		item.forceUnwrapped = true
+	}
+}
+
 // writeMaybeWrappedBytes writes `transferFrameBytes` through the contract
 // multi-route writer. When the per-peer session has a cipher, the bytes are
 // outer-wrapped as `TransferFrame{TransferPath, encryptedTransferFrame:
@@ -4733,7 +4771,7 @@ func (self *SendSequence) writeMaybeWrappedBytes(transferFrameBytes []byte, path
 	if err != nil {
 		return transferWriteDisposition{}, fmt.Errorf("outer wrap seal: %w", err)
 	}
-	if cipher.ShouldRekey() {
+	if self.session.role == sequenceTlsRoleClient && cipher.ShouldRekey() {
 		// bound the number of messages sealed under one AEAD key (see
 		// sequenceCipherMaxSeals); non-disruptive, established cipher keeps
 		// serving until the new epoch's handshake completes
@@ -5023,6 +5061,8 @@ type sendItem struct {
 	// outer wrap is skipped even if the per-peer cipher becomes available
 	// between the initial send and a retransmit.
 	forceUnwrapped bool
+	// contractControl marks an item that carries only a contract.
+	contractControl bool
 	// retainAfterAckTimeout keeps this item resending past the ack deadline.
 	// Set for provider TCP return bytes whose only recoverable copy is in the
 	// resend queue; dropping them at the ack deadline would lose the bytes
@@ -6007,7 +6047,7 @@ func (self *ReceiveSequence) Run() {
 				if sealErr != nil {
 					return fmt.Errorf("ack outer wrap seal: %w", sealErr)
 				}
-				if cipher.ShouldRekey() {
+				if self.session.role == sequenceTlsRoleClient && cipher.ShouldRekey() {
 					// bound the number of messages sealed under one AEAD key
 					// (see sequenceCipherMaxSeals); non-disruptive
 					self.session.restartHandshake()
@@ -6785,7 +6825,13 @@ func (self *ReceiveSequence) receiveHead(item *receiveItem) {
 		item.receiveCallback(
 			self.source,
 			appFrames,
-			Peer{ProvideMode: provideMode},
+			Peer{
+				ProvideMode: provideMode,
+				TransferKey: TransferKey{
+					EncryptionRole:      self.encryptionRole.toProtobuf(),
+					EncryptionCompanion: self.encryptionCompanion,
+				},
+			},
 		)
 	}
 	if item.ack {

@@ -342,8 +342,8 @@ func (t *sequenceTlsTransport) SetDeadline(time.Time) error      { return nil }
 func (t *sequenceTlsTransport) SetReadDeadline(time.Time) error  { return nil }
 func (t *sequenceTlsTransport) SetWriteDeadline(time.Time) error { return nil }
 
-// sequenceCipherMaxSeals bounds how many messages a single sequenceCipher
-// will seal before ShouldRekey reports true. NIST SP 800-38D caps random
+// sequenceCipherMaxSeals bounds how many messages both peers together
+// will seal under a single sequenceCipher before ShouldRekey reports true. NIST SP 800-38D caps random
 // 96-bit-nonce GCM at 2^32 invocations per key before collision probability
 // becomes unacceptable; this triggers a background rekey (see
 // peerEncryptionSession.restartHandshake) at a small fraction of that so a
@@ -356,6 +356,10 @@ const sequenceCipherMaxSeals = 1 << 28
 type sequenceCipher struct {
 	aead      cipher.AEAD
 	sealCount atomic.Uint64
+	// openCount is how many messages of the peer this cipher opened. Both peers
+	// seal under the same key, so they count against the same bound. Only the
+	// client role can start a rekey, and for a download the peer seals the most.
+	openCount atomic.Uint64
 }
 
 func newSequenceCipher(tlsConn *tls.Conn) (*sequenceCipher, error) {
@@ -451,12 +455,12 @@ func (c *sequenceCipher) Seal(plaintext []byte) ([]byte, error) {
 	return c.aead.Seal(out, nonce, plaintext, nil), nil
 }
 
-// ShouldRekey reports whether this cipher has sealed enough messages that
+// ShouldRekey reports whether this key has sealed enough messages that
 // callers should trigger a fresh handshake epoch (see
 // peerEncryptionSession.restartHandshake) rather than keep sealing under the
 // same key indefinitely. See sequenceCipherMaxSeals.
 func (c *sequenceCipher) ShouldRekey() bool {
-	return sequenceCipherMaxSeals <= c.sealCount.Load()
+	return sequenceCipherMaxSeals <= c.sealCount.Load()+c.openCount.Load()
 }
 
 func (c *sequenceCipher) Open(ciphertext []byte) ([]byte, error) {
@@ -465,7 +469,11 @@ func (c *sequenceCipher) Open(ciphertext []byte) ([]byte, error) {
 	}
 	nonce := ciphertext[:sequenceTlsAeadNonceSize]
 	sealed := ciphertext[sequenceTlsAeadNonceSize:]
-	return c.aead.Open(nil, nonce, sealed, nil)
+	plaintext, err := c.aead.Open(nil, nonce, sealed, nil)
+	if err == nil {
+		c.openCount.Add(1)
+	}
+	return plaintext, err
 }
 
 // buildEncryptedOuterFrameBytes wraps an AEAD ciphertext as the
@@ -2449,6 +2457,17 @@ func (self *peerEncryptionSession) Release() {
 func (self *peerEncryptionSession) handshakeInFlightLocked() bool {
 	e := self.epoch
 	return e != nil && e != self.establishedEpoch && e.handshakeErr == nil && !e.identityFailed
+}
+
+// contractControlNeedsPlaintext reports whether a contract-only pack must go
+// out in plaintext. Such a pack precedes handshake frames in the ordered
+// sequence, and the established cipher cannot reach a peer that lost it. A
+// replacement handshake that failed leaves this unresolved.
+func (self *peerEncryptionSession) contractControlNeedsPlaintext() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.establishedEpoch == nil || self.establishedEpoch.derivedTlsCipher == nil ||
+		self.epoch != self.establishedEpoch
 }
 
 // CancelIfIdle reaps the session if it has no references, no in-flight

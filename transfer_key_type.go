@@ -8,6 +8,11 @@ import "github.com/urnetwork/connect/protocol"
 // This is upstream's definition (transfer.go), carried in its own file until
 // this line's transfer.go is brought forward, so that the fragment files can be
 // taken from upstream unedited. It is an opaque map key on the fragment path.
+//
+// A received key (Peer.TransferKey) carries only EncryptionRole and
+// EncryptionCompanion here, because a Pack of this line does not name its
+// contract policy or lane on the wire. As a send option it selects the
+// encryption session and leaves the contract to the other options.
 type TransferKey struct {
 	ForceStream         bool
 	CompanionContract   bool

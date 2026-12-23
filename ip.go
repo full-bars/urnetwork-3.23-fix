@@ -478,6 +478,8 @@ type LocalUserNat struct {
 
 	// receive callback
 	receiveCallbacks *CallbackList[ReceivePacketFunction]
+	// the provider return path, which also needs the flow's reply key
+	receiveTransferCallbacks *CallbackList[receiveTransferPacketFunction]
 
 	// per-shard buffers register a source canceller so one client's flows can be
 	// released from outside the shard goroutines
@@ -571,6 +573,8 @@ func NewLocalUserNat(ctx context.Context, clientTag string, bw *ProxyBandwidth, 
 		settings:           settings,
 		bw:                 bw,
 		receiveCallbacks:   NewCallbackList[ReceivePacketFunction](),
+
+		receiveTransferCallbacks: NewCallbackList[receiveTransferPacketFunction](),
 	}
 	localUserNat.flowCounters.init()
 
@@ -691,8 +695,16 @@ func flowHash(packet []byte) uint32 {
 // the pool.  Callers must NOT return the packet themselves.
 func (self *LocalUserNat) SendPacketWithTimeout(source TransferPath, provideMode protocol.ProvideMode,
 	packet []byte, timeout time.Duration) bool {
+	return self.sendTransferPacketWithTimeout(source, TransferKey{}, provideMode, packet, timeout)
+}
+
+// sendTransferPacketWithTimeout is SendPacketWithTimeout for a provider. The
+// flow of the packet keeps transferKey for its replies.
+func (self *LocalUserNat) sendTransferPacketWithTimeout(source TransferPath, transferKey TransferKey,
+	provideMode protocol.ProvideMode, packet []byte, timeout time.Duration) bool {
 	sendPacket := &SendPacket{
 		source:      source,
+		transferKey: transferKey,
 		provideMode: provideMode,
 		packet:      packet,
 	}
@@ -761,6 +773,24 @@ func (self *LocalUserNat) receive(source TransferPath, provideMode protocol.Prov
 	}
 }
 
+// receiveTransfer delivers one return packet to the packet callbacks and, with
+// the reply key of its flow, to the provider.
+func (self *LocalUserNat) receiveTransfer(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode, ipPath *IpPath, packet []byte) {
+	self.receive(source, provideMode, ipPath, packet)
+	for _, receiveCallback := range self.receiveTransferCallbacks.Get() {
+		HandleError(func() {
+			receiveCallback(source, transferKey, provideMode, ipPath, packet)
+		})
+	}
+}
+
+func (self *LocalUserNat) addReceiveTransferPacketCallback(receiveCallback receiveTransferPacketFunction) func() {
+	callbackId := self.receiveTransferCallbacks.Add(receiveCallback)
+	return func() {
+		self.receiveTransferCallbacks.Remove(callbackId)
+	}
+}
+
 // One shard serves every flow pinned to it, so it never waits on one flow: it
 // hands each packet to its flow's send queue without waiting
 // (flowHandoffTimeout), and a flow whose queue is full, its upstream having
@@ -792,6 +822,12 @@ func (self *LocalUserNat) runShard(shard int) {
 	icmp6Buffer := newIcmp6BufferShared(self.ctx, self.receive, self.settings.IcmpBufferSettings, self.icmpFlowTracker)
 	icmp4Buffer.flowCounters = &self.flowCounters.icmp
 	icmp6Buffer.flowCounters = &self.flowCounters.icmp
+	udp4Buffer.receiveTransferCallback = self.receiveTransfer
+	udp6Buffer.receiveTransferCallback = self.receiveTransfer
+	tcp4Buffer.receiveTransferCallback = self.receiveTransfer
+	tcp6Buffer.receiveTransferCallback = self.receiveTransfer
+	icmp4Buffer.receiveTransferCallback = self.receiveTransfer
+	icmp6Buffer.receiveTransferCallback = self.receiveTransfer
 	shardCh := self.sendShards[shard]
 	// Fragments are reassembled before they are parsed: a non-first fragment
 	// has no transport header and a first fragment has a truncated payload.
@@ -850,8 +886,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					udpPacket.ttl = ipPacket[8]
 
 					c := func() bool {
-						success, err := udp4Buffer.send(
+						success, err := udp4Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&udpPacket,
 							flowHandoffTimeout,
@@ -875,8 +912,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					tcpPacket.ttl = ipPacket[8]
 
 					c := func() bool {
-						success, err := tcp4Buffer.send(
+						success, err := tcp4Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&tcpPacket,
 							flowHandoffTimeout,
@@ -914,8 +952,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					icmpPacket.ttl = ipPacket[8]
 
 					c := func() bool {
-						success, err := icmp4Buffer.send(
+						success, err := icmp4Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&icmpPacket,
 							flowHandoffTimeout,
@@ -954,8 +993,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					udpPacket.ttl = ipPacket[7]
 
 					c := func() bool {
-						success, err := udp6Buffer.send(
+						success, err := udp6Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&udpPacket,
 							flowHandoffTimeout,
@@ -979,8 +1019,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					tcpPacket.ttl = ipPacket[7]
 
 					c := func() bool {
-						success, err := tcp6Buffer.send(
+						success, err := tcp6Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&tcpPacket,
 							flowHandoffTimeout,
@@ -1015,8 +1056,9 @@ func (self *LocalUserNat) runShard(shard int) {
 					icmpPacket.ttl = ipPacket[7]
 
 					c := func() bool {
-						success, err := icmp6Buffer.send(
+						success, err := icmp6Buffer.sendTransferKey(
 							sendPacket.source,
+							sendPacket.transferKey,
 							sendPacket.provideMode,
 							&icmpPacket,
 							flowHandoffTimeout,
@@ -1050,6 +1092,7 @@ func (self *LocalUserNat) Close() {
 
 type SendPacket struct {
 	source      TransferPath
+	transferKey TransferKey
 	provideMode protocol.ProvideMode
 	packet      []byte
 }
@@ -1153,6 +1196,12 @@ func NewUdp4Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Udp4Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	udp *parsedUdp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, udp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Udp4Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	udp *parsedUdp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId4(
 		source,
 		udp.sourceIp, int(udp.sourcePort),
@@ -1164,6 +1213,7 @@ func (self *Udp4Buffer) send(source TransferPath, provideMode protocol.ProvideMo
 		udp.sourceIp,
 		udp.destinationIp,
 		source,
+		transferKey,
 		provideMode,
 		4,
 		udp,
@@ -1185,6 +1235,12 @@ func NewUdp6Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Udp6Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	udp *parsedUdp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, udp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Udp6Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	udp *parsedUdp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId6(
 		source,
 		udp.sourceIp, int(udp.sourcePort),
@@ -1196,6 +1252,7 @@ func (self *Udp6Buffer) send(source TransferPath, provideMode protocol.ProvideMo
 		udp.sourceIp,
 		udp.destinationIp,
 		source,
+		transferKey,
 		provideMode,
 		6,
 		udp,
@@ -1210,6 +1267,8 @@ type UdpBuffer[BufferId comparable] struct {
 	receiveCallback   ReceivePacketFunction
 	udpBufferSettings *UdpBufferSettings
 	bw                *ProxyBandwidth
+	// when set, replaces receiveCallback and also gets the flow's reply key
+	receiveTransferCallback receiveTransferPacketFunction
 	// socketReadPoller is the buffer's shared readiness fan-out. It is built
 	// lazily under mutex on the first flow, so a tcp-only provider and an
 	// unused address family keep no poll descriptors or worker stacks.
@@ -1291,6 +1350,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 	sourceIp net.IP,
 	destinationIp net.IP,
 	source TransferPath,
+	transferKey TransferKey,
 	provideMode protocol.ProvideMode,
 	ipVersion int,
 	udp *parsedUdp,
@@ -1349,6 +1409,8 @@ func (self *UdpBuffer[BufferId]) udpSend(
 			self.udpBufferSettings,
 		)
 		createdSequence = sequence
+		sequence.receiveTransferCallback = self.receiveTransferCallback
+		sequence.replyKey.update(transferKey)
 		// the first datagram owns the flow's egress target; the shared socket
 		// lifecycle opens the socket here, before any send item exists
 		sequence.egressTarget = newProviderEgressTarget(
@@ -1397,6 +1459,7 @@ func (self *UdpBuffer[BufferId]) udpSend(
 	}
 
 	sendItem := &UdpSendItem{
+		transferKey: transferKey,
 		provideMode: provideMode,
 		udp:         udp,
 		ipPacket:    ipPacket,
@@ -1473,6 +1536,9 @@ type UdpSequence struct {
 
 	idleCondition *IdleCondition
 
+	receiveTransferCallback receiveTransferPacketFunction
+	replyKey                flowReplyKey
+
 	StreamState
 }
 
@@ -1538,6 +1604,7 @@ func (self *UdpSequence) send(sendItem *UdpSendItem, timeout time.Duration) (boo
 // only when the flow is open and its queue could not accept the item within
 // timeout.
 func (self *UdpSequence) sendReportingFull(sendItem *UdpSendItem, timeout time.Duration) (bool, bool, error) {
+	self.replyKey.update(sendItem.transferKey)
 	if self.sharedSocketLifecycle {
 		accepted, err := self.sendSharedSocket(sendItem)
 		return accepted, false, err
@@ -1656,7 +1723,7 @@ func (self *UdpSequence) sendSharedSocket(sendItem *UdpSendItem) (bool, error) {
 // and returns its pooled owner. It is called by the flow's reader goroutine and
 // by a readiness shard's delivery worker, and is the same delivery either way.
 func (self *UdpSequence) receivePacket(packet []byte) {
-	self.receiveCallback(self.source, self.provideMode, self.IpPath(), packet)
+	self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 	MessagePoolReturn(packet)
 }
 
@@ -2069,6 +2136,7 @@ func (self *UdpSequence) startSharedSocket() bool {
 }
 
 type UdpSendItem struct {
+	transferKey TransferKey
 	source      TransferPath
 	provideMode protocol.ProvideMode
 	udp         *parsedUdp
@@ -2255,6 +2323,12 @@ func NewTcp4Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Tcp4Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	tcp *parsedTcp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, tcp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Tcp4Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	tcp *parsedTcp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId4(
 		source,
 		tcp.sourceIp, int(tcp.sourcePort),
@@ -2266,6 +2340,7 @@ func (self *Tcp4Buffer) send(source TransferPath, provideMode protocol.ProvideMo
 		tcp.sourceIp,
 		tcp.destinationIp,
 		source,
+		transferKey,
 		provideMode,
 		4,
 		tcp,
@@ -2287,6 +2362,12 @@ func NewTcp6Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Tcp6Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	tcp *parsedTcp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, tcp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Tcp6Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	tcp *parsedTcp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId6(
 		source,
 		tcp.sourceIp, int(tcp.sourcePort),
@@ -2298,6 +2379,7 @@ func (self *Tcp6Buffer) send(source TransferPath, provideMode protocol.ProvideMo
 		tcp.sourceIp,
 		tcp.destinationIp,
 		source,
+		transferKey,
 		provideMode,
 		6,
 		tcp,
@@ -2312,6 +2394,8 @@ type TcpBuffer[BufferId comparable] struct {
 	receiveCallback   ReceivePacketFunction
 	tcpBufferSettings *TcpBufferSettings
 	bw                *ProxyBandwidth
+	// when set, replaces receiveCallback and also gets the flow's reply key
+	receiveTransferCallback receiveTransferPacketFunction
 	// the owning NAT's egress diagnostics, handed to each sequence; nil leaves
 	// egress realism at its zero value
 	egressRealism *egressRealismCounters
@@ -2364,6 +2448,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 	sourceIp net.IP,
 	destinationIp net.IP,
 	source TransferPath,
+	transferKey TransferKey,
 	provideMode protocol.ProvideMode,
 	ipVersion int,
 	tcp *parsedTcp,
@@ -2439,6 +2524,8 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 			tcp.destinationPort,
 			self.tcpBufferSettings,
 		)
+		sequence.receiveTransferCallback = self.receiveTransferCallback
+		sequence.replyKey.update(transferKey)
 		sequence.bw = self.bw
 		sequence.egressRealism = self.egressRealism
 		self.sequences[bufferId] = sequence
@@ -2477,6 +2564,7 @@ func (self *TcpBuffer[BufferId]) tcpSend(
 		return sequence
 	}
 	sendItem := &TcpSendItem{
+		transferKey: transferKey,
 		provideMode: provideMode,
 		tcp:         tcp,
 		ipPacket:    ipPacket,
@@ -2529,6 +2617,9 @@ type TcpSequence struct {
 	sendItems *flowQueue[*TcpSendItem]
 
 	idleCondition *IdleCondition
+
+	receiveTransferCallback receiveTransferPacketFunction
+	replyKey                flowReplyKey
 
 	ConnectionState
 }
@@ -2597,6 +2688,7 @@ func (self *TcpSequence) send(sendItem *TcpSendItem, timeout time.Duration) (boo
 // only when the flow is open and its queue could not accept the item within
 // timeout.
 func (self *TcpSequence) sendReportingFull(sendItem *TcpSendItem, timeout time.Duration) (bool, bool, error) {
+	self.replyKey.update(sendItem.transferKey)
 	self.sendMutex.Lock()
 	defer self.sendMutex.Unlock()
 
@@ -2708,7 +2800,7 @@ func (self *TcpSequence) Run() {
 	// note receive is called from multiple goroutines
 	// tcp packets with ack may be reordered due to being written in parallel
 	receive := func(packet []byte) {
-		self.receiveCallback(self.source, self.provideMode, self.IpPath(), packet)
+		self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 		MessagePoolReturn(packet)
 	}
 
@@ -3424,6 +3516,7 @@ func (self *TcpSequence) Close() {
 }
 
 type TcpSendItem struct {
+	transferKey TransferKey
 	provideMode protocol.ProvideMode
 	tcp         *parsedTcp
 	ipPacket    []byte
@@ -3859,7 +3952,7 @@ func NewRemoteUserNatProvider(
 		localUserNat.providerDialPolicy.current.Store(natProviderDialGuard)
 	}
 
-	localUserNatUnsub := localUserNat.AddReceivePacketCallback(userNatProvider.Receive)
+	localUserNatUnsub := localUserNat.addReceiveTransferPacketCallback(userNatProvider.receiveTransfer)
 	userNatProvider.localUserNatUnsub = localUserNatUnsub
 	clientUnsub := client.AddReceiveCallback(userNatProvider.ClientReceive)
 	userNatProvider.clientUnsub = clientUnsub
@@ -3918,6 +4011,18 @@ func (self *RemoteUserNatProvider) Receive(
 	ipPath *IpPath,
 	packet []byte,
 ) {
+	self.receiveTransfer(source, TransferKey{}, provideMode, ipPath, packet)
+}
+
+// receiveTransfer returns one packet to the client that owns the flow, on the
+// encryption session named by transferKey.
+func (self *RemoteUserNatProvider) receiveTransfer(
+	source TransferPath,
+	transferKey TransferKey,
+	provideMode protocol.ProvideMode,
+	ipPath *IpPath,
+	packet []byte,
+) {
 	self.countBillableRx(ipPath, packet)
 	// self.client.log.Infof("[trace]provider return packet for %s\n", source.SourceId)
 
@@ -3952,9 +4057,7 @@ func (self *RemoteUserNatProvider) Receive(
 		defer MessagePoolReturn(ipPacketFromProvider.IpPacket.PacketBytes)
 	}
 
-	opts := []any{
-		CompanionContract(),
-	}
+	opts := self.replyOptions(transferKey)
 	// TCP socket returns are the only recoverable copy of consumed bytes;
 	// retain them past the ack deadline so the resend queue keeps retrying
 	// instead of silently dropping at timeout. UDP and synthesized controls
@@ -4016,7 +4119,7 @@ func (self *RemoteUserNatProvider) ClientReceive(source TransferPath, frames []*
 				source.Reverse(),
 				func(err error) {},
 				self.settings.WriteTimeout,
-				CompanionContract(),
+				self.replyOptions(peer.TransferKey)...,
 			)
 		case protocol.MessageType_IpIpPacketToProvider:
 			ipPacketToProvider_, err := FromFrame(frame)
@@ -4049,7 +4152,7 @@ func (self *RemoteUserNatProvider) ClientReceive(source TransferPath, frames []*
 				)
 				if smtpVerdict == smtpEgressReject || smtpVerdict == smtpEgressConnectionLimit {
 					// First reject: send the reset once.
-					self.deliverSmtpPolicyReset(source, peer.ProvideMode, ipPath, ipPacketToProvider.IpPacket.PacketBytes)
+					self.deliverSmtpPolicyReset(source, peer.TransferKey, peer.ProvideMode, ipPath, ipPacketToProvider.IpPacket.PacketBytes)
 					continue
 				}
 				if smtpVerdict == smtpEgressRejectLatched {
@@ -4068,8 +4171,9 @@ func (self *RemoteUserNatProvider) ClientReceive(source TransferPath, frames []*
 								packet = MessagePoolCopy(ipPacketToProvider.IpPacket.PacketBytes)
 							}
 							// self.client.log.Infof("[trace]provider send packet from %s\n", source.SourceId)
-							success := self.localUserNat.SendPacketWithTimeout(
+							success := self.localUserNat.sendTransferPacketWithTimeout(
 								source,
+								peer.TransferKey,
 								peer.ProvideMode,
 								packet,
 								self.settings.WriteTimeout,
@@ -4114,7 +4218,7 @@ func (self *RemoteUserNatProvider) receiveFragment(
 ) {
 	result := self.ingressFragments.processOwned(
 		source,
-		TransferKey{},
+		peer.TransferKey,
 		peer.ProvideMode,
 		MessagePoolCopy(packetBytes),
 	)
@@ -4140,8 +4244,9 @@ func (self *RemoteUserNatProvider) receiveFragment(
 	switch r {
 	case SecurityPolicyResultAllow:
 		// SendPacketWithTimeout takes ownership of the datagram on all paths
-		if self.localUserNat.SendPacketWithTimeout(
+		if self.localUserNat.sendTransferPacketWithTimeout(
 			source,
+			peer.TransferKey,
 			peer.ProvideMode,
 			datagram,
 			self.settings.WriteTimeout,
@@ -4180,6 +4285,7 @@ func (self *RemoteUserNatProvider) Close() {
 // path, mirroring the Receive wiring (companion contract, write timeout).
 func (self *RemoteUserNatProvider) deliverSmtpPolicyReset(
 	source TransferPath,
+	transferKey TransferKey,
 	provideMode protocol.ProvideMode,
 	ipPath *IpPath,
 	packet []byte,
@@ -4226,7 +4332,7 @@ func (self *RemoteUserNatProvider) deliverSmtpPolicyReset(
 				resetSource.Reverse(),
 				func(err error) {},
 				self.settings.WriteTimeout,
-				CompanionContract(),
+				self.replyOptions(transferKey)...,
 			) {
 				MessagePoolReturn(frame.MessageBytes)
 			}

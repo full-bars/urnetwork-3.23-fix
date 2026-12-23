@@ -155,6 +155,12 @@ func NewIcmp4Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Icmp4Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	icmp *parsedIcmp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, icmp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Icmp4Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	icmp *parsedIcmp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId4(
 		source,
 		icmp.sourceIp, int(icmp.identifier),
@@ -164,6 +170,7 @@ func (self *Icmp4Buffer) send(source TransferPath, provideMode protocol.ProvideM
 	return self.icmpSend(
 		bufferId,
 		source,
+		transferKey,
 		provideMode,
 		4,
 		icmp,
@@ -185,6 +192,12 @@ func NewIcmp6Buffer(ctx context.Context, receiveCallback ReceivePacketFunction,
 
 func (self *Icmp6Buffer) send(source TransferPath, provideMode protocol.ProvideMode,
 	icmp *parsedIcmp, timeout time.Duration, ipPacket []byte) (bool, error) {
+	return self.sendTransferKey(source, TransferKey{}, provideMode, icmp, timeout, ipPacket)
+}
+
+// sendTransferKey is send with the reply key of the packet's sender.
+func (self *Icmp6Buffer) sendTransferKey(source TransferPath, transferKey TransferKey, provideMode protocol.ProvideMode,
+	icmp *parsedIcmp, timeout time.Duration, ipPacket []byte) (bool, error) {
 	bufferId := NewBufferId6(
 		source,
 		icmp.sourceIp, int(icmp.identifier),
@@ -194,6 +207,7 @@ func (self *Icmp6Buffer) send(source TransferPath, provideMode protocol.ProvideM
 	return self.icmpSend(
 		bufferId,
 		source,
+		transferKey,
 		provideMode,
 		6,
 		icmp,
@@ -212,6 +226,9 @@ type IcmpBuffer[BufferId comparable] struct {
 	receiveCallback        ReceivePacketFunction
 	receivePacketsCallback receivePacketsBatchFunction
 	icmpBufferSettings     *IcmpBufferSettings
+
+	// when set, replaces the receive callbacks and also gets the flow's reply key
+	receiveTransferCallback receiveTransferPacketFunction
 
 	flowTracker *icmpFlowTracker
 	// the owning nat's icmp flow counters; nil for a standalone buffer
@@ -248,6 +265,7 @@ func newIcmpBuffer[BufferId comparable](
 func (self *IcmpBuffer[BufferId]) icmpSend(
 	bufferId BufferId,
 	source TransferPath,
+	transferKey TransferKey,
 	provideMode protocol.ProvideMode,
 	ipVersion int,
 	icmp *parsedIcmp,
@@ -335,6 +353,8 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 		)
 		createdSequence = sequence
 		sequence.receivePacketsCallback = self.receivePacketsCallback
+		sequence.receiveTransferCallback = self.receiveTransferCallback
+		sequence.replyKey.update(transferKey)
 		sequence.flowTracker = self.flowTracker
 		if self.flowTracker != nil {
 			for range self.flowTracker.register(sequence, self.icmpBufferSettings) {
@@ -371,6 +391,7 @@ func (self *IcmpBuffer[BufferId]) icmpSend(
 	}
 
 	sendItem := &IcmpSendItem{
+		transferKey: transferKey,
 		provideMode: provideMode,
 		icmp:        *icmp,
 		ipPacket:    ipPacket,
@@ -426,6 +447,7 @@ func (self *IcmpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, sequ
 
 type IcmpSendItem struct {
 	source      TransferPath
+	transferKey TransferKey
 	provideMode protocol.ProvideMode
 	icmp        parsedIcmp
 	ipPacket    []byte
@@ -450,6 +472,9 @@ type IcmpSequence struct {
 	sendTimer *time.Timer
 
 	idleCondition *IdleCondition
+
+	receiveTransferCallback receiveTransferPacketFunction
+	replyKey                flowReplyKey
 
 	source        TransferPath
 	provideMode   protocol.ProvideMode
@@ -524,6 +549,7 @@ func (self *IcmpSequence) send(sendItem *IcmpSendItem, timeout time.Duration) (b
 // only when the flow is open and its queue could not accept the item within
 // timeout.
 func (self *IcmpSequence) sendReportingFull(sendItem *IcmpSendItem, timeout time.Duration) (bool, bool, error) {
+	self.replyKey.update(sendItem.transferKey)
 	self.sendMutex.Lock()
 	defer self.sendMutex.Unlock()
 
@@ -591,7 +617,7 @@ func (self *IcmpSequence) receivePacket(packet []byte) {
 		MessagePoolReturn(packet)
 		return
 	}
-	self.receiveCallback(self.source, self.provideMode, self.IpPath(), packet)
+	self.replyKey.deliver(self.receiveTransferCallback, self.receiveCallback, self.source, self.provideMode, self.IpPath(), packet)
 	MessagePoolReturn(packet)
 }
 
