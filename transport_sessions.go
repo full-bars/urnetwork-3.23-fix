@@ -59,6 +59,11 @@ func SetProxySource(key string, source string) {
 	proxySourceLabels.Store(key, source)
 }
 
+// ForgetProxySource drops the source recorded for a proxy that is gone.
+func ForgetProxySource(key string) {
+	proxySourceLabels.Delete(key)
+}
+
 func proxySourceIndex(source string) int {
 	for i, name := range proxySourceNames {
 		if name == source {

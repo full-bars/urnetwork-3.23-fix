@@ -1712,7 +1712,6 @@ func (r *ProxyReloader) reload() {
 		}
 		stableID := resolveProxyID(r.state, key)
 		settings.Index = stableID
-		tagProxySourceIfUnset(r.state, key, sourceOf[key])
 		proxyCtx, proxyCancel := context.WithCancel(r.parentCtx)
 		r.cancelMapMu.Lock()
 		r.cancelMap[key] = proxyCancel
@@ -1734,6 +1733,8 @@ func (r *ProxyReloader) reload() {
 		// operator display; key is the real identity two accounts sharing
 		// a gateway address must never share.
 		connect.RegisterProxy(stableID, settings.Address, key)
+		// Tag after registering: the prune keeps the tag of a registered proxy.
+		tagProxySourceIfUnset(r.state, key, sourceOf[key])
 
 		settingsCopy := settings
 		isURLSourced := sourceOf[key] == "url"

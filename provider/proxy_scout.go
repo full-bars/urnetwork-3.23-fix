@@ -26,6 +26,12 @@ func registerScoutSource(key, source string) {
 	connect.SetProxySource(key, source)
 }
 
+// forgetScoutSource drops the source of a proxy that left the pool.
+func forgetScoutSource(key string) {
+	scoutSources.Delete(key)
+	connect.ForgetProxySource(key)
+}
+
 func scoutSourceOf(key string) string {
 	v, _ := scoutSources.Load(key)
 	s, _ := v.(string)

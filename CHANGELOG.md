@@ -70,6 +70,8 @@
 
 - **An ended TCP connection leaves no goroutine behind.** A flow woke its acknowledgement sender and socket reader before it was canceled, so one of them could wait again and stay for the life of the process. The flow is now canceled first.
 
+- **Records of removed proxies are released.** The provider kept the source tag and the H3 launch record of every proxy it ever launched, so a pool fed from URL lists grew them for the life of the process. The heartbeat now drops them once a proxy has left the pool and finished draining.
+
 - **A download no longer stalls when its TCP sequence number wraps.** A flow that crossed 2^32 stopped for good.
 
 - **A provider answers TCP keepalives.** Idle connections through a provider are no longer dropped by apps that use keepalives.
