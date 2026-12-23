@@ -211,6 +211,8 @@ func (s extenderDirectoryFileStore) SaveStream(write func(io.Writer) error) erro
 		return err
 	}
 	defer os.Remove(f.Name())
+	// held until Close, so another process's orphan sweep leaves this file alone
+	lockWhileWriting(f)
 	if err := write(f); err != nil {
 		f.Close()
 		return err

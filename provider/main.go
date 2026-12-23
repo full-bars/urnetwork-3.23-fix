@@ -3235,6 +3235,7 @@ func provide(opts docopt.Opts) {
 	// events (restart_marker and crash_loop fire inside InitGovernState and
 	// NoteGovernStart), or those events never reach it
 	initEnforcementLog()
+	sweepProviderExtenderDirectoryOrphans()
 	if home, err := os.UserHomeDir(); err == nil {
 		// a restart in the middle of a backend outage starts throttled
 		connect.InitGovernState(filepath.Join(home, ".urnetwork", "govern_outage"))
