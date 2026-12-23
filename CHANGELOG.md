@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v3.23.0-fix.38.0] - 2026-12-23
+
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
 
 - The provider asks named DNS-over-HTTPS resolvers before the default resolvers.
