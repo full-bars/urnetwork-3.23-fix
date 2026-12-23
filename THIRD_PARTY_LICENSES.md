@@ -45,3 +45,11 @@ unlicensed upstream module.
   (`third_party/go-yamux/LICENSE-BSD`).
 
 The Source Code Form of the modified file is in the public source tree at `third_party/go-yamux/session.go` and in the release tag’s source archive.
+
+## pion/sctp (vendored SCTP stack)
+
+- **Component**: `github.com/pion/sctp` v1.12.2.
+- **Vendored at**: `sctp/`; `sctp/URNETWORK.md` describes the modification.
+- **License**: MIT (`sctp/LICENSE`).
+
+The modified source is in the public source tree at `sctp/` and in the release tag's source archive.
