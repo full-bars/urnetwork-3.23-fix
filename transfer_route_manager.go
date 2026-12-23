@@ -452,6 +452,7 @@ type MultiRouteSelector struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	detach func() bool
+	owner  context.Context
 	// calls counts the calls in flight, plus releasedSelector once released.
 	// One word, so no call can end the link while another is counted.
 	calls     atomic.Int64
@@ -490,6 +491,7 @@ type MultiRouteSelector struct {
 func NewMultiRouteSelector(ctx context.Context, clientTag string, log Logger, destination TransferPath, weightedRoutes bool) *MultiRouteSelector {
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	return &MultiRouteSelector{
+		owner:                  ctx,
 		detach:                 context.AfterFunc(ctx, cancel),
 		ctx:                    cancelCtx,
 		cancel:                 cancel,
@@ -1106,7 +1108,10 @@ func (self *MultiRouteSelector) writeDetailedWithRoutePolicy(
 	timeout time.Duration,
 	reliableOnly bool,
 ) (bool, transferWriteDisposition, error) {
-	self.calls.Add(1)
+	if self.calls.Add(1)&releasedSelector != 0 {
+		// Unregistration may already have detached the shared callback.
+		defer context.AfterFunc(self.owner, self.cancel)()
+	}
 	defer self.endCall()
 
 	// write to the first channel available, in random priority
@@ -1303,7 +1308,10 @@ func (self *MultiRouteSelector) activeReceiveRoutes() []receiveRoute {
 }
 
 func (self *MultiRouteSelector) readWithDisposition(ctx context.Context, timeout time.Duration) ([]byte, transferReceiveDisposition, error) {
-	self.calls.Add(1)
+	if self.calls.Add(1)&releasedSelector != 0 {
+		// Unregistration may already have detached the shared callback.
+		defer context.AfterFunc(self.owner, self.cancel)()
+	}
 	defer self.endCall()
 
 	// read from the first channel available, in random priority

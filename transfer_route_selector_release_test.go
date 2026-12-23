@@ -221,3 +221,31 @@ func TestMultiRouteCallInFlightDuringCloseEndsWithTheRouteManager(t *testing.T) 
 		}
 	})
 }
+
+func TestUnregisteredSelectorsStillObserveOwnerShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		manager := NewRouteManager(ctx, "test")
+		writer := manager.OpenMultiRouteWriter(DestinationId(NewId()))
+		reader := manager.OpenMultiRouteReader(DestinationId(NewId()))
+		manager.CloseMultiRouteWriter(writer)
+		manager.CloseMultiRouteReader(reader)
+		results := make(chan error, 2)
+		go func() { results <- writer.Write(context.Background(), []byte("frame"), -1) }()
+		go func() { _, err := reader.Read(context.Background(), -1); results <- err }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		for range 2 {
+			select {
+			case err := <-results:
+				if err == nil || err.Error() != "Done" {
+					t.Fatalf("shutdown = %v", err)
+				}
+			default:
+				t.Fatal("call stranded after owner shutdown")
+			}
+		}
+	})
+}
