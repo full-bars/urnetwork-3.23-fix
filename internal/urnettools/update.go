@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/connect/internal/releasesignature"
 )
 
 // Test seams for the verification loop — package-level vars so tests can
@@ -65,6 +67,8 @@ type updateConfig struct {
 	// release API. Empty means the release predates tool assets — the
 	// self-update leg then skips rather than unverified-downloads.
 	ToolDigest string
+	// ToolPinnedByURL is set when the operator gave --url and no --tag.
+	ToolPinnedByURL bool
 	// ToolAssetURL is the download URL for the tool's own asset. Distinct
 	// from AssetURL (the provider tarball): the self-update leg must NEVER
 	// reuse AssetURL, which is provider-scoped.
@@ -513,6 +517,8 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	cfg.ToolPinnedByURL = cfg.ToolAssetURL != "" && cfg.Tag == ""
+
 	// Resolve the release + tool asset digest.
 	var rel *releaseInfo
 	if cfg.Tag == "" {
@@ -793,6 +799,13 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	}
 	if err := verifySHA256(tarball, cfg.Digest); err != nil {
 		return err
+	}
+	assetURL, err := urlpkgParseReleaseAsset(url)
+	if err != nil {
+		return err
+	}
+	if err := releasesignature.VerifyDownload(url, assetURL, cfg.Digest); err != nil {
+		return fmt.Errorf("release signature: %w", err)
 	}
 	fmt.Println("sha256 verified")
 
@@ -1894,6 +1907,9 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 		}
 		fmt.Println("tool sha256 verified")
 	}
+	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...); err != nil {
+		return fmt.Errorf("release signature: %w", err)
+	}
 	if !isRecognizedExecutable(staged) {
 		return fmt.Errorf("staged tool %s is not a %s executable (corrupted or wrong asset) — refusing to install", staged, runtime.GOOS)
 	}
@@ -2447,4 +2463,21 @@ func rewriteUnitContentToSimple(content string) (string, bool) {
 		}
 	}
 	return strings.Join(lines, "\n"), changed
+}
+
+func urlpkgParseReleaseAsset(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	return path.Base(u.Path), nil
+}
+
+// toolMustList is what a signed manifest must also name before urnet-tools is
+// installed: the tool has the same file name in every release.
+func toolMustList(cfg updateConfig) []string {
+	if cfg.ToolPinnedByURL {
+		return nil
+	}
+	return []string{"urnetwork-provider-" + cfg.Tag + ".tar.gz"}
 }
