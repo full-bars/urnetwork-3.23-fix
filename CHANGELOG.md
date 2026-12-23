@@ -22,6 +22,7 @@
 - **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.
 
 - Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
+- The extender's saved pacing record keeps what the platform accepted and refused, so after a restart the port status reports the platform's answer. A record saved by an older version shows its bound ports as not checked since restart.
 
 ## [v3.23.0-fix.38.0] - 2026-12-23
 

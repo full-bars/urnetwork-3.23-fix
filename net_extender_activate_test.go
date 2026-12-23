@@ -104,6 +104,9 @@ type testActivateOperator struct {
 	// S8): a list naming a carrier it does not know, or none with tcp, is
 	// refused before anything is probed, in that operator's words
 	predatesWebRtc bool
+	// the `dns_ports` an activation accepts (L2), nil as an operator that
+	// predates the field sends
+	dnsPorts []int
 	// the address an activation of a family is answered with, by family; the
 	// family's fixed address while unset
 	publishedIps map[int]string
@@ -290,6 +293,7 @@ func (self *testActivateOperator) activateResult(
 		ip = publishedIp
 	}
 	refusedCarriers := self.refusedCarriers
+	dnsPorts := slices.Clone(self.dnsPorts)
 	addressPorts := self.addressPorts
 	self.activatedIps[ipVersion] = ip
 	activatedIps := []string{}
@@ -324,6 +328,7 @@ func (self *testActivateOperator) activateResult(
 		AllowedHosts:    []string{testExtenderNetworkHost, "*." + testExtenderNetworkHost},
 		Record:          record,
 		Bootstrap:       []string{bootstrapRecord},
+		DnsPorts:        dnsPorts,
 		RefusedCarriers: refusedCarriers,
 		AddressPorts:    addressPorts,
 	}, nil
@@ -426,6 +431,13 @@ func (self *testActivateOperator) setRefusedCarriers(refusedCarriers []*Extender
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.refusedCarriers = refusedCarriers
+}
+
+// The `dns_ports` every activation accepts from now on (L2), nil for none.
+func (self *testActivateOperator) setDnsPorts(dnsPorts []int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.dnsPorts = dnsPorts
 }
 
 // The `probe_steps` every refusal carries from now on (C2b), nil for none.
