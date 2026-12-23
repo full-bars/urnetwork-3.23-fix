@@ -35,6 +35,21 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Faster retained-item scan, smaller flow queues, orphan file cleanup (2026-12-22)
+
+**Purpose**: Raise download speed, lower per-flow memory and free disk space.
+
+**Files changed**: `transfer.go`, `ip.go`, `provider/extender_activation.go`, `provider/main.go`. **Files added**: `ip_flow_queue.go`, `provider/extender_directory_orphans.go`, `provider/extender_directory_lock_unix.go`, `provider/extender_directory_lock_windows.go`.
+
+**Behavior**:
+- The send loop scans the resend queue for expired retained items only when one can be due (`nextRetainScan`).
+- The per-flow TCP and UDP queues start at 8 items and grow once to the configured size.
+- At start, the provider removes `extender_directory.json.<digits>.tmp` files that are at least one hour old and have no writer lock.
+
+**How to Identify in New Upstream**: search for `dropExpiredRetained`, `flowQueue` and `sweepExtenderDirectoryOrphans`.
+
+---
+
 ## TCP NAT, ICE candidate and TLS hello fixes (2026-12-22)
 
 **Files changed**: `ip.go`, `transport_p2p_webrtc.go`, `transport_p2p_webrtc_candidate.go`, `net.go`, `net_tls_hello.go`, `net_tls_hello_gate.go`.

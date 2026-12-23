@@ -64,6 +64,8 @@ curl -fSsL https://dl.fullbars.xyz/uninstall.sh | sh
 
 All five OS installers create a private temporary work directory (honoring `TMPDIR` on Unix and `TEMP` on Windows), check free space against the measured release size (with a 1 GiB advisory threshold), and extract only the host's `provider` binary (plus `urnet-tools` when present) instead of unpacking other platforms from the archive. The temporary work directory is removed on exit.
 
+The macOS and Windows installers compare the provider archive with the release SHA-256 digest before they unpack it. A wrong digest stops the install. A release without a digest gives a warning.
+
 | Platform | Needs | Missing tools |
 |---|---|---|
 | Linux (systemd or OpenRC) | a downloader (`curl` or `wget`) and a JSON parser (`jq` or `python3`) | installed through the host package manager: `apt`, `dnf`, `yum`, `zypper`, `pacman` or `apk`, with `sudo` when you are not root. Amazon Linux 2 has no `dnf`, so `yum` is used there |

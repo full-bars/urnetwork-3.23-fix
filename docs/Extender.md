@@ -113,6 +113,8 @@ After a restart a family whose listing is still valid shows ACTIVE straight away
 
 Native providers also run a process-lifetime `ExtenderNetworkClient` over the shared `extender_directory.json` store for B5 latency probe attestation. Every authenticated direct or proxied slot attaches under its own Ed25519 client key and live client JWT, keeping direct and proxied probe paths separate. The extender role gates `ServeProbePeers` so peer checks are refused before attachment and after shutdown starts, retains vouched probe peers only on room eviction while honoring revocations (bounded at 256), and clears gated records via `ForgetGatedRecords`.
 
+An interrupted save of `extender_directory.json` can leave a temporary file next to it. At start, the provider removes such files when they are at least one hour old and no process is writing them.
+
 ## Turn it on or off
 
 ```sh

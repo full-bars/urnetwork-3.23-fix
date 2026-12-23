@@ -87,7 +87,7 @@
 
 - **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
 
-- **One client cannot fill the SMTP flow table.** Each client holds at most 96 of the 1024 entries, so refused or malformed connections from one client no longer block mail connections of others.
+- **One client cannot fill the SMTP flow table.** Each client holds at most 128 of the 1024 entries, so refused or malformed connections from one client no longer block mail connections of others.
 
 - **Installers check temporary space and extract only host binaries.** Linux, macOS, FreeBSD, OpenBSD, and Windows installers create a private work directory (honoring `TMPDIR`/`TEMP`), check free space against the measured release size (with a 1 GiB advisory), extract only the host's `provider` and `urnet-tools` binaries, and remove the work directory on exit.
 

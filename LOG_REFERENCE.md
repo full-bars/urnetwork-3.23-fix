@@ -2074,6 +2074,16 @@ The first line means the provider received the platform's location, which it use
 
 ---
 
+## 🌉 Extender Directory: Leftover Temporary Files
+
+```
+🌉 [extender] removed <n> temporary directory files that an interrupted save left behind
+```
+
+The provider logs this at start. It removes a temporary file only when it is at least one hour old and no process is writing it. No action is needed.
+
+---
+
 ## 📦 DNS Carrier Drops (`[pt]`)
 
 ```
