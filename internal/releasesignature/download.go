@@ -1,6 +1,7 @@
 package releasesignature
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -16,11 +17,12 @@ import (
 
 // VerifyDownload checks the release signature before an asset is installed.
 // Both companion files are fetched from the same release directory as the asset.
-func VerifyDownload(assetURL, assetName, digest string) error {
+// A signed list must also name every file in mustList.
+func VerifyDownload(assetURL, assetName, digest string, mustList ...string) error {
 	// A release feed on disk names its assets by path. The signature files sit
 	// beside the asset, and an absent one means the release is not signed.
 	if local, ok := localAsset(assetURL); ok {
-		return verifyFetched(assetName, digest, func(name string) ([]byte, error) {
+		return verifyFetched(assetName, digest, mustList, func(name string) ([]byte, error) {
 			f, err := os.Open(filepath.Join(filepath.Dir(local), name))
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil, nil
@@ -59,7 +61,7 @@ func VerifyDownload(assetURL, assetName, digest string) error {
 		}
 		return readCompanion(resp.Body, name)
 	}
-	return verifyFetched(assetName, digest, fetch)
+	return verifyFetched(assetName, digest, mustList, fetch)
 }
 
 func localAsset(location string) (string, bool) {
@@ -77,7 +79,7 @@ func readCompanion(r io.Reader, name string) ([]byte, error) {
 	return data, err
 }
 
-func verifyFetched(assetName, digest string, fetch func(string) ([]byte, error)) error {
+func verifyFetched(assetName, digest string, mustList []string, fetch func(string) ([]byte, error)) error {
 	sig, err := fetch("SHA256SUMS.sig")
 	if err != nil {
 		return fmt.Errorf("fetch release signature: %w", err)
@@ -96,5 +98,13 @@ func verifyFetched(assetName, digest string, fetch func(string) ([]byte, error))
 	if warning != "" {
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
-	return err
+	if err != nil || sig == nil {
+		return err
+	}
+	for _, name := range mustList {
+		if !bytes.Contains(append([]byte("\n"), manifest...), []byte("  "+name+"\n")) {
+			return fmt.Errorf("signed release manifest is not for this release: %s is missing", name)
+		}
+	}
+	return nil
 }
