@@ -68,6 +68,8 @@
 
 - The provider no longer keeps a little memory for every closed internal route. Memory grew with traffic and uptime.
 - A busy send sequence no longer checks its whole resend queue on every pass for expired entries.
+- **Leftover extender directory temporary files are removed.** An interrupted save of `extender_directory.json` left its `.tmp` file on disk for good. The provider now removes such files at start, once they are at least one hour old and no process is writing them.
+
 - `urnet-tools update` confirms a legacy takeover, or restores the previous binary, only on consistent evidence from the control socket.
 - The Docker updater checks the staged file and the running provider. It fails when it cannot confirm the new version.
 - A refused mail connection no longer pushes out a live one.
