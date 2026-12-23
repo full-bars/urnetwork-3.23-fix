@@ -92,6 +92,18 @@ echo "$me: Removing '~/.urnetwork'"
 rm -rf "$HOME/.urnetwork"
 
 if command -v systemctl > /dev/null; then
+    # the system service of `urnet-tools reinstall --system`, when it is this user's
+    system_service_path="/etc/systemd/system/urnetwork.service"
+    if [ -f "$system_service_path" ] &&
+        [ "$(head -n1 "$system_service_path" | cut -d. -f1)" = "# Installed by urnet-tools --system" ] &&
+        [ "$(sed -n 's/^User=//p' "$system_service_path" | head -n1)" = "$(id -un)" ]; then
+	echo "$me: Removing the system service - urnetwork.service (asks for sudo)"
+	if [ "$(id -u)" -eq 0 ]; then as_root=""; else as_root="sudo"; fi
+	$as_root systemctl disable --now urnetwork.service urnetwork-restart.path
+	$as_root rm -f "$system_service_path" /etc/systemd/system/urnetwork-restart.path /etc/systemd/system/urnetwork-restart.service
+	$as_root systemctl daemon-reload
+    fi
+
     service_path="$HOME/.config/systemd/user/urnetwork.service"
     update_service_path="$HOME/.config/systemd/user/urnetwork-update.service"
     update_timer_path="$HOME/.config/systemd/user/urnetwork-update.timer"

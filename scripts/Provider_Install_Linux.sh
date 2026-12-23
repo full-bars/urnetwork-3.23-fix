@@ -152,7 +152,7 @@ report_extender_port ()
     # extender can run now: say which ports it uses. Otherwise
     # offer_extender_capability prints the same note after it fixes that.
     can_bind=1
-    if [ "$(id -u 2>/dev/null)" != 0 ]; then
+    if [ "$(id -u 2>/dev/null)" != 0 ] && ! want_system_service; then
         can_bind=0
         if command -v getcap >/dev/null 2>&1; then
             case "$(getcap "$provider_file" 2>/dev/null)" in
@@ -175,6 +175,8 @@ offer_extender_capability ()
     [ "$(uname -s)" = Linux ] || return 0
     provider_file=$1
     [ "$(id -u 2>/dev/null)" != 0 ] || return 0
+    # the system service grants the capability at every start
+    ! want_system_service || return 0
     if command -v getcap >/dev/null 2>&1; then
         case "$(getcap "$provider_file" 2>/dev/null)" in
             *cap_net_bind_service*) return 0 ;;
@@ -265,6 +267,8 @@ show_help ()
     echo "  -4, --ipv4              Force IPv4 for network requests"
     echo "  -f, --force             Skip confirmation prompts"
     echo "  -B, --no-modify-bashrc  Do not modify ~/.bashrc"
+    echo "  --system                Install or reinstall: run the provider as a system service, as you,"
+    echo "                          that may listen on TCP port 443 for the extender (asks for sudo once)"
     echo ""
     echo "Need help? Email support@fullbars.xyz or visit <https://github.com/full-bars/urnetwork-3.23-fix>"
 }
@@ -353,6 +357,235 @@ if command -v rc-service > /dev/null 2>&1; then
     fi
 fi
 
+# --- the system service (--system) -----------------------------------------
+# A user service may not listen on a port below 1024, and the extender needs
+# TCP 443. With --system the provider runs from a system unit instead: as this
+# user, from this install, with the one capability CAP_NET_BIND_SERVICE. systemd
+# grants it at every start, so it survives the updates that replace the binary
+# (a setcap file capability would not). The update timer stays this user's. This
+# user may not restart a system service, so the installer writes a request file
+# and a root path unit restarts the provider when that file changes. Root runs
+# only systemctl, never this user's files.
+system_service=0
+system_unit_dir="/etc/systemd/system"
+system_service_file="$system_unit_dir/urnetwork.service"
+system_restart_path="$system_unit_dir/urnetwork-restart.path"
+system_restart_service="$system_unit_dir/urnetwork-restart.service"
+# present when systemd is the init system
+systemd_booted_dir="/run/systemd/system"
+system_unit_marker="# Installed by urnet-tools --system"
+
+# the file whose change makes the root path unit restart the provider
+system_restart_file ()
+{
+    echo "$install_path/.restart-request"
+}
+
+# whether urnetwork.service is this script's system unit for this user
+system_unit_ours ()
+{
+    [ -f "$system_service_file" ] &&
+        [ "$(head -n1 "$system_service_file" | cut -d. -f1)" = "$system_unit_marker" ] &&
+        [ "$(sed -n 's/^User=//p' "$system_service_file" | head -n1)" = "$(id -un)" ]
+}
+
+# whether the provider runs (or will run) as the system service: asked for with
+# --system, or already installed so by this script for this user
+want_system_service ()
+{
+    [ "$system_service" -eq 1 ] || system_unit_ours
+}
+
+# runs a command as root: directly as root, else through sudo
+as_root ()
+{
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+# $1: the user. Prints the system unit. The [Service] lines match the user unit
+# (notify for HotSwap, the SIGPIPE restart) plus the one capability.
+render_system_service ()
+{
+    cat <<EOF
+$system_unit_marker. Remove with: urnet-tools uninstall
+[Unit]
+Description=URnetwork Provider
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# HotSwap needs notify and NotifyAccess=all to transfer MainPID.
+# All supported providers send READY=1 at the startup barrier.
+Type=notify
+NotifyAccess=all
+User=$1
+Environment="HOST_HOSTNAME=$(hostname)"
+ExecStart=$install_path/bin/urnetwork provide
+Restart=on-failure
+RestartForceExitStatus=SIGPIPE
+RestartSec=5
+# the one privilege the extender needs: to listen on ports below 1024 (TCP 443)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+render_system_restart_path ()
+{
+    cat <<EOF
+$system_unit_marker
+[Unit]
+Description=Restart the URnetwork Provider when urnet-tools asks for it
+
+[Path]
+PathChanged=$(system_restart_file)
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# $1: the absolute path of systemctl
+render_system_restart_service ()
+{
+    cat <<EOF
+$system_unit_marker
+[Unit]
+Description=Restart the URnetwork Provider after an update
+
+[Service]
+Type=oneshot
+ExecStart=$1 try-restart urnetwork.service
+EOF
+}
+
+# asks the root path unit to restart a running provider. Root does it directly.
+system_service_restart ()
+{
+    if [ "$(id -u)" -eq 0 ]; then
+        systemctl try-restart urnetwork.service
+    else
+        date +%s > "$(system_restart_file)"
+    fi
+}
+
+# Installs the system units and takes the provider over from the user unit, so
+# the two never run together. Asks for sudo when not root. user_unit_was_active
+# holds the user unit's state from before the install stopped it.
+setup_system_service ()
+{
+    if ! command -v systemctl > /dev/null || [ ! -d "$systemd_booted_dir" ]; then
+        pr_err "--system needs systemd as the init system, and this system doesn't run it"
+        return 1
+    fi
+
+    if [ "$(id -u)" -ne 0 ] && ! command -v sudo > /dev/null; then
+        pr_err "--system needs root once to install the system service, and there is no sudo here"
+        pr_err "Run this again as root, or without --system"
+        return 1
+    fi
+
+    service_user="$(id -un)"
+    system_tmp="$(mktemp -d)" || {
+        pr_err "Could not write the system service"
+        return 1
+    }
+
+    if ! { render_system_service "$service_user" > "$system_tmp/urnetwork.service" &&
+        render_system_restart_path > "$system_tmp/urnetwork-restart.path" &&
+        render_system_restart_service "$(command -v systemctl)" > "$system_tmp/urnetwork-restart.service"; }; then
+        pr_err "Could not write the system service"
+        rm -rf "$system_tmp"
+        return 1
+    fi
+
+    system_changed=0
+
+    if ! cmp -s "$system_tmp/urnetwork.service" "$system_service_file" ||
+        ! cmp -s "$system_tmp/urnetwork-restart.path" "$system_restart_path" ||
+        ! cmp -s "$system_tmp/urnetwork-restart.service" "$system_restart_service"; then
+        system_changed=1
+    fi
+
+    # the restart file exists before its path unit watches it
+    if ! date +%s > "$(system_restart_file)"; then
+        pr_err "Could not write %s" "$(system_restart_file)"
+        rm -rf "$system_tmp"
+        return 1
+    fi
+
+    if [ "$system_changed" -eq 1 ]; then
+        if [ "$(id -u)" -ne 0 ]; then
+            pr_info "Installing the system service needs sudo once (it runs the provider as %s, not as root)" "$service_user"
+        fi
+
+        pr_info "Installing urnetwork.service in %s" "$system_unit_dir"
+
+        if ! as_root install -m 644 "$system_tmp/urnetwork.service" "$system_service_file" ||
+            ! as_root install -m 644 "$system_tmp/urnetwork-restart.path" "$system_restart_path" ||
+            ! as_root install -m 644 "$system_tmp/urnetwork-restart.service" "$system_restart_service"; then
+            pr_err "Could not install the system service"
+            rm -rf "$system_tmp"
+            return 1
+        fi
+    fi
+
+    rm -rf "$system_tmp"
+
+    # the user unit no longer runs the provider: two would mine one identity
+    if [ -f "$systemd_service" ]; then
+        if [ "$has_systemd" -eq 1 ]; then
+            systemctl --user disable --now urnetwork.service > /dev/null 2>&1
+
+            if systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
+                pr_err "Could not stop the user's urnetwork.service; stop it and run this again"
+                return 1
+            fi
+        fi
+
+        rm -f "$systemd_service"
+
+        if [ "$has_systemd" -eq 1 ]; then
+            systemctl --user daemon-reload
+            systemctl --user reset-failed urnetwork.service > /dev/null 2>&1
+        fi
+
+        pr_info "Replaced the user's urnetwork.service with the system service"
+    fi
+
+    if ! as_root systemctl daemon-reload ||
+        ! as_root systemctl enable --now urnetwork-restart.path > /dev/null 2>&1; then
+        pr_err "Could not turn on the system service's restart after updates"
+        return 1
+    fi
+
+    # like the user unit, the system unit is enabled at install and started
+    # by the operator once the provider is signed in
+    if ! as_root systemctl enable urnetwork.service > /dev/null 2>&1; then
+        pr_err "warning: Could not enable urnetwork.service to start at boot"
+    fi
+
+    if [ "${user_unit_was_active:-0}" -eq 1 ]; then
+        if ! as_root systemctl start urnetwork.service; then
+            pr_err "Failed to start the system urnetwork.service. See: journalctl -u urnetwork"
+            return 1
+        fi
+    elif [ "$system_changed" -eq 1 ] && systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+        # an install that changed the unit of a running provider restarts it on it
+        as_root systemctl try-restart urnetwork.service
+    fi
+
+    return 0
+}
+
 # --- service control that works on BOTH backends --------------------------
 # Every toggle (ramlogs, lowmode, ecomode, turbomode, automode, hotrestart) and
 # the lifecycle verbs end in "restart the provider". That call was hardcoded to
@@ -371,6 +604,14 @@ urnetwork_service_restart ()
         rc-service urnetwork start 2>/dev/null && return 0
         return 1
     fi
+    if system_unit_ours; then
+        if ! systemctl is-active --quiet urnetwork.service; then
+            as_root systemctl start urnetwork.service
+            return $?
+        fi
+        system_service_restart
+        return $?
+    fi
     systemctl --user restart urnetwork.service
 }
 
@@ -378,6 +619,10 @@ urnetwork_service_start ()
 {
     if [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
         rc-service urnetwork start
+        return $?
+    fi
+    if system_unit_ours; then
+        as_root systemctl start urnetwork.service
         return $?
     fi
     systemctl --user start urnetwork.service
@@ -389,6 +634,10 @@ urnetwork_service_stop ()
         rc-service urnetwork stop
         return $?
     fi
+    if system_unit_ours; then
+        as_root systemctl stop urnetwork.service
+        return $?
+    fi
     systemctl --user stop urnetwork.service
 }
 
@@ -396,6 +645,10 @@ urnetwork_service_is_active ()
 {
     if [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
         rc-service urnetwork status 2>/dev/null | grep -q started
+        return $?
+    fi
+    if system_unit_ours; then
+        systemctl is-active --quiet urnetwork.service
         return $?
     fi
     systemctl --user is-active --quiet urnetwork.service
@@ -407,6 +660,8 @@ urnetwork_service_restart_hint ()
 {
     if [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
         echo "rc-service urnetwork restart"
+    elif system_unit_ours; then
+        echo "sudo systemctl restart urnetwork.service"
     else
         echo "systemctl --user restart urnetwork.service"
     fi
@@ -1180,6 +1435,11 @@ while [ $# -gt 0 ]; do
             shift
             ;;
 
+        --system)
+            system_service=1
+            shift
+            ;;
+
         --)
             shift
             break
@@ -1633,6 +1893,11 @@ install_systemd_units ()
     }
     unit_backup_made=0
     unit_changed=1
+    if want_system_service; then
+        # the system service runs the provider: no user unit to prepare
+        unit_changed=0
+        return
+    fi
     unit_candidate=$(mktemp "$systemd_service.new.XXXXXXXX") || {
         pr_err "Could not create a temporary systemd unit; existing unit was not replaced. Check permissions with: ls -ld '%s'" "$systemd_userdir"
         exit 1
@@ -1687,8 +1952,16 @@ EOF
     fi
 
     start="$systemd_units_stopped"
+    if want_system_service; then
+        # setup_system_service starts the system service in its place
+        start=0
+    fi
     sanitize_restart_dropins
-    pr_info "Installing urnetwork.service in %s" "$systemd_service"
+    if want_system_service; then
+        unit_changed=0
+    else
+        pr_info "Installing urnetwork.service in %s" "$systemd_service"
+    fi
     if [ "$unit_changed" -eq 1 ]; then
         if [ -e "$systemd_service" ]; then
             if ! mv -f "$unit_candidate" "$systemd_service"; then
@@ -1728,7 +2001,11 @@ WantedBy=default.target
 EOF
 
     installer_linger_user=""
-    if ! enable_out=$(systemctl --user enable urnetwork.service 2>&1); then
+    if want_system_service; then
+        # the provider is the system service's: the user manager keeps only
+        # the update timer
+        installer_linger_user="$(id -un)"
+    elif ! enable_out=$(systemctl --user enable urnetwork.service 2>&1); then
         if [ "$(id -u)" -eq 0 ]; then
             pr_warn "Running as root: user systemd service skipped (requires user session bus). Use Docker 'restart: unless-stopped' or manually run the provider binary."
         else
@@ -2977,6 +3254,11 @@ do_install ()
                         shift
                         ;;
 
+                    --system)
+                        system_service=1
+                        shift
+                        ;;
+
                     -*)
                         pr_err "Invalid option '%s'" "$1"
                         exit 1
@@ -3067,6 +3349,11 @@ do_install ()
                         shift
                         ;;
 
+                    --system)
+                        system_service=1
+                        shift
+                        ;;
+
                     -*)
                         pr_err "Invalid option '%s'" "$1"
                         exit 1
@@ -3080,6 +3367,18 @@ do_install ()
             done
             ;;
     esac
+
+    if [ "$system_service" -eq 1 ]; then
+        if [ "$has_systemd" -ne 1 ] || [ ! -d "$systemd_booted_dir" ]; then
+            pr_err "--system needs systemd as the init system, and this system doesn't run it"
+            exit 1
+        fi
+        if [ "$(id -u)" -ne 0 ] && ! command -v sudo > /dev/null; then
+            pr_err "--system needs root once to install the system service, and there is no sudo here"
+            pr_err "Run this again as root, or without --system"
+            exit 1
+        fi
+    fi
 
     api_url=""
 
@@ -3238,6 +3537,13 @@ do_install ()
     bindir="$workdir/linux/$arch"
     bin_program="$bindir/provider"
     cd "$workdir" || exit 1
+
+    # the user unit's state, before the install stops it, for the system
+    # service that takes it over
+    user_unit_was_active=0
+    if [ "$system_service" -eq 1 ] && [ "$has_systemd" -eq 1 ] && [ -f "$systemd_service" ]; then
+        systemctl --user is-active --quiet urnetwork.service 2>/dev/null && user_unit_was_active=1
+    fi
 
     if [ "$has_systemd" -eq 1 ]; then
         install_systemd_units prepare
@@ -3444,6 +3750,22 @@ do_install ()
         fi
     fi
 
+    if [ "$system_service" -eq 1 ]; then
+        if ! setup_system_service; then
+            pr_err "The provider stays as it was"
+            exit 1
+        fi
+    elif [ "$operation" = "update" ] && system_unit_ours; then
+        # this user may not restart the system service: the request file has
+        # the root path unit do it, with the same prompt-free -y the timer uses
+        if [ "$FORCE" = "1" ]; then
+            pr_info "Restarting urnetwork.service on the new version"
+            system_service_restart || pr_err "warning: Could not ask for a restart; run: sudo systemctl restart urnetwork.service"
+        else
+            pr_info "urnetwork.service is running the previous version until it restarts: %s" "$(urnetwork_service_restart_hint)"
+        fi
+    fi
+
     if [ "$has_systemd" -eq 0 ] && [ "$has_openrc" -eq 1 ]; then
         install_openrc_units || exit 1
     fi
@@ -3480,7 +3802,15 @@ do_install ()
                 printf "Start:                 \e[1murnetwork provide\e[0m          # in foreground\n"
             fi
 
-            if [ "$has_systemd" -eq 1 ]; then
+            if [ "$has_systemd" -eq 1 ] && system_unit_ours; then
+                printf "Start service:         \e[1msudo systemctl start urnetwork\e[0m      # runs as %s, may listen on TCP 443\n" "$(id -un)"
+                printf "Disable service:       \e[1msudo systemctl disable urnetwork\e[0m\n"
+                printf "Disable auto-updates:  \e[1msystemctl --user disable urnetwork-update.timer\e[0m\n"
+                printf "\n"
+                printf "\e[1;33mNote:\e[0m Run \e[1murnet-tools optimize\e[0m to apply OS-level optimizations.\n"
+                printf "\n"
+                printf "\e[1mRefer to <https://docs.ur.io/provider#linux-and-macos> for more detailed instructions.\e[0m\n"
+            elif [ "$has_systemd" -eq 1 ]; then
                 printf "Start service:         \e[1msystemctl --user start urnetwork\e[0m\n"
                 printf "Disable service:       \e[1msystemctl --user disable urnetwork\e[0m\n"
                 printf "Disable auto-updates:  \e[1msystemctl --user disable urnetwork-update.timer\e[0m\n"
@@ -3581,6 +3911,16 @@ do_uninstall ()
 
     pr_info "Removing: %s" "$HOME/.urnetwork"
     rm -rf "$HOME/.urnetwork"
+
+    if system_unit_ours; then
+        pr_info "Stopping and removing the system service (asks for sudo)"
+        for unit in urnetwork.service urnetwork-restart.path; do
+            as_root systemctl disable --now "$unit" > /dev/null 2>&1
+        done
+        as_root rm -f "$system_service_file" "$system_restart_path" "$system_restart_service"
+        as_root systemctl daemon-reload
+        as_root systemctl reset-failed urnetwork.service > /dev/null 2>&1
+    fi
 
     if [ "$has_systemd" -eq 1 ]; then
         pr_info "Removing systemd unit files"
@@ -3720,6 +4060,26 @@ toggle_auto_start ()
 		exit 1
 	fi
 
+	if system_unit_ours; then
+		# a system service starts at boot, not at login: no linger needed
+		if test "$1" = on; then
+			if [ "$(systemctl is-enabled urnetwork.service 2>/dev/null)" = "enabled" ]; then
+				pr_info "urnetwork.service is already enabled at boot"
+			else
+				pr_info "Enabling urnetwork.service (at boot)"
+				as_root systemctl enable urnetwork.service
+			fi
+		else
+			if [ "$(systemctl is-enabled urnetwork.service 2>/dev/null)" != "enabled" ]; then
+				pr_info "urnetwork.service is already disabled"
+			else
+				pr_info "Disabling urnetwork.service"
+				as_root systemctl disable urnetwork.service
+			fi
+		fi
+		return $?
+	fi
+
 	if test "$1" = on; then
         auto_start_user="$(id -un)"
         if command -v loginctl >/dev/null 2>&1; then
@@ -3831,6 +4191,10 @@ show_status ()
 		pr_info "Logs: /var/log/urnetwork.log (or: urnet-tools logs)"
 		return 0
 	fi
+	if system_unit_ours; then
+		systemctl status urnetwork.service
+		return $?
+	fi
 	systemctl --user status urnetwork.service
 }
 
@@ -3906,12 +4270,12 @@ show_logs ()
         tail -n 1000 -f /var/log/urnetwork.log
     else
         if [ "$mode" = "dump" ]; then
-            journalctl --user -u urnetwork.service > "$HOME/urlogs.txt"
+            journalctl $(system_unit_ours || echo --user) -u urnetwork.service > "$HOME/urlogs.txt"
             pr_info "Logs successfully dumped to $HOME/urlogs.txt"
             exit 0
         fi
         pr_info "Streaming from journald"
-        journalctl --user -fu urnetwork.service
+        journalctl $(system_unit_ours || echo --user) -fu urnetwork.service
     fi
 }
 
@@ -4813,7 +5177,9 @@ do_optimize ()
     actual_home=$(getent passwd "$actual_user" | cut -d: -f6)
 
     # Check if service is active and warn about restart before doing any work
-    if sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
+    if system_unit_ours && systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+        confirm_restart "Applying kernel limits and OS optimizations requires restarting the URNetwork provider to bind the new system ulimits."
+    elif sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
         confirm_restart "Applying kernel limits and OS optimizations requires restarting the URNetwork provider to bind the new system ulimits."
     fi
 
@@ -5135,6 +5501,19 @@ EOF
     else
         pr_info "Restarting URnetwork service to apply ulimits..."
 
+        if system_unit_ours; then
+            # the system service is root's to restart; there is no user bus
+            if ! systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+                pr_info "Note: Service not running; ulimits will apply on next start."
+                record_opt_skipped "Service restart" "service not running; ulimits will apply on next start"
+            elif as_root systemctl restart urnetwork.service; then
+                pr_info "Service restarted with the new limits."
+                record_opt_success "Service restart (systemd)"
+            else
+                pr_warn "Could not restart urnetwork.service; run: sudo systemctl restart urnetwork.service"
+                record_opt_failure "Service restart (systemd)" "sudo systemctl restart urnetwork.service"
+            fi
+        else
         # Run as the actual user to access their systemd bus
         sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user daemon-reload 2>/dev/null || true
         if sudo -u "$actual_user" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u $actual_user)/bus" systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
@@ -5148,6 +5527,7 @@ EOF
         else
             pr_info "Note: Service not running; ulimits will apply on next start."
             record_opt_skipped "Service restart" "service not running; ulimits will apply on next start"
+        fi
         fi
 
         # Enable lingering for the user so services persist after logout
