@@ -2869,6 +2869,10 @@ func (self *TcpSequence) Run() {
 	receiveAckCond := sync.NewCond(&self.mutex)
 	ackCond := sync.NewCond(&self.mutex)
 	defer func() {
+		// cancel before waking the waiters. One that sees a live flow waits
+		// again, and nothing would wake it a second time.
+		self.cancel()
+
 		self.mutex.Lock()
 		defer self.mutex.Unlock()
 
