@@ -524,26 +524,58 @@ type DohCache struct {
 // HTTP/2 connection's transport, and the transport's dial functions with it,
 // until the connection's health check timer fires, so Close lets go of the
 // path and a closed cache's dial functions keep none of its owner live.
+// Every admitted dial derives its context from the cache's lifecycle context
+// and is joined on Close, so a detached http.Transport dial is canceled and
+// finished before Close returns.
 type dohHeldDial struct {
-	dialContext atomic.Pointer[DialContextFunction]
+	mu           sync.Mutex
+	closed       bool
+	dialContext  DialContextFunction
+	lifecycleCtx context.Context
+	wg           sync.WaitGroup
 }
 
 func newDohHeldDial(dialContext DialContextFunction) (*dohHeldDial, DialContextFunction) {
-	held := &dohHeldDial{}
-	if dialContext != nil {
-		held.dialContext.Store(&dialContext)
+	return newDohHeldDialWithLifecycle(nil, dialContext)
+}
+
+func newDohHeldDialWithLifecycle(lifecycleCtx context.Context, dialContext DialContextFunction) (*dohHeldDial, DialContextFunction) {
+	held := &dohHeldDial{
+		dialContext:  dialContext,
+		lifecycleCtx: lifecycleCtx,
 	}
 	return held, func(ctx context.Context, network string, address string) (net.Conn, error) {
-		dc := held.dialContext.Load()
-		if dc == nil || *dc == nil {
+		held.mu.Lock()
+		if held.closed || held.dialContext == nil {
+			held.mu.Unlock()
 			return nil, context.Canceled
 		}
-		return (*dc)(ctx, network, address)
+		dc := held.dialContext
+		lctx := held.lifecycleCtx
+		held.wg.Add(1)
+		held.mu.Unlock()
+		defer held.wg.Done()
+
+		if lctx != nil {
+			dialCtx, dialCancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(lctx, dialCancel)
+			defer func() {
+				stop()
+				dialCancel()
+			}()
+			return dc(dialCtx, network, address)
+		}
+		return dc(ctx, network, address)
 	}
 }
 
 func (self *dohHeldDial) release() {
-	self.dialContext.Store(nil)
+	self.mu.Lock()
+	self.closed = true
+	self.dialContext = nil
+	self.lifecycleCtx = nil
+	self.mu.Unlock()
+	self.wg.Wait()
 }
 
 // dohServerLists caches the DoH and plain-DNS server lists built from
@@ -717,10 +749,11 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	// and the caller pays a full resolver timeout for each miss. A lookup's
 	// attempts rotate its own counter (dnsLookupCtx), seeded from these.
 	servers := newDohServerLists(settings)
-	remoteResolverHeld, remoteResolverDial := newDohHeldDial(settings.DialContext)
-	remoteHttpHeld, remoteHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext))
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	remoteResolverHeld, remoteResolverDial := newDohHeldDialWithLifecycle(lifecycleCtx, settings.DialContext)
+	remoteHttpHeld, remoteHttpDial := newDohHeldDialWithLifecycle(lifecycleCtx, wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext))
 	netDialer := settings.NetDialer()
-	localHttpHeld, localHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohPathHost, netDialer.DialContext))
+	localHttpHeld, localHttpDial := newDohHeldDialWithLifecycle(lifecycleCtx, wrapDohDial(settings.Log, dohPathHost, netDialer.DialContext))
 	heldDials := []*dohHeldDial{remoteResolverHeld, remoteHttpHeld, localHttpHeld}
 
 	remoteDnsNext := new(atomic.Uint64)
@@ -770,7 +803,6 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	// one count of the named handshakes and their nameless retries for both
 	// paths (net_http_doh_tls_name.go)
 	tlsNameCounts := &dohTlsNameCounts{}
-	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &DohCache{
 		httpClient:            httpClientWithDialerCounts(settings, remoteHttpDial, tlsNameCounts),
 		localHttpClient:       httpClientWithDialerCounts(settings, localHttpDial, tlsNameCounts),

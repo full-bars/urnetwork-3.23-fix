@@ -82,6 +82,13 @@ const (
 	// A record the operator released to this client's authenticated identity
 	// (Q3): the gated tier. Not a network event (K4), like a bootstrap.
 	ExtenderSourceRelease = "release"
+	// A record from an authenticated seed bundle (EXTENDER-UPDATE2.md §2,
+	// net_extender_seed.go): an open-tier record verified under the root keys
+	// like any other, applied only through ApplyRecord, never as a bare
+	// address. Not a network event (K4). An expired seed record is never one
+	// of the retained expired identities, so a stale seed cannot become a
+	// last resort of a new cold start (MaxExpiredRecordCount).
+	ExtenderSourceSeed = "seed"
 )
 
 // The address states reported by the status (F2), in precedence order: trust
@@ -377,6 +384,12 @@ type extenderDirectoryRecord struct {
 	// (net_extender_directory_tier.go)
 	tierPool  extenderTierPool
 	tierIndex int
+	// whether `record` was applied from a seed bundle (ExtenderSourceSeed):
+	// set and cleared with each newer record by its source, and stored. An
+	// expired seed record is never one of the retained expired identities
+	// (retainedExpiredKeyHexesWithLock), so a seed past its expiry is not a
+	// last resort for a new cold start (EXTENDER-UPDATE2.md §2.3)
+	seed bool
 
 	// the store's encoding of `record` and of `revocation`, and the message
 	// each encodes: current while that message is still the one held, so a
@@ -556,7 +569,11 @@ type ExtenderCandidate struct {
 	// The identity key of a verified record, empty when unverified. The outer
 	// leaf is checked against it (B3, E5).
 	PublicKey []byte
-	Carriers  []string
+	// The camouflage static key of a verified record (EXTENDER.md P6), empty
+	// when unverified or when the record carries none. The tcp carrier fronts
+	// its camouflaged attempt with it (P8, EXTENDER-UPDATE2 §3.2).
+	RealityPublicKey []byte
+	Carriers         []string
 	// The exchange rendezvous id of the webrtc carrier the record lists
 	// (EXTENDER.md S), zero when the record carries none. Carriers names
 	// the carrier only when the directory has it enabled and the record
@@ -1131,6 +1148,7 @@ func (self *ExtenderDirectory) applyVerifiedRecord(
 	}
 	keyRecord.record = record
 	keyRecord.recordBody = body
+	keyRecord.seed = source == ExtenderSourceSeed
 	// A newer record supersedes any earlier evicted vouch for this key so
 	// IsVouchedKey cannot fall back to an older vouch if the newer record
 	// expires earlier or is gated and forgotten.
@@ -2491,6 +2509,11 @@ func (self *ExtenderDirectory) candidateWithLock(
 	candidate.Verified = true
 	candidate.Expired = self.keyRecordExpiredWithLock(keyRecord, now)
 	candidate.PublicKey = slices.Clone(keyRecord.publicKey)
+	// only a key of the right size, from the root-signed body, so a record
+	// that predates the field or carries a malformed one dials legacy alone
+	if len(body.RealityPublicKey) == extenderRealityX25519PublicKeyByteCount {
+		candidate.RealityPublicKey = slices.Clone(body.RealityPublicKey)
+	}
 	candidate.CountryCode = body.CountryCode
 	candidate.ContinentCode = strings.ToUpper(strings.TrimSpace(body.ContinentCode))
 	candidate.DirectoryTier = int(body.DirectoryTier)
@@ -2666,6 +2689,14 @@ func (self *ExtenderDirectory) addressActiveWithLock(
 //
 // A manual entry is the operator's own configuration, carries its secret, and
 // is the one case where the person configuring it is the trust anchor.
+//
+// A seed bundle (EXTENDER-UPDATE2.md §2) restores reach without the feed by
+// carrying signed records, not addresses: its records are applied through
+// ApplyRecord, verified under the root keys like any record, and so arrive
+// with their key. An address whose source is ExtenderSourceSeed but that holds
+// no key -- its record was dropped by a root key change, or did not survive a
+// load -- is as undialable as any other bare address: an envelope signature
+// never vouches for an address on its own.
 func (self *ExtenderDirectory) addressDialableWithLock(address *extenderDirectoryAddress) bool {
 	if address.publicKeyHex != "" {
 		return true
@@ -2745,12 +2776,23 @@ func compareExpiredKeyRecords(
 // The retained expired identities -- the newest MaxExpiredRecordCount of the
 // lapsed ones -- and the rest, oldest expiry first, which is the order the
 // policy evicts them in.
+//
+// A lapsed seed record (extenderDirectoryRecord.seed) is never retained: it is
+// evictable whatever the count, ahead of the rest. A seed's freshness is part
+// of its trust (EXTENDER-UPDATE2.md §2.3), and the expiry recovery that keeps
+// the extenders a client last knew must not turn a stale seed into a last
+// resort for a new cold start.
 func (self *ExtenderDirectory) retainedExpiredKeyHexesWithLock(
 	now time.Time,
 ) (retained map[string]bool, evictable []string) {
 	keyHexes := []string{}
+	seedKeyHexes := []string{}
 	for keyHex, keyRecord := range self.keyHexRecords {
 		if self.keyRecordLapsedWithLock(keyRecord, now) {
+			if keyRecord.seed {
+				seedKeyHexes = append(seedKeyHexes, keyHex)
+				continue
+			}
 			keyHexes = append(keyHexes, keyHex)
 		}
 	}
@@ -2762,8 +2804,11 @@ func (self *ExtenderDirectory) retainedExpiredKeyHexesWithLock(
 	for _, keyHex := range keyHexes[0:retainCount] {
 		retained[keyHex] = true
 	}
-	evictable = slices.Clone(keyHexes[retainCount:])
-	slices.Reverse(evictable)
+	notRetained := slices.Clone(keyHexes[retainCount:])
+	slices.Reverse(notRetained)
+	// the lapsed seed records first, in key order so the eviction is stable
+	slices.Sort(seedKeyHexes)
+	evictable = append(seedKeyHexes, notRetained...)
 	return retained, evictable
 }
 
@@ -2772,12 +2817,13 @@ func (self *ExtenderDirectory) retainedExpiredKeyHexesWithLock(
 // identities come before it.
 func (self *ExtenderDirectory) keyRetainedExpiredWithLock(keyHex string, now time.Time) bool {
 	keyRecord := self.keyHexRecords[keyHex]
-	if !self.keyRecordLapsedWithLock(keyRecord, now) {
+	if !self.keyRecordLapsedWithLock(keyRecord, now) || keyRecord.seed {
+		// a lapsed seed record is never retained (retainedExpiredKeyHexesWithLock)
 		return false
 	}
 	newerCount := 0
 	for otherKeyHex, otherKeyRecord := range self.keyHexRecords {
-		if otherKeyHex == keyHex || !self.keyRecordLapsedWithLock(otherKeyRecord, now) {
+		if otherKeyHex == keyHex || !self.keyRecordLapsedWithLock(otherKeyRecord, now) || otherKeyRecord.seed {
 			continue
 		}
 		if compareExpiredKeyRecords(otherKeyHex, otherKeyRecord, keyHex, keyRecord) < 0 {
@@ -3024,6 +3070,29 @@ func (self *ExtenderDirectory) Snapshot() *ExtenderDirectorySnapshot {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 
+	return self.snapshotWithLock(now)
+}
+
+// The entries of Snapshot a public path may carry: every one whose address no
+// gated or channel-restricted record names. Both are read under one lock, so a
+// record applied between the two never slips through.
+func (self *ExtenderDirectory) publicSnapshotEntries() []*ExtenderDirectoryEntry {
+	now := self.settings.Now()
+
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+
+	return slices.DeleteFunc(self.snapshotWithLock(now).Entries, func(entry *ExtenderDirectoryEntry) bool {
+		address := self.ipAddresses[entry.Ip]
+		if address == nil || address.publicKeyHex == "" {
+			return false
+		}
+		keyRecord := self.keyHexRecords[address.publicKeyHex]
+		return keyRecord != nil && keyRecord.recordBody != nil && !ExtenderRecordOpen(keyRecord.recordBody)
+	})
+}
+
+func (self *ExtenderDirectory) snapshotWithLock(now time.Time) *ExtenderDirectorySnapshot {
 	snapshot := &ExtenderDirectorySnapshot{
 		Entries: []*ExtenderDirectoryEntry{},
 	}
@@ -3591,6 +3660,10 @@ type extenderDirectoryStoreRecord struct {
 	PublicKey  string `json:"public_key"`
 	Record     []byte `json:"record,omitempty"`
 	Revocation []byte `json:"revocation,omitempty"`
+	// ExtenderSourceSeed when the record was applied from a seed bundle
+	// (extenderDirectoryRecord.seed), empty otherwise. A build that predates
+	// it skips it, as it does any field it does not know.
+	RecordSource string `json:"record_source,omitempty"`
 }
 
 type extenderDirectoryStoreAddress struct {
@@ -3653,6 +3726,9 @@ func (self *ExtenderDirectory) save() {
 				PublicKey:  keyHex,
 				Record:     recordBytes,
 				Revocation: revocationBytes,
+			}
+			if keyRecord.record != nil && keyRecord.seed {
+				storeRecord.RecordSource = ExtenderSourceSeed
 			}
 			document.records = append(document.records, storeRecord)
 		}
@@ -3786,6 +3862,11 @@ func (self *extenderDirectoryStoreDocument) emit(sink extenderDirectoryStoreSink
 		if 0 < len(storeRecord.Revocation) {
 			sink.writeString(`,"revocation":"`)
 			sink.writeBase64(storeRecord.Revocation)
+			sink.writeString(`"`)
+		}
+		if storeRecord.RecordSource != "" {
+			sink.writeString(`,"record_source":"`)
+			sink.writeString(storeRecord.RecordSource)
 			sink.writeString(`"`)
 		}
 		sink.writeString(`}`)
@@ -3957,6 +4038,7 @@ func (self *ExtenderDirectory) load() {
 				keyRecord.storeRecordBytes = storeRecord.Record
 				keyRecord.record = record
 				keyRecord.recordBody = body
+				keyRecord.seed = storeRecord.RecordSource == ExtenderSourceSeed
 				keyRecord.applySerial = self.nextApplySerial
 				self.nextApplySerial += 1
 				for _, recordAddress := range body.Addresses {
