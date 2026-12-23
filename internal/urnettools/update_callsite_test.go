@@ -24,6 +24,16 @@ func fakeCapTools(t *testing.T) string {
 		t.Skip("extender capability is only restored on linux")
 	}
 	dir := t.TempDir()
+	// Model a host that needs the file capability and can grant it.
+	// The actual process may have an empty bounding set in a container.
+	status := filepath.Join(dir, "status")
+	if err := os.WriteFile(status, []byte("CapBnd:\t0000000000000400\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prevPath, prevRead := updateProcessStatusPath, updateSysctlReadFile
+	t.Cleanup(func() { updateProcessStatusPath, updateSysctlReadFile = prevPath, prevRead })
+	updateProcessStatusPath = status
+	updateSysctlReadFile = func(string) ([]byte, error) { return []byte("1024\n"), nil }
 	log := filepath.Join(dir, "calls.log")
 	script := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> '" + log + "'\n"
 	for _, name := range []string{"getcap", "setcap", "sudo"} {

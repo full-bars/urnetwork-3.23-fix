@@ -13,6 +13,7 @@ import (
 const extenderSysctlPortStartPath = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
 
 var updateSysctlReadFile = os.ReadFile
+var updateProcessStatusPath = "/proc/self/status"
 
 // extenderSysctlRouteActive reports whether port 443 is available to unprivileged
 // users via net.ipv4.ip_unprivileged_port_start <= 443 on Linux.
@@ -44,7 +45,7 @@ func installProviderBinary(src, dst, user string) error {
 }
 
 func installProviderBinaryWithRunner(src, dst, user, platform string, warnings io.Writer, run func(string, ...string) ([]byte, error)) error {
-	return installProviderBinaryWithRunnerAndStatus(src, dst, user, platform, warnings, run, "/proc/self/status")
+	return installProviderBinaryWithRunnerAndStatus(src, dst, user, platform, warnings, run, updateProcessStatusPath)
 }
 
 func installProviderBinaryWithRunnerAndStatus(src, dst, user, platform string, warnings io.Writer, run func(string, ...string) ([]byte, error), statusPath string) error {
