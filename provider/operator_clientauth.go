@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/urnetwork/connect"
 )
 
@@ -325,11 +326,56 @@ func providerClientIdentityGate(opts docopt.Opts) error {
 // keep the v33 behavior: a missing .provider.key is minted and persisted on
 // first run, so an existing single-network install (Docker, Pelican, the
 // installer) upgrades without a flag.
+//
+// An operator child whose directory is signed in and has no client history
+// registers by itself, as upstream sn's SelfRegister does (owner, 2026-12-10:
+// defaults just work). Every other missing-key case keeps its refusal.
 func providerClientIdentityGateForOpts(opts docopt.Opts) error {
 	if operatorChild, _ := opts.Bool("--operator-child"); !operatorChild {
 		return nil
 	}
-	return providerClientIdentityGate(opts)
+	err := providerClientIdentityGate(opts)
+	var refused *RegistrationRefusedError
+	if errors.As(err, &refused) && providerDirectoryRegistersItself() {
+		return nil
+	}
+	return err
+}
+
+// providerClientHistoryFile is the file that keeps the client identities the
+// provider minted. A directory that has one has history, so a missing key there
+// is recovery work.
+const providerClientHistoryFile = ".client_jwts.json"
+
+// providerDirectoryRegistersItself reports whether the provider state
+// directory is a signed-in device that never registered: it holds a network
+// sign-in token that names no client, and no client history. A first start
+// stopped before it wrote its key matches too, since the key is the only
+// thing it leaves.
+func providerDirectoryRegistersItself() bool {
+	jwtPath, err := providerStateJwtPath()
+	if err != nil {
+		return false
+	}
+	token, err := readOperatorJwt(jwtPath)
+	if err != nil {
+		return false
+	}
+	claims := gojwt.MapClaims{}
+	if _, _, err := gojwt.NewParser().ParseUnverified(token, claims); err != nil {
+		return false
+	}
+	if clientId, _ := claims["client_id"].(string); clientId != "" {
+		return false
+	}
+	history, err := providerStatePath(providerClientHistoryFile)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat(history); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return true
 }
 
 // providerStateJwtPath is the provider's own network token, the one its child

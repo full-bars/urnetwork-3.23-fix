@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -116,7 +117,8 @@ func TestPrintOperatorsShowsCredentialStateSourceAndDigest(t *testing.T) {
 		"alpha.example  jwt present    https://api.alpha.example  wss://connect.alpha.example\n" +
 		"beta.example   awaiting auth  https://api.beta.example   wss://connect.beta.example\n" +
 		"authenticate an operator awaiting auth with: provider auth --operator=<domain>\n"
-	if want := "source: fetched " + operator.listUrl() + "\ndigest: " + digest + "\n" + table; out.String() != want {
+	signature := fmt.Sprintf("signature: serial %d, signed by the subnet owner's key\n", operator.serial)
+	if want := "source: fetched " + operator.listUrl() + "\ndigest: " + digest + "\n" + signature + table; out.String() != want {
 		t.Fatalf("output:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
@@ -143,7 +145,7 @@ func TestPrintOperatorsFallsBackToTheCache(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, fetchedAt); !ok || err != nil {
 		t.Fatalf("cached source line = %q", source)
 	}
-	if !strings.Contains(rest, "digest: "+digest) {
+	if !strings.Contains(rest, "digest: "+digest+"\nsignature: serial ") {
 		t.Fatalf("cached output:\n%s", out.String())
 	}
 	if _, err := operatorlist.Parse(mustReadOperatorFile(t, operatorListCachePath(base))); err != nil {

@@ -101,6 +101,20 @@ func (self *testOperatorListServer) setList(t *testing.T, operators ...operatorl
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// The list as served now.
+func (self *testOperatorListServer) listYamlForTest() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.listYaml
+}
+
+// Serves raw as the list, whatever its signature.
+func (self *testOperatorListServer) setListRaw(raw string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.listYaml = raw
+}
+
 func (self *testOperatorListServer) setListOnline(online bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

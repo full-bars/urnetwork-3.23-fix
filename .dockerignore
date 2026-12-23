@@ -42,5 +42,6 @@ work/
 !LICENSE
 !THIRD_PARTY_LICENSES.md
 !third_party/go-yamux/LICENSE
+!sctp/LICENSE
 !third_party/go-yamux/LICENSE-BSD
 !third_party/go-substrate-rpc-client/LICENSE

@@ -114,6 +114,7 @@ func (self *ProxyBandwidth) WithTrafficUpdate(update func()) {
 // a single atomic add, so a snapshot sees it either whole or not at all, and
 // the IPv4 path stays free of the lock.
 func (self *ProxyBandwidth) addTraffic(base, v6 *atomic.Uint64, count uint64, isV6 bool) {
+	self.creditVitals(base, count)
 	if !isV6 {
 		base.Add(count)
 		return
@@ -374,6 +375,9 @@ func RegisterProxy(index int, address, key string) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	h, ok := proxyHealthByIndex[index]
+	if ok {
+		proxyVitalsTransition(h, nil)
+	}
 	if !ok {
 		h = &proxyHealth{}
 		proxyHealthByIndex[index] = h
@@ -395,6 +399,7 @@ func RegisterProxy(index int, address, key string) {
 	h.connecting = true
 	h.connectingSince = time.Now()
 	proxyHealthByKey[key] = h
+	proxyVitalsTransition(nil, h)
 	// A re-registration keeps whatever bandwidth record the slot already has,
 	// including a seeded one: the identity that just changed is a rotation in
 	// the same slot, and its byte counters belong to the slot.
@@ -429,6 +434,7 @@ func RegisterProxyBandwidth(index int) *ProxyBandwidth {
 		// Initialize it if it doesn't exist
 		h = &proxyHealth{address: "", connecting: true}
 		proxyHealthByIndex[index] = h
+		proxyVitalsTransition(nil, h)
 	}
 	if h.bw == nil {
 		h.bw = &ProxyBandwidth{}
@@ -462,6 +468,8 @@ func markProxyUp(index int) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		h.currentlyUp = true
 		h.everUp = true
 		h.connecting = false
@@ -498,6 +506,8 @@ func markProxyParked(index int, parked bool) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		h.parked = parked
 	}
 }
@@ -508,6 +518,8 @@ func markProxyDown(index int) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		if h.currentlyUp {
 			h.downSince = time.Now()
 		}
@@ -553,11 +565,14 @@ func RecordProxyAuthFailure(index int, err error) {
 			// toward treating the identity as revoked.
 			if rejected && !backendDegradedNow() {
 				h.failures.Rejections.Add(1)
+				proxyVitalsErrors[2].Add(1)
 			}
 			if isTimeoutError(err) && !rejected {
 				h.failures.TimeoutFailures.Add(1)
+				proxyVitalsErrors[1].Add(1)
 			} else {
 				h.failures.AuthFailures.Add(1)
+				proxyVitalsErrors[0].Add(1)
 			}
 		}
 		h.lastError = errStr
@@ -575,6 +590,7 @@ func RecordProxyCredentialRefusal(index int) {
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok && !backendDegradedNow() {
 		h.failures.Rejections.Add(1)
+		proxyVitalsErrors[2].Add(1)
 		h.lastError = "credential refused by the platform"
 		h.lastErrorAt = time.Now()
 	}
@@ -586,6 +602,7 @@ func RecordProxyTransportDrop(index int, err error) {
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
 		h.failures.TransportDrops.Add(1)
+		proxyVitalsErrors[3].Add(1)
 		if err != nil {
 			h.lastError = proxyHealthErrorSummary(err)
 			h.lastErrorAt = time.Now()
@@ -639,6 +656,7 @@ func UnregisterProxy(id int) {
 		}
 	}
 	if h, ok := proxyHealthByIndex[id]; ok {
+		proxyVitalsTransition(h, nil)
 		// Persist the final byte totals before the record goes away, so bytes
 		// moved since the last flush are not lost with it.
 		foldProxyBandwidthLocked(h.key, h.bw)
@@ -1349,6 +1367,9 @@ func DegradedProxies() []DegradedProxyEntry {
 func ResetProxyHealthForTesting() {
 	proxyHealthMu.Lock()
 	proxyHealthByIndex = map[int]*proxyHealth{}
+	for i := range proxyVitalsStates {
+		proxyVitalsStates[i].Store(0)
+	}
 	proxyHealthByKey = map[string]*proxyHealth{}
 	proxyRetiredBillable = 0
 	proxyRetiredMoved = 0
@@ -1380,6 +1401,9 @@ func NoteLiveProxyHealth(key, health string, downSince time.Time) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	h, ok := proxyHealthByKey[key]
+	if ok {
+		proxyVitalsTransition(h, nil)
+	}
 	if !ok {
 		h = &proxyHealth{key: key, address: key}
 		idx := len(proxyHealthByIndex) + 1
@@ -1389,6 +1413,7 @@ func NoteLiveProxyHealth(key, health string, downSince time.Time) {
 		proxyHealthByIndex[idx] = h
 		proxyHealthByKey[key] = h
 	}
+	defer proxyVitalsTransition(nil, h)
 	switch health {
 	case "up":
 		h.currentlyUp = true
@@ -1413,6 +1438,7 @@ func UnregisterProxyByKey(key string) {
 	if !ok {
 		return
 	}
+	proxyVitalsTransition(h, nil)
 	foldProxyBandwidthLocked(h.key, h.bw)
 	b, m := takeProxyBandwidthDeltaLocked(h.bw)
 	proxyRetiredBillable += b

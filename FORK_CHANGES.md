@@ -5223,3 +5223,15 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: a route selector's own context is not a child of the route manager context. It is linked with `context.AfterFunc`, and the link is removed once the selector is closed and no call is in flight. Closing a writer or reader still cancels nothing, so a call in flight finishes as before. No work is added to the send and receive select.
 
 **How to Identify in New Upstream**: search for `detach` in `transfer_route_manager.go`. Upstream cancels the selector on close instead.
+
+---
+
+## Operator List Signature Display and Operator Self-Registration
+
+**Purpose**: the operator list verification, endpoint pins and operator-bound hotkey sign-in come from the pinned `urfoundation/sn` module (`operatorlist`, `hotkeyauth`). This change adds the command side that upstream sn has beside them, and the signed-in self-registration of an operator directory.
+
+**Files changed**: `provider/bt_operators.go`, `provider/bt_operators_supervisor.go`, `provider/operator_clientauth.go`, `provider/main.go`, `provider/cli_front.go`, `provider/testdata/published-operators.yml` (new), tests, `docs/Multi-Operator.md`.
+
+**Behavior**: `provider operators` prints the list serial or says the cache is unsigned. A signed list that moves an operator's pinned endpoints is logged. An operator child with a network sign-in that names no client, no `.provider.key` and no `.client_jwts.json` registers by itself.
+
+**How to Identify in New Upstream**: search for `providerDirectoryRegistersItself`, `TestPublishedOperatorListVerifies` and `signed by the subnet owner's key`.

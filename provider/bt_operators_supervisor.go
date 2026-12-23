@@ -268,11 +268,19 @@ func (self *operatorSupervisor) applyList(snapshot *operatorlist.Snapshot) {
 		if snapshot.Cached {
 			source = "cached"
 		}
-		fmt.Fprintf(self.log, "operator list %s (%s): %d operators\n", snapshot.Sha256, source, len(snapshot.List.Operators))
+		signature := fmt.Sprintf("signed, serial %d", snapshot.Serial)
+		if !snapshot.Signed {
+			signature = "unsigned, cached before operator lists were signed"
+		}
+		fmt.Fprintf(self.log, "operator list %s (%s, %s): %d operators\n", snapshot.Sha256, source, signature, len(snapshot.List.Operators))
 	}
 	listed := map[string]bool{}
 	for _, operator := range snapshot.List.Operators {
-		if _, err := operatorlist.CheckPin(self.settings.baseStateDir, operator, snapshot.Signed); err != nil {
+		previous, err := operatorlist.CheckPin(self.settings.baseStateDir, operator, snapshot.Signed)
+		if err == nil && previous != nil {
+			fmt.Fprintf(self.log, "operator %s moved by the signed operator list (serial %d): api %s to %s, connect %s to %s\n", operator.Domain, snapshot.Serial, previous.ApiUrl, operator.ApiUrl, previous.ConnectUrl, operator.ConnectUrl)
+		}
+		if err != nil {
 			fmt.Fprintf(self.log, "operator %s is left out: %v\n", operator.Domain, err)
 			// A moved endpoint stays refused until the list changes. Any other
 			// failure is the pin file failing to read or write, so the next

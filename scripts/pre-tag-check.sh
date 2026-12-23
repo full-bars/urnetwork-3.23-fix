@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 
 echo "== gofmt (build.yml lint job)"
-unformatted=$(gofmt -l . | grep -v "^third_party/" || true)
+unformatted=$(gofmt -l . | grep -v -E "^(third_party|sctp)/" || true)
 if [ -n "$unformatted" ]; then
   echo "Files not gofmt-clean:"
   echo "$unformatted"

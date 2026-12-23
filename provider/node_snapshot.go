@@ -78,7 +78,9 @@ type SnapshotTraffic struct {
 	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
 	// LifetimeTrafficSince is when the saved traffic totals began. Omitted
 	// when the lifetime store is not running or does not know a start date.
-	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
+	LifetimeTrafficSince     *time.Time `json:"lifetime_traffic_since,omitempty"`
+	LifetimeMovedSince       *time.Time `json:"lifetime_moved_since,omitempty"`
+	LifetimeMovedSinceApprox bool       `json:"lifetime_moved_since_approx,omitempty"`
 
 	// The total-traffic rate, sampled the same way and at the same interval as
 	// Rate.HistoryBps.
@@ -1128,6 +1130,7 @@ type snapshotSources struct {
 	// false when the lifetime store is not running or has no exact start to
 	// show. Nil means not available.
 	lifetimeTrafficSince func() (time.Time, bool)
+	lifetimeMovedSince   func() (time.Time, bool)
 	uniqueClients        func(time.Time) *SnapshotUniqueClients
 }
 
@@ -1319,6 +1322,13 @@ func (c *nodeSnapshotCollector) withLifetime(tr *SnapshotTraffic) {
 		if since, ok := c.src.lifetimeTrafficSince(); ok && !since.IsZero() {
 			since = since.UTC()
 			tr.LifetimeTrafficSince = &since
+		}
+	}
+	if c.src.lifetimeMovedSince != nil {
+		since, approx := c.src.lifetimeMovedSince()
+		if !since.IsZero() {
+			since = since.UTC()
+			tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox = &since, approx
 		}
 	}
 }
@@ -1541,6 +1551,12 @@ func productionSnapshotSources() snapshotSources {
 			}
 			_, _, _, _, _, _, bill := lifetimeStore.Snapshot()
 			return bill, true
+		},
+		lifetimeMovedSince: func() (time.Time, bool) {
+			if lifetimeStore == nil {
+				return time.Time{}, false
+			}
+			return lifetimeStore.MovedStarted()
 		},
 		lifetimeTrafficSince: func() (time.Time, bool) {
 			if lifetimeStore == nil {

@@ -1,0 +1,21 @@
+# Network operators of the UR subnet (Bittensor SN25, netuid 25).
+#
+# Published at https://ur.xyz/operators.yml. Miners run with --all-operators
+# and validators run with --operators-refresh read this list periodically and
+# keep the last good copy if ur.xyz is unreachable.
+#
+# Each entry names where an operator serves its API and Connect endpoints, each
+# a name under the operator's domain. The list grants no weight or payout
+# authority: a validator weights only the operators pinned by its signed release
+# config, and every operator authenticates its own accounts and mining keys.
+#
+# The subnet owner's key signs the list: the two "# serial" and "# signature"
+# lines at the end, which cli/operatorlist writes. Clients take only a signed
+# list, and never one with a lower serial than the list they hold.
+schema: urnetwork-operators-v1
+operators:
+  - domain: bringyour.com
+    api_url: https://api.bringyour.com
+    connect_url: wss://connect.bringyour.com
+# serial: 1
+# signature: 0x5ac8f2484f0d2abf683bd5c9fcb7e8178f3de1b09f92729636f2a13bfc720b532154bccef77f0beb19d4a25162a9b2f85a2b7ef0f29c80f31b2635d315fb1ed91b
