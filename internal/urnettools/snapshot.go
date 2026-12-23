@@ -74,11 +74,13 @@ type SnapshotTraffic struct {
 	LifetimeTotalBytes    *uint64 `json:"lifetime_total_bytes,omitempty"`
 	// LifetimeTrafficSince is when the saved traffic totals began. Nil from a
 	// provider that predates the field or has no exact start to show.
-	LifetimeTrafficSince *time.Time `json:"lifetime_traffic_since,omitempty"`
-	TotalNowBps          float64    `json:"total_now_bps"`
-	TotalAvg1mBps        float64    `json:"total_avg_1m_bps"`
-	TotalAvg5mBps        float64    `json:"total_avg_5m_bps"`
-	TotalHistoryBps      []float64  `json:"total_history_bps"` // oldest first, newest last
+	LifetimeTrafficSince     *time.Time `json:"lifetime_traffic_since,omitempty"`
+	LifetimeMovedSince       *time.Time `json:"lifetime_moved_since,omitempty"`
+	LifetimeMovedSinceApprox bool       `json:"lifetime_moved_since_approx,omitempty"`
+	TotalNowBps              float64    `json:"total_now_bps"`
+	TotalAvg1mBps            float64    `json:"total_avg_1m_bps"`
+	TotalAvg5mBps            float64    `json:"total_avg_5m_bps"`
+	TotalHistoryBps          []float64  `json:"total_history_bps"` // oldest first, newest last
 	// Directions is the per-direction block, nil from a provider that predates
 	// it. Its presence is the availability signal for the direction pages.
 	Directions *SnapshotTrafficDirections `json:"directions,omitempty"`
