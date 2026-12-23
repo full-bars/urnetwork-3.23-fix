@@ -111,3 +111,49 @@ func TestTopRemotePage(t *testing.T) {
 		t.Fatalf("a provider with no history offers %v, want Overview and Lanes", pages)
 	}
 }
+
+// The blend style Traffic page keeps the same waiting and disconnected message
+// as the non-blend page when the provider has no history.
+func TestTopRemotePageBlendEmptyState(t *testing.T) {
+	clock := &fakeClock{t: topBase}
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), clock)
+	m.viewStyle = topStyleBlend
+	m.page = pageByID("remote")
+
+	b := tui.New(120, 40)
+	m.render(b)
+	if !strings.Contains(b.String(), "waiting for the provider") {
+		t.Fatalf("blend Traffic page without data must show the waiting message:\n%s", b.String())
+	}
+
+	m.conn = topDisconnected
+	m.lastErr = "socket closed"
+	b = tui.New(120, 40)
+	m.render(b)
+	if !strings.Contains(b.String(), "no data: socket closed") {
+		t.Fatalf("blend Traffic page while disconnected must show the error:\n%s", b.String())
+	}
+}
+
+// The blend Traffic page draws from Traffic.Directions histories even when
+// Rate.HistoryBps is empty, which the non-blend remote chart needs.
+func TestTopRemotePageBlendDirectionsOnlySnapshot(t *testing.T) {
+	m, _ := newBlendTestModel(t, true)
+	m.snap.Rate.HistoryBps = nil
+	m.snap.Rate.HistorySeq = 0
+	m.page = pageByID("remote")
+	if !m.remotePageAvailable(m.pageArea()) {
+		t.Fatal("Directions-only snapshot must offer the blend Traffic page")
+	}
+	b := tui.New(120, 40)
+	m.render(b)
+	txt := b.String()
+	if strings.Contains(txt, "waiting for the provider") || strings.Contains(txt, "no data") {
+		t.Fatalf("blend Traffic page showed empty state for a Directions-only snapshot:\n%s", txt)
+	}
+	for _, want := range []string{"↑ TOTAL", "↓ TOTAL", "↑ BILLABLE", "↓ BILLABLE"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("blend Traffic page missing %q:\n%s", want, txt)
+		}
+	}
+}

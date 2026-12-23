@@ -33,7 +33,27 @@ func cmdTop(args []string) error {
 	// --demo is hidden: it draws synthetic snapshots so the screen can be seen
 	// on a box with no provider. It is peeled off before the real parsers.
 	demo, args := stripDemoFlag(args)
-	interval, copyOnQuit, plain, theme, targetArgs, err := parseTopFlags(args)
+	var styleFlag string
+	styleSet := false
+	filteredArgs := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--style":
+			if i+1 >= len(args) {
+				return errors.New("--style needs a value, for example --style blend")
+			}
+			i++
+			styleFlag = args[i]
+			styleSet = true
+		case strings.HasPrefix(a, "--style="):
+			styleFlag = strings.TrimPrefix(a, "--style=")
+			styleSet = true
+		default:
+			filteredArgs = append(filteredArgs, a)
+		}
+	}
+	interval, copyOnQuit, plain, theme, targetArgs, err := parseTopFlags(filteredArgs)
 	if err != nil {
 		return err
 	}
@@ -117,6 +137,14 @@ func cmdTop(args []string) error {
 			}
 		} else {
 			return fmt.Errorf("unknown theme %q (try one of: %s)", theme, strings.Join(tui.ThemeNames(), ", "))
+		}
+	}
+
+	if styleSet {
+		if id, ok := topStyleByName(styleFlag); ok {
+			m.viewStyle = id
+		} else {
+			return fmt.Errorf("unknown style %q (try one of: %s)", styleFlag, strings.Join(topStyleNames(), ", "))
 		}
 	}
 
@@ -224,4 +252,24 @@ func parseTopFlags(args []string) (interval time.Duration, copyOnQuit, plain boo
 		interval = d
 	}
 	return interval, copyOnQuit, plain, theme, rest, nil
+}
+
+// stripStyleFlag pulls --style <name> or --style=<name> out of args.
+func stripStyleFlag(args []string) (style string, rest []string, err error) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--style":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("--style needs a value, for example --style blend")
+			}
+			i++
+			style = args[i]
+		case strings.HasPrefix(a, "--style="):
+			style = strings.TrimPrefix(a, "--style=")
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return style, rest, nil
 }

@@ -13,12 +13,21 @@ import "github.com/urnetwork/connect/internal/tui"
 // strip while the provider has never answered, so the strip never offers an
 // empty page.
 func (m *topModel) remotePageAvailable(tui.Rect) bool {
+	if m.isBlendStyle() {
+		return m.blendTrafficAvailable()
+	}
 	_, _, _, _, ok := m.remoteData()
 	return ok
 }
 
 // drawRemotePage paints the Traffic page inside the content rectangle.
 func (m *topModel) drawRemotePage(b *tui.Buffer, content tui.Rect) {
+	if m.isBlendStyle() {
+		if m.blendTrafficAvailable() {
+			m.drawBlendTrafficPage(b, content)
+			return
+		}
+	}
 	th := m.theme
 	box := tui.DrawBox(b.Sub(content), "Traffic", th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:remote", content)

@@ -181,7 +181,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 	m.drawFooter(b.Sub(footer))
 	// The footer hints are clickable: record one region per hint that is on
 	// the row. While a message holds the row there are no hints to click.
-	for _, p := range footerHintPlaces(footer, m.footerHints()) {
+	for _, p := range m.footerPlaces(footer) {
 		if p.rect.W > 0 {
 			m.record(p.hint.name, p.rect)
 		}
@@ -194,6 +194,10 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 // drawDashboard is page 1: the layout every earlier version of top drew. It
 // paints inside content and records its hit regions in absolute cells.
 func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
+	if m.isBlendStyle() {
+		m.drawBlendDashboard(b, content)
+		return
+	}
 	th := m.theme
 	sideW := m.sideCols(content.W)
 	cols := tui.SplitCols(content, tui.Flex(1), tui.Fixed(sideW))
@@ -421,7 +425,7 @@ func (m *topModel) drawFooter(f *tui.Buffer) {
 	if m.noticeActive() {
 		return
 	}
-	places := footerHintPlaces(f.Rect(), m.footerHints())
+	places := m.footerPlaces(f.Rect())
 	end := 0
 	for _, p := range places {
 		f.Put(p.hint.label, p.rect.X, p.rect.Y, m.hoverStyle(p.hint.name, m.theme.Dim))
@@ -1500,16 +1504,18 @@ func (m *topModel) drawInternals(b *tui.Buffer) {
 // follows the larger side so a long-running node stays inside the panel at TiB
 // scale instead of truncating the unit off the end of the value.
 func topBytePair(one, all uint64) string {
-	unit, scale := "B", float64(1)
-	switch {
-	case all >= 1<<40:
-		unit, scale = "TiB", 1<<40
-	case all >= 1<<30:
-		unit, scale = "GiB", 1<<30
-	case all >= 1<<20:
-		unit, scale = "MiB", 1<<20
-	case all >= 1<<10:
-		unit, scale = "KiB", 1<<10
+	base := tui.UnitBase()
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	if tui.DecimalUnits() {
+		units = []string{"KB", "MB", "GB", "TB"}
+	}
+	unit, scale := "B", 1.0
+	threshold := base
+	for _, name := range units {
+		if float64(all) >= threshold {
+			unit, scale = name, threshold
+		}
+		threshold *= base
 	}
 	return fmt.Sprintf("%.1f/%.1f %s", float64(one)/scale, float64(all)/scale, unit)
 }
@@ -1651,11 +1657,21 @@ var helpLines = []string{
 // helpText is the key reference the ? overlay shows, less the copy line when
 // this view has no clipboard to copy to.
 func (m *topModel) helpText() []string {
-	if m.clip != nil {
-		return helpLines
+	lines := helpLines
+	if m.isBlendStyle() {
+		lines = make([]string, len(helpLines))
+		for i, l := range helpLines {
+			if strings.HasPrefix(l, "S ") {
+				l = "S                open the Resources popup; m menu: Capability scan"
+			}
+			lines[i] = l
+		}
 	}
-	out := make([]string, 0, len(helpLines))
-	for _, l := range helpLines {
+	if m.clip != nil {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
 		if strings.HasPrefix(l, "c ") {
 			continue
 		}

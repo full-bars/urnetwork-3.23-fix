@@ -37,6 +37,9 @@ type topFooterHint struct {
 // draw order. The mode hint comes early so a narrow terminal drops the zoom
 // and interval hints before it.
 func (m *topModel) footerHints() []topFooterHint {
+	if m.isBlendStyle() && m.blendStyleAppliesToPage() {
+		return m.blendFooterHintCandidate("full")
+	}
 	hints := []topFooterHint{{"footer:quit", "q quit"}}
 	if len(m.providers) > 1 {
 		hints = append(hints, topFooterHint{"footer:provider", "tab provider"})
@@ -71,6 +74,91 @@ func (m *topModel) footerHints() []topFooterHint {
 	}
 	hints = append(hints, topFooterHint{"footer:interval", "- " + topIntervalText(m.interval) + " +"})
 	return hints
+}
+
+// blendFooterHintCandidate builds the blend footer hints at one of three
+// compactness tiers. The narrow and essential tiers keep navigation, menu and
+// quit visible when the full panel hints do not fit.
+func (m *topModel) blendFooterHintCandidate(tier string) []topFooterHint {
+	var hints []topFooterHint
+	switch tier {
+	case "full":
+		hints = []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X extender"},
+			{"footer:internals", "I internals"},
+			{"footer:events", "E events"},
+			{"footer:resources", "S resources"},
+			{"footer:style", "V style " + m.styleName()},
+		}
+	case "compact":
+		hints = []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X ext"},
+			{"footer:internals", "I int"},
+			{"footer:events", "E evt"},
+			{"footer:resources", "S res"},
+			{"footer:style", "V blend"},
+		}
+	case "narrow":
+		hints = []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X ext"},
+			{"footer:internals", "I int"},
+			{"footer:events", "E evt"},
+			{"footer:resources", "S res"},
+		}
+	default:
+		hints = []topFooterHint{
+			{"footer:now", "N now"},
+			{"footer:extender", "X ext"},
+		}
+	}
+	if pages, _ := m.pageStrip(m.pageArea()); len(pages) > 1 {
+		hints = append(hints, topFooterHint{"footer:pages", "[/] page"})
+	}
+	hints = append(hints, topFooterHint{"footer:menu", "m menu"}, topFooterHint{"footer:quit", "q quit"})
+	return hints
+}
+
+// footerHintEnd is the right edge of a hint row laid out from column 1 with
+// three spaces between hints.
+func footerHintEnd(hints []topFooterHint) int {
+	if len(hints) == 0 {
+		return 0
+	}
+	x := 1
+	for i, h := range hints {
+		if i > 0 {
+			x += 3
+		}
+		x += tui.StringWidth(h.label)
+	}
+	return x
+}
+
+// footerHintsForWidth picks the blend footer hint tier that fits width along
+// with the mode marker, keeping navigation, menu and quit when space is tight.
+func (m *topModel) footerHintsForWidth(width int) []topFooterHint {
+	if !m.isBlendStyle() || !m.blendStyleAppliesToPage() {
+		return m.footerHints()
+	}
+	reserve := 0
+	if label := m.modeMarker(); label != "" {
+		reserve = tui.StringWidth(label) + 3
+	}
+	if width-reserve < 0 {
+		width = 0
+	} else {
+		width -= reserve
+	}
+	for _, tier := range []string{"full", "compact", "narrow", "essential"} {
+		hints := m.blendFooterHintCandidate(tier)
+		if footerHintEnd(hints) <= width {
+			return hints
+		}
+	}
+	return m.blendFooterHintCandidate("essential")
 }
 
 // modeMarker names the mode the terminal is in, for the right end of the
@@ -108,4 +196,37 @@ func footerHintPlaces(f tui.Rect, hints []topFooterHint) []footerHintPlace {
 		x += w
 	}
 	return out
+}
+
+// blendStyleAppliesToPage reports whether the active page is one of the pages
+// that the style selector controls (page 1 Overview, pages 4/5/6 Traffic,
+// Billable, Total). Pages 2, 3, 7, 8, 9, 0 are always unchanged.
+func (m *topModel) blendStyleAppliesToPage() bool {
+	switch m.selectedPage().id {
+	case "overview", "remote", "billable", "total":
+		return true
+	}
+	return false
+}
+
+// footerPlaces places the footer hints and drops trailing hints that would
+// crowd out the mode marker at the right end of the row.
+func (m *topModel) footerPlaces(f tui.Rect) []footerHintPlace {
+	places := footerHintPlaces(f, m.footerHintsForWidth(f.W))
+	if !m.isBlendStyle() || !m.blendStyleAppliesToPage() {
+		return places
+	}
+	label := m.modeMarker()
+	if label == "" {
+		return places
+	}
+	sx := f.W - 1 - tui.StringWidth(label)
+	for len(places) > 0 {
+		last := places[len(places)-1]
+		if sx >= last.rect.X-f.X+last.rect.W+2 {
+			break
+		}
+		places = places[:len(places)-1]
+	}
+	return places
 }

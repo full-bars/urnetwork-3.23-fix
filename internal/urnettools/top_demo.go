@@ -272,6 +272,7 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 			Avg1mBps:               math.Round(sum1 / 60),
 			Avg5mBps:               math.Round(sum5 / 300),
 			HistoryIntervalSeconds: 1,
+			HistorySeq:             uint64(max(now.Unix(), 1)),
 			HistoryBps:             hist,
 		},
 		Clients: 150 + int(60*math.Sin(s/90)),

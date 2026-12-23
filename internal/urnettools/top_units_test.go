@@ -35,6 +35,27 @@ func TestTopUnitsKeyTogglesBetweenBinaryAndDecimal(t *testing.T) {
 	}
 }
 
+func TestTopBytePairFollowsTheUnitChoice(t *testing.T) {
+	t.Cleanup(func() { tui.SetDecimalUnits(false) })
+	tui.SetDecimalUnits(false)
+	if got := topBytePair(12<<20, 57<<20); got != "12.0/57.0 MiB" {
+		t.Fatalf("binary pair = %q", got)
+	}
+	if got := topBytePair(1<<40, 2<<40); got != "1.0/2.0 TiB" {
+		t.Fatalf("binary TiB pair = %q", got)
+	}
+	tui.SetDecimalUnits(true)
+	if got := topBytePair(1_000_000_000, 1_000_000_000); got != "1.0/1.0 GB" {
+		t.Fatalf("decimal GB pair = %q", got)
+	}
+	if got := topBytePair(12_000_000, 57_000_000); got != "12.0/57.0 MB" {
+		t.Fatalf("decimal MB pair = %q", got)
+	}
+	if got := topBytePair(500, 1000); got != "0.5/1.0 KB" {
+		t.Fatalf("decimal KB pair = %q", got)
+	}
+}
+
 func TestTopBytesPairFollowsTheUnitChoice(t *testing.T) {
 	t.Cleanup(func() { tui.SetDecimalUnits(false) })
 	tui.SetDecimalUnits(false)

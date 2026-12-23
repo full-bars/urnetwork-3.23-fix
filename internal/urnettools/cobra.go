@@ -308,13 +308,17 @@ Keys:
   w                zoom the graphs to the last 15 seconds
   g                show where the provider's goroutines are parked
   m                menu for the color theme and graph style (remembered)
+  V                cycle dashboard style (split, blend)
+  N X I E S        blend popups: Now, Extender, Internals, Events, Resources
+  S                split style: UDP and IPv6 capability scan
   ?                help`,
-		"  urnet-tools top\n  urnet-tools top --interval 500ms\n  urnet-tools top --network mynetwork --copy",
+		"  urnet-tools top\n  urnet-tools top --interval 500ms\n  urnet-tools top --style blend\n  urnet-tools top --network mynetwork --copy",
 		helpFlag{name: "interval", value: true, usage: "refresh every `duration`, default 1s, minimum 100ms"},
 		helpFlag{name: "no-mouse", usage: "turn off mouse support"},
 		helpFlag{name: "copy", usage: "on quit, save the last screen as a text file"},
 		helpFlag{name: "plain", usage: "with --copy, use ASCII instead of box characters"},
 		helpFlag{name: "theme", value: true, usage: "color theme, saved for next time"},
+		helpFlag{name: "style", value: true, usage: "dashboard style: split (default) or blend"},
 	)
 }
 

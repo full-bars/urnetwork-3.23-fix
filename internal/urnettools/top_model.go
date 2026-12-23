@@ -333,6 +333,11 @@ type topModel struct {
 	windowScaleB    topScale
 	windowScaleT    topScale
 
+	// viewStyle selects the visual layout for page 1 and pages 4, 5, 6 (default
+	// split; blend selects the Scoreboard + Stacks layout).
+	viewStyle   topStyleID
+	panelScroll int
+
 	// rt is the runtime (Internals) panel's state.
 	rt topRuntime
 
@@ -781,15 +786,21 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 		// none, and a restarted window has no span yet, so `recent` says not ok.
 		if n := len(m.live.samples); n > 0 && m.live.samples[n-1].at != last {
 			if b, t, ok := m.live.recent(topZoomSpan); ok {
+				now := m.now()
 				if len(m.trafficHistory.billable) == 0 && m.snap != nil {
 					history := m.snap.Rate.HistoryBps
+					seedEnd := m.historyNewest(time.Second)
+					if seedEnd.IsZero() || seedEnd.After(now) {
+						seedEnd = now.Add(-time.Second)
+					}
 					for i, value := range history {
 						total := math.NaN()
 						if m.snap.Traffic != nil && i < len(m.snap.Traffic.TotalHistoryBps) {
 							total = m.snap.Traffic.TotalHistoryBps[i]
 						}
 						at := lt.AtUnixNano - int64(len(history)-i)*int64(time.Second)
-						m.trafficHistory.push(at, value, total)
+						stamp := seedEnd.Add(-time.Duration(len(history)-1-i) * time.Second)
+						m.trafficHistory.pushAt(at, stamp, value, total)
 						// The graphs draw the window from the same history, so
 						// a provider that has been up for a while fills the
 						// longer levels at once instead of from the first poll.
@@ -797,9 +808,9 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 					}
 				}
 				if m.interval <= time.Second {
-					m.trafficHistory.pushColumn(lt.AtUnixNano, time.Duration(lt.AtUnixNano-last), b, t)
+					m.trafficHistory.pushColumn(lt.AtUnixNano, now, time.Duration(lt.AtUnixNano-last), b, t)
 				} else {
-					m.trafficHistory.pushSlot(lt.AtUnixNano, b, t)
+					m.trafficHistory.pushSlot(lt.AtUnixNano, now, b, t)
 				}
 				m.winRing.push(lt.AtUnixNano, time.Duration(lt.AtUnixNano-last), b, t)
 			}
@@ -888,7 +899,11 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	if snap.Rate.HistoryIntervalSeconds > 0 {
 		historyInterval = time.Duration(snap.Rate.HistoryIntervalSeconds * float64(time.Second))
 	}
-	m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
+	if snap.Rate.HistorySeq > 0 {
+		m.sampleClock.observe(now, snap.Rate.HistorySeq, historyInterval)
+	} else {
+		m.sampleClock.observeUnindexed(now, snap.Rate.HistoryBps, historyInterval)
+	}
 	if snap.Resources.CPUSeconds != nil {
 		at, exact := now, false
 		if ms := snap.Resources.CPUAtUnixMilli; ms != nil && *ms > 0 {
@@ -1215,6 +1230,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 					m.rt.showing = false
 				}
 				m.panel = ""
+				m.panelScroll = 0
 				return topNone
 			}
 			// Esc backs out of the help overlay first; it quits only from the
@@ -1239,10 +1255,18 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				m.moveLinkedCursor(1, 0)
 			}
 		case tcellui.KeyUp:
+			if m.panel != "" {
+				m.scrollPopup(-1)
+				return topNone
+			}
 			if pageKeys && m.proxyHeatmapLinked {
 				m.moveLinkedCursor(0, -1)
 			}
 		case tcellui.KeyDown:
+			if m.panel != "" {
+				m.scrollPopup(1)
+				return topNone
+			}
 			if pageKeys && m.proxyHeatmapLinked {
 				m.moveLinkedCursor(0, 1)
 			}
@@ -1313,14 +1337,17 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			}
 		case 'a':
 			m.panel = "alerts"
+			m.panelScroll = 0
 		case 'l', 'L':
 			// The banner is the only thing that offers the fix, so the key
 			// does nothing when lingering is on.
 			m.openLingerDialog()
 		case 'i':
 			m.panel = "gauges"
+			m.panelScroll = 0
 		case 'v':
 			m.panel = "carriers"
+			m.panelScroll = 0
 		// Like btop: + lengthens the update interval (slower), - shortens it.
 		case '+', '=':
 			m.stepInterval(1)
@@ -1349,6 +1376,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 				switch {
 				case m.panel == "goroutines":
 					m.panel, m.rt.showing = "", false
+					m.panelScroll = 0
 				case m.withInternals:
 					// The Internals panel is on screen: the list replaces its rows.
 					m.rt.showing = !m.rt.showing
@@ -1357,6 +1385,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 					// overlay like the alerts and the gauges. Without this the
 					// key flipped a hidden switch and nothing showed.
 					m.panel, m.rt.showing = "goroutines", true
+					m.panelScroll = 0
 				}
 				m.rt.gLast = time.Time{}
 			}
@@ -1377,11 +1406,45 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 			if pageKeys && m.selectedPage().id == familyPageID {
 				m.familySplit = !m.familySplit
 			}
+		case 'V':
+			if !m.overview && !m.help && !m.menu && m.drag == nil {
+				m.cycleStyle(1)
+				m.saveSettings()
+			}
+		case 'N':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("now")
+			}
+		case 'X':
+			if !m.overview && !m.help && !m.menu {
+				if m.isBlendStyle() {
+					m.togglePanel("extender")
+				} else if pageKeys {
+					m.proxyHeatmapLinked = !m.proxyHeatmapLinked
+					if m.proxyHeatmapLinked {
+						m.proxyLayerFetch = true
+					} else {
+						m.proxyLinkedState = linkedMapsState{}
+					}
+				}
+			}
+		case 'I':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("internals")
+			}
+		case 'E':
+			if !m.overview && !m.help && !m.menu {
+				m.togglePanel("events")
+			}
 		case 'S':
-			// The scan keeps a key of its own so the family page can start
-			// one too.
-			if !m.overview && !m.help && !m.menu && m.panel == "" && m.drag == nil {
-				m.triggerProxyScan()
+			if !m.overview && !m.help && !m.menu && m.drag == nil {
+				if m.isBlendStyle() || m.panel == "resources" {
+					m.togglePanel("resources")
+				} else if m.panel == "" {
+					// The scan keeps a key of its own so the family page can start
+					// one too.
+					m.triggerProxyScan()
+				}
 			}
 		case ']':
 			if pageKeys {
@@ -1399,7 +1462,7 @@ func (m *topModel) handle(ev tcellui.Event) topEffect {
 					m.proxyLayerFetch = true
 				}
 			}
-		case 'x', 'X':
+		case 'x':
 			if pageKeys {
 				m.proxyHeatmapLinked = !m.proxyHeatmapLinked
 				if m.proxyHeatmapLinked {

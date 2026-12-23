@@ -9,6 +9,7 @@
 
 ### Added
 
+
 - **Advertised receive window follows the RX budget root live limit.** `ReceiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount` (default 16 KiB) scales the advertised receive window by the root budget share, bounded below by that floor, and the ACK worker resends the current advertisement when a budget resize changes it.
 
 - **Forward sequences are capped with idle reclaim.** `ForwardBufferSettings.MaxSequenceCount` defaults to the peer-slot limit (4096 to 32768, scaled by RAM; 40 on the low-memory tier) and bounds live forward sequences. A frame to a new destination at the cap waits within its timeout while the least recently active idle sequence retires, then is refused like a full channel; sequences idle past `IdleTimeout` retire on their own.
@@ -41,6 +42,9 @@
 - **Mainnet fleet runtime 600 test coverage.** `provider fleet` commands admit Finney runtime 600 (`node-subtensor/600/3/1`, enacted at block 9,751,811) when given the reviewed `runtime-600.json` authority document (SHA-256 `b7eafed4b6e3c4d5059312b072e2f25638a1a61b51073d094dd122ae7b22a3df`) via `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Added deterministic test coverage pinning admission across all seven fleet runtime purposes and refusal when an older authority document is passed.
 
 - **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
+
+- **`urnet-tools top` adds a selectable dashboard style with the new `blend` layout.** The classic `split` layout stays the default. Pass `--style blend`, set `style = blend` in `~/.config/urnet-tools/top.conf`, or press `V` to cycle styles. In `blend` mode, Overview (page 1) shows four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) and a two-line Extender ribbon with a compact IPv4/IPv6 split; Traffic, Billable and Total (pages 4, 5 and 6) show three-minute stacked bands; pages 2, 3, 7, 8, 9 and 0 stay unchanged. Stacked graphs draw IPv4 (`#508CEE`) below IPv6 (`#C1F28C`), guarantee at least one visible IPv6 cell whenever `v6 > 0`, add a dedicated one-row IPv6 strip on its own scale, and fall back to combined single-colour bars when the provider snapshot has nil IPv6 counters. Press `N`, `X`, `I`, `E` or `S` to toggle the Now, Extender, Internals, Events and Resources popups (`Esc` closes; `R` stays the Traffic chart toggle).
+
 
 - **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
 
