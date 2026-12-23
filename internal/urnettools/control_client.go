@@ -21,13 +21,14 @@ import (
 
 // controlRequest is one line of the control socket protocol.
 type controlRequest struct {
-	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "snapshot", "traffic", "internals", "goroutines", "ledger", "diag", "extender", or "audit"
+	Cmd     string `json:"cmd"` // "set", "clear", "get", "status", "history", "snapshot", "traffic", "internals", "goroutines", "ledger", "diag", "vitals", "extender", or "audit"
 	Key     string `json:"key,omitempty"`
 	Value   string `json:"value,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 	Cursor  string `json:"cursor,omitempty"`
 	Action  string `json:"action,omitempty"`
 	Address string `json:"address,omitempty"`
+	Profile bool   `json:"profile,omitempty"` // for "diag": ask for the deep capture. Older providers ignore it and answer with their only (deep) capture.
 }
 
 // AuditEntry mirrors the provider's CommandAudit for JSON wire format.
@@ -119,6 +120,9 @@ type controlResponse struct {
 	// ProxyCellDetail is the full per-proxy record for the grid's popup,
 	// answered by "proxy_cell_detail".
 	ProxyCellDetail []ProxyCellDetail `json:"proxy_cell_detail,omitempty"`
+	// Vitals is the vitals history answered by the "vitals" command.
+	// Absent from providers that predate it.
+	Vitals *diagVitalsHistory `json:"vitals,omitempty"`
 	// ProxyAudit is the provider's proxy audit status, answered by "status" and "audit".
 	ProxyAudit *ProxyAuditStatus `json:"proxy_audit,omitempty"`
 	Audit      *ProxyAuditStatus `json:"audit,omitempty"`
@@ -525,6 +529,16 @@ func sendSocketRequestChecked(sockPath string, req controlRequest, timeout time.
 }
 
 func sendSocketRequestCheckedRaw(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error) (controlResponse, error) {
+	return sendSocketRequestCheckedRawLimit(sockPath, req, timeout, check, maxSocketResponse)
+}
+
+// maxSocketResponse caps a control-socket reply for the short
+// polling commands. Sized for their few-KB replies; a command whose
+// reply is legitimately larger (vitals history) passes its own
+// bound to sendSocketRequestCheckedRawLimit.
+const maxSocketResponse = 1 << 20 // 1 MiB
+
+func sendSocketRequestCheckedRawLimit(sockPath string, req controlRequest, timeout time.Duration, check func(net.Conn) error, maxBytes int64) (controlResponse, error) {
 	// One deadline for the whole exchange, fixed before dialing: what the dial
 	// uses comes out of the request's budget, it is not added to it.
 	deadline := socketDeadline(time.Now(), timeout)
@@ -549,21 +563,18 @@ func sendSocketRequestCheckedRaw(sockPath string, req controlRequest, timeout ti
 	// stream gigabytes into memory within the 5s deadline. Most provider
 	// replies are a few KB; proxy_cell_detail carries one JSON record per
 	// proxy and exceeds 1 MiB on pools of ~3,500+ proxies, so it gets its own
-	// bounded ceiling while every other command stays at 1 MiB.
-	const (
-		maxSocketResponse            = 1 << 20  // 1 MiB
-		maxProxyDetailSocketResponse = 16 << 20 // 16 MiB (~50k proxies)
-	)
-	maxResp := maxSocketResponse
+	// bounded ceiling while every other command stays at its caller's limit.
+	const maxProxyDetailSocketResponse = 16 << 20 // 16 MiB (~50k proxies)
+	maxResp := maxBytes
 	if req.Cmd == "proxy_cell_detail" {
-		maxResp = maxProxyDetailSocketResponse
+		maxResp = max(maxResp, int64(maxProxyDetailSocketResponse))
 	}
-	reader := bufio.NewReader(io.LimitReader(conn, int64(maxResp)+1))
+	reader := bufio.NewReader(io.LimitReader(conn, maxResp+1))
 	line, err := reader.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return controlResponse{}, err
 	}
-	if len(line) > maxResp {
+	if int64(len(line)) > maxResp {
 		return controlResponse{}, fmt.Errorf("control socket response from %s exceeds %d bytes — refusing (possible hostile socket)", sockPath, maxResp)
 	}
 	if err := json.Unmarshal(line, &resp); err != nil {

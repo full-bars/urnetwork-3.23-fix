@@ -47,6 +47,7 @@ type controlRequest struct {
 	V       int    `json:"v,omitempty"`       // protocol version; 0 = legacy
 	Action  string `json:"action,omitempty"`  // for "audit" command: "status", "on", "off", "release"
 	Address string `json:"address,omitempty"` // for "audit" release action
+	Profile bool   `json:"profile,omitempty"` // for "diag": true asks for the deep capture (forced GC plus CPU profile). Absent is the light default, so an older tool still gets a working light bundle.
 }
 
 // settingInfo is the per-key detail returned by the "status" command.
@@ -58,8 +59,15 @@ type settingInfo struct {
 
 var cpuWindowRead = cpuwindow.NewCollector(0).Get
 
+type vitalsHistory struct {
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
+}
+
 type controlResponse struct {
 	CPUWindow    *cpuwindow.Reply       `json:"cpu_window,omitempty"`
+	Vitals       *vitalsHistory         `json:"vitals,omitempty"`
 	OK           bool                   `json:"ok"`
 	Value        string                 `json:"value,omitempty"`
 	Found        bool                   `json:"found,omitempty"`
@@ -931,6 +939,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// cannot come from two different moments.
 		return controlResponse{OK: true, Traffic: liveTrafficSample(time.Now(), connect.ProxyBandwidthTrafficTotals)}
 
+	case "vitals":
+		if r := activeVitals.Load(); r != nil {
+			fine, coarse := r.history()
+			return controlResponse{OK: true, Vitals: &vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse}}
+		}
+		return controlResponse{OK: false, Error: "vitals unavailable"}
+
 	case "internals":
 		return controlResponse{OK: true, Internals: nodeInternals.Get(time.Now())}
 
@@ -1000,13 +1015,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	case "diag":
 		// Writes a profile bundle to <state dir>/diag/ from inside this process.
 		// No listener is opened; this socket is the only way in. The reply is
-		// held until the capture ends (about 40 seconds), bounded by
-		// diagTotalDeadline.
+		// held until the capture ends: about a second for the light default,
+		// or the CPU window for a deep capture (Profile set).
 		dir, err := oomCapDir()
 		if err != nil {
 			return controlResponse{OK: false, Error: fmt.Sprintf("diag: cannot find the state directory: %v", err)}
 		}
-		res, err := diagRunner(dir)
+		res, err := diagRunner(dir, req.Profile)
 		if err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1498,8 +1513,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 }
 
 // diagRunner is the capture the "diag" command runs; a variable so a test can
-// stand in a slow one without waiting out a real 30 second CPU window.
-var diagRunner = handleDiagRequest
+// stand in a slow one without waiting out a real 30 second CPU window. The
+// bool is the deep capture ask (Profile on the control request).
+var diagRunner = handleDiagRequestMode
 
 // dialControlSocket is a small client helper for urnet-tools (PR 3) and for
 // tests here: send one request, read one response, close the connection.

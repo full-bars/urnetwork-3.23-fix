@@ -5017,9 +5017,7 @@ func provide(opts docopt.Opts) {
 	// stalled (a GC death spiral on a small box) is restarted by systemd.
 	// Evidence capture: goroutine and heap profiles to ~/.urnetwork/incidents/ when
 	// the build-up of a stall shows, while the process can still write them.
-	if incidentCaptureEnabled() {
-		go superviseLoop(ctx, "incident_capture", func() { runIncidentCapture(ctx) }, nil)
-	}
+	go superviseLoop(ctx, "incident_capture", func() { runIncidentCapture(ctx) }, nil)
 	go superviseLoop(ctx, "pool_controller", func() { runPoolController(ctx, proxyURLMax, selfHealEnabled) }, nil)
 	// Thrash watchdog: senses swap-thrash independently of the pressure
 	// score, holds the freeze-growth rung, and (gated on self-heal,

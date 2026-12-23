@@ -1,0 +1,360 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/urnetwork/connect"
+)
+
+// Plain text evidence for a diag bundle: effective settings, one metrics
+// snapshot, and recent log lines. Everything here is bounded in memory
+// and scrubbed of credentials before it reaches disk: proxy addresses
+// (host and port) stay visible, proxy user names and passwords do not.
+
+const (
+	diagLogLines   = 3000
+	diagMaxLine    = 4096
+	diagMetricsCap = 1 << 20
+)
+
+// diagScrubText removes credential material from a line of text while
+// keeping proxy addresses. It is the provider side copy of the tool side
+// scrub; the two must agree, and both are pinned by tests.
+func diagScrubText(text string) string {
+	s := text
+	// Proxy userinfo in URLs and in bare user:pass@host:port forms.
+	s = diagProxyUserinfoRe.ReplaceAllString(s, "${1}")
+	s = diagBareUserinfoRe.ReplaceAllString(s, "${2}")
+	// Bare host:port:user:password proxy entries.
+	s = diagHostPortCredsRe.ReplaceAllString(s, "${1}REDACTED:REDACTED")
+	// Webhook URLs carry a token in the path.
+	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
+	// JWTs.
+	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
+	// JSON "key": "value" pairs for secret sounding keys.
+	s = diagJSONSecretRe.ReplaceAllString(s, `${1}"REDACTED"`)
+	// key = value assignments for secret sounding keys.
+	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// stored=/current= values in the hot-restart mismatch line.
+	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	// Every standalone id shape, in whatever words surround it: the
+	// "renewal of <id> deferred:" line carries a client id with no
+	// "identity" or "client_id" beside it, and an instance id is
+	// logged as instance_id: <id>. Context-keyed matchers alone miss
+	// both.
+	s = diagReplaceIdShapes(s, "REDACTED")
+	// Client ids logged after "identity" (renewed / salvaged / renewal of).
+	s = diagIdentityRe.ReplaceAllString(s, "${1}REDACTED")
+	// client_id <value> in invalid/stored log lines.
+	s = diagClientIDSpaceRe.ReplaceAllString(s, "${1}REDACTED")
+	// Bearer tokens.
+	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
+	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
+	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
+	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
+	// Bare "user <name-with-a-digit>" forms. Requiring a digit keeps
+	// ordinary English ("the user provider runs as") intact.
+	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
+	return s
+}
+
+// diagIsSecretKey reports whether a settings key names credential
+// material, so its whole value is redacted rather than scrubbed piece
+// by piece (a bare token value has no key context for the scrubber).
+func diagIsSecretKey(key string) bool {
+	k := strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(key))
+	for _, frag := range []string{"password", "passwd", "pwd", "token", "secret", "apikey", "accesskey", "clientid", "networkid"} {
+		if strings.Contains(k, frag) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	diagProxyUserinfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@:"']+:[^\s/@"]+@`)
+	diagBareUserinfoRe  = regexp.MustCompile(`([^\s/@:"']+:[^\s/@"]+)@([^\s/:"']+:\d+)`)
+	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
+	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
+	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
+	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
+	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// diagIdShapeRe matches every textual shape a connect.Id takes:
+	// Id.String and its JSON form are the dashed lowercase UUID, and
+	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
+	// form hex.EncodeToString(Id.Bytes()) produces). Client, network,
+	// user and instance ids are all Ids, so this one shape covers them
+	// all, in whatever words a log line wraps them.
+	diagIdShapeRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{32}`)
+)
+
+func diagIsIdChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIsHostChar reports whether c can appear in a host name label.
+func diagIsHostChar(c byte) bool {
+	return c == '-' || c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIsHostLabelStart reports whether c can start a host name label.
+func diagIsHostLabelStart(c byte) bool {
+	return c == '_' || ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
+}
+
+// diagIdShapeFree reports whether the id shape at [start,end) in s
+// stands alone: a letter, digit, hyphen or underscore touching it on
+// either side means it is part of a larger token (a JWT segment, a
+// hyphenated word), and a following colon+digit means a host:port
+// proxy address whose host merely reads like an id. An id joined by
+// a dot to another host label on either side (<id>.example,
+// sub.<id>.example.com, example.<id>) is part of a host name such as
+// a proxy address, with or without a port, so it is not free either.
+// A sentence period does not join: the dot in "client <id>." is
+// followed by a space or the end of the text, not by a host label,
+// so the id there stays free and is replaced. Timestamps never
+// match the shape at all (their groups are the wrong lengths).
+func diagIdShapeFree(s string, start, end int) bool {
+	if start > 0 {
+		if diagIsIdChar(s[start-1]) {
+			return false
+		}
+		if s[start-1] == '.' && start >= 2 && diagIsHostChar(s[start-2]) {
+			return false
+		}
+	}
+	if end < len(s) {
+		if diagIsIdChar(s[end]) {
+			return false
+		}
+		if s[end] == ':' && end+1 < len(s) && '0' <= s[end+1] && s[end+1] <= '9' {
+			return false
+		}
+		if s[end] == '.' && end+1 < len(s) && diagIsHostLabelStart(s[end+1]) {
+			return false
+		}
+	}
+	return true
+}
+
+// diagReplaceIdShapes replaces every standalone id shape in s with
+// repl, whatever words surround it.
+func diagReplaceIdShapes(s, repl string) string {
+	locs := diagIdShapeRe.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if !diagIdShapeFree(s, loc[0], loc[1]) {
+			continue
+		}
+		b.WriteString(s[last:loc[0]])
+		b.WriteString(repl)
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// diagSettingsText renders every effective setting with its source.
+// Values go through the scrubber, so a proxy URL keeps its host and
+// port but not its credentials.
+func diagSettingsText() string {
+	if globalControlState == nil {
+		return ""
+	}
+	snap := globalControlState.statusSnapshot()
+	keys := make([]string, 0, len(snap))
+	for k := range snap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	fmt.Fprintf(&b, "# effective settings at capture time (%d keys)\n", len(keys))
+	for _, k := range keys {
+		v := snap[k]
+		val := strings.TrimSpace(v.Value)
+		if val == "" {
+			val = "(default)"
+		} else if diagIsSecretKey(k) {
+			val = "REDACTED"
+		} else {
+			val = diagScrubText(val)
+		}
+		fmt.Fprintf(&b, "%s = %s  # source: %s\n", k, val, string(v.Meta.Source))
+	}
+	return b.String()
+}
+
+// diagCappedWriter is an http.ResponseWriter that retains at most
+// capLeft bytes of body and discards (but counts) the rest, so the
+// metrics snapshot stays memory-bounded however much the handler
+// writes. Write always reports the full input consumed.
+type diagCappedWriter struct {
+	header   http.Header
+	buf      bytes.Buffer
+	capLeft  int
+	overflow bool
+}
+
+func (w *diagCappedWriter) Header() http.Header { return w.header }
+
+func (w *diagCappedWriter) WriteHeader(int) {}
+
+func (w *diagCappedWriter) Flush() {}
+
+func (w *diagCappedWriter) Write(p []byte) (int, error) {
+	if w.capLeft > 0 {
+		if len(p) > w.capLeft {
+			w.buf.Write(p[:w.capLeft])
+			w.capLeft = 0
+			w.overflow = true
+		} else {
+			w.buf.Write(p)
+			w.capLeft -= len(p)
+		}
+	} else {
+		w.overflow = true
+	}
+	return len(p), nil
+}
+
+// diagMetricsText takes one snapshot of the Prometheus exposition the
+// provider serves on /metrics, capped so a box with per-proxy series
+// cannot make the bundle unbounded.
+func diagMetricsText() string {
+	w := &diagCappedWriter{header: make(http.Header), capLeft: diagMetricsCap}
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	connect.PrometheusHandler().ServeHTTP(w, req)
+	body := w.buf.String()
+	if w.overflow {
+		body += "\n# truncated at 1 MiB for the diag bundle\n"
+	}
+	return body
+}
+
+// diagLogText reads the recent lines of this process's own log files
+// when they are plain files it can read: the RAM log, the shared RAM
+// log, and provider.log next to the state. Journal output belongs to
+// the init system and is collected by urnet-tools instead; the summary
+// notes say so when nothing was readable here.
+func diagLogText(stateDir string) (string, string, error) {
+	var candidates []string
+	if base := filepath.Base(os.Args[0]); base != "" && base != "." {
+		candidates = append(candidates, "/dev/shm/"+base+".log")
+	}
+	candidates = append(candidates, "/dev/shm/urnetwork.log")
+	if stateDir != "" {
+		candidates = append(candidates, filepath.Join(stateDir, "provider.log"))
+	}
+	for _, path := range candidates {
+		f, err := diagOpenRegularFile(path)
+		if err != nil {
+			continue
+		}
+		text, rerr := diagTailLines(f, diagLogLines)
+		serr := f.Close()
+		if rerr != nil {
+			return "", path, rerr
+		}
+		if serr != nil {
+			return "", path, serr
+		}
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		return diagScrubText(text), path, nil
+	}
+	return "", "", fmt.Errorf("no readable log file found (looked for %s)", strings.Join(candidates, ", "))
+}
+
+// diagOpenRegularFile opens a log file only when it is a regular
+// file (following a symlink to one is fine), so a planted FIFO can
+// never block the capture on open.
+func diagOpenRegularFile(path string) (*os.File, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		fi, err = os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return os.Open(path)
+}
+
+// diagTailLines keeps the last n lines of r with bounded memory: at
+// most n lines, each stored up to diagMaxLine bytes even when the
+// source line is far longer.
+func diagTailLines(r io.Reader, n int) (string, error) {
+	br := bufio.NewReaderSize(r, 32<<10)
+	var lines []string
+	for {
+		var line []byte
+		truncated := false
+		var endErr error
+		for {
+			frag, err := br.ReadSlice('\n')
+			if !truncated && len(frag) > 0 {
+				room := diagMaxLine - len(line)
+				if room > 0 {
+					if len(frag) <= room {
+						line = append(line, frag...)
+					} else {
+						line = append(line, frag[:room]...)
+						truncated = true
+					}
+				} else {
+					truncated = true
+				}
+			}
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			endErr = err
+			break
+		}
+		text := strings.TrimRight(string(line), "\r\n")
+		if truncated {
+			text += " [truncated]"
+		}
+		if text != "" || len(line) > 0 {
+			lines = append(lines, text)
+			if len(lines) > n {
+				copy(lines, lines[1:])
+				lines = lines[:len(lines)-1]
+			}
+		}
+		if endErr != nil {
+			if endErr == io.EOF {
+				break
+			}
+			return "", endErr
+		}
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
