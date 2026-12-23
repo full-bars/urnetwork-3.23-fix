@@ -73,9 +73,10 @@ func DefaultFeedServerSettings() *FeedServerSettings {
 }
 
 type FeedServer struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	log    connect.Logger
+	releaseProofs func()
+	ctx           context.Context
+	cancel        context.CancelFunc
+	log           connect.Logger
 
 	settings  *FeedServerSettings
 	directory *connect.ExtenderDirectory
@@ -97,18 +98,20 @@ func NewFeedServer(
 	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	return &FeedServer{
-		ctx:          cancelCtx,
-		cancel:       cancel,
-		log:          loggerOrDefault(settings.Log),
-		settings:     settings,
-		directory:    directory,
-		ownPublicKey: append([]byte(nil), ownPublicKey...),
+		releaseProofs: directory.ServePostQuantumProofs(),
+		ctx:           cancelCtx,
+		cancel:        cancel,
+		log:           loggerOrDefault(settings.Log),
+		settings:      settings,
+		directory:     directory,
+		ownPublicKey:  append([]byte(nil), ownPublicKey...),
 	}
 }
 
 // Ends every open stream by cancelling the serves, which return and let the
 // extender close their connections.
 func (self *FeedServer) Close() {
+	defer self.releaseProofs()
 	self.cancel()
 }
 

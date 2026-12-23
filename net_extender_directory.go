@@ -158,7 +158,9 @@ type ExtenderDirectoryStreamStore interface {
 }
 
 type ExtenderDirectorySettings struct {
-	Log Logger
+	// Enable before loading a directory that will serve proofs from disk.
+	KeepPostQuantumProofs bool
+	Log                   Logger
 
 	// Store, when set, loads at construction and receives a coalesced save
 	// after every change. Nil keeps the directory in memory.
@@ -662,11 +664,12 @@ type ExtenderDirectorySnapshot struct {
 }
 
 type ExtenderDirectory struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	closeOnce sync.Once
-	done      chan struct{}
-	log       Logger
+	proofServers atomic.Int64
+	ctx          context.Context
+	cancel       context.CancelFunc
+	closeOnce    sync.Once
+	done         chan struct{}
+	log          Logger
 
 	settings *ExtenderDirectorySettings
 
@@ -1119,6 +1122,13 @@ func (self *ExtenderDirectory) applyVerifiedRecord(
 		// an older or identical record; the newest one already held wins
 		return false, nil
 	}
+	if len(record.PostQuantumProof) > 0 && !self.keepsProofs() {
+		// The root signature covers the body. Leave the caller's envelope intact.
+		record = proto.Clone(record).(*protocol.ExtenderRecord)
+		record.PostQuantumProof = nil
+		keyRecord.storeRecord = nil
+		keyRecord.storeRecordBytes = nil
+	}
 	keyRecord.record = record
 	keyRecord.recordBody = body
 	// A newer record supersedes any earlier evicted vouch for this key so
@@ -1239,6 +1249,13 @@ func (self *ExtenderDirectory) applyVerifiedRevocation(
 		self.keyHexRecords[keyHex] = keyRecord
 	} else if keyRecord.revocationBody != nil && body.IssueTimeMs <= keyRecord.revocationBody.IssueTimeMs {
 		return false, nil
+	}
+	if len(revocation.PostQuantumProof) > 0 && !self.keepsProofs() {
+		// The root signature covers the body. Leave the caller's envelope intact.
+		revocation = proto.Clone(revocation).(*protocol.ExtenderRevocation)
+		revocation.PostQuantumProof = nil
+		keyRecord.storeRevocation = nil
+		keyRecord.storeRevocationBytes = nil
 	}
 	keyRecord.revocation = revocation
 	keyRecord.revocationBody = body
@@ -3921,6 +3938,16 @@ func (self *ExtenderDirectory) load() {
 		}
 		if 0 < len(storeRecord.Record) {
 			record := extenderRecordFromStoreBytes(storeRecord.Record)
+			if record != nil && len(record.PostQuantumProof) > 0 && !self.keepsProofs() {
+				// Store fields alias the envelope. Repack so no slice pins the old proof.
+				record.PostQuantumProof = nil
+				packed, err := proto.Marshal(record)
+				if err != nil {
+					continue
+				}
+				storeRecord.Record = packed
+				record = extenderRecordFromStoreBytes(packed)
+			}
 			body := &protocol.ExtenderRecordBody{}
 			if record != nil &&
 				proto.Unmarshal(record.Body, body) == nil &&
@@ -3941,6 +3968,16 @@ func (self *ExtenderDirectory) load() {
 		}
 		if 0 < len(storeRecord.Revocation) {
 			revocation := extenderRevocationFromStoreBytes(storeRecord.Revocation)
+			if revocation != nil && len(revocation.PostQuantumProof) > 0 && !self.keepsProofs() {
+				// Store fields alias the envelope. Repack so no slice pins the old proof.
+				revocation.PostQuantumProof = nil
+				packed, err := proto.Marshal(revocation)
+				if err != nil {
+					continue
+				}
+				storeRecord.Revocation = packed
+				revocation = extenderRevocationFromStoreBytes(packed)
+			}
 			body := &protocol.ExtenderRevocationBody{}
 			if revocation != nil &&
 				proto.Unmarshal(revocation.Body, body) == nil &&
@@ -4205,4 +4242,15 @@ func (self *ExtenderDirectory) HeldByteCountEstimate() ByteCount {
 		}
 	}
 	return byteCount
+}
+
+// ServePostQuantumProofs retains incoming proofs while a feed is serving.
+// Proofs already discarded cannot be recovered from a signature.
+func (self *ExtenderDirectory) ServePostQuantumProofs() func() {
+	self.proofServers.Add(1)
+	return sync.OnceFunc(func() { self.proofServers.Add(-1) })
+}
+
+func (self *ExtenderDirectory) keepsProofs() bool {
+	return self.settings.KeepPostQuantumProofs || self.proofServers.Load() > 0
 }
