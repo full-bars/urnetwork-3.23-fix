@@ -1366,11 +1366,14 @@ func (self *ContractManager) CreateContract(contractKey ContractKey, contractSeq
 
 	self.client.log.V(1).Infof("[contract]create %s %s\n", self.client.ClientId(), contractKey.Destination)
 
+	sent := time.Now()
 	self.client.ClientOob().SendControl(
 		[]*protocol.Frame{frame},
 		func(resultFrames []*protocol.Frame, err error) {
 			if err == nil {
 				noteBackendSuccess()
+				// Only a direct platform reply can supply a clock sample. A peer can replay a contract.
+				self.client.platformClock.observeContractIds(createContractResultContractIds(resultFrames), sent, time.Now())
 				// [contract] acquired is logged in HandleControlFrame on the
 				// actual contract-success branch, not here: err==nil only means
 				// the control request round-tripped; the result may still carry a
@@ -1784,6 +1787,7 @@ func (self *ContractManager) openContractQueue(contractKey ContractKey) *contrac
 	contractQueue, ok := self.destinationContracts[contractKey]
 	if !ok {
 		contractQueue = newContractQueue(self.client.log, false)
+		contractQueue.platformClock = self.client.platformClock
 		self.destinationContracts[contractKey] = contractQueue
 	}
 	contractQueue.Open()
@@ -1819,6 +1823,7 @@ type queuedContract struct {
 }
 
 type contractQueue struct {
+	platformClock *PlatformClock
 	updateMonitor *Monitor
 	log           Logger
 
@@ -1864,7 +1869,7 @@ func (self *contractQueue) Poll(minEnqueueTime time.Time) (*protocol.Contract, [
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
-	expired := self.expireWithLockAt(minEnqueueTime, time.Now().UnixMilli())
+	expired := self.expireWithLockAt(minEnqueueTime, self.platformClock.Now().UnixMilli())
 
 	// choose arbitrarily
 	for contractId, qc := range self.contracts {
@@ -1893,7 +1898,7 @@ func (self *contractQueue) expireWithLockAt(minEnqueueTime time.Time, nowMilli i
 func (self *contractQueue) Expire(minEnqueueTime time.Time) []*protocol.Contract {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	return self.expireWithLockAt(minEnqueueTime, time.Now().UnixMilli())
+	return self.expireWithLockAt(minEnqueueTime, self.platformClock.Now().UnixMilli())
 }
 
 func (self *contractQueue) Add(contract *protocol.Contract, storedContract *protocol.StoredContract) error {
@@ -1986,4 +1991,25 @@ func (self *contractQueue) UsedContractIdBytes() [][]byte {
 		usedContractIdBytes = append(usedContractIdBytes, contractId.Bytes())
 	}
 	return usedContractIdBytes
+}
+
+func createContractResultContractIds(resultFrames []*protocol.Frame) []Id {
+	var contractIds []Id
+	for _, frame := range resultFrames {
+		if frame.GetMessageType() != protocol.MessageType_TransferCreateContractResult {
+			continue
+		}
+		result := &protocol.CreateContractResult{}
+		if ProtoUnmarshal(frame.MessageBytes, result) != nil || result.Contract == nil {
+			continue
+		}
+		storedContract := &protocol.StoredContract{}
+		if ProtoUnmarshal(result.Contract.StoredContractBytes, storedContract) != nil {
+			continue
+		}
+		if contractId, err := IdFromBytes(storedContract.ContractId); err == nil {
+			contractIds = append(contractIds, contractId)
+		}
+	}
+	return contractIds
 }

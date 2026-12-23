@@ -21,7 +21,7 @@ func contractExpiredAt(deadline *int64, nowUnixMilli int64) bool {
 }
 
 func (self *sequenceContract) expired() bool {
-	return contractExpiredAt(self.expirationTimeUnixMilli, time.Now().UnixMilli())
+	return contractExpiredAt(self.expirationTimeUnixMilli, self.platformClock.Now().UnixMilli())
 }
 
 // How far past its deadline the contract is at now; zero when unexpired or
@@ -36,10 +36,10 @@ func contractExpiredBy(deadline *int64, nowUnixMilli int64) time.Duration {
 // errContractExpired carrying how late the contract was, so the receive sequence
 // can tell an ordinary expiry from a skewed clock.
 func (self *sequenceContract) expiredError() error {
-	late := contractExpiredBy(self.expirationTimeUnixMilli, time.Now().UnixMilli())
+	late := contractExpiredBy(self.expirationTimeUnixMilli, self.platformClock.Now().UnixMilli())
 	return fmt.Errorf("%w %s past its deadline", errContractExpired, late.Round(time.Millisecond))
 }
 
 func (self *sequenceContract) expiredClockSkewSuspect() bool {
-	return contractExpiredClockSkewSuspect <= contractExpiredBy(self.expirationTimeUnixMilli, time.Now().UnixMilli())
+	return contractExpiredClockSkewSuspect <= contractExpiredBy(self.expirationTimeUnixMilli, self.platformClock.Now().UnixMilli())
 }

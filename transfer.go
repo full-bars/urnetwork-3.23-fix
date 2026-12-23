@@ -514,8 +514,9 @@ func (self *ClientSettings) MinimumMessageLenLimit() ByteCount {
 
 // note all callbacks are wrapped to check for nil and recover from errors
 type Client struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	platformClock *PlatformClock
+	ctx           context.Context
+	cancel        context.CancelFunc
 
 	clientId  Id
 	clientTag string
@@ -802,6 +803,10 @@ func NewClientWithTag(
 		ready:            make(chan struct{}),
 	}
 
+	client.platformClock = NewPlatformClock(nil)
+	if control, ok := clientOob.(*ApiOutOfBandControl); ok && control != nil && control.api != nil {
+		control.api.SetPlatformClock(client.platformClock)
+	}
 	routeManager := NewRouteManagerWithLogger(ctx, clientTag, log)
 	contractManager := NewContractManager(ctx, client, settings.ContractManagerSettings)
 	webRtcManager := NewWebRtcManager(ctx, NewClientSignalSender(client), settings.WebRtcSettings)
@@ -3829,6 +3834,7 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 				return false
 			}
 
+			nextSendContract.platformClock = self.client.platformClock
 			if nextSendContract.expired() {
 				if v := self.log.V(1); v.Enabled() {
 					v.Infof("[s]%s->%s...%s s(%s) taken contract already expired %s\n", self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId, nextSendContract.contractId)
@@ -6882,6 +6888,7 @@ func (self *ReceiveSequence) registerContracts(item *receiveItem) error {
 		return err
 	}
 
+	nextReceiveContract.platformClock = self.client.platformClock
 	if nextReceiveContract.expired() {
 		if nextReceiveContract.expiredClockSkewSuspect() {
 			if ok, _ := contractClockSkewLogThrottle.Allow(time.Now()); ok {
@@ -7351,6 +7358,7 @@ func (self *sequenceAckWindow) Snapshot(reset bool) sequenceAckWindowSnapshot {
 }
 
 type sequenceContract struct {
+	platformClock              *PlatformClock
 	log                        Logger
 	localId                    Id
 	tag                        string
