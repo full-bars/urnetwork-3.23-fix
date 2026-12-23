@@ -246,7 +246,7 @@ Docker containers are not modified by `extender setup`; publish the ports on `do
 
 A provider behind a home or mobile router has no public IPv4 address, so nothing outside can reach TCP 443 even though the extender holds it. The extender asks the router to forward its ports. It tries PCP, then NAT-PMP, then UPnP IGD, and asks for TCP 443, UDP 443 and UDP 4053 when they are bound. It never asks for UDP 53. The mapping is on by default, and a host with a public IPv4 address maps nothing.
 
-The router may give an external port other than the internal one. The IPv4 activation offers the port the router gives. The IPv6 activation offers the bound ports, because no mapping touches IPv6. The first activation waits up to 15 seconds for the router's answer. The extender renews the mappings and removes them when it stops.
+The router may give an external port other than the internal one. The IPv4 activation offers the port the router gives. The IPv6 activation offers the bound ports, because no mapping touches IPv6. The first activation waits up to 15 seconds for the router's answer. The extender renews the mappings and removes them when it stops. If a restart of a carrier changes which ports are bound, the extender replaces the mappings to match.
 
 `urnet-tools extender status` shows a `Port mapping` row, and the `[health][extender]` line ends the ports part with `port mapping: ...` while the mapping is on. A router that does not answer is a warning only. The extender keeps serving on the bound ports.
 
