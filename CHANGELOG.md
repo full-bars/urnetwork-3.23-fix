@@ -12,6 +12,10 @@
 
 - Pool statistics count discarded returns. The provider can compute its security policy hash without copying the full blocklists.
 
+### Head tier
+
+- The head tier commands now support Finney runtimes 601 and 602 (the pinned `sn` library is updated). Registration still needs an authority document for the current runtime.
+
 ### Added
 
 - **Advertised receive window follows the RX budget root live limit.** `ReceiveBufferSettings.AdvertisedReceiveWindowRootFloorByteCount` (default 16 KiB) scales the advertised receive window by the root budget share, bounded below by that floor, and the ACK worker resends the current advertisement when a budget resize changes it.

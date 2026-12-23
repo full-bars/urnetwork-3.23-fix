@@ -29,7 +29,7 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/urfoundation/sn v0.0.0-20261219092307-fb995abbd628
+	github.com/urfoundation/sn v0.0.0-20261222214711-310b437ebff2
 	github.com/urnetwork/glog v1.2.10-0.20260227220536-1de77fab89bd
 	github.com/vedhavyas/go-subkey/v2 v2.0.0
 	github.com/wlynxg/anet v0.0.5
