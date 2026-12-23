@@ -313,6 +313,8 @@ func TestControlClient_AllKeysCanonicalizationAndValidation(t *testing.T) {
 		{"extender-udp443", "extender_udp443", "on"},
 		{"extender-udp4053", "extender_udp4053", "on"},
 		{"extender-udp53", "extender_udp53", "on"},
+		{"extender-camouflage", "extender_camouflage", "off"},
+		{"extender-seed-mirrors", "extender_seed_mirrors", "https://a.example/v1/seed.bin@192.0.2.1"},
 		{"pprof", "pprof", "127.0.0.1:6060"},
 		{"smart-dialer", "smart_dialer", "on"},
 		{"h3", "h3", "on"},

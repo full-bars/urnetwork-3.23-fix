@@ -246,6 +246,8 @@ var controlKeys = map[string]bool{
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
+	"extender_camouflage":         true,
+	"extender_seed_mirrors":       true,
 	"proxy_audit":                 true,
 	"udp_probe":                   true,
 	"proxy_udp_ipv6":              true,

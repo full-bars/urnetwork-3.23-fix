@@ -106,6 +106,10 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 	m.mu.Unlock()
 	m.Reconcile("startup")
 
+	// seed recovery runs for the process, apart from the role: it needs no
+	// inbound port and does nothing until a mirror is configured
+	seedDone := m.startSeedRecovery(ctx)
+
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -114,6 +118,7 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 		for {
 			select {
 			case <-ctx.Done():
+				<-seedDone
 				m.probes.Close()
 				m.stop("the provider is shutting down")
 				m.closeDirectory()
@@ -123,6 +128,9 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 				m.Reconcile("periodic check")
 				m.sampleTally()
 				m.sampleCarrierRates()
+				if role := m.Role(); role != nil {
+					role.logCamouflageStatus()
+				}
 				m.logDiscoveryHealth(time.Now())
 			}
 		}
@@ -132,7 +140,7 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 // isExtenderCarrierKey identifies settings that replace the running role.
 func isExtenderCarrierKey(key string) bool {
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_udp443", "extender_udp4053", "extender_udp53", extenderCamouflageControlKey:
 		return true
 	}
 	return false
@@ -177,9 +185,10 @@ func (m *extenderManager) restartCarriersLocked(onlyIfChanged bool) error {
 		return nil
 	}
 	if onlyIfChanged {
-		current := m.newConfig().disabledCarriers
+		config := m.newConfig()
+		current := config.disabledCarriers
 		applied := m.role.config.disabledCarriers
-		changed := false
+		changed := config.camouflage != m.role.config.camouflage
 		for _, name := range []string{"udp 443", "dns 4053", "dns 53"} {
 			changed = changed || current[name] != applied[name]
 		}
@@ -187,8 +196,8 @@ func (m *extenderManager) restartCarriersLocked(onlyIfChanged bool) error {
 			return nil
 		}
 	}
-	m.stopLocked("UDP carrier settings changed")
-	return m.reconcileLocked("UDP carrier settings changed")
+	m.stopLocked("extender carrier settings changed")
+	return m.reconcileLocked("extender carrier settings changed")
 }
 
 // Reconcile starts or stops the role so it matches the setting and the direct

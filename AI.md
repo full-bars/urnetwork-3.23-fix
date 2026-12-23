@@ -125,6 +125,8 @@ urnet-tools set h3 off|direct|on|auto|N|max # which identities may use H3 (QUIC)
 urnet-tools set h3-datagram on|off # offer QUIC DATAGRAM on the H3 connection (default on)
 urnet-tools set ip-version dual|ipv4|ipv6|legacy # IP families for the direct identity (default dual)
 urnet-tools set h1-plus on|off     # H1+ carrier upgrade on new H1 dials (default on)
+urnet-tools set extender-camouflage on|off # camouflage role on the extender's tcp carrier, splice off (default on)
+urnet-tools set extender-seed-mirrors <url[@ip]>,...|off # https mirrors of the signed extender seed (default none)
 ```
 
 ## Environment Variables

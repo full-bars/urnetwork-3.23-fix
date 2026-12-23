@@ -3593,7 +3593,7 @@ func provide(opts docopt.Opts) {
 	proxyCancelMap := map[string]context.CancelFunc{}
 
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
-		clientStrategySettings := connect.DefaultClientStrategySettings()
+		clientStrategySettings := providerClientStrategySettings(apiUrl)
 		clientStrategySettings.ProxySettings = proxySettings
 		// the slot's udp: its proxy's relay while the proxy carries udp, and
 		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
@@ -4518,7 +4518,7 @@ func provide(opts docopt.Opts) {
 				ctx:            proxyCtx,
 				apiUrl:         apiUrl,
 				byJwt:          extenderJwt.Get,
-				clientStrategy: newExtenderActivationStrategy(proxyCtx),
+				clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
 			})
 		}
 

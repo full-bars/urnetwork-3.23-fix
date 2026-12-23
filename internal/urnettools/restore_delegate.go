@@ -269,6 +269,8 @@ var setKeyHelps = []string{
 	"  extender-udp443     on|off        QUIC carrier on UDP 443 (default: on)",
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
 	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
+	"  extender-camouflage on|off        authenticated camouflage on the extender's tcp carrier, splice off (default: on)",
+	"  extender-seed-mirrors <urls>|off  https mirrors of the signed extender seed, comma separated, each url or url@ip[:port] (default: none). Used only when no extender is usable and the platform does not answer",
 }
 
 // treatsOffAsClear reports whether `set <key> off` is turned into a generic
@@ -300,7 +302,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
 		return false
 	}
 	return true
@@ -657,6 +659,8 @@ func formatSets(p Provider, want string) error {
 		{"metrics", "metrics"},
 		{"extender", "extender"},
 		{"extender-discovery", "extender_discovery"},
+		{"extender-camouflage", "extender_camouflage"},
+		{"extender-seed-mirrors", "extender_seed_mirrors"},
 		{"metrics-listen", "metrics_listen"},
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},

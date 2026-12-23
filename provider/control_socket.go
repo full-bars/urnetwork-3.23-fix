@@ -572,6 +572,8 @@ var liveEffectKeys = map[string]bool{
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
+	"extender_camouflage":         true,
+	"extender_seed_mirrors":       true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,
 }
@@ -596,7 +598,11 @@ func validateControlValue(key, value string) error {
 	// client-side behavior in internal/urnettools/control_client.go.
 	valLower := strings.ToLower(value)
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_seed_mirrors":
+		if _, err := parseExtenderSeedMirrors(value); err != nil {
+			return fmt.Errorf("extender_seed_mirrors: %w", err)
+		}
+	case "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
 		}
@@ -765,7 +771,9 @@ var liveDefaults = map[string]string{
 	"extender_udp443":    "on",
 	"extender_udp4053":   "on",
 	"extender_udp53":     "on",
-	"pprof":              "on",
+	// Clearing extender_camouflage returns to the default: on.
+	"extender_camouflage": "on",
+	"pprof":               "on",
 	// Clearing ip_version hands the families back to the default: dual stack.
 	"ip_version": "dual",
 	// Clearing proxy_target_family goes back to resolving the target here and

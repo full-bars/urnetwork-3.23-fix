@@ -184,6 +184,40 @@ To choose 53 instead, run `urnet-tools extender setup --route=sysctl --udp53`. T
 
 Providers that predate this show `not reported` in `top` when UDP 53 is not bound.
 
+## Camouflage
+
+The extender runs connect's camouflage role on the TCP carrier. A client that holds the extender's camouflage key sends a hello that looks like a visit to a borrowed site, and the extender recognizes it. Legacy clients connect as before.
+
+The provider checks each borrowed name at start and every six hours, from the host's own address. It publishes its camouflage key only while at least one name passes. **The list of borrowed names bundled in this build is empty**, so no key is published yet. The log then reads:
+
+```text
+🌉 [extender] camouflage: on, splice false, revalidating borrowed names every 6h0m0s
+🌉 [extender] camouflage: authenticated_rollout, not covered: no_verified_target; ...
+```
+
+The splice (forwarding other visitors to the borrowed site) is off. Turn the camouflage role off with:
+
+```sh
+urnet-tools set extender-camouflage off
+```
+
+The role restarts. A provider on a proxy runs no extender and no camouflage role. Only the direct slot does.
+
+## Seed mirrors
+
+A seed is a small signed list of extenders. A provider whose directory holds no usable extender, and that cannot reach the platform, can fetch one from a mirror. There is no mirror by default:
+
+```sh
+urnet-tools set extender-seed-mirrors 'https://mirror.example/v1/seed.bin@192.0.2.10'
+urnet-tools set extender-seed-mirrors off
+```
+
+Give up to 16 mirrors, separated by commas. The part after `@` is an IPv4 or IPv6 address, with an optional port (`[2001:db8::1]:443`). The provider dials that address and does not resolve the name. TLS still checks the certificate for the name.
+
+The provider first asks the platform. When the platform does not answer, it applies the seed it accepted before, then asks the mirrors. A pass that helps nothing is tried again after one minute, doubling to one hour. A seed is used only when it is signed by the platform's root key. The accepted seed is kept in `extender_seed.json` in the state directory.
+
+A seed refills the extender directory, which discovery and probes use. The provider's own platform connection does not dial extenders from the directory, so a seed does not by itself restore a blocked platform connection.
+
 ## Prepare the host with `urnet-tools extender setup`
 
 ```sh

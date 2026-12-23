@@ -214,6 +214,10 @@ var controlKeyCanonical = map[string]string{
 	"extender_udp4053":            "extender_udp4053",
 	"extender-udp53":              "extender_udp53",
 	"extender_udp53":              "extender_udp53",
+	"extender-camouflage":         "extender_camouflage",
+	"extender_camouflage":         "extender_camouflage",
+	"extender-seed-mirrors":       "extender_seed_mirrors",
+	"extender_seed_mirrors":       "extender_seed_mirrors",
 	"metrics-listen":              "metrics_listen",
 }
 
@@ -303,13 +307,22 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("proxy-target-family: must be v4 or proxy (got %q)", value)
 		}
+	case "extender_seed_mirrors":
+		// the provider parses each entry; this catches the common mistakes
+		// before a value is queued for a stopped provider
+		for _, entry := range strings.Split(value, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry != "" && !strings.EqualFold(entry, "off") && !strings.HasPrefix(entry, "https://") {
+				return fmt.Errorf("extender-seed-mirrors: each mirror must be an https url (got %q)", entry)
+			}
+		}
 	case "p2p_source_binding":
 		switch strings.ToLower(value) {
 		case "off", "count", "drop":
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "proxy_ipv6_probe":
+	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:
