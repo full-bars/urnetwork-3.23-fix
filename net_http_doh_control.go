@@ -149,6 +149,7 @@ func ControlDohSettings(dohUrlsIpv4 []string, dohUrlsIpv6 []string) *DohSettings
 	resolverSettings := settings.DnsResolverSettings
 	resolverSettings.RemoteDohServersIpv4, resolverSettings.RemoteDohUrlsIpv4 = controlDohNamedServers(dohUrlsIpv4, resolverSettings.RemoteDohServersIpv4, resolverSettings.RemoteDohUrlsIpv4)
 	resolverSettings.RemoteDohServersIpv6, resolverSettings.RemoteDohUrlsIpv6 = controlDohNamedServers(dohUrlsIpv6, resolverSettings.RemoteDohServersIpv6, resolverSettings.RemoteDohUrlsIpv6)
+	settings.NamedRemoteDohUrls = slices.Concat(dohUrlsIpv4, dohUrlsIpv6)
 	settings.ServerStatsSeed = map[string]float64{}
 	for _, dohUrl := range slices.Concat(dohUrlsIpv4, dohUrlsIpv6) {
 		settings.ServerStatsSeed[dohUrl] = dohSeedMaxScore
@@ -253,5 +254,6 @@ func builtInDohServerSettings(settings *DohSettings) *DohSettings {
 		copied.DnsResolverSettings = &resolverSettings
 	}
 	copied.ServerStatsSeed = nil
+	copied.NamedRemoteDohUrls = nil
 	return &copied
 }
