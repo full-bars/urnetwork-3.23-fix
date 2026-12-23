@@ -2377,6 +2377,8 @@ type SendSequence struct {
 	// flow cannot consume the whole send window and stall unrelated traffic
 	// on this sequence (R-5).
 	retainedByteCount ByteCount
+	// nextRetainScan is the earliest time a retained item can be expired
+	nextRetainScan time.Time
 	// retainedSilenceStart is the first write since the destination last
 	// acknowledged anything, zero while nothing written is unanswered. Owned
 	// by the send worker; RetainedAckTimeout runs from here.
@@ -3243,6 +3245,41 @@ func (self *SendBufferSettings) sequenceIdleTimeout(
 	return self.IdleTimeout
 }
 
+// dropExpiredRetained drops every retained item past its backstop deadline and
+// sets the time of the next scan. A retained item added later has a deadline of
+// at least its own send time plus ten ack timeouts, so no item can expire before
+// the earlier of that and the earliest deadline queued now. Call it only from
+// the run goroutine.
+func (self *SendSequence) dropExpiredRetained(sendTime time.Time) {
+	next := sendTime.Add(self.sendBufferSettings.AckTimeout * 10)
+	// Snapshot first, mutate second: dropItem calls heap.Remove, which reorders
+	// orderedItems and writes nil into the vacated slot.
+	for _, retainedItem := range self.resendQueue.Snapshot() {
+		if !retainedItem.retainAfterAckTimeout {
+			continue
+		}
+		if sendTime.Before(retainedItem.backstopDeadline) {
+			if retainedItem.backstopDeadline.Before(next) {
+				next = retainedItem.backstopDeadline
+			}
+		} else {
+			if v := self.log.V(1); v.Enabled() {
+				v.Infof("[s]%s->%s...%s s(%s) retain backstop expired (scan), dropping retained item %x (sendCount=%d, lifetime=%s, overshoot=%s)\n",
+					self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId, retainedItem.messageId, retainedItem.sendCount,
+					sendTime.Sub(retainedItem.sendTime), sendTime.Sub(retainedItem.backstopDeadline))
+			}
+			if self.sendBufferSettings.RetentionEventCallback != nil {
+				self.sendBufferSettings.RetentionEventCallback(fmt.Sprintf(
+					"retain_drop lifetime=%s overshoot=%s msg=%x sendCount=%d",
+					sendTime.Sub(retainedItem.sendTime), sendTime.Sub(retainedItem.backstopDeadline),
+					retainedItem.messageId, retainedItem.sendCount))
+			}
+			self.dropItem(retainedItem, errors.New("Retain backstop expired."))
+		}
+	}
+	self.nextRetainScan = next
+}
+
 func (self *SendSequence) Run() {
 	// This fork has no logical data-lane subsystem, so lane zero is the only
 	// client-role send sequence. Control and server-role sequences still take
@@ -3606,33 +3643,10 @@ func (self *SendSequence) Run() {
 			}
 		}
 
-		// Scan ALL retained items for expired backstops. The inner loop
-		// above only checks the head-of-queue item (ordered by resendTime),
-		// so retained items buried behind not-yet-due items are never
-		// examined. This separate scan ensures every retained item past its
-		// backstopDeadline is dropped, regardless of queue position.
-		//
-		// Snapshot first, mutate second: dropItem calls heap.Remove which
-		// reorders orderedItems via Swap and writes nil into the vacated
-		// slot. Ranging over orderedItems while mutating it causes nil
-		// derefs, double-drops, and missed items. The snapshot is taken
-		// under stateLock via Snapshot(), so the iteration sees a consistent
-		// view while dropItem takes its own lock per removal.
-		for _, retainedItem := range self.resendQueue.Snapshot() {
-			if retainedItem.retainAfterAckTimeout && !sendTime.Before(retainedItem.backstopDeadline) {
-				if v := self.log.V(1); v.Enabled() {
-					v.Infof("[s]%s->%s...%s s(%s) retain backstop expired (scan), dropping retained item %x (sendCount=%d, lifetime=%s, overshoot=%s)\n",
-						self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId, retainedItem.messageId, retainedItem.sendCount,
-						sendTime.Sub(retainedItem.sendTime), sendTime.Sub(retainedItem.backstopDeadline))
-				}
-				if self.sendBufferSettings.RetentionEventCallback != nil {
-					self.sendBufferSettings.RetentionEventCallback(fmt.Sprintf(
-						"retain_drop lifetime=%s overshoot=%s msg=%x sendCount=%d",
-						sendTime.Sub(retainedItem.sendTime), sendTime.Sub(retainedItem.backstopDeadline),
-						retainedItem.messageId, retainedItem.sendCount))
-				}
-				self.dropItem(retainedItem, errors.New("Retain backstop expired."))
-			}
+		// The inner loop above only checks the head of the queue (ordered by
+		// resendTime), so retained items behind it need their own scan.
+		if !sendTime.Before(self.nextRetainScan) {
+			self.dropExpiredRetained(sendTime)
 		}
 
 		if deadline, ok := self.retainedSilenceDeadline(); ok {
