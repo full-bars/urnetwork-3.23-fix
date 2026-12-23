@@ -66,6 +66,7 @@
 
 ### Fixed
 
+- The provider no longer keeps a little memory for every closed internal route. Memory grew with traffic and uptime.
 - `urnet-tools update` confirms a legacy takeover, or restores the previous binary, only on consistent evidence from the control socket.
 - The Docker updater checks the staged file and the running provider. It fails when it cannot confirm the new version.
 - A refused mail connection no longer pushes out a live one.

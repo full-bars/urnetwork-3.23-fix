@@ -5179,3 +5179,13 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: the request header and DATA frames go out on the QUIC stream with the v0.64.1 bytes. A reply whose body breaks its declared Content-Length fails the read. A GOAWAY that excludes the request, or a closed server control stream, fails the dial. Malformed SETTINGS or GOAWAY frames close the connection.
 
 **How to Identify in New Upstream**: search for `newExtenderH3Stream`, `openExtenderH3ControlStream`, `errExtenderH3Retryable` and `quic-go v0.66.0`.
+
+## Closed Route Selectors Are Released
+
+**Purpose**: Stop a memory leak that grew with traffic and uptime.
+
+**Files changed**: `transfer_route_manager.go`. **Files added**: `transfer_route_selector_release_test.go`.
+
+**Behavior**: a route selector's own context is not a child of the route manager context. It is linked with `context.AfterFunc`, and the link is removed once the selector is closed and no call is in flight. Closing a writer or reader still cancels nothing, so a call in flight finishes as before. No work is added to the send and receive select.
+
+**How to Identify in New Upstream**: search for `detach` in `transfer_route_manager.go`. Upstream cancels the selector on close instead.

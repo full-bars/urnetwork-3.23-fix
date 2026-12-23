@@ -206,7 +206,9 @@ func (self *RouteManager) CloseMultiRouteWriter(w MultiRouteWriter) {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
-	self.writerMatchState.closeMultiRouteSelector(w.(*MultiRouteSelector))
+	selector := w.(*MultiRouteSelector)
+	self.writerMatchState.closeMultiRouteSelector(selector)
+	selector.release()
 }
 
 // OpenMultiRouteReader opens a multi-route reader to a destination; pair
@@ -230,7 +232,9 @@ func (self *RouteManager) CloseMultiRouteReader(r MultiRouteReader) {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
-	self.readerMatchState.closeMultiRouteSelector(r.(*MultiRouteSelector))
+	selector := r.(*MultiRouteSelector)
+	self.readerMatchState.closeMultiRouteSelector(selector)
+	selector.release()
 }
 
 func (self *RouteManager) UpdateTransport(transport Transport, routes []Route) {
@@ -440,8 +444,17 @@ func (self *MatchState) Downgrade(source TransferPath) {
 }
 
 type MultiRouteSelector struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
+	// ctx ends on Close, or when the owner's context ends. It is not a child of
+	// the owner's context: a child stays referenced by its parent until it is
+	// cancelled, and CloseMultiRouteWriter and CloseMultiRouteReader do not
+	// cancel. detach removes the link to the owner, once the selector is closed
+	// and no call is in flight.
+	ctx    context.Context
+	cancel context.CancelFunc
+	detach func() bool
+	// calls counts the calls in flight, plus releasedSelector once released.
+	// One word, so no call can end the link while another is counted.
+	calls     atomic.Int64
 	clientTag string
 	log       Logger
 
@@ -475,8 +488,9 @@ type MultiRouteSelector struct {
 }
 
 func NewMultiRouteSelector(ctx context.Context, clientTag string, log Logger, destination TransferPath, weightedRoutes bool) *MultiRouteSelector {
-	cancelCtx, cancel := context.WithCancel(ctx)
+	cancelCtx, cancel := context.WithCancel(context.Background())
 	return &MultiRouteSelector{
+		detach:                 context.AfterFunc(ctx, cancel),
 		ctx:                    cancelCtx,
 		cancel:                 cancel,
 		clientTag:              clientTag,
@@ -1092,6 +1106,9 @@ func (self *MultiRouteSelector) writeDetailedWithRoutePolicy(
 	timeout time.Duration,
 	reliableOnly bool,
 ) (bool, transferWriteDisposition, error) {
+	self.calls.Add(1)
+	defer self.endCall()
+
 	// write to the first channel available, in random priority
 	enterTime := time.Now()
 	for {
@@ -1209,6 +1226,22 @@ func (self *MultiRouteSelector) writeDetailedWithRoutePolicy(
 	}
 }
 
+const releasedSelector = int64(1) << 32
+
+// release unlinks an unregistered selector from its owner. A call in flight
+// keeps the link, so ending the owner still ends the call.
+func (self *MultiRouteSelector) release() {
+	if self.calls.Or(releasedSelector)&^releasedSelector == 0 {
+		self.detach()
+	}
+}
+
+func (self *MultiRouteSelector) endCall() {
+	if self.calls.Add(-1) == releasedSelector {
+		self.detach()
+	}
+}
+
 // MultiRouteReader
 type transferReceiveDisposition struct {
 	transportType TransportType
@@ -1270,6 +1303,9 @@ func (self *MultiRouteSelector) activeReceiveRoutes() []receiveRoute {
 }
 
 func (self *MultiRouteSelector) readWithDisposition(ctx context.Context, timeout time.Duration) ([]byte, transferReceiveDisposition, error) {
+	self.calls.Add(1)
+	defer self.endCall()
+
 	// read from the first channel available, in random priority
 	enterTime := time.Now()
 	for {
@@ -1398,6 +1434,7 @@ func (self *MultiRouteSelector) readWithDisposition(ctx context.Context, timeout
 // match state.
 func (self *MultiRouteSelector) Close() {
 	self.cancel()
+	self.detach()
 }
 
 type RouteStats struct {
