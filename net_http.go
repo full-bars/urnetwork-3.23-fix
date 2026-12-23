@@ -15,12 +15,14 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	// "golang.org/x/net/proxy"
 
@@ -251,7 +253,13 @@ type ClientStrategy struct {
 	// the pooled connections and the internal DoH resolver, later calls do
 	// nothing. This matters when a transport owns a strategy that a shorter
 	// lived owner may also close.
-	closeOnce sync.Once
+	closeOnce                sync.Once
+	removeNetworkListener    func()
+	stopNetworkListener      func() bool
+	networkChangeCancel      context.CancelFunc
+	networkChangeDone        chan struct{}
+	networkGeneration        *atomic.Uint64
+	appliedNetworkGeneration uint64
 	// closed records that Close ran, so an owner can tell the strategy was
 	// released (PlatformTransportSettings.OwnClientStrategy).
 	closed atomic.Bool
@@ -515,7 +523,7 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		}
 	}
 
-	return &ClientStrategy{
+	strategy := &ClientStrategy{
 		ctx:                 ctx,
 		log:                 loggerOrDefault(settings.Log),
 		settings:            settings,
@@ -529,7 +537,59 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		extenderUnreachable:         NewMonitorValue(false),
 		alwaysUseExtendersListeners: NewCallbackList[func()](),
 	}
+	strategy.listenForNetworkChanges(ctx)
+	return strategy
+}
 
+// listenForNetworkChanges retires pools bound to the old network path.
+// The listener holds only a weak reference so it cannot retain a strategy.
+func (self *ClientStrategy) listenForNetworkChanges(ctx context.Context) {
+	ref := weak.Make(self)
+	workerCtx, cancel := context.WithCancel(ctx)
+	work := make(chan struct{}, 1)
+	done := make(chan struct{})
+	self.networkChangeCancel = cancel
+	self.networkChangeDone = done
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-work:
+				if workerCtx.Err() != nil {
+					return
+				}
+				if strategy := ref.Value(); strategy != nil {
+					HandleError(func() {
+						strategy.mutex.Lock()
+						defer strategy.mutex.Unlock()
+						if !strategy.closed.Load() {
+							strategy.applyNetworkChangeWithLock()
+						}
+					})
+				}
+			}
+		}
+	}()
+	generation := new(atomic.Uint64)
+	self.networkGeneration = generation
+	remove := AddNetworkChangeListener(func() {
+		generation.Add(1)
+		select {
+		case work <- struct{}{}:
+		default:
+		}
+	})
+	var once sync.Once
+	self.removeNetworkListener = func() { once.Do(remove) }
+	stop := context.AfterFunc(ctx, self.removeNetworkListener)
+	self.stopNetworkListener = stop
+	runtime.AddCleanup(self, func(cleanup func()) { cleanup() }, func() {
+		stop()
+		remove()
+		cancel()
+	})
 }
 
 func (self *ClientStrategy) SetCustomExtenders(extenderIpSecrets map[netip.Addr]string) {
@@ -1231,9 +1291,29 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 }
 
+func (self *ClientStrategy) applyNetworkChangeWithLock() {
+	if self.networkGeneration != nil {
+		generation := self.networkGeneration.Load()
+		if generation != self.appliedNetworkGeneration {
+			for d := range self.dialers {
+				d.Close()
+			}
+			self.appliedNetworkGeneration = generation
+		}
+	}
+}
+
+// httpClientForDialer applies a pending path change before selecting a pool.
+func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.applyNetworkChangeWithLock()
+	return dialer.HttpClient()
+}
+
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
@@ -1282,7 +1362,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	// 3. continue from 1 until timeout
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		if requestTimeout > 0 {
 			// Isolate the activation budget from pooled requests and hello probes.
 			owned := *httpClient
@@ -1319,7 +1399,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		return newEvalResultFromHttpResponse(response, err)
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
@@ -1653,8 +1733,9 @@ type clientDialer struct {
 	connectSamples      int   // genuine connection establishments the EMA is built from
 	connectObservedAt   time.Time
 
-	httpClient      *http.Client
-	websocketDialer *websocket.Dialer
+	httpClient         *http.Client
+	plainHTTPTransport *http.Transport
+	websocketDialer    *websocket.Dialer
 
 	settings *ClientStrategySettings
 }
@@ -1758,6 +1839,11 @@ func (self *clientDialer) HttpClient() *http.Client {
 		}
 		if self.extenderConfig == nil && self.vlessConfig == nil {
 			transport.DialContext = self.settings.ConnectSettings.DialContext
+		}
+		if transport.MaxConnsPerHost > 0 {
+			self.plainHTTPTransport = transport.Clone()
+			self.plainHTTPTransport.MaxConnsPerHost = 0
+			transport.RegisterProtocol("http", self.plainHTTPTransport)
 		}
 		self.httpClient = &http.Client{
 			Transport: transport,
@@ -2037,14 +2123,28 @@ func (self *clientDialer) routeIdentity() string {
 	return fmt.Sprintf("direct|%s", self.description)
 }
 
+func (self *clientDialer) closeIdleConnectionsLocked() {
+	if self.httpClient != nil {
+		self.httpClient.CloseIdleConnections()
+	}
+	if self.plainHTTPTransport != nil {
+		self.plainHTTPTransport.CloseIdleConnections()
+	}
+}
+
+func (self *clientDialer) closeIdleConnections() {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.closeIdleConnectionsLocked()
+}
+
 func (self *clientDialer) Close() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
-	if self.httpClient != nil {
-		self.httpClient.CloseIdleConnections()
-		self.httpClient = nil
-	}
+	self.closeIdleConnectionsLocked()
+	self.httpClient = nil
+	self.plainHTTPTransport = nil
 }
 
 type ApiCallback[R any] interface {

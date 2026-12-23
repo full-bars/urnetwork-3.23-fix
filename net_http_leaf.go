@@ -14,9 +14,7 @@ import (
 func (self *ClientStrategy) CloseIdleConnections() {
 	self.mutex.Lock()
 	for dialer := range self.dialers {
-		if client := dialer.HttpClient(); client != nil {
-			client.CloseIdleConnections()
-		}
+		dialer.closeIdleConnections()
 	}
 	self.mutex.Unlock()
 	if self.internalDohResolver != nil {
@@ -25,15 +23,31 @@ func (self *ClientStrategy) CloseIdleConnections() {
 }
 
 // Close releases the strategy's pooled connections and its internal DoH
-// resolver. The fork's strategy carries no cancel or listener-unsubscribe
-// fields yet, so this closes what exists.
+// resolver and unregisters its network-change listener.
 func (self *ClientStrategy) Close() {
 	self.closeOnce.Do(func() {
+		if self.stopNetworkListener != nil {
+			self.stopNetworkListener()
+		}
+		if self.removeNetworkListener != nil {
+			self.removeNetworkListener()
+		}
+		self.closed.Store(true)
+		if self.networkChangeCancel != nil {
+			self.networkChangeCancel()
+		}
+		if self.networkChangeDone != nil {
+			<-self.networkChangeDone
+		}
 		self.CloseIdleConnections()
+		self.mutex.Lock()
+		for dialer := range self.dialers {
+			dialer.Close()
+		}
+		self.mutex.Unlock()
 		if self.internalDohResolver != nil {
 			self.internalDohResolver.Close()
 		}
-		self.closed.Store(true)
 	})
 }
 

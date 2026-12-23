@@ -290,6 +290,9 @@ func TestClientStrategyAlwaysUseExtendersClosesThePooledDirectConnections(t *tes
 	}
 	for dialer := range clientStrategy.dialerWeights() {
 		dialer.HttpClient().Transport.(*http.Transport).DialContext = dialDirect
+		if dialer.plainHTTPTransport != nil {
+			dialer.plainHTTPTransport.DialContext = dialDirect
+		}
 	}
 
 	if _, err := HttpGetWithStrategyRaw(ctx, clientStrategy, server.URL+"/status", ""); err != nil {
@@ -341,9 +344,13 @@ func TestClientStrategyAlwaysUseExtendersClosesThePooledDirectConnections(t *tes
 		},
 		settings: settings,
 	}
-	extenderDialer.HttpClient().Transport.(*http.Transport).DialContext = func(ctx context.Context, network string, addr string) (net.Conn, error) {
+	extenderDial := func(ctx context.Context, network string, addr string) (net.Conn, error) {
 		extenderDialCount.Add(1)
 		return (&net.Dialer{}).DialContext(ctx, "tcp", serverAddr)
+	}
+	extenderDialer.HttpClient().Transport.(*http.Transport).DialContext = extenderDial
+	if extenderDialer.plainHTTPTransport != nil {
+		extenderDialer.plainHTTPTransport.DialContext = extenderDial
 	}
 	func() {
 		clientStrategy.mutex.Lock()
