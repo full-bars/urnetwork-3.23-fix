@@ -420,3 +420,23 @@ func TestUpdate_ToolFirstReExecFailureFallsBackToRunningTool(t *testing.T) {
 		t.Errorf("expected re-exec failure notice, got:\n%s", out)
 	}
 }
+
+func TestSameReleaseVersionAcceptsStampSpellings(t *testing.T) {
+	for _, tc := range []struct {
+		stamp, tag string
+		same       bool
+	}{
+		{"v3.23.0-fix.35.6", "v3.23.0-fix.35.6", true},
+		{"3.23.0-fix.35.6", "v3.23.0-fix.35.6", true},
+		{" v3.23.0-fix.35.6\n", "v3.23.0-fix.35.6", true},
+		{"V3.23.0-fix.35.6", "v3.23.0-fix.35.6", true},
+		{"v3.23.0-fix.35.5", "v3.23.0-fix.35.6", false},
+		{"v3.23.0-fix.35.6+dirty", "v3.23.0-fix.35.6", false},
+		{"", "v3.23.0-fix.35.6", false},
+		{"", "", false},
+	} {
+		if got := sameReleaseVersion(tc.stamp, tc.tag); got != tc.same {
+			t.Errorf("sameReleaseVersion(%q, %q) = %v, want %v", tc.stamp, tc.tag, got, tc.same)
+		}
+	}
+}
