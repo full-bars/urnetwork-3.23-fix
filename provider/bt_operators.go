@@ -196,6 +196,8 @@ func provideAllOperatorsCmd(opts docopt.Opts) {
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	ctx := context.Background()
+	// the children leave the state and release checks to this supervisor
+	defer startRunChecks(ctx, os.Stderr, runChecks{state: true, release: true})()
 	refresher, err := operatorlist.NewRefresher(ctx, listSettings)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)

@@ -3345,6 +3345,14 @@ func provide(opts docopt.Opts) {
 	}
 	defer cancel()
 
+	// say when this provider's state directory is lost with its container, and
+	// when a newer release is out and nothing here installs it. An operator
+	// child leaves both to its supervisor, and a hot-swap candidate to the
+	// provider it replaces.
+	if operatorChild, _ := opts.Bool("--operator-child"); !operatorChild {
+		defer startRunChecks(ctx, os.Stderr, runChecks{state: !isHotSwapCandidate, release: true})()
+	}
+
 	// observation-only reading of the external backend-health feed (off by default)
 	startVerdictFeed(ctx)
 
