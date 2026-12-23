@@ -385,7 +385,11 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Impact**: a consumer that turns required mode on cannot receive from a provider without post-quantum TLS and a processed key, by design, and may be left with no usable provider. Default mode keeps its previous expansion wait.
 
-**How to Identify in New Upstream**: Search for `requiredPostQuantumTLSConfig`, `ClientKeyRegistrationRequired`, `WaitForRegistration`, `multiClientExpandDeadlines` and `requiredEncryptionEnabled`.
+- **Replies use the session of the request** (`ip_reply_key.go`, `ip.go`, `ip_icmp.go`, `transfer.go`): `Peer.TransferKey` names the session that carried a request. Each NAT flow keeps the key of its latest packet, and the provider passes it as a send option for ping echoes, TCP, UDP and ICMP returns and SMTP resets. Every provide mode keeps the companion contract. Upstream also moves the returns of network peers to a direct contract, which this line does not do.
+- **Contract packs stay readable during a rekey** (`contractControlNeedsPlaintext`, `pinContractControl`): replies share a sequence with the handshake frames, so a contract-only pack goes out in plaintext while a new handshake is pending.
+- **Rekey bound** (`sequenceCipher.ShouldRekey`): opened messages count too, because both peers seal under one key. Only the client role starts a rekey.
+
+**How to Identify in New Upstream**: Search for `providerReplyTransferKey`, `requiredPostQuantumTLSConfig`, `ClientKeyRegistrationRequired`, `WaitForRegistration`, `multiClientExpandDeadlines` and `requiredEncryptionEnabled`.
 
 **Status**: ✅ Shipped, pending next tagged release.
 

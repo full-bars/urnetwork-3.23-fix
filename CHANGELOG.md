@@ -48,6 +48,8 @@
 
 ### Fixed
 
+- **Clients that require encryption get the first reply.** The provider answered on an encryption session of its own, which was still in its handshake. Its first reply left unencrypted and such a client discarded it. The provider now answers on the session that carried the request. Contracts and counted bytes do not change.
+
 - The provider no longer keeps a little memory for every closed internal route. Memory grew with traffic and uptime.
 
 - A busy send sequence no longer checks its whole resend queue on every pass for expired entries.
