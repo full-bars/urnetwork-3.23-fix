@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"encoding/json"
 	"net/netip"
 	"slices"
 	"sync"
@@ -213,6 +214,9 @@ func TestExtenderActivatorFailedRenewalKeepsTheRecord(t *testing.T) {
 		!pacing.Hold || pacing.LastAttemptAt != renewal || pacing.NextAllowedAttemptAt != renewal.Add(30*time.Minute) {
 		t.Fatalf("pacing after the refused renewal = %+v", pacing)
 	}
+	if !pacing.PortsKnown || !slices.Equal(pacing.AcceptedCarriers, []string{ExtenderCarrierTcp, ExtenderCarrierQuic, ExtenderCarrierDns}) {
+		t.Fatalf("pacing lost the platform's accepted carriers = %+v", pacing)
+	}
 	if fixture.directoryState(testActivateIpv4) == "" {
 		t.Fatal("the record left the directory")
 	}
@@ -229,6 +233,9 @@ func TestExtenderActivatorFailedRenewalKeepsTheRecord(t *testing.T) {
 	pacing, _ = store.family(4)
 	if !status.Activated || pacing.State != ExtenderPacingRenewalFailed || pacing.RecordExpireTime != expire || !pacing.Hold {
 		t.Fatalf("after the failed renewal: status = %+v, pacing = %+v", status, pacing)
+	}
+	if !pacing.PortsKnown || !slices.Equal(pacing.AcceptedCarriers, []string{ExtenderCarrierTcp, ExtenderCarrierQuic, ExtenderCarrierDns}) {
+		t.Fatalf("the failed renewal lost the platform's accepted carriers = %+v", pacing)
 	}
 }
 
@@ -316,7 +323,8 @@ func TestExtenderActivatorRestartPostsOnceJitteredFromAValidRecord(t *testing.T)
 		},
 	)
 	fixture.waitPass()
-	if status := fixture.activator.Status().Family(4); !status.Activated {
+	if status := fixture.activator.Status().Family(4); !status.Activated || status.PortsKnown ||
+		len(status.Carriers) != 0 || len(status.DnsPorts) != 0 || len(status.RefusedCarriers) != 0 {
 		t.Fatalf("restored status = %+v", status)
 	}
 	fixture.step(9 * time.Minute)
@@ -363,6 +371,110 @@ func TestExtenderActivatorPersistsThePostedCarriers(t *testing.T) {
 	pacing, _ := store.family(4)
 	if !slices.Equal(pacing.PostedCarriers, []string{ExtenderCarrierTcp, ExtenderCarrierDns}) {
 		t.Fatalf("posted carriers = %v", pacing.PostedCarriers)
+	}
+}
+
+// The pacing stores what the platform accepted and refused on the post that
+// made the record, not only what was offered, so a restart can show the
+// platform's answer.
+func TestExtenderActivatorPersistsTheAcceptedPorts(t *testing.T) {
+	store := newTestPacingStore()
+	fixture := newTestActivatorFixtureWithOperator(
+		t,
+		func(operator *testActivateOperator) {
+			operator.setRefusedCarriers([]*ExtenderActivateCarrierRefusal{{Carrier: ExtenderCarrierQuic, Port: 443, Error: "no answer"}})
+			operator.setDnsPorts([]int{DefaultDnsPort, DefaultWhodisPort})
+		},
+		func(settings *ExtenderActivatorSettings) {
+			settings.ApiUrlV6 = ""
+			settings.PacingStore = store
+			settings.Carriers = func() []string { return []string{ExtenderCarrierTcp, ExtenderCarrierDns} }
+		},
+	)
+	fixture.waitPass()
+	fixture.waitPost()
+	fixture.waitActivation()
+	store.waitSave(t)
+	pacing, _ := store.family(4)
+	raw, err := json.Marshal(pacing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		PortsKnown       bool                  `json:"ports_known"`
+		AcceptedCarriers []string              `json:"accepted_carriers"`
+		AcceptedDnsPorts []int                 `json:"accepted_dns_ports"`
+		RefusedCarriers  []ExtenderCarrierPort `json:"refused_carriers"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored.PortsKnown ||
+		!slices.Equal(stored.AcceptedCarriers, []string{ExtenderCarrierTcp, ExtenderCarrierDns}) ||
+		!slices.Equal(stored.AcceptedDnsPorts, []int{DefaultDnsPort, DefaultWhodisPort}) ||
+		!slices.Equal(stored.RefusedCarriers, []ExtenderCarrierPort{{Carrier: ExtenderCarrierQuic, Port: 443}}) {
+		t.Fatalf("stored pacing = %s", raw)
+	}
+}
+
+// A restart from a pacing record that carries the platform's answer restores
+// the accepted carriers, the accepted dns ports and the refused carriers, so
+// the status reports the platform's answer rather than leaving every bound port
+// unconfirmed. The restored answer does not make the restart post sooner.
+func TestExtenderActivatorRestoresTheAcceptedPorts(t *testing.T) {
+	store := newTestPacingStore()
+	var startTime time.Time
+	fixture := newTestActivatorFixtureWithPrepare(
+		t,
+		func(fixture *testActivatorFixture) {
+			startTime = fixture.clock.Now()
+			expire := startTime.Add(25 * time.Hour)
+			applyTestOperatorRecord(t, fixture.directory, fixture.operator, fixture.publicKey,
+				startTime, expire, testActivateIpv4)
+			raw, err := json.Marshal(map[string]any{
+				"public_key": fixture.publicKey,
+				"families": map[string]any{
+					"4": map[string]any{
+						"state":                   ExtenderPacingActivated,
+						"record_expire_time":      expire,
+						"last_attempt_at":         startTime.Add(-time.Hour),
+						"next_allowed_attempt_at": startTime.Add(19 * time.Hour),
+						"ip":                      testActivateIpv4,
+						"posted_carriers":         []string{ExtenderCarrierTcp, ExtenderCarrierQuic, ExtenderCarrierDns},
+						"posted_dns_ports":        []int{DefaultDnsPort, DefaultWhodisPort},
+						"ports_known":             true,
+						"accepted_carriers":       []string{ExtenderCarrierTcp, ExtenderCarrierDns},
+						"accepted_dns_ports":      []int{DefaultDnsPort, DefaultWhodisPort},
+						"refused_carriers":        []map[string]any{{"carrier": ExtenderCarrierQuic, "port": 443}},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var record ExtenderActivationPacingRecord
+			if err := json.Unmarshal(raw, &record); err != nil {
+				t.Fatal(err)
+			}
+			store.record = &record
+		},
+		func(settings *ExtenderActivatorSettings) {
+			settings.ApiUrlV6 = ""
+			settings.PacingStore = store
+			settings.postJitterForTest = func(time.Duration) time.Duration { return 10 * time.Minute }
+		},
+	)
+	fixture.waitPass()
+	status := fixture.activator.Status().Family(4)
+	if status == nil || !status.Activated || !status.PortsKnown ||
+		!slices.Equal(status.Carriers, []string{ExtenderCarrierTcp, ExtenderCarrierDns}) ||
+		!slices.Equal(status.DnsPorts, []int{DefaultDnsPort, DefaultWhodisPort}) ||
+		!slices.Equal(status.RefusedCarriers, []ExtenderCarrierPort{{Carrier: ExtenderCarrierQuic, Port: 443}}) {
+		t.Fatalf("restored status = %+v", status)
+	}
+	fixture.step(9 * time.Minute)
+	if count := fixture.operator.postCount(4); count != 0 {
+		t.Fatalf("posts before the jittered restart post = %d, expected none", count)
 	}
 }
 

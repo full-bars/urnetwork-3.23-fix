@@ -659,6 +659,12 @@ type ExtenderFamilyActivationStatus struct {
 	Carriers        []string
 	DnsPorts        []int
 	RefusedCarriers []ExtenderCarrierPort
+	// Whether Carriers, DnsPorts and RefusedCarriers are known for the standing
+	// record: true after an answer in this process, and true when a stored
+	// pacing record carried them. False only for a family restored from an older
+	// pacing record that stored none; its ports have not been checked since the
+	// restart.
+	PortsKnown bool
 	// The pacing (ExtenderActivationPacing): how the last attempt ended, and when
 	// the next is allowed. Zero before the family has posted.
 	PacingState      string
@@ -1811,6 +1817,11 @@ type extenderActivateAnswer struct {
 	// on a refusal, whether the operator's required test found no answer from
 	// this host on the tcp carrier (C2a, RequiredTestUnreachable)
 	unreachable bool
+	// on a success, what the platform accepted and refused, carried into the
+	// pacing record so a restart reports the platform's answer
+	acceptedCarriers []string
+	acceptedDnsPorts []int
+	refusedCarriers  []ExtenderCarrierPort
 }
 
 // Posts the families in `due`, in key order, and moves each one's schedule by
@@ -1961,6 +1972,9 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 				answer.outcome == extenderActivateRefused && 0 < answer.retryAfter,
 				schedule.postedCarriers,
 				schedule.postedDnsPorts,
+				answer.acceptedCarriers,
+				answer.acceptedDnsPorts,
+				answer.refusedCarriers,
 			)
 			persist = true
 		}
@@ -2361,7 +2375,25 @@ func (self *ExtenderActivator) activateUrl(
 	if self.settings.OnActivated != nil {
 		self.settings.OnActivated(ipVersion, result)
 	}
-	return extenderActivateAnswer{outcome: extenderActivateActivated, renewal: renewal}
+	return extenderActivateAnswer{
+		outcome:          extenderActivateActivated,
+		renewal:          renewal,
+		acceptedCarriers: slices.Clone(result.Carriers),
+		acceptedDnsPorts: slices.Clone(result.DnsPorts),
+		refusedCarriers:  extenderRefusedCarrierPorts(result.RefusedCarriers),
+	}
+}
+
+// The refused carriers of one activation answer as the carrier port pairs the
+// family status and the pacing record keep.
+func extenderRefusedCarrierPorts(refusals []*ExtenderActivateCarrierRefusal) []ExtenderCarrierPort {
+	var ports []ExtenderCarrierPort
+	for _, refusal := range refusals {
+		if refusal != nil {
+			ports = append(ports, ExtenderCarrierPort{Carrier: refusal.Carrier, Port: refusal.Port})
+		}
+	}
+	return ports
 }
 
 // renewalTime reads only a record signed by an accepted root for this key.
@@ -2633,12 +2665,8 @@ func (self *ExtenderActivator) recordSuccess(
 	}
 	family.Carriers = slices.Clone(result.Carriers)
 	family.DnsPorts = slices.Clone(result.DnsPorts)
-	family.RefusedCarriers = nil
-	for _, refusal := range result.RefusedCarriers {
-		if refusal != nil {
-			family.RefusedCarriers = append(family.RefusedCarriers, ExtenderCarrierPort{Carrier: refusal.Carrier, Port: refusal.Port})
-		}
-	}
+	family.RefusedCarriers = extenderRefusedCarrierPorts(result.RefusedCarriers)
+	family.PortsKnown = true
 	if len(recovered) != 0 {
 		self.log.Infof("🌉✅ [extender] %s: the platform now accepts %s after renewal.\n", extenderFamilyName(ipVersion), strings.Join(recovered, ", "))
 	}

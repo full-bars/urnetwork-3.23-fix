@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- The extender's saved pacing record keeps what the platform accepted and refused, so after a restart the port status reports the platform's answer. A record saved by an older version shows its bound ports as not checked since restart.
+
 ## [v3.23.0-fix.38.0] - 2026-12-23
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
