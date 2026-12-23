@@ -253,7 +253,7 @@ func (r *extenderRole) rootKeyDirectory(apiUrl string) *connect.ExtenderDirector
 				networkHost = connect.ExtenderNetworkHostName(apiHost)
 			}
 		} else {
-			r.directory, networkHost = newProviderExtenderDirectory(r.ctx, apiUrl)
+			r.directory, networkHost = newProviderExtenderDirectory(r.ctx, apiUrl, true)
 		}
 		r.setDiscoveryDirectory(r.directory, networkHost)
 	})

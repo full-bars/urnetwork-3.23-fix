@@ -397,7 +397,9 @@ func (m *extenderManager) DetachActivation(inputs *extenderActivationInputs) {
 
 func (m *extenderManager) ensureDirectoryLocked() *connect.ExtenderDirectory {
 	if m.directory == nil && m.ctx != nil && m.ctx.Err() == nil {
-		m.directory, _ = newProviderExtenderDirectory(m.ctx, m.apiUrl)
+		// a slot's probes can build the directory before the role starts
+		on, _ := extenderSetting(m.environ)
+		m.directory, _ = newProviderExtenderDirectory(m.ctx, m.apiUrl, on && m.directEnabled())
 	}
 	return m.directory
 }

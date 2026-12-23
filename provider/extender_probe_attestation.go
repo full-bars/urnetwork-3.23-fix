@@ -85,8 +85,12 @@ func newExtenderProbeManager() *extenderProbeManager {
 	}
 }
 
-func newProviderExtenderDirectory(ctx context.Context, apiUrl string) (*connect.ExtenderDirectory, string) {
+// servesFeed says the extender role will serve this directory to other clients.
+// The directory then keeps the platform's post-quantum proofs from its load on,
+// so a restart still serves the ones it stored.
+func newProviderExtenderDirectory(ctx context.Context, apiUrl string, servesFeed bool) (*connect.ExtenderDirectory, string) {
 	settings := connect.DefaultExtenderDirectorySettings()
+	settings.KeepPostQuantumProofs = servesFeed
 	networkHost := ""
 	if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
 		networkHost = connect.ExtenderNetworkHostName(apiHost)
