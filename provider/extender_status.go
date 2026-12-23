@@ -286,18 +286,25 @@ func extenderFamilyPorts(ports []extenderPortReading, family *connect.ExtenderFa
 			state = "bound, not confirmed"
 			fields := strings.Fields(port.Name)
 			if active && family != nil && len(fields) == 2 {
-				number, _ := strconv.Atoi(fields[1])
-				carrier := map[string]string{"tcp": connect.ExtenderCarrierTcp, "udp": connect.ExtenderCarrierQuic, "dns": connect.ExtenderCarrierDns}[fields[0]]
-				accepted := slices.Contains(family.Carriers, carrier)
-				if carrier == connect.ExtenderCarrierDns {
-					accepted = accepted && slices.Contains(family.DnsPorts, number)
-				}
-				if accepted {
-					state = "bound, accepted"
-				}
-				for _, refused := range family.RefusedCarriers {
-					if refused.Carrier == carrier && refused.Port == number {
-						state = "bound, probe failed"
+				if !extenderFamilyAnswerKnown(family) {
+					// a family restored from a pacing record written before the
+					// platform's answer was stored: the port is bound, and the
+					// platform's view of it has not been checked since the restart
+					state = "bound, not checked since restart"
+				} else {
+					number, _ := strconv.Atoi(fields[1])
+					carrier := map[string]string{"tcp": connect.ExtenderCarrierTcp, "udp": connect.ExtenderCarrierQuic, "dns": connect.ExtenderCarrierDns}[fields[0]]
+					accepted := slices.Contains(family.Carriers, carrier)
+					if carrier == connect.ExtenderCarrierDns {
+						accepted = accepted && slices.Contains(family.DnsPorts, number)
+					}
+					if accepted {
+						state = "bound, accepted"
+					}
+					for _, refused := range family.RefusedCarriers {
+						if refused.Carrier == carrier && refused.Port == number {
+							state = "bound, probe failed"
+						}
 					}
 				}
 			}
@@ -305,6 +312,17 @@ func extenderFamilyPorts(ports []extenderPortReading, family *connect.ExtenderFa
 		out = append(out, extenderFamilyPortReading{Name: port.Name, State: state})
 	}
 	return out
+}
+
+// Whether the platform's answer about this family's carriers and ports is known:
+// true after an answer in this process, and true when a stored pacing record
+// carried it. False only for a family restored from an older pacing record,
+// whose ports say they have not been checked since the restart.
+func extenderFamilyAnswerKnown(family *connect.ExtenderFamilyActivationStatus) bool {
+	return family.PortsKnown ||
+		len(family.Carriers) != 0 ||
+		len(family.DnsPorts) != 0 ||
+		len(family.RefusedCarriers) != 0
 }
 
 func extenderFamilyReadingOf(ipVersion int, family *connect.ExtenderFamilyActivationStatus, attached bool, tcpUp bool, now time.Time) extenderFamilyReading {
