@@ -3,8 +3,11 @@
 ## [Unreleased]
 
 - The provider checks contract deadlines against measured platform time. Queue age still uses elapsed local time.
+
 - The provider asks named DNS-over-HTTPS resolvers before the default resolvers.
+
 - Extender directories discard unused proof data. A provider that runs the extender role keeps the proofs it serves, also across a restart.
+
 - Pool statistics count discarded returns. The provider can compute its security policy hash without copying the full blocklists.
 
 ### Added
@@ -26,70 +29,49 @@
 - **Low-memory tier caps when `SetMemoryBudget <= 32 MiB`.** Scales down `DmcaSecurityPolicySettings.MaxFlows` (4096 vs 65536), `ReceiveBufferSettings.MaxPeerSequenceCount` (40 vs the peer-slot limit, 4096 to 32768 scaled by RAM), `EncryptionSettings.MaxSessionCount` (32 vs the peer-slot limit, 4096 to 32768 scaled by RAM), and `StreamBufferSettings.MaxStreamSequenceCount` (16 vs 1024). Defaults at 64 MiB and above are unchanged.
 
 - **Configurable security stats destination cap.** `SecurityPolicyStatsSettings` (`DefaultSecurityPolicyStatsSettings`, `MemoryScaledCount(..., 128)`) bounds tracked destinations in `NewSecurityPolicyStatsCollector` and `MultiClientSettings`.
+
 - **Selectable probe coverage view in the `urnet-tools top` Proxies heatmap.** The `m` menu adds a `Heatmap view` row (`proxy.heatmap_view` in `top.conf`: `health`, `ipv6`, `linked_maps`, `probe_coverage`) to pick the health heatmap, the IPv6 layer, the three linked maps or probe coverage, remembered across runs; `h` and `x` stay session-only toggles. Probe coverage draws three stacked bars over the online proxies for IPv6 decided, UDP decided and UDP over IPv6 decided, split into yes, no, unknown and not probed/unchecked with distinct colours and glyphs, decided counts over their denominators with percentages (`<1%` for tiny non-zero shares, never `0%`), a totals line and a plain unknown/not-probed note. The heatmap stays visible beside the bars when the pane is wide enough and the view falls back to bars only at 80 columns; an older provider without IPv6 or UDP detail shows its totals and why the missing bars are absent. `urnet-tools top --demo` covers the view, and the help overlay names it.
 
 - **Three linked maps view in `urnet-tools top` Proxies heatmap.** Press `x` on the Overview page to toggle three linked maps (Health, IPv6 capability and UDP) that share one column-major group layout and one linked cursor across keyboard arrows and mouse hover. Digits `1` through `9` count affected members (`9` means nine or more), the detail line and `Enter`/click popup give exact counts and the proxy ID range, probe coverage shows decided vs unknown vs not-probed counts, dot motion and afterglow are disabled in the linked view so glyphs stay steady, narrow terminals fall back to a compact stacked or single-map layout with a note, older providers without IPv6 or UDP detail show the Health map with a one-line note, and `urnet-tools top --demo` now supplies synthetic proxy grid and detail data so the view can be previewed offline.
 
-- **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
-
-- **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` now creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` with the same not-a-symlink guard, leaving any real `provider` file untouched.
-
-- **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update, and allowed by `enforce_install_tree_perms` so updates that swap `urnetwork` continue to pass while foreign symlinks are still refused. A real file named `provider` is left alone.
-
-- **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
-
-- **Mainnet fleet runtime 600 test coverage.** `provider fleet` commands admit Finney runtime 600 (`node-subtensor/600/3/1`, enacted at block 9,751,811) when given the reviewed `runtime-600.json` authority document (SHA-256 `b7eafed4b6e3c4d5059312b072e2f25638a1a61b51073d094dd122ae7b22a3df`) via `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Added deterministic test coverage pinning admission across all seven fleet runtime purposes and refusal when an older authority document is passed.
-
-- **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
-
 - **`urnet-tools top` adds a selectable dashboard style with the new `blend` layout.** The classic `split` layout stays the default. Pass `--style blend`, set `style = blend` in `~/.config/urnet-tools/top.conf`, or press `V` to cycle styles. In `blend` mode, Overview (page 1) shows four Scoreboard cards (`↑ TOTAL`, `↓ TOTAL`, `↑ BILLABLE`, `↓ BILLABLE`) and a two-line Extender ribbon with a compact IPv4/IPv6 split; Traffic, Billable and Total (pages 4, 5 and 6) show three-minute stacked bands; pages 2, 3, 7, 8, 9 and 0 stay unchanged. Stacked graphs draw IPv4 (`#508CEE`) below IPv6 (`#C1F28C`), guarantee at least one visible IPv6 cell whenever `v6 > 0`, add a dedicated one-row IPv6 strip on its own scale, and fall back to combined single-colour bars when the provider snapshot has nil IPv6 counters. Press `N`, `X`, `I`, `E` or `S` to toggle the Now, Extender, Internals, Events and Resources popups (`Esc` closes; `R` stays the Traffic chart toggle).
 
-- **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
-
-- **The provider answers a `cpu_window` control request with its CPU split.** The provider samples about five seconds of the Go CPU profiler, reuses the result for 15 seconds, and reports tenths of a percent for `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The states are `ok`, `warming`, `busy` and `unavailable`.
-
-- **The Lanes page in `urnet-tools top` shows OUT and BACK lanes.** It also shows per-carrier extender lanes, marked as relayed by extender, bytes only, and the CPU subsystem split.
-
-- **The `urnet-tools top` pages have new names and keys.** The strip reads Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4 / IPv6, Bytes and Host. Remote is now Traffic, System is now Host, and Flow and Panel are now Lanes and Gauges. The number keys follow the position of the page in the strip, and the tenth page is `0`.
-
-- **The Gauges page in `urnet-tools top` shows traffic and CPU dials.** Open Gauges to see OUT requests, BACK replies, extender bytes and warning lamps.
-
-- **The Host page in `urnet-tools top` shows CPU and memory.** It graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
-
-- **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
-
-- **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
-
-- **`urnet-tools top` shows the provider's CPU load.** The provider reports the CPU time its process has used, in seconds, and the time it read it. The Resources panel works out the load from the change between two readings and shows it as a percentage of one core, where 100% is one core, with a trend beside it. The CPU time itself is exported as the counter `urnet_cpu_seconds_total`, which is a total in seconds and not a load. The row is absent on Windows and with a provider that does not send the figure.
-
 ### Changed
+
+- **Blocklist data refreshed again.** The CFAA egress table holds 48,885 IPv4 and 886 IPv6 ranges, and the blocked host set holds 182,087 hosts.
 
 - **Each TCP and UDP flow starts with small queues.** A flow allocated its three full packet queues up front. They now hold 8 packets and grow to the same maximum the first time they fill, which saves about 24 KiB for each flow that never builds a backlog.
 
 - **The Chrome TLS hello is now the default everywhere.** Apps and tools that never set the switch present it too. Set `tls-hello go` or `URNETWORK_TLS_HELLO=go` to turn it off.
+
 - **Idle send sequences for control, server-role and nonzero logical data lanes retire after 120s.** `ControlIdleTimeout`, `DataLaneIdleTimeout`, and `ServerIdleTimeout` default to 120s, matching the peer receive idle timeout so reopened sequences do not lose their first pack. This fork has no logical data lanes yet, so client-role sends use lane zero and keep `IdleTimeout` (300s).
-
-- **Blocklist data refreshed.** The CFAA egress table holds 46,018 IPv4 and 663 IPv6 ranges, and the blocked host set holds 182,069 hosts (`b1c21addbb`).
-
-- **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
 
 ### Fixed
 
 - The provider no longer keeps a little memory for every closed internal route. Memory grew with traffic and uptime.
+
 - A busy send sequence no longer checks its whole resend queue on every pass for expired entries.
+
 - **Leftover extender directory temporary files are removed.** An interrupted save of `extender_directory.json` left its `.tmp` file on disk for good. The provider now removes such files at start, once they are at least one hour old and no process is writing them.
 
 - `urnet-tools update` confirms a legacy takeover, or restores the previous binary, only on consistent evidence from the control socket.
+
 - The Docker updater checks the staged file and the running provider. It fails when it cannot confirm the new version.
+
 - A refused mail connection no longer pushes out a live one.
+
 - One source holds at most 8 of the 16 fragment reassembly slots, so it cannot push out another source's fragments.
+
 - The shakedown checks fail on an incomplete report, and check the provider that is actually running.
 
 - The macOS and Windows installers check the provider archive against the release sha256 digest before they unpack it. A wrong digest stops the install. A release with no digest gives a warning.
+
 - A client keeps a bounded share of the mail flow table (128 entries), and refusal markers give way to connections. A legacy takeover is confirmed only against a known earlier instance.
 
 - **A download no longer stalls when its TCP sequence number wraps.** A flow that crossed 2^32 stopped for good.
+
 - **A provider answers TCP keepalives.** Idle connections through a provider are no longer dropped by apps that use keepalives.
+
 - **A peer can no longer aim connectivity checks at the provider or its LAN.** Private and local ICE candidates are refused unless the peer is on your own network.
 
 - **A failed HotSwap restores the previous binary when the old provider still answers.** `urnet-tools update` now rolls back if the last control-socket answer comes from the instance that ran before the trigger. A silent socket still leaves the installed binary in place.
@@ -111,6 +93,48 @@
 - **Providers limit each authenticated remote client to 60 SMTP submission connections per rolling hour.** Refused connections do not count. The fixed table holds 1,024 clients and refuses a new client when full. Alternate submission ports follow the same encryption rules and limit. This line has no memory-ledger charge for the table.
 
 - **Proxy IPv6 and IPv6 UDP probes classify IPv4-only and non-IPv6-UDP proxies instead of leaving them `unknown`.** Stage 1 dials up to two IPv6 targets per pass and sends no data. IPv6 routing refusal (`0x03`, `0x04`, `0x08`) is `no` immediately. A SOCKS5 ruleset refusal (`0x02`) on both probe targets is confirmed against two unrelated IPv6 destinations: reachability of either is `yes`, refusal of both is `no`, and an inconclusive confirmation stays `unknown`. When both targets fail with a CONNECT-reply timeout, hang-up (EOF, reset or Windows `WSAECONNABORTED` 10053) or `0x01` general failure after a fresh IPv4 control proves the proxy forwards traffic, it pauses and runs a second full pass of up to two targets; a success on that pass overrides the negative and records `yes`, and `no` is recorded only if that pass also fails (otherwise `unknown`). Stage 2 tries `api6.ipify.org` with fallback to `ipv6.icanhazip.com`, caches AAAA lookups for 10 minutes, reuses a fresh IPv6 TCP exit for up to 6 hours, and bounds each address attempt to 6 seconds including the proxy dial while trying one address per host per round so a slow service cannot starve the fallback. Stages 1, 2 and 3 each get their own 15-second limit, bounded by the parent context and a 45-second cap. The IPv6 stage treats a cached IPv4 UDP verdict as live proof only while it is under 5 minutes old, rechecks that expiry at dispatch and at each decision, relaxes the STUN reply source-IP check to match the expected port and 96-bit transaction ID, and bounds each STUN host lookup so a slow lookup leaves time for the fallback. Stage 3 records `udp: no` when the proxy refused `UDP ASSOCIATE` (`0x02`, `0x07`, `0x08`), or when both IPv6 STUN servers completed unanswered requests over a working UDP relay after Stage 2 learned the IPv6 TCP exit and that exit is still fresh; other relay open errors do not skip Stage 3, local socket failures are not counted as server silence, and IPv6 STUN silence without a fresh TCP exit stays `unknown`. Re-probe intervals now back off for `yes` with `udp: unknown` (`1h -> 2h -> 4h -> 12h`) and `yes` with `udp: no` (`6h -> 12h -> 24h -> 72h`) instead of retrying hourly. On pools with many IPv4-only proxies, this is expected to move most `unknown` IPv6 counts to `no`, report real `udp: no` counts for IPv6 proxies without IPv6 UDP, and reduce background probe traffic.
+
+## [v3.23.0-fix.37.4] - 2026-12-21
+
+### Added
+
+- **The Windows installer creates a `provider.cmd` shim next to `urnetwork.exe`.** Typing `provider` in PowerShell or cmd now invokes `urnetwork.exe` in the same directory without needing admin rights, and survives updates. Existing non-urnetwork `provider.exe` or `provider.cmd` files are left untouched by both install and uninstall.
+
+- **The OpenBSD installer links `provider` into `/usr/local/bin` alongside `urnet-tools`.** `link_tool` now creates `/usr/local/bin/provider -> /usr/local/libexec/urnetwork-provider/bin/urnetwork` with the same not-a-symlink guard, leaving any real `provider` file untouched.
+
+- **The FreeBSD installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink through `priv` on install and update, and allowed by `enforce_install_tree_perms` so updates that swap `urnetwork` continue to pass while foreign symlinks are still refused. A real file named `provider` is left alone.
+
+- **The macOS installer links `provider` to `urnetwork` inside `$install_path/bin`.** Created as a relative symlink on install and update so `provider` resolves on PATH alongside `urnetwork`, leaving any real `provider` file untouched.
+
+- **Mainnet fleet runtime 600 test coverage.** `provider fleet` commands admit Finney runtime 600 (`node-subtensor/600/3/1`, enacted at block 9,751,811) when given the reviewed `runtime-600.json` authority document (SHA-256 `b7eafed4b6e3c4d5059312b072e2f25638a1a61b51073d094dd122ae7b22a3df`) via `--mainnet-runtime-authority` and `--mainnet-runtime-authority-sha256`. Added deterministic test coverage pinning admission across all seven fleet runtime purposes and refusal when an older authority document is passed.
+
+- **The Linux installer and `urnet-tools update` link `provider` next to `urnetwork`.** The docs and the release download call the program `provider`, but a machine set up by the installer only had `urnetwork`, so `provider sn-status` printed `command not found`. `provider` is now a second name for `urnetwork`, linked into `~/.local/bin` and `/usr/local/bin` with the other tools. A real file named `provider` is left alone. The uninstall step removes only links that point into the install, and now also removes the `urtop` and `urlogs` links, which it missed before.
+
+- **`provider fleet init` creates a canonical fleet manifest locally.** Redirect its output to a file for the other fleet commands.
+
+- **The provider answers a `cpu_window` control request with its CPU split.** The provider samples about five seconds of the Go CPU profiler, reuses the result for 15 seconds, and reports tenths of a percent for `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The states are `ok`, `warming`, `busy` and `unavailable`.
+
+- **The Lanes page in `urnet-tools top` shows OUT and BACK lanes.** It also shows per-carrier extender lanes, marked as relayed by extender, bytes only, and the CPU subsystem split.
+
+- **The `urnet-tools top` pages have new names and keys.** The strip reads Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4 / IPv6, Bytes and Host. Remote is now Traffic, System is now Host, and Flow and Panel are now Lanes and Gauges. The number keys follow the position of the page in the strip, and the tenth page is `0`.
+
+- **The Gauges page in `urnet-tools top` shows traffic and CPU dials.** Open Gauges to see OUT requests, BACK replies, extender bytes and warning lamps.
+
+- **The Host page in `urnet-tools top` shows CPU and memory.** It graphs the provider process and shows Linux host CPU load, memory breakdown and swap.
+
+- **The Overview graphs in `urnet-tools top` show upload and download on one filled graph.** Billable and total traffic each draw upload above the line and download below it, filled with a colour gradient, with the peaks labelled. A 1 hour or 24 hour zoom keeps the single graphs. The resources panel shows a resident memory trend beside the `rss` figure.
+
+- **The Bytes page in `urnet-tools top` shows the extender traffic per port with lifetime totals.** The provider now saves what each extender port relayed, split by IPv4 and IPv6, in `extender_bytes_tally.json` in its state directory, and keeps counting across restarts and updates. The page shows the total relayed, the rate now, one stacked IPv4 and IPv6 bar for all ports, and one row per port with a bar, its total, its rate, a 30 minute trend and its live connections. Press `e` on the page to switch between the lifetime count and the count since the provider started. Ports that have moved nothing yet keep their row. The IPv4 and IPv6 billable and moved sums at the top of the page are bars as well.
+
+- **`urnet-tools top` shows the provider's CPU load.** The provider reports the CPU time its process has used, in seconds, and the time it read it. The Resources panel works out the load from the change between two readings and shows it as a percentage of one core, where 100% is one core, with a trend beside it. The CPU time itself is exported as the counter `urnet_cpu_seconds_total`, which is a total in seconds and not a load. The row is absent on Windows and with a provider that does not send the figure.
+
+### Changed
+
+- **Blocklist data refreshed.** The CFAA egress table holds 46,018 IPv4 and 663 IPv6 ranges, and the blocked host set holds 182,069 hosts (`b1c21addbb`).
+
+- **The extender port status words are shorter.** `bound, platform status unknown` is now `bound, not confirmed`, `bound, accepted by the platform` is now `bound, accepted`, and `bound, left out by the platform (probe failed)` is now `bound, probe failed`. The old words were cut off in a narrow `top` panel. A newer `urnet-tools top` still colours the older wording as a warning.
+
+### Fixed
 
 - **The ed25519 public key checks refuse small-order and non-canonical keys.** Extender records, transfer keys and the wire verifier now reject keys that can sign for any message and keys with a second encoding.
 

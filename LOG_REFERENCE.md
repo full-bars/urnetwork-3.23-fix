@@ -1338,6 +1338,10 @@ Persists the current billable transfer rate to `~/.urnetwork/billable_rate` on a
 
 The provider names the proxy a contract belongs to after a vertical bar, set off from the verb: `acquired`, `denied`, `closed` and `checkpointed` (the line a close report prints when it is sent as a checkpoint instead of a final close) all read `[contract] <verb> | proxy[<index>] (<address>)`, and a direct slot reads `proxy[0] (direct)`. The bar is the only change from earlier releases, which joined the proxy to the verb with a space. A contract manager with no proxy description prints no bar and no proxy.
 
+`[contract]close reports the platform has not acknowledged hold <n> bytes, at least <limit>: no new contract requests until they retire` means the provider paused new contract requests. `[contract]close reports hold <n> bytes, under <limit>: contract requests resume` ends the pause.
+
+`[tls]<tag> retired idle session for peer <id> as <role> c=<true|false> for capacity` means the encryption session table was full, so the provider closed an idle session to admit a new peer. It prints at log level 1 or higher.
+
 A contract is the platform's bandwidth grant for relaying a client's traffic. These lines bracket a contract's life:
 
 | Field | Meaning |
