@@ -79,8 +79,25 @@ var importantLogMarkers = []string{
 	"[proxy][trim] received",
 	"[proxy][trim] applied",
 	"[proxy][trim] startup",
+	// Memory-pressure decisions (AIMD shrink/grow of the URL pool, the GC
+	// governor, the memory-pressure summary) are the only record of why a box
+	// ran a smaller pool than its list. Each line is emitted on a state change
+	// or at a throttled cadence, never per proxy.
+	"[proxy][pressure]",
+	// Thrash-watchdog state changes: the thrashing onset and easing lines carry
+	// the memory picture a restart or a cut pool is explained by. The bare
+	// "[thrash]" marker also matches the "[proxy][thrash]" lines (the prefixed
+	// form contains it); both are listed so each surface is named. Its own
+	// escape/restart lines are written through critLog to the fsynced
+	// events.log, so this marker adds nothing to them, and nothing is lost.
+	"[proxy][thrash]",
+	"[thrash]",
 	"[oomcap]",
 	"[proxy][resources]",
+	// The one cleanup line that reports an eviction. The other
+	// "[proxy][cleanup]" lines are per-pass warnings (a lock, a read, or a
+	// write that failed), not a shed or eviction, so they stay on the RAM log.
+	"[proxy][cleanup] automatically removed",
 	// The extender serving role logs only state transitions and one line per
 	// carrier bind failure. The state line is the only record of whether the
 	// role took the host's ports, so keep it in the important buffer.
