@@ -62,7 +62,7 @@ func TestUdp4BufferSendReturnsPacketOnBackpressureDrop(t *testing.T) {
 	udp4Buffer.sequences[bufferId] = seq
 
 	seedPacket := MessagePoolGet(2048)
-	seq.sendItems <- &UdpSendItem{udp: udp, ipPacket: seedPacket}
+	seq.sendItems.in() <- &UdpSendItem{udp: udp, ipPacket: seedPacket}
 
 	packet := MessagePoolGet(2048)
 	success, err := udp4Buffer.send(TransferPath{}, protocol.ProvideMode_Network, udp, 0, packet)

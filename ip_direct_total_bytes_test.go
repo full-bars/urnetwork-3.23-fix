@@ -231,7 +231,7 @@ func TestTcpSequenceDirectSocketCountsTotalBytes(t *testing.T) {
 	done := make(chan struct{})
 	go func() { seq.Run(); close(done) }()
 
-	seq.sendItems <- &TcpSendItem{tcp: &parsedTcp{syn: true}, ipPacket: MessagePoolGet(2048)}
+	seq.sendItems.in() <- &TcpSendItem{tcp: &parsedTcp{syn: true}, ipPacket: MessagePoolGet(2048)}
 
 	waitBytes(t, "TotalRx", bw.TotalRx.Load, uint64(len(greeting)))
 	if bw.BillableRx.Load() != 0 || bw.BillableTx.Load() != 0 {
@@ -242,7 +242,7 @@ func TestTcpSequenceDirectSocketCountsTotalBytes(t *testing.T) {
 	// segment at that sequence is not a retransmit, so it is written to the
 	// destination socket and counted as total sent.
 	const outgoing = "request from the client"
-	seq.sendItems <- &TcpSendItem{tcp: &parsedTcp{syn: false, seq: 1, payload: []byte(outgoing)}, ipPacket: MessagePoolGet(2048)}
+	seq.sendItems.in() <- &TcpSendItem{tcp: &parsedTcp{syn: false, seq: 1, payload: []byte(outgoing)}, ipPacket: MessagePoolGet(2048)}
 	waitBytes(t, "TotalTx", bw.TotalTx.Load, uint64(len(outgoing)))
 	if bw.BillableRx.Load() != 0 || bw.BillableTx.Load() != 0 {
 		t.Fatalf("the socket layer must not touch billable: %d/%d", bw.BillableRx.Load(), bw.BillableTx.Load())
