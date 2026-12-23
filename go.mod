@@ -174,3 +174,7 @@ replace github.com/urnetwork/goidenticons => github.com/urnetwork/goidenticons v
 replace github.com/urnetwork/quic-go => github.com/urnetwork/quic-go v0.0.0-20261123174147-dea870c3e5e6
 
 replace gvisor.dev/gvisor => github.com/urnetwork/gvisor v0.0.0-20261206164923-0e19706f06fb
+
+// pion/sctp v1.12.2 plus a small cwnd-limited slow-start patch. See
+// sctp/URNETWORK.md for what differs from the upstream release.
+replace github.com/pion/sctp => ./sctp
