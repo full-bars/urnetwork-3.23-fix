@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	receiveHoldEmptyPackCount         = 128
-	receiveHoldLargeContractPackCount = 32
+	receiveHoldEmptyPackCount         = 6600
+	receiveHoldLargeContractPackCount = 700
 	receiveHoldLargeContractByteCount = 8 * 1024
 	receiveHoldEmptyPackCapacity      = 32 * 1024
 	receiveHoldLargeContractCapacity  = 64 * 1024
@@ -180,12 +180,23 @@ func TestReceiveHoldChargesDecodedFrameRecords(t *testing.T) {
 }
 
 func TestReceiveHoldBoundsEmptyFramePacks(t *testing.T) {
-	const (
-		frameCount = 64
-		wantHeld   = 3
-	)
+	const frameCount = 64
 
-	sequence := newReceiveHoldMemoryTestSequence(t, kib(4))
+	capacity := kib(4)
+	retainedCapacity := receiveHoldRetainedMaxByteCount(capacity)
+	if retainedCapacity != mib(16) {
+		t.Fatalf("retained capacity for a %d byte hold = %d, want the 16 MiB floor", capacity, retainedCapacity)
+	}
+	probe := makeReceiveHoldEmptyFramePack(t, 2, frameCount)
+	charge := receivePackRetainedByteCount(probe)
+	MessagePoolReturn(probe.TransferFrameBytes)
+	if charge <= 0 {
+		t.Fatalf("empty-frame pack charge = %d", charge)
+	}
+	// admission rejects at maxQueueByteCount <= queueByteCount+charge
+	wantHeld := int((retainedCapacity - 1) / charge)
+
+	sequence := newReceiveHoldMemoryTestSequence(t, capacity)
 	t.Cleanup(func() {
 		for _, item := range sequence.receiveQueue.Clear() {
 			item.messagePoolReturn()
@@ -193,7 +204,7 @@ func TestReceiveHoldBoundsEmptyFramePacks(t *testing.T) {
 	})
 
 	admitted := 0
-	for i := 0; i < 8; i += 1 {
+	for i := 0; i < wantHeld+2; i += 1 {
 		receivePack := makeReceiveHoldEmptyFramePack(t, uint64(i+2), frameCount)
 		ok, err := sequence.receive(receivePack)
 		if err != nil {
@@ -207,7 +218,7 @@ func TestReceiveHoldBoundsEmptyFramePacks(t *testing.T) {
 		}
 	}
 	if admitted != wantHeld {
-		t.Fatalf("held %d empty-frame packs, want %d under the retained limit", admitted, wantHeld)
+		t.Fatalf("held %d empty-frame packs, want %d under the %d byte retained limit", admitted, wantHeld, retainedCapacity)
 	}
 }
 

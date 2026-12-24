@@ -39,10 +39,10 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Purpose**: Keep receive holds bounded on retained memory without shrinking the message window, and refuse a nack that names a full open contract.
 
-**Files changed**: `transfer.go`, `transfer_queue.go`, `frame_protobuf.go`, `transfer_queue_byte_accounting_test.go`. **Files added**: `transfer_receive_hold_memory_test.go`, `transfer_receive_nack_contract_test.go`.
+**Files changed**: `transfer.go`, `transfer_queue.go`, `frame_protobuf.go`, `transfer_queue_byte_accounting_test.go`, `transfer_receive_hold_memory_test.go`. **Files added**: `transfer_receive_hold_memory_test.go`, `transfer_receive_hold_limit_test.go`, `transfer_receive_nack_contract_test.go`.
 
 **Behavior**:
-- Message bytes in the out-of-order hold stay under `ReceiveQueueMaxByteCount`. Retained bytes have their own ceiling of 8 times that value.
+- Message bytes in the out-of-order hold stay under `ReceiveQueueMaxByteCount`. Retained bytes have their own ceiling of the larger of 16 times that value and 16 MiB, so a small hold still carries small packs through loss and reordering.
 - The retained charge includes the wire buffer root, decoded frame records (96 bytes each), frame copies, the contract frame record and copy, and the fixed item overhead.
 - A Pack with more than 64 frames is refused at decode.
 - A nack that names an open contract with no room is refused instead of accepted without a debit.

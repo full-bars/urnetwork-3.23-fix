@@ -6625,8 +6625,8 @@ func (self *ReceiveSequence) receive(receivePack *ReceivePack) (bool, error) {
 // measured from the delivered point, not the free space. It is the message-byte
 // capacity that `commitHeldPrefix` and the receive queue enforce, so a sender
 // that keeps within it cannot force an eviction. Retained memory has its own
-// separate higher ceiling of 8 times this value. Never negative; zero would
-// tell a sender the receiver can hold nothing.
+// separate higher ceiling, the larger of 16 times this value and 16 MiB. Never
+// negative; zero would tell a sender the receiver can hold nothing.
 func (self *ReceiveSequence) receiveWindowAdvertisement() ByteCount {
 	window := self.receiveBufferSettings.ReceiveQueueMaxByteCount
 	if budget := self.receiveBufferSettings.ReceiveQueueBudget; budget != nil {
@@ -7583,8 +7583,10 @@ const receiveHoldItemOverheadByteCount = ByteCount(512)
 const receiveHoldFrameRecordByteCount = ByteCount(96)
 
 // receiveHoldRetainedByteCountMultiplier gives retained memory its own ceiling
-// above the advertised message-byte window.
-const receiveHoldRetainedByteCountMultiplier = ByteCount(8)
+// above the advertised message-byte window, with a 16 MiB minimum so a small
+// hold can still carry small packs under loss and reordering.
+const receiveHoldRetainedByteCountMultiplier = ByteCount(16)
+const receiveHoldRetainedMinByteCount = ByteCount(16 * 1024 * 1024)
 
 func receiveHoldRetainedMaxByteCount(maxByteCount ByteCount) ByteCount {
 	if maxByteCount <= 0 {
@@ -7593,7 +7595,10 @@ func receiveHoldRetainedMaxByteCount(maxByteCount ByteCount) ByteCount {
 	if math.MaxInt64/receiveHoldRetainedByteCountMultiplier < maxByteCount {
 		return math.MaxInt64
 	}
-	return receiveHoldRetainedByteCountMultiplier * maxByteCount
+	return max(
+		receiveHoldRetainedByteCountMultiplier*maxByteCount,
+		receiveHoldRetainedMinByteCount,
+	)
 }
 
 // receivePackRetainedByteCount is the retained allocation charge for a pack
