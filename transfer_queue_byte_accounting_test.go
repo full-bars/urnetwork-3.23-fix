@@ -235,3 +235,32 @@ func TestTransferQueueLifetimeBudgetStopsQueueReservation(t *testing.T) {
 	AssertEqual(t, queue.borrowedByteCount, ByteCount(0))
 	AssertEqual(t, budget.UsedByteCount(), ByteCount(0))
 }
+
+// The retained cap and the protocol window can each refuse an arrival. An
+// empty queue still admits one item, so a single oversized pack is held and
+// then blocks every further pack.
+func TestTransferQueueCanAddWithinByteCountsGatesBothTotals(t *testing.T) {
+	queue := newTransferQueue[*transferItem](func(a *transferItem, b *transferItem) int {
+		return 0
+	})
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, kib(8), kib(1)), true)
+
+	queue.Add(&transferItem{
+		messageId:        NewId(),
+		messageByteCount: 0,
+		queueByteCount:   kib(1),
+		sequenceNumber:   1,
+	})
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, kib(1), kib(2)+512), true)
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, kib(1)+512, kib(2)), false)
+	AssertEqual(t, queue.CanAddWithinByteCounts(kib(2), 0, kib(2)), false)
+
+	budget := NewTransferMemoryBudget(kib(8))
+	queue.setBudget(budget, 0)
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, kib(1), kib(8)), true)
+	budget.Reserve(kib(7))
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, kib(1), kib(8)), false)
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, 0, kib(8)), false)
+	budget.Release(kib(1))
+	AssertEqual(t, queue.CanAddWithinByteCounts(0, 0, kib(8)), true)
+}

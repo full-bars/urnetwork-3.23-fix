@@ -236,6 +236,41 @@ func (self *transferQueue[T]) CanAddWithQueueByteCount(
 	return borrowTargetByteCount-self.borrowedByteCount <= self.budget.Available()
 }
 
+// CanAddWithinByteCounts gates both totals by maxByteCount: the protocol
+// window on byteCount and a retained-memory cap on queueByteCount. A receive
+// hold has no shared budget by default, so the retained cap keeps empty packs
+// and large contract frames bounded inside the per-sequence limit.
+func (self *transferQueue[T]) CanAddWithinByteCounts(
+	byteCount ByteCount,
+	queueByteCount ByteCount,
+	maxByteCount ByteCount,
+) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+
+	// always allow at least one item
+	if len(self.orderedItems) == 0 && !self.lifetimeBudget {
+		return true
+	}
+	if maxByteCount <= self.byteCount+byteCount {
+		return false
+	}
+	if maxByteCount <= self.queueByteCount+queueByteCount {
+		return false
+	}
+	if self.budget == nil {
+		return true
+	}
+	// probe at least one byte above the current size, so a zero byteCount
+	// still requires headroom to grow above the floor
+	probeByteCount := max(
+		self.queueByteCount+queueByteCount,
+		self.queueByteCount+1,
+	)
+	borrowTargetByteCount := max(0, probeByteCount-self.minByteCount)
+	return borrowTargetByteCount-self.borrowedByteCount <= self.budget.Available()
+}
+
 // Clear removes every item, releasing all borrowed budget. The items are
 // returned for the caller to finalize (ack callbacks, pool returns). Used at
 // sequence teardown, where the queue is dropped wholesale.

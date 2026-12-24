@@ -6467,6 +6467,7 @@ func (self *ReceiveSequence) receive(receivePack *ReceivePack) (bool, error) {
 			messageId:        messageId,
 			sequenceNumber:   sequenceNumber,
 			messageByteCount: receivePack.MessageByteCount,
+			queueByteCount:   receivePackRetainedByteCount(receivePack),
 		},
 
 		// contractId:      contractId,
@@ -6539,7 +6540,11 @@ func (self *ReceiveSequence) receive(receivePack *ReceivePack) (bool, error) {
 	} else {
 		// store only up to a max size in the receive queue
 		canQueue := func(byteCount ByteCount) bool {
-			return self.receiveQueue.CanAdd(byteCount, self.receiveBufferSettings.ReceiveQueueMaxByteCount)
+			return self.receiveQueue.CanAddWithinByteCounts(
+				byteCount,
+				item.QueueByteCount(),
+				self.receiveBufferSettings.ReceiveQueueMaxByteCount,
+			)
 		}
 
 		// What a full hold does with an arrival earlier than what it holds
@@ -7052,9 +7057,10 @@ func (self *ReceiveSequence) updateContract(item *receiveItem) bool {
 			if receiveContract.expired() {
 				return false
 			}
-			if receiveContract.update(item.messageByteCount) {
-				return true
-			}
+			// A named open contract is authoritative for this item. If its
+			// debit fails, the no-contract rule must not accept the item:
+			// the head would credit that same contract and find no debit.
+			return receiveContract.update(item.messageByteCount)
 		}
 	} else if self.receiveContract != nil {
 		if self.receiveContract.expired() {
@@ -7550,6 +7556,45 @@ func newSequenceContract(log Logger, tag string, contract *protocol.Contract, mi
 		c.expirationTimeUnixMilli = &d
 	}
 	return c, nil
+}
+
+// MessagePoolRootByteCount returns the pooled allocation size class backing
+// message, or the slice capacity for a buffer that did not come from the pool.
+func MessagePoolRootByteCount(message []byte) ByteCount {
+	c := cap(message)
+	switch c - MessagePoolMetaByteCount {
+	case 2048, 4096, 16384, 32768, 65536:
+		return ByteCount(c - MessagePoolMetaByteCount)
+	default:
+		return ByteCount(c)
+	}
+}
+
+// receiveHoldItemOverheadByteCount is the fixed per-item cost a receive hold
+// retains: the receiveItem, decoded Pack and Frame records, and the queue's
+// maps and heap entries.
+const receiveHoldItemOverheadByteCount = ByteCount(512)
+
+// receivePackRetainedByteCount is the retained allocation charge for a pack
+// held out of order. The wire buffer's pool root, each decoded frame copy and
+// the fixed per-item overhead are charged; MessageByteCount only counts
+// payload frame bytes and misses empty packs and contract frames.
+func receivePackRetainedByteCount(receivePack *ReceivePack) ByteCount {
+	if receivePack == nil {
+		return 0
+	}
+	byteCount := MessagePoolRootByteCount(receivePack.TransferFrameBytes)
+	if receivePack.Pack != nil {
+		for _, frame := range receivePack.Pack.Frames {
+			if frame != nil {
+				byteCount += MessagePoolRootByteCount(frame.MessageBytes)
+			}
+		}
+		if frame := receivePack.Pack.ContractFrame; frame != nil {
+			byteCount += MessagePoolRootByteCount(frame.MessageBytes)
+		}
+	}
+	return byteCount + receiveHoldItemOverheadByteCount
 }
 
 func (self *sequenceContract) update(byteCount ByteCount) bool {
