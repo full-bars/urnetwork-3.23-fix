@@ -3312,6 +3312,7 @@ func (self *SendSequence) dropExpiredRetained(sendTime time.Time) {
 }
 
 func (self *SendSequence) Run() {
+	defer self.sendWindow.release()
 	// This fork has no logical data-lane subsystem, so lane zero is the only
 	// client-role send sequence. Control and server-role sequences still take
 	// their shorter class timeouts here; a logical-lane port passes its lane.
@@ -3478,6 +3479,10 @@ func (self *SendSequence) Run() {
 
 		if self.resendQueue.IsEmpty() {
 			timeout = idleTimeout
+			// one batch of acks can empty the queue with more data waiting
+			if len(self.packs) == 0 {
+				self.sendWindow.release()
+			}
 		} else {
 			self.sendWindow.sample(sendTime, self.rttWindow)
 			timeout = self.sendBufferSettings.AckTimeout
@@ -4611,6 +4616,12 @@ func (self *SendSequence) ackItemCounted(item *sendItem, countYield bool) {
 	// the far end confirmed these bytes arrived; that is what earns resend budget
 	if countYield {
 		recordTransferAckedBytes(len(item.transferFrameBytes))
+		self.sendWindow.observeAcked(
+			item.MessageByteCount(),
+			time.Now(),
+			self.sendBufferSettings.ResendQueueMaxByteCount,
+			self.rttWindow.minRtt,
+		)
 		self.noteYieldAckedBytes(len(item.transferFrameBytes))
 	}
 	self.releaseUnreliableFlight(item)

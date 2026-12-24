@@ -23,6 +23,7 @@ import (
 //	go test -run TestSendWindowPathTable -window-table -v .
 
 var windowTable = flag.Bool("window-table", false, "measure the send window path table")
+var windowGrowth = flag.Bool("window-growth", false, "measure the table with send window growth on")
 
 const windowPathMessageByteCount = 8 * 1024
 
@@ -307,21 +308,31 @@ func TestSendWindowPathHarness(t *testing.T) {
 	}
 }
 
+// every round trip at the two fast rates with 1 and 8 flows, then the slow link
+// and 40 flows at 200 ms only, which keeps the table under an hour
 func windowPathCells(dropEvery int) []windowPathCell {
 	cells := []windowPathCell{}
 	for _, advertised := range []ByteCount{kib(320), mib(2) + kib(512), mib(8), mib(32)} {
-		for _, roundTrip := range []time.Duration{20, 100, 200, 500} {
-			for _, megabits := range []int{10, 100, 1000} {
-				for _, flows := range []int{1, 8, 40} {
-					cells = append(cells, windowPathCell{
-						roundTrip:  roundTrip * time.Millisecond,
-						megabits:   megabits,
-						flows:      flows,
-						advertised: advertised,
-						dropEvery:  dropEvery,
-					})
+		add := func(roundTripMillis int, megabits int, flows int) {
+			cells = append(cells, windowPathCell{
+				roundTrip:  time.Duration(roundTripMillis) * time.Millisecond,
+				megabits:   megabits,
+				flows:      flows,
+				advertised: advertised,
+				dropEvery:  dropEvery,
+			})
+		}
+		for _, roundTrip := range []int{20, 100, 200, 500} {
+			for _, megabits := range []int{100, 1000} {
+				for _, flows := range []int{1, 8} {
+					add(roundTrip, megabits, flows)
 				}
 			}
+		}
+		add(200, 10, 1)
+		add(200, 10, 8)
+		for _, megabits := range []int{10, 100, 1000} {
+			add(200, megabits, 40)
 		}
 	}
 	return cells
@@ -338,9 +349,13 @@ func TestSendWindowPathTable(t *testing.T) {
 	if !*windowTable {
 		t.Skip("set -window-table to measure")
 	}
+	if *windowGrowth {
+		SetSendWindowGrowth(true)
+		defer SetSendWindowGrowth(false)
+	}
 	for _, dropEvery := range []int{0, 500} {
 		for _, cell := range windowPathCells(dropEvery) {
-			fmt.Println(windowPathRow(cell, runWindowPath(t, cell, 4*time.Second, 4*time.Second)))
+			fmt.Println(windowPathRow(cell, runWindowPath(t, cell, 3*time.Second, 3*time.Second)))
 		}
 	}
 }

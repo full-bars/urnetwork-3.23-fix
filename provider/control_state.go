@@ -257,6 +257,7 @@ var controlKeys = map[string]bool{
 	"h3":                          true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
+	"send_window_growth":          true,
 	"h3_datagram":                 true,
 	"h3_datagram_send":            true,
 	"ip_version":                  true,
