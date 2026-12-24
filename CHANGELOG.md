@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- **Diagnostic text no longer keeps the second and later values of an authorization list.** Only the first element of a JSON or Go list was removed, so a later custom or scheme-less value reached the bundle and the share archive. Every element is now removed.
 - **Diagnostic text no longer keeps the end of a secret that contains a quote.** In JSON that was itself quoted, such as a logged request body, the scrubber stopped at a quote inside the value and left the rest of the token or authorization header in the bundle and the share archive. The whole value is now removed.
 - **A closed SCTP association lets go of its timers.** The rtx and ack timers keep the association as their observer, and the Go runtime can hold a stopped timer and its function reaches, so a closed peer connection stayed live in memory. Closing the timers now clears the observer.
 - **`urnet-tools diag --share` replaces the server's public address behind NAT.** The share archive replaced the host's network card addresses only. The address the platform sees, logged on the `activate address` line and the extender health line, stayed in the archive although `SHARE-NOTES.txt` says the server cannot be located from it. Both addresses are now replaced with server-ip stand-ins.

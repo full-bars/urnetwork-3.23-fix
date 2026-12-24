@@ -94,7 +94,7 @@ func diagRedactBasic(s string) string {
 
 // diagRedactAuthHeaders replaces the value of each authorization header.
 func diagRedactAuthHeaders(s string) string {
-	return diagReplaceValues(s, diagAuthHeaderRe, func(_ string, at int) (string, int) {
+	return diagReplaceValues(s, diagAuthHeaderRe, func(key string, at int) (string, int) {
 		end, ok := diagQuotedEnd(s, at)
 		if !ok {
 			end = at + len(diagBareValueRe.FindString(s[at:]))
@@ -102,7 +102,20 @@ func diagRedactAuthHeaders(s string) string {
 		if end == at {
 			return "", at
 		}
-		return diagRedactAuthValue(s[at:end]), end
+		value := s[at:end]
+		out := diagRedactAuthValue(value)
+		// Every further element of a quoted list is a credential too.
+		for ok && diagOpensList(key) {
+			sep := diagListSepRe.FindString(s[end:])
+			next, more := diagQuotedEnd(s, end+len(sep))
+			if sep == "" || !more {
+				break
+			}
+			value = s[end+len(sep) : next]
+			out += sep + diagRedactAuthValue(value)
+			end = next
+		}
+		return out, end
 	})
 }
 
@@ -180,7 +193,9 @@ var (
 	// whatever its scheme. A quoted value stops at its closing quote so JSON
 	// after it stays; a bracketed value (a printed map) stops at the closing
 	// bracket.
-	diagAuthHeaderRe = regexp.MustCompile(`(?i)[A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?`)
+	diagAuthHeaderRe = regexp.MustCompile(`(?i)[A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*(?:(?:\[\]string\{|\[)\s*)?`)
+	// What stands between two elements of a quoted list.
+	diagListSepRe = regexp.MustCompile(`^\s*,\s*`)
 	// An authorization value that is not quoted.
 	diagBareValueRe    = regexp.MustCompile(`^[^\]\r\n]+`)
 	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)

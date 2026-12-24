@@ -71,6 +71,13 @@ func diagReplaceValues(s string, keyRe *regexp.Regexp, redact func(match string,
 	return b.String()
 }
 
+// diagOpensList reports whether the matched key is followed by the opening of
+// a list.
+func diagOpensList(key string) bool {
+	key = strings.TrimRight(key, " \t\r\n")
+	return strings.HasSuffix(key, "[") || strings.HasSuffix(key, "{")
+}
+
 // diagSecretValueEnd returns the end of a JSON secret value: a quoted string
 // or a number.
 func diagSecretValueEnd(s string, at int) int {
