@@ -64,6 +64,12 @@ type sendWindowSamples struct {
 	total ByteCount
 }
 
+// growthActive is false when there is nothing for observeAcked to do: growth is
+// off and this sequence has none of it left to return.
+func (self *sendWindowState) growthActive() bool {
+	return sendWindowGrowth.enabled.Load() || self.samples != nil
+}
+
 // observeAcked records delivered bytes and, at most once per sample interval,
 // resizes the growth held above configured.
 func (self *sendWindowState) observeAcked(

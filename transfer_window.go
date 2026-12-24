@@ -146,6 +146,15 @@ func (self *sendWindowState) observeHeld(now time.Time) {
 	self.heldAt.Store(now.UnixNano())
 }
 
+// holdClock is the time limit needs. It reads the clock only once the peer has
+// held something, which keeps the send path free of it on a clean path.
+func (self *sendWindowState) holdClock() time.Time {
+	if self.heldAt.Load() == 0 {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
 func (self *sendWindowState) holding(now time.Time) bool {
 	heldAt := self.heldAt.Load()
 	return heldAt != 0 && now.UnixNano()-heldAt < int64(sendWindowHoldLapse)
