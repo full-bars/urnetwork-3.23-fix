@@ -804,10 +804,14 @@ func updateProvider(p Provider, cfg updateConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := releasesignature.VerifyDownload(url, assetName, cfg.Digest); err != nil {
+	signed, err := releasesignature.VerifyDownload(url, assetName, cfg.Digest)
+	if err != nil {
 		return fmt.Errorf("release signature: %w", err)
 	}
 	fmt.Println("sha256 verified")
+	if signed {
+		fmt.Println("release signature verified")
+	}
 
 	// Extract only the needed arch's provider binary.
 	extractDir := filepath.Join(cfg.StageDir, "extract-"+cfg.Tag)
@@ -1907,8 +1911,12 @@ func selfUpdateToolTo(exePath string, cfg updateConfig) error {
 		}
 		fmt.Println("tool sha256 verified")
 	}
-	if err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...); err != nil {
+	signed, err := releasesignature.VerifyDownload(url, cfg.ToolAsset, cfg.ToolDigest, toolMustList(cfg)...)
+	if err != nil {
 		return fmt.Errorf("release signature: %w", err)
+	}
+	if signed {
+		fmt.Println("release signature verified")
 	}
 	if !isRecognizedExecutable(staged) {
 		return fmt.Errorf("staged tool %s is not a %s executable (corrupted or wrong asset) — refusing to install", staged, runtime.GOOS)

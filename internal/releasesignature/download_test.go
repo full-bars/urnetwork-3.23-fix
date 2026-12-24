@@ -30,10 +30,10 @@ func TestVerifyDownload(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	if err := VerifyDownload(srv.URL+"/release/asset.tar.gz", "asset.tar.gz", digest); err != nil {
+	if _, err := VerifyDownload(srv.URL+"/release/asset.tar.gz", "asset.tar.gz", digest); err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyDownload(srv.URL+"/release/asset.tar.gz", "asset.tar.gz", fmt.Sprintf("%064x", 0)); err == nil {
+	if _, err := VerifyDownload(srv.URL+"/release/asset.tar.gz", "asset.tar.gz", fmt.Sprintf("%064x", 0)); err == nil {
 		t.Fatal("accepted the wrong digest")
 	}
 }
@@ -60,10 +60,10 @@ func TestVerifyDownloadRefusesAnotherReleasesList(t *testing.T) {
 	}))
 	defer srv.Close()
 	url := srv.URL + "/v2/urnet-tools-linux-amd64"
-	if err := VerifyDownload(url, "urnet-tools-linux-amd64", digest, "urnetwork-provider-v1.tar.gz"); err != nil {
+	if _, err := VerifyDownload(url, "urnet-tools-linux-amd64", digest, "urnetwork-provider-v1.tar.gz"); err != nil {
 		t.Fatalf("a list naming the required file was refused: %v", err)
 	}
-	if err := VerifyDownload(url, "urnet-tools-linux-amd64", digest, "urnetwork-provider-v2.tar.gz"); err == nil {
+	if _, err := VerifyDownload(url, "urnet-tools-linux-amd64", digest, "urnetwork-provider-v2.tar.gz"); err == nil {
 		t.Fatal("a list from another release was accepted")
 	}
 }
