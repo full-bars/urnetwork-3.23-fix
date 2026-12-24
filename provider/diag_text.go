@@ -61,7 +61,7 @@ func diagScrubText(text string) string {
 	// Bearer tokens.
 	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
 	// Authorization headers, and Basic credentials without one.
-	s = diagAuthHeaderRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagAuthHeaderRe.ReplaceAllStringFunc(s, diagRedactAuthHeader)
 	s = diagRedactBasic(s)
 	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
 	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
@@ -88,6 +88,54 @@ func diagRedactBasic(s string) string {
 		}
 		return sub[1] + "REDACTED"
 	})
+}
+
+// diagRedactAuthHeader replaces the value of one matched authorization header
+// with REDACTED. A known scheme word stays, and a quote around the value is
+// kept so the text after a JSON value stays readable.
+func diagRedactAuthHeader(m string) string {
+	sub := diagAuthHeaderRe.FindStringSubmatch(m)
+	if len(sub) < 2 {
+		return m
+	}
+	prefix := sub[1]
+	rest := m[len(prefix):]
+	open := ""
+	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+		open = rest[:1]
+		rest = rest[1:]
+	} else if len(rest) > 1 && rest[0] == '\\' {
+		i := 0
+		for i < len(rest) && rest[i] == '\\' {
+			i++
+		}
+		if i < len(rest) && (rest[i] == '"' || rest[i] == '\'') {
+			open = rest[:i+1]
+			rest = rest[i+1:]
+		}
+	}
+	closeQuote := ""
+	if open != "" && strings.HasSuffix(rest, open) {
+		closeQuote = open
+		rest = rest[:len(rest)-len(open)]
+	}
+	scheme := ""
+	lower := strings.ToLower(rest)
+	for _, name := range []string{"basic", "bearer", "negotiate", "ntlm", "token", "apikey"} {
+		if strings.HasPrefix(lower, name) && len(rest) > len(name) && (rest[len(name)] == ' ' || rest[len(name)] == '	') {
+			j := len(name)
+			for j < len(rest) && (rest[j] == ' ' || rest[j] == '	') {
+				j++
+			}
+			scheme = rest[:j]
+			rest = rest[j:]
+			break
+		}
+	}
+	if open != "" && closeQuote == "" {
+		closeQuote = open
+	}
+	return prefix + open + scheme + "REDACTED" + closeQuote
 }
 
 // diagIsSecretKey reports whether a settings key names credential
@@ -118,9 +166,8 @@ var (
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
 	// The value of an authorization header, printed as a header line, in
-	// JSON or as a Go map. A digest value has several parts, so the rest
-	// of the line goes.
-	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ \t]*[:=][ \t]*\[?\\*["']?)(?:digest[ \t]+[^\r\n]*|((?:basic|bearer|negotiate|ntlm|token|apikey)[ \t]+)?([^\s"',;\\\]]+))`)
+	// JSON or as a Go map. The whole value goes, whatever the scheme.
+	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?)(?:\\+"(?:[^"\\\r\n]|\\+[^"\\\r\n])*(?:\\+"?)?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\]\r\n]+)`)
 	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)
 	diagParenUserRe    = regexp.MustCompile(`\(user [^)]+\)`)
 	diagUserAssignRe   = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
