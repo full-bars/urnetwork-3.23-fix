@@ -28,6 +28,7 @@
 
 - **`provider operators` prints the signature of the operator list.** The line reads `signature: serial N, signed by the subnet owner's key`, or says the cache is the unsigned list kept from before lists were signed. The supervisor log names the serial, and the supervisor and `provider auth --operator` say when a signed list moved an operator's endpoints.
 
+- **An automatic update no longer goes back a version.** When the latest release in the feed is older than the installed provider or tool, `urnet-tools update` and `self-update` leave it as it is and say so. `--tag` still goes back.
 - **The release check after signing verifies the signature.** `scripts/post-tag-check.sh` checks it with the built-in public keys and compares SHA256SUMS with the release assets. The release workflow stops instead of replacing the files of a signed release.
 - `urnet-tools` retries a failed signature download, says when it verified a release signature, and tells a mirror operator why a 403 stops the update.
 - Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.

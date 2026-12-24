@@ -186,6 +186,14 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	// A tag the operator named, or an exact asset by --url, may go back to an
+	// older release. A tag taken from the release feed may not. A re-exec adds
+	// --tag itself, so the parent says which of the two it was.
+	autoTag := cfg.Tag == "" && cfg.AssetURL == ""
+	if reexecuted && os.Getenv(urnetUpdateAutoTagEnv) == "1" {
+		autoTag = true
+	}
+
 	providers := updateDiscoverFn()
 	if reexecuted && (t.Unit != "" || t.StateDir != "") {
 		matches := 0
@@ -289,6 +297,25 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 		}
 	}
 
+	if autoTag {
+		var kept []Provider
+		for _, p := range chosen {
+			if isDowngrade(p.Version, cfg.Tag) {
+				fmt.Printf("provider %s: not updated, it runs %s, which is newer than the latest release %s (to go back: update --tag %s)\n", providerLabel(p), p.Version, cfg.Tag, cfg.Tag)
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if len(chosen) > 0 && len(kept) == 0 {
+			return nil
+		}
+		chosen = kept
+		if isDowngrade(ToolVersion, cfg.Tag) {
+			fmt.Printf("tool self-update skipped (%s is newer than the latest release %s)\n", ToolVersion, cfg.Tag)
+			cfg.ToolDigest = ""
+		}
+	}
+
 	// Confirm the version choice only when a human can answer. -f, a
 	// dry-run (which prints without acting) and an unattended run each
 	// cover it already.
@@ -358,6 +385,9 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			}
 			reexecArgs := buildReexecArgs(os.Args, argChosen, all, cfg.Tag)
 			reexecEnv := reexecEnvironment(os.Environ(), chosen)
+			if autoTag {
+				reexecEnv = append(reexecEnv, urnetUpdateAutoTagEnv+"=1")
+			}
 			exe := resolvedExecutablePath()
 			_ = os.RemoveAll(stageDir)
 			if err := reExecToolFn(exe, reexecArgs, reexecEnv); err != nil {
@@ -518,6 +548,7 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 	}
 
 	cfg.ToolPinnedByURL = cfg.ToolAssetURL != "" && cfg.Tag == ""
+	autoTag := cfg.Tag == "" && cfg.ToolAssetURL == ""
 
 	// Resolve the release + tool asset digest.
 	var rel *releaseInfo
@@ -534,6 +565,10 @@ func cmdSelfUpdate(args []string, force, dryRun bool) error {
 		if err != nil {
 			return err
 		}
+	}
+	if autoTag && isDowngrade(ToolVersion, cfg.Tag) {
+		fmt.Printf("not updated: %s is newer than the latest release %s (to go back: self-update --tag %s)\n", ToolVersion, cfg.Tag, cfg.Tag)
+		return nil
 	}
 	toolAsset, terr := runningToolAssetName()
 	if terr != nil {

@@ -6,6 +6,8 @@ The updater can verify the signature and match the asset against the signed dige
 
 `urnet-tools` prints `release signature verified` when it checked one. It asks for each signature file up to three times after a network error or a server error. A mirror used with `--url` must answer 404 for a file it does not have; any other answer, 403 included, stops the update.
 
+An update that takes its version from the release feed never goes back to an older release: a provider or tool that is newer than the latest release is left as it is. To go back, name the version with `--tag`. An exact asset given with `--url` is installed as given. Versions that cannot be ordered, such as `dev`, are updated as before.
+
 `urnet-tools` has the same file name in every release. The updater therefore also requires a signed list to name `urnetwork-provider-<tag>.tar.gz` of the version it is installing, so a signed list from another release is refused.
 
 The shell and PowerShell installers do not verify these signatures. The Docker image's update scripts do not verify them either.
