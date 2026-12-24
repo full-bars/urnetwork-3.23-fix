@@ -115,7 +115,8 @@ func histogramBucket(bounds []float64, value float64) int {
 type sendWindowState struct {
 	// advertised+1, so zero means the peer never advertised
 	advertisedPlusOne atomic.Int64
-	// when the peer last acknowledged an item out of order, in unix nanos.
+	// when the peer last acknowledged an item out of order, in nanoseconds
+	// elapsed since sendWindowHoldOrigin (the monotonic clock in production).
 	// Written by the ack worker, zero until it happens.
 	heldAt     atomic.Int64
 	nextSample time.Time
@@ -142,8 +143,12 @@ func (self *sendWindowState) advertised() (ByteCount, bool) {
 	return ByteCount(v - 1), 0 < v
 }
 
+// sendWindowHoldOrigin is the process start value the hold timer counts from,
+// so a wall clock step cannot move the hold.
+var sendWindowHoldOrigin = time.Now()
+
 func (self *sendWindowState) observeHeld(now time.Time) {
-	self.heldAt.Store(now.UnixNano())
+	self.heldAt.Store(now.Sub(sendWindowHoldOrigin).Nanoseconds())
 }
 
 // holdClock is the time limit needs. It reads the clock only once the peer has
@@ -157,7 +162,7 @@ func (self *sendWindowState) holdClock() time.Time {
 
 func (self *sendWindowState) holding(now time.Time) bool {
 	heldAt := self.heldAt.Load()
-	return heldAt != 0 && now.UnixNano()-heldAt < int64(sendWindowHoldLapse)
+	return heldAt != 0 && now.Sub(sendWindowHoldOrigin).Nanoseconds()-heldAt < int64(sendWindowHoldLapse)
 }
 
 // The peer window clamp, on unless an operator turns it off. It limits a
