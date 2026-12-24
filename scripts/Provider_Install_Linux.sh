@@ -148,9 +148,10 @@ report_extender_port ()
                 ;;
         esac
     fi
-    # Where this user may bind 443 already (root, or the capability is set), the
-    # extender can run now: say which ports it uses. Otherwise
-    # offer_extender_capability prints the same note after it fixes that.
+    # Where this user may bind 443 already (root, the capability is set, or
+    # the sysctl threshold allows it), the extender can run now: say which
+    # ports it uses. Otherwise offer_extender_capability prints the same note
+    # after it fixes that.
     can_bind=1
     if [ "$(id -u 2>/dev/null)" != 0 ] && ! want_system_service; then
         can_bind=0
@@ -159,6 +160,17 @@ report_extender_port ()
                 *cap_net_bind_service*) can_bind=1 ;;
             esac
         fi
+        if [ "$can_bind" -eq 0 ]; then
+            port_start_file="${URNETWORK_PORT_START_FILE:-/proc/sys/net/ipv4/ip_unprivileged_port_start}"
+            if [ -r "$port_start_file" ]; then
+                port_start=""
+                read -r port_start < "$port_start_file" 2>/dev/null || true
+                case "$port_start" in
+                    ''|*[!0-9]*) ;;
+                    *) [ "$port_start" -le 443 ] && can_bind=1 ;;
+                esac
+            fi
+        fi
     fi
     [ "$can_bind" -eq 1 ] && extender_ports_note
     return 0
@@ -166,7 +178,10 @@ report_extender_port ()
 
 # offer_extender_capability fixes the one thing a non-root user cannot do alone:
 # listen on TCP 443. Only the extender needs it; the provider is unaffected. It
-# asks first, runs ONE command (sudo setcap on the provider file) and verifies it.
+# asks first. On a systemd host with sudo it sets up the system service, which
+# grants the capability at every start, so an update cannot remove it (the
+# caller runs setup_system_service when this returns 10). Everywhere else it
+# offers a single `sudo setcap` on the provider file and verifies it.
 # It never prompts without a terminal (the update timer, a container, FORCE=1):
 # there it prints the command instead. Declining or failing never fails the
 # install. A pipe or redirected output is never treated as interactive.
@@ -182,15 +197,54 @@ offer_extender_capability ()
             *cap_net_bind_service*) return 0 ;;
         esac
     fi
+    # a low sysctl threshold already lets this user listen on TCP 443
+    port_start_file="${URNETWORK_PORT_START_FILE:-/proc/sys/net/ipv4/ip_unprivileged_port_start}"
+    if [ -r "$port_start_file" ]; then
+        port_start=""
+        read -r port_start < "$port_start_file" 2>/dev/null || true
+        case "$port_start" in
+            ''|*[!0-9]*) ;;
+            *) [ "$port_start" -le 443 ] && return 0 ;;
+        esac
+    fi
     quoted_file=$(printf '%s' "$provider_file" | sed "s/'/'\\\\''/g")
     cmd="sudo setcap cap_net_bind_service=+ep '$quoted_file'"
+    # The system service works only where systemd is init (not OpenRC, not a
+    # container without systemd) and sudo can write the unit.
+    system_ok=0
+    if [ "${has_systemd:-0}" -eq 1 ] && [ "${has_openrc:-0}" -eq 0 ] &&
+        [ -n "${systemd_booted_dir:-}" ] && [ -d "${systemd_booted_dir:-}" ] &&
+        command -v sudo >/dev/null 2>&1; then
+        system_ok=1
+    fi
     ext_tty=${extender_tty:-/dev/tty}
     pr_warn "Extender: not running yet. It needs TCP 443, and this user is not allowed to listen on that port. Only the extender needs this: the provider itself is not affected."
     # Probe by OPENING the terminal: a readable /dev/tty node can still fail to open.
     # A subshell, not a brace group: a failed redirect on the special builtin ":"
     # makes a POSIX-mode shell (bash run as sh) exit instead of returning false.
     if [ "${FORCE:-0}" = "1" ] || [ ! -t 0 ] || [ ! -t 1 ] || ! ( : < "$ext_tty" ) 2>/dev/null || ! command -v sudo >/dev/null 2>&1; then
-        pr_info "To allow it, run once: $cmd"
+        if [ "$system_ok" -eq 1 ]; then
+            pr_info "To allow it, run the installer once with --system:"
+            pr_info "  curl -fSsL https://install.fullbars.xyz | sh -s -- install --system"
+        else
+            pr_info "To allow it, run once: $cmd"
+        fi
+        return 0
+    fi
+    if [ "$system_ok" -eq 1 ]; then
+        printf '\n  I can set up the system service:\n      It runs the provider as you, not as root, and keeps TCP 443 allowed across updates.\n  This asks for your sudo password once. Run it now? [y/N] '
+        ans=""
+        read -r ans < "$ext_tty" || ans=""
+        printf '\n'
+        case "$ans" in
+            [Yy]*)
+                pr_info "Extender: setting up the system service. It runs the provider as you, not as root."
+                return 10
+                ;;
+            *)
+                pr_info "Skipped. The provider runs normally. To allow the extender later, run the installer with --system: curl -fSsL https://install.fullbars.xyz | sh -s -- install --system"
+                ;;
+        esac
         return 0
     fi
     printf '\n  I can allow it with one command:\n      %s\n  This asks for your sudo password once. Run it now? [y/N] ' "$cmd"
@@ -1958,6 +2012,15 @@ EOF
     fi
     sanitize_restart_dropins
     if want_system_service; then
+        # an offer accepted after `prepare` wrote a user unit candidate: the
+        # system service replaces it, so drop that candidate and backup
+        if [ -n "${unit_candidate:-}" ]; then
+            rm -f "$unit_candidate" 2>/dev/null || true
+        fi
+        if [ "${unit_backup_made:-0}" -eq 1 ]; then
+            rm -f "$systemd_service.old" 2>/dev/null || true
+            unit_backup_made=0
+        fi
         unit_changed=0
     else
         pr_info "Installing urnetwork.service in %s" "$systemd_service"
@@ -3539,14 +3602,14 @@ do_install ()
     cd "$workdir" || exit 1
 
     # the user unit's state, before the install stops it, for the system
-    # service that takes it over
+    # service that takes it over (either --system or the port 443 offer)
     user_unit_was_active=0
-    if [ "$system_service" -eq 1 ] && [ "$has_systemd" -eq 1 ] && [ -f "$systemd_service" ]; then
-        systemctl --user is-active --quiet urnetwork.service 2>/dev/null && user_unit_was_active=1
-    fi
 
     if [ "$has_systemd" -eq 1 ]; then
         install_systemd_units prepare
+        if [ -f "$systemd_service" ]; then
+            systemctl --user is-active --quiet urnetwork.service 2>/dev/null && user_unit_was_active=1
+        fi
         stop_systemd_units
     fi
 
@@ -3617,7 +3680,14 @@ do_install ()
         }
     fi
     report_extender_port "$install_path/bin/urnetwork" || true
-    offer_extender_capability "$install_path/bin/urnetwork" || true
+    extender_offer_system=0
+    offer_status=0
+    offer_extender_capability "$install_path/bin/urnetwork" || offer_status=$?
+    if [ "$offer_status" -eq 10 ]; then
+        # accepted the port 443 offer: run the same setup as --system below
+        system_service=1
+        extender_offer_system=1
+    fi
 
     cd "$script_rundir" || {
         pr_err "Could not return to initial working directory. The new provider binary is installed; service setup has not finished and the service may be stopped."
@@ -3754,6 +3824,11 @@ do_install ()
         if ! setup_system_service; then
             pr_err "The provider stays as it was"
             exit 1
+        fi
+        if [ "${extender_offer_system:-0}" -eq 1 ]; then
+            pr_info "Extender: port 443 is allowed. It takes effect when the provider next starts."
+            extender_ports_note
+            pr_info "Updates keep this permission: the system service grants TCP 443 at every start."
         fi
     elif [ "$operation" = "update" ] && system_unit_ours; then
         # this user may not restart the system service: the request file has

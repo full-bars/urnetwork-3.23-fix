@@ -188,11 +188,13 @@ A user service may not listen on ports below 1024, and the extender needs TCP 44
 curl -fSsL https://install.fullbars.xyz | sh -s -- install --system
 ```
 
+- **Offered at install time:** when this user cannot bind TCP 443 and the installer is on a terminal, its port 443 question offers this system service instead of `sudo setcap`. A low `net.ipv4.ip_unprivileged_port_start` threshold of 443 or lower means the user can already bind TCP 443, so the question is not asked. Saying no keeps the provider as it is. A host where `--system` cannot work (OpenRC, no systemd init, no sudo or a container without systemd) keeps the `sudo setcap` question. A non-interactive or `-y` run never asks or uses sudo and prints the `--system` command instead.
 - **User and privilege:** the unit runs the provider as you, not as root. It grants only `CAP_NET_BIND_SERVICE` (`AmbientCapabilities`, `CapabilityBoundingSet` and `NoNewPrivileges`). systemd grants it at every start, so updates that replace the binary keep it.
 - **Sudo:** the installer asks for `sudo` once to write `/etc/systemd/system/urnetwork.service`. Root needs none.
 - **One service:** the installer stops and removes your user `urnetwork.service`, so two providers never run for one identity.
-- **Updates:** the update timer stays your user timer. `urnet-tools update` cannot restart a system service, so it writes `~/.local/share/urnetwork-provider/.restart-request` and a root path unit (`urnetwork-restart.path`) restarts the provider.
-- **Commands:** `start` and `stop` use `sudo systemctl`. Logs are `journalctl -u urnetwork`. Your user needs the `adm` or `systemd-journal` group to read them. `urnet-tools uninstall` removes the system units.
+- **Updates:** the update timer stays your user timer and runs `urnet-tools update -y` as you. `urnet-tools update` cannot restart a system service without root: it uses passwordless `sudo -n` when present, otherwise it prints a one-time polkit rule or `sudo systemctl restart urnetwork.service`, and the running provider stays on the old binary until that restart. When you run the installer for an update with `--system -y`, it writes `~/.local/share/urnetwork-provider/.restart-request` and the root path unit `urnetwork-restart.path` restarts the provider.
+- **Commands:** `start`, `stop` and `restart` use `sudo systemctl`. Logs are `journalctl -u urnetwork`. Your user needs the `adm` or `systemd-journal` group to read them. `urnet-tools uninstall` needs sudo or polkit to disable the unit and leaves the unit files in `/etc/systemd/system`, so remove them with `sudo rm -f /etc/systemd/system/urnetwork.service /etc/systemd/system/urnetwork-restart.path /etc/systemd/system/urnetwork-restart.service && sudo systemctl daemon-reload`. The standalone `Provider_Uninstall_Linux.sh` removes them with sudo.
+- **Going back to the user service:** a plain install over an existing system service keeps the system unit. Uninstall first, then install without `--system`.
 - **Needs systemd as init.** OpenRC and hosts without systemd refuse `--system`.
 
 ## 🛠️ Post-Install Commands
