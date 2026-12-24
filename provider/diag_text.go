@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,9 @@ func diagScrubText(text string) string {
 	s = diagClientIDSpaceRe.ReplaceAllString(s, "${1}REDACTED")
 	// Bearer tokens.
 	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
+	// Authorization headers, and Basic credentials without one.
+	s = diagAuthHeaderRe.ReplaceAllStringFunc(s, diagRedactAuthHeader)
+	s = diagRedactBasic(s)
 	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
 	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
 	s = diagUserAssignRe.ReplaceAllString(s, "${1}REDACTED")
@@ -66,6 +70,72 @@ func diagScrubText(text string) string {
 	// ordinary English ("the user provider runs as") intact.
 	s = diagBareUsernameRe.ReplaceAllString(s, "${1}REDACTED")
 	return s
+}
+
+// diagRedactBasic removes Basic credentials that stand without a header name.
+// They are base64 of "user:password", which tells them from the word "basic"
+// in a sentence.
+func diagRedactBasic(s string) string {
+	return diagBasicRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagBasicRe.FindStringSubmatch(m)
+		value := strings.NewReplacer("-", "+", "_", "/").Replace(sub[2])
+		if len(value)%4 == 1 {
+			value = value[:len(value)-1] // cut off inside a group
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(value)
+		if err != nil || !bytes.ContainsRune(raw, ':') {
+			return m
+		}
+		return sub[1] + "REDACTED"
+	})
+}
+
+// diagRedactAuthHeader replaces the value of one matched authorization header
+// with REDACTED. A known scheme word stays, and a quote around the value is
+// kept so the text after a JSON value stays readable.
+func diagRedactAuthHeader(m string) string {
+	sub := diagAuthHeaderRe.FindStringSubmatch(m)
+	if len(sub) < 2 {
+		return m
+	}
+	prefix := sub[1]
+	rest := m[len(prefix):]
+	open := ""
+	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+		open = rest[:1]
+		rest = rest[1:]
+	} else if len(rest) > 1 && rest[0] == '\\' {
+		i := 0
+		for i < len(rest) && rest[i] == '\\' {
+			i++
+		}
+		if i < len(rest) && (rest[i] == '"' || rest[i] == '\'') {
+			open = rest[:i+1]
+			rest = rest[i+1:]
+		}
+	}
+	closeQuote := ""
+	if open != "" && strings.HasSuffix(rest, open) {
+		closeQuote = open
+		rest = rest[:len(rest)-len(open)]
+	}
+	scheme := ""
+	lower := strings.ToLower(rest)
+	for _, name := range []string{"basic", "bearer", "negotiate", "ntlm", "token", "apikey"} {
+		if strings.HasPrefix(lower, name) && len(rest) > len(name) && (rest[len(name)] == ' ' || rest[len(name)] == '	') {
+			j := len(name)
+			for j < len(rest) && (rest[j] == ' ' || rest[j] == '	') {
+				j++
+			}
+			scheme = rest[:j]
+			rest = rest[j:]
+			break
+		}
+	}
+	if open != "" && closeQuote == "" {
+		closeQuote = open
+	}
+	return prefix + open + scheme + "REDACTED" + closeQuote
 }
 
 // diagIsSecretKey reports whether a settings key names credential
@@ -87,15 +157,21 @@ var (
 	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	// A quoted key that contains a secret word, also inside JSON that was
+	// itself quoted. A value that was cut off has no closing quote.
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*)(\\+"(?:[^"\\\n]|\\+[^"\\\n])*(?:\\+"?)?|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
-	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
-	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// The value of an authorization header, printed as a header line, in
+	// JSON or as a Go map. The whole value goes, whatever the scheme.
+	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?)(?:\\+"(?:[^"\\\r\n]|\\+[^"\\\r\n])*(?:\\+"?)?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\]\r\n]+)`)
+	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)
+	diagParenUserRe    = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe   = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	// diagIdShapeRe matches every textual shape a connect.Id takes:
 	// Id.String and its JSON form are the dashed lowercase UUID, and
 	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
@@ -271,7 +347,7 @@ func diagLogText(stateDir string) (string, string, error) {
 		if err != nil {
 			continue
 		}
-		text, rerr := diagTailLines(f, diagLogLines)
+		text, rerr := diagTailLogFile(f, diagLogLines)
 		serr := f.Close()
 		if rerr != nil {
 			return "", path, rerr
@@ -307,12 +383,61 @@ func diagOpenRegularFile(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-// diagTailLines keeps the last n lines of r with bounded memory: at
-// most n lines, each stored up to diagMaxLine bytes even when the
-// source line is far longer.
+// diagTailBudget bounds how much of a log file one diag reads. It is far more
+// than the wanted lines need at a normal length, and it keeps the time to
+// read a log of many gigabytes short.
+var diagTailBudget int64 = 8 << 20
+
+// diagTailLogFile returns the last n lines of a regular log file. It reads at
+// most diagTailBudget bytes from the end of the file as it is now, and says so
+// when that was too little for n lines.
+func diagTailLogFile(f *os.File, n int) (string, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := fi.Size()
+	start := max(0, size-diagTailBudget)
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), 32<<10)
+	if start > 0 {
+		// The read starts inside a line. Drop that line: without its start,
+		// the scrubber could not tell a secret in it.
+		for {
+			_, err := br.ReadSlice('\n')
+			if err == nil || err == io.EOF {
+				break
+			}
+			if err != bufio.ErrBufferFull {
+				return "", err
+			}
+		}
+	}
+	lines, err := diagLastLines(br, n)
+	if err != nil {
+		return "", err
+	}
+	if start > 0 && len(lines) < n {
+		note := fmt.Sprintf("[only the last %d KiB of this log were read, older lines were left out]", diagTailBudget>>10)
+		lines = append([]string{note}, lines...)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagTailLines returns the last n lines of a stream, such as journal output.
 func diagTailLines(r io.Reader, n int) (string, error) {
-	br := bufio.NewReaderSize(r, 32<<10)
+	lines, err := diagLastLines(bufio.NewReaderSize(r, 32<<10), n)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagLastLines keeps the last n lines of br with bounded memory: each line is
+// stored up to diagMaxLine bytes even when the source line is far longer.
+// The lines go into a ring, so a line costs the same however many are kept.
+func diagLastLines(br *bufio.Reader, n int) ([]string, error) {
 	var lines []string
+	next := 0 // the oldest line, once the ring is full
 	for {
 		var line []byte
 		truncated := false
@@ -320,15 +445,10 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		for {
 			frag, err := br.ReadSlice('\n')
 			if !truncated && len(frag) > 0 {
-				room := diagMaxLine - len(line)
-				if room > 0 {
-					if len(frag) <= room {
-						line = append(line, frag...)
-					} else {
-						line = append(line, frag[:room]...)
-						truncated = true
-					}
+				if room := diagMaxLine - len(line); len(frag) <= room {
+					line = append(line, frag...)
 				} else {
+					line = append(line, frag[:room]...)
 					truncated = true
 				}
 			}
@@ -342,19 +462,19 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		if truncated {
 			text += " [truncated]"
 		}
-		if text != "" || len(line) > 0 {
-			lines = append(lines, text)
-			if len(lines) > n {
-				copy(lines, lines[1:])
-				lines = lines[:len(lines)-1]
+		if text != "" {
+			if len(lines) < n {
+				lines = append(lines, text)
+			} else if n > 0 {
+				lines[next] = text
+				next = (next + 1) % n
 			}
+		}
+		if endErr == io.EOF {
+			return append(lines[next:len(lines):len(lines)], lines[:next]...), nil
 		}
 		if endErr != nil {
-			if endErr == io.EOF {
-				break
-			}
-			return "", endErr
+			return nil, endErr
 		}
 	}
-	return strings.Join(lines, "\n") + "\n", nil
 }

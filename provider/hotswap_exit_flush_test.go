@@ -115,6 +115,7 @@ func TestHotswapDrainFlushesVitalsBeforeExit(t *testing.T) {
 		exitFunc = oldExit
 		connect.SetNATClientObserver(nil)
 		activeVitals.CompareAndSwap(recorder, nil)
+		_ = recorder.close()
 		lifetimeCollectorMu.Lock()
 		lifetimeCollectorDone = oldCollDone
 		lifetimeCollectorCancel = oldCollCancel

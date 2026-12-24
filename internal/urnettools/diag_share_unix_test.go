@@ -24,7 +24,7 @@ func TestDiagShareRefusesFIFO(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := buildShareArchive(bundle)
+		_, err := buildTestShareArchive(bundle)
 		done <- err
 	}()
 	select {

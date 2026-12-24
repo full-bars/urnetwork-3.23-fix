@@ -24,35 +24,6 @@ func diagFileUID(t *testing.T, path string) uint32 {
 	return st.Uid
 }
 
-// TestDiagChownHelpersSkipUnprivileged: without root the helpers must
-// be no-ops (the invoker already owns what it creates), never errors.
-func TestDiagChownHelpersSkipUnprivileged(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root exercises the real chown path")
-	}
-	dir := t.TempDir()
-	sub := filepath.Join(dir, "sub")
-	if err := os.Mkdir(sub, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(sub, "f.txt")
-	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := diagChownPathToOwner(dir, sub); err != nil {
-		t.Errorf("dir chown unprivileged: %v", err)
-	}
-	if err := diagChownPathToOwner(dir, file); err != nil {
-		t.Errorf("file chown unprivileged: %v", err)
-	}
-	if err := diagChownPathToOwner(filepath.Join(dir, "missing-owner"), file); err != nil {
-		t.Errorf("chown with bogus owner dir unprivileged: %v", err)
-	}
-	if got, want := diagFileUID(t, sub), diagFileUID(t, dir); got != want {
-		t.Errorf("sub uid = %d, want state dir uid %d", got, want)
-	}
-}
-
 // TestDiagStuckBundleOwnedByStateOwner pins the invariant behind the
 // root-run fix: whatever the tool creates under the state directory
 // is owned by the state directory's owner, so a later unprivileged
@@ -60,6 +31,13 @@ func TestDiagChownHelpersSkipUnprivileged(t *testing.T) {
 func TestDiagStuckBundleOwnedByStateOwner(t *testing.T) {
 	stubDiagLogs(t, "recent log line\n", "test stub")
 	dir := t.TempDir()
+	if os.Geteuid() == 0 {
+		// As root, make the owner another account so a missing change of
+		// owner shows.
+		if err := os.Chown(dir, 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: false})
 	if err != nil {
 		t.Fatalf("stuck collection: %v", err)

@@ -84,6 +84,51 @@ func TestDiagCmdProfileFlagReachesProvider(t *testing.T) {
 	}
 }
 
+// openTestDiagBundle opens a bundle directory a test made itself.
+func openTestDiagBundle(t *testing.T, path string) *diagBundle {
+	t.Helper()
+	b, err := openTestDiagBundleErr(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return b
+}
+
+func openTestDiagBundleErr(path string) (*diagBundle, error) {
+	parent, err := openDiagOwnDir(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	dir, err := parent.openDir(filepath.Base(path))
+	if err != nil {
+		parent.Close()
+		return nil, err
+	}
+	return &diagBundle{parent: parent, dir: dir, name: filepath.Base(path)}, nil
+}
+
+func buildTestShareArchive(path string) (string, error) {
+	b, err := openTestDiagBundleErr(path)
+	if err != nil {
+		return "", err
+	}
+	defer b.Close()
+	return buildShareArchive(b)
+}
+
+// linkDiagRoot makes the bundle's diag directory the one of stateDir. Root
+// does not follow such a link, so the test needs an ordinary user.
+func linkDiagRoot(t *testing.T, stateDir, bundle string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root does not follow a symlinked diag directory")
+	}
+	if err := os.Symlink(filepath.Dir(bundle), filepath.Join(stateDir, "diag")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+}
+
 func seedShareBundle(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -153,7 +198,7 @@ func readShareArchive(t *testing.T, path string) map[string]string {
 
 func TestDiagShareArchiveRedactsAndKeepsProxies(t *testing.T) {
 	bundle := seedShareBundle(t)
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}
@@ -219,6 +264,7 @@ func TestDiagCmdShareEndToEnd(t *testing.T) {
 	reply := diagReply{Dir: bundle, Files: []string{"summary.txt", "logs.txt"}, RSSBytes: 1 << 20, HeapInuse: 1 << 20, HeapSys: 1 << 20, Goroutines: 3, UptimeSeconds: 60, Clients: 1}
 	b, _ := json.Marshal(reply)
 	dir := fakeDiagProvider(t, controlResponse{OK: true, Value: string(b)}, 0)
+	linkDiagRoot(t, dir, bundle)
 	out, _, err := runDiagForTest(t, []string{"--share"}, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
 	if err != nil {
 		t.Fatalf("diag --share: %v", err)
@@ -349,7 +395,7 @@ func TestDiagShareAllowlistOnly(t *testing.T) {
 	write("random.bin", "secret-random-9\n")
 	write("SHARE-NOTES.txt", "seeded notes secret-seeded-9\n")
 
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}
@@ -397,7 +443,7 @@ func TestDiagShareRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(bundle, "summary.txt")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err == nil {
 		t.Fatalf("buildShareArchive followed a symlink and wrote %s", archive)
 	}
@@ -416,7 +462,7 @@ func TestDiagShareTruncatesOversizeAtCap(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, "logs.txt"), []byte(big), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}
@@ -440,7 +486,8 @@ func TestCollectToolSideLogsIgnoresPlantedTmpSymlink(t *testing.T) {
 	if err := os.Symlink(victim, filepath.Join(bundle, "logs.txt.tmp")); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	collectToolSideLogs(Provider{}, bundle)
+	open := openTestDiagBundle(t, bundle)
+	collectToolSideLogs(Provider{}, open.dir)
 	got, err := os.ReadFile(victim)
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +576,7 @@ func TestDiagShareRedactsEveryIdShape(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}
@@ -580,7 +627,7 @@ func TestDiagShareKeepsIdShapedProxyHosts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, "logs.txt"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}

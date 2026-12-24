@@ -35,6 +35,9 @@ type stateDirHandle struct {
 	fd       int
 	path     string // for messages only; never used to access anything
 	uid, gid uint32
+	// keepCreator leaves what is created here with whoever created it, and
+	// skips the owner's read check. See keepCreatorOwnership.
+	keepCreator bool
 }
 
 // openStateDirHandle opens path as a directory without following a symlink
@@ -160,18 +163,164 @@ func (h *stateDirHandle) mkdirOwned(name string) (*stateDirHandle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", filepath.Join(h.path, name), err)
 	}
+	if err := h.checkCreated(fd); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("mkdir %s: %w", filepath.Join(h.path, name), err)
+	}
+	if err := h.giveToOwner(fd); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("chown %s: %w", filepath.Join(h.path, name), err)
+	}
+	return h.child(fd, name), nil
+}
+
+// child wraps a descriptor opened beneath h with h's ownership rules.
+func (h *stateDirHandle) child(fd int, name string) *stateDirHandle {
+	return &stateDirHandle{fd: fd, path: filepath.Join(h.path, name), uid: h.uid, gid: h.gid, keepCreator: h.keepCreator}
+}
+
+// giveToOwner hands an open descriptor to the handle's owner.
+func (h *stateDirHandle) giveToOwner(fd int) error {
+	if h.keepCreator {
+		return nil
+	}
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid == h.uid && st.Gid == h.gid {
+		return nil
+	}
+	return unix.Fchown(fd, int(h.uid), int(h.gid))
+}
+
+// keepCreatorOwnership makes the handle leave new files and directories with
+// the user who creates them. It is for a tool that runs without root, which
+// cannot give files away, and for a directory outside the state directory.
+func (h *stateDirHandle) keepCreatorOwnership() { h.keepCreator = true }
+
+// checkCreated makes sure a directory root just made in a directory it does
+// not give away is still root's own: another account may control the parent
+// and could have replaced it before it was opened.
+func (h *stateDirHandle) checkCreated(fd int) error {
+	if !h.keepCreator || os.Geteuid() != 0 {
+		return nil
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid != 0 {
+		return errors.New("the new directory was replaced while it was being created")
+	}
+	return nil
+}
+
+// handToOwner gives the directory itself to the handle's owner.
+func (h *stateDirHandle) handToOwner() error {
+	if err := h.giveToOwner(h.fd); err != nil {
+		return fmt.Errorf("chown %s: %w", h.path, err)
+	}
+	return nil
+}
+
+// createExclusive creates the new file name (mode 0600), fails if the name
+// already exists in any form, and hands it to the handle's owner.
+func (h *stateDirHandle) createExclusive(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	full := filepath.Join(h.path, name)
+	fd, err := unix.Openat(h.fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: full, Err: err}
+	}
+	if err := h.giveToOwner(fd); err != nil {
 		unix.Close(fd)
-		return nil, fmt.Errorf("fstat %s: %w", filepath.Join(h.path, name), err)
+		_ = unix.Unlinkat(h.fd, name, 0)
+		return nil, fmt.Errorf("chown %s: %w", full, err)
 	}
-	if st.Uid != h.uid || st.Gid != h.gid {
-		if err := unix.Fchown(fd, int(h.uid), int(h.gid)); err != nil {
-			unix.Close(fd)
-			return nil, fmt.Errorf("chown %s: %w", filepath.Join(h.path, name), err)
-		}
+	return os.NewFile(uintptr(fd), full), nil
+}
+
+// unlink removes the file name from the directory.
+func (h *stateDirHandle) unlink(name string) error {
+	if err := checkComponent(name); err != nil {
+		return err
 	}
-	return &stateDirHandle{fd: fd, path: filepath.Join(h.path, name), uid: h.uid, gid: h.gid}, nil
+	return unix.Unlinkat(h.fd, name, 0)
+}
+
+// openDir opens the existing subdirectory name without following a symlink.
+func (h *stateDirHandle) openDir(name string) (*stateDirHandle, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(h.fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open directory %s: %w", filepath.Join(h.path, name), err)
+	}
+	return h.child(fd, name), nil
+}
+
+// list opens the directory itself for reading its entries.
+func (h *stateDirHandle) list() (*os.File, error) {
+	fd, err := unix.Openat(h.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read directory %s: %w", h.path, err)
+	}
+	return os.NewFile(uintptr(fd), h.path), nil
+}
+
+// openReadable opens the regular file name without following a symlink, and
+// refuses a file the handle's owner could not read. A root-run tool uses it
+// for files whose text ends up with that owner.
+func (h *stateDirHandle) openReadable(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(h.fd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: filepath.Join(h.path, name), Err: err}
+	}
+	return h.finishReadable(fd, filepath.Join(h.path, name))
+}
+
+// finishReadable checks a descriptor opened O_RDONLY|O_NONBLOCK: it must be a
+// regular file the handle's owner may read. It takes ownership of fd.
+func (h *stateDirHandle) finishReadable(fd int, full string) (*os.File, error) {
+	f, err := finishStateRead(fd, full)
+	if err != nil {
+		return nil, err
+	}
+	if h.keepCreator {
+		return f, nil
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("fstat %s: %w", full, err)
+	}
+	if !accountHasAccess(uint32(st.Mode), st.Uid, st.Gid, h.uid, h.gid, 4) {
+		f.Close()
+		return nil, fmt.Errorf("refusing to read %s: the provider account may not read it: %w", full, os.ErrPermission)
+	}
+	return f, nil
+}
+
+// accountHasAccess applies the file mode rules for one account: bit is 4 for
+// read and 1 for directory search. Supplementary groups and ACLs are not
+// considered, so the answer errs on the side of refusing.
+func accountHasAccess(mode, fileUID, fileGID, uid, gid, bit uint32) bool {
+	switch {
+	case uid == 0:
+		return true
+	case fileUID == uid:
+		return mode&(bit<<6) != 0
+	case fileGID == gid:
+		return mode&(bit<<3) != 0
+	}
+	return mode&bit != 0
 }
 
 // writeOwned writes data to name inside the directory and hands the file to
@@ -187,16 +336,7 @@ func (h *stateDirHandle) writeOwned(name string, data []byte, perm os.FileMode) 
 	if err != nil {
 		return fmt.Errorf("write %s: %v", full, err)
 	}
-	return writeThroughFd(fd, full, data, perm, func(fd int) error {
-		var st unix.Stat_t
-		if err := unix.Fstat(fd, &st); err != nil {
-			return err
-		}
-		if st.Uid == h.uid && st.Gid == h.gid {
-			return nil
-		}
-		return unix.Fchown(fd, int(h.uid), int(h.gid))
-	})
+	return writeThroughFd(fd, full, data, perm, h.giveToOwner)
 }
 
 // readFile reads name from the directory without following a symlink or

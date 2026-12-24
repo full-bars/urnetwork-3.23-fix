@@ -22,7 +22,7 @@ Read `summary.txt` first. The verdict is at the top. Files in the bundle:
 | `heap.pb.gz` | Heap profile. Open with `go tool pprof -sample_index=inuse_space heap.pb.gz` |
 | `goroutine.txt` | Goroutine stacks, grouped with a count per distinct stack |
 | `cpu.pb.gz` | Only with `--profile`. Open with `go tool pprof cpu.pb.gz` |
-| `logs.txt` | Last 3000 log lines, credentials removed, proxy addresses kept |
+| `logs.txt` | Last 3000 log lines, from at most the last 8 MiB of a log file, credentials removed, proxy addresses kept |
 | `settings.txt` | Effective settings with their source, credentials removed |
 | `metrics.txt` | One Prometheus metrics snapshot |
 | `gossip-events.json` | Recent structured gossip events |
@@ -43,6 +43,16 @@ This also writes one archive next to the bundle: `<UTC timestamp>-share.tar.gz`.
 ## When the provider does not answer
 
 A stuck provider is when evidence matters most. If the control socket does not answer, or the provider is not running, `urnet-tools diag` still collects what it can reach itself into `<state dir>/diag/<UTC timestamp>-stuck/`: recent logs, host facts, and the saved settings files. The summary says what is missing (profiles, live proxy counts, live extender state, metrics snapshot). No signal is sent and nothing is restarted.
+
+## Running it with sudo
+
+The bundle belongs to the account that owns the state directory. A `sudo urnet-tools diag` therefore collects only what that account may read itself:
+
+- It follows no symlink in the state directory or on a log path.
+- It skips a log file that only root can read. The journal is still read.
+- It writes only to a bundle in `<state dir>/diag`. If that directory is a symlink, a stuck-provider bundle goes to the working directory, and the output says why.
+
+If your `provider.log`, or the state directory itself, is a symlink, run `diag` as the provider user.
 
 ## Limits
 

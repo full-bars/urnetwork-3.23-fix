@@ -2,7 +2,9 @@ package urnettools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,6 +31,12 @@ const (
 	diagToolMaxLine  = 4096
 )
 
+// diagToolIsRoot reports whether this tool runs as root. Root must not
+// trust paths the provider account controls, so it opens them by stricter
+// rules than an ordinary user does. It is a variable so tests can check
+// those rules without being root.
+var diagToolIsRoot = func() bool { return os.Geteuid() == 0 }
+
 // diagLogsFn is the log collection seam for tests.
 var diagLogsFn = collectDiagLogs
 
@@ -38,15 +46,23 @@ var (
 	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	// A quoted key that contains a secret word, also inside JSON that was
+	// itself quoted. A value that was cut off has no closing quote.
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*)(\\+"(?:[^"\\\n]|\\+[^"\\\n])*(?:\\+"?)?|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
-	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
-	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// The whole value of an Authorization or Proxy-Authorization header,
+	// whatever its scheme, to the end of the value. A quoted value stops at
+	// its closing quote so JSON after it stays; a bracketed value (a
+	// printed map) stops at the closing bracket.
+	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?)(?:\\+"(?:[^"\\\r\n]|\\+[^"\\\r\n])*(?:\\+"?)?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\]\r\n]+)`)
+	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)
+	diagParenUserRe    = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe   = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	// diagIdShapeRe matches every textual shape a connect.Id takes:
 	// Id.String and its JSON form are the dashed lowercase UUID, and
 	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
@@ -163,7 +179,7 @@ func diagIsStandinValue(value string, preserve map[string]bool) bool {
 	if len(preserve) == 0 {
 		return false
 	}
-	return preserve[strings.Trim(value, `"'`)]
+	return preserve[strings.Trim(value, `\"'`)]
 }
 
 // diagScrubText removes credential material from text while keeping
@@ -235,6 +251,10 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 		}
 		return "Bearer REDACTED"
 	})
+	s = diagAuthHeaderRe.ReplaceAllStringFunc(s, func(m string) string {
+		return diagRedactAuthHeader(m, preserve)
+	})
+	s = diagRedactBasic(s)
 	s = diagParenUserRe.ReplaceAllStringFunc(s, func(m string) string {
 		inner := ""
 		if len(m) > len("(user )") {
@@ -265,6 +285,75 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 	return s
 }
 
+// diagRedactBasic removes Basic credentials that stand without a header name.
+// They are base64 of "user:password", which tells them from the word "basic"
+// in a sentence.
+func diagRedactBasic(s string) string {
+	return diagBasicRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagBasicRe.FindStringSubmatch(m)
+		value := strings.NewReplacer("-", "+", "_", "/").Replace(sub[2])
+		if len(value)%4 == 1 {
+			value = value[:len(value)-1] // cut off inside a group
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(value)
+		if err != nil || !bytes.ContainsRune(raw, ':') {
+			return m
+		}
+		return sub[1] + "REDACTED"
+	})
+}
+
+// diagRedactAuthHeader replaces the value of one matched authorization header
+// with REDACTED. A known scheme word stays, and a quote around the value is
+// kept so the text after a JSON value stays readable.
+func diagRedactAuthHeader(m string, preserve map[string]bool) string {
+	sub := diagAuthHeaderRe.FindStringSubmatch(m)
+	if len(sub) < 2 {
+		return m
+	}
+	prefix := sub[1]
+	rest := m[len(prefix):]
+	open := ""
+	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+		open = rest[:1]
+		rest = rest[1:]
+	} else if len(rest) > 1 && rest[0] == '\\' {
+		i := 0
+		for i < len(rest) && rest[i] == '\\' {
+			i++
+		}
+		if i < len(rest) && (rest[i] == '"' || rest[i] == '\'') {
+			open = rest[:i+1]
+			rest = rest[i+1:]
+		}
+	}
+	closeQuote := ""
+	if open != "" && strings.HasSuffix(rest, open) {
+		closeQuote = open
+		rest = rest[:len(rest)-len(open)]
+	}
+	scheme := ""
+	lower := strings.ToLower(rest)
+	for _, name := range []string{"basic", "bearer", "negotiate", "ntlm", "token", "apikey"} {
+		if strings.HasPrefix(lower, name) && len(rest) > len(name) && (rest[len(name)] == ' ' || rest[len(name)] == '	') {
+			j := len(name)
+			for j < len(rest) && (rest[j] == ' ' || rest[j] == '	') {
+				j++
+			}
+			scheme = rest[:j]
+			rest = rest[j:]
+			break
+		}
+	}
+	if preserve != nil && diagIsStandinValue(rest, preserve) {
+		return m
+	}
+	if open != "" && closeQuote == "" {
+		closeQuote = open
+	}
+	return prefix + open + scheme + "REDACTED" + closeQuote
+}
+
 // diagIsSecretKey reports whether a settings key names credential
 // material, so its whole value is redacted rather than scrubbed piece
 // by piece (a bare token value has no key context for the scrubber).
@@ -278,12 +367,61 @@ func diagIsSecretKey(key string) bool {
 	return false
 }
 
-// diagTailLines keeps the last n lines of r with bounded memory: at
-// most n lines, each stored up to maxLine bytes even when the source
-// line is far longer.
+// diagTailBudget bounds how much of a log file one diag reads. It is far more
+// than the wanted lines need at a normal length, and it keeps the time to
+// read a log of many gigabytes short.
+var diagTailBudget int64 = 8 << 20
+
+// diagTailLogFile returns the last n lines of a regular log file. It reads at
+// most diagTailBudget bytes from the end of the file as it is now, and says so
+// when that was too little for n lines.
+func diagTailLogFile(f *os.File, n int) (string, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := fi.Size()
+	start := max(0, size-diagTailBudget)
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), 32<<10)
+	if start > 0 {
+		// The read starts inside a line. Drop that line: without its start,
+		// the scrubber could not tell a secret in it.
+		for {
+			_, err := br.ReadSlice('\n')
+			if err == nil || err == io.EOF {
+				break
+			}
+			if err != bufio.ErrBufferFull {
+				return "", err
+			}
+		}
+	}
+	lines, err := diagLastLines(br, n)
+	if err != nil {
+		return "", err
+	}
+	if start > 0 && len(lines) < n {
+		note := fmt.Sprintf("[only the last %d KiB of this log were read, older lines were left out]", diagTailBudget>>10)
+		lines = append([]string{note}, lines...)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagTailLines returns the last n lines of a stream, such as journal output.
 func diagTailLines(r io.Reader, n int) (string, error) {
-	br := bufio.NewReaderSize(r, 32<<10)
+	lines, err := diagLastLines(bufio.NewReaderSize(r, 32<<10), n)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagLastLines keeps the last n lines of br with bounded memory: each line is
+// stored up to diagToolMaxLine bytes even when the source line is far longer.
+// The lines go into a ring, so a line costs the same however many are kept.
+func diagLastLines(br *bufio.Reader, n int) ([]string, error) {
 	var lines []string
+	next := 0 // the oldest line, once the ring is full
 	for {
 		var line []byte
 		truncated := false
@@ -291,15 +429,10 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		for {
 			frag, err := br.ReadSlice('\n')
 			if !truncated && len(frag) > 0 {
-				room := diagToolMaxLine - len(line)
-				if room > 0 {
-					if len(frag) <= room {
-						line = append(line, frag...)
-					} else {
-						line = append(line, frag[:room]...)
-						truncated = true
-					}
+				if room := diagToolMaxLine - len(line); len(frag) <= room {
+					line = append(line, frag...)
 				} else {
+					line = append(line, frag[:room]...)
 					truncated = true
 				}
 			}
@@ -313,47 +446,94 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		if truncated {
 			text += " [truncated]"
 		}
-		if text != "" || len(line) > 0 {
-			lines = append(lines, text)
-			if len(lines) > n {
-				copy(lines, lines[1:])
-				lines = lines[:len(lines)-1]
+		if text != "" {
+			if len(lines) < n {
+				lines = append(lines, text)
+			} else if n > 0 {
+				lines[next] = text
+				next = (next + 1) % n
 			}
+		}
+		if endErr == io.EOF {
+			return append(lines[next:len(lines):len(lines)], lines[:next]...), nil
 		}
 		if endErr != nil {
-			if endErr == io.EOF {
-				break
-			}
-			return "", endErr
+			return nil, endErr
 		}
 	}
-	return strings.Join(lines, "\n") + "\n", nil
 }
 
-func diagTailFile(path string, n int) (string, error) {
+// diagOpenLogFile opens a log with the caller's own rights.
+func diagOpenLogFile(path string) (*os.File, error) {
 	// Refuse non-regular files before opening: a planted FIFO would
 	// block the open forever with no writer. A symlink is fine when
 	// its target is regular (a running provider's /proc/<pid>/fd/1
 	// log source is exactly that).
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		fi, err = os.Stat(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.Open(path)
+	return os.Open(path)
+}
+
+func diagTailFile(path string, n int) (string, error) {
+	f, err := diagOpenLogFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	return diagTailLines(f, n)
+	return diagTailLogFile(f, n)
+}
+
+// diagLogOpener opens the log files of one provider. Without root it uses the
+// caller's own rights. As root it uses the rights of the account that owns the
+// state directory, because that account receives the bundle: the provider can
+// put any link at a log path it controls.
+type diagLogOpener struct {
+	root  bool
+	state *stateDirHandle // nil when the state directory could not be opened
+}
+
+func newDiagLogOpener(p Provider) *diagLogOpener {
+	o := &diagLogOpener{root: diagToolIsRoot()}
+	if o.root && p.StateDir != "" {
+		if h, err := openDiagState(p); err == nil {
+			o.state = h
+		}
+	}
+	return o
+}
+
+func (o *diagLogOpener) Close() {
+	if o.state != nil {
+		o.state.Close()
+	}
+}
+
+// tail returns the last lines of the file open returns for the root case, or
+// of path when the tool runs without root.
+func (o *diagLogOpener) tail(path string, open func(account *stateDirHandle) (*os.File, error)) (string, error) {
+	if !o.root {
+		return diagTailFile(path, diagToolLogLines)
+	}
+	if o.state == nil {
+		return "", fmt.Errorf("the provider account is not known, so %s is not read as root", path)
+	}
+	f, err := open(o.state)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return diagTailLogFile(f, diagToolLogLines)
 }
 
 // collectDiagLogs gathers recent log lines from the first source this
@@ -361,22 +541,37 @@ func diagTailFile(path string, n int) (string, error) {
 // names where the lines came from, or says none was readable.
 func collectDiagLogs(p Provider) (string, string) {
 	var tried []string
+	logs := newDiagLogOpener(p)
+	defer logs.Close()
 	// RAM log and plain log files first: no subprocess, no journal
 	// permissions involved.
-	var filePaths []string
-	filePaths = append(filePaths, ramLogPathsFor(p)...)
+	type logFile struct {
+		path string
+		open func(account *stateDirHandle) (*os.File, error)
+	}
+	byPath := func(path string) logFile {
+		return logFile{path, func(account *stateDirHandle) (*os.File, error) {
+			return diagOpenLogForAccount(path, account)
+		}}
+	}
+	var files []logFile
+	for _, path := range ramLogPathsFor(p) {
+		files = append(files, byPath(path))
+	}
 	if p.StateDir != "" {
-		filePaths = append(filePaths, filepath.Join(p.StateDir, "provider.log"))
+		files = append(files, logFile{filepath.Join(p.StateDir, "provider.log"), func(state *stateDirHandle) (*os.File, error) {
+			return state.openReadable("provider.log")
+		}})
 	}
 	if p.Supervisor == "openrc" || providerSupervisedByOpenRCFn(p) {
 		stdout, stderr := openrcServiceLogPaths()
-		filePaths = append(filePaths, stdout, stderr)
+		files = append(files, byPath(stdout), byPath(stderr))
 	}
-	for _, path := range filePaths {
-		tried = append(tried, path)
-		text, err := diagTailFile(path, diagToolLogLines)
+	for _, file := range files {
+		tried = append(tried, file.path)
+		text, err := logs.tail(file.path, file.open)
 		if err == nil && strings.TrimSpace(text) != "" {
-			return diagScrubText(text), path
+			return diagScrubText(text), file.path
 		}
 	}
 	// A running unitless provider's own output fd, when it is a file.
@@ -386,7 +581,10 @@ func collectDiagLogs(p Provider) (string, string) {
 		if fi, err := os.Stat(fdPath); err == nil && fi.Mode().IsRegular() {
 			// Opening /proc/<pid>/fd/1 of another user's process needs
 			// permission we may not have; failure just moves on.
-			if text, err := diagTailFile(fdPath, diagToolLogLines); err == nil && strings.TrimSpace(text) != "" {
+			text, err := logs.tail(fdPath, func(account *stateDirHandle) (*os.File, error) {
+				return diagOpenOutputForAccount(fdPath, account)
+			})
+			if err == nil && strings.TrimSpace(text) != "" {
 				return diagScrubText(text), fdPath
 			}
 		}
@@ -517,7 +715,13 @@ func diagSettingsFilesText(p Provider) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# saved settings read from %s (the provider did not answer, so these are the on-disk values, not live ones)\n", p.StateDir)
 	found := false
-	if data, ok := diagReadSettingsJSON(p.StateDir, "provider_state.json"); ok {
+	state, err := openDiagState(p)
+	if err != nil {
+		fmt.Fprintf(&b, "\n(the state directory could not be opened: %v)\n", err)
+		return b.String()
+	}
+	defer state.Close()
+	if data, ok := diagReadSettingsJSON(state, "provider_state.json"); ok {
 		var env struct {
 			Values map[string]string `json:"values"`
 		}
@@ -544,7 +748,7 @@ func diagSettingsFilesText(p Provider) string {
 			}
 		}
 	}
-	if data, ok := diagReadSettingsJSON(p.StateDir, "pending_overrides.json"); ok {
+	if data, ok := diagReadSettingsJSON(state, "pending_overrides.json"); ok {
 		var ops []pendingOp
 		if json.Unmarshal(data, &ops) == nil && len(ops) > 0 {
 			found = true
@@ -567,8 +771,8 @@ func diagSettingsFilesText(p Provider) string {
 // diagReadSettingsJSON reads a saved-settings file under a hard size
 // cap checked before any bytes are read, opened no-follow as a
 // regular file. ok=false means unreadable or over the cap.
-func diagReadSettingsJSON(dir, name string) (data []byte, ok bool) {
-	f, err := openStateFileNoFollow(dir, name)
+func diagReadSettingsJSON(state *stateDirHandle, name string) (data []byte, ok bool) {
+	f, err := state.openReadable(name)
 	if err != nil {
 		return nil, false
 	}
@@ -584,27 +788,11 @@ func diagReadSettingsJSON(dir, name string) (data []byte, ok bool) {
 	return data, true
 }
 
-func diagWriteFile0600(dir, name, body string) error {
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.WriteString(f, body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
 // collectToolSideLogs writes the tool-collected logs into a healthy
 // bundle (replacing the provider's own logs.txt when the tool got a
 // better source) plus a tool-notes.txt saying where they came from.
 // Failures are notes, never errors: the bundle is already complete.
-func collectToolSideLogs(p Provider, bundleDir string) []string {
+func collectToolSideLogs(p Provider, bundle *stateDirHandle) []string {
 	text, source := diagLogsFn(p)
 	var notes []string
 	notesFile := "tool-notes.txt\ncollected by urnet-tools at " + time.Now().UTC().Format(time.RFC3339) + "\n"
@@ -612,79 +800,18 @@ func collectToolSideLogs(p Provider, bundleDir string) []string {
 		notesFile += "logs: " + source + "\n"
 		notes = append(notes, "tool could not read provider logs ("+source+"); the bundle keeps whatever the provider included")
 	} else {
-		logsPath := filepath.Join(bundleDir, "logs.txt")
 		body := "Source: " + source + "\n" + text
-		if err := diagWriteViaTemp(bundleDir, logsPath, body); err != nil {
+		if err := diagReplaceFile(bundle, "logs.txt", body); err != nil {
 			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
 			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
 		} else {
 			notesFile += "logs: " + source + " (replaces the provider's own logs.txt when present)\n"
-			if cerr := diagChownPathToOwner(bundleDir, logsPath); cerr != nil {
-				notes = append(notes, "tool collected logs from "+source+" but could not hand logs.txt to the bundle owner ("+cerr.Error()+")")
-			}
 		}
 	}
-	if err := diagWriteFile0600(bundleDir, "tool-notes.txt", notesFile); err != nil {
+	if err := diagWriteNew(bundle, "tool-notes.txt", notesFile); err != nil {
 		notes = append(notes, "could not write tool-notes.txt into the bundle ("+err.Error()+")")
-	} else if cerr := diagChownPathToOwner(bundleDir, filepath.Join(bundleDir, "tool-notes.txt")); cerr != nil {
-		notes = append(notes, "could not hand tool-notes.txt to the bundle owner ("+cerr.Error()+")")
 	}
 	return notes
-}
-
-// diagChownPathToOwner hands path (file or directory) to the owner
-// of ownerDir when running as root, so a root-run diag never leaves
-// root-owned directories or files in the provider's state directory
-// that would lock the provider user out of later captures. Without
-// root it is a no-op: the invoker owns what it creates. Fd-based
-// chown (chownFdLikeStateOwner) avoids a swappable pathname lookup
-// between open and chown.
-func diagChownPathToOwner(ownerDir, path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return chownFdLikeStateOwner(ownerDir, int(f.Fd()))
-}
-
-// diagChownFdToOwner is diagChownPathToOwner for an already-open fd.
-func diagChownFdToOwner(ownerDir string, fd int) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	return chownFdLikeStateOwner(ownerDir, fd)
-}
-
-// diagWriteViaTemp writes body to a temp file in dir (exclusive,
-// unpredictable name, 0600) and renames it onto target. A planted
-// symlink at a predictable temp path can never redirect the write,
-// and the rename replaces a symlink at target itself, not its target.
-func diagWriteViaTemp(dir, target, body string) error {
-	tmp, err := os.CreateTemp(dir, ".diag-write-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	_, werr := io.WriteString(tmp, body)
-	if werr == nil {
-		werr = tmp.Sync()
-	}
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		os.Remove(tmpName)
-		return werr
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	return nil
 }
 
 var diagStuckMissing = []string{
@@ -705,50 +832,15 @@ var diagStuckMissing = []string{
 func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress io.Writer) error {
 	label := providerLabel(p)
 	stamp := time.Now().UTC().Format("20060102T150405Z")
-	root := filepath.Join(p.StateDir, "diag")
-	dir := filepath.Join(root, stamp+"-stuck")
-	// chownOwner is set only when the bundle lands in the state
-	// directory: everything created there is handed to the state
-	// dir owner (below), so a root-run collection cannot lock the
-	// provider user out of <state>/diag for later captures.
-	chownOwner := ""
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		// The state dir may belong to the provider user. Fall back to a
-		// bundle in the working directory rather than failing outright.
-		dir = filepath.Join(".", "diag-stuck-"+stamp)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s), and a stuck-provider bundle could not be created either (%v). Check `urnet-tools status` and run diag again as the provider user", label, reason, err)
-		}
-	} else {
-		chownOwner = p.StateDir
-		if err := diagChownPathToOwner(p.StateDir, root); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s), and the diagnostic directory %s was created but could not be handed to the owner of %s (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, root, p.StateDir, err)
-		}
-		// A second stuck collection in the same second gets a suffix
-		// rather than failing over a name claim.
-		claimed := false
-		for i := 0; i < 10; i++ {
-			candidate := dir
-			if i > 0 {
-				candidate = fmt.Sprintf("%s-%d", dir, i+1)
-			}
-			err := os.Mkdir(candidate, 0o700)
-			if err == nil {
-				if cerr := diagChownPathToOwner(p.StateDir, candidate); cerr != nil {
-					return fmt.Errorf("provider %s did not answer (%s), and the stuck-provider bundle dir %s was created but could not be handed to the owner of %s (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, candidate, p.StateDir, cerr)
-				}
-				dir = candidate
-				claimed = true
-				break
-			}
-			if !os.IsExist(err) {
-				return fmt.Errorf("provider %s did not answer (%s), and the stuck-provider bundle dir %s could not be created (%v)", label, reason, candidate, err)
-			}
-		}
-		if !claimed {
-			return fmt.Errorf("provider %s did not answer (%s), and every stuck-provider bundle name near %s already exists", label, reason, dir)
-		}
+	// Everything goes through the bundle's handles, which also hand each file
+	// to the owner of the state directory: a root-run collection must not lock
+	// the provider user out of <state>/diag for later captures.
+	bundle, fallback, err := newStuckDiagBundle(p, stamp)
+	if err != nil {
+		return fmt.Errorf("provider %s did not answer (%s), and a stuck-provider bundle could not be created in %s (%v) or in the working directory (%v). Check `urnet-tools status` and run diag again as the provider user", label, reason, filepath.Join(p.StateDir, "diag"), fallback, err)
 	}
+	defer bundle.Close()
+	dir := bundle.dir.Path()
 
 	// The provider did not answer, so vitals history comes from its
 	// segment files. Read before the summary is built so the
@@ -819,19 +911,17 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 		if name == "logs.txt" && strings.TrimSpace(body) == "" {
 			body = "No readable log lines were found. Source tried: " + logSource + "\n"
 		}
-		if err := diagWriteFile0600(dir, name, body); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: writing %s failed (%v)", label, reason, dir, name, err)
-		}
-		if chownOwner != "" {
-			if cerr := diagChownPathToOwner(chownOwner, filepath.Join(dir, name)); cerr != nil {
-				return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: handing %s to the owner of %s failed (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, dir, name, chownOwner, cerr)
-			}
+		if err := diagWriteNew(bundle.dir, name, body); err != nil {
+			return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: writing %s failed (%v). If the owner could not be set, fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, dir, name, err)
 		}
 	}
 
 	fmt.Fprintf(out, "Provider %s did not answer its control socket.\n", label)
 	fmt.Fprintf(out, "  %s\n", reason)
 	fmt.Fprintf(out, "Diagnostic bundle (collected by urnet-tools itself): %s\n", dir)
+	if fallback != nil {
+		fmt.Fprintf(out, "  note: it is in the working directory, because this tool could not use %s (%v)\n", filepath.Join(p.StateDir, "diag"), fallback)
+	}
 	stuckFiles := []string{"logs.txt", "host.txt", "settings.txt", "summary.txt", "tool-notes.txt"}
 	if vitalsOK {
 		stuckFiles = append(stuckFiles, "vitals.txt")
@@ -845,7 +935,7 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 		fmt.Fprintf(out, "  note: no readable log lines (%s)\n", logSource)
 	}
 	if opts.share {
-		archive, serr := buildShareArchive(dir)
+		archive, serr := buildShareArchive(bundle)
 		if serr != nil {
 			return fmt.Errorf("%w\n(the stuck-provider bundle at %s is complete; only the share archive failed)", serr, dir)
 		}
