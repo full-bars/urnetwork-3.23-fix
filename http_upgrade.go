@@ -212,6 +212,8 @@ func AcceptFramedUpgrade(w http.ResponseWriter, r *http.Request, protocol string
 type httpUpgradeConn struct {
 	net.Conn
 	reader *bufio.Reader
+	// the platform's proof the 101 carried, if any (PlatformAuthProofHeader)
+	platformAuthProof string
 }
 
 func (c *httpUpgradeConn) Read(p []byte) (int, error) {
@@ -451,7 +453,11 @@ func DialFramedUpgrade(ctx context.Context, address string, header http.Header, 
 	}
 	limited.remaining = -1
 	success = true
-	return &httpUpgradeConn{Conn: conn, reader: buffered}, nil
+	return &httpUpgradeConn{
+		Conn:              conn,
+		reader:            buffered,
+		platformAuthProof: response.Header.Get(PlatformAuthProofHeader),
+	}, nil
 }
 
 // DialH1Messages tries the authenticated custom carrier once and falls back to
@@ -468,7 +474,7 @@ func DialH1Messages(ctx context.Context, address string, header http.Header, dia
 		ctx, cancel = context.WithTimeout(ctx, dialer.HandshakeTimeout)
 		defer cancel()
 	}
-	return dialH1MessagesWithinDeadline(ctx, address, header, dialer, protocol, maximum, enabled, stats, "")
+	return dialH1MessagesWithinDeadline(ctx, address, header, dialer, protocol, maximum, enabled, stats, "", nil)
 }
 
 // The strategy already owns the total request/preferred-route deadline. Do
@@ -479,7 +485,9 @@ func DialH1Messages(ctx context.Context, address string, header http.Header, dia
 // scope names the route the dial takes (see framedUpgradeCacheKey). A caller with
 // one route per dialer passes that dialer's identity so a rejection seen through
 // one route never decides for another.
-func dialH1MessagesWithinDeadline(ctx context.Context, address string, header http.Header, dialer *websocket.Dialer, protocol string, maximum int, enabled bool, stats *H1PlusStats, scope string) (H1MessageConn, error) {
+// platformAuth, when set, checks the proof the 101 carries against the upgraded
+// connection (platform_auth_transport.go); its header asked for it.
+func dialH1MessagesWithinDeadline(ctx context.Context, address string, header http.Header, dialer *websocket.Dialer, protocol string, maximum int, enabled bool, stats *H1PlusStats, scope string, platformAuth *platformAuthH1Check) (H1MessageConn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -489,6 +497,9 @@ func dialH1MessagesWithinDeadline(ctx context.Context, address string, header ht
 		conn, err := DialFramedUpgrade(ctx, address, header, dialer, protocol)
 		RecordH1PlusSelection(stats, time.Since(start), err)
 		if err == nil {
+			if upgraded, ok := conn.(*httpUpgradeConn); ok {
+				platformAuth.observe(conn, upgraded.platformAuthProof)
+			}
 			framed, frameErr := NewFramedMessageConn(conn, protocol, maximum, stats)
 			if frameErr != nil {
 				return nil, errors.Join(frameErr, conn.Close())
@@ -538,6 +549,9 @@ func dialH1MessagesWithinDeadline(ctx context.Context, address string, header ht
 	ws.SetReadLimit(int64(maximum))
 	if stats != nil {
 		stats.webSocketSelected.Add(1)
+	}
+	if platformAuth != nil && response != nil {
+		platformAuth.observe(ws.UnderlyingConn(), response.Header.Get(PlatformAuthProofHeader))
 	}
 	return ws, nil
 }

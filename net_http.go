@@ -1649,8 +1649,12 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
+		attemptRequest := timing.trace(handleCtx, request, startDial)
+		// a PQ-on client asks the platform to prove itself (platform_auth.go)
+		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		response, err := httpClientForRequest(httpClient, attemptRequest).Do(attemptRequest)
+		platformAuthAttempt.observe(response, err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1735,14 +1739,18 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 		startDial := time.Now()
 		timing := &dialTiming{}
+		attemptRequest := timing.trace(handleCtx, request, startDial)
+		// a PQ-on client asks the platform to prove itself (platform_auth.go)
+		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
-		client := httpClientForRequest(httpClient, request)
+		client := httpClientForRequest(httpClient, attemptRequest)
 		if request.Context().Value(singlePostAttemptKey{}) == true {
 			once := *client
 			once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			client = &once
 		}
-		response, err := client.Do(timing.trace(handleCtx, request, startDial))
+		response, err := client.Do(attemptRequest)
+		platformAuthAttempt.observe(response, err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1778,8 +1786,12 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
+		attemptRequest := timing.trace(handleCtx, helloRequest, startDial)
+		// a PQ-on client asks the platform to prove itself (platform_auth.go)
+		attemptRequest, platformAuthAttempt := self.PlatformAuthPolicy().armHttpRequest(attemptRequest)
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
+		response, err := httpClientForRequest(httpClient, attemptRequest).Do(attemptRequest)
+		platformAuthAttempt.observe(response, err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -2224,6 +2236,11 @@ func (self *clientDialer) HttpClient() *http.Client {
 		httpDialTlsContext := self.httpDialTlsContext
 		if httpDialTlsContext == nil {
 			httpDialTlsContext = self.dialTlsContext
+		} else {
+			// a refusing PQ-on client checks a new connection before net/http
+			// sends a byte on it, over this dialer's http/1.1 dial
+			// (platform_auth_transport.go)
+			httpDialTlsContext = self.settings.PlatformAuthPolicy.wrapHttpDialTls(httpDialTlsContext, self.dialTlsContext)
 		}
 		transport := &http.Transport{
 			DialTLSContext:        httpDialTlsContext,
@@ -2265,9 +2282,22 @@ func (self *clientDialer) WsDialer(settings *ClientStrategySettings) *websocket.
 	defer self.mutex.Unlock()
 
 	if self.websocketDialer == nil {
+		var netDialTlsContext DialTlsContextFunction
+		if self.dialTlsContext != nil {
+			dialTlsContext := self.dialTlsContext
+			netDialTlsContext = func(ctx context.Context, network string, address string) (net.Conn, error) {
+				conn, err := dialTlsContext(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				// a refusing PQ-on client checks the connection before the
+				// upgrade that carries its credential (platform_auth_transport.go)
+				return settings.PlatformAuthPolicy.checkH1Dial(ctx, address, conn)
+			}
+		}
 		// pool, size := MessagePool(2048)
 		self.websocketDialer = &websocket.Dialer{
-			NetDialTLSContext: self.dialTlsContext,
+			NetDialTLSContext: netDialTlsContext,
 			HandshakeTimeout:  settings.HandshakeTimeout,
 			// ReadBufferSize: size,
 			// WriteBufferSize: size,

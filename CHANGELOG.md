@@ -99,6 +99,8 @@
 
 ### Added
 
+- **The platform's post-quantum server check is available to PQ-on clients (log mode).** A client given a `PlatformAuthPolicy` asks the platform's api, WebSocket, H1+ and QUIC connections for a proof certified by the pinned ML-DSA-87 roots and checks it against that connection's TLS exporter. Outcomes are counted and reported, nothing is refused (`PlatformAuthRefuseFromRelease` is empty). Providers build no policy, so the check stays off there until one is installed. The pinned roots come from the owner's key ceremony. See `docs/Platform-Auth.md`.
+
 - **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` ends a binding, and `provider fleet reset` accepts a changed coldkey or hotkey. A running provider asks the platform about its network at random times, at most every ten minutes.
 
 - **Quiet log level (opt-in).** `urnet-tools set log-level quiet` (or `URNETWORK_LOG_LEVEL=quiet`) hides the successful `[net][s]select` lines, `[contract] acquired`, `closed` and `checkpointed`, `contract set`, the per-tag pool lines and the per-proxy `[traffic]` lines, live, with no restart. A `[health][backend]` summary every 5 minutes replaces them, at `quiet` only. A warning when a proxy has no good backend request shows at both levels, and at `normal` it is coalesced to at most one warning and one recovery line every 5 minutes. Errors, warnings and state changes stay. The default stays `normal`.

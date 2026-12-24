@@ -53,11 +53,21 @@ func (self *ClientStrategy) ConnectSettings() *ConnectSettings {
 // terminal for the logical dial and does not count against the dialer.
 func (self *ClientStrategy) H1DialContextWithDialer(ctx context.Context, address string, requestHeader http.Header, maximum int, enabled bool, stats *H1PlusStats) (H1MessageConn, *DialerInfo, error) {
 	causes := newHttpRequestCauses(ctx)
+	// a PQ-on client's upgrade asks the platform to prove itself, and the
+	// 101 proves (platform_auth_transport.go)
+	platformAuth := self.PlatformAuthPolicy().h1Check(address)
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		info := self.dialerInfo(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
-		conn, err := dialH1MessagesWithinDeadline(timing.traceCtx(handleCtx, startDial), address, requestHeader, dialer.WsDialer(self.settings), H1FramerProtocol, maximum, enabled, stats, upgradeRouteScope(self.ipFamily, dialer))
+		// the report rides one attempt, taken here
+		attemptHeader, platformAuthReport := platformAuth.attemptHeader(requestHeader)
+		conn, err := dialH1MessagesWithinDeadline(timing.traceCtx(handleCtx, startDial), address, attemptHeader, dialer.WsDialer(self.settings), H1FramerProtocol, maximum, enabled, stats, upgradeRouteScope(self.ipFamily, dialer), platformAuth)
+		if err != nil && !httpUpgradeAnswered(err) {
+			// the platform never read the upgrade: the report waits for the
+			// next one
+			platformAuth.attemptFailed(platformAuthReport)
+		}
 		terminal, refusalOnly := httpUpgradeTerminalCauses(err)
 		if !refusalOnly {
 			// the same bookkeeping WsDialContext does for a websocket dial: the

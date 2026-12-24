@@ -62,6 +62,7 @@ func TestH1FallbackKeepsTheWebsocketStatus(t *testing.T) {
 			true,
 			nil,
 			"route-test",
+			nil,
 		)
 		cancel()
 		server.Close()

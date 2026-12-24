@@ -442,6 +442,12 @@ type ConnectSettings struct {
 	// post keep their own hellos.
 	TlsClientHelloFingerprint string
 
+	// Checks that the dials to its hosts, the platform's own servers, end at a
+	// server key the pinned post-quantum roots certified (platform_auth.go).
+	// Nil, the default, checks none: the owner of a network space sets it for
+	// the platform's names, and only a PQ-on client asks.
+	PlatformAuthPolicy *PlatformAuthPolicy
+
 	ProxySettings *ProxySettings
 	Resolver      *net.Resolver
 
