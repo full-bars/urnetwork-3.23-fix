@@ -16,6 +16,7 @@
 
 - **The TCP live flow count goes down again when the per-source limit evicts a flow.** The count only ever rose, so the reported live TCP flows stayed high after the per-source limit retired a flow.
 - **The router port mapping follows the carriers that are bound.** It was asked for once. A UDP carrier that bound only after a restart of the extender was advertised but never forwarded, and a lost one stayed forwarded. The extender now replaces the mappings when the bound set changes.
+- **Usage history counts a returning proxy and a restart once.** A proxy that returned under a new display ID added its saved total again, and a restart whose proxies registered at different times could write a low first row and then count the saved totals again. History now follows each identity across churn, starts each row from the saved counter totals after a restart, and counts a draining HotSwap parent's bytes once.
 
 ### Changed
 

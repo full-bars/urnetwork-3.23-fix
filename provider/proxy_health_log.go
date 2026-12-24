@@ -27,9 +27,11 @@ const usageHistoryMaxBytes = 512 << 20 // 512 MiB
 //
 //	{"ts":"2026-08-31T05:00:00Z","rx":...,"tx":...,"billable_rx":...,"billable_tx":...}
 //
-// Each counter accumulates observed traffic throughout this process. Entries
-// that leave the report keep their previous contribution. A process restart
-// starts a new sequence. Direct counters use the same observation rule.
+// Each counter is the stored traffic of other processes (SavedProxyUsage: what
+// this process restored, plus what a draining HotSwap parent stored later) plus
+// the traffic of this process (ProxyUsageByKey), so the rows continue across a
+// restart and no byte is in both parts. A proxy that stops keeps its
+// contribution. Direct counters use the same rule.
 func usageHistoryPath(dir string) string {
 	return filepath.Join(dir, "usage_history.jsonl")
 }
@@ -44,19 +46,53 @@ var (
 	usageHistoryAccumulator usageHistoryTracker
 )
 
+// usageHistoryEntries converts the per-identity process-local totals into
+// usage history entries.
+func usageHistoryEntries(counters map[string]connect.ProxyUsageCounters) map[string]usageHistoryCounters {
+	entries := make(map[string]usageHistoryCounters, len(counters))
+	for key, c := range counters {
+		entries[key] = usageHistoryCounters{c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx}
+	}
+	return entries
+}
+
+func addUsageHistoryCounters(a, b usageHistoryCounters) usageHistoryCounters {
+	add := func(x, y uint64) uint64 {
+		if y > ^uint64(0)-x {
+			return ^uint64(0)
+		}
+		return x + y
+	}
+	return usageHistoryCounters{
+		add(a[0], b[0]),
+		add(a[1], b[1]),
+		add(a[2], b[2]),
+		add(a[3], b[3]),
+	}
+}
+
 // writeUsageHistory appends an aggregate usage snapshot if we haven't written
 // one for the current UTC hour bucket. Called from the health heartbeat with
-// the freshly-built ProxyHealthReport.
-func writeUsageHistory(dir string, r connect.ProxyHealthReport, now time.Time) {
+// the entries of ProxyUsageByKey.
+func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now time.Time) {
 	hour := now.Unix() / 3600
 	usageHistoryMu.Lock()
 	defer usageHistoryMu.Unlock()
-	var entries = make(map[string]usageHistoryCounters, len(r.Bandwidth))
-	for key, bw := range r.Bandwidth {
-		entries[key] = usageHistoryCounters{bw.TotalRx.Load(), bw.TotalTx.Load(), bw.BillableRx.Load(), bw.BillableTx.Load()}
+	usageHistoryAccumulator.observe(entries, nil, isDirectAddr, connect.ProxyCounterStoredKeys())
+	// No row until the saved totals are known: before the restore, after a
+	// failed one, and in a HotSwap candidate, whose parent still writes this
+	// file. A row without them would be lower than a later one, which the
+	// reader counts again as new traffic.
+	if metricsHandoffPending.Load() || !connect.ProxyUsageHistoryReady() {
+		return
 	}
-	usageHistoryAccumulator.observe(entries, r.BandwidthIdentities, isDirectAddr, connect.ProxyCounterStoredKeys())
-	total, direct := usageHistoryAccumulator.total, usageHistoryAccumulator.direct
+	savedTotal, savedDirect := connect.SavedProxyUsage()
+	total := addUsageHistoryCounters(usageHistoryAccumulator.total, usageHistoryCounters{
+		savedTotal.TotalRx, savedTotal.TotalTx, savedTotal.BillableRx, savedTotal.BillableTx,
+	})
+	direct := addUsageHistoryCounters(usageHistoryAccumulator.direct, usageHistoryCounters{
+		savedDirect.TotalRx, savedDirect.TotalTx, savedDirect.BillableRx, savedDirect.BillableTx,
+	})
 	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
 	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
 	if usageHistoryLastHour == hour {
