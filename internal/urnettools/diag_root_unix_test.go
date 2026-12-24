@@ -117,7 +117,7 @@ func TestAccountHasAccess(t *testing.T) {
 		{"directory private to root", 0o700, 0, 0, 10, 10, 1, false},
 		{"root account", 0o000, 10, 10, 0, 0, 4, true},
 	} {
-		if got := accountHasAccess(tc.mode, tc.fileUID, tc.fileGID, tc.uid, tc.gid, tc.bit); got != tc.want {
+		if got := accountHasAccess(tc.mode, tc.fileUID, tc.fileGID, tc.uid, []uint32{tc.gid}, tc.bit); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}

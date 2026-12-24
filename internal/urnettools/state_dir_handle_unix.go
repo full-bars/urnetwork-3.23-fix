@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -301,23 +304,59 @@ func (h *stateDirHandle) finishReadable(fd int, full string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("fstat %s: %w", full, err)
 	}
-	if !accountHasAccess(uint32(st.Mode), st.Uid, st.Gid, h.uid, h.gid, 4) {
+	if !h.mayAccess(&st, 4) {
 		f.Close()
 		return nil, fmt.Errorf("refusing to read %s: the provider account may not read it: %w", full, os.ErrPermission)
 	}
 	return f, nil
 }
 
+// diagAccountGroups returns the primary and supplementary groups of the
+// account uid, or nil when they cannot be resolved. It is a variable for tests.
+var diagAccountGroups = func(uid uint32) []uint32 {
+	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+	if err != nil {
+		return nil
+	}
+	ids, err := u.GroupIds()
+	if err != nil {
+		return nil
+	}
+	var groups []uint32
+	for _, id := range append(ids, u.Gid) {
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			return nil
+		}
+		groups = append(groups, uint32(n))
+	}
+	return groups
+}
+
+// mayAccess reports whether the handle's owner may use the file st describes.
+// h.gid is the group of the state directory, which says nothing about the
+// groups the owner is in, so those are looked up.
+func (h *stateDirHandle) mayAccess(st *unix.Stat_t, bit uint32) bool {
+	var groups []uint32
+	if h.uid != 0 && st.Uid != h.uid {
+		groups = diagAccountGroups(h.uid)
+	}
+	return accountHasAccess(uint32(st.Mode), st.Uid, st.Gid, h.uid, groups, bit)
+}
+
 // accountHasAccess applies the file mode rules for one account: bit is 4 for
-// read and 1 for directory search. Supplementary groups and ACLs are not
-// considered, so the answer errs on the side of refusing.
-func accountHasAccess(mode, fileUID, fileGID, uid, gid, bit uint32) bool {
+// read and 1 for directory search. nil groups means they are unknown: the
+// account could be in the file's group or not, so both classes must grant the
+// bit. ACLs are not considered.
+func accountHasAccess(mode, fileUID, fileGID, uid uint32, groups []uint32, bit uint32) bool {
 	switch {
 	case uid == 0:
 		return true
 	case fileUID == uid:
 		return mode&(bit<<6) != 0
-	case fileGID == gid:
+	case groups == nil:
+		return mode&(bit<<3) != 0 && mode&bit != 0
+	case slices.Contains(groups, fileGID):
 		return mode&(bit<<3) != 0
 	}
 	return mode&bit != 0
