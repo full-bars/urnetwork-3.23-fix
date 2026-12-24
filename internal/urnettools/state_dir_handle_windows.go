@@ -150,11 +150,11 @@ func (h *stateDirHandle) removeAll(name string) error {
 // adoptOwnerOf is a no-op: there is no Unix ownership to hand over.
 func (h *stateDirHandle) adoptOwnerOf(ref *stateDirHandle) error { return nil }
 
-// lockFile takes the exclusive lock on name; the timeout is not applied on
-// Windows, where LockFileEx blocks.
+// lockFile takes the exclusive lock on name, giving up after timeout
+// (<= 0 blocks).
 func (h *stateDirHandle) lockFile(name string, timeout time.Duration) (func(), error) {
 	if err := checkComponent(name); err != nil {
 		return nil, err
 	}
-	return acquireExclusiveLock(filepath.Join(h.path, name))
+	return acquireExclusiveLockTimeout(filepath.Join(h.path, name), timeout)
 }

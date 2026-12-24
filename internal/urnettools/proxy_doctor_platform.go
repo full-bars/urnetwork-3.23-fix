@@ -449,16 +449,22 @@ var readProcessArgs = func(pid int) []string {
 		if err != nil {
 			return nil
 		}
-		if args := strings.Fields(strings.ReplaceAll(string(out), `"`, "")); len(args) > 0 {
-			return args
-		}
-		return nil
+		return processArgsFromOutput(strings.ReplaceAll(string(out), `"`, ""))
 	}
 	out, err := execWithTimeout(5*time.Second, "ps", "-ww", "-p", strconv.Itoa(pid), "-o", "args=")
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(string(out))
+	return processArgsFromOutput(string(out))
+}
+
+// processArgsFromOutput splits a command line printed by ps or PowerShell.
+// Empty output means the command line was not read, so it returns nil.
+func processArgsFromOutput(out string) []string {
+	if args := strings.Fields(out); len(args) > 0 {
+		return args
+	}
+	return nil
 }
 
 func validateDoctorPlatformAPIURL(raw string) (string, error) {
