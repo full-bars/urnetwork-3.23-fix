@@ -1,8 +1,8 @@
-//go:build unix && !linux
+//go:build unix && !linux && !darwin
 
 package urnettools
 
-// diagFdACL returns nil: the ACLs of the BSDs and macOS cannot be read from
+// diagFdACL returns nil: the ACLs of the BSDs cannot be read from
 // pure Go, so only the mode bits decide there.
 func diagFdACL(int) ([]byte, error) { return nil, nil }
 

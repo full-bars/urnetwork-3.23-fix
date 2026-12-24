@@ -179,6 +179,11 @@ jobs:
             else echo "Build failed after 3 attempts"; exit 1; fi
           done
 
+      - name: Diagnostics file access tests (macOS ACLs)
+        env:
+          GOPROXY: "https://proxy.golang.org|https://goproxy.io,direct"
+        run: go test -count=1 -v -run 'Diag' ./internal/urnettools
+
       - name: Create a fake install so discovery finds a target
         run: |
           mkdir -p "$HOME/.urnetwork"
