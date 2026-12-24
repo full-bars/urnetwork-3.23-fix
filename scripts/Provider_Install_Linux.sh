@@ -946,7 +946,7 @@ restore_system_binary ()
         pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
         return 0
     fi
-    ensure_extender_cap "$install_path/bin/urnetwork" || :
+    ensure_extender_cap "$install_path/bin/urnetwork" || { pr_warn "The restored provider could not keep TCP 443; run the installer again"; }
     if as_root systemctl restart urnetwork.service; then
         pr_info "Restored the previous binary and restarted the system service"
     else
