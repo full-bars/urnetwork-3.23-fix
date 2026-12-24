@@ -83,26 +83,27 @@ type doctorThrashCapState struct {
 // ProxyDoctorReport is the structured diagnostic summary printed by
 // `urnet-tools proxy doctor` (and emitted verbatim with --json).
 type ProxyDoctorReport struct {
-	Time               string            `json:"time"`
-	TimeZone           string            `json:"time_zone"`
-	ProviderStartedAt  string            `json:"provider_started_at"`
-	ProviderRunning    *bool             `json:"provider_running,omitempty"`
-	ProviderStartStale bool              `json:"provider_start_stale,omitempty"`
-	StateDir           string            `json:"state_dir"`
-	CacheCount         int               `json:"cache_count"`
-	RunningCount       int               `json:"running_count"`
-	UpCount            int               `json:"up_count"`
-	NotUpCount         int               `json:"not_up_count"`
-	BlacklistCount     int               `json:"blacklist_count"`
-	CachedNotRunning   int               `json:"cached_not_running_count"`
-	Caps               ProxyDoctorCaps   `json:"caps"`
-	CachedMissing      []ProxyDoctorItem `json:"cached_not_running"`
-	RunningNotUp       []ProxyDoctorItem `json:"running_not_up"`
-	Summary            string            `json:"summary"`
-	SummaryCounts      map[string]int    `json:"summary_counts"`
-	CapExplainsAll     bool              `json:"cap_explains_all"`
-	CapExplanation     string            `json:"cap_explanation,omitempty"`
-	Warnings           []string          `json:"warnings,omitempty"`
+	Time               string               `json:"time"`
+	TimeZone           string               `json:"time_zone"`
+	ProviderStartedAt  string               `json:"provider_started_at"`
+	ProviderRunning    *bool                `json:"provider_running,omitempty"`
+	ProviderStartStale bool                 `json:"provider_start_stale,omitempty"`
+	StateDir           string               `json:"state_dir"`
+	CacheCount         int                  `json:"cache_count"`
+	RunningCount       int                  `json:"running_count"`
+	UpCount            int                  `json:"up_count"`
+	NotUpCount         int                  `json:"not_up_count"`
+	BlacklistCount     int                  `json:"blacklist_count"`
+	CachedNotRunning   int                  `json:"cached_not_running_count"`
+	Caps               ProxyDoctorCaps      `json:"caps"`
+	CachedMissing      []ProxyDoctorItem    `json:"cached_not_running"`
+	RunningNotUp       []ProxyDoctorItem    `json:"running_not_up"`
+	Summary            string               `json:"summary"`
+	SummaryCounts      map[string]int       `json:"summary_counts"`
+	CapExplainsAll     bool                 `json:"cap_explains_all"`
+	CapExplanation     string               `json:"cap_explanation,omitempty"`
+	Warnings           []string             `json:"warnings,omitempty"`
+	Platform           *ProxyDoctorPlatform `json:"platform,omitempty"`
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
@@ -197,19 +198,24 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 		}
 	}
 
-	report, err := buildProxyDoctorReport(target, proxyDoctorNow())
+	now := proxyDoctorNow()
+	report, err := buildProxyDoctorReport(target, now)
 	if err != nil {
 		return err
 	}
 
+	if !jsonMode {
+		if err := writeProxyDoctorText(out, report); err != nil {
+			return err
+		}
+	}
+	report.Platform = runProxyDoctorPlatform(out, target, report, jsonMode, now)
 	if jsonMode {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(report); err != nil {
 			return err
 		}
-	} else if err := writeProxyDoctorText(out, report); err != nil {
-		return err
 	}
 	// Script contract: 0 healthy, 2 warnings, 1 unreadable state (an error).
 	if len(report.Warnings) > 0 {
