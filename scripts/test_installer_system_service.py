@@ -79,14 +79,16 @@ systemctl() {
                 echo . >> "$ROOT/pids"
                 wc -l < "$ROOT/pids"
             fi ;;
-        "show -p ActiveState -p MainPID --value urnetwork.service")
-            printf '%s\n' "${SYSTEM_STATE:-active}"
+        "show -p ActiveState -p MainPID urnetwork.service")
+            # systemd 249 prints properties in unit order, not the asked order
             if [ -n "${SYSTEM_PID+x}" ]; then
-                printf '%s\n' "$SYSTEM_PID"
+                printf 'MainPID=%s\n' "$SYSTEM_PID"
             else
                 echo . >> "$ROOT/pids"
-                wc -l < "$ROOT/pids"
-            fi ;;
+                printf 'MainPID=%s\n' "$(wc -l < "$ROOT/pids")"
+            fi
+            printf 'ActiveState=%s\n' "${SYSTEM_STATE:-active}"
+            ;;
     esac
 }
 sleep() { :; }
@@ -407,7 +409,7 @@ echo "rc=$?"
                 self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
                 calls = (root / "systemctl-calls").read_text().splitlines()
                 self.assertNotIn("is-active urnetwork.service", calls)
-                self.assertIn("show -p ActiveState -p MainPID --value urnetwork.service", calls)
+                self.assertIn("show -p ActiveState -p MainPID urnetwork.service", calls)
                 self.assertNotIn("show -p MainPID --value urnetwork.service", calls)
 
     def test_a_restart_waits_for_a_changed_nonzero_pid(self):

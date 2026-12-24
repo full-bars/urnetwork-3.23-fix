@@ -640,9 +640,9 @@ system_wait ()
     while :; do
         # one call for both: read separately, a restart between them shows the
         # old active state with pid 0, which looks like a new process
-        system_info="$(systemctl show -p ActiveState -p MainPID --value urnetwork.service 2>/dev/null)"
-        system_state="$(printf '%s\n' "$system_info" | sed -n '1p')"
-        system_pid="$(printf '%s\n' "$system_info" | sed -n '2p')"
+        system_info="$(systemctl show -p ActiveState -p MainPID urnetwork.service 2>/dev/null)"
+        system_state="$(printf '%s\n' "$system_info" | sed -n 's/^ActiveState=//p')"
+        system_pid="$(printf '%s\n' "$system_info" | sed -n 's/^MainPID=//p')"
         case "$system_pid" in
             ''|*[!0-9]*) system_pid=0 ;;
         esac
