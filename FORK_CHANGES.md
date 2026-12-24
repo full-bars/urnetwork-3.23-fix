@@ -102,6 +102,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 - The hold start stores monotonic elapsed time from a process start value, so a wall clock step cannot extend the 30 second hold.
 - A window update repeats the latest ack with the tag cleared; only a tagged selective ack starts the hold, so a repeated ack cannot extend it.
 - The limit is at least one byte, so a peer that advertises zero cannot block an empty queue under retained-byte accounting.
+- Growth is held by a memory target below 64 MiB, which is what the Configuration row now says.
 
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
