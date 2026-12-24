@@ -441,8 +441,9 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		return tlsConn, nil
 	}
 	httpClient := &http.Client{
-		Timeout:   settings.RequestTimeout,
-		Transport: tr,
+		Timeout:       settings.RequestTimeout,
+		Transport:     tr,
+		CheckRedirect: apiCheckRedirect,
 	}
 	return httpClient
 }

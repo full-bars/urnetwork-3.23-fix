@@ -64,6 +64,19 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## DoH refuses an https to http redirect (2026-12-23)
+
+**Purpose**: A DoH server that redirected to plain HTTP could send the DNS query in clear text.
+
+**Files changed**: `net_http_doh.go`. **Files added**: `net_http_doh_redirect_test.go`.
+
+**Behavior**:
+- The DoH http client uses `apiCheckRedirect`, so an `https` to `http` redirect is returned to the caller and not followed.
+
+**How to Identify in New Upstream**: `CheckRedirect: apiCheckRedirect` in `httpClientWithDialerCounts`.
+
+---
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.
