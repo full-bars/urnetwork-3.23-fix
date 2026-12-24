@@ -10,6 +10,8 @@
 
 ### Added
 
+- **The peer send window clamp has an off switch.** It stays on by default. `urnet-tools set send-window-peer-limit off` turns it off without a restart, for an operator whose peer advertises a small window.
+
 - **Send window growth, off by default (beta).** `urnet-tools set send-window-growth on` lets a send sequence keep more outstanding than its configured window when a long fast path can use it and the peer advertises room. All sequences share 32 MiB of growth. Low memory hosts never grow. `urnet_transfer_window_growth_bytes` shows what is held.
 
 - **Send window counters.** `/metrics` now reports how long send sequences wait for window space (`urnet_transfer_window_blocked_seconds_total`), what receive window peers advertise (`urnet_transfer_peer_window_bytes`) and the minimum round trip (`urnet_transfer_min_rtt_seconds`).

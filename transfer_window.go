@@ -160,14 +160,40 @@ func (self *sendWindowState) holding(now time.Time) bool {
 	return heldAt != 0 && now.UnixNano()-heldAt < int64(sendWindowHoldLapse)
 }
 
+// The peer window clamp, on unless an operator turns it off. It limits a
+// sequence for a short while after its peer reports holding an item out of
+// order, to the smaller of its own window and the peer's advertised capacity.
+type sendWindowPeerLimitPolicy struct {
+	enabled atomic.Bool
+}
+
+var sendWindowPeerLimit = func() *sendWindowPeerLimitPolicy {
+	policy := &sendWindowPeerLimitPolicy{}
+	policy.enabled.Store(true)
+	return policy
+}()
+
+// SetSendWindowPeerLimit turns the peer window clamp on or off. Running
+// sequences follow at once.
+func SetSendWindowPeerLimit(enabled bool) {
+	sendWindowPeerLimit.enabled.Store(enabled)
+}
+
+// SendWindowPeerLimitEnabled reports whether the peer window clamp is on.
+func SendWindowPeerLimitEnabled() bool {
+	return sendWindowPeerLimit.enabled.Load()
+}
+
 // limit is the most a sequence keeps outstanding: the configured window plus any
 // held growth, or the peer's advertisement when that is smaller and the peer is
 // holding data, in which case byPeer is true. The resend queue always admits one item, so a zero limit
 // cannot stall it.
 func (self *sendWindowState) limit(configured ByteCount, now time.Time) (window ByteCount, byPeer bool) {
 	window = configured + self.held
-	if advertised, ok := self.advertised(); ok && advertised < window && self.holding(now) {
-		return advertised, true
+	if sendWindowPeerLimit.enabled.Load() {
+		if advertised, ok := self.advertised(); ok && advertised < window && self.holding(now) {
+			return advertised, true
+		}
 	}
 	return window, false
 }
