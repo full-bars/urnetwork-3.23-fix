@@ -34,6 +34,10 @@ var knownDohUrlPairs = [][2]string{
 	{"https://8.8.8.8/resolve", "https://[2001:4860:4860::8888]/resolve"},
 	{"https://9.9.9.9/dns-query", "https://[2620:fe::fe]/dns-query"},
 	{"https://208.67.222.222/dns-query", "https://[2620:119:35::35]/dns-query"},
+	{"https://223.5.5.5/dns-query", "https://[2400:3200::1]/dns-query"},
+	{"https://77.88.8.8/dns-query", "https://[2a02:6b8::feed:0ff]/dns-query"},
+	{"https://86.54.11.100/dns-query", "https://[2a13:1001::86:54:11:100]/dns-query"},
+	{"https://94.140.14.140/dns-query", "https://[2a10:50c0::1:ff]/dns-query"},
 }
 
 // knownDnsServerPairs are the v4/v6 pairs of the default and regional plain

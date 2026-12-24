@@ -110,13 +110,22 @@ func DefaultDnsResolverSettings() *DnsResolverSettings {
 			{Url: "https://[2620:119:35::35]/dns-query", Format: DohFormatWire},      // OpenDNS (RFC 8484)
 		},
 		// asked only when none of the servers above responded. Each one asked
-		// learns the name. ipv4 only.
+		// learns the name.
 		BackupDohServersIpv4: []DohServer{
 			{Url: "https://223.5.5.5/dns-query", Format: DohFormatWire},     // AliDNS
 			{Url: "https://1.12.12.12/dns-query", Format: DohFormatWire},    // DNSPod
 			{Url: "https://77.88.8.8/dns-query", Format: DohFormatWire},     // Yandex, unfiltered
 			{Url: "https://86.54.11.100/dns-query", Format: DohFormatWire},  // DNS4EU, unfiltered
 			{Url: "https://94.140.14.140/dns-query", Format: DohFormatWire}, // AdGuard, unfiltered
+		},
+		// the same backups over IPv6, used when the host consults IPv6. DNSPod
+		// publishes no IPv6 DoH address: doh.pub has no AAAA record and its
+		// public DNS IPv6 address does not answer DoH.
+		BackupDohServersIpv6: []DohServer{
+			{Url: "https://[2400:3200::1]/dns-query", Format: DohFormatWire},            // AliDNS
+			{Url: "https://[2a02:6b8::feed:0ff]/dns-query", Format: DohFormatWire},      // Yandex, unfiltered
+			{Url: "https://[2a13:1001::86:54:11:100]/dns-query", Format: DohFormatWire}, // DNS4EU, unfiltered
+			{Url: "https://[2a10:50c0::1:ff]/dns-query", Format: DohFormatWire},         // AdGuard, unfiltered
 		},
 		// local plain-dns servers: host-side resolution, and the tunnel resolver
 		// when the local-dns toggle is enabled. Quad9 (9.9.9.9) leads so the OS does
@@ -251,9 +260,10 @@ type DnsResolverSettings struct {
 	LocalDnsIpv4         []string    `json:"local_dns_ipv4,omitempty"`
 	LocalDnsIpv6         []string    `json:"local_dns_ipv6,omitempty"`
 
-	// BackupDohServersIpv4 are asked only when no server of the remote lists
-	// responded.
+	// BackupDohServersIpv4 and BackupDohServersIpv6 are asked only when no
+	// server of the remote lists responded.
 	BackupDohServersIpv4 []DohServer `json:"backup_doh_servers_ipv4,omitempty"`
+	BackupDohServersIpv6 []DohServer `json:"backup_doh_servers_ipv6,omitempty"`
 
 	// TlsConfig, if set, is used by the DoH HTTP clients in place of the system
 	// roots: cert pinning, or trusting a local server's cert in tests. Not

@@ -10,7 +10,7 @@
 
 ### Added
 
-- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off. The backups are IPv4 only.
+- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. They are on by default, and `urnet-tools set dns-backup off` turns them off.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
 

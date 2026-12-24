@@ -82,9 +82,9 @@ func TestDohRootsVerifyTheShippedResolvers(t *testing.T) {
 		t.Fatal("no certificate store, and DoH has no built-in roots")
 	}
 	resolver := DefaultDnsResolverSettings()
-	servers := slices.Concat(resolver.RemoteDohServersIpv4, resolver.RemoteDohServersIpv6, resolver.BackupDohServersIpv4)
-	if len(resolver.BackupDohServersIpv4) == 0 {
-		t.Fatal("no backup servers are shipped")
+	servers := slices.Concat(resolver.RemoteDohServersIpv4, resolver.RemoteDohServersIpv6, resolver.BackupDohServersIpv4, resolver.BackupDohServersIpv6)
+	if len(resolver.BackupDohServersIpv4) == 0 || len(resolver.BackupDohServersIpv6) == 0 {
+		t.Fatal("no backup servers are shipped for both families")
 	}
 	for _, server := range servers {
 		u, err := url.Parse(server.Url)

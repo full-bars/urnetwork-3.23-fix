@@ -133,17 +133,27 @@ func (self *DohCache) view() (*DohSettings, *dohServerLists) {
 // replaced those keeps its names with its own servers. Backups that a caller
 // set itself are used as set.
 func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion int) []DohServer {
-	backups := settings.DnsResolverSettings.BackupDohServersIpv4
 	defaults := DefaultDnsResolverSettings()
-	if slices.Equal(backups, defaults.BackupDohServersIpv4) {
-		primaryUrls := dohServerUrls(primaries)
+	backups4 := settings.DnsResolverSettings.BackupDohServersIpv4
+	backups6 := settings.DnsResolverSettings.BackupDohServersIpv6
+	primaryUrls := dohServerUrls(primaries)
+	if ipVersion != 6 && slices.Equal(backups4, defaults.BackupDohServersIpv4) {
 		for _, server := range defaults.RemoteDohServersIpv4 {
-			if ipVersion != 6 && !slices.Contains(primaryUrls, server.Url) {
-				return nil
+			if !slices.Contains(primaryUrls, server.Url) {
+				backups4 = nil
+				break
 			}
 		}
 	}
-	return dohServersFor(backups, nil, ipVersion)
+	if ipVersion != 4 && slices.Equal(backups6, defaults.BackupDohServersIpv6) {
+		for _, server := range defaults.RemoteDohServersIpv6 {
+			if !slices.Contains(primaryUrls, server.Url) {
+				backups6 = nil
+				break
+			}
+		}
+	}
+	return dohServersFor(backups4, backups6, ipVersion)
 }
 
 // backupDohServers are the servers to ask after the primaries, none when the

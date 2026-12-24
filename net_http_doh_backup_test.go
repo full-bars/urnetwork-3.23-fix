@@ -5,9 +5,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +191,39 @@ func TestDohBackupDefaults(t *testing.T) {
 	if !slices.Equal(backups, want) {
 		t.Fatalf("backups %v, want %v", backups, want)
 	}
+	backups6 := dohServerUrls(resolver.BackupDohServersIpv6)
+	want6 := []string{
+		"https://[2400:3200::1]/dns-query",
+		"https://[2a02:6b8::feed:0ff]/dns-query",
+		"https://[2a13:1001::86:54:11:100]/dns-query",
+		"https://[2a10:50c0::1:ff]/dns-query",
+	}
+	if !slices.Equal(backups6, want6) {
+		t.Fatalf("v6 backups %v, want %v", backups6, want6)
+	}
+	for _, server := range resolver.BackupDohServersIpv6 {
+		u, err := url.Parse(server.Url)
+		if err != nil || u.Scheme != "https" {
+			t.Fatalf("bad v6 backup url %q: %v", server.Url, err)
+		}
+		ip := net.ParseIP(u.Hostname())
+		if ip == nil || ip.To4() != nil {
+			t.Fatalf("v6 backup %q must be an IPv6 literal", server.Url)
+		}
+		if server.Format != DohFormatWire {
+			t.Fatalf("v6 backup %q has format %q, want wire", server.Url, server.Format)
+		}
+		// each v6 backup is an operator whose v4 backup is shipped too
+		sibling := ""
+		for _, pair := range knownDohUrlPairs {
+			if pair[1] == server.Url {
+				sibling = pair[0]
+			}
+		}
+		if sibling == "" || !slices.Contains(backups, sibling) {
+			t.Errorf("v6 backup %s has no shipped v4 sibling in knownDohUrlPairs", server.Url)
+		}
+	}
 }
 
 // A caller that replaces the default servers with its own does not send its
@@ -203,5 +239,79 @@ func TestDohBackupDefaultsGoWithTheDefaultServers(t *testing.T) {
 	own.DnsResolverSettings.RemoteDohServersIpv4 = []DohServer{{Url: "https://192.0.2.1/dns-query", Format: DohFormatWire}}
 	if lists := newDohServerLists(own); len(lists.backupDoh) != 0 {
 		t.Fatalf("own servers got the shipped backups: %v", lists.backupDoh)
+	}
+
+	shipped6 := DefaultDohSettings()
+	shipped6.IpVersion = 6
+	if lists := newDohServerLists(shipped6); len(lists.backupDoh) != len(shipped6.DnsResolverSettings.BackupDohServersIpv6) {
+		t.Fatalf("the default v6 servers got backups %v", dohServerUrls(lists.backupDoh))
+	}
+	own6 := DefaultDohSettings()
+	own6.IpVersion = 6
+	own6.DnsResolverSettings.RemoteDohServersIpv6 = []DohServer{{Url: "https://[2001:db8::1]/dns-query", Format: DohFormatWire}}
+	if lists := newDohServerLists(own6); len(lists.backupDoh) != 0 {
+		t.Fatalf("own v6 servers got the shipped backups: %v", dohServerUrls(lists.backupDoh))
+	}
+
+	// on a dual-stack host each family's shipped backups follow that family's
+	// shipped primaries only
+	dualOwn4 := DefaultDohSettings()
+	dualOwn4.IpVersion = 0
+	dualOwn4.DnsResolverSettings.RemoteDohServersIpv4 = []DohServer{{Url: "https://192.0.2.1/dns-query", Format: DohFormatWire}}
+	if got := dohServerUrls(newDohServerLists(dualOwn4).backupDoh); len(got) != 0 {
+		t.Fatalf("replaced v4 primaries got backups %v, want none", got)
+	}
+	dualOwn6 := DefaultDohSettings()
+	dualOwn6.IpVersion = 0
+	dualOwn6.DnsResolverSettings.RemoteDohServersIpv6 = []DohServer{{Url: "https://[2001:db8::1]/dns-query", Format: DohFormatWire}}
+	if got := dohServerUrls(newDohServerLists(dualOwn6).backupDoh); !slices.Equal(got, dohServerUrls(dualOwn6.DnsResolverSettings.BackupDohServersIpv4)) {
+		t.Fatalf("replaced v6 primaries got backups %v, want the shipped v4 backups only", got)
+	}
+}
+
+// A host with IPv6, including one with no IPv4 path, gets the IPv6 backups,
+// and a caller that set its own backup list keeps that list as set.
+func TestDohIpv6HostGetsABackup(t *testing.T) {
+	withHostIpv6(t, true)
+	dual := DefaultDohSettings()
+	if dual.IpVersion != 0 {
+		t.Fatalf("dual-stack host IpVersion = %d, want 0", dual.IpVersion)
+	}
+	lists := newDohServerLists(dual)
+	v6 := 0
+	for _, server := range lists.backupDoh {
+		if strings.Contains(server.Url, "https://[") {
+			v6++
+		}
+	}
+	if v6 != len(DefaultDnsResolverSettings().BackupDohServersIpv6) {
+		t.Fatalf("dual-stack host backups %v, want %d IPv6 backups", dohServerUrls(lists.backupDoh), len(DefaultDnsResolverSettings().BackupDohServersIpv6))
+	}
+	if len(lists.backupDoh) != len(DefaultDnsResolverSettings().BackupDohServersIpv4)+len(DefaultDnsResolverSettings().BackupDohServersIpv6) {
+		t.Fatalf("dual-stack host backups %v, want both families", dohServerUrls(lists.backupDoh))
+	}
+
+	only6 := DefaultDohSettings()
+	only6.IpVersion = 6
+	lists6 := newDohServerLists(only6)
+	if len(lists6.backupDoh) == 0 {
+		t.Fatal("an IPv6-only host got no backup")
+	}
+	for _, server := range lists6.backupDoh {
+		u, err := url.Parse(server.Url)
+		if err != nil || net.ParseIP(u.Hostname()) == nil || net.ParseIP(u.Hostname()).To4() != nil {
+			t.Fatalf("IPv6-only host backup %q is not an IPv6 literal", server.Url)
+		}
+	}
+	if len(lists6.backupDoh) != len(DefaultDnsResolverSettings().BackupDohServersIpv6) {
+		t.Fatalf("IPv6-only host backups %v, want the shipped v6 backups", dohServerUrls(lists6.backupDoh))
+	}
+
+	custom := DefaultDohSettings()
+	custom.IpVersion = 6
+	customBackup := DohServer{Url: "https://[2001:db8::2]/dns-query", Format: DohFormatWire}
+	custom.DnsResolverSettings.BackupDohServersIpv6 = []DohServer{customBackup}
+	if got := newDohServerLists(custom).backupDoh; !slices.Equal(got, []DohServer{customBackup}) {
+		t.Fatalf("custom v6 backups = %v, want the caller's server", dohServerUrls(got))
 	}
 }

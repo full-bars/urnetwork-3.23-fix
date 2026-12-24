@@ -86,6 +86,7 @@ func internalDohSettings(settings *DohSettings, domains []string) *DohSettings {
 		resolver.LocalDohUrlsIpv4 = append([]string(nil), resolver.LocalDohUrlsIpv4...)
 		resolver.LocalDohUrlsIpv6 = append([]string(nil), resolver.LocalDohUrlsIpv6...)
 		resolver.BackupDohServersIpv4 = append([]DohServer(nil), resolver.BackupDohServersIpv4...)
+		resolver.BackupDohServersIpv6 = append([]DohServer(nil), resolver.BackupDohServersIpv6...)
 		resolver.RemoteDnsIpv4 = append([]string(nil), resolver.RemoteDnsIpv4...)
 		resolver.RemoteDnsIpv6 = append([]string(nil), resolver.RemoteDnsIpv6...)
 		resolver.LocalDnsIpv4 = append([]string(nil), resolver.LocalDnsIpv4...)

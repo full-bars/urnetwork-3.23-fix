@@ -5344,7 +5344,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Files changed**: `net_http_doh.go`, `net_http_doh_bootstrap.go`, `net_http_doh_control.go`, `net_http_doh_tls_name.go`, `net_http_internal_doh.go`, `transport_h3_proxy_resolver.go`, `net.go`, `metrics_persist.go`, `provider/`, `internal/urnettools/`. **Files added**: `net_http_doh_roots.go`, `net_http_doh_servers.go`, `net_http_doh_plain_fallback.go`, `provider/dns_settings.go`, `testdata/doh_chains/`.
 
 **Behavior**:
-- Backups (`BackupDohServersIpv4`) are asked only when no primary sends a DNS response. The shipped backups go only with the shipped primaries, so a caller that replaces the primary list keeps its names on its own servers.
+- Backups (`BackupDohServersIpv4` and `BackupDohServersIpv6`) are asked only when no primary sends a DNS response. The shipped backups go only with the shipped primaries, so a caller that replaces the primary list keeps its names on its own servers.
 - Named servers (`SetUserDnsServers`) apply to running caches. Resolvers marked `fixedServers` and `DohCache.Forward` never use them.
 - `testdata/doh_chains` holds each resolver's certificate chain. `TestDohRootsVerifyTheShippedResolvers` checks them against the built-in roots as of the day they were recorded. A new default or backup server needs its chain there.
 

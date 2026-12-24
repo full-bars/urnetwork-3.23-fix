@@ -96,7 +96,7 @@ func proxyH3DohSettings(strategy *ClientStrategy) *DohSettings {
 	if len(servers) == 0 {
 		return nil
 	}
-	for _, server := range slices.Concat(servers, settings.DnsResolverSettings.BackupDohServersIpv4) {
+	for _, server := range slices.Concat(servers, settings.DnsResolverSettings.BackupDohServersIpv4, settings.DnsResolverSettings.BackupDohServersIpv6) {
 		endpoint, err := url.Parse(server.Url)
 		if err != nil || endpoint.Scheme != "https" {
 			return nil

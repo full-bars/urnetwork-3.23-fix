@@ -305,6 +305,7 @@ func testShippedIpAddressedDohUrls(t *testing.T) []string {
 			resolver.LocalDohUrlsIpv4, resolver.LocalDohUrlsIpv6,
 			dohServerUrls(resolver.RemoteDohServersIpv4), dohServerUrls(resolver.RemoteDohServersIpv6),
 			dohServerUrls(resolver.LocalDohServersIpv4), dohServerUrls(resolver.LocalDohServersIpv6),
+			dohServerUrls(resolver.BackupDohServersIpv4), dohServerUrls(resolver.BackupDohServersIpv6),
 		)
 	}
 	addResolver(DefaultDnsResolverSettings())
