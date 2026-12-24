@@ -9,6 +9,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type testPlainSocks struct {
@@ -368,4 +371,26 @@ func TestPlainHttpFailsWhenTheProxyIsDown(t *testing.T) {
 		conn.Close()
 	}
 	plain.requireNotReached(t)
+}
+
+// A local refusal of a plain dial says nothing about the extender: the request
+// never left this host, so it must not hold or remove a healthy one.
+func TestClientDialerPlainHttpRefusalIsNoVerdict(t *testing.T) {
+	for _, failure := range []error{
+		errPlainHttpRefused,
+		fmt.Errorf("synthetic refusal: %w", errPlainHttpRefused),
+		errors.Join(errPlainHttpRefused, errExtenderMemoryBudget),
+	} {
+		dialer := &clientDialer{extenderConfig: &ExtenderConfig{}}
+		dialer.Update(t.Context(), failure, time.Millisecond)
+		if dialer.errorCount != 0 || !dialer.lastErrorTime.IsZero() || dialer.successCount != 0 {
+			t.Fatal("local plain http refusal counted as an extender outcome")
+		}
+	}
+	hard := errors.New("synthetic physical dial failure")
+	dialer := &clientDialer{extenderConfig: &ExtenderConfig{}}
+	dialer.Update(t.Context(), errors.Join(errPlainHttpRefused, hard), time.Millisecond)
+	if dialer.errorCount != 1 || dialer.lastErrorTime.IsZero() || dialer.successCount != 0 {
+		t.Fatal("a joined hard failure was hidden by a local plain http refusal")
+	}
 }

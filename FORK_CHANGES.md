@@ -50,6 +50,20 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Local plain HTTP refusal is no dial verdict (2026-12-23)
+
+**Purpose**: A refused plain dial sent no packet, so it must not hold or remove a healthy extender.
+
+**Files changed**: `net_http.go`, `net_http_plain_dial_test.go`. **Files added**: none.
+
+**Behavior**:
+- `clientDialer.Update` records no success or failure when the complete error is a local plain HTTP refusal (or a full carrier memory budget). A joined hard failure still counts.
+- A wrapped or joined refusal is neutral; the first test covers both.
+
+**How to Identify in New Upstream**: `Update` in `net_http.go` calls `flattenHttpRequestCauses` and skips `errPlainHttpRefused`.
+
+---
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.

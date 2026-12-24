@@ -1984,6 +1984,24 @@ func (self *dialTiming) sample() (bool, time.Duration) {
 // smart dialer's connect-only measurement has its own fold, observeConnect,
 // called only for genuine connection establishments.
 func (self *clientDialer) Update(handleCtx context.Context, err error, duration time.Duration) bool {
+	if err != nil && handleCtx.Err() == nil {
+		// A local refusal of a plain dial never left this host and a full
+		// carrier memory budget admits nothing, so neither says anything about
+		// the dialer (no hold, warning or removal). Only a complete neutral
+		// outcome counts; a joined hard cause still does.
+		causes := flattenHttpRequestCauses(err)
+		noVerdict := 0 < len(causes)
+		for _, cause := range causes {
+			if cause.err == errPlainHttpRefused || cause.err == errExtenderMemoryBudget {
+				continue
+			}
+			noVerdict = false
+			break
+		}
+		if noVerdict {
+			return false
+		}
+	}
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
