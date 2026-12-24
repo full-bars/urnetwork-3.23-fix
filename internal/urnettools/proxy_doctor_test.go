@@ -786,7 +786,7 @@ func stubDoctorProvider(t *testing.T, stateDir string, running bool, env map[str
 	t.Cleanup(func() { readEnviron = origReadEnv })
 	// The stub PID may belong to a real process on the test host.
 	origArgs := readProcessArgs
-	readProcessArgs = func(int) []string { return nil }
+	readProcessArgs = func(int) []string { return []string{"provider", "provide"} }
 	t.Cleanup(func() { readProcessArgs = origArgs })
 }
 

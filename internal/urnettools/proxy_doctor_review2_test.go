@@ -122,9 +122,11 @@ func TestProxyDoctorPlatform_ProgressIsSavedDuringRun(t *testing.T) {
 	var (
 		found bool
 		snap  doctorPlatformMemory
+		waits int
 	)
 	f.clock.SetSleepHook(func(context.Context, time.Duration) bool {
-		if found {
+		// the first wait is before the first proxy has been asked
+		if waits++; waits == 1 || found {
 			return true
 		}
 		b, err := os.ReadFile(filepath.Join(f.stateDir, proxyDoctorPlatformCacheFile))

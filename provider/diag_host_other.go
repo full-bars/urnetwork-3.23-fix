@@ -6,5 +6,5 @@ package main
 // load and memory fields as zero (not available) there; the process
 // resource figures from collectResources still print.
 func diagHostFacts() (load1, load5, load15 float64, memTotal, memAvailable, swapTotal, swapUsed uint64) {
-	return 0, 0, 0, 0, 0, 0, 0
+	return -1, -1, -1, 0, 0, 0, 0
 }

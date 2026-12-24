@@ -588,6 +588,8 @@ func redactProxyCredentials(text string, stats *proxyRedactStats) string {
 	}
 	out := text
 	search := 0
+	// floor is the end of the last address a credential was removed from
+	floor := 0
 	for {
 		rel := strings.IndexByte(out[search:], '@')
 		if rel < 0 {
@@ -601,13 +603,14 @@ func redactProxyCredentials(text string, stats *proxyRedactStats) string {
 			search = at + 1
 			continue
 		}
-		start := proxyAuthorityStart(out, at, stats)
+		start := proxyAuthorityStart(out, at, floor, stats)
 		if at <= start {
 			search = at + 1
 			continue
 		}
 		out = out[:start] + out[at+1:]
 		search = start
+		floor = readAddressToken(out, start)
 	}
 }
 
@@ -736,7 +739,7 @@ func splitAddressToken(token string) (string, string) {
 // own ("demo:p=https://tail@host"), and a proxy URL with that shape is one an
 // operator ends up with, so a later "://" is part of the credential and never a
 // new URL to start from.
-func proxyAuthorityStart(text string, end int, stats *proxyRedactStats) int {
+func proxyAuthorityStart(text string, end int, floor int, stats *proxyRedactStats) int {
 	if start := proxySchemeTokenStart(text, end, stats); 0 <= start {
 		return start
 	}
@@ -746,6 +749,13 @@ func proxyAuthorityStart(text string, end int, stats *proxyRedactStats) int {
 	// bytes walked here are removed, so the pass stays linear.
 	if 0 < start && end-start == proxyCredentialScanLimit && proxyCredentialByte(text[start-1]) {
 		word := strings.LastIndexAny(text[:start], " \t\r\n") + 1
+		// an earlier proxy in the same word keeps its address
+		if word < floor && floor < start {
+			word = floor
+			for word < start && (text[word] == ',' || text[word] == ';') {
+				word++
+			}
+		}
 		if scheme := strings.Index(text[word:end], "://"); 0 <= scheme {
 			return word + scheme + 3
 		}

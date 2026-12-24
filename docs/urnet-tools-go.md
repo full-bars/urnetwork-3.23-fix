@@ -653,9 +653,8 @@ for 5 proxies and for 5,000:
   newest answer is.
 
 The login goes only to the API the provider itself uses: its `--api_url` flag,
-else the network saved with `choose_network`, else the main network. On Windows
-the doctor cannot read the provider's command line, so it does not see
-`--api_url` and uses the saved network or the main network. A list URL is shown
+else the network saved with `choose_network`, else the main network. If the
+running provider's command line cannot be read, the doctor sends nothing. A list URL is shown
 by its host only. `--json` and output that is not a terminal show saved answers
 and send nothing. Platform answers do not change the exit code.
 `urnet-docker proxy doctor` works the same way.

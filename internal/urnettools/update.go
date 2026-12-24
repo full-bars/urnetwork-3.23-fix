@@ -315,6 +315,12 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 				fmt.Printf("would update urnet-tools to %s\n", cfg.Tag)
 				return nil
 			}
+			if !unattended {
+				yes, cerr := confirmVersion(cfg.Tag, nil)
+				if cerr != nil || !yes {
+					return cerr
+				}
+			}
 			stageDir, serr := newStageDir()
 			if serr != nil {
 				return serr

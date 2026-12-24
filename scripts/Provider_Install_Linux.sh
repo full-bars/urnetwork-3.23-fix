@@ -946,6 +946,7 @@ restore_system_binary ()
         pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
         return 0
     fi
+    binary_restored=1
     ensure_extender_cap "$install_path/bin/urnetwork" || { pr_warn "The restored provider could not keep TCP 443; run the installer again"; }
     if as_root systemctl restart urnetwork.service; then
         pr_info "Restored the previous binary and restarted the system service"
@@ -4285,8 +4286,12 @@ do_install ()
         install_openrc_units || exit 1
     fi
 
-    echo "$version_to_install" > "$install_path/.version"
-    echo "$release_date" > "$install_path/.date"
+    # a restored binary is still the previous release, so keep its version
+    # and date and let the next update try again
+    if [ "${binary_restored:-0}" -ne 1 ]; then
+        echo "$version_to_install" > "$install_path/.version"
+        echo "$release_date" > "$install_path/.date"
+    fi
 
     # The symlinks are not a shell-startup edit, so they are made regardless of
     # -B; the rc-file blocks honour it.

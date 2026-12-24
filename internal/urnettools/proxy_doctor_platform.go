@@ -319,7 +319,11 @@ func loadDoctorPlatformLocal(target doctorTargetInfo, report *ProxyDoctorReport,
 	local.networkID = networkID
 	var args []string
 	if target.provider != nil && target.provider.PID > 0 {
-		args = readProcessArgs(target.provider.PID)
+		// without the command line an --api_url cannot be ruled out, and the
+		// login must not go to a host the provider does not use
+		if args = readProcessArgs(target.provider.PID); args == nil {
+			return nil, "the running provider's command line cannot be read, so its login was not sent anywhere"
+		}
 	}
 	local.apiURL, err = doctorPlatformAPIURL(stateDir, args)
 	if err != nil {
@@ -440,6 +444,14 @@ var readProcessArgs = func(pid int) []string {
 		return strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 	}
 	if runtime.GOOS == "windows" {
+		out, err := execWithTimeout(15*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command",
+			fmt.Sprintf("(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine", pid))
+		if err != nil {
+			return nil
+		}
+		if args := strings.Fields(strings.ReplaceAll(string(out), `"`, "")); len(args) > 0 {
+			return args
+		}
 		return nil
 	}
 	out, err := execWithTimeout(5*time.Second, "ps", "-ww", "-p", strconv.Itoa(pid), "-o", "args=")
@@ -665,6 +677,23 @@ func readDoctorPlatformMemory(stateDir string, local *doctorPlatformLocal, now t
 	return &m
 }
 
+// lockDoctorPlatform keeps two runs from sharing one request window.
+func lockDoctorPlatform(stateDir string) (func(), error) {
+	h, err := openStateDirIn("", stateDir)
+	if err != nil {
+		return nil, err
+	}
+	release, err := h.lockFile(proxyDoctorPlatformCacheFile+".lock", 2*time.Second)
+	if err != nil {
+		h.Close()
+		return nil, err
+	}
+	return func() {
+		release()
+		h.Close()
+	}, nil
+}
+
 func writeDoctorPlatformMemory(stateDir string, m *doctorPlatformMemory) error {
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -821,13 +850,22 @@ func runProxyDoctorPlatform(progress io.Writer, target doctorTargetInfo, report 
 		return p
 	}
 	now := proxyDoctorPlatformNow()
+	busy := false
+	if !jsonMode && !target.dryRun && proxyDoctorStdoutIsTerminal() {
+		release, err := lockDoctorPlatform(report.StateDir)
+		if err != nil {
+			busy = true
+		} else {
+			defer release()
+		}
+	}
 	mem := readDoctorPlatformMemory(report.StateDir, local, now)
 	switch {
 	case len(local.candidates) == 0:
 		p.Note = "none of the idle proxies has a client identity to ask about"
 	case mem.RetryNotBefore.After(now):
 		p.StoppedReason = "throttled"
-	case jsonMode || target.dryRun || !proxyDoctorStdoutIsTerminal():
+	case busy || jsonMode || target.dryRun || !proxyDoctorStdoutIsTerminal():
 		p.StoppedReason = "saved_answers_only"
 	case mem.NextCheckAt.After(now):
 		p.StoppedReason = "asked_recently"
@@ -889,7 +927,9 @@ func (run *doctorPlatformRun) do() string {
 	defer cancel()
 	run.strategy = proxyDoctorPlatformNewStrategy(ctx)
 
+	sent := false
 	if now := proxyDoctorPlatformNow(); mem.Network == nil || now.Sub(mem.NetworkAt) >= proxyDoctorPlatformCacheTTL {
+		sent = true
 		resp, failure := run.ask(ctx, nil)
 		if failure != "" {
 			return failure
@@ -905,7 +945,7 @@ func (run *doctorPlatformRun) do() string {
 	answers := map[string]int{}
 	asked, failures := 0, 0
 	for i, c := range pending[:planned] {
-		if ctx.Err() != nil || (i > 0 && !proxyDoctorPlatformSleep(ctx, proxyDoctorPlatformPace)) {
+		if ctx.Err() != nil || ((i > 0 || sent) && !proxyDoctorPlatformSleep(ctx, proxyDoctorPlatformPace)) {
 			return "interrupted"
 		}
 		if proxyDoctorPlatformNow().Sub(run.started) >= proxyDoctorPlatformRunLimit {

@@ -309,17 +309,21 @@ func initSHMLogger() {
 		var fImpMu sync.Mutex
 		var clientLimitCloses clientLimitLogCounter
 		if impEnabled {
+			var total uint64 // guarded by fImpMu
+			flush := func(now time.Time) {
+				fImpMu.Lock()
+				defer fImpMu.Unlock()
+				if count := clientLimitCloses.drain(); count > 0 {
+					total += count
+					fmt.Fprintf(fImp, "%s [client-limit] platform closes: last_minute=%d process_total=%d\n", now.UTC().Format(time.RFC3339), count, total)
+				}
+			}
+			flushClientLimitLog = func() { flush(time.Now()) }
 			go func() {
 				ticker := time.NewTicker(time.Minute)
 				defer ticker.Stop()
-				var total uint64
 				for now := range ticker.C {
-					if count := clientLimitCloses.drain(); count > 0 {
-						total += count
-						fImpMu.Lock()
-						fmt.Fprintf(fImp, "%s [client-limit] platform closes: last_minute=%d process_total=%d\n", now.UTC().Format(time.RFC3339), count, total)
-						fImpMu.Unlock()
-					}
+					flush(now)
 				}
 			}()
 		}

@@ -533,8 +533,8 @@ func TestProxyDoctorPlatform_ChecksIdleAndStreamsGroupedReasons(t *testing.T) {
 		}
 	}
 	waits := f.clock.Waits()
-	if len(waits) != 5 {
-		t.Fatalf("expected 5 pacing waits for 6 client requests, got %v", waits)
+	if len(waits) != 6 {
+		t.Fatalf("expected 6 pacing waits for 6 client requests, got %v", waits)
 	}
 	for _, w := range waits {
 		if w != time.Second {
@@ -643,8 +643,8 @@ func TestProxyDoctorPlatform_RequestBudgetAtMost100(t *testing.T) {
 	if got := srv.RequestCount(); got != 100 {
 		t.Fatalf("total requests should be 1 general + 99 clients, got %d", got)
 	}
-	if len(f.clock.Waits()) != 98 {
-		t.Errorf("expected 98 pacing waits, got %d", len(f.clock.Waits()))
+	if len(f.clock.Waits()) != 99 {
+		t.Errorf("expected 99 pacing waits, got %d", len(f.clock.Waits()))
 	}
 	if !strings.Contains(out, "at most 100 requests in 5 minutes") || !strings.Contains(out, "6 not asked yet") {
 		t.Errorf("expected budget note in output:\n%s", out)
@@ -701,16 +701,16 @@ func TestProxyDoctorPlatform_PacingAndShuffleUseInjectedClock(t *testing.T) {
 		}
 	}
 	waits := f.clock.Waits()
-	if len(waits) != 3 {
-		t.Fatalf("expected 3 pacing waits, got %v", waits)
+	if len(waits) != 4 {
+		t.Fatalf("expected 4 pacing waits, got %v", waits)
 	}
 	for _, wait := range waits {
 		if wait != time.Second {
 			t.Errorf("wait = %s, want 1s", wait)
 		}
 	}
-	if elapsed := f.clock.Now().Sub(start); elapsed != 3*time.Second {
-		t.Errorf("injected clock advanced %s, want 3s", elapsed)
+	if elapsed := f.clock.Now().Sub(start); elapsed != 4*time.Second {
+		t.Errorf("injected clock advanced %s, want 4s", elapsed)
 	}
 }
 
@@ -751,8 +751,8 @@ func TestProxyDoctorPlatform_ThrottleStopsAndHonorsRetryAfter(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 2 {
 		t.Fatalf("throttle should stop after 2 client requests, got %d", got)
 	}
-	if len(f.clock.Waits()) != 1 {
-		t.Fatalf("expected 1 pacing wait before the throttled request, got %v", f.clock.Waits())
+	if len(f.clock.Waits()) != 2 {
+		t.Fatalf("expected 2 pacing waits before the throttled request, got %v", f.clock.Waits())
 	}
 	if !strings.Contains(out, "asked for a pause") || !strings.Contains(out, "after 2026-12-06T23:55") {
 		t.Errorf("expected throttle wait line:\n%s", out)
@@ -1088,7 +1088,10 @@ func TestProxyDoctorPlatform_InterruptKeepsChecked(t *testing.T) {
 	f.useServer(srv)
 	sleeps := 0
 	f.clock.SetSleepHook(func(ctx context.Context, d time.Duration) bool {
-		sleeps++
+		// the first wait is between the account request and the first proxy
+		if sleeps++; sleeps == 1 {
+			return true
+		}
 		cancel()
 		return false
 	})
@@ -1096,8 +1099,8 @@ func TestProxyDoctorPlatform_InterruptKeepsChecked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("interrupted proxy doctor failed: %v", err)
 	}
-	if sleepCount := sleeps; sleepCount != 1 {
-		t.Errorf("expected cancellation during first pacing wait, sleeps=%d", sleepCount)
+	if sleepCount := sleeps; sleepCount != 2 {
+		t.Errorf("expected cancellation during second pacing wait, sleeps=%d", sleepCount)
 	}
 	if got := len(srv.ClientRequestIDs()); got != 1 {
 		t.Fatalf("interrupt during wait should keep 1 checked client, got %d", got)

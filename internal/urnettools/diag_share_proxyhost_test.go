@@ -9,4 +9,9 @@ func TestDiagShareKeepsProxyHostHoldingServerName(t *testing.T) {
 	if want := "on this-host via node.example:1080"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	// a server name that is a digit must not rewrite the placeholder
+	repl = diagServerReplacementsFor(map[string]bool{"0.example": true}, "0", "", nil)
+	if got := diagRedactShareTextWithHosts("on 0 via 0.example:1080", repl, nil, nil); got != "on this-host via 0.example:1080" {
+		t.Fatalf("got %q", got)
+	}
 }

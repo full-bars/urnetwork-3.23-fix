@@ -7,6 +7,10 @@ import (
 
 // clientLimitLogCounter counts transport close log lines without retaining a
 // per-proxy line on disk. The summary is per process, not per client identity.
+// flushClientLimitLog writes the closes counted since the last minute tick.
+// It does nothing until the log is set up.
+var flushClientLimitLog = func() {}
+
 type clientLimitLogCounter struct {
 	closes atomic.Uint64
 }

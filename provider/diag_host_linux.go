@@ -11,6 +11,8 @@ import (
 // diagHostFacts reads load average and memory figures from /proc.
 // Fields the box cannot supply stay zero and print as not available.
 func diagHostFacts() (load1, load5, load15 float64, memTotal, memAvailable, swapTotal, swapUsed uint64) {
+	// negative says the load could not be read, which is not an idle host
+	load1, load5, load15 = -1, -1, -1
 	if data, err := os.ReadFile("/proc/loadavg"); err == nil {
 		f := strings.Fields(string(data))
 		if len(f) >= 3 {

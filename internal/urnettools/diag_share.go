@@ -44,6 +44,7 @@ var (
 	// host: behind NAT it is not one of the host's network card addresses.
 	diagActivateAddressRe = regexp.MustCompile(`activate address ([0-9A-Fa-f:.]+) -> ([0-9A-Fa-f:.]+)`)
 	diagActiveAddressRe   = regexp.MustCompile(`IPv[46] ACTIVE ([0-9A-Fa-f:.]+)`)
+	diagGuardAddressRe    = regexp.MustCompile(`observed public IPv[46] ([0-9A-Fa-f:.]+)`)
 	// diagShareAllowNames is every bundle text file the share archive
 	// may contain: the provider's plain-text evidence plus the files
 	// urnet-tools itself writes into a bundle. SHARE-NOTES.txt is
@@ -112,8 +113,10 @@ func diagObservedServerAddresses(text string) []string {
 		add(m[1])
 		add(m[2])
 	}
-	for _, m := range diagActiveAddressRe.FindAllStringSubmatch(text, -1) {
-		add(m[1])
+	for _, re := range []*regexp.Regexp{diagActiveAddressRe, diagGuardAddressRe} {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			add(m[1])
+		}
 	}
 	return out
 }
@@ -334,7 +337,8 @@ func diagRedactShareTextWithHosts(text string, repl map[string]string, standins 
 	var kept []string
 	for _, k := range keys {
 		if repl[k] == k {
-			mark := fmt.Sprintf("\x00%d\x00", len(kept))
+			// no letter or digit, so no later key can match inside a mark
+			mark := "\x00" + strings.Repeat("\x01", len(kept)+1) + "\x00"
 			kept = append(kept, k)
 			s = diagReplaceBounded(s, k, mark)
 			continue
@@ -342,7 +346,7 @@ func diagRedactShareTextWithHosts(text string, repl map[string]string, standins 
 		s = diagReplaceBounded(s, k, repl[k])
 	}
 	for i, k := range kept {
-		s = strings.ReplaceAll(s, fmt.Sprintf("\x00%d\x00", i), k)
+		s = strings.ReplaceAll(s, "\x00"+strings.Repeat("\x01", i+1)+"\x00", k)
 	}
 	return s
 }
