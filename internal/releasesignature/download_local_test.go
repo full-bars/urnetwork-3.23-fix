@@ -13,7 +13,7 @@ func TestVerifyDownloadLocalAsset(t *testing.T) {
 	asset := filepath.Join(t.TempDir(), "urnetwork-provider.tar.gz")
 	digest := strings.Repeat("a", 64)
 	for _, location := range []string{asset, "file://" + asset} {
-		if err := VerifyDownload(location, filepath.Base(asset), digest); err != nil {
+		if signed, err := VerifyDownload(location, filepath.Base(asset), digest); err != nil || signed {
 			t.Fatalf("unsigned local release %q: %v", location, err)
 		}
 	}
@@ -22,7 +22,7 @@ func TestVerifyDownloadLocalAsset(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := VerifyDownload(asset, filepath.Base(asset), digest); err == nil {
+	if _, err := VerifyDownload(asset, filepath.Base(asset), digest); err == nil {
 		t.Fatal("a junk signature was accepted")
 	}
 }

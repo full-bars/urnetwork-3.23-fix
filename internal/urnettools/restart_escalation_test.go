@@ -447,8 +447,13 @@ func TestStageToolForEscalationSignature(t *testing.T) {
 	}))
 	defer srv.Close()
 	cfg := updateConfig{Tag: "v1", StageDir: t.TempDir(), ToolAsset: "tool", ToolDigest: digest, ToolAssetURL: srv.URL + "/tool"}
-	if stageToolForEscalation(cfg) == "" {
-		t.Fatal("valid signature rejected")
+	out := captureStdout(t, func() {
+		if stageToolForEscalation(cfg) == "" {
+			t.Fatal("valid signature rejected")
+		}
+	})
+	if !strings.Contains(out, "release signature verified") {
+		t.Fatalf("the output does not say a signature was checked:\n%s", out)
 	}
 	cfg.Tag = "v2"
 	if stageToolForEscalation(cfg) != "" {

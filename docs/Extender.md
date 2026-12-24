@@ -214,7 +214,9 @@ urnet-tools set extender-seed-mirrors off
 
 Give up to 16 mirrors, separated by commas. The part after `@` is an IPv4 or IPv6 address, with an optional port (`[2001:db8::1]:443`). The provider dials that address and does not resolve the name. TLS still checks the certificate for the name.
 
-The provider first asks the platform. When the platform does not answer, it applies the seed it accepted before, then asks the mirrors. A pass that helps nothing is tried again after one minute, doubling to one hour. A seed is used only when it is signed by the platform's root key. The accepted seed is kept in `extender_seed.json` in the state directory.
+The provider first asks the platform. When the platform does not answer, it applies the seed it accepted before, then asks the mirrors. A pass that helps nothing is tried again after one minute, doubling to one hour. Each wait is spread by up to a quarter, so a fleet does not retry on one schedule. A mirror request uses the browser TLS hello with `http/1.1` and a browser User-Agent, or Go's hello when `tls-hello` is off. The mirror name is still sent in the clear, so put a mirror on a common, shared host name and not on a name used only for this. One mirror can read at most 128 KiB in a pass, and every mirror is tried once before any is tried again.
+
+A seed is used only when it is signed by the platform's root key. The accepted seed is kept in `extender_seed.json` in the state directory.
 
 A seed refills the extender directory, which discovery and probes use. The provider's own platform connection does not dial extenders from the directory, so a seed does not by itself restore a blocked platform connection.
 

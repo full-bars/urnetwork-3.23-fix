@@ -243,6 +243,11 @@ jobs:
       - name: ClamAV scanner script test
         run: bash .github/scripts/test-clamav-scan.sh
 
+      - name: Release signing script tests
+        run: |
+          bash .github/scripts/test-refuse-signed-release.sh
+          bash scripts/test_post_tag_check.sh
+
       - name: Run Installer Script Tests
         run: |
           chmod +x scripts/test_provider_install.sh

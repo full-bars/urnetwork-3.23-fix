@@ -17,8 +17,9 @@ import (
 
 // VerifyDownload checks the release signature before an asset is installed.
 // Both companion files are fetched from the same release directory as the asset.
-// A signed list must also name every file in mustList.
-func VerifyDownload(assetURL, assetName, digest string, mustList ...string) error {
+// A signed list must also name every file in mustList. It reports whether a
+// signature was checked: false with a nil error is an unsigned release.
+func VerifyDownload(assetURL, assetName, digest string, mustList ...string) (bool, error) {
 	// A release feed on disk names its assets by path. The signature files sit
 	// beside the asset, and an absent one means the release is not signed.
 	if local, ok := localAsset(assetURL); ok {
@@ -36,7 +37,7 @@ func VerifyDownload(assetURL, assetName, digest string, mustList ...string) erro
 	}
 	u, err := url.Parse(assetURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("invalid release asset URL")
+		return false, fmt.Errorf("invalid release asset URL")
 	}
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || (via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {
@@ -48,20 +49,48 @@ func VerifyDownload(assetURL, assetName, digest string, mustList ...string) erro
 		v := *u
 		v.Path = path.Join(path.Dir(u.Path), name)
 		v.RawPath = ""
-		resp, err := client.Get(v.String())
-		if err != nil {
-			return nil, err
+		var err error
+		for attempt := 1; attempt <= fetchAttempts; attempt++ {
+			if attempt > 1 {
+				time.Sleep(time.Duration(attempt-1) * retryDelay)
+			}
+			data, retry, fetchErr := fetchCompanion(client, v.String(), name)
+			if !retry {
+				return data, fetchErr
+			}
+			err = fetchErr
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, nil
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("fetch %s: HTTP %s", name, resp.Status)
-		}
-		return readCompanion(resp.Body, name)
+		return nil, err
 	}
 	return verifyFetched(assetName, digest, mustList, fetch)
+}
+
+// fetchAttempts bounds the requests for one companion file. retryDelay grows
+// with each attempt, and is a variable so tests do not wait.
+const fetchAttempts = 3
+
+var retryDelay = 2 * time.Second
+
+// fetchCompanion makes one request. An absent file is nil with no error. retry
+// reports a failure that another request could change.
+func fetchCompanion(client *http.Client, location, name string) (data []byte, retry bool, err error) {
+	resp, err := client.Get(location)
+	if err != nil {
+		return nil, true, err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, false, nil
+	case resp.StatusCode == http.StatusForbidden:
+		return nil, false, fmt.Errorf("fetch %s: HTTP %s: the server refused the request; a mirror must answer 404 for a file it does not have", name, resp.Status)
+	case resp.StatusCode != http.StatusOK:
+		retry = resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return nil, retry, fmt.Errorf("fetch %s: HTTP %s", name, resp.Status)
+	}
+	data, err = readCompanion(resp.Body, name)
+	// a body cut short is worth another request, an oversized one is not
+	return data, err != nil && len(data) <= maxCompanionByteCount, err
 }
 
 func localAsset(location string) (string, bool) {
@@ -71,27 +100,29 @@ func localAsset(location string) (string, bool) {
 	return location, !strings.Contains(location, "://") && filepath.IsAbs(location)
 }
 
+const maxCompanionByteCount = 1 << 20
+
 func readCompanion(r io.Reader, name string) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, 1<<20+1))
-	if len(data) > 1<<20 {
-		return nil, fmt.Errorf("%s too large", name)
+	data, err := io.ReadAll(io.LimitReader(r, maxCompanionByteCount+1))
+	if len(data) > maxCompanionByteCount {
+		return data, fmt.Errorf("%s too large", name)
 	}
 	return data, err
 }
 
-func verifyFetched(assetName, digest string, mustList []string, fetch func(string) ([]byte, error)) error {
+func verifyFetched(assetName, digest string, mustList []string, fetch func(string) ([]byte, error)) (bool, error) {
 	sig, err := fetch("SHA256SUMS.sig")
 	if err != nil {
-		return fmt.Errorf("fetch release signature: %w", err)
+		return false, fmt.Errorf("fetch release signature: %w", err)
 	}
 	var manifest []byte
 	if sig != nil {
 		manifest, err = fetch("SHA256SUMS")
 		if err != nil {
-			return fmt.Errorf("fetch release manifest: %w", err)
+			return false, fmt.Errorf("fetch release manifest: %w", err)
 		}
 		if manifest == nil {
-			return fmt.Errorf("signed release manifest is missing")
+			return false, fmt.Errorf("signed release manifest is missing")
 		}
 	}
 	warning, err := Verify(manifest, sig, assetName, digest, PublicKeys, RequireReleaseSignature)
@@ -99,12 +130,12 @@ func verifyFetched(assetName, digest string, mustList []string, fetch func(strin
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
 	if err != nil || sig == nil {
-		return err
+		return false, err
 	}
 	for _, name := range mustList {
 		if !bytes.Contains(append([]byte("\n"), manifest...), []byte("  "+name+"\n")) {
-			return fmt.Errorf("signed release manifest is not for this release: %s is missing", name)
+			return false, fmt.Errorf("signed release manifest is not for this release: %s is missing", name)
 		}
 	}
-	return nil
+	return true, nil
 }

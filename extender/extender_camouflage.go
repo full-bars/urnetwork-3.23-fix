@@ -192,16 +192,16 @@ func (self *extenderCamouflage) now() time.Time {
 // authenticated path (http/1.1 alone, P4), and whether the connection was
 // already handled (a splice). When camouflage is off it is a no-op returning
 // the connection unchanged.
-func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.Conn) (net.Conn, bool, bool) {
+func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.Conn, deadline *time.Time) (net.Conn, bool, bool) {
 	camouflage := self.camouflage
 	camouflageOn := camouflage != nil && self.settings.CamouflageEnabled && camouflage.staticPrivateKey != nil
 	if !camouflageOn {
 		return conn, false, false
 	}
 
-	// the peek reads under the same budget the handshake has (A9); tls.Server
-	// resets the deadline for the handshake and the request that follow
-	conn.SetDeadline(time.Now().Add(self.settings.HeaderTimeout))
+	// the peek and the handshake share one budget (A9), so a half-sent hello is
+	// not held for a second HeaderTimeout
+	conn.SetDeadline(*deadline)
 	peekCanceled := make(chan struct{})
 	stopPeekCancel := context.AfterFunc(ctx, func() {
 		defer close(peekCanceled)
@@ -249,6 +249,8 @@ func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.
 			// shown the old self-signed probe response. This is the degraded
 			// fallback of §3.3, counted apart from the Phase-A terminate so a
 			// deployment in it is visible and not reported as coverage.
+			// the failed site dials spent the hello's budget, not the peer
+			*deadline = time.Now().Add(self.settings.HeaderTimeout)
 			self.camouflageSpliceFallbackTerminatedCount.Add(1)
 			camouflage.reportOutcome(parsed, ExtenderCamouflageOutcomeSpliceFallbackTerminated)
 			return newConnWithInitialBytes(conn, readBytes, ""), false, false

@@ -212,6 +212,8 @@ func TestExtenderSeedRecoveryBacksOff(t *testing.T) {
 	space := newTestSeedSpace(t, false)
 	now := time.Now()
 	space.recovery.now = func() time.Time { return now }
+	// the exact schedule; TestExtenderSeedJitter covers the spread
+	space.recovery.jitter = func(backoff time.Duration) time.Duration { return backoff }
 	ctx := context.Background()
 
 	space.recovery.step(ctx)
@@ -251,5 +253,19 @@ func TestExtenderSeedMirrorsSetting(t *testing.T) {
 	}
 	if !controlKeys["extender_seed_mirrors"] || needsRestart("extender_seed_mirrors") {
 		t.Fatal("extender_seed_mirrors is not a live control key")
+	}
+}
+
+func TestExtenderSeedJitter(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for range 100 {
+		wait := extenderSeedJitter(time.Hour)
+		if wait < 45*time.Minute || 75*time.Minute < wait {
+			t.Fatalf("wait %s is outside +-25 %%", wait)
+		}
+		seen[wait] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("the retries are not spread")
 	}
 }
