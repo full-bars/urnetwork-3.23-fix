@@ -2426,7 +2426,8 @@ func (self *ExtenderServer) HandleExtenderConnection(ctx context.Context, conn n
 	// unauthenticated hello is spliced to the real borrowed site in splice mode
 	// (and the connection is then already handled) or terminated as today. With
 	// camouflage off it returns the connection unchanged.
-	termConn, authenticated, handled := self.camouflageDemultiplex(handleCtx, conn)
+	headerDeadline := time.Now().Add(self.settings.HeaderTimeout)
+	termConn, authenticated, handled := self.camouflageDemultiplex(handleCtx, conn, &headerDeadline)
 	if handled {
 		return
 	}
@@ -2448,8 +2449,8 @@ func (self *ExtenderServer) HandleExtenderConnection(ctx context.Context, conn n
 	clientConn := tls.Server(termConn, tlsConfig)
 	defer clientConn.Close()
 
-	// one budget covers the handshake and the request that follows (A9)
-	clientConn.SetDeadline(time.Now().Add(self.settings.HeaderTimeout))
+	// one budget covers the hello, the handshake and the request that follows (A9)
+	clientConn.SetDeadline(headerDeadline)
 	err := clientConn.HandshakeContext(handleCtx)
 	if err != nil {
 		self.reportError("outer TLS handshake", err)
