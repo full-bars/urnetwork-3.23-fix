@@ -56,6 +56,126 @@ func usageHistoryEntries(counters map[string]connect.ProxyUsageCounters) map[str
 	return entries
 }
 
+// usageHistoryForm is the row shape written by this build. A row without the
+// field comes from an earlier build whose rows counted only registered
+// proxies. The first row of this form is a new baseline: it continues the
+// previous row (plus traffic that happened since) instead of jumping by the
+// stored totals of proxies that are no longer registered.
+const usageHistoryForm = 2
+
+// usageHistoryStoredRow is the part of a history row needed to place the next
+// row: its form, its own totals, and the carried baseline it was written with.
+type usageHistoryStoredRow struct {
+	Form              int    `json:"form"`
+	RX                uint64 `json:"rx"`
+	TX                uint64 `json:"tx"`
+	BillableRX        uint64 `json:"billable_rx"`
+	BillableTX        uint64 `json:"billable_tx"`
+	DirectRX          uint64 `json:"direct_rx"`
+	DirectTX          uint64 `json:"direct_tx"`
+	DirectBillableRX  uint64 `json:"direct_billable_rx"`
+	DirectBillableTX  uint64 `json:"direct_billable_tx"`
+	CarriedRX         uint64 `json:"carried_rx"`
+	CarriedTX         uint64 `json:"carried_tx"`
+	CarriedBillableRX uint64 `json:"carried_billable_rx"`
+	CarriedBillableTX uint64 `json:"carried_billable_tx"`
+	CarriedDirectRX   uint64 `json:"carried_direct_rx"`
+	CarriedDirectTX   uint64 `json:"carried_direct_tx"`
+	CarriedDirectBRX  uint64 `json:"carried_direct_billable_rx"`
+	CarriedDirectBTX  uint64 `json:"carried_direct_billable_tx"`
+}
+
+func usageHistoryStoredTotal(row usageHistoryStoredRow) usageHistoryCounters {
+	return usageHistoryCounters{row.RX, row.TX, row.BillableRX, row.BillableTX}
+}
+
+func usageHistoryStoredDirect(row usageHistoryStoredRow) usageHistoryCounters {
+	return usageHistoryCounters{row.DirectRX, row.DirectTX, row.DirectBillableRX, row.DirectBillableTX}
+}
+
+func usageHistoryStoredCarriedTotal(row usageHistoryStoredRow) usageHistoryCounters {
+	return usageHistoryCounters{row.CarriedRX, row.CarriedTX, row.CarriedBillableRX, row.CarriedBillableTX}
+}
+
+func usageHistoryStoredCarriedDirect(row usageHistoryStoredRow) usageHistoryCounters {
+	return usageHistoryCounters{row.CarriedDirectRX, row.CarriedDirectTX, row.CarriedDirectBRX, row.CarriedDirectBTX}
+}
+
+// readLastUsageHistoryRow returns the last complete row of the history file.
+func readLastUsageHistoryRow(path string) (usageHistoryStoredRow, bool) {
+	var row usageHistoryStoredRow
+	f, err := os.Open(path)
+	if err != nil {
+		return row, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return row, false
+	}
+	const tailBytes = 16 << 10
+	start := info.Size() - tailBytes
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(buf, start); err != nil {
+		return row, false
+	}
+	line := strings.TrimRight(string(buf), "\r\n")
+	if i := strings.LastIndexByte(line, '\n'); i >= 0 {
+		line = line[i+1:]
+	}
+	if line == "" {
+		return row, false
+	}
+	if err := json.Unmarshal([]byte(line), &row); err != nil {
+		return row, false
+	}
+	return row, true
+}
+
+// usageHistoryContinuation sums the totals the earlier build would have
+// written for this process: every registered proxy's current totals plus the
+// process-local bytes of identities that are no longer registered.
+func usageHistoryContinuation(
+	entries map[string]usageHistoryCounters,
+	registered map[string]connect.ProxyUsageCounters,
+) (total, direct usageHistoryCounters) {
+	for key, c := range registered {
+		v := usageHistoryCounters{c.TotalRx, c.TotalTx, c.BillableRx, c.BillableTx}
+		total = addUsageHistoryCounters(total, v)
+		if isDirectAddr(key) {
+			direct = addUsageHistoryCounters(direct, v)
+		}
+	}
+	for key, e := range entries {
+		if _, ok := registered[key]; ok {
+			continue
+		}
+		total = addUsageHistoryCounters(total, e)
+		if isDirectAddr(key) {
+			direct = addUsageHistoryCounters(direct, e)
+		}
+	}
+	return total, direct
+}
+
+func subUsageHistoryCounters(hi, lo usageHistoryCounters) usageHistoryCounters {
+	sub := func(a, b uint64) uint64 {
+		if b >= a {
+			return 0
+		}
+		return a - b
+	}
+	return usageHistoryCounters{
+		sub(hi[0], lo[0]),
+		sub(hi[1], lo[1]),
+		sub(hi[2], lo[2]),
+		sub(hi[3], lo[3]),
+	}
+}
+
 func addUsageHistoryCounters(a, b usageHistoryCounters) usageHistoryCounters {
 	add := func(x, y uint64) uint64 {
 		if y > ^uint64(0)-x {
@@ -93,33 +213,76 @@ func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now 
 	direct := addUsageHistoryCounters(usageHistoryAccumulator.direct, usageHistoryCounters{
 		savedDirect.TotalRx, savedDirect.TotalTx, savedDirect.BillableRx, savedDirect.BillableTx,
 	})
-	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
-	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
 	if usageHistoryLastHour == hour {
 		return // already appended this hour
 	}
 	usageHistoryLastHour = hour
 
+	path := usageHistoryPath(dir)
+	// The first row of the new form continues the previous build's last row as
+	// a new baseline: the stored totals it did not count are carried instead
+	// of shown as traffic. Every later row carries the same offset so a restart
+	// stays on the same baseline.
+	var carriedTotal, carriedDirect usageHistoryCounters
+	if last, ok := readLastUsageHistoryRow(path); ok {
+		if last.Form >= usageHistoryForm {
+			carriedTotal = usageHistoryStoredCarriedTotal(last)
+			carriedDirect = usageHistoryStoredCarriedDirect(last)
+		} else {
+			registered := connect.ProxyUsageRegisteredByKey()
+			contTotal, contDirect := usageHistoryContinuation(entries, registered)
+			if len(registered) == 0 && len(entries) == 0 {
+				// No proxy has registered yet. Keep the last row's level rather
+				// than dropping to zero until registration completes.
+				contTotal = usageHistoryStoredTotal(last)
+				contDirect = usageHistoryStoredDirect(last)
+			}
+			carriedTotal = subUsageHistoryCounters(total, contTotal)
+			carriedDirect = subUsageHistoryCounters(direct, contDirect)
+		}
+		total = subUsageHistoryCounters(total, carriedTotal)
+		direct = subUsageHistoryCounters(direct, carriedDirect)
+	}
+	totalRx, totalTx, billableRx, billableTx := total[0], total[1], total[2], total[3]
+	directRx, directTx, directBillableRx, directBillableTx := direct[0], direct[1], direct[2], direct[3]
+
 	row := struct {
-		TS               time.Time `json:"ts"`
-		RX               uint64    `json:"rx"`
-		TX               uint64    `json:"tx"`
-		BillableRX       uint64    `json:"billable_rx"`
-		BillableTX       uint64    `json:"billable_tx"`
-		DirectRX         uint64    `json:"direct_rx"`
-		DirectTX         uint64    `json:"direct_tx"`
-		DirectBillableRX uint64    `json:"direct_billable_rx"`
-		DirectBillableTX uint64    `json:"direct_billable_tx"`
+		TS                time.Time `json:"ts"`
+		RX                uint64    `json:"rx"`
+		TX                uint64    `json:"tx"`
+		BillableRX        uint64    `json:"billable_rx"`
+		BillableTX        uint64    `json:"billable_tx"`
+		DirectRX          uint64    `json:"direct_rx"`
+		DirectTX          uint64    `json:"direct_tx"`
+		DirectBillableRX  uint64    `json:"direct_billable_rx"`
+		DirectBillableTX  uint64    `json:"direct_billable_tx"`
+		Form              int       `json:"form,omitempty"`
+		CarriedRX         uint64    `json:"carried_rx,omitempty"`
+		CarriedTX         uint64    `json:"carried_tx,omitempty"`
+		CarriedBillableRX uint64    `json:"carried_billable_rx,omitempty"`
+		CarriedBillableTX uint64    `json:"carried_billable_tx,omitempty"`
+		CarriedDirectRX   uint64    `json:"carried_direct_rx,omitempty"`
+		CarriedDirectTX   uint64    `json:"carried_direct_tx,omitempty"`
+		CarriedDirectBRX  uint64    `json:"carried_direct_billable_rx,omitempty"`
+		CarriedDirectBTX  uint64    `json:"carried_direct_billable_tx,omitempty"`
 	}{
 		TS: now.UTC(), RX: totalRx, TX: totalTx, BillableRX: billableRx, BillableTX: billableTx,
 		DirectRX: directRx, DirectTX: directTx, DirectBillableRX: directBillableRx, DirectBillableTX: directBillableTx,
+		Form:              usageHistoryForm,
+		CarriedRX:         carriedTotal[0],
+		CarriedTX:         carriedTotal[1],
+		CarriedBillableRX: carriedTotal[2],
+		CarriedBillableTX: carriedTotal[3],
+		CarriedDirectRX:   carriedDirect[0],
+		CarriedDirectTX:   carriedDirect[1],
+		CarriedDirectBRX:  carriedDirect[2],
+		CarriedDirectBTX:  carriedDirect[3],
 	}
 	b, err := json.Marshal(row)
 	if err != nil {
 		return
 	}
 
-	path := usageHistoryPath(dir)
 	rotateIfNeeded(path, usageHistoryMaxBytes)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {

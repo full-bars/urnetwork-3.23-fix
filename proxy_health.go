@@ -965,6 +965,28 @@ func retireProxyUsageLocked(key string, bw *ProxyBandwidth) {
 	bw.usageBase = local
 }
 
+// ProxyUsageRegisteredByKey returns the current cumulative totals of every
+// registered proxy identity, including the saved totals they were seeded from
+// and this process's bytes. Guarded by proxyHealthMu.
+func ProxyUsageRegisteredByKey() map[string]ProxyUsageCounters {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	out := make(map[string]ProxyUsageCounters, len(proxyHealthByIndex))
+	for _, h := range proxyHealthByIndex {
+		if h.key == "" || h.bw == nil {
+			continue
+		}
+		c := ProxyUsageCounters{
+			TotalRx:    h.bw.TotalRx.Load(),
+			TotalTx:    h.bw.TotalTx.Load(),
+			BillableRx: h.bw.BillableRx.Load(),
+			BillableTx: h.bw.BillableTx.Load(),
+		}
+		out[h.key] = proxyUsageAdd(out[h.key], c)
+	}
+	return out
+}
+
 // ProxyUsageByKey returns the process-local byte totals per proxy identity key
 // for usage history, including direct traffic under "direct". Identity totals
 // continue across a proxy leaving and returning under a new display ID, include
