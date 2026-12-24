@@ -96,6 +96,170 @@ func liveHeapAlloc() uint64 {
 	return stats.HeapAlloc
 }
 
+func makeReceiveHoldEmptyFramePack(t *testing.T, sequenceNumber uint64, frameCount int) *ReceivePack {
+	t.Helper()
+
+	frames := make([]*protocol.Frame, frameCount)
+	for i := range frames {
+		frames[i] = &protocol.Frame{}
+	}
+	wire, err := ProtoMarshal(&protocol.TransferFrame{Pack: &protocol.Pack{
+		MessageId:      NewId().Bytes(),
+		SequenceNumber: sequenceNumber,
+		Frames:         frames,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := &protocol.TransferFrame{}
+	if !unmarshalTransferFrame(wire, decoded, false) {
+		MessagePoolReturn(wire)
+		t.Fatal("could not decode the test transfer frame")
+	}
+	if decoded.Pack == nil {
+		MessagePoolReturn(wire)
+		t.Fatal("decoded transfer frame has no pack")
+	}
+	return &ReceivePack{
+		Pack:               decoded.Pack,
+		MessageByteCount:   MessageByteCount(decoded.Pack.Frames),
+		TransferFrameBytes: wire,
+	}
+}
+
+func makeReceiveHoldFramePack(t *testing.T, sequenceNumber uint64, frameByteCount int) *ReceivePack {
+	t.Helper()
+
+	wire := marshalSendPackTransferFrame(&sendPackFrame{
+		path:           TransferPath{SourceId: NewId(), DestinationId: NewId()},
+		messageId:      NewId(),
+		sequenceId:     NewId(),
+		sequenceNumber: sequenceNumber,
+		tagSendTime:    1766500000000,
+		frames: []*protocol.Frame{{
+			MessageType:  protocol.MessageType_IpIpPacketToProvider,
+			MessageBytes: make([]byte, frameByteCount),
+			Raw:          true,
+		}},
+	})
+	decoded := &protocol.TransferFrame{}
+	if !unmarshalTransferFrame(wire, decoded, false) {
+		MessagePoolReturn(wire)
+		t.Fatal("could not decode the test transfer frame")
+	}
+	if decoded.Pack == nil {
+		MessagePoolReturn(wire)
+		t.Fatal("decoded transfer frame has no pack")
+	}
+	return &ReceivePack{
+		Pack:               decoded.Pack,
+		MessageByteCount:   MessageByteCount(decoded.Pack.Frames),
+		TransferFrameBytes: wire,
+	}
+}
+
+func TestReceiveHoldChargesDecodedFrameRecords(t *testing.T) {
+	const frameCount = 16
+	const frameRecordByteCount = ByteCount(96)
+
+	base := makeReceiveHoldEmptyFramePack(t, 2, 0)
+	t.Cleanup(func() {
+		MessagePoolReturn(base.TransferFrameBytes)
+	})
+	framed := makeReceiveHoldEmptyFramePack(t, 3, frameCount)
+	t.Cleanup(func() {
+		MessagePoolReturn(framed.TransferFrameBytes)
+	})
+
+	got := receivePackRetainedByteCount(framed)
+	want := receivePackRetainedByteCount(base) + frameCount*frameRecordByteCount
+	if got != want {
+		t.Fatalf("charge for %d empty frames = %d, want %d (base %d plus %d per frame record)",
+			frameCount, got, want, receivePackRetainedByteCount(base), frameRecordByteCount)
+	}
+}
+
+func TestReceiveHoldBoundsEmptyFramePacks(t *testing.T) {
+	const (
+		frameCount = 64
+		wantHeld   = 3
+	)
+
+	sequence := newReceiveHoldMemoryTestSequence(t, kib(4))
+	t.Cleanup(func() {
+		for _, item := range sequence.receiveQueue.Clear() {
+			item.messagePoolReturn()
+		}
+	})
+
+	admitted := 0
+	for i := 0; i < 8; i += 1 {
+		receivePack := makeReceiveHoldEmptyFramePack(t, uint64(i+2), frameCount)
+		ok, err := sequence.receive(receivePack)
+		if err != nil {
+			MessagePoolReturn(receivePack.TransferFrameBytes)
+			t.Fatalf("pack %d: receive error = %v", i, err)
+		}
+		if ok {
+			admitted += 1
+		} else {
+			MessagePoolReturn(receivePack.TransferFrameBytes)
+		}
+	}
+	if admitted != wantHeld {
+		t.Fatalf("held %d empty-frame packs, want %d under the retained limit", admitted, wantHeld)
+	}
+}
+
+func TestReceiveHoldHoldsAsManyFullSizeAndSmallPacksAsBefore(t *testing.T) {
+	capacity := DefaultReceiveBufferSettings().ReceiveQueueMaxByteCount
+	cases := []struct {
+		name           string
+		frameByteCount int
+		wantHeld       int
+	}{
+		// Before the retained byte limit, the hold admitted
+		// floor((capacity - 1) / messageByteCount) packs at the default capacity.
+		{"full_size", 1440, 1820},
+		{"small", 576, 4551},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sequence := newReceiveHoldMemoryTestSequence(t, capacity)
+			t.Cleanup(func() {
+				for _, item := range sequence.receiveQueue.Clear() {
+					item.messagePoolReturn()
+				}
+			})
+
+			held := 0
+			refused := false
+			for i := 0; i <= c.wantHeld; i += 1 {
+				receivePack := makeReceiveHoldFramePack(t, uint64(i+2), c.frameByteCount)
+				ok, err := sequence.receive(receivePack)
+				if err != nil {
+					MessagePoolReturn(receivePack.TransferFrameBytes)
+					t.Fatalf("pack %d: receive error = %v", i, err)
+				}
+				if !ok {
+					MessagePoolReturn(receivePack.TransferFrameBytes)
+					refused = true
+					break
+				}
+				held += 1
+			}
+			if !refused {
+				t.Fatalf("hold admitted all %d offered packs", c.wantHeld+1)
+			}
+			if held != c.wantHeld {
+				t.Fatalf("held %d %d-byte packs, want %d as before 9a3ec1e191",
+					held, c.frameByteCount, c.wantHeld)
+			}
+		})
+	}
+}
+
 func runReceiveHoldMemoryCase(
 	t *testing.T,
 	name string,
