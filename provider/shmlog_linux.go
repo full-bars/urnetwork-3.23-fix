@@ -344,13 +344,17 @@ func initSHMLogger() {
 			defer r.Close()
 			defer w.Close()
 
+			conn, connErr := r.SyscallConn()
+			if connErr != nil {
+				fmt.Fprintf(os.Stderr, "failed to read the log pipe: %v\n", connErr)
+				return
+			}
 			buf := make([]byte, 32*1024)
 			var lineBuf []byte // accumulates a partial trailing line across reads
 
 			for {
-				n, err := r.Read(buf)
+				n, err := drain.readFrom(conn, buf)
 				if n > 0 {
-					drain.read.Add(uint64(n))
 					fMu.Lock()
 					logFile.Write(buf[:n])
 					fMu.Unlock()
@@ -600,20 +604,4 @@ func rotateImportantLog(f **os.File, path string, max int64) error {
 	(*f).Close()
 	*f = next
 	return nil
-}
-
-// pipePending returns the bytes waiting in the pipe. It goes through
-// SyscallConn because Fd would put the reader in blocking mode.
-func pipePending(r *os.File) int {
-	conn, err := r.SyscallConn()
-	if err != nil {
-		return 0
-	}
-	n := 0
-	_ = conn.Control(func(fd uintptr) {
-		if v, err := unix.IoctlGetInt(int(fd), unix.TIOCINQ); err == nil {
-			n = v
-		}
-	})
-	return n
 }

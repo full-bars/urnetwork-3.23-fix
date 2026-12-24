@@ -261,6 +261,21 @@ func TestProxyDoctorPlatform_LoginFollowsTheProviderFlag(t *testing.T) {
 	}
 }
 
+func TestProxyDoctorPlatform_EmptyCommandLineSendsNothing(t *testing.T) {
+	f := newDoctorPlatformFixture(t, true)
+	f.seedIdle(1, func(int) string { return "198.51.100.1:1080" })
+	srv := newPlatformTestServer(t, f.token, platformServeGeneral(1, false, 1, 0, 0), platformReplyWith("slow", 0))
+	f.useServer(srv)
+	stubDoctorProvider(t, f.stateDir, true, nil)
+	readProcessArgs = func(int) []string { return processArgsFromOutput("\r\n") }
+	if _, err := f.run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.RequestCount(); got != 0 {
+		t.Errorf("an unreadable command line still sent %d requests", got)
+	}
+}
+
 func TestProxyDoctor_LongListsAreCutInTextOnly(t *testing.T) {
 	_, stateDir := setupDoctorFixtureHome(t)
 	seedDoctorPool(t, stateDir, 1, 60, 0)
