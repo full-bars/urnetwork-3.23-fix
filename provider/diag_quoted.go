@@ -21,7 +21,7 @@ func diagQuotedEnd(s string, i int) (int, bool) {
 		n++
 	}
 	j := i + n
-	if j >= len(s) || (s[j] != '"' && (s[j] != '\'' || n > 0)) {
+	if j >= len(s) || (s[j] != '"' && s[j] != '\'') {
 		return i, false
 	}
 	quote := s[j]
@@ -46,6 +46,27 @@ func diagQuotedEnd(s string, i int) (int, bool) {
 		run = 0
 	}
 	return len(s), true
+}
+
+// diagQuotedRedaction is the replacement for the value at s[at] after the JSON
+// key matched by key. It keeps the value's quote and escape level, or the
+// key's for a bare number, so a pair inside an outer string stays inside it.
+func diagQuotedRedaction(key, s string, at int) string {
+	quote := func(s string) string {
+		n := 0
+		for n < len(s) && s[n] == '\\' {
+			n++
+		}
+		if n < len(s) && (s[n] == '"' || s[n] == '\'') {
+			return s[:n+1]
+		}
+		return ""
+	}
+	q := quote(s[at:])
+	if q == "" {
+		q = quote(key)
+	}
+	return q + "REDACTED" + q
 }
 
 // diagReplaceValues rewrites the value that follows each match of keyRe.

@@ -43,8 +43,8 @@ func diagScrubText(text string) string {
 	// JWTs.
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
 	// JSON "key": "value" pairs for secret sounding keys.
-	s = diagReplaceValues(s, diagJSONSecretRe, func(_ string, at int) (string, int) {
-		return `"REDACTED"`, diagSecretValueEnd(s, at)
+	s = diagReplaceValues(s, diagJSONSecretRe, func(key string, at int) (string, int) {
+		return diagQuotedRedaction(key, s, at), diagSecretValueEnd(s, at)
 	})
 	// key = value assignments for secret sounding keys.
 	s = diagReplaceValues(s, diagSecretAssignRe, func(_ string, at int) (string, int) {

@@ -217,12 +217,12 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 	s = diagHostPortCredsRe.ReplaceAllString(s, "${1}REDACTED:REDACTED")
 	s = diagWebhookRe.ReplaceAllString(s, "REDACTED")
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
-	s = diagReplaceValues(s, diagJSONSecretRe, func(_ string, at int) (string, int) {
+	s = diagReplaceValues(s, diagJSONSecretRe, func(key string, at int) (string, int) {
 		end := diagSecretValueEnd(s, at)
 		if diagIsStandinValue(s[at:end], preserve) {
 			return "", at
 		}
-		return `"REDACTED"`, end
+		return diagQuotedRedaction(key, s, at), end
 	})
 	s = diagReplaceValues(s, diagSecretAssignRe, func(_ string, at int) (string, int) {
 		end := diagAssignedValueEnd(s, at)

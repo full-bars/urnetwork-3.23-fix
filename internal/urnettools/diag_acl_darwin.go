@@ -21,7 +21,9 @@ const (
 	diagACEKindMask          = 0xf
 	diagACEDeny              = 2
 	// Read of a file or listing of a directory, and execute or search.
-	diagACEReadBits = 1<<1 | 1<<3
+	diagACEReadBits = 1<<1 | 1<<3 |
+		// generic all, execute and read, which the kernel expands to the above
+		1<<21 | 1<<22 | 1<<24
 	// magic, owner and group UUIDs, entry count, flags.
 	diagFilesecHeader = 4 + 16 + 16 + 4 + 4
 	diagACESize       = 16 + 4 + 4

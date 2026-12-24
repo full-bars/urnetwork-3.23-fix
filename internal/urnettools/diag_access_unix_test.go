@@ -19,6 +19,12 @@ const diagStrangerUID = 3999999
 func diagAccessFixture(t *testing.T, mode os.FileMode) (*stateDirHandle, string) {
 	t.Helper()
 	base := diagRealTempDir(t)
+	// The directories above the test's own are not ours to open up.
+	for dir := filepath.Dir(filepath.Dir(base)); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0o001 == 0 {
+			t.Skipf("%s cannot be searched by another account", dir)
+		}
+	}
 	// Let another account search the way down to the file.
 	for _, dir := range []string{filepath.Dir(base), base} {
 		if err := os.Chmod(dir, 0o755); err != nil {

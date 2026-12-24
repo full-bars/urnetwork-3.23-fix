@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- **Diagnostics keep no tail of a secret** in escaped single quotes, or of a quoted value that holds a JSON pair. macOS deny entries that use the generic access bits count too.
 - **Long proxy passwords are redacted whole.** A credential over 1024 bytes left its first part in the line.
 - **Share copies replace every spelling of the server's IPv6 address.**
 - **Installer, system service.** A failed reinstall puts the previous binary back and restarts it. Uninstall stops the service before it deletes anything. The lingering warning no longer says the provider will stop.
@@ -38,7 +39,7 @@
 - **Updates** order upper case `RC` tags by number, and still update the tool when every provider is newer than the release.
 - **Diagnostics run as root honour macOS access lists.** A file or directory whose ACL denies reading or search is left out unless the provider account owns it. The BSDs still go by the mode bits.
 - **Diagnostics hide all of a quoted secret.** A value after `token=` or `password=` that sits in escaped quotes and holds a space was cut at the space, so the rest stayed in the log copy.
-- **`urnet-tools diag` run with sudo follows file ACLs on Linux.** Root judged the account's access by the mode bits alone, so a file or directory whose ACL denies the account could still be read into its bundle. The POSIX ACL now decides, in both directions, and a file with an NFSv4 ACL that the account does not own is skipped. ACLs on macOS and the BSDs are not read.
+- **`urnet-tools diag` run with sudo follows file ACLs on Linux.** Root judged the account's access by the mode bits alone, so a file or directory whose ACL denies the account could still be read into its bundle. The POSIX ACL now decides, in both directions, and a file with an NFSv4 ACL that the account does not own is skipped. On macOS a deny entry is honoured (see above). The BSDs' ACLs are not read.
 - **`urnet-tools diag --share` replaces the home directory of the provider's account.** Only the home of the user who ran the command was replaced. A share made with sudo could keep a path such as `/home/<name>/...`, which names the account. That home now reads `/home/provider-user`.
 - **`urnet-tools diag` run with sudo no longer treats the state directory's group as one of the account's groups.** A log or state file that only that group could read was copied into a bundle that the account may not read. Root now looks up the account's primary and supplementary groups. When they cannot be resolved, a file the account does not own is read only if both its group and everyone may read it.
 - **Diagnostic text no longer keeps the second and later values of an authorization list.** Only the first element of a JSON or Go list was removed, so a later custom or scheme-less value reached the bundle and the share archive. Every element is now removed.
