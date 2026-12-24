@@ -714,7 +714,7 @@ func newProxyCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "proxy",
 		Short:              "manage provider proxies",
-		Long:               "Manage proxies for a provider: add from a file, paste from stdin, file, or URL,\nclear, remove, refresh, trim, audit, inspect health, traffic, or ids, or run\n'proxy doctor' to diagnose missing proxies and idle proxy platform status. Run 'proxy scan' to refresh UDP and\nIPv6 capability for online proxies.",
+		Long:               "Manage proxies for a provider: add from a file, paste from stdin, file, or URL,\nclear, remove, refresh, trim, audit, inspect health, traffic, or ids, or run\n'proxy doctor' to see why proxies are missing or earn nothing. Run 'proxy scan' to refresh UDP and\nIPv6 capability for online proxies.",
 		Example:            "  urnet-tools proxy add ~/proxies.txt\n  urnet-tools proxy paste < proxies.txt\n  urnet-tools proxy paste --file=~/proxies.txt\n  urnet-tools proxy doctor\n  urnet-tools proxy clear",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {

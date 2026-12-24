@@ -256,9 +256,9 @@ Subcommands:
   health                 show proxy health from state files (single target)
   traffic                show proxy traffic from state files (single target)
   ids                    show client_id per proxy from JWT store (single target)
-  doctor                 diagnose why proxies loaded or did not load, including
-                         idle proxy platform status (single target; exits 0
-                         healthy, 2 warnings, 1 cannot read state)
+  doctor                 say why proxies are missing or earn nothing, and what
+                         to do next (single target; exits 0 no warnings,
+                         2 warnings, 1 cannot read state)
   scan                   refresh UDP and IPv6 capability for online proxies
   remove-dead            remove dead or degraded proxies (single target)
   trim [<N>]             show trim cap, or hold running proxies at N (off clears)

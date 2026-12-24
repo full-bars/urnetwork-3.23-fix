@@ -191,7 +191,7 @@ func TestProxyDoctorPlatform_FailedRunIsNotReplayed(t *testing.T) {
 			if srv.RequestCount() == before {
 				t.Fatalf("the unfinished run was replayed instead of asking again:\n%s", out)
 			}
-			if strings.Contains(out, "Interrupted") || strings.Contains(out, "errors in a row") {
+			if strings.Contains(out, "Ctrl-C") || strings.Contains(out, "times in a row") {
 				t.Errorf("the second run must not repeat the first failure:\n%s", out)
 			}
 		})
@@ -255,7 +255,7 @@ func TestProxyDoctorPlatform_UnknownTrafficIsNotCalledNoIdle(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, _ := f.run()
-		if strings.Contains(out, "no idle") || !strings.Contains(out, "traffic is unknown") {
+		if strings.Contains(out, "All fine") || !strings.Contains(out, "Cannot tell yet") {
 			t.Errorf("a missing snapshot means unknown:\n%s", out)
 		}
 	})
@@ -346,7 +346,7 @@ func TestProxyDoctorPlatform_SmallGroupIsSampled(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 30 {
 		t.Errorf("asked %d, want an early stop at 30", got)
 	}
-	if !strings.Contains(out, "45 idle prox") {
+	if !strings.Contains(out, "45 not asked yet") {
 		t.Errorf("an early stop must count what was not checked:\n%s", out)
 	}
 }

@@ -405,7 +405,7 @@ func TestProxyDoctorPlatform_SkipsWhenNoIdle(t *testing.T) {
 		if srv.RequestCount() != 0 {
 			t.Fatalf("no idle proxy must skip platform requests, got %d", srv.RequestCount())
 		}
-		if !strings.Contains(out, "Platform check") || !strings.Contains(out, "Skipped") || !strings.Contains(out, "no idle") {
+		if !strings.Contains(out, "None of the 1 running proxy is up") || strings.Contains(out, "Platform check") {
 			t.Errorf("expected platform skip line:\n%s", out)
 		}
 	})
@@ -425,7 +425,7 @@ func TestProxyDoctorPlatform_SkipsWhenNoIdle(t *testing.T) {
 		if srv.RequestCount() != 0 {
 			t.Fatalf("billable proxy must not trigger requests, got %d", srv.RequestCount())
 		}
-		if !strings.Contains(out, "Skipped") || !strings.Contains(out, "no idle") {
+		if !strings.Contains(out, "Verdict: All fine.") || strings.Contains(out, "Platform check") {
 			t.Errorf("expected skip line:\n%s", out)
 		}
 		assertPlatformOutputClean(t, out, f.token, testPlatformJWTSecret)
@@ -445,7 +445,7 @@ func TestProxyDoctorPlatform_SkipsWhenNoIdle(t *testing.T) {
 		if srv.RequestCount() != 0 {
 			t.Fatalf("missing traffic snapshot must skip requests, got %d", srv.RequestCount())
 		}
-		if !strings.Contains(out, "Skipped") || !strings.Contains(out, "traffic snapshot") {
+		if !strings.Contains(out, "Verdict: Cannot tell yet") || !strings.Contains(out, "traffic snapshot") {
 			t.Errorf("expected traffic snapshot skip note:\n%s", out)
 		}
 	})
@@ -517,8 +517,9 @@ func TestProxyDoctorPlatform_ChecksIdleAndStreamsGroupedReasons(t *testing.T) {
 		t.Fatalf("proxy doctor failed: %v", err)
 	}
 
-	if iLocal, iPlatform := strings.Index(out, "Proxy Doctor"), strings.Index(out, "Platform check"); iLocal < 0 || iPlatform < 0 || iLocal > iPlatform {
-		t.Errorf("local report must print before platform results (local=%d platform=%d):\n%s", iLocal, iPlatform, out)
+	iVerdict, iPlatform, iLocal := strings.Index(out, "Verdict:"), strings.Index(out, "Platform check"), strings.Index(out, "Local details:")
+	if iVerdict < 0 || iVerdict > iPlatform || iPlatform > iLocal {
+		t.Errorf("order must be verdict, platform, local details (%d, %d, %d):\n%s", iVerdict, iPlatform, iLocal, out)
 	}
 	reqs := srv.Requests()
 	if len(reqs) != 7 {
@@ -543,24 +544,21 @@ func TestProxyDoctorPlatform_ChecksIdleAndStreamsGroupedReasons(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"source list",
-		listPath,
+		"source list " + listPath,
 		"source URL " + displayURL,
 		"domain gateway1.example.com",
 		"domain gateway2.example.com",
 		"address range 203.0.113.0/24",
-		"250 provider clients",
-		"oldest 32",
-		"not a sample",
-		"epoch 12",
-		"eligible, not offered this hour",
-		"offered 5 time",
-		"egress_failing",
-		"Exit checks are failing",
-		"Action:",
-		"reliability_low",
-		"slow",
-		"location_invalid",
+		"settled epoch (12) counted 2.0 GiB",
+		"The platform holds back 4 of the 6 idle ones.",
+		"Ready and accepted, but not shown to any client in the last hour.",
+		"Ready and shown to clients in the last hour",
+		"Too many of the platform's test sites fail",
+		"connected too little in the last hour",
+		"measured slower than clients need",
+		"exits from more than one address",
+		"proxy[1] 198.51.100.10:1080",
+		"Do: ",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in output:\n%s", want, out)
@@ -583,7 +581,7 @@ func TestProxyDoctorPlatform_EarlyStopDominatesAfter30(t *testing.T) {
 	traffic := []platformTrafficRow{}
 	store := map[string]map[string]any{}
 	statuses := map[string]map[string]any{}
-	for i := 1; i <= 40; i++ {
+	for i := 1; i <= 70; i++ {
 		addr := fmt.Sprintf("198.51.100.%d:1080", i)
 		id := fmt.Sprintf("20000000-0000-0000-0000-%012d", i)
 		proxies[addr] = platformProxyEntry(i, "up", "file")
@@ -595,7 +593,7 @@ func TestProxyDoctorPlatform_EarlyStopDominatesAfter30(t *testing.T) {
 	writePlatformTraffic(t, f.stateDir, f.clock.Now(), traffic)
 	writePlatformClientStore(t, f.stateDir, store)
 	srv := newPlatformTestServer(t, f.token,
-		platformServeGeneral(40, false, 1, 0, 0),
+		platformServeGeneral(70, false, 1, 0, 0),
 		func(clientID string, _ int, w http.ResponseWriter, r *http.Request) {
 			writePlatformJSON(w, http.StatusOK, statuses[clientID])
 		})
@@ -607,7 +605,7 @@ func TestProxyDoctorPlatform_EarlyStopDominatesAfter30(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 30 {
 		t.Fatalf("early stop should query 30 clients, got %d", got)
 	}
-	if !strings.Contains(out, "Stopped early") || !strings.Contains(out, "egress_failing") || !strings.Contains(out, "30 of 30") {
+	if !strings.Contains(out, "stopped early because nearly all answers were the same") || !strings.Contains(out, "30 of 70 idle proxies checked") {
 		t.Errorf("expected early stop detail in output:\n%s", out)
 	}
 }
@@ -649,7 +647,7 @@ func TestProxyDoctorPlatform_RequestBudgetAtMost100(t *testing.T) {
 	if len(f.clock.Waits()) != 99 {
 		t.Errorf("expected 99 pacing waits, got %d", len(f.clock.Waits()))
 	}
-	if !strings.Contains(out, "request budget") || !strings.Contains(out, "100") {
+	if !strings.Contains(out, "at most 100 proxies in 5 minutes") || !strings.Contains(out, "5 not asked yet") {
 		t.Errorf("expected budget note in output:\n%s", out)
 	}
 }
@@ -757,7 +755,7 @@ func TestProxyDoctorPlatform_ThrottleStopsAndHonorsRetryAfter(t *testing.T) {
 	if len(f.clock.Waits()) != 1 {
 		t.Fatalf("expected 1 pacing wait before the throttled request, got %v", f.clock.Waits())
 	}
-	if !strings.Contains(out, "throttled") || !strings.Contains(out, "wait until") {
+	if !strings.Contains(out, "asked for a pause") || !strings.Contains(out, "after 2026-12-06T23:55") {
 		t.Errorf("expected throttle wait line:\n%s", out)
 	}
 	assertPlatformOutputClean(t, out, "remote throttle text", f.token, testPlatformJWTSecret)
@@ -781,7 +779,7 @@ func TestProxyDoctorPlatform_ThrottleStopsAndHonorsRetryAfter(t *testing.T) {
 	if srv.RequestCount() != before {
 		t.Fatalf("request during Retry-After wait: before=%d after=%d", before, srv.RequestCount())
 	}
-	if !strings.Contains(out2, "wait until") || !strings.Contains(out2, "throttled") {
+	if !strings.Contains(out2, "asked for a pause") || !strings.Contains(out2, "after 2026-12-06T23:55") || !strings.Contains(out2, "1 of 5 idle proxies checked") {
 		t.Errorf("expected retry-after wait note:\n%s", out2)
 	}
 }
@@ -814,7 +812,7 @@ func TestProxyDoctorPlatform_RepeatedErrorsStop(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 3 {
 		t.Fatalf("three consecutive errors should stop after 3 client requests, got %d", got)
 	}
-	if !strings.Contains(out, "repeated") || !strings.Contains(out, "error") {
+	if !strings.Contains(out, "failed to answer 3 times in a row") {
 		t.Errorf("expected repeated errors stop note:\n%s", out)
 	}
 	assertPlatformOutputClean(t, out, "remote server error text")
@@ -852,7 +850,7 @@ func TestProxyDoctorPlatform_TimeoutStops(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 3 {
 		t.Fatalf("three timeouts should stop after 3 client requests, got %d", got)
 	}
-	if !strings.Contains(out, "timeout") && !strings.Contains(out, "timed out") {
+	if !strings.Contains(out, "3 timed out") {
 		t.Errorf("expected timeout note:\n%s", out)
 	}
 }
@@ -896,12 +894,12 @@ func TestProxyDoctorPlatform_RefusalUnknownMissingEvidenceSeparate(t *testing.T)
 	if err != nil {
 		t.Fatalf("proxy doctor failed: %v", err)
 	}
-	for _, want := range []string{"refused", "unrecognized reason", "missing evidence"} {
+	for _, want := range []string{"1 refused", "a reason this version does not know", "its answer was incomplete", "did not say if it was shown"} {
 		if !strings.Contains(strings.ToLower(out), want) {
 			t.Errorf("missing %q in output:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "eligible, not offered this hour") {
+	if strings.Contains(out, "not shown to any client") {
 		t.Errorf("must not claim eligible/not offered without complete evidence:\n%s", out)
 	}
 	assertPlatformOutputClean(t, out, "remote refusal secret text", "mystery_code", f.token)
@@ -950,7 +948,7 @@ func TestProxyDoctorPlatform_MappingSanity(t *testing.T) {
 	if srv.CountFor("90000000-0000-0000-0000-000000000001") != 1 {
 		t.Errorf("duplicate identity queried more than once")
 	}
-	for _, want := range []string{"unmatched", "network mismatch", "duplicate"} {
+	for _, want := range []string{"2 with no saved client identity", "1 with an identity of another account", "1 share an identity"} {
 		if !strings.Contains(strings.ToLower(out), want) {
 			t.Errorf("missing %q in mapping notes:\n%s", want, out)
 		}
@@ -983,7 +981,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 	if srv.RequestCount() != 0 {
 		t.Fatalf("non-terminal run with empty cache must not request, got %d", srv.RequestCount())
 	}
-	if !strings.Contains(out, "cached results only") && !strings.Contains(out, "Not checked") {
+	if !strings.Contains(out, "in a terminal, which asks the platform") {
 		t.Errorf("expected cache-only note:\n%s", out)
 	}
 	report := f.runJSON()
@@ -1002,7 +1000,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 	if srv.RequestCount() != 2 {
 		t.Fatalf("terminal run should query 1 general + 1 client, got %d", srv.RequestCount())
 	}
-	if !strings.Contains(out2, "eligible, not offered this hour") {
+	if !strings.Contains(out2, "not shown to any client in the last hour") {
 		t.Errorf("expected eligible not offered line:\n%s", out2)
 	}
 	cachePath := filepath.Join(f.stateDir, proxyDoctorPlatformCacheFile)
@@ -1018,7 +1016,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 		t.Errorf("cache mode = %o, want 0600", info.Mode().Perm())
 	}
 	cacheText := string(cacheBytes)
-	for _, secret := range []string{f.token, testPlatformJWTSecret, id, "secretuser", "clientjwtsecret999", "remote secret status text"} {
+	for _, secret := range []string{f.token, testPlatformJWTSecret, id, "secretuser", "clientjwtsecret999", "remote secret status text", "198.51.108.10"} {
 		if strings.Contains(cacheText, secret) {
 			t.Errorf("cache leaked secret %q:\n%s", secret, cacheText)
 		}
@@ -1034,7 +1032,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 	if srv.RequestCount() != before {
 		t.Fatalf("cached non-terminal run made %d new requests", srv.RequestCount()-before)
 	}
-	if !strings.Contains(out3, "cached") || !strings.Contains(out3, "eligible, not offered this hour") {
+	if !strings.Contains(out3, "saved answers only") || !strings.Contains(out3, "not shown to any client in the last hour") {
 		t.Errorf("expected cached platform result:\n%s", out3)
 	}
 
@@ -1043,7 +1041,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 	if srv.RequestCount() != before {
 		t.Fatalf("--json cached run made %d new requests", srv.RequestCount()-before)
 	}
-	if report2.Platform == nil || !report2.Platform.Cached || report2.Platform.CheckedCount != 1 {
+	if report2.Platform == nil || report2.Platform.StoppedReason != "saved_answers_only" || report2.Platform.CheckedCount != 1 {
 		t.Errorf("json platform = %+v, want cached checked platform", report2.Platform)
 	}
 	jsonBytes, _ := json.Marshal(report2)
@@ -1105,7 +1103,7 @@ func TestProxyDoctorPlatform_InterruptKeepsChecked(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 1 {
 		t.Fatalf("interrupt during wait should keep 1 checked client, got %d", got)
 	}
-	for _, want := range []string{"Platform check", "Exit checks are failing", "Interrupted", "1 checked"} {
+	for _, want := range []string{"Platform check", "Too many of the platform's test sites fail", "stopped with Ctrl-C", "1 of 5 idle proxies checked"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in interrupted output:\n%s", want, out)
 		}
