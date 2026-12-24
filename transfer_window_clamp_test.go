@@ -158,3 +158,20 @@ func TestSendWindowPeerLimitSwitch(t *testing.T) {
 		t.Fatalf("switch on: window = %d byPeer = %t, want %d true", window, byPeer, kib(8))
 	}
 }
+
+// The hold start is elapsed time from a process start value, so a wall clock
+// step cannot lengthen the hold.
+func TestSendWindowHoldStoresMonotonicElapsedTime(t *testing.T) {
+	state := advertisedSendWindowState(kib(8))
+	start := time.Now()
+	state.observeHeld(start)
+	if held := state.heldAt.Load(); held <= 0 || held >= int64(365*24*time.Hour) {
+		t.Fatalf("heldAt = %d, want elapsed nanoseconds since process start, not a unix timestamp", held)
+	}
+	if !state.holding(start.Add(29 * time.Second)) {
+		t.Fatal("hold lapsed before 30 seconds")
+	}
+	if state.holding(start.Add(31 * time.Second)) {
+		t.Fatal("hold did not lapse after 30 seconds")
+	}
+}

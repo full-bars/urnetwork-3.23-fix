@@ -20,6 +20,7 @@
 
 ### Fixed
 
+- **A clock step no longer lengthens the peer send window hold.** The hold start is monotonic elapsed time from process start, so a wall clock step back cannot keep the limit on for longer.
 - **The router port mapping follows the carriers that are bound.** It was asked for once. A UDP carrier that bound only after a restart of the extender was advertised but never forwarded, and a lost one stayed forwarded. The extender now replaces the mappings when the bound set changes.
 
 ### Changed
