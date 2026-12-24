@@ -16,7 +16,9 @@ SCRIPT = INSTALLER.read_text()
 
 
 def function(name):
-    start = SCRIPT.index(name + " ()\n{\n")
+    start = SCRIPT.find(name + " ()\n{\n")
+    if start < 0:
+        return ""
     return SCRIPT[start:SCRIPT.index("\n}\n", start) + 3]
 
 
@@ -25,7 +27,15 @@ FUNCTIONS = "\n".join(
     for n in (
         "system_request_file",
         "system_unit_ours",
+        "system_unit_foreign",
         "want_system_service",
+        "root_systemctl",
+        "tool_supports_requests",
+        "drop_system_service_for_old_tool",
+        "system_main_pid",
+        "system_wait",
+        "system_rollback",
+        "system_install",
         "as_root",
         "render_system_service",
         "render_system_request_path",
@@ -52,9 +62,25 @@ loginctl() {
 }
 systemctl() {
     printf '%s\n' "$*" >> "$ROOT/systemctl-calls"
-    # a stopped user unit; the system unit answers as running
-    case "$*" in "--user is-active"*) return 3 ;; esac
-    return 0
+    case "$*" in
+        # a stopped user unit
+        "--user is-active"*) return 3 ;;
+        "is-active urnetwork.service") echo "${SYSTEM_STATE:-active}" ;;
+        "is-active --quiet urnetwork.service") [ "${SYSTEM_STATE:-active}" = active ] ;;
+        "show -p MainPID --value urnetwork.service")
+            echo . >> "$ROOT/pids"
+            wc -l < "$ROOT/pids" ;;
+    esac
+}
+sleep() { :; }
+# tests are not root: record the owner instead of setting it
+install() {
+    if [ "$1 $3" = "-m -o" ]; then
+        echo "$4 $6" >> "$ROOT/owners"
+        command install -m "$2" "$5" "$6"
+    else
+        command install "$@"
+    fi
 }
 pr_info() { :; }
 pr_err() { fmt="$1"; shift; printf "ERROR: $fmt\n" "$@"; }
@@ -63,11 +89,15 @@ install_path="$ROOT/install"
 system_unit_dir="$ROOT/etc/systemd/system"
 system_service_file="$system_unit_dir/urnetwork.service"
 system_request_verbs="restart start stop enable disable uninstall"
+system_request_dir="$ROOT/var/lib/urnetwork-requests"
+system_request_tag="urnet-tools-system-request-1"
+system_systemctl_dirs="/usr/bin /bin"
+system_wait_limit=20
 systemd_booted_dir="$ROOT/run/systemd/system"
 system_unit_marker="# Installed by urnet-tools --system"
 systemd_service="$ROOT/user/urnetwork.service"
 has_systemd=1
-mkdir -p "$install_path" "$system_unit_dir" "$systemd_booted_dir" "$ROOT/user"
+mkdir -p "$install_path" "$system_unit_dir" "$systemd_booted_dir" "$ROOT/user" "$ROOT/var/lib"
 ''' + FUNCTIONS
 
 
@@ -102,10 +132,12 @@ class SystemService(unittest.TestCase):
                     result = run(f"render_system_request_service {verb} /bin/systemctl", tmp)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     # a deleted or emptied request file runs nothing
-                    self.assertIn(f"ConditionFileNotEmpty={tmp}/install/.{verb}-request\n", result.stdout)
+                    self.assertIn(f"ConditionFileNotEmpty={tmp}/var/lib/urnetwork-requests/{verb}-request\n", result.stdout)
                     # repeated requests must not leave the path unit failed
                     self.assertIn("StartLimitIntervalSec=0\n", result.stdout)
                     commands = [line for line in result.stdout.splitlines() if line.startswith("Exec")]
+                    # repeated writes run the command once a second at most
+                    self.assertEqual(commands.pop(0), "ExecStartPre=/bin/sleep 1")
                     if verb in want:
                         self.assertEqual(commands, want[verb])
                         continue
@@ -119,6 +151,7 @@ class SystemService(unittest.TestCase):
                             "ExecStart=/bin/systemctl disable --now urnetwork.service",
                             "ExecStart=/bin/systemctl disable --now " + " ".join(f"urnetwork-{v}.path" for v in VERBS),
                             "ExecStart=/bin/rm -f " + " ".join(files),
+                            f"ExecStart=/bin/rm -rf {tmp}/var/lib/urnetwork-requests",
                             "ExecStart=/bin/systemctl daemon-reload",
                         ],
                     )
@@ -163,7 +196,7 @@ WantedBy=multi-user.target
 Description=Watch for a urnet-tools restart request for the URnetwork Provider
 
 [Path]
-PathChanged={tmp}/install/.restart-request
+PathChanged={tmp}/var/lib/urnetwork-requests/restart-request
 
 [Install]
 WantedBy=multi-user.target
@@ -210,39 +243,190 @@ user_unit_was_active=1
 setup_system_service
 echo "rc=$?"
 [ -e "$systemd_service" ] && echo user-unit-left || echo user-unit-gone
-[ -s "$install_path/.restart-request" ] && echo request-file || echo no-request-file
 '''
             result = run(script, root)
             self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
             self.assertIn("user-unit-gone", result.stdout)
-            self.assertIn("request-file", result.stdout)
             etc = root / "etc/systemd/system"
+            requests = root / "var/lib/urnetwork-requests"
             service = (etc / "urnetwork.service").read_text()
             self.assertIn("User=alice\n", service)
             self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE\n", service)
-            self.assertIn("PathChanged=" + str(root / "install/.restart-request"), (etc / "urnetwork-restart.path").read_text())
+            self.assertIn(f"PathChanged={requests}/restart-request", (etc / "urnetwork-restart.path").read_text())
             self.assertIn("try-restart urnetwork.service", (etc / "urnetwork-restart.service").read_text())
-            # the running provider moved over through the start request, and no
-            # other request has content, so none of them runs
-            self.assertTrue((root / "install/.start-request").read_text().strip().isdigit())
-            for verb in ("stop", "enable", "disable", "uninstall"):
-                self.assertEqual((root / f"install/.{verb}-request").read_text(), "")
+            # each request file is the user's, in a directory that is not, and
+            # none keeps content that could run later
+            owners = (root / "owners").read_text().split("\n")
+            for verb in VERBS:
+                self.assertIn(f"alice {requests}/{verb}-request", owners)
+                self.assertEqual((requests / f"{verb}-request").read_text(), "")
+            self.assertEqual(list((root / "install").iterdir()), [])
             # the user's update timer keeps running after logout
             self.assertIn("enable-linger alice", (root / "loginctl-calls").read_text())
             self.assertEqual((etc / "urnetwork.service").stat().st_mode & 0o777, 0o644)
             calls = (root / "systemctl-calls").read_text().splitlines()
+            changes = [c for c in calls if not c.startswith(("is-active", "show", "--user is-active"))]
             self.assertEqual(
-                calls,
+                changes,
                 [
-                    "--user disable --now urnetwork.service",
-                    "--user is-active --quiet urnetwork.service",
-                    "--user daemon-reload",
-                    "--user reset-failed urnetwork.service",
                     "daemon-reload",
                     "enable --now " + " ".join(f"urnetwork-{v}.path" for v in VERBS),
                     "enable urnetwork.service",
+                    "--user disable --now urnetwork.service",
+                    "--user daemon-reload",
+                    "--user reset-failed urnetwork.service",
                 ],
             )
+
+    def test_root_units_use_the_system_systemctl_not_the_users(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            fake = root / "bin/systemctl"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o755)
+            result = run('unset -f systemctl; PATH="$ROOT/bin:$PATH"; setup_system_service; echo "rc=$?"', root)
+            self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+            for unit in (root / "etc/systemd/system").glob("urnetwork*.service"):
+                for line in unit.read_text().splitlines():
+                    if line.startswith("Exec") and "systemctl" in line:
+                        program = line.split("=", 1)[1].lstrip("-").split()[0]
+                        self.assertIn(program, ("/usr/bin/systemctl", "/bin/systemctl"), unit.name)
+
+    def test_a_failed_root_step_leaves_the_user_service_in_charge(self):
+        steps = (
+            "install -d*",
+            "install*/urnetwork-restart.path",
+            "install*/urnetwork.service",
+            "systemctl daemon-reload",
+            "systemctl enable --now*",
+        )
+        for step in steps:
+            # one refused password prompt
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = r'''
+printf '[Service]\n' > "$systemd_service"
+user_unit_was_active=1
+sudo() {
+    if [ ! -e "$ROOT/failed" ]; then
+        case "$*" in ''' + step.replace(" ", "\\ ").replace("\\ *", "*") + r''') : > "$ROOT/failed"; return 1 ;; esac
+    fi
+    "$@"
+}
+setup_system_service
+echo "rc=$?"
+'''
+                result = run(script, root)
+                self.assertTrue((root / "failed").exists(), "the step never ran")
+                self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+                self.assertTrue((root / "user/urnetwork.service").exists())
+                self.assertEqual(sorted(p.name for p in (root / "etc/systemd/system").iterdir()), [])
+                self.assertNotIn("--user disable", (root / "systemctl-calls").read_text() if (root / "systemctl-calls").exists() else "")
+
+    def test_a_service_that_never_becomes_active_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+printf '[Service]\n' > "$systemd_service"
+user_unit_was_active=1
+SYSTEM_STATE=activating
+setup_system_service
+echo "rc=$?"
+'''
+            result = run(script, root)
+            self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+            self.assertTrue((root / "user/urnetwork.service").exists())
+            self.assertEqual(list((root / "etc/systemd/system").iterdir()), [])
+            self.assertEqual((root / "var/lib/urnetwork-requests/start-request").exists(), False)
+
+    def test_a_unit_that_is_not_ours_is_left_alone(self):
+        foreign = {
+            "hand written": "[Service]\nUser=nobody\n",
+            "another user's": "# Installed by urnet-tools --system. x\n[Service]\nUser=bob\n",
+        }
+        for name, text in foreign.items():
+            for file in ("urnetwork.service", "urnetwork-stop.service"):
+                if name == "another user's" and file != "urnetwork.service":
+                    continue
+                with self.subTest(name=name, file=file), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    unit = root / "etc/systemd/system" / file
+                    unit.parent.mkdir(parents=True)
+                    unit.write_text(text)
+                    result = run('setup_system_service; echo "rc=$?"', root)
+                    self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+                    self.assertEqual(unit.read_text(), text)
+                    self.assertEqual([p.name for p in unit.parent.iterdir()], [file])
+
+    def test_setup_empties_old_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+setup_system_service
+for verb in $system_request_verbs; do echo old > "$system_request_dir/$verb-request"; done
+setup_system_service
+echo "rc=$?"
+'''
+            result = run(script, root)
+            self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+            for verb in VERBS:
+                self.assertEqual((root / f"var/lib/urnetwork-requests/{verb}-request").read_text(), "", verb)
+
+    def test_the_script_empties_its_request_after_the_result(self):
+        for verb, state in (("start", "active"), ("stop", "inactive"), ("restart", "active")):
+            with self.subTest(verb=verb), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = r'''
+setup_system_service
+SYSTEM_STATE=''' + state + r'''
+# what the request held while the script waited
+system_wait() { cat "$system_request_dir/''' + verb + r'''-request" > "$ROOT/sent"; }
+system_service_request ''' + verb + r'''
+echo "rc=$?"
+'''
+                result = run(script, root)
+                self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+                self.assertTrue((root / "sent").read_text().startswith("urnet-tools-system-request-1 "))
+                self.assertEqual((root / f"var/lib/urnetwork-requests/{verb}-request").read_text(), "")
+
+    def test_an_older_urnet_tools_keeps_the_user_service(self):
+        for content, want in (("old binary", "0"), ("x urnet-tools-system-request-1 y", "1")):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "install/bin").mkdir(parents=True)
+                (root / "install/bin/urnet-tools").write_text(content)
+                result = run('system_service=1; drop_system_service_for_old_tool; echo "system_service=$system_service"', root)
+                self.assertIn(f"system_service={want}", result.stdout, result.stdout + result.stderr)
+                self.assertEqual("older" in result.stdout, want == "0", result.stdout)
+
+    def test_the_tool_is_checked_before_the_offer(self):
+        body = SCRIPT[SCRIPT.index("\ndo_install ()\n"):]
+        tool = body.index("install_downloaded_tool")
+        check = body.find("\n    drop_system_service_for_old_tool\n")
+        offer = body.index("offer_extender_capability \"$install_path")
+        self.assertTrue(tool < check < offer < body.index("setup_system_service; then"), (tool, check, offer))
+
+    def test_a_failed_setup_puts_the_user_service_back(self):
+        start = SCRIPT.index('    if [ "$system_service" -eq 1 ]; then\n        if ! setup_system_service')
+        end = SCRIPT.index("        install_openrc_units || exit 1", start)
+        block = SCRIPT[start:SCRIPT.rindex("\n    if ", start, end)]
+        for offered in ("0", "1"):
+            with self.subTest(offered=offered), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = r'''
+printf '[Service]\n' > "$systemd_service"
+system_service=1
+extender_offer_system=''' + offered + r'''
+user_unit_was_active=1
+operation=install
+setup_system_service() { return 1; }
+''' + block
+                result = run(script, root)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                calls = (root / "systemctl-calls").read_text().splitlines()
+                for call in ("--user daemon-reload", "--user enable urnetwork.service", "--user start urnetwork.service"):
+                    self.assertIn(call, calls)
 
     def test_a_second_install_changes_nothing_and_restarts_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -257,7 +441,7 @@ echo "rc=$?"
             self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
             calls = (root / "systemctl-calls").read_text().splitlines()
             # nothing changed and the units are on: no call needs root
-            self.assertEqual([c for c in calls if not c.startswith(("is-active", "--user"))], [])
+            self.assertEqual([c for c in calls if not c.startswith(("is-active", "show", "--user"))], [])
 
     def test_a_changed_unit_restarts_a_running_provider(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,13 +449,12 @@ echo "rc=$?"
             script = r'''
 setup_system_service
 printf '%s\n' '# Installed by urnet-tools --system. Remove with: urnet-tools uninstall' 'User=alice' 'Restart=no' > "$system_service_file"
-rm -f "$ROOT/systemctl-calls"
+system_wait() { cat "$system_request_dir/restart-request" > "$ROOT/sent"; }
 setup_system_service
 '''
             result = run(script, root)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            calls = (root / "systemctl-calls").read_text().splitlines()
-            self.assertIn("try-restart urnetwork.service", calls)
+            self.assertTrue((root / "sent").read_text().strip())
             self.assertIn("Restart=on-failure", (root / "etc/systemd/system/urnetwork.service").read_text())
 
     def test_install_refuses_without_systemd_as_init(self):
@@ -285,10 +468,18 @@ setup_system_service
     def test_a_user_asks_for_a_restart_through_the_request_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            result = run('system_service_restart; echo "rc=$?"', root)
+            script = r'''
+setup_system_service
+rm -f "$ROOT/systemctl-calls"
+system_wait() { cat "$system_request_dir/restart-request" > "$ROOT/sent"; }
+system_service_restart
+echo "rc=$?"
+'''
+            result = run(script, root)
             self.assertIn("rc=0", result.stdout, result.stderr)
-            self.assertTrue((root / "install/.restart-request").read_text().strip().isdigit())
-            self.assertFalse((root / "systemctl-calls").exists())
+            self.assertTrue((root / "sent").read_text().strip())
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertEqual([c for c in calls if not c.startswith(("is-active", "show"))], [])
 
     def test_root_restarts_a_running_provider_directly(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -303,9 +494,10 @@ setup_system_service
         self.assertEqual(SCRIPT.count("--system)\n"), 3)
         self.assertIn("--system needs systemd as the init system", SCRIPT)
 
-    def test_accepting_the_port_443_offer_cleans_up_the_prepared_user_unit(self):
-        for existing in ("absent", "present"):
-            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+    def test_the_user_unit_is_written_until_the_system_service_replaces_it(self):
+        # flag 0: the offer is accepted after prepare. 1: --system from the start
+        for existing, flag in (("absent", "0"), ("present", "0"), ("absent", "1"), ("present", "1")):
+            with self.subTest(existing=existing, flag=flag), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "user").mkdir()
                 (root / "install").mkdir()
@@ -313,7 +505,7 @@ setup_system_service
                 if existing == "present":
                     service.write_text("[Service]\nType=simple\n")
                 script = r'''
-system_service=0
+system_service=''' + flag + r'''
 systemd_units_stopped=0
 systemd_userdir="$ROOT/user"
 sanitize_restart_dropins() { :; }
@@ -331,15 +523,14 @@ echo "linger=$installer_linger_user"
 '''
                 result = run(script, root)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("candidates=1", result.stdout)
-                expected_backups = 1 if existing == "present" else 0
-                self.assertIn(f"backups={expected_backups}", result.stdout)
                 self.assertIn("rc=0", result.stdout)
                 self.assertIn("candidates-after=0", result.stdout)
                 self.assertIn("backups-after=0", result.stdout)
                 self.assertIn("linger=alice", result.stdout)
+                self.assertIn("ExecStart=" + str(root / "install/bin/urnetwork") + " provide", service.read_text())
                 calls = (root / "systemctl-calls").read_text().splitlines()
                 self.assertNotIn("--user enable urnetwork.service", calls)
+                self.assertNotIn("--user start urnetwork.service", calls)
                 self.assertIn("--user enable --now urnetwork-update.timer", calls)
 
 

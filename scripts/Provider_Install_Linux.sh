@@ -217,8 +217,17 @@ offer_extender_capability ()
         command -v sudo >/dev/null 2>&1; then
         system_ok=1
     fi
+    system_why=""
+    if [ "$system_ok" -eq 1 ] && system_unit_foreign; then
+        system_ok=0
+        system_why="The system service is not offered: a urnetwork system unit on this host is not ours."
+    elif [ "$system_ok" -eq 1 ] && ! tool_supports_requests; then
+        system_ok=0
+        system_why="The system service is not offered: the installed urnet-tools is older and cannot control it without sudo."
+    fi
     ext_tty=${extender_tty:-/dev/tty}
     pr_warn "Extender: not running yet. It needs TCP 443, and this user is not allowed to listen on that port. Only the extender needs this: the provider itself is not affected."
+    [ -z "$system_why" ] || pr_info "%s" "$system_why"
     # Probe by OPENING the terminal: a readable /dev/tty node can still fail to open.
     # A subshell, not a brace group: a failed redirect on the special builtin ":"
     # makes a POSIX-mode shell (bash run as sh) exit instead of returning false.
@@ -238,8 +247,8 @@ offer_extender_capability ()
         printf '\n'
         case "$ans" in
             [Yy]*)
-                # ask for the password now: the install stops the user service
-                # later, and must not do that for a sudo that then fails
+                # ask for the password now: a sudo that fails here leaves the
+                # plain user install, with nothing to undo
                 if ! sudo true; then
                     pr_err "warning: sudo failed, so the system service is not set up. The provider runs normally."
                     return 0
@@ -425,12 +434,21 @@ fi
 # (a setcap file capability would not). The update timer stays this user's. This
 # user may not control a system service, so the installer adds one root path unit
 # per action. Writing its request file makes it run one fixed command for
-# urnetwork.service. Root runs only systemctl and rm, never this user's files,
-# and never reads them.
+# urnetwork.service. The request files are this user's, in a directory only root
+# can change, so none can be swapped for a link. Root runs only systemctl, sleep
+# and rm, never this user's files, and never reads them.
 system_service=0
 system_unit_dir="/etc/systemd/system"
 system_service_file="$system_unit_dir/urnetwork.service"
+system_request_dir="/var/lib/urnetwork-requests"
 system_request_verbs="restart start stop enable disable uninstall"
+# urnet-tools writes this into each request. A tool that does not contain it
+# cannot control the system service.
+system_request_tag="urnet-tools-system-request-1"
+# where root units take systemctl from: never from this user's PATH
+system_systemctl_dirs="/usr/bin /bin"
+# seconds to wait for the system service to do what was asked
+system_wait_limit=120
 # present when systemd is the init system
 systemd_booted_dir="/run/systemd/system"
 system_unit_marker="# Installed by urnet-tools --system"
@@ -438,7 +456,7 @@ system_unit_marker="# Installed by urnet-tools --system"
 # $1: the action. The file whose change makes its root path unit run it.
 system_request_file ()
 {
-    echo "$install_path/.$1-request"
+    echo "$system_request_dir/$1-request"
 }
 
 # whether urnetwork.service is this script's system unit for this user
@@ -447,6 +465,52 @@ system_unit_ours ()
     [ -f "$system_service_file" ] &&
         [ "$(head -n1 "$system_service_file" | cut -d. -f1)" = "$system_unit_marker" ] &&
         [ "$(sed -n 's/^User=//p' "$system_service_file" | head -n1)" = "$(id -un)" ]
+}
+
+# whether a unit file the installer would write is there and is not ours: another
+# user's system service, or a file somebody else wrote
+system_unit_foreign ()
+{
+    if [ -e "$system_service_file" ] || [ -L "$system_service_file" ]; then
+        system_unit_ours || return 0
+    fi
+    for foreign_verb in $system_request_verbs; do
+        for foreign_file in "$system_unit_dir/urnetwork-$foreign_verb.path" "$system_unit_dir/urnetwork-$foreign_verb.service"; do
+            [ -e "$foreign_file" ] || [ -L "$foreign_file" ] || continue
+            [ "$(head -n1 "$foreign_file")" = "$system_unit_marker" ] || return 0
+        done
+    done
+    return 1
+}
+
+# prints the systemctl that root units run
+root_systemctl ()
+{
+    for systemctl_dir in $system_systemctl_dirs; do
+        if [ -x "$systemctl_dir/systemctl" ]; then
+            echo "$systemctl_dir/systemctl"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# whether the installed urnet-tools controls the system service through the
+# request files
+tool_supports_requests ()
+{
+    grep -a -q -F -- "$system_request_tag" "$install_path/bin/urnet-tools" 2>/dev/null
+}
+
+# a release older than this script has a urnet-tools that needs sudo for every
+# action on a system service: leave the provider as a user service then
+drop_system_service_for_old_tool ()
+{
+    [ "$system_service" -eq 1 ] || return 0
+    ! tool_supports_requests || return 0
+    system_service=0
+    pr_err "warning: --system is not set up. The installed urnet-tools is older and cannot control a system service without sudo."
+    pr_err "The provider is installed as before. Run the installer with --system again after the next release."
 }
 
 # whether the provider runs (or will run) as the system service: asked for with
@@ -515,7 +579,9 @@ EOF
 }
 
 # $1: the action, $2: the absolute path of systemctl. ConditionFileNotEmpty keeps
-# a deleted or emptied request file from running anything.
+# a deleted or emptied request file from running anything. The sleep runs the
+# command at most once a second however often the file is written, and the
+# command then covers every write made while it slept.
 render_system_request_service ()
 {
     cat <<EOF
@@ -527,6 +593,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
+ExecStartPre=/bin/sleep 1
 EOF
     case "$1" in
         restart)
@@ -552,139 +619,202 @@ EOF
             echo "ExecStart=$2 disable --now urnetwork.service"
             echo "ExecStart=$2 disable --now$paths"
             echo "ExecStart=/bin/rm -f $files"
+            echo "ExecStart=/bin/rm -rf $system_request_dir"
             echo "ExecStart=$2 daemon-reload"
             ;;
     esac
 }
 
+# prints the provider's process id under the system service
+system_main_pid ()
+{
+    systemctl show -p MainPID --value urnetwork.service 2>/dev/null
+}
+
+# $1: active or inactive, $2: a process id the service must no longer have.
+# Waits for the system service to get there, system_wait_limit seconds at most.
+system_wait ()
+{
+    system_waited=0
+    while :; do
+        system_state="$(systemctl is-active urnetwork.service 2>/dev/null)"
+        case "$1:$system_state" in
+            active:active)
+                [ -n "${2:-}" ] && [ "$(system_main_pid)" = "$2" ] || return 0
+                ;;
+            inactive:inactive | inactive:failed)
+                return 0
+                ;;
+            active:failed)
+                # may be left over from before the request
+                [ "$system_waited" -lt 10 ] || return 1
+                ;;
+        esac
+        [ "$system_waited" -lt "$system_wait_limit" ] || return 1
+        sleep 1
+        system_waited=$((system_waited + 1))
+    done
+}
+
 # $1: start, stop or restart. Root runs systemctl. This user writes the request
-# file, or uses sudo where an older install has no unit for it.
+# file, waits for the result and empties the file again, so it cannot run later.
+# An older install has no unit for the action: that needs sudo.
 system_service_request ()
 {
     system_action="$1"
     [ "$system_action" != restart ] || system_action=try-restart
-    if [ "$(id -u)" -ne 0 ] && [ -f "$system_unit_dir/urnetwork-$1.path" ]; then
-        date +%s > "$(system_request_file "$1")"
-    else
+    if [ "$(id -u)" -eq 0 ] || [ ! -f "$system_unit_dir/urnetwork-$1.path" ]; then
         as_root systemctl "$system_action" urnetwork.service
+        return $?
     fi
+
+    system_old_pid=""
+    if [ "$1" = restart ]; then
+        # only a running provider is restarted
+        case "$(systemctl is-active urnetwork.service 2>/dev/null)" in
+            active | activating | reloading) ;;
+            *) return 0 ;;
+        esac
+        system_old_pid="$(system_main_pid)"
+    fi
+
+    system_request="$(system_request_file "$1")"
+    echo "$system_request_tag $(date +%s)" > "$system_request" || return 1
+
+    system_target=active
+    [ "$1" != stop ] || system_target=inactive
+    system_result=0
+    system_wait "$system_target" "$system_old_pid" || system_result=1
+    : > "$system_request"
+    return "$system_result"
 }
 
-# asks the root path unit to restart a running provider. Root does it directly.
+# restarts a running provider
 system_service_restart ()
 {
-    if [ "$(id -u)" -eq 0 ]; then
-        systemctl try-restart urnetwork.service
-    else
-        date +%s > "$(system_request_file restart)"
+    system_service_request restart
+}
+
+# takes back what this run of system_install changed, so a partial install does
+# not leave the system unit in charge. Uses system_tmp, system_installed,
+# system_requested and system_files.
+system_rollback ()
+{
+    [ "$system_installed" -eq 1 ] || return 0
+
+    if [ ! -e "$system_tmp/old/urnetwork.service" ]; then
+        # there was no system service before this run: stop and remove it, the
+        # unit that claims the provider first
+        if [ "$system_requested" -eq 1 ]; then
+            system_service_request stop > /dev/null 2>&1
+        fi
+        if [ -e "$system_service_file" ]; then
+            as_root systemctl disable urnetwork.service > /dev/null 2>&1
+            as_root rm -f "$system_service_file"
+        fi
+        for verb in $system_request_verbs; do
+            [ ! -e "$system_unit_dir/urnetwork-$verb.path" ] ||
+                as_root systemctl disable --now "urnetwork-$verb.path" > /dev/null 2>&1
+        done
+    fi
+
+    for file in $system_files; do
+        if [ -e "$system_tmp/old/$file" ]; then
+            as_root install -m 644 "$system_tmp/old/$file" "$system_unit_dir/$file"
+        elif [ -e "$system_unit_dir/$file" ]; then
+            as_root rm -f "$system_unit_dir/$file"
+        fi
+    done
+
+    if [ ! -e "$system_tmp/old/urnetwork.service" ]; then
+        as_root rm -rf "$system_request_dir"
+    fi
+
+    as_root systemctl daemon-reload
+
+    if [ ! -e "$system_tmp/old/urnetwork.service" ] && [ -e "$system_service_file" ]; then
+        pr_err "Could not remove the new system service. Run: sudo systemctl disable --now urnetwork.service; sudo rm -f %s %s/urnetwork-*; sudo systemctl daemon-reload" "$system_service_file" "$system_unit_dir"
     fi
 }
 
-# Installs the system units and takes the provider over from the user unit, so
-# the two never run together. Asks for sudo when not root. user_unit_was_active
-# holds the user unit's state from before the install stopped it.
-setup_system_service ()
+# the steps of setup_system_service. Everything that needs root comes first, and
+# the user unit is removed only once the system service has replaced it.
+system_install ()
 {
-    if ! command -v systemctl > /dev/null || [ ! -d "$systemd_booted_dir" ]; then
-        pr_err "--system needs systemd as the init system, and this system doesn't run it"
-        return 1
-    fi
-
-    if [ "$(id -u)" -ne 0 ] && ! command -v sudo > /dev/null; then
-        pr_err "--system needs root once to install the system service, and there is no sudo here"
-        pr_err "Run this again as root, or without --system"
-        return 1
-    fi
-
     service_user="$(id -un)"
-    system_tmp="$(mktemp -d)" || {
+    if ! { mkdir "$system_tmp/new" "$system_tmp/old" &&
+        render_system_service "$service_user" > "$system_tmp/new/urnetwork.service"; }; then
         pr_err "Could not write the system service"
-        return 1
-    }
-
-    if ! render_system_service "$service_user" > "$system_tmp/urnetwork.service"; then
-        pr_err "Could not write the system service"
-        rm -rf "$system_tmp"
         return 1
     fi
 
-    system_files="urnetwork.service"
+    system_files=""
     system_paths=""
     for verb in $system_request_verbs; do
-        if ! { render_system_request_path "$verb" > "$system_tmp/urnetwork-$verb.path" &&
-            render_system_request_service "$verb" "$(command -v systemctl)" > "$system_tmp/urnetwork-$verb.service"; }; then
+        if ! { render_system_request_path "$verb" > "$system_tmp/new/urnetwork-$verb.path" &&
+            render_system_request_service "$verb" "$system_systemctl" > "$system_tmp/new/urnetwork-$verb.service"; }; then
             pr_err "Could not write the system service"
-            rm -rf "$system_tmp"
             return 1
         fi
         system_files="$system_files urnetwork-$verb.path urnetwork-$verb.service"
         system_paths="$system_paths urnetwork-$verb.path"
     done
+    # last: until it is there, the provider is not the system service's
+    system_files="$system_files urnetwork.service"
+
+    system_was_active=0
+    if system_unit_ours && systemctl is-active --quiet urnetwork.service 2>/dev/null; then
+        system_was_active=1
+    fi
 
     system_changed=0
     for file in $system_files; do
-        cmp -s "$system_tmp/$file" "$system_unit_dir/$file" || system_changed=1
+        cmp -s "$system_tmp/new/$file" "$system_unit_dir/$file" || system_changed=1
+        [ ! -e "$system_unit_dir/$file" ] || cp "$system_unit_dir/$file" "$system_tmp/old/$file" || return 1
     done
 
-    # the request files exist before their path units watch them. Only the restart
-    # request gets content here: an empty one runs nothing.
+    system_missing=0
     for verb in $system_request_verbs; do
-        request="$(system_request_file "$verb")"
-        if [ ! -e "$request" ] && ! : > "$request"; then
-            pr_err "Could not write %s" "$request"
-            rm -rf "$system_tmp"
-            return 1
-        fi
+        [ -w "$(system_request_file "$verb")" ] || system_missing=1
     done
 
-    if ! date +%s > "$(system_request_file restart)"; then
-        pr_err "Could not write %s" "$(system_request_file restart)"
-        rm -rf "$system_tmp"
-        return 1
-    fi
-
-    if [ "$system_changed" -eq 1 ]; then
+    if [ "$system_changed" -eq 1 ] || [ "$system_missing" -eq 1 ]; then
         if [ "$(id -u)" -ne 0 ]; then
             pr_info "Installing the system service needs sudo once (it runs the provider as %s, not as root)" "$service_user"
         fi
 
-        pr_info "Installing urnetwork.service in %s" "$system_unit_dir"
+        if ! as_root install -d -m 755 "$system_request_dir"; then
+            pr_err "Could not create %s" "$system_request_dir"
+            return 1
+        fi
+        system_installed=1
+    fi
 
+    # empty request files, before the path units watch them: a request left from
+    # before must not run
+    for verb in $system_request_verbs; do
+        request="$(system_request_file "$verb")"
+        if [ -w "$request" ]; then
+            : > "$request" || return 1
+        elif ! as_root install -m 644 -o "$service_user" /dev/null "$request"; then
+            pr_err "Could not write %s" "$request"
+            return 1
+        fi
+    done
+
+    if [ "$system_changed" -eq 1 ]; then
+        pr_info "Installing urnetwork.service in %s" "$system_unit_dir"
         for file in $system_files; do
-            if ! as_root install -m 644 "$system_tmp/$file" "$system_unit_dir/$file"; then
+            if ! as_root install -m 644 "$system_tmp/new/$file" "$system_unit_dir/$file"; then
                 pr_err "Could not install the system service"
-                rm -rf "$system_tmp"
                 return 1
             fi
         done
     fi
 
-    rm -rf "$system_tmp"
-
-    # the user unit no longer runs the provider: two would mine one identity
-    if [ -f "$systemd_service" ]; then
-        if [ "$has_systemd" -eq 1 ]; then
-            systemctl --user disable --now urnetwork.service > /dev/null 2>&1
-
-            if systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
-                pr_err "Could not stop the user's urnetwork.service; stop it and run this again"
-                return 1
-            fi
-        fi
-
-        rm -f "$systemd_service"
-
-        if [ "$has_systemd" -eq 1 ]; then
-            systemctl --user daemon-reload
-            systemctl --user reset-failed urnetwork.service > /dev/null 2>&1
-        fi
-
-        pr_info "Replaced the user's urnetwork.service with the system service"
-    fi
-
     # an unchanged install that is already on needs no sudo
     system_ready=0
-    if [ "$system_changed" -eq 0 ]; then
+    if [ "$system_changed" -eq 0 ] && [ "$system_missing" -eq 0 ]; then
         system_ready=1
         for unit in $system_paths; do
             systemctl is-active --quiet "$unit" 2>/dev/null || system_ready=0
@@ -713,17 +843,85 @@ setup_system_service ()
         fi
     fi
 
-    if [ "${user_unit_was_active:-0}" -eq 1 ]; then
-        if ! system_service_request start; then
-            pr_err "Failed to start the system urnetwork.service. See: journalctl -u urnetwork"
+    # stop the user unit: two would mine one identity. Its file stays for now.
+    if [ -f "$systemd_service" ] && [ "$has_systemd" -eq 1 ]; then
+        systemctl --user disable --now urnetwork.service > /dev/null 2>&1
+
+        if systemctl --user is-active --quiet urnetwork.service 2>/dev/null; then
+            pr_err "Could not stop the user's urnetwork.service; stop it and run this again"
             return 1
         fi
-    elif [ "$system_changed" -eq 1 ] && systemctl is-active --quiet urnetwork.service 2>/dev/null; then
-        # an install that changed the unit of a running provider restarts it on it
-        as_root systemctl try-restart urnetwork.service
+    fi
+
+    # a provider that ran moves over, and one already on the system service is
+    # restarted on the new binary and unit
+    system_start=""
+    if [ "${user_unit_was_active:-0}" -eq 1 ]; then
+        system_start=start
+    elif [ "$system_was_active" -eq 1 ]; then
+        system_start=restart
+    fi
+    if [ -n "$system_start" ]; then
+        system_requested=1
+        if ! system_service_request "$system_start"; then
+            pr_err "The system urnetwork.service did not become active. See: journalctl -u urnetwork"
+            return 1
+        fi
+    fi
+
+    if [ -f "$systemd_service" ]; then
+        rm -f "$systemd_service"
+
+        if [ "$has_systemd" -eq 1 ]; then
+            systemctl --user daemon-reload
+            systemctl --user reset-failed urnetwork.service > /dev/null 2>&1
+        fi
+
+        pr_info "Replaced the user's urnetwork.service with the system service"
     fi
 
     return 0
+}
+
+# Installs the system units and takes the provider over from the user unit. Asks
+# for sudo when not root. user_unit_was_active holds the user unit's state from
+# before the install stopped it. On failure the user unit is still in place.
+setup_system_service ()
+{
+    if ! command -v systemctl > /dev/null || [ ! -d "$systemd_booted_dir" ]; then
+        pr_err "--system needs systemd as the init system, and this system doesn't run it"
+        return 1
+    fi
+
+    if [ "$(id -u)" -ne 0 ] && ! command -v sudo > /dev/null; then
+        pr_err "--system needs root once to install the system service, and there is no sudo here"
+        pr_err "Run this again as root, or without --system"
+        return 1
+    fi
+
+    if system_unit_foreign; then
+        pr_err "A urnetwork system unit in %s was not installed by this installer for %s. It stays as it is." "$system_unit_dir" "$(id -un)"
+        return 1
+    fi
+
+    if ! system_systemctl="$(root_systemctl)"; then
+        pr_err "--system needs systemctl in /usr/bin or /bin"
+        return 1
+    fi
+
+    system_tmp="$(mktemp -d)" || {
+        pr_err "Could not write the system service"
+        return 1
+    }
+    system_installed=0
+    system_requested=0
+    system_status=0
+    if ! system_install; then
+        system_rollback
+        system_status=1
+    fi
+    rm -rf "$system_tmp"
+    return "$system_status"
 }
 
 # --- service control that works on BOTH backends --------------------------
@@ -2033,7 +2231,7 @@ install_systemd_units ()
     }
     unit_backup_made=0
     unit_changed=1
-    if want_system_service; then
+    if system_unit_ours; then
         # the system service runs the provider: no user unit to prepare
         unit_changed=0
         return
@@ -2097,18 +2295,9 @@ EOF
         start=0
     fi
     sanitize_restart_dropins
-    if want_system_service; then
-        # an offer accepted after `prepare` wrote a user unit candidate: the
-        # system service replaces it, so drop that candidate and backup
-        if [ -n "${unit_candidate:-}" ]; then
-            rm -f "$unit_candidate" 2>/dev/null || true
-        fi
-        if [ "${unit_backup_made:-0}" -eq 1 ]; then
-            rm -f "$systemd_service.old" 2>/dev/null || true
-            unit_backup_made=0
-        fi
+    if system_unit_ours; then
         unit_changed=0
-    else
+    elif [ "$system_service" -ne 1 ]; then
         pr_info "Installing urnetwork.service in %s" "$systemd_service"
     fi
     if [ "$unit_changed" -eq 1 ]; then
@@ -3527,6 +3716,10 @@ do_install ()
             pr_err "Run this again as root, or without --system"
             exit 1
         fi
+        if system_unit_foreign; then
+            pr_err "A urnetwork system unit in %s was not installed by this installer for %s. It stays as it is." "$system_unit_dir" "$(id -un)"
+            exit 1
+        fi
     fi
 
     api_url=""
@@ -3765,16 +3958,6 @@ do_install ()
             exit 1
         }
     fi
-    report_extender_port "$install_path/bin/urnetwork" || true
-    extender_offer_system=0
-    offer_status=0
-    offer_extender_capability "$install_path/bin/urnetwork" || offer_status=$?
-    if [ "$offer_status" -eq 10 ]; then
-        # accepted the port 443 offer: run the same setup as --system below
-        system_service=1
-        extender_offer_system=1
-    fi
-
     cd "$script_rundir" || {
         pr_err "Could not return to initial working directory. The new provider binary is installed; service setup has not finished and the service may be stopped."
         exit 1
@@ -3899,6 +4082,18 @@ do_install ()
         # bundled content that may lack the latest fix.
     fi
 
+    # after the tool is installed: both depend on what it can do
+    drop_system_service_for_old_tool
+    report_extender_port "$install_path/bin/urnetwork" || true
+    extender_offer_system=0
+    offer_status=0
+    offer_extender_capability "$install_path/bin/urnetwork" || offer_status=$?
+    if [ "$offer_status" -eq 10 ]; then
+        # accepted the port 443 offer: run the same setup as --system below
+        system_service=1
+        extender_offer_system=1
+    fi
+
     if [ "$has_systemd" -eq 1 ]; then
         install_systemd_units
         if [ -n "$installer_linger_user" ]; then
@@ -3908,8 +4103,9 @@ do_install ()
 
     if [ "$system_service" -eq 1 ]; then
         if ! setup_system_service; then
-            # the offer path: put back the user service this install stopped
-            if [ "${extender_offer_system:-0}" -eq 1 ] && [ -f "$systemd_service" ]; then
+            # put back the user service this install stopped
+            if [ -f "$systemd_service" ]; then
+                systemctl --user daemon-reload
                 systemctl --user enable urnetwork.service > /dev/null 2>&1
                 [ "$user_unit_was_active" -ne 1 ] || systemctl --user start urnetwork.service
                 systemctl --user enable --now urnetwork-update.timer > /dev/null 2>&1
@@ -4087,8 +4283,10 @@ do_uninstall ()
             as_root rm -f "$system_unit_dir/urnetwork-$verb.path" "$system_unit_dir/urnetwork-$verb.service"
         done
         as_root rm -f "$system_service_file"
+        as_root rm -rf "$system_request_dir"
         as_root systemctl daemon-reload
         as_root systemctl reset-failed urnetwork.service > /dev/null 2>&1
+        pr_info "Lingering stays on for %s, other services may use it. To turn it off: sudo loginctl disable-linger %s" "$(id -un)" "$(id -un)"
     fi
 
     if [ "$has_systemd" -eq 1 ]; then

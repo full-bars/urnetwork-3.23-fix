@@ -33,6 +33,9 @@ systemd_update_timer="$systemd_userdir/urnetwork-update.timer"
 install_path="$ROOT"
 update_timer_oncalendar=daily
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
 id() { case "$1" in -un) printf '%s\n' "$UNIT_USER";; *) printf '%s\n' "$UNIT_UID";; esac; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
@@ -90,6 +93,9 @@ systemd_update_timer="$systemd_userdir/urnetwork-update.timer"
 install_path="$ROOT"
 update_timer_oncalendar=daily
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
 id() { printf '1000\n'; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
@@ -129,6 +135,9 @@ systemd_update_timer="$systemd_userdir/urnetwork-update.timer"
 install_path="$ROOT"
 update_timer_oncalendar=daily
 sanitize_restart_dropins() { :; }
+system_service=0
+system_unit_ours() { false; }
+want_system_service() { false; }
 ensure_extender_cap() { :; }
 id() { printf '1000\n'; }
 pr_info() { printf 'INFO: %s\n' "$*"; }

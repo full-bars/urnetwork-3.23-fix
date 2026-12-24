@@ -189,7 +189,8 @@ class ExtenderCapabilityOfferTest(unittest.TestCase):
     def run_offer(self, answer="y", uid="1000", has_cap=False, tty="ok", force="0",
                   sudo="ok", platform="Linux", piped=False, has_systemd="0",
                   has_openrc="0", systemd_booted=False, already_system=False,
-                  allowed_rc=(0,), port_start="1024"):
+                  allowed_rc=(0,), port_start="1024",
+                  old_tool=False, foreign_unit=False):
         """tty: "ok" (a file holding the answer), "none" (nothing to open).
         sudo: "ok" (setcap succeeds and sets the capability), "fail", "absent".
         has_systemd/has_openrc/systemd_booted describe the host init system.
@@ -219,6 +220,8 @@ class ExtenderCapabilityOfferTest(unittest.TestCase):
                        SYSTEMD_BOOTED=str(booted),
                        URNETWORK_PORT_START_FILE=str(Path(tmp) / "port_start"),
                        ALREADY_SYSTEM="1" if already_system else "0",
+                       OLD_TOOL="1" if old_tool else "0",
+                       FOREIGN_UNIT="1" if foreign_unit else "0",
                        extender_tty=str(tty_file) if tty == "ok" else str(Path(tmp) / "no-such-tty"))
             sudo_fn = "" if sudo == "absent" else r'''
 sudo() {
@@ -240,6 +243,8 @@ has_openrc="$HAS_OPENRC"
 systemd_booted_dir="$SYSTEMD_BOOTED"
 system_service=0
 want_system_service() { [ "$ALREADY_SYSTEM" = 1 ]; }
+tool_supports_requests() { [ "$OLD_TOOL" != 1 ]; }
+system_unit_foreign() { [ "$FOREIGN_UNIT" = 1 ]; }
 ''' + sudo_fn + ports_note() + subshell_fn("offer_extender_capability") + '\noffer_extender_capability "$BINARY"\n'
             if piped:
                 result = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
@@ -388,6 +393,16 @@ want_system_service() { [ "$ALREADY_SYSTEM" = 1 ]; }
             answer="y", has_systemd="1", systemd_booted=True, already_system=True)
         self.assertEqual(out, "")
         self.assertFalse(sudo_called)
+
+    def test_an_older_urnet_tools_or_a_foreign_unit_keeps_the_setcap_path(self):
+        for kwargs, why in (({"old_tool": True}, "older"), ({"foreign_unit": True}, "is not ours")):
+            with self.subTest(kwargs=kwargs):
+                out, sudo_called = self.run_offer(
+                    answer="y", has_systemd="1", systemd_booted=True, **kwargs)
+                self.assertIn("setcap", sudo_called)
+                self.assertIn("sudo setcap cap_net_bind_service=+ep", out)
+                self.assertIn(why, out)
+                self.assertNotIn("set up the system service", out)
 
     def test_openrc_keeps_the_setcap_path(self):
         out, sudo_called = self.run_offer(

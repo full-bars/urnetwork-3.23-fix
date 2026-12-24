@@ -105,7 +105,9 @@ if command -v systemctl > /dev/null; then
 	    $as_root rm -f "/etc/systemd/system/urnetwork-$verb.path" "/etc/systemd/system/urnetwork-$verb.service"
 	done
 	$as_root rm -f "$system_service_path"
+	$as_root rm -rf /var/lib/urnetwork-requests
 	$as_root systemctl daemon-reload
+	echo "$me: Lingering stays on for $(id -un), other services may use it. To turn it off: sudo loginctl disable-linger $(id -un)"
     fi
 
     service_path="$HOME/.config/systemd/user/urnetwork.service"
