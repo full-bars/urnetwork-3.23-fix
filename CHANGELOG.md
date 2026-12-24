@@ -10,6 +10,8 @@
 
 ### Added
 
+- **Send window counters.** `/metrics` now reports how long send sequences wait for window space (`urnet_transfer_window_blocked_seconds_total`), what receive window peers advertise (`urnet_transfer_peer_window_bytes`) and the minimum round trip (`urnet_transfer_min_rtt_seconds`).
+
 - **The extender asks the home router to forward its ports.** Behind a home or mobile router the extender had no inbound path, so the platform's probe could not reach TCP 443. The extender now asks the router by PCP, NAT-PMP or UPnP IGD to forward TCP 443, UDP 443 and UDP 4053, for the carriers that are bound. It never asks for UDP 53. A host with a public IPv4 address maps nothing. The IPv4 activation offers the external ports the router gives, and the IPv6 activation offers the bound ports. A mapping that lands or moves is posted at once. The extender renews the mappings and removes them when it stops. The record carries optional ports per address (`TcpPort`, `UdpPort`, `DnsPorts`), which an older record and an older operator leave as before. `urnet-tools extender status` shows a `Port mapping` row. The mapping is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off, and the flag reaches every child of `provide --all-operators`.
 
 ### Fixed
