@@ -300,7 +300,7 @@ func diagLogText(stateDir string) (string, string, error) {
 		if err != nil {
 			continue
 		}
-		text, rerr := diagTailLines(f, diagLogLines)
+		text, rerr := diagTailLogFile(f, diagLogLines)
 		serr := f.Close()
 		if rerr != nil {
 			return "", path, rerr
@@ -336,12 +336,61 @@ func diagOpenRegularFile(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-// diagTailLines keeps the last n lines of r with bounded memory: at
-// most n lines, each stored up to diagMaxLine bytes even when the
-// source line is far longer.
+// diagTailBudget bounds how much of a log file one diag reads. It is far more
+// than the wanted lines need at a normal length, and it keeps the time to
+// read a log of many gigabytes short.
+var diagTailBudget int64 = 8 << 20
+
+// diagTailLogFile returns the last n lines of a regular log file. It reads at
+// most diagTailBudget bytes from the end of the file as it is now, and says so
+// when that was too little for n lines.
+func diagTailLogFile(f *os.File, n int) (string, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := fi.Size()
+	start := max(0, size-diagTailBudget)
+	br := bufio.NewReaderSize(io.NewSectionReader(f, start, size-start), 32<<10)
+	if start > 0 {
+		// The read starts inside a line. Drop that line: without its start,
+		// the scrubber could not tell a secret in it.
+		for {
+			_, err := br.ReadSlice('\n')
+			if err == nil || err == io.EOF {
+				break
+			}
+			if err != bufio.ErrBufferFull {
+				return "", err
+			}
+		}
+	}
+	lines, err := diagLastLines(br, n)
+	if err != nil {
+		return "", err
+	}
+	if start > 0 && len(lines) < n {
+		note := fmt.Sprintf("[only the last %d KiB of this log were read, older lines were left out]", diagTailBudget>>10)
+		lines = append([]string{note}, lines...)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagTailLines returns the last n lines of a stream, such as journal output.
 func diagTailLines(r io.Reader, n int) (string, error) {
-	br := bufio.NewReaderSize(r, 32<<10)
+	lines, err := diagLastLines(bufio.NewReaderSize(r, 32<<10), n)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// diagLastLines keeps the last n lines of br with bounded memory: each line is
+// stored up to diagMaxLine bytes even when the source line is far longer.
+// The lines go into a ring, so a line costs the same however many are kept.
+func diagLastLines(br *bufio.Reader, n int) ([]string, error) {
 	var lines []string
+	next := 0 // the oldest line, once the ring is full
 	for {
 		var line []byte
 		truncated := false
@@ -349,15 +398,10 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		for {
 			frag, err := br.ReadSlice('\n')
 			if !truncated && len(frag) > 0 {
-				room := diagMaxLine - len(line)
-				if room > 0 {
-					if len(frag) <= room {
-						line = append(line, frag...)
-					} else {
-						line = append(line, frag[:room]...)
-						truncated = true
-					}
+				if room := diagMaxLine - len(line); len(frag) <= room {
+					line = append(line, frag...)
 				} else {
+					line = append(line, frag[:room]...)
 					truncated = true
 				}
 			}
@@ -371,19 +415,19 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 		if truncated {
 			text += " [truncated]"
 		}
-		if text != "" || len(line) > 0 {
-			lines = append(lines, text)
-			if len(lines) > n {
-				copy(lines, lines[1:])
-				lines = lines[:len(lines)-1]
+		if text != "" {
+			if len(lines) < n {
+				lines = append(lines, text)
+			} else if n > 0 {
+				lines[next] = text
+				next = (next + 1) % n
 			}
+		}
+		if endErr == io.EOF {
+			return append(lines[next:len(lines):len(lines)], lines[:next]...), nil
 		}
 		if endErr != nil {
-			if endErr == io.EOF {
-				break
-			}
-			return "", endErr
+			return nil, endErr
 		}
 	}
-	return strings.Join(lines, "\n") + "\n", nil
 }

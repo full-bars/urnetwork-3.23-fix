@@ -22,7 +22,7 @@ Read `summary.txt` first. The verdict is at the top. Files in the bundle:
 | `heap.pb.gz` | Heap profile. Open with `go tool pprof -sample_index=inuse_space heap.pb.gz` |
 | `goroutine.txt` | Goroutine stacks, grouped with a count per distinct stack |
 | `cpu.pb.gz` | Only with `--profile`. Open with `go tool pprof cpu.pb.gz` |
-| `logs.txt` | Last 3000 log lines, credentials removed, proxy addresses kept |
+| `logs.txt` | Last 3000 log lines, from at most the last 8 MiB of a log file, credentials removed, proxy addresses kept |
 | `settings.txt` | Effective settings with their source, credentials removed |
 | `metrics.txt` | One Prometheus metrics snapshot |
 | `gossip-events.json` | Recent structured gossip events |
