@@ -86,3 +86,12 @@ func diagSecretValueEnd(s string, at int) int {
 	}
 	return at + len(diagNumberRe.FindString(s[at:]))
 }
+
+// diagAssignedValueEnd returns the end of the value after "key=". A quoted
+// value, escaped or not, is taken whole, spaces included.
+func diagAssignedValueEnd(s string, at int) int {
+	if end, ok := diagQuotedEnd(s, at); ok {
+		return end
+	}
+	return at + len(diagBareSecretRe.FindString(s[at:]))
+}

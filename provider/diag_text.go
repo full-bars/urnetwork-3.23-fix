@@ -47,7 +47,9 @@ func diagScrubText(text string) string {
 		return `"REDACTED"`, diagSecretValueEnd(s, at)
 	})
 	// key = value assignments for secret sounding keys.
-	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
+	s = diagReplaceValues(s, diagSecretAssignRe, func(_ string, at int) (string, int) {
+		return "REDACTED", diagAssignedValueEnd(s, at)
+	})
 	// stored=/current= values in the hot-restart mismatch line.
 	s = diagStoredCurrentRe.ReplaceAllString(s, "${1}${2}REDACTED")
 	// Every standalone id shape, in whatever words surround it: the
@@ -182,8 +184,10 @@ var (
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
 	// A quoted key that contains a secret word, also inside JSON that was
 	// itself quoted. diagSecretValueEnd reads the value after it.
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
+	diagJSONSecretRe   = regexp.MustCompile(`(?i)\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*`)
+	diagSecretAssignRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)`)
+	// diagBareSecretRe is a value with no quotes around it.
+	diagBareSecretRe    = regexp.MustCompile(`^[^\s,;]+`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)

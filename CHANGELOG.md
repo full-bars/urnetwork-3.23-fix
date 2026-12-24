@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- **Diagnostics hide all of a quoted secret.** A value after `token=` or `password=` that sits in escaped quotes and holds a space was cut at the space, so the rest stayed in the log copy.
 - **`urnet-tools diag` run with sudo follows file ACLs on Linux.** Root judged the account's access by the mode bits alone, so a file or directory whose ACL denies the account could still be read into its bundle. The POSIX ACL now decides, in both directions, and a file with an NFSv4 ACL that the account does not own is skipped. ACLs on macOS and the BSDs are not read.
 - **`urnet-tools diag --share` replaces the home directory of the provider's account.** Only the home of the user who ran the command was replaced. A share made with sudo could keep a path such as `/home/<name>/...`, which names the account. That home now reads `/home/provider-user`.
 - **`urnet-tools diag` run with sudo no longer treats the state directory's group as one of the account's groups.** A log or state file that only that group could read was copied into a bundle that the account may not read. Root now looks up the account's primary and supplementary groups. When they cannot be resolved, a file the account does not own is read only if both its group and everyone may read it.

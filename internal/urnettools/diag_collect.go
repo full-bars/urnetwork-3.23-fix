@@ -48,8 +48,10 @@ var (
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
 	// A quoted key that contains a secret word, also inside JSON that was
 	// itself quoted. diagSecretValueEnd reads the value after it.
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
+	diagJSONSecretRe   = regexp.MustCompile(`(?i)\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*`)
+	diagSecretAssignRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)`)
+	// diagBareSecretRe is a value with no quotes around it.
+	diagBareSecretRe    = regexp.MustCompile(`^[^\s,;]+`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
@@ -222,12 +224,12 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 		}
 		return `"REDACTED"`, end
 	})
-	s = diagSecretAssignRe.ReplaceAllStringFunc(s, func(m string) string {
-		sub := diagSecretAssignRe.FindStringSubmatch(m)
-		if len(sub) == 4 && diagIsStandinValue(sub[3], preserve) {
-			return m
+	s = diagReplaceValues(s, diagSecretAssignRe, func(_ string, at int) (string, int) {
+		end := diagAssignedValueEnd(s, at)
+		if diagIsStandinValue(s[at:end], preserve) {
+			return "", at
 		}
-		return sub[1] + sub[2] + "REDACTED"
+		return "REDACTED", end
 	})
 	s = diagStoredCurrentRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := diagStoredCurrentRe.FindStringSubmatch(m)
