@@ -10,6 +10,7 @@ docs/
 # net_extender_spoof.go, so it must stay in the build context
 res/*
 !res/extender_spoof*.bin
+!res/extender_borrow*.bin
 
 # VCS
 .git
