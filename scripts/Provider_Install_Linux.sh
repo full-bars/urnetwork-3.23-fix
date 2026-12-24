@@ -982,7 +982,10 @@ setup_system_service ()
 restore_user_service ()
 {
     [ "${user_unit_stopped:-0}" -eq 1 ] || return 0
-    [ -f "$systemd_service" ] || return 0
+    if [ ! -f "$systemd_service" ]; then
+        pr_err "The user service file is missing. Run the installer again to restore it."
+        return 1
+    fi
     if [ -e "$system_service_file" ] && [ "${has_systemd:-0}" -eq 1 ]; then
         system_enabled="$(systemctl is-enabled urnetwork.service 2>/dev/null || true)"
         if [ "$system_enabled" != disabled ]; then
@@ -991,14 +994,29 @@ restore_user_service ()
         fi
     fi
     if [ "${has_systemd:-0}" -eq 1 ]; then
-        systemctl --user daemon-reload > /dev/null 2>&1
-        systemctl --user enable urnetwork.service > /dev/null 2>&1
+        restore_status=0
+        systemctl --user daemon-reload > /dev/null 2>&1 || {
+            pr_err "Could not reload user services. Run: systemctl --user daemon-reload"
+            restore_status=1
+        }
+        systemctl --user enable urnetwork.service > /dev/null 2>&1 || {
+            pr_err "Could not enable the user service. Run: systemctl --user enable urnetwork.service"
+            restore_status=1
+        }
         if [ "${user_unit_was_active:-0}" -eq 1 ]; then
-            systemctl --user start urnetwork.service > /dev/null 2>&1
+            systemctl --user start urnetwork.service > /dev/null 2>&1 || {
+                pr_err "Could not start the user service. Run: systemctl --user start urnetwork.service"
+                restore_status=1
+            }
         fi
-        systemctl --user enable --now urnetwork-update.timer > /dev/null 2>&1
+        systemctl --user enable --now urnetwork-update.timer > /dev/null 2>&1 || {
+            pr_err "Could not restore the update timer. Run: systemctl --user enable --now urnetwork-update.timer"
+            restore_status=1
+        }
+        return "$restore_status"
     fi
-    return 0
+    pr_err "Could not restore the user service without systemd. Run: systemctl --user enable --now urnetwork.service"
+    return 1
 }
 
 # runs on HUP, INT or TERM while the install runs
@@ -1021,7 +1039,7 @@ install_interrupted ()
     elif [ "$restore_failed" -eq 0 ]; then
         pr_err "Install interrupted. The provider stays as it was."
     else
-        pr_err "Install interrupted. The system service stays as it was; see the error above."
+        pr_err "Install interrupted. The user service or update timer could not be restored; see the commands above."
     fi
     exit 1
 }
@@ -4219,8 +4237,11 @@ do_install ()
 
     if [ "$system_service" -eq 1 ]; then
         if ! setup_system_service; then
-            restore_user_service
-            pr_err "warning: The system service was not set up. The provider stays as it was, and the rest of the install continues."
+            if restore_user_service; then
+                pr_err "warning: The system service was not set up. The provider stays as it was, and the rest of the install continues."
+            else
+                pr_err "warning: The system service was not set up, and the user service or update timer could not be restored. See the commands above. The rest of the install continues."
+            fi
             install_failed=1
         elif [ "${extender_offer_system:-0}" -eq 1 ]; then
             pr_info "Extender: port 443 is allowed. It takes effect when the provider next starts."

@@ -134,6 +134,36 @@ VERBS = ("restart", "start", "stop", "enable", "disable", "uninstall")
 
 
 class SystemService(unittest.TestCase):
+    def test_interrupted_restore_failure_does_not_claim_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run(r'''
+systemctl() { [ "$*" != "--user start urnetwork.service" ]; }
+touch "$systemd_service"
+user_unit_stopped=1
+user_unit_was_active=1
+system_took_over=0
+install_interrupted
+''', Path(tmp))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("systemctl --user start urnetwork.service", result.stdout)
+            self.assertIn("could not be restored", result.stdout)
+            self.assertNotIn("stays as it was", result.stdout)
+
+    def test_restore_reports_failed_user_commands(self):
+        for command in ("enable urnetwork.service", "start urnetwork.service", "enable --now urnetwork-update.timer", "daemon-reload"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:
+                script = r'''
+systemctl() { [ "$*" != "--user $FAIL_COMMAND" ]; }
+touch "$systemd_service"
+user_unit_stopped=1
+user_unit_was_active=1
+if restore_user_service; then echo RESTORED; else echo FAILED; fi
+'''
+                result = run('FAIL_COMMAND="' + command + '"\n' + script, Path(tmp))
+                self.assertIn("FAILED", result.stdout)
+                self.assertIn("systemctl --user " + command, result.stdout)
+                self.assertNotIn("RESTORED", result.stdout)
+
     def test_each_request_runs_one_fixed_command(self):
         want = {
             "restart": [
