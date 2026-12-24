@@ -93,6 +93,12 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Send window and the peer's advertisement (2026-12-23)
+
+- A send sequence stays within the receive window its peer advertises. The decoder for acks now reads that field. Before, it was dropped.
+- `/metrics` reports time blocked on the window, peer advertised windows and minimum round trips.
+- `send-window-growth` (off by default, beta) lets a window grow on long fast paths, from one 32 MiB budget. This is the fork's own rule with no pacing, and differs from upstream's window layer.
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.
