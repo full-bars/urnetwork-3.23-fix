@@ -200,3 +200,42 @@ func TestSendWindowWindowUpdateDoesNotRestartHold(t *testing.T) {
 		}
 	})
 }
+
+// A peer that advertises zero still leaves the queue a one byte limit, so the
+// exact-accounting admission cannot refuse an empty queue.
+func TestSendWindowZeroAdvertisementLimitIsOneByte(t *testing.T) {
+	state := advertisedSendWindowState(0)
+	start := time.Unix(1000, 0)
+	state.observeHeld(start)
+	if window, byPeer := state.limit(kib(64), start.Add(time.Second)); window != 1 || !byPeer {
+		t.Fatalf("window = %d byPeer = %t, want 1 true", window, byPeer)
+	}
+}
+
+// The same with retained-byte accounting on: an empty queue still admits one
+// item at a zero advertisement.
+func TestSendWindowAllowsOneItemAtZeroAdvertisementWithRetainedAccounting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		budget := NewTransferMemoryBudget(kib(64))
+		child := NewTransferMemoryBudgetWithParent(kib(32), budget)
+		rig := startWindowRig(t, func(settings *SendBufferSettings) {
+			settings.ResendQueueMaxByteCount = kib(64)
+			settings.SequenceBufferSize = 64
+			settings.MinResendInterval = time.Hour
+			settings.RttMinResendInterval = time.Hour
+			settings.MaxResendInterval = time.Hour
+			settings.AckTimeout = time.Hour
+			settings.ResendQueueBudget = child
+			settings.ResendQueueRetainedByteAccounting = true
+		})
+		rig.holdThenDrain(0)
+		for range 64 {
+			rig.send(2000)
+		}
+		synctest.Wait()
+		items, _ := rig.seq.resendQueue.QueueSize()
+		if items != 1 {
+			t.Fatalf("outstanding items = %d, want 1", items)
+		}
+	})
+}
