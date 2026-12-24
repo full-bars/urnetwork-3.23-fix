@@ -38,8 +38,9 @@ func dnsBackupValue(state *controlState) string {
 	return "on"
 }
 
-// controlLogValue is a control value as the log and the command audit show it.
-// A DoH url can carry an account id in its path, so only its host is kept.
+// controlLogValue is a control value as the log, the command audit and the diag
+// bundle show it. A DoH url can carry an account id in its path, so only its
+// host is kept. urnet-tools has the same rule in diagSettingValue.
 func controlLogValue(key string, value string) string {
 	if key != "dns_servers" {
 		return value
@@ -49,6 +50,8 @@ func controlLogValue(key string, value string) string {
 		entry = strings.TrimSpace(entry)
 		if u, err := url.Parse(entry); err == nil && u.Scheme != "" && u.Host != "" {
 			entry = u.Scheme + "://" + u.Host + "/..."
+		} else if strings.ContainsAny(entry, "/?#@") {
+			entry = "(not a DNS server)"
 		}
 		entries[i] = entry
 	}

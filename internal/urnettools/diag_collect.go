@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -732,6 +733,26 @@ func blankOr(s, fallback string) string {
 	return s
 }
 
+// diagSettingValue is a saved setting as the bundle shows it. A DoH url can
+// carry an account id in its path, so only its host is kept. It mirrors
+// controlLogValue in the provider; both are pinned by tests.
+func diagSettingValue(key string, value string) string {
+	if key != "dns_servers" {
+		return value
+	}
+	entries := strings.Split(value, ",")
+	for i, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if u, err := url.Parse(entry); err == nil && u.Scheme != "" && u.Host != "" {
+			entry = u.Scheme + "://" + u.Host + "/..."
+		} else if strings.ContainsAny(entry, "/?#@") {
+			entry = "(not a DNS server)"
+		}
+		entries[i] = entry
+	}
+	return strings.Join(entries, ",")
+}
+
 // diagSettingsFilesText renders the saved settings this tool can read
 // from the state directory: provider_state.json (what the provider
 // persisted) and pending_overrides.json (queued for the next start).
@@ -766,7 +787,7 @@ func diagSettingsFilesText(p Provider) string {
 			sort.Strings(keys)
 			fmt.Fprintf(&b, "\nprovider_state.json settings:\n")
 			for _, k := range keys {
-				v := diagScrubText(strings.TrimSpace(values[k]))
+				v := diagScrubText(diagSettingValue(k, strings.TrimSpace(values[k])))
 				if diagIsSecretKey(k) {
 					v = "REDACTED"
 				}
@@ -780,7 +801,7 @@ func diagSettingsFilesText(p Provider) string {
 			found = true
 			fmt.Fprintf(&b, "\npending_overrides.json (queued for next start):\n")
 			for _, op := range ops {
-				v := diagScrubText(strings.TrimSpace(op.Value))
+				v := diagScrubText(diagSettingValue(op.Key, strings.TrimSpace(op.Value)))
 				if diagIsSecretKey(op.Key) {
 					v = "REDACTED"
 				}

@@ -309,7 +309,7 @@ func diagSettingsText() string {
 		} else if diagIsSecretKey(k) {
 			val = "REDACTED"
 		} else {
-			val = diagScrubText(val)
+			val = diagScrubText(controlLogValue(k, val))
 		}
 		fmt.Fprintf(&b, "%s = %s  # source: %s\n", k, val, string(v.Meta.Source))
 	}

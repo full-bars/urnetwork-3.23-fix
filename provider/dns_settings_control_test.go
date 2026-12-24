@@ -76,7 +76,29 @@ func TestControlLogValueHidesDohPaths(t *testing.T) {
 			t.Errorf("%q became %q", value, got)
 		}
 	}
+	// a value that is no url still must not show a path
+	if got := controlLogValue("dns_servers", "https://dns.example/%zz/abc123,dns.example/abc123"); strings.Contains(got, "abc123") {
+		t.Errorf("an entry that does not parse shows its path: %q", got)
+	}
 	if got := controlLogValue("node_name", "a/b"); got != "a/b" {
 		t.Errorf("another key changed: %q", got)
+	}
+}
+
+// The diag bundle's settings follow the same rule as the log.
+func TestDiagSettingsTextHidesDohPaths(t *testing.T) {
+	oldState := globalControlState
+	t.Cleanup(func() { globalControlState = oldState })
+	state := newControlState()
+	globalControlState = state
+	if err := state.set("dns_servers", "https://dns.example/acct7f3k2/box,192.0.2.53"); err != nil {
+		t.Fatal(err)
+	}
+	got := diagSettingsText()
+	if strings.Contains(got, "acct7f3k2") {
+		t.Errorf("settings text shows the DoH path:\n%s", got)
+	}
+	if !strings.Contains(got, "dns_servers = https://dns.example/...,192.0.2.53") {
+		t.Errorf("settings text lost the DNS servers:\n%s", got)
 	}
 }
