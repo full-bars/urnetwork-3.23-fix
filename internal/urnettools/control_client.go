@@ -159,6 +159,8 @@ var controlKeyCanonical = map[string]string{
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
 	"p2p_forged_source_drop":      "p2p_forged_source_drop",
+	"send-window-growth":          "send_window_growth",
+	"send_window_growth":          "send_window_growth",
 	"h3-datagram":                 "h3_datagram",
 	"h3_datagram":                 "h3_datagram",
 	"h3-datagram-send":            "h3_datagram_send",
@@ -326,7 +328,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe":
+	case "send_window_growth", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

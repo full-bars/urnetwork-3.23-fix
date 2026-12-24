@@ -20,6 +20,7 @@ func TestWriteWindowMetricsHistogramsAreCumulative(t *testing.T) {
 			Sum:    9000,
 		},
 		PeerWindowUnknown: 7,
+		GrowthHeld:        4096,
 		MinRtt: connect.TransferHistogram{
 			Bounds: []float64{0.1, math.Inf(1)},
 			Counts: []int64{5, 1},
@@ -29,6 +30,7 @@ func TestWriteWindowMetricsHistogramsAreCumulative(t *testing.T) {
 	out := b.String()
 	for _, line := range []string{
 		"urnet_transfer_window_blocked_total 3",
+		"urnet_transfer_window_growth_bytes 4096",
 		`urnet_transfer_window_blocked_seconds_total{limit="own"} 1.500`,
 		`urnet_transfer_window_blocked_seconds_total{limit="peer"} 2.500`,
 		`urnet_transfer_peer_window_bytes_bucket{le="1024"} 2`,

@@ -13,7 +13,7 @@ import (
 // p2p_forged_source_drop is "on" and p2p_source_binding is "drop", so the
 // operator's off would turn the feature back on.
 func TestP2PSourceKeysKeepOffAsAValue(t *testing.T) {
-	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop"} {
+	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop", "send_window_growth"} {
 		if treatsOffAsClear(key) {
 			t.Errorf("treatsOffAsClear(%q) = true; clearing the key restores the live default, not off", key)
 		}
@@ -27,6 +27,7 @@ func TestP2PSourceKeysKeepOffAsAValue(t *testing.T) {
 	}{
 		{"p2p-source-binding", []string{"p2p-source-binding", "p2p_source_binding", "P2P-Source-Binding"}, []string{"off", "count", "drop", "Drop"}, "on"},
 		{"p2p-forged-source-drop", []string{"p2p-forged-source-drop", "p2p_forged_source_drop", "P2P-Forged-Source-Drop"}, []string{"on", "off", "Off"}, "count"},
+		{"send-window-growth", []string{"send-window-growth", "send_window_growth", "Send-Window-Growth"}, []string{"on", "off", "Off"}, "count"},
 	}
 
 	for _, tc := range cases {

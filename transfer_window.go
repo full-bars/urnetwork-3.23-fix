@@ -10,7 +10,8 @@ import (
 
 // The send window of a sequence: what its peer advertises it can hold, the
 // counters that say how often the window is what limits sending, and the limit
-// the sequence admits against.
+// the sequence admits against. Growth above the configured window is in
+// transfer_window_growth.go.
 
 // how often a sequence with data outstanding samples its peer window and
 // minimum round trip into the histograms
@@ -64,6 +65,8 @@ type TransferWindowStats struct {
 	PeerWindow        TransferHistogram
 	PeerWindowUnknown int64
 	MinRtt            TransferHistogram
+	// GrowthHeld is the bytes sequences hold now above their configured windows.
+	GrowthHeld ByteCount
 }
 
 func TransferWindowStatsNow() TransferWindowStats {
@@ -72,6 +75,7 @@ func TransferWindowStatsNow() TransferWindowStats {
 		BlockedOwn:        time.Duration(transferWindowCounters.blockedOwnNanos.Load()),
 		BlockedPeer:       time.Duration(transferWindowCounters.blockedPeerNanos.Load()),
 		PeerWindowUnknown: transferWindowCounters.peerWindowUnknown.Load(),
+		GrowthHeld:        sendWindowGrowth.budget.UsedByteCount(),
 		PeerWindow: TransferHistogram{
 			Bounds: append([]float64(nil), peerWindowBounds...),
 			Counts: make([]int64, len(peerWindowBounds)),
@@ -106,6 +110,10 @@ type sendWindowState struct {
 	// advertised+1, so zero means the peer never advertised
 	advertisedPlusOne atomic.Int64
 	nextSample        time.Time
+	// growth above the configured window, reserved from budget
+	held    ByteCount
+	budget  *TransferMemoryBudget
+	samples *sendWindowSamples
 }
 
 func (self *sendWindowState) observeAdvertisement(ack *protocol.Ack) {
@@ -121,14 +129,16 @@ func (self *sendWindowState) advertised() (ByteCount, bool) {
 	return ByteCount(v - 1), 0 < v
 }
 
-// limit is the most a sequence keeps outstanding: the configured window, or the
-// peer's advertisement when that is smaller, in which case byPeer is true. The
-// resend queue always admits one item, so a zero limit cannot stall it.
+// limit is the most a sequence keeps outstanding: the configured window plus any
+// held growth, or the peer's advertisement when that is smaller, in which case
+// byPeer is true. The resend queue always admits one item, so a zero limit
+// cannot stall it.
 func (self *sendWindowState) limit(configured ByteCount) (window ByteCount, byPeer bool) {
-	if advertised, ok := self.advertised(); ok && advertised < configured {
+	window = configured + self.held
+	if advertised, ok := self.advertised(); ok && advertised < window {
 		return advertised, true
 	}
-	return configured, false
+	return window, false
 }
 
 // sample records the histograms at most once per sendWindowStatsInterval.
