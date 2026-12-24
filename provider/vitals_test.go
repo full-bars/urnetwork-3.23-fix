@@ -190,6 +190,7 @@ func TestVitalsLoadSurvivesTornAndCorruptSegments(t *testing.T) {
 
 func TestVitalsLoadEmptyDirIsNotExist(t *testing.T) {
 	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	t.Cleanup(func() { _ = r.close() })
 	if err := r.load(); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("load on empty dir: %v, want fs.ErrNotExist", err)
 	}
@@ -446,6 +447,7 @@ func parseFakeEntries(t *testing.T, data []byte) []int64 {
 
 func TestVitalsAppendRollsBackPartialWrite(t *testing.T) {
 	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	t.Cleanup(func() { _ = r.close() })
 	fake := &fakeSegmentFile{failAfter: 2, partial: true}
 	r.segFile = fake
 	r.segNum = 1
@@ -480,6 +482,7 @@ func TestVitalsAppendRollsBackPartialWrite(t *testing.T) {
 
 func TestVitalsAppendSyncFailureKeepsCommitted(t *testing.T) {
 	r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+	t.Cleanup(func() { _ = r.close() })
 	fake := &fakeSegmentFile{failAfter: 1 << 30, syncErr: errors.New("simulated sync failure")}
 	r.segFile = fake
 	r.segNum = 1
