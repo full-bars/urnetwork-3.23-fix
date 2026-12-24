@@ -304,7 +304,7 @@ func (h *stateDirHandle) finishReadable(fd int, full string) (*os.File, error) {
 		f.Close()
 		return nil, fmt.Errorf("fstat %s: %w", full, err)
 	}
-	if !h.mayAccess(&st, 4) {
+	if !h.mayAccess(int(f.Fd()), &st, 4) {
 		f.Close()
 		return nil, fmt.Errorf("refusing to read %s: the provider account may not read it: %w", full, os.ErrPermission)
 	}
@@ -333,13 +333,23 @@ var diagAccountGroups = func(uid uint32) []uint32 {
 	return groups
 }
 
-// mayAccess reports whether the handle's owner may use the file st describes.
-// h.gid is the group of the state directory, which says nothing about the
+// mayAccess reports whether the handle's owner may use the open file fd that
+// st describes. h.gid is the group of the state directory, which says nothing about the
 // groups the owner is in, so those are looked up.
-func (h *stateDirHandle) mayAccess(st *unix.Stat_t, bit uint32) bool {
+func (h *stateDirHandle) mayAccess(fd int, st *unix.Stat_t, bit uint32) bool {
 	var groups []uint32
 	if h.uid != 0 && st.Uid != h.uid {
+		// An ACL can override the group and other bits for this account.
+		// The owner of a file can always give itself the access, so its
+		// own bits need no ACL.
 		groups = diagAccountGroups(h.uid)
+		acl, err := diagFdACL(fd)
+		if err != nil {
+			return false
+		}
+		if acl != nil {
+			return diagACLGrants(acl, st.Gid, h.uid, groups, bit)
+		}
 	}
 	return accountHasAccess(uint32(st.Mode), st.Uid, st.Gid, h.uid, groups, bit)
 }
@@ -347,7 +357,7 @@ func (h *stateDirHandle) mayAccess(st *unix.Stat_t, bit uint32) bool {
 // accountHasAccess applies the file mode rules for one account: bit is 4 for
 // read and 1 for directory search. nil groups means they are unknown: the
 // account could be in the file's group or not, so both classes must grant the
-// bit. ACLs are not considered.
+// bit. It reads the mode bits only; mayAccess handles ACLs.
 func accountHasAccess(mode, fileUID, fileGID, uid uint32, groups []uint32, bit uint32) bool {
 	switch {
 	case uid == 0:

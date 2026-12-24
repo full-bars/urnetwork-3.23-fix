@@ -32,7 +32,7 @@ func diagOpenLogForAccount(path string, account *stateDirHandle) (*os.File, erro
 		if err := unix.Fstat(dir, &st); err != nil {
 			return nil, &os.PathError{Op: "fstat", Path: clean, Err: err}
 		}
-		if !account.mayAccess(&st, 1) {
+		if !account.mayAccess(dir, &st, 1) {
 			return nil, fmt.Errorf("refusing to read %s: the provider account may not reach it: %w", clean, os.ErrPermission)
 		}
 		if i == len(parts)-1 {
