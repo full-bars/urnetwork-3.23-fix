@@ -940,11 +940,13 @@ system_install ()
 restore_system_binary ()
 {
     [ "${system_was_active:-0}" -eq 1 ] || return 0
+    # a backup this run did not make belongs to an older install
+    [ "${provider_swap_pending:-0}" -eq 1 ] || return 0
     [ -f "$install_path/bin/urnetwork.old" ] || return 0
 
     if ! ${SUDO:-} mv -f "$install_path/bin/urnetwork.old" "$install_path/bin/urnetwork"; then
         pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
-        return 0
+        return 1
     fi
     binary_restored=1
     ensure_extender_cap "$install_path/bin/urnetwork" || { pr_warn "The restored provider could not keep TCP 443; run the installer again"; }
@@ -952,6 +954,7 @@ restore_system_binary ()
         pr_info "Restored the previous binary and restarted the system service"
     else
         pr_err "Restored the previous binary; start it with: sudo systemctl restart urnetwork.service"
+        return 1
     fi
 }
 
@@ -1051,11 +1054,16 @@ install_interrupted ()
         system_tmp=""
     fi
     restore_failed=0
+    binary_failed=0
     if [ "${system_took_over:-0}" -eq 0 ]; then
+        # a system service that ran before this install goes back to its binary
+        restore_system_binary || binary_failed=1
         restore_user_service || restore_failed=1
     fi
     if [ "${system_took_over:-0}" -eq 1 ]; then
         pr_err "Install interrupted. The system service stays in place."
+    elif [ "$binary_failed" -eq 1 ]; then
+        pr_err "Install interrupted. The provider could not be fully restored; see the messages above."
     elif [ "$restore_failed" -eq 0 ]; then
         pr_err "Install interrupted. The provider stays as it was."
     else
@@ -3995,6 +4003,7 @@ do_install ()
     user_unit_stopped=0
     system_took_over=0
     system_installed=0
+    provider_swap_pending=0
     install_failed=0
     fetch_provider() {
         if ! download_asset "$dl_url" "$tarball"; then

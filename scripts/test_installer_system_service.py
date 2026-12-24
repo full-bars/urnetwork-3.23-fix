@@ -39,6 +39,7 @@ FUNCTIONS = "\n".join(
         "system_wait",
         "system_rollback",
         "system_install",
+        "restore_system_binary",
         "restore_user_service",
         "install_interrupted",
         "as_root",
@@ -103,6 +104,8 @@ install() {
 }
 pr_info() { :; }
 pr_err() { fmt="$1"; shift; printf "ERROR: $fmt\n" "$@"; }
+pr_warn() { fmt="$1"; shift; printf "WARN: $fmt\n" "$@"; }
+ensure_extender_cap() { :; }
 system_service=0
 install_path="$ROOT/install"
 system_unit_dir="$ROOT/etc/systemd/system"
@@ -545,6 +548,57 @@ install_interrupted
             self.assertIn("The system service stays in place.", result.stdout)
             self.assertNotIn("stays as it was", result.stdout)
             self.assertFalse((root / "tmp").exists(), "the interrupt left system_tmp")
+
+    def _interrupt_a_restart_on_a_new_binary(self, root, extra=""):
+        """An active system service, a swapped binary, and a Ctrl-C while the
+        installer waits for the service to come up on it."""
+        result = run(r'''
+mkdir -p "$install_path/bin"
+echo OLD > "$install_path/bin/urnetwork.old"
+echo NEW > "$install_path/bin/urnetwork"
+provider_swap_pending=1
+system_took_over=0
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/old"
+render_system_service alice > "$system_service_file"
+cp "$system_service_file" "$system_tmp/old/urnetwork.service"
+system_files="urnetwork.service"
+system_was_active=1
+system_installed=0
+system_requested=1
+''' + extra + "\ninstall_interrupted\n", root)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        calls = root / "systemctl-calls"
+        return result, (root / "install/bin/urnetwork").read_text().strip(), calls.read_text().splitlines() if calls.exists() else []
+
+    def test_an_interrupt_puts_the_previous_binary_back(self):
+        for installed in ("0", "1"):
+            with self.subTest(system_installed=installed), tempfile.TemporaryDirectory() as tmp:
+                result, binary, calls = self._interrupt_a_restart_on_a_new_binary(Path(tmp), "system_installed=" + installed)
+                self.assertEqual(binary, "OLD")
+                self.assertIn("restart urnetwork.service", calls)
+                self.assertIn("The provider stays as it was.", result.stdout)
+
+    def test_an_interrupt_keeps_the_new_binary_of_a_service_that_took_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, binary, calls = self._interrupt_a_restart_on_a_new_binary(Path(tmp), "system_took_over=1")
+            self.assertEqual(binary, "NEW")
+            self.assertNotIn("restart urnetwork.service", calls)
+
+    def test_an_interrupt_ignores_a_backup_from_an_earlier_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, binary, _ = self._interrupt_a_restart_on_a_new_binary(Path(tmp), "provider_swap_pending=0")
+            self.assertEqual(binary, "NEW")
+
+    def test_an_interrupt_that_cannot_restore_does_not_claim_success(self):
+        for name, extra in {
+            "binary": "mv() { return 1; }",
+            "restart": 'sudo() { [ "$2" != restart ] && "$@"; }',
+        }.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                result, _, _ = self._interrupt_a_restart_on_a_new_binary(Path(tmp), extra)
+                self.assertIn("Install interrupted", result.stdout)
+                self.assertNotIn("The provider stays as it was.", result.stdout)
 
     def test_a_failed_setup_rolls_back_once_and_keeps_the_restored_unit(self):
         with tempfile.TemporaryDirectory() as tmp:
