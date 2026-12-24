@@ -459,12 +459,13 @@ system_request_file ()
     echo "$system_request_dir/$1-request"
 }
 
-# whether urnetwork.service is this script's system unit for this user
+# whether urnetwork.service is this script's system unit for this user. When
+# the script runs as root the owner is the invoking user in actual_user.
 system_unit_ours ()
 {
     [ -f "$system_service_file" ] &&
         [ "$(head -n1 "$system_service_file" | cut -d. -f1)" = "$system_unit_marker" ] &&
-        [ "$(sed -n 's/^User=//p' "$system_service_file" | head -n1)" = "$(id -un)" ]
+        [ "$(sed -n 's/^User=//p' "$system_service_file" | head -n1)" = "${actual_user:-$(id -un)}" ]
 }
 
 # whether a unit file the installer would write is there and is not ours: another
@@ -5892,7 +5893,13 @@ EOF
             chown -R "$actual_user":"$actual_user" "$actual_home/.urnetwork"
         fi
 
-        override_dir="$actual_home/.config/systemd/user/urnetwork.service.d"
+        override_system=0
+        if system_unit_ours; then
+            override_system=1
+            override_dir="$system_unit_dir/urnetwork.service.d"
+        else
+            override_dir="$actual_home/.config/systemd/user/urnetwork.service.d"
+        fi
         override_file="$override_dir/override.conf"
     fi
 
@@ -5949,12 +5956,25 @@ EOF
         fi
 
         if [ "$dropin_ok" -eq 1 ]; then
-            if ! chown "$actual_user":"$actual_user" "$override_file"; then
+            if [ "${override_system:-0}" -eq 1 ]; then
+                if ! chmod 0644 "$override_file"; then
+                    pr_warn "Could not set %s to mode 0644" "$override_file"
+                    record_opt_failure "File descriptor limit ($override_file permissions)" "sudo chmod 0644 '$override_file'"
+                    dropin_ok=0
+                fi
+            elif ! chown "$actual_user":"$actual_user" "$override_file"; then
                 pr_warn "Could not set ownership of %s to %s" "$override_file" "$actual_user"
                 record_opt_failure "File descriptor limit ($override_file ownership)" "sudo chown '$actual_user':'$actual_user' '$override_file'"
                 dropin_ok=0
             else
                 chown -R "$actual_user":"$actual_user" "$actual_home/.config/systemd" 2>/dev/null || true
+            fi
+        fi
+
+        if [ "$dropin_ok" -eq 1 ] && [ "${override_system:-0}" -eq 1 ]; then
+            if ! as_root systemctl daemon-reload; then
+                pr_warn "Could not reload systemd units; run: sudo systemctl daemon-reload"
+                record_opt_failure "Systemd daemon-reload" "sudo systemctl daemon-reload"
             fi
         fi
 
