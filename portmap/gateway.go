@@ -104,6 +104,10 @@ func UdpExchange(
 			deadline = ctxDeadline
 		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
+			// a cancel closes the socket, so it can land here too
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			return nil, err
 		}
 		for {
