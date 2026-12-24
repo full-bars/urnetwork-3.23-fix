@@ -597,6 +597,7 @@ ExecStartPre=/bin/sleep 1
 EOF
     case "$1" in
         restart)
+            echo "ExecStartPre=-$2 reset-failed urnetwork.service"
             echo "ExecStart=$2 --no-block try-restart urnetwork.service"
             ;;
         start)

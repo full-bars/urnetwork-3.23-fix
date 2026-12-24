@@ -132,7 +132,10 @@ VERBS = ("restart", "start", "stop", "enable", "disable", "uninstall")
 class SystemService(unittest.TestCase):
     def test_each_request_runs_one_fixed_command(self):
         want = {
-            "restart": ["ExecStart=/bin/systemctl --no-block try-restart urnetwork.service"],
+            "restart": [
+                "ExecStartPre=-/bin/systemctl reset-failed urnetwork.service",
+                "ExecStart=/bin/systemctl --no-block try-restart urnetwork.service",
+            ],
             "start": [
                 "ExecStartPre=-/bin/systemctl reset-failed urnetwork.service",
                 "ExecStart=/bin/systemctl --no-block start urnetwork.service",
