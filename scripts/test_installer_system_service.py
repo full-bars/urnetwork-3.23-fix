@@ -490,6 +490,7 @@ echo after
             self.assertIn("--user enable --now urnetwork-update.timer", calls)
             self.assertFalse((root / "etc/systemd/system/urnetwork.service").exists())
             self.assertTrue((root / "user/urnetwork.service").exists())
+            self.assertFalse((root / "tmp").exists(), "the interrupt left system_tmp")
 
     def test_an_interrupt_keeps_a_system_service_that_already_took_over(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -511,6 +512,144 @@ install_interrupted
             calls = (root / "systemctl-calls").read_text().splitlines() if (root / "systemctl-calls").exists() else []
             self.assertFalse([c for c in calls if not c.startswith(("is-active", "show"))], calls)
             self.assertTrue((root / "etc/systemd/system/urnetwork.service").exists())
+            self.assertIn("The system service stays in place.", result.stdout)
+            self.assertNotIn("stays as it was", result.stdout)
+            self.assertFalse((root / "tmp").exists(), "the interrupt left system_tmp")
+
+    def test_a_failed_setup_rolls_back_once_and_keeps_the_restored_unit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+render_system_service alice > "$system_service_file"
+user_unit_stopped=1
+user_unit_was_active=1
+system_install() {
+    system_installed=1
+    system_files="urnetwork.service"
+    mkdir -p "$system_tmp/old"
+    cp "$system_service_file" "$system_tmp/old/urnetwork.service"
+    printf '# new unit\n' > "$system_service_file"
+    return 1
+}
+setup_system_service
+echo "setup=$? installed=$system_installed"
+# the rest of the install runs, then a Ctrl-C arrives
+install_interrupted
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("setup=1 installed=0", result.stdout)
+            service = root / "etc/systemd/system/urnetwork.service"
+            self.assertTrue(service.exists(), result.stdout + result.stderr)
+            self.assertIn("User=alice", service.read_text())
+            self.assertNotIn("# new unit", service.read_text())
+            calls = (root / "systemctl-calls").read_text().splitlines() if (root / "systemctl-calls").exists() else []
+            self.assertNotIn("disable --now urnetwork.service", calls)
+            self.assertFalse((root / "tmp").exists())
+
+    def _dropped_session_state(self, extra=""):
+        return r'''
+mkdir -p "$system_request_dir"
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/new" "$system_tmp/old"
+system_files=""
+for verb in $system_request_verbs; do
+    render_system_request_path "$verb" > "$system_unit_dir/urnetwork-$verb.path"
+    render_system_request_service "$verb" /bin/systemctl > "$system_unit_dir/urnetwork-$verb.service"
+    : > "$system_request_dir/$verb-request"
+    system_files="$system_files urnetwork-$verb.path urnetwork-$verb.service"
+done
+system_files="$system_files urnetwork.service"
+render_system_service alice > "$system_service_file"
+system_installed=1
+system_requested=0
+system_took_over=0
+user_unit_stopped=1
+user_unit_was_active=1
+printf '[Service]\n' > "$systemd_service"
+# the terminal dropped: no sudo step can ask for or reuse the password
+sudo() { printf '%s\n' "$*" >> "$ROOT/sudo-calls"; return 1; }
+''' + extra + r'''
+install_interrupted
+echo after
+'''
+
+    def test_a_dropped_session_rolls_back_through_the_uninstall_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = self._dropped_session_state(r'''
+# the installed uninstall path unit runs these as root
+sleep() {
+    [ -s "$system_request_dir/uninstall-request" ] || return 0
+    cp "$system_request_dir/uninstall-request" "$ROOT/uninstall-request"
+    rm -f "$system_service_file" "$system_unit_dir"/urnetwork-*.path "$system_unit_dir"/urnetwork-*.service
+    rm -rf "$system_request_dir"
+}
+''')
+            result = run(script, root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Install interrupted", result.stdout)
+            self.assertNotIn("after", result.stdout)
+            self.assertTrue((root / "uninstall-request").exists(), result.stdout + result.stderr)
+            self.assertTrue((root / "uninstall-request").read_text().startswith("urnet-tools-system-request-1 "))
+            self.assertEqual(sorted(p.name for p in (root / "etc/systemd/system").iterdir()), [])
+            sudo_calls = (root / "sudo-calls").read_text().splitlines()
+            etc = str(root / "etc/systemd/system")
+            self.assertIn("systemctl disable --now urnetwork.service", sudo_calls)
+            self.assertIn("systemctl daemon-reload", sudo_calls)
+            self.assertIn(f"rm -rf {root}/var/lib/urnetwork-requests", sudo_calls)
+            self.assertIn(f"rm -f {etc}/urnetwork.service", sudo_calls)
+            for verb in VERBS:
+                self.assertIn(f"systemctl disable --now urnetwork-{verb}.path", sudo_calls)
+                self.assertIn(f"rm -f {etc}/urnetwork-{verb}.path", sudo_calls)
+                self.assertIn(f"rm -f {etc}/urnetwork-{verb}.service", sudo_calls)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            for call in ("--user daemon-reload", "--user enable urnetwork.service", "--user start urnetwork.service"):
+                self.assertIn(call, calls)
+
+    def test_a_dropped_session_keeps_the_user_service_off_when_the_system_unit_stays(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = self._dropped_session_state(r'''
+systemctl() {
+    printf '%s\n' "$*" >> "$ROOT/systemctl-calls"
+    case "$*" in
+        "is-active --quiet urnetwork-uninstall.path") return 1 ;;
+        "is-enabled urnetwork.service") echo enabled ;;
+        "--user is-active"*) return 3 ;;
+    esac
+    return 0
+}
+''')
+            result = run(script, root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertTrue((root / "etc/systemd/system/urnetwork.service").exists())
+            self.assertFalse((root / "uninstall-request").exists())
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertNotIn("--user enable urnetwork.service", calls)
+            self.assertNotIn("--user start urnetwork.service", calls)
+            self.assertIn("Could not remove the new system service", result.stdout)
+
+    def test_a_rollback_of_an_existing_service_does_not_use_the_uninstall_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_request_dir" "$system_tmp/old"
+render_system_service alice > "$system_service_file"
+cp "$system_service_file" "$system_tmp/old/urnetwork.service"
+printf '# new unit\n' > "$system_service_file"
+: > "$system_request_dir/uninstall-request"
+system_files="urnetwork.service"
+system_installed=1
+system_requested=0
+sudo() { return 1; }
+system_rollback
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / "var/lib/urnetwork-requests/uninstall-request").read_text(), "")
+            self.assertFalse((root / "var/lib/urnetwork-requests").joinpath("used").exists())
 
     def test_a_request_prints_a_line_before_waiting(self):
         with tempfile.TemporaryDirectory() as tmp:
