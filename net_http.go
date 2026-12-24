@@ -1839,6 +1839,8 @@ func (self *clientDialer) HttpClient() *http.Client {
 		}
 		if self.extenderConfig == nil && self.vlessConfig == nil {
 			transport.DialContext = self.settings.ConnectSettings.DialContext
+		} else {
+			transport.DialContext = refusePlainDial
 		}
 		if transport.MaxConnsPerHost > 0 {
 			self.plainHTTPTransport = transport.Clone()
@@ -1846,8 +1848,9 @@ func (self *clientDialer) HttpClient() *http.Client {
 			transport.RegisterProtocol("http", self.plainHTTPTransport)
 		}
 		self.httpClient = &http.Client{
-			Transport: transport,
-			Timeout:   self.settings.RequestTimeout,
+			Transport:     transport,
+			Timeout:       self.settings.RequestTimeout,
+			CheckRedirect: apiCheckRedirect,
 		}
 	}
 	return self.httpClient
@@ -1867,7 +1870,9 @@ func (self *clientDialer) WsDialer(settings *ClientStrategySettings) *websocket.
 			// WriteBufferPool: pool,
 			EnableCompression: false,
 		}
-		if settings.ProxySettings != nil {
+		if self.extenderConfig != nil || self.vlessConfig != nil {
+			self.websocketDialer.NetDialContext = refusePlainDial
+		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil {
 			self.websocketDialer.NetDialContext = settings.ConnectSettings.DialContext
 		}
 	}

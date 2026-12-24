@@ -80,11 +80,13 @@ func NewExtenderHttpClient(
 ) *http.Client {
 	transport := &http.Transport{
 		DialTLSContext:    NewExtenderDialTlsContext(connectSettings, extenderConfig),
+		DialContext:       refusePlainDial,
 		ForceAttemptHTTP2: true,
 	}
 	return &http.Client{
-		Transport: transport,
-		Timeout:   connectSettings.RequestTimeout,
+		Transport:     transport,
+		Timeout:       connectSettings.RequestTimeout,
+		CheckRedirect: apiCheckRedirect,
 	}
 }
 

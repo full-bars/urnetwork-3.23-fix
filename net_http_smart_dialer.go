@@ -320,8 +320,9 @@ func connectProbe(ctx context.Context, dialer *clientDialer, probeUrl string) (b
 	transport.DisableKeepAlives = true
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   dialer.settings.RequestTimeout,
+		Transport:     transport,
+		Timeout:       dialer.settings.RequestTimeout,
+		CheckRedirect: apiCheckRedirect,
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, probeUrl, nil)

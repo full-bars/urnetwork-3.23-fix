@@ -35,6 +35,21 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Plain HTTP stays on the proxy (2026-12-23)
+
+**Purpose**: Keep a provider behind a SOCKS proxy from reaching a server from the host's own address, and keep the token out of clear text.
+
+**Files changed**: `net_http.go`, `net_http_redirect.go`, `net_http_smart_dialer.go`, `net_extender.go`. **Files added**: `net_http_plain_dial_test.go`.
+
+**Behavior**:
+- A normal route sends plain HTTP and `ws://` through `ConnectSettings.DialContext` (the proxy or a supplied dialer).
+- Extender and VLESS routes refuse plain HTTP and `ws://`.
+- A redirect from `https` to `http` is returned to the caller and not followed.
+
+**How to Identify in New Upstream**: search for `apiCheckRedirect` and `refusePlainDial`. Upstream sets the plain dial on its clients; the redirect rule and the refusal are ours.
+
+---
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.
