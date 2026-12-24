@@ -707,6 +707,16 @@ func decodeAck(b []byte) (*protocol.Ack, bool) {
 				return nil, false
 			}
 			ack.Tag = tg
+		case 8: // receive_window_byte_count
+			if typ != protowire.VarintType {
+				return nil, false
+			}
+			v, vn := protowire.ConsumeVarint(b)
+			if vn < 0 {
+				return nil, false
+			}
+			b = b[vn:]
+			ack.ReceiveWindowByteCount = &v
 		default:
 			fn := protowire.ConsumeFieldValue(num, typ, b)
 			if fn < 0 {
