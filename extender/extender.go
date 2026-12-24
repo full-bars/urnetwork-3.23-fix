@@ -201,9 +201,10 @@ type ExtenderSettings struct {
 	// DnsForward, when set, resolves one question and returns the raw dns
 	// response wire (A6). Nil builds a DohCache from DohSettings on first use.
 	DnsForward func(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool)
-	// DohSettings, when set, configures the forwarder's own DoH cache. Nil
-	// takes connect.DefaultDohSettings(), which is the connect default server
-	// list (A6).
+	// DohSettings, when set, configures the DoH caches of the forwarder and of
+	// the camouflage splice. Nil takes connect.CarriedDohSettings(): the
+	// connect default servers (A6), with only the backups that may see a name
+	// a stranger caused.
 	DohSettings *connect.DohSettings
 
 	// Encoding tlds of the dns carrier. A query that does not use one of them

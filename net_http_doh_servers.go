@@ -128,6 +128,35 @@ func (self *DohCache) view() (*DohSettings, *dohServerLists) {
 	return settings, lists
 }
 
+// CarriedDohSettings are the DoH settings for a name the provider does not need
+// itself, such as a question of the extender's DNS forwarder. The only backups
+// are DNS4EU and AdGuard: AliDNS, DNSPod and Yandex must never see a name from
+// traffic the provider carries for others. The owner's named servers do not get
+// these names either.
+func CarriedDohSettings() *DohSettings {
+	settings := DefaultDohSettings()
+	settings.fixedServers = true
+	settings.DnsResolverSettings.BackupDohServersIpv4 = carriedBackupDohServersIpv4()
+	settings.DnsResolverSettings.BackupDohServersIpv6 = carriedBackupDohServersIpv6()
+	return settings
+}
+
+// These lists are written out, so a backup added to the defaults does not get
+// carried names.
+func carriedBackupDohServersIpv4() []DohServer {
+	return []DohServer{
+		{Url: "https://86.54.11.100/dns-query", Format: DohFormatWire},  // DNS4EU, unfiltered
+		{Url: "https://94.140.14.140/dns-query", Format: DohFormatWire}, // AdGuard, unfiltered
+	}
+}
+
+func carriedBackupDohServersIpv6() []DohServer {
+	return []DohServer{
+		{Url: "https://[2a13:1001::86:54:11:100]/dns-query", Format: DohFormatWire}, // DNS4EU, unfiltered
+		{Url: "https://[2a10:50c0::1:ff]/dns-query", Format: DohFormatWire},         // AdGuard, unfiltered
+	}
+}
+
 // backupDohServersFor are the backups that go with primaries. The shipped
 // public backups go only with the shipped default servers: a caller that
 // replaced those keeps its names with its own servers. Backups that a caller
@@ -137,7 +166,7 @@ func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion
 	backups4 := settings.DnsResolverSettings.BackupDohServersIpv4
 	backups6 := settings.DnsResolverSettings.BackupDohServersIpv6
 	primaryUrls := dohServerUrls(primaries)
-	if ipVersion != 6 && slices.Equal(backups4, defaults.BackupDohServersIpv4) {
+	if ipVersion != 6 && (slices.Equal(backups4, defaults.BackupDohServersIpv4) || slices.Equal(backups4, carriedBackupDohServersIpv4())) {
 		for _, server := range defaults.RemoteDohServersIpv4 {
 			if !slices.Contains(primaryUrls, server.Url) {
 				backups4 = nil
@@ -145,7 +174,7 @@ func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion
 			}
 		}
 	}
-	if ipVersion != 4 && slices.Equal(backups6, defaults.BackupDohServersIpv6) {
+	if ipVersion != 4 && (slices.Equal(backups6, defaults.BackupDohServersIpv6) || slices.Equal(backups6, carriedBackupDohServersIpv6())) {
 		for _, server := range defaults.RemoteDohServersIpv6 {
 			if !slices.Contains(primaryUrls, server.Url) {
 				backups6 = nil

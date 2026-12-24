@@ -340,6 +340,10 @@ func (self *extenderDnsForwarder) writeAnswer(query *extenderDnsQuery, answerByt
 	}
 }
 
+// The DoH settings of the names strangers cause this extender to look up. A
+// variable so that a test can record the servers asked.
+var carriedDohSettings = connect.CarriedDohSettings
+
 // The resolver of one question: the configured forward, or this extender's own
 // DoH cache built on first use (A6).
 func (self *extenderDnsForwarder) forward(
@@ -353,7 +357,7 @@ func (self *extenderDnsForwarder) forward(
 	self.dohOnce.Do(func() {
 		dohSettings := self.server.settings.DohSettings
 		if dohSettings == nil {
-			dohSettings = connect.DefaultDohSettings()
+			dohSettings = carriedDohSettings()
 		}
 		self.dohCache = connect.NewDohCache(dohSettings)
 	})

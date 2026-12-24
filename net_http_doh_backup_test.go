@@ -315,3 +315,54 @@ func TestDohIpv6HostGetsABackup(t *testing.T) {
 		t.Fatalf("custom v6 backups = %v, want the caller's server", dohServerUrls(got))
 	}
 }
+
+// Names the provider resolves for others have their own two backups. The
+// provider's own lookups keep all five.
+func TestCarriedDohSettingsBackups(t *testing.T) {
+	want4 := []string{"https://86.54.11.100/dns-query", "https://94.140.14.140/dns-query"}
+	want6 := []string{"https://[2a13:1001::86:54:11:100]/dns-query", "https://[2a10:50c0::1:ff]/dns-query"}
+	for _, test := range []struct {
+		ipVersion int
+		want      []string
+	}{
+		{4, want4},
+		{6, want6},
+		{0, slices.Concat(want4, want6)},
+	} {
+		settings := CarriedDohSettings()
+		settings.IpVersion = test.ipVersion
+		got := dohServerUrls(newDohServerLists(settings).backupDoh)
+		slices.Sort(got)
+		want := slices.Sorted(slices.Values(test.want))
+		if !slices.Equal(got, want) {
+			t.Errorf("ip version %d: carried backups %v, want %v", test.ipVersion, got, want)
+		}
+		// what is asked is a shipped backup of the provider too
+		defaults := DefaultDnsResolverSettings()
+		for _, server := range newDohServerLists(settings).backupDoh {
+			if !slices.Contains(slices.Concat(defaults.BackupDohServersIpv4, defaults.BackupDohServersIpv6), server) {
+				t.Errorf("carried backup %v is not a shipped backup", server)
+			}
+		}
+	}
+	if own := DefaultDnsResolverSettings(); len(own.BackupDohServersIpv4) != 5 || len(own.BackupDohServersIpv6) != 4 {
+		t.Errorf("the provider's own lookups lost a backup: %v %v", own.BackupDohServersIpv4, own.BackupDohServersIpv6)
+	}
+}
+
+// The two carried backups are shipped servers: a caller that replaces the
+// default servers does not send its names to them.
+func TestCarriedDohBackupsGoWithTheDefaultServers(t *testing.T) {
+	own := CarriedDohSettings()
+	own.IpVersion = 4
+	own.DnsResolverSettings.RemoteDohServersIpv4 = []DohServer{{Url: "https://192.0.2.1/dns-query", Format: DohFormatWire}}
+	if got := newDohServerLists(own).backupDoh; len(got) != 0 {
+		t.Errorf("own v4 servers got backups %v", dohServerUrls(got))
+	}
+	own6 := CarriedDohSettings()
+	own6.IpVersion = 6
+	own6.DnsResolverSettings.RemoteDohServersIpv6 = []DohServer{{Url: "https://[2001:db8::1]/dns-query", Format: DohFormatWire}}
+	if got := newDohServerLists(own6).backupDoh; len(got) != 0 {
+		t.Errorf("own v6 servers got backups %v", dohServerUrls(got))
+	}
+}

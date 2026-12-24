@@ -110,7 +110,8 @@ func DefaultDnsResolverSettings() *DnsResolverSettings {
 			{Url: "https://[2620:119:35::35]/dns-query", Format: DohFormatWire},      // OpenDNS (RFC 8484)
 		},
 		// asked only when none of the servers above responded. Each one asked
-		// learns the name.
+		// learns the name, so these lists are for names the provider itself
+		// needs. Names it resolves for others use CarriedDohSettings.
 		BackupDohServersIpv4: []DohServer{
 			{Url: "https://223.5.5.5/dns-query", Format: DohFormatWire},     // AliDNS
 			{Url: "https://1.12.12.12/dns-query", Format: DohFormatWire},    // DNSPod
