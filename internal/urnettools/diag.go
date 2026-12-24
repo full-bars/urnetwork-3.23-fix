@@ -20,10 +20,10 @@ var diagClientTimeout = 95 * time.Second
 
 // diagLightTimeout bounds a light capture request. A light capture
 // finishes in about a second on a current provider, but an older
-// provider only knows the deep capture (about 40 seconds), so the
-// budget must cover that or a new tool would abandon a working old
+// provider only knows the deep capture and gives up at 80 seconds, so
+// the budget must cover that or a new tool would abandon a working old
 // provider halfway through its only capture mode.
-var diagLightTimeout = 55 * time.Second
+var diagLightTimeout = 95 * time.Second
 
 // diagReply mirrors the provider's diagResult, carried in the control
 // response's Value field as JSON. Deep is absent from older providers.

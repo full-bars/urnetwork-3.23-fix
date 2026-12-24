@@ -1027,8 +1027,9 @@ func checkRejectedOverridesArchive(dir string) error {
 // pending_overrides.rejected.json, keeping the newest
 // maxRejectedPendingOverrides entries. The caller already holds the queue lock,
 // so no second lock is needed; the write is temp file, fsync, rename and
-// directory fsync, so a reader never sees a half-written file and a crash
-// cannot lose an archive the caller counted on.
+// directory fsync, so a reader never sees a half-written file. The directory
+// fsync is best effort: its failure is not reported, so a power loss right
+// after can still lose the new entry.
 //
 // A failure is returned, not only logged: the caller still holds the queue and
 // has to keep the refused ops there, or the refusal exists nowhere. An archive

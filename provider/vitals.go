@@ -387,9 +387,7 @@ func (r *vitalsRecorder) latest() (vitalsSample, bool) {
 	return r.fine.Values[(r.fine.Next-1+vitalsFineCapacity)%vitalsFineCapacity], true
 }
 
-// persist appends every completed coarse entry to the segment files,
-// including a partial bucket folded at call time so a clean shutdown loses
-// nothing. It is the disk-bound half of recording and runs on the
+// persist appends every completed coarse entry to the segment files. It is the disk-bound half of recording and runs on the
 // persistence goroutine, never the sampling ticker. When an append fails
 // partway, only the unwritten suffix stays queued for the next attempt;
 // entries already in the file are never written twice. persistMu holds for
@@ -397,11 +395,18 @@ func (r *vitalsRecorder) latest() (vitalsSample, bool) {
 // while this one is still writing: it queues, then runs on whatever the
 // first persist left queued. A process that does not hold the writer lock
 // keeps everything queued in memory and retries on the next persist.
-func (r *vitalsRecorder) persist() error {
+func (r *vitalsRecorder) persist() error { return r.persistWith(false) }
+
+// persistFinal is persist for a shutdown: it also folds the partial bucket, so
+// a clean stop loses nothing. The periodic persist leaves that bucket alone,
+// or it would cut entries short and the ring would hold less than a day.
+func (r *vitalsRecorder) persistFinal() error { return r.persistWith(true) }
+
+func (r *vitalsRecorder) persistWith(final bool) error {
 	r.persistMu.Lock()
 	defer r.persistMu.Unlock()
 	r.mu.Lock()
-	if r.acc.count > 0 {
+	if final && r.acc.count > 0 {
 		r.completeCoarseLocked()
 	}
 	pending := r.pending
@@ -437,7 +442,7 @@ func (r *vitalsRecorder) persist() error {
 // still in flight finishing on another goroutine is waited out via
 // persistMu.
 func (r *vitalsRecorder) close() error {
-	err := r.persist()
+	err := r.persistFinal()
 	r.segMu.Lock()
 	defer r.segMu.Unlock()
 	if r.segFile != nil {
@@ -471,7 +476,7 @@ func flushVitalsOnExit(timeout time.Duration) {
 		return
 	}
 	done := make(chan error, 1)
-	go func() { done <- r.persist() }()
+	go func() { done <- r.persistFinal() }()
 	select {
 	case err := <-done:
 		if err != nil {

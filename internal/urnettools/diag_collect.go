@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -495,20 +496,19 @@ func diagOpenLogFile(path string) (*os.File, error) {
 	// block the open forever with no writer. A symlink is fine when
 	// its target is regular (a running provider's /proc/<pid>/fd/1
 	// log source is exactly that).
-	fi, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		fi, err = os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+	if err != nil {
+		f.Close()
+		return nil, err
 	}
-	return os.Open(path)
+	return f, nil
 }
 
 func diagTailFile(path string, n int) (string, error) {

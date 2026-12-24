@@ -30,6 +30,11 @@
 
 ### Fixed
 
+- **The 24 hours of vitals are a full 24 hours.** The minute-by-minute save cut entries short, so the history could hold less than a day, and a normal stop could lose the last minutes.
+- **`diag` with an older running provider** waits long enough for its full capture again.
+- **Share copies keep a proxy host** that holds this server's name.
+- **A log path swapped for a FIFO** can no longer hang `diag`.
+- **Narrow screens** wrap before the lifetime total's date, and an unreadable load average says so.
 - **Diagnostics keep no tail of a secret** in escaped single quotes, or of a quoted value that holds a JSON pair. macOS deny entries that use the generic access bits count too.
 - **Long proxy passwords are redacted whole.** A credential over 1024 bytes left its first part in the line.
 - **Share copies replace every spelling of the server's IPv6 address.**

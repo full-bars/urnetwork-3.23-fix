@@ -5118,6 +5118,8 @@ func provide(opts docopt.Opts) {
 	flushRetentionEvents()
 	FlushPersistentErrors()
 	flushLifetimeAndClientsOnExit(5 * time.Second)
+	// the recorder's own close runs on a goroutine that nothing waits for
+	flushVitalsOnExit(5 * time.Second)
 	flushMetricsCountersOnExit()
 	forceAuditPersist()
 	if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {

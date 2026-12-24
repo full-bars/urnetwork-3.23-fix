@@ -180,6 +180,15 @@ func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string
 		}
 		repl[value] = standin
 	}
+	// A proxy named under this server's own name (node.example) keeps it: the
+	// longer key matches first and replaces the proxy host with itself.
+	if hostname != "" {
+		for host := range proxyHosts {
+			if host != hostname && strings.Contains(host, hostname) {
+				repl[host] = host
+			}
+		}
+	}
 	add(hostname, "this-host")
 	if home != "" && home != "/" {
 		add(home, "/home/this-user")
@@ -320,8 +329,20 @@ func diagRedactShareTextWithHosts(text string, repl map[string]string, standins 
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	// a key that maps to itself is a proxy host to keep: it is set aside until
+	// the shorter keys inside it have run
+	var kept []string
 	for _, k := range keys {
+		if repl[k] == k {
+			mark := fmt.Sprintf("\x00%d\x00", len(kept))
+			kept = append(kept, k)
+			s = diagReplaceBounded(s, k, mark)
+			continue
+		}
 		s = diagReplaceBounded(s, k, repl[k])
+	}
+	for i, k := range kept {
+		s = strings.ReplaceAll(s, fmt.Sprintf("\x00%d\x00", i), k)
 	}
 	return s
 }

@@ -265,10 +265,11 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		}
 		if tr.LifetimeTotalBytes != nil {
 			segment := formatBytes(float64(*tr.LifetimeTotalBytes)) + " total lifetime"
-			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
-				segment += ", " + label
-			}
 			moved = append(moved, segment)
+			// its own segment, so a narrow screen can wrap before the date
+			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
+				moved = append(moved, label)
+			}
 		}
 		emit(liveRow{label: "moved", sep: ", ", segs: moved})
 	} else {

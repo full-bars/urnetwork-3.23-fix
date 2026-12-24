@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/urnetwork/connect"
 )
@@ -401,20 +402,21 @@ func diagLogText(stateDir string) (string, string, error) {
 // file (following a symlink to one is fine), so a planted FIFO can
 // never block the capture on open.
 func diagOpenRegularFile(path string) (*os.File, error) {
-	fi, err := os.Lstat(path)
+	// Not blocking on open, then asking the open file what it is, leaves no
+	// gap in which the path can be swapped for a FIFO.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		fi, err = os.Stat(path)
-		if err != nil {
-			return nil, err
-		}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", path)
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+	if err != nil {
+		f.Close()
+		return nil, err
 	}
-	return os.Open(path)
+	return f, nil
 }
 
 // diagTailBudget bounds how much of a log file one diag reads. It is far more

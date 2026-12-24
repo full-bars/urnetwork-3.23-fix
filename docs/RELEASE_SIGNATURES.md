@@ -8,7 +8,7 @@ The updater can verify the signature and match the asset against the signed dige
 
 An update that takes its version from the release feed never goes back to an older release: a provider or tool that is newer than the latest release is left as it is. To go back, name the version with `--tag`. An exact asset given with `--url` is installed as given. Versions that cannot be ordered, such as `dev`, are updated as before.
 
-`urnet-tools` has the same file name in every release. The updater therefore also requires a signed list to name `urnetwork-provider-<tag>.tar.gz` of the version it is installing, so a signed list from another release is refused.
+`urnet-tools` has the same file name in every release. The updater therefore also requires a signed list to name `urnetwork-provider-<tag>.tar.gz` of the version it is installing, so a signed list from another release is refused. An update pinned with `--url` and no `--tag` is the exception: the list only has to hold the digest of the downloaded tool.
 
 The shell and PowerShell installers do not verify these signatures. The Docker image's update scripts do not verify them either.
 

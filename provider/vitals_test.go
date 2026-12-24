@@ -131,8 +131,15 @@ func TestVitalsCoarseBucketKeepsSpike(t *testing.T) {
 	if _, coarse := r.history(); len(coarse) != 1 {
 		t.Fatalf("bucket flushed early: %d entries", len(coarse))
 	}
-	// A persist folds the partial bucket so shutdown loses nothing.
+	// The periodic persist leaves it too, or entries would come out short.
 	if err := r.persist(); err != nil {
+		t.Fatal(err)
+	}
+	if _, coarse := r.history(); len(coarse) != 1 {
+		t.Fatalf("periodic persist folded the partial bucket: %d entries", len(coarse))
+	}
+	// The final persist folds it so shutdown loses nothing.
+	if err := r.persistFinal(); err != nil {
 		t.Fatal(err)
 	}
 	_, coarse = r.history()
@@ -205,7 +212,8 @@ func TestVitalsSegmentsRotateAndPrune(t *testing.T) {
 	r := newVitalsRecorder(filepath.Join(dir, "vitals"))
 	for i := 0; i < 60; i++ {
 		r.record(vitalsSample{Unix: int64(i) * 10, Goroutines: i})
-		if err := r.persist(); err != nil {
+		// one entry a sample, to fill segments quickly
+		if err := r.persistFinal(); err != nil {
 			t.Fatal(err)
 		}
 	}

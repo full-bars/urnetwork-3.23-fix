@@ -837,7 +837,12 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 	if before.ExtenderNote != "" {
 		w("  Extender note: %s\n", before.ExtenderNote)
 	}
-	w("  Host: load1=%.2f load5=%.2f load15=%.2f", before.Load1, before.Load5, before.Load15)
+	// all four read zero only where /proc could not be read
+	if before.HostMemTotal == 0 && before.Load1 == 0 && before.Load5 == 0 && before.Load15 == 0 {
+		w("  Host: load not available")
+	} else {
+		w("  Host: load1=%.2f load5=%.2f load15=%.2f", before.Load1, before.Load5, before.Load15)
+	}
 	if before.HostMemTotal > 0 {
 		w(", memory %s total / %s available", diagBytes(before.HostMemTotal), diagBytes(before.HostMemAvailable))
 	}
