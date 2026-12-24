@@ -92,7 +92,7 @@ class WorkDirectory(unittest.TestCase):
         script = INSTALLER.read_text()
         helpers = preflight(script).replace('set -- /var/tmp "$(dirname "$install_path")" /tmp',
                                             'set -- "$ROOT/disk" "$(dirname "$install_path")" "$ROOT/ram"')
-        harness = BASE + helpers + function(script, "do_install") + r"""
+        harness = BASE + helpers + function(script, "do_install") + function(script, "restore_user_service") + function(script, "install_interrupted") + r"""
 install_logo() { :; }
 pr_warn() { fmt=$1; shift; printf "$fmt\n" "$@"; }
 network_fetch() { printf '%s' "$META"; }
@@ -242,7 +242,7 @@ cp() {
     case "$*" in *"$systemd_service "*"$systemd_service.backup."*) printf 'injected unit copy failure\n' >&2; return 1;; esac
     command cp "$@"
 }
-''' + function(script, "install_systemd_units") + "\n" + function(script, "do_install") + "\ndo_install\n"
+''' + function(script, "install_systemd_units") + "\n" + function(script, "do_install") + function(script, "restore_user_service") + function(script, "install_interrupted") + "\ndo_install\n"
             result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Could not back up the previous systemd unit", result.stdout)

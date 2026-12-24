@@ -695,6 +695,12 @@ system_service_request ()
 
     system_target=active
     [ "$1" != stop ] || system_target=inactive
+    if [ "$system_target" = inactive ]; then
+        system_wait_what=stop
+    else
+        system_wait_what=start
+    fi
+    pr_info "Waiting for urnetwork.service to %s (up to %s s)" "$system_wait_what" "$system_wait_limit"
     system_result=0
     system_wait "$system_target" "$system_old_pid" || system_result=1
     : > "$system_request"
@@ -712,7 +718,7 @@ system_service_restart ()
 # system_requested and system_files.
 system_rollback ()
 {
-    [ "$system_installed" -eq 1 ] || return 0
+    [ "${system_installed:-0}" -eq 1 ] || return 0
 
     if [ ! -e "$system_tmp/old/urnetwork.service" ]; then
         # there was no system service before this run: stop and remove it, the
@@ -721,7 +727,7 @@ system_rollback ()
             system_service_request stop > /dev/null 2>&1
         fi
         if [ -e "$system_service_file" ]; then
-            as_root systemctl disable urnetwork.service > /dev/null 2>&1
+            as_root systemctl disable --now urnetwork.service > /dev/null 2>&1
             as_root rm -f "$system_service_file"
         fi
         for verb in $system_request_verbs; do
@@ -881,6 +887,9 @@ system_install ()
         fi
     fi
 
+    # the system service is active and in charge now: an interrupt from here
+    # keeps it rather than rolling back to the old user unit
+    system_took_over=1
     if [ -f "$systemd_service" ]; then
         rm -f "$systemd_service"
 
@@ -934,6 +943,37 @@ setup_system_service ()
     fi
     rm -rf "$system_tmp"
     return "$system_status"
+}
+
+# puts back the user service this run stopped, so a failed system setup or an
+# interrupt leaves the provider running as before, and enabled after a reboot
+restore_user_service ()
+{
+    [ "${user_unit_stopped:-0}" -eq 1 ] || return 0
+    [ -f "$systemd_service" ] || return 0
+    if [ "${has_systemd:-0}" -eq 1 ]; then
+        systemctl --user daemon-reload > /dev/null 2>&1
+        systemctl --user enable urnetwork.service > /dev/null 2>&1
+        if [ "${user_unit_was_active:-0}" -eq 1 ]; then
+            systemctl --user start urnetwork.service > /dev/null 2>&1
+        fi
+        systemctl --user enable --now urnetwork-update.timer > /dev/null 2>&1
+    fi
+    return 0
+}
+
+# runs on HUP, INT or TERM while the install runs
+install_interrupted ()
+{
+    trap '' HUP INT TERM
+    if [ "${system_installed:-0}" -eq 1 ] && [ "${system_took_over:-0}" -eq 0 ]; then
+        system_rollback
+    fi
+    if [ "${system_took_over:-0}" -eq 0 ]; then
+        restore_user_service
+    fi
+    pr_err "Install interrupted. The provider stays as it was."
+    exit 1
 }
 
 # --- service control that works on BOTH backends --------------------------
@@ -3861,7 +3901,11 @@ do_install ()
     
     tmpdir=
     trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
-    trap 'exit 1' HUP INT TERM
+    trap 'install_interrupted' HUP INT TERM
+    user_unit_stopped=0
+    system_took_over=0
+    system_installed=0
+    install_failed=0
     fetch_provider() {
         if ! download_asset "$dl_url" "$tarball"; then
             pr_warn "Primary download failed, trying GitHub mirror..."
@@ -3901,6 +3945,16 @@ do_install ()
         if [ -f "$systemd_service" ]; then
             systemctl --user is-active --quiet urnetwork.service 2>/dev/null && user_unit_was_active=1
         fi
+        # ask for the sudo password before stopping a running provider, so a
+        # refused password leaves it untouched
+        if [ "$system_service" -eq 1 ] && [ "$user_unit_was_active" -eq 1 ] &&
+            [ "$(id -u)" -ne 0 ] && command -v sudo > /dev/null 2>&1; then
+            if ! sudo true; then
+                pr_err "Could not run sudo, so the system service is not set up. The provider stays as it was."
+                exit 1
+            fi
+        fi
+        [ -f "$systemd_service" ] && user_unit_stopped=1
         stop_systemd_units
     fi
 
@@ -4115,17 +4169,10 @@ do_install ()
 
     if [ "$system_service" -eq 1 ]; then
         if ! setup_system_service; then
-            # put back the user service this install stopped
-            if [ -f "$systemd_service" ]; then
-                systemctl --user daemon-reload
-                systemctl --user enable urnetwork.service > /dev/null 2>&1
-                [ "$user_unit_was_active" -ne 1 ] || systemctl --user start urnetwork.service
-                systemctl --user enable --now urnetwork-update.timer > /dev/null 2>&1
-            fi
-            pr_err "The provider stays as it was"
-            exit 1
-        fi
-        if [ "${extender_offer_system:-0}" -eq 1 ]; then
+            restore_user_service
+            pr_err "warning: The system service was not set up. The provider stays as it was, and the rest of the install continues."
+            install_failed=1
+        elif [ "${extender_offer_system:-0}" -eq 1 ]; then
             pr_info "Extender: port 443 is allowed. It takes effect when the provider next starts."
             extender_ports_note
             pr_info "Updates keep this permission: the system service grants TCP 443 at every start."
@@ -4230,6 +4277,10 @@ do_install ()
     esac
     if [ -n "${installer_linger_user:-}" ]; then
         installer_linger_summary "$installer_linger_user"
+    fi
+    if [ "${install_failed:-0}" -eq 1 ]; then
+        pr_err "The install finished without the system service. Run it again with --system once the problem is fixed."
+        exit 1
     fi
 }
 

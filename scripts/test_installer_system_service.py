@@ -39,6 +39,8 @@ FUNCTIONS = "\n".join(
         "system_wait",
         "system_rollback",
         "system_install",
+        "restore_user_service",
+        "install_interrupted",
         "as_root",
         "render_system_service",
         "render_system_request_path",
@@ -437,6 +439,91 @@ echo "rc=$?"
                 self.assertTrue((root / "sent").read_text().startswith("urnet-tools-system-request-1 "))
                 self.assertEqual((root / f"var/lib/urnetwork-requests/{verb}-request").read_text(), "")
 
+    def test_rollback_stops_the_system_service_as_well_as_disabling_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+system_installed=1
+system_requested=0
+system_took_over=0
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/old"
+render_system_service alice > "$system_service_file"
+system_files="urnetwork.service"
+system_rollback
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertIn("disable --now urnetwork.service", calls)
+            self.assertNotIn("disable urnetwork.service", calls)
+            self.assertFalse((root / "etc/systemd/system/urnetwork.service").exists())
+
+    def test_an_interrupt_rolls_back_and_restores_the_running_user_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+user_unit_stopped=1
+user_unit_was_active=1
+system_installed=1
+system_requested=0
+system_took_over=0
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/old"
+printf '[Service]\n' > "$systemd_service"
+render_system_service alice > "$system_service_file"
+system_files="urnetwork.service"
+install_interrupted
+echo after
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertNotIn("after", result.stdout)
+            self.assertIn("Install interrupted", result.stdout)
+            calls = (root / "systemctl-calls").read_text().splitlines()
+            self.assertIn("disable --now urnetwork.service", calls)
+            self.assertIn("--user daemon-reload", calls)
+            self.assertIn("--user enable urnetwork.service", calls)
+            self.assertIn("--user start urnetwork.service", calls)
+            self.assertIn("--user enable --now urnetwork-update.timer", calls)
+            self.assertFalse((root / "etc/systemd/system/urnetwork.service").exists())
+            self.assertTrue((root / "user/urnetwork.service").exists())
+
+    def test_an_interrupt_keeps_a_system_service_that_already_took_over(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+user_unit_stopped=1
+user_unit_was_active=1
+system_installed=1
+system_requested=0
+system_took_over=1
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/old"
+render_system_service alice > "$system_service_file"
+system_files="urnetwork.service"
+install_interrupted
+'''
+            result = run(script, root)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            calls = (root / "systemctl-calls").read_text().splitlines() if (root / "systemctl-calls").exists() else []
+            self.assertFalse([c for c in calls if not c.startswith(("is-active", "show"))], calls)
+            self.assertTrue((root / "etc/systemd/system/urnetwork.service").exists())
+
+    def test_a_request_prints_a_line_before_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = r'''
+setup_system_service
+pr_info() { fmt="$1"; shift; printf "INFO: $fmt\\n" "$@"; }
+rm -f "$ROOT/systemctl-calls"
+system_service_request start
+echo "rc=$?"
+'''
+            result = run(script, root)
+            self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
+            self.assertIn("Waiting for urnetwork.service to start", result.stdout)
+
     def test_an_older_urnet_tools_keeps_the_user_service(self):
         for content, want in (("old binary", "0"), ("x urnet-tools-system-request-1 y", "1")):
             with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
@@ -454,7 +541,7 @@ echo "rc=$?"
         offer = body.index("offer_extender_capability \"$install_path")
         self.assertTrue(tool < check < offer < body.index("setup_system_service; then"), (tool, check, offer))
 
-    def test_a_failed_setup_puts_the_user_service_back(self):
+    def test_a_failed_setup_restores_the_user_service_and_continues(self):
         start = SCRIPT.index('    if [ "$system_service" -eq 1 ]; then\n        if ! setup_system_service')
         end = SCRIPT.index("        install_openrc_units || exit 1", start)
         block = SCRIPT[start:SCRIPT.rindex("\n    if ", start, end)]
@@ -466,14 +553,29 @@ printf '[Service]\n' > "$systemd_service"
 system_service=1
 extender_offer_system=''' + offered + r'''
 user_unit_was_active=1
+user_unit_stopped=1
 operation=install
+install_failed=0
 setup_system_service() { return 1; }
-''' + block
+''' + block + r'''
+echo "rc=$? install_failed=$install_failed continued=yes"
+'''
                 result = run(script, root)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("rc=0 install_failed=1 continued=yes", result.stdout)
                 calls = (root / "systemctl-calls").read_text().splitlines()
                 for call in ("--user daemon-reload", "--user enable urnetwork.service", "--user start urnetwork.service"):
                     self.assertIn(call, calls)
+
+    def test_a_failed_system_setup_still_finishes_the_install_then_fails(self):
+        body = SCRIPT[SCRIPT.index("\ndo_install ()\n"):]
+        failure = body.index("install_failed=1")
+        after = body[failure:]
+        for step in ('.version', "ensure_tools_on_path", "add_path_blocks", "installer_linger_summary"):
+            self.assertIn(step, after)
+        final = after.index('if [ "${install_failed:-0}" -eq 1 ]; then')
+        self.assertGreater(final, after.index("installer_linger_summary"))
+        self.assertIn("exit 1", after[final:final + 200])
 
     def test_a_second_install_changes_nothing_and_restarts_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
