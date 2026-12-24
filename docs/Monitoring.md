@@ -491,3 +491,7 @@ setup, translation and QUIC. With early QUIC dialing, auth can also include a
 handshake failure. Reasons are `timeout`, `canceled` and `other`. The counter
 uses the same exclusions as the existing connect failure count. It resets when
 the process restarts and does not contain addresses or error messages.
+
+## Vitals metrics
+
+The provider exports its latest vitals sample as `urnet_vitals_heap_fraction`, `urnet_vitals_load`, `urnet_vitals_proxies` and `urnet_vitals_sample_timestamp_seconds`. Use the timestamp to tell a fresh sample from an old one.

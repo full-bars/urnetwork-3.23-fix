@@ -149,7 +149,7 @@ A reminder repeats every 30 minutes while the port stays blocked. When it comes 
 
 The DNS carrier checks section counts before the parser allocates memory. It limits carrier requests and responses to 2 questions and 16 answers, and ordinary DNS is parsed up to 16 questions. It caps fragment sizes and requires the pump header label to decode to the full 18 bytes. It returns an error instead of stalling the worker. Ordinary multi-question DNS queries of up to 16 questions still reach the other-DNS handler when one is configured.
 
-On Linux, TCP 443 needs one of three things: root, an unprivileged-port sysctl threshold of 443 or lower, or a file capability (`cap_net_bind_service=ep`). The Docker image runs as root.
+On Linux, TCP 443 needs one of these: root, an unprivileged-port sysctl threshold of 443 or lower, a file capability (`cap_net_bind_service=ep`), or the system service from the installer's `--system` option. The Docker image runs as root.
 
 The sysctl route suits single-purpose hosts. It writes `net.ipv4.ip_unprivileged_port_start=443` to `/etc/sysctl.d/99-urnetwork-extender.conf` and applies it with `sysctl --system`. It avoids a file capability and its process-image read restriction, but any local user can bind ports 443 and above. Other restrictions can still make the process image unreadable.
 

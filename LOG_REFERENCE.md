@@ -1941,6 +1941,8 @@ These explain a proxy that is not signing in. Per-attempt `[t]auth error` lines 
 | `could not persist the hold` / `before exit` | The hold could not be written to `~/.urnetwork/client_limit_hold.json`. The hold still applies in this process, but a restart would not remember it and may be kicked once more. |
 | `client_limit_hold.json is not valid JSON, replacing it` | The saved holds were unreadable and are replaced. At worst one more kick per client. |
 
+The important log also counts these closes, once a minute when there are any: `[client-limit] platform closes: last_minute=<n> process_total=<n>`.
+
 An older platform never sends the close, so these lines never appear against it. `URNETWORK_PROVIDE_INTENT=0` stops the provider declaring an intent; a kick is still held.
 
 ---
@@ -2226,3 +2228,8 @@ Two codes are a contract with whatever supervises the provider, and only the pro
 - `78` is an expired or invalid token. The container start scripts delete the stale token and sign in again.
 
 A one-shot proxy subcommand never exits `75`. A `proxy remove-source` that cannot take the proxy lock exits `83`, because an operator script that classifies exits by number must not read a lock failure as a restart request.
+
+## Extender camouflage and seed lines
+
+- `[extender] camouflage: ...` says whether camouflage is on and prints its status.
+- `[extender] seed: ...` says whether a signed seed list could be checked, and when it made extenders usable again.

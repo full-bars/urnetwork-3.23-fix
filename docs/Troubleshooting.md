@@ -419,7 +419,7 @@ An older build from the main branch kept a record of each client in `~/.urnetwor
 
 ### A provider is stuck, slow or uses too much memory
 
-Capture evidence before you restart anything. `urnet-tools diag` writes a heap profile, goroutine stacks, a CPU profile and a plain `summary.txt` without a restart. See [Diagnostics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Diagnostics).
+Capture evidence before you restart anything. `urnet-tools diag` writes a plain `summary.txt`, logs and host facts without a restart. Add `--profile` for heap, goroutine and CPU profiles. See [Diagnostics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Diagnostics).
 
 Loopback profiling is also on by default at `127.0.0.1:6060`. These reads run on the host and change nothing:
 

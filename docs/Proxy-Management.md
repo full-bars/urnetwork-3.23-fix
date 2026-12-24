@@ -286,3 +286,6 @@ urnet-tools proxy traffic                            # Binary
 docker exec urfix cat /root/.urnetwork/proxy_traffic.state  # Docker
 ```
 
+## Why a proxy is not running
+
+Each entry in `proxy.state` can carry `last_launch_error` and `last_launch_at`. The first says why the last launch did not stay up, or why the proxy is held. The second says when that was.
