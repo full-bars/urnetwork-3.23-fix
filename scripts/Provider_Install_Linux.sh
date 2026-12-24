@@ -750,6 +750,36 @@ system_rollback ()
 
     as_root systemctl daemon-reload
 
+    # a dropped terminal can leave sudo unable to ask for the password: the
+    # new install's uninstall path unit is root's and the request file is
+    # this user's, so it can remove the units that were just installed
+    if [ ! -e "$system_tmp/old/urnetwork.service" ]; then
+        system_left=0
+        for file in $system_files; do
+            [ ! -e "$system_unit_dir/$file" ] || system_left=1
+        done
+        system_rollback_request="$(system_request_file uninstall)"
+        if [ "$system_left" -eq 1 ] &&
+            [ -f "$system_unit_dir/urnetwork-uninstall.path" ] &&
+            systemctl is-active --quiet urnetwork-uninstall.path 2>/dev/null &&
+            [ -w "$system_rollback_request" ]; then
+            if echo "$system_request_tag $(date +%s)" > "$system_rollback_request"; then
+                system_rollback_waited=0
+                while [ "$system_left" -eq 1 ] && [ "$system_rollback_waited" -lt "$system_wait_limit" ]; do
+                    sleep 1
+                    system_rollback_waited=$((system_rollback_waited + 1))
+                    system_left=0
+                    for file in $system_files; do
+                        [ ! -e "$system_unit_dir/$file" ] || system_left=1
+                    done
+                done
+                if [ "$system_left" -eq 1 ]; then
+                    : > "$system_rollback_request" 2>/dev/null || true
+                fi
+            fi
+        fi
+    fi
+
     if [ ! -e "$system_tmp/old/urnetwork.service" ] && [ -e "$system_service_file" ]; then
         pr_err "Could not remove the new system service. Run: sudo systemctl disable --now urnetwork.service; sudo rm -f %s %s/urnetwork-*; sudo systemctl daemon-reload" "$system_service_file" "$system_unit_dir"
     fi
@@ -939,6 +969,7 @@ setup_system_service ()
     system_status=0
     if ! system_install; then
         system_rollback
+        system_installed=0
         system_status=1
     fi
     rm -rf "$system_tmp"
@@ -951,6 +982,13 @@ restore_user_service ()
 {
     [ "${user_unit_stopped:-0}" -eq 1 ] || return 0
     [ -f "$systemd_service" ] || return 0
+    if [ -e "$system_service_file" ] && [ "${has_systemd:-0}" -eq 1 ]; then
+        system_enabled="$(systemctl is-enabled urnetwork.service 2>/dev/null || true)"
+        if [ "$system_enabled" != disabled ]; then
+            pr_err "The user service is left off because the system service is still installed and enabled. Remove it first: sudo systemctl disable --now urnetwork.service; sudo rm -f %s %s/urnetwork-*; sudo systemctl daemon-reload" "$system_service_file" "$system_unit_dir"
+            return 1
+        fi
+    fi
     if [ "${has_systemd:-0}" -eq 1 ]; then
         systemctl --user daemon-reload > /dev/null 2>&1
         systemctl --user enable urnetwork.service > /dev/null 2>&1
@@ -969,10 +1007,21 @@ install_interrupted ()
     if [ "${system_installed:-0}" -eq 1 ] && [ "${system_took_over:-0}" -eq 0 ]; then
         system_rollback
     fi
-    if [ "${system_took_over:-0}" -eq 0 ]; then
-        restore_user_service
+    if [ -n "${system_tmp:-}" ]; then
+        rm -rf "$system_tmp"
+        system_tmp=""
     fi
-    pr_err "Install interrupted. The provider stays as it was."
+    restore_failed=0
+    if [ "${system_took_over:-0}" -eq 0 ]; then
+        restore_user_service || restore_failed=1
+    fi
+    if [ "${system_took_over:-0}" -eq 1 ]; then
+        pr_err "Install interrupted. The system service stays in place."
+    elif [ "$restore_failed" -eq 0 ]; then
+        pr_err "Install interrupted. The provider stays as it was."
+    else
+        pr_err "Install interrupted. The system service stays as it was; see the error above."
+    fi
     exit 1
 }
 
