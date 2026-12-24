@@ -163,6 +163,10 @@ func (h *stateDirHandle) mkdirOwned(name string) (*stateDirHandle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", filepath.Join(h.path, name), err)
 	}
+	if err := h.checkCreated(fd); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("mkdir %s: %w", filepath.Join(h.path, name), err)
+	}
 	if err := h.giveToOwner(fd); err != nil {
 		unix.Close(fd)
 		return nil, fmt.Errorf("chown %s: %w", filepath.Join(h.path, name), err)
@@ -194,6 +198,58 @@ func (h *stateDirHandle) giveToOwner(fd int) error {
 // the user who creates them. It is for a tool that runs without root, which
 // cannot give files away, and for a directory outside the state directory.
 func (h *stateDirHandle) keepCreatorOwnership() { h.keepCreator = true }
+
+// checkCreated makes sure a directory root just made in a directory it does
+// not give away is still root's own: another account may control the parent
+// and could have replaced it before it was opened.
+func (h *stateDirHandle) checkCreated(fd int) error {
+	if !h.keepCreator || os.Geteuid() != 0 {
+		return nil
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Uid != 0 {
+		return errors.New("the new directory was replaced while it was being created")
+	}
+	return nil
+}
+
+// handToOwner gives the directory itself to the handle's owner.
+func (h *stateDirHandle) handToOwner() error {
+	if err := h.giveToOwner(h.fd); err != nil {
+		return fmt.Errorf("chown %s: %w", h.path, err)
+	}
+	return nil
+}
+
+// createExclusive creates the new file name (mode 0600), fails if the name
+// already exists in any form, and hands it to the handle's owner.
+func (h *stateDirHandle) createExclusive(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	full := filepath.Join(h.path, name)
+	fd, err := unix.Openat(h.fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: full, Err: err}
+	}
+	if err := h.giveToOwner(fd); err != nil {
+		unix.Close(fd)
+		_ = unix.Unlinkat(h.fd, name, 0)
+		return nil, fmt.Errorf("chown %s: %w", full, err)
+	}
+	return os.NewFile(uintptr(fd), full), nil
+}
+
+// unlink removes the file name from the directory.
+func (h *stateDirHandle) unlink(name string) error {
+	if err := checkComponent(name); err != nil {
+		return err
+	}
+	return unix.Unlinkat(h.fd, name, 0)
+}
 
 // openDir opens the existing subdirectory name without following a symlink.
 func (h *stateDirHandle) openDir(name string) (*stateDirHandle, error) {

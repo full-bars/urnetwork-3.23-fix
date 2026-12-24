@@ -661,27 +661,11 @@ func diagReadSettingsJSON(state *stateDirHandle, name string) (data []byte, ok b
 	return data, true
 }
 
-func diagWriteFile0600(dir, name, body string) error {
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.WriteString(f, body); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
 // collectToolSideLogs writes the tool-collected logs into a healthy
 // bundle (replacing the provider's own logs.txt when the tool got a
 // better source) plus a tool-notes.txt saying where they came from.
 // Failures are notes, never errors: the bundle is already complete.
-func collectToolSideLogs(p Provider, bundleDir string) []string {
+func collectToolSideLogs(p Provider, bundle *stateDirHandle) []string {
 	text, source := diagLogsFn(p)
 	var notes []string
 	notesFile := "tool-notes.txt\ncollected by urnet-tools at " + time.Now().UTC().Format(time.RFC3339) + "\n"
@@ -689,79 +673,18 @@ func collectToolSideLogs(p Provider, bundleDir string) []string {
 		notesFile += "logs: " + source + "\n"
 		notes = append(notes, "tool could not read provider logs ("+source+"); the bundle keeps whatever the provider included")
 	} else {
-		logsPath := filepath.Join(bundleDir, "logs.txt")
 		body := "Source: " + source + "\n" + text
-		if err := diagWriteViaTemp(bundleDir, logsPath, body); err != nil {
+		if err := diagReplaceFile(bundle, "logs.txt", body); err != nil {
 			notesFile += "logs: could not replace logs.txt (" + err.Error() + ")\n"
 			notes = append(notes, "tool collected logs from "+source+" but could not write them into the bundle ("+err.Error()+")")
 		} else {
 			notesFile += "logs: " + source + " (replaces the provider's own logs.txt when present)\n"
-			if cerr := diagChownPathToOwner(bundleDir, logsPath); cerr != nil {
-				notes = append(notes, "tool collected logs from "+source+" but could not hand logs.txt to the bundle owner ("+cerr.Error()+")")
-			}
 		}
 	}
-	if err := diagWriteFile0600(bundleDir, "tool-notes.txt", notesFile); err != nil {
+	if err := diagWriteNew(bundle, "tool-notes.txt", notesFile); err != nil {
 		notes = append(notes, "could not write tool-notes.txt into the bundle ("+err.Error()+")")
-	} else if cerr := diagChownPathToOwner(bundleDir, filepath.Join(bundleDir, "tool-notes.txt")); cerr != nil {
-		notes = append(notes, "could not hand tool-notes.txt to the bundle owner ("+cerr.Error()+")")
 	}
 	return notes
-}
-
-// diagChownPathToOwner hands path (file or directory) to the owner
-// of ownerDir when running as root, so a root-run diag never leaves
-// root-owned directories or files in the provider's state directory
-// that would lock the provider user out of later captures. Without
-// root it is a no-op: the invoker owns what it creates. Fd-based
-// chown (chownFdLikeStateOwner) avoids a swappable pathname lookup
-// between open and chown.
-func diagChownPathToOwner(ownerDir, path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return chownFdLikeStateOwner(ownerDir, int(f.Fd()))
-}
-
-// diagChownFdToOwner is diagChownPathToOwner for an already-open fd.
-func diagChownFdToOwner(ownerDir string, fd int) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	return chownFdLikeStateOwner(ownerDir, fd)
-}
-
-// diagWriteViaTemp writes body to a temp file in dir (exclusive,
-// unpredictable name, 0600) and renames it onto target. A planted
-// symlink at a predictable temp path can never redirect the write,
-// and the rename replaces a symlink at target itself, not its target.
-func diagWriteViaTemp(dir, target, body string) error {
-	tmp, err := os.CreateTemp(dir, ".diag-write-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	_, werr := io.WriteString(tmp, body)
-	if werr == nil {
-		werr = tmp.Sync()
-	}
-	if cerr := tmp.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		os.Remove(tmpName)
-		return werr
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	return nil
 }
 
 var diagStuckMissing = []string{
@@ -782,50 +705,15 @@ var diagStuckMissing = []string{
 func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress io.Writer) error {
 	label := providerLabel(p)
 	stamp := time.Now().UTC().Format("20060102T150405Z")
-	root := filepath.Join(p.StateDir, "diag")
-	dir := filepath.Join(root, stamp+"-stuck")
-	// chownOwner is set only when the bundle lands in the state
-	// directory: everything created there is handed to the state
-	// dir owner (below), so a root-run collection cannot lock the
-	// provider user out of <state>/diag for later captures.
-	chownOwner := ""
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		// The state dir may belong to the provider user. Fall back to a
-		// bundle in the working directory rather than failing outright.
-		dir = filepath.Join(".", "diag-stuck-"+stamp)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s), and a stuck-provider bundle could not be created either (%v). Check `urnet-tools status` and run diag again as the provider user", label, reason, err)
-		}
-	} else {
-		chownOwner = p.StateDir
-		if err := diagChownPathToOwner(p.StateDir, root); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s), and the diagnostic directory %s was created but could not be handed to the owner of %s (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, root, p.StateDir, err)
-		}
-		// A second stuck collection in the same second gets a suffix
-		// rather than failing over a name claim.
-		claimed := false
-		for i := 0; i < 10; i++ {
-			candidate := dir
-			if i > 0 {
-				candidate = fmt.Sprintf("%s-%d", dir, i+1)
-			}
-			err := os.Mkdir(candidate, 0o700)
-			if err == nil {
-				if cerr := diagChownPathToOwner(p.StateDir, candidate); cerr != nil {
-					return fmt.Errorf("provider %s did not answer (%s), and the stuck-provider bundle dir %s was created but could not be handed to the owner of %s (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, candidate, p.StateDir, cerr)
-				}
-				dir = candidate
-				claimed = true
-				break
-			}
-			if !os.IsExist(err) {
-				return fmt.Errorf("provider %s did not answer (%s), and the stuck-provider bundle dir %s could not be created (%v)", label, reason, candidate, err)
-			}
-		}
-		if !claimed {
-			return fmt.Errorf("provider %s did not answer (%s), and every stuck-provider bundle name near %s already exists", label, reason, dir)
-		}
+	// Everything goes through the bundle's handles, which also hand each file
+	// to the owner of the state directory: a root-run collection must not lock
+	// the provider user out of <state>/diag for later captures.
+	bundle, fallback, err := newStuckDiagBundle(p, stamp)
+	if err != nil {
+		return fmt.Errorf("provider %s did not answer (%s), and a stuck-provider bundle could not be created in %s (%v) or in the working directory (%v). Check `urnet-tools status` and run diag again as the provider user", label, reason, filepath.Join(p.StateDir, "diag"), fallback, err)
 	}
+	defer bundle.Close()
+	dir := bundle.dir.Path()
 
 	// The provider did not answer, so vitals history comes from its
 	// segment files. Read before the summary is built so the
@@ -896,19 +784,17 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 		if name == "logs.txt" && strings.TrimSpace(body) == "" {
 			body = "No readable log lines were found. Source tried: " + logSource + "\n"
 		}
-		if err := diagWriteFile0600(dir, name, body); err != nil {
-			return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: writing %s failed (%v)", label, reason, dir, name, err)
-		}
-		if chownOwner != "" {
-			if cerr := diagChownPathToOwner(chownOwner, filepath.Join(dir, name)); cerr != nil {
-				return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: handing %s to the owner of %s failed (%v). Fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, dir, name, chownOwner, cerr)
-			}
+		if err := diagWriteNew(bundle.dir, name, body); err != nil {
+			return fmt.Errorf("provider %s did not answer (%s); the stuck-provider bundle at %s is incomplete: writing %s failed (%v). If the owner could not be set, fix the ownership of the state directory so the user the provider runs as owns it, then run diag again", label, reason, dir, name, err)
 		}
 	}
 
 	fmt.Fprintf(out, "Provider %s did not answer its control socket.\n", label)
 	fmt.Fprintf(out, "  %s\n", reason)
 	fmt.Fprintf(out, "Diagnostic bundle (collected by urnet-tools itself): %s\n", dir)
+	if fallback != nil {
+		fmt.Fprintf(out, "  note: it is in the working directory, because this tool could not use %s (%v)\n", filepath.Join(p.StateDir, "diag"), fallback)
+	}
 	stuckFiles := []string{"logs.txt", "host.txt", "settings.txt", "summary.txt", "tool-notes.txt"}
 	if vitalsOK {
 		stuckFiles = append(stuckFiles, "vitals.txt")
@@ -922,7 +808,7 @@ func collectStuckDiag(p Provider, opts diagOptions, reason string, out, progress
 		fmt.Fprintf(out, "  note: no readable log lines (%s)\n", logSource)
 	}
 	if opts.share {
-		archive, serr := buildShareArchive(dir)
+		archive, serr := buildShareArchive(bundle)
 		if serr != nil {
 			return fmt.Errorf("%w\n(the stuck-provider bundle at %s is complete; only the share archive failed)", serr, dir)
 		}

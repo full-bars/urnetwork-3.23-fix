@@ -141,6 +141,7 @@ func TestDiagCmdVitalsFromSocketWritesSectionAndFile(t *testing.T) {
 	bundle := makeDiagBundleDir(t)
 	var cmds []string
 	dir := fakeDiagVitalsProvider(t, bundle, strings.Join(diagVitalsTestEntries(), ","), &cmds)
+	linkDiagRoot(t, dir, bundle)
 	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
 	if err != nil {
 		t.Fatalf("diag: %v", err)
@@ -175,6 +176,7 @@ func TestDiagCmdVitalsFallsBackToSegmentsWhenSocketUnknown(t *testing.T) {
 	// "unknown command", as an older provider answers "vitals".
 	dir := fakeDiagProvider(t, controlResponse{OK: true, Value: string(b)}, 0)
 	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", diagVitalsTestEntries())
+	linkDiagRoot(t, dir, bundle)
 	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
 	if err != nil {
 		t.Fatalf("diag: %v", err)
@@ -242,7 +244,7 @@ func TestDiagShareIncludesOnlyToolWrittenVitalsText(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bundle, "vitals.json"), []byte(`{"note":"tok_secret_999"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := buildShareArchive(bundle)
+	archive, err := buildTestShareArchive(bundle)
 	if err != nil {
 		t.Fatalf("buildShareArchive: %v", err)
 	}

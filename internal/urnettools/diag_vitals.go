@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -486,9 +485,6 @@ func diagVitalsHistoryText(p Provider, sock string, allowSocket bool) (string, b
 // the other tool-written files). This file — never a raw segment
 // or socket payload — is the only form of the vitals history the
 // share archive may carry, via its allowlist.
-func writeDiagVitalsFile(bundleDir, text string) error {
-	if err := diagWriteFile0600(bundleDir, "vitals.txt", text); err != nil {
-		return err
-	}
-	return diagChownPathToOwner(bundleDir, filepath.Join(bundleDir, "vitals.txt"))
+func writeDiagVitalsFile(bundle *stateDirHandle, text string) error {
+	return diagWriteNew(bundle, "vitals.txt", text)
 }

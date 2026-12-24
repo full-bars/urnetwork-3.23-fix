@@ -162,7 +162,14 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 
 	// Logs the provider could not reach itself (the journal belongs to
 	// the init system) are collected here, into the same bundle.
-	toolNotes := collectToolSideLogs(p, r.Dir)
+	var toolNotes []string
+	bundle, bundleErr := openDiagReplyBundle(p, r.Dir)
+	if bundleErr != nil {
+		toolNotes = append(toolNotes, "the tool could not add its own files to the bundle ("+bundleErr.Error()+")")
+	} else {
+		defer bundle.Close()
+		toolNotes = collectToolSideLogs(p, bundle.dir)
+	}
 
 	// Vitals history for the last 24 hours, asked of the running
 	// provider over the control socket with the segment files as
@@ -173,13 +180,13 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 	// already succeeded.
 	vitalsText, vitalsOK := diagVitalsHistoryText(p, sock, true)
 	vitalsWritten := false
-	if vitalsOK {
-		if err := writeDiagVitalsFile(r.Dir, vitalsText); err != nil {
+	if vitalsOK && bundleErr == nil {
+		if err := writeDiagVitalsFile(bundle.dir, vitalsText); err != nil {
 			toolNotes = append(toolNotes, "could not write vitals.txt into the bundle ("+err.Error()+")")
 		} else {
 			vitalsWritten = true
 		}
-	} else {
+	} else if !vitalsOK {
 		toolNotes = append(toolNotes, "no vitals history was readable from the provider socket or the segment files, so the last-24-hours section is missing")
 	}
 	files := r.Files
@@ -215,7 +222,10 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 		fmt.Fprintf(out, "\n%s", vitalsText)
 	}
 	if opts.share {
-		archive, serr := buildShareArchive(r.Dir)
+		if bundleErr != nil {
+			return fmt.Errorf("share archive: cannot open the bundle: %w", bundleErr)
+		}
+		archive, serr := buildShareArchive(bundle)
 		if serr != nil {
 			return fmt.Errorf("%w\n(the bundle at %s is complete; only the share archive failed)", serr, r.Dir)
 		}

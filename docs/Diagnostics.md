@@ -50,6 +50,7 @@ The bundle belongs to the account that owns the state directory. A `sudo urnet-t
 
 - It follows no symlink in the state directory or on a log path.
 - It skips a log file that only root can read. The journal is still read.
+- It writes only to a bundle in `<state dir>/diag`. If that directory is a symlink, a stuck-provider bundle goes to the working directory, and the output says why.
 
 If your `provider.log`, or the state directory itself, is a symlink, run `diag` as the provider user.
 

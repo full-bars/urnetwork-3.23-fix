@@ -313,14 +313,7 @@ func diagFreeAfter(s string, j int) bool {
 // buildShareArchive writes <bundle>-share.tar.gz next to the bundle
 // directory and returns its path. The archive is written to a temp
 // file and renamed into place, 0600 throughout.
-func buildShareArchive(bundleDir string) (string, error) {
-	abs, err := filepath.Abs(bundleDir)
-	if err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(abs); err != nil {
-		return "", fmt.Errorf("share archive: cannot read bundle %s: %w", bundleDir, err)
-	}
+func buildShareArchive(bundle *diagBundle) (string, error) {
 	// Only allowlisted names may enter the archive, each opened as a
 	// regular file without following symlinks and read under a hard
 	// cap checked before the read: a crafted bundle (planted symlink
@@ -334,22 +327,11 @@ func buildShareArchive(bundleDir string) (string, error) {
 	texts := map[string]string{}
 	var present []string
 	for _, name := range names {
-		path := filepath.Join(abs, name)
-		fi, err := os.Lstat(path)
+		f, err := bundle.dir.openReadable(name)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			return "", fmt.Errorf("share archive: cannot read %s: %w", name, err)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("share archive: refusing to follow symlink %s in the bundle", path)
-		}
-		if !fi.Mode().IsRegular() {
-			return "", fmt.Errorf("share archive: %s is not a regular file", path)
-		}
-		f, err := openStateFileNoFollow(abs, name)
-		if err != nil {
 			return "", fmt.Errorf("share archive: cannot read %s: %w", name, err)
 		}
 		st, serr := f.Stat()
@@ -388,23 +370,21 @@ func buildShareArchive(bundleDir string) (string, error) {
 	// a known proxy host get no stand-in: the host stays visible.
 	idStandins := diagCollectIdStandinsHosts(combined.String(), proxyHosts)
 
-	parent := filepath.Dir(abs)
-	target := filepath.Join(parent, filepath.Base(abs)+"-share.tar.gz")
-	tmp, err := os.CreateTemp(parent, ".diag-share-*.tmp")
+	// createExclusive hands the archive to the bundle owner, so a root-run
+	// share never leaves one the provider user cannot read, replace or prune.
+	target := bundle.name + "-share.tar.gz"
+	tmpName := diagTempName("diag-share")
+	tmp, err := bundle.parent.createExclusive(tmpName)
 	if err != nil {
-		return "", fmt.Errorf("share archive: cannot create temp file in %s: %w", parent, err)
+		return "", fmt.Errorf("share archive: cannot create temp file in %s: %w", bundle.parent.Path(), err)
 	}
-	tmpName := tmp.Name()
 	ok := false
 	defer func() {
 		tmp.Close()
 		if !ok {
-			os.Remove(tmpName)
+			_ = bundle.parent.unlink(tmpName)
 		}
 	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		return "", err
-	}
 	gz := gzip.NewWriter(tmp)
 	tw := tar.NewWriter(gz)
 	writeEntry := func(name, body string) error {
@@ -438,18 +418,12 @@ func buildShareArchive(bundleDir string) (string, error) {
 	if err := tmp.Sync(); err != nil {
 		return "", err
 	}
-	// Hand the archive to the bundle owner while the fd is open, so a
-	// root-run share never leaves a root-owned archive the provider
-	// user cannot read, replace or prune later.
-	if err := diagChownFdToOwner(abs, int(tmp.Fd())); err != nil {
-		return "", fmt.Errorf("share archive: cannot hand the archive to the owner of %s: %w", abs, err)
-	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := bundle.parent.rename(tmpName, target); err != nil {
 		return "", fmt.Errorf("share archive: cannot place %s: %w", target, err)
 	}
 	ok = true
-	return target, nil
+	return filepath.Join(bundle.parent.Path(), target), nil
 }

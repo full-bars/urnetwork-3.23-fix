@@ -71,6 +71,23 @@ func (h *stateDirHandle) mkdirOwned(name string) (*stateDirHandle, error) {
 // keepCreatorOwnership is a no-op: there is no Unix ownership to hand over.
 func (h *stateDirHandle) keepCreatorOwnership() {}
 
+// handToOwner is a no-op: there is no Unix ownership to hand over.
+func (h *stateDirHandle) handToOwner() error { return nil }
+
+func (h *stateDirHandle) createExclusive(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(h.path, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+func (h *stateDirHandle) unlink(name string) error {
+	if err := checkComponent(name); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(h.path, name))
+}
+
 func (h *stateDirHandle) openDir(name string) (*stateDirHandle, error) {
 	if err := checkComponent(name); err != nil {
 		return nil, err
