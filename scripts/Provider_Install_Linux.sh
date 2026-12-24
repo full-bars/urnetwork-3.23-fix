@@ -637,10 +637,21 @@ system_wait ()
 {
     system_waited=0
     while :; do
-        system_state="$(systemctl is-active urnetwork.service 2>/dev/null)"
+        # one call for both: read separately, a restart between them shows the
+        # old active state with pid 0, which looks like a new process
+        system_info="$(systemctl show -p ActiveState -p MainPID --value urnetwork.service 2>/dev/null)"
+        system_state="$(printf '%s\n' "$system_info" | sed -n '1p')"
+        system_pid="$(printf '%s\n' "$system_info" | sed -n '2p')"
+        case "$system_pid" in
+            ''|*[!0-9]*) system_pid=0 ;;
+        esac
         case "$1:$system_state" in
             active:active)
-                [ -n "${2:-}" ] && [ "$(system_main_pid)" = "$2" ] || return 0
+                if [ "$system_pid" -ne 0 ]; then
+                    if [ -z "${2:-}" ] || [ "$system_pid" != "$2" ]; then
+                        return 0
+                    fi
+                fi
                 ;;
             inactive:inactive | inactive:failed)
                 return 0

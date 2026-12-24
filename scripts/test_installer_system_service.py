@@ -71,8 +71,20 @@ systemctl() {
         "is-active urnetwork.service") echo "${SYSTEM_STATE:-active}" ;;
         "is-active --quiet urnetwork.service") [ "${SYSTEM_STATE:-active}" = active ] ;;
         "show -p MainPID --value urnetwork.service")
-            echo . >> "$ROOT/pids"
-            wc -l < "$ROOT/pids" ;;
+            if [ -n "${SYSTEM_PID+x}" ]; then
+                printf '%s\n' "$SYSTEM_PID"
+            else
+                echo . >> "$ROOT/pids"
+                wc -l < "$ROOT/pids"
+            fi ;;
+        "show -p ActiveState -p MainPID --value urnetwork.service")
+            printf '%s\n' "${SYSTEM_STATE:-active}"
+            if [ -n "${SYSTEM_PID+x}" ]; then
+                printf '%s\n' "$SYSTEM_PID"
+            else
+                echo . >> "$ROOT/pids"
+                wc -l < "$ROOT/pids"
+            fi ;;
     esac
 }
 sleep() { :; }
@@ -375,6 +387,35 @@ echo "rc=$?"
             self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
             for verb in VERBS:
                 self.assertEqual((root / f"var/lib/urnetwork-requests/{verb}-request").read_text(), "", verb)
+
+    def test_an_active_service_with_pid_zero_or_empty_is_not_success(self):
+        for pid in ("0", ""):
+            with self.subTest(pid=pid), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = r'''
+SYSTEM_STATE=active
+SYSTEM_PID=''' + pid + r'''
+system_wait active ""
+echo "rc=$?"
+'''
+                result = run(script, root)
+                self.assertIn("rc=1", result.stdout, result.stdout + result.stderr)
+                calls = (root / "systemctl-calls").read_text().splitlines()
+                self.assertNotIn("is-active urnetwork.service", calls)
+                self.assertIn("show -p ActiveState -p MainPID --value urnetwork.service", calls)
+                self.assertNotIn("show -p MainPID --value urnetwork.service", calls)
+
+    def test_a_restart_waits_for_a_changed_nonzero_pid(self):
+        for pid, old, want in (("4321", "1234", "0"), ("1234", "1234", "1"), ("0", "1234", "1")):
+            with self.subTest(pid=pid, old=old), tempfile.TemporaryDirectory() as tmp:
+                script = r'''
+SYSTEM_STATE=active
+SYSTEM_PID=''' + pid + r'''
+system_wait active ''' + old + r'''
+echo "rc=$?"
+'''
+                result = run(script, Path(tmp))
+                self.assertIn("rc=" + want, result.stdout, result.stdout + result.stderr)
 
     def test_the_script_empties_its_request_after_the_result(self):
         for verb, state in (("start", "active"), ("stop", "inactive"), ("restart", "active")):
