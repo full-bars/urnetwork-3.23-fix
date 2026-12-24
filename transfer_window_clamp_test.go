@@ -4,6 +4,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/urnetwork/connect/protocol"
 )
 
 // The bytes a sequence keeps outstanding after its peer advertised window, with
@@ -174,4 +176,27 @@ func TestSendWindowHoldStoresMonotonicElapsedTime(t *testing.T) {
 	if state.holding(start.Add(31 * time.Second)) {
 		t.Fatal("hold did not lapse after 30 seconds")
 	}
+}
+
+// A window update repeats the latest ack with no tag, even when that ack was
+// selective. It carries no new gap, so it must not restart the hold.
+func TestSendWindowWindowUpdateDoesNotRestartHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		window := uint64(kib(8))
+		state := &sendWindowState{}
+		state.observeAdvertisement(&protocol.Ack{
+			Selective:              true,
+			Tag:                    &protocol.Tag{SendTime: uint64(time.Now().UnixMilli())},
+			ReceiveWindowByteCount: &window,
+		})
+		time.Sleep(29 * time.Second)
+		state.observeAdvertisement(&protocol.Ack{
+			Selective:              true,
+			ReceiveWindowByteCount: &window,
+		})
+		time.Sleep(2 * time.Second)
+		if w, byPeer := state.limit(kib(64), state.holdClock()); w != kib(64) || byPeer {
+			t.Fatalf("after 31s window = %d byPeer = %t, want the configured window", w, byPeer)
+		}
+	})
 }

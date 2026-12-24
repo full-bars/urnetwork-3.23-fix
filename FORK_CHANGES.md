@@ -100,6 +100,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 - `send-window-growth` (off by default, beta) lets a window grow on long fast paths, from one 32 MiB budget. This is the fork's own rule with no pacing, and differs from upstream's window layer.
 - `send-window-peer-limit` (on by default) is the off switch for the peer clamp. Applied live by `SetSendWindowPeerLimit`.
 - The hold start stores monotonic elapsed time from a process start value, so a wall clock step cannot extend the 30 second hold.
+- A window update repeats the latest ack with the tag cleared; only a tagged selective ack starts the hold, so a repeated ack cannot extend it.
 
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
