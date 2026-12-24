@@ -2,7 +2,9 @@ package urnettools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -44,15 +46,22 @@ var (
 	diagHostPortCredsRe = regexp.MustCompile(`((?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+:)[^\s:@/"]+:[^\s@/\]"]+`)
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)(["'](?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id|username|user)["']\s*:\s*)("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)`)
-	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	// A quoted key that contains a secret word, also inside JSON that was
+	// itself quoted. A value that was cut off has no closing quote.
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)(\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*)(\\+"(?:[^"\\\n]|\\+[^"\\\n])*(?:\\+"?)?|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|-?\d+(?:\.\d+)?)`)
+	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	diagParenUserRe     = regexp.MustCompile(`\(user [^)]+\)`)
-	diagUserAssignRe    = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
-	diagBareUsernameRe  = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
+	// The value of an authorization header, printed as a header line, in
+	// JSON or as a Go map. A digest value has several parts, so the rest
+	// of the line goes.
+	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ \t]*[:=][ \t]*\[?\\*["']?)(?:digest[ \t]+[^\r\n]*|((?:basic|bearer|negotiate|ntlm|token|apikey)[ \t]+)?([^\s"',;\\\]]+))`)
+	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)
+	diagParenUserRe    = regexp.MustCompile(`\(user [^)]+\)`)
+	diagUserAssignRe   = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
+	diagBareUsernameRe = regexp.MustCompile(`\b(user\s+)([A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	// diagIdShapeRe matches every textual shape a connect.Id takes:
 	// Id.String and its JSON form are the dashed lowercase UUID, and
 	// ParseId also accepts the same 16 bytes undashed (32 hex chars, the
@@ -169,7 +178,7 @@ func diagIsStandinValue(value string, preserve map[string]bool) bool {
 	if len(preserve) == 0 {
 		return false
 	}
-	return preserve[strings.Trim(value, `"'`)]
+	return preserve[strings.Trim(value, `\"'`)]
 }
 
 // diagScrubText removes credential material from text while keeping
@@ -241,6 +250,14 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 		}
 		return "Bearer REDACTED"
 	})
+	s = diagAuthHeaderRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagAuthHeaderRe.FindStringSubmatch(m)
+		if diagIsStandinValue(sub[3], preserve) {
+			return m
+		}
+		return sub[1] + sub[2] + "REDACTED"
+	})
+	s = diagRedactBasic(s)
 	s = diagParenUserRe.ReplaceAllStringFunc(s, func(m string) string {
 		inner := ""
 		if len(m) > len("(user )") {
@@ -269,6 +286,24 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 		return "user REDACTED"
 	})
 	return s
+}
+
+// diagRedactBasic removes Basic credentials that stand without a header name.
+// They are base64 of "user:password", which tells them from the word "basic"
+// in a sentence.
+func diagRedactBasic(s string) string {
+	return diagBasicRe.ReplaceAllStringFunc(s, func(m string) string {
+		sub := diagBasicRe.FindStringSubmatch(m)
+		value := strings.NewReplacer("-", "+", "_", "/").Replace(sub[2])
+		if len(value)%4 == 1 {
+			value = value[:len(value)-1] // cut off inside a group
+		}
+		raw, err := base64.RawStdEncoding.DecodeString(value)
+		if err != nil || !bytes.ContainsRune(raw, ':') {
+			return m
+		}
+		return sub[1] + "REDACTED"
+	})
 }
 
 // diagIsSecretKey reports whether a settings key names credential
