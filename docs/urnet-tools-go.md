@@ -104,6 +104,7 @@ The full flow, including where to run each form and what settlement pays, is in 
 | `proxy ids [target]` | **(New in 31.0)** Show the `client_id` the platform assigned to each proxy, including the `direct` transport. Read from the provider's local client-JWT store; the bearer tokens themselves are never printed. |
 | Exclusion via `proxy remove --match=<pattern>` | See `proxy remove` above. `--match=<pattern>` removes matching proxies and persists the pattern so future URL refreshes skip them. There is no `proxy exclude` subcommand. |
 | `proxy health [target]` | Display live health state (Up, Down, Dead, Degraded). |
+| `proxy doctor [target] [--json]` | Read-only diagnosis of why cached and configured proxies loaded or did not. Shows the binding cap, per-proxy reasons from `proxy.state` and `proxy_url.json` (including the provider's last launch error) and plain-language warnings with the command that fixes each. Exit code 0 is healthy, 2 means warnings (the running pool is below the target, a memory cap is active or stale, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` carries the same warnings in its `warnings` list. |
 | `proxy traffic [target]` | Display bandwidth, billable traffic, and active NAT sessions per proxy. |
 | `proxy remove-dead [target]` | Interactively prune dead, inactive, and degraded proxies. Accepts `--degraded=<duration>` (default `24h` when bare `--degraded` is passed) and honors `--preview` / `--dry-run`. Removed proxies leave `proxy.state` at once, while load-shed proxies keep their entry. |
 | `summary [target]` | Fleet-style summary of proxy counts by source (url, file, internal). Top-level command, not a `proxy` subcommand. |
@@ -565,6 +566,35 @@ urnet-tools proxy trim off
 - **Persistence:** Stored at `~/.urnetwork/proxy_trim`, surviving provider restarts and reloads.
 - **AIMD Integration:** Clamps the AIMD pool controller `TargetPoolSize` so automated pressure management works within the hard cap.
 - **Receipts and preview (32.8):** every change logs `[proxy][trim] received` and `applied` lines. `--preview` is computed by the running provider, and the CLI says so when it cannot reach one. Shed proxies keep their state, and the cap is honored before launching at startup. See [Proxy Management](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-Management).
+
+### Proxy Doctor (`proxy doctor`)
+
+`urnet-tools proxy doctor [target] [--json]` explains why proxies are missing
+from the running pool. It only reads state files, needs no root when you own the
+provider, and works on systemd, OpenRC, launchd and Windows providers the same
+way the other commands discover them.
+
+```bash
+# Diagnose the targeted provider
+urnet-tools proxy doctor
+
+# Machine-readable report, including the same warnings list
+urnet-tools proxy doctor --json
+```
+
+Exit codes for scripts:
+
+- `0`: healthy, no warnings.
+- `2`: the report was built and lists warnings: running URL proxies below the
+  target pool size while self-heal is on, an active or stale OOM cap, held or
+  shed proxies, or a corrupt cap file (`oom_cap.json`, `thrash_cap.json`).
+- `1`: the command cannot read the state (corrupt or unreadable `proxy.state`
+  or `proxy_url.json`, or a bad target).
+
+Every warning line says what is wrong and what to do about it, for example
+`Run 'urnet-tools proxy trim off' to clear it` or
+`Run 'urnet-tools set oom-cap off' to clear the standing cap`. The `--json`
+output carries the same list in its `warnings` array.
 
 ### UDP proxy coverage
 

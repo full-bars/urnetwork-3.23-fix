@@ -150,6 +150,26 @@ func cmdProxyDoctor(t Target, positionals []string) error {
 	return runProxyDoctor(os.Stdout, os.Stderr, t, positionals)
 }
 
+// doctorExitError carries the doctor's script exit code with no error text,
+// so the shell sees the code and nothing extra is printed to stderr.
+type doctorExitError int
+
+func (e doctorExitError) Error() string { return "" }
+func (e doctorExitError) ExitCode() int { return int(e) }
+
+// dockerProxyDoctorErr keeps the doctor's exit code across `docker exec`,
+// which otherwise collapses every non-zero exit into a generic error.
+func dockerProxyDoctorErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var coded interface{ ExitCode() int }
+	if errors.As(err, &coded) {
+		return doctorExitError(coded.ExitCode())
+	}
+	return err
+}
+
 func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error {
 	jsonMode := false
 	var extra []string
@@ -185,9 +205,17 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 	if jsonMode {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
-		return enc.Encode(report)
+		if err := enc.Encode(report); err != nil {
+			return err
+		}
+	} else if err := writeProxyDoctorText(out, report); err != nil {
+		return err
 	}
-	return writeProxyDoctorText(out, report)
+	// Script contract: 0 healthy, 2 warnings, 1 unreadable state (an error).
+	if len(report.Warnings) > 0 {
+		return doctorExitError(2)
+	}
+	return nil
 }
 
 func resolveProxyDoctorTarget(t Target) (doctorTargetInfo, error) {
@@ -429,6 +457,17 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	})
 
 	heldCount, heldCapVal, heldCapSource := computeHeldByCaps(len(eligible), runningCount, runningURLCount, caps)
+	if heldCount > 0 {
+		warnings = append(warnings, formatDoctorHeldWarning(heldCount, heldCapSource, heldCapVal, caps.ThrashExpiresAt))
+	}
+	if recordedHeldCount > 0 {
+		warnings = append(warnings, formatDoctorHeldWarning(recordedHeldCount, "", 0, caps.ThrashExpiresAt))
+	}
+	if caps.SelfHeal && caps.TargetPoolSize > 0 && runningURLCount < caps.TargetPoolSize {
+		warnings = append(warnings, fmt.Sprintf(
+			"Only %d of the %d target URL proxies are running while self-heal is on. Add proxies with 'urnet-tools proxy add' or a source with 'urnet-tools proxy add-source <url>', and check the proxy lines above for load failures.",
+			runningURLCount, caps.TargetPoolSize))
+	}
 	heldBucketLabel := ""
 	heldReason := ""
 	if heldCount > 0 {
@@ -553,19 +592,24 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 	selfHeal, selfHealSource := resolveDoctorSelfHeal(stateDir, procEnv)
 	var oomSt doctorOOMCapState
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
-		warnings = append(warnings, err.Error())
+		warnings = append(warnings, formatDoctorCorruptCapWarning("oom_cap.json", err))
+	}
+	if oomMode == "on" && oomSt.Cap > 0 {
+		warnings = append(warnings, fmt.Sprintf(
+			"OOM cap %d is active and trims the pool to %d proxies. Run 'urnet-tools set oom-cap off' to clear the standing cap, or restart the provider to let it relax.",
+			oomSt.Cap, oomSt.Cap))
 	}
 	if oomSt.Cap > 0 && oomSt.SinceUnix > 0 {
 		if age := now.Sub(time.Unix(oomSt.SinceUnix, 0)); age > doctorOOMCapStaleAfter {
 			warnings = append(warnings, fmt.Sprintf(
-				"OOM cap %d set %d days ago. It relaxes only when the provider starts.",
+				"OOM cap %d has been standing for %d days and relaxes only when the provider starts. Restart the provider, or run 'urnet-tools set oom-cap off' to clear it now.",
 				oomSt.Cap, int(age/(24*time.Hour))))
 		}
 	}
 
 	var thrashSt doctorThrashCapState
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "thrash_cap.json"), &thrashSt); err != nil {
-		warnings = append(warnings, err.Error())
+		warnings = append(warnings, formatDoctorCorruptCapWarning("thrash_cap.json", err))
 	}
 	thrashCap := 0
 	thrashExpiresAt := ""
@@ -627,6 +671,37 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 		BindingCap:          bindingCap,
 		BindingSource:       bindingSource,
 	}, warnings, nil
+}
+
+// formatDoctorCorruptCapWarning says which cap file is unreadable, why, and
+// what to do: the provider ignores it, so the cap stays whatever it was.
+func formatDoctorCorruptCapWarning(name string, err error) string {
+	return fmt.Sprintf("Cannot read %s: %v. The provider ignores a corrupt cap file. Fix its JSON or delete the file to clear the cap.", name, err)
+}
+
+// formatDoctorHeldWarning explains why cached proxies are held back by a cap
+// and names the command that lifts it.
+func formatDoctorHeldWarning(count int, source string, capVal int, thrashExpiresAt string) string {
+	subject := doctorCountPhrase(count, "proxy is", "proxies are")
+	switch source {
+	case "operator trim":
+		return fmt.Sprintf("%s held back by the operator trim cap of %d. Run 'urnet-tools proxy trim off' to clear it, or raise it with 'urnet-tools proxy trim <N>'.", subject, capVal)
+	case "OOM cap":
+		return fmt.Sprintf("%s held back by the OOM cap of %d. Run 'urnet-tools set oom-cap off' to clear the standing cap.", subject, capVal)
+	case "thrash cap":
+		return fmt.Sprintf("%s held back by the thrash cap of %d, which expires at %s. It lifts by itself then; frequent restarts keep renewing it.", subject, capVal, thrashExpiresAt)
+	case "target pool size":
+		return fmt.Sprintf("%s held back by the target pool size of %d while self-heal is on. Lower memory pressure so self-heal raises the target, or turn self-heal off with 'urnet-tools self-heal off'.", subject, capVal)
+	default:
+		return fmt.Sprintf("%s held or shed by a cap recorded in proxy.state. Check the caps above, or clear a cap with 'urnet-tools proxy trim off' or 'urnet-tools set oom-cap off'.", subject)
+	}
+}
+
+func doctorCountPhrase(n int, singular, plural string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, singular)
+	}
+	return fmt.Sprintf("%d %s", n, plural)
 }
 
 // readDoctorOptionalJSON decodes an optional state file into dst. A missing

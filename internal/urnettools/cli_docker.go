@@ -1120,7 +1120,7 @@ func cmdDockerProxy(args []string) error {
 		return containerExecByName(container, inner...)
 	case "doctor":
 		inner := append([]string{"urnet-tools", "proxy", "doctor"}, rest2...)
-		return containerExecByName(container, inner...)
+		return dockerProxyDoctorErr(containerExecByName(container, inner...))
 	case "summary":
 		inner := append([]string{"urnet-tools", "proxy", "summary"}, rest2...)
 		return containerExecByName(container, inner...)
