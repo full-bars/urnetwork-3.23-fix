@@ -15,6 +15,8 @@ func TestIsDowngrade(t *testing.T) {
 		{"3.23.0-fix.36.0", "v3.23.0-fix.35.1", true},
 		{"v3.23.0-fix.36.0", "v3.23.0-fix.36.0", false},
 		{"v3.23.0-fix.35.1", "v3.23.0-fix.36.0", false},
+		{"v3.23.0-fix.36.0-rc10", "v3.23.0-fix.36.0-rc9", true},
+		{"v3.23.0-fix.36.0-rc9", "v3.23.0-fix.36.0-rc10", false},
 		// a release candidate moves on to its final release
 		{"v3.23.0-fix.36.0-rc1", "v3.23.0-fix.36.0", false},
 		{"v3.23.0-fix.36.0-rc1", "v3.23.0-fix.35.1", true},

@@ -16,6 +16,8 @@ func TestCompareVersionTags(t *testing.T) {
 		v1, v2 string
 		want   int
 	}{
+		{"v3.23.0-fix.36.0-rc9", "v3.23.0-fix.36.0-rc10", -1},
+		{"v3.23.0-fix.36.0-rc10", "v3.23.0-fix.36.0-rc9", 1},
 		{"v3.23.0-fix.35.6", "v3.23.0-fix.35.5", 1},
 		{"v3.23.0-fix.35.5", "v3.23.0-fix.35.6", -1},
 		{"v3.23.0-fix.35.6", "v3.23.0-fix.35.6", 0},
