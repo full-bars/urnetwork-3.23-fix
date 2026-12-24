@@ -66,3 +66,6 @@ var providerSupervisedByOpenRCFn = func(_ Provider) bool { return false }
 func openrcServiceArgv(string) []string { return nil }
 
 func runOpenRCCommand(...string) error { return errors.New("OpenRC is only available on Linux") }
+
+// OpenRC is never active off Linux, so there are no service log files to read.
+func openrcServiceLogPaths() (string, string) { return "", "" }
