@@ -2603,6 +2603,8 @@ func HttpPostStreamWithStrategyRaw(
 		TLSClientConfig:     settings.TlsConfig,
 		TLSHandshakeTimeout: settings.TlsTimeout,
 		ForceAttemptHTTP2:   true,
+		// the transport lives for this one request, so keep no idle connection
+		DisableKeepAlives: true,
 	}
 	client := &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: apiCheckRedirect}
 	res, err := client.Do(req)
