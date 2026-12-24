@@ -3705,7 +3705,7 @@ func (self *SendSequence) Run() {
 
 		// approximate since this cannot consider the next message byte size
 		canQueue := func() bool {
-			window, _ := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, time.Now())
+			window, _ := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, self.sendWindow.holdClock())
 			resendCapacity := self.resendQueue.CanAdd(0, window)
 			if !unreliableFlightGates {
 				return resendCapacity
@@ -3729,7 +3729,7 @@ func (self *SendSequence) Run() {
 		if !canQueue() {
 			// wait for acks
 			// only the window counts as blocked, not the unreliable flight
-			window, windowByPeer := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, time.Now())
+			window, windowByPeer := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, self.sendWindow.holdClock())
 			windowFull := !self.resendQueue.CanAdd(0, window)
 			var blockedStart time.Time
 			if windowFull {
@@ -4616,12 +4616,14 @@ func (self *SendSequence) ackItemCounted(item *sendItem, countYield bool) {
 	// the far end confirmed these bytes arrived; that is what earns resend budget
 	if countYield {
 		recordTransferAckedBytes(len(item.transferFrameBytes))
-		self.sendWindow.observeAcked(
-			item.MessageByteCount(),
-			time.Now(),
-			self.sendBufferSettings.ResendQueueMaxByteCount,
-			self.rttWindow.minRtt,
-		)
+		if self.sendWindow.growthActive() {
+			self.sendWindow.observeAcked(
+				item.MessageByteCount(),
+				time.Now(),
+				self.sendBufferSettings.ResendQueueMaxByteCount,
+				self.rttWindow.minRtt,
+			)
+		}
 		self.noteYieldAckedBytes(len(item.transferFrameBytes))
 	}
 	self.releaseUnreliableFlight(item)
