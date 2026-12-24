@@ -77,6 +77,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Streaming POST uses the caller strategy (2026-12-23)
+
+**Purpose**: The streaming upload sent its body and token from the host, past a SOCKS proxy or extender, because it used default settings.
+
+**Files changed**: `net_http.go`. **Files added**: `net_http_stream_dial_test.go`.
+
+**Behavior**:
+- `HttpPostStreamWithStrategyRaw` takes the caller's client strategy.
+- A replayable body, including an open file, follows the strategy route selection like a keyed POST.
+- A one-shot stream uses the strategy's settings dial path and refuses a redirect that leaves https.
+- Tests cover a strings reader, an open file and a non-replayable reader through a SOCKS proxy.
+
+**How to Identify in New Upstream**: the streaming POST in `net_http.go` takes `clientStrategy` and calls `httpSerial` for replayable bodies.
+
+---
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.

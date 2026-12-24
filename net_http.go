@@ -2531,28 +2531,84 @@ func HttpGetWithRawFunction[R any](
 /**
  * Streaming POST
  */
+// A stream request body that can be rebuilt for another attempt: the reader
+// types net/http already marks replayable, and a seekable ReaderAt such as an
+// open file, whose sections read independently of the file offset.
+func prepareHttpPostStreamRequest(request *http.Request, body io.Reader) {
+	if request.GetBody != nil {
+		return
+	}
+	at, ok := body.(interface {
+		io.ReaderAt
+		io.Seeker
+	})
+	if !ok {
+		return
+	}
+	offset, offsetErr := at.Seek(0, io.SeekCurrent)
+	end, endErr := at.Seek(0, io.SeekEnd)
+	if offsetErr != nil || endErr != nil || offset < 0 || end < offset {
+		return
+	}
+	if _, err := at.Seek(offset, io.SeekStart); err != nil {
+		return
+	}
+	length := end - offset
+	request.ContentLength = length
+	request.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(at, offset, length)), nil
+	}
+}
+
 func HttpPostStreamWithStrategyRaw(
 	ctx context.Context,
+	clientStrategy *ClientStrategy,
 	requestUrl string,
 	body io.Reader,
 	byJwt string,
 ) ([]byte, error) {
-
+	// A replayable body follows the strategy route selection, including a proxy
+	// or extender, like any keyed POST. A one-shot stream uses the strategy's
+	// settings dial path, which holds the proxy, and refuses redirects that
+	// leave https.
+	settings := DefaultConnectSettings()
+	if clientStrategy != nil {
+		settings = clientStrategy.ConnectSettings()
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", requestUrl, body)
 	if err != nil {
 		return nil, err
 	}
-
 	if byJwt != "" {
 		req.Header.Set("Authorization", "Bearer "+byJwt)
+		setClientInfoHeader(ctx, req.Header)
 	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
+	prepareHttpPostStreamRequest(req, body)
+	if clientStrategy != nil && req.GetBody != nil {
+		helloRequest, err := HelloRequestFromUrl(ctx, requestUrl, byJwt)
+		if err != nil {
+			return nil, err
+		}
+		r, err := clientStrategy.httpSerial(req, helloRequest, 0)
+		if err != nil {
+			return nil, err
+		}
+		if r.response.StatusCode != http.StatusOK {
+			return nil, httpStatusErrorFromResponse(clientStrategy.settings.HttpRateLimitSettings, r.response, r.bodyBytes)
+		}
+		return r.bodyBytes, nil
+	}
+	transport := &http.Transport{
+		DialContext:         settings.DialContext,
+		TLSClientConfig:     settings.TlsConfig,
+		TLSHandshakeTimeout: settings.TlsTimeout,
+		ForceAttemptHTTP2:   true,
+	}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: apiCheckRedirect}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-
 	defer res.Body.Close()
 	bodyBytes, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
@@ -2560,7 +2616,7 @@ func HttpPostStreamWithStrategyRaw(
 	}
 
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", res.Status, strings.TrimSpace(string(bodyBytes)))
+		return nil, httpStatusErrorFromResponse(DefaultClientStrategySettings().HttpRateLimitSettings, res, bodyBytes)
 	}
 
 	return bodyBytes, nil
