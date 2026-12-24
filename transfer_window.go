@@ -193,16 +193,19 @@ func SendWindowPeerLimitEnabled() bool {
 
 // limit is the most a sequence keeps outstanding: the configured window plus any
 // held growth, or the peer's advertisement when that is smaller and the peer is
-// holding data, in which case byPeer is true. The resend queue always admits one item, so a zero limit
-// cannot stall it.
+// holding data, in which case byPeer is true. The result is at least one byte,
+// so a zero advertisement cannot make an empty queue refuse every item.
 func (self *sendWindowState) limit(configured ByteCount, now time.Time) (window ByteCount, byPeer bool) {
 	window = configured + self.held
 	if sendWindowPeerLimit.enabled.Load() {
 		if advertised, ok := self.advertised(); ok && advertised < window && self.holding(now) {
-			return advertised, true
+			window, byPeer = advertised, true
 		}
 	}
-	return window, false
+	if window < 1 {
+		window = 1
+	}
+	return window, byPeer
 }
 
 // sample records the histograms at most once per sendWindowStatsInterval.
