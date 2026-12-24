@@ -23,13 +23,14 @@ def function(name):
 FUNCTIONS = "\n".join(
     function(n)
     for n in (
-        "system_restart_file",
+        "system_request_file",
         "system_unit_ours",
         "want_system_service",
         "as_root",
         "render_system_service",
-        "render_system_restart_path",
-        "render_system_restart_service",
+        "render_system_request_path",
+        "render_system_request_service",
+        "system_service_request",
         "system_service_restart",
         "setup_system_service",
     )
@@ -45,6 +46,10 @@ id() {
 }
 hostname() { echo testhost; }
 sudo() { "$@"; }
+loginctl() {
+    printf '%s\n' "$*" >> "$ROOT/loginctl-calls"
+    case "$1" in show-user) echo no ;; esac
+}
 systemctl() {
     printf '%s\n' "$*" >> "$ROOT/systemctl-calls"
     # a stopped user unit; the system unit answers as running
@@ -57,8 +62,7 @@ system_service=0
 install_path="$ROOT/install"
 system_unit_dir="$ROOT/etc/systemd/system"
 system_service_file="$system_unit_dir/urnetwork.service"
-system_restart_path="$system_unit_dir/urnetwork-restart.path"
-system_restart_service="$system_unit_dir/urnetwork-restart.service"
+system_request_verbs="restart start stop enable disable uninstall"
 systemd_booted_dir="$ROOT/run/systemd/system"
 system_unit_marker="# Installed by urnet-tools --system"
 systemd_service="$ROOT/user/urnetwork.service"
@@ -77,7 +81,48 @@ def run(script, root):
     return result
 
 
+VERBS = ("restart", "start", "stop", "enable", "disable", "uninstall")
+
+
 class SystemService(unittest.TestCase):
+    def test_each_request_runs_one_fixed_command(self):
+        want = {
+            "restart": ["ExecStart=/bin/systemctl --no-block try-restart urnetwork.service"],
+            "start": [
+                "ExecStartPre=-/bin/systemctl reset-failed urnetwork.service",
+                "ExecStart=/bin/systemctl --no-block start urnetwork.service",
+            ],
+            "stop": ["ExecStart=/bin/systemctl --no-block stop urnetwork.service"],
+            "enable": ["ExecStart=/bin/systemctl enable urnetwork.service"],
+            "disable": ["ExecStart=/bin/systemctl disable urnetwork.service"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for verb in VERBS:
+                with self.subTest(verb=verb):
+                    result = run(f"render_system_request_service {verb} /bin/systemctl", tmp)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # a deleted or emptied request file runs nothing
+                    self.assertIn(f"ConditionFileNotEmpty={tmp}/install/.{verb}-request\n", result.stdout)
+                    # repeated requests must not leave the path unit failed
+                    self.assertIn("StartLimitIntervalSec=0\n", result.stdout)
+                    commands = [line for line in result.stdout.splitlines() if line.startswith("Exec")]
+                    if verb in want:
+                        self.assertEqual(commands, want[verb])
+                        continue
+                    etc = f"{tmp}/etc/systemd/system"
+                    files = [f"{etc}/urnetwork.service"] + [
+                        f"{etc}/urnetwork-{v}.{kind}" for v in VERBS for kind in ("path", "service")
+                    ]
+                    self.assertEqual(
+                        commands,
+                        [
+                            "ExecStart=/bin/systemctl disable --now urnetwork.service",
+                            "ExecStart=/bin/systemctl disable --now " + " ".join(f"urnetwork-{v}.path" for v in VERBS),
+                            "ExecStart=/bin/rm -f " + " ".join(files),
+                            "ExecStart=/bin/systemctl daemon-reload",
+                        ],
+                    )
+
     def test_service_unit_text(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = run('render_system_service alice', tmp)
@@ -109,28 +154,19 @@ WantedBy=multi-user.target
 '''
             self.assertEqual(result.stdout, want)
 
-    def test_restart_unit_text(self):
+    def test_request_path_text(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run('render_system_restart_path; echo ---; render_system_restart_service /bin/systemctl', tmp)
+            result = run('render_system_request_path restart', tmp)
             self.assertEqual(result.returncode, 0, result.stderr)
-            path_unit, service_unit = result.stdout.split("---\n")
-            self.assertEqual(path_unit, f'''# Installed by urnet-tools --system
+            self.assertEqual(result.stdout, f'''# Installed by urnet-tools --system
 [Unit]
-Description=Restart the URnetwork Provider when urnet-tools asks for it
+Description=Watch for a urnet-tools restart request for the URnetwork Provider
 
 [Path]
 PathChanged={tmp}/install/.restart-request
 
 [Install]
 WantedBy=multi-user.target
-''')
-            self.assertEqual(service_unit, '''# Installed by urnet-tools --system
-[Unit]
-Description=Restart the URnetwork Provider after an update
-
-[Service]
-Type=oneshot
-ExecStart=/bin/systemctl try-restart urnetwork.service
 ''')
 
     def test_ownership_of_the_system_unit(self):
@@ -186,6 +222,13 @@ echo "rc=$?"
             self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE\n", service)
             self.assertIn("PathChanged=" + str(root / "install/.restart-request"), (etc / "urnetwork-restart.path").read_text())
             self.assertIn("try-restart urnetwork.service", (etc / "urnetwork-restart.service").read_text())
+            # the running provider moved over through the start request, and no
+            # other request has content, so none of them runs
+            self.assertTrue((root / "install/.start-request").read_text().strip().isdigit())
+            for verb in ("stop", "enable", "disable", "uninstall"):
+                self.assertEqual((root / f"install/.{verb}-request").read_text(), "")
+            # the user's update timer keeps running after logout
+            self.assertIn("enable-linger alice", (root / "loginctl-calls").read_text())
             self.assertEqual((etc / "urnetwork.service").stat().st_mode & 0o777, 0o644)
             calls = (root / "systemctl-calls").read_text().splitlines()
             self.assertEqual(
@@ -196,9 +239,8 @@ echo "rc=$?"
                     "--user daemon-reload",
                     "--user reset-failed urnetwork.service",
                     "daemon-reload",
-                    "enable --now urnetwork-restart.path",
+                    "enable --now " + " ".join(f"urnetwork-{v}.path" for v in VERBS),
                     "enable urnetwork.service",
-                    "start urnetwork.service",
                 ],
             )
 
@@ -214,8 +256,8 @@ echo "rc=$?"
             result = run(script, root)
             self.assertIn("rc=0", result.stdout, result.stdout + result.stderr)
             calls = (root / "systemctl-calls").read_text().splitlines()
-            self.assertNotIn("try-restart urnetwork.service", calls)
-            self.assertNotIn("start urnetwork.service", calls)
+            # nothing changed and the units are on: no call needs root
+            self.assertEqual([c for c in calls if not c.startswith(("is-active", "--user"))], [])
 
     def test_a_changed_unit_restarts_a_running_provider(self):
         with tempfile.TemporaryDirectory() as tmp:

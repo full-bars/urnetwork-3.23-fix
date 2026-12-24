@@ -75,6 +75,7 @@ uname() { printf '%s\n' "$PLATFORM"; }
 id() { printf '%s\n' "$UID_VALUE"; }
 getcap() { printf '%s %s\n' "$1" "$CAP_STATE"; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
+pr_err() { printf 'ERR: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 readlink() {
     case "$2" in
@@ -221,7 +222,7 @@ class ExtenderCapabilityOfferTest(unittest.TestCase):
                        extender_tty=str(tty_file) if tty == "ok" else str(Path(tmp) / "no-such-tty"))
             sudo_fn = "" if sudo == "absent" else r'''
 sudo() {
-    printf called > "$MARK"
+    printf '%s\n' "$*" >> "$MARK"
     [ "$SUDO_MODE" = ok ] || return 1
     printf set > "$CAPFILE"
 }
@@ -232,6 +233,7 @@ uname() { printf '%s\n' "$PLATFORM"; }
 id() { printf '%s\n' "$UID_VALUE"; }
 getcap() { [ -f "$CAPFILE" ] && printf '%s cap_net_bind_service=ep\n' "$1"; return 0; }
 pr_info() { printf 'INFO: %s\n' "$*"; }
+pr_err() { printf 'ERR: %s\n' "$*"; }
 pr_warn() { printf 'WARN: %s\n' "$*"; }
 has_systemd="$HAS_SYSTEMD"
 has_openrc="$HAS_OPENRC"
@@ -263,7 +265,7 @@ want_system_service() { [ "$ALREADY_SYSTEM" = 1 ]; }
                     if slave is not None:
                         os.close(slave)
             self.assertIn(result.returncode, allowed_rc, result.stderr)
-            return output, mark.exists()
+            return output, mark.read_text() if mark.exists() else ""
 
     def test_pipe_does_not_prompt_even_if_controlling_terminal_exists(self):
         out, called = self.run_offer(piped=True)
@@ -340,7 +342,8 @@ want_system_service() { [ "$ALREADY_SYSTEM" = 1 ]; }
     def test_systemd_offer_accept_asks_for_the_system_service_without_setcap(self):
         out, sudo_called = self.run_offer(
             answer="y", has_systemd="1", systemd_booted=True, allowed_rc=(10,))
-        self.assertFalse(sudo_called)
+        # the password is asked for here, and nothing else runs as root
+        self.assertEqual(sudo_called, "true\n")
         self.assertIn("Run it now? [y/N]", out)
         self.assertIn("system service", out)
         self.assertIn("not as root", out)
@@ -351,6 +354,12 @@ want_system_service() { [ "$ALREADY_SYSTEM" = 1 ]; }
         out, _ = self.run_offer(
             answer="y", has_systemd="1", systemd_booted=True, allowed_rc=(10,))
         self.assertIn("setting up the system service", out)
+
+    def test_systemd_offer_with_a_failed_sudo_leaves_the_provider_alone(self):
+        out, _ = self.run_offer(
+            answer="y", has_systemd="1", systemd_booted=True, sudo="fail")
+        self.assertIn("sudo failed", out)
+        self.assertNotIn("setting up the system service", out)
 
     def test_systemd_offer_decline_keeps_the_provider_running_and_names_the_later_command(self):
         out, sudo_called = self.run_offer(

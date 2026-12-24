@@ -133,6 +133,9 @@ func requestSystemService(verb string) error {
 		return fmt.Errorf("write %s request: %w", verb, err)
 	}
 
+	// empty again once done, so a later change to the file runs nothing
+	defer func() { _ = os.Truncate(file, 0) }()
+
 	begin := time.Now()
 	for {
 		state, err := readSystemUnitState()
