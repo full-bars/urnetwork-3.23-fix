@@ -5109,7 +5109,7 @@ func provide(opts docopt.Opts) {
 	if globalEnforcementLog != nil {
 		globalEnforcementLog.flush()
 	}
-	critLog("PROVIDER EXIT: normal shutdown (code=0)")
+	critLogBounded(exitLogWait, "PROVIDER EXIT: normal shutdown (code=0)")
 	// Explicitly close the DoH cache and flush retention events before
 	// os.Exit(0) since defers do not run on os.Exit. Both are idempotent —
 	// safe if already called by their defer (flushRetentionEvents guards on
@@ -5119,7 +5119,7 @@ func provide(opts docopt.Opts) {
 	FlushPersistentErrors()
 	flushLifetimeAndClientsOnExit(5 * time.Second)
 	// the recorder's own close runs on a goroutine that nothing waits for
-	flushClientLimitLog()
+	flushClientLimitLogOnExit(5 * time.Second)
 	flushVitalsOnExit(5 * time.Second)
 	flushMetricsCountersOnExit()
 	forceAuditPersist()

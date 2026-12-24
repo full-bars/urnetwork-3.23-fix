@@ -13,6 +13,22 @@ import (
 // It does nothing until the log is set up.
 var flushClientLimitLog = func() {}
 
+// flushClientLimitLogOnExit is flushClientLimitLog for a path that must go on:
+// it waits at most timeout, so a stalled state disk cannot hold an exit or a
+// hotswap. The line can then be lost.
+func flushClientLimitLogOnExit(timeout time.Duration) {
+	done := make(chan struct{})
+	flush := flushClientLimitLog
+	go func() {
+		defer close(done)
+		flush()
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
+}
+
 // clientLimitLogCounter counts transport close log lines without retaining a
 // per-proxy line on disk. The summary is per process, not per client identity.
 type clientLimitLogCounter struct {

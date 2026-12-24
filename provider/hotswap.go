@@ -352,14 +352,14 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
-			critLog("FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+			critLogBounded(exitLogWait, "FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
 			// No candidate is left to catch up, so this exit has to persist the
 			// counters itself: it skips main's shutdown block the same way the
 			// clean path does.
 			if err := connect.FlushMetricsCounters(); err != nil {
-				critLog("[metrics] counter flush at hotswap failure exit failed: %v", err)
+				critLogBounded(exitLogWait, "[metrics] counter flush at hotswap failure exit failed: %v", err)
 			}
-			flushClientLimitLog()
+			flushClientLimitLogOnExit(5 * time.Second)
 			flushVitalsOnExit(5 * time.Second)
 			exitFunc(1)
 			return
@@ -375,7 +375,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		if err := connect.FlushMetricsCounters(); err != nil {
 			tlog("[metrics] final counter flush at hotswap exit failed: %v\n", err)
 		}
-		flushClientLimitLog()
+		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
 		exitFunc(0)
 	}()
@@ -840,7 +840,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// execve replaces this image (same pid, cloexec fds closed), so
 		// pending vitals must reach disk before the swap or they vanish
 		// with the old image's memory.
-		flushClientLimitLog()
+		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
 
 		tlog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
@@ -877,7 +877,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 
 		if err := execInPlaceFunc(exe, args, cleanEnv); err != nil {
 			tlog("CRITICAL [hotswap] syscall.Exec failed: %v\n", err)
-			critLog("FATAL: syscall.Exec failed during hotswap: %v", err)
+			critLogBounded(exitLogWait, "FATAL: syscall.Exec failed during hotswap: %v", err)
 			exitFunc(1)
 			return fmt.Errorf("syscall.Exec: %w", err)
 		}
