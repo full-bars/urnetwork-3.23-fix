@@ -255,6 +255,49 @@ func TestDiagShareArchiveRedactsAndKeepsProxies(t *testing.T) {
 	}
 }
 
+func TestDiagObservedServerAddresses(t *testing.T) {
+	text := "activate address 127.0.0.1 -> 203.0.113.5\n" +
+		"activate address bogon -> 203.0.113.5\n" +
+		"activate address 203.0.113.5 -> 2001:DB8::9\n" +
+		"IPv6 ACTIVE 2001:db8::9; tcp 443 bound\n" +
+		"IPv4 ACTIVE 203.0.113.9\n"
+	got := strings.Join(diagObservedServerAddresses(text), ",")
+	want := "203.0.113.5,2001:db8::9,203.0.113.9"
+	if got != want {
+		t.Errorf("observed server addresses = %q, want %q", got, want)
+	}
+}
+
+func TestDiagShareRedactsObservedPublicAddress(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "diag", "20261215T120000Z")
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logs := "prod: 🌉 [extender]activate address 203.0.113.5 -> 203.0.113.9\n" +
+		"prod: 🌉❤️ [health][extender] serving | tcp 443 bound | IPv4 ACTIVE 203.0.113.9; tcp 443 bound\n" +
+		"prod: proxy 198.51.100.23:3128 unreachable\n"
+	if err := os.WriteFile(filepath.Join(bundle, "logs.txt"), []byte(logs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := buildTestShareArchive(bundle)
+	if err != nil {
+		t.Fatalf("buildShareArchive: %v", err)
+	}
+	entries := readShareArchive(t, archive)
+	got := entries["logs.txt"]
+	for _, gone := range []string{"203.0.113.5", "203.0.113.9"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("share archive leaks the server's public address %q:\n%s", gone, got)
+		}
+	}
+	if !strings.Contains(got, "server-ip-") {
+		t.Errorf("share archive lacks a server address stand-in:\n%s", got)
+	}
+	if !strings.Contains(got, "198.51.100.23:3128") {
+		t.Errorf("share archive lost the proxy address:\n%s", got)
+	}
+}
+
 func TestDiagCmdShareEndToEnd(t *testing.T) {
 	stubDiagLogs(t, "", "test stub")
 	bundle := seedShareBundle(t)

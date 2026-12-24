@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +40,10 @@ var (
 	diagProxyHostAtRe = regexp.MustCompile(`@([A-Za-z0-9._-]+):\d+`)
 	diagProxyHostV6Re = regexp.MustCompile(`@\[([0-9a-fA-F:]+)\]:\d+`)
 	diagProxyLineRe   = regexp.MustCompile(`(?i)prox[^\n]*?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d+`)
+	// Lines where the provider logs an address the platform sees for this
+	// host: behind NAT it is not one of the host's network card addresses.
+	diagActivateAddressRe = regexp.MustCompile(`activate address ([0-9A-Fa-f:.]+) -> ([0-9A-Fa-f:.]+)`)
+	diagActiveAddressRe   = regexp.MustCompile(`IPv[46] ACTIVE ([0-9A-Fa-f:.]+)`)
 	// diagShareAllowNames is every bundle text file the share archive
 	// may contain: the provider's plain-text evidence plus the files
 	// urnet-tools itself writes into a bundle. SHARE-NOTES.txt is
@@ -83,11 +89,40 @@ func diagProxyHosts(text string) map[string]bool {
 	return out
 }
 
+// diagObservedServerAddresses returns the addresses the provider logged as its
+// own: the one the platform sees when an activation address moves and the
+// active address on the extender health line. Behind NAT the public address is
+// not one of the host's interface addresses, and SHARE-NOTES says the server's
+// own addresses are replaced.
+func diagObservedServerAddresses(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		addr, err := netip.ParseAddr(s)
+		if err != nil || addr.IsLoopback() || addr.IsUnspecified() {
+			return
+		}
+		s = addr.Unmap().String()
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, m := range diagActivateAddressRe.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+		add(m[2])
+	}
+	for _, m := range diagActiveAddressRe.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+	}
+	return out
+}
+
 // diagServerReplacements maps this server's own identifying strings to
 // stable stand-ins. Proxy hosts are never replaced. IP stand-ins are
 // numbered in sorted order so the same address always gets the same
 // stand-in within one archive.
-func diagServerReplacements(proxyHosts map[string]bool) map[string]string {
+func diagServerReplacements(proxyHosts map[string]bool, observed []string) map[string]string {
 	home, _ := os.UserHomeDir()
 	var ips []string
 	if addrs, err := net.InterfaceAddrs(); err == nil {
@@ -105,6 +140,7 @@ func diagServerReplacements(proxyHosts map[string]bool) map[string]string {
 			ips = append(ips, ip.String())
 		}
 	}
+	ips = append(ips, observed...)
 	return diagServerReplacementsFor(proxyHosts, osHostname(), home, ips)
 }
 
@@ -134,6 +170,7 @@ func diagServerReplacementsFor(proxyHosts map[string]bool, hostname, home string
 		}
 	}
 	sort.Strings(own)
+	own = slices.Compact(own)
 	for i, ip := range own {
 		repl[ip] = fmt.Sprintf("server-ip-%d", i+1)
 	}
@@ -363,7 +400,7 @@ func buildShareArchive(bundle *diagBundle) (string, error) {
 		combined.WriteString("\n")
 	}
 	proxyHosts := diagProxyHosts(combined.String())
-	repl := diagServerReplacements(proxyHosts)
+	repl := diagServerReplacements(proxyHosts, diagObservedServerAddresses(combined.String()))
 	// One stand-in map for the whole archive, collected from every
 	// file before any of them is written, so an id keeps the same
 	// stand-in in every file it appears in. Ids that are labels of
