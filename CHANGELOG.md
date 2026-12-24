@@ -21,6 +21,7 @@
 ### Fixed
 
 - **A clock step no longer lengthens the peer send window hold.** The hold start is monotonic elapsed time from process start, so a wall clock step back cannot keep the limit on for longer.
+- **A window update no longer restarts the peer send window hold.** A repeated selective ack carries no tag and no new gap, so it does not reset the 30 second hold and the limit lapses on time.
 - **The router port mapping follows the carriers that are bound.** It was asked for once. A UDP carrier that bound only after a restart of the extender was advertised but never forwarded, and a lost one stayed forwarded. The extender now replaces the mappings when the bound set changes.
 
 ### Changed

@@ -131,8 +131,10 @@ func (self *sendWindowState) observeAdvertisement(ack *protocol.Ack) {
 		// bounded so that a hostile value cannot wrap
 		self.advertisedPlusOne.Store(int64(min(*ack.ReceiveWindowByteCount, 1<<40)) + 1)
 	}
-	// a selective ack is the peer saying it holds an item behind a gap
-	if ack.Selective {
+	// a selective ack with a tag is the peer saying it holds an item behind a
+	// gap. A window update repeats the latest ack with no tag, which is no new
+	// gap and must not restart the hold.
+	if ack.Selective && ack.Tag != nil {
 		self.observeHeld(time.Now())
 	}
 }
