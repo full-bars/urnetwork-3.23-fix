@@ -399,9 +399,7 @@ func TestProxyDoctorPlatform_SkipsWhenNoIdle(t *testing.T) {
 		srv := newPlatformTestServer(t, f.token, platformServeGeneral(1, false, 1, 0, 0), nil)
 		f.useServer(srv)
 		out, err := f.run()
-		if err != nil {
-			t.Fatalf("proxy doctor failed: %v", err)
-		}
+		doctorWantExit(t, err, 2) // no up proxy is a local problem
 		if srv.RequestCount() != 0 {
 			t.Fatalf("no idle proxy must skip platform requests, got %d", srv.RequestCount())
 		}
@@ -638,16 +636,16 @@ func TestProxyDoctorPlatform_RequestBudgetAtMost100(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proxy doctor failed: %v", err)
 	}
-	if got := len(srv.ClientRequestIDs()); got != 100 {
-		t.Fatalf("request budget should query 100 clients, got %d", got)
+	if got := len(srv.ClientRequestIDs()); got != 99 {
+		t.Fatalf("request budget should query 99 clients with the account request, got %d", got)
 	}
-	if got := srv.RequestCount(); got != 101 {
-		t.Fatalf("total requests should be 1 general + 100 clients, got %d", got)
+	if got := srv.RequestCount(); got != 100 {
+		t.Fatalf("total requests should be 1 general + 99 clients, got %d", got)
 	}
-	if len(f.clock.Waits()) != 99 {
-		t.Errorf("expected 99 pacing waits, got %d", len(f.clock.Waits()))
+	if len(f.clock.Waits()) != 98 {
+		t.Errorf("expected 98 pacing waits, got %d", len(f.clock.Waits()))
 	}
-	if !strings.Contains(out, "at most 100 proxies in 5 minutes") || !strings.Contains(out, "5 not asked yet") {
+	if !strings.Contains(out, "at most 100 requests in 5 minutes") || !strings.Contains(out, "6 not asked yet") {
 		t.Errorf("expected budget note in output:\n%s", out)
 	}
 }
@@ -1103,7 +1101,7 @@ func TestProxyDoctorPlatform_InterruptKeepsChecked(t *testing.T) {
 	if got := len(srv.ClientRequestIDs()); got != 1 {
 		t.Fatalf("interrupt during wait should keep 1 checked client, got %d", got)
 	}
-	for _, want := range []string{"Platform check", "Too many of the platform's test sites fail", "stopped with Ctrl-C", "1 of 5 idle proxies checked"} {
+	for _, want := range []string{"Platform check", "Too many of the platform's test sites fail", "stopped with Ctrl-C or SIGTERM", "1 of 5 idle proxies checked"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in interrupted output:\n%s", want, out)
 		}

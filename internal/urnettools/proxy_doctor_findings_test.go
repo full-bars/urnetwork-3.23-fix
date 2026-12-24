@@ -183,6 +183,11 @@ func TestProxyDoctorPlatform_FailedRunIsNotReplayed(t *testing.T) {
 			proxyDoctorPlatformSignalContext = func() (context.Context, context.CancelFunc) {
 				return context.WithCancel(context.Background())
 			}
+			// A failed run leaves the same 5 minute gap as a finished one.
+			f.clock.Advance(6 * time.Minute)
+			b, _ := os.ReadFile(filepath.Join(f.stateDir, "proxy_traffic.state"))
+			old := doctorLine(string(b), " Updated: ")
+			f.writeFile("proxy_traffic.state", strings.Replace(string(b), old, " Updated: "+f.clock.Now().Format(time.RFC3339), 1))
 			before := srv.RequestCount()
 			out, err := f.run()
 			if err != nil {
@@ -204,6 +209,7 @@ func TestProxyDoctor_UnenforcedOldOOMCapDoesNotWarn(t *testing.T) {
 	for _, mode := range []string{"", "shadow", "off"} {
 		t.Run("mode="+mode, func(t *testing.T) {
 			_, stateDir := setupDoctorFixtureHome(t)
+			seedDoctorPool(t, stateDir, 1, 1, 0)
 			if mode != "" {
 				setDoctorOOMMode(t, stateDir, mode)
 			}

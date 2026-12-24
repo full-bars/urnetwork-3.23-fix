@@ -588,7 +588,9 @@ Exit codes for scripts:
 - `0`: no warnings.
 - `2`: the report was built and lists warnings: running URL proxies below the
   target pool size while self-heal is on, an enforced OOM cap, held or
-  shed proxies, or a corrupt cap file (`oom_cap.json`, `thrash_cap.json`).
+  shed proxies, a corrupt cap file (`oom_cap.json`, `thrash_cap.json`), or a
+  `local_problem` verdict (the provider is stopped, no proxies are loaded, or
+  none is running or up).
 - `1`: the command cannot read the state (corrupt or unreadable `proxy.state`
   or `proxy_url.json`, or a bad target).
 
@@ -607,8 +609,11 @@ The first two lines are the verdict and the next step. The verdict is one of:
 | `platform_reason` | The platform holds most of the checked idle proxies back and says why. |
 | `still_measured` | The platform is still testing most of them. Wait, and avoid restarts. |
 | `nothing_wrong` | Most of them are ready and accepted. Earnings depend on client demand. |
-| `earning` | Every up proxy with a traffic record has billable traffic. |
+| `earning` | Every up proxy has billable traffic. |
 | `unknown` | It cannot be told yet. The line says why. |
+
+A `local_problem` verdict is a warning too: it is listed in `warnings` and the
+command exits 2. A proxy without a traffic record is never counted as fine.
 
 An idle proxy is up and has zero billable bytes since the provider started,
 read from `proxy_traffic.state`. The doctor does not judge traffic when the
@@ -628,24 +633,31 @@ A terminal run with idle proxies asks `GET /network/provider-status` once for
 the whole account, then once per proxy with `client_id`. It is the same command
 for 5 proxies and for 5,000:
 
-- One proxy per second, at most 100 in 5 minutes, at most 3 minutes per run.
+- One proxy per second, at most 100 requests in 5 minutes, one request for
+  the whole account included in that budget, and at most 3 minutes per run.
 - Every list, domain or address range gets its turn, so a small group is not
   hidden by a large one.
 - It stops early after 30 answers when one cause has 80% of them, more than 30
   proxies are left, and every group of 5 or more has 3 answers with the same
   cause in the lead.
 - It stops when the platform asks for a pause (`Retry-After`, or 15 minutes when
-  none is named), after 3 failures in a row, and on `Ctrl-C`. What is known by
-  then is shown.
+  none is named), after 3 failures in a row, and on `Ctrl-C` or `SIGTERM`. What
+  is known by then is shown.
 - The answers are kept for 6 hours in `~/.urnetwork/proxy_doctor_platform.json`
   (mode `0600`, no tokens, client ids, addresses or list names). The next run,
   5 minutes later or more, goes on with the proxies not asked yet and then
-  renews the oldest answers.
+  renews the oldest answers. The 5 minute gap applies after a failed run too.
+- The window count and each answer are written as the run goes, so a crash or
+  kill does not hand the next run a fresh budget or forget what was received.
+- A verdict built from saved answers older than 5 minutes names how old the
+  newest answer is.
 
 The login goes only to the API the provider itself uses: its `--api_url` flag,
-else the network saved with `choose_network`, else the main network. A list URL
-is shown by its host only. `--json` and output that is not a terminal show saved
-answers and send nothing. Platform answers do not change the exit code.
+else the network saved with `choose_network`, else the main network. On Windows
+the doctor cannot read the provider's command line, so it does not see
+`--api_url` and uses the saved network or the main network. A list URL is shown
+by its host only. `--json` and output that is not a terminal show saved answers
+and send nothing. Platform answers do not change the exit code.
 `urnet-docker proxy doctor` works the same way.
 
 ### UDP proxy coverage
