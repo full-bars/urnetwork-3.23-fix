@@ -13,6 +13,12 @@ import (
 // the sequence admits against. Growth above the configured window is in
 // transfer_window_growth.go.
 
+// The advertisement is the peer's capacity to hold data that arrived out of
+// order. Data that arrives in order is delivered at once and never held, so the
+// advertisement limits a sender only for this long after the peer last reported
+// holding something.
+const sendWindowHoldLapse = 30 * time.Second
+
 // how often a sequence with data outstanding samples its peer window and
 // minimum round trip into the histograms
 const sendWindowStatsInterval = time.Second
@@ -109,7 +115,10 @@ func histogramBucket(bounds []float64, value float64) int {
 type sendWindowState struct {
 	// advertised+1, so zero means the peer never advertised
 	advertisedPlusOne atomic.Int64
-	nextSample        time.Time
+	// when the peer last acknowledged an item out of order, in unix nanos.
+	// Written by the ack worker, zero until it happens.
+	heldAt     atomic.Int64
+	nextSample time.Time
 	// growth above the configured window, reserved from budget
 	held    ByteCount
 	budget  *TransferMemoryBudget
@@ -121,6 +130,10 @@ func (self *sendWindowState) observeAdvertisement(ack *protocol.Ack) {
 		// bounded so that a hostile value cannot wrap
 		self.advertisedPlusOne.Store(int64(min(*ack.ReceiveWindowByteCount, 1<<40)) + 1)
 	}
+	// a selective ack is the peer saying it holds an item behind a gap
+	if ack.Selective {
+		self.observeHeld(time.Now())
+	}
 }
 
 // advertised is the last window the peer advertised.
@@ -129,13 +142,22 @@ func (self *sendWindowState) advertised() (ByteCount, bool) {
 	return ByteCount(v - 1), 0 < v
 }
 
+func (self *sendWindowState) observeHeld(now time.Time) {
+	self.heldAt.Store(now.UnixNano())
+}
+
+func (self *sendWindowState) holding(now time.Time) bool {
+	heldAt := self.heldAt.Load()
+	return heldAt != 0 && now.UnixNano()-heldAt < int64(sendWindowHoldLapse)
+}
+
 // limit is the most a sequence keeps outstanding: the configured window plus any
-// held growth, or the peer's advertisement when that is smaller, in which case
-// byPeer is true. The resend queue always admits one item, so a zero limit
+// held growth, or the peer's advertisement when that is smaller and the peer is
+// holding data, in which case byPeer is true. The resend queue always admits one item, so a zero limit
 // cannot stall it.
-func (self *sendWindowState) limit(configured ByteCount) (window ByteCount, byPeer bool) {
+func (self *sendWindowState) limit(configured ByteCount, now time.Time) (window ByteCount, byPeer bool) {
 	window = configured + self.held
-	if advertised, ok := self.advertised(); ok && advertised < window {
+	if advertised, ok := self.advertised(); ok && advertised < window && self.holding(now) {
 		return advertised, true
 	}
 	return window, false

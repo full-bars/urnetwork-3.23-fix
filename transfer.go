@@ -3705,7 +3705,7 @@ func (self *SendSequence) Run() {
 
 		// approximate since this cannot consider the next message byte size
 		canQueue := func() bool {
-			window, _ := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount)
+			window, _ := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, time.Now())
 			resendCapacity := self.resendQueue.CanAdd(0, window)
 			if !unreliableFlightGates {
 				return resendCapacity
@@ -3729,7 +3729,7 @@ func (self *SendSequence) Run() {
 		if !canQueue() {
 			// wait for acks
 			// only the window counts as blocked, not the unreliable flight
-			window, windowByPeer := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount)
+			window, windowByPeer := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount, time.Now())
 			windowFull := !self.resendQueue.CanAdd(0, window)
 			var blockedStart time.Time
 			if windowFull {

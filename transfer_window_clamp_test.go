@@ -18,11 +18,7 @@ func outstandingAfterAdvertisement(t *testing.T, window int64) (items int, byteC
 			settings.MaxResendInterval = time.Hour
 			settings.AckTimeout = time.Hour
 		})
-		rig.send(2000)
-		synctest.Wait()
-		// acknowledge it, leaving nothing outstanding
-		rig.ackFirst(window)
-		synctest.Wait()
+		rig.holdThenDrain(window)
 		for range 64 {
 			rig.send(2000)
 		}
@@ -74,10 +70,7 @@ func TestWindowStatsCountBlockedByPeer(t *testing.T) {
 			settings.MaxResendInterval = time.Hour
 			settings.AckTimeout = time.Hour
 		})
-		rig.send(2000)
-		synctest.Wait()
-		rig.ackFirst(int64(kib(8)))
-		synctest.Wait()
+		rig.holdThenDrain(int64(kib(8)))
 		for range 32 {
 			rig.send(2000)
 		}
@@ -94,4 +87,55 @@ func TestWindowStatsCountBlockedByPeer(t *testing.T) {
 			t.Fatalf("time blocked on own window grew by %s", after.BlockedOwn-before.BlockedOwn)
 		}
 	})
+}
+
+// makes the peer report that it holds an item out of order, then acknowledges
+// everything, leaving nothing outstanding
+func (self *windowRig) holdThenDrain(window int64) {
+	self.send(2000)
+	self.send(2000)
+	synctest.Wait()
+	self.ack(self.seq.resendQueue.PeekLast(), window, true)
+	synctest.Wait()
+	self.ackFirst(window)
+	synctest.Wait()
+	self.ackFirst(window)
+	synctest.Wait()
+}
+
+// An in-order peer holds nothing, so its hold capacity does not limit the sender.
+func TestSendWindowIgnoresAdvertisementWhilePeerHoldsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := startWindowRig(t, func(settings *SendBufferSettings) {
+			settings.ResendQueueMaxByteCount = kib(64)
+			settings.SequenceBufferSize = 64
+			settings.MinResendInterval = time.Hour
+			settings.RttMinResendInterval = time.Hour
+			settings.MaxResendInterval = time.Hour
+			settings.AckTimeout = time.Hour
+		})
+		rig.send(2000)
+		synctest.Wait()
+		rig.ackFirst(int64(kib(8)))
+		synctest.Wait()
+		for range 64 {
+			rig.send(2000)
+		}
+		synctest.Wait()
+		if _, byteCount := rig.seq.resendQueue.QueueSize(); byteCount < kib(64) {
+			t.Fatalf("outstanding = %d, want the configured %d", byteCount, kib(64))
+		}
+	})
+}
+
+func TestSendWindowLimitLapsesAfterThePeerStopsHolding(t *testing.T) {
+	state := advertisedSendWindowState(kib(8))
+	start := time.Unix(1000, 0)
+	state.observeHeld(start)
+	if window, byPeer := state.limit(kib(64), start.Add(29*time.Second)); window != kib(8) || !byPeer {
+		t.Fatalf("window = %d byPeer = %t while holding", window, byPeer)
+	}
+	if window, byPeer := state.limit(kib(64), start.Add(31*time.Second)); window != kib(64) || byPeer {
+		t.Fatalf("window = %d byPeer = %t after the hold lapsed", window, byPeer)
+	}
 }

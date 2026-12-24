@@ -450,7 +450,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_disk_slow` | gauge | | 1 when the last disk benchmark judged the disk slow (under 50 MB/s) or it hung |
 | `urnet_disk_bench_age_seconds` | gauge | | Age of the last disk benchmark result |
 | `urnet_transfer_window_blocked_total` | counter | | Waits of a send sequence for send window space |
-| `urnet_transfer_window_blocked_seconds_total` | counter | `limit` | Time send sequences waited for window space, by which limit was full. `own` is this provider's send window, `peer` is a smaller window the peer advertised |
+| `urnet_transfer_window_blocked_seconds_total` | counter | `limit` | Time send sequences waited for window space, by which limit was full. `own` is this provider's send window, `peer` is a smaller window the peer advertised, which applies for 30 seconds after the peer last held data out of order |
 | `urnet_transfer_window_growth_bytes` | gauge | | Bytes send sequences hold now above their configured windows. Always 0 while `send-window-growth` is off |
 | `urnet_transfer_peer_window_bytes` | histogram | | Receive window the peer advertises, sampled once a second from each send sequence with data outstanding. A sequence is one sample a second, so this counts busy sequence seconds, not peers |
 | `urnet_transfer_peer_window_unadvertised_total` | counter | | The same samples for peers that never advertised a window |
