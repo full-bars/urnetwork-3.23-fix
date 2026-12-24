@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net"
 	"net/netip"
 	"net/url"
@@ -119,6 +120,8 @@ type extenderSeedRecovery struct {
 	// wakes the network client once a seed made an extender usable
 	wake func()
 
+	// spreads the retries of a fleet, so they are not on one fixed schedule
+	jitter             func(time.Duration) time.Duration
 	controlProbe       func(ctx context.Context, directory *connect.ExtenderDirectory) error
 	bundledRootKeys    func(networkHosts []string) *connect.ExtenderRootKeySet
 	configureBootstrap func(*connect.ExtenderSeedBootstrapSettings)
@@ -132,6 +135,11 @@ type extenderSeedRecovery struct {
 	backoff         time.Duration
 }
 
+// +-25 % of the backoff.
+func extenderSeedJitter(backoff time.Duration) time.Duration {
+	return time.Duration(float64(backoff) * (0.75 + 0.5*mathrand.Float64()))
+}
+
 func newExtenderSeedRecovery(apiUrl string) *extenderSeedRecovery {
 	recovery := &extenderSeedRecovery{
 		apiUrl:                apiUrl,
@@ -140,6 +148,7 @@ func newExtenderSeedRecovery(apiUrl string) *extenderSeedRecovery {
 		wake:                  func() {},
 		bundledRootKeys:       bundledExtenderRootKeys,
 		now:                   time.Now,
+		jitter:                extenderSeedJitter,
 	}
 	if apiHost, err := connect.ExtenderApiHostName(apiUrl); err == nil && net.ParseIP(apiHost) == nil {
 		recovery.networkHost = connect.ExtenderNetworkHostName(apiHost)
@@ -207,7 +216,7 @@ func (s *extenderSeedRecovery) step(ctx context.Context) time.Duration {
 		if s.backoff <= 0 {
 			s.backoff = extenderSeedMinBackoff
 		}
-		s.nextTime = s.now().Add(s.backoff)
+		s.nextTime = s.now().Add(s.jitter(s.backoff))
 		s.backoff = min(2*s.backoff, extenderSeedMaxBackoff)
 	}
 	return extenderSeedRecheckTimeout

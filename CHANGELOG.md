@@ -32,6 +32,7 @@
 - **The release check after signing verifies the signature.** `scripts/post-tag-check.sh` checks it with the built-in public keys and compares SHA256SUMS with the release assets. The release workflow stops instead of replacing the files of a signed release.
 - `urnet-tools` retries a failed signature download, says when it verified a release signature, and tells a mirror operator why a 403 stops the update.
 - A half-sent TLS hello to an extender with camouflage on is held for one header timeout, not two.
+- Seed mirror requests use the browser TLS hello and User-Agent, retries are spread, one mirror cannot use up the download budget, and every mirror is tried before any retry.
 - Release assets include SHA256SUMS for offline signing. `urnet-tools` updates check the signature when a release has one. A missing signature only warns, so an attacker can delete it and force digest-only verification. The installers and the Docker update scripts do not check it.
 - The extender's saved pacing record keeps what the platform accepted and refused, so after a restart the port status reports the platform's answer. A record saved by an older version shows its bound ports as not checked since restart.
 

@@ -36,8 +36,13 @@ import (
 //   - A redirect is followed only to a configured destination -- a mirror's
 //     host or one of RedirectHosts -- over https, at most MaxRedirectCount
 //     times.
+//   - A mirror is dialed with the browser hello of the normal dialers, ALPN
+//     http/1.1, and a browser User-Agent, so a request does not name a Go
+//     program. The server name is still in the clear.
 //   - Every mirror runs its own attempts, so a mirror that stalls holds up
-//     nothing but itself. Attempts, dials and bytes come from one budget, every
+//     nothing but itself. No mirror retries before every mirror has started its
+//     first attempt, and one mirror reads at most MaxMirrorByteCount.
+//     Attempts, dials and bytes come from one budget, every
 //     attempt has its own timeout, failed attempts back off, and the whole
 //     pass ends at its deadline or its context, whichever is first. A
 //     response is read to at most one byte past the 64 KiB envelope cap.
@@ -86,6 +91,9 @@ type ExtenderSeedBootstrapSettings struct {
 	MaxAttemptCount int
 	MaxDialCount    int
 	MaxByteCount    int64
+	// The bytes one mirror may read over its attempts, so that one mirror
+	// cannot spend MaxByteCount. <= 0 is the default.
+	MaxMirrorByteCount int64
 	// The backoff before a mirror's next attempt after a failed one, doubling
 	// to the max, with jitter. <= 0 is the default.
 	MinBackoff time.Duration
@@ -107,11 +115,13 @@ func DefaultExtenderSeedBootstrapSettings() *ExtenderSeedBootstrapSettings {
 		Timeout:          60 * time.Second,
 		AttemptTimeout:   15 * time.Second,
 		ParallelCount:    4,
-		MaxAttemptCount:  12,
-		MaxDialCount:     36,
-		MaxByteCount:     int64(4 * extenderSeedMaxArtifactByteCount),
-		MinBackoff:       1 * time.Second,
-		MaxBackoff:       10 * time.Second,
+		// one first attempt for every mirror a pass reads
+		MaxAttemptCount:    ExtenderSeedMaxMirrorCount,
+		MaxDialCount:       36,
+		MaxByteCount:       int64(4 * extenderSeedMaxArtifactByteCount),
+		MaxMirrorByteCount: int64(2 * extenderSeedMaxArtifactByteCount),
+		MinBackoff:         1 * time.Second,
+		MaxBackoff:         10 * time.Second,
 	}
 }
 
@@ -241,6 +251,9 @@ func normalizeExtenderSeedBootstrapSettings(
 	if copied.MaxByteCount <= 0 {
 		copied.MaxByteCount = defaults.MaxByteCount
 	}
+	if copied.MaxMirrorByteCount <= 0 {
+		copied.MaxMirrorByteCount = defaults.MaxMirrorByteCount
+	}
 	if copied.MinBackoff <= 0 {
 		copied.MinBackoff = defaults.MinBackoff
 	}
@@ -255,6 +268,12 @@ func normalizeExtenderSeedBootstrapSettings(
 	return &copied
 }
 
+// The User-Agent of a mirror request: the browser of the hello.
+var extenderSeedUserAgent = fmt.Sprintf(
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36",
+	ChromeClientHelloReferenceVersion,
+)
+
 // One configured mirror as the pass reads it.
 type extenderSeedPassMirror struct {
 	index int
@@ -265,6 +284,8 @@ type extenderSeedPassMirror struct {
 	port uint16
 	// the dns-independent route, invalid for none
 	addrPort netip.AddrPort
+	// bytes this mirror has read, touched only by its own loop
+	byteCount int64
 }
 
 // The shared budget of one pass.
@@ -344,6 +365,9 @@ type extenderSeedBootstrapPass struct {
 	redirectHosts map[string]bool
 	client        *http.Client
 	transport     *http.Transport
+	tlsHandshaker *clientTlsHandshaker
+	// done once per mirror loop, at its first attempt or when it ends without
+	firstAttempts sync.WaitGroup
 }
 
 func newExtenderSeedBootstrapPass(
@@ -362,6 +386,7 @@ func newExtenderSeedBootstrapPass(
 		},
 		hostAddrPorts: map[string]netip.AddrPort{},
 		redirectHosts: map[string]bool{},
+		tlsHandshaker: newClientTlsHandshaker(TlsClientHelloFingerprintChrome),
 	}
 	for _, redirectHost := range settings.RedirectHosts {
 		if host := strings.ToLower(strings.TrimSpace(redirectHost)); host != "" {
@@ -372,11 +397,8 @@ func newExtenderSeedBootstrapPass(
 		// a mirror is dialed directly, never through a proxy the host names
 		Proxy:       nil,
 		DialContext: self.dialContext,
-		TLSClientConfig: &tls.Config{
-			RootCAs:    settings.RootCAs,
-			MinVersion: tls.VersionTLS12,
-		},
-		TLSHandshakeTimeout:    settings.AttemptTimeout,
+		// every mirror url is https, so this is the dial that runs
+		DialTLSContext:         self.dialTlsContext,
 		ResponseHeaderTimeout:  settings.AttemptTimeout,
 		MaxResponseHeaderBytes: extenderSeedMaxResponseHeaderByteCount,
 		// every attempt dials its own connection: a connection is never
@@ -489,6 +511,30 @@ func (self *extenderSeedBootstrapPass) dialContext(ctx context.Context, network 
 	return dialContext(ctx, network, target)
 }
 
+// The tls dial: the tcp dial above, then the hello of the normal dialers with
+// ALPN http/1.1, as a browser offers for a websocket.
+func (self *extenderSeedBootstrapPass) dialTlsContext(ctx context.Context, network string, address string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	// the transport dials past its request's context, so bound it here
+	ctx, cancel := context.WithTimeout(ctx, self.settings.AttemptTimeout)
+	defer cancel()
+	return dialRetryingWithoutTrustAnchors(ctx, func(ctx context.Context) (net.Conn, error) {
+		conn, err := self.dialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return self.tlsHandshaker.handshake(ctx, conn, &tls.Config{
+			ServerName: host,
+			RootCAs:    self.settings.RootCAs,
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+		})
+	})
+}
+
 func (self *extenderSeedBootstrapPass) checkRedirect(request *http.Request, via []*http.Request) error {
 	if self.settings.MaxRedirectCount < len(via) {
 		return errExtenderSeedRedirect
@@ -536,6 +582,7 @@ func (self *extenderSeedBootstrapPass) run(ctx context.Context) (*ExtenderSeedBo
 	var mirrorLoops sync.WaitGroup
 	for _, mirror := range mirrors {
 		mirrorLoops.Add(1)
+		self.firstAttempts.Add(1)
 		go HandleError(func() {
 			defer mirrorLoops.Done()
 			self.runMirror(passCtx, mirror, semaphore, fetches)
@@ -655,8 +702,24 @@ func (self *extenderSeedBootstrapPass) runMirror(
 	canceled := func() {
 		send(&extenderSeedPassFetch{mirror: mirror, outcome: ExtenderSeedMirrorOutcomeCanceled})
 	}
+	firstAttemptDone := sync.OnceFunc(self.firstAttempts.Done)
+	defer firstAttemptDone()
+	everyMirrorStarted := make(chan struct{})
 	backoff := self.settings.MinBackoff
-	for {
+	for attempt := 0; ; attempt++ {
+		if attempt == 1 {
+			// every mirror gets a first attempt before any retry
+			go func() {
+				self.firstAttempts.Wait()
+				close(everyMirrorStarted)
+			}()
+			select {
+			case <-everyMirrorStarted:
+			case <-ctx.Done():
+				canceled()
+				return
+			}
+		}
 		if ctx.Err() != nil {
 			canceled()
 			return
@@ -677,6 +740,7 @@ func (self *extenderSeedBootstrapPass) runMirror(
 			send(&extenderSeedPassFetch{mirror: mirror, outcome: ExtenderSeedMirrorOutcomeBudget})
 			return
 		}
+		firstAttemptDone()
 		artifact, outcome, retry := self.fetch(ctx, mirror)
 		<-semaphore
 		send(&extenderSeedPassFetch{
@@ -715,6 +779,7 @@ func (self *extenderSeedBootstrapPass) fetch(ctx context.Context, mirror *extend
 		return nil, ExtenderSeedMirrorOutcomeInvalid, false
 	}
 	request.Header.Set("Accept", "application/octet-stream, text/plain")
+	request.Header.Set("User-Agent", extenderSeedUserAgent)
 	response, err := self.client.Do(request)
 	if err != nil {
 		outcome, retry := self.classifyFetchError(ctx, attemptCtx, err)
@@ -730,7 +795,11 @@ func (self *extenderSeedBootstrapPass) fetch(ctx context.Context, mirror *extend
 	if int64(extenderSeedMaxArtifactByteCount) < response.ContentLength {
 		return nil, ExtenderSeedMirrorOutcomeTooLarge, false
 	}
-	artifact, err := self.readArtifact(response.Body)
+	artifact, err := self.readArtifact(&extenderSeedMirrorReader{
+		reader: response.Body,
+		mirror: mirror,
+		max:    self.settings.MaxMirrorByteCount,
+	})
 	if err != nil {
 		if errors.Is(err, errExtenderSeedTooLarge) {
 			return nil, ExtenderSeedMirrorOutcomeTooLarge, false
@@ -769,6 +838,26 @@ func (self *extenderSeedBootstrapPass) readArtifact(body io.Reader) ([]byte, err
 			return nil, err
 		}
 	}
+}
+
+// Counts a response body against its mirror's share, and ends it past that.
+type extenderSeedMirrorReader struct {
+	reader io.Reader
+	mirror *extenderSeedPassMirror
+	max    int64
+}
+
+func (self *extenderSeedMirrorReader) Read(p []byte) (int, error) {
+	available := self.max - self.mirror.byteCount
+	if available <= 0 {
+		return 0, errExtenderSeedByteBudget
+	}
+	if available < int64(len(p)) {
+		p = p[:available]
+	}
+	n, err := self.reader.Read(p)
+	self.mirror.byteCount += int64(n)
+	return n, err
 }
 
 // The outcome of a failed request, and whether another attempt could change
