@@ -44,6 +44,9 @@ func TestUserLimitEvictsBeforeInserting(t *testing.T) {
 		settings.UserLimit = 2
 		settings.Log = NewNoopLogger()
 		b := newTcpBuffer[int](ctx, nil, settings, nil)
+		var counters natFlowCounters
+		counters.init()
+		b.flowCounters = &counters.tcp
 		old := NewTcpSequence(ctx, nil, source, 0, 4, ip, 1, ip, 2, settings)
 		next := NewTcpSequence(ctx, nil, source, 0, 4, ip, 3, ip, 4, settings)
 		defer old.Close()
@@ -51,6 +54,8 @@ func TestUserLimitEvictsBeforeInserting(t *testing.T) {
 		b.sequences[1] = old
 		b.sequences[2] = next
 		b.sourceSequences[source] = map[int]*TcpSequence{1: old, 2: next}
+		counters.tcp.indexed()
+		counters.tcp.indexed()
 		b.tcpSend(3, ip, ip, source, TransferKey{}, 0, 4, &parsedTcp{syn: true}, time.Second, nil)
 		b.mutex.Lock()
 		defer b.mutex.Unlock()
@@ -64,6 +69,10 @@ func TestUserLimitEvictsBeforeInserting(t *testing.T) {
 			if seq.ctx.Err() != nil && b.sequences[id] == seq {
 				t.Fatal("canceled flow remains indexed")
 			}
+		}
+		// an evicted flow leaves the live count with the index
+		if got, want := counters.tcp.flowCount.Load(), int64(len(b.sequences)); got != want {
+			t.Fatalf("tcp flowCount = %d, indexed flows = %d", got, want)
 		}
 	})
 }

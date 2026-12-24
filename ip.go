@@ -2414,6 +2414,7 @@ func (self *TcpBuffer[BufferId]) removeSequenceWithLock(bufferId BufferId, seque
 		return
 	}
 	delete(self.sequences, bufferId)
+	self.flowCounters.unindexed()
 	sourceSequences := self.sourceSequences[sequence.source]
 	delete(sourceSequences, bufferId)
 	if len(sourceSequences) == 0 {

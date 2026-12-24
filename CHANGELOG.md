@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- **The TCP live flow count goes down again when the per-source limit evicts a flow.** The count only ever rose, so the reported live TCP flows stayed high after the per-source limit retired a flow.
 - **The router port mapping follows the carriers that are bound.** It was asked for once. A UDP carrier that bound only after a restart of the extender was advertised but never forwarded, and a lost one stayed forwarded. The extender now replaces the mappings when the bound set changes.
 
 ### Changed
