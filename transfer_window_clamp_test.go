@@ -139,3 +139,22 @@ func TestSendWindowLimitLapsesAfterThePeerStopsHolding(t *testing.T) {
 		t.Fatalf("window = %d byPeer = %t after the hold lapsed", window, byPeer)
 	}
 }
+
+// The peer window clamp is on by default and can be turned off live.
+func TestSendWindowPeerLimitSwitch(t *testing.T) {
+	if !SendWindowPeerLimitEnabled() {
+		t.Fatal("peer window limit must default on")
+	}
+	t.Cleanup(func() { SetSendWindowPeerLimit(true) })
+	state := advertisedSendWindowState(kib(8))
+	start := time.Unix(1000, 0)
+	state.observeHeld(start)
+	SetSendWindowPeerLimit(false)
+	if window, byPeer := state.limit(kib(64), start.Add(time.Second)); window != kib(64) || byPeer {
+		t.Fatalf("switch off: window = %d byPeer = %t, want %d false", window, byPeer, kib(64))
+	}
+	SetSendWindowPeerLimit(true)
+	if window, byPeer := state.limit(kib(64), start.Add(time.Second)); window != kib(8) || !byPeer {
+		t.Fatalf("switch on: window = %d byPeer = %t, want %d true", window, byPeer, kib(8))
+	}
+}

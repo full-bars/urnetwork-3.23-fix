@@ -255,6 +255,7 @@ var setKeyHelps = []string{
 	"  p2p-source-binding  off|count|drop  bound peer source handling (default: drop). Multihop P2P requires count or off",
 	"  p2p-forged-source-drop on|off     drop direct frames claiming platform or self (default: on)",
 	"  send-window-growth  on|off        let a send window grow on long fast paths (default: off, beta). Needs a 4 MiB window and a host with 3000 MiB or more",
+	"  send-window-peer-limit on|off     limit a sender to the peer's advertised receive window after the peer holds data out of order (default: on)",
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on). A server that accepts the offer sends small frames as datagrams, while provider sends stay on the stream unless h3-datagram-send is on. Live: re-dials H3, which does not count as a drop",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
 	"  tls-hello           go|chrome     which TLS ClientHello new connections present (default: chrome). chrome: a Chrome browser hello, which a filtering network is less likely to single out. go: Go's own hello. on and off also work: on is chrome, off is go. Live, no restart: only new dials change and open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO (go or chrome). 'set tls-hello go' is the kill switch",
@@ -303,7 +304,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
 		return false
 	}
 	return true
@@ -668,6 +669,7 @@ func formatSets(p Provider, want string) error {
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
 		{"send-window-growth", "send_window_growth"},
+		{"send-window-peer-limit", "send_window_peer_limit"},
 		{"h3-datagram", "h3_datagram"},
 		{"h3-datagram-send", "h3_datagram_send"},
 		{"ip-version", "ip_version"},
