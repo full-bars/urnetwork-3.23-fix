@@ -48,7 +48,7 @@ func TestSendWindowGrowsToTwiceTheDeliveredBandwidthDelay(t *testing.T) {
 	state := advertisedSendWindowState(mib(32))
 	feedSendWindow(state, mib(4), kib(512))
 
-	window, byPeer := state.limit(mib(4))
+	window, byPeer := state.limit(mib(4), time.Unix(3000, 0))
 	if window != mib(10) || byPeer {
 		t.Fatalf("window = %d byPeer = %t, want %d", window, byPeer, mib(10))
 	}
@@ -57,7 +57,7 @@ func TestSendWindowGrowsToTwiceTheDeliveredBandwidthDelay(t *testing.T) {
 	}
 
 	state.release()
-	if window, _ := state.limit(mib(4)); window != mib(4) || budget.UsedByteCount() != 0 {
+	if window, _ := state.limit(mib(4), time.Unix(3000, 0)); window != mib(4) || budget.UsedByteCount() != 0 {
 		t.Fatalf("after release window = %d, budget used = %d", window, budget.UsedByteCount())
 	}
 }
@@ -71,7 +71,7 @@ func TestSendWindowGrowthFollowsAFallingRate(t *testing.T) {
 	for i := range 100 {
 		state.observeAcked(kib(8), start.Add(time.Duration(i)*10*time.Millisecond), mib(4), roundTrip)
 	}
-	if window, _ := state.limit(mib(4)); window != mib(4) || budget.UsedByteCount() != 0 {
+	if window, _ := state.limit(mib(4), time.Unix(3000, 0)); window != mib(4) || budget.UsedByteCount() != 0 {
 		t.Fatalf("window = %d, budget used = %d, want the configured window", window, budget.UsedByteCount())
 	}
 }
@@ -80,7 +80,7 @@ func TestSendWindowGrowthStaysWithinTheAdvertisement(t *testing.T) {
 	useSendWindowGrowth(t, mib(64), growthTestHostByteCount)
 	state := advertisedSendWindowState(mib(6))
 	feedSendWindow(state, mib(4), kib(512))
-	if window, _ := state.limit(mib(4)); window != mib(6) {
+	if window, _ := state.limit(mib(4), time.Unix(3000, 0)); window != mib(6) {
 		t.Fatalf("window = %d, want the advertised %d", window, mib(6))
 	}
 }
@@ -94,10 +94,10 @@ func TestSendWindowGrowthSharesOneBudget(t *testing.T) {
 		feedSendWindow(state, mib(4), kib(512))
 		states = append(states, state)
 	}
-	if window, _ := states[0].limit(mib(4)); window != mib(8) {
+	if window, _ := states[0].limit(mib(4), time.Unix(3000, 0)); window != mib(8) {
 		t.Fatalf("first window = %d, want %d", window, mib(8))
 	}
-	if window, _ := states[5].limit(mib(4)); window != mib(4) {
+	if window, _ := states[5].limit(mib(4), time.Unix(3000, 0)); window != mib(4) {
 		t.Fatalf("last window = %d, want the configured %d", window, mib(4))
 	}
 	if budget.UsedByteCount() != mib(16) {
@@ -137,7 +137,7 @@ func TestSendWindowGrowthHoldsTheConfiguredWindow(t *testing.T) {
 				state = advertisedSendWindowState(mib(32))
 			}
 			feedSendWindow(state, c.configured, kib(512))
-			if window, _ := state.limit(c.configured); window != c.configured || budget.UsedByteCount() != 0 {
+			if window, _ := state.limit(c.configured, time.Unix(3000, 0)); window != c.configured || budget.UsedByteCount() != 0 {
 				t.Fatalf("window = %d, budget used = %d", window, budget.UsedByteCount())
 			}
 		})

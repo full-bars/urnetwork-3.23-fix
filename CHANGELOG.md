@@ -28,7 +28,7 @@
 
 ### Changed
 
-- **The sender stays within the receive window a peer advertises.** A send sequence now keeps no more outstanding than the smaller of its own window and the peer's advertised one, and always at least one message. Before, it could send more than a small peer can hold and then resend what the peer evicted. A peer that advertises nothing is treated as before.
+- **The sender stays within the receive window a peer advertises while the path is losing data.** After a peer reports holding data behind a gap, a send sequence keeps no more outstanding than the smaller of its own window and the peer's advertised one, for 30 seconds, and always at least one message. Before, it could send far more than a small peer can hold and then resend what the peer dropped. On a clean path nothing changes.
 
 - Restrict an owned control socket directory before creating the socket.
 - Enforce the per-source TCP and UDP flow limit when admitting a new flow.

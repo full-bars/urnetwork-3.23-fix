@@ -89,10 +89,15 @@ func (self *windowRig) send(byteCount int) bool {
 // ackFirst acknowledges the oldest queued item, advertising window when it is
 // not negative.
 func (self *windowRig) ackFirst(window int64) {
-	item := self.seq.resendQueue.PeekFirst()
+	self.ack(self.seq.resendQueue.PeekFirst(), window, false)
+}
+
+func (self *windowRig) ack(item *sendItem, window int64, selective bool) {
 	ack := &protocol.Ack{
-		MessageId: item.messageId.Bytes(),
-		Tag:       &protocol.Tag{SendTime: uint64(item.sendTime.UnixMilli())},
+		SequenceId: self.seq.sequenceId.Bytes(),
+		Selective:  selective,
+		MessageId:  item.messageId.Bytes(),
+		Tag:        &protocol.Tag{SendTime: uint64(item.sendTime.UnixMilli())},
 	}
 	if 0 <= window {
 		advertised := uint64(window)

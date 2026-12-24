@@ -95,7 +95,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ## Send window and the peer's advertisement (2026-12-23)
 
-- A send sequence stays within the receive window its peer advertises. The decoder for acks now reads that field. Before, it was dropped.
+- After a peer holds data out of order, a send sequence stays within the receive window that peer advertises, for 30 seconds. The decoder for acks now reads that field. Before, it was dropped.
 - `/metrics` reports time blocked on the window, peer advertised windows and minimum round trips.
 - `send-window-growth` (off by default, beta) lets a window grow on long fast paths, from one 32 MiB budget. This is the fork's own rule with no pacing, and differs from upstream's window layer.
 
