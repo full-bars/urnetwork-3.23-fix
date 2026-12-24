@@ -103,7 +103,12 @@ type ProxyDoctorReport struct {
 	CapExplainsAll     bool                 `json:"cap_explains_all"`
 	CapExplanation     string               `json:"cap_explanation,omitempty"`
 	Warnings           []string             `json:"warnings,omitempty"`
+	Verdict            ProxyDoctorVerdict   `json:"verdict"`
+	Traffic            *ProxyDoctorTraffic  `json:"traffic,omitempty"`
 	Platform           *ProxyDoctorPlatform `json:"platform,omitempty"`
+
+	state    *doctorProxyState
+	urlState *doctorProxyURLState
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
@@ -204,13 +209,15 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 		return err
 	}
 
+	var idle []doctorIdleProxy
+	report.Traffic, idle = readDoctorTraffic(target, report, now)
+	report.Platform = runProxyDoctorPlatform(errOut, target, report, idle, jsonMode)
+	report.Verdict = proxyDoctorVerdict(report)
 	if !jsonMode {
 		if err := writeProxyDoctorText(out, report); err != nil {
 			return err
 		}
-	}
-	report.Platform = runProxyDoctorPlatform(out, target, report, jsonMode, now)
-	if jsonMode {
+	} else {
 		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(report); err != nil {
@@ -532,6 +539,8 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		CapExplainsAll:     capExplainsAll,
 		CapExplanation:     capExplanation,
 		Warnings:           warnings,
+		state:              state,
+		urlState:           urlState,
 	}, nil
 }
 
@@ -1119,6 +1128,9 @@ func sortDoctorItems(items []ProxyDoctorItem) {
 
 func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintln(out, "Proxy Doctor")
+	writeProxyDoctorFindings(out, r)
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "Local details:")
 	fmt.Fprintf(out, "  Time:             %s\n", r.Time)
 	if r.TimeZone == "" {
 		fmt.Fprintln(out, "  Time zone:        zone unknown")
@@ -1188,9 +1200,7 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 		fmt.Fprintln(out, "Cached URL proxies not running: none")
 	} else {
 		fmt.Fprintf(out, "Cached URL proxies not running (%d):\n", len(r.CachedMissing))
-		for _, item := range r.CachedMissing {
-			fmt.Fprintf(out, "  %s  [%s]  %s\n", item.Address, item.State, item.Reason)
-		}
+		writeDoctorItems(out, r.CachedMissing)
 	}
 
 	fmt.Fprintln(out)
@@ -1198,9 +1208,7 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 		fmt.Fprintln(out, "Running proxies not up: none")
 	} else {
 		fmt.Fprintf(out, "Running proxies not up (%d):\n", len(r.RunningNotUp))
-		for _, item := range r.RunningNotUp {
-			fmt.Fprintf(out, "  %s  [%s]  %s\n", item.Address, item.State, item.Reason)
-		}
+		writeDoctorItems(out, r.RunningNotUp)
 	}
 
 	fmt.Fprintln(out)
@@ -1208,11 +1216,18 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	if r.CapExplanation != "" {
 		fmt.Fprintln(out, r.CapExplanation)
 	}
-	if len(r.Warnings) > 0 {
-		fmt.Fprintln(out)
-		for _, w := range r.Warnings {
-			fmt.Fprintf(out, "warning: %s\n", w)
-		}
-	}
 	return nil
+}
+
+// doctorTextListMax keeps the text report readable on a pool of thousands.
+const doctorTextListMax = 20
+
+func writeDoctorItems(out io.Writer, items []ProxyDoctorItem) {
+	for i, item := range items {
+		if i == doctorTextListMax {
+			fmt.Fprintf(out, "  ... and %d more ('urnet-tools proxy doctor --json' lists all)\n", len(items)-i)
+			return
+		}
+		fmt.Fprintf(out, "  %s  [%s]  %s\n", item.Address, item.State, item.Reason)
+	}
 }
