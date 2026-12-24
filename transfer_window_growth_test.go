@@ -190,3 +190,21 @@ func TestSendWindowGrowthRaisesGoodputOnALongPath(t *testing.T) {
 		t.Fatalf("budget used after close = %d", budget.UsedByteCount())
 	}
 }
+
+// The documented limit: a memory target at the 64 MiB reference or above
+// does not hold the configured window.
+func TestSendWindowGrowthAllowsTargetAtReference(t *testing.T) {
+	budget := useSendWindowGrowth(t, mib(64), growthTestHostByteCount)
+	previous := MemoryBudget()
+	SetMemoryBudget(referenceMemoryBudgetByteCount)
+	t.Cleanup(func() { SetMemoryBudget(previous) })
+	state := advertisedSendWindowState(mib(32))
+	feedSendWindow(state, mib(4), kib(512))
+	if window, _ := state.limit(mib(4), time.Unix(3000, 0)); window != mib(10) {
+		t.Fatalf("window = %d, want %d", window, mib(10))
+	}
+	if budget.UsedByteCount() != mib(6) {
+		t.Fatalf("budget used = %d, want %d", budget.UsedByteCount(), mib(6))
+	}
+	state.release()
+}
