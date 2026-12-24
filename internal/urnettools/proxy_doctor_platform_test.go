@@ -135,7 +135,7 @@ func (f *doctorPlatformFixture) writeFile(name, content string) {
 
 func (f *doctorPlatformFixture) useServer(s *platformTestServer) {
 	f.t.Helper()
-	f.writeFile("api_url", s.srv.URL)
+	f.writeFile("network.json", fmt.Sprintf(`{"api_url":%q,"connect_url":"wss://unused.example"}`, s.srv.URL))
 }
 
 func (f *doctorPlatformFixture) run(args ...string) (string, error) {
@@ -455,7 +455,7 @@ func TestProxyDoctorPlatform_ChecksIdleAndStreamsGroupedReasons(t *testing.T) {
 	f := newDoctorPlatformFixture(t, true)
 	listPath := filepath.Join(f.stateDir, "office-proxies.txt")
 	urlSecret := "https://listuser:listpass@lists.example/feed.txt?token=querysecret"
-	displayURL := "https://lists.example/feed.txt"
+	displayURL := "https://lists.example"
 	proxies := map[string]map[string]any{
 		"198.51.100.10:1080":        platformProxyEntry(1, "up", "file"),
 		"198.51.100.11:1080":        platformProxyEntry(2, "up", "file"),

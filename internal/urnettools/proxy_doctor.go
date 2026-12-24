@@ -600,16 +600,21 @@ func readDoctorCaps(stateDir string, procEnv map[string]string, targetPoolSize i
 	if err := readDoctorOptionalJSON(filepath.Join(stateDir, "oom_cap.json"), &oomSt); err != nil {
 		warnings = append(warnings, formatDoctorCorruptCapWarning("oom_cap.json", err))
 	}
+	// Shadow and off modes keep the file but trim nothing, so only an enforced
+	// cap is worth a warning.
 	if oomMode == "on" && oomSt.Cap > 0 {
-		warnings = append(warnings, fmt.Sprintf(
-			"OOM cap %d is active and trims the pool to %d proxies. Run 'urnet-tools set oom-cap off' to clear the standing cap, or restart the provider to let it relax.",
-			oomSt.Cap, oomSt.Cap))
-	}
-	if oomSt.Cap > 0 && oomSt.SinceUnix > 0 {
-		if age := now.Sub(time.Unix(oomSt.SinceUnix, 0)); age > doctorOOMCapStaleAfter {
+		age := time.Duration(0)
+		if oomSt.SinceUnix > 0 {
+			age = now.Sub(time.Unix(oomSt.SinceUnix, 0))
+		}
+		if age > doctorOOMCapStaleAfter {
 			warnings = append(warnings, fmt.Sprintf(
 				"OOM cap %d has been standing for %d days and relaxes only when the provider starts. Restart the provider, or run 'urnet-tools set oom-cap off' to clear it now.",
 				oomSt.Cap, int(age/(24*time.Hour))))
+		} else {
+			warnings = append(warnings, fmt.Sprintf(
+				"OOM cap %d is active and trims the pool to %d proxies. Run 'urnet-tools set oom-cap off' to clear the standing cap, or restart the provider to let it relax.",
+				oomSt.Cap, oomSt.Cap))
 		}
 	}
 

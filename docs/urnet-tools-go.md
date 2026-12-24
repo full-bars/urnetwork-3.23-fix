@@ -104,7 +104,7 @@ The full flow, including where to run each form and what settlement pays, is in 
 | `proxy ids [target]` | **(New in 31.0)** Show the `client_id` the platform assigned to each proxy, including the `direct` transport. Read from the provider's local client-JWT store; the bearer tokens themselves are never printed. |
 | Exclusion via `proxy remove --match=<pattern>` | See `proxy remove` above. `--match=<pattern>` removes matching proxies and persists the pattern so future URL refreshes skip them. There is no `proxy exclude` subcommand. |
 | `proxy health [target]` | Display live health state (Up, Down, Dead, Degraded). |
-| `proxy doctor [target] [--json]` | Read-only diagnosis of why cached and configured proxies loaded or did not. Shows the binding cap, per-proxy reasons from `proxy.state` and `proxy_url.json` (including the provider's last launch error), plain-language warnings with the command that fixes each, and, when idle up proxies exist, their platform status from `network/provider-status` grouped by source list/URL, domain or address range. Exit code 0 is healthy, 2 means warnings (the running pool is below the target, a memory cap is active or stale, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` carries the same warnings in its `warnings` list and uses only the 5-minute cached platform results. |
+| `proxy doctor [target] [--json]` | Read-only diagnosis of why cached and configured proxies loaded or did not. Shows the binding cap, per-proxy reasons from `proxy.state` and `proxy_url.json` (including the provider's last launch error), plain-language warnings with the command that fixes each, and, when idle up proxies exist, their platform status from `network/provider-status` grouped by source list/URL, domain or address range. Exit code 0 is healthy, 2 means warnings (the running pool is below the target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` carries the same warnings in its `warnings` list and uses only the 5-minute cached platform results. |
 | `proxy traffic [target]` | Display bandwidth, billable traffic, and active NAT sessions per proxy. |
 | `proxy remove-dead [target]` | Interactively prune dead, inactive, and degraded proxies. Accepts `--degraded=<duration>` (default `24h` when bare `--degraded` is passed) and honors `--preview` / `--dry-run`. Removed proxies leave `proxy.state` at once, while load-shed proxies keep their entry. |
 | `summary [target]` | Fleet-style summary of proxy counts by source (url, file, internal). Top-level command, not a `proxy` subcommand. |
@@ -586,7 +586,7 @@ Exit codes for scripts:
 
 - `0`: healthy, no warnings.
 - `2`: the report was built and lists warnings: running URL proxies below the
-  target pool size while self-heal is on, an active or stale OOM cap, held or
+  target pool size while self-heal is on, an enforced OOM cap, held or
   shed proxies, or a corrupt cap file (`oom_cap.json`, `thrash_cap.json`).
 - `1`: the command cannot read the state (corrupt or unreadable `proxy.state`
   or `proxy_url.json`, or a bad target).
@@ -602,18 +602,25 @@ After the local report, a terminal run checks the platform for the proxy
 reason, but only when at least one up proxy is idle. Idle means zero billable
 bytes in the local `proxy_traffic.state` snapshot, the only per-proxy traffic
 window available locally; proxy credentials and client ids are never printed
-or cached, and the check keeps the provider's configured API URL and login.
-When no proxy is idle, or the traffic snapshot is missing, the platform section
-says it was skipped.
+or cached. The check uses the provider's login and asks the API the provider
+itself uses: its `--api_url` flag, else the network saved with
+`choose_network`, else the main network. The platform section says it was
+skipped, and why, when the provider is stopped or has run for less than 15
+minutes, when no proxy is idle, or when the traffic snapshot is missing or
+older than three heartbeats (`URNETWORK_HEALTH_INTERVAL`, 5 minutes by
+default). Up proxies with no traffic record are counted as unknown, not idle.
 
 The check makes one general `GET /network/provider-status` for the network
 totals (the general answer lists only the oldest 32 clients, so it is never
 treated as a sample). It then picks idle proxies at random and asks
 `GET /network/provider-status?client_id=...&format=compact` once per second,
-at most 100 requests. It stops early after at least 30 checked results when
-one reason code holds at least 80% of them and at least twice the runner-up. It
+at most 100 requests. It takes one proxy of each group in turn, so a small
+group is not hidden by a large one. It stops early after at least 30 checked
+results when one answer holds at least 80% of them and at least twice the
+runner-up, and every group of 5 or more has 3 answers. It
 also stops on throttling (429 or a 503 with `Retry-After`) or after three
-consecutive request errors, carries the wait from `Retry-After` forward, and
+consecutive request errors, carries the wait from `Retry-After` forward (15
+minutes when a 429 names none), and
 `Ctrl-C` keeps and prints everything checked so far. Results are grouped by
 source list or URL, else domain name, else IPv4 /24 or IPv6 /64 address range,
 and the group heading says what it was grouped on. Each reason code gets one
@@ -623,7 +630,8 @@ appearances.
 
 Platform results are cached for 5 minutes in
 `~/.urnetwork/proxy_doctor_platform.json` (mode `0600`, no tokens or client
-ids). `--json` and non-terminal runs read only that cache and make no network
+ids or list paths). A finished run is not repeated within 5 minutes, also when
+the pool changed. A failed or interrupted run is never replayed. `--json` and non-terminal runs read only that cache and make no network
 requests. Platform results do not change the exit codes above.
 
 ### UDP proxy coverage
