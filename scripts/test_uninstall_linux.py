@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Run the standalone Linux uninstaller against a temp home.
+
+Nothing here touches a real systemd. systemctl, sudo and id are stubs first on
+the PATH, and the script's two system paths point into the temp directory.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+UNINSTALLER = Path(__file__).resolve().parent / "Provider_Uninstall_Linux.sh"
+SHELL = shutil.which("dash") or "sh"
+
+STUBS = {
+    "id": 'case "$1" in -un) echo alice ;; -u) echo 1000 ;; esac\n',
+    "sudo": '[ -z "${SUDO_FAILS:-}" ] || exit 1\nexec "$@"\n',
+    # each call is logged with what was still installed at that moment
+    "systemctl": '''installed=gone
+[ ! -e "$HOME/.local/share/urnetwork-provider/bin/urnetwork" ] || [ ! -e "$HOME/.urnetwork/jwt" ] || installed=present
+echo "$installed $*" >> "$ROOT/systemctl-calls"
+case "$*" in *"${SYSTEMCTL_FAILS:-no such call}"*) exit 1 ;; esac
+exit 0
+''',
+}
+
+
+class UninstallLinux(unittest.TestCase):
+    def uninstall(self, root, system_user="alice", **env):
+        """Installs a fake provider with both services and runs the script."""
+        home = root / "home"
+        units = root / "units"
+        requests = root / "requests"
+        user_units = home / ".config/systemd/user"
+        stubs = root / "stubs"
+        for d in (home / ".local/share/urnetwork-provider/bin", home / ".urnetwork", units, requests, user_units, stubs):
+            d.mkdir(parents=True)
+        (home / ".local/share/urnetwork-provider/bin/urnetwork").write_text("binary")
+        (home / ".urnetwork/jwt").write_text("login")
+        (home / ".bashrc").write_text("keep\n")
+        (units / "urnetwork.service").write_text(
+            f"# Installed by urnet-tools --system. Remove with: urnet-tools uninstall\n[Service]\nUser={system_user}\n"
+        )
+        (units / "urnetwork-restart.path").write_text("[Path]\n")
+        for unit in ("urnetwork.service", "urnetwork-update.service", "urnetwork-update.timer"):
+            (user_units / unit).write_text("[Unit]\n")
+        for name, body in STUBS.items():
+            (stubs / name).write_text("#!/bin/sh\n" + body)
+            (stubs / name).chmod(0o755)
+
+        text = UNINSTALLER.read_text()
+        for real, fake in (("/etc/systemd/system", units), ("/var/lib/urnetwork-requests", requests)):
+            self.assertIn(real, text)
+            text = text.replace(real, str(fake))
+        script = root / "uninstall.sh"
+        script.write_text(text)
+        result = subprocess.run(
+            [SHELL, str(script)],
+            env={"HOME": str(home), "ROOT": str(root), "PATH": f"{stubs}:/usr/bin:/bin", **env},
+            text=True,
+            capture_output=True,
+        )
+        calls = root / "systemctl-calls"
+        return result, home, units, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_the_services_stop_before_the_files_go(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, home, units, calls = self.uninstall(Path(tmp))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("present disable --now urnetwork.service", calls)
+            self.assertIn("present --user disable --now urnetwork.service", calls)
+            self.assertIn("present --user disable --now urnetwork-update.timer", calls)
+            self.assertFalse((home / ".local/share/urnetwork-provider").exists())
+            self.assertFalse((home / ".urnetwork").exists())
+            self.assertEqual(list(units.iterdir()), [])
+            self.assertEqual(list((home / ".config/systemd/user").iterdir()), [])
+            self.assertEqual((home / ".bashrc").read_text(), "keep\n")
+            self.assertIn("Uninstallation successful", result.stdout)
+
+    def test_a_system_service_that_does_not_stop_keeps_everything(self):
+        for name, env in {
+            "no sudo": {"SUDO_FAILS": "1"},
+            "systemctl fails": {"SYSTEMCTL_FAILS": "disable --now urnetwork.service"},
+        }.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                result, home, units, calls = self.uninstall(Path(tmp), **env)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue((home / ".local/share/urnetwork-provider/bin/urnetwork").exists())
+                self.assertTrue((home / ".urnetwork/jwt").exists())
+                self.assertTrue((units / "urnetwork.service").exists())
+                self.assertTrue((home / ".config/systemd/user/urnetwork.service").exists())
+                self.assertFalse([c for c in calls if "--user" in c], calls)
+                self.assertNotIn("Uninstallation successful", result.stdout)
+                self.assertIn("nothing was removed", result.stderr)
+
+    def test_another_users_system_service_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, home, units, calls = self.uninstall(Path(tmp), system_user="bob", SUDO_FAILS="1")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((units / "urnetwork.service").exists())
+            self.assertFalse([c for c in calls if "--user" not in c], calls)
+            self.assertFalse((home / ".urnetwork").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

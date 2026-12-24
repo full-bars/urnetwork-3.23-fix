@@ -85,12 +85,7 @@ if [ ! -d "$install_path" ]; then
     exit 1
 fi
 
-echo "$me: Removing '$install_path'"
-rm -r "$install_path"
-
-echo "$me: Removing '~/.urnetwork'"
-rm -rf "$HOME/.urnetwork"
-
+# the services go first: a provider that cannot be stopped keeps its files
 if command -v systemctl > /dev/null; then
     # the system service of `urnet-tools reinstall --system`, when it is this user's
     system_service_path="/etc/systemd/system/urnetwork.service"
@@ -99,7 +94,10 @@ if command -v systemctl > /dev/null; then
         [ "$(sed -n 's/^User=//p' "$system_service_path" | head -n1)" = "$(id -un)" ]; then
 	echo "$me: Removing the system service - urnetwork.service (asks for sudo)"
 	if [ "$(id -u)" -eq 0 ]; then as_root=""; else as_root="sudo"; fi
-	$as_root systemctl disable --now urnetwork.service
+	if ! $as_root systemctl disable --now urnetwork.service; then
+	    echo "$me: Could not stop the system service, so nothing was removed. Run this again with sudo available." >&2
+	    exit 1
+	fi
 	for verb in restart start stop enable disable uninstall; do
 	    $as_root systemctl disable --now "urnetwork-$verb.path" 2>/dev/null
 	    $as_root rm -f "/etc/systemd/system/urnetwork-$verb.path" "/etc/systemd/system/urnetwork-$verb.service"
@@ -133,6 +131,12 @@ if command -v systemctl > /dev/null; then
     
     systemctl --user daemon-reload
 fi
+
+echo "$me: Removing '$install_path'"
+rm -r "$install_path"
+
+echo "$me: Removing '~/.urnetwork'"
+rm -rf "$HOME/.urnetwork"
 
 if [ "$no_modify_bashrc" -eq 0 ]; then
     if ! command -v awk > /dev/null; then
