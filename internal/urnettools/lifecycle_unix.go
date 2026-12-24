@@ -149,24 +149,30 @@ func writeTimerCalendar(timer string, p Provider, calendar string, userScope boo
 	} else if err != nil {
 		return fmt.Errorf("read timer %s: %w", timer, err)
 	}
-	lines := strings.Split(string(data), "\n")
-	var out []string
-	replaced := false
-	for _, line := range lines {
-		if strings.HasPrefix(line, "OnCalendar=") {
-			out = append(out, "OnCalendar="+calendar)
-			replaced = true
-		} else {
-			out = append(out, line)
-		}
-	}
-	if !replaced {
+	if !strings.HasPrefix(string(data), "OnCalendar=") && !strings.Contains(string(data), "\nOnCalendar=") {
 		return fmt.Errorf("no OnCalendar line found in %s", path)
 	}
-	if err := writeTimerUnitAtomic(path, strings.Join(out, "\n")); err != nil {
+	if err := writeTimerUnitAtomic(path, retimeUpdateTimer(timer, string(data), calendar)); err != nil {
 		return err
 	}
 	return enableTimer(p, timer)
+}
+
+// retimeUpdateTimer sets the schedule of an existing update timer. It also
+// repairs the Unit= line an older release wrote, which started the provider
+// instead of the update.
+func retimeUpdateTimer(timer, text, calendar string) string {
+	wrong := "Unit=" + strings.TrimSuffix(timer, "-update.timer") + ".service"
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		switch {
+		case strings.HasPrefix(line, "OnCalendar="):
+			lines[i] = "OnCalendar=" + calendar
+		case strings.TrimSpace(line) == wrong:
+			lines[i] = "Unit=" + strings.TrimSuffix(timer, ".timer") + ".service"
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // renderUpdateTimer is the timer the installer writes. It starts the update

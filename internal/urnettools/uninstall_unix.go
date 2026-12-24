@@ -64,6 +64,7 @@ func stopProviderUnixBeforeUninstall(p Provider) error {
 		if err := requestSystemService("uninstall"); err != nil {
 			return fmt.Errorf("uninstall aborted: %w\nnothing was removed", err)
 		}
+		fmt.Printf("lingering stays on for %s, other services may use it. To turn it off: sudo loginctl disable-linger %s\n", p.User, p.User)
 	} else if systemdManaged(p) {
 		args := []string{"disable", "--now", p.Unit}
 		if isUserUnit(p.Unit) && p.User != "" {

@@ -39,12 +39,16 @@ case "$*" in
   is-active*.path) echo active ;;
   show*)
     a=` + active + ` p=1 e=` + enabled + `
-    [ -f "$d/.start-request" ] && a=active p=2
-    [ -f "$d/.restart-request" ] && a=active p=3
-    [ -f "$d/.stop-request" ] && a=inactive p=0
-    [ -f "$d/.enable-request" ] && e=enabled
-    [ -f "$d/.disable-request" ] && e=disabled
-    [ -f "$d/.uninstall-request" ] && rm -f "$d/urnetwork.service"
+    # as ConditionFileNotEmpty: an empty request does nothing
+    for v in start restart stop enable disable uninstall; do
+      [ -s "$d/.$v-request" ] && cp "$d/.$v-request" "$d/ran-$v"
+    done
+    [ -s "$d/.start-request" ] && a=active p=2
+    [ -s "$d/.restart-request" ] && a=active p=3
+    [ -s "$d/.stop-request" ] && a=inactive p=0
+    [ -s "$d/.enable-request" ] && e=enabled
+    [ -s "$d/.disable-request" ] && e=disabled
+    [ -s "$d/.uninstall-request" ] && rm -f "$d/urnetwork.service"
     printf 'ActiveState=%s\nMainPID=%s\nUnitFileState=%s\n' $a $p $e ;;
   *) echo "Access denied" >&2; exit 4 ;;
 esac
@@ -76,9 +80,11 @@ func systemProvider() Provider {
 	return Provider{Unit: "urnetwork.service", User: currentUserName()}
 }
 
+// requested reports whether the fake path unit ran verb. The installer looks
+// for the tag in the tool before it sets up the system service.
 func requested(dir, verb string) bool {
-	_, err := os.Stat(filepath.Join(dir, "."+verb+"-request"))
-	return err == nil
+	data, err := os.ReadFile(filepath.Join(dir, "ran-"+verb))
+	return err == nil && strings.HasPrefix(string(data), "urnet-tools-system-request-1 ")
 }
 
 func TestSystemServiceLifecycleWithoutSudo(t *testing.T) {
@@ -195,5 +201,19 @@ func TestSystemServiceUpdateDoesNotAskForSetcap(t *testing.T) {
 func TestSystemServiceUpdateTimerStartsTheUpdate(t *testing.T) {
 	if got := renderUpdateTimer("urnetwork-update.timer", "daily"); !strings.Contains(got, "\nUnit=urnetwork-update.service\n") {
 		t.Fatalf("timer:\n%s", got)
+	}
+}
+
+// Older releases wrote a timer that started the provider instead of the update.
+func TestUpdateTimerWithWrongUnitLineIsRepaired(t *testing.T) {
+	const timer = "urnetwork-update.timer"
+	for _, tc := range []struct{ old, want string }{
+		{"Unit=urnetwork.service", "Unit=urnetwork-update.service"},
+		{"Unit=my-own-update.service", "Unit=my-own-update.service"},
+	} {
+		got := retimeUpdateTimer(timer, "[Timer]\nOnCalendar=daily\n"+tc.old+"\n", "weekly")
+		if want := "[Timer]\nOnCalendar=weekly\n" + tc.want + "\n"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }

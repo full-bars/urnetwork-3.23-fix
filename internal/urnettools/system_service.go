@@ -13,10 +13,14 @@ import (
 // and the operator may not manage system units. The installer therefore adds,
 // in its one sudo step, a root path unit for each action. Each one watches a
 // file in the install directory and runs one fixed systemctl command for
-// urnetwork.service. Root never reads that file, so writing it can do nothing
-// else.
+// urnetwork.service. The files are the operator's, in a directory only root can
+// change. Root never reads them, so writing one can do nothing else.
 
 const (
+	// systemRequestTag starts each request. The installer looks for it in this
+	// binary and sets up no system service for a urnet-tools without it.
+	systemRequestTag = "urnet-tools-system-request-1"
+
 	systemServiceUnit  = "urnetwork.service"
 	systemUnitMarker   = "# Installed by urnet-tools --system"
 	systemReinstallCmd = "curl -fSsL https://install.fullbars.xyz | sh -s -- install --system"
@@ -129,7 +133,7 @@ func requestSystemService(verb string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(file, []byte(fmt.Sprintf("%d\n", time.Now().UnixNano())), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte(fmt.Sprintf(systemRequestTag+" %d\n", time.Now().UnixNano())), 0o644); err != nil {
 		return fmt.Errorf("write %s request: %w", verb, err)
 	}
 
