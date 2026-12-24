@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	receiveHoldEmptyPackCount         = 64
-	receiveHoldLargeContractPackCount = 8
+	receiveHoldEmptyPackCount         = 128
+	receiveHoldLargeContractPackCount = 32
 	receiveHoldLargeContractByteCount = 8 * 1024
 	receiveHoldEmptyPackCapacity      = 32 * 1024
 	receiveHoldLargeContractCapacity  = 64 * 1024
@@ -295,6 +295,7 @@ func runReceiveHoldMemoryCase(
 	}
 
 	heldCount, heldMessageBytes := sequence.receiveQueue.QueueSize()
+	retainedCapacity := receiveHoldRetainedMaxByteCount(capacity)
 	pinnedBytes := ByteCount(0)
 	chargedBytes := ByteCount(0)
 	for _, item := range sequence.receiveQueue.UnorderedItems(nil) {
@@ -307,17 +308,24 @@ func runReceiveHoldMemoryCase(
 	if heapHeld < 0 {
 		heapHeld = 0
 	}
-	t.Logf("%s: offered=%d admitted=%d held=%d message_bytes=%d pinned_bytes=%d charged_bytes=%d queue_charge=%d heap_held_approx=%d capacity=%d",
+	t.Logf("%s: offered=%d admitted=%d held=%d message_bytes=%d pinned_bytes=%d charged_bytes=%d queue_charge=%d heap_held_approx=%d capacity=%d retained_capacity=%d",
 		name, count, admitted, heldCount, heldMessageBytes, pinnedBytes, chargedBytes,
-		sequence.receiveQueue.queueByteCount, heapHeld, capacity)
+		sequence.receiveQueue.queueByteCount, heapHeld, capacity, retainedCapacity)
 
 	if admitted >= count {
 		t.Fatalf("%s: hold admitted all %d packs (held=%d, pinned=%d, message_bytes=%d) with capacity %d",
 			name, count, heldCount, pinnedBytes, heldMessageBytes, capacity)
 	}
-	if pinnedBytes > capacity {
-		t.Fatalf("%s: hold pinned %d bytes of backing memory over its %d byte capacity (message_bytes=%d, queue_charge=%d)",
-			name, pinnedBytes, capacity, heldMessageBytes, sequence.receiveQueue.queueByteCount)
+	if heldMessageBytes > capacity {
+		t.Fatalf("%s: hold message bytes %d over its %d byte window", name, heldMessageBytes, capacity)
+	}
+	if pinnedBytes > retainedCapacity {
+		t.Fatalf("%s: hold pinned %d bytes of backing memory over its %d byte retained capacity (message_bytes=%d, queue_charge=%d)",
+			name, pinnedBytes, retainedCapacity, heldMessageBytes, sequence.receiveQueue.queueByteCount)
+	}
+	if sequence.receiveQueue.queueByteCount > retainedCapacity {
+		t.Fatalf("%s: queue retained total = %d over its %d byte retained capacity",
+			name, sequence.receiveQueue.queueByteCount, retainedCapacity)
 	}
 	if sequence.receiveQueue.queueByteCount < chargedBytes {
 		t.Fatalf("%s: queue retained total = %d, less than the held items' charge %d",

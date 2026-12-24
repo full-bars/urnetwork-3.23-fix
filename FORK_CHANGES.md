@@ -35,6 +35,22 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Receive hold limits and full-contract nack refusal (2026-12-23)
+
+**Purpose**: Keep receive holds bounded on retained memory without shrinking the message window, and refuse a nack that names a full open contract.
+
+**Files changed**: `transfer.go`, `transfer_queue.go`, `frame_protobuf.go`, `transfer_queue_byte_accounting_test.go`. **Files added**: `transfer_receive_hold_memory_test.go`, `transfer_receive_nack_contract_test.go`.
+
+**Behavior**:
+- Message bytes in the out-of-order hold stay under `ReceiveQueueMaxByteCount`. Retained bytes have their own ceiling of 8 times that value.
+- The retained charge includes the wire buffer root, decoded frame records (96 bytes each), frame copies, the contract frame record and copy, and the fixed item overhead.
+- A Pack with more than 64 frames is refused at decode.
+- A nack that names an open contract with no room is refused instead of accepted without a debit.
+
+**How to Identify in New Upstream**: search for `receiveHoldRetainedByteCountMultiplier`, `receiveHoldFrameRecordByteCount`, `maxDecodePackFrames` and `CanAddWithinByteCounts`.
+
+---
+
 ## Plain HTTP stays on the proxy (2026-12-23)
 
 **Purpose**: Keep a provider behind a SOCKS proxy from reaching a server from the host's own address, and keep the token out of clear text.

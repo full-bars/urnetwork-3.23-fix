@@ -36,6 +36,8 @@
 - **A zero peer window cannot stall an empty send queue.** The send window limit is at least one byte, so exact retained-byte accounting still admits one item.
 - **The router port mapping follows the carriers that are bound.** It was asked for once. A UDP carrier that bound only after a restart of the extender was advertised but never forwarded, and a lost one stayed forwarded. The extender now replaces the mappings when the bound set changes.
 - **Usage history counts a returning proxy and a restart once.** A proxy that returned under a new display ID added its saved total again, and a restart whose proxies registered at different times could write a low first row and then count the saved totals again. History now follows each identity across churn, starts each row from the saved counter totals after a restart, and counts a draining HotSwap parent's bytes once.
+- **Receive holds cap retained memory separately from message bytes.** The out-of-order hold still accepts message bytes up to `ReceiveQueueMaxByteCount`, while the memory it keeps (wire buffers, decoded frames and frame records) has its own limit of 8 times that value. Each decoded frame record is charged 96 bytes, and a Pack with more than 64 frames is refused at decode. Full-size and 576-byte Packs are held in the same number as before.
+- **A nack naming a full open contract is refused without a panic.** A no-contract peer that named such a contract fell through to the no-contract rule after the debit failed, and the head then credited a contract with no debit. The named contract is now authoritative.
 
 ### Changed
 
