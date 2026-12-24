@@ -29,6 +29,12 @@ func unitCommand(p Provider, action string, extra ...string) error {
 	if p.Unit == "" {
 		return fmt.Errorf("provider %s has no owning systemd unit", providerLabel(p))
 	}
+	switch action {
+	case "start", "stop", "restart":
+		if usesSystemRequests(p.Unit) {
+			return requestSystemService(action)
+		}
+	}
 	// Compute the argv once. unitCommandArgs consults isUserUnit (and
 	// therefore systemctl show) on every call, so the prior implementation
 	// triggered two independent filesystem-/systemd-aware evaluations for a

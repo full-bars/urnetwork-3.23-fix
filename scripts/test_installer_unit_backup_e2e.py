@@ -4,12 +4,15 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 
 
 def function(script, name):
@@ -89,7 +92,7 @@ class WorkDirectory(unittest.TestCase):
         script = INSTALLER.read_text()
         helpers = preflight(script).replace('set -- /var/tmp "$(dirname "$install_path")" /tmp',
                                             'set -- "$ROOT/disk" "$(dirname "$install_path")" "$ROOT/ram"')
-        harness = BASE + helpers + function(script, "do_install") + r"""
+        harness = BASE + helpers + function(script, "do_install") + function(script, "restore_user_service") + function(script, "install_interrupted") + r"""
 install_logo() { :; }
 pr_warn() { fmt=$1; shift; printf "$fmt\n" "$@"; }
 network_fetch() { printf '%s' "$META"; }
@@ -138,7 +141,7 @@ do_install
                    TMPDIR=str(self.root / override) if override else "")
         log = self.root / "log"
         log.write_text("")
-        result = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+        result = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
         self.assertEqual(self.binary.read_bytes(), b"old")
         self.assertFalse((self.root / "systemctl-calls").exists())
         self.assertFalse(list(self.root.rglob("urnetwork.*")))
@@ -209,7 +212,7 @@ tar() {
 }
 selected_members freebsd/amd64 1
 """
-        result = subprocess.run(["sh", "-c", harness], text=True, capture_output=True)
+        result = subprocess.run([SHELL, "-c", harness], text=True, capture_output=True)
         self.assertEqual(result.stdout, "345\n132 provider urnet-tools\n", result.stderr)
 
     def test_standalone_scripts_share_preflight(self):
@@ -239,8 +242,8 @@ cp() {
     case "$*" in *"$systemd_service "*"$systemd_service.backup."*) printf 'injected unit copy failure\n' >&2; return 1;; esac
     command cp "$@"
 }
-''' + function(script, "install_systemd_units") + "\n" + function(script, "do_install") + "\ndo_install\n"
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
+''' + function(script, "install_systemd_units") + "\n" + function(script, "do_install") + function(script, "restore_user_service") + function(script, "install_interrupted") + "\ndo_install\n"
+            result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Could not back up the previous systemd unit", result.stdout)
             self.assertIn("cp -p '" + str(unit) + "' '" + str(unit) + ".old'", result.stdout)

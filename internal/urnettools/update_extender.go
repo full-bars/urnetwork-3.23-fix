@@ -51,6 +51,10 @@ func installProviderBinaryWithRunner(src, dst, user, platform string, warnings i
 func installProviderBinaryWithRunnerAndStatus(src, dst, user, platform string, warnings io.Writer, run func(string, ...string) ([]byte, error), statusPath string) error {
 	sysctlActive := extenderSysctlRouteActive(platform)
 	var hadCapability bool
+	if platform == "linux" && grantedByUnit(dst) {
+		// systemd grants it at every start; the file needs nothing
+		sysctlActive = true
+	}
 	if platform == "linux" && !sysctlActive {
 		hadCapability = extenderCapabilityPresent(dst, run)
 	}

@@ -27,7 +27,14 @@ func ensureSigpipeRestartDropIn(p Provider) (bool, error) {
 	if runtime.GOOS != "linux" || p.Unit == "" || p.Supervisor == "openrc" {
 		return false, nil
 	}
-	return reconcileSigpipeRestart(p, runSigpipeSystemctl, dropInDirForUnit, daemonReloadForUnit)
+	dirFor := dropInDirForUnit
+	if usesSystemRequests(p.Unit) {
+		// only root writes drop-ins for a system unit
+		dirFor = func(Provider) (string, error) {
+			return "", fmt.Errorf("this system service is older. Run the installer once more: %s", systemReinstallCmd)
+		}
+	}
+	return reconcileSigpipeRestart(p, runSigpipeSystemctl, dirFor, daemonReloadForUnit)
 }
 
 // reconcileSigpipeRestart never restarts the provider. A warning is returned as
