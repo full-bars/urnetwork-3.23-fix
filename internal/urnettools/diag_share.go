@@ -45,6 +45,20 @@ var (
 	diagActivateAddressRe = regexp.MustCompile(`activate address ([0-9A-Fa-f:.]+) -> ([0-9A-Fa-f:.]+)`)
 	diagActiveAddressRe   = regexp.MustCompile(`IPv[46] ACTIVE ([0-9A-Fa-f:.]+)`)
 	diagGuardAddressRe    = regexp.MustCompile(`observed public IPv[46] ([0-9A-Fa-f:.]+)`)
+	// The platform's own words after its probe of this host: a refused
+	// activation in its log shapes, and the carriers it left out. They quote
+	// the address it dialed, the only place that address appears on a host
+	// whose extender never activated.
+	diagRefusalRes = []*regexp.Regexp{
+		regexp.MustCompile(`activate v[046] refused [^\n]*?error=([^\n]*)`),
+		regexp.MustCompile(`⛔ \[extender\] [^\n]*?activation try \d+ failed after ([^\n]*)`),
+		// the periodic line, where ⛔ marks the family that was refused
+		regexp.MustCompile(`IPv4 ⛔[^\n]*?IPv4 not activated: [^|\n]*? ago: ([^|\n]*)`),
+		regexp.MustCompile(`IPv6 ⛔[^\n]*?IPv6 not activated: [^|\n]*? ago: ([^|\n]*)`),
+		regexp.MustCompile(`not active \(refused\): ([^|\n]*)`),
+		regexp.MustCompile(`the platform left out [^\n]*?Probe details: ([^\n]*)`),
+	}
+	diagIpv4TokenRe = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
 	// diagShareAllowNames is every bundle text file the share archive
 	// may contain: the provider's plain-text evidence plus the files
 	// urnet-tools itself writes into a bundle. SHARE-NOTES.txt is
@@ -91,10 +105,11 @@ func diagProxyHosts(text string) map[string]bool {
 }
 
 // diagObservedServerAddresses returns the addresses the provider logged as its
-// own: the one the platform sees when an activation address moves and the
-// active address on the extender health line. Behind NAT the public address is
-// not one of the host's interface addresses, and SHARE-NOTES says the server's
-// own addresses are replaced.
+// own: the one the platform sees when an activation address moves, the active
+// address on the extender health line, and the one the platform dialed when it
+// refused an activation. Behind NAT the public address is not one of the host's
+// interface addresses, and SHARE-NOTES says the server's own addresses are
+// replaced.
 func diagObservedServerAddresses(text string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -116,6 +131,18 @@ func diagObservedServerAddresses(text string) []string {
 	for _, re := range []*regexp.Regexp{diagActiveAddressRe, diagGuardAddressRe} {
 		for _, m := range re.FindAllStringSubmatch(text, -1) {
 			add(m[1])
+		}
+	}
+	for _, re := range diagRefusalRes {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			tokens := append(diagIpv4TokenRe.FindAllString(m[1], -1), diagAddressTokenRe.FindAllString(m[1], -1)...)
+			for _, token := range tokens {
+				// a private address is the near end of the platform's own
+				// connection and says nothing about this host
+				if addr, err := netip.ParseAddr(token); err == nil && !addr.Unmap().IsPrivate() {
+					add(token)
+				}
+			}
 		}
 	}
 	return out
