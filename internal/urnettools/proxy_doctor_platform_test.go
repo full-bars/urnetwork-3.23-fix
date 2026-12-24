@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -763,7 +764,7 @@ func TestProxyDoctorPlatform_ThrottleStopsAndHonorsRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cache file missing after throttle: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("cache mode = %o, want 0600", info.Mode().Perm())
 	}
 	// The 5 minute cache expires before the 1 hour Retry-After. A new run
@@ -1010,7 +1011,7 @@ func TestProxyDoctorPlatform_JSONAndNonTerminalUseCacheOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("cache mode = %o, want 0600", info.Mode().Perm())
 	}
 	cacheText := string(cacheBytes)
