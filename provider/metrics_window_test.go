@@ -13,6 +13,7 @@ func TestWriteWindowMetricsHistogramsAreCumulative(t *testing.T) {
 	writeWindowMetrics(&b, connect.TransferWindowStats{
 		BlockedCount: 3,
 		BlockedOwn:   1500000000,
+		BlockedPeer:  2500000000,
 		PeerWindow: connect.TransferHistogram{
 			Bounds: []float64{1024, 2048, math.Inf(1)},
 			Counts: []int64{2, 3, 4},
@@ -29,6 +30,7 @@ func TestWriteWindowMetricsHistogramsAreCumulative(t *testing.T) {
 	for _, line := range []string{
 		"urnet_transfer_window_blocked_total 3",
 		`urnet_transfer_window_blocked_seconds_total{limit="own"} 1.500`,
+		`urnet_transfer_window_blocked_seconds_total{limit="peer"} 2.500`,
 		`urnet_transfer_peer_window_bytes_bucket{le="1024"} 2`,
 		`urnet_transfer_peer_window_bytes_bucket{le="2048"} 5`,
 		`urnet_transfer_peer_window_bytes_bucket{le="+Inf"} 9`,

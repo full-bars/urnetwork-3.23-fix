@@ -27,6 +27,7 @@ var minRttBounds = []float64{0.02, 0.05, 0.1, 0.2, 0.5, 1, math.Inf(1)}
 var transferWindowCounters struct {
 	blockedCount      atomic.Int64
 	blockedOwnNanos   atomic.Int64
+	blockedPeerNanos  atomic.Int64
 	peerWindow        [8]atomic.Int64
 	peerWindowSum     atomic.Int64
 	peerWindowUnknown atomic.Int64
@@ -52,10 +53,12 @@ func (self TransferHistogram) Count() int64 {
 
 // TransferWindowStats is a snapshot of the process-wide send window counters.
 type TransferWindowStats struct {
-	// BlockedCount counts waits for window space and BlockedOwn the time spent
-	// in them.
+	// BlockedCount counts waits for window space. BlockedOwn is the time spent
+	// waiting on the sender's own window and BlockedPeer on the smaller window
+	// a peer advertised.
 	BlockedCount int64
 	BlockedOwn   time.Duration
+	BlockedPeer  time.Duration
 	// PeerWindow and MinRtt are sampled once a second from every sequence with
 	// data outstanding. PeerWindow is in bytes, MinRtt in seconds.
 	PeerWindow        TransferHistogram
@@ -67,6 +70,7 @@ func TransferWindowStatsNow() TransferWindowStats {
 	stats := TransferWindowStats{
 		BlockedCount:      transferWindowCounters.blockedCount.Load(),
 		BlockedOwn:        time.Duration(transferWindowCounters.blockedOwnNanos.Load()),
+		BlockedPeer:       time.Duration(transferWindowCounters.blockedPeerNanos.Load()),
 		PeerWindowUnknown: transferWindowCounters.peerWindowUnknown.Load(),
 		PeerWindow: TransferHistogram{
 			Bounds: append([]float64(nil), peerWindowBounds...),
@@ -117,6 +121,16 @@ func (self *sendWindowState) advertised() (ByteCount, bool) {
 	return ByteCount(v - 1), 0 < v
 }
 
+// limit is the most a sequence keeps outstanding: the configured window, or the
+// peer's advertisement when that is smaller, in which case byPeer is true. The
+// resend queue always admits one item, so a zero limit cannot stall it.
+func (self *sendWindowState) limit(configured ByteCount) (window ByteCount, byPeer bool) {
+	if advertised, ok := self.advertised(); ok && advertised < configured {
+		return advertised, true
+	}
+	return configured, false
+}
+
 // sample records the histograms at most once per sendWindowStatsInterval.
 func (self *sendWindowState) sample(now time.Time, rttWindow *RttWindow) {
 	if now.Before(self.nextSample) {
@@ -135,7 +149,11 @@ func (self *sendWindowState) sample(now time.Time, rttWindow *RttWindow) {
 	}
 }
 
-func recordSendWindowBlocked(d time.Duration) {
+func recordSendWindowBlocked(d time.Duration, byPeer bool) {
 	transferWindowCounters.blockedCount.Add(1)
-	transferWindowCounters.blockedOwnNanos.Add(int64(d))
+	if byPeer {
+		transferWindowCounters.blockedPeerNanos.Add(int64(d))
+	} else {
+		transferWindowCounters.blockedOwnNanos.Add(int64(d))
+	}
 }

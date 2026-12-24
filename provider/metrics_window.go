@@ -13,7 +13,7 @@ import (
 // limits sending, what peers say they can hold, and how long their paths are.
 func writeWindowMetrics(b *strings.Builder, stats connect.TransferWindowStats) {
 	fmt.Fprintf(b, "# HELP urnet_transfer_window_blocked_total Waits for send window space.\n# TYPE urnet_transfer_window_blocked_total counter\nurnet_transfer_window_blocked_total %d\n", stats.BlockedCount)
-	fmt.Fprintf(b, "# HELP urnet_transfer_window_blocked_seconds_total Time send sequences waited for window space, by which limit was full.\n# TYPE urnet_transfer_window_blocked_seconds_total counter\nurnet_transfer_window_blocked_seconds_total{limit=\"own\"} %.3f\n", stats.BlockedOwn.Seconds())
+	fmt.Fprintf(b, "# HELP urnet_transfer_window_blocked_seconds_total Time send sequences waited for window space, by which limit was full.\n# TYPE urnet_transfer_window_blocked_seconds_total counter\nurnet_transfer_window_blocked_seconds_total{limit=\"own\"} %.3f\nurnet_transfer_window_blocked_seconds_total{limit=\"peer\"} %.3f\n", stats.BlockedOwn.Seconds(), stats.BlockedPeer.Seconds())
 	writeTransferHistogram(b, "urnet_transfer_peer_window_bytes", "Receive window peers advertise, sampled once a second from each busy send sequence.", stats.PeerWindow)
 	fmt.Fprintf(b, "# HELP urnet_transfer_peer_window_unadvertised_total Samples of a busy send sequence whose peer never advertised a window.\n# TYPE urnet_transfer_peer_window_unadvertised_total counter\nurnet_transfer_peer_window_unadvertised_total %d\n", stats.PeerWindowUnknown)
 	writeTransferHistogram(b, "urnet_transfer_min_rtt_seconds", "Minimum round trip of each busy send sequence, sampled once a second.", stats.MinRtt)
