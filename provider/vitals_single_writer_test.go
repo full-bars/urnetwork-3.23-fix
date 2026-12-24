@@ -75,7 +75,10 @@ func TestVitalsExitFlushWaitsForInflightPersist(t *testing.T) {
 	r.segNum = 1
 	vitalsBucket(r, 0)
 	activeVitals.Store(r)
-	t.Cleanup(func() { activeVitals.CompareAndSwap(r, nil) })
+	t.Cleanup(func() {
+		activeVitals.CompareAndSwap(r, nil)
+		_ = r.close()
+	})
 
 	persistDone := make(chan error, 1)
 	go func() { persistDone <- r.persist() }()
@@ -115,8 +118,12 @@ func TestVitalsExitFlushWaitsForInflightPersist(t *testing.T) {
 
 	// A permanently stuck disk must not block shutdown past the timeout.
 	stuck := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
-	t.Cleanup(func() { activeVitals.CompareAndSwap(stuck, nil) })
 	stuckFake := &blockingSegmentFile{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() {
+		activeVitals.CompareAndSwap(stuck, nil)
+		close(stuckFake.release)
+		_ = stuck.close()
+	})
 	stuck.segFile = stuckFake
 	stuck.segNum = 1
 	vitalsBucket(stuck, 0)
@@ -132,7 +139,71 @@ func TestVitalsExitFlushWaitsForInflightPersist(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("exit flush blocked %s on a stuck disk, want the 200ms bound", elapsed)
 	}
-	// Deliberately no close: the stuck goroutine leaks for the test process.
+}
+
+// The exit must also go on when the log that would report the failed flush is
+// on the same stalled disk.
+func TestVitalsExitFlushDoesNotWaitForAStalledLog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file func() (vitalsSegmentFile, func())
+	}{
+		{"persist fails", func() (vitalsSegmentFile, func()) {
+			return &fakeSegmentFile{failAfter: 1 << 30, syncErr: errors.New("simulated sync failure")}, func() {}
+		}},
+		{"persist does not finish", func() (vitalsSegmentFile, func()) {
+			f := &blockingSegmentFile{started: make(chan struct{}), release: make(chan struct{})}
+			return f, func() { close(f.release) }
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			logStarted, logRelease, logDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			critLogMu.Lock()
+			critLogInCriticalSection = func() {
+				close(logStarted)
+				<-logRelease
+				close(logDone)
+			}
+			critLogMu.Unlock()
+			r := newVitalsRecorder(filepath.Join(t.TempDir(), "vitals"))
+			file, releaseFile := tc.file()
+			r.segFile = file
+			r.segNum = 1
+			vitalsBucket(r, 0)
+			activeVitals.Store(r)
+			t.Cleanup(func() {
+				activeVitals.CompareAndSwap(r, nil)
+				close(logRelease)
+				select {
+				case <-logDone:
+				case <-time.After(5 * time.Second): // the test already failed
+				}
+				// The lock is free only once that log call has returned.
+				critLogMu.Lock()
+				critLogInCriticalSection = nil
+				critLogMu.Unlock()
+				releaseFile()
+				_ = r.close()
+			})
+
+			flushed := make(chan struct{})
+			go func() {
+				flushVitalsOnExit(50 * time.Millisecond)
+				close(flushed)
+			}()
+			select {
+			case <-logStarted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the failed flush was not logged")
+			}
+			select {
+			case <-flushed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the exit waited for a stalled log")
+			}
+		})
+	}
 }
 
 // Finding 2: a successor that loaded before the parent's drain-period

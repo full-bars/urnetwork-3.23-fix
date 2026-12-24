@@ -85,6 +85,21 @@ func critLog(format string, args ...any) {
 	f.Sync()
 }
 
+// critLogBounded is critLog for a path that must go on: it waits at most wait
+// for the line to be written. On a healthy disk the line is written before an
+// exit that follows. On a stalled one the line can be lost.
+func critLogBounded(wait time.Duration, format string, args ...any) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		critLog(format, args...)
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
+}
+
 func rotateCritLog(path string) {
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) == 0 {

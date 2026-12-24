@@ -452,6 +452,10 @@ func (r *vitalsRecorder) close() error {
 	return err
 }
 
+// vitalsExitLogWait is how long an exit waits for the line that reports a
+// failed final persist.
+const vitalsExitLogWait = 500 * time.Millisecond
+
 // flushVitalsOnExit persists pending coarse entries (including the partial
 // bucket) before a hotswap exit path that skips main's shutdown block and
 // the recorder's own close, bounded so a stalled disk cannot hold the exit
@@ -459,7 +463,8 @@ func (r *vitalsRecorder) close() error {
 // just queue-shaped: persist serializes on persistMu, so this flush queues
 // behind a periodic persist already in flight - entries it drained - and
 // that persist's writes land before this returns, unless the timeout fires
-// first and the exit proceeds without them.
+// first and the exit proceeds without them. Reporting a failure is bounded
+// too: that log is usually on the same disk.
 func flushVitalsOnExit(timeout time.Duration) {
 	r := activeVitals.Load()
 	if r == nil {
@@ -470,10 +475,10 @@ func flushVitalsOnExit(timeout time.Duration) {
 	select {
 	case err := <-done:
 		if err != nil {
-			critLog("[vitals] final persist at exit failed: %v\n", err)
+			critLogBounded(vitalsExitLogWait, "[vitals] final persist at exit failed: %v\n", err)
 		}
 	case <-time.After(timeout):
-		critLog("[vitals] final persist did not finish within %s before exit\n", timeout)
+		critLogBounded(vitalsExitLogWait, "[vitals] final persist did not finish within %s before exit\n", timeout)
 	}
 }
 

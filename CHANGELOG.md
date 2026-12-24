@@ -22,6 +22,7 @@
 - **`urnet-tools diag` run with sudo writes only inside the bundle it opened.** Bundle files were created and given to the provider account by path, so a path that changed in between could move the write or the change of owner to another file. The tool now holds the bundle directory open, creates every file new, and sets the owner on the open file. It takes only the bundle name from the provider's reply, and the bundle must be in `<state dir>/diag`. If `diag` is a symlink, a stuck-provider bundle goes to the working directory and the output says why.
 - **Diagnostic text no longer keeps credentials in quoted keys and authorization headers.** `urnet-tools diag` left the value of a JSON key such as `authToken` or `refreshToken`, `Basic` credentials, and a quoted secret that was cut off at the line limit. The provider and the tool now remove all of them, also inside JSON that was itself quoted. Proxy addresses stay visible.
 - **Collecting diagnostics from a very large log is quick.** `urnet-tools diag` and the provider read a whole log file to keep its last 3000 lines. They now read at most the last 8 MiB, and `logs.txt` says so when that held fewer lines.
+- **A hot swap exit no longer waits on a stalled disk to report a failed vitals flush.** The final flush had a time limit, but the log line about its failure did not. That line now gets half a second.
 
 ### Changed
 
