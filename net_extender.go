@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"fmt"
 	"net/http"
 	"net/netip"
 )
@@ -58,6 +59,11 @@ type ExtenderConfig struct {
 	// directory's candidate adds whichever of 4053 and 53 the record does not).
 	// Empty dials Profile.Port alone.
 	DnsPorts []int
+}
+
+// String leaves the secret out, since dialers print their config in log lines.
+func (self ExtenderConfig) String() string {
+	return fmt.Sprintf("{%v %s key=%x}", self.Profile, self.Ip, self.PublicKey[:min(8, len(self.PublicKey))])
 }
 
 func NewExtenderHttpClient(
