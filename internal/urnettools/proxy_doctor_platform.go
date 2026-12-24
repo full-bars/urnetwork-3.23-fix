@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -30,9 +31,10 @@ const (
 	// the platform reuses an answer for 5 minutes, so asking sooner is waste
 	proxyDoctorPlatformCacheTTL = 5 * time.Minute
 	// how long an answer is still worth showing
-	proxyDoctorPlatformAnswerTTL            = 6 * time.Hour
-	proxyDoctorPlatformRunLimit             = 3 * time.Minute
-	proxyDoctorPlatformMaxClientRequests    = 100
+	proxyDoctorPlatformAnswerTTL = 6 * time.Hour
+	proxyDoctorPlatformRunLimit  = 3 * time.Minute
+	// total requests in one window, the account request included
+	proxyDoctorPlatformMaxRequests          = 100
 	proxyDoctorPlatformPace                 = time.Second
 	proxyDoctorPlatformEarlyStopMin         = 30
 	proxyDoctorPlatformEarlyStopShare       = 0.8
@@ -70,8 +72,10 @@ var (
 		rng.Shuffle(n, swap)
 	}
 	proxyDoctorPlatformRequestTimeout = 10 * time.Second
-	proxyDoctorPlatformSignalContext  = func() (context.Context, context.CancelFunc) {
-		return signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGTERM stops a run the way Ctrl-C does, so answers are saved and shown.
+	proxyDoctorPlatformSignals       = []os.Signal{os.Interrupt, syscall.SIGTERM}
+	proxyDoctorPlatformSignalContext = func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), proxyDoctorPlatformSignals...)
 	}
 	proxyDoctorPlatformGet = func(ctx context.Context, strategy *connect.ClientStrategy, requestURL, byJwt string) ([]byte, error) {
 		return connect.HttpGetWithStrategyRaw(ctx, strategy, requestURL, byJwt)
@@ -828,16 +832,15 @@ func runProxyDoctorPlatform(progress io.Writer, target doctorTargetInfo, report 
 	case mem.NextCheckAt.After(now):
 		p.StoppedReason = "asked_recently"
 	default:
-		run := &doctorPlatformRun{local: local, mem: mem, p: p, progress: progress, started: now}
+		run := &doctorPlatformRun{local: local, mem: mem, p: p, progress: progress, started: now, stateDir: report.StateDir}
 		p.StoppedReason = run.do()
 		end := proxyDoctorPlatformNow()
-		switch p.StoppedReason {
-		case "", "same_answer", "run_limit":
+		// A failed run asks again no sooner than a finished one; a throttled
+		// run waits on RetryNotBefore and an interrupt may resume at once.
+		if p.StoppedReason != "throttled" && p.StoppedReason != "interrupted" {
 			mem.NextCheckAt = end.Add(proxyDoctorPlatformCacheTTL).UTC()
 		}
-		if err := writeDoctorPlatformMemory(report.StateDir, mem); err != nil {
-			fmt.Fprintln(progress, "Note: the answers could not be saved, so the next run starts over.")
-		}
+		run.save()
 	}
 	if mem.RetryNotBefore.After(now) {
 		p.NextCheckAt = mem.RetryNotBefore.UTC().Format(time.RFC3339)
@@ -851,31 +854,40 @@ func runProxyDoctorPlatform(progress io.Writer, target doctorTargetInfo, report 
 
 // doctorPlatformRun is one round of requests.
 type doctorPlatformRun struct {
-	local    *doctorPlatformLocal
-	mem      *doctorPlatformMemory
-	p        *ProxyDoctorPlatform
-	progress io.Writer
-	started  time.Time
-	strategy *connect.ClientStrategy
+	local      *doctorPlatformLocal
+	mem        *doctorPlatformMemory
+	p          *ProxyDoctorPlatform
+	progress   io.Writer
+	started    time.Time
+	stateDir   string
+	strategy   *connect.ClientStrategy
+	saveFailed bool
 }
 
-// do asks one proxy per second, at most 100 in 5 minutes, and returns why it
-// stopped ("" when nothing was left to ask).
+// save writes the window and every answer so far. A crash or kill then cannot
+// hand the next run a fresh request budget or forget answers already given.
+func (run *doctorPlatformRun) save() {
+	if err := writeDoctorPlatformMemory(run.stateDir, run.mem); err != nil && !run.saveFailed {
+		run.saveFailed = true
+		fmt.Fprintln(run.progress, "Note: the answers could not be saved, so the next run starts over.")
+	}
+}
+
+// do asks one proxy per second, at most 100 requests in 5 minutes, and returns
+// why it stopped ("" when nothing was left to ask).
 func (run *doctorPlatformRun) do() string {
 	mem, p := run.mem, run.p
 	pending := pendingDoctorCandidates(run.local.candidates, mem.Answers, run.started)
 	if len(pending) == 0 {
 		return "asked_recently"
 	}
-	budget := proxyDoctorPlatformMaxClientRequests - mem.WindowCount
-	if budget <= 0 {
-		return "run_limit"
+	if mem.WindowStart.IsZero() {
+		mem.WindowStart = run.started.UTC()
 	}
+	run.save()
 	ctx, cancel := proxyDoctorPlatformSignalContext()
 	defer cancel()
 	run.strategy = proxyDoctorPlatformNewStrategy(ctx)
-	planned := min(len(pending), budget)
-	fmt.Fprintf(run.progress, "Asking the platform about %d of %d idle proxies, one per second. Ctrl-C stops and shows what is known.\n", planned, p.IdleCount)
 
 	if now := proxyDoctorPlatformNow(); mem.Network == nil || now.Sub(mem.NetworkAt) >= proxyDoctorPlatformCacheTTL {
 		resp, failure := run.ask(ctx, nil)
@@ -884,9 +896,12 @@ func (run *doctorPlatformRun) do() string {
 		}
 		mem.Network, mem.NetworkAt = doctorNetworkFrom(resp), now.UTC()
 	}
-	if mem.WindowStart.IsZero() {
-		mem.WindowStart = run.started.UTC()
+	budget := proxyDoctorPlatformMaxRequests - mem.WindowCount
+	if budget <= 0 {
+		return "run_limit"
 	}
+	planned := min(len(pending), budget)
+	fmt.Fprintf(run.progress, "Asking the platform about %d of %d idle proxies, one per second. Ctrl-C stops and shows what is known.\n", planned, p.IdleCount)
 	answers := map[string]int{}
 	asked, failures := 0, 0
 	for i, c := range pending[:planned] {
@@ -897,7 +912,6 @@ func (run *doctorPlatformRun) do() string {
 			return "run_limit"
 		}
 		resp, failure := run.ask(ctx, url.Values{"client_id": {c.clientID}, "format": {"compact"}})
-		mem.WindowCount++
 		asked++
 		if asked%10 == 0 && asked < planned {
 			fmt.Fprintf(run.progress, "  %d of %d asked\n", asked, planned)
@@ -925,6 +939,7 @@ func (run *doctorPlatformRun) do() string {
 		failures = 0
 		answer.At = proxyDoctorPlatformNow().UTC()
 		mem.Answers[c.memoryKey] = answer
+		run.save()
 		answers[answer.Cause]++
 		if left := len(pending) - i - 1; left > proxyDoctorPlatformEarlyStopMin && doctorAnswersAgree(answers, run.local.candidates, mem.Answers) {
 			return "same_answer"
@@ -939,6 +954,8 @@ func (run *doctorPlatformRun) do() string {
 // ask sends one request and names the failure, if any.
 func (run *doctorPlatformRun) ask(ctx context.Context, params url.Values) (*doctorPlatformStatusResponse, string) {
 	run.p.RequestCount++
+	run.mem.WindowCount++
+	run.save()
 	body, statusCode, retryAfter, err := doctorPlatformGet(ctx, run.strategy, run.local.apiURL, run.local.jwt, params)
 	switch {
 	case err == nil:

@@ -127,7 +127,7 @@ func TestProxyDoctorPlatform_LaterRunsCoverTheRest(t *testing.T) {
 			platformReplyWith([]string{"slow", "withheld", "none"}[n%3], 0)(id, c, w, r)
 		})
 	f.useServer(srv)
-	for i, want := range []string{"100 of 230", "200 of 230", "230 of 230"} {
+	for i, want := range []string{"99 of 230", "198 of 230", "230 of 230"} {
 		out, err := f.run()
 		if err != nil {
 			t.Fatal(err)
@@ -150,8 +150,8 @@ func TestProxyDoctorPlatform_LaterRunsCoverTheRest(t *testing.T) {
 		seen[id] = true
 	}
 	// The last run has room left and renews the oldest answers with it.
-	if len(ids) != 300 || ids[230] != ids[0] {
-		t.Errorf("asked %d in all, then %q; want 300 and the oldest first %q", len(ids), ids[230], ids[0])
+	if len(ids) != 297 || ids[230] != ids[0] {
+		t.Errorf("asked %d in all, then %q; want 297 and the oldest first %q", len(ids), ids[230], ids[0])
 	}
 }
 
@@ -202,8 +202,8 @@ func TestProxyDoctorPlatform_InterruptedRunsShareOneLimit(t *testing.T) {
 	if _, err := f.run(); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(srv.ClientRequestIDs()); got != 100 {
-		t.Errorf("two runs within 5 minutes asked %d, want 100 in all", got)
+	if got := len(srv.ClientRequestIDs()); got != 99 {
+		t.Errorf("two runs within 5 minutes asked %d clients, want 99 (100 requests with the account)", got)
 	}
 }
 

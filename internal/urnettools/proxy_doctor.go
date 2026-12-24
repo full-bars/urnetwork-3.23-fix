@@ -20,6 +20,14 @@ import (
 // Tests override this var (or HOME) for deterministic fixture runs.
 var proxyDoctorHomeDir = os.UserHomeDir
 
+// doctorControlSocketAnswers reports whether the provider's control socket for
+// stateDir answers. It tells a running provider apart from a stopped one where
+// discovery returns no stopped row (macOS, Windows, Linux outside a service).
+// Tests override this var.
+var doctorControlSocketAnswers = func(stateDir string) bool {
+	return controlSocketReachable(Provider{StateDir: stateDir})
+}
+
 // proxyDoctorNow returns the current UTC time for header formatting and thrash
 // cap expiry checks. Tests override this var for deterministic output.
 var proxyDoctorNow = func() time.Time { return time.Now().UTC() }
@@ -213,6 +221,11 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 	report.Traffic, idle = readDoctorTraffic(target, report, now)
 	report.Platform = runProxyDoctorPlatform(errOut, target, report, idle, jsonMode)
 	report.Verdict = proxyDoctorVerdict(report)
+	// A local problem must not look healthy to a script: it is a warning, so
+	// the exit code is 2 and the warning list carries the reason.
+	if report.Verdict.Status == "local_problem" {
+		report.Warnings = append(report.Warnings, report.Verdict.Text)
+	}
 	if !jsonMode {
 		if err := writeProxyDoctorText(out, report); err != nil {
 			return err
@@ -337,6 +350,13 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		running := target.provider.Running
 		providerRunning = &running
 		providerStartStale = !running
+	} else if !state.StartedAt.IsZero() && !doctorControlSocketAnswers(stateDir) {
+		// Discovery may have no stopped row (macOS, Windows, or a Linux
+		// provider outside a service). A saved start time then means the
+		// provider is stopped unless its control socket still answers.
+		running := false
+		providerRunning = &running
+		providerStartStale = true
 	}
 	if providerStartStale {
 		startedAt += " (stale: provider not running)"

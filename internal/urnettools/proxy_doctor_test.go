@@ -36,6 +36,12 @@ func setupDoctorFixtureHome(t *testing.T) (homeDir, stateDir string) {
 	proxyDoctorNow = func() time.Time { return fixedNow }
 	t.Cleanup(func() { proxyDoctorNow = origNow })
 
+	// Fixtures describe a provider whose control socket answers unless a test
+	// says otherwise; discovery is stubbed empty here.
+	origSock := doctorControlSocketAnswers
+	doctorControlSocketAnswers = func(string) bool { return true }
+	t.Cleanup(func() { doctorControlSocketAnswers = origSock })
+
 	stubDiscovery(t, nil, nil)
 	return homeDir, stateDir
 }
@@ -585,9 +591,7 @@ func TestProxyDoctor_NonHeldEmptyHealthStaysRunning(t *testing.T) {
 	})
 
 	out, err := runDoctorCapture(t)
-	if err != nil {
-		t.Fatalf("proxy doctor failed: %v", err)
-	}
+	doctorWantExit(t, err, 2)
 	for _, want := range []string{
 		"Running proxies:  1 (0 up, 1 not up)",
 		"192.0.2.30:1080  [failed]  launch error: dial tcp 192.0.2.30:1080: connection refused.",
@@ -890,6 +894,7 @@ func TestProxyDoctor_OOMModeFromProviderProcessEnv(t *testing.T) {
 	t.Run("shell-environment-is-ignored", func(t *testing.T) {
 		_, stateDir := setupDoctorFixtureHome(t)
 		stubDoctorProvider(t, stateDir, true, map[string]string{})
+		seedDoctorPool(t, stateDir, 1, 1, 0)
 		t.Setenv("URNETWORK_OOM_CAP", "on")
 		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{"cap": 40})
 
@@ -933,6 +938,7 @@ func TestProxyDoctor_OOMModeFromProviderProcessEnv(t *testing.T) {
 
 func TestProxyDoctor_StaleOOMCapWarns(t *testing.T) {
 	_, stateDir := setupDoctorFixtureHome(t)
+	seedDoctorPool(t, stateDir, 1, 1, 0)
 	fixed := proxyDoctorNow()
 	setDoctorOOMMode(t, stateDir, "on")
 
@@ -980,18 +986,15 @@ func TestProxyDoctor_ProviderNotRunningMarksStartStale(t *testing.T) {
 
 	stubDoctorProvider(t, stateDir, false, nil)
 	out, err := runDoctorCapture(t)
-	if err != nil {
-		t.Fatalf("proxy doctor failed: %v", err)
-	}
+	// A stopped provider is a local problem, so it exits 2 with a warning.
+	doctorWantExit(t, err, 2)
 	const wantStale = "Provider started: 2026-12-06T20:00:00Z (stale: provider not running)"
 	if !strings.Contains(out, wantStale) {
 		t.Errorf("missing %q in output:\n%s", wantStale, out)
 	}
 
 	jsonOut, err := runDoctorCapture(t, "--json")
-	if err != nil {
-		t.Fatalf("proxy doctor --json failed: %v", err)
-	}
+	doctorWantExit(t, err, 2)
 	var decoded ProxyDoctorReport
 	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
@@ -1003,16 +1006,12 @@ func TestProxyDoctor_ProviderNotRunningMarksStartStale(t *testing.T) {
 	// A running provider keeps the same start time as current.
 	stubDoctorProvider(t, stateDir, true, nil)
 	out, err = runDoctorCapture(t)
-	if err != nil {
-		t.Fatalf("proxy doctor failed: %v", err)
-	}
+	doctorWantExit(t, err, 2) // no proxies are loaded, a local problem
 	if !strings.Contains(out, "Provider started: 2026-12-06T20:00:00Z\n") || strings.Contains(out, "(stale") {
 		t.Errorf("running provider start time must not be marked stale:\n%s", out)
 	}
 	jsonOut, err = runDoctorCapture(t, "--json")
-	if err != nil {
-		t.Fatalf("proxy doctor --json failed: %v", err)
-	}
+	doctorWantExit(t, err, 2)
 	decoded = ProxyDoctorReport{}
 	if err := json.Unmarshal([]byte(jsonOut), &decoded); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, jsonOut)
@@ -1023,7 +1022,8 @@ func TestProxyDoctor_ProviderNotRunningMarksStartStale(t *testing.T) {
 }
 
 func TestProxyDoctor_TimeZoneLine(t *testing.T) {
-	setupDoctorFixtureHome(t)
+	_, stateDir := setupDoctorFixtureHome(t)
+	seedDoctorPool(t, stateDir, 1, 1, 0)
 
 	out, err := runDoctorCapture(t)
 	if err != nil {

@@ -249,6 +249,10 @@ func proxyDoctorVerdict(r *ProxyDoctorReport) ProxyDoctorVerdict {
 		return ProxyDoctorVerdict{"unknown", fmt.Sprintf("Cannot tell yet if your proxies earn: %s.", t.Note), "Run this again in 15 minutes."}
 	case p == nil && t.EarningCount == 0:
 		return ProxyDoctorVerdict{"unknown", "Cannot tell if your proxies earn: the provider has no traffic record for any of them.", "Run this again in 15 minutes."}
+	case p == nil && t.UnknownCount > 0:
+		return ProxyDoctorVerdict{"unknown", fmt.Sprintf("Cannot tell if all your proxies earn: %s moved billable traffic and %s no traffic record yet.",
+			doctorCountPhrase(t.EarningCount, "up proxy", "up proxies"),
+			doctorCountPhrase(t.UnknownCount, "up proxy has", "up proxies have")), "Run this again in 15 minutes."}
 	case p == nil:
 		v := ProxyDoctorVerdict{"earning", fmt.Sprintf("All fine. All %s moved billable traffic%s.", doctorCountPhrase(t.EarningCount, "up proxy with a traffic record", "up proxies with a traffic record"), doctorSince(t)), "Nothing to do."}
 		if len(r.Warnings) > 0 || r.NotUpCount > 0 {
@@ -259,6 +263,9 @@ func proxyDoctorVerdict(r *ProxyDoctorReport) ProxyDoctorVerdict {
 	}
 
 	idle := fmt.Sprintf("%d of %d up proxies have no billable traffic%s.", t.IdleCount, t.UpCount, doctorSince(t))
+	if t.UnknownCount > 0 {
+		idle += fmt.Sprintf(" %s no traffic record yet.", doctorCountPhrase(t.UnknownCount, "up proxy has", "up proxies have"))
+	}
 	if r.NotUpCount > 0 {
 		idle += fmt.Sprintf(" %s not up, see below.", doctorCountPhrase(r.NotUpCount, "more is", "more are"))
 	}
@@ -290,23 +297,47 @@ func proxyDoctorVerdict(r *ProxyDoctorReport) ProxyDoctorVerdict {
 		of = fmt.Sprintf("the %d idle ones", p.CheckedCount)
 	}
 	held, wait, fine := counts[doctorClassHeld], counts[doctorClassWait], counts[doctorClassFine]
+	// Older saved answers must state their age, so a stale cause does not read
+	// as the platform's answer right now.
+	age := doctorAnswerAge(p, r.Time)
 	// Speak about the largest class, and never hide a held back proxy.
 	switch {
 	case held > 0 && held >= wait && held >= fine:
 		c := lead[doctorClassHeld]
-		return ProxyDoctorVerdict{"platform_reason", fmt.Sprintf("%s The platform holds back %d of %s. Main reason: %s (%d).", idle, held, of, doctorPlatformCauses[c.Cause].short, c.Count), c.Action}
+		return ProxyDoctorVerdict{"platform_reason", fmt.Sprintf("%s The platform holds back %d of %s. Main reason: %s (%d).%s", idle, held, of, doctorPlatformCauses[c.Cause].short, c.Count, age), c.Action}
 	case wait > 0 && wait >= fine:
 		c := lead[doctorClassWait]
-		return ProxyDoctorVerdict{"still_measured", fmt.Sprintf("%s No fault found for most: %d of %s are still being measured by the platform.%s", idle, wait, of, doctorAlsoHeld(held)), c.Action}
+		return ProxyDoctorVerdict{"still_measured", fmt.Sprintf("%s No fault found for most: %d of %s are still being measured by the platform.%s%s", idle, wait, of, doctorAlsoHeld(held), age), c.Action}
 	case fine > 0:
 		next := "Nothing to fix. Leave them running and check again tomorrow."
 		if held > 0 {
 			next = "Look at the held back ones below. The others need nothing."
 		}
-		return ProxyDoctorVerdict{"nothing_wrong", fmt.Sprintf("%s Nothing found wrong with %d of %s: they are ready and accepted. Earnings now depend on client demand, which cannot be seen from here.%s", idle, fine, of, doctorAlsoHeld(held)), next}
+		return ProxyDoctorVerdict{"nothing_wrong", fmt.Sprintf("%s Nothing found wrong with %d of %s: they are ready and accepted. Earnings now depend on client demand, which cannot be seen from here.%s%s", idle, fine, of, doctorAlsoHeld(held), age), next}
 	default:
-		return ProxyDoctorVerdict{"unknown", idle + " The platform gave no clear reason.", lead[doctorClassUnclear].Action}
+		return ProxyDoctorVerdict{"unknown", idle + " The platform gave no clear reason." + age, lead[doctorClassUnclear].Action}
 	}
+}
+
+// doctorAnswerAge names how old the newest saved platform answer is when it
+// is past the 5 minute cache, so a verdict never presents stale causes as now.
+func doctorAnswerAge(p *ProxyDoctorPlatform, nowText string) string {
+	if p == nil || p.NewestAnswerAt == "" {
+		return ""
+	}
+	newest, err := time.Parse(time.RFC3339, p.NewestAnswerAt)
+	if err != nil {
+		return ""
+	}
+	now, err := time.Parse(time.RFC3339, nowText)
+	if err != nil {
+		return ""
+	}
+	age := now.Sub(newest)
+	if age <= proxyDoctorPlatformCacheTTL {
+		return ""
+	}
+	return fmt.Sprintf(" The newest platform answer was %s.", formatDuration(age))
 }
 
 func doctorAlsoHeld(held int) string {
@@ -333,7 +364,7 @@ func doctorPlatformWhyStopped(p *ProxyDoctorPlatform) string {
 	case "same_answer":
 		return "the check stopped early because nearly all answers were the same"
 	case "run_limit":
-		return fmt.Sprintf("a run asks about at most %d proxies in 5 minutes, to go easy on the platform", proxyDoctorPlatformMaxClientRequests)
+		return fmt.Sprintf("a run sends at most %d requests in 5 minutes, one for the account and the rest proxies, to go easy on the platform", proxyDoctorPlatformMaxRequests)
 	case "asked_recently":
 		return "the platform was asked less than 5 minutes ago, so saved answers are shown"
 	case "saved_answers_only":
@@ -341,7 +372,7 @@ func doctorPlatformWhyStopped(p *ProxyDoctorPlatform) string {
 	case "throttled":
 		return "the platform asked for a pause"
 	case "interrupted":
-		return "the check was stopped with Ctrl-C"
+		return "the check was stopped with Ctrl-C or SIGTERM"
 	case "login_refused":
 		return "the platform refused the provider's login"
 	case "refused":
