@@ -240,8 +240,9 @@ type DnsResolverSettings struct {
 	LocalDnsIpv4         []string    `json:"local_dns_ipv4,omitempty"`
 	LocalDnsIpv6         []string    `json:"local_dns_ipv6,omitempty"`
 
-	// TlsConfig, if set, is used by the DoH HTTP clients — production cert pinning,
-	// or trusting a local server's cert in tests. Not serialized.
+	// TlsConfig, if set, is used by the DoH HTTP clients in place of the system
+	// roots: cert pinning, or trusting a local server's cert in tests. Not
+	// serialized.
 	TlsConfig *tls.Config `json:"-"`
 }
 
@@ -288,17 +289,20 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		tr.TLSClientConfig = settings.DnsResolverSettings.TlsConfig
 	}
 	if tr.TLSClientConfig == nil {
-		tc, err := DefaultTlsConfig()
-		if err != nil {
-			panic(fmt.Sprintf("doh: could not build pinned TLS config: %v", err))
-		}
+		// The system roots: the public resolvers chain to ordinary web
+		// authorities, none of them to the platform's pinned roots
+		// (DefaultTlsConfig), which refused every default server. A host with
+		// no certificate store gets no answer here, and the lookup goes on to
+		// plain DNS where the settings enable it.
+		//
 		// per-path TLS session resumption: a separate client session cache per
 		// remote/local path (upstream dohServerWarmStagger / resumption) lets the
 		// h2 connection reuse tickets without cross-path linkage. capacity 16
 		// matches upstream dohTlsSessionCacheCapacity.
-		tc = tc.Clone()
-		tc.ClientSessionCache = tls.NewLRUClientSessionCache(16)
-		tr.TLSClientConfig = tc
+		tr.TLSClientConfig = &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			ClientSessionCache: tls.NewLRUClientSessionCache(16),
+		}
 	} else {
 		// caller-supplied config (tests): still give it resumption unless it
 		// already set its own cache

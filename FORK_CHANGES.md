@@ -5320,3 +5320,19 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: `provider operators` prints the list serial or says the cache is unsigned. A signed list that moves an operator's pinned endpoints is logged. An operator child with a network sign-in that names no client, no `.provider.key` and no `.client_jwts.json` registers by itself.
 
 **How to Identify in New Upstream**: search for `providerDirectoryRegistersItself`, `TestPublishedOperatorListVerifies` and `signed by the subnet owner's key`.
+
+---
+
+## DoH Trusts the System Roots
+
+**Purpose**: `httpClientWithDialerCounts` gave a DoH client with no `TlsConfig` the platform's pinned roots. None of the default resolvers chains to them, so no DoH lookup succeeded.
+
+**Files changed**: `net_http_doh.go`. **Files added**: `net_http_doh_roots_test.go`.
+
+**Behavior**:
+- A DoH client with no `DnsResolverSettings.TlsConfig` verifies against the system roots, as upstream does. A set `TlsConfig` still wins.
+- The platform connection keeps its pinned roots (`DefaultTlsConfig`).
+- Lookups that use DoH alone, such as the carrier names of HTTP/3 over a SOCKS5 proxy, now get answers.
+- A host with no certificate store gets no DoH answer. The Docker image installs `ca-certificates`.
+
+**How to Identify in New Upstream**: search for `tls.Config` in `net_http_doh.go`.
