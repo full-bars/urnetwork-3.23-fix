@@ -47,7 +47,7 @@ func TestTlsHelloAppliesLiveAndClearsToEnv(t *testing.T) {
 	oldState := globalControlState
 	t.Cleanup(func() {
 		globalControlState = oldState
-		connect.SetTlsClientHelloChrome(false)
+		connect.ResetTlsClientHelloGate()
 	})
 
 	t.Setenv("URNETWORK_TLS_HELLO", "")
@@ -84,7 +84,7 @@ func TestTlsHelloStartupReplay(t *testing.T) {
 	oldState := globalControlState
 	t.Cleanup(func() {
 		globalControlState = oldState
-		connect.SetTlsClientHelloChrome(false)
+		connect.ResetTlsClientHelloGate()
 	})
 
 	state := newControlState()
@@ -146,7 +146,7 @@ func TestTlsHelloControlSocketSetAndClear(t *testing.T) {
 	oldState := globalControlState
 	t.Cleanup(func() {
 		globalControlState = oldState
-		connect.SetTlsClientHelloChrome(false)
+		connect.ResetTlsClientHelloGate()
 	})
 
 	state := newControlState()
@@ -218,7 +218,7 @@ func TestTlsHelloControlSocketSetsByName(t *testing.T) {
 	oldState := globalControlState
 	t.Cleanup(func() {
 		globalControlState = oldState
-		connect.SetTlsClientHelloChrome(false)
+		connect.ResetTlsClientHelloGate()
 	})
 	state := newControlState()
 	globalControlState = state

@@ -12,8 +12,8 @@ import (
 // The internals reply carries the TLS hello new connections present, read live
 // on every rebuild, and the Chrome release the profile follows.
 func TestInternalsReplyCarriesTheTlsHello(t *testing.T) {
-	previous := connect.SetTlsClientHelloChrome(true)
-	t.Cleanup(func() { connect.SetTlsClientHelloChrome(previous) })
+	connect.SetTlsClientHelloChrome(true)
+	t.Cleanup(connect.ResetTlsClientHelloGate)
 
 	collector := &internalsCollector{}
 	internals := collector.Get(time.Now())
