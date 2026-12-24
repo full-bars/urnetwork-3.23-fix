@@ -550,6 +550,8 @@ install_interrupted
     def _dropped_session_state(self, extra=""):
         return r'''
 mkdir -p "$system_request_dir"
+system_tmp="$ROOT/tmp"
+mkdir -p "$system_tmp/new" "$system_tmp/old"
 system_files=""
 for verb in $system_request_verbs; do
     render_system_request_path "$verb" > "$system_unit_dir/urnetwork-$verb.path"
@@ -591,7 +593,16 @@ sleep() {
             self.assertTrue((root / "uninstall-request").exists(), result.stdout + result.stderr)
             self.assertTrue((root / "uninstall-request").read_text().startswith("urnet-tools-system-request-1 "))
             self.assertEqual(sorted(p.name for p in (root / "etc/systemd/system").iterdir()), [])
-            self.assertTrue((root / "sudo-calls").read_text().strip())
+            sudo_calls = (root / "sudo-calls").read_text().splitlines()
+            etc = str(root / "etc/systemd/system")
+            self.assertIn("systemctl disable --now urnetwork.service", sudo_calls)
+            self.assertIn("systemctl daemon-reload", sudo_calls)
+            self.assertIn(f"rm -rf {root}/var/lib/urnetwork-requests", sudo_calls)
+            self.assertIn(f"rm -f {etc}/urnetwork.service", sudo_calls)
+            for verb in VERBS:
+                self.assertIn(f"systemctl disable --now urnetwork-{verb}.path", sudo_calls)
+                self.assertIn(f"rm -f {etc}/urnetwork-{verb}.path", sudo_calls)
+                self.assertIn(f"rm -f {etc}/urnetwork-{verb}.service", sudo_calls)
             calls = (root / "systemctl-calls").read_text().splitlines()
             for call in ("--user daemon-reload", "--user enable urnetwork.service", "--user start urnetwork.service"):
                 self.assertIn(call, calls)
@@ -623,6 +634,7 @@ systemctl() {
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script = r'''
+system_tmp="$ROOT/tmp"
 mkdir -p "$system_request_dir" "$system_tmp/old"
 render_system_service alice > "$system_service_file"
 cp "$system_service_file" "$system_tmp/old/urnetwork.service"
