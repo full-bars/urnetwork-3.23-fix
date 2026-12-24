@@ -206,7 +206,11 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 	if deepish {
 		heapNote = "deep capture, after GC"
 	}
-	fmt.Fprintf(out, "Diagnostic bundle: %s\n", r.Dir)
+	bundleDir := r.Dir
+	if bundleErr == nil {
+		bundleDir = bundle.dir.Path()
+	}
+	fmt.Fprintf(out, "Diagnostic bundle: %s\n", bundleDir)
 	fmt.Fprintf(out, "  memory (RSS) %s   heap in use %s (%s)   heap reserved %s\n",
 		formatBytes(float64(r.RSSBytes)), formatBytes(float64(r.HeapInuse)), heapNote, formatBytes(float64(r.HeapSys)))
 	fmt.Fprintf(out, "  goroutines %d   clients %d   uptime %s\n",
@@ -227,7 +231,7 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 		}
 		archive, serr := buildShareArchive(bundle)
 		if serr != nil {
-			return fmt.Errorf("%w\n(the bundle at %s is complete; only the share archive failed)", serr, r.Dir)
+			return fmt.Errorf("%w\n(the bundle at %s is complete; only the share archive failed)", serr, bundleDir)
 		}
 		fmt.Fprintf(out, "Share archive: %s\n", archive)
 		fmt.Fprintf(out, "  safe to send: secrets removed, proxy addresses kept, this server's own addresses replaced. Heap, CPU and goroutine profiles are left out (see SHARE-NOTES.txt inside).\n")

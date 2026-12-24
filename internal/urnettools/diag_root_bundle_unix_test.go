@@ -76,6 +76,32 @@ func TestDiagReplyDirOutsideStateDirIsNotUsed(t *testing.T) {
 	}
 }
 
+// TestDiagPrintsOpenedBundlePath: the printed bundle path is the directory
+// opened under the state directory, not a different prefix from the reply.
+func TestDiagPrintsOpenedBundlePath(t *testing.T) {
+	diagActAsRoot(t)
+	stubDiagLogs(t, "recent log line\n", "test stub")
+	b, err := json.Marshal(diagReply{Dir: "/elsewhere/diag/20261215T120000Z", Files: []string{"summary.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := fakeDiagProvider(t, controlResponse{OK: true, Value: string(b)}, 0)
+	if err := os.MkdirAll(filepath.Join(stateDir, "diag", "20261215T120000Z"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: stateDir, Running: true})
+	if err != nil {
+		t.Fatalf("diag: %v", err)
+	}
+	want := "Diagnostic bundle: " + filepath.Join(stateDir, "diag", "20261215T120000Z")
+	if !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "/elsewhere/diag") {
+		t.Errorf("output repeats the reply prefix:\n%s", out)
+	}
+}
+
 // TestDiagBundleWritesStayInTheOpenedDirectory: once a bundle is open, putting
 // a symlink at its path does not redirect a write or the share archive.
 func TestDiagBundleWritesStayInTheOpenedDirectory(t *testing.T) {
