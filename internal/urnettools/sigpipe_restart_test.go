@@ -24,6 +24,9 @@ func TestSigpipeState(t *testing.T) {
 		{"no", "no", "", "", true},
 		{"empty", "", "", "", true},
 		{"force tokens", "no", "SIGPIPE 13", "", false},
+		// systemd 249 prints the signal without its SIG prefix
+		{"force short name", "on-failure", "PIPE", "", false},
+		{"prevent short name", "always", "", "PIPE", true},
 		{"prevent wins", "always", "SIGPIPE 13", "13 SIGPIPE", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

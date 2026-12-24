@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/extender"
+	"github.com/urnetwork/connect/portmap"
 )
 
 // The provider-side extender serving role (EXTENDER.md A1-A4, G2).
@@ -110,6 +111,9 @@ type extenderRoleConfig struct {
 	keyPath           string
 	ports             map[int][]connect.ExtenderConnectMode
 	dnsPrivilegedPort bool
+	// camouflage runs the tcp carrier camouflage (extender_camouflage.go),
+	// captured for this role's lifetime.
+	camouflage bool
 	// disabledCarriers records settings captured for this role's lifetime.
 	disabledCarriers map[string]bool
 	retryInterval    time.Duration
@@ -130,6 +134,18 @@ type extenderRoleConfig struct {
 	configureActivator func(*connect.ExtenderActivatorSettings)
 	// fetchHello, when set, replaces the GET of the platform's /hello (tests)
 	fetchHello func(ctx context.Context, inputs *extenderActivationInputs) ([]byte, error)
+	// portMapping asks the router to forward the role's ports (extender_portmap.go).
+	// Production sets it from the environment, and the zero value maps nothing.
+	portMapping bool
+	// portMappingPublicAddress, when set, replaces the check for a public IPv4
+	// address, which needs no mapping (tests).
+	portMappingPublicAddress func() bool
+	// portMapWaitTimeout is how long the first activation waits for the router's
+	// first answer, extenderPortMapWaitTimeout when zero (tests).
+	portMapWaitTimeout time.Duration
+	// configurePortMapper, when set, adjusts the mapper's settings before it is
+	// built. Tests install fake routers and a clock through it.
+	configurePortMapper func(*portmap.PortMapperSettings)
 }
 
 // extenderAllowedHostsFromEnv reads the comma-separated forward allow list.
@@ -156,6 +172,7 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 			},
 		},
 		dnsPrivilegedPort: extenderDnsPrivilegedPortRequested(os.Getenv),
+		portMapping:       portMappingEnabled(os.Getenv),
 		allowedHosts:      extenderAllowedHostsFromEnv(os.Getenv),
 		retryInterval:     extenderTcpRetryInterval,
 		listen:            net.Listen,
@@ -167,6 +184,9 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 			KeepAlive: 30 * time.Second,
 			Control:   connect.ProviderDialControl,
 		},
+	}
+	if value, ok := globalControlState.get(extenderCamouflageControlKey); !ok || !strings.EqualFold(value, "off") {
+		config.camouflage = true
 	}
 	config.disabledCarriers = make(map[string]bool)
 	for _, item := range []struct{ key, name string }{
@@ -285,6 +305,13 @@ type extenderRole struct {
 	// the activation loop, attached late by the direct slot (extender_activation.go)
 	activator       *connect.ExtenderActivator
 	activatorInputs *extenderActivationInputs
+	// the tcp carrier camouflage and the server it feeds, both nil while off
+	// (extender_camouflage.go)
+	camouflage       *extender.ExtenderCamouflageRole
+	camouflageServer *extender.ExtenderServer
+	// the camouflage's standing as last logged, read and written by the
+	// manager's tick alone
+	camouflageStanding string
 	// serializes attach, detach and replacement of the activation (extender_activation.go)
 	activationMu sync.Mutex
 	// directory holds the platform's root keys, which verify the signed record each
@@ -306,6 +333,11 @@ type extenderRole struct {
 	carrierSig      string
 	// when the "tcp 443 is still held" reminder was last written
 	lastTcpReminder time.Time
+	// the router port mapping (extender_portmap.go): asked for the bound
+	// carriers, asked again when they change, and closed with the role
+	portMapRequests  []portmap.PortMapRequest
+	portMapNotNeeded bool
+	portMapper       *portmap.PortMapper
 
 	ready     chan struct{}
 	readyOnce sync.Once
@@ -437,6 +469,9 @@ func (r *extenderRole) run() {
 		r.mu.Unlock()
 		r.reconcileDiscovery()
 		r.markReady()
+		// before the status, which tells the activation about the carriers: it
+		// must not offer a port of a mapping about to be removed
+		r.reconcilePortMapping()
 		r.publishStatus("listening")
 
 		// The primary server only exists once tcp 443 was bound. If that carrier is
@@ -470,6 +505,7 @@ func (r *extenderRole) run() {
 						r.refreshLocked()
 						r.mu.Unlock()
 						r.reconcileDiscovery()
+						r.reconcilePortMapping()
 						r.publishStatus("tcp carrier recovered")
 					}
 				}
@@ -546,7 +582,7 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	if len(ports) == 0 {
 		return nil, nil, fmt.Errorf("no extender carrier is configured")
 	}
-	server, err := r.newServer(ports, held)
+	server, camouflage, err := r.newServer(ports, held)
 	if err != nil {
 		if held != nil {
 			held.Close()
@@ -558,6 +594,7 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	errCh := r.serve(server)
 	select {
 	case <-server.Listening():
+		r.startCamouflage(server, camouflage)
 		return server, errCh, nil
 	case err := <-errCh:
 		server.CloseAndWait()
@@ -587,7 +624,7 @@ func (r *extenderRole) startTcpRetry() (*extender.ExtenderServer, chan error) {
 		r.remindTcpStillHeld(err)
 		return nil, nil
 	}
-	server, err := r.newServer(map[int][]connect.ExtenderConnectMode{
+	server, camouflage, err := r.newServer(map[int][]connect.ExtenderConnectMode{
 		connect.ExtenderTcpPort: {connect.ExtenderConnectModeTcpTls},
 	}, held)
 	if err != nil {
@@ -601,6 +638,7 @@ func (r *extenderRole) startTcpRetry() (*extender.ExtenderServer, chan error) {
 	go connect.HandleError(func() { errCh <- server.ListenAndServe() }, r.cancel)
 	select {
 	case <-server.Listening():
+		r.startCamouflage(server, camouflage)
 		return server, errCh
 	case err := <-errCh:
 		server.CloseAndWait()
@@ -690,13 +728,15 @@ func (r *extenderRole) ports(includeTcp bool) map[int][]connect.ExtenderConnectM
 }
 
 // newServer builds one core server. held, when not nil, is the already-bound
-// tcp 443 listener the server takes ownership of on its first Listen call.
-func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, held net.Listener) (*extender.ExtenderServer, error) {
+// tcp 443 listener the server takes ownership of on its first Listen call. A
+// server that holds it also gets a camouflage, which the caller starts once the
+// server is listening (startCamouflage).
+func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, held net.Listener) (*extender.ExtenderServer, *extender.ExtenderCamouflageRole, error) {
 	r.mu.Lock()
 	seed := slices.Clone(r.keySeed)
 	r.mu.Unlock()
 	if len(seed) == 0 {
-		return nil, errors.New("extender identity seed is missing")
+		return nil, nil, errors.New("extender identity seed is missing")
 	}
 
 	settings := extender.DefaultExtenderSettings()
@@ -714,6 +754,14 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		held = nil
 		return listener, nil
 	}
+	var camouflage *extender.ExtenderCamouflageRole
+	if r.config.camouflage && held != nil {
+		var err error
+		if camouflage, err = newProviderExtenderCamouflage(seed); err != nil {
+			return nil, nil, err
+		}
+		camouflage.ConfigureServer(settings)
+	}
 	return extender.NewExtenderServer(
 		r.ctx,
 		nil,
@@ -721,7 +769,7 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		ports,
 		r.config.forwardDialer,
 		settings,
-	), nil
+	), camouflage, nil
 }
 
 // serve starts the server goroutine and returns the channel its error arrives
@@ -842,6 +890,8 @@ func (r *extenderRole) foldCountsLocked(
 }
 
 func (r *extenderRole) retireServer(server *extender.ExtenderServer) {
+	// before the server goes, whose splice dial the camouflage's passes use
+	r.stopCamouflage(server)
 	// the counters are atomic and survive close, so sample after the drain:
 	// requests that finish while CloseAndWait runs must count
 	server.CloseAndWait()
@@ -975,15 +1025,22 @@ func (r *extenderRole) shutdown() {
 	activator := r.activator
 	r.activator = nil
 	r.activatorInputs = nil
+	portMapper := r.portMapper
 	r.mu.Unlock()
 	// closing joins the activation loop, whose carrier closures take r.mu
 	if activator != nil {
 		activator.Close()
 	}
+	// removes the router's mappings, which the router would otherwise hold
+	// until their lease ends
+	if portMapper != nil {
+		portMapper.Close()
+	}
 	// Close every server first, then read its counters: they are atomic and
 	// survive close, and requests that finish while CloseAndWait drains must
 	// count. Reading before the close lost them, and the service and refusal
 	// counts were never folded at all, so a stopped role forgot its history.
+	r.stopCamouflage(nil)
 	for _, server := range servers {
 		server.CloseAndWait()
 	}
@@ -1043,6 +1100,8 @@ type extenderRoleSnapshot struct {
 	// per-carrier relayed bytes, rates and minute history, summed over every
 	// server the role owns plus the cumulative bytes of retired ones
 	CarrierBytes map[string]extender.ExtenderCarrierByteStats
+	// the router port mapping (extender_portmap.go)
+	PortMapping *extenderPortMappingReading
 }
 
 func (r *extenderRole) snapshot() extenderRoleSnapshot {
@@ -1080,6 +1139,8 @@ func (r *extenderRole) snapshot() extenderRoleSnapshot {
 	}
 	slices.Sort(snapshot.Carriers)
 	r.mu.Unlock()
+	// read once r.mu is free: the reading takes it itself
+	snapshot.PortMapping = r.portMappingReading()
 
 	// retired servers' counts are folded into the base maps, so the cumulative
 	// counters keep their totals when a server leaves

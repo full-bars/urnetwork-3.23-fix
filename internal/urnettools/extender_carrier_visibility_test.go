@@ -35,6 +35,29 @@ func TestExtenderStatusCarrierVisibility(t *testing.T) {
 	}
 }
 
+// A family restored from an older pacing record says its ports have not been
+// checked since the restart. That is information, not a failure.
+func TestTopExtenderShowsUncheckedRestoredPortAsInfo(t *testing.T) {
+	r := ExtenderReading{Source: SourceControlSocket, Known: true, Running: true,
+		Families: []ExtenderFamily{{IpVersion: 4, State: "activated", Ports: []ExtenderFamilyPort{
+			{Name: "tcp 443", State: "bound, not checked since restart"},
+		}}},
+	}
+	found := false
+	for _, row := range extenderBoxRows(r, time.Time{}) {
+		if !strings.Contains(row.value, "not checked since restart") {
+			continue
+		}
+		found = true
+		if row.level != topInfo {
+			t.Fatalf("row %+v, want info", row)
+		}
+	}
+	if !found {
+		t.Fatal("no row for the unchecked restored port")
+	}
+}
+
 // A provider that still uses the older, longer wording keeps its warning colour
 // in a newer top.
 func TestTopExtenderWarnsOnOlderLeftOutWording(t *testing.T) {

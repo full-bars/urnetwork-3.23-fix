@@ -109,6 +109,24 @@ func DefaultDnsResolverSettings() *DnsResolverSettings {
 			{Url: "https://[2620:fe::fe]/dns-query", Format: DohFormatWire},          // Quad9 (RFC 8484)
 			{Url: "https://[2620:119:35::35]/dns-query", Format: DohFormatWire},      // OpenDNS (RFC 8484)
 		},
+		// asked only when none of the servers above responded. Each one asked
+		// learns the name.
+		BackupDohServersIpv4: []DohServer{
+			{Url: "https://223.5.5.5/dns-query", Format: DohFormatWire},     // AliDNS
+			{Url: "https://1.12.12.12/dns-query", Format: DohFormatWire},    // DNSPod
+			{Url: "https://77.88.8.8/dns-query", Format: DohFormatWire},     // Yandex, unfiltered
+			{Url: "https://86.54.11.100/dns-query", Format: DohFormatWire},  // DNS4EU, unfiltered
+			{Url: "https://94.140.14.140/dns-query", Format: DohFormatWire}, // AdGuard, unfiltered
+		},
+		// the same backups over IPv6, used when the host consults IPv6. DNSPod
+		// publishes no IPv6 DoH address: doh.pub has no AAAA record and its
+		// public DNS IPv6 address does not answer DoH.
+		BackupDohServersIpv6: []DohServer{
+			{Url: "https://[2400:3200::1]/dns-query", Format: DohFormatWire},            // AliDNS
+			{Url: "https://[2a02:6b8::feed:0ff]/dns-query", Format: DohFormatWire},      // Yandex, unfiltered
+			{Url: "https://[2a13:1001::86:54:11:100]/dns-query", Format: DohFormatWire}, // DNS4EU, unfiltered
+			{Url: "https://[2a10:50c0::1:ff]/dns-query", Format: DohFormatWire},         // AdGuard, unfiltered
+		},
 		// local plain-dns servers: host-side resolution, and the tunnel resolver
 		// when the local-dns toggle is enabled. Quad9 (9.9.9.9) leads so the OS does
 		// not auto-upgrade the tunnel resolver to encrypted DNS (which would bypass
@@ -148,6 +166,8 @@ type DohSettings struct {
 	CacheMaxEntries int
 	// Proxy H3 requires a fresh answer or a still-valid cached answer.
 	disableStaleAnswers bool
+	// fixedServers keeps the owner's named servers out of these settings.
+	fixedServers bool
 	// MaxConcurrentResolutions bounds in-flight resolutions (DohCache.resolveSem) so a burst
 	// or flood of distinct names cannot fan out unbounded. 0 uses a sane default.
 	MaxConcurrentResolutions int
@@ -240,8 +260,14 @@ type DnsResolverSettings struct {
 	LocalDnsIpv4         []string    `json:"local_dns_ipv4,omitempty"`
 	LocalDnsIpv6         []string    `json:"local_dns_ipv6,omitempty"`
 
-	// TlsConfig, if set, is used by the DoH HTTP clients — production cert pinning,
-	// or trusting a local server's cert in tests. Not serialized.
+	// BackupDohServersIpv4 and BackupDohServersIpv6 are asked only when no
+	// server of the remote lists responded.
+	BackupDohServersIpv4 []DohServer `json:"backup_doh_servers_ipv4,omitempty"`
+	BackupDohServersIpv6 []DohServer `json:"backup_doh_servers_ipv6,omitempty"`
+
+	// TlsConfig, if set, is used by the DoH HTTP clients in place of the system
+	// roots: cert pinning, or trusting a local server's cert in tests. Not
+	// serialized.
 	TlsConfig *tls.Config `json:"-"`
 }
 
@@ -288,17 +314,20 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		tr.TLSClientConfig = settings.DnsResolverSettings.TlsConfig
 	}
 	if tr.TLSClientConfig == nil {
-		tc, err := DefaultTlsConfig()
-		if err != nil {
-			panic(fmt.Sprintf("doh: could not build pinned TLS config: %v", err))
-		}
+		// The system roots: the public resolvers chain to ordinary web
+		// authorities, none of them to the platform's pinned roots
+		// (DefaultTlsConfig), which refused every default server. A host with
+		// no certificate store gets the built-in public roots (dohRootCAs).
+		//
 		// per-path TLS session resumption: a separate client session cache per
 		// remote/local path (upstream dohServerWarmStagger / resumption) lets the
 		// h2 connection reuse tickets without cross-path linkage. capacity 16
 		// matches upstream dohTlsSessionCacheCapacity.
-		tc = tc.Clone()
-		tc.ClientSessionCache = tls.NewLRUClientSessionCache(16)
-		tr.TLSClientConfig = tc
+		tr.TLSClientConfig = &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			RootCAs:            dohRootCAs(),
+			ClientSessionCache: tls.NewLRUClientSessionCache(16),
+		}
 	} else {
 		// caller-supplied config (tests): still give it resumption unless it
 		// already set its own cache
@@ -441,8 +470,9 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 		return tlsConn, nil
 	}
 	httpClient := &http.Client{
-		Timeout:   settings.RequestTimeout,
-		Transport: tr,
+		Timeout:       settings.RequestTimeout,
+		Transport:     tr,
+		CheckRedirect: apiCheckRedirect,
 	}
 	return httpClient
 }
@@ -508,6 +538,10 @@ type DohCache struct {
 
 	// the server lists of the settings, built once for the cache's life
 	servers *dohServerLists
+	// the settings and lists under the named servers (view)
+	currentView atomic.Pointer[dohView]
+	// whether the primaries last gave no response
+	primaryState dohPrimaryState
 
 	// the dial paths held until Close lets go of them (dohHeldDial)
 	heldDials []*dohHeldDial
@@ -524,26 +558,58 @@ type DohCache struct {
 // HTTP/2 connection's transport, and the transport's dial functions with it,
 // until the connection's health check timer fires, so Close lets go of the
 // path and a closed cache's dial functions keep none of its owner live.
+// Every admitted dial derives its context from the cache's lifecycle context
+// and is joined on Close, so a detached http.Transport dial is canceled and
+// finished before Close returns.
 type dohHeldDial struct {
-	dialContext atomic.Pointer[DialContextFunction]
+	mu           sync.Mutex
+	closed       bool
+	dialContext  DialContextFunction
+	lifecycleCtx context.Context
+	wg           sync.WaitGroup
 }
 
 func newDohHeldDial(dialContext DialContextFunction) (*dohHeldDial, DialContextFunction) {
-	held := &dohHeldDial{}
-	if dialContext != nil {
-		held.dialContext.Store(&dialContext)
+	return newDohHeldDialWithLifecycle(nil, dialContext)
+}
+
+func newDohHeldDialWithLifecycle(lifecycleCtx context.Context, dialContext DialContextFunction) (*dohHeldDial, DialContextFunction) {
+	held := &dohHeldDial{
+		dialContext:  dialContext,
+		lifecycleCtx: lifecycleCtx,
 	}
 	return held, func(ctx context.Context, network string, address string) (net.Conn, error) {
-		dc := held.dialContext.Load()
-		if dc == nil || *dc == nil {
+		held.mu.Lock()
+		if held.closed || held.dialContext == nil {
+			held.mu.Unlock()
 			return nil, context.Canceled
 		}
-		return (*dc)(ctx, network, address)
+		dc := held.dialContext
+		lctx := held.lifecycleCtx
+		held.wg.Add(1)
+		held.mu.Unlock()
+		defer held.wg.Done()
+
+		if lctx != nil {
+			dialCtx, dialCancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(lctx, dialCancel)
+			defer func() {
+				stop()
+				dialCancel()
+			}()
+			return dc(dialCtx, network, address)
+		}
+		return dc(ctx, network, address)
 	}
 }
 
 func (self *dohHeldDial) release() {
-	self.dialContext.Store(nil)
+	self.mu.Lock()
+	self.closed = true
+	self.dialContext = nil
+	self.lifecycleCtx = nil
+	self.mu.Unlock()
+	self.wg.Wait()
 }
 
 // dohServerLists caches the DoH and plain-DNS server lists built from
@@ -551,15 +617,18 @@ func (self *dohHeldDial) release() {
 type dohServerLists struct {
 	remoteDoh      []DohServer
 	localDoh       []DohServer
+	backupDoh      []DohServer
 	remotePlain    []string
 	localPlain     []string
 	bootstrapPlain []string
 }
 
 func newDohServerLists(settings *DohSettings) *dohServerLists {
+	remoteDoh := remoteDohServers(settings, settings.IpVersion)
 	return &dohServerLists{
-		remoteDoh:      remoteDohServers(settings, settings.IpVersion),
+		remoteDoh:      remoteDoh,
 		localDoh:       localDohServers(settings, settings.IpVersion),
+		backupDoh:      backupDohServersFor(settings, remoteDoh, settings.IpVersion),
 		remotePlain:    dnsResolverAddrs(settings, true, ""),
 		localPlain:     dnsResolverAddrs(settings, false, ""),
 		bootstrapPlain: bootstrapPlainDnsServers(settings, ""),
@@ -717,14 +786,17 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	// and the caller pays a full resolver timeout for each miss. A lookup's
 	// attempts rotate its own counter (dnsLookupCtx), seeded from these.
 	servers := newDohServerLists(settings)
-	remoteResolverHeld, remoteResolverDial := newDohHeldDial(settings.DialContext)
-	remoteHttpHeld, remoteHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext))
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	remoteResolverHeld, remoteResolverDial := newDohHeldDialWithLifecycle(lifecycleCtx, settings.DialContext)
+	remoteHttpHeld, remoteHttpDial := newDohHeldDialWithLifecycle(lifecycleCtx, wrapDohDial(settings.Log, dohRemoteDialPath(settings), settings.DialContext))
 	netDialer := settings.NetDialer()
-	localHttpHeld, localHttpDial := newDohHeldDial(wrapDohDial(settings.Log, dohPathHost, netDialer.DialContext))
+	localHttpHeld, localHttpDial := newDohHeldDialWithLifecycle(lifecycleCtx, wrapDohDial(settings.Log, dohPathHost, netDialer.DialContext))
 	heldDials := []*dohHeldDial{remoteResolverHeld, remoteHttpHeld, localHttpHeld}
 
 	remoteDnsNext := new(atomic.Uint64)
 	localDnsNext := new(atomic.Uint64)
+	// set below: the dials read the cache's current server lists
+	var cache *DohCache
 	remoteResolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network string, addr string) (net.Conn, error) {
@@ -732,7 +804,8 @@ func NewDohCache(settings *DohSettings) *DohCache {
 			if err != nil {
 				return nil, err
 			}
-			localAddrs := servers.dnsResolverAddrs(settings, true, network)
+			current, lists := cache.view()
+			localAddrs := lists.dnsResolverAddrs(current, true, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no remote DNS resolvers configured")
 			}
@@ -749,7 +822,8 @@ func NewDohCache(settings *DohSettings) *DohCache {
 			if err != nil {
 				return nil, err
 			}
-			localAddrs := servers.dnsResolverAddrs(settings, false, network)
+			current, lists := cache.view()
+			localAddrs := lists.dnsResolverAddrs(current, false, network)
 			if len(localAddrs) == 0 {
 				return nil, fmt.Errorf("no local DNS resolvers configured")
 			}
@@ -770,14 +844,12 @@ func NewDohCache(settings *DohSettings) *DohCache {
 	// one count of the named handshakes and their nameless retries for both
 	// paths (net_http_doh_tls_name.go)
 	tlsNameCounts := &dohTlsNameCounts{}
-	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
-	return &DohCache{
+	cache = &DohCache{
 		httpClient:            httpClientWithDialerCounts(settings, remoteHttpDial, tlsNameCounts),
 		localHttpClient:       httpClientWithDialerCounts(settings, localHttpDial, tlsNameCounts),
 		tlsNameCounts:         tlsNameCounts,
 		remoteResolver:        remoteResolver,
 		localResolver:         localResolver,
-		bootstrapLookupIP:     newBootstrapPlainDnsLookupWithServers(settings, servers, netDialer),
 		remoteDnsNext:         remoteDnsNext,
 		localDnsNext:          localDnsNext,
 		settings:              settings,
@@ -792,6 +864,8 @@ func NewDohCache(settings *DohSettings) *DohCache {
 		lifecycleCtx:          lifecycleCtx,
 		lifecycleCancel:       lifecycleCancel,
 	}
+	cache.bootstrapLookupIP = newBootstrapPlainDnsLookupWithView(cache.view, netDialer)
+	return cache
 }
 
 // ServerScores returns the per-server success scores driving the fan-out order,
@@ -820,7 +894,8 @@ func (self *DohCache) Warm() {
 		}
 		// probe the top servers (already ranked by any seed) rather than every
 		// configured server to keep the warm-up cheap.
-		servers := self.servers.remoteDoh
+		settings, lists := self.view()
+		servers := lists.remoteDoh
 		if len(servers) == 0 {
 			return
 		}
@@ -847,8 +922,8 @@ func (self *DohCache) Warm() {
 			// the side effect of feeding stats.record() is what we want; the
 			// result itself is discarded.
 			_ = dohQueryWithClientResult(warmCtx, self.httpClient, self.stats,
-				[]DohServer{server}, self.settings.IpVersion,
-				"A", self.settings, dohWarmDomain)
+				[]DohServer{server}, settings.IpVersion,
+				"A", settings, dohWarmDomain)
 		}
 	}()
 }
@@ -873,36 +948,58 @@ func (self *DohCache) Forward(ctx context.Context, qType dnsmessage.Type, domain
 
 	rs := self.settings.DnsResolverSettings
 	if rs.EnableRemoteDoh {
-		servers := self.servers.remoteDoh
-		if response, ok := self.forwardRaw(forwardCtx, self.httpClient, servers, qType, name); ok {
+		// self.servers, not the view: the forwarder answers strangers, who
+		// must not reach the owner's named servers
+		if response, ok := self.forwardTiered(forwardCtx, qType, name); ok {
 			return response, true
 		}
 	}
 	if rs.EnableLocalDoh {
 		servers := self.servers.localDoh
-		return self.forwardRaw(forwardCtx, self.localHttpClient, servers, qType, name)
+		response, ok, _ := self.forwardRaw(forwardCtx, self.localHttpClient, self.settings, servers, qType, name)
+		return response, ok
 	}
 	return nil, false
 }
 
+// forwardTiered is dohQueryTiered for a raw response.
+func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
+	primaries := self.servers.remoteDoh
+	backups := backupDohServers(self.servers)
+	primaryCtx, cancel, primarySettings := ctx, context.CancelFunc(func() {}), self.settings
+	if 0 < len(backups) {
+		primaryCtx, cancel, primarySettings = self.primaryState.bound(ctx, self.settings, len(primaries))
+	}
+	defer cancel()
+	response, ok, exhausted := self.forwardRaw(primaryCtx, self.httpClient, primarySettings, primaries, qType, name)
+	self.primaryState.observe(ok, exhausted)
+	if ok || len(backups) == 0 || !exhausted || ctx.Err() != nil {
+		return response, ok
+	}
+	response, ok, _ = self.forwardRaw(ctx, self.httpClient, self.settings, backups, qType, name)
+	return response, ok
+}
+
 // forwardRaw races one path's servers for a raw response. The first usable
 // answer wins and cancels the losers, so a dead server does not burn the whole
-// request timeout after a winner is known.
+// request timeout after a winner is known. exhausted reports that every server
+// was asked and none responded.
 func (self *DohCache) forwardRaw(
 	ctx context.Context,
 	httpClient *http.Client,
+	settings *DohSettings,
 	servers []DohServer,
 	qType dnsmessage.Type,
 	name string,
-) ([]byte, bool) {
-	if len(servers) == 0 || self.settings.RequestTimeout <= 0 {
-		return nil, false
+) (response []byte, usable bool, exhausted bool) {
+	if len(servers) == 0 || settings.RequestTimeout <= 0 {
+		return nil, false, false
 	}
 	// reserve memory from the optional budget; blocks until available (or ctx
 	// ends). released on return. no-op when MemoryTarget is nil.
 	if self.settings.MemoryTarget != nil {
 		if !self.settings.MemoryTarget.Acquire(ctx, dohQueryReserveByteCount) {
-			return nil, false
+			return nil, false, false
 		}
 		defer self.settings.MemoryTarget.Release(dohQueryReserveByteCount)
 	}
@@ -911,16 +1008,18 @@ func (self *DohCache) forwardRaw(
 	if len(servers) > 1 {
 		orderedServers = serversByUrl(servers, self.stats.order(urlsForServers(servers)))
 	}
-	orderedServers = namedDohServersFirst(self.settings, orderedServers)
+	orderedServers = namedDohServersFirst(settings, orderedServers)
 	queryCtx, queryCancel := context.WithCancel(ctx)
 	defer queryCancel()
 
 	type rawResult struct {
-		data []byte
-		ok   bool
+		data      []byte
+		ok        bool
+		responded bool
 	}
 	results := make(chan rawResult, len(orderedServers))
-	stagger := self.settings.DohServerStagger
+	stagger := settings.DohServerStagger
+	var launched atomic.Int64
 	go HandleError(func() {
 		for i := range orderedServers {
 			if 0 < i && 0 < stagger {
@@ -933,30 +1032,33 @@ func (self *DohCache) forwardRaw(
 				}
 			}
 			server := orderedServers[i]
+			launched.Add(1)
 			go HandleError(func() {
-				data, ok := dohQueryWireRaw(queryCtx, httpClient, server.Url, qType, name)
+				data, ok, responded := dohQueryWireRaw(queryCtx, httpClient, server.Url, qType, name)
 				if self.stats != nil {
 					self.stats.record(server.Url, ok)
 				}
 				select {
-				case results <- rawResult{data: data, ok: ok}:
+				case results <- rawResult{data: data, ok: ok, responded: responded}:
 				case <-queryCtx.Done():
 				}
 			})
 		}
 	})
 
+	responded := false
 	for range orderedServers {
 		select {
 		case <-ctx.Done():
-			return nil, false
+			return nil, false, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
 		case result := <-results:
 			if result.ok {
-				return result.data, true
+				return result.data, true, false
 			}
+			responded = responded || result.responded
 		}
 	}
-	return nil, false
+	return nil, false, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
 }
 
 // Close shuts the cache down: it cancels any in-flight DoH queries (derived from
@@ -1137,8 +1239,14 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	minCacheTtl := self.settings.MinCacheTtl
 	var bootstrapHardExpiration time.Time
 
+	settings, lists := self.view()
+	dohAsked := false
+	dohResponded := false
+
 	if self.settings.DnsResolverSettings.EnableRemoteDoh {
-		queryResult := dohQueryWithClientResult(resolverCtx, self.httpClient, self.stats, self.servers.remoteDoh, self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
+		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
+		dohAsked = true
+		dohResponded = queryResult.Responded
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
@@ -1149,7 +1257,9 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	}
 
 	if len(addrExpirations) == 0 && self.settings.DnsResolverSettings.EnableLocalDoh {
-		queryResult := dohQueryWithClientResult(resolverCtx, self.localHttpClient, self.stats, self.servers.localDoh, self.settings.IpVersion, q.RecordType, self.settings, q.Domain)
+		queryResult := dohQueryWithClientResult(resolverCtx, self.localHttpClient, self.stats, lists.localDoh, settings.IpVersion, q.RecordType, settings, q.Domain)
+		dohAsked = true
+		dohResponded = dohResponded || queryResult.Responded
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
@@ -1158,6 +1268,11 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 			cacheMiss = true
 		}
 	}
+
+	if dohResponded {
+		recordDohResponse()
+	}
+	dohAddrCount := len(addrExpirations)
 
 	// the plain-dns fallback is the only step that carries a family of its own:
 	// an A query must look up ip4 and an AAAA query ip6, whatever the
@@ -1248,6 +1363,10 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		}
 	}
 
+	if dohAsked && !dohResponded && dohAddrCount == 0 && 0 < len(addrExpirations) {
+		recordDohPlainFallback(self.log)
+	}
+
 	authoritative := 0 < len(addrExpirations) || cacheMiss
 	if ctx.Err() == nil && authoritative {
 		r := &DohResult{
@@ -1285,14 +1404,17 @@ func DohQueryTxt(ctx context.Context, settings *DohSettings, name string) []stri
 	defer httpClient.CloseIdleConnections()
 
 	// both families' servers: a txt answer has no family of its own
-	return dohQueryWithClientResult(
+	effective := effectiveDohSettings(settings)
+	return dohQueryTiered(
 		ctx,
 		httpClient,
 		nil,
-		remoteDohServers(settings, 0),
+		nil,
+		remoteDohServers(effective, 0),
+		backupDohServers(newDohServerLists(effective)),
 		0,
 		"TXT",
-		settings,
+		effective,
 		name,
 	).Txts
 }
@@ -1321,7 +1443,11 @@ func DohQueryWithClient(
 	settings *DohSettings,
 	domains ...string,
 ) map[netip.Addr]int {
-	return dohQueryWithClientResult(ctx, httpClient, nil, remoteDohServers(settings, ipVersion), ipVersion, recordType, settings, domains...).AddrTtls
+	effective := effectiveDohSettings(settings)
+	// backups follow the asked ip version, not the settings' own
+	primaries := remoteDohServers(effective, ipVersion)
+	backups := backupDohServers(&dohServerLists{backupDoh: backupDohServersFor(effective, primaries, ipVersion)})
+	return dohQueryTiered(ctx, httpClient, nil, nil, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
 }
 
 // dohServerUrls is the url view of a server list, for the pairing helpers.
@@ -1699,6 +1825,10 @@ type dohQueryResult struct {
 	// Empty for an address query.
 	Txts []string
 	Miss bool
+	// Responded is set when a server sent a DNS response of any kind.
+	Responded bool
+	// Exhausted is set when every server was asked and none responded.
+	Exhausted bool
 }
 
 func newDohQueryResult() *dohQueryResult {
@@ -1776,6 +1906,7 @@ func dohQueryWithClientResult(
 
 	orderedServers = namedDohServersFirst(settings, orderedServers)
 	stagger := settings.DohServerStagger
+	var launched atomic.Int64
 	// launch servers in weighted order, one per stagger wave; a prior wave's
 	// answer (or any winning record) closes stop so later servers never fire.
 	launchCtx, launchCancel := context.WithCancel(queryCtx)
@@ -1796,6 +1927,7 @@ func dohQueryWithClientResult(
 					return
 				}
 			}
+			launched.Add(1)
 			for _, domain := range domains {
 				// capture the exact server for this goroutine: the loop variable is
 				// reused across iterations, so we must not close over it by reference
@@ -1818,22 +1950,24 @@ func dohQueryWithClientResult(
 
 	endTime := time.Now().Add(settings.RequestTimeout)
 	mergedResult := newDohQueryResult()
+	// the result of a wait that ended without an answer
+	ended := func() *dohQueryResult {
+		return &dohQueryResult{
+			AddrTtls:  mergedResult.AddrTtls,
+			Txts:      mergedResult.Txts,
+			Miss:      mergedResult.Miss,
+			Responded: mergedResult.Responded,
+			Exhausted: dohExhausted(ctx, int(launched.Load()), len(orderedServers), mergedResult.Responded),
+		}
+	}
 	for range queryCount {
 		timeout := endTime.Sub(time.Now())
 		if timeout <= 0 {
-			return &dohQueryResult{
-				AddrTtls: mergedResult.AddrTtls,
-				Txts:     mergedResult.Txts,
-				Miss:     mergedResult.Miss,
-			}
+			return ended()
 		}
 		select {
 		case <-queryCtx.Done():
-			return &dohQueryResult{
-				AddrTtls: mergedResult.AddrTtls,
-				Txts:     mergedResult.Txts,
-				Miss:     mergedResult.Miss,
-			}
+			return ended()
 		case result := <-receiveResults:
 			maps.Copy(mergedResult.AddrTtls, result.AddrTtls)
 			for _, txt := range result.Txts {
@@ -1844,22 +1978,21 @@ func dohQueryWithClientResult(
 			if result.Miss {
 				mergedResult.Miss = true
 			}
+			mergedResult.Responded = mergedResult.Responded || result.Responded
 			if 0 < len(mergedResult.AddrTtls) || 0 < len(mergedResult.Txts) {
 				stopLaunching()
 				return &dohQueryResult{
-					AddrTtls: mergedResult.AddrTtls,
-					Txts:     mergedResult.Txts,
+					AddrTtls:  mergedResult.AddrTtls,
+					Txts:      mergedResult.Txts,
+					Responded: true,
 				}
 			}
 		case <-time.After(timeout):
-			return &dohQueryResult{
-				AddrTtls: mergedResult.AddrTtls,
-				Txts:     mergedResult.Txts,
-				Miss:     mergedResult.Miss,
-			}
+			return ended()
 		}
 	}
 	mergedResult.Miss = len(mergedResult.AddrTtls) == 0 && len(mergedResult.Txts) == 0 && mergedResult.Miss
+	mergedResult.Exhausted = dohExhausted(ctx, int(launched.Load()), len(orderedServers), mergedResult.Responded)
 	return mergedResult
 }
 
@@ -1898,6 +2031,7 @@ func dohQueryJson(ctx context.Context, httpClient *http.Client, dohUrl string, r
 	if err := json.Unmarshal(data, dohResponse); err != nil {
 		return result
 	}
+	result.Responded = true
 	switch dohResponse.Status {
 	case 0:
 	case 3:
@@ -2013,11 +2147,12 @@ func dohQueryWire(ctx context.Context, httpClient *http.Client, dohUrl string, r
 
 // dohQueryWireRaw runs one opaque RFC 8484 wire-format query for any record
 // type and returns the response wire when it carries a usable answer (NOERROR
-// or NXDOMAIN), for DohCache.Forward. name must already be punycoded ascii.
-func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string, qType dnsmessage.Type, name string) ([]byte, bool) {
+// or NXDOMAIN), for DohCache.Forward. responded is set by a response with any
+// code. name must already be punycoded ascii.
+func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string, qType dnsmessage.Type, name string) (answer []byte, usable bool, responded bool) {
 	dnsName, err := dnsmessage.NewName(name + ".")
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	// id 0 is recommended for DoH (RFC 8484 §4.1); recursion desired
 	msg := dnsmessage.Message{
@@ -2026,38 +2161,38 @@ func dohQueryWireRaw(ctx context.Context, httpClient *http.Client, dohUrl string
 	}
 	wire, err := msg.Pack()
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	requestUrl := fmt.Sprintf("%s?dns=%s", dohUrl, base64.RawURLEncoding.EncodeToString(wire))
 
 	request, err := http.NewRequestWithContext(untracedContext(ctx), "GET", requestUrl, nil)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	request.Header.Set("Accept", "application/dns-message")
 
 	response, err := httpClient.Do(request)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, false
+		return nil, false, false
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	var parser dnsmessage.Parser
 	header, err := parser.Start(data)
-	if err != nil {
-		return nil, false
+	if err != nil || !header.Response {
+		return nil, false, false
 	}
 	switch header.RCode {
 	case dnsmessage.RCodeSuccess, dnsmessage.RCodeNameError:
-		return data, true
+		return data, true, true
 	default:
-		return nil, false
+		return nil, false, true
 	}
 }
 
@@ -2068,9 +2203,10 @@ func parseDohWire(data []byte, qType dnsmessage.Type) *dohQueryResult {
 
 	var p dnsmessage.Parser
 	header, err := p.Start(data)
-	if err != nil {
+	if err != nil || !header.Response {
 		return result
 	}
+	result.Responded = true
 	switch header.RCode {
 	case dnsmessage.RCodeSuccess:
 	case dnsmessage.RCodeNameError: // NXDOMAIN

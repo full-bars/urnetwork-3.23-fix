@@ -231,7 +231,7 @@ func withProxyRemoveYes(opArgs []string, force bool) []string {
 
 func cmdProxy(args []string, force, dryRun bool) error {
 	if len(args) == 0 {
-		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | remove-dead | trim [<N>] | audit")
+		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | doctor | remove-dead | trim [<N>] | audit")
 	}
 	// -h/--help anywhere in the proxy args shows proxy help and returns
 	// without executing (help can
@@ -256,6 +256,9 @@ Subcommands:
   health                 show proxy health from state files (single target)
   traffic                show proxy traffic from state files (single target)
   ids                    show client_id per proxy from JWT store (single target)
+  doctor                 say why proxies are missing or earn nothing, and what
+                         to do next (single target; exits 0 no warnings,
+                         2 warnings or a local problem, 1 cannot read state)
   scan                   refresh UDP and IPv6 capability for online proxies
   remove-dead            remove dead or degraded proxies (single target)
   trim [<N>]             show trim cap, or hold running proxies at N (off clears)
@@ -287,7 +290,7 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 		return err
 	}
 	if len(rest) == 0 {
-		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | remove-dead | trim [<N>] | audit")
+		return fmt.Errorf("proxy requires a subcommand: add <file> | paste | clear | remove | refresh | add-source <url> | remove-source <url> | health | traffic | ids | doctor | remove-dead | trim [<N>] | audit")
 	}
 	sub := rest[0]
 	rest = rest[1:]
@@ -348,6 +351,11 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 				break
 			}
 			return fmt.Errorf("%s requires a URL", a)
+		case a == "--json" || a == "-j" || a == "--json=true":
+			if sub != "doctor" {
+				return fmt.Errorf("unknown flag %q for proxy %s", a, sub)
+			}
+			positionals = append(positionals, a)
 		default:
 			// Unknown --flag: pass through only for refresh/remove-dead
 			// (provider-binary flags like --force); reject elsewhere so a
@@ -358,6 +366,16 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 			}
 			positionals = append(positionals, a)
 		}
+	}
+
+	if sub == "doctor" {
+		if all || len(include) > 0 || len(exclude) > 0 {
+			return fmt.Errorf("proxy doctor operates on ONE provider — --all/--include/--exclude do not apply; use --unit/--user/--network to target it")
+		}
+		if dryRun {
+			positionals = append(positionals, "--dry-run")
+		}
+		return cmdProxyDoctor(t, positionals)
 	}
 
 	providers := Discover()
@@ -638,7 +656,7 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 		}
 		return cmdProxyAuditTarget(p, positionals, dryRun)
 	default:
-		return fmt.Errorf("unknown proxy subcommand %q (add|paste|clear|health|traffic|ids|refresh|remove-dead|add-source|remove-source|trim|scan|audit)", sub)
+		return fmt.Errorf("unknown proxy subcommand %q (add|paste|clear|health|traffic|ids|doctor|refresh|remove-dead|add-source|remove-source|trim|scan|audit)", sub)
 	}
 
 	// Destructive gate for clear/remove; add/refresh are additive.

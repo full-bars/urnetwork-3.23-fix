@@ -3,6 +3,7 @@ package urnettools
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -14,6 +15,10 @@ import (
 // obtained in the parent process.
 const urnetUpdateReexecEnv = "URNET_TOOLS_UPDATE_REEXEC"
 const urnetUpdatePinnedEnv = "URNET_TOOLS_UPDATE_PINNED"
+
+// urnetUpdateAutoTagEnv tells the re-executed tool that its --tag came from the
+// release feed and not from the operator, so it must not go back a version.
+const urnetUpdateAutoTagEnv = "URNET_TOOLS_UPDATE_AUTO_TAG"
 
 type reexecIdentity struct {
 	Unit, StateDir, User string
@@ -111,7 +116,8 @@ func encodeReexecSelection(chosen []Provider) string {
 func reexecEnvironment(env []string, chosen []Provider) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, entry := range env {
-		if strings.HasPrefix(entry, urnetUpdateReexecEnv+"=") || strings.HasPrefix(entry, urnetUpdatePinnedEnv+"=") {
+		if strings.HasPrefix(entry, urnetUpdateReexecEnv+"=") || strings.HasPrefix(entry, urnetUpdatePinnedEnv+"=") ||
+			strings.HasPrefix(entry, urnetUpdateAutoTagEnv+"=") {
 			continue
 		}
 		out = append(out, entry)
@@ -167,10 +173,31 @@ func isToolNewerThanRunning(candidateTag, toolDigest string) bool {
 		return false
 	}
 	exe := resolvedExecutablePath()
+	if findPackageManager(exe, runtime.GOOS) != nil {
+		// its package manager updates the tool, so there is no tool-first leg
+		return false
+	}
 	if cur, ferr := fileSHA256(exe); ferr == nil && strings.EqualFold(cur, toolDigest) {
 		return false
 	}
 	return isToolNewerFn(candidateTag, ToolVersion)
+}
+
+// sameReleaseVersion reports whether a binary's version stamp and a release
+// tag name one release. The stamp is the tag the release was built from, but a
+// stamp read from a binary's build info or an operator's --tag can differ from
+// the tag in the leading "v" or in surrounding space, and a stamp that is
+// empty never matches. Treating the spellings as different would reinstall a
+// current binary, or fail the check that proves a new one is running.
+func sameReleaseVersion(stamp, tag string) bool {
+	stamp, tag = normalizeReleaseVersion(stamp), normalizeReleaseVersion(tag)
+	return stamp != "" && stamp == tag
+}
+
+func normalizeReleaseVersion(version string) string {
+	version = strings.TrimSpace(version)
+	version = strings.TrimPrefix(version, "v")
+	return strings.TrimPrefix(version, "V")
 }
 
 // compareVersionTags compares two version strings (e.g. "v3.23.0-fix.35.6" vs "v3.23.0-fix.35.5").
@@ -214,6 +241,23 @@ func compareVersionTags(v1, v2 string) int {
 		} else if err1 != nil && err2 == nil {
 			return -1
 		} else {
+			if a, ok := rcNumber(p1); ok {
+				if b, ok := rcNumber(p2); ok {
+					if len(a) != len(b) {
+						if len(a) > len(b) {
+							return 1
+						}
+						return -1
+					}
+					if a > b {
+						return 1
+					}
+					if a < b {
+						return -1
+					}
+					continue
+				}
+			}
 			if p1 > p2 {
 				return 1
 			}
@@ -230,6 +274,63 @@ func compareVersionTags(v1, v2 string) int {
 		return -1
 	}
 	return 0
+}
+
+// rcNumber returns the numeric part of a numbered release candidate.
+func rcNumber(part string) (string, bool) {
+	part = strings.ToLower(part)
+	if !strings.HasPrefix(part, "rc") || len(part) == 2 {
+		return "", false
+	}
+	n := part[2:]
+	for _, c := range n {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	n = strings.TrimLeft(n, "0")
+	return n, true
+}
+
+// isDowngrade reports whether moving from installed to target goes back to an
+// older release. It is false when the two cannot be ordered: an unknown or "dev"
+// stamp, or a calendar version against a fix-line version. A release candidate
+// is older than its final release.
+func isDowngrade(installed, target string) bool {
+	installedBase, installedPre, installedOK := releaseOrder(installed)
+	targetBase, targetPre, targetOK := releaseOrder(target)
+	if !installedOK || !targetOK || isCalendarVersion(installedBase) != isCalendarVersion(targetBase) {
+		return false
+	}
+	switch compareVersionTags(targetBase, installedBase) {
+	case -1:
+		return true
+	case 1:
+		return false
+	}
+	if installedPre == "" || targetPre == "" {
+		// equal, or a candidate moving to the final release
+		return targetPre != "" && installedPre == ""
+	}
+	return compareVersionTags(targetPre, installedPre) < 0
+}
+
+// releaseOrder splits a version into its release part and its pre-release part.
+// ok is false for a stamp that does not start with a number.
+func releaseOrder(version string) (base, pre string, ok bool) {
+	base = normalizeReleaseVersion(version)
+	if base == "" || base[0] < '0' || base[0] > '9' {
+		return "", "", false
+	}
+	if at := preReleaseTagRE.FindStringIndex(base); at != nil {
+		base, pre = base[:at[0]], strings.Trim(base[at[0]:], "-._")
+	}
+	return base, pre, true
+}
+
+func isCalendarVersion(base string) bool {
+	year, _ := strconv.Atoi(splitVersionParts(base)[0])
+	return year >= 2000
 }
 
 func splitVersionParts(v string) []string {

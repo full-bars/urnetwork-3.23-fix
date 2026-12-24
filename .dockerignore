@@ -10,6 +10,7 @@ docs/
 # net_extender_spoof.go, so it must stay in the build context
 res/*
 !res/extender_spoof*.bin
+!res/extender_borrow*.bin
 
 # VCS
 .git
@@ -42,5 +43,6 @@ work/
 !LICENSE
 !THIRD_PARTY_LICENSES.md
 !third_party/go-yamux/LICENSE
+!sctp/LICENSE
 !third_party/go-yamux/LICENSE-BSD
 !third_party/go-substrate-rpc-client/LICENSE

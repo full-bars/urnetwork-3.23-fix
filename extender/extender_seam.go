@@ -19,40 +19,13 @@ import (
 // The server core of this package (extender.go, extender_cert.go,
 // extender_conn.go, extender_handler.go, extender_proxy.go,
 // extender_admission.go, extender_dns.go, extender_datagram.go and
-// extender_probe.go) is wired for three features that are ported in later
-// slices: the tcp camouflage (extender_camouflage.go), the NLayer relay
-// (extender_nlayer.go, extender_nlayer_probe.go) and the lag.dev measurement
-// API (extender_lag_*.go). This file carries the smallest definitions those
-// wiring points need so the core builds, tests and serves as the plain
-// forwarder: camouflage is off (no static key), NLayer never has a hop, and the
-// measurement API never serves. Each later slice deletes its section here when
-// the real file lands, so nothing in this file is intended to survive the
-// port.
-
-// --- camouflage (EXTENDER.md P) ---
-
-// The tcp camouflage of the core build: off, so no ClientHello is peeked and
-// the connection goes straight to the extender's own tls server.
-type extenderCamouflage struct {
-	server *ExtenderServer
-}
-
-func newExtenderCamouflage(server *ExtenderServer, settings *ExtenderSettings) (*extenderCamouflage, error) {
-	return nil, nil
-}
-
-func (self *extenderCamouflage) StaticPublicKey() []byte {
-	return nil
-}
-
-func (self *extenderCamouflage) close() {}
-
-// camouflageDemultiplex is the peek in front of tls.Server. Without the
-// camouflage there is nothing to classify, so every connection is terminated
-// by the extender as the unauthenticated path does.
-func (self *ExtenderServer) camouflageDemultiplex(ctx context.Context, conn net.Conn) (net.Conn, bool, bool) {
-	return conn, false, false
-}
+// extender_probe.go) is wired for two features that are ported in later
+// slices: the NLayer relay (extender_nlayer.go, extender_nlayer_probe.go) and
+// the lag.dev measurement API (extender_lag_*.go). This file carries the
+// smallest definitions those wiring points need so the core builds, tests and
+// serves as the plain forwarder: NLayer never has a hop, and the measurement
+// API never serves. Each later slice deletes its section here when the real
+// file lands, so nothing in this file is intended to survive the port.
 
 // --- NLayer (EXTENDER.md A11) ---
 

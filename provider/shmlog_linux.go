@@ -307,6 +307,35 @@ func initSHMLogger() {
 		}
 		impEnabled := fImp != nil // fImp itself is swapped under fImpMu when it rotates
 		var fImpMu sync.Mutex
+		// Closes are counted with or without the important log, so events.log
+		// still gets the summary when neither important log can be opened.
+		var clientLimitCloses clientLimitLogCounter
+		var drain pipeDrain
+		var total uint64 // guarded by fImpMu
+		flush := func(now time.Time) {
+			fImpMu.Lock()
+			defer fImpMu.Unlock()
+			if count := clientLimitCloses.drain(); count > 0 {
+				total += count
+				if impEnabled {
+					fmt.Fprintf(fImp, "%s [client-limit] platform closes: last_minute=%d process_total=%d\n", now.UTC().Format(time.RFC3339), count, total)
+				}
+				// and in events.log, which outlives the RAM log
+				critLog("[client-limit] platform closes: last_minute=%d process_total=%d\n", count, total)
+			}
+		}
+		flushClientLimitLog = func() {
+			// count the lines still in the pipe before the last summary
+			drain.wait(func() int { return pipePending(r) }, 500*time.Millisecond)
+			flush(time.Now())
+		}
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for now := range ticker.C {
+				flush(now)
+			}
+		}()
 
 		go func() {
 			defer fMu.Lock()
@@ -315,38 +344,44 @@ func initSHMLogger() {
 			defer r.Close()
 			defer w.Close()
 
+			conn, connErr := r.SyscallConn()
+			if connErr != nil {
+				fmt.Fprintf(os.Stderr, "failed to read the log pipe: %v\n", connErr)
+				return
+			}
 			buf := make([]byte, 32*1024)
 			var lineBuf []byte // accumulates a partial trailing line across reads
 
 			for {
-				n, err := r.Read(buf)
+				n, err := drain.readFrom(conn, buf)
 				if n > 0 {
 					fMu.Lock()
 					logFile.Write(buf[:n])
 					fMu.Unlock()
 
-					// Mirror complete important lines into the small buffer. Both
-					// tlog and glog output flow through this pipe, so this captures
-					// [profit]/[earn]/[health]/etc. regardless of which logger emit.
-					if impEnabled {
-						lineBuf = append(lineBuf, buf[:n]...)
-						for {
-							i := bytes.IndexByte(lineBuf, '\n')
-							if i < 0 {
-								break
-							}
-							line := lineBuf[:i+1] // include newline
-							if isImportantLogLine(string(line)) {
-								fImpMu.Lock()
-								fImp.Write(line)
-								fImpMu.Unlock()
-							}
-							lineBuf = lineBuf[i+1:]
+					// Count closes and mirror complete important lines into the
+					// small buffer. Both tlog and glog output flow through this
+					// pipe, so this captures [profit]/[earn]/[health]/etc.
+					// regardless of which logger emitted them.
+					lineBuf = append(lineBuf, buf[:n]...)
+					for {
+						i := bytes.IndexByte(lineBuf, '\n')
+						if i < 0 {
+							break
 						}
-						if len(lineBuf) > 1<<20 { // guard a pathological no-newline stream
-							lineBuf = lineBuf[:0]
+						line := lineBuf[:i+1] // include newline
+						clientLimitCloses.observe(line)
+						if impEnabled && isImportantLogLine(string(line)) {
+							fImpMu.Lock()
+							fImp.Write(line)
+							fImpMu.Unlock()
 						}
+						lineBuf = lineBuf[i+1:]
 					}
+					if len(lineBuf) > 1<<20 { // guard a pathological no-newline stream
+						lineBuf = lineBuf[:0]
+					}
+					drain.done.Add(uint64(n))
 				}
 				if err != nil {
 					break

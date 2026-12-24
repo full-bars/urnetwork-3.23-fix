@@ -96,6 +96,17 @@ type ProxyEntry struct {
 	// Never graded (no verdict, no reachability) leaves Graded/Pending both
 	// false, meaning "not yet evaluated").
 	Pending bool `json:"pending,omitempty"`
+
+	// LastLaunchError says why this proxy is not running, in one short plain
+	// sentence, e.g. "launch error: proxy unreachable" or "held by trim cap
+	// 33". It is empty for a proxy whose last launch succeeded. Never carries
+	// a credential: the writers redact the text (see recordProxyLaunchFailure).
+	// Absent from state files written before the field existed.
+	LastLaunchError string `json:"last_launch_error,omitempty"`
+	// LastLaunchAt is when the launch outcome in LastLaunchError was recorded
+	// (RFC3339 UTC): a failure, a successful launch, or a cap that held the
+	// proxy out. Empty when no outcome has been recorded yet.
+	LastLaunchAt string `json:"last_launch_at,omitempty"`
 }
 
 // isDegradedHealth reports whether health belongs to the degraded family

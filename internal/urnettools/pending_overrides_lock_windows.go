@@ -3,7 +3,9 @@
 package urnettools
 
 import (
+	"errors"
 	"fmt"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -28,6 +30,12 @@ func acquirePendingOverridesLock(queueFile string) (func(), error) {
 // Windows releases the lock when the handle closes, including on process
 // death, so a crash cannot leave a stale lock behind.
 func acquireExclusiveLock(lockPath string) (func(), error) {
+	return acquireExclusiveLockTimeout(lockPath, 0)
+}
+
+// acquireExclusiveLockTimeout is acquireExclusiveLock that gives up after
+// timeout while another holder keeps the lock. A timeout <= 0 blocks.
+func acquireExclusiveLockTimeout(lockPath string, timeout time.Duration) (func(), error) {
 	pathPtr, err := windows.UTF16PtrFromString(lockPath)
 	if err != nil {
 		return nil, fmt.Errorf("lock path %s: %w", lockPath, err)
@@ -46,10 +54,22 @@ func acquireExclusiveLock(lockPath string) (func(), error) {
 		return nil, fmt.Errorf("open lock file %s: %w", lockPath, err)
 	}
 
-	var overlapped windows.Overlapped
-	if err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped); err != nil {
-		windows.CloseHandle(handle)
-		return nil, fmt.Errorf("lock %s: %w", lockPath, err)
+	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK)
+	if timeout > 0 {
+		flags |= windows.LOCKFILE_FAIL_IMMEDIATELY
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		var overlapped windows.Overlapped
+		err := windows.LockFileEx(handle, flags, 0, 1, 0, &overlapped)
+		if err == nil {
+			break
+		}
+		if timeout <= 0 || !errors.Is(err, windows.ERROR_LOCK_VIOLATION) || time.Now().After(deadline) {
+			windows.CloseHandle(handle)
+			return nil, fmt.Errorf("lock %s: %w", lockPath, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	return func() {

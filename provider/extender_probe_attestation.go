@@ -143,7 +143,7 @@ func (pm *extenderProbeManager) ensureNetworkClientLocked(
 	if pm.newDirectStrategy != nil {
 		strategy = pm.newDirectStrategy(clientCtx)
 	} else {
-		strategy = connect.NewClientStrategy(clientCtx, connect.DefaultClientStrategySettings())
+		strategy = connect.NewClientStrategy(clientCtx, providerClientStrategySettings(trimmedApiUrl))
 	}
 	client := connect.NewExtenderNetworkClient(clientCtx, strategy, directory, settings)
 

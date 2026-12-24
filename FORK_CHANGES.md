@@ -35,6 +35,91 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Receive hold limits and full-contract nack refusal (2026-12-23)
+
+**Purpose**: Keep receive holds bounded on retained memory without shrinking the message window, and refuse a nack that names a full open contract.
+
+**Files changed**: `transfer.go`, `transfer_queue.go`, `frame_protobuf.go`, `transfer_queue_byte_accounting_test.go`, `transfer_receive_hold_memory_test.go`. **Files added**: `transfer_receive_hold_memory_test.go`, `transfer_receive_hold_limit_test.go`, `transfer_receive_nack_contract_test.go`.
+
+**Behavior**:
+- Message bytes in the out-of-order hold stay under `ReceiveQueueMaxByteCount`. Retained bytes have their own ceiling of the larger of 16 times that value and 16 MiB, so a small hold still carries small packs through loss and reordering.
+- The retained charge includes the wire buffer root, decoded frame records (96 bytes each), frame copies, the contract frame record and copy, and the fixed item overhead.
+- A Pack with more than 64 frames is refused at decode.
+- A nack that names an open contract with no room is refused instead of accepted without a debit.
+
+**How to Identify in New Upstream**: search for `receiveHoldRetainedByteCountMultiplier`, `receiveHoldFrameRecordByteCount`, `maxDecodePackFrames` and `CanAddWithinByteCounts`.
+
+---
+
+## Plain HTTP stays on the proxy (2026-12-23)
+
+**Purpose**: Keep a provider behind a SOCKS proxy from reaching a server from the host's own address, and keep the token out of clear text.
+
+**Files changed**: `net_http.go`, `net_http_redirect.go`, `net_http_smart_dialer.go`, `net_extender.go`. **Files added**: `net_http_plain_dial_test.go`.
+
+**Behavior**:
+- A normal route sends plain HTTP and `ws://` through `ConnectSettings.DialContext` (the proxy or a supplied dialer).
+- Extender and VLESS routes refuse plain HTTP and `ws://`.
+- A redirect from `https` to `http` is returned to the caller and not followed.
+
+**How to Identify in New Upstream**: search for `apiCheckRedirect` and `refusePlainDial`. Upstream sets the plain dial on its clients; the redirect rule and the refusal are ours.
+
+---
+
+## Local plain HTTP refusal is no dial verdict (2026-12-23)
+
+**Purpose**: A refused plain dial sent no packet, so it must not hold or remove a healthy extender.
+
+**Files changed**: `net_http.go`, `net_http_plain_dial_test.go`. **Files added**: none.
+
+**Behavior**:
+- `clientDialer.Update` records no success or failure when the complete error is a local plain HTTP refusal (or a full carrier memory budget). A joined hard failure still counts.
+- A wrapped or joined refusal is neutral; the first test covers both.
+
+**How to Identify in New Upstream**: `Update` in `net_http.go` calls `flattenHttpRequestCauses` and skips `errPlainHttpRefused`.
+
+---
+
+## DoH refuses an https to http redirect (2026-12-23)
+
+**Purpose**: A DoH server that redirected to plain HTTP could send the DNS query in clear text.
+
+**Files changed**: `net_http_doh.go`. **Files added**: `net_http_doh_redirect_test.go`.
+
+**Behavior**:
+- The DoH http client uses `apiCheckRedirect`, so an `https` to `http` redirect is returned to the caller and not followed.
+
+**How to Identify in New Upstream**: `CheckRedirect: apiCheckRedirect` in `httpClientWithDialerCounts`.
+
+---
+
+## Streaming POST uses the caller strategy (2026-12-23)
+
+**Purpose**: The streaming upload sent its body and token from the host, past a SOCKS proxy or extender, because it used default settings.
+
+**Files changed**: `net_http.go`. **Files added**: `net_http_stream_dial_test.go`.
+
+**Behavior**:
+- `HttpPostStreamWithStrategyRaw` takes the caller's client strategy.
+- A replayable body, including an open file, follows the strategy route selection like a keyed POST.
+- A one-shot stream uses the strategy's settings dial path and refuses a redirect that leaves https.
+- Tests cover a strings reader, an open file and a non-replayable reader through a SOCKS proxy.
+
+**How to Identify in New Upstream**: the streaming POST in `net_http.go` takes `clientStrategy` and calls `httpSerial` for replayable bodies.
+
+---
+
+## Send window and the peer's advertisement (2026-12-23)
+
+- After a peer holds data out of order, a send sequence stays within the receive window that peer advertises, for 30 seconds. The decoder for acks now reads that field. Before, it was dropped.
+- `/metrics` reports time blocked on the window, peer advertised windows and minimum round trips.
+- `send-window-growth` (off by default, beta) lets a window grow on long fast paths, from one 32 MiB budget. This is the fork's own rule with no pacing, and differs from upstream's window layer.
+- `send-window-peer-limit` (on by default) is the off switch for the peer clamp. Applied live by `SetSendWindowPeerLimit`.
+- The hold start stores monotonic elapsed time from a process start value, so a wall clock step cannot extend the 30 second hold.
+- A window update repeats the latest ack with the tag cleared; only a tagged selective ack starts the hold, so a repeated ack cannot extend it.
+- The limit is at least one byte, so a peer that advertises zero cannot block an empty queue under retained-byte accounting.
+- Growth is held by a memory target below 64 MiB, which is what the Configuration row now says.
+
 ## Ended TCP flows and removed proxies are released, other fixes (2026-12-23)
 
 **Purpose**: Release memory that stayed after a TCP flow ended or a proxy left the pool.
@@ -5223,3 +5308,44 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 **Behavior**: a route selector's own context is not a child of the route manager context. It is linked with `context.AfterFunc`, and the link is removed once the selector is closed and no call is in flight. Closing a writer or reader still cancels nothing, so a call in flight finishes as before. No work is added to the send and receive select.
 
 **How to Identify in New Upstream**: search for `detach` in `transfer_route_manager.go`. Upstream cancels the selector on close instead.
+
+---
+
+## Operator List Signature Display and Operator Self-Registration
+
+**Purpose**: the operator list verification, endpoint pins and operator-bound hotkey sign-in come from the pinned `urfoundation/sn` module (`operatorlist`, `hotkeyauth`). This change adds the command side that upstream sn has beside them, and the signed-in self-registration of an operator directory.
+
+**Files changed**: `provider/bt_operators.go`, `provider/bt_operators_supervisor.go`, `provider/operator_clientauth.go`, `provider/main.go`, `provider/cli_front.go`, `provider/testdata/published-operators.yml` (new), tests, `docs/Multi-Operator.md`.
+
+**Behavior**: `provider operators` prints the list serial or says the cache is unsigned. A signed list that moves an operator's pinned endpoints is logged. An operator child with a network sign-in that names no client, no `.provider.key` and no `.client_jwts.json` registers by itself.
+
+**How to Identify in New Upstream**: search for `providerDirectoryRegistersItself`, `TestPublishedOperatorListVerifies` and `signed by the subnet owner's key`.
+
+---
+
+## DoH Trusts the System Roots
+
+**Purpose**: `httpClientWithDialerCounts` gave a DoH client with no `TlsConfig` the platform's pinned roots. None of the default resolvers chains to them, so no DoH lookup succeeded.
+
+**Files changed**: `net_http_doh.go`. **Files added**: `net_http_doh_roots_test.go`.
+
+**Behavior**:
+- A DoH client with no `DnsResolverSettings.TlsConfig` verifies against the system roots, as upstream does. A set `TlsConfig` still wins.
+- The platform connection keeps its pinned roots (`DefaultTlsConfig`).
+- Lookups that use DoH alone, such as the carrier names of HTTP/3 over a SOCKS5 proxy, now get answers.
+- A host with no certificate store gets the built-in public roots for DoH only (`net_http_doh_roots.go`, `golang.org/x/crypto/x509roots/fallback/bundle`). `x509.SetFallbackRoots` is not used, so no other tls client changes. The Docker image installs `ca-certificates`.
+
+**How to Identify in New Upstream**: search for `tls.Config` in `net_http_doh.go`.
+
+## Secure DNS: backup servers, own servers and a fallback warning (2026-12-24)
+
+**Purpose**: Keep DNS encrypted on networks that drop the four default DoH servers, let an operator name their own, and say so when names go out in plain DNS.
+
+**Files changed**: `net_http_doh.go`, `net_http_doh_bootstrap.go`, `net_http_doh_control.go`, `net_http_doh_tls_name.go`, `net_http_internal_doh.go`, `transport_h3_proxy_resolver.go`, `net.go`, `metrics_persist.go`, `provider/`, `internal/urnettools/`. **Files added**: `net_http_doh_roots.go`, `net_http_doh_servers.go`, `net_http_doh_plain_fallback.go`, `provider/dns_settings.go`, `testdata/doh_chains/`.
+
+**Behavior**:
+- Backups (`BackupDohServersIpv4` and `BackupDohServersIpv6`) are asked only when no primary sends a DNS response. The shipped backups go only with the shipped primaries, so a caller that replaces the primary list keeps its names on its own servers.
+- Named servers (`SetUserDnsServers`) apply to running caches. Resolvers marked `fixedServers` and `DohCache.Forward` never use them.
+- `testdata/doh_chains` holds each resolver's certificate chain. `TestDohRootsVerifyTheShippedResolvers` checks them against the built-in roots as of the day they were recorded. A new default or backup server needs its chain there.
+
+**How to Identify in New Upstream**: search for `BackupDohServers` or `userDns` in `net_http_doh*.go`.

@@ -2613,6 +2613,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			}
 			liveHealth := connect.ProxyHealthByKey()
 			applyLiveProxyHealth(state, liveHealth)
+			applyProxyLaunchReasons(state)
 			if err := writeProxyState(state); err != nil {
 				tlog("[proxy] warn: state write failed: %v\n", err)
 			}
@@ -2622,7 +2623,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			writeProxyHealthState(dir, report, now)
 			writeProxyHealthEvents(dir, report, now)
 			writeProxyTrafficState(dir, report, now)
-			writeUsageHistory(dir, report, now)
+			writeUsageHistory(dir, usageHistoryEntries(connect.ProxyUsageByKey()), now)
 		}
 	}
 }
@@ -3220,6 +3221,8 @@ func runDegradedProxyReaper(ctx context.Context, proxyCancelMap map[string]conte
 }
 
 func provide(opts docopt.Opts) {
+	// before anything reads the environment for the extender role
+	applyNoPortMappingFlag(opts)
 	// An operator child of provide --all-operators gets the strict identity
 	// gate: a missing .provider.key there is recovery work, never a request
 	// for a new identity. Plain provide and auth-provide keep the v33
@@ -3344,6 +3347,14 @@ func provide(opts docopt.Opts) {
 		rawCancel()
 	}
 	defer cancel()
+
+	// say when this provider's state directory is lost with its container, and
+	// when a newer release is out and nothing here installs it. An operator
+	// child leaves both to its supervisor, and a hot-swap candidate to the
+	// provider it replaces.
+	if operatorChild, _ := opts.Bool("--operator-child"); !operatorChild {
+		defer startRunChecks(ctx, os.Stderr, runChecks{state: !isHotSwapCandidate, release: true})()
+	}
 
 	// observation-only reading of the external backend-health feed (off by default)
 	startVerdictFeed(ctx)
@@ -3593,7 +3604,7 @@ func provide(opts docopt.Opts) {
 	proxyCancelMap := map[string]context.CancelFunc{}
 
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
-		clientStrategySettings := connect.DefaultClientStrategySettings()
+		clientStrategySettings := providerClientStrategySettings(apiUrl)
 		clientStrategySettings.ProxySettings = proxySettings
 		// the slot's udp: its proxy's relay while the proxy carries udp, and
 		// tcp only when it does not (proxy_slot_udp.go). It exists only for a
@@ -4102,6 +4113,14 @@ func provide(opts docopt.Opts) {
 		}()
 		if err != nil {
 			if proxySettings != nil {
+				// Record why this proxy is not running, for proxy.state. The
+				// reason is redacted and length-bounded; the give-up
+				// accounting below is untouched by it.
+				if launchCancelled(proxyCtx, err) {
+					recordProxyLaunchCancelled(proxySettings.Key(), time.Now())
+				} else {
+					recordProxyLaunchFailure(proxySettings.Key(), proxyLaunchFailureReason(err), time.Now())
+				}
 				if isURLSourced {
 					deleteProxyCancelIfCurrent(&proxyCancelMu, proxyCancelMap, proxyCtx, proxySettings.Key())
 
@@ -4193,6 +4212,12 @@ func provide(opts docopt.Opts) {
 				fmt.Fprintf(os.Stderr, "[init] authentication failed after retries: %s\n", redactedErrorMessage(err))
 			}
 			return
+		}
+
+		// The proxy is authenticated and starting: whatever the last failure
+		// was, it is no longer why this proxy is down.
+		if proxySettings != nil {
+			recordProxyLaunchSuccess(proxySettings.Key(), time.Now())
 		}
 
 		identityKey := jwtStoreKey(proxySettings)
@@ -4518,7 +4543,7 @@ func provide(opts docopt.Opts) {
 				ctx:            proxyCtx,
 				apiUrl:         apiUrl,
 				byJwt:          extenderJwt.Get,
-				clientStrategy: newExtenderActivationStrategy(proxyCtx),
+				clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
 			})
 		}
 
@@ -4719,13 +4744,21 @@ func provide(opts docopt.Opts) {
 	}
 	launchSettings := allProxySettings
 	resetTrimHeld()
-	if trimCap, terr := effectiveTrimCap(); terr == nil && trimCap > 0 && len(allProxySettings) > trimCap {
+	if trimCap, trimSource, terr := effectiveTrimCapSource(); terr == nil && trimCap > 0 && len(allProxySettings) > trimCap {
 		startupURLState, _ := readProxyURLState()
 		gradeFor := buildTrimGradeResolver(proxyState, startupURLState)
 		var held []*connect.ProxySettings
 		launchSettings, held = startupTrimSelection(allProxySettings, trimCap, proxyState.Proxies, gradeFor,
 			func(key string) float64 { return proxyEarningsScore(key, time.Now()) })
 		startupHeld(held)
+		// Say on each held entry why it is not running: a proxy the cap has
+		// held since startup has no entry in proxy.state at all, so the reason
+		// is the only thing that tells an operator it is parked rather than
+		// missing from the config.
+		holdReason := trimCapSentence("held", trimCap, trimSource)
+		for _, s := range held {
+			recordProxyLaunchHold(proxyState, s.Key(), holdReason, time.Now())
+		}
 		importantLogf("[proxy][trim] startup: cap=%d, launching %d of %d desired, holding %d worst-graded until the cap is raised\n",
 			trimCap, len(launchSettings), len(allProxySettings), len(held))
 	}
@@ -4834,6 +4867,7 @@ func provide(opts docopt.Opts) {
 
 	// Persist the initial state snapshot now that all IDs are resolved.
 	proxyState.NextID = currentProxyIDCounter()
+	applyProxyLaunchReasons(proxyState)
 	if err := writeProxyState(proxyState); err != nil {
 		tlog("[proxy] warning: could not write proxy.state: %v\n", err)
 	}
@@ -4983,9 +5017,7 @@ func provide(opts docopt.Opts) {
 	// stalled (a GC death spiral on a small box) is restarted by systemd.
 	// Evidence capture: goroutine and heap profiles to ~/.urnetwork/incidents/ when
 	// the build-up of a stall shows, while the process can still write them.
-	if incidentCaptureEnabled() {
-		go superviseLoop(ctx, "incident_capture", func() { runIncidentCapture(ctx) }, nil)
-	}
+	go superviseLoop(ctx, "incident_capture", func() { runIncidentCapture(ctx) }, nil)
 	go superviseLoop(ctx, "pool_controller", func() { runPoolController(ctx, proxyURLMax, selfHealEnabled) }, nil)
 	// Thrash watchdog: senses swap-thrash independently of the pressure
 	// score, holds the freeze-growth rung, and (gated on self-heal,
@@ -5086,6 +5118,9 @@ func provide(opts docopt.Opts) {
 	flushRetentionEvents()
 	FlushPersistentErrors()
 	flushLifetimeAndClientsOnExit(5 * time.Second)
+	// the recorder's own close runs on a goroutine that nothing waits for
+	flushClientLimitLog()
+	flushVitalsOnExit(5 * time.Second)
 	flushMetricsCountersOnExit()
 	forceAuditPersist()
 	if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {
@@ -8250,6 +8285,7 @@ Usage:
     provider provide --all-operators [--operators-url=<url>] [--operators-refresh=<duration>]
         [--auto-register --hotkey_seed_file=<file> | --hotkey_seed_file=<file>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
+        [--no-port-mapping]
         [--api_url=<api_url>]
         [-v...]
     provider provide [--port=<port>]
@@ -8260,6 +8296,7 @@ Usage:
         [--allow-client-registration]
         [--quarantine-rejected-sign-in]
         [--operator-child]
+        [--no-port-mapping]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8277,6 +8314,7 @@ Usage:
         [--wallet=<coldkey_ss58> [--legacy-network-wallet]]
         [--max-memory=<mem>]
         [--allow-client-registration]
+        [--no-port-mapping]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8401,15 +8439,21 @@ Options:
     --all-operators                  provide: run one provider per operator in the operator list, each in its
                                      own state directory operators/<domain> below the provider state directory.
                                      Excludes --api_url, --connect_url, and the wallet flags.
-    --operators-url=<url>            Operator list URL. Defaults to the published list.
+    --operators-url=<url>            Operator list URL. Defaults to the published list. Only a list signed by
+                                     the subnet owner's key is taken, never one older than the list held. The
+                                     last good copy is kept in the state directory and each operator's endpoints
+                                     are pinned at first use.
     --operators-refresh=<duration>   How often to refresh the operator list; at least 1m. Default: 1h.
     --operator=<domain>              auth: sign in to this listed operator and write its jwt below its directory.
     --auto-register                  Provide --all-operators: sign in with the hotkey for every operator that
                                      has no jwt yet. Needs --hotkey_seed_file.
     --allow-client-registration      With provide --all-operators: allow a new operator's provider to create its
                                      client identity when that operator's state directory has no .provider.key
-                                     yet. Without it a new operator directory is refused. Plain provide is unchanged.
-    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
+                                     yet. A signed-in operator directory with no client history registers by itself;
+                                     the flag is needed for any other new directory. Plain provide is unchanged.
+    --no-port-mapping                Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
+                                     TCP 443, UDP 443 and UDP 4053 to this host, which the extender does by
+                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.
                                      A missing .provider.key is refused instead of created.

@@ -1271,6 +1271,9 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			}
 			byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
 			byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
+			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); m.showLifetimeTraffic && tr.LifetimeTotalBytes != nil && label != "" {
+				b.Put(" moved "+label, 0, y, th.Dim)
+			}
 			y++
 		}
 		if m.showPeaks {

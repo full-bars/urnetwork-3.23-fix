@@ -22,6 +22,8 @@ provider provide --all-operators [--operators-url=<url>] [--operators-refresh=<d
 
 The command prints the list's source and digest first: `source: fetched <url>` or `source: cached <path>, fetched <time>`, then `digest: sha256:<hex>`.
 
+The next line is `signature: serial <n>, signed by the subnet owner's key`. A cache written before lists were signed prints `signature: none` instead, and stays in use until the first signed list arrives.
+
 Each listed operator follows as a row with its domain, its credential state (`jwt present` or `awaiting auth`), and its API and Connect URLs. When any operator awaits auth, the command prints where its network token goes: `~/.urnetwork/operators/<domain>/.urnetwork/jwt`.
 
 `--operators-url` points the command at a different list; without it the built-in default list is used.
@@ -41,6 +43,12 @@ The list is fetched from `--operators-url`: https, or http only for a literal lo
 The last good copy is kept as `operators.yml` in the provider state directory, so the commands work while the list host is unreachable; `provider operators` falls back to it when a fetch fails, and a running supervisor keeps the current list.
 
 The list is size-bounded: 1 to 64 KiB, 1 to 256 operators, one strict YAML document with the `urnetwork-operators-v1` schema. Its digest is printed so two boxes can tell which list they follow.
+
+The subnet owner's key signs the list. It ends with two comment lines, `# serial: N` and `# signature: 0x...`, which older readers skip. The signature covers one line that names the deployment, the serial and every operator with both endpoints. The provider takes a fetched list only when the signature verifies under the pinned key and the serial is not lower than the serial of the list it holds. A list that is unsigned, signed by another key, changed after signing or older is refused. The last good list stays in use and in the cache, and the refusal is logged once.
+
+Every endpoint must be the operator's domain or a name under it. Each operator's endpoints are pinned in its state directory at first use. A signed list can move them, and the provider says so. An unsigned list, which can only be a cache from before lists were signed, cannot move them. The operator is then left out and none of its credentials are sent.
+
+The hotkey sign-in names the operator it is for. The hotkey signs only a challenge that reads `Challenge: <token> for <operator domain>` for that operator, so an operator that passes on another operator's challenge gets no usable signature. The server binds every challenge from 2027-01-12.
 
 Every operator's own API URL comes from the list. The list only says where each operator serves its endpoints; it grants no weight, payout or registration authority.
 
@@ -69,7 +77,7 @@ docker run -d \
   ghcr.io/full-bars/urnetwork-3.23-fix:latest
 ```
 
-`auto` is meant for the first start on a fresh volume. Once `operators/` exists, an operator added later needs `ALLOW_CLIENT_REGISTRATION=Y` to let its child create a new client identity. Leave `AUTH` unset: it selects the single account login, which the operator supervisor does not use. See [Docker Deployment](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment#-multi-operator-flags) for the full variable table.
+`auto` is meant for the first start on a fresh volume. Once `operators/` exists, an operator added later registers by itself once its network sign-in is written and its directory has no client history. `ALLOW_CLIENT_REGISTRATION=Y` is needed only for a directory that has other state but no `.provider.key`. Leave `AUTH` unset: it selects the single account login, which the operator supervisor does not use. See [Docker Deployment](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment#-multi-operator-flags) for the full variable table.
 
 ## State layout
 

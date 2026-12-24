@@ -119,6 +119,7 @@ type metricsCounterTotals struct {
 	ContractsAcquired uint64            `json:"contracts_acquired"`
 	ContractsDenied   uint64            `json:"contracts_denied"`
 	DohFailures       uint64            `json:"doh_failures"`
+	DohPlainFallbacks uint64            `json:"doh_plain_dns_fallbacks"`
 }
 
 // metricsProxyCounters is one proxy identity's cumulative byte totals.
@@ -193,6 +194,17 @@ var (
 	// metricsRestored makes Restore idempotent: the totals are added into the
 	// process atomics, so a second call would double them.
 	metricsRestored bool
+	// metricsUsageReady is true once a restore found a store or confirmed none
+	// exists, so usage history knows the saved totals it carries.
+	metricsUsageReady bool
+	// metricsUsageSavedTotal and metricsUsageSavedDirect are the traffic of
+	// other processes: what restore found on disk plus what another writer (a
+	// draining HotSwap parent) stored since. They only grow.
+	metricsUsageSavedTotal, metricsUsageSavedDirect ProxyUsageCounters
+	// metricsUsageSeenTotal and metricsUsageSeenDirect are the sums of the
+	// store as this process last read or wrote it. Growth beyond them is
+	// another writer's; this process's own bytes and prunes never add here.
+	metricsUsageSeenTotal, metricsUsageSeenDirect ProxyUsageCounters
 
 	metricsFlushStop chan struct{}
 	metricsFlushDone chan struct{}
@@ -240,6 +252,63 @@ func ProxyCounterStoredKeys() map[string]struct{} {
 	return keys
 }
 
+// SavedProxyUsage returns the byte totals from earlier processes that usage
+// history carries as its saved part: the persisted per-identity totals plus
+// what a draining HotSwap parent stored later. direct is the part belonging to
+// the direct identity. Both are zero until a store is restored or found absent.
+func SavedProxyUsage() (total, direct ProxyUsageCounters) {
+	metricsPersistMu.Lock()
+	defer metricsPersistMu.Unlock()
+	return metricsUsageSavedTotal, metricsUsageSavedDirect
+}
+
+// ProxyUsageHistoryReady reports whether saved totals are known, so usage
+// history can write rows that continue the series.
+func ProxyUsageHistoryReady() bool {
+	metricsPersistMu.Lock()
+	defer metricsPersistMu.Unlock()
+	return metricsUsageReady
+}
+
+// savedUsageFromProxyCounters sums stored per-identity totals the way usage
+// history counts them, with the direct identity counted separately.
+func savedUsageFromProxyCounters(proxies map[string]metricsProxyCounters) (total, direct ProxyUsageCounters) {
+	add := func(sum *ProxyUsageCounters, c metricsProxyCounters) {
+		sum.TotalRx = saturatingAddUint64(sum.TotalRx, c.TotalRx)
+		sum.TotalTx = saturatingAddUint64(sum.TotalTx, c.TotalTx)
+		sum.BillableRx = saturatingAddUint64(sum.BillableRx, c.BillableRx)
+		sum.BillableTx = saturatingAddUint64(sum.BillableTx, c.BillableTx)
+	}
+	for _, c := range proxies {
+		add(&total, c)
+	}
+	if c, ok := proxies["direct"]; ok {
+		add(&direct, c)
+	}
+	return total, direct
+}
+
+// creditSavedProxyUsageLocked adds what another writer stored since the last
+// read or write of the store. It does nothing before a successful restore:
+// history then has no saved part, and adding one later would read as new
+// traffic. Caller holds metricsPersistMu.
+func creditSavedProxyUsageLocked(proxies map[string]metricsProxyCounters) {
+	if !metricsUsageReady {
+		return
+	}
+	total, direct := savedUsageFromProxyCounters(proxies)
+	metricsUsageSavedTotal = proxyUsageAdd(metricsUsageSavedTotal, proxyUsageSub(total, metricsUsageSeenTotal))
+	metricsUsageSavedDirect = proxyUsageAdd(metricsUsageSavedDirect, proxyUsageSub(direct, metricsUsageSeenDirect))
+	metricsUsageSeenTotal, metricsUsageSeenDirect = total, direct
+}
+
+// creditSavedProxyUsage credits another writer's growth in the store.
+func creditSavedProxyUsage(proxies map[string]metricsProxyCounters) {
+	metricsPersistMu.Lock()
+	defer metricsPersistMu.Unlock()
+	creditSavedProxyUsageLocked(proxies)
+}
+
 // ResetMetricsPersistForTesting clears the in-memory persistence state so tests
 // in other packages can exercise RestoreMetricsCounters and CatchUpMetricsCounters
 // across multiple simulated process starts.
@@ -248,6 +317,11 @@ func ResetMetricsPersistForTesting() {
 	metricsPersistMu.Lock()
 	metricsPersistPath = ""
 	metricsRestored = false
+	metricsUsageReady = false
+	metricsUsageSavedTotal = ProxyUsageCounters{}
+	metricsUsageSavedDirect = ProxyUsageCounters{}
+	metricsUsageSeenTotal = ProxyUsageCounters{}
+	metricsUsageSeenDirect = ProxyUsageCounters{}
 	metricsProxyBase = map[string]metricsProxyCounters{}
 	metricsProxyPending = map[string]metricsProxyCounters{}
 	metricsProxyGeneration = map[string]uint64{}
@@ -284,7 +358,16 @@ func RestoreMetricsCounters(path string) error {
 
 	file, err := readMetricsCountersFile(path)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
+			// No store yet: the series starts from zero, so history can write.
+			metricsPersistMu.Lock()
+			metricsUsageReady = true
+			metricsUsageSavedTotal = ProxyUsageCounters{}
+			metricsUsageSavedDirect = ProxyUsageCounters{}
+			metricsUsageSeenTotal = ProxyUsageCounters{}
+			metricsUsageSeenDirect = ProxyUsageCounters{}
+			metricsPersistMu.Unlock()
+		} else {
 			fmt.Fprintf(os.Stderr, "[metrics] counters not restored from %s: %v (starting from zero)\n", path, err)
 		}
 		return nil
@@ -293,11 +376,15 @@ func RestoreMetricsCounters(path string) error {
 	seedMetricsCounters(file.Counters)
 	seedProxyBases(file.Proxies)
 	restoreSourceTotals(file.Extras)
+	savedTotal, savedDirect := savedUsageFromProxyCounters(file.Proxies)
 	// The stored totals have just been added to this process's counters, so
 	// they are the baseline a flush adds above and a catch-up imports above.
 	// Recording it here keeps a restart from counting its own seed again.
 	metricsPersistMu.Lock()
 	metricsCountersApplied = maxCounterTotals(metricsCountersApplied, counterSeedValues(file.Counters))
+	metricsUsageSavedTotal, metricsUsageSavedDirect = savedTotal, savedDirect
+	metricsUsageSeenTotal, metricsUsageSeenDirect = savedTotal, savedDirect
+	metricsUsageReady = true
 	metricsPersistMu.Unlock()
 	return nil
 }
@@ -355,6 +442,7 @@ func CatchUpMetricsCounters() error {
 	for key, want := range file.Proxies {
 		catchUpProxyBandwidth(key, want)
 	}
+	creditSavedProxyUsage(file.Proxies)
 	applySourceDeltas(subExtraSources(file.Extras, appliedExtras))
 
 	metricsPersistMu.Lock()
@@ -545,6 +633,9 @@ func flushMetricsCounters() error {
 		return priorErr
 	}
 	priorExists := priorErr == nil
+	if priorExists {
+		creditSavedProxyUsage(prior.Proxies)
+	}
 
 	merged := make(map[string]metricsProxyCounters, len(prior.Proxies)+len(live)+len(base))
 	if priorExists {
@@ -584,6 +675,9 @@ func flushMetricsCounters() error {
 		merged[key] = value
 	}
 	proxies := pruneProxyCounters(merged, live, now)
+	// The store this flush leaves behind is the baseline the next credit of
+	// another writer's bytes is measured from.
+	writtenUsageTotal, writtenUsageDirect := savedUsageFromProxyCounters(proxies)
 
 	countersOut := totals
 	if priorExists {
@@ -709,6 +803,7 @@ func flushMetricsCounters() error {
 	}
 	metricsProxyBase = proxies
 	metricsCountersApplied = maxCounterTotals(appliedCounters, totals)
+	metricsUsageSeenTotal, metricsUsageSeenDirect = writtenUsageTotal, writtenUsageDirect
 	mergedExtras := mergeExtraSources(appliedExtras, extras)
 	// A source whose baseline changed during the flush keeps the live value.
 	// The copy taken at the start would bring back a baseline that a late
@@ -958,6 +1053,7 @@ func seedMetricsCounters(c metricsCounterTotals) {
 	addInt64Counter(&globalProm.contractsIn, c.ContractsAcquired)
 	addInt64Counter(&globalProm.contractsOut, c.ContractsDenied)
 	addInt64Counter(&dohFailureTotal, c.DohFailures)
+	addInt64Counter(&dohPlainFallbackTotal, c.DohPlainFallbacks)
 }
 
 func snapshotCounterTotals() metricsCounterTotals {
@@ -989,6 +1085,7 @@ func snapshotCounterTotals() metricsCounterTotals {
 	totals.ContractsAcquired = uint64(max(globalProm.contractsIn.Load(), 0))
 	totals.ContractsDenied = uint64(max(globalProm.contractsOut.Load(), 0))
 	totals.DohFailures = uint64(max(dohFailureTotal.Load(), 0))
+	totals.DohPlainFallbacks = GetDohPlainDnsFallbackTotal()
 	return totals
 }
 
@@ -1208,6 +1305,7 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 	if oldKey == "" || newKey == "" || oldKey == newKey || bw == nil {
 		return
 	}
+	retireProxyUsageLocked(oldKey, bw)
 	live := metricsProxyCounters{
 		TotalRx:    bw.TotalRx.Load(),
 		TotalTx:    bw.TotalTx.Load(),
@@ -1540,6 +1638,7 @@ func counterSeedValues(stored metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: stored.ContractsAcquired,
 		ContractsDenied:   stored.ContractsDenied,
 		DohFailures:       stored.DohFailures,
+		DohPlainFallbacks: stored.DohPlainFallbacks,
 	}
 }
 
@@ -1557,6 +1656,7 @@ func addCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: saturatingAddUint64(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   saturatingAddUint64(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       saturatingAddUint64(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: saturatingAddUint64(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 
@@ -1574,6 +1674,7 @@ func subCounterTotals(hi, lo metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: subFloor(hi.ContractsAcquired, lo.ContractsAcquired),
 		ContractsDenied:   subFloor(hi.ContractsDenied, lo.ContractsDenied),
 		DohFailures:       subFloor(hi.DohFailures, lo.DohFailures),
+		DohPlainFallbacks: subFloor(hi.DohPlainFallbacks, lo.DohPlainFallbacks),
 	}
 }
 
@@ -1594,6 +1695,7 @@ func maxCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: max(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   max(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       max(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: max(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 
@@ -1675,6 +1777,7 @@ func mergeCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: max(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   max(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       max(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: max(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 

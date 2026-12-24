@@ -1,0 +1,251 @@
+package connect
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// DnsServers are the DNS servers the owner of this process named. A DoH url is
+// asked before the default DoH servers. An ip address is a plain DNS server
+// that replaces the built-in plain DNS servers, which answer when DoH cannot.
+type DnsServers struct {
+	DohUrls   []string
+	PlainIpv4 []string
+	PlainIpv6 []string
+}
+
+func (self DnsServers) Empty() bool {
+	return len(self.DohUrls) == 0 && len(self.PlainIpv4) == 0 && len(self.PlainIpv6) == 0
+}
+
+// ParseDnsServers reads a comma separated list of https DoH urls and ip
+// addresses. "" and "off" name no server.
+func ParseDnsServers(value string) (DnsServers, error) {
+	servers := DnsServers{}
+	if strings.EqualFold(strings.TrimSpace(value), "off") {
+		return servers, nil
+	}
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
+			if addr.Unmap().Is4() {
+				servers.PlainIpv4 = append(servers.PlainIpv4, addr.Unmap().String())
+			} else {
+				servers.PlainIpv6 = append(servers.PlainIpv6, addr.String())
+			}
+			continue
+		}
+		u, err := url.Parse(entry)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			// the entry is not echoed: a url may carry a password
+			return DnsServers{}, fmt.Errorf("each DNS server must be an ip address without a port, or an https DoH url without a user or a query")
+		}
+		servers.DohUrls = append(servers.DohUrls, entry)
+	}
+	return servers, nil
+}
+
+var (
+	userDnsServers atomic.Pointer[DnsServers]
+	// moves with each change, so a running cache rebuilds its server lists
+	userDnsServersGeneration atomic.Uint64
+	dohBackupDisabled        atomic.Bool
+)
+
+// SetUserDnsServers replaces the named servers of the process. Running caches
+// follow on their next lookup. The zero value names none.
+func SetUserDnsServers(servers DnsServers) {
+	userDnsServers.Store(&servers)
+	userDnsServersGeneration.Add(1)
+}
+
+// SetDohBackupEnabled turns the backup DoH servers on or off and returns the
+// previous value. They are on unless turned off.
+func SetDohBackupEnabled(enabled bool) bool {
+	return !dohBackupDisabled.Swap(!enabled)
+}
+
+// effectiveDohSettings is settings with the named servers applied. It returns
+// settings itself when none apply, and never writes to the caller's values.
+func effectiveDohSettings(settings *DohSettings) *DohSettings {
+	servers := userDnsServers.Load()
+	if servers == nil || servers.Empty() || settings.fixedServers || settings.DnsResolverSettings == nil {
+		return settings
+	}
+	copied := *settings
+	resolver := *settings.DnsResolverSettings
+	if 0 < len(servers.DohUrls) && resolver.EnableRemoteDoh {
+		// a url the settings already list keeps its format
+		known := dohServerUrls(remoteDohServers(settings, 0))
+		added := []DohServer{}
+		for _, dohUrl := range servers.DohUrls {
+			if !slices.Contains(known, dohUrl) {
+				added = append(added, DohServer{Url: dohUrl, Format: DohFormatWire})
+			}
+		}
+		resolver.RemoteDohServersIpv4 = slices.Concat(added, resolver.RemoteDohServersIpv4)
+		resolver.RemoteDohServersIpv6 = slices.Concat(added, resolver.RemoteDohServersIpv6)
+		copied.NamedRemoteDohUrls = slices.Concat(servers.DohUrls, settings.NamedRemoteDohUrls)
+	}
+	if 0 < len(servers.PlainIpv4) || 0 < len(servers.PlainIpv6) {
+		resolver.LocalDnsIpv4, resolver.LocalDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
+		resolver.RemoteDnsIpv4, resolver.RemoteDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
+	}
+	copied.DnsResolverSettings = &resolver
+	return &copied
+}
+
+// dohView is a cache's settings and server lists under one set of named
+// servers.
+type dohView struct {
+	generation uint64
+	settings   *DohSettings
+	lists      *dohServerLists
+}
+
+func (self *DohCache) view() (*DohSettings, *dohServerLists) {
+	generation := userDnsServersGeneration.Load()
+	if view := self.currentView.Load(); view != nil && view.generation == generation {
+		return view.settings, view.lists
+	}
+	settings := effectiveDohSettings(self.settings)
+	lists := self.servers
+	if settings != self.settings {
+		lists = newDohServerLists(settings)
+	}
+	self.currentView.Store(&dohView{generation: generation, settings: settings, lists: lists})
+	return settings, lists
+}
+
+// backupDohServersFor are the backups that go with primaries. The shipped
+// public backups go only with the shipped default servers: a caller that
+// replaced those keeps its names with its own servers. Backups that a caller
+// set itself are used as set.
+func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion int) []DohServer {
+	defaults := DefaultDnsResolverSettings()
+	backups4 := settings.DnsResolverSettings.BackupDohServersIpv4
+	backups6 := settings.DnsResolverSettings.BackupDohServersIpv6
+	primaryUrls := dohServerUrls(primaries)
+	if ipVersion != 6 && slices.Equal(backups4, defaults.BackupDohServersIpv4) {
+		for _, server := range defaults.RemoteDohServersIpv4 {
+			if !slices.Contains(primaryUrls, server.Url) {
+				backups4 = nil
+				break
+			}
+		}
+	}
+	if ipVersion != 4 && slices.Equal(backups6, defaults.BackupDohServersIpv6) {
+		for _, server := range defaults.RemoteDohServersIpv6 {
+			if !slices.Contains(primaryUrls, server.Url) {
+				backups6 = nil
+				break
+			}
+		}
+	}
+	return dohServersFor(backups4, backups6, ipVersion)
+}
+
+// backupDohServers are the servers to ask after the primaries, none when the
+// backups are off.
+func backupDohServers(lists *dohServerLists) []DohServer {
+	if dohBackupDisabled.Load() {
+		return nil
+	}
+	return lists.backupDoh
+}
+
+// How long a cache keeps part of each lookup for the backups after no primary
+// responded.
+const dohPrimaryDownExpiration = 5 * time.Minute
+
+// dohPrimaryState remembers that a cache's primaries last gave no response. It
+// does not stop them being asked: every lookup still asks them first.
+type dohPrimaryState struct {
+	downUntil atomic.Int64
+}
+
+// bound is the context and settings of the primary stage. While the primaries
+// are down and the lookup has a deadline, they get half of the time that is
+// left, with their launches close enough together that all of them are asked
+// within it. Otherwise nothing changes, so a slow link loses no time.
+func (self *dohPrimaryState) bound(ctx context.Context, settings *DohSettings, primaryCount int) (context.Context, context.CancelFunc, *DohSettings) {
+	if self != nil && time.Now().UnixNano() < self.downUntil.Load() && 0 < primaryCount {
+		if deadline, ok := ctx.Deadline(); ok {
+			share := time.Until(deadline) / 2
+			boundCtx, cancel := context.WithTimeout(ctx, share)
+			bounded := *settings
+			bounded.DohServerStagger = min(settings.DohServerStagger, share/time.Duration(2*primaryCount))
+			return boundCtx, cancel, &bounded
+		}
+	}
+	return ctx, func() {}, settings
+}
+
+func (self *dohPrimaryState) observe(responded bool, exhausted bool) {
+	if self == nil {
+		return
+	}
+	if responded {
+		self.downUntil.Store(0)
+	} else if exhausted {
+		self.downUntil.Store(time.Now().Add(dohPrimaryDownExpiration).UnixNano())
+	}
+}
+
+// dohExhausted reports that every server was asked and none responded. A
+// caller that gave up early says nothing about the servers.
+func dohExhausted(ctx context.Context, launched int, serverCount int, responded bool) bool {
+	return 0 < serverCount && launched == serverCount && !responded && !errors.Is(ctx.Err(), context.Canceled)
+}
+
+// dohQueryTiered asks the primary servers, and the backup servers only when
+// none of the primaries responded. A response of any kind, a failure code
+// included, is a primary that works.
+func dohQueryTiered(
+	ctx context.Context,
+	httpClient *http.Client,
+	stats *serverStats,
+	state *dohPrimaryState,
+	primaries []DohServer,
+	backups []DohServer,
+	ipVersion int,
+	recordType string,
+	settings *DohSettings,
+	domains ...string,
+) *dohQueryResult {
+	primaryCtx, cancel, primarySettings := ctx, context.CancelFunc(func() {}), settings
+	if 0 < len(backups) {
+		primaryCtx, cancel, primarySettings = state.bound(ctx, settings, len(primaries))
+	}
+	defer cancel()
+	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
+	state.observe(result.Responded, result.Exhausted)
+	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
+		return result
+	}
+	return dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+}
+
+// UserDnsServers returns the named servers of the process.
+func UserDnsServers() DnsServers {
+	if servers := userDnsServers.Load(); servers != nil {
+		return *servers
+	}
+	return DnsServers{}
+}
+
+// DohBackupEnabled reports whether the backup DoH servers are on.
+func DohBackupEnabled() bool {
+	return !dohBackupDisabled.Load()
+}

@@ -34,6 +34,12 @@ const (
 	protoWireBytes  = 2
 )
 
+// maxDecodePackFrames bounds the number of frames one Pack may carry. Current
+// senders put one frame in a Pack, and the batched group Packs in the newer
+// connect line send at most 16, so 64 keeps honest peers working while
+// bounding the decoded frame records a peer can keep in the receive hold.
+const maxDecodePackFrames = 64
+
 func protoSizeVarint(v uint64) int {
 	n := 1
 	for v >= 0x80 {
@@ -631,6 +637,9 @@ func decodePack(b []byte) (*protocol.Pack, bool) {
 				return nil, false
 			}
 			if num == 5 {
+				if maxDecodePackFrames <= len(pack.Frames) {
+					return nil, false
+				}
 				pack.Frames = append(pack.Frames, f)
 			} else {
 				pack.ContractFrame = f
@@ -707,6 +716,16 @@ func decodeAck(b []byte) (*protocol.Ack, bool) {
 				return nil, false
 			}
 			ack.Tag = tg
+		case 8: // receive_window_byte_count
+			if typ != protowire.VarintType {
+				return nil, false
+			}
+			v, vn := protowire.ConsumeVarint(b)
+			if vn < 0 {
+				return nil, false
+			}
+			b = b[vn:]
+			ack.ReceiveWindowByteCount = &v
 		default:
 			fn := protowire.ConsumeFieldValue(num, typ, b)
 			if fn < 0 {

@@ -68,6 +68,42 @@ func (h *stateDirHandle) mkdirOwned(name string) (*stateDirHandle, error) {
 	return &stateDirHandle{path: full}, nil
 }
 
+// keepCreatorOwnership is a no-op: there is no Unix ownership to hand over.
+func (h *stateDirHandle) keepCreatorOwnership() {}
+
+// handToOwner is a no-op: there is no Unix ownership to hand over.
+func (h *stateDirHandle) handToOwner() error { return nil }
+
+func (h *stateDirHandle) createExclusive(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(h.path, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+}
+
+func (h *stateDirHandle) unlink(name string) error {
+	if err := checkComponent(name); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(h.path, name))
+}
+
+func (h *stateDirHandle) openDir(name string) (*stateDirHandle, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return openStateDirHandle(filepath.Join(h.path, name))
+}
+
+func (h *stateDirHandle) list() (*os.File, error) { return os.Open(h.path) }
+
+func (h *stateDirHandle) openReadable(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return openStateFileNoFollow(h.path, name)
+}
+
 func (h *stateDirHandle) writeOwned(name string, data []byte, perm os.FileMode) error {
 	if err := checkComponent(name); err != nil {
 		return err
@@ -114,11 +150,11 @@ func (h *stateDirHandle) removeAll(name string) error {
 // adoptOwnerOf is a no-op: there is no Unix ownership to hand over.
 func (h *stateDirHandle) adoptOwnerOf(ref *stateDirHandle) error { return nil }
 
-// lockFile takes the exclusive lock on name; the timeout is not applied on
-// Windows, where LockFileEx blocks.
+// lockFile takes the exclusive lock on name, giving up after timeout
+// (<= 0 blocks).
 func (h *stateDirHandle) lockFile(name string, timeout time.Duration) (func(), error) {
 	if err := checkComponent(name); err != nil {
 		return nil, err
 	}
-	return acquireExclusiveLock(filepath.Join(h.path, name))
+	return acquireExclusiveLockTimeout(filepath.Join(h.path, name), timeout)
 }

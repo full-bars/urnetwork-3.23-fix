@@ -15,12 +15,14 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	// "golang.org/x/net/proxy"
 
@@ -211,6 +213,15 @@ type ClientStrategySettings struct {
 	// connections uncapped, net/http's zero.
 	HttpMaxConnsPerHost int
 
+	// PlatformApiHosts are the hosts of the platform's own api, normalized
+	// (PlatformApiHostNames). The Date of a response from one of them whose tls
+	// chain verified corrects the clock a camouflaged hello seals with, on every
+	// route to the api, an extender's included, since the chain is the api's
+	// (net_extender_camouflage_clock.go). Empty reads no clock. It is meant only
+	// for hosts this strategy's owner trusts to be the platform: a host named
+	// here can move the seal time, and so at worst fail a camouflaged attempt.
+	PlatformApiHosts []string
+
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
 
@@ -242,7 +253,13 @@ type ClientStrategy struct {
 	// the pooled connections and the internal DoH resolver, later calls do
 	// nothing. This matters when a transport owns a strategy that a shorter
 	// lived owner may also close.
-	closeOnce sync.Once
+	closeOnce                sync.Once
+	removeNetworkListener    func()
+	stopNetworkListener      func() bool
+	networkChangeCancel      context.CancelFunc
+	networkChangeDone        chan struct{}
+	networkGeneration        *atomic.Uint64
+	appliedNetworkGeneration uint64
 	// closed records that Close ran, so an owner can tell the strategy was
 	// released (PlatformTransportSettings.OwnClientStrategy).
 	closed atomic.Bool
@@ -506,7 +523,7 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		}
 	}
 
-	return &ClientStrategy{
+	strategy := &ClientStrategy{
 		ctx:                 ctx,
 		log:                 loggerOrDefault(settings.Log),
 		settings:            settings,
@@ -520,7 +537,59 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 		extenderUnreachable:         NewMonitorValue(false),
 		alwaysUseExtendersListeners: NewCallbackList[func()](),
 	}
+	strategy.listenForNetworkChanges(ctx)
+	return strategy
+}
 
+// listenForNetworkChanges retires pools bound to the old network path.
+// The listener holds only a weak reference so it cannot retain a strategy.
+func (self *ClientStrategy) listenForNetworkChanges(ctx context.Context) {
+	ref := weak.Make(self)
+	workerCtx, cancel := context.WithCancel(ctx)
+	work := make(chan struct{}, 1)
+	done := make(chan struct{})
+	self.networkChangeCancel = cancel
+	self.networkChangeDone = done
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-work:
+				if workerCtx.Err() != nil {
+					return
+				}
+				if strategy := ref.Value(); strategy != nil {
+					HandleError(func() {
+						strategy.mutex.Lock()
+						defer strategy.mutex.Unlock()
+						if !strategy.closed.Load() {
+							strategy.applyNetworkChangeWithLock()
+						}
+					})
+				}
+			}
+		}
+	}()
+	generation := new(atomic.Uint64)
+	self.networkGeneration = generation
+	remove := AddNetworkChangeListener(func() {
+		generation.Add(1)
+		select {
+		case work <- struct{}{}:
+		default:
+		}
+	})
+	var once sync.Once
+	self.removeNetworkListener = func() { once.Do(remove) }
+	stop := context.AfterFunc(ctx, self.removeNetworkListener)
+	self.stopNetworkListener = stop
+	runtime.AddCleanup(self, func(cleanup func()) { cleanup() }, func() {
+		stop()
+		remove()
+		cancel()
+	})
 }
 
 func (self *ClientStrategy) SetCustomExtenders(extenderIpSecrets map[netip.Addr]string) {
@@ -1222,12 +1291,34 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 
 }
 
+func (self *ClientStrategy) applyNetworkChangeWithLock() {
+	if self.networkGeneration != nil {
+		generation := self.networkGeneration.Load()
+		if generation != self.appliedNetworkGeneration {
+			for d := range self.dialers {
+				d.Close()
+			}
+			self.appliedNetworkGeneration = generation
+		}
+	}
+}
+
+// httpClientForDialer applies a pending path change before selecting a pool.
+func (self *ClientStrategy) httpClientForDialer(dialer *clientDialer) *http.Client {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.applyNetworkChangeWithLock()
+	return dialer.HttpClient()
+}
+
 func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, error) {
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http parallel %s %s = %s\n", request.Method, request.URL, errText(err))
@@ -1271,7 +1362,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	// 3. continue from 1 until timeout
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		if requestTimeout > 0 {
 			// Isolate the activation budget from pooled requests and hello probes.
 			owned := *httpClient
@@ -1286,7 +1377,9 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		}
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http serial %s %s = %s\n", request.Method, request.URL, errText(err))
@@ -1306,10 +1399,12 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		return newEvalResultFromHttpResponse(response, err)
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
-		httpClient := dialer.HttpClient()
+		httpClient := self.httpClientForDialer(dialer)
 		startDial := time.Now()
 		timing := &dialTiming{}
+		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
+		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
 				self.log.Infof("[net]http serial hello %s %s = %s\n", helloRequest.Method, helloRequest.URL, errText(err))
@@ -1638,8 +1733,9 @@ type clientDialer struct {
 	connectSamples      int   // genuine connection establishments the EMA is built from
 	connectObservedAt   time.Time
 
-	httpClient      *http.Client
-	websocketDialer *websocket.Dialer
+	httpClient         *http.Client
+	plainHTTPTransport *http.Transport
+	websocketDialer    *websocket.Dialer
 
 	settings *ClientStrategySettings
 }
@@ -1741,9 +1837,20 @@ func (self *clientDialer) HttpClient() *http.Client {
 			// dialing one a request; HTTP/2 carries them all (HttpMaxConnsPerHost)
 			MaxConnsPerHost: self.settings.HttpMaxConnsPerHost,
 		}
+		if self.extenderConfig == nil && self.vlessConfig == nil {
+			transport.DialContext = self.settings.ConnectSettings.DialContext
+		} else {
+			transport.DialContext = refusePlainDial
+		}
+		if transport.MaxConnsPerHost > 0 {
+			self.plainHTTPTransport = transport.Clone()
+			self.plainHTTPTransport.MaxConnsPerHost = 0
+			transport.RegisterProtocol("http", self.plainHTTPTransport)
+		}
 		self.httpClient = &http.Client{
-			Transport: transport,
-			Timeout:   self.settings.RequestTimeout,
+			Transport:     transport,
+			Timeout:       self.settings.RequestTimeout,
+			CheckRedirect: apiCheckRedirect,
 		}
 	}
 	return self.httpClient
@@ -1763,7 +1870,9 @@ func (self *clientDialer) WsDialer(settings *ClientStrategySettings) *websocket.
 			// WriteBufferPool: pool,
 			EnableCompression: false,
 		}
-		if settings.ProxySettings != nil {
+		if self.extenderConfig != nil || self.vlessConfig != nil {
+			self.websocketDialer.NetDialContext = refusePlainDial
+		} else if settings.ProxySettings != nil || settings.DialContextSettings != nil {
 			self.websocketDialer.NetDialContext = settings.ConnectSettings.DialContext
 		}
 	}
@@ -1875,6 +1984,24 @@ func (self *dialTiming) sample() (bool, time.Duration) {
 // smart dialer's connect-only measurement has its own fold, observeConnect,
 // called only for genuine connection establishments.
 func (self *clientDialer) Update(handleCtx context.Context, err error, duration time.Duration) bool {
+	if err != nil && handleCtx.Err() == nil {
+		// A local refusal of a plain dial never left this host and a full
+		// carrier memory budget admits nothing, so neither says anything about
+		// the dialer (no hold, warning or removal). Only a complete neutral
+		// outcome counts; a joined hard cause still does.
+		causes := flattenHttpRequestCauses(err)
+		noVerdict := 0 < len(causes)
+		for _, cause := range causes {
+			if cause.err == errPlainHttpRefused || cause.err == errExtenderMemoryBudget {
+				continue
+			}
+			noVerdict = false
+			break
+		}
+		if noVerdict {
+			return false
+		}
+	}
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
@@ -2019,14 +2146,28 @@ func (self *clientDialer) routeIdentity() string {
 	return fmt.Sprintf("direct|%s", self.description)
 }
 
+func (self *clientDialer) closeIdleConnectionsLocked() {
+	if self.httpClient != nil {
+		self.httpClient.CloseIdleConnections()
+	}
+	if self.plainHTTPTransport != nil {
+		self.plainHTTPTransport.CloseIdleConnections()
+	}
+}
+
+func (self *clientDialer) closeIdleConnections() {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.closeIdleConnectionsLocked()
+}
+
 func (self *clientDialer) Close() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
-	if self.httpClient != nil {
-		self.httpClient.CloseIdleConnections()
-		self.httpClient = nil
-	}
+	self.closeIdleConnectionsLocked()
+	self.httpClient = nil
+	self.plainHTTPTransport = nil
 }
 
 type ApiCallback[R any] interface {
@@ -2390,28 +2531,86 @@ func HttpGetWithRawFunction[R any](
 /**
  * Streaming POST
  */
+// A stream request body that can be rebuilt for another attempt: the reader
+// types net/http already marks replayable, and a seekable ReaderAt such as an
+// open file, whose sections read independently of the file offset.
+func prepareHttpPostStreamRequest(request *http.Request, body io.Reader) {
+	if request.GetBody != nil {
+		return
+	}
+	at, ok := body.(interface {
+		io.ReaderAt
+		io.Seeker
+	})
+	if !ok {
+		return
+	}
+	offset, offsetErr := at.Seek(0, io.SeekCurrent)
+	end, endErr := at.Seek(0, io.SeekEnd)
+	if offsetErr != nil || endErr != nil || offset < 0 || end < offset {
+		return
+	}
+	if _, err := at.Seek(offset, io.SeekStart); err != nil {
+		return
+	}
+	length := end - offset
+	request.ContentLength = length
+	request.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(at, offset, length)), nil
+	}
+}
+
 func HttpPostStreamWithStrategyRaw(
 	ctx context.Context,
+	clientStrategy *ClientStrategy,
 	requestUrl string,
 	body io.Reader,
 	byJwt string,
 ) ([]byte, error) {
-
+	// A replayable body follows the strategy route selection, including a proxy
+	// or extender, like any keyed POST. A one-shot stream uses the strategy's
+	// settings dial path, which holds the proxy, and refuses redirects that
+	// leave https.
+	settings := DefaultConnectSettings()
+	if clientStrategy != nil {
+		settings = clientStrategy.ConnectSettings()
+	}
 	req, err := http.NewRequestWithContext(ctx, "POST", requestUrl, body)
 	if err != nil {
 		return nil, err
 	}
-
 	if byJwt != "" {
 		req.Header.Set("Authorization", "Bearer "+byJwt)
+		setClientInfoHeader(ctx, req.Header)
 	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
+	prepareHttpPostStreamRequest(req, body)
+	if clientStrategy != nil && req.GetBody != nil {
+		helloRequest, err := HelloRequestFromUrl(ctx, requestUrl, byJwt)
+		if err != nil {
+			return nil, err
+		}
+		r, err := clientStrategy.httpSerial(req, helloRequest, 0)
+		if err != nil {
+			return nil, err
+		}
+		if r.response.StatusCode != http.StatusOK {
+			return nil, httpStatusErrorFromResponse(clientStrategy.settings.HttpRateLimitSettings, r.response, r.bodyBytes)
+		}
+		return r.bodyBytes, nil
+	}
+	transport := &http.Transport{
+		DialContext:         settings.DialContext,
+		TLSClientConfig:     settings.TlsConfig,
+		TLSHandshakeTimeout: settings.TlsTimeout,
+		ForceAttemptHTTP2:   true,
+		// the transport lives for this one request, so keep no idle connection
+		DisableKeepAlives: true,
+	}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: apiCheckRedirect}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-
 	defer res.Body.Close()
 	bodyBytes, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
@@ -2419,7 +2618,7 @@ func HttpPostStreamWithStrategyRaw(
 	}
 
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", res.Status, strings.TrimSpace(string(bodyBytes)))
+		return nil, httpStatusErrorFromResponse(DefaultClientStrategySettings().HttpRateLimitSettings, res, bodyBytes)
 	}
 
 	return bodyBytes, nil

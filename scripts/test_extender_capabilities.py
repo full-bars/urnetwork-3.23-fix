@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 SCRIPTS = (
     "scripts/Provider_Install_Linux.sh",
     "docker/scripts/provider_common.sh",
@@ -35,9 +37,11 @@ class ExtenderCapabilityTest(unittest.TestCase):
                 status.write_text("Name:\tsh\nCapInh:\t0000000000000000\nCapBnd:\t" + capbnd + "\nCapAmb:\t0000000000000000\n")
             mock_path = Path(tmp) / "bin"
             mock_path.mkdir()
-            for tool in ("sh", "awk", "cat", "sed"):
+            for tool in ("sh", "dash", "awk", "cat", "sed"):
                 executable = shutil.which(tool)
                 if executable is None:
+                    if tool == "dash":
+                        continue
                     raise RuntimeError(f"missing test dependency: {tool}")
                 (mock_path / tool).symlink_to(executable)
             env = dict(os.environ, STATE=str(state), CALLS=str(calls), PATH=str(mock_path),
@@ -61,7 +65,7 @@ setcap() {
 [ "$MODE" != missing-setcap ] || unset -f setcap
 [ "$MODE" != missing-getcap ] || unset -f getcap
 ''' + helper(script).replace("/proc/self/status", str(status)) + '\nensure_extender_cap "$BINARY"\n'
-            result = subprocess.run(["/bin/sh", "-c", harness], env=env,
+            result = subprocess.run([SHELL, "-c", harness], env=env,
                                     text=True, capture_output=True, check=False)
             return result, calls.read_text() if calls.exists() else "", str(binary)
 
@@ -140,7 +144,7 @@ setcap() {
 
     def test_all_provider_swap_sites_reapply(self):
         installer = (ROOT / SCRIPTS[0]).read_text()
-        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 4)
+        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 5)
         self.assertIn('ensure_extender_cap "$staged_provider"', (ROOT / SCRIPTS[2]).read_text())
         self.assertIn('ensure_extender_cap "$APP_DIR/urnetwork_${A_SYS_ARCH}_${PROVIDER_FLAVOR}"',
                       (ROOT / SCRIPTS[1]).read_text())

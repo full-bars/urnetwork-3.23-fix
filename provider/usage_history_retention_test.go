@@ -89,13 +89,13 @@ func TestUsageHistoryRetainsBaselineWhileStoredTotalExists(t *testing.T) {
 	bw.TotalRx.Add(1000)
 	bw.BillableRx.Add(800)
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at)
+	writeUsageHistoryFeed(t, dir, at)
 
 	bw.TotalRx.Add(50)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(time.Hour))
 
 	connect.UnregisterProxy(41)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(2*time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(2*time.Hour))
 
 	connect.RegisterProxy(41, key, key)
 	bw2 := connect.RegisterProxyBandwidth(41)
@@ -103,7 +103,7 @@ func TestUsageHistoryRetainsBaselineWhileStoredTotalExists(t *testing.T) {
 		t.Fatalf("returning proxy was seeded with %d, want 1050", bw2.TotalRx.Load())
 	}
 	bw2.TotalRx.Add(20)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(3*time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(3*time.Hour))
 	connect.UnregisterProxy(41)
 
 	rows := readUsageHistoryTestRows(t, dir)
@@ -129,14 +129,20 @@ func TestUsageHistoryReturnAfterStoredTotalExpires(t *testing.T) {
 	bw := connect.RegisterProxyBandwidth(41)
 	bw.TotalRx.Add(1000)
 	bw.BillableRx.Add(800)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at)
+	writeUsageHistoryFeed(t, dir, at)
 
 	connect.UnregisterProxy(41)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(time.Hour))
 
 	// Age the stored total past its retention and let the store prune it while
 	// the proxy is absent, as a month-long absence would.
 	writeUsageHistoryTestStore(t, store, key, 1000, 800, time.Now().Add(-31*24*time.Hour))
+	// A new process starts its usage history from the saved totals.
+	usageHistoryMu.Lock()
+	usageHistoryAccumulator = usageHistoryTracker{}
+	usageHistoryLastHour = 0
+	usageHistoryMu.Unlock()
+	connect.ResetProxyHealthForTesting()
 	connect.ResetMetricsPersistForTesting()
 	if err := connect.RestoreMetricsCounters(store); err != nil {
 		t.Fatal(err)
@@ -155,7 +161,7 @@ func TestUsageHistoryReturnAfterStoredTotalExpires(t *testing.T) {
 	}
 	bw2.TotalRx.Add(1500)
 	bw2.BillableRx.Add(1200)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(2*time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(2*time.Hour))
 	connect.UnregisterProxy(41)
 
 	rows := readUsageHistoryTestRows(t, dir)
@@ -178,7 +184,7 @@ func TestUsageHistoryRestartKeepsStoredTotalContinuity(t *testing.T) {
 	bw := connect.RegisterProxyBandwidth(51)
 	bw.TotalRx.Add(1000)
 	bw.BillableRx.Add(800)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at)
+	writeUsageHistoryFeed(t, dir, at)
 	if err := connect.FlushMetricsCounters(); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +206,7 @@ func TestUsageHistoryRestartKeepsStoredTotalContinuity(t *testing.T) {
 		t.Fatalf("restarted proxy was seeded with %d, want 1000", bw2.TotalRx.Load())
 	}
 	bw2.TotalRx.Add(100)
-	writeUsageHistory(dir, connect.ProxyHealthHeartbeat(false), at.Add(time.Hour))
+	writeUsageHistoryFeed(t, dir, at.Add(time.Hour))
 	connect.UnregisterProxy(51)
 
 	rows := readUsageHistoryTestRows(t, dir)

@@ -36,13 +36,7 @@ func TestProxyRemoveAllReportsUnreadableStateAndClearsCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Capture stderr
-	oldStderr := os.Stderr
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stderr = w
+	stderr := captureStderrFD(t)
 
 	reloadPath, err := proxyReloadPath()
 	if err != nil {
@@ -54,11 +48,7 @@ func TestProxyRemoveAllReportsUnreadableStateAndClearsCache(t *testing.T) {
 	}
 	proxyRemove(docopt.Opts{"--all": true})
 
-	w.Close()
-	os.Stderr = oldStderr
-	var buf bytes.Buffer
-	io.Copy(&buf, r)
-	stderrOutput := buf.String()
+	stderrOutput := stderr()
 
 	if !strings.Contains(stderrOutput, "proxy.state not cleared") {
 		t.Fatalf("expected stderr to report 'proxy.state not cleared', got:\n%s", stderrOutput)
@@ -98,5 +88,49 @@ func TestProxyRemoveAllTriggersReloadWhenLockFails(t *testing.T) {
 	seq, err := readReloadSeq(path)
 	if err != nil || seq == 0 {
 		t.Fatalf("reload trigger seq = %d (%v), want a reload even after lock failure", seq, err)
+	}
+}
+
+// captureStderrFD collects stderr until the returned func is called. Goroutines
+// left in the process log to stderr while a test runs, so reassigning os.Stderr
+// races with them. File descriptor 2 is redirected instead where supported.
+func captureStderrFD(t *testing.T) func() string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restore func()
+	if stderrFDRedirectSupported {
+		fd := int(os.Stderr.Fd())
+		saved, err := saveFD(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := duplicateFD(int(w.Fd()), fd); err != nil {
+			closeFD(saved)
+			t.Fatal(err)
+		}
+		restore = func() {
+			_ = duplicateFD(saved, fd)
+			closeFD(saved)
+		}
+	} else {
+		oldStderr := os.Stderr
+		os.Stderr = w
+		restore = func() { os.Stderr = oldStderr }
+	}
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(&buf, r)
+	}()
+	return func() string {
+		restore()
+		w.Close()
+		<-done
+		r.Close()
+		return buf.String()
 	}
 }

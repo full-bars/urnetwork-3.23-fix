@@ -52,6 +52,15 @@ func proxyBandwidthSnapshot(bw *ProxyBandwidth) *ProxyBandwidth {
 	return out
 }
 
+// ProxyUsageCounters is one proxy identity's process-local or saved byte
+// totals as usage history counts them.
+type ProxyUsageCounters struct {
+	TotalRx    uint64
+	TotalTx    uint64
+	BillableRx uint64
+	BillableTx uint64
+}
+
 // ProxyBandwidth tracks the data usage and session timing of a proxy.
 type ProxyBandwidth struct {
 	// snapshotSource identifies the live record behind a detached snapshot.
@@ -76,6 +85,11 @@ type ProxyBandwidth struct {
 	// Guarded by metricsPersistMu.
 	persisted         map[string]proxyCounterCredit
 	persistedBaseline metricsProxyCounters
+
+	// usageBase is the record's process-local bytes when its current identity
+	// took the slot, so a rekey does not credit the previous identity's bytes
+	// to the new one. Guarded by proxyHealthMu.
+	usageBase ProxyUsageCounters
 
 	// inherited* counters are bytes added from persisted history rather than
 	// moved by this process. Keep directions separate so summing Rx and Tx
@@ -114,6 +128,7 @@ func (self *ProxyBandwidth) WithTrafficUpdate(update func()) {
 // a single atomic add, so a snapshot sees it either whole or not at all, and
 // the IPv4 path stays free of the lock.
 func (self *ProxyBandwidth) addTraffic(base, v6 *atomic.Uint64, count uint64, isV6 bool) {
+	self.creditVitals(base, count)
 	if !isV6 {
 		base.Add(count)
 		return
@@ -350,6 +365,11 @@ var (
 	proxyRetiredBillable  uint64
 	proxyRetiredMoved     uint64
 	proxyRetiredBandwidth []retiredProxyBandwidth
+	// proxyUsageRetiredByKey holds the process-local usage bytes of identities
+	// whose records have left the registry this run. Live records add their
+	// current contribution on top, so a returning identity keeps one running
+	// total for usage history. Guarded by proxyHealthMu.
+	proxyUsageRetiredByKey = map[string]ProxyUsageCounters{}
 
 	proxyLifetimeRecovered int
 	proxyLifetimeLost      int
@@ -374,6 +394,9 @@ func RegisterProxy(index int, address, key string) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	h, ok := proxyHealthByIndex[index]
+	if ok {
+		proxyVitalsTransition(h, nil)
+	}
 	if !ok {
 		h = &proxyHealth{}
 		proxyHealthByIndex[index] = h
@@ -395,6 +418,7 @@ func RegisterProxy(index int, address, key string) {
 	h.connecting = true
 	h.connectingSince = time.Now()
 	proxyHealthByKey[key] = h
+	proxyVitalsTransition(nil, h)
 	// A re-registration keeps whatever bandwidth record the slot already has,
 	// including a seeded one: the identity that just changed is a rotation in
 	// the same slot, and its byte counters belong to the slot.
@@ -429,6 +453,7 @@ func RegisterProxyBandwidth(index int) *ProxyBandwidth {
 		// Initialize it if it doesn't exist
 		h = &proxyHealth{address: "", connecting: true}
 		proxyHealthByIndex[index] = h
+		proxyVitalsTransition(nil, h)
 	}
 	if h.bw == nil {
 		h.bw = &ProxyBandwidth{}
@@ -462,6 +487,8 @@ func markProxyUp(index int) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		h.currentlyUp = true
 		h.everUp = true
 		h.connecting = false
@@ -498,6 +525,8 @@ func markProxyParked(index int, parked bool) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		h.parked = parked
 	}
 }
@@ -508,6 +537,8 @@ func markProxyDown(index int) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
+		proxyVitalsTransition(h, nil)
+		defer proxyVitalsTransition(nil, h)
 		if h.currentlyUp {
 			h.downSince = time.Now()
 		}
@@ -553,11 +584,14 @@ func RecordProxyAuthFailure(index int, err error) {
 			// toward treating the identity as revoked.
 			if rejected && !backendDegradedNow() {
 				h.failures.Rejections.Add(1)
+				proxyVitalsErrors[2].Add(1)
 			}
 			if isTimeoutError(err) && !rejected {
 				h.failures.TimeoutFailures.Add(1)
+				proxyVitalsErrors[1].Add(1)
 			} else {
 				h.failures.AuthFailures.Add(1)
+				proxyVitalsErrors[0].Add(1)
 			}
 		}
 		h.lastError = errStr
@@ -575,6 +609,7 @@ func RecordProxyCredentialRefusal(index int) {
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok && !backendDegradedNow() {
 		h.failures.Rejections.Add(1)
+		proxyVitalsErrors[2].Add(1)
 		h.lastError = "credential refused by the platform"
 		h.lastErrorAt = time.Now()
 	}
@@ -586,6 +621,7 @@ func RecordProxyTransportDrop(index int, err error) {
 	defer proxyHealthMu.Unlock()
 	if h, ok := proxyHealthByIndex[index]; ok {
 		h.failures.TransportDrops.Add(1)
+		proxyVitalsErrors[3].Add(1)
 		if err != nil {
 			h.lastError = proxyHealthErrorSummary(err)
 			h.lastErrorAt = time.Now()
@@ -639,8 +675,10 @@ func UnregisterProxy(id int) {
 		}
 	}
 	if h, ok := proxyHealthByIndex[id]; ok {
+		proxyVitalsTransition(h, nil)
 		// Persist the final byte totals before the record goes away, so bytes
 		// moved since the last flush are not lost with it.
+		retireProxyUsageLocked(h.key, h.bw)
 		foldProxyBandwidthLocked(h.key, h.bw)
 		b, m := takeProxyBandwidthDeltaLocked(h.bw)
 		proxyRetiredBillable += b
@@ -871,6 +909,96 @@ func (self *ProxyBandwidth) LocalBytes() (billableRx, billableTx, totalRx, total
 		subtractInherited(self.BillableTx.Load(), self.inheritedBillableTx),
 		subtractInherited(self.TotalRx.Load(), self.inheritedMovedRx),
 		subtractInherited(self.TotalTx.Load(), self.inheritedMovedTx)
+}
+
+// proxyUsageLocalLocked returns bw's process-local bytes as usage counters.
+// Caller holds proxyHealthMu.
+func proxyUsageLocalLocked(bw *ProxyBandwidth) ProxyUsageCounters {
+	if bw == nil {
+		return ProxyUsageCounters{}
+	}
+	billableRx, billableTx, totalRx, totalTx := bw.LocalBytes()
+	return ProxyUsageCounters{
+		TotalRx:    totalRx,
+		TotalTx:    totalTx,
+		BillableRx: billableRx,
+		BillableTx: billableTx,
+	}
+}
+
+func proxyUsageAdd(a, b ProxyUsageCounters) ProxyUsageCounters {
+	return ProxyUsageCounters{
+		TotalRx:    saturatingAddUint64(a.TotalRx, b.TotalRx),
+		TotalTx:    saturatingAddUint64(a.TotalTx, b.TotalTx),
+		BillableRx: saturatingAddUint64(a.BillableRx, b.BillableRx),
+		BillableTx: saturatingAddUint64(a.BillableTx, b.BillableTx),
+	}
+}
+
+func proxyUsageSub(hi, lo ProxyUsageCounters) ProxyUsageCounters {
+	sub := func(a, b uint64) uint64 {
+		if b >= a {
+			return 0
+		}
+		return a - b
+	}
+	return ProxyUsageCounters{
+		TotalRx:    sub(hi.TotalRx, lo.TotalRx),
+		TotalTx:    sub(hi.TotalTx, lo.TotalTx),
+		BillableRx: sub(hi.BillableRx, lo.BillableRx),
+		BillableTx: sub(hi.BillableTx, lo.BillableTx),
+	}
+}
+
+// retireProxyUsageLocked moves bw's contribution for key out of the live
+// record so a returning identity continues the same running total. Caller
+// holds proxyHealthMu.
+func retireProxyUsageLocked(key string, bw *ProxyBandwidth) {
+	if key == "" || bw == nil {
+		return
+	}
+	local := proxyUsageLocalLocked(bw)
+	contribution := proxyUsageSub(local, bw.usageBase)
+	if contribution != (ProxyUsageCounters{}) {
+		proxyUsageRetiredByKey[key] = proxyUsageAdd(proxyUsageRetiredByKey[key], contribution)
+	}
+	bw.usageBase = local
+}
+
+// ProxyUsageByKey returns the process-local byte totals per proxy identity key
+// for usage history, including direct traffic under "direct". Identity totals
+// continue across a proxy leaving and returning under a new display ID, include
+// bytes counted before a proxy left, and exclude totals seeded from persisted
+// counters or imported at a hot swap. Guarded by proxyHealthMu.
+func ProxyUsageByKey() map[string]ProxyUsageCounters {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	live := make(map[string]struct{}, len(proxyHealthByIndex))
+	out := make(map[string]ProxyUsageCounters, len(proxyHealthByIndex)+len(proxyUsageRetiredByKey))
+	for _, h := range proxyHealthByIndex {
+		if h.key == "" || h.bw == nil {
+			continue
+		}
+		live[h.key] = struct{}{}
+		out[h.key] = proxyUsageAdd(out[h.key], proxyUsageSub(proxyUsageLocalLocked(h.bw), h.bw.usageBase))
+	}
+	if len(proxyUsageRetiredByKey) > 0 {
+		metricsPersistMu.Lock()
+		for key, counters := range proxyUsageRetiredByKey {
+			if _, ok := live[key]; !ok {
+				_, hasBase := metricsProxyBase[key]
+				if !hasBase && metricsProxyPending[key] == (metricsProxyCounters{}) {
+					// The stored total is gone and no live record holds the
+					// identity, so its bytes are already in earlier history rows.
+					delete(proxyUsageRetiredByKey, key)
+					continue
+				}
+			}
+			out[key] = proxyUsageAdd(out[key], counters)
+		}
+		metricsPersistMu.Unlock()
+	}
+	return out
 }
 
 func saturatingAddUint64(a, b uint64) uint64 {
@@ -1349,10 +1477,14 @@ func DegradedProxies() []DegradedProxyEntry {
 func ResetProxyHealthForTesting() {
 	proxyHealthMu.Lock()
 	proxyHealthByIndex = map[int]*proxyHealth{}
+	for i := range proxyVitalsStates {
+		proxyVitalsStates[i].Store(0)
+	}
 	proxyHealthByKey = map[string]*proxyHealth{}
 	proxyRetiredBillable = 0
 	proxyRetiredMoved = 0
 	proxyRetiredBandwidth = nil
+	proxyUsageRetiredByKey = map[string]ProxyUsageCounters{}
 	proxyLifetimeRecovered = 0
 	proxyLifetimeLost = 0
 	proxyBaselineSet = false
@@ -1380,6 +1512,9 @@ func NoteLiveProxyHealth(key, health string, downSince time.Time) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	h, ok := proxyHealthByKey[key]
+	if ok {
+		proxyVitalsTransition(h, nil)
+	}
 	if !ok {
 		h = &proxyHealth{key: key, address: key}
 		idx := len(proxyHealthByIndex) + 1
@@ -1389,6 +1524,7 @@ func NoteLiveProxyHealth(key, health string, downSince time.Time) {
 		proxyHealthByIndex[idx] = h
 		proxyHealthByKey[key] = h
 	}
+	defer proxyVitalsTransition(nil, h)
 	switch health {
 	case "up":
 		h.currentlyUp = true
@@ -1413,6 +1549,8 @@ func UnregisterProxyByKey(key string) {
 	if !ok {
 		return
 	}
+	proxyVitalsTransition(h, nil)
+	retireProxyUsageLocked(h.key, h.bw)
 	foldProxyBandwidthLocked(h.key, h.bw)
 	b, m := takeProxyBandwidthDeltaLocked(h.bw)
 	proxyRetiredBillable += b

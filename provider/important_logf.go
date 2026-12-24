@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // importantLogf logs a line to BOTH the ramlog (via tlog, which also feeds
 // the /dev/shm important buffer through isImportantLogLine markers) AND the
@@ -21,7 +24,13 @@ func importantLogf(format string, args ...any) {
 		importantLogHook(line)
 		return
 	}
-	tlog("%s", line)
+	// tlog does not add a newline, so callers carry one in the format, while
+	// critLog adds its own. Handing the caller's line to both unchanged put a
+	// blank line after every trailing-newline entry in events.log. Normalise
+	// once here: tlog gets the single newline it needs, and critLog gets a bare
+	// line it can terminate itself.
+	line = strings.TrimRight(line, "\n")
+	tlog("%s\n", line)
 	critLog("%s", line)
 }
 

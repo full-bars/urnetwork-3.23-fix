@@ -92,6 +92,24 @@ echo "$me: Removing '~/.urnetwork'"
 rm -rf "$HOME/.urnetwork"
 
 if command -v systemctl > /dev/null; then
+    # the system service of `urnet-tools reinstall --system`, when it is this user's
+    system_service_path="/etc/systemd/system/urnetwork.service"
+    if [ -f "$system_service_path" ] &&
+        [ "$(head -n1 "$system_service_path" | cut -d. -f1)" = "# Installed by urnet-tools --system" ] &&
+        [ "$(sed -n 's/^User=//p' "$system_service_path" | head -n1)" = "$(id -un)" ]; then
+	echo "$me: Removing the system service - urnetwork.service (asks for sudo)"
+	if [ "$(id -u)" -eq 0 ]; then as_root=""; else as_root="sudo"; fi
+	$as_root systemctl disable --now urnetwork.service
+	for verb in restart start stop enable disable uninstall; do
+	    $as_root systemctl disable --now "urnetwork-$verb.path" 2>/dev/null
+	    $as_root rm -f "/etc/systemd/system/urnetwork-$verb.path" "/etc/systemd/system/urnetwork-$verb.service"
+	done
+	$as_root rm -f "$system_service_path"
+	$as_root rm -rf /var/lib/urnetwork-requests
+	$as_root systemctl daemon-reload
+	echo "$me: Lingering stays on for $(id -un), other services may use it. To turn it off: sudo loginctl disable-linger $(id -un)"
+    fi
+
     service_path="$HOME/.config/systemd/user/urnetwork.service"
     update_service_path="$HOME/.config/systemd/user/urnetwork-update.service"
     update_timer_path="$HOME/.config/systemd/user/urnetwork-update.timer"

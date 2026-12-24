@@ -53,6 +53,20 @@ type ExtenderConfig struct {
 	// The carrier that reads it is a later phase; the directory and the feed
 	// config still carry it.
 	PublicKey []byte
+	// RealityPublicKey, when set, is the 32 byte X25519 static public key of
+	// the extender camouflage from a verified record (EXTENDER.md P1, P6,
+	// field 15). The tcp carrier then runs a camo-first-then-legacy staggered
+	// race (P8): the camouflaged attempt fronts a borrowed name with an
+	// authenticated browser hello sealed under this key, the legacy attempt is
+	// today's Go-TLS dial. The camouflaged attempt is tried only when the
+	// identity PublicKey is also known (the B3 check needs it) and the kill
+	// switch ConnectSettings.TlsClientHelloFingerprint is not "go". Empty, or
+	// an identity-only config, dials the legacy attempt alone.
+	RealityPublicKey []byte
+	// The country the directory places this client in (SpoofCountryCode),
+	// whose borrow list the camouflaged attempt selects its front name from
+	// (EXTENDER-UPDATE2 §3.1). Empty selects from the global list.
+	CamouflageCountryCode string
 	// DnsPorts are the ports one dns carrier dial races, in launch order
 	// (L2), with Profile.Port the first of them. A config drawn from a
 	// directory candidate carries the ports its record lists (and the
@@ -72,11 +86,13 @@ func NewExtenderHttpClient(
 ) *http.Client {
 	transport := &http.Transport{
 		DialTLSContext:    NewExtenderDialTlsContext(connectSettings, extenderConfig),
+		DialContext:       refusePlainDial,
 		ForceAttemptHTTP2: true,
 	}
 	return &http.Client{
-		Transport: transport,
-		Timeout:   connectSettings.RequestTimeout,
+		Transport:     transport,
+		Timeout:       connectSettings.RequestTimeout,
+		CheckRedirect: apiCheckRedirect,
 	}
 }
 

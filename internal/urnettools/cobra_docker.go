@@ -415,6 +415,7 @@ func newDockerProxyCmd() *cobra.Command {
 		dockerProxySub("scan", "scan [flags] [target]", "scan proxies", "Scan proxies inside the targeted container.", "  urnet-docker proxy scan --unit mynetwork-provider"),
 		dockerProxySub("health", "health [target]", "show proxy health and live event log", "Show proxy health and stream the live health event log for the targeted\ncontainer.", "  urnet-docker proxy health --unit mynetwork-provider"),
 		dockerProxySub("traffic", "traffic [target]", "show live bandwidth and client load", "Show live bandwidth and client session load for the targeted container.", "  urnet-docker proxy traffic --unit mynetwork-provider"),
+		dockerProxySub("doctor", "doctor [target] [--json]", "say why proxies are missing or earn nothing", "Say in plain words why proxies are missing or earn nothing, and what to do next: the verdict first, then warnings, billable traffic, what the platform says about idle proxies, and local details. Exit code 0 means no warnings, 2 means warnings (the pool is below its target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. --json lists every proxy, shows saved platform answers and asks nothing.", "  urnet-docker proxy doctor --unit mynetwork-provider\n  urnet-docker proxy doctor --json --unit mynetwork-provider"),
 		dockerProxySub("summary", "summary [target]", "show proxy activity and performance summary", "Show a per-proxy activity and performance summary for the targeted container.", "  urnet-docker proxy summary --unit mynetwork-provider"),
 		dockerProxySub("trim", "trim <N|off> [target]", "hold running proxies at N, shedding worst first", "Hold running proxies at N inside the targeted container, shedding the worst\ngrades (F to A) first. Pass \"off\" to clear the cap.",
 			"  urnet-docker proxy trim 50 --unit mynetwork-provider\n"+
@@ -545,8 +546,8 @@ func newDockerDiagCmd() *cobra.Command {
 	return withHelp(newCobraCmd("diag", "capture a diagnostic profile bundle inside a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerDelegate("diag", args)
 	}),
-		"Ask the running provider inside the targeted container to write a profile\nbundle (heap, goroutines, 30s CPU profile, and summary) into its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
-		"  urnet-docker diag --unit mynetwork-provider")
+		"Ask the running provider inside the targeted container to write a diagnostic\nbundle (light by default; --profile adds a forced GC and a 30 second CPU\nprofile; --share also writes one redacted archive that is safe to send)\ninto its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
+		"  urnet-docker diag --unit mynetwork-provider\n  urnet-docker diag --profile --share --unit mynetwork-provider")
 }
 
 func newDockerUnsupportedCmd(name string, aliases []string, short, message string) *cobra.Command {

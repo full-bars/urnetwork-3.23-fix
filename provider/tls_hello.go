@@ -77,6 +77,15 @@ func initTlsHelloForCommand() {
 	}
 	replayPendingTlsHello(state)
 	connect.SetTlsClientHelloChrome(resolveTlsHello(state))
+	// these commands resolve names too, so the DNS settings hold for them
+	if state != nil {
+		replayPendingKey(state, "dns_servers")
+		replayPendingKey(state, "dns_backup")
+		if err := applyDnsServers(dnsServersValue(state)); err != nil {
+			tlog("[control] failed to apply dns_servers: %s\n", err)
+		}
+		connect.SetDohBackupEnabled(dnsBackupValue(state) == "on")
+	}
 }
 
 // replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
@@ -85,6 +94,11 @@ func initTlsHelloForCommand() {
 // too. It reads the file and leaves it in place: provide() still merges and
 // removes it later.
 func replayPendingTlsHello(state *controlState) {
+	replayPendingKey(state, "tls_hello")
+}
+
+// replayPendingKey is replayPendingTlsHello for any key.
+func replayPendingKey(state *controlState, key string) {
 	if state == nil {
 		return
 	}
@@ -95,13 +109,13 @@ func replayPendingTlsHello(state *controlState) {
 	snap := state.snapshotValues()
 	plan := planControlOverlay(filepath.Dir(path), snap.claims)
 	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
-	if value, ok := overlay["tls_hello"]; ok {
-		if stored, exists := snap.values["tls_hello"]; !exists || stored != value {
-			state.setWithValue("tls_hello", value, SourcePending)
+	if value, ok := overlay[key]; ok {
+		if stored, exists := snap.values[key]; !exists || stored != value {
+			state.setWithValue(key, value, SourcePending)
 		}
 		return
 	}
-	if _, exists := snap.values["tls_hello"]; exists {
-		state.clear("tls_hello")
+	if _, exists := snap.values[key]; exists {
+		state.clear(key)
 	}
 }

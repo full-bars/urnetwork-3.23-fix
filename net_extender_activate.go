@@ -659,6 +659,12 @@ type ExtenderFamilyActivationStatus struct {
 	Carriers        []string
 	DnsPorts        []int
 	RefusedCarriers []ExtenderCarrierPort
+	// Whether Carriers, DnsPorts and RefusedCarriers are known for the standing
+	// record: true after an answer in this process, and true when a stored
+	// pacing record carried them. False only for a family restored from an older
+	// pacing record that stored none; its ports have not been checked since the
+	// restart.
+	PortsKnown bool
 	// The pacing (ExtenderActivationPacing): how the last attempt ended, and when
 	// the next is allowed. Zero before the family has posted.
 	PacingState      string
@@ -720,6 +726,11 @@ type ExtenderActivator struct {
 	// true when neither family api url is set, so one post per cycle goes to
 	// the plain api url and the answer names the family it activated
 	fallback bool
+	// set once the operator refused a list naming the webrtc carrier as an
+	// unknown carrier, which an operator that predates the carrier does before
+	// it probes anything (EXTENDER.md S8): every later post leaves the carrier
+	// off, so the socket carriers still activate there
+	webRtcUnknown atomic.Bool
 
 	stateLock sync.Mutex
 	version   uint64
@@ -1711,8 +1722,24 @@ func (self *ExtenderActivator) carriers() []string {
 	if self.settings.Carriers == nil {
 		return []string{}
 	}
-	return self.settings.Carriers()
+	carriers := self.settings.Carriers()
+	if self.webRtcUnknown.Load() {
+		carriers = extenderActivateWithoutWebRtc(carriers)
+	}
+	return carriers
 }
+
+// The carriers less the webrtc carrier, a new list.
+func extenderActivateWithoutWebRtc(carriers []string) []string {
+	return slices.DeleteFunc(slices.Clone(carriers), func(carrier string) bool {
+		return carrier == ExtenderCarrierWebRtc
+	})
+}
+
+// The refusal of an operator that predates the webrtc carrier for a list that
+// names it (EXTENDER.md S8): its carrier check refuses any carrier it does not
+// know, by name, before it probes or spends anything.
+const extenderActivateUnknownWebRtcCarrierError = `unknown carrier "webrtc"`
 
 // The carrier ports a post offers: OfferedPorts' where it answers one, else the
 // configured port.
@@ -1811,6 +1838,11 @@ type extenderActivateAnswer struct {
 	// on a refusal, whether the operator's required test found no answer from
 	// this host on the tcp carrier (C2a, RequiredTestUnreachable)
 	unreachable bool
+	// on a success, what the platform accepted and refused, carried into the
+	// pacing record so a restart reports the platform's answer
+	acceptedCarriers []string
+	acceptedDnsPorts []int
+	refusedCarriers  []ExtenderCarrierPort
 }
 
 // Posts the families in `due`, in key order, and moves each one's schedule by
@@ -1961,6 +1993,9 @@ func (self *ExtenderActivator) activate(now time.Time, due []int) {
 				answer.outcome == extenderActivateRefused && 0 < answer.retryAfter,
 				schedule.postedCarriers,
 				schedule.postedDnsPorts,
+				answer.acceptedCarriers,
+				answer.acceptedDnsPorts,
+				answer.refusedCarriers,
 			)
 			persist = true
 		}
@@ -2289,6 +2324,20 @@ func (self *ExtenderActivator) activateUrl(
 		self.recordFailure(ipVersion, now, "the operator sent no activation result", false, duration)
 		return extenderActivateAnswer{outcome: extenderActivateFailed}
 	}
+	if !result.Activated && result.Error == extenderActivateUnknownWebRtcCarrierError &&
+		slices.Contains(carriers, ExtenderCarrierWebRtc) {
+		// an operator that predates the webrtc carrier (S8): it probed and
+		// spent nothing, so the same post goes again at once without the
+		// carrier, and no later post names it
+		self.webRtcUnknown.Store(true)
+		self.log.Infof("🌉⚠️ [extender] activate v%d: the operator predates the webrtc carrier, posting without it\n", ipVersion)
+		withoutWebRtc := extenderActivateWithoutWebRtc(carriers)
+		if message := extenderActivateCarrierFailure(withoutWebRtc); message != "" {
+			self.recordCarrierHeld(ipVersion, now, message)
+			return extenderActivateAnswer{outcome: extenderActivateCarrierHeld}
+		}
+		return self.activateUrl(ipVersion, apiUrl, withoutWebRtc, dnsPorts, measurementCsr, now)
+	}
 	if ipVersion == 0 {
 		ipVersion = extenderActivateResultIpVersion(result)
 	}
@@ -2361,7 +2410,25 @@ func (self *ExtenderActivator) activateUrl(
 	if self.settings.OnActivated != nil {
 		self.settings.OnActivated(ipVersion, result)
 	}
-	return extenderActivateAnswer{outcome: extenderActivateActivated, renewal: renewal}
+	return extenderActivateAnswer{
+		outcome:          extenderActivateActivated,
+		renewal:          renewal,
+		acceptedCarriers: slices.Clone(result.Carriers),
+		acceptedDnsPorts: slices.Clone(result.DnsPorts),
+		refusedCarriers:  extenderRefusedCarrierPorts(result.RefusedCarriers),
+	}
+}
+
+// The refused carriers of one activation answer as the carrier port pairs the
+// family status and the pacing record keep.
+func extenderRefusedCarrierPorts(refusals []*ExtenderActivateCarrierRefusal) []ExtenderCarrierPort {
+	var ports []ExtenderCarrierPort
+	for _, refusal := range refusals {
+		if refusal != nil {
+			ports = append(ports, ExtenderCarrierPort{Carrier: refusal.Carrier, Port: refusal.Port})
+		}
+	}
+	return ports
 }
 
 // renewalTime reads only a record signed by an accepted root for this key.
@@ -2633,12 +2700,8 @@ func (self *ExtenderActivator) recordSuccess(
 	}
 	family.Carriers = slices.Clone(result.Carriers)
 	family.DnsPorts = slices.Clone(result.DnsPorts)
-	family.RefusedCarriers = nil
-	for _, refusal := range result.RefusedCarriers {
-		if refusal != nil {
-			family.RefusedCarriers = append(family.RefusedCarriers, ExtenderCarrierPort{Carrier: refusal.Carrier, Port: refusal.Port})
-		}
-	}
+	family.RefusedCarriers = extenderRefusedCarrierPorts(result.RefusedCarriers)
+	family.PortsKnown = true
 	if len(recovered) != 0 {
 		self.log.Infof("🌉✅ [extender] %s: the platform now accepts %s after renewal.\n", extenderFamilyName(ipVersion), strings.Join(recovered, ", "))
 	}

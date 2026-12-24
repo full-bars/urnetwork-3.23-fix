@@ -18,6 +18,39 @@ func containerExecByName(name string, args ...string) error {
 	return cmd.Run()
 }
 
+// containerDoctorExecByName runs the proxy doctor inside a container. The doctor
+// asks the platform only when its output is a terminal, so the caller's
+// terminal is passed on.
+func containerDoctorExecByName(name string, args ...string) error {
+	full := append(dockerProxyDoctorExecFlags(args, term.IsTerminal(int(os.Stdin.Fd())), term.IsTerminal(int(os.Stdout.Fd()))), name)
+	cmd := exec.Command(dockerCLI(), append(full, args...)...)
+	if len(full) > 2 {
+		cmd.Stdin = os.Stdin
+	}
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+// dockerProxyDoctorExecFlags keeps stdin open with the terminal so that Ctrl-C
+// reaches the doctor. A terminal would also turn line ends into CRLF and mix
+// stderr in, so --json never gets one.
+func dockerProxyDoctorExecFlags(args []string, stdinTerminal, stdoutTerminal bool) []string {
+	for _, a := range args {
+		if a == "-j" || a == "--json" || a == "--json=true" {
+			stdoutTerminal = false
+		}
+	}
+	switch {
+	case stdinTerminal && stdoutTerminal:
+		return []string{"exec", "-it"}
+	case stdoutTerminal:
+		return []string{"exec", "-t"}
+	default:
+		return []string{"exec"}
+	}
+}
+
 // containerInteractiveExecByName runs an interactive command inside a container
 // with stdin attached (e.g. for auth paste or session passphrase prompt).
 func containerInteractiveExecByName(name string, args ...string) error {

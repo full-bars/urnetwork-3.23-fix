@@ -52,11 +52,13 @@ Both are cross-compiled from one Go source — the shell↔PowerShell drift is g
 | `usage direct [graphs\|graph <view>] [target]` | Show the same usage cards or graphs for the direct transport. Direct tracking begins with the first snapshot written by a provider version that supports it. Windows that begin earlier show the tracked start time. |
 | `choose-network <api> <connect> [target]` | Point provider to custom API and WebSocket signaling endpoints. Use `--reset` to restore default bringyour endpoints. |
 | `fast-auth [on\|off\|status] [target]` | Toggle or check `~/.urnetwork/fast_auth` marker to bypass auth rate limiter. Confirm-gated. |
-| `set [help \| <key> <val> \| <key> off \| <key>] [target]` | Get, set, or clear a runtime provider override over the control socket. `urnet-tools set help` lists every key with its value domain and what it changes. The keys are `node-name`, `fast-auth`, `self-heal`, `proxy-url-max`, `proxy-url-refresh`, `cleanup-scope`, `cleanup-interval`, `hot-restart`, `oom-cap`, `smart-dialer`, `gomemlimit`, `gogc`, `profile`, `ramlogs`, `metrics`, `metrics-listen`, `h3`, `h3-datagram`, `h3-datagram-send`, `tls-hello`, `p2p-source-binding`, `p2p-forged-source-drop`, `proxy-ipv6-probe`, `proxy-udp-ipv6`, `proxy-dualstack`, `baseline` and `proxy-audit`. For `tls-hello`, `off` is a stored value, not a clear: it survives restarts and takes precedence over `URNETWORK_TLS_HELLO=on`. A control socket `clear` returns the key to `URNETWORK_TLS_HELLO`. Most apply live on the next tick. `profile`, `ramlogs` and `smart-dialer` need a restart. Queued to `pending_overrides.json` if the provider is stopped. Confirm-gated. |
+| `set [help \| <key> <val> \| <key> off \| <key>] [target]` | Get, set, or clear a runtime provider override over the control socket. `urnet-tools set help` lists every key with its value domain and what it changes. The keys are `node-name`, `fast-auth`, `self-heal`, `proxy-url-max`, `proxy-url-refresh`, `cleanup-scope`, `cleanup-interval`, `hot-restart`, `oom-cap`, `smart-dialer`, `gomemlimit`, `gogc`, `profile`, `ramlogs`, `metrics`, `metrics-listen`, `h3`, `h3-datagram`, `h3-datagram-send`, `tls-hello`, `dns-servers`, `dns-backup`, `p2p-source-binding`, `p2p-forged-source-drop`, `proxy-ipv6-probe`, `proxy-udp-ipv6`, `proxy-dualstack`, `baseline`, `proxy-audit`, `extender-camouflage` and `extender-seed-mirrors`. For `tls-hello`, `off` is a stored value, not a clear: it survives restarts and takes precedence over `URNETWORK_TLS_HELLO=on`. A control socket `clear` returns the key to `URNETWORK_TLS_HELLO`. Most apply live on the next tick. `profile`, `ramlogs` and `smart-dialer` need a restart. Queued to `pending_overrides.json` if the provider is stopped. Confirm-gated. |
 | `set extender-discovery <off\|on\|feed-only>` | Control the extender directory feed and gossip mesh. Default: `on` when the extender runs. Applies live and persists; `off` is saved explicitly. |
 | `set extender-udp443 <on\|off>` | Enable or disable the UDP 443 QUIC carrier. Default: `on`. A change restarts an active extender role. |
 | `set extender-udp4053 <on\|off>` | Enable or disable the UDP 4053 DNS carrier. Default: `on`. A change restarts an active extender role. |
 | `set extender-udp53 <on\|off>` | Enable or disable the UDP 53 DNS carrier. Default: `on`. A change restarts an active extender role. Port 53 needs bind permission. `URNETWORK_EXTENDER_DNS53=off` also disables it. |
+| `set extender-camouflage <on\|off>` | Run the camouflage role on the extender's TCP carrier, with the splice off. Default: `on`. A change restarts an active extender role. |
+| `set extender-seed-mirrors <urls>` | HTTPS mirrors of the signed extender seed, comma separated, each `url` or `url@ip[:port]`. Default: none. `off` clears them. Applies live. |
 | `set udp-probe <on\|off>` | Control the live proxy UDP background sweep. Default: `on`. A running sweep continues. |
 | `set proxy-dualstack <on\|off>` | Emergency switch for the extra IPv6 platform connection of proxies that were measured to carry IPv6. Default: `on`. `off` stops every extra connection and keeps them off. |
 | `set proxy-udp-ipv6 <on\|off>` | Relay client UDP to IPv6 destinations through proxies that were measured to carry it. Default: `on`. `off` refuses every IPv6 destination. |
@@ -102,6 +104,7 @@ The full flow, including where to run each form and what settlement pays, is in 
 | `proxy ids [target]` | **(New in 31.0)** Show the `client_id` the platform assigned to each proxy, including the `direct` transport. Read from the provider's local client-JWT store; the bearer tokens themselves are never printed. |
 | Exclusion via `proxy remove --match=<pattern>` | See `proxy remove` above. `--match=<pattern>` removes matching proxies and persists the pattern so future URL refreshes skip them. There is no `proxy exclude` subcommand. |
 | `proxy health [target]` | Display live health state (Up, Down, Dead, Degraded). |
+| `proxy doctor [target] [--json]` | Says in plain words why proxies are missing or earn nothing, and what to do next. The first line is the verdict. Below it are the warnings, the billable traffic of the up proxies, what the platform says about the idle ones, and the local details (caps, proxies not running, proxies not up). It changes nothing in the provider. Exit code 0 means no warnings, 2 means warnings (the running pool is below the target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` lists every proxy and asks the platform nothing. |
 | `proxy traffic [target]` | Display bandwidth, billable traffic, and active NAT sessions per proxy. |
 | `proxy remove-dead [target]` | Interactively prune dead, inactive, and degraded proxies. Accepts `--degraded=<duration>` (default `24h` when bare `--degraded` is passed) and honors `--preview` / `--dry-run`. Removed proxies leave `proxy.state` at once, while load-shed proxies keep their entry. |
 | `summary [target]` | Fleet-style summary of proxy counts by source (url, file, internal). Top-level command, not a `proxy` subcommand. |
@@ -125,6 +128,8 @@ The full flow, including where to run each form and what settlement pays, is in 
 | `set h3-datagram-send [on\|off]` | Also send small frames as datagrams on a connection where the server accepted them. On by default, as upstream; read per message, and used only while H1 is up. |
 | `set p2p-source-binding [off\|count\|drop]` | Show or set what to do with a frame that arrives on a peer-to-peer lane bound to one peer while naming a different source. `drop` (default) discards it before decode and counts it. Production streams are direct, so legitimate frames name the bound peer. `drop` breaks any multihop stream that ends at this node over a P2P leg, because the endpoint's lane is bound to the adjacent hop while every frame names the stream's origin. Multihop over P2P needs upstream origin authentication before it can run under `drop`. `count` delivers the frame and counts it. Relaying is not affected. `off` counts nothing and never drops a frame by this rule. The mode alone does not guarantee delivery: a plaintext frame can still be rejected where encryption is required, and a frame that names the platform or this client is still dropped by `p2p-forged-source-drop`. Live and persisted, no restart. Counted in `urnet_p2p_source_mismatch_total{mode,outcome}`. See [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring#peer-to-peer-source-checks). |
 | `set p2p-forged-source-drop [on\|off]` | Show or set whether a frame on a direct peer-to-peer lane that names the platform id or this client's own id is dropped before decode. On by default, and `off` is the kill switch. It does not change `p2p-source-binding`, so with `drop` set a frame that is not the bound peer is still dropped. Live and persisted, no restart. Counted in `urnet_p2p_forged_source_drops_total{kind}`. |
+| `set send-window-growth [on\|off]` | Show or set whether send windows may grow on long fast paths. Default `off` (beta). See `send_window_growth` in Configuration.md. |
+| `set send-window-peer-limit [on\|off]` | Show or set whether a send sequence stays within the receive window its peer advertises after the peer holds data out of order. Default `on`, live and persisted. See `send_window_peer_limit` in Configuration.md. |
 | `set h1-plus [on\|off]` | Show or set the H1+ carrier upgrade on new H1 dials, live and persisted. On by default. See [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration). |
 | `set ip-version [dual\|ipv4\|ipv6\|legacy]` | **(New)** Show or set which IP families the **direct** identity uses to reach the platform, live and persisted, no restart. `dual` (default): an IPv4 connection and an IPv6 connection plus a fallback if neither works. `ipv4` / `ipv6`: that family only, no fallback. `legacy`: the behavior before dual stack, one connection where the OS picks the family. `ip` is a short alias. Proxied identities are never affected. See [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) and [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring#metrics-and-log-lines-for-dual-stack-platform-transports). |
 | `autopilot log [limit]` | **(New in 32.8)** Show the capacity decisions the provider recorded (OOM-aware start cap and trim results) as a timeline: UTC time, actor, action, the change, the mode and the reason. Shadow decisions show as `[shadow]`. Also prints the current `oom-cap` value. Default 20 entries, at most 200. A provider that predates the `ledger` command answers with an explanatory error.
@@ -561,6 +566,98 @@ urnet-tools proxy trim off
 - **Persistence:** Stored at `~/.urnetwork/proxy_trim`, surviving provider restarts and reloads.
 - **AIMD Integration:** Clamps the AIMD pool controller `TargetPoolSize` so automated pressure management works within the hard cap.
 - **Receipts and preview (32.8):** every change logs `[proxy][trim] received` and `applied` lines. `--preview` is computed by the running provider, and the CLI says so when it cannot reach one. Shed proxies keep their state, and the cap is honored before launching at startup. See [Proxy Management](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-Management).
+
+### Proxy Doctor (`proxy doctor`)
+
+`urnet-tools proxy doctor [target] [--json]` explains why proxies are missing
+from the running pool and why proxies that are up earn nothing. It changes
+nothing in the provider, needs no root when you own the
+provider, and works on systemd, OpenRC, launchd and Windows providers the same
+way the other commands discover them.
+
+```bash
+# Diagnose the targeted provider
+urnet-tools proxy doctor
+
+# Machine-readable report with every proxy, from saved platform answers
+urnet-tools proxy doctor --json
+```
+
+Exit codes for scripts:
+
+- `0`: no warnings.
+- `2`: the report was built and lists warnings: running URL proxies below the
+  target pool size while self-heal is on, an enforced OOM cap, held or
+  shed proxies, a corrupt cap file (`oom_cap.json`, `thrash_cap.json`), or a
+  `local_problem` verdict (the provider is stopped, no proxies are loaded, or
+  none is running or up).
+- `1`: the command cannot read the state (corrupt or unreadable `proxy.state`
+  or `proxy_url.json`, or a bad target).
+
+Every warning line says what is wrong and what to do about it, for example
+`Run 'urnet-tools proxy trim off' to clear it` or
+`Run 'urnet-tools set oom-cap off' to clear the standing cap`. The `--json`
+output carries the same list in its `warnings` array.
+
+#### Reading the report
+
+The first two lines are the verdict and the next step. The verdict is one of:
+
+| `verdict.status` in `--json` | Meaning |
+|---|---|
+| `local_problem` | Something on this box: the provider is stopped, or no proxy is running or up. |
+| `platform_reason` | The platform holds most of the checked idle proxies back and says why. |
+| `still_measured` | The platform is still testing most of them. Wait, and avoid restarts. |
+| `nothing_wrong` | Most of them are ready and accepted. Earnings depend on client demand. |
+| `earning` | Every up proxy has billable traffic. |
+| `unknown` | It cannot be told yet. The line says why. |
+
+A `local_problem` verdict is a warning too: it is listed in `warnings` and the
+command exits 2. A proxy without a traffic record is never counted as fine.
+
+An idle proxy is up and has zero billable bytes since the provider started,
+read from `proxy_traffic.state`. The doctor does not judge traffic when the
+provider has run for less than 15 minutes or when the snapshot is missing or
+older than three heartbeats (`URNETWORK_HEALTH_INTERVAL`, 5 minutes by
+default). Up proxies without a traffic record are counted as unknown, not idle.
+
+The answers are grouped by cause. Each cause has one action (`Do`), the places
+it applies to (`Where`: list, list URL, vendor domain or address range) and a
+few proxies as examples. What the doctor cannot know is written there too. The
+platform does not publish client demand, so "not shown to any client in the
+last hour" is not proof of a fault.
+
+#### How the platform is asked
+
+A terminal run with idle proxies asks `GET /network/provider-status` once for
+the whole account, then once per proxy with `client_id`. It is the same command
+for 5 proxies and for 5,000:
+
+- One proxy per second, at most 100 requests in 5 minutes, one request for
+  the whole account included in that budget, and at most 3 minutes per run.
+- Every list, domain or address range gets its turn, so a small group is not
+  hidden by a large one.
+- It stops early after 30 answers when one cause has 80% of them, more than 30
+  proxies are left, and every group of 5 or more has 3 answers with the same
+  cause in the lead.
+- It stops when the platform asks for a pause (`Retry-After`, or 15 minutes when
+  none is named), after 3 failures in a row, and on `Ctrl-C` or `SIGTERM`. What
+  is known by then is shown.
+- The answers are kept for 6 hours in `~/.urnetwork/proxy_doctor_platform.json`
+  (mode `0600`, no tokens, client ids, addresses or list names). The next run,
+  5 minutes later or more, goes on with the proxies not asked yet and then
+  renews the oldest answers. The 5 minute gap applies after a failed run too.
+- The window count and each answer are written as the run goes, so a crash or
+  kill does not hand the next run a fresh budget or forget what was received.
+- A verdict built from saved answers older than 5 minutes names how old the
+  newest answer is.
+
+The login goes only to the API the provider itself uses: its `--api_url` flag,
+else the network saved with `choose_network`, else the main network. If the
+running provider's command line cannot be read, the doctor sends nothing. A list URL is shown
+by its host only. `--json` and output that is not a terminal show saved answers
+and send nothing. Platform answers do not change the exit code.
+`urnet-docker proxy doctor` works the same way.
 
 ### UDP proxy coverage
 

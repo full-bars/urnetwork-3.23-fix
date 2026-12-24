@@ -1076,9 +1076,9 @@ func briefExit(code int) error {
 func (e briefExitError) Error() string { return "" }
 func (e briefExitError) ExitCode() int { return int(e) }
 
-// StatusBriefExit is the interface main.go uses to honour --brief's exit code
-// without special-casing every command. Not every error carries one: a
-// usage error still exits 1.
+// StatusBriefExit is the interface main.go uses to honour a scripted exit code
+// (status --brief, proxy doctor) without special-casing every command. Not
+// every error carries one: a usage error still exits 1.
 type StatusBriefExit interface {
 	error
 	ExitCode() int

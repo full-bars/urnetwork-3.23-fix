@@ -40,6 +40,12 @@ const (
 
 	diagKeepBundles = 5
 	diagCPUFor      = 30 * time.Second
+	// diagLightDeadline bounds a light capture. Without the CPU window a
+	// healthy capture finishes in about a second, so 20 seconds is roomy.
+	diagLightDeadline = 20 * time.Second
+	// diagConfirmDelay matches the health heartbeat: a provider younger
+	// than this is starting up, not judged down.
+	diagConfirmDelay = 65 * time.Minute
 	// diagCPUStopGrace bounds StopCPUProfile. It normally returns at once; if it
 	// does not, the command must still end.
 	diagCPUStopGrace = 10 * time.Second
@@ -63,6 +69,12 @@ var (
 	diagStampRe = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
 )
 
+// diagErrorCount is one entry of the top proxy error reasons.
+type diagErrorCount struct {
+	Category string
+	Count    uint64
+}
+
 // diagStats is what the summary reports about the process.
 type diagStats struct {
 	RSSBytes     uint64
@@ -78,6 +90,37 @@ type diagStats struct {
 	ProxyCount   int
 	ProxiesKnown bool
 	Version      string
+
+	// Proxy counts by state, from the node snapshot. Zero when unknown.
+	ProxyUp         int
+	ProxyDegraded   int
+	ProxyConnecting int
+	ProxyDead       int
+	ProxyHeld       int
+	ProxyParked     int
+	HeldEarliest    time.Time
+
+	// Version and restart history, from the node snapshot.
+	PreviousVersion string
+	StartedAt       time.Time
+	RestartReason   string
+	CleanShutdown   bool
+
+	// Extender state, including who holds tcp 443 when it is blocked.
+	ExtenderSetting string
+	ExtenderRunning bool
+	ExtenderState   string
+	ExtenderNote    string
+	TcpHolder       string
+	TcpBlockedSince time.Time
+	TopErrors       []diagErrorCount
+
+	// Host facts. Zero fields print as not available.
+	Load1, Load5, Load15           float64
+	HostMemTotal, HostMemAvailable uint64
+	SwapTotal, SwapUsed            uint64
+	OpenFDs, FDLimit               uint64
+	Threads                        uint64
 }
 
 // diagResult is the success reply, JSON-encoded into the control response.
@@ -92,16 +135,25 @@ type diagResult struct {
 	Goroutines    int      `json:"goroutines"`
 	UptimeSeconds float64  `json:"uptime_seconds"`
 	Clients       int64    `json:"clients"`
+	// Deep is true when the capture forced a GC and took the CPU profile.
+	// An older tool ignores it; a light reply simply has fewer files.
+	Deep bool `json:"deep,omitempty"`
 }
 
 // diagEnv is everything runDiag touches outside its own directory, so a test
 // can supply a fake clock, a small disk, and a failing profile writer.
 type diagEnv struct {
-	stateDir     string
-	now          func() time.Time
-	freeBytes    func(dir string) (uint64, error)
-	stats        func() diagStats
-	runGC        func()
+	stateDir  string
+	now       func() time.Time
+	freeBytes func(dir string) (uint64, error)
+	stats     func() diagStats
+	runGC     func()
+	// deep asks for the expensive capture: a forced GC before the heap
+	// profile and the 30 second CPU window. The default light capture
+	// does neither, because the measurement showed the forced GC is most
+	// of the CPU cost and the CPU window is most of the wall time.
+	deep         bool
+	deadline     time.Duration
 	cpuFor       time.Duration
 	cpuStopGrace time.Duration
 	staleLockAge time.Duration
@@ -112,15 +164,27 @@ type diagEnv struct {
 	startCPU        func(w io.Writer) error
 	stopCPU         func()
 	gossipEvents    func() []gossip.Event
+	// settingsText, metricsText and logText fill the settings.txt,
+	// metrics.txt and logs.txt files. Nil or empty means the file is
+	// skipped and the summary says so.
+	settingsText func() string
+	metricsText  func() string
+	logText      func() (string, string, error) // text, source, error
 }
 
-func productionDiagEnv(stateDir string) diagEnv {
+func productionDiagEnv(stateDir string, deep bool) diagEnv {
+	deadline := diagLightDeadline
+	if deep {
+		deadline = diagTotalDeadline
+	}
 	return diagEnv{
 		stateDir:     stateDir,
 		now:          time.Now,
 		freeBytes:    diskFreeBytes,
 		stats:        collectDiagStats,
 		runGC:        runtime.GC,
+		deep:         deep,
+		deadline:     deadline,
 		cpuFor:       diagCPUFor,
 		cpuStopGrace: diagCPUStopGrace,
 		staleLockAge: diagStaleLockAge,
@@ -134,6 +198,9 @@ func productionDiagEnv(stateDir string) diagEnv {
 		startCPU:     pprof.StartCPUProfile,
 		stopCPU:      pprof.StopCPUProfile,
 		gossipEvents: currentExtenderGossipEvents,
+		settingsText: diagSettingsText,
+		metricsText:  diagMetricsText,
+		logText:      func() (string, string, error) { return diagLogText(stateDir) },
 	}
 }
 
@@ -163,11 +230,44 @@ func collectDiagStats() diagStats {
 	}
 	res := collectResources()
 	st.RSSBytes = res.RSSBytes
+	st.OpenFDs = res.OpenFDs
+	st.FDLimit = res.FDLimit
+	st.Threads = res.Threads
+	st.Load1, st.Load5, st.Load15, st.HostMemTotal, st.HostMemAvailable, st.SwapTotal, st.SwapUsed = diagHostFacts()
+	if res.SwapTotalBytes > 0 && st.SwapTotal == 0 {
+		st.SwapTotal = res.SwapTotalBytes
+	}
+	if res.SwapUsedBytes != nil && st.SwapUsed == 0 {
+		st.SwapUsed = *res.SwapUsedBytes
+	}
+	st.TopErrors = diagTopErrors(snapshotErrors(), 8)
+	reading := globalExtenderManager.Reading()
+	st.ExtenderSetting = reading.Setting
+	st.ExtenderRunning = reading.Running
+	st.ExtenderState = reading.RoleState
+	st.ExtenderNote = reading.Note
+	st.TcpHolder = reading.TcpHolder
+	if reading.TcpBlockedSinceMs > 0 {
+		st.TcpBlockedSince = time.UnixMilli(reading.TcpBlockedSinceMs)
+	}
 	if snap := nodeSnapshots.Get(); snap != nil {
 		st.Uptime = time.Duration(snap.UptimeSeconds * float64(time.Second))
 		st.Clients = snap.Clients
-		st.ProxyCount = snap.Proxies.Up + snap.Proxies.Degraded + snap.Proxies.Connecting + snap.Proxies.Dead
+		st.ProxyUp = snap.Proxies.Up
+		st.ProxyDegraded = snap.Proxies.Degraded
+		st.ProxyConnecting = snap.Proxies.Connecting
+		st.ProxyDead = snap.Proxies.Dead
+		st.ProxyHeld = snap.Proxies.Held
+		st.ProxyParked = snap.Proxies.Parked
+		st.ProxyCount = snap.Proxies.Up + snap.Proxies.Degraded + snap.Proxies.Connecting + snap.Proxies.Dead + snap.Proxies.Held + snap.Proxies.Parked
 		st.ProxiesKnown = true
+		st.PreviousVersion = snap.PreviousVersion
+		st.StartedAt = snap.StartedAt
+		st.RestartReason = snap.Restart.Reason
+		st.CleanShutdown = snap.Restart.CleanShutdown
+		if snap.Proxies.HeldUntilMin > 0 {
+			st.HeldEarliest = time.Unix(snap.Proxies.HeldUntilMin, 0)
+		}
 	}
 	if st.Uptime <= 0 {
 		st.Uptime = time.Since(providerStartTime)
@@ -206,16 +306,25 @@ func abortDiagForHotSwap() {
 	}
 }
 
-// handleDiagRequest runs one capture for the control socket. The context ends
-// at diagTotalDeadline, so a request never holds its connection longer.
+// handleDiagRequest runs one light capture for the control socket.
 func handleDiagRequest(stateDir string) (diagResult, error) {
-	return runDiagTracked(productionDiagEnv(stateDir))
+	return runDiagTracked(productionDiagEnv(stateDir, false))
+}
+
+// handleDiagRequestMode runs one capture in the asked mode. deep is the
+// expensive capture (forced GC plus CPU profile); the default is light.
+func handleDiagRequestMode(stateDir string, deep bool) (diagResult, error) {
+	return runDiagTracked(productionDiagEnv(stateDir, deep))
 }
 
 // runDiagTracked is handleDiagRequest with the environment supplied, so a test
 // can drive the same registration the hot swap abort relies on.
 func runDiagTracked(env diagEnv) (diagResult, error) {
-	ctx, cancel := context.WithTimeoutCause(context.Background(), diagTotalDeadline, errDiagDeadline)
+	deadline := env.deadline
+	if deadline <= 0 {
+		deadline = diagTotalDeadline
+	}
+	ctx, cancel := context.WithTimeoutCause(context.Background(), deadline, errDiagDeadline)
 	defer cancel()
 	cctx, ccancel := context.WithCancelCause(ctx)
 	run := &diagRun{cancel: ccancel, done: make(chan struct{})}
@@ -298,8 +407,9 @@ func runDiag(ctx context.Context, env diagEnv) (res diagResult, err error) {
 		return context.Cause(ctx)
 	}
 
-	// Goroutines first: it is the cheapest, and the stacks should describe the
-	// process as it was when the operator asked.
+	// Goroutines first: it is the cheapest (grouped stacks, streamed to
+	// disk), and the stacks should describe the process as it was when the
+	// operator asked.
 	if err := writeDiagFile(partial, "goroutine.txt", env.writeGoroutines); err != nil {
 		return res, err
 	}
@@ -307,11 +417,16 @@ func runDiag(ctx context.Context, env diagEnv) (res diagResult, err error) {
 		return res, err
 	}
 
-	// A heap profile reports the state as of the last completed GC, so force one:
-	// otherwise the profile can be a full GC cycle stale. "In use" below is
-	// therefore post-GC, which is also the number worth reading.
-	env.runGC()
-	after := env.stats()
+	after := before
+	if env.deep {
+		// A heap profile reports the state as of the last completed GC, so
+		// a deep capture forces one: otherwise the profile can be a full
+		// GC cycle stale. The measurement showed this forced GC is most
+		// of the CPU cost at realistic scale, so a light capture skips it
+		// and says so in the summary.
+		env.runGC()
+		after = env.stats()
+	}
 	if err := writeDiagFile(partial, "heap.pb.gz", env.writeHeap); err != nil {
 		return res, err
 	}
@@ -319,12 +434,19 @@ func runDiag(ctx context.Context, env diagEnv) (res diagResult, err error) {
 		return res, err
 	}
 
-	cpuNote, cpuCaptured, err := captureDiagCPU(ctx, env, filepath.Join(partial, "cpu.pb.gz"))
-	if err != nil {
-		return res, err
-	}
-	if cerr := cause(); cerr != nil && !errors.Is(cerr, errDiagDeadline) {
-		return res, cerr
+	cpuCaptured := false
+	cpuNote := ""
+	if env.deep {
+		var cerr error
+		cpuNote, cpuCaptured, cerr = captureDiagCPU(ctx, env, filepath.Join(partial, "cpu.pb.gz"))
+		if cerr != nil {
+			return res, cerr
+		}
+		if err := cause(); err != nil && !errors.Is(err, errDiagDeadline) {
+			return res, err
+		}
+	} else {
+		cpuNote = "light capture: no forced GC and no CPU profile were taken. For those, run `urnet-tools diag --profile`"
 	}
 	files := []string{"summary.txt", "heap.pb.gz", "goroutine.txt", "gossip-events.json"}
 	if cpuCaptured {
@@ -333,6 +455,8 @@ func runDiag(ctx context.Context, env diagEnv) (res diagResult, err error) {
 	if cpuNote != "" {
 		res.Notes = append(res.Notes, cpuNote)
 	}
+	extraNotes := diagWriteExtraFiles(partial, env, &files)
+	res.Notes = append(res.Notes, extraNotes...)
 
 	if err := writeDiagFile(partial, "gossip-events.json", func(w io.Writer) error {
 		var events []gossip.Event
@@ -370,7 +494,60 @@ func runDiag(ctx context.Context, env diagEnv) (res diagResult, err error) {
 	res.Goroutines = before.Goroutines
 	res.UptimeSeconds = before.Uptime.Seconds()
 	res.Clients = before.Clients
+	res.Deep = env.deep
 	return res, nil
+}
+
+// diagWriteExtraFiles writes the plain text evidence files (settings,
+// metrics snapshot, recent logs). A failure in one is a note, never a
+// failed capture: the profiles are the evidence that cannot be regrown.
+func diagWriteExtraFiles(partial string, env diagEnv, files *[]string) []string {
+	var notes []string
+	writeText := func(name, text string, get func() string) {
+		if get == nil {
+			return
+		}
+		body := diagScrubText(get())
+		if strings.TrimSpace(body) == "" {
+			notes = append(notes, name+" was not included: no data was available")
+			return
+		}
+		if err := writeDiagFile(partial, name, func(w io.Writer) error {
+			_, werr := io.WriteString(w, body)
+			return werr
+		}); err != nil {
+			notes = append(notes, name+" was not included: "+err.Error())
+			return
+		}
+		*files = append(*files, name)
+	}
+	writeText("settings.txt", "", env.settingsText)
+	writeText("metrics.txt", "", env.metricsText)
+	if env.logText != nil {
+		body, source, lerr := env.logText()
+		body = diagScrubText(body)
+		if lerr != nil || strings.TrimSpace(body) == "" {
+			note := "logs.txt was not included: this process could not read its own log output"
+			if lerr != nil {
+				note += " (" + lerr.Error() + ")"
+			}
+			note += "; `urnet-tools diag` collects the journal and RAM log itself where it can"
+			notes = append(notes, note)
+		} else {
+			if err := writeDiagFile(partial, "logs.txt", func(w io.Writer) error {
+				if source != "" {
+					fmt.Fprintf(w, "Source: %s\n", source)
+				}
+				_, werr := io.WriteString(w, body)
+				return werr
+			}); err != nil {
+				notes = append(notes, "logs.txt was not included: "+err.Error())
+			} else {
+				*files = append(*files, "logs.txt")
+			}
+		}
+	}
+	return notes
 }
 
 // writeDiagFile creates name inside dir, fills it, syncs and closes it, and
@@ -629,13 +806,70 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 	if before.Version != "" {
 		w("Provider version: %s\n", before.Version)
 	}
+	if env.deep {
+		w("Capture mode: deep (forced GC below, then a %s CPU profile)\n", env.cpuFor)
+	} else {
+		w("Capture mode: light (no forced GC, no CPU profile; run `urnet-tools diag --profile` for those)\n")
+	}
+
+	w("\nVERDICT\n")
+	w("  %s\n", diagVerdictLine(before, env.now()))
+	if clause := diagExtenderClause(before, env.now()); clause != "" {
+		w("  %s\n", clause)
+	}
+	if before.ProxiesKnown {
+		w("  Proxies by state: %d up, %d degraded, %d connecting, %d dead, %d held, %d parked\n",
+			before.ProxyUp, before.ProxyDegraded, before.ProxyConnecting, before.ProxyDead, before.ProxyHeld, before.ProxyParked)
+	}
+	if len(before.TopErrors) > 0 {
+		w("  Top proxy error reasons (cumulative since start):\n")
+		for _, e := range before.TopErrors {
+			w("    %s: %d\n", e.Category, e.Count)
+		}
+	}
+	w("  Extender: setting=%s running=%v state=%s", blankDash(before.ExtenderSetting), before.ExtenderRunning, blankDash(before.ExtenderState))
+	if before.TcpHolder != "" {
+		w(", tcp 443 held by %s", before.TcpHolder)
+	} else if !before.TcpBlockedSince.IsZero() {
+		w(", tcp 443 blocked since %s", before.TcpBlockedSince.UTC().Format(time.RFC3339))
+	}
+	w("\n")
+	if before.ExtenderNote != "" {
+		w("  Extender note: %s\n", before.ExtenderNote)
+	}
+	if before.Load1 < 0 {
+		w("  Host: load not available")
+	} else {
+		w("  Host: load1=%.2f load5=%.2f load15=%.2f", before.Load1, before.Load5, before.Load15)
+	}
+	if before.HostMemTotal > 0 {
+		w(", memory %s total / %s available", diagBytes(before.HostMemTotal), diagBytes(before.HostMemAvailable))
+	}
+	if before.SwapTotal > 0 {
+		w(", swap %s used of %s", diagBytes(before.SwapUsed), diagBytes(before.SwapTotal))
+	}
+	if before.OpenFDs > 0 || before.FDLimit > 0 {
+		w(", open fds %d of limit %d", before.OpenFDs, before.FDLimit)
+	}
+	w("\n")
+	if before.PreviousVersion != "" || before.RestartReason != "" || !before.StartedAt.IsZero() {
+		w("  Version history: current %s, previous %s, started %s, restart reason %s, previous shutdown clean=%v\n",
+			blankDash(before.Version), blankDash(before.PreviousVersion),
+			diagTimeText(before.StartedAt), blankDash(before.RestartReason), before.CleanShutdown)
+	}
+	w("  Detail files: settings.txt (effective settings), metrics.txt (one metrics snapshot), logs.txt (recent logs, credentials removed)\n")
+
 	w("\nHEADLINE NUMBERS (read when the capture started, unless marked)\n")
 	if before.RSSBytes > 0 {
 		w("  Process memory (RSS):     %s   what the operating system charges the process; this is the figure `top` shows\n", diagBytes(before.RSSBytes))
 	} else {
 		w("  Process memory (RSS):     not available on this platform\n")
 	}
-	w("  Go heap in use:           %s before the forced garbage collection, %s after it (the profile is the after figure)\n", diagBytes(before.HeapInuse), diagBytes(after.HeapInuse))
+	if env.deep {
+		w("  Go heap in use:           %s before the forced garbage collection, %s after it (the profile is the after figure)\n", diagBytes(before.HeapInuse), diagBytes(after.HeapInuse))
+	} else {
+		w("  Go heap in use:           %s (light capture: no forced GC was run, so the profile is as of the last collection)\n", diagBytes(before.HeapInuse))
+	}
 	w("  Go heap reserved (sys):   %s   memory the Go runtime holds from the OS, in use or not\n", diagBytes(before.HeapSys))
 	if before.LastGC.IsZero() {
 		w("  Garbage collections:      %d so far, none finished yet\n", before.NumGC)
@@ -653,7 +887,11 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 	}
 
 	w("\nHOW TO READ IT\n")
-	w("  If heap in use AFTER the collection is close to the RSS, the memory is live data the program is holding;\n")
+	if env.deep {
+		w("  If heap in use AFTER the collection is close to the RSS, the memory is live data the program is holding;\n")
+	} else {
+		w("  If heap in use is close to the RSS, the memory is live data the program is holding;\n")
+	}
 	w("  open heap.pb.gz to see which code allocated it. If it is far below the RSS, the rest is garbage not yet\n")
 	w("  returned to the OS, or memory that is not the Go heap (stacks, buffers, the runtime itself).\n")
 	w("  A goroutine count in the tens of thousands that grows between bundles points at goroutines that never exit:\n")
@@ -662,20 +900,93 @@ func renderDiagSummary(stamp string, before, after diagStats, cpuCaptured bool, 
 	w("\nFILES\n")
 	w("  summary.txt         this file\n")
 	w("  heap.pb.gz          Go heap profile, who allocated the memory still in use. Open with: go tool pprof -sample_index=inuse_space heap.pb.gz\n")
-	w("  goroutine.txt       every goroutine's stack, grouped with a count per distinct stack\n")
+	w("  goroutine.txt       goroutine stacks, grouped with a count per distinct stack\n")
 	w("  gossip-events.json  recent structured gossip events from the in-memory flight recorder\n")
+	w("  settings.txt        effective settings with their source (credentials removed)\n")
+	w("  metrics.txt         one Prometheus metrics snapshot (see NOTES if missing)\n")
+	w("  logs.txt            recent provider log lines, credentials removed (see NOTES if missing)\n")
 	if cpuCaptured {
 		w("  cpu.pb.gz           %s CPU profile taken while the provider kept serving. Open with: go tool pprof cpu.pb.gz\n", env.cpuFor)
-	} else {
+	} else if env.deep {
 		w("  cpu.pb.gz           NOT CAPTURED, see NOTES\n")
+	} else {
+		w("  cpu.pb.gz           not taken in a light capture; run `urnet-tools diag --profile` for one\n")
 	}
 
 	w("\nNOTES\n")
-	w("  Taking the heap profile forced one garbage collection, so the \"in use\" figure for the profile is post-GC.\n")
-	w("  These files can contain session tokens and proxy credentials that were in memory. Treat the bundle as a\n")
-	w("  secret: do not attach it to a public issue or paste it anywhere.\n")
+	if env.deep {
+		w("  Taking the heap profile forced one garbage collection, so the \"in use\" figure for the profile is post-GC.\n")
+	} else {
+		w("  No garbage collection was forced for this light capture, so the heap profile is as of the last collection.\n")
+	}
+	w("  The heap and goroutine profiles can contain session tokens and proxy credentials that were in memory. Treat the bundle as a\n")
+	w("  secret: do not attach it to a public issue or paste it anywhere. For a copy that is safer to send, run\n")
+	w("  `urnet-tools diag --share` again; it writes a redacted single archive and keeps proxy addresses visible.\n")
 	for _, n := range notes {
 		w("  %s\n", n)
 	}
 	return b.String()
+}
+
+func blankDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
+}
+
+func diagTimeText(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// diagVerdictLine is the plain health verdict at the top of the summary.
+// It reuses the heartbeat wording so the bundle and the health line agree.
+func diagVerdictLine(st diagStats, now time.Time) string {
+	if !st.ProxiesKnown {
+		return "unknown: the live proxy snapshot was not available when this capture ran"
+	}
+	serving := 0
+	if st.Clients > 0 {
+		serving = 1
+	}
+	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, st.ProxyUp, st.ProxyDead, st.ProxyDegraded, st.ProxyHeld, serving, st.HeldEarliest)
+	line = strings.TrimPrefix(line, "❤️ [health] Verdict: ")
+	if line == "" {
+		line = "unknown"
+	}
+	return line
+}
+
+func diagExtenderClause(st diagStats, now time.Time) string {
+	reading := extenderControlReading{
+		Known:             true,
+		Running:           st.ExtenderRunning,
+		TcpHolder:         st.TcpHolder,
+		TcpBlockedSinceMs: unixMs(st.TcpBlockedSince),
+	}
+	return extenderBlockedClause(reading, now)
+}
+
+// diagTopErrors keeps the largest n error categories, largest first.
+func diagTopErrors(counts map[string]uint64, n int) []diagErrorCount {
+	if len(counts) == 0 || n <= 0 {
+		return nil
+	}
+	out := make([]diagErrorCount, 0, len(counts))
+	for k, v := range counts {
+		out = append(out, diagErrorCount{Category: k, Count: v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Category < out[j].Category
+	})
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out
 }

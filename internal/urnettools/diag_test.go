@@ -77,7 +77,7 @@ func TestSocketTempDirFallsBackToConfiguredBase(t *testing.T) {
 func okDiagReply() controlResponse {
 	b, _ := json.Marshal(diagReply{
 		Dir:   "/home/u/.urnetwork/diag/20261103T202500Z",
-		Files: []string{"summary.txt", "heap.pb.gz", "goroutine.txt", "cpu.pb.gz"},
+		Files: []string{"summary.txt", "heap.pb.gz", "goroutine.txt"},
 		Notes: []string{"a note"}, RSSBytes: 4952 << 20, HeapInuse: 3 << 30, HeapSys: 4 << 30,
 		Goroutines: 91234, UptimeSeconds: 39720, Clients: 12,
 	})
@@ -91,7 +91,15 @@ func runDiagForTest(t *testing.T, args []string, p Provider) (stdout, stderr str
 	return out.String(), errb.String(), err
 }
 
+func stubDiagLogs(t *testing.T, text, source string) {
+	t.Helper()
+	prev := diagLogsFn
+	diagLogsFn = func(Provider) (string, string) { return text, source }
+	t.Cleanup(func() { diagLogsFn = prev })
+}
+
 func TestDiagCmdPrintsPathAndHeadlines(t *testing.T) {
+	stubDiagLogs(t, "", "test stub")
 	dir := fakeDiagProvider(t, okDiagReply(), 0)
 	out, progress, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
 	if err != nil {
@@ -99,57 +107,69 @@ func TestDiagCmdPrintsPathAndHeadlines(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Diagnostic bundle: /home/u/.urnetwork/diag/20261103T202500Z",
-		"memory (RSS) 4.8 GiB", "heap in use 3.0 GiB (after GC)", "heap reserved 4.0 GiB",
+		"memory (RSS) 4.8 GiB", "heap in use 3.0 GiB (light capture, no forced GC)", "heap reserved 4.0 GiB",
 		"goroutines 91234", "clients 12", "uptime 11h2m0s",
-		"files: summary.txt, heap.pb.gz, goroutine.txt, cpu.pb.gz", "note: a note",
+		"files: summary.txt, heap.pb.gz, goroutine.txt", "note: a note",
 		"Read summary.txt first", "session tokens",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(progress, "not restarted") || !strings.Contains(progress, "about 40 seconds") {
-		t.Errorf("progress line should say it waits and does not restart: %q", progress)
+	if !strings.Contains(progress, "No forced garbage collection") || !strings.Contains(progress, "few seconds") {
+		t.Errorf("progress line should describe the light capture: %q", progress)
 	}
 }
 
 func TestDiagCmdRejectsArguments(t *testing.T) {
 	for _, args := range [][]string{{"--json"}, {"now"}, {"--interval", "5s"}} {
 		_, _, err := runDiagForTest(t, args, Provider{StateDir: "/x", Running: true})
-		if err == nil || !strings.Contains(err.Error(), "takes no flags or arguments") {
-			t.Errorf("args %v: err = %v, want the no-arguments refusal", args, err)
+		if err == nil || !strings.Contains(err.Error(), "unexpected argument") || !strings.Contains(err.Error(), "usage: urnet-tools diag") {
+			t.Errorf("args %v: err = %v, want the unexpected-argument refusal with usage", args, err)
 		}
+	}
+	out, _, err := runDiagForTest(t, []string{"--help"}, Provider{StateDir: "/x", Running: true})
+	if err != nil || !strings.Contains(out, "usage: urnet-tools diag") || !strings.Contains(out, "--profile") || !strings.Contains(out, "--share") {
+		t.Errorf("help: out=%q err=%v, want usage naming both flags", out, err)
 	}
 }
 
 func TestDiagCmdProviderNotRunning(t *testing.T) {
-	_, progress, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: "/x", Running: false})
-	if err == nil {
-		t.Fatal("want an error for a stopped provider")
+	stubDiagLogs(t, "recent log line\n", "test stub")
+	dir := t.TempDir()
+	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: false})
+	if err != nil {
+		t.Fatalf("a stopped provider now gets a stuck-provider collection, got: %v", err)
 	}
-	for _, want := range []string{"is not running", "nothing to capture", "urnet-tools start"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error lacks %q: %v", want, err)
+	for _, want := range []string{"did not answer", "is not running", "Diagnostic bundle (collected by urnet-tools itself)", "missing:", "heap profile"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
-	if progress != "" {
-		t.Errorf("printed a progress line for a capture that never started: %q", progress)
+	entries, _ := os.ReadDir(filepath.Join(dir, "diag"))
+	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), "-stuck") {
+		t.Fatalf("stuck bundle entries = %v, want one -stuck dir", entries)
+	}
+	summary, _ := os.ReadFile(filepath.Join(dir, "diag", entries[0].Name(), "summary.txt"))
+	if !strings.Contains(string(summary), "MISSING") || !strings.Contains(string(summary), "urnet-tools status") {
+		t.Errorf("stuck summary lacks missing/next guidance:\n%s", summary)
+	}
+	logs, _ := os.ReadFile(filepath.Join(dir, "diag", entries[0].Name(), "logs.txt"))
+	if !strings.Contains(string(logs), "recent log line") {
+		t.Errorf("stuck logs.txt lacks the collected line:\n%s", logs)
 	}
 }
 
 func TestDiagCmdSocketMissing(t *testing.T) {
+	stubDiagLogs(t, "log line from the stuck box\n", "test stub")
 	dir := t.TempDir()
-	_, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
-	if err == nil {
-		t.Fatal("want an error with no control socket")
+	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
+	if err != nil {
+		t.Fatalf("a missing socket now collects what the tool can reach itself, got: %v", err)
 	}
-	out, progress, _ := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
-	if out != "" || progress != "" {
-		t.Errorf("announced a capture that could not start: %q %q", out, progress)
-	}
-	for _, want := range []string{"control socket " + filepath.Join(dir, "provider.sock") + " is not available", "urnet-tools status"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error lacks %q: %v", want, err)
+	for _, want := range []string{"did not answer", "control socket " + filepath.Join(dir, "provider.sock") + " is not available", "Diagnostic bundle (collected by urnet-tools itself)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 }
@@ -187,13 +207,19 @@ func TestDiagCmdPassesProviderRefusalThrough(t *testing.T) {
 }
 
 func TestDiagCmdProviderDoesNotAnswer(t *testing.T) {
-	prev := diagClientTimeout
-	diagClientTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { diagClientTimeout = prev })
+	stubDiagLogs(t, "", "test stub")
+	prev := diagLightTimeout
+	diagLightTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { diagLightTimeout = prev })
 	dir := fakeDiagProvider(t, okDiagReply(), 2*time.Second)
-	_, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
-	if err == nil || !strings.Contains(err.Error(), "did not answer within") || !strings.Contains(err.Error(), filepath.Join(dir, "diag")) {
-		t.Fatalf("err = %v, want a timeout that names where to look", err)
+	out, _, err := runDiagForTest(t, nil, Provider{Unit: "urnetwork.service", StateDir: dir, Running: true})
+	if err != nil {
+		t.Fatalf("a timeout now collects a stuck-provider bundle, got: %v", err)
+	}
+	for _, want := range []string{"did not answer", "Diagnostic bundle (collected by urnet-tools itself)", filepath.Join(dir, "diag")} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
 	}
 }
 

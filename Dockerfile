@@ -16,11 +16,12 @@ RUN apk add --no-cache git gcc musl-dev
 
 # Copy module manifests and the local replace trees first so dependency
 # download is a separate cacheable layer (only invalidated when go.mod,
-# go.sum or third_party change). go.mod replaces two modules with local
-# directories under third_party/, and `go mod download` reads their
+# go.sum, third_party or sctp change). go.mod replaces modules with local
+# directories under third_party/ and sctp/, and `go mod download` reads their
 # go.mod files, so those trees must be present before it runs.
 COPY go.mod go.sum ./
 COPY third_party ./third_party
+COPY sctp ./sctp
 
 # Download modules once (cached across builds unless manifests change)
 RUN go mod download
@@ -43,6 +44,7 @@ FROM alpine:3.25
 # Keep license paths consistent with release archives.
 COPY LICENSE THIRD_PARTY_LICENSES.md /usr/share/doc/urnetwork/LICENSES/
 COPY third_party/go-yamux/LICENSE third_party/go-yamux/LICENSE-BSD /usr/share/doc/urnetwork/LICENSES/third_party/go-yamux/
+COPY sctp/LICENSE /usr/share/doc/urnetwork/LICENSES/sctp/
 COPY third_party/go-substrate-rpc-client/LICENSE /usr/share/doc/urnetwork/LICENSES/third_party/go-substrate-rpc-client/
 COPY third_party/go-substrate-rpc-client/gethrpc/COPYING third_party/go-substrate-rpc-client/gethrpc/COPYING.LESSER third_party/go-substrate-rpc-client/gethrpc/AUTHORS /usr/share/doc/urnetwork/LICENSES/third_party/go-substrate-rpc-client/gethrpc/
 

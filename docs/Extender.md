@@ -70,7 +70,7 @@ urnet-tools extender enable     # back on
 For it to work the host needs:
 
 1. **Inbound TCP 443 that reaches the provider.** This is the one required port. If a web server (caddy, nginx, apache) holds it, the extender cannot be listed until you free or move that service.
-2. **Permission to use TCP 443.** On Linux, a non-root provider can use the host-wide sysctl route or `cap_net_bind_service` on the binary. The sysctl route lets any local user bind ports 443 and above. The installer may offer the file capability on an interactive terminal. When the sysctl route is not active, the updater attempts to restore the capability, but only if the old binary had a verified capability. It prints a manual command when needed. FreeBSD setup is print-only and untested this release. Regular providing on FreeBSD is unaffected.
+2. **Permission to use TCP 443.** On Linux, a non-root provider can use the host-wide sysctl route or `cap_net_bind_service` on the binary. The sysctl route lets any local user bind ports 443 and above. On a systemd host with sudo, the interactive installer offers a system service that grants `cap_net_bind_service` at every start, so an update keeps it. Where that service cannot work (OpenRC, no systemd init or no sudo), the installer may offer the file capability on an interactive terminal instead. When the sysctl route is not active, the updater attempts to restore the capability, but only if the old binary had a verified capability. It prints a manual command when needed. FreeBSD setup is print-only and untested this release. Regular providing on FreeBSD is unaffected.
 3. **A public IPv4 address**, and for IPv6 a public IPv6 address with a working route out.
 
 UDP 443, UDP 4053 and UDP 53 are optional. Without them the host is still listed over TCP. Setup does not add a UDP 53 firewall rule. On Linux, `--udp53` can lower the sysctl bind threshold after confirmation.
@@ -184,6 +184,42 @@ To choose 53 instead, run `urnet-tools extender setup --route=sysctl --udp53`. T
 
 Providers that predate this show `not reported` in `top` when UDP 53 is not bound.
 
+## Camouflage
+
+The extender runs connect's camouflage role on the TCP carrier. A client that holds the extender's camouflage key sends a hello that looks like a visit to a borrowed site, and the extender recognizes it. Legacy clients connect as before.
+
+The provider checks each borrowed name at start and every six hours, from the host's own address. It publishes its camouflage key only while at least one name passes. **The list of borrowed names bundled in this build is empty**, so no key is published yet. The log then reads:
+
+```text
+🌉 [extender] camouflage: on, splice false, revalidating borrowed names every 6h0m0s
+🌉 [extender] camouflage: authenticated_rollout, not covered: no_verified_target; ...
+```
+
+The splice (forwarding other visitors to the borrowed site) is off. Turn the camouflage role off with:
+
+```sh
+urnet-tools set extender-camouflage off
+```
+
+The role restarts. A provider on a proxy runs no extender and no camouflage role. Only the direct slot does.
+
+## Seed mirrors
+
+A seed is a small signed list of extenders. A provider whose directory holds no usable extender, and that cannot reach the platform, can fetch one from a mirror. There is no mirror by default:
+
+```sh
+urnet-tools set extender-seed-mirrors 'https://mirror.example/v1/seed.bin@192.0.2.10'
+urnet-tools set extender-seed-mirrors off
+```
+
+Give up to 16 mirrors, separated by commas. The part after `@` is an IPv4 or IPv6 address, with an optional port (`[2001:db8::1]:443`). The provider dials that address and does not resolve the name. TLS still checks the certificate for the name.
+
+The provider first asks the platform. When the platform does not answer, it applies the seed it accepted before, then asks the mirrors. A pass that helps nothing is tried again after one minute, doubling to one hour. Each wait is spread by up to a quarter, so a fleet does not retry on one schedule. A mirror request uses the browser TLS hello with `http/1.1` and a browser User-Agent, or Go's hello when `tls-hello` is off. The mirror name is still sent in the clear, so put a mirror on a common, shared host name and not on a name used only for this. One mirror can read at most 128 KiB in a pass, and every mirror is tried once before any is tried again.
+
+A seed is used only when it is signed by the platform's root key. The accepted seed is kept in `extender_seed.json` in the state directory.
+
+A seed refills the extender directory, which discovery and probes use. The provider's own platform connection does not dial extenders from the directory, so a seed does not by itself restore a blocked platform connection.
+
 ## Prepare the host with `urnet-tools extender setup`
 
 ```sh
@@ -207,6 +243,16 @@ urnet-tools extender setup --route=sysctl
 5. **Bind verification.** On Linux, after capability checks, runs `<provider-binary> --extender-bind-probe` as the provider's user (`sudo -n -u <user>`) when TCP 443 is free to confirm a live low-port bind. When the running provider already holds TCP 443 or the probe cannot run without a password prompt, `setup` states plainly that the live TCP 443 bind was not tested.
 
 Docker containers are not modified by `extender setup`; publish the ports on `docker run` or use `--network host` as shown below, and allow the ports in the host firewall.
+
+## Router port mapping
+
+A provider behind a home or mobile router has no public IPv4 address, so nothing outside can reach TCP 443 even though the extender holds it. The extender asks the router to forward its ports. It tries PCP, then NAT-PMP, then UPnP IGD, and asks for TCP 443, UDP 443 and UDP 4053 when they are bound. It never asks for UDP 53. The mapping is on by default, and a host with a public IPv4 address maps nothing.
+
+The router may give an external port other than the internal one. The IPv4 activation offers the port the router gives. The IPv6 activation offers the bound ports, because no mapping touches IPv6. The first activation waits up to 15 seconds for the router's answer. The extender renews the mappings and removes them when it stops. If a restart of a carrier changes which ports are bound, the extender replaces the mappings to match.
+
+`urnet-tools extender status` shows a `Port mapping` row, and the `[health][extender]` line ends the ports part with `port mapping: ...` while the mapping is on. A router that does not answer is a warning only. The extender keeps serving on the bound ports.
+
+To turn it off, set `URNETWORK_PORT_MAPPING=0` or start the provider with `--no-port-mapping`. With `provide --all-operators` the flag reaches every operator child. Some routers keep UPnP off. Enable it in the router's settings, or forward the three ports by hand.
 
 ## The firewall
 
@@ -504,9 +550,11 @@ The role also exports its state to Prometheus. Turn metrics on with `urnet-tools
 |---|---|---|
 | `CANNOT USE tcp 443 … address already in use` | Something else holds TCP 443 (often caddy or nginx). | Stop or move it. The extender retries every 3 minutes by itself. |
 | `CANNOT USE tcp 443 … permission denied` | The provider may not bind below 1024. | Configure `net.ipv4.ip_unprivileged_port_start=443` via `urnet-tools extender setup` (sysctl route), or run `sudo setcap cap_net_bind_service=+ep <provider binary>` (capability route), or run as root. |
-| `bound, not confirmed` | The port is bound, but the platform's answer for this IP family does not say yet whether it accepted the carrier. This is normal for a few minutes after a provider restart. | First check that the family is active in the same health line. If it says `IPv4 ACTIVE` or `IPv6 ACTIVE`, wait for the platform's answer. The status becomes `bound, accepted` once it arrives. If the family says `not active`, such as an IPv6 family on a host with no public IPv6 address, the status stays as it is until the family activates. |
+| `bound, not confirmed` | The port is bound, but the platform's answer for this IP family does not say yet whether it accepted the carrier. | First check that the family is active in the same health line. If it says `IPv4 ACTIVE` or `IPv6 ACTIVE`, wait for the platform's answer. The status becomes `bound, accepted` once it arrives. If the family says `not active`, such as an IPv6 family on a host with no public IPv6 address, the status stays as it is until the family activates. |
+| `bound, not checked since restart` | The port is bound, and the saved record from before the restart does not say what the platform accepted or refused. | Normal after upgrading from an older version. The restart post to the platform answers within about half an hour, and the status becomes `bound, accepted` or `bound, probe failed`. |
 | IPv4 ACTIVE, `bound, probe failed` | The named carrier was left out after its probe failed. | Check that port in the host firewall and any cloud security group. The next renewal retries it. |
-| `dns 53 unavailable … address already in use; keeping 4053` | Another resolver holds UDP 53. | Nothing to do, 4053 serves. `URNETWORK_EXTENDER_DNS53=off` silences it. |
+| IPv4 ACTIVE, `bound, left out by the platform (probe failed)` | The named carrier was left out after its probe failed. | Check that port in the host firewall and any cloud security group. The next renewal retries it. |
+| `port mapping: the router did not open the extender's ports: …` | The router has UPnP, NAT-PMP and PCP off, or sits behind another NAT. | Enable UPnP in the router, or forward TCP 443, UDP 443 and UDP 4053 by hand. The extender serves on the bound ports meanwhile. || `dns 53 unavailable … address already in use; keeping 4053` | Another resolver holds UDP 53. | Nothing to do, 4053 serves. `URNETWORK_EXTENDER_DNS53=off` silences it. |
 | IPv6 `failed … did not answer in time` | No IPv6 route out, or inbound IPv6 blocked. | `ip -6 route show default` and `curl -6 https://api.bringyour.com/hello` on the host. |
 | `the platform says this extender key belongs to ANOTHER network` | The identity file was copied from another box or account. | Stop the provider, delete `~/.urnetwork/.provider.extender.key`, start it again. |
 | A family stays `waiting` | TCP 443 is not bound, the platform asked it to wait, or direct providing is off. | Read the status line; it says which. |

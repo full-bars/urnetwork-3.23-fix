@@ -56,3 +56,20 @@ func TestExtenderFamilyPortsUnknownAndUnbound(t *testing.T) {
 		}
 	}
 }
+
+// A family restored from an older pacing record is active, and nothing says
+// what the platform accepted or refused: its bound ports read as not checked
+// since the restart, not as a failure.
+func TestExtenderFamilyPortsOldRecordNotCheckedSinceRestart(t *testing.T) {
+	ports := []extenderPortReading{
+		{Name: "tcp 443", Up: true},
+		{Name: "udp 443", Up: true},
+		{Name: "dns 4053", Up: true},
+	}
+	family := &connect.ExtenderFamilyActivationStatus{IpVersion: 4, Activated: true}
+	for _, got := range extenderFamilyPorts(ports, family, true) {
+		if got.State != "bound, not checked since restart" {
+			t.Errorf("%s: got %q, want the state of an older restored record", got.Name, got.State)
+		}
+	}
+}

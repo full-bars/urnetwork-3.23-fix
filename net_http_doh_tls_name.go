@@ -71,13 +71,19 @@ var dohOperatorTlsNames = []*dohOperatorTlsName{
 	{tlsServerName: "dns.google", addrs: []string{"8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"}},
 	// OpenDNS, a default
 	{tlsServerName: "doh.opendns.com", addrs: []string{"208.67.222.222", "208.67.220.220", "2620:119:35::35", "2620:119:53::53"}},
-	// Alidns, a cn bootstrap preset
-	{tlsServerName: "dns.alidns.com", addrs: []string{"223.5.5.5", "223.6.6.6"}},
+	// Alidns, a cn bootstrap preset and a backup. Its certificate names its v4
+	// addresses and none of its v6 addresses.
+	{tlsServerName: "dns.alidns.com", addrs: []string{"223.5.5.5", "223.6.6.6", "2400:3200::1", "2400:3200:baba::1"}},
+	// DNS4EU's unfiltered service, a backup. Its certificate names no address.
+	{tlsServerName: "unfiltered.joindns4.eu", addrs: []string{"86.54.11.100", "86.54.11.200", "2a13:1001::86:54:11:100", "2a13:1001::86:54:11:200"}},
+	// AdGuard's unfiltered service, a backup. Its certificate names its v4
+	// addresses and none of its v6 addresses.
+	{tlsServerName: "unfiltered.adguard-dns.com", addrs: []string{"94.140.14.140", "94.140.14.141", "2a10:50c0::1:ff", "2a10:50c0::2:ff"}},
 	// DNSPod, a cn bootstrap preset
 	{tlsServerName: "doh.pub", addrs: []string{"1.12.12.12", "120.53.53.53"}},
-	// Yandex.DNS's unfiltered service, a ru bootstrap preset at its v4
-	// addresses. Its v6 addresses answer under the name too, but its
-	// certificate names none of them.
+	// Yandex.DNS's unfiltered service, a ru bootstrap preset and a backup at
+	// its v4 and v6 addresses. Its v6 addresses answer under the name too, but
+	// its certificate names none of them.
 	{tlsServerName: "common.dot.dns.yandex.net", addrs: []string{"77.88.8.8", "77.88.8.1", "2a02:6b8::feed:ff", "2a02:6b8:0:1::feed:ff"}},
 }
 

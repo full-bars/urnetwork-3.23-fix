@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,7 +47,12 @@ func critLog(format string, args ...any) {
 	}
 
 	ts := time.Now().UTC().Format("2006-01-02T15:04:05")
-	msg := fmt.Sprintf("%s "+format+"\n", append([]any{ts}, args...)...)
+	// Callers are split on who supplies the trailing newline: tlog does not add
+	// one, so the lines shared with it carry the newline in the format, while
+	// critLog adds its own. Formatting the message first and trimming its tail
+	// gives exactly one newline per written line either way, and leaves any
+	// interior newlines (panic stacks, goroutine dumps) untouched.
+	msg := strings.TrimRight(fmt.Sprintf("%s "+format, append([]any{ts}, args...)...), "\n") + "\n"
 
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
@@ -77,6 +83,21 @@ func critLog(format string, args ...any) {
 
 	f.Write([]byte(msg))
 	f.Sync()
+}
+
+// critLogBounded is critLog for a path that must go on: it waits at most wait
+// for the line to be written. On a healthy disk the line is written before an
+// exit that follows. On a stalled one the line can be lost.
+func critLogBounded(wait time.Duration, format string, args ...any) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		critLog(format, args...)
+	}()
+	select {
+	case <-done:
+	case <-time.After(wait):
+	}
 }
 
 func rotateCritLog(path string) {

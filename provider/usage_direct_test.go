@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,16 +26,17 @@ func TestWriteUsageHistoryDirect(t *testing.T) {
 		usageHistoryAccumulator = savedAccumulator
 		usageHistoryMu.Unlock()
 	})
+	connect.ResetMetricsPersistForTesting()
+	t.Cleanup(connect.ResetMetricsPersistForTesting)
 	dir := t.TempDir()
-	a, b, proxy := &connect.ProxyBandwidth{}, &connect.ProxyBandwidth{}, &connect.ProxyBandwidth{}
-	a.TotalRx.Store(10)
-	b.TotalRx.Store(20)
-	proxy.TotalRx.Store(100)
-	a.BillableTx.Store(4)
-	b.BillableTx.Store(5)
-	writeUsageHistory(dir, connect.ProxyHealthReport{Bandwidth: map[string]*connect.ProxyBandwidth{
-		"direct": a, "proxy[0] (direct)": b, "proxy[1] (proxy)": proxy,
-	}}, time.Unix(1700000000, 0))
+	if err := connect.RestoreMetricsCounters(filepath.Join(dir, "metrics_counters.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeUsageHistory(dir, map[string]usageHistoryCounters{
+		"direct":            {10, 0, 0, 4},
+		"proxy[0] (direct)": {20, 0, 0, 5},
+		"proxy[1] (proxy)":  {100, 0, 0, 0},
+	}, time.Unix(1700000000, 0))
 	data, err := os.ReadFile(usageHistoryPath(dir))
 	if err != nil {
 		t.Fatal(err)
@@ -59,16 +61,15 @@ func TestWriteUsageHistorySamplesBeforeHourBoundary(t *testing.T) {
 		usageHistoryMu.Unlock()
 	})
 	dir := t.TempDir()
-	first, direct := &connect.ProxyBandwidth{}, &connect.ProxyBandwidth{}
-	first.TotalRx.Store(100)
-	direct.TotalRx.Store(10)
+	connect.ResetMetricsPersistForTesting()
+	t.Cleanup(connect.ResetMetricsPersistForTesting)
+	if err := connect.RestoreMetricsCounters(filepath.Join(dir, "metrics_counters.json")); err != nil {
+		t.Fatal(err)
+	}
 	at := time.Unix(1700000400, 0)
-	writeUsageHistory(dir, connect.ProxyHealthReport{Bandwidth: map[string]*connect.ProxyBandwidth{"proxy": first, "direct": direct}}, at)
-	first.TotalRx.Store(150)
-	direct.TotalRx.Store(20)
-	writeUsageHistory(dir, connect.ProxyHealthReport{Bandwidth: map[string]*connect.ProxyBandwidth{"proxy": first, "direct": direct}}, at.Add(time.Minute))
-	direct.TotalRx.Store(30)
-	writeUsageHistory(dir, connect.ProxyHealthReport{Bandwidth: map[string]*connect.ProxyBandwidth{"direct": direct}}, at.Add(time.Hour))
+	writeUsageHistory(dir, map[string]usageHistoryCounters{"proxy": {100, 0, 0, 0}, "direct": {10, 0, 0, 0}}, at)
+	writeUsageHistory(dir, map[string]usageHistoryCounters{"proxy": {150, 0, 0, 0}, "direct": {20, 0, 0, 0}}, at.Add(time.Minute))
+	writeUsageHistory(dir, map[string]usageHistoryCounters{"direct": {30, 0, 0, 0}}, at.Add(time.Hour))
 	data, err := os.ReadFile(usageHistoryPath(dir))
 	if err != nil {
 		t.Fatal(err)

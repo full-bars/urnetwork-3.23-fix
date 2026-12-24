@@ -11,10 +11,6 @@ type usageHistoryBaseline struct {
 	identity string
 	// present records whether the entry was in the previous observation.
 	present bool
-	// stored records whether a stored total for the identity has been seen.
-	// A live proxy that has never had a stored total keeps its baseline while
-	// it stays in the report, so its cumulative counters are not counted twice.
-	stored bool
 }
 
 type usageHistoryTracker struct {
@@ -22,12 +18,12 @@ type usageHistoryTracker struct {
 	total, direct usageHistoryCounters
 }
 
-// observe folds one report into the cumulative totals. A baseline is kept
-// while the stored per-proxy total it could be seeded from still exists, and
-// dropped once that total is gone: a returning proxy is only seeded when the
-// stored total exists, so keeping a stale baseline past that point would lose
-// bytes when the new record grows past it. A continuously present proxy keeps
-// its baseline even before its first stored total exists.
+// observe folds the current entries into the cumulative totals. A baseline is
+// kept while the entry is present, or while the stored total it could be seeded
+// from still exists; a returning identity under a new display key therefore
+// keeps the baseline it already had. Once the entry is absent and its stored
+// total is gone the baseline is dropped, so a later return (whose counters
+// restart from zero) counts its new bytes in full.
 func (t *usageHistoryTracker) observe(entries map[string]usageHistoryCounters, identities map[string]string, isDirect func(string) bool, stored map[string]struct{}) {
 	if t.previous == nil {
 		t.previous = make(map[string]usageHistoryBaseline)
@@ -35,16 +31,14 @@ func (t *usageHistoryTracker) observe(entries map[string]usageHistoryCounters, i
 	for key, baseline := range t.previous {
 		_, isPresent := entries[key]
 		_, hasStored := stored[baseline.identity]
-		if hasStored {
-			baseline.stored = true
-			t.previous[key] = baseline
+		if !hasStored && !(isPresent && baseline.present) {
+			delete(t.previous, key)
 			continue
 		}
-		if isPresent && baseline.present && !baseline.stored {
+		if !isPresent {
+			baseline.present = false
 			t.previous[key] = baseline
-			continue
 		}
-		delete(t.previous, key)
 	}
 	for key, current := range entries {
 		baseline, present := t.previous[key]
@@ -65,17 +59,9 @@ func (t *usageHistoryTracker) observe(entries map[string]usageHistoryCounters, i
 		if identity == "" {
 			identity = key
 		}
-		_, hasStored := stored[identity]
 		baseline.counters = current
 		baseline.identity = identity
 		baseline.present = true
-		baseline.stored = baseline.stored || hasStored
 		t.previous[key] = baseline
-	}
-	for key, baseline := range t.previous {
-		if _, ok := entries[key]; !ok {
-			baseline.present = false
-			t.previous[key] = baseline
-		}
 	}
 }

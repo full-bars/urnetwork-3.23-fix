@@ -69,11 +69,10 @@ var cliCommandHelp = map[string]struct {
 		},
 	},
 	"provide": {
-		summary: "Run the provider in this terminal until it is stopped (Ctrl-C). On a new device it\nasks before registering; scripts need --allow-client-registration for that first\nstart.",
+		summary: "Run the provider in this terminal until it is stopped (Ctrl-C). A new device registers\nitself on the first start, and no flag is needed.",
 		alias:   "start",
 		examples: []string{
 			"provider start                 # plain progress, logs in provider.log",
-			"provider start --allow-client-registration   # first start without a prompt",
 			"provider start --proxy_file=proxies.txt      # one slot per proxy",
 		},
 	},

@@ -531,6 +531,15 @@ jobs:
           ls -l clamav_stage
           bash .github/scripts/clamav-scan.sh clamav_stage/
 
+      - name: Generate release checksums
+        run: bash .github/scripts/release-sha256sums.sh
+
+      - name: Refuse to replace a signed release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/refuse-signed-release.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+
       - name: Release
         uses: softprops/action-gh-release@v3
         if: startsWith(github.ref, 'refs/tags/')
@@ -540,6 +549,7 @@ jobs:
             urnetwork-monitoring-*.tar.gz
             urnet-tools-*
             urnet-docker-*
+            SHA256SUMS
           draft: false
           prerelease: ${{ contains(github.ref, '-rc') || contains(github.ref, '-alpha') || contains(github.ref, '-beta') }}
           body_path: ${{ steps.body_src.outputs.path }}

@@ -134,7 +134,9 @@ func TestNatFlowStatsEvictionAndQueueFullDrop(t *testing.T) {
 	if got := counters.udp.flowLimitEvictionCount.Load(); got == 0 {
 		t.Fatalf("UdpFlowLimitEvictionCount = 0, want > 0")
 	}
-	if got := counters.udp.peakFlowCount.Load(); got < 2 {
-		t.Fatalf("UdpPeakFlowCount = %d, want >= 2", got)
+	// The old flow leaves before the new one is admitted, so the peak never
+	// passes the limit of one.
+	if got := counters.udp.peakFlowCount.Load(); got != 1 {
+		t.Fatalf("UdpPeakFlowCount = %d, want 1", got)
 	}
 }

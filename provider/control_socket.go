@@ -47,6 +47,7 @@ type controlRequest struct {
 	V       int    `json:"v,omitempty"`       // protocol version; 0 = legacy
 	Action  string `json:"action,omitempty"`  // for "audit" command: "status", "on", "off", "release"
 	Address string `json:"address,omitempty"` // for "audit" release action
+	Profile bool   `json:"profile,omitempty"` // for "diag": true asks for the deep capture (forced GC plus CPU profile). Absent is the light default, so an older tool still gets a working light bundle.
 }
 
 // settingInfo is the per-key detail returned by the "status" command.
@@ -58,8 +59,15 @@ type settingInfo struct {
 
 var cpuWindowRead = cpuwindow.NewCollector(0).Get
 
+type vitalsHistory struct {
+	Version int                 `json:"version"`
+	Fine    []vitalsSample      `json:"fine"`
+	Coarse  []vitalsCoarseEntry `json:"coarse"`
+}
+
 type controlResponse struct {
 	CPUWindow    *cpuwindow.Reply       `json:"cpu_window,omitempty"`
+	Vitals       *vitalsHistory         `json:"vitals,omitempty"`
 	OK           bool                   `json:"ok"`
 	Value        string                 `json:"value,omitempty"`
 	Found        bool                   `json:"found,omitempty"`
@@ -164,6 +172,9 @@ type controlSocketBinder struct {
 // owner-only access. It returns an error wrapping errControlSocketLive while
 // another process holds the socket.
 func bindControlSocket(path string) (net.Listener, error) {
+	if err := secureControlSocketDirectory(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("control socket directory: %w", err)
+	}
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
@@ -543,9 +554,13 @@ var liveEffectKeys = map[string]bool{
 	"h3":                          true,
 	"p2p_source_binding":          true,
 	"p2p_forged_source_drop":      true,
+	"send_window_growth":          true,
+	"send_window_peer_limit":      true,
 	"h3_datagram":                 true,
 	"h3_datagram_send":            true,
 	"tls_hello":                   true,
+	"dns_servers":                 true,
+	"dns_backup":                  true,
 	"ip_version":                  true,
 	"h1_plus":                     true,
 	"baseline":                    true,
@@ -572,6 +587,8 @@ var liveEffectKeys = map[string]bool{
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
+	"extender_camouflage":         true,
+	"extender_seed_mirrors":       true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,
 }
@@ -596,9 +613,21 @@ func validateControlValue(key, value string) error {
 	// client-side behavior in internal/urnettools/control_client.go.
 	valLower := strings.ToLower(value)
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53":
+	case "extender_seed_mirrors":
+		if _, err := parseExtenderSeedMirrors(value); err != nil {
+			return fmt.Errorf("extender_seed_mirrors: %w", err)
+		}
+	case "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
+		}
+	case "dns_servers":
+		if _, err := connect.ParseDnsServers(value); err != nil {
+			return fmt.Errorf("dns_servers: %w", err)
+		}
+	case "dns_backup":
+		if valLower != "on" && valLower != "off" {
+			return fmt.Errorf("dns_backup: must be on or off (got %q)", value)
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
@@ -663,7 +692,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("%s: must be off, count or drop (got %q)", key, value)
 		}
-	case "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -765,17 +794,26 @@ var liveDefaults = map[string]string{
 	"extender_udp443":    "on",
 	"extender_udp4053":   "on",
 	"extender_udp53":     "on",
-	"pprof":              "on",
+	// Clearing extender_camouflage returns to the default: on.
+	"extender_camouflage": "on",
+	"pprof":               "on",
 	// Clearing ip_version hands the families back to the default: dual stack.
 	"ip_version": "dual",
 	// Clearing proxy_target_family goes back to resolving the target here and
 	// sending the proxy an IPv4 literal, which is what every release before the
 	// key did.
 	"proxy_target_family": proxyTargetFamilyDefault,
-	"proxy_ipv6_probe":    "on",
+	// Clearing the DNS keys names no server and turns the backups on.
+	"dns_servers":      "off",
+	"dns_backup":       "on",
+	"proxy_ipv6_probe": "on",
 	// Clearing h1_plus restores the default: H1+ upgrades allowed.
 	"p2p_source_binding":     connect.P2PSourceBindingDefault,
 	"p2p_forged_source_drop": "on",
+	"send_window_growth":     "off",
+	// The peer window clamp is on by default: clearing its key restores the
+	// default, not off.
+	"send_window_peer_limit": "on",
 	"h1_plus":                "on",
 	// Clearing h3_datagram_send returns to the default: on, as upstream.
 	"h3_datagram_send": "on",
@@ -928,6 +966,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// cannot come from two different moments.
 		return controlResponse{OK: true, Traffic: liveTrafficSample(time.Now(), connect.ProxyBandwidthTrafficTotals)}
 
+	case "vitals":
+		if r := activeVitals.Load(); r != nil {
+			fine, coarse := r.history()
+			return controlResponse{OK: true, Vitals: &vitalsHistory{Version: vitalsVersion, Fine: fine, Coarse: coarse}}
+		}
+		return controlResponse{OK: false, Error: "vitals unavailable"}
+
 	case "internals":
 		return controlResponse{OK: true, Internals: nodeInternals.Get(time.Now())}
 
@@ -997,13 +1042,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 	case "diag":
 		// Writes a profile bundle to <state dir>/diag/ from inside this process.
 		// No listener is opened; this socket is the only way in. The reply is
-		// held until the capture ends (about 40 seconds), bounded by
-		// diagTotalDeadline.
+		// held until the capture ends: about a second for the light default,
+		// or the CPU window for a deep capture (Profile set).
 		dir, err := oomCapDir()
 		if err != nil {
 			return controlResponse{OK: false, Error: fmt.Sprintf("diag: cannot find the state directory: %v", err)}
 		}
-		res, err := diagRunner(dir)
+		res, err := diagRunner(dir, req.Profile)
 		if err != nil {
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1083,7 +1128,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// own, so a drained value can never take effect over the newer one.
 		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
 		if err != nil {
-			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
 			drain.refuse(state)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1115,7 +1160,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}()
 		oldValue, oldMeta, hadOld := state.getWithMeta(req.Key)
 		if err := state.set(req.Key, req.Value); err != nil {
-			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
+			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
@@ -1128,7 +1173,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			// The fresh queue rewrite is undone for the same reason: the
 			// queued value it removed is still the operator's newest.
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			// Restore both value and meta to preserve provenance.
 			state.mu.Lock()
 			if hadOld {
@@ -1139,8 +1184,8 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				delete(state.meta, req.Key)
 			}
 			state.mu.Unlock()
-			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
-			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error()}
+			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
+			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		// The write is durable, so the queue lock has done its job. Release it
 		// before the live apply and the carrier restart: a role restart listens
@@ -1160,7 +1205,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				// the immediate, no-restart-needed part of it failed. Surface
 				// that distinction rather than claiming full success.
 				tlog("⚠️ [control] set %s=%s (was %s) persisted but live apply failed, takes effect on restart: %s\n",
-					req.Key, req.Value, formerValue(oldValue, hadOld), err)
+					req.Key, controlLogValue(req.Key, req.Value), formerValue(controlLogValue(req.Key, oldValue), hadOld), err)
 				return controlResponse{OK: false, Error: "persisted, but failed to apply live: " + err.Error()}
 			}
 		}
@@ -1168,13 +1213,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// running provider: without this, `urnet-tools set` succeeding is
 		// only visible in the CLI, and nothing in the provider's own log
 		// shows the change was registered.
-		tlog("⚙️ [control] set %s=%s (was %s)\n", req.Key, req.Value, formerValue(oldValue, hadOld))
+		tlog("⚙️ [control] set %s=%s (was %s)\n", req.Key, controlLogValue(req.Key, req.Value), formerValue(controlLogValue(req.Key, oldValue), hadOld))
 		// Record audit entry
 		recordAndPersist(CommandAudit{
 			Timestamp: time.Now(),
 			Cmd:       req.Cmd,
 			Key:       req.Key,
-			Value:     req.Value,
+			Value:     controlLogValue(req.Key, req.Value),
 			OK:        true,
 		})
 		return controlResponse{OK: true, NeedsRestart: needsRestart(req.Key)}
@@ -1231,7 +1276,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		if err := state.persist(); err != nil {
 			persistFailed = true
 			state.restoreSuperseded(supersededBefore)
-			drain.restoreFreshQueue()
+			restoreErr := drain.restoreFreshQueue()
 			// Restore both value and meta to preserve provenance.
 			if hadOld {
 				state.mu.Lock()
@@ -1240,7 +1285,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				state.mu.Unlock()
 			}
 			tlog("❌ [control] clear %s failed to persist, rolled back: %s\n", req.Key, err)
-			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error()}
+			return controlResponse{OK: false, Error: "clear applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		// Same as "set": the write is durable, so release the queue lock before
 		// the live default apply or the carrier restart can hold it for
@@ -1260,13 +1305,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				return controlResponse{OK: false, NeedsRestart: true, Error: "cleared, but failed to reapply live default: " + err.Error()}
 			}
 		}
-		tlog("⚙️ [control] cleared %s (was %s)\n", req.Key, formerValue(oldValue, hadOld))
+		tlog("⚙️ [control] cleared %s (was %s)\n", req.Key, formerValue(controlLogValue(req.Key, oldValue), hadOld))
 		// Record audit entry
 		recordAndPersist(CommandAudit{
 			Timestamp: time.Now(),
 			Cmd:       req.Cmd,
 			Key:       req.Key,
-			Value:     oldValue,
+			Value:     controlLogValue(req.Key, oldValue),
 			OK:        true,
 		})
 		return controlResponse{OK: true, NeedsRestart: !liveCleared}
@@ -1324,7 +1369,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			}
 			if err := state.persist(); err != nil {
 				state.restoreSuperseded(supersededBefore)
-				drain.restoreFreshQueue()
+				restoreErr := drain.restoreFreshQueue()
 				state.mu.Lock()
 				if hadOld {
 					state.values["proxy_audit"] = oldValue
@@ -1335,7 +1380,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				}
 				state.mu.Unlock()
 				tlog("❌ [control] audit %s failed to persist, rolled back: %s\n", req.Action, err)
-				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error()}
+				return controlResponse{OK: false, Error: "audit applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 			}
 			// The audit switch is durable, so the queue lock can go before the
 			// live apply starts or stops the auditor.
@@ -1495,8 +1540,9 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 }
 
 // diagRunner is the capture the "diag" command runs; a variable so a test can
-// stand in a slow one without waiting out a real 30 second CPU window.
-var diagRunner = handleDiagRequest
+// stand in a slow one without waiting out a real 30 second CPU window. The
+// bool is the deep capture ask (Profile on the control request).
+var diagRunner = handleDiagRequestMode
 
 // dialControlSocket is a small client helper for urnet-tools (PR 3) and for
 // tests here: send one request, read one response, close the connection.
@@ -1549,6 +1595,10 @@ var applyLiveSideEffect = func(key, value string) error {
 	switch key {
 	case "p2p_source_binding":
 		return connect.SetP2PSourceBinding(value)
+	case "send_window_growth":
+		connect.SetSendWindowGrowth(strings.EqualFold(value, "on"))
+	case "send_window_peer_limit":
+		connect.SetSendWindowPeerLimit(strings.EqualFold(value, "on"))
 	case "p2p_forged_source_drop":
 		connect.SetP2PForgedSourceDrop(strings.EqualFold(value, "on"))
 	case "gomemlimit":
@@ -1694,6 +1744,11 @@ var applyLiveSideEffect = func(key, value string) error {
 		enabled := strings.EqualFold(value, "on")
 		previous := connect.SetH3DatagramsEnabled(enabled)
 		tlog("⚙️ [control] applied h3_datagram=%s (was %s)\n", value, onOff(previous))
+	case "dns_servers":
+		return applyDnsServers(value)
+	case "dns_backup":
+		connect.SetDohBackupEnabled(!strings.EqualFold(value, "off"))
+		tlog("⚙️ [control] applied dns_backup=%s\n", onOff(connect.DohBackupEnabled()))
 	case "tls_hello":
 		// The hello is chosen when a connection is dialed (see
 		// connect.SetTlsClientHelloChrome), so a change applies to every new
@@ -1983,7 +2038,7 @@ func startDefaultMetrics(state *controlState, hotSwapCandidate bool) {
 }
 
 func applyPersistedRuntimeTuning(state *controlState) {
-	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop"} {
+	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit"} {
 		value, ok := state.get(key)
 		if !ok {
 			value = liveDefaults[key]
@@ -2066,6 +2121,12 @@ func applyPersistedRuntimeTuning(state *controlState) {
 	if err := applyLiveSideEffect("tls_hello", resolveTlsHelloName(state)); err != nil {
 		tlog("[control] failed to apply tls_hello: %s\n", err)
 	}
+	// The DNS keys are replayed in both directions, defaults included.
+	if err := applyLiveSideEffect("dns_servers", dnsServersValue(state)); err != nil {
+		// the parser names no entry: a url may carry a password
+		tlog("[control] failed to apply dns_servers: %s\n", err)
+	}
+	connect.SetDohBackupEnabled(dnsBackupValue(state) == "on")
 	// smart_dialer is restart-required (it is not in liveEffectKeys), so this
 	// startup replay is the only thing that hands the persisted value to the
 	// dialer. A `set` on a running provider persists and reports needs_restart;
@@ -2154,4 +2215,14 @@ func waitForControlSocketRelease(timeout time.Duration) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// restoreFailureNote is the part of a failed mutation's reply that says the
+// queued override the mutation had superseded could not be put back. It is empty
+// when the restore worked or was not needed.
+func restoreFailureNote(err error) string {
+	if err == nil {
+		return ""
+	}
+	return ". The queued override could not be restored: " + err.Error()
 }

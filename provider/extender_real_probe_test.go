@@ -83,6 +83,7 @@ func TestExtenderRealPlatformProbe(t *testing.T) {
 	}
 	startRole := func(allowed []string) (*extenderRole, map[string]int) {
 		config := testExtenderRoleConfig(t)
+		config.camouflage = true
 		config.allowedHosts = allowed
 		tcp := make(chan int, 1)
 		udp := make(chan boundPort, 2)

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
 	"sort"
@@ -143,19 +142,40 @@ func incidentCaptureEnabled() bool {
 
 // runIncidentCapture samples every 10 seconds and captures on a build-up.
 func runIncidentCapture(ctx context.Context) {
-	if !incidentCaptureEnabled() {
+	base, err := oomCapDir()
+	if err != nil {
+		critLog("[vitals] state directory: %v\n", err)
 		return
 	}
+	recorder := newVitalsRecorder(filepath.Join(base, "vitals"))
+	if err := recorder.load(); err != nil && !os.IsNotExist(err) {
+		critLog("[vitals] load failed: %v\n", err)
+	}
+	// Prime the proxy.state metrics cache for the first scrape; later
+	// refreshes run on the persistence goroutine below.
+	refreshProxyStateMetrics()
+	activeVitals.Store(recorder)
+	defer activeVitals.CompareAndSwap(recorder, nil)
+	persistDone := make(chan struct{})
+	go func() {
+		defer close(persistDone)
+		runVitalsPersistence(ctx, recorder)
+	}()
 	tracker := newIncidentTracker()
 	ticker := time.NewTicker(incidentSampleInterval)
 	defer ticker.Stop()
+loop:
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			break loop
 		case <-ticker.C:
 		}
-		sample := incidentSample{at: time.Now(), goroutines: runtime.NumGoroutine(), heapFrac: heapFracFn()}
+		sample := incidentSample{at: time.Now(), goroutines: vitalsGoroutines(), heapFrac: heapFracFn()}
+		recorder.observe(sample)
+		if !incidentCaptureEnabled() {
+			continue
+		}
 		reason, ok := tracker.observe(sample)
 		if !ok {
 			continue
@@ -166,6 +186,28 @@ func runIncidentCapture(ctx context.Context) {
 			continue
 		}
 		critLog("[incident] %s: %d goroutines, heap at %.0f%% of its limit; profiles in %s\n", reason, sample.goroutines, sample.heapFrac*100, dir)
+	}
+	<-persistDone
+	_ = recorder.close()
+}
+
+// runVitalsPersistence owns every disk-bound vitals duty — appending coarse
+// entries to the segment files and refreshing the proxy.state metrics
+// summary — on its own goroutine, so a slow or full disk delays only
+// persistence, never the incident ticker's sampling or detection.
+func runVitalsPersistence(ctx context.Context, recorder *vitalsRecorder) {
+	ticker := time.NewTicker(vitalsPersistInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		refreshProxyStateMetrics()
+		if err := recorder.persist(); err != nil {
+			critLog("[vitals] persist failed: %v\n", err)
+		}
 	}
 }
 

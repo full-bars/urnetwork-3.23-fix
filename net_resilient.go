@@ -174,6 +174,16 @@ func newResilientDialTlsContext(
 	}
 }
 
+// offResilientTlsConn bounds the partial-record drain that Off may perform.
+// The completed TLS handshake's context cannot interrupt that raw Write.
+func offResilientTlsConn(
+	ctx context.Context,
+	rconn *ResilientTlsConn,
+	noProgressTimeout time.Duration,
+) error {
+	return withConnWritePhaseDeadline(ctx, rconn, noProgressTimeout, rconn.Off)
+}
+
 // adapts techniques to overcome adversarial networks
 // the network uses this to the connect to the platform and extenders
 // inspiraton for techniques taken from the Jigsaw project Outline SDK
