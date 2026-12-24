@@ -571,6 +571,19 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
 - The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello go` (or `off`) is a real value, not a clear, so a box that was switched to Go's hello keeps it across a restart, even when its unit sets `URNETWORK_TLS_HELLO=chrome`. Only a socket `clear` returns it to the environment setting.
 
+## Secure DNS (`dns_servers` and `dns_backup` keys)
+
+```text
+[doh]secure DNS keeps failing: 5 names in a row were resolved by plain DNS, which the network can read and change. See dns-servers in 'urnet-tools set help'.
+[doh]this host has no certificate store, secure DNS uses the built-in public roots
+⚙️ [control] applied dns_servers: 1 DoH url(s), 1 plain DNS address(es)
+⚙️ [control] applied dns_backup=off
+```
+
+- The first line is a warning, logged at most once in 10 minutes. `urnet_doh_plain_dns_fallback_total` counts every name it covers.
+- The second line is logged once per process.
+- The `dns_servers` line gives counts only. The `[control] set dns_servers=` line and the command audit show the host of each DoH url and hide its path, because the path can carry an account id.
+
 ---
 
 ## 📡 STUN Success Aggregate

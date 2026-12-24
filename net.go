@@ -91,11 +91,14 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 	defer resolveCancel()
 
 	// Try the shared DohCache first (if one is registered).
+	cacheFailed := false
 	sharedDohCacheMu.Lock()
 	c := sharedDohCacheVal
 	sharedDohCacheMu.Unlock()
 	if c != nil {
-		addrs := c.Query(resolveCtx, "A", host)
+		addrs, authoritative := c.QueryResult(resolveCtx, "A", host)
+		// neither DoH nor the cache's own plain DNS answered
+		cacheFailed = !authoritative && len(addrs) == 0 && c.settings.DnsResolverSettings.EnableRemoteDoh
 		if len(addrs) > 0 {
 			ips := make([]string, len(addrs))
 			for i, a := range addrs {
@@ -142,6 +145,9 @@ func lookupProxyTarget(ctx context.Context, host string) (string, bool) {
 		}
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("dns: no addresses for %s", host)
+		}
+		if cacheFailed {
+			recordDohPlainFallback(c.log)
 		}
 		all := make([]string, len(ips))
 		for i, a := range ips {

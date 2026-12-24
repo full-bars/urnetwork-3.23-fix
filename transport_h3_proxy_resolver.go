@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sync"
 )
 
@@ -89,11 +90,13 @@ func proxyH3DohSettings(strategy *ClientStrategy) *DohSettings {
 		return nil
 	}
 	settings := internalDohSettings(strategy.DohSettings(), nil)
+	// named servers may be host names, or out of the proxy's reach
+	settings.fixedServers = true
 	servers := remoteDohServers(settings, settings.IpVersion)
 	if len(servers) == 0 {
 		return nil
 	}
-	for _, server := range servers {
+	for _, server := range slices.Concat(servers, settings.DnsResolverSettings.BackupDohServersIpv4) {
 		endpoint, err := url.Parse(server.Url)
 		if err != nil || endpoint.Scheme != "https" {
 			return nil

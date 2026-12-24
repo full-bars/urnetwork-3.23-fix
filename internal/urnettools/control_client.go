@@ -155,6 +155,10 @@ var controlKeyCanonical = map[string]string{
 	"h3":                          "h3",
 	"tls-hello":                   "tls_hello",
 	"tls_hello":                   "tls_hello",
+	"dns-servers":                 "dns_servers",
+	"dns_servers":                 "dns_servers",
+	"dns-backup":                  "dns_backup",
+	"dns_backup":                  "dns_backup",
 	"p2p-source-binding":          "p2p_source_binding",
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
@@ -254,6 +258,10 @@ func canonicalTlsHelloValue(value string) (string, bool) {
 // queueing to pending_overrides.json.
 func validateControlValue(canonicalKey, value string) error {
 	switch canonicalKey {
+	case "dns_servers":
+		if _, err := connect.ParseDnsServers(value); err != nil {
+			return fmt.Errorf("dns-servers: %w", err)
+		}
 	case "extender_discovery":
 		switch strings.ToLower(strings.TrimSpace(value)) {
 		case "off", "on", "feed-only":
@@ -330,7 +338,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

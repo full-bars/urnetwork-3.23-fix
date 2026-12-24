@@ -36,6 +36,7 @@ require (
 	github.com/vedhavyas/go-subkey/v2 v2.0.0
 	github.com/wlynxg/anet v0.0.5
 	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261123192653-4dc4fb521066
 	golang.org/x/exp v0.0.0-20261201173642-769317750722
 	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0

@@ -406,6 +406,7 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_loop_restarts_total` | counter | `loop` | Times a supervised background loop ended unexpectedly and was restarted; persisted across restarts |
 | `urnet_loop_up` | gauge | `loop` | 1 while a supervised loop is running, 0 while it is stopped or backing off |
 | `urnet_doh_failures_total` | counter | | DNS-over-HTTPS failures, persisted across restarts |
+| `urnet_doh_plain_dns_fallback_total` | counter | | Names resolved by plain DNS because no DoH server responded, persisted across restarts. A rising value means the network blocks secure DNS |
 | `urnet_sessions_pqe` | gauge | | Active post-quantum sessions |
 | `urnet_sessions_classical` | gauge | | Active classical sessions |
 | `urnet_sessions_opened_total` | counter | `encryption` | Sessions opened, lifetime |

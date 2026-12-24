@@ -73,6 +73,10 @@ var dohOperatorTlsNames = []*dohOperatorTlsName{
 	{tlsServerName: "doh.opendns.com", addrs: []string{"208.67.222.222", "208.67.220.220", "2620:119:35::35", "2620:119:53::53"}},
 	// Alidns, a cn bootstrap preset
 	{tlsServerName: "dns.alidns.com", addrs: []string{"223.5.5.5", "223.6.6.6"}},
+	// DNS4EU's unfiltered service, a backup. Its certificate names no address.
+	{tlsServerName: "unfiltered.joindns4.eu", addrs: []string{"86.54.11.100", "86.54.11.200"}},
+	// AdGuard's unfiltered service, a backup
+	{tlsServerName: "unfiltered.adguard-dns.com", addrs: []string{"94.140.14.140", "94.140.14.141"}},
 	// DNSPod, a cn bootstrap preset
 	{tlsServerName: "doh.pub", addrs: []string{"1.12.12.12", "120.53.53.53"}},
 	// Yandex.DNS's unfiltered service, a ru bootstrap preset at its v4

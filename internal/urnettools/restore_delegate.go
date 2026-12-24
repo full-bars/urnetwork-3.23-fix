@@ -259,6 +259,8 @@ var setKeyHelps = []string{
 	"  h3-datagram         on|off        offer QUIC DATAGRAM on H3 connections (default: on). A server that accepts the offer sends small frames as datagrams, while provider sends stay on the stream unless h3-datagram-send is on. Live: re-dials H3, which does not count as a drop",
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
 	"  tls-hello           go|chrome     which TLS ClientHello new connections present (default: chrome). chrome: a Chrome browser hello, which a filtering network is less likely to single out. go: Go's own hello. on and off also work: on is chrome, off is go. Live, no restart: only new dials change and open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO (go or chrome). 'set tls-hello go' is the kill switch",
+	"  dns-servers         <list>|off    your own DNS servers, comma separated: https DoH urls and ip addresses. A DoH url is asked before the default DoH servers. An ip address is a plain DNS server (port 53) that replaces the built-in 9.9.9.9 and 1.1.1.1, which answer when DoH cannot. The defaults stay as DoH servers. Each server asked learns the names. Live, no restart",
+	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the four default ones responds (default: on). Never asked while a default one works. Each server asked learns the names. Live, no restart",
 	"  baseline            on|off        record behavior, transport split, and lifetime counters to baseline.jsonl every 15m for 'baseline show|compare' (default: on)",
 	"  pprof               on|off|<ip:port>  loopback pprof server for goroutine, heap, and thread profiles (default: on at 127.0.0.1:6060)",
 	"  proxy-audit         on|off        grade proxies and park failing ones (default: off). Observe mode by default (logs verdicts only). Parks failing proxies only when hot-restart is also on",
@@ -304,7 +306,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
 		return false
 	}
 	return true
@@ -666,6 +668,8 @@ func formatSets(p Provider, want string) error {
 		{"metrics-listen", "metrics_listen"},
 		{"h3", "h3"},
 		{"tls-hello", "tls_hello"},
+		{"dns-servers", "dns_servers"},
+		{"dns-backup", "dns_backup"},
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
 		{"send-window-growth", "send_window_growth"},

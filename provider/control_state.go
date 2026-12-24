@@ -264,6 +264,8 @@ var controlKeys = map[string]bool{
 	"ip_version":                  true,
 	"h1_plus":                     true,
 	"tls_hello":                   true,
+	"dns_servers":                 true,
+	"dns_backup":                  true,
 	"oom_cap":                     true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,

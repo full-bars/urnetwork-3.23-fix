@@ -549,6 +549,9 @@ func providerExtraMetrics() string {
 	fmt.Fprintf(&b, "# HELP urnet_doh_failures_total DNS-over-HTTPS failures.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_doh_failures_total counter\n")
 	fmt.Fprintf(&b, "urnet_doh_failures_total %d\n", dohFails)
+	fmt.Fprintf(&b, "# HELP urnet_doh_plain_dns_fallback_total Names resolved by plain DNS because no DoH server responded.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_doh_plain_dns_fallback_total counter\n")
+	fmt.Fprintf(&b, "urnet_doh_plain_dns_fallback_total %d\n", connect.GetDohPlainDnsFallbackTotal())
 
 	// Grade summaries are refreshed by the vitals loop, never per scrape.
 	b.WriteString(proxyStateMetricsForScrape())

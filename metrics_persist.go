@@ -119,6 +119,7 @@ type metricsCounterTotals struct {
 	ContractsAcquired uint64            `json:"contracts_acquired"`
 	ContractsDenied   uint64            `json:"contracts_denied"`
 	DohFailures       uint64            `json:"doh_failures"`
+	DohPlainFallbacks uint64            `json:"doh_plain_dns_fallbacks"`
 }
 
 // metricsProxyCounters is one proxy identity's cumulative byte totals.
@@ -1052,6 +1053,7 @@ func seedMetricsCounters(c metricsCounterTotals) {
 	addInt64Counter(&globalProm.contractsIn, c.ContractsAcquired)
 	addInt64Counter(&globalProm.contractsOut, c.ContractsDenied)
 	addInt64Counter(&dohFailureTotal, c.DohFailures)
+	addInt64Counter(&dohPlainFallbackTotal, c.DohPlainFallbacks)
 }
 
 func snapshotCounterTotals() metricsCounterTotals {
@@ -1083,6 +1085,7 @@ func snapshotCounterTotals() metricsCounterTotals {
 	totals.ContractsAcquired = uint64(max(globalProm.contractsIn.Load(), 0))
 	totals.ContractsDenied = uint64(max(globalProm.contractsOut.Load(), 0))
 	totals.DohFailures = uint64(max(dohFailureTotal.Load(), 0))
+	totals.DohPlainFallbacks = GetDohPlainDnsFallbackTotal()
 	return totals
 }
 
@@ -1635,6 +1638,7 @@ func counterSeedValues(stored metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: stored.ContractsAcquired,
 		ContractsDenied:   stored.ContractsDenied,
 		DohFailures:       stored.DohFailures,
+		DohPlainFallbacks: stored.DohPlainFallbacks,
 	}
 }
 
@@ -1652,6 +1656,7 @@ func addCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: saturatingAddUint64(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   saturatingAddUint64(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       saturatingAddUint64(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: saturatingAddUint64(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 
@@ -1669,6 +1674,7 @@ func subCounterTotals(hi, lo metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: subFloor(hi.ContractsAcquired, lo.ContractsAcquired),
 		ContractsDenied:   subFloor(hi.ContractsDenied, lo.ContractsDenied),
 		DohFailures:       subFloor(hi.DohFailures, lo.DohFailures),
+		DohPlainFallbacks: subFloor(hi.DohPlainFallbacks, lo.DohPlainFallbacks),
 	}
 }
 
@@ -1689,6 +1695,7 @@ func maxCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: max(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   max(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       max(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: max(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 
@@ -1770,6 +1777,7 @@ func mergeCounterTotals(a, b metricsCounterTotals) metricsCounterTotals {
 		ContractsAcquired: max(a.ContractsAcquired, b.ContractsAcquired),
 		ContractsDenied:   max(a.ContractsDenied, b.ContractsDenied),
 		DohFailures:       max(a.DohFailures, b.DohFailures),
+		DohPlainFallbacks: max(a.DohPlainFallbacks, b.DohPlainFallbacks),
 	}
 }
 

@@ -256,6 +256,15 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 
 ## Network and IPv6
 
+### The log says secure DNS keeps failing
+
+`[doh]secure DNS keeps failing` means that no DoH server responded for 5 names in a row, and plain DNS answered them. The network can read and change plain DNS. The provider keeps running.
+
+- Check that the host can reach port 443 of `1.1.1.1` or `9.9.9.9`.
+- Keep the backup servers on (`urnet-tools set dns-backup on`).
+- Name a server that works on your network with `urnet-tools set dns-servers <list>`.
+- Watch `urnet_doh_plain_dns_fallback_total` to see if it still rises.
+
 Docker bridges provide only IPv4 by default, so a container runs IPv4-only unless you use host networking or set up an IPv6 network. See [Docker IPv6](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment#ipv6) and [Dual-Stack and IPv6 Support](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Dual-Stack).
 
 ### Connections fail since the Chrome TLS hello became the default

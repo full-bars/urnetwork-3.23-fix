@@ -559,6 +559,8 @@ var liveEffectKeys = map[string]bool{
 	"h3_datagram":                 true,
 	"h3_datagram_send":            true,
 	"tls_hello":                   true,
+	"dns_servers":                 true,
+	"dns_backup":                  true,
 	"ip_version":                  true,
 	"h1_plus":                     true,
 	"baseline":                    true,
@@ -618,6 +620,14 @@ func validateControlValue(key, value string) error {
 	case "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
+		}
+	case "dns_servers":
+		if _, err := connect.ParseDnsServers(value); err != nil {
+			return fmt.Errorf("dns_servers: %w", err)
+		}
+	case "dns_backup":
+		if valLower != "on" && valLower != "off" {
+			return fmt.Errorf("dns_backup: must be on or off (got %q)", value)
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
@@ -793,7 +803,10 @@ var liveDefaults = map[string]string{
 	// sending the proxy an IPv4 literal, which is what every release before the
 	// key did.
 	"proxy_target_family": proxyTargetFamilyDefault,
-	"proxy_ipv6_probe":    "on",
+	// Clearing the DNS keys names no server and turns the backups on.
+	"dns_servers":      "off",
+	"dns_backup":       "on",
+	"proxy_ipv6_probe": "on",
 	// Clearing h1_plus restores the default: H1+ upgrades allowed.
 	"p2p_source_binding":     connect.P2PSourceBindingDefault,
 	"p2p_forged_source_drop": "on",
@@ -1115,7 +1128,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// own, so a drained value can never take effect over the newer one.
 		drain, err := state.beginQueueDrain(map[string]bool{req.Key: true})
 		if err != nil {
-			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, req.Value, err)
+			tlog("❌ [control] set %s=%s refused: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
 			drain.refuse(state)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
@@ -1147,7 +1160,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}()
 		oldValue, oldMeta, hadOld := state.getWithMeta(req.Key)
 		if err := state.set(req.Key, req.Value); err != nil {
-			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, req.Value, err)
+			tlog("❌ [control] set %s=%s rejected: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
 			return controlResponse{OK: false, Error: err.Error()}
 		}
 		if isExtenderCarrierKey(req.Key) {
@@ -1171,7 +1184,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				delete(state.meta, req.Key)
 			}
 			state.mu.Unlock()
-			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, req.Value, err)
+			tlog("❌ [control] set %s=%s failed to persist, rolled back: %s\n", req.Key, controlLogValue(req.Key, req.Value), err)
 			return controlResponse{OK: false, Error: "set applied in memory but failed to persist: " + err.Error() + restoreFailureNote(restoreErr)}
 		}
 		// The write is durable, so the queue lock has done its job. Release it
@@ -1192,7 +1205,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				// the immediate, no-restart-needed part of it failed. Surface
 				// that distinction rather than claiming full success.
 				tlog("⚠️ [control] set %s=%s (was %s) persisted but live apply failed, takes effect on restart: %s\n",
-					req.Key, req.Value, formerValue(oldValue, hadOld), err)
+					req.Key, controlLogValue(req.Key, req.Value), formerValue(controlLogValue(req.Key, oldValue), hadOld), err)
 				return controlResponse{OK: false, Error: "persisted, but failed to apply live: " + err.Error()}
 			}
 		}
@@ -1200,13 +1213,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// running provider: without this, `urnet-tools set` succeeding is
 		// only visible in the CLI, and nothing in the provider's own log
 		// shows the change was registered.
-		tlog("⚙️ [control] set %s=%s (was %s)\n", req.Key, req.Value, formerValue(oldValue, hadOld))
+		tlog("⚙️ [control] set %s=%s (was %s)\n", req.Key, controlLogValue(req.Key, req.Value), formerValue(controlLogValue(req.Key, oldValue), hadOld))
 		// Record audit entry
 		recordAndPersist(CommandAudit{
 			Timestamp: time.Now(),
 			Cmd:       req.Cmd,
 			Key:       req.Key,
-			Value:     req.Value,
+			Value:     controlLogValue(req.Key, req.Value),
 			OK:        true,
 		})
 		return controlResponse{OK: true, NeedsRestart: needsRestart(req.Key)}
@@ -1292,13 +1305,13 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 				return controlResponse{OK: false, NeedsRestart: true, Error: "cleared, but failed to reapply live default: " + err.Error()}
 			}
 		}
-		tlog("⚙️ [control] cleared %s (was %s)\n", req.Key, formerValue(oldValue, hadOld))
+		tlog("⚙️ [control] cleared %s (was %s)\n", req.Key, formerValue(controlLogValue(req.Key, oldValue), hadOld))
 		// Record audit entry
 		recordAndPersist(CommandAudit{
 			Timestamp: time.Now(),
 			Cmd:       req.Cmd,
 			Key:       req.Key,
-			Value:     oldValue,
+			Value:     controlLogValue(req.Key, oldValue),
 			OK:        true,
 		})
 		return controlResponse{OK: true, NeedsRestart: !liveCleared}
@@ -1731,6 +1744,11 @@ var applyLiveSideEffect = func(key, value string) error {
 		enabled := strings.EqualFold(value, "on")
 		previous := connect.SetH3DatagramsEnabled(enabled)
 		tlog("⚙️ [control] applied h3_datagram=%s (was %s)\n", value, onOff(previous))
+	case "dns_servers":
+		return applyDnsServers(value)
+	case "dns_backup":
+		connect.SetDohBackupEnabled(!strings.EqualFold(value, "off"))
+		tlog("⚙️ [control] applied dns_backup=%s\n", onOff(connect.DohBackupEnabled()))
 	case "tls_hello":
 		// The hello is chosen when a connection is dialed (see
 		// connect.SetTlsClientHelloChrome), so a change applies to every new
@@ -2103,6 +2121,12 @@ func applyPersistedRuntimeTuning(state *controlState) {
 	if err := applyLiveSideEffect("tls_hello", resolveTlsHelloName(state)); err != nil {
 		tlog("[control] failed to apply tls_hello: %s\n", err)
 	}
+	// The DNS keys are replayed in both directions, defaults included.
+	if err := applyLiveSideEffect("dns_servers", dnsServersValue(state)); err != nil {
+		// the parser names no entry: a url may carry a password
+		tlog("[control] failed to apply dns_servers: %s\n", err)
+	}
+	connect.SetDohBackupEnabled(dnsBackupValue(state) == "on")
 	// smart_dialer is restart-required (it is not in liveEffectKeys), so this
 	// startup replay is the only thing that hands the persisted value to the
 	// dialer. A `set` on a running provider persists and reports needs_restart;

@@ -5333,6 +5333,19 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 - A DoH client with no `DnsResolverSettings.TlsConfig` verifies against the system roots, as upstream does. A set `TlsConfig` still wins.
 - The platform connection keeps its pinned roots (`DefaultTlsConfig`).
 - Lookups that use DoH alone, such as the carrier names of HTTP/3 over a SOCKS5 proxy, now get answers.
-- A host with no certificate store gets no DoH answer. The Docker image installs `ca-certificates`.
+- A host with no certificate store gets the built-in public roots for DoH only (`net_http_doh_roots.go`, `golang.org/x/crypto/x509roots/fallback/bundle`). `x509.SetFallbackRoots` is not used, so no other tls client changes. The Docker image installs `ca-certificates`.
 
 **How to Identify in New Upstream**: search for `tls.Config` in `net_http_doh.go`.
+
+## Secure DNS: backup servers, own servers and a fallback warning (2026-12-24)
+
+**Purpose**: Keep DNS encrypted on networks that drop the four default DoH servers, let an operator name their own, and say so when names go out in plain DNS.
+
+**Files changed**: `net_http_doh.go`, `net_http_doh_bootstrap.go`, `net_http_doh_control.go`, `net_http_doh_tls_name.go`, `net_http_internal_doh.go`, `transport_h3_proxy_resolver.go`, `net.go`, `metrics_persist.go`, `provider/`, `internal/urnettools/`. **Files added**: `net_http_doh_roots.go`, `net_http_doh_servers.go`, `net_http_doh_plain_fallback.go`, `provider/dns_settings.go`, `testdata/doh_chains/`.
+
+**Behavior**:
+- Backups (`BackupDohServersIpv4`) are asked only when no primary sends a DNS response. The shipped backups go only with the shipped primaries, so a caller that replaces the primary list keeps its names on its own servers.
+- Named servers (`SetUserDnsServers`) apply to running caches. Resolvers marked `fixedServers` and `DohCache.Forward` never use them.
+- `testdata/doh_chains` holds each resolver's certificate chain. `TestDohRootsVerifyTheShippedResolvers` checks them against the built-in roots as of the day they were recorded. A new default or backup server needs its chain there.
+
+**How to Identify in New Upstream**: search for `BackupDohServers` or `userDns` in `net_http_doh*.go`.

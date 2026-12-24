@@ -53,3 +53,7 @@ The Source Code Form of the modified file is in the public source tree at `third
 - **License**: MIT (`sctp/LICENSE`).
 
 The modified source is in the public source tree at `sctp/` and in the release tag's source archive.
+
+## Mozilla root certificates (golang.org/x/crypto/x509roots/fallback)
+
+DoH uses this list on a host with no certificate store. The Go code is under the BSD 3-Clause license of the Go project. The certificate data comes from the Mozilla NSS trust store, `certdata.txt`, which is under the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/). Its source is at https://hg.mozilla.org/projects/nss.
