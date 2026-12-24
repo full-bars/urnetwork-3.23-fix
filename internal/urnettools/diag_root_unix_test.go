@@ -172,3 +172,54 @@ func TestDiagRootReadsOnlyWhatTheAccountMayRead(t *testing.T) {
 	}
 	f.Close()
 }
+
+// TestDiagRootRefusesHardLinkedRead: a hard link in the state directory can
+// name a file elsewhere that the provider account cannot reach. Root refuses
+// it on both the state read and the walked log path; an ordinary user's own
+// read still works.
+func TestDiagRootRefusesHardLinkedRead(t *testing.T) {
+	base := diagRealTempDir(t)
+	state := filepath.Join(base, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.txt")
+	diagWriteTestFile(t, outside, "outside line\n")
+	link := filepath.Join(state, "provider.log")
+	if err := os.Link(outside, link); err != nil {
+		t.Skipf("hardlink not permitted here: %v", err)
+	}
+	h, err := openStateDirHandle(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	prev := diagToolIsRoot
+	diagToolIsRoot = func() bool { return false }
+	f, err := h.openReadable("provider.log")
+	diagToolIsRoot = prev
+	if err != nil {
+		t.Fatalf("an ordinary read of its own file was refused: %v", err)
+	}
+	f.Close()
+
+	diagActAsRoot(t)
+	if f, err := h.openReadable("provider.log"); err == nil {
+		f.Close()
+		t.Fatal("root read a hard-linked state file")
+	} else if !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	account, err := openStateDirHandle(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer account.Close()
+	if f, err := diagOpenLogForAccount(link, account); err == nil {
+		f.Close()
+		t.Fatal("root opened a hard-linked log path")
+	} else if !strings.Contains(err.Error(), "hard link") {
+		t.Fatalf("unexpected log path error: %v", err)
+	}
+}

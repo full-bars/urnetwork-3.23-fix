@@ -146,6 +146,14 @@ func finishStateRead(fd int, full string) (*os.File, error) {
 		unix.Close(fd)
 		return nil, fmt.Errorf("refusing to read %s: not a regular file (symlink, FIFO or directory)", full)
 	}
+	// A second name for the same inode can point at a file elsewhere that the
+	// state directory's owner only shares the inode with. Root refuses it; an
+	// ordinary user already reads with its own rights, so its own hard link
+	// stays readable.
+	if diagToolIsRoot() && stat.Nlink > 1 {
+		unix.Close(fd)
+		return nil, fmt.Errorf("refusing to read %s: file has %d hard links", full, stat.Nlink)
+	}
 	// Regular file confirmed: return it to blocking mode.
 	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, 0); err != nil {
 		unix.Close(fd)
