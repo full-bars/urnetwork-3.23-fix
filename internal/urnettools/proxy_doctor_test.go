@@ -780,6 +780,10 @@ func stubDoctorProvider(t *testing.T, stateDir string, running bool, env map[str
 		return nil
 	}
 	t.Cleanup(func() { readEnviron = origReadEnv })
+	// The stub PID may belong to a real process on the test host.
+	origArgs := readProcessArgs
+	readProcessArgs = func(int) []string { return nil }
+	t.Cleanup(func() { readProcessArgs = origArgs })
 }
 
 // seedDoctorPool writes a pool of cached URL proxies, of which `running` are
@@ -930,6 +934,7 @@ func TestProxyDoctor_OOMModeFromProviderProcessEnv(t *testing.T) {
 func TestProxyDoctor_StaleOOMCapWarns(t *testing.T) {
 	_, stateDir := setupDoctorFixtureHome(t)
 	fixed := proxyDoctorNow()
+	setDoctorOOMMode(t, stateDir, "on")
 
 	writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{
 		"cap":        40,
@@ -959,9 +964,9 @@ func TestProxyDoctor_StaleOOMCapWarns(t *testing.T) {
 		"since_unix": fixed.Add(-24 * time.Hour).Unix(),
 	})
 	out, err = runDoctorCapture(t)
-	doctorWantExit(t, err, 0)
-	if strings.Contains(out, "has been standing") || strings.Contains(out, "warning:") {
-		t.Errorf("a 1-day-old OOM cap must not warn:\n%s", out)
+	doctorWantExit(t, err, 2)
+	if strings.Contains(out, "has been standing") || !strings.Contains(out, "OOM cap 40 is active") {
+		t.Errorf("a 1-day-old OOM cap is active but not old:\n%s", out)
 	}
 }
 
@@ -1170,6 +1175,7 @@ func TestProxyDoctor_WarningLinesSayWhatAndHowToFix(t *testing.T) {
 	t.Run("memory cap stale", func(t *testing.T) {
 		_, stateDir := setupDoctorFixtureHome(t)
 		fixed := proxyDoctorNow()
+		setDoctorOOMMode(t, stateDir, "on")
 		writeDoctorJSON(t, filepath.Join(stateDir, "oom_cap.json"), map[string]any{
 			"cap":        40,
 			"since_unix": fixed.Add(-8 * 24 * time.Hour).Unix(),

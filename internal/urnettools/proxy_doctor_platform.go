@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,14 @@ const (
 	proxyDoctorPlatformEarlyStopShare       = 0.8
 	proxyDoctorPlatformErrorStopConsecutive = 3
 	proxyDoctorPlatformMinHistogramBuckets  = 60
+	// the wait after a 429 that names none
+	proxyDoctorPlatformThrottleWait = 15 * time.Minute
+	// a group of at least this many proxies must have this many answers of
+	// its own before a run may stop early
+	proxyDoctorPlatformGroupMin     = 5
+	proxyDoctorPlatformGroupSamples = 3
+	// the provider counts from its own start, so zero says nothing before this
+	proxyDoctorTrafficMinUptime = 15 * time.Minute
 )
 
 var (
@@ -96,7 +105,10 @@ type ProxyDoctorPlatform struct {
 	Provided               *ProxyDoctorPlatformProvided `json:"network_provided,omitempty"`
 	CheckedCount           int                          `json:"checked_count,omitempty"`
 	RequestCount           int                          `json:"request_count,omitempty"`
-	BudgetSkipped          int                          `json:"budget_skipped,omitempty"`
+	NotCheckedCount        int                          `json:"not_checked_count,omitempty"`
+	NoTrafficRecordCount   int                          `json:"no_traffic_record_count,omitempty"`
+	CountingFor            string                       `json:"counting_for,omitempty"`
+	GroupsNotChecked       []string                     `json:"groups_not_checked,omitempty"`
 	Groups                 []ProxyDoctorPlatformGroup   `json:"groups,omitempty"`
 	RefusedCount           int                          `json:"refused_count,omitempty"`
 	UnknownReasonCount     int                          `json:"unknown_reason_count,omitempty"`
@@ -195,6 +207,10 @@ type doctorPlatformCandidate struct {
 	groupLabel string
 }
 
+func (c doctorPlatformCandidate) groupKey() string {
+	return c.groupKind + "\x00" + c.groupLabel
+}
+
 type doctorPlatformLocal struct {
 	stateDir             string
 	networkID            string
@@ -202,6 +218,8 @@ type doctorPlatformLocal struct {
 	jwt                  string
 	upCount              int
 	idleCount            int
+	uncoveredCount       int
+	countingFor          string
 	trafficOK            bool
 	trafficAt            string
 	skipNote             string
@@ -212,8 +230,31 @@ type doctorPlatformLocal struct {
 	mappedCount          int
 }
 
+// skipped is the platform section of a run that sent nothing, and why.
+func (l *doctorPlatformLocal) skipped(note string) *ProxyDoctorPlatform {
+	p := l.section("skipped")
+	p.Note = note
+	return p
+}
+
+func (l *doctorPlatformLocal) section(status string) *ProxyDoctorPlatform {
+	return &ProxyDoctorPlatform{
+		Status:                 status,
+		LocalTrafficAt:         l.trafficAt,
+		UpCount:                l.upCount,
+		IdleUpCount:            l.idleCount,
+		NoTrafficRecordCount:   l.uncoveredCount,
+		CountingFor:            l.countingFor,
+		MappedCount:            l.mappedCount,
+		UnmatchedCount:         l.unmatchedCount,
+		NetworkMismatchCount:   l.networkMismatchCount,
+		DuplicateIdentityCount: l.duplicateCount,
+	}
+}
+
 type doctorPlatformReasonOutcome struct {
 	code    string
+	kind    string // tells apart the answers that share the code none
 	line    string
 	action  string
 	unknown bool
@@ -282,22 +323,12 @@ func runProxyDoctorPlatform(out io.Writer, target doctorTargetInfo, report *Prox
 	if err != nil {
 		urlState = nil
 	}
-	local := loadDoctorPlatformLocal(stateDir, state, urlState)
+	local := loadDoctorPlatformLocal(target, report, state, urlState, now)
 
 	interactive := proxyDoctorStdoutIsTerminal()
 	if jsonMode || !interactive {
 		if local.skipNote != "" {
-			p := &ProxyDoctorPlatform{
-				Status:                 "skipped",
-				Note:                   local.skipNote,
-				LocalTrafficAt:         local.trafficAt,
-				UpCount:                local.upCount,
-				IdleUpCount:            local.idleCount,
-				MappedCount:            local.mappedCount,
-				UnmatchedCount:         local.unmatchedCount,
-				NetworkMismatchCount:   local.networkMismatchCount,
-				DuplicateIdentityCount: local.duplicateCount,
-			}
+			p := local.skipped(local.skipNote)
 			if !jsonMode {
 				writeProxyDoctorPlatformText(out, p)
 			}
@@ -314,34 +345,21 @@ func runProxyDoctorPlatform(out io.Writer, target doctorTargetInfo, report *Prox
 			return &p
 		}
 		if rec != nil && rec.RetryNotBefore.After(now) {
-			p := &ProxyDoctorPlatform{
-				Status:                 "skipped",
-				Note:                   fmt.Sprintf("the platform throttled requests; wait until %s before checking again", rec.RetryNotBefore.UTC().Format(time.RFC3339)),
-				LocalTrafficAt:         local.trafficAt,
-				UpCount:                local.upCount,
-				IdleUpCount:            local.idleCount,
-				MappedCount:            local.mappedCount,
-				UnmatchedCount:         local.unmatchedCount,
-				NetworkMismatchCount:   local.networkMismatchCount,
-				DuplicateIdentityCount: local.duplicateCount,
-				ThrottledUntil:         rec.RetryNotBefore.UTC().Format(time.RFC3339),
-			}
+			p := local.skipped(fmt.Sprintf("the platform throttled requests; wait until %s before checking again", rec.RetryNotBefore.UTC().Format(time.RFC3339)))
+			p.ThrottledUntil = rec.RetryNotBefore.UTC().Format(time.RFC3339)
 			if !jsonMode {
 				writeProxyDoctorPlatformText(out, p)
 			}
 			return p
 		}
-		p := &ProxyDoctorPlatform{
-			Status:                 "skipped",
-			Note:                   "cached results only and none match within 5 minutes; run 'urnet-tools proxy doctor' in a terminal to check the platform",
-			LocalTrafficAt:         local.trafficAt,
-			UpCount:                local.upCount,
-			IdleUpCount:            local.idleCount,
-			MappedCount:            local.mappedCount,
-			UnmatchedCount:         local.unmatchedCount,
-			NetworkMismatchCount:   local.networkMismatchCount,
-			DuplicateIdentityCount: local.duplicateCount,
+		if rec != nil && rec.NextCheckAt.After(now) {
+			p := local.skipped(fmt.Sprintf("the platform was asked less than 5 minutes ago and the idle proxies have changed since; run again after %s", rec.NextCheckAt.UTC().Format(time.RFC3339)))
+			if !jsonMode {
+				writeProxyDoctorPlatformText(out, p)
+			}
+			return p
 		}
+		p := local.skipped("cached results only and none match within 5 minutes; run 'urnet-tools proxy doctor' in a terminal to check the platform")
 		if !jsonMode {
 			writeProxyDoctorPlatformText(out, p)
 		}
@@ -349,17 +367,7 @@ func runProxyDoctorPlatform(out io.Writer, target doctorTargetInfo, report *Prox
 	}
 
 	if local.skipNote != "" {
-		p := &ProxyDoctorPlatform{
-			Status:                 "skipped",
-			Note:                   local.skipNote,
-			LocalTrafficAt:         local.trafficAt,
-			UpCount:                local.upCount,
-			IdleUpCount:            local.idleCount,
-			MappedCount:            local.mappedCount,
-			UnmatchedCount:         local.unmatchedCount,
-			NetworkMismatchCount:   local.networkMismatchCount,
-			DuplicateIdentityCount: local.duplicateCount,
-		}
+		p := local.skipped(local.skipNote)
 		writeProxyDoctorPlatformText(out, p)
 		return p
 	}
@@ -373,18 +381,14 @@ func runProxyDoctorPlatform(out io.Writer, target doctorTargetInfo, report *Prox
 		return &p
 	}
 	if rec != nil && rec.RetryNotBefore.After(now) {
-		p := &ProxyDoctorPlatform{
-			Status:                 "skipped",
-			Note:                   fmt.Sprintf("the platform throttled requests; wait until %s before checking again", rec.RetryNotBefore.UTC().Format(time.RFC3339)),
-			LocalTrafficAt:         local.trafficAt,
-			UpCount:                local.upCount,
-			IdleUpCount:            local.idleCount,
-			MappedCount:            local.mappedCount,
-			UnmatchedCount:         local.unmatchedCount,
-			NetworkMismatchCount:   local.networkMismatchCount,
-			DuplicateIdentityCount: local.duplicateCount,
-			ThrottledUntil:         rec.RetryNotBefore.UTC().Format(time.RFC3339),
-		}
+		p := local.skipped(fmt.Sprintf("the platform throttled requests; wait until %s before checking again", rec.RetryNotBefore.UTC().Format(time.RFC3339)))
+		p.ThrottledUntil = rec.RetryNotBefore.UTC().Format(time.RFC3339)
+		writeProxyDoctorPlatformText(out, p)
+		return p
+	}
+
+	if rec != nil && rec.NextCheckAt.After(now) {
+		p := local.skipped(fmt.Sprintf("the platform was asked less than 5 minutes ago and the idle proxies have changed since; run again after %s", rec.NextCheckAt.UTC().Format(time.RFC3339)))
 		writeProxyDoctorPlatformText(out, p)
 		return p
 	}
@@ -395,17 +399,21 @@ func runProxyDoctorPlatform(out io.Writer, target doctorTargetInfo, report *Prox
 	fmt.Fprintln(out, "Platform check (fetching provider status; Ctrl-C keeps what was checked):")
 	p, retryNotBefore := fetchDoctorPlatform(ctx, out, local, now)
 	writeProxyDoctorPlatformBody(out, p)
-	if p.Status == "checked" {
-		_ = writeProxyDoctorPlatformCache(stateDir, fingerprint, now, retryNotBefore, *p)
-	}
+	_ = writeProxyDoctorPlatformCache(stateDir, fingerprint, proxyDoctorPlatformNow(), retryNotBefore, *p)
 	return p
 }
 
-// Idle means zero billable bytes in the local proxy_traffic.state snapshot,
-// the only per-proxy traffic window available locally. If the snapshot is
-// missing or does not cover an up proxy, the proxy is not counted as idle.
-func loadDoctorPlatformLocal(stateDir string, state *doctorProxyState, urlState *doctorProxyURLState) *doctorPlatformLocal {
+// Idle means zero billable bytes since the provider started, read from the
+// local proxy_traffic.state snapshot. An up proxy the snapshot does not cover
+// is counted apart: its traffic is unknown, not zero.
+func loadDoctorPlatformLocal(target doctorTargetInfo, report *ProxyDoctorReport, state *doctorProxyState, urlState *doctorProxyURLState, now time.Time) *doctorPlatformLocal {
+	stateDir := report.StateDir
 	local := &doctorPlatformLocal{stateDir: stateDir}
+	// proxy.state keeps its up rows after the provider stops.
+	if report.ProviderRunning != nil && !*report.ProviderRunning {
+		local.skipNote = "the provider is not running, so no proxy can earn; start it with 'urnet-tools start'"
+		return local
+	}
 	if state == nil {
 		state = &doctorProxyState{Proxies: map[string]doctorProxyEntry{}}
 	}
@@ -435,13 +443,17 @@ func loadDoctorPlatformLocal(stateDir string, state *doctorProxyState, urlState 
 		return local
 	}
 
-	traffic, err := readDoctorTrafficSnapshot(stateDir)
-	if err != nil {
-		local.skipNote = "no idle proxies: cannot read the local proxy traffic snapshot"
-		return local
+	if !state.StartedAt.IsZero() {
+		uptime := now.Sub(state.StartedAt)
+		if uptime >= 0 && uptime < proxyDoctorTrafficMinUptime {
+			local.skipNote = fmt.Sprintf("too early to tell: the provider started %s and counts traffic from then; run this again when it has run for 15 minutes", formatDuration(uptime))
+			return local
+		}
+		local.countingFor = strings.TrimSuffix(formatDuration(uptime), " ago")
 	}
-	if !traffic.ok {
-		local.skipNote = "no idle proxies: no local proxy traffic snapshot (proxy_traffic.state) to identify idle proxies"
+	traffic, note := loadDoctorTraffic(target, stateDir, state.StartedAt, now)
+	if note != "" {
+		local.skipNote = "which proxies are idle is not known, their traffic is unknown: " + note
 		return local
 	}
 	local.trafficOK = true
@@ -454,14 +466,23 @@ func loadDoctorPlatformLocal(stateDir string, state *doctorProxyState, urlState 
 	var idle []idleProxy
 	for _, p := range up {
 		row, ok := matchDoctorTrafficRow(traffic, p.key, p.entry)
-		if !ok || !row.billableOK || !row.billableZero {
+		if !ok || !row.billableOK {
+			local.uncoveredCount++
+			continue
+		}
+		if !row.billableZero {
 			continue
 		}
 		idle = append(idle, idleProxy{key: p.key, entry: p.entry})
 	}
 	local.idleCount = len(idle)
 	if local.idleCount == 0 {
-		local.skipNote = fmt.Sprintf("no idle proxies: none of the %d up prox%s has zero billable bytes in the local traffic snapshot", local.upCount, pluralS(local.upCount))
+		covered := local.upCount - local.uncoveredCount
+		if covered == 0 {
+			local.skipNote = "which proxies are idle is not known: the traffic snapshot covers none of the up proxies"
+			return local
+		}
+		local.skipNote = fmt.Sprintf("no idle proxies: none of the %d up prox%s in the local traffic snapshot has zero billable bytes", covered, pluralS(covered))
 		return local
 	}
 
@@ -478,9 +499,13 @@ func loadDoctorPlatformLocal(stateDir string, state *doctorProxyState, urlState 
 		return local
 	}
 	local.networkID = networkID
-	apiURL, err := doctorPlatformAPIURL(stateDir)
+	var args []string
+	if target.provider != nil && target.provider.PID > 0 {
+		args = readProcessArgs(target.provider.PID)
+	}
+	apiURL, err := doctorPlatformAPIURL(stateDir, args)
 	if err != nil {
-		local.skipNote = "the provider API URL is not a usable http(s) URL"
+		local.skipNote = "the platform address the provider uses cannot be read, so its login was not sent anywhere"
 		return local
 	}
 	local.apiURL = apiURL
@@ -532,23 +557,91 @@ func pluralS(n int) string {
 	return "ies"
 }
 
-func doctorPlatformAPIURL(stateDir string) (string, error) {
-	if b, err := readStateFileNoFollow(stateDir, "api_url"); err == nil {
-		if s := strings.TrimSpace(string(b)); s != "" {
-			return validateDoctorPlatformAPIURL(s)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+// loadDoctorTraffic reads the per-proxy counters, or says why they cannot be
+// used. The provider rewrites the file on every health heartbeat.
+func loadDoctorTraffic(target doctorTargetInfo, stateDir string, startedAt, now time.Time) (doctorPlatformTrafficSnapshot, string) {
+	dir := stateDir
+	if d := target.procEnv["URNETWORK_PROXY_HEALTH_DIR"]; d != "" {
+		dir = d
+	}
+	traffic, err := readDoctorTrafficSnapshot(dir)
+	if err != nil {
+		return traffic, "proxy_traffic.state cannot be read"
+	}
+	if !traffic.ok {
+		return traffic, "there is no traffic snapshot (proxy_traffic.state) yet; the provider writes it every few minutes"
+	}
+	updated, err := time.Parse(time.RFC3339, traffic.updated)
+	if err != nil {
+		return traffic, "proxy_traffic.state has no readable time"
+	}
+	if !startedAt.IsZero() && updated.Before(startedAt.Truncate(time.Second)) {
+		return traffic, "the traffic snapshot is from before the provider started; run this again in a few minutes"
+	}
+	heartbeat := 5 * time.Minute
+	if d, err := time.ParseDuration(target.procEnv["URNETWORK_HEALTH_INTERVAL"]); err == nil && d >= time.Minute {
+		heartbeat = d
+	}
+	if age := now.Sub(updated); age > 3*heartbeat {
+		return traffic, fmt.Sprintf("the traffic snapshot is too old (written %s); check that the provider is running", formatDuration(age))
+	}
+	return traffic, ""
+}
+
+// doctorPlatformAPIURL resolves the API the way the provider does: its own
+// --api_url flag, then the saved network, then the main network. The login is
+// sent there, so a source that exists but cannot be read is an error and never
+// falls through to the next one.
+func doctorPlatformAPIURL(stateDir string, args []string) (string, error) {
+	if raw, ok := doctorAPIURLFlag(args); ok {
+		return validateDoctorPlatformAPIURL(raw)
+	}
+	b, err := readStateFileNoFollow(stateDir, "network.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return "https://api.bringyour.com", nil
+	}
+	if err != nil {
 		return "", err
 	}
-	if b, err := readStateFileNoFollow(stateDir, "network.json"); err == nil {
-		var nc struct {
-			ApiUrl string `json:"api_url"`
-		}
-		if json.Unmarshal(b, &nc) == nil && strings.TrimSpace(nc.ApiUrl) != "" {
-			return validateDoctorPlatformAPIURL(nc.ApiUrl)
-		}
+	var nc struct {
+		ApiUrl string `json:"api_url"`
 	}
-	return "https://api.bringyour.com", nil
+	if err := json.Unmarshal(b, &nc); err != nil {
+		return "", err
+	}
+	return validateDoctorPlatformAPIURL(nc.ApiUrl)
+}
+
+// doctorAPIURLFlag finds --api_url in a provider command line. The provider's
+// parser also takes a shortened name, so "--api" counts.
+func doctorAPIURLFlag(args []string) (string, bool) {
+	for i, arg := range args {
+		name, value, hasValue := strings.Cut(arg, "=")
+		if len(name) < len("--api") || !strings.HasPrefix("--api_url", name) {
+			continue
+		}
+		if !hasValue && i+1 < len(args) {
+			value = args[i+1]
+		}
+		return value, true
+	}
+	return "", false
+}
+
+// readProcessArgs returns the command line of a running process, or nil when
+// it cannot be read. Tests override it.
+var readProcessArgs = func(pid int) []string {
+	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && len(raw) > 0 {
+		return strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	out, err := execWithTimeout(5*time.Second, "ps", "-ww", "-p", strconv.Itoa(pid), "-o", "args=")
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(out))
 }
 
 func validateDoctorPlatformAPIURL(raw string) (string, error) {
@@ -679,15 +772,14 @@ func doctorPlatformGroupFor(key string, entry doctorProxyEntry, urlState *doctor
 	return "address range", "unknown"
 }
 
+// sanitizeDoctorPlatformURL keeps the scheme and host only. Proxy vendors put
+// login data and download tokens in the user part, the query and the path.
 func sanitizeDoctorPlatformURL(raw string) string {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return ""
 	}
-	u.User = nil
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String()
+	return u.Scheme + "://" + u.Host
 }
 
 func doctorPlatformAddressRange(ip net.IP) string {
@@ -722,6 +814,7 @@ type proxyDoctorPlatformCacheRecord struct {
 	Fingerprint    string              `json:"fingerprint"`
 	CheckedAt      time.Time           `json:"checked_at"`
 	RetryNotBefore time.Time           `json:"retry_not_before,omitempty"`
+	NextCheckAt    time.Time           `json:"next_check_at,omitempty"`
 	Report         ProxyDoctorPlatform `json:"report"`
 }
 
@@ -758,10 +851,16 @@ func writeProxyDoctorPlatformCache(stateDir, fingerprint string, now time.Time, 
 	report.Cached = false
 	rec := proxyDoctorPlatformCacheRecord{
 		Version:        1,
-		Fingerprint:    fingerprint,
 		CheckedAt:      now.UTC(),
 		RetryNotBefore: retryNotBefore.UTC(),
-		Report:         report,
+	}
+	// A run that failed or was cut short is not an answer to repeat. Only the
+	// wait the platform asked for outlives it.
+	switch report.StoppedReason {
+	case "", "early_stop", "request_budget":
+		rec.Fingerprint = fingerprint
+		rec.NextCheckAt = now.Add(proxyDoctorPlatformCacheTTL).UTC()
+		rec.Report = report
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
@@ -847,18 +946,40 @@ func doctorSameClientID(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
-func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatformLocal, now time.Time) (*ProxyDoctorPlatform, time.Time) {
-	r := &ProxyDoctorPlatform{
-		Status:                 "checked",
-		CheckedAt:              now.UTC().Format(time.RFC3339),
-		LocalTrafficAt:         local.trafficAt,
-		UpCount:                local.upCount,
-		IdleUpCount:            local.idleCount,
-		MappedCount:            local.mappedCount,
-		UnmatchedCount:         local.unmatchedCount,
-		NetworkMismatchCount:   local.networkMismatchCount,
-		DuplicateIdentityCount: local.duplicateCount,
+// doctorPlatformRetryAt is when the platform may be asked again after it
+// throttled a request that has just been answered.
+func doctorPlatformRetryAt(retryAfter time.Duration) time.Time {
+	if retryAfter <= 0 {
+		retryAfter = proxyDoctorPlatformThrottleWait
 	}
+	return proxyDoctorPlatformNow().Add(retryAfter)
+}
+
+// spreadDoctorCandidates takes one proxy of each group in turn, so a large
+// group cannot use up the run before a small one is looked at.
+func spreadDoctorCandidates(candidates []doctorPlatformCandidate) []doctorPlatformCandidate {
+	var order []string
+	byGroup := map[string][]doctorPlatformCandidate{}
+	for _, c := range candidates {
+		if _, ok := byGroup[c.groupKey()]; !ok {
+			order = append(order, c.groupKey())
+		}
+		byGroup[c.groupKey()] = append(byGroup[c.groupKey()], c)
+	}
+	out := make([]doctorPlatformCandidate, 0, len(candidates))
+	for round := 0; len(out) < len(candidates); round++ {
+		for _, key := range order {
+			if round < len(byGroup[key]) {
+				out = append(out, byGroup[key][round])
+			}
+		}
+	}
+	return out
+}
+
+func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatformLocal, now time.Time) (*ProxyDoctorPlatform, time.Time) {
+	r := local.section("checked")
+	r.CheckedAt = now.UTC().Format(time.RFC3339)
 	var retryNotBefore time.Time
 	strategy := proxyDoctorPlatformNewStrategy(ctx)
 
@@ -880,10 +1001,8 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 			return r, retryNotBefore
 		}
 		if statusCode == http.StatusTooManyRequests || (statusCode == http.StatusServiceUnavailable && retryAfter > 0) {
-			if retryAfter > 0 {
-				retryNotBefore = now.Add(retryAfter)
-				r.ThrottledUntil = retryNotBefore.UTC().Format(time.RFC3339)
-			}
+			retryNotBefore = doctorPlatformRetryAt(retryAfter)
+			r.ThrottledUntil = retryNotBefore.UTC().Format(time.RFC3339)
 			r.StoppedReason = "throttled"
 			return r, retryNotBefore
 		}
@@ -922,6 +1041,11 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 	proxyDoctorPlatformShuffle(len(candidates), func(i, j int) {
 		candidates[i], candidates[j] = candidates[j], candidates[i]
 	})
+	candidates = spreadDoctorCandidates(candidates)
+	groupSizes := map[string]int{}
+	for _, c := range candidates {
+		groupSizes[c.groupKey()]++
+	}
 	limit := len(candidates)
 	if limit > proxyDoctorPlatformMaxClientRequests {
 		limit = proxyDoctorPlatformMaxClientRequests
@@ -967,10 +1091,8 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 				continue
 			}
 			if statusCode == http.StatusTooManyRequests || (statusCode == http.StatusServiceUnavailable && retryAfter > 0) {
-				if retryAfter > 0 {
-					retryNotBefore = now.Add(retryAfter)
-					r.ThrottledUntil = retryNotBefore.UTC().Format(time.RFC3339)
-				}
+				retryNotBefore = doctorPlatformRetryAt(retryAfter)
+				r.ThrottledUntil = retryNotBefore.UTC().Format(time.RFC3339)
 				r.StoppedReason = "throttled"
 				break
 			}
@@ -1034,9 +1156,14 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 		if outcome.missing {
 			r.MissingEvidenceCount++
 		}
-		reasonCodeCounts[outcome.code]++
+		// "none" covers offered and never offered, which are different answers
+		answer := outcome.code
+		if outcome.kind != "" {
+			answer += " (" + outcome.kind + ")"
+		}
+		reasonCodeCounts[answer]++
 
-		groupKey := cand.groupKind + "\x00" + cand.groupLabel
+		groupKey := cand.groupKey()
 		g, ok := groups[groupKey]
 		if !ok {
 			g = &ProxyDoctorPlatformGroup{Kind: cand.groupKind, Label: cand.groupLabel}
@@ -1063,7 +1190,7 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 		}
 		fmt.Fprintf(out, "  [%s %s] %s: %s\n", cand.groupKind, cand.groupLabel, cand.maskedAddr, outcome.line)
 
-		if r.CheckedCount >= proxyDoctorPlatformEarlyStopMin {
+		if r.CheckedCount >= proxyDoctorPlatformEarlyStopMin && doctorPlatformGroupsSampled(groupSizes, groups) {
 			if topCode, topCount, _, ok := doctorPlatformDominantReason(reasonCodeCounts, r.CheckedCount); ok {
 				r.StoppedReason = "early_stop"
 				r.StoppedDetail = fmt.Sprintf("%s accounts for %d of %d checked (at least 80%% and at least twice the next)", topCode, topCount, r.CheckedCount)
@@ -1072,9 +1199,15 @@ func fetchDoctorPlatform(ctx context.Context, out io.Writer, local *doctorPlatfo
 		}
 	}
 
+	r.NotCheckedCount = len(local.candidates) - r.CheckedCount
 	if r.StoppedReason == "" && len(local.candidates) > proxyDoctorPlatformMaxClientRequests {
-		r.BudgetSkipped = len(local.candidates) - proxyDoctorPlatformMaxClientRequests
 		r.StoppedReason = "request_budget"
+	}
+	for _, c := range local.candidates {
+		if groups[c.groupKey()] == nil && groupSizes[c.groupKey()] > 0 {
+			r.GroupsNotChecked = append(r.GroupsNotChecked, fmt.Sprintf("%s %s (%d)", c.groupKind, c.groupLabel, groupSizes[c.groupKey()]))
+			groupSizes[c.groupKey()] = 0
+		}
 	}
 
 	ordered := make([]*ProxyDoctorPlatformGroup, 0, len(groups))
@@ -1128,6 +1261,7 @@ func classifyDoctorPlatformStatus(status doctorPlatformProviderStatus) doctorPla
 		case pass && appearancesKnown && appearances == 0:
 			return doctorPlatformReasonOutcome{
 				code:    "none",
+				kind:    "not offered",
 				line:    "No platform limit holds it back: eligible, not offered this hour (zero appearances, admission passes).",
 				action:  "Check again later and watch for offers.",
 				missing: missing,
@@ -1135,6 +1269,7 @@ func classifyDoctorPlatformStatus(status doctorPlatformProviderStatus) doctorPla
 		case pass && appearancesKnown && appearances > 0:
 			return doctorPlatformReasonOutcome{
 				code:    "none",
+				kind:    "offered",
 				line:    fmt.Sprintf("Eligible; offered %d time(s) this hour.", appearances),
 				action:  "Check billable traffic and contract outcomes; offers exist but no billable bytes moved locally.",
 				missing: missing,
@@ -1142,6 +1277,7 @@ func classifyDoctorPlatformStatus(status doctorPlatformProviderStatus) doctorPla
 		case pass && !appearancesKnown:
 			return doctorPlatformReasonOutcome{
 				code:    "none",
+				kind:    "offers unknown",
 				line:    "Eligible, but this hour's appearances are unknown.",
 				action:  "Check again later; the platform did not report a complete appearance history.",
 				missing: true,
@@ -1149,6 +1285,7 @@ func classifyDoctorPlatformStatus(status doctorPlatformProviderStatus) doctorPla
 		default:
 			return doctorPlatformReasonOutcome{
 				code:    "none",
+				kind:    "incomplete",
 				line:    "No platform limit is listed, but admission or appearance evidence is incomplete.",
 				action:  "Check again later; the platform did not return complete admission and appearance evidence.",
 				missing: true,
@@ -1190,6 +1327,17 @@ func doctorPlatformAppearanceSum(a *doctorPlatformAppearances) (sum int64, known
 		sum += count
 	}
 	return sum, true
+}
+
+// doctorPlatformGroupsSampled reports whether every group large enough to
+// matter has answers of its own.
+func doctorPlatformGroupsSampled(sizes map[string]int, groups map[string]*ProxyDoctorPlatformGroup) bool {
+	for key, size := range sizes {
+		if size >= proxyDoctorPlatformGroupMin && (groups[key] == nil || groups[key].Checked < proxyDoctorPlatformGroupSamples) {
+			return false
+		}
+	}
+	return true
 }
 
 // doctorPlatformDominantReason applies the early-stop rule: after at least
@@ -1239,11 +1387,18 @@ func writeProxyDoctorPlatformBody(out io.Writer, p *ProxyDoctorPlatform) {
 		return
 	}
 	if p.LocalTrafficAt != "" {
-		fmt.Fprintf(out, "  Idle up proxies: %d of %d (zero billable bytes in the local traffic snapshot updated %s)\n",
-			p.IdleUpCount, p.UpCount, p.LocalTrafficAt)
+		since := ""
+		if p.CountingFor != "" {
+			since = " in the " + p.CountingFor + " since the provider started"
+		}
+		fmt.Fprintf(out, "  Idle up proxies: %d of %d (zero billable bytes%s; snapshot %s)\n",
+			p.IdleUpCount, p.UpCount, since, p.LocalTrafficAt)
 	} else if p.UpCount > 0 {
 		fmt.Fprintf(out, "  Idle up proxies: %d of %d (zero billable bytes in the local traffic snapshot)\n",
 			p.IdleUpCount, p.UpCount)
+	}
+	if p.NoTrafficRecordCount > 0 {
+		fmt.Fprintf(out, "  Not judged: %d with no traffic record\n", p.NoTrafficRecordCount)
 	}
 	if p.TotalClients != nil {
 		truncated := ""
@@ -1270,8 +1425,8 @@ func writeProxyDoctorPlatformBody(out io.Writer, p *ProxyDoctorPlatform) {
 	case "early_stop":
 		fmt.Fprintf(out, "  Stopped early after %d checked: %s.\n", p.CheckedCount, p.StoppedDetail)
 	case "request_budget":
-		fmt.Fprintf(out, "  Stopped after %d checked: request budget reached (%d idle proxies not checked; at most %d per run).\n",
-			p.CheckedCount, p.BudgetSkipped, proxyDoctorPlatformMaxClientRequests)
+		fmt.Fprintf(out, "  Stopped after %d checked: request budget reached (at most %d per run).\n",
+			p.CheckedCount, proxyDoctorPlatformMaxClientRequests)
 	case "throttled":
 		if p.ThrottledUntil != "" {
 			fmt.Fprintf(out, "  Stopped after %d checked: the platform throttled requests; wait until %s.\n", p.CheckedCount, p.ThrottledUntil)
@@ -1279,7 +1434,7 @@ func writeProxyDoctorPlatformBody(out io.Writer, p *ProxyDoctorPlatform) {
 			fmt.Fprintf(out, "  Stopped after %d checked: the platform throttled requests.\n", p.CheckedCount)
 		}
 	case "repeated_errors":
-		fmt.Fprintf(out, "  Stopped after %d checked: repeated request errors.\n", p.CheckedCount)
+		fmt.Fprintf(out, "  Stopped after %d checked: repeated request errors in a row.\n", p.CheckedCount)
 	case "interrupted":
 		fmt.Fprintf(out, "  Interrupted after %d checked: kept the results checked so far.\n", p.CheckedCount)
 	case "timeout":
@@ -1295,6 +1450,12 @@ func writeProxyDoctorPlatformBody(out io.Writer, p *ProxyDoctorPlatform) {
 			p.RefusedCount, p.UnknownReasonCount, p.MissingEvidenceCount, p.TimeoutCount, p.ErrorCount)
 	}
 
+	if p.NotCheckedCount > 0 {
+		fmt.Fprintf(out, "  Not checked: %d idle prox%s\n", p.NotCheckedCount, pluralS(p.NotCheckedCount))
+	}
+	for _, g := range p.GroupsNotChecked {
+		fmt.Fprintf(out, "  No answer yet for %s\n", g)
+	}
 	for _, g := range p.Groups {
 		fmt.Fprintf(out, "  By %s %s (%d checked):\n", g.Kind, g.Label, g.Checked)
 		for _, reason := range g.Reasons {
