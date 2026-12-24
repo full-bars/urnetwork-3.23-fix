@@ -158,6 +158,8 @@ type doctorTargetInfo struct {
 	procEnv  map[string]string
 	provider *Provider
 	note     string
+	// dryRun asks the platform nothing and saves nothing.
+	dryRun bool
 }
 
 func cmdProxyDoctor(t Target, positionals []string) error {
@@ -185,12 +187,14 @@ func dockerProxyDoctorErr(err error) error {
 }
 
 func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error {
-	jsonMode := false
+	jsonMode, dryRun := false, false
 	var extra []string
 	for _, a := range positionals {
 		switch a {
 		case "--json", "-j", "--json=true":
 			jsonMode = true
+		case "--dry-run":
+			dryRun = true
 		default:
 			extra = append(extra, a)
 		}
@@ -217,6 +221,7 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 		return err
 	}
 
+	target.dryRun = dryRun
 	var idle []doctorIdleProxy
 	report.Traffic, idle = readDoctorTraffic(target, report, now)
 	report.Platform = runProxyDoctorPlatform(errOut, target, report, idle, jsonMode)
@@ -491,6 +496,9 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 
 	heldCount, heldCapVal, heldCapSource := computeHeldByCaps(len(eligible), runningCount, runningURLCount, caps)
 	if heldCount > 0 {
+		// Raw cap values are on different scales, so name the cap that
+		// leaves the fewest open slots.
+		caps.BindingCap, caps.BindingSource = heldCapVal, heldCapSource
 		warnings = append(warnings, formatDoctorHeldWarning(heldCount, heldCapSource, heldCapVal, caps.ThrashExpiresAt))
 	}
 	if recordedHeldCount > 0 {
@@ -786,7 +794,10 @@ func resolveDoctorOOMCapMode(stateDir string, procEnv map[string]string) (mode, 
 		case "on", "1", "true", "yes":
 			mode, source = "on", s.label
 		case "shadow":
-			mode, source = "shadow", s.label
+			// shadow never takes over from a source that says on
+			if mode != "on" {
+				mode, source = "shadow", s.label
+			}
 		}
 	}
 	return mode, source

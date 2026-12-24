@@ -122,6 +122,23 @@ func diagObservedServerAddresses(text string) []string {
 // tests.
 var diagHomeForUser = homeForUser
 
+// diagAddressTokenRe matches what could be a written IPv6 address.
+var diagAddressTokenRe = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f.]*`)
+
+// diagAddAddressSpellings gives every other spelling of a server address in
+// text the same stand-in: upper case, or zeros written out.
+func diagAddAddressSpellings(repl map[string]string, text string, proxyHosts map[string]bool) {
+	for _, token := range diagAddressTokenRe.FindAllString(text, -1) {
+		addr, err := netip.ParseAddr(token)
+		if err != nil || proxyHosts[token] {
+			continue
+		}
+		if standin := repl[addr.Unmap().String()]; strings.HasPrefix(standin, "server-ip-") {
+			repl[token] = standin
+		}
+	}
+}
+
 // diagServerReplacements maps this server's own identifying strings to
 // stable stand-ins. Proxy hosts are never replaced. IP stand-ins are
 // numbered in sorted order so the same address always gets the same
@@ -405,6 +422,7 @@ func buildShareArchive(bundle *diagBundle) (string, error) {
 	}
 	proxyHosts := diagProxyHosts(combined.String())
 	repl := diagServerReplacements(proxyHosts, diagObservedServerAddresses(combined.String()))
+	diagAddAddressSpellings(repl, combined.String(), proxyHosts)
 	// The share may be made by another account than the provider's, such as
 	// root, so its own home is not enough.
 	if home := bundle.accountHome; home != "" && filepath.Clean(home) != "/" {

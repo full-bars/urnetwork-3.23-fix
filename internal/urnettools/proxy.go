@@ -372,6 +372,9 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 		if all || len(include) > 0 || len(exclude) > 0 {
 			return fmt.Errorf("proxy doctor operates on ONE provider — --all/--include/--exclude do not apply; use --unit/--user/--network to target it")
 		}
+		if dryRun {
+			positionals = append(positionals, "--dry-run")
+		}
 		return cmdProxyDoctor(t, positionals)
 	}
 

@@ -301,7 +301,10 @@ func proxyDoctorVerdict(r *ProxyDoctorReport) ProxyDoctorVerdict {
 	// as the platform's answer right now.
 	age := doctorAnswerAge(p, r.Time)
 	// Speak about the largest class, and never hide a held back proxy.
+	unclear := counts[doctorClassUnclear]
 	switch {
+	case unclear > held && unclear > wait && unclear > fine:
+		return ProxyDoctorVerdict{"unknown", idle + " The platform gave no clear reason for most." + doctorAlsoHeld(held) + age, lead[doctorClassUnclear].Action}
 	case held > 0 && held >= wait && held >= fine:
 		c := lead[doctorClassHeld]
 		return ProxyDoctorVerdict{"platform_reason", fmt.Sprintf("%s The platform holds back %d of %s. Main reason: %s (%d).%s", idle, held, of, doctorPlatformCauses[c.Cause].short, c.Count, age), c.Action}
@@ -335,7 +338,12 @@ func doctorAnswerAge(p *ProxyDoctorPlatform, nowText string) string {
 	}
 	age := now.Sub(newest)
 	if age <= proxyDoctorPlatformCacheTTL {
-		return ""
+		// one fresh answer must not pass the older ones off as current
+		oldest, err := time.Parse(time.RFC3339, p.OldestAnswerAt)
+		if err != nil || now.Sub(oldest) <= proxyDoctorPlatformCacheTTL {
+			return ""
+		}
+		return fmt.Sprintf(" Some platform answers are %s old.", strings.TrimSuffix(formatDuration(now.Sub(oldest)), " ago"))
 	}
 	return fmt.Sprintf(" The newest platform answer was %s.", formatDuration(age))
 }

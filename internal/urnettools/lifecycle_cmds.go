@@ -131,6 +131,7 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 	// Clean up platform lifecycle artifacts: on Unix the auto-update timer,
 	// on Windows the scheduled tasks (heavyweight review S7).
 	cleanupLifecycleFn(p)
+	removeRootSystemService(p)
 	// Only remove paths that look like real install paths — never "/" or
 	// a bare relative path.
 	// Both guards clean the path so "/" and "/./" are caught identically.

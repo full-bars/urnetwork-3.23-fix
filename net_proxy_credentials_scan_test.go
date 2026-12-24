@@ -39,15 +39,14 @@ func TestRedactProxyCredentialsScanStaysLinear(t *testing.T) {
 		}
 	}
 
-	// just over the bound the scan stops at the bound, so the run in front of it
-	// stays: one byte of the credential and the address are printed
+	// just over the bound the whole word goes, so no byte of it is printed
 	justOver := strings.Repeat("p", proxyCredentialScanLimit+1) + "@" + hostPort
 	out, count := scanned(justOver)
 	if count > passesPerCredential*proxyCredentialScanLimit {
 		t.Fatalf("a credential over the bound scanned %d bytes, bound is %d", count, proxyCredentialScanLimit)
 	}
-	if want := strings.Repeat("p", 1) + hostPort; out != want {
-		t.Fatalf("a credential just over the bound printed %q, want %q", out, want)
+	if out != hostPort {
+		t.Fatalf("a credential just over the bound printed %q, want %q", out, hostPort)
 	}
 
 	// and the cost grows with the line, not with the number of at-signs on it

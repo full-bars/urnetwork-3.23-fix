@@ -307,7 +307,21 @@ func cmdUpdate(args []string, force, dryRun bool) error {
 			kept = append(kept, p)
 		}
 		if len(chosen) > 0 && len(kept) == 0 {
-			return nil
+			// No provider moves, but the tool can still be behind the release.
+			if cfg.ToolDigest == "" || isDowngrade(ToolVersion, cfg.Tag) || !isToolNewerThanRunning(cfg.Tag, cfg.ToolDigest) {
+				return nil
+			}
+			if dryRun {
+				fmt.Printf("would update urnet-tools to %s\n", cfg.Tag)
+				return nil
+			}
+			stageDir, serr := newStageDir()
+			if serr != nil {
+				return serr
+			}
+			defer os.RemoveAll(stageDir)
+			cfg.StageDir = stageDir
+			return selfUpdateToolFn(cfg)
 		}
 		chosen = kept
 		if isDowngrade(ToolVersion, cfg.Tag) {

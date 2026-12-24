@@ -827,7 +827,7 @@ func runProxyDoctorPlatform(progress io.Writer, target doctorTargetInfo, report 
 		p.Note = "none of the idle proxies has a client identity to ask about"
 	case mem.RetryNotBefore.After(now):
 		p.StoppedReason = "throttled"
-	case jsonMode || !proxyDoctorStdoutIsTerminal():
+	case jsonMode || target.dryRun || !proxyDoctorStdoutIsTerminal():
 		p.StoppedReason = "saved_answers_only"
 	case mem.NextCheckAt.After(now):
 		p.StoppedReason = "asked_recently"
