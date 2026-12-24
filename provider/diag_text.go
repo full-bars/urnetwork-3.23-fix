@@ -43,7 +43,9 @@ func diagScrubText(text string) string {
 	// JWTs.
 	s = diagJWTRe.ReplaceAllString(s, "REDACTED")
 	// JSON "key": "value" pairs for secret sounding keys.
-	s = diagJSONSecretRe.ReplaceAllString(s, `${1}"REDACTED"`)
+	s = diagReplaceValues(s, diagJSONSecretRe, func(_ string, at int) (string, int) {
+		return `"REDACTED"`, diagSecretValueEnd(s, at)
+	})
 	// key = value assignments for secret sounding keys.
 	s = diagSecretAssignRe.ReplaceAllString(s, "${1}${2}REDACTED")
 	// stored=/current= values in the hot-restart mismatch line.
@@ -61,7 +63,7 @@ func diagScrubText(text string) string {
 	// Bearer tokens.
 	s = diagBearerRe.ReplaceAllString(s, "Bearer REDACTED")
 	// Authorization headers, and Basic credentials without one.
-	s = diagAuthHeaderRe.ReplaceAllStringFunc(s, diagRedactAuthHeader)
+	s = diagRedactAuthHeaders(s)
 	s = diagRedactBasic(s)
 	// "(user name)" from proxyKeyDisplay, and user= / username= forms.
 	s = diagParenUserRe.ReplaceAllString(s, "(user REDACTED)")
@@ -90,16 +92,24 @@ func diagRedactBasic(s string) string {
 	})
 }
 
-// diagRedactAuthHeader replaces the value of one matched authorization header
-// with REDACTED. A known scheme word stays, and a quote around the value is
-// kept so the text after a JSON value stays readable.
-func diagRedactAuthHeader(m string) string {
-	sub := diagAuthHeaderRe.FindStringSubmatch(m)
-	if len(sub) < 2 {
-		return m
-	}
-	prefix := sub[1]
-	rest := m[len(prefix):]
+// diagRedactAuthHeaders replaces the value of each authorization header.
+func diagRedactAuthHeaders(s string) string {
+	return diagReplaceValues(s, diagAuthHeaderRe, func(_ string, at int) (string, int) {
+		end, ok := diagQuotedEnd(s, at)
+		if !ok {
+			end = at + len(diagBareValueRe.FindString(s[at:]))
+		}
+		if end == at {
+			return "", at
+		}
+		return diagRedactAuthValue(s[at:end]), end
+	})
+}
+
+// diagRedactAuthValue replaces one authorization header value with REDACTED.
+// A known scheme word stays, and a quote around the value is kept so the text
+// after a JSON value stays readable.
+func diagRedactAuthValue(rest string) string {
 	open := ""
 	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
 		open = rest[:1]
@@ -135,7 +145,7 @@ func diagRedactAuthHeader(m string) string {
 	if open != "" && closeQuote == "" {
 		closeQuote = open
 	}
-	return prefix + open + scheme + "REDACTED" + closeQuote
+	return open + scheme + "REDACTED" + closeQuote
 }
 
 // diagIsSecretKey reports whether a settings key names credential
@@ -158,16 +168,21 @@ var (
 	diagWebhookRe       = regexp.MustCompile(`https?://[^\s"']*(?:/api/webhooks/|hooks\.slack\.com/services/)[^\s"']*`)
 	diagJWTRe           = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}`)
 	// A quoted key that contains a secret word, also inside JSON that was
-	// itself quoted. A value that was cut off has no closing quote.
-	diagJSONSecretRe    = regexp.MustCompile(`(?i)(\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*)(\\+"(?:[^"\\\n]|\\+[^"\\\n])*(?:\\+"?)?|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|-?\d+(?:\.\d+)?)`)
+	// itself quoted. diagSecretValueEnd reads the value after it.
+	diagJSONSecretRe    = regexp.MustCompile(`(?i)\\*["'](?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_.-]*|username|user)\\*["']\s*:\s*`)
 	diagSecretAssignRe  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?id|network[_-]?id)[A-Za-z0-9_-]*)(\s*[:=]\s*)("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|[^\s,;]+)`)
 	diagStoredCurrentRe = regexp.MustCompile(`(?i)\b(stored|current)(\s*=\s*)("[^"]*"|'[^']*'|[^\s,;()]+)`)
 	diagIdentityRe      = regexp.MustCompile(`(?i)(\bidentity\s+(?:via\s+renewal:\s*)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	diagClientIDSpaceRe = regexp.MustCompile(`(?i)\b(client[_-]?id\s+)("[^"]*"|'[^']*'|[A-Za-z0-9._-]*\d[A-Za-z0-9._-]*)`)
 	diagBearerRe        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=\-]+`)
-	// The value of an authorization header, printed as a header line, in
-	// JSON or as a Go map. The whole value goes, whatever the scheme.
-	diagAuthHeaderRe   = regexp.MustCompile(`(?i)([A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?)(?:\\+"(?:[^"\\\r\n]|\\+[^"\\\r\n])*(?:\\+"?)?|"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|[^\]\r\n]+)`)
+	// The key of an authorization header, printed as a header line, in JSON
+	// or as a Go map. diagRedactAuthHeaders reads the whole value after it,
+	// whatever its scheme. A quoted value stops at its closing quote so JSON
+	// after it stays; a bracketed value (a printed map) stops at the closing
+	// bracket.
+	diagAuthHeaderRe = regexp.MustCompile(`(?i)[A-Za-z0-9_-]*authorization\\*["']?[ 	]*[:=][ 	]*\[?`)
+	// An authorization value that is not quoted.
+	diagBareValueRe    = regexp.MustCompile(`^[^\]\r\n]+`)
 	diagBasicRe        = regexp.MustCompile(`(?i)\b(Basic[ \t]+)([A-Za-z0-9+/_-]{4,})={0,2}`)
 	diagParenUserRe    = regexp.MustCompile(`\(user [^)]+\)`)
 	diagUserAssignRe   = regexp.MustCompile(`(?i)\b(user(name)?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)`)
