@@ -261,6 +261,45 @@ setup_system_service
         self.assertEqual(SCRIPT.count("--system)\n"), 3)
         self.assertIn("--system needs systemd as the init system", SCRIPT)
 
+    def test_accepting_the_port_443_offer_cleans_up_the_prepared_user_unit(self):
+        for existing in ("absent", "present"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "user").mkdir()
+                (root / "install").mkdir()
+                service = root / "user/urnetwork.service"
+                if existing == "present":
+                    service.write_text("[Service]\nType=simple\n")
+                script = r'''
+system_service=0
+systemd_units_stopped=0
+systemd_userdir="$ROOT/user"
+sanitize_restart_dropins() { :; }
+''' + function("install_systemd_units") + r'''
+install_systemd_units prepare
+[ -e "$systemd_service" ] && echo "prepared=$systemd_service"
+echo "candidates=$(find "$systemd_userdir" -name 'urnetwork.service.new.*' | wc -l)"
+echo "backups=$(find "$systemd_userdir" -name 'urnetwork.service.old' | wc -l)"
+system_service=1
+install_systemd_units
+echo "rc=$?"
+echo "candidates-after=$(find "$systemd_userdir" -name 'urnetwork.service.new.*' | wc -l)"
+echo "backups-after=$(find "$systemd_userdir" -name 'urnetwork.service.old' | wc -l)"
+echo "linger=$installer_linger_user"
+'''
+                result = run(script, root)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("candidates=1", result.stdout)
+                expected_backups = 1 if existing == "present" else 0
+                self.assertIn(f"backups={expected_backups}", result.stdout)
+                self.assertIn("rc=0", result.stdout)
+                self.assertIn("candidates-after=0", result.stdout)
+                self.assertIn("backups-after=0", result.stdout)
+                self.assertIn("linger=alice", result.stdout)
+                calls = (root / "systemctl-calls").read_text().splitlines()
+                self.assertNotIn("--user enable urnetwork.service", calls)
+                self.assertIn("--user enable --now urnetwork-update.timer", calls)
+
 
 if __name__ == "__main__":
     unittest.main()
