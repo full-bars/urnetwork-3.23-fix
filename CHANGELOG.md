@@ -99,7 +99,7 @@
 
 ### Added
 
-- **The platform's post-quantum server check is available to PQ-on clients (log mode).** A client given a `PlatformAuthPolicy` asks the platform's api, WebSocket, H1+ and QUIC connections for a proof certified by the pinned ML-DSA-87 roots and checks it against that connection's TLS exporter. Outcomes are counted and reported, nothing is refused (`PlatformAuthRefuseFromRelease` is empty). Providers build no policy, so the check stays off there until one is installed. The pinned roots come from the owner's key ceremony. See `docs/Platform-Auth.md`.
+- **The platform's post-quantum server check is available to PQ-on clients (log mode).** A client given a `PlatformAuthPolicy` asks the platform's api, WebSocket, H1+ and QUIC connections for a proof certified by the pinned ML-DSA-87 roots and checks it against that connection's TLS exporter. Outcomes are counted and reported, nothing is refused (`PlatformAuthRefuseFromRelease` is empty). Providers build no policy, so the check stays off there until one is installed. The pinned roots come from the owner's key ceremony. Followed api connections are keyed weakly, so a closed connection is not retained. See `docs/Platform-Auth.md`.
 
 - **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` ends a binding, and `provider fleet reset` accepts a changed coldkey or hotkey. A running provider asks the platform about its network at random times, at most every ten minutes.
 
