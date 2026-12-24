@@ -3700,7 +3700,8 @@ func (self *SendSequence) Run() {
 
 		// approximate since this cannot consider the next message byte size
 		canQueue := func() bool {
-			resendCapacity := self.resendQueue.CanAdd(0, self.sendBufferSettings.ResendQueueMaxByteCount)
+			window, _ := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount)
+			resendCapacity := self.resendQueue.CanAdd(0, window)
 			if !unreliableFlightGates {
 				return resendCapacity
 			}
@@ -3723,7 +3724,8 @@ func (self *SendSequence) Run() {
 		if !canQueue() {
 			// wait for acks
 			// only the window counts as blocked, not the unreliable flight
-			windowFull := !self.resendQueue.CanAdd(0, self.sendBufferSettings.ResendQueueMaxByteCount)
+			window, windowByPeer := self.sendWindow.limit(self.sendBufferSettings.ResendQueueMaxByteCount)
+			windowFull := !self.resendQueue.CanAdd(0, window)
 			var blockedStart time.Time
 			if windowFull {
 				blockedStart = time.Now()
@@ -3735,11 +3737,11 @@ func (self *SendSequence) Run() {
 				return
 			case <-ackSnapshot.ackNotify:
 				if windowFull {
-					recordSendWindowBlocked(time.Since(blockedStart))
+					recordSendWindowBlocked(time.Since(blockedStart), windowByPeer)
 				}
 			case <-idleTimer.C:
 				if windowFull {
-					recordSendWindowBlocked(time.Since(blockedStart))
+					recordSendWindowBlocked(time.Since(blockedStart), windowByPeer)
 				}
 				if self.resendQueue.IsEmpty() {
 					done := false
