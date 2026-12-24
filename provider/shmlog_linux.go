@@ -309,20 +309,15 @@ func initSHMLogger() {
 		var fImpMu sync.Mutex
 		// Closes are counted with or without the important log, so events.log
 		// still gets the summary when neither important log can be opened.
-		var clientLimitCloses clientLimitLogCounter
+		var clientLimitCloses clientLimitSummary
 		var drain pipeDrain
-		var total uint64 // guarded by fImpMu
 		flush := func(now time.Time) {
-			fImpMu.Lock()
-			defer fImpMu.Unlock()
-			if count := clientLimitCloses.drain(); count > 0 {
-				total += count
-				if impEnabled {
-					fmt.Fprintf(fImp, "%s [client-limit] platform closes: last_minute=%d process_total=%d\n", now.UTC().Format(time.RFC3339), count, total)
+			clientLimitCloses.flush(now, &fImpMu, func() io.Writer {
+				if !impEnabled {
+					return nil
 				}
-				// and in events.log, which outlives the RAM log
-				critLog("[client-limit] platform closes: last_minute=%d process_total=%d\n", count, total)
-			}
+				return fImp
+			})
 		}
 		flushClientLimitLog = func() {
 			// count the lines still in the pipe before the last summary
