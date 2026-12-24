@@ -40,6 +40,16 @@ func diagVitalsTestPeakTime() string {
 	return time.Unix(diagVitalsTestBase+3600, 0).UTC().Format(time.RFC3339)
 }
 
+func readDiagVitalsTestDir(t *testing.T, dir string) ([]diagVitalsCoarse, error) {
+	t.Helper()
+	state, err := openDiagState(Provider{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	return readDiagVitalsSegments(state)
+}
+
 func writeDiagVitalsSegment(t *testing.T, dir, name string, entries []string) {
 	t.Helper()
 	body := strings.Join(entries, "\n") + "\n"
@@ -319,7 +329,7 @@ func TestReadDiagVitalsSegmentsSkipsCorruptAndNonSegmentFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "other.jsonl"), []byte(good[2]+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -340,7 +350,7 @@ func TestReadDiagVitalsSegmentsRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "vitals-seg-000001.jsonl")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -355,7 +365,7 @@ func TestReadDiagVitalsSegmentsHonorsFileByteCap(t *testing.T) {
 	t.Cleanup(func() { diagVitalsMaxSegmentFileBytes = prev })
 	dir := t.TempDir()
 	writeDiagVitalsSegment(t, dir, "vitals-seg-000001.jsonl", diagVitalsTestEntries())
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -372,7 +382,7 @@ func TestReadDiagVitalsSegmentsKeepsOnlyNewestFewSegments(t *testing.T) {
 		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
 		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -396,7 +406,7 @@ func TestReadDiagVitalsSegmentsEmptyNewestConsumeOpenBudget(t *testing.T) {
 	for num := 2; num <= 5; num++ {
 		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), nil)
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -417,7 +427,7 @@ func TestReadDiagVitalsSegmentsScansDirectoryInChunks(t *testing.T) {
 		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
 		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -441,7 +451,7 @@ func TestReadDiagVitalsSegmentsCapsDirEntriesScanned(t *testing.T) {
 		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
 		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}
@@ -459,7 +469,7 @@ func TestReadDiagVitalsSegmentsCapsFilesOpened(t *testing.T) {
 		entry := diagVitalsTestEntry(diagVitalsTestBase+int64(num)*3600, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1)
 		writeDiagVitalsSegment(t, dir, fmt.Sprintf("vitals-seg-%06d.jsonl", num), []string{entry})
 	}
-	got, err := readDiagVitalsSegments(dir)
+	got, err := readDiagVitalsTestDir(t, dir)
 	if err != nil {
 		t.Fatalf("readDiagVitalsSegments: %v", err)
 	}

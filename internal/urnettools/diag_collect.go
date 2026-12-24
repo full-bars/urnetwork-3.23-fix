@@ -29,6 +29,12 @@ const (
 	diagToolMaxLine  = 4096
 )
 
+// diagToolIsRoot reports whether this tool runs as root. Root must not
+// trust paths the provider account controls, so it opens them by stricter
+// rules than an ordinary user does. It is a variable so tests can check
+// those rules without being root.
+var diagToolIsRoot = func() bool { return os.Geteuid() == 0 }
+
 // diagLogsFn is the log collection seam for tests.
 var diagLogsFn = collectDiagLogs
 
@@ -330,25 +336,30 @@ func diagTailLines(r io.Reader, n int) (string, error) {
 	return strings.Join(lines, "\n") + "\n", nil
 }
 
-func diagTailFile(path string, n int) (string, error) {
+// diagOpenLogFile opens a log with the caller's own rights.
+func diagOpenLogFile(path string) (*os.File, error) {
 	// Refuse non-regular files before opening: a planted FIFO would
 	// block the open forever with no writer. A symlink is fine when
 	// its target is regular (a running provider's /proc/<pid>/fd/1
 	// log source is exactly that).
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
 		fi, err = os.Stat(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.Open(path)
+	return os.Open(path)
+}
+
+func diagTailFile(path string, n int) (string, error) {
+	f, err := diagOpenLogFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -356,27 +367,84 @@ func diagTailFile(path string, n int) (string, error) {
 	return diagTailLines(f, n)
 }
 
+// diagLogOpener opens the log files of one provider. Without root it uses the
+// caller's own rights. As root it uses the rights of the account that owns the
+// state directory, because that account receives the bundle: the provider can
+// put any link at a log path it controls.
+type diagLogOpener struct {
+	root  bool
+	state *stateDirHandle // nil when the state directory could not be opened
+}
+
+func newDiagLogOpener(p Provider) *diagLogOpener {
+	o := &diagLogOpener{root: diagToolIsRoot()}
+	if o.root && p.StateDir != "" {
+		if h, err := openDiagState(p); err == nil {
+			o.state = h
+		}
+	}
+	return o
+}
+
+func (o *diagLogOpener) Close() {
+	if o.state != nil {
+		o.state.Close()
+	}
+}
+
+// tail returns the last lines of the file open returns for the root case, or
+// of path when the tool runs without root.
+func (o *diagLogOpener) tail(path string, open func(account *stateDirHandle) (*os.File, error)) (string, error) {
+	if !o.root {
+		return diagTailFile(path, diagToolLogLines)
+	}
+	if o.state == nil {
+		return "", fmt.Errorf("the provider account is not known, so %s is not read as root", path)
+	}
+	f, err := open(o.state)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return diagTailLines(f, diagToolLogLines)
+}
+
 // collectDiagLogs gathers recent log lines from the first source this
 // user can actually read, scrubbed of credentials. The returned source
 // names where the lines came from, or says none was readable.
 func collectDiagLogs(p Provider) (string, string) {
 	var tried []string
+	logs := newDiagLogOpener(p)
+	defer logs.Close()
 	// RAM log and plain log files first: no subprocess, no journal
 	// permissions involved.
-	var filePaths []string
-	filePaths = append(filePaths, ramLogPathsFor(p)...)
+	type logFile struct {
+		path string
+		open func(account *stateDirHandle) (*os.File, error)
+	}
+	byPath := func(path string) logFile {
+		return logFile{path, func(account *stateDirHandle) (*os.File, error) {
+			return diagOpenLogForAccount(path, account)
+		}}
+	}
+	var files []logFile
+	for _, path := range ramLogPathsFor(p) {
+		files = append(files, byPath(path))
+	}
 	if p.StateDir != "" {
-		filePaths = append(filePaths, filepath.Join(p.StateDir, "provider.log"))
+		files = append(files, logFile{filepath.Join(p.StateDir, "provider.log"), func(state *stateDirHandle) (*os.File, error) {
+			return state.openReadable("provider.log")
+		}})
 	}
 	if p.Supervisor == "openrc" || providerSupervisedByOpenRCFn(p) {
 		stdout, stderr := openrcServiceLogPaths()
-		filePaths = append(filePaths, stdout, stderr)
+		files = append(files, byPath(stdout), byPath(stderr))
 	}
-	for _, path := range filePaths {
-		tried = append(tried, path)
-		text, err := diagTailFile(path, diagToolLogLines)
+	for _, file := range files {
+		tried = append(tried, file.path)
+		text, err := logs.tail(file.path, file.open)
 		if err == nil && strings.TrimSpace(text) != "" {
-			return diagScrubText(text), path
+			return diagScrubText(text), file.path
 		}
 	}
 	// A running unitless provider's own output fd, when it is a file.
@@ -386,7 +454,10 @@ func collectDiagLogs(p Provider) (string, string) {
 		if fi, err := os.Stat(fdPath); err == nil && fi.Mode().IsRegular() {
 			// Opening /proc/<pid>/fd/1 of another user's process needs
 			// permission we may not have; failure just moves on.
-			if text, err := diagTailFile(fdPath, diagToolLogLines); err == nil && strings.TrimSpace(text) != "" {
+			text, err := logs.tail(fdPath, func(account *stateDirHandle) (*os.File, error) {
+				return diagOpenOutputForAccount(fdPath, account)
+			})
+			if err == nil && strings.TrimSpace(text) != "" {
 				return diagScrubText(text), fdPath
 			}
 		}
@@ -517,7 +588,13 @@ func diagSettingsFilesText(p Provider) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# saved settings read from %s (the provider did not answer, so these are the on-disk values, not live ones)\n", p.StateDir)
 	found := false
-	if data, ok := diagReadSettingsJSON(p.StateDir, "provider_state.json"); ok {
+	state, err := openDiagState(p)
+	if err != nil {
+		fmt.Fprintf(&b, "\n(the state directory could not be opened: %v)\n", err)
+		return b.String()
+	}
+	defer state.Close()
+	if data, ok := diagReadSettingsJSON(state, "provider_state.json"); ok {
 		var env struct {
 			Values map[string]string `json:"values"`
 		}
@@ -544,7 +621,7 @@ func diagSettingsFilesText(p Provider) string {
 			}
 		}
 	}
-	if data, ok := diagReadSettingsJSON(p.StateDir, "pending_overrides.json"); ok {
+	if data, ok := diagReadSettingsJSON(state, "pending_overrides.json"); ok {
 		var ops []pendingOp
 		if json.Unmarshal(data, &ops) == nil && len(ops) > 0 {
 			found = true
@@ -567,8 +644,8 @@ func diagSettingsFilesText(p Provider) string {
 // diagReadSettingsJSON reads a saved-settings file under a hard size
 // cap checked before any bytes are read, opened no-follow as a
 // regular file. ok=false means unreadable or over the cap.
-func diagReadSettingsJSON(dir, name string) (data []byte, ok bool) {
-	f, err := openStateFileNoFollow(dir, name)
+func diagReadSettingsJSON(state *stateDirHandle, name string) (data []byte, ok bool) {
+	f, err := state.openReadable(name)
 	if err != nil {
 		return nil, false
 	}

@@ -68,6 +68,25 @@ func (h *stateDirHandle) mkdirOwned(name string) (*stateDirHandle, error) {
 	return &stateDirHandle{path: full}, nil
 }
 
+// keepCreatorOwnership is a no-op: there is no Unix ownership to hand over.
+func (h *stateDirHandle) keepCreatorOwnership() {}
+
+func (h *stateDirHandle) openDir(name string) (*stateDirHandle, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return openStateDirHandle(filepath.Join(h.path, name))
+}
+
+func (h *stateDirHandle) list() (*os.File, error) { return os.Open(h.path) }
+
+func (h *stateDirHandle) openReadable(name string) (*os.File, error) {
+	if err := checkComponent(name); err != nil {
+		return nil, err
+	}
+	return openStateFileNoFollow(h.path, name)
+}
+
 func (h *stateDirHandle) writeOwned(name string, data []byte, perm os.FileMode) error {
 	if err := checkComponent(name); err != nil {
 		return err

@@ -315,7 +315,7 @@ func parseDiagVitalsSegmentName(name string) (int, bool) {
 }
 
 // readDiagVitalsSegments reads coarse entries from the vitals
-// segment files in stateDir, newest segment first, under hard
+// segment files in the state directory, newest segment first, under hard
 // directory-scan, byte, entry, and open caps. The directory is
 // scanned in chunks (never all at once) up to
 // diagVitalsMaxScannedDirEntries entries, and only the newest
@@ -329,12 +329,12 @@ func parseDiagVitalsSegmentName(name string) (int, bool) {
 // skipped, so a torn final line from a crash mid-append costs only
 // its own entry — the same judgement the provider's own loader
 // makes.
-func readDiagVitalsSegments(stateDir string) ([]diagVitalsCoarse, error) {
+func readDiagVitalsSegments(state *stateDirHandle) ([]diagVitalsCoarse, error) {
 	type segment struct {
 		name string
 		num  int
 	}
-	dirFile, err := os.Open(stateDir)
+	dirFile, err := state.list()
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +408,7 @@ func readDiagVitalsSegments(stateDir string) ([]diagVitalsCoarse, error) {
 		// Count the attempt before opening so empty and
 		// unreadable segment files consume the budget too.
 		opened++
-		f, err := openStateFileNoFollow(stateDir, seg.name)
+		f, err := state.openReadable(seg.name)
 		if err != nil {
 			continue
 		}
@@ -458,7 +458,12 @@ func diagVitalsHistoryText(p Provider, sock string, allowSocket bool) (string, b
 		}
 	}
 	if len(entries) == 0 {
-		got, err := readDiagVitalsSegments(p.StateDir)
+		state, err := openDiagState(p)
+		if err != nil {
+			return "", false
+		}
+		got, err := readDiagVitalsSegments(state)
+		state.Close()
 		if err != nil || len(got) == 0 {
 			return "", false
 		}

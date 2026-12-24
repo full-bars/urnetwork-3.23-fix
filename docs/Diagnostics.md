@@ -44,6 +44,15 @@ This also writes one archive next to the bundle: `<UTC timestamp>-share.tar.gz`.
 
 A stuck provider is when evidence matters most. If the control socket does not answer, or the provider is not running, `urnet-tools diag` still collects what it can reach itself into `<state dir>/diag/<UTC timestamp>-stuck/`: recent logs, host facts, and the saved settings files. The summary says what is missing (profiles, live proxy counts, live extender state, metrics snapshot). No signal is sent and nothing is restarted.
 
+## Running it with sudo
+
+The bundle belongs to the account that owns the state directory. A `sudo urnet-tools diag` therefore collects only what that account may read itself:
+
+- It follows no symlink in the state directory or on a log path.
+- It skips a log file that only root can read. The journal is still read.
+
+If your `provider.log`, or the state directory itself, is a symlink, run `diag` as the provider user.
+
 ## Limits
 
 The capture needs at least 512 MiB of free space on the state filesystem. Only one capture runs at a time. The provider keeps the five newest bundles and removes an incomplete capture if a hot swap interrupts it. The provider removes old bundles before it checks free space, so a capture that fails the space check can still delete an older bundle. Copy any bundle you want to keep to a private place first.
