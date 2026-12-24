@@ -312,7 +312,12 @@ func TestDiagCmdShareEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("diag --share: %v", err)
 	}
-	wantArchive := filepath.Join(stateDir, "diag", "20261215T120000Z-share.tar.gz")
+	// The tool prints the resolved path, and the temp dir is a symlink on macOS.
+	resolved, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArchive := filepath.Join(resolved, "diag", "20261215T120000Z-share.tar.gz")
 	if !strings.Contains(out, "Share archive: "+wantArchive) {
 		t.Errorf("output lacks the share archive path:\n%s", out)
 	}
