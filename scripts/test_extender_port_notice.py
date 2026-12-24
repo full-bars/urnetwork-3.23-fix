@@ -17,6 +17,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = "scripts/Provider_Install_Linux.sh"
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 
 
 def subshell_fn(name):
@@ -45,9 +47,11 @@ def helper():
 
 
 def base_env(mock):
-    for tool in ("sh", "sed", "head", "awk", "cat", "grep"):
+    for tool in ("sh", "dash", "sed", "head", "awk", "cat", "grep"):
         executable = shutil.which(tool)
         if executable is None:
+            if tool == "dash":
+                continue
             raise RuntimeError(f"missing test dependency: {tool}")
         (mock / tool).symlink_to(executable)
 
@@ -84,7 +88,7 @@ readlink() {
     esac
 }
 ''' + ports_note() + what_note() + helper() + '\nreport_extender_port "$BINARY"\n'
-            result = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+            result = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
 
@@ -189,7 +193,7 @@ class ExtenderCapabilityOfferTest(unittest.TestCase):
     def run_offer(self, answer="y", uid="1000", has_cap=False, tty="ok", force="0",
                   sudo="ok", platform="Linux", piped=False, has_systemd="0",
                   has_openrc="0", systemd_booted=False, already_system=False,
-                  allowed_rc=(0,), port_start="1024",
+                  allowed_rc=(0,), port_start="1024", port_start_file=None,
                   old_tool=False, foreign_unit=False):
         """tty: "ok" (a file holding the answer), "none" (nothing to open).
         sudo: "ok" (setcap succeeds and sets the capability), "fail", "absent".
@@ -212,13 +216,15 @@ class ExtenderCapabilityOfferTest(unittest.TestCase):
             booted = Path(tmp) / "run-systemd-system"
             if systemd_booted:
                 booted.mkdir()
-            (Path(tmp) / "port_start").write_text(port_start + "\n")
+            if port_start_file is None:
+                port_start_file = Path(tmp) / "port_start"
+                port_start_file.write_text(port_start + "\n")
             env = dict(os.environ, PATH=str(mock), UID_VALUE=uid, PLATFORM=platform,
                        BINARY=str(binary), CAPFILE=str(capfile), MARK=str(mark),
                        SUDO_MODE=sudo, FORCE=force,
                        HAS_SYSTEMD=has_systemd, HAS_OPENRC=has_openrc,
                        SYSTEMD_BOOTED=str(booted),
-                       URNETWORK_PORT_START_FILE=str(Path(tmp) / "port_start"),
+                       URNETWORK_PORT_START_FILE=str(port_start_file),
                        ALREADY_SYSTEM="1" if already_system else "0",
                        OLD_TOOL="1" if old_tool else "0",
                        FOREIGN_UNIT="1" if foreign_unit else "0",
@@ -247,12 +253,12 @@ tool_supports_requests() { [ "$OLD_TOOL" != 1 ]; }
 system_unit_foreign() { [ "$FOREIGN_UNIT" = 1 ]; }
 ''' + sudo_fn + ports_note() + subshell_fn("offer_extender_capability") + '\noffer_extender_capability "$BINARY"\n'
             if piped:
-                result = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+                result = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
                 output = result.stdout
             else:
                 master, slave = pty.openpty()
                 try:
-                    result = subprocess.run(["sh", "-c", harness], env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE, text=True)
+                    result = subprocess.run([SHELL, "-c", harness], env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE, text=True)
                     os.close(slave)
                     slave = None
                     chunks = []
@@ -440,6 +446,25 @@ system_unit_foreign() { [ "$FOREIGN_UNIT" = 1 ]; }
                     answer="y", has_systemd="1", systemd_booted=True, port_start=value)
                 self.assertEqual(out, "")
                 self.assertFalse(sudo_called)
+
+    def test_a_multidigit_sysctl_threshold_is_read_whole_under_dash(self):
+        # dash reads a /proc sysctl file one byte at a time, so `read` sees only
+        # the first digit of 4194304 and wrongly treats 443 as already allowed.
+        proc_file = Path("/proc/sys/kernel/pid_max")
+        if not proc_file.exists():
+            self.skipTest("no /proc sysctl file to read")
+        try:
+            value = int(proc_file.read_text().strip())
+        except (OSError, ValueError):
+            self.skipTest("cannot read a numeric /proc sysctl file")
+        if value <= 443:
+            self.skipTest("the host sysctl value already allows port 443")
+        out, sudo_called = self.run_offer(
+            answer="y", has_systemd="1", systemd_booted=True,
+            port_start_file=proc_file, allowed_rc=(10,))
+        self.assertIn("not running yet", out)
+        self.assertIn("Run it now? [y/N]", out)
+        self.assertTrue(sudo_called)
 
 
 if __name__ == "__main__":

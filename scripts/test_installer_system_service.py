@@ -7,11 +7,14 @@ temp path.
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 SCRIPT = INSTALLER.read_text()
 
 
@@ -103,7 +106,7 @@ mkdir -p "$install_path" "$system_unit_dir" "$systemd_booted_dir" "$ROOT/user" "
 
 def run(script, root):
     result = subprocess.run(
-        ["sh", "-c", PRELUDE + "\n" + script],
+        [SHELL, "-c", PRELUDE + "\n" + script],
         env=dict(os.environ, ROOT=str(root)),
         text=True,
         capture_output=True,

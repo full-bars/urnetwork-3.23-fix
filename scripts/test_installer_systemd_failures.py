@@ -2,11 +2,14 @@
 """Exercise installer systemd failure paths with shell stubs and temp files."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 INSTALLER = Path(__file__).resolve().parent / "Provider_Install_Linux.sh"
+# run the installer code with dash where it is installed, as Debian and Ubuntu do
+SHELL = shutil.which("dash") or "sh"
 
 
 class InstallerSystemdFailures(unittest.TestCase):
@@ -57,7 +60,7 @@ systemctl() {
     return 0
 }
 ''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\nprintf "TARGET:%s\\n" "${installer_linger_user:-}"\n'
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, ROOT=tmp, FAILURE=failure, STOPPED=str(int(stopped)), UNIT_USER=user, UNIT_UID=uid), text=True, capture_output=True)
+            result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp, FAILURE=failure, STOPPED=str(int(stopped)), UNIT_USER=user, UNIT_UID=uid), text=True, capture_output=True)
             unit = (root / "units/urnetwork.service").read_text()
             binary = (root / "bin/urnetwork").read_text()
             calls = (root / "calls").read_text()
@@ -104,7 +107,7 @@ pr_err() { printf 'ERROR: %s\n' "$*"; }
 cp() { printf 'simulated copy failure\n' >&2; return 1; }
 systemctl() { printf '%s\n' "$*" >> "$ROOT/calls"; return 0; }
 ''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\n'
-            result = subprocess.run(["sh", "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
+            result = subprocess.run([SHELL, "-c", harness], env=dict(os.environ, ROOT=tmp), text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertEqual(unit.read_text(), "[Service]\nType=simple\n")
             self.assertEqual((root / "bin/urnetwork").read_text(), "new")
@@ -151,12 +154,12 @@ systemctl() {
 }
 ''' + script[start:end] + '\ninstall_systemd_units prepare\ninstall_systemd_units\n'
             env = dict(os.environ, ROOT=tmp, FAILURE="service")
-            first = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+            first = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
             self.assertNotEqual(first.returncode, 0, first.stdout)
             self.assertEqual(backup.read_text(), "[Service]\nType=simple\n")
             self.assertIn("Type=notify", unit.read_text())
             env["FAILURE"] = "start"
-            second = subprocess.run(["sh", "-c", harness], env=env, text=True, capture_output=True)
+            second = subprocess.run([SHELL, "-c", harness], env=env, text=True, capture_output=True)
             self.assertNotEqual(second.returncode, 0, second.stdout)
             self.assertEqual(backup.read_text(), "[Service]\nType=simple\n")
             self.assertIn("Type=notify", unit.read_text())

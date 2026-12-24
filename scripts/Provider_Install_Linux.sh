@@ -163,8 +163,8 @@ report_extender_port ()
         if [ "$can_bind" -eq 0 ]; then
             port_start_file="${URNETWORK_PORT_START_FILE:-/proc/sys/net/ipv4/ip_unprivileged_port_start}"
             if [ -r "$port_start_file" ]; then
-                port_start=""
-                read -r port_start < "$port_start_file" 2>/dev/null || true
+                # cat, not read: dash reads a /proc sysctl file one byte at a time
+                port_start="$(cat "$port_start_file" 2>/dev/null || true)"
                 case "$port_start" in
                     ''|*[!0-9]*) ;;
                     *) [ "$port_start" -le 443 ] && can_bind=1 ;;
@@ -200,8 +200,8 @@ offer_extender_capability ()
     # a low sysctl threshold already lets this user listen on TCP 443
     port_start_file="${URNETWORK_PORT_START_FILE:-/proc/sys/net/ipv4/ip_unprivileged_port_start}"
     if [ -r "$port_start_file" ]; then
-        port_start=""
-        read -r port_start < "$port_start_file" 2>/dev/null || true
+        # cat, not read: dash reads a /proc sysctl file one byte at a time
+        port_start="$(cat "$port_start_file" 2>/dev/null || true)"
         case "$port_start" in
             ''|*[!0-9]*) ;;
             *) [ "$port_start" -le 443 ] && return 0 ;;
