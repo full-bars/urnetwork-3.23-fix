@@ -22,6 +22,9 @@ func setAutoStart(p Provider, on bool) error {
 	if on {
 		action = "enable"
 	}
+	if usesSystemRequests(p.Unit) {
+		return requestSystemService(action)
+	}
 	if isUserUnit(p.Unit) && p.User != "" {
 		// When enabling a user unit, ensure the user session manager starts
 		// at boot. Without loginctl enable-linger, a non-login service
@@ -43,6 +46,17 @@ func setAutoStart(p Provider, on bool) error {
 	return exec.Command("systemctl", action, p.Unit).Run()
 }
 
+// timerUserScope reports whether the provider's update timer is in its user's
+// manager. The --system service is a system unit, but its timer stays the
+// user's, so the user can change it.
+func timerUserScope(p Provider) bool {
+	if p.User == "" {
+		return false
+	}
+	return isUserUnit(p.Unit) || systemServiceOwnedBy(p.Unit, p.User) ||
+		(systemServiceRemoved && p.Unit == systemServiceUnit)
+}
+
 // setAutoUpdateSchedule manages the auto-update systemd timer. label is the
 // platform-neutral identifier ("<unit>-update" or "urnetwork-update"); the
 // concrete timer unit name is derived from the provider unit.
@@ -54,7 +68,7 @@ func setAutoUpdateSchedule(p Provider, label, interval string) error {
 	// Derive scope from the PROVIDER's unit, not the timer name.
 	// On a fresh box the timer doesn't exist yet, so isUserUnit(timer)
 	// always returns true — even for system-scoped providers.
-	userScope := isUserUnit(p.Unit) && p.User != ""
+	userScope := timerUserScope(p)
 	switch interval {
 	case "off":
 		// The deterministic part is the FILE removal — a disabled-but-present
@@ -127,7 +141,7 @@ func writeTimerCalendar(timer string, p Provider, calendar string, userScope boo
 		// template. Write to a temp file and rename so a crash mid-write
 		// never leaves a half-written unit (the shared progress.md
 		// atomicity rule applied to unit files too).
-		tmpl := fmt.Sprintf("[Unit]\nDescription=Run URnetwork Update\n\n[Timer]\nOnCalendar=%s\nPersistent=true\nUnit=%s.service\n\n[Install]\nWantedBy=default.target\n", calendar, strings.TrimSuffix(timer, "-update.timer"))
+		tmpl := renderUpdateTimer(timer, calendar)
 		if err := writeTimerUnitAtomic(path, tmpl); err != nil {
 			return fmt.Errorf("create timer %s: %w", timer, err)
 		}
@@ -155,10 +169,16 @@ func writeTimerCalendar(timer string, p Provider, calendar string, userScope boo
 	return enableTimer(p, timer)
 }
 
+// renderUpdateTimer is the timer the installer writes. It starts the update
+// service of the same name, never the provider's own unit.
+func renderUpdateTimer(timer, calendar string) string {
+	return fmt.Sprintf("[Unit]\nDescription=Run URnetwork Update\n\n[Timer]\nOnCalendar=%s\nPersistent=true\nUnit=%s.service\n\n[Install]\nWantedBy=default.target\n", calendar, strings.TrimSuffix(timer, ".timer"))
+}
+
 // enableTimer runs daemon-reload + enable --now for a timer unit, choosing
 // the user or system manager from the provider's unit placement.
 func enableTimer(p Provider, timer string) error {
-	if isUserUnit(p.Unit) && p.User != "" {
+	if timerUserScope(p) {
 		args := append(systemctlUserArgs(p.User), "daemon-reload")
 		_ = exec.Command("systemctl", args...).Run()
 		args = append(systemctlUserArgs(p.User), "enable", "--now", timer)
@@ -201,7 +221,7 @@ func cleanupLifecycle(p Provider) {
 		return
 	}
 	timer := strings.TrimSuffix(p.Unit, ".service") + "-update.timer"
-	if isUserUnit(p.Unit) && p.User != "" {
+	if timerUserScope(p) {
 		args := append(systemctlUserArgs(p.User), "disable", "--now", timer)
 		_ = systemdTimerDisableFn(args...)
 		return

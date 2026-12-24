@@ -31,7 +31,8 @@ func parseSigpipeState(output string) (sigpipeState, error) {
 
 func sigpipeContains(value string) bool {
 	for _, token := range strings.Fields(value) {
-		if token == "SIGPIPE" {
+		// systemd 249 prints "PIPE" where later versions print "SIGPIPE"
+		if token == "SIGPIPE" || token == "PIPE" {
 			return true
 		}
 	}

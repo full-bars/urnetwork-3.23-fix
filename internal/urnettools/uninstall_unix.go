@@ -60,7 +60,11 @@ func defaultUninstallStop(p Provider) error {
 
 func stopProviderUnixBeforeUninstall(p Provider) error {
 	label := providerLabel(p)
-	if systemdManaged(p) {
+	if systemdManaged(p) && usesSystemRequests(p.Unit) {
+		if err := requestSystemService("uninstall"); err != nil {
+			return fmt.Errorf("uninstall aborted: %w\nnothing was removed", err)
+		}
+	} else if systemdManaged(p) {
 		args := []string{"disable", "--now", p.Unit}
 		if isUserUnit(p.Unit) && p.User != "" {
 			args = append(systemctlUserArgs(p.User), args...)

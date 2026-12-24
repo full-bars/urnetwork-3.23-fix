@@ -1494,6 +1494,12 @@ func restartProvider(p Provider) error {
 				return fmt.Errorf("unit %s looks user-scoped but no owning user resolved; system restart failed: %v (%s)",
 					p.Unit, err, strings.TrimSpace(string(out)))
 			}
+		} else if !userScoped && usesSystemRequests(p.Unit) {
+			if err := requestSystemService("restart"); err != nil {
+				return err
+			}
+			fmt.Printf("restarted %s\n", p.Unit)
+			return nil
 		} else if !userScoped {
 			// Genuinely system-owned unit: restart via the system manager.
 			out, err := exec.Command("systemctl", "restart", p.Unit).CombinedOutput()
