@@ -165,6 +165,14 @@ func (self *RttWindow) MeanRtt() time.Duration {
 	return self.rtts.MeanRtt()
 }
 
+// minRtt is the smallest round trip in the window, zero with no sample.
+func (self *RttWindow) minRtt(now time.Time) time.Duration {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.coalesce(now)
+	return self.rtts.MinRtt()
+}
+
 func (self *RttWindow) scaledRtt(sendTime time.Time) time.Duration {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

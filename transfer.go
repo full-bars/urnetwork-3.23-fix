@@ -2417,6 +2417,8 @@ type SendSequence struct {
 
 	rttWindow *RttWindow
 
+	sendWindow sendWindowState
+
 	contractMultiRouteWriter            MultiRouteWriter
 	contractMultiRouteWriterDestination TransferPath
 
@@ -3427,6 +3429,7 @@ func (self *SendSequence) Run() {
 				if !ok {
 					return
 				}
+				self.sendWindow.observeAdvertisement(ack)
 				if messageId, err := IdFromBytes(ack.MessageId); err == nil {
 					if sequenceNumber, ok := self.resendQueue.ContainsMessageId(messageId); ok {
 						ack := &sequenceAck{
@@ -3476,6 +3479,7 @@ func (self *SendSequence) Run() {
 		if self.resendQueue.IsEmpty() {
 			timeout = idleTimeout
 		} else {
+			self.sendWindow.sample(sendTime, self.rttWindow)
 			timeout = self.sendBufferSettings.AckTimeout
 
 			for {
@@ -3718,13 +3722,25 @@ func (self *SendSequence) Run() {
 		}
 		if !canQueue() {
 			// wait for acks
+			// only the window counts as blocked, not the unreliable flight
+			windowFull := !self.resendQueue.CanAdd(0, self.sendBufferSettings.ResendQueueMaxByteCount)
+			var blockedStart time.Time
+			if windowFull {
+				blockedStart = time.Now()
+			}
 			idleTimer.Reset(timeout)
 			select {
 			case <-self.ctx.Done():
 				exitReason = sendExitCancelled
 				return
 			case <-ackSnapshot.ackNotify:
+				if windowFull {
+					recordSendWindowBlocked(time.Since(blockedStart))
+				}
 			case <-idleTimer.C:
+				if windowFull {
+					recordSendWindowBlocked(time.Since(blockedStart))
+				}
 				if self.resendQueue.IsEmpty() {
 					done := false
 					func() {

@@ -1,0 +1,141 @@
+package connect
+
+import (
+	"math"
+	"sync/atomic"
+	"time"
+
+	"github.com/urnetwork/connect/protocol"
+)
+
+// The send window of a sequence: what its peer advertises it can hold, the
+// counters that say how often the window is what limits sending, and the limit
+// the sequence admits against.
+
+// how often a sequence with data outstanding samples its peer window and
+// minimum round trip into the histograms
+const sendWindowStatsInterval = time.Second
+
+// upper bounds of the histograms, the last bucket being everything above
+var peerWindowBounds = []float64{
+	float64(kib(320)), float64(mib(1)), float64(mib(2) + kib(512)), float64(mib(4)),
+	float64(mib(8)), float64(mib(16)), float64(mib(32)), math.Inf(1),
+}
+
+var minRttBounds = []float64{0.02, 0.05, 0.1, 0.2, 0.5, 1, math.Inf(1)}
+
+var transferWindowCounters struct {
+	blockedCount      atomic.Int64
+	blockedOwnNanos   atomic.Int64
+	peerWindow        [8]atomic.Int64
+	peerWindowSum     atomic.Int64
+	peerWindowUnknown atomic.Int64
+	minRtt            [7]atomic.Int64
+	minRttSumNanos    atomic.Int64
+}
+
+// TransferHistogram holds counts per bucket, not cumulative. Counts[i] is the
+// samples above Bounds[i-1] and at or below Bounds[i].
+type TransferHistogram struct {
+	Bounds []float64
+	Counts []int64
+	Sum    float64
+}
+
+func (self TransferHistogram) Count() int64 {
+	total := int64(0)
+	for _, count := range self.Counts {
+		total += count
+	}
+	return total
+}
+
+// TransferWindowStats is a snapshot of the process-wide send window counters.
+type TransferWindowStats struct {
+	// BlockedCount counts waits for window space and BlockedOwn the time spent
+	// in them.
+	BlockedCount int64
+	BlockedOwn   time.Duration
+	// PeerWindow and MinRtt are sampled once a second from every sequence with
+	// data outstanding. PeerWindow is in bytes, MinRtt in seconds.
+	PeerWindow        TransferHistogram
+	PeerWindowUnknown int64
+	MinRtt            TransferHistogram
+}
+
+func TransferWindowStatsNow() TransferWindowStats {
+	stats := TransferWindowStats{
+		BlockedCount:      transferWindowCounters.blockedCount.Load(),
+		BlockedOwn:        time.Duration(transferWindowCounters.blockedOwnNanos.Load()),
+		PeerWindowUnknown: transferWindowCounters.peerWindowUnknown.Load(),
+		PeerWindow: TransferHistogram{
+			Bounds: append([]float64(nil), peerWindowBounds...),
+			Counts: make([]int64, len(peerWindowBounds)),
+			Sum:    float64(transferWindowCounters.peerWindowSum.Load()),
+		},
+		MinRtt: TransferHistogram{
+			Bounds: append([]float64(nil), minRttBounds...),
+			Counts: make([]int64, len(minRttBounds)),
+			Sum:    time.Duration(transferWindowCounters.minRttSumNanos.Load()).Seconds(),
+		},
+	}
+	for i := range stats.PeerWindow.Counts {
+		stats.PeerWindow.Counts[i] = transferWindowCounters.peerWindow[i].Load()
+	}
+	for i := range stats.MinRtt.Counts {
+		stats.MinRtt.Counts[i] = transferWindowCounters.minRtt[i].Load()
+	}
+	return stats
+}
+
+func histogramBucket(bounds []float64, value float64) int {
+	i := 0
+	for i < len(bounds)-1 && bounds[i] < value {
+		i += 1
+	}
+	return i
+}
+
+// sendWindowState is one sequence's window state. The advertisement is written
+// by the ack worker; everything else is owned by the run loop.
+type sendWindowState struct {
+	// advertised+1, so zero means the peer never advertised
+	advertisedPlusOne atomic.Int64
+	nextSample        time.Time
+}
+
+func (self *sendWindowState) observeAdvertisement(ack *protocol.Ack) {
+	if ack.ReceiveWindowByteCount != nil {
+		// bounded so that a hostile value cannot wrap
+		self.advertisedPlusOne.Store(int64(min(*ack.ReceiveWindowByteCount, 1<<40)) + 1)
+	}
+}
+
+// advertised is the last window the peer advertised.
+func (self *sendWindowState) advertised() (ByteCount, bool) {
+	v := self.advertisedPlusOne.Load()
+	return ByteCount(v - 1), 0 < v
+}
+
+// sample records the histograms at most once per sendWindowStatsInterval.
+func (self *sendWindowState) sample(now time.Time, rttWindow *RttWindow) {
+	if now.Before(self.nextSample) {
+		return
+	}
+	self.nextSample = now.Add(sendWindowStatsInterval)
+	if window, ok := self.advertised(); ok {
+		transferWindowCounters.peerWindow[histogramBucket(peerWindowBounds, float64(window))].Add(1)
+		transferWindowCounters.peerWindowSum.Add(int64(window))
+	} else {
+		transferWindowCounters.peerWindowUnknown.Add(1)
+	}
+	if rtt := rttWindow.minRtt(now); 0 < rtt {
+		transferWindowCounters.minRtt[histogramBucket(minRttBounds, rtt.Seconds())].Add(1)
+		transferWindowCounters.minRttSumNanos.Add(int64(rtt))
+	}
+}
+
+func recordSendWindowBlocked(d time.Duration) {
+	transferWindowCounters.blockedCount.Add(1)
+	transferWindowCounters.blockedOwnNanos.Add(int64(d))
+}
