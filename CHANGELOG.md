@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- **`urnet-tools diag --share` replaces the home directory of the provider's account.** Only the home of the user who ran the command was replaced. A share made with sudo could keep a path such as `/home/<name>/...`, which names the account. That home now reads `/home/provider-user`.
 - **`urnet-tools diag` run with sudo no longer treats the state directory's group as one of the account's groups.** A log or state file that only that group could read was copied into a bundle that the account may not read. Root now looks up the account's primary and supplementary groups. When they cannot be resolved, a file the account does not own is read only if both its group and everyone may read it.
 - **Diagnostic text no longer keeps the second and later values of an authorization list.** Only the first element of a JSON or Go list was removed, so a later custom or scheme-less value reached the bundle and the share archive. Every element is now removed.
 - **Diagnostic text no longer keeps the end of a secret that contains a quote.** In JSON that was itself quoted, such as a logged request body, the scrubber stopped at a quote inside the value and left the rest of the token or authorization header in the bundle and the share archive. The whole value is now removed.

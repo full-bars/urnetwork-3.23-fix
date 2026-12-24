@@ -80,6 +80,9 @@ type diagBundle struct {
 	parent *stateDirHandle
 	dir    *stateDirHandle
 	name   string
+	// accountHome is the home directory of the provider's account. A share
+	// archive replaces it, because it carries the account name.
+	accountHome string
 }
 
 func (b *diagBundle) Close() {
@@ -104,7 +107,7 @@ func openDiagReplyBundle(p Provider, replyDir string) (*diagBundle, error) {
 		parent.Close()
 		return nil, err
 	}
-	return &diagBundle{parent: parent, dir: dir, name: name}, nil
+	return &diagBundle{parent: parent, dir: dir, name: name, accountHome: diagHomeForUser(p.User)}, nil
 }
 
 // newDiagBundle makes a new bundle directory in parent. A second bundle in the
@@ -130,6 +133,11 @@ func newDiagBundle(parent *stateDirHandle, name string) (*diagBundle, error) {
 // answer. When the state directory cannot be used it falls back to the working
 // directory and returns why. That bundle stays with the user who ran the tool.
 func newStuckDiagBundle(p Provider, stamp string) (bundle *diagBundle, fallback error, err error) {
+	defer func() {
+		if bundle != nil {
+			bundle.accountHome = diagHomeForUser(p.User)
+		}
+	}()
 	parent, stateErr := openDiagRoot(p, true)
 	if stateErr == nil {
 		if bundle, stateErr = newDiagBundle(parent, stamp+"-stuck"); stateErr == nil {

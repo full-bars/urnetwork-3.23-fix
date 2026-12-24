@@ -118,6 +118,10 @@ func diagObservedServerAddresses(text string) []string {
 	return out
 }
 
+// diagHomeForUser resolves an account's home directory. It is a variable for
+// tests.
+var diagHomeForUser = homeForUser
+
 // diagServerReplacements maps this server's own identifying strings to
 // stable stand-ins. Proxy hosts are never replaced. IP stand-ins are
 // numbered in sorted order so the same address always gets the same
@@ -401,6 +405,13 @@ func buildShareArchive(bundle *diagBundle) (string, error) {
 	}
 	proxyHosts := diagProxyHosts(combined.String())
 	repl := diagServerReplacements(proxyHosts, diagObservedServerAddresses(combined.String()))
+	// The share may be made by another account than the provider's, such as
+	// root, so its own home is not enough.
+	if home := bundle.accountHome; home != "" && filepath.Clean(home) != "/" {
+		if home = filepath.Clean(home); repl[home] == "" && !proxyHosts[home] {
+			repl[home] = "/home/provider-user"
+		}
+	}
 	// One stand-in map for the whole archive, collected from every
 	// file before any of them is written, so an id keeps the same
 	// stand-in in every file it appears in. Ids that are labels of
