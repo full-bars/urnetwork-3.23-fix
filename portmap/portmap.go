@@ -186,6 +186,11 @@ type PortMapperSettings struct {
 	RemoveTimeout time.Duration
 	// What a upnp mapping is described as on the router's page.
 	Description string
+	// PcpNonceKey, when set, derives the pcp mapping nonces from this secret, so
+	// a restarted process asks with the nonces of the one before it. A router
+	// refuses a mapping that another nonce still holds until its lease ends
+	// (RFC 6887 §11.3). Unset draws random nonces
+	PcpNonceKey []byte
 	// The methods tried, in order. Empty tries none.
 	Methods []string
 
