@@ -236,6 +236,10 @@ func (c *topClipboard) copy(text string) topClipResult {
 	return res
 }
 
+// topClipRun is the process runner of a real clipboard. The test entry point
+// replaces it, so that no test writes to the clipboard of the person who runs it.
+var topClipRun topClipRunner = runTopClipCommand
+
 // newTopClipboard builds the clipboard for this run: the environment facts, the
 // process runner, the terminal as the OSC 52 writer, and the --copy file as the
 // last resort.
@@ -250,7 +254,7 @@ func newTopClipboard(scr tcellui.Screen) *topClipboard {
 			Tmux:    os.Getenv("TMUX") != "",
 			Screen:  os.Getenv("STY") != "",
 		},
-		run:  runTopClipCommand,
+		run:  topClipRun,
 		save: writeTopCopy,
 		now:  time.Now,
 	}

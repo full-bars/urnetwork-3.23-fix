@@ -15,6 +15,7 @@ package urnettools
 // but nothing is started/stopped/restarted and no systemctl is invoked.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,11 @@ func tmpIsUsable(dir string) bool {
 }
 
 func TestMain(m *testing.M) {
+	// no test may reach the real clipboard
+	topClipRun = func(string, []string, string) error {
+		return errors.New("tests use no real clipboard")
+	}
+
 	// Helper-subprocess mode: answer --version like a provider binary would,
 	// otherwise block so the caller has a live pid to inspect.
 	if v := os.Getenv(fakeProviderVersionEnv); v != "" {
