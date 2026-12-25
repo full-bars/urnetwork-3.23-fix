@@ -445,12 +445,24 @@ func (self *proxiedIPv6Controller) releasePin() {
 	self.pinToken = 0
 }
 
+// baselineCached marks the latest cached IPv6 measurement as already consumed,
+// so a result published before the gate stopped deciding does not count as a
+// new observation once it resumes.
+func (self *proxiedIPv6Controller) baselineCached(now time.Time) {
+	if _, v6, _ := self.store.measurement(self.key, now); v6.At.After(self.gate.lastV6At) {
+		self.gate.lastV6At = v6.At
+	}
+}
+
 // poll is one pass of the start and stop decision.
 func (self *proxiedIPv6Controller) poll(now time.Time) {
 	if self.enabled != nil && !self.enabled() {
 		if self.transport.stopExtra() {
 			tlog("[ipv6] proxy identity: IPv6 transport stopped (proxy_dualstack is off)\n")
 		}
+		// a measurement cached before the switch went off was never consumed
+		// and must not count as new when it comes back on
+		self.baselineCached(now)
 		// clear the streak, keep which results were already counted: a cached
 		// result must not be counted again when the switch comes back on
 		self.gate = proxyIPv6Gate{
@@ -465,6 +477,9 @@ func (self *proxiedIPv6Controller) poll(now time.Time) {
 		if self.transport.stopExtra() {
 			tlog("[ipv6] proxy identity: IPv6 transport stopped (carrier IPv6 is suppressed)\n")
 		}
+		// a measurement cached before suppression clears was never consumed
+		// and must not count toward restart evidence when suppression ends
+		self.baselineCached(now)
 		// clear the streak, keep which results were already counted: a cached
 		// result must not restart the extra transport when suppression ends, so
 		// advertising IPv6 resumes only after fresh measurements

@@ -762,6 +762,10 @@ func TestProxiedIPv6ControllerDoesNotRecountACachedResultAfterReEnable(t *testin
 		t.Fatal("one measurement started the transport")
 	}
 
+	// a newer result is cached before the switch goes off and no poll consumed
+	// it: it must not pass as a fresh result when the switch comes back on
+	storeWithEntry(store, settings, proxyUDPOK, t0.Add(30*time.Second), measuredIPv6(proxyIPv6Yes, "yes", t0.Add(30*time.Second), 12*time.Hour))
+
 	// the switch goes off and comes back on; the same result is still cached
 	enabled = false
 	controller.step(t0.Add(time.Minute))
@@ -1534,16 +1538,22 @@ func TestProxiedIPv6ControllerStopsWhenCarrierSuppressed(t *testing.T) {
 		t.Fatalf("not started after two results (hasExtra=%v builds=%d)", controller.transport.hasExtra(), *builds)
 	}
 
+	// a qualifying measurement is published before suppression starts and the
+	// controller has not polled it yet: it was cached before suppression, so
+	// clearing suppression must not count it toward restart evidence
+	t1c := t1.Add(15 * time.Minute)
+	set(t1c, v6Result(proxyIPv6Yes, "yes", t1c, 12*time.Hour))
+
 	// carrier IPv6 suppression must stop the extra IPv6 transport immediately
 	suppressed = true
-	controller.step(t1.Add(time.Minute))
+	controller.step(t1c.Add(time.Minute))
 	if controller.transport.hasExtra() {
 		t.Fatal("extra IPv6 transport kept running while carrier IPv6 was suppressed")
 	}
 
 	// clearing suppression alone must not restart on the stale pre-suppression record
 	suppressed = false
-	controller.step(t1.Add(16 * time.Minute))
+	controller.step(t1c.Add(16 * time.Minute))
 	if controller.transport.hasExtra() {
 		t.Fatal("extra IPv6 transport restarted without fresh measurements after suppression")
 	}
