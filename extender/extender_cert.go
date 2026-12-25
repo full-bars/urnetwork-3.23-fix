@@ -44,6 +44,12 @@ const extenderLeafValidFor = 30 * 24 * time.Hour
 // Cached leaves, evicting the least recently used.
 const extenderLeafCacheCount = 1024
 
+// The longest server name a leaf is issued for. No host name is longer than 253
+// bytes, and tls carries up to 64 kB, which the leaf holds twice and the cache
+// keeps, so without it the cache is bounded in names and not in memory. 255 is
+// where common tls servers refuse a name too.
+const extenderServerNameMaxByteCount = 255
+
 // Subject organization of the leaf issued for a handshake that carried no sni,
 // which is what a dial presents while the spoof list is empty (A10). A leaf
 // needs some identity, and there is no name to derive one from: the extender
@@ -134,10 +140,15 @@ func (self *extenderCertificates) SignProbeCosign(cosignBytes []byte) []byte {
 	return ed25519.Sign(self.identityPrivateKey, cosignBytes)
 }
 
-// The tls callback for every carrier. A name is issued once and reused.
+// The tls callback for every carrier. A name is issued once and reused. One that
+// is too long to be a host name has no certificate: a nil certificate with no
+// error is what makes crypto/tls refuse with the unrecognized name alert.
 func (self *extenderCertificates) GetCertificate(clientHello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if self.certificateHandler != nil {
 		self.certificateHandler(clientHello.ServerName)
+	}
+	if extenderServerNameMaxByteCount < len(clientHello.ServerName) {
+		return nil, nil
 	}
 	return self.certificateForServerName(clientHello.ServerName)
 }

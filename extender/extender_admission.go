@@ -62,7 +62,7 @@ func (self *extenderAdmission) subnetHashOf(address string) (extenderSubnetHash,
 // subnet pepper, and whether the address has one. The admission subnet is one
 // such prefix; the lag.dev API also counts a wider one (lag.dev/PLAN.md M3).
 func extenderPrefixHashOf(address string, ipv4PrefixBitCount int, ipv6PrefixBitCount int) (extenderSubnetHash, bool) {
-	addr, err := netip.ParseAddr(connectionSourceAddress(address))
+	addr, err := netip.ParseAddr(connectionHost(address))
 	if err != nil {
 		return extenderSubnetHash{}, false
 	}
@@ -180,7 +180,7 @@ func (self *extenderAdmission) unlimitedSource(address string) bool {
 	if len(self.unlimitedSources) == 0 {
 		return false
 	}
-	addr, err := netip.ParseAddr(connectionSourceAddress(address))
+	addr, err := netip.ParseAddr(connectionHost(address))
 	if err != nil {
 		return false
 	}

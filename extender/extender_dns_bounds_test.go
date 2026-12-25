@@ -242,7 +242,7 @@ func TestExtenderForwarderLimitsAnIpv6Source(t *testing.T) {
 	inFlightForwarder.handleQuery(queryBytes, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 2053})
 	select {
 	case err := <-extenderErrors:
-		if !strings.Contains(err.Error(), "2001:db8::1 already has a query in flight") {
+		if !strings.Contains(err.Error(), "2001:db8::/64 already has a query in flight") {
 			t.Fatalf("attributed error = %v, expected the in flight rule of the ipv6 address", err)
 		}
 	default:
