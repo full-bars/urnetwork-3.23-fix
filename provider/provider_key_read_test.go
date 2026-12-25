@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -201,5 +204,133 @@ func TestLoadProviderIdentityMaterialRefusesUnusableKey(t *testing.T) {
 	}
 	if string(settings.ClientKeySeed) != string(seed) {
 		t.Fatalf("seed = %x, want %x", settings.ClientKeySeed, seed)
+	}
+}
+
+// An invalid TLS bundle (missing cert or key, or empty) must be moved aside
+// with a timestamped backup name so the slot still starts and regenerates a
+// fresh TLS certificate instead of refusing to serve.
+func TestLoadProviderIdentityMaterialMovesAsideInvalidTlsBundle(t *testing.T) {
+	withTempHome(t)
+
+	certBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("cert")})
+	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("key")})
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"cert_only", certBlock},
+		{"key_only", keyBlock},
+		{"empty", []byte{}},
+		{"garbage", []byte("not-pem")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTempHome(t)
+			certPath := writeStateFile(t, ".provider.cert", tc.data)
+			settings := connect.DefaultClientSettings()
+			if err := loadProviderIdentityMaterial(settings); err != nil {
+				t.Fatalf("invalid TLS bundle refused slot: %v", err)
+			}
+			if settings.EncryptionSettings != nil && (len(settings.EncryptionSettings.ProvideTlsCertificatePem) != 0 || len(settings.EncryptionSettings.ProvideTlsPrivateKeyPem) != 0) {
+				t.Fatalf("invalid TLS bundle populated settings: cert=%d key=%d",
+					len(settings.EncryptionSettings.ProvideTlsCertificatePem),
+					len(settings.EncryptionSettings.ProvideTlsPrivateKeyPem))
+			}
+			if _, err := os.Stat(certPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid .provider.cert was not moved aside (stat err = %v)", err)
+			}
+			matches, err := filepath.Glob(certPath + ".bad.*")
+			if err != nil {
+				t.Fatalf("glob backup: %v", err)
+			}
+			if len(matches) != 1 {
+				t.Fatalf("backup matches = %v, want 1", matches)
+			}
+			got, err := os.ReadFile(matches[0])
+			if err != nil {
+				t.Fatalf("read backup: %v", err)
+			}
+			if string(got) != string(tc.data) {
+				t.Fatalf("backup content = %q, want %q", got, tc.data)
+			}
+		})
+	}
+}
+
+// A transient read error (such as EMFILE or EIO) on the stored client key
+// must retry with backoff inside the slot and recover without waiting for an
+// hourly reload, while an invalid key size fails immediately without retrying.
+func TestLoadProviderIdentityMaterialRetriesTransientKeyReadError(t *testing.T) {
+	withTempHome(t)
+
+	seed := make([]byte, 32)
+	seed[0] = 7
+	keyPath := writeStateFile(t, ".provider.key", seed)
+
+	var waits []time.Duration
+	prevWait := providerIdentityRetryWait
+	providerIdentityRetryWait = func(ctx context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return ctx.Err()
+	}
+	t.Cleanup(func() { providerIdentityRetryWait = prevWait })
+
+	attempts := 0
+	prevRead := providerStateReadFile
+	providerStateReadFile = func(name string) ([]byte, error) {
+		if name == keyPath {
+			attempts++
+			if attempts <= 2 {
+				return nil, syscall.EIO
+			}
+		}
+		return prevRead(name)
+	}
+	t.Cleanup(func() { providerStateReadFile = prevRead })
+
+	settings := connect.DefaultClientSettings()
+	if err := loadProviderIdentityMaterialContext(context.Background(), settings); err != nil {
+		t.Fatalf("transient read error did not recover: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3", attempts)
+	}
+	if len(waits) != 2 {
+		t.Fatalf("waits = %v, want 2 backoff waits", waits)
+	}
+	if string(settings.ClientKeySeed) != string(seed) {
+		t.Fatalf("seed = %x, want %x", settings.ClientKeySeed, seed)
+	}
+
+	// Context cancellation stops retrying immediately.
+	waits = nil
+	attempts = 0
+	providerStateReadFile = func(name string) ([]byte, error) {
+		if name == keyPath {
+			attempts++
+			return nil, syscall.EMFILE
+		}
+		return prevRead(name)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := loadProviderIdentityMaterialContext(ctx, connect.DefaultClientSettings()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retry err = %v, want context.Canceled", err)
+	}
+	if attempts != 1 {
+		t.Fatalf("cancelled retry attempts = %d, want 1", attempts)
+	}
+
+	// An empty or wrong-size key is permanent and must refuse immediately
+	// without retrying or touching the stored file.
+	waits = nil
+	providerStateReadFile = prevRead
+	writeStateFile(t, ".provider.key", []byte("short"))
+	if err := loadProviderIdentityMaterialContext(context.Background(), connect.DefaultClientSettings()); !errors.Is(err, errProviderKeyInvalidSize) {
+		t.Fatalf("short key err = %v, want errProviderKeyInvalidSize", err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("short key waited %v, want no retries", waits)
 	}
 }

@@ -3664,8 +3664,10 @@ func provide(opts docopt.Opts) {
 		// Any other failure refuses this slot, because starting without the
 		// stored key would make the client mint a new one and the provider
 		// would write it over the file.
-		if err := loadProviderIdentityMaterial(clientSettings); err != nil {
-			tlog("❌ [provider] %v. Refusing to start this slot so the stored identity is not replaced.\n", err)
+		if err := loadProviderIdentityMaterialContext(proxyCtx, clientSettings); err != nil {
+			if proxyCtx.Err() == nil {
+				tlog("❌ [provider] %v. Refusing to start this slot so the stored identity is not replaced.\n", err)
+			}
 			return
 		}
 		enableProviderEncryption(clientSettings)
@@ -5172,21 +5174,93 @@ func providerStatePath(name string) (string, error) {
 	return filepath.Join(home, ".urnetwork", name), nil
 }
 
+var (
+	errProviderKeyInvalidSize   = errors.New("invalid client key size")
+	errProviderTlsBundleInvalid = errors.New("invalid TLS certificate bundle")
+
+	providerStateReadFile        = os.ReadFile
+	providerIdentityRetryBackoff = []time.Duration{
+		200 * time.Millisecond,
+		500 * time.Millisecond,
+		1 * time.Second,
+		2 * time.Second,
+		5 * time.Second,
+	}
+	providerIdentityRetryWait = func(ctx context.Context, d time.Duration) error {
+		if d <= 0 {
+			return ctx.Err()
+		}
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
+	}
+	providerIdentityNow = time.Now
+)
+
 // loadProviderIdentityMaterial fills clientSettings from the stored provider
-// client key and TLS certificate. A missing file is a fresh install and is not
-// an error; any other failure is returned so the caller can refuse to start
-// instead of letting the client mint a replacement and overwrite the file.
+// client key and TLS certificate using a background context.
 func loadProviderIdentityMaterial(clientSettings *connect.ClientSettings) error {
-	seed, err := readProviderClientKeySeed()
-	if err != nil {
-		return fmt.Errorf("stored client key unusable: %w", err)
+	return loadProviderIdentityMaterialContext(context.Background(), clientSettings)
+}
+
+// loadProviderIdentityMaterialContext fills clientSettings from the stored
+// provider client key and TLS certificate. A missing file is a fresh install
+// and is not an error. A transient client key read error is retried with
+// backoff inside the slot; an empty or wrong-size client key refuses the slot
+// immediately so the stored file is never replaced. An invalid TLS bundle is
+// moved aside with a timestamp and regenerated so the slot keeps serving.
+func loadProviderIdentityMaterialContext(ctx context.Context, clientSettings *connect.ClientSettings) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var seed []byte
+	var err error
+	for attempt := 0; ; attempt++ {
+		seed, err = readProviderClientKeySeed()
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errProviderKeyInvalidSize) {
+			return fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if attempt >= len(providerIdentityRetryBackoff) {
+			return fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
+			return fmt.Errorf("stored client key unusable: %w", waitErr)
+		}
 	}
 	if 0 < len(seed) {
 		clientSettings.ClientKeySeed = seed
 	}
-	certPem, keyPem, err := readProviderTlsCertAndKey()
-	if err != nil {
-		return fmt.Errorf("stored TLS certificate unusable: %w", err)
+	var certPem, keyPem []byte
+	for attempt := 0; ; attempt++ {
+		certPem, keyPem, err = readProviderTlsCertAndKey()
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errProviderTlsBundleInvalid) {
+			if backupPath, moveErr := moveAsideInvalidProviderTlsBundle(); moveErr == nil && backupPath != "" {
+				tlog("⚠️ [provider] %v; moved aside to %s and will regenerate.\n", err, backupPath)
+			} else if moveErr != nil && !errors.Is(moveErr, os.ErrNotExist) {
+				tlog("⚠️ [provider] %v; could not move aside (%v); will regenerate.\n", err, moveErr)
+			}
+			certPem, keyPem = nil, nil
+			break
+		}
+		if attempt >= len(providerIdentityRetryBackoff) {
+			tlog("⚠️ [provider] stored TLS certificate unreadable (%v); continuing and will regenerate.\n", err)
+			certPem, keyPem = nil, nil
+			break
+		}
+		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
+			return waitErr
+		}
 	}
 	if 0 < len(certPem) && 0 < len(keyPem) {
 		if clientSettings.EncryptionSettings == nil {
@@ -5196,6 +5270,19 @@ func loadProviderIdentityMaterial(clientSettings *connect.ClientSettings) error 
 		clientSettings.EncryptionSettings.ProvideTlsPrivateKeyPem = keyPem
 	}
 	return nil
+}
+
+func moveAsideInvalidProviderTlsBundle() (string, error) {
+	p, err := providerStatePath(".provider.cert")
+	if err != nil {
+		return "", err
+	}
+	stamp := providerIdentityNow().UTC().Format("20060102T150405.000000000Z")
+	dst := fmt.Sprintf("%s.bad.%s", p, stamp)
+	if err := os.Rename(p, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
 }
 
 // readProviderClientKeySeed loads the Ed25519 seed for the provider
@@ -5212,7 +5299,7 @@ func readProviderClientKeySeed() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := providerStateReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -5220,7 +5307,7 @@ func readProviderClientKeySeed() ([]byte, error) {
 		return nil, err
 	}
 	if len(b) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s holds %d bytes, want a %d-byte seed", p, len(b), ed25519.SeedSize)
+		return nil, fmt.Errorf("%s holds %d bytes, want a %d-byte seed: %w", p, len(b), ed25519.SeedSize, errProviderKeyInvalidSize)
 	}
 	return b, nil
 }
@@ -5271,7 +5358,7 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := providerStateReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
@@ -5300,7 +5387,7 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 		rest = next
 	}
 	if len(certPem) == 0 || len(keyPem) == 0 {
-		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key", p)
+		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key: %w", p, errProviderTlsBundleInvalid)
 	}
 	return certPem, keyPem, nil
 }
