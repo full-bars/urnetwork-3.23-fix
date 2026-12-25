@@ -5,15 +5,20 @@ package urnettools
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// Away from macOS there is no launchd to restart the service when the parent
-// exits, so the check must not decline anything.
+// Away from macOS the check declines only FreeBSD, whose daemon(8) rc script
+// cannot adopt the successor; elsewhere it is a no-op.
 func TestPlatformHotSwapDeclineIsNoOpAwayFromDarwinAndFreeBSD(t *testing.T) {
-	if err := platformHotSwapDecline(Provider{}); err != nil {
-		t.Fatalf("platformHotSwapDecline = %v, want nil", err)
+	var want error
+	if runtime.GOOS == "freebsd" {
+		want = ErrHotSwapFreeBSD
+	}
+	if err := platformHotSwapDecline(Provider{}); !errors.Is(err, want) {
+		t.Fatalf("platformHotSwapDecline on %s = %v, want %v", runtime.GOOS, err, want)
 	}
 }
 
