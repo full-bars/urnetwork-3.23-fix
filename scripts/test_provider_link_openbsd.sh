@@ -97,6 +97,10 @@ case "$out" in
     *"ln -sf $install_path/bin/urnet-tools $bindir2/urnet-tools"*) pass "openbsd: link failure names the ln command" ;;
     *) fail "openbsd: link failure names the ln command" ;;
 esac
+case "$out" in
+    *"As root"*"run the installer again"*) pass "openbsd: link failure says to use root and to run the installer again" ;;
+    *) fail "openbsd: link failure says to use root and to run the installer again" ;;
+esac
 priv() { command "$@"; }
 
 if [ "$fails" -ne 0 ]; then
