@@ -85,6 +85,10 @@ var (
 	// isHotSwapDraining tracks whether this process is currently draining in-flight streams.
 	isHotSwapDraining atomic.Bool
 
+	// hotswapCandidateDied is set once the successor of a drain has died, which
+	// leaves no provider running after this one.
+	hotswapCandidateDied atomic.Bool
+
 	hotswapDrainMu   sync.Mutex
 	hotswapDrainDone chan struct{}
 
@@ -357,6 +361,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		case <-childWaitCh:
 			tlog("⚠️ [hotswap] Candidate process exited unexpectedly during parent drain!\n")
 			candidateDied = true
+			hotswapCandidateDied.Store(true)
 		case <-ctx.Done():
 		}
 
@@ -978,6 +983,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 func ResetHotSwapStateForTest() {
 	systemdProxyStatusRetired.Store(false)
 	isHotSwapDraining.Store(false)
+	hotswapCandidateDied.Store(false)
 	hotswapDrainMu.Lock()
 	hotswapDrainDone = nil
 	hotswapDrainMu.Unlock()

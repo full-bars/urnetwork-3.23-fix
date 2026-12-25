@@ -5161,18 +5161,21 @@ func provide(opts docopt.Opts) {
 	}
 	// a kick just before the stop must survive the restart that follows
 	settleClientLimitHolds(2 * time.Second)
-	markCleanShutdown()
-	if home, err := os.UserHomeDir(); err == nil {
-		// a planned stop: the next start must not count toward a crash loop
-		connect.NoteGovernCleanExit(filepath.Join(home, ".urnetwork", "govern_outage"))
+	exitCode := shutdownExitCode()
+	if exitCode == 0 {
+		markCleanShutdown()
+		if home, err := os.UserHomeDir(); err == nil {
+			// a planned stop: the next start must not count toward a crash loop
+			connect.NoteGovernCleanExit(filepath.Join(home, ".urnetwork", "govern_outage"))
+		}
 	}
-	// Explicitly clean up the control socket before os.Exit(0) since
+	// Explicitly clean up the control socket before os.Exit since
 	// Go defers do not run on os.Exit. Without this, provider.sock is
 	// permanently orphaned on disk across every restart.
 	if cleanupControlSocket != nil {
 		cleanupControlSocket()
 	}
-	os.Exit(0)
+	os.Exit(exitCode)
 }
 
 // containerIDRe matches a default Docker container hostname (12-char hex),
