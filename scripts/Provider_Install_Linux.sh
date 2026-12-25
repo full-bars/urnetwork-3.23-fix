@@ -1092,6 +1092,14 @@ restart_stopped_provider ()
     fi
     [ "${provider_start_due:-0}" -eq 1 ] || return 0
     provider_start_due=0
+    if ! restore_swapped_binary; then
+        if [ "${has_systemd:-0}" -eq 1 ]; then
+            pr_err "The install did not finish. The service is left stopped. Put %s back as bin/urnetwork, then run: systemctl --user start urnetwork.service" "$install_path/bin/urnetwork.old"
+        else
+            pr_err "The install did not finish. The service is left stopped. Put %s back as bin/urnetwork, then run: rc-service urnetwork start" "$install_path/bin/urnetwork.old"
+        fi
+        return 0
+    fi
     if [ "${has_systemd:-0}" -eq 1 ]; then
         restore_user_service || return 0
     else

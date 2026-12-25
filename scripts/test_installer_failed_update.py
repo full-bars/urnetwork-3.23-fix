@@ -264,7 +264,42 @@ class StoppedService(FailedUpdate):
                 shutil.rmtree(self.root / "lib", ignore_errors=True)
                 self.install_tree(self.tree)
                 self.assertNotEqual(self.run_script("do_install\n", FAIL=failure), 0, self.output)
-                self.assertIsNotNone(self.running(), self.output)
+                self.assertEqual(self.running(), "old binary", self.output)
+                self.assertEqual((self.tree / "bin/urnetwork").read_text(), "old binary")
+                self.assertIn("The install did not finish. The provider service was put back.", self.output)
+
+    def test_a_failed_openrc_setup_that_cannot_restore_says_so(self):
+        self.install_tree(self.tree)
+        self.assertNotEqual(self.run_script(r'''
+mv() {
+    case "$*" in
+        *"urnetwork.old"*) echo "simulated restore failure" >&2; return 1 ;;
+    esac
+    command mv "$@"
+}
+do_install
+''', FAIL="finalize"), 0)
+        self.assertIsNone(self.running(), self.output)
+        self.assertIn("The service is left stopped", self.output)
+        self.assertIn("Could not restore the previous binary", self.output)
+        self.assertNotIn("was put back", self.output)
+
+    def test_a_failed_systemd_setup_after_the_swap_restores_the_old_binary(self):
+        self.install_tree(self.tree)
+        (self.root / "units").mkdir(exist_ok=True)
+        (self.root / "units/urnetwork.service").write_text("[Service]\n")
+        self.assertNotEqual(self.run_script(r'''
+has_systemd=1
+has_openrc=0
+install_path="$openrc_install_root"
+install_systemd_units() { [ "$1" = prepare ] || exit 1; }
+stop_systemd_units() { systemctl --user disable --now urnetwork.service; systemd_units_stopped=1; provider_start_due=1; }
+do_install
+'''), 0, self.output)
+        self.assertEqual(self.running(), "old binary", self.output)
+        self.assertEqual((self.tree / "bin/urnetwork").read_text(), "old binary")
+        self.assertFalse((self.tree / "bin/urnetwork.old").exists(), self.output)
+        self.assertIn("The install did not finish. The provider service was put back.", self.output)
 
     def test_a_service_that_was_stopped_stays_stopped(self):
         self.install_tree(self.tree, running=False)
