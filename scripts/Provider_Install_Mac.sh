@@ -91,11 +91,13 @@ remove_provider_link() {
 
 # --- launchd ---
 
+launchd_domain="gui/$(id -u)"
+
 load_service() {
     # launchd can still refuse for a moment after the previous job is gone
     _try=0
     while [ "$_try" -lt 5 ]; do
-        launchctl bootstrap "gui/$UID" "$plist_path" 2>/dev/null && return 0
+        launchctl bootstrap "$launchd_domain" "$plist_path" 2>/dev/null && return 0
         _try=$((_try + 1))
         sleep 1
     done
@@ -104,13 +106,13 @@ load_service() {
 }
 
 unload_service() {
-    launchctl bootout "gui/$UID/$label" 2>/dev/null
+    launchctl bootout "$launchd_domain/$label" 2>/dev/null
     # bootout can return while the provider still drains, and launchd refuses to
     # load the job again until it is gone.
     _waited=0
     while service_running; do
         if [ "$_waited" -ge 45 ]; then
-            pr_err "The provider did not stop. Check: launchctl print gui/%s/%s" "$UID" "$label"
+            pr_err "The provider did not stop. Check: launchctl print %s/%s" "$launchd_domain" "$label"
             return 1
         fi
         _waited=$((_waited + 1))
@@ -123,13 +125,13 @@ restart_service() {
 }
 
 service_running() {
-    launchctl print "gui/$UID/$label" >/dev/null 2>&1
+    launchctl print "$launchd_domain/$label" >/dev/null 2>&1
 }
 
 # true when the provider process itself runs. A loaded job whose program exits
 # is still loaded: launchd only waits before it starts it again.
 provider_alive() {
-    launchctl print "gui/$UID/$label" 2>/dev/null | grep -q 'state = running'
+    launchctl print "$launchd_domain/$label" 2>/dev/null | grep -q 'state = running'
 }
 
 # --- plist ---
