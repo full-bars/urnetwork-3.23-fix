@@ -75,9 +75,30 @@ func TestDecodeTaskXMLRoundTrip(t *testing.T) {
 		t.Fatalf("round trip differs:\n%s", got)
 	}
 
+	// Piped schtasks /query /xml output often lacks a BOM even though the XML
+	// header still declares encoding="UTF-16". Encoding back must always emit
+	// UTF-16LE with a BOM and a matching UTF-16 header so schtasks /create /xml
+	// accepts the file.
 	plain := []byte(autoStartTaskXML)
 	text, encode = decodeTaskXML(plain)
-	if text != autoStartTaskXML || string(encode(text)) != autoStartTaskXML {
-		t.Fatal("plain UTF-8 xml did not round trip")
+	if text != autoStartTaskXML {
+		t.Fatalf("plain decoded xml differs:\n%s", text)
+	}
+	back = encode(text)
+	if len(back) < 2 || back[0] != 0xFF || back[1] != 0xFE {
+		t.Fatalf("plain input was not encoded as UTF-16LE with BOM (first bytes = %x)", back[:min(len(back), 4)])
+	}
+	if got := decodeUTF16(back[2:], binary.LittleEndian); got != autoStartTaskXML {
+		t.Fatalf("plain round trip differs:\n%s", got)
+	}
+
+	utf8Declared := strings.Replace(autoStartTaskXML, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
+	text, encode = decodeTaskXML([]byte(utf8Declared))
+	back = encode(text)
+	if len(back) < 2 || back[0] != 0xFF || back[1] != 0xFE {
+		t.Fatal("UTF-8 declared input was not encoded as UTF-16LE with BOM")
+	}
+	if got := decodeUTF16(back[2:], binary.LittleEndian); !strings.Contains(got, `encoding="UTF-16"`) {
+		t.Fatalf("encoded header does not match UTF-16:\n%s", got)
 	}
 }

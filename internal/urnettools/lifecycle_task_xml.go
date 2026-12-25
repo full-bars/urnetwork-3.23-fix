@@ -22,6 +22,7 @@ var (
 	executionTimeLimitRe = regexp.MustCompile(`<ExecutionTimeLimit>[^<]*</ExecutionTimeLimit>`)
 	disallowBatteriesRe  = regexp.MustCompile(`<DisallowStartIfOnBatteries>[^<]*</DisallowStartIfOnBatteries>`)
 	stopOnBatteriesRe    = regexp.MustCompile(`<StopIfGoingOnBatteries>[^<]*</StopIfGoingOnBatteries>`)
+	xmlDeclEncodingRe    = regexp.MustCompile(`(<\?xml\b[^>]*\bencoding=["'])[^"']*(["'])`)
 )
 
 const (
@@ -64,19 +65,22 @@ func patchAutoStartTaskXML(taskXML string) (string, error) {
 }
 
 // decodeTaskXML turns the bytes schtasks /query /xml prints into a string and
-// returns an encoder that writes the patched XML back in the same encoding.
+// returns an encoder that always writes UTF-16LE with a BOM and a matching
+// UTF-16 XML header. Piped schtasks output often omits the BOM while keeping
+// encoding="UTF-16" in the header; writing single bytes back causes schtasks
+// /create /xml to reject the file.
 func decodeTaskXML(raw []byte) (string, func(string) []byte) {
+	encodeUTF16LE := func(s string) []byte {
+		normalized := xmlDeclEncodingRe.ReplaceAllString(s, `${1}UTF-16${2}`)
+		return append([]byte{0xFF, 0xFE}, encodeUTF16(normalized, binary.LittleEndian)...)
+	}
 	switch {
 	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		return decodeUTF16(raw[2:], binary.LittleEndian), func(s string) []byte {
-			return append([]byte{0xFF, 0xFE}, encodeUTF16(s, binary.LittleEndian)...)
-		}
+		return decodeUTF16(raw[2:], binary.LittleEndian), encodeUTF16LE
 	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		return decodeUTF16(raw[2:], binary.BigEndian), func(s string) []byte {
-			return append([]byte{0xFE, 0xFF}, encodeUTF16(s, binary.BigEndian)...)
-		}
+		return decodeUTF16(raw[2:], binary.BigEndian), encodeUTF16LE
 	default:
-		return string(raw), func(s string) []byte { return []byte(s) }
+		return string(raw), encodeUTF16LE
 	}
 }
 
