@@ -31,7 +31,6 @@
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The sign-in challenge check accepts a challenge that names its operator.** From 2027-01-12 the server writes every sign-in challenge as `Challenge: <token> for <operator domain>`. No released command signs a sign-in challenge, so this date does not affect the wallet commands.
-- **The Extender page gives the right restart timing.** The post after a restart is spread over up to one hour.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service.
