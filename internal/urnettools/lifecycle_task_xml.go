@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"unicode/utf16"
@@ -67,43 +68,81 @@ func patchAutoStartTaskXML(taskXML string) (string, error) {
 	return out, nil
 }
 
-// decodeTaskXML turns the bytes schtasks /query /xml prints into a string and
-// returns an encoder that always writes UTF-16LE with a BOM and a matching
-// UTF-16 XML header. Piped schtasks output often omits the BOM while keeping
-// encoding="UTF-16" in the header; writing single bytes back causes schtasks
-// /create /xml to reject the file. Without a BOM, bytes that are not valid
-// UTF-8 cannot be decoded safely and are refused so the task stays untouched.
+// decodeTaskXML turns task XML bytes from a known encoding into a string and
+// returns an encoder that always writes UTF-16LE with a single BOM and a
+// matching UTF-16 XML header. The encoding is known only from a byte order
+// mark (UTF-16LE, UTF-16BE, UTF-8) or from plain printable ASCII, which means
+// the same in every Windows code page. A BOM-less stream from CP936, CP866 or
+// CP1252 cannot be told apart from UTF-8 (their bytes can be valid UTF-8 that
+// decodes to other characters), so it is refused and the existing task stays
+// untouched. A leading BOM is consumed once; a second BOM is refused so it
+// cannot reach the task XML as content.
 func decodeTaskXML(raw []byte) (string, func(string) []byte, error) {
 	encodeUTF16LE := func(s string) []byte {
 		normalized := xmlDeclEncodingRe.ReplaceAllString(s, `${1}UTF-16${2}`)
 		return append([]byte{0xFF, 0xFE}, encodeUTF16(normalized, binary.LittleEndian)...)
 	}
+	var text string
 	switch {
 	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		return decodeUTF16(raw[2:], binary.LittleEndian), encodeUTF16LE, nil
+		text = decodeUTF16(raw[2:], binary.LittleEndian)
 	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		return decodeUTF16(raw[2:], binary.BigEndian), encodeUTF16LE, nil
-	default:
-		if !utf8.Valid(raw) {
-			return "", nil, errors.New("schtasks task xml has no byte order mark and is not valid UTF-8")
+		text = decodeUTF16(raw[2:], binary.BigEndian)
+	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
+		body := raw[3:]
+		if !utf8.Valid(body) {
+			return "", nil, errors.New("task xml has a UTF-8 byte order mark but is not valid UTF-8")
 		}
-		return string(raw), encodeUTF16LE, nil
+		text = string(body)
+	case isPlainASCII(raw):
+		text = string(raw)
+	default:
+		return "", nil, errors.New("task xml has no byte order mark and is not plain ASCII; encoding unknown, leaving the existing task untouched")
 	}
+	if strings.HasPrefix(text, "\uFEFF") {
+		return "", nil, errors.New("task xml starts with more than one byte order mark; leaving the existing task untouched")
+	}
+	return text, encodeUTF16LE, nil
 }
 
-// validateTaskCommand refuses a decoded task whose command already carries
-// lossy replacement characters that expectedBinary does not. A code-page
-// conversion can turn a non-ASCII path into ? or U+FFFD, so importing the XML
-// would replace a working task with one that cannot run.
+// isPlainASCII reports whether raw holds only printable ASCII and whitespace.
+// NUL and other control bytes are rejected so BOM-less UTF-16, which keeps a
+// zero byte beside every ASCII character, is not mistaken for plain ASCII.
+func isPlainASCII(raw []byte) bool {
+	for _, b := range raw {
+		switch {
+		case b == '	' || b == '\n' || b == '\r':
+		case b >= 0x20 && b <= 0x7E:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateTaskCommand refuses a decoded task whose command does not match the
+// binary the task was created for. A code-page conversion can turn a
+// non-ASCII path into ? or U+FFFD, and a wrong decode of a code page whose
+// bytes are valid UTF-8 (CP936, CP866) changes the path without any lossy
+// character; either way importing the XML would replace a working task with
+// one that cannot run. Outer quotes are ignored and the comparison is
+// case-insensitive like Windows paths; an empty expectedBinary skips it.
 func validateTaskCommand(taskXML, expectedBinary string) error {
 	m := taskCommandRe.FindStringSubmatch(taskXML)
 	if m == nil {
 		return errors.New("task xml has no Command block")
 	}
-	for _, r := range m[1] {
+	command := strings.TrimSpace(html.UnescapeString(m[1]))
+	if len(command) >= 2 && command[0] == '"' && command[len(command)-1] == '"' {
+		command = strings.TrimSpace(command[1 : len(command)-1])
+	}
+	for _, r := range command {
 		if (r == '?' || r == '\uFFFD') && !strings.ContainsRune(expectedBinary, r) {
 			return fmt.Errorf("task command contains lossy character %q", r)
 		}
+	}
+	if expectedBinary != "" && !strings.EqualFold(command, expectedBinary) {
+		return fmt.Errorf("task command %q does not match expected binary %q; leaving the existing task untouched", command, expectedBinary)
 	}
 	return nil
 }

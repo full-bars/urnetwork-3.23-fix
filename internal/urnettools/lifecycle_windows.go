@@ -123,7 +123,7 @@ func toolExePath() string {
 // execution limit, no battery restrictions and a restart on failure. The task
 // schtasks /create wrote stays in place when any step fails.
 func applyAutoStartTaskSettings(taskName, expectedBinary string) error {
-	raw, err := schtasksOutput("/query", "/tn", taskName, "/xml")
+	raw, err := queryTaskXML(taskName)
 	if err != nil {
 		return err
 	}
@@ -152,6 +152,48 @@ func applyAutoStartTaskSettings(taskName, expectedBinary string) error {
 		return err
 	}
 	return runSchtasks("/create", "/f", "/tn", taskName, "/xml", path)
+}
+
+// queryTaskXML reads a scheduled task's XML in a known encoding. schtasks
+// /query /xml prints through the console OEM code page when its output is
+// piped, so a non-ASCII path arrives as bytes that cannot be decoded without
+// guessing the code page. Export-ScheduledTask returns the XML as text and
+// PowerShell writes it to a file as UTF-8 with a BOM. If PowerShell fails,
+// the schtasks fallback is used, where decodeTaskXML accepts only BOM-marked
+// output or plain ASCII and otherwise leaves the task untouched.
+func queryTaskXML(taskName string) ([]byte, error) {
+	raw, exportErr := exportTaskXML(taskName)
+	if exportErr == nil {
+		return raw, nil
+	}
+	fallback, fallbackErr := schtasksOutput("/query", "/tn", taskName, "/xml")
+	if fallbackErr == nil {
+		return fallback, nil
+	}
+	return nil, fmt.Errorf("export task xml: %v; schtasks fallback: %w", exportErr, fallbackErr)
+}
+
+// exportTaskXML exports a scheduled task to a UTF-8 file with a BOM through
+// PowerShell's Export-ScheduledTask. The task name and file path go through
+// the environment so no quoting or escaping can break the script.
+func exportTaskXML(taskName string) ([]byte, error) {
+	f, err := os.CreateTemp("", "urnetwork-task-export-*.xml")
+	if err != nil {
+		return nil, err
+	}
+	path := f.Name()
+	f.Close()
+	defer os.Remove(path)
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command",
+		`$ErrorActionPreference = 'Stop'; $xml = Export-ScheduledTask -TaskName $env:URNETWORK_TASK_NAME; [System.IO.File]::WriteAllText($env:URNETWORK_TASK_FILE, $xml, (New-Object System.Text.UTF8Encoding($true)))`)
+	cmd.Env = append(os.Environ(),
+		"URNETWORK_TASK_NAME="+taskName,
+		"URNETWORK_TASK_FILE="+path,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("powershell Export-ScheduledTask: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return os.ReadFile(path)
 }
 
 // schtasksOutput runs schtasks and returns its stdout bytes.
