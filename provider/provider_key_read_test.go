@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -141,6 +146,25 @@ func TestAtomicWriteFileSyncsBeforeRename(t *testing.T) {
 	}
 }
 
+func testProviderTlsBundle(t *testing.T) (certPem, keyPem []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate TLS key: %v", err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Unix(0, 0), NotAfter: time.Unix(3600, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create TLS certificate: %v", err)
+	}
+	keyDer, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal TLS key: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDer})
+}
+
 // A certificate file that exists but does not hold both blocks must not read
 // as "no certificate yet", or the client would mint a new one and overwrite it.
 func TestProviderTlsReadRefusesPartialFile(t *testing.T) {
@@ -150,26 +174,67 @@ func TestProviderTlsReadRefusesPartialFile(t *testing.T) {
 		t.Fatalf("missing cert = (%v, %v, %v), want (nil, nil, nil)", cert, key, err)
 	}
 
-	certBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("cert")})
-	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("key")})
+	certBlock, keyBlock := testProviderTlsBundle(t)
+	otherCert, otherKey := testProviderTlsBundle(t)
 
 	writeStateFile(t, ".provider.cert", certBlock)
-	if _, _, err := readProviderTlsCertAndKey(); err == nil {
-		t.Fatal("a cert-only file read as usable, want a refusal")
+	if _, _, err := readProviderTlsCertAndKey(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		t.Fatalf("cert-only file err = %v, want errProviderTlsBundleInvalid", err)
 	}
 	writeStateFile(t, ".provider.cert", keyBlock)
-	if _, _, err := readProviderTlsCertAndKey(); err == nil {
-		t.Fatal("a key-only file read as usable, want a refusal")
+	if _, _, err := readProviderTlsCertAndKey(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		t.Fatalf("key-only file err = %v, want errProviderTlsBundleInvalid", err)
 	}
 	writeStateFile(t, ".provider.cert", []byte{})
-	if _, _, err := readProviderTlsCertAndKey(); err == nil {
-		t.Fatal("an empty cert file read as usable, want a refusal")
+	if _, _, err := readProviderTlsCertAndKey(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		t.Fatalf("empty file err = %v, want errProviderTlsBundleInvalid", err)
 	}
 
+	damagedCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("cert")})
+	damagedKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("key")})
+	writeStateFile(t, ".provider.cert", append(append([]byte{}, damagedCert...), damagedKey...))
+	if _, _, err := readProviderTlsCertAndKey(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		t.Fatalf("damaged pair err = %v, want errProviderTlsBundleInvalid", err)
+	}
+	writeStateFile(t, ".provider.cert", append(append([]byte{}, certBlock...), otherKey...))
+	if _, _, err := readProviderTlsCertAndKey(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		t.Fatalf("mismatched pair err = %v, want errProviderTlsBundleInvalid", err)
+	}
+	writeStateFile(t, ".provider.cert", append(append([]byte{}, otherCert...), otherKey...))
 	writeStateFile(t, ".provider.cert", append(append([]byte{}, certBlock...), keyBlock...))
 	cert, key, err := readProviderTlsCertAndKey()
 	if err != nil || len(cert) == 0 || len(key) == 0 {
 		t.Fatalf("valid cert bundle = (%d, %d, %v), want both blocks", len(cert), len(key), err)
+	}
+}
+
+// moveAsideInvalidProviderTlsBundle is called after a read saw a bad bundle.
+// Another slot may have replaced it with a good bundle in between; under the
+// lock the move must re-check and leave a good bundle alone.
+func TestMoveAsideInvalidProviderTlsBundleLeavesValidBundle(t *testing.T) {
+	withTempHome(t)
+
+	certBlock, keyBlock := testProviderTlsBundle(t)
+	certPath := writeStateFile(t, ".provider.cert", append(append([]byte{}, certBlock...), keyBlock...))
+	backup, err := moveAsideInvalidProviderTlsBundle()
+	if err != nil || backup != "" {
+		t.Fatalf("move aside valid bundle = (%q, %v), want no move", backup, err)
+	}
+	if _, err := os.Stat(certPath); err != nil {
+		t.Fatalf("valid bundle disappeared after move check: %v", err)
+	}
+	matches, err := filepath.Glob(certPath + ".bad.*")
+	if err != nil {
+		t.Fatalf("glob backup: %v", err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("valid bundle was moved aside: %v", matches)
+	}
+	if err := os.Remove(certPath); err != nil {
+		t.Fatalf("remove cert: %v", err)
+	}
+	if backup, err := moveAsideInvalidProviderTlsBundle(); err != nil || backup != "" {
+		t.Fatalf("move aside missing bundle = (%q, %v), want no move", backup, err)
 	}
 }
 
@@ -224,6 +289,7 @@ func TestLoadProviderIdentityMaterialMovesAsideInvalidTlsBundle(t *testing.T) {
 		{"key_only", keyBlock},
 		{"empty", []byte{}},
 		{"garbage", []byte("not-pem")},
+		{"damaged_pair", append(append([]byte{}, certBlock...), keyBlock...)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withTempHome(t)
