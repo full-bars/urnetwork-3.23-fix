@@ -40,6 +40,7 @@ type extenderHandler struct {
 
 func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	server := self.server
+	self.boundRequest(w, req)
 
 	if !isExtenderRequest(req) {
 		// everything that is not the extender protocol looks like an ordinary
@@ -211,6 +212,31 @@ func (self *extenderHandler) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	server.relay(handleCtx, handleCancel, clientConn, forwardConn)
 }
 
+// Bounds what the client of one request can hold (A9): the body of an h3 request,
+// which its server does not bound as the tcp server's read timeout does, and the
+// first write on a carrier whose write deadline ends only a write. An h2 write
+// deadline ends its stream even when nothing is being written, so there each
+// write sets its own.
+func (self *extenderHandler) boundRequest(w http.ResponseWriter, req *http.Request) {
+	timeout := self.server.settings.HeaderTimeout
+	if req.ProtoMajor == 3 && 0 < timeout {
+		http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout))
+	}
+	if req.ProtoMajor != 2 {
+		setClientWriteDeadline(w, timeout)
+	}
+}
+
+// Gives the next write to a client its own budget, replacing the one before. A
+// budget that is not positive leaves the write unbounded.
+func setClientWriteDeadline(w http.ResponseWriter, timeout time.Duration) {
+	deadline := time.Time{}
+	if 0 < timeout {
+		deadline = time.Now().Add(timeout)
+	}
+	http.NewResponseController(w).SetWriteDeadline(deadline)
+}
+
 // Refuses with 403 and no body, closing the connection (A4).
 func (self *extenderHandler) refuse(w http.ResponseWriter, req *http.Request, stage string, err error) {
 	refuseRequest(self.server, w, req, http.StatusForbidden, stage, err)
@@ -246,6 +272,7 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 		return nil, false
 	}
 	w.Header().Set("Content-Type", connect.ExtenderContentType)
+	setClientWriteDeadline(w, self.server.settings.HeaderTimeout)
 	if streamer, ok := w.(http3.HTTPStreamer); ok {
 		w.WriteHeader(http.StatusOK)
 		if err := http.NewResponseController(w).Flush(); err != nil {
@@ -253,7 +280,12 @@ func (self *extenderHandler) writeResponseAndTakeOver(
 			return nil, false
 		}
 		stream := streamer.HTTPStream()
-		if _, err := stream.Write(responseFrameBytes); err != nil {
+		_, err := stream.Write(responseFrameBytes)
+		if err == nil {
+			// the budget of the request ends here, as a hijack ends it on tcp
+			err = stream.SetDeadline(time.Time{})
+		}
+		if err != nil {
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 			self.server.reportError("response", err)
