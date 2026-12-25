@@ -84,7 +84,7 @@ func hotSwapPreflight(p Provider) error {
 	// upgrade-proof blocker, so a launchd-supervised provider always records
 	// reason="launchd" rather than a version or unit-type reason an operator
 	// action could not fix.
-	if err := launchdHotSwapDecline(p); err != nil {
+	if err := platformHotSwapDecline(p); err != nil {
 		return err
 	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
@@ -308,6 +308,11 @@ var ErrHotSwapOpenRC = errors.New("zero-downtime hotswap unavailable: the provid
 // a fresh provider, after the update already reported success. Declining keeps
 // the update on a plain service restart, which is what launchd does anyway.
 var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; this update uses a service restart")
+
+// ErrHotSwapFreeBSD is returned on FreeBSD, where the rc script runs the
+// provider under daemon(8). A handoff leaves the successor outside daemon(8),
+// so the pidfile names the old process and the log redirection is lost.
+var ErrHotSwapFreeBSD = errors.New("zero-downtime hotswap unavailable: the provider runs under daemon(8), which does not track the successor; this update uses a service restart")
 
 func hotSwapUnitOK(p Provider) error {
 	if p.Unit == "" {
