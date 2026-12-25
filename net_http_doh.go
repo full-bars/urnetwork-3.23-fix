@@ -972,8 +972,9 @@ func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, 
 		primaryCtx, cancel, primarySettings = self.primaryState.bound(ctx, self.settings, len(primaries))
 	}
 	defer cancel()
+	startTime := time.Now()
 	response, ok, exhausted := self.forwardRaw(primaryCtx, self.httpClient, primarySettings, primaries, qType, name)
-	self.primaryState.observe(ok, exhausted)
+	self.primaryState.observe(startTime, ok, exhausted)
 	// the switch is read again: it may have been turned off since the lookup began
 	if ok || len(backups) == 0 || !exhausted || ctx.Err() != nil || dohBackupDisabled.Load() {
 		return response, ok

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -211,6 +212,10 @@ const dohPrimaryDownExpiration = 5 * time.Minute
 // does not stop them being asked: every lookup still asks them first.
 type dohPrimaryState struct {
 	downUntil atomic.Int64
+
+	stateLock sync.Mutex
+	// when a primary last responded to any lookup
+	respondedAt time.Time
 }
 
 // bound is the context and settings of the primary stage. While the primaries
@@ -230,13 +235,19 @@ func (self *dohPrimaryState) bound(ctx context.Context, settings *DohSettings, p
 	return ctx, func() {}, settings
 }
 
-func (self *dohPrimaryState) observe(responded bool, exhausted bool) {
+// observe records how the primary stage of a lookup that began at startTime
+// ended. A lookup that got no response says nothing when a primary responded to
+// another one meanwhile: its name is slow, and the name may be a stranger's.
+func (self *dohPrimaryState) observe(startTime time.Time, responded bool, exhausted bool) {
 	if self == nil {
 		return
 	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
 	if responded {
+		self.respondedAt = time.Now()
 		self.downUntil.Store(0)
-	} else if exhausted {
+	} else if exhausted && !self.respondedAt.After(startTime) {
 		self.downUntil.Store(time.Now().Add(dohPrimaryDownExpiration).UnixNano())
 	}
 }
@@ -269,8 +280,9 @@ func dohQueryTiered(
 		primaryCtx, cancel, primarySettings = state.bound(ctx, settings, len(primaries))
 	}
 	defer cancel()
+	startTime := time.Now()
 	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
-	state.observe(result.Responded, result.Exhausted)
+	state.observe(startTime, result.Responded, result.Exhausted)
 	family.end(result.Responded)
 	if len(backups) == 0 || !result.Exhausted {
 		return result
