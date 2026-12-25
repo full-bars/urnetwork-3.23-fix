@@ -2775,6 +2775,13 @@ stop_openrc_units ()
         return 0
     fi
 
+    # Refuse an unsafe state symlink before anything is stopped, so the
+    # refusal leaves the running provider untouched.
+    if openrc_state_symlink_refused "$(openrc_user_home)"; then
+        pr_err "The provider stays as it was."
+        exit 1
+    fi
+
     if [ "$operation" = "update" ] && [ "$FORCE" != "1" ]; then
         pr_info "urnetwork (OpenRC service) is running — the binary will be updated on disk."
         pr_info "Restart the service when convenient to apply the update: rc-service urnetwork restart"
@@ -2878,6 +2885,32 @@ openrc_stage_root_owned_tool ()
     return 1
 }
 
+# openrc_state_symlink_refused reports $1/.urnetwork when it is a symlink that
+# must be refused: one pointing OUTSIDE the service user's own home, or one
+# that cannot be resolved. That is the planted-symlink escalation, since a
+# chown through it would hand a system directory to the service user. A link
+# pointing INSIDE the home is a legitimate relocation and is not refused here.
+# Returns 0 when refused (after printing why), 1 otherwise. Shared by the
+# pre-stop guard and openrc_finalize_root_paths so a refusal happens before
+# the service is stopped.
+openrc_state_symlink_refused ()
+{
+    [ -L "$1/.urnetwork" ] || return 1
+    _symlink_target="$(readlink -f "$1/.urnetwork" 2>/dev/null || true)"
+    case "$_symlink_target" in
+        "$1"/*)
+            return 1
+            ;;
+    esac
+    if [ -z "$_symlink_target" ]; then
+        pr_err "%s/.urnetwork is a DANGEROUS symlink (unresolvable); refusing to change ownership through it" "$1"
+    else
+        pr_err "%s/.urnetwork points OUTSIDE the home (%s) — refusing to change ownership through it" "$1" "$_symlink_target"
+    fi
+    pr_err "remove the symlink and re-run the installer"
+    return 0
+}
+
 openrc_finalize_root_paths ()
 {
     # The install tree is root-owned whatever path it sits on, and under the
@@ -2933,28 +2966,18 @@ openrc_finalize_root_paths ()
     #    through it would hand a system directory to the service user. This
     #    is the planted-symlink escalation.
     if [ -L "$openrc_home/.urnetwork" ]; then
+        if openrc_state_symlink_refused "$openrc_home"; then
+            return 1
+        fi
         openrc_state_target="$(readlink -f "$openrc_home/.urnetwork" 2>/dev/null || true)"
-        case "$openrc_state_target" in
-            "$openrc_home"/*)
-                if ! ${SUDO:-} mkdir -p "$openrc_state_target"; then
-                    pr_err "Could not create state directory; run: sudo mkdir -p '%s'" "$openrc_state_target"
-                    return 1
-                fi
-                if ! ${SUDO:-} chown "$openrc_user" "$openrc_state_target"; then
-                    pr_err "Could not set state ownership; run: sudo chown '%s' '%s'" "$openrc_user" "$openrc_state_target"
-                    return 1
-                fi
-                ;;
-            *)
-                if [ -z "$openrc_state_target" ]; then
-                    pr_err "%s/.urnetwork is a DANGEROUS symlink (unresolvable); refusing to change ownership through it" "$openrc_home"
-                else
-                    pr_err "%s/.urnetwork points OUTSIDE the home (%s) — refusing to change ownership through it" "$openrc_home" "$openrc_state_target"
-                fi
-                pr_err "remove the symlink and re-run the installer, or chown the target yourself"
-                return 1
-                ;;
-        esac
+        if ! ${SUDO:-} mkdir -p "$openrc_state_target"; then
+            pr_err "Could not create state directory; run: sudo mkdir -p '%s'" "$openrc_state_target"
+            return 1
+        fi
+        if ! ${SUDO:-} chown "$openrc_user" "$openrc_state_target"; then
+            pr_err "Could not set state ownership; run: sudo chown '%s' '%s'" "$openrc_user" "$openrc_state_target"
+            return 1
+        fi
     else
         if ! ${SUDO:-} mkdir -p "$openrc_home/.urnetwork"; then
             pr_err "Could not create state directory; run: sudo mkdir -p '%s/.urnetwork'" "$openrc_home"
@@ -3174,7 +3197,7 @@ EOF
         if command -v sudo > /dev/null 2>&1 && sudo -n true > /dev/null 2>&1; then
             pr_info "Completing the service setup with sudo."
             if ! SUDO='sudo -n' openrc_finalize_root_paths; then
-                pr_err "OpenRC path preparation failed; the new provider binary is installed, service setup is incomplete and the service may be stopped. Fix the error above and rerun the installer."
+                pr_err "OpenRC path preparation failed; the new provider binary is installed, service setup is incomplete and the service may be stopped. Fix the error above and rerun the installer; start the service with: sudo rc-service urnetwork start"
                 return 1
             fi
             if sudo -n cp "$openrc_staged" "$openrc_initd_file" \
@@ -3197,7 +3220,7 @@ EOF
     fi
 
     if ! openrc_finalize_root_paths; then
-        pr_err "OpenRC path preparation failed; the new provider binary is installed, service setup is incomplete and the service may be stopped. Fix the error above and rerun the installer."
+        pr_err "OpenRC path preparation failed; the new provider binary is installed, service setup is incomplete and the service may be stopped. Fix the error above and rerun the installer; start the service with: rc-service urnetwork start"
         return 1
     fi
 
