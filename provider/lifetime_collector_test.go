@@ -483,7 +483,7 @@ func TestHotswapDrainFlushesLifetimeAndClients(t *testing.T) {
 	tracker.Observe(connect.Id{77}, now.Add(2*time.Second))
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
-	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid(), true)
 	endDrain()
 	hotswapDrainMu.Lock()
 	drainDone = hotswapDrainDone

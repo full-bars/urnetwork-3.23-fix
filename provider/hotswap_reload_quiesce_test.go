@@ -61,7 +61,7 @@ func TestHotswapDrainBoundedReloadQuiesce(t *testing.T) {
 	})
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
-	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	endDrain()
 
 	if !waitForHotswapDrain(5 * time.Second) {

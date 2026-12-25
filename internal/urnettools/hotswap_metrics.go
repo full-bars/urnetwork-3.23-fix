@@ -28,6 +28,10 @@ func hotswapDeclineReason(err error) string {
 		return "needs_restart"
 	case errors.Is(err, ErrHotSwapOpenRC):
 		return "openrc"
+	case errors.Is(err, ErrHotSwapLaunchd):
+		return "launchd"
+	case errors.Is(err, ErrHotSwapFreeBSD):
+		return "freebsd"
 	case strings.Contains(err.Error(), "query systemd unit type"):
 		return "unit_query_error"
 	case strings.Contains(err.Error(), "not yet supported on Windows"):

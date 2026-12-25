@@ -80,6 +80,13 @@ var ErrHotSwapUnitNotNotify = errors.New("zero-downtime hotswap unavailable: the
 // so the operator-facing decline text is identical on both paths and no
 // caller can gate on a bool and lose the reason.
 func hotSwapPreflight(p Provider) error {
+	// launchd is checked first for the same reason as OpenRC: it is an
+	// upgrade-proof blocker, so a launchd-supervised provider always records
+	// reason="launchd" rather than a version or unit-type reason an operator
+	// action could not fix.
+	if err := platformHotSwapDecline(p); err != nil {
+		return err
+	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
 	// blocker (no sd_notify handoff), so a supervised provider always records
 	// reason="openrc" rather than a version or unit-type reason that an
@@ -295,6 +302,18 @@ var ErrHotSwapNeedsRestart = errors.New("zero-downtime hotswap unavailable: the 
 // instead. This is the documented OpenRC trade (issue #786).
 var ErrHotSwapOpenRC = errors.New("zero-downtime hotswap unavailable: the provider is supervised by OpenRC's supervise-daemon, which has no sd_notify MainPID handoff; this update uses a stop/start service restart")
 
+// ErrHotSwapLaunchd is returned on macOS, where the installer's launchd plist
+// sets KeepAlive without AbandonProcessGroup. When the retiring parent exits,
+// launchd kills the whole process group — the successor included — and starts
+// a fresh provider, after the update already reported success. Declining keeps
+// the update on a plain service restart, which is what launchd does anyway.
+var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; restart the provider manually after updating")
+
+// ErrHotSwapFreeBSD is returned on FreeBSD, where the rc script runs the
+// provider under daemon(8). A handoff leaves the successor outside daemon(8),
+// so the pidfile names the old process and the log redirection is lost.
+var ErrHotSwapFreeBSD = errors.New("zero-downtime hotswap unavailable: the provider runs under daemon(8), which does not track the successor; this update uses a service restart")
+
 func hotSwapUnitOK(p Provider) error {
 	if p.Unit == "" {
 		// A provider with no systemd unit that IS supervised by OpenRC must
@@ -331,6 +350,8 @@ func hotSwapUnitOK(p Provider) error {
 	return nil
 }
 
+var platformHotSwapDeclineFunc = platformHotSwapDecline
+
 // cmdHotswap implements `urnet-tools hotswap [target]`: it triggers an in-process
 // zero-downtime binary handover on a running provider without cycling the unit.
 func cmdHotswap(args []string, force, dryRun bool) error {
@@ -346,8 +367,18 @@ func cmdHotswap(args []string, force, dryRun bool) error {
 	if len(rest) > 0 {
 		return fmt.Errorf("hotswap takes no arguments (got %v)", rest)
 	}
+	return executeHotSwap(p, force, dryRun)
+}
+
+func executeHotSwap(p Provider, force, dryRun bool) error {
 	if !p.Running || p.PID <= 0 {
 		return fmt.Errorf("provider %s is not running (cannot hot-swap)", providerLabel(p))
+	}
+	// Decline unsupported platforms before prompting or writing a restart
+	// reason marker so a declined `urnet-tools hotswap` does not label the
+	// next ordinary start as a hotswap.
+	if err := platformHotSwapDeclineFunc(p); err != nil {
+		return err
 	}
 	// A direct `urnet-tools hotswap` must decline on OpenRC for the same reason
 	// the update path does: supervise-daemon has no sd_notify MainPID handoff,

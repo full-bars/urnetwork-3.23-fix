@@ -46,7 +46,7 @@ func TestMainExitFailsAfterTheHotswapCandidateDied(t *testing.T) {
 			}
 			// main starts its own shutdown at this cancel
 			mainCode := make(chan int, 1)
-			handoffDrainParent(drainCtx, func() { mainCode <- shutdownExitCode() }, session, os.Getpid())
+			handoffDrainParent(drainCtx, func() { mainCode <- shutdownExitCode() }, session, os.Getpid(), true)
 			for _, exit := range []struct {
 				name string
 				code chan int

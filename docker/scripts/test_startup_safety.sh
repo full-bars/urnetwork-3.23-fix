@@ -158,7 +158,7 @@ login_password_normalized() {
 login_diagnostic() {
   [ "$rc" -eq 0 ] && grep -Fxq 'provider diagnostic' "$out" && ! grep -Fq 'AUTH_OUTPUT=[redacted]' "$out" || return 1
   if [ -n "$user_auth" ] || [ -n "$password" ]; then
-    auth_echo_mode=secrets; run; auth_echo_mode=clean
+    auth_echo_mode=secrets; rm -f "$home/.urnetwork/jwt"; run; auth_echo_mode=clean
     [ "$rc" -eq 0 ] && grep -Fxq 'DEBUG: AUTH_OUTPUT=[redacted]' "$out" &&
       { [ -z "$user_auth" ] || ! grep -Fq "$user_auth" "$out"; } &&
       { [ -z "$password" ] || ! grep -Fq "$password" "$out"; }
@@ -249,6 +249,7 @@ for function_set in common pelican; do
   home="$tmp/login-$function_set/home"; mkdir -p "$home/.urnetwork"
   out="$tmp/login-$function_set/out"; argv="$tmp/login-$function_set/argv"; curl_log="$tmp/login-$function_set/curl-log"
   if [ "$function_set" = common ]; then action=common-login; else action=pelican-login; fi
+  rm -f "$home/.urnetwork/jwt"
   run; report "$function_set DEBUG output hides credentials" login_safe
   auth_echo_mode=clean
   for empty_field in user password both; do
@@ -257,13 +258,16 @@ for function_set in common pelican; do
       password) user_auth='fake-user-123'; password='' ;;
       both) user_auth=''; password='' ;;
     esac
+    rm -f "$home/.urnetwork/jwt"
     run; report "$function_set DEBUG shows diagnostics with empty $empty_field" login_diagnostic
   done
   auth_echo_mode=normalized
   user_auth='Private-User-123'; password='private-password-456'
+  rm -f "$home/.urnetwork/jwt"
   run; report "$function_set DEBUG redacts a case-normalized credential echo" login_normalized
   auth_echo_mode=password
   user_auth='private-user-123'; password='Private-Password-456'
+  rm -f "$home/.urnetwork/jwt"
   run; report "$function_set DEBUG redacts a case-normalized password echo" login_password_normalized
   auth_echo_mode=clean
   unset user_auth password auth_echo_mode

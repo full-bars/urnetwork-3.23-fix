@@ -62,7 +62,7 @@ t "jwt mode calls auth-provide with code" grep -q "FAKE-CALL: auth-provide code-
 t "jwt mode logged running build version" grep -q "Running UrNetwork build v.test"   <<<"$JWTLOG"
 
 # --- (3) stable/user-pass mode ---
-rm -f "$tmp/calls.log"
+rm -f "$tmp/calls.log" "$tmp/home/.urnetwork/jwt"
 ( eval "$base_env"
   export APP_DIR="$tmp/app" BUILD=stable USER_AUTH=test@example.net PASSWORD=pw-test
   cd "$tmp/app"; timeout 8 sh "$tmp/panel_stable.sh" ) >"$tmp/stable.log" 2>&1 </dev/null &

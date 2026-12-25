@@ -241,8 +241,7 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 		Version: RequireVersion(),
 	}); err != nil {
 		tlog("❌ [hotswap] Failed to send TAKEOVER: %v. Aborting handoff; live provider retained.\n", err)
-		session.Kill()
-		return err
+		return errors.Join(err, abortBatonHandoff(session))
 	}
 
 	// Wait for mandatory ACK from candidate before yielding our own
@@ -259,14 +258,12 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 	case res := <-ackCh:
 		if res.err != nil || res.msg.Type != HotswapMsgAck {
 			tlog("❌ [hotswap] Candidate failed active takeover (%v). Aborting handoff; live provider retained.\n", res.err)
-			session.Kill()
-			return fmt.Errorf("candidate takeover unconfirmed: %v", res.err)
+			return errors.Join(fmt.Errorf("candidate takeover unconfirmed: %v", res.err), abortBatonHandoff(session))
 		}
 		tlog("⚡ [hotswap] Candidate PID %d confirmed active takeover (ACK received)!\n", childPID)
 	case <-time.After(HotSwapAckTimeout):
 		tlog("❌ [hotswap] Candidate takeover ACK timed out (>%s). Aborting handoff; live provider retained.\n", HotSwapAckTimeout)
-		session.Kill()
-		return fmt.Errorf("candidate takeover ACK timed out (>%s)", HotSwapAckTimeout)
+		return errors.Join(fmt.Errorf("candidate takeover ACK timed out (>%s)", HotSwapAckTimeout), abortBatonHandoff(session))
 	}
 
 	return nil
@@ -326,7 +323,7 @@ func waitForHotswapDrain(timeout time.Duration) bool {
 	}
 }
 
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int, mainPIDNotified bool) {
 	isHotSwapDraining.Store(true)
 	done := make(chan struct{})
 	hotswapDrainMu.Lock()
@@ -394,12 +391,18 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// final sample, with the client count, and persist it before terminating.
 		flushLifetimeAndClientsOnExit(5 * time.Second)
 		isHotSwapDraining.Store(false)
-		if candidateDied {
+		if candidateDied || !mainPIDNotified {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
-			critLogBounded(exitLogWait, "FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+			// The same applies when systemd was never told the successor owns the
+			// unit: a clean exit(0) makes it stop the unit and the successor with it.
+			if candidateDied {
+				critLogBounded(exitLogWait, "FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+			} else {
+				critLogBounded(exitLogWait, "FATAL: systemd MAINPID was not handed to the successor; exiting non-zero for supervisor restart")
+			}
 			// No candidate is left to catch up, so this exit has to persist the
 			// counters itself: it skips main's shutdown block the same way the
 			// clean path does.
@@ -752,6 +755,46 @@ func quiesceControlSocket() {
 	abortDiagForHotSwap()
 }
 
+// controlSocketReopenForHotSwap rebinds the running process's control socket
+// after a handoff is abandoned. The commit point closes the socket before the
+// candidate confirms takeover, so an abort after that point leaves the parent
+// serving with no socket: urnet-tools cannot reach it, and the updater reads a
+// silent socket as a failed update and skips its rollback. Set by cmdProvide
+// alongside the quiesce hook. Idempotent; safe when nil.
+var controlSocketReopenForHotSwap func() error
+
+// setReopenHook installs or clears the reopen hook.
+func setReopenHook(f func() error) {
+	quiesceMu.Lock()
+	controlSocketReopenForHotSwap = f
+	quiesceMu.Unlock()
+}
+
+// reopenControlSocket runs the installed reopen hook, if any.
+func reopenControlSocket() error {
+	quiesceMu.Lock()
+	f := controlSocketReopenForHotSwap
+	quiesceMu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
+// abortBatonHandoff ends a handoff the parent is abandoning after the commit
+// point. The parent keeps serving, so the control socket it closed for the
+// successor has to answer again.
+func abortBatonHandoff(session *HotswapParentSession) error {
+	// Kill the candidate first: if it already bound the socket, its exit
+	// frees the path the rebind needs.
+	session.Kill()
+	if err := reopenControlSocket(); err != nil {
+		tlog("❌ [hotswap] Failed to restore control socket after aborted handoff: %v\n", err)
+		return fmt.Errorf("restore control socket after aborted handoff: %w", err)
+	}
+	return nil
+}
+
 // recordHotSwapAndFlush records the handoff in the audit ring and flushes
 // immediately. The flush must happen before the takeover message is sent:
 // the successor merges audit.json after takeover, and execve replaces the
@@ -849,7 +892,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			return err
 		}
 		yieldCoordinatorSession()
-		handoffDrainParent(ctx, cancel, session, parentPID)
+		handoffDrainParent(ctx, cancel, session, parentPID, true)
 		return nil
 	}
 
@@ -963,8 +1006,10 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 	yieldCoordinatorSession()
 
 	// Update systemd service manager with new MainPID (if running under systemd)
+	mainPIDNotified := true
 	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("NOTIFY_SOCKET") != "" {
 		if err := notifySystemdMainPID(childPID); err != nil {
+			mainPIDNotified = false
 			if errors.Is(err, ErrNoNotifySocket) {
 				tlog("⚠️ [hotswap] Running under systemd without Type=notify (NOTIFY_SOCKET unset). MainPID update skipped.\n")
 			} else {
@@ -975,7 +1020,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		}
 	}
 
-	handoffDrainParent(ctx, cancel, session, parentPID)
+	handoffDrainParent(ctx, cancel, session, parentPID, mainPIDNotified)
 	return nil
 }
 

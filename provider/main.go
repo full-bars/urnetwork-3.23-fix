@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -761,6 +764,14 @@ func atomicWriteFileOwned(path string, data []byte, perm os.FileMode, owner *fil
 		os.Remove(tmp)
 		return err
 	}
+	// fsync before the rename: without it a power cut can leave the renamed
+	// file empty on some filesystems, and the provider key, the TLS
+	// certificate and the login are all written through this helper.
+	if err := atomicFileSync(f); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
 	if err := f.Close(); err != nil {
 		os.Remove(tmp)
 		return err
@@ -775,7 +786,11 @@ func atomicWriteFileOwned(path string, data []byte, perm os.FileMode, owner *fil
 			return fmt.Errorf("keep owner %d:%d of %s: %w", owner.uid, owner.gid, path, err)
 		}
 	}
-	return os.Rename(tmp, path)
+	if err := renameSynced(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // sessionFilesAllowlist mirrors internal/urnettools/session_cmds.go's
@@ -3457,6 +3472,22 @@ func provide(opts docopt.Opts) {
 	// command so a client can request graceful shutdown remotely.
 	globalControlState.shutdownFn = cancel
 	var cleanupControlSocket func()
+	// A handoff abandoned after the commit point leaves the parent serving
+	// with the control socket it closed for the successor. Rebind it so
+	// urnet-tools can reach the provider again and the updater does not read
+	// a silent socket as a failed update.
+	setReopenHook(func() error {
+		if cleanupControlSocket != nil {
+			return nil
+		}
+		cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{})
+		if err != nil {
+			return err
+		}
+		cleanupControlSocket = cleanup
+		return nil
+	})
+	defer setReopenHook(nil)
 	if !isHotSwapCandidate {
 		var err error
 		// A command can arrive after the merge above consumed the queue but
@@ -3672,18 +3703,16 @@ func provide(opts docopt.Opts) {
 		}
 		// Load previously-persisted long-lived identity material — the
 		// Ed25519 client-key seed and the sequence-level TLS server
-		// cert + private key. Missing or invalid files are silently
-		// ignored; the client will then generate fresh values and we
-		// save them back after construction.
-		if seed, err := readProviderClientKeySeed(); err == nil && 0 < len(seed) {
-			clientSettings.ClientKeySeed = seed
-		}
-		if certPem, keyPem, err := readProviderTlsCertAndKey(); err == nil && 0 < len(certPem) && 0 < len(keyPem) {
-			if clientSettings.EncryptionSettings == nil {
-				clientSettings.EncryptionSettings = connect.DefaultEncryptionSettings()
+		// cert + private key. A missing file is a fresh install: the client
+		// generates fresh values and we save them back after construction.
+		// Any other failure refuses this slot, because starting without the
+		// stored key would make the client mint a new one and the provider
+		// would write it over the file.
+		if err := loadProviderIdentityMaterialContext(proxyCtx, clientSettings); err != nil {
+			if proxyCtx.Err() == nil {
+				tlog("❌ [provider] %v. Refusing to start this slot so the stored identity is not replaced.\n", err)
 			}
-			clientSettings.EncryptionSettings.ProvideTlsCertificatePem = certPem
-			clientSettings.EncryptionSettings.ProvideTlsPrivateKeyPem = keyPem
+			return
 		}
 		enableProviderEncryption(clientSettings)
 		localUserNatSettings := connect.DefaultLocalUserNatSettings()
@@ -5194,20 +5223,155 @@ func providerStatePath(name string) (string, error) {
 	return filepath.Join(home, ".urnetwork", name), nil
 }
 
+var (
+	errProviderKeyInvalidSize   = errors.New("invalid client key size")
+	errProviderTlsBundleInvalid = errors.New("invalid TLS certificate bundle")
+
+	providerStateReadFile        = os.ReadFile
+	providerIdentityRetryBackoff = []time.Duration{
+		200 * time.Millisecond,
+		500 * time.Millisecond,
+		1 * time.Second,
+		2 * time.Second,
+		5 * time.Second,
+	}
+	providerIdentityRetryWait = func(ctx context.Context, d time.Duration) error {
+		if d <= 0 {
+			return ctx.Err()
+		}
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
+	}
+	providerIdentityNow = time.Now
+	// Serializes the stored TLS bundle read, validity re-check, move-aside and
+	// write so a slot cannot move aside a fresh bundle another slot just saved.
+	providerTlsBundleMu sync.Mutex
+)
+
+// loadProviderIdentityMaterial fills clientSettings from the stored provider
+// client key and TLS certificate using a background context.
+func loadProviderIdentityMaterial(clientSettings *connect.ClientSettings) error {
+	return loadProviderIdentityMaterialContext(context.Background(), clientSettings)
+}
+
+// loadProviderIdentityMaterialContext fills clientSettings from the stored
+// provider client key and TLS certificate. A missing file is a fresh install
+// and is not an error. A transient client key read error is retried with
+// backoff inside the slot; an empty or wrong-size client key refuses the slot
+// immediately so the stored file is never replaced. An invalid TLS bundle is
+// moved aside with a timestamp and regenerated so the slot keeps serving.
+func loadProviderIdentityMaterialContext(ctx context.Context, clientSettings *connect.ClientSettings) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var seed []byte
+	var err error
+	for attempt := 0; ; attempt++ {
+		seed, err = readProviderClientKeySeed()
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errProviderKeyInvalidSize) {
+			return fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if attempt >= len(providerIdentityRetryBackoff) {
+			return fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
+			return fmt.Errorf("stored client key unusable: %w", waitErr)
+		}
+	}
+	if 0 < len(seed) {
+		clientSettings.ClientKeySeed = seed
+	}
+	var certPem, keyPem []byte
+	for attempt := 0; ; attempt++ {
+		certPem, keyPem, err = readProviderTlsCertAndKey()
+		if err == nil {
+			break
+		}
+		if errors.Is(err, errProviderTlsBundleInvalid) {
+			if backupPath, moveErr := moveAsideInvalidProviderTlsBundle(); moveErr == nil && backupPath != "" {
+				tlog("⚠️ [provider] %v; moved aside to %s and will regenerate.\n", err, backupPath)
+			} else if moveErr != nil && !errors.Is(moveErr, os.ErrNotExist) {
+				tlog("⚠️ [provider] %v; could not move aside (%v); will regenerate.\n", err, moveErr)
+			}
+			certPem, keyPem = nil, nil
+			break
+		}
+		if attempt >= len(providerIdentityRetryBackoff) {
+			tlog("⚠️ [provider] stored TLS certificate unreadable (%v); continuing and will regenerate.\n", err)
+			certPem, keyPem = nil, nil
+			break
+		}
+		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
+			return waitErr
+		}
+	}
+	if 0 < len(certPem) && 0 < len(keyPem) {
+		if clientSettings.EncryptionSettings == nil {
+			clientSettings.EncryptionSettings = connect.DefaultEncryptionSettings()
+		}
+		clientSettings.EncryptionSettings.ProvideTlsCertificatePem = certPem
+		clientSettings.EncryptionSettings.ProvideTlsPrivateKeyPem = keyPem
+	}
+	return nil
+}
+
+func moveAsideInvalidProviderTlsBundle() (string, error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
+	p, err := providerStatePath(".provider.cert")
+	if err != nil {
+		return "", err
+	}
+	// Re-check under the lock after a stale invalid read: another slot may
+	// already have moved the bad file aside and saved a good bundle.
+	if _, _, err := readProviderTlsCertAndKeyLocked(); !errors.Is(err, errProviderTlsBundleInvalid) {
+		if err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	stamp := providerIdentityNow().UTC().Format("20060102T150405.000000000Z")
+	dst := fmt.Sprintf("%s.bad.%s", p, stamp)
+	if err := os.Rename(p, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 // readProviderClientKeySeed loads the Ed25519 seed for the provider
 // client's long-lived identity key from `~/.urnetwork/.provider.key`.
 // Returns (nil, nil) when the file does not exist — a fresh install.
 // The file is the raw 32-byte seed; no encoding.
+//
+// A file that exists but cannot be read, or does not hold a 32-byte seed, is
+// an error: the caller must not read it as "no key yet", because the client
+// would then mint a new key and the provider would write it over the stored
+// one.
 func readProviderClientKeySeed() ([]byte, error) {
 	p, err := providerStatePath(".provider.key")
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := providerStateReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
-	return b, err
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%s holds %d bytes, want a %d-byte seed: %w", p, len(b), ed25519.SeedSize, errProviderKeyInvalidSize)
+	}
+	return b, nil
 }
 
 // writeProviderClientKeySeed persists the Ed25519 seed to
@@ -5221,6 +5385,12 @@ func writeProviderClientKeySeed(seed []byte) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		return err
+	}
+	// Skip the write when the stored key is already this one: the key is
+	// written again on every proxy launch, and a needless rewrite is another
+	// chance for a power cut to land mid-write.
+	if existing, err := os.ReadFile(p); err == nil && bytes.Equal(existing, seed) {
+		return nil
 	}
 	return atomicWriteFile(p, seed, 0600)
 }
@@ -5246,11 +5416,17 @@ func enableProviderEncryption(clientSettings *connect.ClientSettings) {
 // then a single `PRIVATE KEY` block). Returns (nil, nil, nil) when
 // the file does not exist.
 func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error) {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
+	return readProviderTlsCertAndKeyLocked()
+}
+
+func readProviderTlsCertAndKeyLocked() (certPem []byte, keyPem []byte, returnErr error) {
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return nil, nil, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := providerStateReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
@@ -5278,6 +5454,12 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 		}
 		rest = next
 	}
+	if len(certPem) == 0 || len(keyPem) == 0 {
+		return nil, nil, fmt.Errorf("%s does not hold both a certificate and a private key: %w", p, errProviderTlsBundleInvalid)
+	}
+	if _, err := tls.X509KeyPair(certPem, keyPem); err != nil {
+		return nil, nil, fmt.Errorf("%s holds a damaged certificate or key (%v): %w", p, err, errProviderTlsBundleInvalid)
+	}
 	return certPem, keyPem, nil
 }
 
@@ -5286,6 +5468,8 @@ func readProviderTlsCertAndKey() (certPem []byte, keyPem []byte, returnErr error
 // permissions. The cert blocks are written first, then the private
 // key block, so the on-disk file is a self-contained PEM bundle.
 func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
+	providerTlsBundleMu.Lock()
+	defer providerTlsBundleMu.Unlock()
 	p, err := providerStatePath(".provider.cert")
 	if err != nil {
 		return err
@@ -5296,6 +5480,10 @@ func writeProviderTlsCertAndKey(certPem, keyPem []byte) error {
 	out := make([]byte, 0, len(certPem)+len(keyPem))
 	out = append(out, certPem...)
 	out = append(out, keyPem...)
+	// Skip the write when the stored bundle is already this one.
+	if existing, err := os.ReadFile(p); err == nil && bytes.Equal(existing, out) {
+		return nil
+	}
 	return atomicWriteFile(p, out, 0600)
 }
 
