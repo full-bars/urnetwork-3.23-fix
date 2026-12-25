@@ -80,3 +80,45 @@ func TestDohFamilyStatesAfterDualOnlyKeepsALaterFutureMark(t *testing.T) {
 		})
 	}
 }
+
+// A family lookup that ends without a response, such as a cancelled one, does
+// not record a response on the dual state and does not block a concurrent dual
+// lookup from marking the silent defaults down.
+func TestDohFamilyStatesCancelledFamilyDoesNotClearTheDualMark(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		priorSuccess bool
+	}{
+		{"no prior response", false},
+		{"after an earlier response", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				states := &dohFamilyStates{}
+				if test.priorSuccess {
+					states.ipv4.observe(time.Now(), true, false)
+					states.afterFamily(4)
+					time.Sleep(time.Second)
+				}
+				txtStart := time.Now()
+				time.Sleep(time.Second)
+				// the ipv4 lookup is cancelled without any server responding
+				states.ipv4.observe(time.Now(), false, false)
+				states.afterFamily(4)
+				time.Sleep(time.Second)
+				// the txt lookup ends with no answer
+				states.dual.observe(txtStart, false, true)
+				states.afterDual()
+				if states.dual.downUntil.Load() == 0 {
+					t.Error("the dual state was not marked down")
+				}
+				if states.ipv4.downUntil.Load() == 0 {
+					t.Error("the ipv4 family was not marked down")
+				}
+				if states.ipv6.downUntil.Load() == 0 {
+					t.Error("the ipv6 family was not marked down")
+				}
+			})
+		})
+	}
+}

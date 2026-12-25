@@ -58,7 +58,7 @@ func (self *dohFamilyStates) afterDual() {
 // respond in it are not all silent, which a lookup over both families that
 // began before the response also sees.
 func (self *dohFamilyStates) afterFamily(ipVersion int) {
-	if self.family(ipVersion).downUntil.Load() == 0 {
+	if self.family(ipVersion).lastLookupResponded() {
 		self.dual.responded()
 	}
 }

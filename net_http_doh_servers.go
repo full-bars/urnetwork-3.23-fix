@@ -266,6 +266,14 @@ func (self *dohPrimaryState) respondedAfter(startTime time.Time) bool {
 	return self.respondedAt.After(startTime)
 }
 
+// lastLookupResponded reports whether a default server responded since the
+// last observed lookup began.
+func (self *dohPrimaryState) lastLookupResponded() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return !self.respondedAt.IsZero() && !self.respondedAt.Before(self.lookupStart)
+}
+
 // bound is the context and settings of the primary stage. While the primaries
 // are down and the lookup has a deadline, they get half of the time that is
 // left, with their launches close enough together that all of them are asked
