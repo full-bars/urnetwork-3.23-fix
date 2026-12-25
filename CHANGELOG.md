@@ -34,7 +34,7 @@
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service. A failed system service setup now says so when the previous provider could not be restored.
-- **The Linux uninstall script stops the services first.** If the system service cannot be stopped, for example without sudo, nothing is removed.
+- **The Linux uninstall script stops the services first.** If the system service cannot be stopped, for example without sudo, nothing is removed. If the user service cannot be stopped, its files and the provider are kept. `uninstall` in the installer does the same.
 - **A slow disk no longer holds up logging.** The client limit summary syncs its line without blocking the reader of the RAM log.
 - **A stalled disk no longer holds up the last writes at exit.** Logs, state files and counters now have a time limit, at exit and at a hotswap.
 - **The extender secret is no longer written to the log.** A log line could print the whole extender settings, secret included. It now shows the profile, the address and the first 8 bytes of the public key.

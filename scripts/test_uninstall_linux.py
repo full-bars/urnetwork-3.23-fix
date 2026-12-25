@@ -95,6 +95,18 @@ class UninstallLinux(unittest.TestCase):
                 self.assertNotIn("Uninstallation successful", result.stdout)
                 self.assertIn("nothing was removed", result.stderr)
 
+    def test_a_user_service_that_does_not_stop_keeps_the_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, home, units, calls = self.uninstall(
+                Path(tmp), system_user="bob", SYSTEMCTL_FAILS="--user disable --now urnetwork.service"
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((home / ".local/share/urnetwork-provider/bin/urnetwork").exists())
+            self.assertTrue((home / ".urnetwork/jwt").exists())
+            self.assertTrue((home / ".config/systemd/user/urnetwork.service").exists())
+            self.assertNotIn("Uninstallation successful", result.stdout)
+            self.assertIn("were kept", result.stderr)
+
     def test_another_users_system_service_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             result, home, units, calls = self.uninstall(Path(tmp), system_user="bob", SUDO_FAILS="1")

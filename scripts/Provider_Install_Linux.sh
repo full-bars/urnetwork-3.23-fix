@@ -4457,6 +4457,15 @@ do_uninstall ()
         pr_info "Lingering stays on for %s, other services may use it. To turn it off: sudo loginctl disable-linger %s" "$(id -un)" "$(id -un)"
     fi
 
+    # the user service stops before its files go, like the system service above
+    user_service_file="$HOME/.config/systemd/user/urnetwork.service"
+    if [ "$has_systemd" -eq 1 ] && [ -f "$user_service_file" ]; then
+        if ! systemctl --user disable --now urnetwork.service; then
+            pr_err "Could not stop the user service, so its files and the provider were kept. Run uninstall from your own login session. If this host has no user services, stop the provider, delete '%s' and run uninstall again." "$user_service_file"
+            exit 1
+        fi
+    fi
+
     pr_info "Removing: %s" "$install_path"
     
     if ! rm -r "$install_path"; then
@@ -4470,7 +4479,6 @@ do_uninstall ()
 
     if [ "$has_systemd" -eq 1 ]; then
         pr_info "Removing systemd unit files"
-        systemctl --user disable --now urnetwork.service
         systemctl --user disable --now urnetwork-update.timer
         rm -f "$HOME/.config/systemd/user/urnetwork.service"
         rm -f "$HOME/.config/systemd/user/urnetwork-update.service"
