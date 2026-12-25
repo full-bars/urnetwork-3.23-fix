@@ -82,8 +82,9 @@ func writeUsageHistory(dir string, entries map[string]usageHistoryCounters, now 
 	// No row until the saved totals are known: before the restore, after a
 	// failed one, and in a HotSwap candidate, whose parent still writes this
 	// file. A row without them would be lower than a later one, which the
-	// reader counts again as new traffic.
-	if metricsHandoffPending.Load() || !connect.ProxyUsageHistoryReady() {
+	// reader counts again as new traffic. A draining parent stops too: its
+	// successor writes the rows from the takeover on.
+	if metricsHandoffPending.Load() || isHotSwapDraining.Load() || !connect.ProxyUsageHistoryReady() {
 		return
 	}
 	savedTotal, savedDirect := connect.SavedProxyUsage()
