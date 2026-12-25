@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"slices"
@@ -137,6 +139,21 @@ func (r *extenderRole) portMappingEnabled() bool {
 	return r.config.portMapping
 }
 
+// portMappingNonceKey derives the secret behind the PCP nonces from the
+// provider's own key. A provider that was killed, or replaced in place, then
+// asks for its ports with the nonces the router still holds and is not refused
+// until the old lease ends. It is nil without a provider key, which leaves the
+// nonces random.
+func portMappingNonceKey() []byte {
+	seed, err := readProviderClientKeySeed()
+	if err != nil || len(seed) == 0 {
+		return nil
+	}
+	mac := hmac.New(sha256.New, seed)
+	mac.Write([]byte("extender port mapping nonce v1"))
+	return mac.Sum(nil)
+}
+
 // reconcilePortMapping asks the router for the carriers that are bound, unless
 // the mapping is off or this host has a public IPv4 address. It runs after each
 // start of a server and does nothing while the set is the one already asked for.
@@ -188,6 +205,7 @@ func (r *extenderRole) reconcilePortMapping() {
 
 	settings := portmap.DefaultPortMapperSettings()
 	settings.Log = extenderActivatorLogger{}
+	settings.PcpNonceKey = portMappingNonceKey()
 	if r.config.configurePortMapper != nil {
 		r.config.configurePortMapper(settings)
 	}

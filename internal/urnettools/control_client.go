@@ -841,8 +841,7 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 	}
 
 	// Check pending_overrides.json
-	pendingPath := filepath.Join(p.StateDir, "pending_overrides.json")
-	if data, err := os.ReadFile(pendingPath); err == nil {
+	if data, err := readProviderFile(p, "pending_overrides.json", maxStateFileBytes); err == nil {
 		var ops []pendingOp
 		if json.Unmarshal(data, &ops) == nil {
 			for i := len(ops) - 1; i >= 0; i-- {
@@ -883,7 +882,7 @@ func queryControlOverride(p Provider, canonicalKey string) (value string, source
 		"proxy_dead_cleanup_interval": "proxy_dead_cleanup_interval",
 	}
 	if filename, ok := legacyFiles[canonicalKey]; ok {
-		if b, err := os.ReadFile(filepath.Join(p.StateDir, filename)); err == nil {
+		if b, err := readProviderFile(p, filename, maxStateFileBytes); err == nil {
 			if canonicalKey == "fast_auth" {
 				return "on", "legacy", true, nil
 			}

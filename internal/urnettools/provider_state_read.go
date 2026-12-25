@@ -32,7 +32,7 @@ func readStoredControlValue(p Provider, key string) (string, bool, error) {
 	if p.StateDir == "" || key == "" {
 		return "", false, nil
 	}
-	data, err := readProviderStateFile(p)
+	data, err := readProviderFile(p, providerStateFile, maxProviderStateReadBytes)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", false, nil
@@ -58,14 +58,14 @@ func readStoredControlValue(p Provider, key string) (string, bool, error) {
 	return v, ok && v != "", nil
 }
 
-// readProviderStateFile returns the bytes of p's provider_state.json.
-func readProviderStateFile(p Provider) ([]byte, error) {
+// readProviderFile returns the bytes of one file in p's state directory.
+func readProviderFile(p Provider, name string, max int64) ([]byte, error) {
 	h, err := openProviderStateDir(p)
 	if err != nil {
 		return nil, err
 	}
 	defer h.Close()
-	return h.readFile(providerStateFile, maxProviderStateReadBytes)
+	return h.readFile(name, max)
 }
 
 // overrideSourceLabel names, in the words an operator reads, where a value

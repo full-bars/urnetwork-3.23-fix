@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -76,10 +77,40 @@ type ExtenderFamily struct {
 }
 
 // ExtenderServed is requests served for clients over three windows.
+// WindowsUnavailable marks a provider that did not report the 24h and 7d
+// figures. They format as n/a then, because a zero would be a claim.
 type ExtenderServed struct {
-	Last24h  uint64 `json:"last_24h"`
-	Last7d   uint64 `json:"last_7d"`
-	Lifetime uint64 `json:"lifetime"`
+	Last24h            uint64 `json:"last_24h"`
+	Last7d             uint64 `json:"last_7d"`
+	Lifetime           uint64 `json:"lifetime"`
+	WindowsUnavailable bool   `json:"-"`
+}
+
+// UnmarshalJSON records whether the reply actually carried both window keys,
+// so a provider that omits them is unavailable rather than a numeric zero.
+func (s *ExtenderServed) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	type plain ExtenderServed
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*s = ExtenderServed(v)
+	_, has24 := fields["last_24h"]
+	_, has7 := fields["last_7d"]
+	s.WindowsUnavailable = !has24 || !has7
+	return nil
+}
+
+// extenderServedWindowText formats one served window, n/a when unavailable.
+func extenderServedWindowText(value uint64, unavailable bool) string {
+	if unavailable {
+		return "n/a"
+	}
+	return strconv.FormatUint(value, 10)
 }
 
 type ExtenderDialStats struct {
@@ -463,7 +494,7 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 		if r.BindRoute != "" {
 			fmt.Fprintf(w, "  Port route:        %s\n", r.BindRoute)
 		}
-		fmt.Fprintf(w, "  Requests served:   24h %d, 7d %d, lifetime %d\n", r.Served.Last24h, r.Served.Last7d, r.Served.Lifetime)
+		fmt.Fprintf(w, "  Requests served:   24h %s, 7d %s, lifetime %d\n", extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable), extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable), r.Served.Lifetime)
 		formatExtenderCarrierStats(w, r.Carriers)
 		formatExtenderTraffic(w, r)
 		return
@@ -509,7 +540,7 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 		}
 	}
 	fmt.Fprintf(w, "  Clients now:       %d\n", r.LiveClients)
-	fmt.Fprintf(w, "  Requests served:   24h %d, 7d %d, lifetime %d\n", r.Served.Last24h, r.Served.Last7d, r.Served.Lifetime)
+	fmt.Fprintf(w, "  Requests served:   24h %s, 7d %s, lifetime %d\n", extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable), extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable), r.Served.Lifetime)
 	formatExtenderCarrierStats(w, r.Carriers)
 	formatExtenderTraffic(w, r)
 }

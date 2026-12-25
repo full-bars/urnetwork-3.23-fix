@@ -51,6 +51,16 @@ func TestDnsSettingsStartupReplay(t *testing.T) {
 		t.Error("backups on, want the persisted off")
 	}
 
+	// set accepts either case, so either case must turn the backups off
+	connect.SetDohBackupEnabled(true)
+	if err := state.set("dns_backup", "OFF"); err != nil {
+		t.Fatal(err)
+	}
+	applyPersistedRuntimeTuning(state)
+	if connect.DohBackupEnabled() {
+		t.Error("backups on, want the persisted OFF")
+	}
+
 	state.clear("dns_servers")
 	state.clear("dns_backup")
 	applyPersistedRuntimeTuning(state)

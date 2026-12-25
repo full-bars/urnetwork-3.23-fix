@@ -1649,9 +1649,39 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			time.Sleep(time.Millisecond)
 		}
 		if !sampled {
+			// The collector still holds trafficMu, so a sample or a reset is in
+			// flight. Waiting it out past the deadline would drop the final
+			// process-local bytes entirely, so take them under the store mutex
+			// alone: the deltas are consumed once either way, and the only cost
+			// is that a reset racing this sample could attribute them to the era
+			// that just ended.
+			retry := time.Now().Add(waitTimeout)
+			for time.Until(retry) > 0 {
+				if lifetimeStore.mu.TryLock() {
+					billable, moved := connect.TakeProxyBandwidthDeltas()
+					lifetimeStore.BillableBytes += billable
+					lifetimeStore.MovedBytes += moved
+					if billable != 0 || moved != 0 {
+						lifetimeStore.dirty = true
+					}
+					lifetimeStore.countClientsLocked(found)
+					lifetimeStore.mu.Unlock()
+					sampled = true
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		if !sampled {
 			tlog("[metrics] skipped final bandwidth sample: store is busy\n")
 		}
-		if !lifetimeStore.FlushTimeout(time.Until(deadline)) {
+		// The sample loop can consume the whole deadline when the collector holds
+		// the store, so the flush gets its own bound rather than a negative one.
+		flushWait := time.Until(deadline)
+		if flushWait <= 0 {
+			flushWait = waitTimeout
+		}
+		if !lifetimeStore.FlushTimeout(flushWait) {
 			tlog("[metrics] lifetime store did not flush within %s before exit\n", waitTimeout)
 		}
 	}
@@ -1666,7 +1696,7 @@ func startLifetimeCollector(ctx context.Context) {
 	lifetimeCollectorMu.Unlock()
 	go connect.HandleError(func() {
 		defer colCancel()
-		runLifetimeCollectorWithDone(colCtx, nil, nil, done)
+		runLifetimeCollectorWithDone(colCtx, nil, nil, nil, done)
 	})
 }
 
@@ -1682,10 +1712,15 @@ func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, 
 	lifetimeCollectorDone = done
 	lifetimeCollectorCancel = colCancel
 	lifetimeCollectorMu.Unlock()
-	runLifetimeCollectorWithDone(colCtx, ticks, nowFn, done)
+	runLifetimeCollectorWithDone(colCtx, ticks, nil, nowFn, done)
 }
 
-func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
+// lifetimeEpochSyncInterval bounds how long this process can miss a traffic
+// reset made by another one. Untaken traffic cannot be split at the reset,
+// so it is attributed to the new epoch.
+const lifetimeEpochSyncInterval = time.Second
+
+func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
 	defer close(done)
 	if nowFn == nil {
 		nowFn = time.Now
@@ -1718,6 +1753,9 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		ticker = time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		ticks = ticker.C
+		syncTicker := time.NewTicker(lifetimeEpochSyncInterval)
+		defer syncTicker.Stop()
+		syncTicks = syncTicker.C
 	}
 	// Sampling runs every 10s, but the operator-facing [lifetime] and [relay]
 	// lines keep the one-minute cadence they had before the sampling got
@@ -1731,6 +1769,11 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		case <-ctx.Done():
 			stopping = true
 		case <-ticks:
+		case <-syncTicks:
+			lifetimeStore.trafficMu.Lock()
+			lifetimeStore.syncTrafficEpoch()
+			lifetimeStore.trafficMu.Unlock()
+			continue
 		}
 
 		now := nowFn()
@@ -4619,6 +4662,7 @@ func provide(opts docopt.Opts) {
 	}
 
 	var wg sync.WaitGroup
+	workersStopped := trackProviderWorkers()
 
 	// Sentinel goroutine to prevent wg.Wait() from unblocking
 	// if the hot-reloader drops active proxies to zero.
@@ -5123,6 +5167,7 @@ func provide(opts docopt.Opts) {
 	<-ctx.Done()
 	quiesceForRun(ctx, reloader)
 	wg.Wait()
+	workersStopped()
 	// A scan started over the control socket follows this context. Join it
 	// before the final state flushes so its probe results are written while
 	// the process is still alive. stopAndWait cancels and waits without
@@ -5144,18 +5189,21 @@ func provide(opts docopt.Opts) {
 	}
 	// a kick just before the stop must survive the restart that follows
 	settleClientLimitHolds(2 * time.Second)
-	markCleanShutdown()
-	if home, err := os.UserHomeDir(); err == nil {
-		// a planned stop: the next start must not count toward a crash loop
-		connect.NoteGovernCleanExit(filepath.Join(home, ".urnetwork", "govern_outage"))
+	exitCode := shutdownExitCode()
+	if exitCode == 0 {
+		markCleanShutdown()
+		if home, err := os.UserHomeDir(); err == nil {
+			// a planned stop: the next start must not count toward a crash loop
+			connect.NoteGovernCleanExit(filepath.Join(home, ".urnetwork", "govern_outage"))
+		}
 	}
-	// Explicitly clean up the control socket before os.Exit(0) since
+	// Explicitly clean up the control socket before os.Exit since
 	// Go defers do not run on os.Exit. Without this, provider.sock is
 	// permanently orphaned on disk across every restart.
 	if cleanupControlSocket != nil {
 		cleanupControlSocket()
 	}
-	os.Exit(0)
+	os.Exit(exitCode)
 }
 
 // containerIDRe matches a default Docker container hostname (12-char hex),
@@ -8595,7 +8643,8 @@ Options:
                                      the flag is needed for any other new directory. Plain provide is unchanged.
     --no-port-mapping                Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
                                      TCP 443, UDP 443 and UDP 4053 to this host, which the extender does by
-                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
+                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.
+    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.
                                      A missing .provider.key is refused instead of created.

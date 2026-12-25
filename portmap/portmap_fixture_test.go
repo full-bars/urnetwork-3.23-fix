@@ -119,7 +119,9 @@ type testPmpGateway struct {
 	resultCode int
 	// answers a map of this protocol and internal port with this result code
 	refusedResultCodes map[string]int
-	externalIp         netip.Addr
+	// refuses a mapping that another nonce holds, as RFC 6887 §11.3 asks
+	checkNonce bool
+	externalIp netip.Addr
 	// the external port the router grants, given what was suggested; nil
 	// grants the suggestion
 	externalPort func(protocol string, internalPort int, suggestedExternal int) int
@@ -244,6 +246,10 @@ func (self *testPmpGateway) answerPcp(request []byte) []byte {
 	response[1] = pcpResponseBit | pcpOpcodeMap
 	copy(response[pcpHeaderByteCount:], body)
 	key := testMappingKey(mapRequest.protocol, mapRequest.internalPort)
+	if held, ok := self.mappings[key]; ok && self.checkNonce && held.nonce != mapRequest.nonce {
+		response[3] = 2 // NOT_AUTHORIZED
+		return response
+	}
 	if mapRequest.lifetimeSeconds == 0 {
 		delete(self.mappings, key)
 		return response
