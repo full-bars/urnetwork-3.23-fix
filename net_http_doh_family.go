@@ -75,6 +75,7 @@ type dohFamilyStage struct {
 	ended   chan struct{}
 	// set before ended closes
 	responded bool
+	answered  bool
 }
 
 // newDohFamilyStages are the stages of the lookups over ipVersions, one or both
@@ -90,14 +91,16 @@ func newDohFamilyStages(ipVersions []int) []*dohFamilyStage {
 	return stages
 }
 
-// end records whether a default server responded. The first call counts. Every
-// stage must end, since the other family's lookup may wait for it.
-func (self *dohFamilyStage) end(responded bool) {
+// end records whether a default server responded and whether it returned an
+// address. The first call counts. Every stage must end, since the other
+// family's lookup may wait for it.
+func (self *dohFamilyStage) end(responded bool, answered bool) {
 	if self == nil {
 		return
 	}
 	self.endOnce.Do(func() {
 		self.responded = responded
+		self.answered = answered
 		close(self.ended)
 	})
 }
@@ -137,21 +140,31 @@ func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	return self.waitOtherResponded(waitCtx)
+	responded, _ := self.waitOther(waitCtx)
+	return responded
 }
 
-// waitOtherResponded waits for the other family's default server stage until
-// ctx ends and reports whether one of its servers responded.
-func (self *dohFamilyStage) waitOtherResponded(ctx context.Context) bool {
+// waitOther waits for the other family's default server stage until ctx ends
+// and reports whether one of its servers responded and whether it returned an
+// address.
+func (self *dohFamilyStage) waitOther(ctx context.Context) (responded bool, answered bool) {
 	if self == nil || self.other == nil {
-		return false
+		return false, false
 	}
 	select {
 	case <-self.other.ended:
-		return self.other.responded
+		return self.other.responded, self.other.answered
 	case <-ctx.Done():
-		return false
+		return false, false
 	}
+}
+
+// waitOtherRespondedWithoutAddress waits for the other family's default server
+// stage until ctx ends and reports whether one of its servers responded with
+// no address.
+func (self *dohFamilyStage) waitOtherRespondedWithoutAddress(ctx context.Context) bool {
+	responded, answered := self.waitOther(ctx)
+	return responded && !answered
 }
 
 // otherDohServers are the default servers of the other family that primaries does

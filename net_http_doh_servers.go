@@ -340,7 +340,7 @@ func dohQueryTiered(
 	startTime := time.Now()
 	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
 	state.observe(startTime, result.Responded, result.Exhausted)
-	family.end(result.Responded)
+	family.end(result.Responded, 0 < len(result.AddrTtls))
 	if len(backups) == 0 || !result.Exhausted {
 		return result
 	}
@@ -362,7 +362,7 @@ func dohQueryTiered(
 			return result
 		}
 	}
-	if !askedOther && family.waitOtherResponded(ctx) {
+	if !askedOther && family.waitOtherRespondedWithoutAddress(ctx) {
 		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
 			return dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
 		}

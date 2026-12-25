@@ -231,3 +231,50 @@ func TestBootstrapDohShortBudgetReachesBackupsWhenOtherFamilyIsSilent(t *testing
 		})
 	}
 }
+
+// When one family's default servers and backups refuse and the slow other
+// family already returned an address, the refused family does not spend
+// another round-trip asking the other family's servers late, so serial manual
+// hosts finish within one shared budget.
+func TestBootstrapDohSerialHostsSkipLateOtherFamilyWhenAnswered(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		refused     int
+		working     int
+		workingAddr netip.Addr
+		refusedAddr netip.Addr
+	}{
+		{"ipv4 refused, ipv6 slow", 4, 6, netip.MustParseAddr("2001:db8::55"), netip.MustParseAddr("192.0.2.55")},
+		{"ipv6 refused, ipv4 slow", 6, 4, netip.MustParseAddr("192.0.2.55"), netip.MustParseAddr("2001:db8::55")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				defer time.Sleep(time.Minute)
+				working, _ := shippedDohTiers(test.working)
+				refusedPrimaries, _ := shippedDohTiers(test.refused)
+				_, backups := shippedDohTiers(0)
+				refused := append(slices.Clone(refusedPrimaries), backups...)
+				network := newDohTierTestNetwork(t, working, refused)
+				network.handler = func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(4 * time.Second)
+					answerDohTierTest(w, r)
+				}
+				client := newDohFamilyTestClient(network.use(DefaultDohSettings()))
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				for _, host := range []string{"host1.example", "host2.example", "host3.example"} {
+					ips, err := client.resolveDnsProgress(ctx, host, nil)
+					if err != nil {
+						t.Fatalf("%s: lookup returned %v", host, err)
+					}
+					if !slices.Contains(ips, test.workingAddr) {
+						t.Fatalf("%s: %s is missing from %v", host, test.workingAddr, ips)
+					}
+					if slices.Contains(ips, test.refusedAddr) {
+						t.Fatalf("%s: refused family asked other family late despite existing address: %v", host, ips)
+					}
+				}
+			})
+		})
+	}
+}

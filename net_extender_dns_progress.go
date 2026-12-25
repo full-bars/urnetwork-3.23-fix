@@ -268,7 +268,7 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
-				defer stage.end(false)
+				defer stage.end(false, false)
 				httpClient := httpClientWithSettings(dohSettings)
 				defer httpClient.CloseIdleConnections()
 				var addrs []netip.Addr
