@@ -26,6 +26,19 @@
 
 ### Fixed
 
+- Windows installer: a provider or tool file that cannot be replaced now stops the install, and the old file goes back in place. Before, the installer could delete the provider or keep the old one and still report the new version. An update while the provider runs now works and says that a restart is needed.
+- OpenBSD installer: the message for a link that could not be created now says that the command needs root.
+- **The FreeBSD installer can update a provider that is not enabled at boot.** With `urnetwork_enable=NO` the service command refuses a plain restart, so every update of a provider started by hand failed and rolled back. `start`, `stop` and `restart` had the same problem.
+- **A FreeBSD or OpenBSD update keeps the backup until the new provider has stayed up.** A new version that exited right after the start was reported as installed, and the previous binary was already deleted.
+- **The FreeBSD installer stops when it cannot write the service script.** The script was overwritten in place with no check. On a full disk it ended up empty, and an empty script passes every service command, so the installer reported success while the old version kept running and nothing started at boot.
+- **A FreeBSD or OpenBSD update that is interrupted goes back to the previous provider.** A dropped session between the stop and the start left the provider stopped. Every exit after the binary is replaced now puts the backup back and starts it if it ran before.
+- **The macOS installer checks that the service starts, and goes back when it does not.** It waits until the old provider has stopped before it loads the new one. If launchd refuses the new version, if that version exits at once, or if the session drops, the previous binary is put back and started. `start` and `restart` report a failure.
+- **A macOS update no longer writes into the running provider.** The new binary and the launchd file are written beside the old ones and renamed, so a full disk cannot leave a cut provider that never starts again.
+- **The installer names the drop-in settings that a move to the system service leaves behind.** Settings such as a state directory in `~/.config/systemd/user/urnetwork.service.d/` do not apply to the system service, so the provider could start with another login and no warning.
+- **The install command shown when there is no terminal keeps your options.** It dropped `-t`, `-i` and `--system`, so a pasted command could install another version or use another path.
+- **A Linux install that fails or is interrupted after it stopped the provider starts it again.** A full disk, a failed setup step or Ctrl-C could leave the service stopped, and on OpenRC the message still said that the provider stays as it was.
+- **An OpenRC install that stops early no longer breaks the next service start.** The old install tree in the home of the service user is removed only after the service uses the new one. A linked state directory is refused before anything is moved.
+- **The OpenRC installer keeps the login when it refuses a linked state directory.** The refusal now names the directory that holds the login and the commands that move it, or a bind mount. It also accepts a link that stays inside a home that is itself reached through a symlink.
 - **DoH redirects stay on the same server.** Redirects to another host or port, or to plain HTTP, fail that server.
 
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.

@@ -786,6 +786,25 @@ system_rollback ()
     fi
 }
 
+# The system unit is written from scratch, so the user unit's drop-ins stop
+# applying: a state directory, a proxy or a memory limit set there is gone. They
+# are named, never copied, because root would then run settings that any program
+# of this user can write.
+warn_dropped_dropins ()
+{
+    dropins_found=0
+    for dropin in "$systemd_service.d"/*.conf; do
+        [ -f "$dropin" ] || continue
+        if [ "$dropins_found" -eq 0 ]; then
+            dropins_found=1
+            pr_warn "The system service does not use the drop-in settings of the old user service:"
+        fi
+        pr_warn "    %s" "$dropin"
+    done
+    [ "$dropins_found" -eq 1 ] || return 0
+    pr_warn "If one of them sets a state directory, the provider now uses another login. To keep a setting, review the file, then copy it with sudo to %s/urnetwork.service.d/ and run: sudo systemctl daemon-reload && sudo systemctl restart urnetwork.service" "$system_unit_dir"
+}
+
 # the steps of setup_system_service. Everything that needs root comes first, and
 # the user unit is removed only once the system service has replaced it.
 system_install ()
@@ -930,6 +949,7 @@ system_install ()
         fi
 
         pr_info "Replaced the user's urnetwork.service with the system service"
+        warn_dropped_dropins
     fi
 
     return 0
@@ -1042,10 +1062,60 @@ restore_user_service ()
     return 1
 }
 
+# starts the OpenRC service this run stopped
+start_stopped_openrc ()
+{
+    rc-service urnetwork start && return 0
+    pr_err "The provider is stopped. Start it with: rc-service urnetwork start"
+    return 1
+}
+
+# puts the previous binary back when this run already replaced it
+restore_swapped_binary ()
+{
+    # a backup this run did not make belongs to an older install
+    [ "${provider_swap_pending:-0}" -eq 1 ] && [ -f "$install_path/bin/urnetwork.old" ] || return 0
+    if ! ${SUDO:-} mv -f "$install_path/bin/urnetwork.old" "$install_path/bin/urnetwork"; then
+        pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
+        return 1
+    fi
+    ensure_extender_cap "$install_path/bin/urnetwork" || { pr_warn "The restored provider could not keep TCP 443; run the installer again"; }
+}
+
+# Runs on every exit of the install. provider_start_due is 1 from the moment the
+# service is stopped until the install starts it, so an exit in between (a full
+# disk, a failed setup step) does not leave the provider down.
+restart_stopped_provider ()
+{
+    if [ "${has_systemd:-0}" -eq 0 ] && [ "${has_openrc:-0}" -eq 1 ]; then
+        openrc_restore_update_entry
+    fi
+    [ "${provider_start_due:-0}" -eq 1 ] || return 0
+    provider_start_due=0
+    if ! restore_swapped_binary; then
+        if [ "${has_systemd:-0}" -eq 1 ]; then
+            pr_err "The install did not finish. The service is left stopped. Put %s back as bin/urnetwork, then run: systemctl --user start urnetwork.service" "$install_path/bin/urnetwork.old"
+        else
+            pr_err "The install did not finish. The service is left stopped. Put %s back as bin/urnetwork, then run: rc-service urnetwork start" "$install_path/bin/urnetwork.old"
+        fi
+        return 0
+    fi
+    if [ "${has_systemd:-0}" -eq 1 ]; then
+        restore_user_service || return 0
+    else
+        start_stopped_openrc || return 0
+    fi
+    pr_info "The install did not finish. The provider service was put back."
+}
+
 # runs on HUP, INT or TERM while the install runs
 install_interrupted ()
 {
     trap '' HUP INT TERM
+    if [ "${provider_restarted:-0}" -eq 1 ]; then
+        pr_err "Install interrupted. The provider already runs the new version; run the installer again to finish."
+        exit 1
+    fi
     if [ "${system_installed:-0}" -eq 1 ] && [ "${system_took_over:-0}" -eq 0 ]; then
         system_rollback
     fi
@@ -1055,6 +1125,14 @@ install_interrupted ()
     fi
     restore_failed=0
     binary_failed=0
+    if [ "${provider_start_due:-0}" -eq 1 ]; then
+        restore_swapped_binary || binary_failed=1
+        if [ "${has_systemd:-0}" -eq 0 ]; then
+            start_stopped_openrc || binary_failed=1
+        fi
+        # done here: the exit trap has nothing left to start
+        provider_start_due=0
+    fi
     if [ "${system_took_over:-0}" -eq 0 ]; then
         # a system service that ran before this install goes back to its binary
         restore_system_binary || binary_failed=1
@@ -1868,6 +1946,17 @@ show_version ()
 
 tag="latest"
 
+# the options of this run, quoted for a shell, for hints that name a rerun
+rerun_args=""
+for rerun_arg in "$@"; do
+    case "$rerun_arg" in
+        "" | *[!A-Za-z0-9_./:=@%+,-]*)
+            rerun_arg="'$(printf '%s' "$rerun_arg" | sed "s/'/'\\\\''/g")'"
+            ;;
+    esac
+    rerun_args="$rerun_args $rerun_arg"
+done
+
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help)
@@ -1985,6 +2074,7 @@ stop_systemd_units ()
                 pr_info "Restart the service when convenient to apply the update: %s" "$(urnetwork_service_restart_hint)"
                 systemd_units_stopped=0
 
+                provider_start_due=1
                 systemctl --user disable --now urnetwork-update.timer || {
                     pr_err "Failed to disable urnetwork-update.timer before update; continuing anyway"
                 }
@@ -1999,6 +2089,7 @@ stop_systemd_units ()
             systemd_units_stopped=1
         fi
 
+        provider_start_due=1
         systemctl --user disable --now urnetwork.service || {
             pr_err "Failed to disable urnetwork.service; continuing anyway"
         }
@@ -2519,6 +2610,7 @@ EOF
             exit 1
         fi
         
+        provider_start_due=0
         if ! systemctl --user start urnetwork.service; then
             pr_err "Failed to restart urnetwork.service after update. The new binary and unit files are installed; the service start command failed. Retry with: systemctl --user daemon-reload && systemctl --user start urnetwork.service"
             if [ -f "$install_path/bin/urnetwork.old" ]; then
@@ -2563,6 +2655,7 @@ EOF
             fi
             exit 1
         fi
+        provider_restarted=1
         ${SUDO:-} rm -f "$install_path/bin/urnetwork.old" 2>/dev/null || true
         if [ "$unit_backup_made" -eq 1 ]; then
             rm -f "$systemd_service.old" 2>/dev/null || true
@@ -2570,6 +2663,7 @@ EOF
     elif [ "$unit_backup_made" -eq 1 ]; then
         rm -f "$systemd_service.old" 2>/dev/null || true
     fi
+    provider_start_due=0
 }
 
 # ---- OpenRC (Alpine and friends) -----------------------------------------
@@ -2637,10 +2731,10 @@ openrc_maybe_redirect_install_path ()
 
     # Migrate an older OpenRC install out of the service user's home. Run as
     # root (or via sudo). The migration is idempotent so an interrupted run
-    # completes on the next invocation: a leftover legacy tree is removed
-    # whenever the new tree already exists (the copy direction is one-way —
-    # the new tree is authoritative once present), and a missing new tree
-    # triggers the copy. Skipped entirely during uninstall: there the legacy
+    # completes on the next invocation: a missing new tree triggers the copy,
+    # and the new tree is authoritative once present. The legacy tree stays
+    # until openrc_remove_legacy_tree runs, because the installed init script
+    # still starts the binary inside it. Skipped entirely during uninstall: there the legacy
     # location is cleaned by do_uninstall itself, and copying a tree just to
     # delete it seconds later is pointless.
     #
@@ -2651,43 +2745,58 @@ openrc_maybe_redirect_install_path ()
     # CONTENTS (shadow files, keys) into the root-owned tree as regular files
     # — an info leak. Refuse the migration outright when any component is a
     # symlink: prefer a fresh install over a copied /etc.
+    openrc_legacy_tree=""
     openrc_legacy_home="$(openrc_user_home)"
     if [ "$openrc_migrating" -eq 1 ] \
         && [ -n "$openrc_legacy_home" ] \
         && [ -e "$openrc_legacy_home/.local/share/urnetwork-provider" ]; then
-        openrc_legacy_ok=1
-        openrc_legacy_p="$openrc_legacy_home/.local/share/urnetwork-provider"
-        while [ "$openrc_legacy_p" != "/" ] && [ -n "$openrc_legacy_p" ]; do
-            if [ -L "$openrc_legacy_p" ]; then
-                openrc_legacy_ok=0
-                break
-            fi
-            openrc_legacy_p="$(dirname "$openrc_legacy_p")"
-        done
-        if [ "$openrc_legacy_ok" -ne 1 ]; then
+        if ! openrc_path_has_no_symlink "$openrc_legacy_home/.local/share/urnetwork-provider"; then
             pr_warn "the previous install at %s is a symlink; refusing to migrate it (a fresh install will be placed at %s)" \
                 "$openrc_legacy_home/.local/share/urnetwork-provider" "$openrc_install_root"
         elif [ ! -d "$openrc_install_root" ]; then
+            openrc_legacy_tree="$openrc_legacy_home/.local/share/urnetwork-provider"
             pr_info "Moving the existing OpenRC install out of %s into %s" \
                 "$openrc_legacy_home/.local/share/urnetwork-provider" "$openrc_install_root"
             ${SUDO:-} mkdir -p "$openrc_install_root" 2>/dev/null \
                 && ${SUDO:-} cp -a "$openrc_legacy_home/.local/share/urnetwork-provider/." "$openrc_install_root/" 2>/dev/null \
-                && ${SUDO:-} rm -rf "$openrc_legacy_home/.local/share/urnetwork-provider" 2>/dev/null \
                 || pr_warn "could not move the old install tree; continuing with the new location"
         else
-            # New tree present (previous migration completed or partially):
-            # drop the legacy tree now. This also covers the interrupted run
-            # that copied but failed to remove.
-            pr_info "Removing the legacy OpenRC install at %s (already relocated)" \
-                "$openrc_legacy_home/.local/share/urnetwork-provider"
-            ${SUDO:-} rm -rf "$openrc_legacy_home/.local/share/urnetwork-provider" 2>/dev/null \
-                || pr_warn "could not remove the legacy install tree at %s" "$openrc_legacy_home/.local/share/urnetwork-provider"
+            # New tree present: an earlier run copied it but did not finish.
+            openrc_legacy_tree="$openrc_legacy_home/.local/share/urnetwork-provider"
         fi
     fi
 
     install_path="$openrc_install_root"
     version_file="$install_path/.version"
     return 0
+}
+
+# openrc_path_has_no_symlink: true when neither $1 nor any directory above it
+# is a symlink.
+openrc_path_has_no_symlink ()
+{
+    _legacy_path="$1"
+    while [ "$_legacy_path" != "/" ] && [ -n "$_legacy_path" ]; do
+        [ ! -L "$_legacy_path" ] || return 1
+        _legacy_path="$(dirname "$_legacy_path")"
+    done
+}
+
+# openrc_remove_legacy_tree drops the install tree that was copied out of the
+# service user's home. Call it only when the installed init script names the new
+# tree and no provider runs from the old one: a service whose binary is gone
+# cannot respawn. The service user can write to these directories, so the
+# symlink check is repeated right before the removal.
+openrc_remove_legacy_tree ()
+{
+    [ -n "${openrc_legacy_tree:-}" ] && [ -e "$openrc_legacy_tree" ] || return 0
+    if ! openrc_path_has_no_symlink "$openrc_legacy_tree"; then
+        pr_warn "the old install tree at %s is behind a symlink; it was not removed" "$openrc_legacy_tree"
+        return 0
+    fi
+    pr_info "Removing the old OpenRC install at %s (now at %s)" "$openrc_legacy_tree" "$install_path"
+    ${SUDO:-} rm -rf "$openrc_legacy_tree" 2>/dev/null \
+        || pr_warn "could not remove the old install tree at %s" "$openrc_legacy_tree"
 }
 
 # openrc_pause_update_entry / openrc_restore_update_entry: move the periodic
@@ -2800,6 +2909,7 @@ stop_openrc_units ()
     openrc_pause_update_entry
 
     pr_info "urnetwork (OpenRC service) is running — it will be stopped for the update and restarted once finished."
+    provider_start_due=1
     if rc-service urnetwork stop; then
         openrc_units_stopped=1
     else
@@ -2897,8 +3007,11 @@ openrc_state_symlink_refused ()
 {
     [ -L "$1/.urnetwork" ] || return 1
     _symlink_target="$(readlink -f "$1/.urnetwork" 2>/dev/null || true)"
+    # The home itself can be reached through a symlink, so compare resolved
+    # paths. An empty result must not become a pattern that matches everything.
+    _symlink_home="$(readlink -f "$1" 2>/dev/null || true)"
     case "$_symlink_target" in
-        "$1"/*)
+        "${_symlink_home:-$1}"/*)
             return 1
             ;;
     esac
@@ -2907,7 +3020,15 @@ openrc_state_symlink_refused ()
     else
         pr_err "%s/.urnetwork points OUTSIDE the home (%s) — refusing to change ownership through it" "$1" "$_symlink_target"
     fi
-    pr_err "remove the symlink and re-run the installer"
+    # Removing the link alone would start the provider with an empty state
+    # directory, so name the way that keeps the login.
+    if [ -n "$_symlink_target" ] && [ -d "$_symlink_target" ]; then
+        pr_err "The provider's login and proxy state are in %s. Do not only remove the symlink: the provider would start without its login." "$_symlink_target"
+        pr_err "Stop the service, move the state into the home, then re-run the installer: rc-service urnetwork stop; rm '%s/.urnetwork' && cp -a '%s' '%s/.urnetwork'" "$1" "$_symlink_target" "$1"
+        pr_err "To keep the state on the other disk, use a bind mount at %s/.urnetwork in place of the symlink." "$1"
+    else
+        pr_err "The symlink has no usable target. If the provider's login and proxy state are on another disk, mount it first. Then replace the symlink with that directory, or with a bind mount of it, and re-run the installer."
+    fi
     return 0
 }
 
@@ -3240,6 +3361,7 @@ EOF
     fi
 
     if [ "$openrc_units_stopped" -eq 1 ]; then
+        provider_start_due=0
         if ! rc-service urnetwork start; then
             pr_err "Failed to restart urnetwork after update"
             if [ -f "$install_path/bin/urnetwork.old" ]; then
@@ -3264,12 +3386,15 @@ EOF
             fi
             exit 1
         fi
+        provider_restarted=1
         ${SUDO:-} rm -f "$install_path/bin/urnetwork.old" 2>/dev/null || true
+        openrc_remove_legacy_tree
     elif openrc_service_running; then
         # The service was left running (the non-forced update path): starting
         # it would print "already started" while the OLD binary is still live.
         pr_info "The service is still running the previous binary; restart it to apply: rc-service urnetwork restart"
     else
+        openrc_remove_legacy_tree
         pr_info "Start the service: rc-service urnetwork start"
     fi
 }
@@ -3703,6 +3828,13 @@ do_install ()
     # An explicit -i/--install path always wins. do_uninstall resolves the
     # same path through the same helper.
     openrc_path_before="$install_path"
+    # Refuse an unsafe state symlink before the migration below, so a refusal
+    # changes nothing at all.
+    if [ "$has_systemd" -eq 0 ] && [ "$has_openrc" -eq 1 ] && [ "$(id -u)" -eq 0 ] &&
+        openrc_state_symlink_refused "$(openrc_user_home)"; then
+        pr_err "The provider stays as it was."
+        exit 1
+    fi
     openrc_migrating=1
     openrc_maybe_redirect_install_path
     if [ "$install_path" != "$openrc_path_before" ]; then
@@ -4021,7 +4153,9 @@ do_install ()
     pr_info "Downloading: %s" "$dl_url"
     
     tmpdir=
-    trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
+    provider_start_due=0
+    provider_restarted=0
+    trap 'restart_stopped_provider; [ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
     trap 'install_interrupted' HUP INT TERM
     user_unit_stopped=0
     system_took_over=0
@@ -4723,7 +4857,7 @@ confirm_restart ()
         elif [ "$operation" = "update" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass --force (e.g. urnet-tools update --force) to approve. The provider was not restarted."
         elif [ "$operation" = "install" ]; then
-            pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. curl -fSsL %s | sh -s -- -y) to approve. The provider was not restarted." "$urnet_install_url"
+            pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. curl -fSsL %s | sh -s -- -y%s) to approve. The provider was not restarted." "$urnet_install_url" "${rerun_args:-}"
         elif [ -n "$operation" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y before the subcommand (e.g. urnet-tools -y %s) to approve. The provider was not restarted." "$operation"
         else

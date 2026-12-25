@@ -144,7 +144,7 @@ setcap() {
 
     def test_all_provider_swap_sites_reapply(self):
         installer = (ROOT / SCRIPTS[0]).read_text()
-        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 5)
+        self.assertEqual(installer.count('ensure_extender_cap "$install_path/bin/urnetwork"'), 6)
         self.assertIn('ensure_extender_cap "$staged_provider"', (ROOT / SCRIPTS[2]).read_text())
         self.assertIn('ensure_extender_cap "$APP_DIR/urnetwork_${A_SYS_ARCH}_${PROVIDER_FLAVOR}"',
                       (ROOT / SCRIPTS[1]).read_text())
