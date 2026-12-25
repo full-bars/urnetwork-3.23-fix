@@ -80,6 +80,13 @@ var ErrHotSwapUnitNotNotify = errors.New("zero-downtime hotswap unavailable: the
 // so the operator-facing decline text is identical on both paths and no
 // caller can gate on a bool and lose the reason.
 func hotSwapPreflight(p Provider) error {
+	// launchd is checked first for the same reason as OpenRC: it is an
+	// upgrade-proof blocker, so a launchd-supervised provider always records
+	// reason="launchd" rather than a version or unit-type reason an operator
+	// action could not fix.
+	if err := launchdHotSwapDecline(p); err != nil {
+		return err
+	}
 	// OpenRC supervision is checked FIRST: it is the dominant, upgrade-proof
 	// blocker (no sd_notify handoff), so a supervised provider always records
 	// reason="openrc" rather than a version or unit-type reason that an
@@ -294,6 +301,13 @@ var ErrHotSwapNeedsRestart = errors.New("zero-downtime hotswap unavailable: the 
 // respawns a second provider; the update uses a stop/start service restart
 // instead. This is the documented OpenRC trade (issue #786).
 var ErrHotSwapOpenRC = errors.New("zero-downtime hotswap unavailable: the provider is supervised by OpenRC's supervise-daemon, which has no sd_notify MainPID handoff; this update uses a stop/start service restart")
+
+// ErrHotSwapLaunchd is returned on macOS, where the installer's launchd plist
+// sets KeepAlive without AbandonProcessGroup. When the retiring parent exits,
+// launchd kills the whole process group — the successor included — and starts
+// a fresh provider, after the update already reported success. Declining keeps
+// the update on a plain service restart, which is what launchd does anyway.
+var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; this update uses a service restart")
 
 func hotSwapUnitOK(p Provider) error {
 	if p.Unit == "" {
