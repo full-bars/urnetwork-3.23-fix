@@ -266,8 +266,10 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				httpClient := httpClientWithSettings(dohSettings)
+				defer httpClient.CloseIdleConnections()
 				var addrs []netip.Addr
-				for ip := range DohQuery(queryCtx, query.ipVersion, query.recordType, dohSettings, name) {
+				for ip := range dohQueryAddrTtlsWithState(queryCtx, httpClient, &self.dohPrimaryState, query.ipVersion, query.recordType, dohSettings, name) {
 					addrs = append(addrs, ip)
 				}
 				results <- orderDialAddrs(addrs)
