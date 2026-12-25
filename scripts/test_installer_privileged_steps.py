@@ -395,12 +395,14 @@ pr_info() { fmt="$1"; shift; printf "$fmt\\n" "$@"; }
             ("restart", "pass -y before the subcommand (e.g. urnet-tools -y restart) or after restart (e.g. urnet-tools restart -y) to approve"),
             ("eco", "pass -y before the subcommand (e.g. urnet-tools -y eco) to approve"),
             ("update", "pass --force (e.g. urnet-tools update --force) to approve"),
+            ("install", "pass -y (e.g. curl -fSsL https://example.invalid/Provider_Install_Linux.sh | sh -s -- -y) to approve"),
         ]
         for op, want in cases:
             with self.subTest(operation=op):
                 harness = f'''
 FORCE=0
 operation="{op}"
+urnet_install_url="https://example.invalid/Provider_Install_Linux.sh"
 pr_err() {{ fmt="$1"; shift; printf "$fmt\\n" "$@"; }}
 ''' + function("confirm_restart") + '\nconfirm_restart test\n'
                 result = subprocess.run(

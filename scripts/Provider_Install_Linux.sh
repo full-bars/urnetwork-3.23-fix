@@ -4722,6 +4722,8 @@ confirm_restart ()
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. urnet-tools -y optimize or urnet-tools optimize -y) to approve. The provider was not restarted."
         elif [ "$operation" = "update" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass --force (e.g. urnet-tools update --force) to approve. The provider was not restarted."
+        elif [ "$operation" = "install" ]; then
+            pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. curl -fSsL %s | sh -s -- -y) to approve. The provider was not restarted." "$urnet_install_url"
         elif [ -n "$operation" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y before the subcommand (e.g. urnet-tools -y %s) to approve. The provider was not restarted." "$operation"
         else
