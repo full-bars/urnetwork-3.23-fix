@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **A FreeBSD or OpenBSD update keeps the backup until the new provider has stayed up.** A new version that exited right after the start was reported as installed, and the previous binary was already deleted.
 - **The FreeBSD installer stops when it cannot write the service script.** The script was overwritten in place with no check. On a full disk it ended up empty, and an empty script passes every service command, so the installer reported success while the old version kept running and nothing started at boot.
 - **A FreeBSD or OpenBSD update that is interrupted goes back to the previous provider.** A dropped session between the stop and the start left the provider stopped. Every exit after the binary is replaced now puts the backup back and starts it if it ran before.
 - **The macOS installer checks that the service starts, and goes back when it does not.** It waits until the old provider has stopped before it loads the new one. If launchd refuses the new version, if that version exits at once, or if the session drops, the previous binary is put back and started. `start` and `restart` report a failure.

@@ -157,6 +157,12 @@ new_binary="refused binary"
 update_now
 assert_eq 1 "$rc" "a refused start is an error"
 assert_rolled_back "a refused start"
+# a new version that exits right after the start
+setup running
+new_binary="crashes at start"
+update_now
+assert_eq 1 "$rc" "a provider that exits at once is an error"
+assert_rolled_back "a provider that exits at once"
 # a full disk while the rc.d script is written
 setup running
 touch "$state/full" "$state/not-root"

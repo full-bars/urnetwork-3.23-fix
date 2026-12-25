@@ -444,6 +444,13 @@ service_running() {
     priv service "$service_name" onestatus >/dev/null 2>&1
 }
 
+# A start only proves that the program was launched. True when the provider is
+# still there a few seconds later.
+service_stays_up() {
+    sleep 5
+    service_running
+}
+
 # set_rc_conf_default KEY VALUE sets an rc.conf variable only when it is not
 # already set. sysrc is the supported editor for rc.conf (atomic, preserves
 # formatting). Setting unconditionally would clobber an operator's explicit
@@ -1240,7 +1247,13 @@ do_install() {
     service_ok=1
     if [ "$service_was_running" -eq 1 ]; then
         service_touched=1
-        restart_service || { service_ok=0; pr_err "Failed to restart the service after install"; }
+        if ! restart_service; then
+            service_ok=0
+            pr_err "Failed to restart the service after install"
+        elif ! service_stays_up; then
+            service_ok=0
+            pr_err "The new version stopped right after it started"
+        fi
     elif [ "${UPDATING:-0}" != "1" ]; then
         load_service || { service_ok=0; pr_err "Failed to start the service"; }
     else
