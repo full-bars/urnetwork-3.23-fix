@@ -350,6 +350,8 @@ func hotSwapUnitOK(p Provider) error {
 	return nil
 }
 
+var platformHotSwapDeclineFunc = platformHotSwapDecline
+
 // cmdHotswap implements `urnet-tools hotswap [target]`: it triggers an in-process
 // zero-downtime binary handover on a running provider without cycling the unit.
 func cmdHotswap(args []string, force, dryRun bool) error {
@@ -365,8 +367,18 @@ func cmdHotswap(args []string, force, dryRun bool) error {
 	if len(rest) > 0 {
 		return fmt.Errorf("hotswap takes no arguments (got %v)", rest)
 	}
+	return executeHotSwap(p, force, dryRun)
+}
+
+func executeHotSwap(p Provider, force, dryRun bool) error {
 	if !p.Running || p.PID <= 0 {
 		return fmt.Errorf("provider %s is not running (cannot hot-swap)", providerLabel(p))
+	}
+	// Decline unsupported platforms before prompting or writing a restart
+	// reason marker so a declined `urnet-tools hotswap` does not label the
+	// next ordinary start as a hotswap.
+	if err := platformHotSwapDeclineFunc(p); err != nil {
+		return err
 	}
 	// A direct `urnet-tools hotswap` must decline on OpenRC for the same reason
 	// the update path does: supervise-daemon has no sd_notify MainPID handoff,
