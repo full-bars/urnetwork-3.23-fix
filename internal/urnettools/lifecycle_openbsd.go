@@ -56,7 +56,7 @@ var openbsdServicePID = func() int {
 		return -1
 	}
 	return openbsdManagedPID(string(data), func(table, pattern string) ([]byte, error) {
-		return execWithTimeout(5*time.Second, "pgrep", "-T", table, "-xf", pattern)
+		return openbsdLookupResult(execWithTimeout(5*time.Second, "pgrep", "-T", table, "-xf", pattern))
 	})
 }
 

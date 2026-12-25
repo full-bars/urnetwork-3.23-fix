@@ -1,13 +1,27 @@
 package urnettools
 
 import (
+	"bytes"
+	"errors"
+	"os/exec"
 	"strconv"
 	"strings"
 )
 
+// openbsdLookupResult turns pgrep's "no process matched" (exit status 1 and no
+// output) into an empty answer. Every other failure stays an error.
+func openbsdLookupResult(out []byte, err error) ([]byte, error) {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil
+	}
+	return out, err
+}
+
 // openbsdManagedPID identifies a service only when rc.d's saved matching
-// expression selects exactly one process. It returns -1 for ambiguous or
-// malformed data; zero is reserved for a confirmed absent service runfile.
+// expression selects exactly one process. It returns zero when no process
+// matches, which is what a crashed service leaves behind its runfile, and -1
+// for ambiguous or malformed data or a failed lookup.
 func openbsdManagedPID(runfile string, lookup func(string, string) ([]byte, error)) int {
 	values := make(map[string]string)
 	for _, line := range strings.Split(runfile, "\n") {
@@ -32,6 +46,9 @@ func openbsdManagedPID(runfile string, lookup func(string, string) ([]byte, erro
 		return -1
 	}
 	fields := strings.Fields(string(out))
+	if len(fields) == 0 {
+		return 0
+	}
 	if len(fields) != 1 {
 		return -1
 	}

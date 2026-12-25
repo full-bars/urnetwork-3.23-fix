@@ -535,10 +535,12 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 	}
 	x = b.Put(state+" ", x, 0, m.style(stateLvl))
 	x = b.Put(fmt.Sprintf("%d clients  ", r.LiveClients), x, 0, tui.Style{})
+	last24h := extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable)
+	last7d := extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable)
 	if w >= 100 {
-		x = b.Put(fmt.Sprintf("%d / 24h   %d / 7d   %d / all  ", r.Served.Last24h, r.Served.Last7d, r.Served.Lifetime), x, 0, th.Dim)
+		x = b.Put(fmt.Sprintf("%s / 24h   %s / 7d   %d / all  ", last24h, last7d, r.Served.Lifetime), x, 0, th.Dim)
 	} else {
-		x = b.Put(fmt.Sprintf("%d/24h %d/7d %d/all ", r.Served.Last24h, r.Served.Last7d, r.Served.Lifetime), x, 0, th.Dim)
+		x = b.Put(fmt.Sprintf("%s/24h %s/7d %d/all ", last24h, last7d, r.Served.Lifetime), x, 0, th.Dim)
 	}
 
 	// Surface DOWN ports and non-active families on line 1.

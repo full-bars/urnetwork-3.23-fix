@@ -32,7 +32,7 @@ func dnsServersValue(state *controlState) string {
 }
 
 func dnsBackupValue(state *controlState) string {
-	if v, ok := state.get("dns_backup"); ok && v == "off" {
+	if v, ok := state.get("dns_backup"); ok && strings.EqualFold(v, "off") {
 		return "off"
 	}
 	return "on"
