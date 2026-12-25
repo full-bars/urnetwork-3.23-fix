@@ -35,6 +35,9 @@ func writeBeforeExit(writes func()) {
 func writeLastState(closeDohCache func()) {
 	writeBeforeExit(func() {
 		tlog("[provider] exiting\n")
+		// First, because the later steps can use up the whole budget and
+		// nothing else keeps the totals since the last periodic flush.
+		flushMetricsCountersOnExit()
 		if globalEnforcementLog != nil {
 			globalEnforcementLog.flush()
 		}
@@ -50,7 +53,6 @@ func writeLastState(closeDohCache func()) {
 		// the recorder's own close runs on a goroutine that nothing waits for
 		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
-		flushMetricsCountersOnExit()
 		forceAuditPersist()
 		if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {
 			tlog("[proxy][udp] probe state flush timed out\n")
