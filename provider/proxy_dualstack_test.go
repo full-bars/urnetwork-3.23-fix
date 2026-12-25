@@ -1510,3 +1510,55 @@ func TestProxyIPv6GateDoesNotStartOnAMeasurementAfterTheFirstExpired(t *testing.
 		t.Fatal("two fresh measurements did not start the transport")
 	}
 }
+
+func TestProxiedIPv6ControllerStopsWhenCarrierSuppressed(t *testing.T) {
+	controller, _, builds, store, settings := controllerFixture(t)
+	suppressed := false
+	controller.suppressed = func(key string) bool {
+		if key != settings.Key() {
+			t.Fatalf("suppressed checked key %q, want %q", key, settings.Key())
+		}
+		return suppressed
+	}
+	t0 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	set := func(at time.Time, v6 proxyIPv6Result) {
+		storeWithEntry(store, settings, proxyUDPOK, at, v6)
+	}
+
+	set(t0, v6Result(proxyIPv6Yes, "yes", t0, 12*time.Hour))
+	controller.step(t0)
+	t1 := t0.Add(13 * time.Hour)
+	set(t1, v6Result(proxyIPv6Yes, "yes", t1, 12*time.Hour))
+	controller.step(t1)
+	if !controller.transport.hasExtra() || *builds != 1 {
+		t.Fatalf("not started after two results (hasExtra=%v builds=%d)", controller.transport.hasExtra(), *builds)
+	}
+
+	// carrier IPv6 suppression must stop the extra IPv6 transport immediately
+	suppressed = true
+	controller.step(t1.Add(time.Minute))
+	if controller.transport.hasExtra() {
+		t.Fatal("extra IPv6 transport kept running while carrier IPv6 was suppressed")
+	}
+
+	// clearing suppression alone must not restart on the stale pre-suppression record
+	suppressed = false
+	controller.step(t1.Add(16 * time.Minute))
+	if controller.transport.hasExtra() {
+		t.Fatal("extra IPv6 transport restarted without fresh measurements after suppression")
+	}
+
+	// two fresh qualifying measurements bring it back
+	t2 := t1.Add(13 * time.Hour)
+	set(t2, v6Result(proxyIPv6Yes, "yes", t2, 12*time.Hour))
+	controller.step(t2)
+	if controller.transport.hasExtra() {
+		t.Fatal("extra IPv6 transport restarted after only one fresh measurement")
+	}
+	t3 := t2.Add(13 * time.Hour)
+	set(t3, v6Result(proxyIPv6Yes, "yes", t3, 12*time.Hour))
+	controller.step(t3)
+	if !controller.transport.hasExtra() || *builds != 2 {
+		t.Fatalf("extra IPv6 transport did not restart after two fresh measurements (hasExtra=%v builds=%d)", controller.transport.hasExtra(), *builds)
+	}
+}

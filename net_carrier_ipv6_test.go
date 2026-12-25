@@ -18,6 +18,7 @@ import (
 type fakeSocksExit struct {
 	listener net.Listener
 	v6Fails  atomic.Bool
+	v6Reply  atomic.Uint32
 	v6Seen   atomic.Int64
 	v4Seen   atomic.Int64
 }
@@ -68,7 +69,11 @@ func (self *fakeSocksExit) serve(conn net.Conn) {
 	if isV6 {
 		self.v6Seen.Add(1)
 		if self.v6Fails.Load() {
-			conn.Write([]byte{5, 4, 0, 1, 0, 0, 0, 0, 0, 0})
+			reply := byte(self.v6Reply.Load())
+			if reply == 0 {
+				reply = 4
+			}
+			conn.Write([]byte{5, reply, 0, 1, 0, 0, 0, 0, 0, 0})
 			return
 		}
 	} else {
@@ -378,4 +383,99 @@ func TestCarrierIpv6ConcurrentDialsAreRaceFree(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestCarrierIpv6TargetRefusalDoesNotSuppressHealthyTarget(t *testing.T) {
+	withCarrierClock(t)
+	exit := newFakeSocksExit(t, true)
+	exit.v6Reply.Store(5) // SOCKS5 0x05: connection refused by target
+	settings := exit.settings(1)
+
+	for i := 0; i < carrierIpv6FailureThreshold+2; i++ {
+		_, err := dialThrough(settings, testV6Target)
+		if err == nil {
+			t.Fatalf("dial %d unexpectedly succeeded", i)
+		}
+		if errors.Is(err, errCarrierIpv6Suppressed) {
+			t.Fatalf("dial %d suppressed after target connection refused: %v", i, err)
+		}
+	}
+	if CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("target connection refused must not mark the carrier suppressed")
+	}
+	if len(CarrierIpv6Snapshot()) != 0 {
+		t.Fatalf("unexpected carrier suppression snapshot: %v", CarrierIpv6Snapshot())
+	}
+
+	// a healthy fourth target must go straight through
+	exit.v6Fails.Store(false)
+	conn, err := dialThrough(settings, netip.MustParseAddr("2001:db8::2"))
+	if err != nil {
+		t.Fatalf("healthy target failed after target refusals: %v", err)
+	}
+	closeConn(conn)
+}
+
+func TestCarrierIpv6TTLExpiredDoesNotSuppress(t *testing.T) {
+	withCarrierClock(t)
+	exit := newFakeSocksExit(t, true)
+	exit.v6Reply.Store(6) // SOCKS5 0x06: TTL expired
+	settings := exit.settings(1)
+
+	for i := 0; i < carrierIpv6FailureThreshold+1; i++ {
+		_, err := dialThrough(settings, testV6Target)
+		if err == nil || errors.Is(err, errCarrierIpv6Suppressed) {
+			t.Fatalf("dial %d: got %v, want non-suppressed error", i, err)
+		}
+	}
+	if CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("TTL expired must not suppress the carrier")
+	}
+}
+
+func TestCarrierIpv6ProxyHopFailureDoesNotSuppress(t *testing.T) {
+	withCarrierClock(t)
+	// bind and immediately close a local listener so TCP connect to the proxy
+	// itself fails before any SOCKS5 exchange
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	ln.Close()
+
+	settings := &ProxySettings{Index: 1, Network: "tcp", Address: closedAddr}
+	for i := 0; i < carrierIpv6FailureThreshold+1; i++ {
+		_, err := dialThrough(settings, testV6Target)
+		if err == nil || errors.Is(err, errCarrierIpv6Suppressed) {
+			t.Fatalf("dial %d: got %v, want proxy dial error, not v6 suppression", i, err)
+		}
+	}
+	if CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("proxy-hop dial failure must not suppress IPv6 on the carrier")
+	}
+}
+
+func TestCarrierIpv6SuppressedTracksCooldown(t *testing.T) {
+	clock, _ := withCarrierClock(t)
+	exit := newFakeSocksExit(t, true)
+	exit.v6Reply.Store(3) // SOCKS5 0x03: network unreachable
+	settings := exit.settings(1)
+
+	for i := 0; i < carrierIpv6FailureThreshold; i++ {
+		if _, err := dialThrough(settings, testV6Target); err == nil {
+			t.Fatalf("dial %d unexpectedly succeeded", i)
+		}
+	}
+	if !CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("want carrier suppressed after threshold network-unreachable failures")
+	}
+	clock.Advance(carrierIpv6Cooldown - time.Second)
+	if !CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("want carrier still suppressed before cooldown expires")
+	}
+	clock.Advance(2 * time.Second)
+	if CarrierIpv6Suppressed(settings.Key()) {
+		t.Fatal("want carrier no longer suppressed once cooldown expires")
+	}
 }
