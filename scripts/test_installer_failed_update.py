@@ -343,5 +343,28 @@ stop_systemd_units
                          ["--user is-active urnetwork.service"], self.output)
 
 
+class Hint(FailedUpdate):
+    def hint(self, *args):
+        """Run the option parser on args, then the no-terminal refusal."""
+        parser = SCRIPT[SCRIPT.index('\ntag="latest"\n'):SCRIPT.index('\n# If the default "install" was set above')]
+        script = 'operation=install\nurnet_install_url=https://example.invalid/i.sh\n' + parser + \
+            "\nFORCE=0\n" + function("confirm_restart") + "\nconfirm_restart\n"
+        result = subprocess.run([SHELL, "-c", PRELUDE + script, "sh", *args], text=True, capture_output=True,
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=dict(os.environ, ROOT=str(self.root)))
+        self.assertNotEqual(result.returncode, 0)
+        return result.stdout
+
+    def test_the_command_keeps_the_options(self):
+        for args, want in (
+            ((), "sh -s -- -y)"),
+            (("install", "-t", "v35.9"), "sh -s -- -y install -t v35.9)"),
+            (("-i", "/opt/x", "install", "--system"), "sh -s -- -y -i /opt/x install --system)"),
+            (("-i", "/opt/my provider's"), "sh -s -- -y -i '/opt/my provider'\\''s')"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(want, self.hint(*args))
+
+
 if __name__ == "__main__":
     unittest.main()

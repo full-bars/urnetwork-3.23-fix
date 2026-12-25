@@ -1918,6 +1918,17 @@ show_version ()
 
 tag="latest"
 
+# the options of this run, quoted for a shell, for hints that name a rerun
+rerun_args=""
+for rerun_arg in "$@"; do
+    case "$rerun_arg" in
+        "" | *[!A-Za-z0-9_./:=@%+,-]*)
+            rerun_arg="'$(printf '%s' "$rerun_arg" | sed "s/'/'\\\\''/g")'"
+            ;;
+    esac
+    rerun_args="$rerun_args $rerun_arg"
+done
+
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help)
@@ -4818,7 +4829,7 @@ confirm_restart ()
         elif [ "$operation" = "update" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass --force (e.g. urnet-tools update --force) to approve. The provider was not restarted."
         elif [ "$operation" = "install" ]; then
-            pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. curl -fSsL %s | sh -s -- -y) to approve. The provider was not restarted." "$urnet_install_url"
+            pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y (e.g. curl -fSsL %s | sh -s -- -y%s) to approve. The provider was not restarted." "$urnet_install_url" "${rerun_args:-}"
         elif [ -n "$operation" ]; then
             pr_err "Cannot ask for restart confirmation without a terminal; rerun interactively or pass -y before the subcommand (e.g. urnet-tools -y %s) to approve. The provider was not restarted." "$operation"
         else
