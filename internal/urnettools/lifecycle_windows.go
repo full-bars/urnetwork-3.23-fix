@@ -34,7 +34,7 @@ func setAutoStart(p Provider, on bool) error {
 		// schtasks /create leaves the 72-hour execution limit, the battery
 		// restrictions and no restart rule. The task is already created, so a
 		// failure here keeps autostart working as before.
-		if err := applyAutoStartTaskSettings(taskName); err != nil {
+		if err := applyAutoStartTaskSettings(taskName, p.Binary); err != nil {
 			fmt.Fprintf(os.Stderr, "urnetwork autostart: task settings not applied: %v\n", err)
 		}
 		return removeLegacyStartupLnk()
@@ -122,12 +122,18 @@ func toolExePath() string {
 // applyAutoStartTaskSettings rewrites the task's XML so it has no 72-hour
 // execution limit, no battery restrictions and a restart on failure. The task
 // schtasks /create wrote stays in place when any step fails.
-func applyAutoStartTaskSettings(taskName string) error {
+func applyAutoStartTaskSettings(taskName, expectedBinary string) error {
 	raw, err := schtasksOutput("/query", "/tn", taskName, "/xml")
 	if err != nil {
 		return err
 	}
-	text, encode := decodeTaskXML(raw)
+	text, encode, err := decodeTaskXML(raw)
+	if err != nil {
+		return err
+	}
+	if err := validateTaskCommand(text, expectedBinary); err != nil {
+		return err
+	}
 	patched, err := patchAutoStartTaskXML(text)
 	if err != nil {
 		return err

@@ -63,7 +63,10 @@ func TestPatchAutoStartTaskXML(t *testing.T) {
 // back in the same encoding or the import fails.
 func TestDecodeTaskXMLRoundTrip(t *testing.T) {
 	raw := append([]byte{0xFF, 0xFE}, encodeUTF16(autoStartTaskXML, binary.LittleEndian)...)
-	text, encode := decodeTaskXML(raw)
+	text, encode, err := decodeTaskXML(raw)
+	if err != nil {
+		t.Fatalf("decode BOM xml: %v", err)
+	}
 	if text != autoStartTaskXML {
 		t.Fatalf("decoded xml differs:\n%s", text)
 	}
@@ -80,7 +83,10 @@ func TestDecodeTaskXMLRoundTrip(t *testing.T) {
 	// UTF-16LE with a BOM and a matching UTF-16 header so schtasks /create /xml
 	// accepts the file.
 	plain := []byte(autoStartTaskXML)
-	text, encode = decodeTaskXML(plain)
+	text, encode, err = decodeTaskXML(plain)
+	if err != nil {
+		t.Fatalf("decode plain xml: %v", err)
+	}
 	if text != autoStartTaskXML {
 		t.Fatalf("plain decoded xml differs:\n%s", text)
 	}
@@ -93,12 +99,50 @@ func TestDecodeTaskXMLRoundTrip(t *testing.T) {
 	}
 
 	utf8Declared := strings.Replace(autoStartTaskXML, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
-	text, encode = decodeTaskXML([]byte(utf8Declared))
+	text, encode, err = decodeTaskXML([]byte(utf8Declared))
+	if err != nil {
+		t.Fatalf("decode UTF-8 declared xml: %v", err)
+	}
 	back = encode(text)
 	if len(back) < 2 || back[0] != 0xFF || back[1] != 0xFE {
 		t.Fatal("UTF-8 declared input was not encoded as UTF-16LE with BOM")
 	}
 	if got := decodeUTF16(back[2:], binary.LittleEndian); !strings.Contains(got, `encoding="UTF-16"`) {
 		t.Fatalf("encoded header does not match UTF-16:\n%s", got)
+	}
+}
+
+// A non-ASCII path printed from schtasks in an OEM or ANSI code page is not
+// valid UTF-8. Without a BOM it cannot be decoded safely; refusing it keeps
+// the existing task instead of writing back U+FFFD into the command.
+func TestDecodeTaskXMLRefusesInvalidUTF8WithoutBOM(t *testing.T) {
+	for _, b := range []byte{0x82, 0xE9} {
+		raw := []byte(`<?xml version="1.0" encoding="UTF-16"?><Task><Settings></Settings><Actions><Exec><Command>C:\Users\Jos` + string([]byte{b}) + `\provider.exe</Command></Exec></Actions></Task>`)
+		if _, _, err := decodeTaskXML(raw); err == nil {
+			t.Fatalf("byte %#x without BOM decoded as valid text, want an error", b)
+		}
+	}
+	// Valid UTF-8 without a BOM still decodes, including non-ASCII content.
+	raw := []byte(`<?xml version="1.0" encoding="UTF-16"?><Task><Settings></Settings><Actions><Exec><Command>C:\Users\José\provider.exe</Command></Exec></Actions></Task>`)
+	if text, _, err := decodeTaskXML(raw); err != nil || !strings.Contains(text, "José") {
+		t.Fatalf("valid UTF-8 decoded as (%q, %v), want José preserved", text, err)
+	}
+}
+
+func TestValidateTaskCommandRefusesLossyCharacters(t *testing.T) {
+	valid := `<Task><Actions><Exec><Command>C:\Users\José\provider.exe</Command></Exec></Actions></Task>`
+	if err := validateTaskCommand(valid, `C:\Users\José\provider.exe`); err != nil {
+		t.Fatalf("valid command rejected: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"question":    `<Task><Command>C:\Users\Jos?\provider.exe</Command></Task>`,
+		"replacement": `<Task><Command>C:\Users\Jos` + "\uFFFD" + `\provider.exe</Command></Task>`,
+	} {
+		if err := validateTaskCommand(bad, `C:\Users\José\provider.exe`); err == nil {
+			t.Fatalf("%s: lossy command accepted", name)
+		}
+	}
+	if err := validateTaskCommand(`<Task><Settings></Settings></Task>`, `C:\x\provider.exe`); err == nil {
+		t.Fatal("task without a Command block accepted")
 	}
 }

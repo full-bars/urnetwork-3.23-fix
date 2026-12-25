@@ -3,9 +3,11 @@ package urnettools
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // schtasks /create /sc onlogon writes a task with the Task Scheduler defaults:
@@ -23,6 +25,7 @@ var (
 	disallowBatteriesRe  = regexp.MustCompile(`<DisallowStartIfOnBatteries>[^<]*</DisallowStartIfOnBatteries>`)
 	stopOnBatteriesRe    = regexp.MustCompile(`<StopIfGoingOnBatteries>[^<]*</StopIfGoingOnBatteries>`)
 	xmlDeclEncodingRe    = regexp.MustCompile(`(<\?xml\b[^>]*\bencoding=["'])[^"']*(["'])`)
+	taskCommandRe        = regexp.MustCompile(`<Command>([^<]*)</Command>`)
 )
 
 const (
@@ -68,20 +71,41 @@ func patchAutoStartTaskXML(taskXML string) (string, error) {
 // returns an encoder that always writes UTF-16LE with a BOM and a matching
 // UTF-16 XML header. Piped schtasks output often omits the BOM while keeping
 // encoding="UTF-16" in the header; writing single bytes back causes schtasks
-// /create /xml to reject the file.
-func decodeTaskXML(raw []byte) (string, func(string) []byte) {
+// /create /xml to reject the file. Without a BOM, bytes that are not valid
+// UTF-8 cannot be decoded safely and are refused so the task stays untouched.
+func decodeTaskXML(raw []byte) (string, func(string) []byte, error) {
 	encodeUTF16LE := func(s string) []byte {
 		normalized := xmlDeclEncodingRe.ReplaceAllString(s, `${1}UTF-16${2}`)
 		return append([]byte{0xFF, 0xFE}, encodeUTF16(normalized, binary.LittleEndian)...)
 	}
 	switch {
 	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		return decodeUTF16(raw[2:], binary.LittleEndian), encodeUTF16LE
+		return decodeUTF16(raw[2:], binary.LittleEndian), encodeUTF16LE, nil
 	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		return decodeUTF16(raw[2:], binary.BigEndian), encodeUTF16LE
+		return decodeUTF16(raw[2:], binary.BigEndian), encodeUTF16LE, nil
 	default:
-		return string(raw), encodeUTF16LE
+		if !utf8.Valid(raw) {
+			return "", nil, errors.New("schtasks task xml has no byte order mark and is not valid UTF-8")
+		}
+		return string(raw), encodeUTF16LE, nil
 	}
+}
+
+// validateTaskCommand refuses a decoded task whose command already carries
+// lossy replacement characters that expectedBinary does not. A code-page
+// conversion can turn a non-ASCII path into ? or U+FFFD, so importing the XML
+// would replace a working task with one that cannot run.
+func validateTaskCommand(taskXML, expectedBinary string) error {
+	m := taskCommandRe.FindStringSubmatch(taskXML)
+	if m == nil {
+		return errors.New("task xml has no Command block")
+	}
+	for _, r := range m[1] {
+		if (r == '?' || r == '\uFFFD') && !strings.ContainsRune(expectedBinary, r) {
+			return fmt.Errorf("task command contains lossy character %q", r)
+		}
+	}
+	return nil
 }
 
 func decodeUTF16(raw []byte, order binary.ByteOrder) string {
