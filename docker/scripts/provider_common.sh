@@ -1150,14 +1150,11 @@ func_bootstrap() {
             NOW="$(TZ='America/Tijuana' date +%H:%M)"
             if [ "$NOW" = "$UPDATE_TIME" ]; then
                 log "Watcher: hit $UPDATE_TIME, updating"
+                # Only update here, never start a provider. The main shell
+                # supervises the provider and starts it again after an update,
+                # a crash wait or a login. A start from this subshell would be
+                # a second supervisor on the same state directory.
                 func_check_update
-                if ! ps aux | grep -q "[u]rnetwork_${A_SYS_ARCH}_"; then
-                    log "UrNetwork not running; launching now"
-                    func_do_login
-                    func_start_provider
-                else
-                    log "UrNetwork already running; skipping restart"
-                fi
                 sleep 60
             fi
             sleep 30
