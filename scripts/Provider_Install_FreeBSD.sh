@@ -487,8 +487,16 @@ remove_provider_link() {
 # into the file.
 
 write_rc_script() {
-    write_rc_script_body "${1:-$(resolve_service_user)}" > "$rc_script"
-    chmod 755 "$rc_script"
+    _rc_tmp=$(priv mktemp "$rc_script.new.XXXXXX") || return 1
+    # The live script is replaced only by the rename, so a failed write or
+    # chmod leaves the previous script untouched. An empty script would pass
+    # every service command without doing anything.
+    if ! write_rc_script_body "${1:-$(resolve_service_user)}" | priv tee "$_rc_tmp" > /dev/null ||
+       ! priv chmod 755 "$_rc_tmp" ||
+       ! priv mv -f "$_rc_tmp" "$rc_script"; then
+        priv rm -f "$_rc_tmp"
+        return 1
+    fi
 }
 
 # write_rc_script_body [user] emits the rc.d script on stdout so it can be piped
@@ -1212,30 +1220,18 @@ do_install() {
     link_provider || true
 
 
+    # Written through priv (sudo) when not root.
     if [ "$(id -u)" != "0" ]; then
         pr_info "Installing the rc.d service requires root; re-running that step with sudo..."
-        if command -v sudo > /dev/null 2>&1; then
-            sudo mkdir -p "$(dirname "$rc_script")"
-            sudo tee "$rc_script" > /dev/null <<RCSCRIPT
-$(write_rc_script_body "$service_user")
-RCSCRIPT
-            sudo chmod 755 "$rc_script"
-            # Only when unset: an operator's explicit enable/user survives an update.
-            set_rc_conf_default "${service_name}_enable" YES
-            set_rc_conf_default "${service_name}_user" "$service_user"
-        else
-            pr_warn "sudo not found. Install the service manually:"
-            pr_warn "  sudo mkdir -p /usr/local/etc/rc.d"
-            pr_warn "  sudo %s install-service" "$me"
-        fi
-    else
-        mkdir -p "$(dirname "$rc_script")"
-        write_rc_script_body "$service_user" > "$rc_script"
-        chmod 755 "$rc_script"
-        # Only when unset: an operator's explicit enable/user survives an update.
-        set_rc_conf_default "${service_name}_enable" YES
-        set_rc_conf_default "${service_name}_user" "$service_user"
     fi
+    if ! priv mkdir -p "$(dirname "$rc_script")" ||
+       ! write_rc_script "$service_user"; then
+        pr_err "Could not write %s. After you fix the error above, run the installer again" "$rc_script"
+        exit 1
+    fi
+    # Only when unset: an operator's explicit enable/user survives an update.
+    set_rc_conf_default "${service_name}_enable" YES
+    set_rc_conf_default "${service_name}_user" "$service_user"
 
     # Start policy: a fresh install starts the service; an update restarts it
     # only if it was already running, so a deliberately stopped provider is not
@@ -1411,8 +1407,8 @@ do_install_service() {
         pr_err "re-run as a normal user, or set SERVICE_USER_OVERRIDE=<user>"
         exit 1
     fi
-    mkdir -p "$(dirname "$rc_script")"
-    write_rc_script "$service_user"
+    mkdir -p "$(dirname "$rc_script")" || { pr_err "cannot create service directory"; exit 1; }
+    write_rc_script "$service_user" || { pr_err "cannot write %s" "$rc_script"; exit 1; }
     sysrc "$service_name"_enable=YES
     sysrc "$service_name"_user="$service_user"
     pr_info "Service installed at %s (runs as %s)" "$rc_script" "$service_user"

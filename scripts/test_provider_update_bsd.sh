@@ -157,6 +157,13 @@ new_binary="refused binary"
 update_now
 assert_eq 1 "$rc" "a refused start is an error"
 assert_rolled_back "a refused start"
+# a full disk while the rc.d script is written
+setup running
+touch "$state/full" "$state/not-root"
+update_now
+assert_eq 1 "$rc" "a failed rc.d write is an error"
+assert_eq "old script" "$(cat "$rc_script")" "a failed rc.d write keeps the previous script"
+assert_rolled_back "a failed rc.d write"
 # the session drops between the stop and the start
 setup running
 touch "$state/hangup"
