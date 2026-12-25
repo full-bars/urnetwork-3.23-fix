@@ -2,7 +2,9 @@ package portmap
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -196,7 +198,7 @@ func (self *pcpMethod) mapPort(
 		// a renewal names the mapping by its nonce (RFC 6887 §11.2)
 		nonce = previous.pcpNonce
 		suggestedExternalPort = previous.ExternalPort
-	} else if _, err := rand.Read(nonce[:]); err != nil {
+	} else if nonce, err = self.mapper.newPcpNonce(protocolNumber, request.InternalPort); err != nil {
 		return nil, netip.Addr{}, err
 	}
 	requestBytes := encodePcpMapRequest(
@@ -241,6 +243,19 @@ func (self *pcpMethod) mapPort(
 		},
 		pcpNonce: nonce,
 	}, answer.externalIp, nil
+}
+
+// The nonce of a new mapping: the same one in every run with the same
+// PcpNonceKey, and a random one without a key.
+func (self *PortMapper) newPcpNonce(protocolNumber byte, internalPort int) (nonce [12]byte, err error) {
+	if len(self.settings.PcpNonceKey) == 0 {
+		_, err = rand.Read(nonce[:])
+		return nonce, err
+	}
+	mac := hmac.New(sha256.New, self.settings.PcpNonceKey)
+	fmt.Fprintf(mac, "pcp mapping nonce %d %d", protocolNumber, internalPort)
+	copy(nonce[:], mac.Sum(nil))
+	return nonce, nil
 }
 
 func (self *pcpMethod) natPmpMapPort(

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // stallStateWrites holds the locks that the last writes take, which is how a
@@ -50,6 +52,27 @@ func returnsDespiteStall(t *testing.T, calls *sync.WaitGroup, call func()) {
 func TestShutdownWritesDoNotWaitForAStalledDisk(t *testing.T) {
 	calls := stallStateWrites(t, func() { persistentErrStore.mu.Lock() }, func() { persistentErrStore.mu.Unlock() })
 	returnsDespiteStall(t, calls, func() { writeLastState(func() {}) })
+}
+
+// The counters are the largest loss of an exit that runs out of time, so a
+// later step that stalls must not keep them from the disk.
+func TestShutdownWritesTheCountersBeforeAStalledStep(t *testing.T) {
+	_, store := setupUsageHistoryRetentionTest(t)
+	if err := connect.RestoreMetricsCounters(store); err != nil {
+		t.Fatal(err)
+	}
+	calls := stallStateWrites(t, func() { persistentErrStore.mu.Lock() }, func() { persistentErrStore.mu.Unlock() })
+	returnsDespiteStall(t, calls, func() { writeLastState(func() {}) })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(store); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled step kept the counters from the disk")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func TestHotswapRecordDoesNotWaitForAStalledDisk(t *testing.T) {

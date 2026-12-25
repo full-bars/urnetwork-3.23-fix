@@ -358,8 +358,12 @@ func RestoreMetricsCounters(path string) error {
 
 	file, err := readMetricsCountersFile(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			// No store yet: the series starts from zero, so history can write.
+		missing := errors.Is(err, fs.ErrNotExist)
+		if missing || errors.Is(err, errMetricsCountersInvalid) {
+			// No store yet, or a damaged one that the next flush replaces: the
+			// series starts from zero, so history can write. A store that a
+			// flush leaves alone (a newer version, a read error) can still
+			// bring its totals back, and history waits for those.
 			metricsPersistMu.Lock()
 			metricsUsageReady = true
 			metricsUsageSavedTotal = ProxyUsageCounters{}
@@ -367,7 +371,8 @@ func RestoreMetricsCounters(path string) error {
 			metricsUsageSeenTotal = ProxyUsageCounters{}
 			metricsUsageSeenDirect = ProxyUsageCounters{}
 			metricsPersistMu.Unlock()
-		} else {
+		}
+		if !missing {
 			fmt.Fprintf(os.Stderr, "[metrics] counters not restored from %s: %v (starting from zero)\n", path, err)
 		}
 		return nil
