@@ -249,12 +249,14 @@ func dohExhausted(ctx context.Context, launched int, serverCount int, responded 
 
 // dohQueryTiered asks the primary servers, and the backup servers only when
 // none of the primaries responded. A response of any kind, a failure code
-// included, is a primary that works.
+// included, is a primary that works. While the primaries of the other ip family
+// respond (family), those are asked before the backups.
 func dohQueryTiered(
 	ctx context.Context,
 	httpClient *http.Client,
 	stats *serverStats,
 	state *dohPrimaryState,
+	family *dohFamilyStage,
 	primaries []DohServer,
 	backups []DohServer,
 	ipVersion int,
@@ -269,8 +271,20 @@ func dohQueryTiered(
 	defer cancel()
 	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
 	state.observe(result.Responded, result.Exhausted)
+	family.end(result.Responded)
+	if len(backups) == 0 || !result.Exhausted {
+		return result
+	}
+	if family.otherResponded(ctx) {
+		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+			result = dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+			if !result.Exhausted {
+				return result
+			}
+		}
+	}
 	// the switch is read again: it may have been turned off since the lookup began
-	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil || dohBackupDisabled.Load() {
+	if ctx.Err() != nil || dohBackupDisabled.Load() {
 		return result
 	}
 	result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)

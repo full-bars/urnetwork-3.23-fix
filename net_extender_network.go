@@ -344,7 +344,7 @@ type ExtenderNetworkClient struct {
 
 	// silent default DoH servers, remembered across the bootstrap queries so
 	// that a later step still has time for the backups
-	dohPrimaryState dohPrimaryState
+	dohStates dohFamilyStates
 
 	statusMonitor *MonitorValue[ExtenderNetworkClientStatus]
 	// closed and replaced on a wake request; a network change and a low-water
@@ -1040,7 +1040,8 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 	dohSettings, systemFallback := self.bootstrapResolution()
 	if dohSettings != nil {
 		dohCtx, cancel := bootstrapDohContext(ctx, systemFallback)
-		txts := dohQueryTxtWithState(dohCtx, dohSettings, &self.dohPrimaryState, name)
+		txts := dohQueryTxtWithState(dohCtx, dohSettings, &self.dohStates.dual, name)
+		self.dohStates.afterDual()
 		cancel()
 		if 0 < len(txts) {
 			return txts, nil

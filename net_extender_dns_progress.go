@@ -251,27 +251,31 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 			cancel()
 			workers.Wait()
 		}()
+		var ipVersions []int
+		for _, ipVersion := range []int{4, 6} {
+			if self.ipVersionSupported(ipVersion) {
+				ipVersions = append(ipVersions, ipVersion)
+			}
+		}
 		pending := 0
-		for _, query := range []struct {
-			ipVersion  int
-			recordType string
-		}{
-			{ipVersion: 4, recordType: "A"},
-			{ipVersion: 6, recordType: "AAAA"},
-		} {
-			if !self.ipVersionSupported(query.ipVersion) {
-				continue
+		for _, stage := range newDohFamilyStages(ipVersions) {
+			ipVersion := stage.ipVersion
+			recordType := "A"
+			if ipVersion == 6 {
+				recordType = "AAAA"
 			}
 			pending++
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				defer stage.end(false)
 				httpClient := httpClientWithSettings(dohSettings)
 				defer httpClient.CloseIdleConnections()
 				var addrs []netip.Addr
-				for ip := range dohQueryAddrTtlsWithState(queryCtx, httpClient, &self.dohPrimaryState, query.ipVersion, query.recordType, dohSettings, name) {
+				for ip := range dohQueryAddrTtlsWithState(queryCtx, httpClient, self.dohStates.family(ipVersion), stage, ipVersion, recordType, dohSettings, name) {
 					addrs = append(addrs, ip)
 				}
+				self.dohStates.afterFamily(ipVersion)
 				results <- orderDialAddrs(addrs)
 			}()
 		}

@@ -1248,7 +1248,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	dohResponded := false
 
 	if self.settings.DnsResolverSettings.EnableRemoteDoh {
-		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
+		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, nil, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
 		dohAsked = true
 		dohResponded = queryResult.Responded
 
@@ -1427,6 +1427,7 @@ func dohQueryTxtWithState(ctx context.Context, settings *DohSettings, state *doh
 		httpClient,
 		nil,
 		state,
+		nil,
 		remoteDohServers(effective, 0),
 		backupDohServers(newDohServerLists(effective)),
 		0,
@@ -1460,13 +1461,14 @@ func DohQueryWithClient(
 	settings *DohSettings,
 	domains ...string,
 ) map[netip.Addr]int {
-	return dohQueryAddrTtlsWithState(ctx, httpClient, nil, ipVersion, recordType, settings, domains...)
+	return dohQueryAddrTtlsWithState(ctx, httpClient, nil, nil, ipVersion, recordType, settings, domains...)
 }
 
 func dohQueryAddrTtlsWithState(
 	ctx context.Context,
 	httpClient *http.Client,
 	state *dohPrimaryState,
+	family *dohFamilyStage,
 	ipVersion int,
 	recordType string,
 	settings *DohSettings,
@@ -1476,7 +1478,7 @@ func dohQueryAddrTtlsWithState(
 	// backups follow the asked ip version, not the settings' own
 	primaries := remoteDohServers(effective, ipVersion)
 	backups := backupDohServers(&dohServerLists{backupDoh: backupDohServersFor(effective, primaries, ipVersion)})
-	return dohQueryTiered(ctx, httpClient, nil, state, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
+	return dohQueryTiered(ctx, httpClient, nil, state, family, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
 }
 
 // dohServerUrls is the url view of a server list, for the pairing helpers.

@@ -1,0 +1,105 @@
+package connect
+
+import (
+	"context"
+	"slices"
+	"sync"
+)
+
+// dohFamilyStates is what a caller of one-shot lookups remembers about silent
+// default servers: one state per ip family, and one for the lookups that ask
+// both. A family that does not work then takes no time from the other.
+type dohFamilyStates struct {
+	dual dohPrimaryState
+	ipv4 dohPrimaryState
+	ipv6 dohPrimaryState
+}
+
+func (self *dohFamilyStates) family(ipVersion int) *dohPrimaryState {
+	if ipVersion == 6 {
+		return &self.ipv6
+	}
+	return &self.ipv4
+}
+
+// afterDual applies what a lookup over both families showed: servers that are
+// all silent are silent in each family. A response does not say which family
+// works, so it changes neither.
+func (self *dohFamilyStates) afterDual() {
+	if downUntil := self.dual.downUntil.Load(); downUntil != 0 {
+		self.ipv4.downUntil.Store(downUntil)
+		self.ipv6.downUntil.Store(downUntil)
+	}
+}
+
+// afterFamily applies what a lookup over one family showed: servers that
+// respond in it are not all silent.
+func (self *dohFamilyStates) afterFamily(ipVersion int) {
+	if self.family(ipVersion).downUntil.Load() == 0 {
+		self.dual.downUntil.Store(0)
+	}
+}
+
+// dohFamilyStage is the default server stage of a lookup over one ip family
+// that runs beside the same lookup over the other. When the default servers of
+// one family are silent and those of the other respond, the lookup asks those
+// before it gives the name to a backup server. A nil stage has no other family.
+type dohFamilyStage struct {
+	ipVersion int
+	other     *dohFamilyStage
+
+	endOnce sync.Once
+	ended   chan struct{}
+	// set before ended closes
+	responded bool
+}
+
+// newDohFamilyStages are the stages of the lookups over ipVersions, one or both
+// of 4 and 6.
+func newDohFamilyStages(ipVersions []int) []*dohFamilyStage {
+	stages := make([]*dohFamilyStage, len(ipVersions))
+	for i, ipVersion := range ipVersions {
+		stages[i] = &dohFamilyStage{ipVersion: ipVersion, ended: make(chan struct{})}
+	}
+	if len(stages) == 2 {
+		stages[0].other, stages[1].other = stages[1], stages[0]
+	}
+	return stages
+}
+
+// end records whether a default server responded. The first call counts. Every
+// stage must end, since the other family's lookup may wait for it.
+func (self *dohFamilyStage) end(responded bool) {
+	if self == nil {
+		return
+	}
+	self.endOnce.Do(func() {
+		self.responded = responded
+		close(self.ended)
+	})
+}
+
+// otherResponded waits for the other family's default server stage and reports
+// whether one of its servers responded.
+func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
+	if self == nil || self.other == nil {
+		return false
+	}
+	select {
+	case <-self.other.ended:
+		return self.other.responded
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// otherDohServers are the default servers of the other family that primaries does
+// not hold.
+func (self *dohFamilyStage) otherDohServers(settings *DohSettings, primaries []DohServer) []DohServer {
+	if self == nil || self.other == nil {
+		return nil
+	}
+	return slices.DeleteFunc(remoteDohServers(settings, self.other.ipVersion), func(server DohServer) bool {
+		return slices.Contains(primaries, server)
+	})
+}
