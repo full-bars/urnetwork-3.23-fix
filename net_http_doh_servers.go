@@ -235,6 +235,9 @@ type dohPrimaryState struct {
 	// when a primary last responded to any lookup, or the network changed.
 	// What a lookup that began before it did not get says nothing.
 	respondedAt time.Time
+	// when the lookup that observed this state last began; afterDual keeps a
+	// family response since then from taking a stale dual mark.
+	lookupStart time.Time
 }
 
 // reset forgets what the last network showed, also of the lookups that still
@@ -244,6 +247,23 @@ func (self *dohPrimaryState) reset() {
 	defer self.stateLock.Unlock()
 	self.respondedAt = time.Now()
 	self.downUntil.Store(0)
+}
+
+// responded records that a default server responded now: the defaults are not
+// all silent, and a lookup that began before this and got no answer says
+// nothing about them.
+func (self *dohPrimaryState) responded() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.respondedAt = time.Now()
+	self.downUntil.Store(0)
+}
+
+// respondedAfter reports whether a default server responded after startTime.
+func (self *dohPrimaryState) respondedAfter(startTime time.Time) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.respondedAt.After(startTime)
 }
 
 // bound is the context and settings of the primary stage. While the primaries
@@ -272,6 +292,7 @@ func (self *dohPrimaryState) observe(startTime time.Time, responded bool, exhaus
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	self.lookupStart = startTime
 	if responded {
 		self.respondedAt = time.Now()
 		self.downUntil.Store(0)

@@ -32,11 +32,18 @@ func (self *dohFamilyStates) reset() {
 
 // afterDual applies what a lookup over both families showed: servers that are
 // all silent are silent in each family. A response does not say which family
-// works, so it changes neither. A mark replaces a family's only while it is in
-// the future and later than the family's.
+// works, so it changes neither, and a family response since the lookup began
+// means the defaults are not all silent: its silence says nothing. A mark
+// replaces a family's only while it is in the future and later than the
+// family's.
 func (self *dohFamilyStates) afterDual() {
-	downUntil := self.dual.downUntil.Load()
+	self.dual.stateLock.Lock()
+	downUntil, startTime := self.dual.downUntil.Load(), self.dual.lookupStart
+	self.dual.stateLock.Unlock()
 	if downUntil <= time.Now().UnixNano() {
+		return
+	}
+	if self.ipv4.respondedAfter(startTime) || self.ipv6.respondedAfter(startTime) {
 		return
 	}
 	if self.ipv4.downUntil.Load() < downUntil {
@@ -48,10 +55,11 @@ func (self *dohFamilyStates) afterDual() {
 }
 
 // afterFamily applies what a lookup over one family showed: servers that
-// respond in it are not all silent.
+// respond in it are not all silent, which a lookup over both families that
+// began before the response also sees.
 func (self *dohFamilyStates) afterFamily(ipVersion int) {
 	if self.family(ipVersion).downUntil.Load() == 0 {
-		self.dual.downUntil.Store(0)
+		self.dual.responded()
 	}
 }
 

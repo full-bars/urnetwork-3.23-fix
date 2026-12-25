@@ -6,6 +6,47 @@ import (
 	"time"
 )
 
+// A family that answers while a lookup over both families runs keeps that
+// lookup from marking the families down, whether or not the family's own
+// lookup has finished when the other ends.
+func TestDohFamilyStatesAnsweredFamilyKeepsTheDualMarkOff(t *testing.T) {
+	for _, test := range []struct {
+		name               string
+		finishedBeforeDual bool
+	}{
+		{"family lookup finished first", true},
+		{"family lookup finishes after", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				states := &dohFamilyStates{}
+				txtStart := time.Now()
+				time.Sleep(time.Second)
+				// the ipv4 lookup answered while the txt lookup ran
+				states.ipv4.observe(txtStart.Add(-time.Minute), true, false)
+				if test.finishedBeforeDual {
+					states.afterFamily(4)
+				}
+				// the txt lookup ends with no answer
+				states.dual.observe(txtStart, false, true)
+				states.afterDual()
+				if !test.finishedBeforeDual {
+					states.afterFamily(4)
+				}
+				if states.dual.downUntil.Load() != 0 {
+					t.Error("the dual state is still marked down")
+				}
+				if states.ipv4.downUntil.Load() != 0 {
+					t.Error("the answering ipv4 family was marked down")
+				}
+				if states.ipv6.downUntil.Load() != 0 {
+					t.Error("the ipv6 family was marked down while ipv4 answered")
+				}
+			})
+		})
+	}
+}
+
 // A dual mark that has passed, or is older than a family's own, does not
 // replace the family's mark.
 func TestDohFamilyStatesAfterDualOnlyKeepsALaterFutureMark(t *testing.T) {
