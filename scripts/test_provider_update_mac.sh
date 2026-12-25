@@ -145,6 +145,68 @@ assert_eq "old binary" "$(running)" "mac: a failed copy leaves the provider runn
 assert_eq "vold" "$(cat "$install_path/version")" "mac: a failed copy keeps the version"
 assert_eq 0 "$(leftovers)" "mac: a failed copy leaves no staged file"
 
+# 3. The old provider needs time to drain.
+setup running
+echo 12 > "$state/slow"
+install_now
+assert_eq 0 "$rc" "mac: an update waits for the old provider to stop"
+assert_eq "new binary" "$(running)" "mac: the new provider starts after the old one stopped"
+
+# 4. launchd refuses the new version, or it exits at once.
+for new in "refused binary" "crashes at start"; do
+    setup running
+    new_binary="$new"
+    install_now
+    assert_eq 1 "$rc" "mac: '$new' is an error"
+    assert_hasnt "vnew installed" "mac: '$new' is not reported as installed"
+    assert_eq "old binary" "$(cat "$provider_bin")" "mac: '$new' is rolled back"
+    assert_eq "old binary" "$(running)" "mac: '$new' leaves the previous version running"
+    assert_eq "vold" "$(cat "$install_path/version")" "mac: '$new' keeps the version"
+    assert_eq 0 "$(leftovers)" "mac: '$new' leaves no backup file"
+done
+
+# 5. The session drops between the stop and the start.
+setup running
+touch "$state/hangup"
+install_now
+assert_eq 1 "$rc" "mac: an interrupted update is an error"
+assert_eq "old binary" "$(running)" "mac: an interrupted update starts the previous version again"
+
+# The new binary cannot be renamed into place.
+setup running
+touch "$state/no-rename"
+install_now
+assert_eq 1 "$rc" "mac: a failed rename is an error"
+assert_eq "old binary" "$(cat "$provider_bin")" "mac: a failed rename keeps the binary"
+assert_eq "old binary" "$(running)" "mac: a failed rename leaves the provider running"
+assert_eq 0 "$(leftovers)" "mac: a failed rename leaves no staged or backup file"
+
+# 6. No desktop session: nothing can start the service.
+setup fresh
+touch "$state/no-session"
+install_now
+assert_eq 1 "$rc" "mac: an install that cannot start the service is an error"
+assert_hasnt "vnew installed" "mac: an install that cannot start the service is not reported as installed"
+assert_has "og in to " "mac: the message says how to start the service"
+assert_eq "new binary" "$(cat "$provider_bin")" "mac: the installed binary stays for the next login"
+
+# 7. A first install without a login: the provider may exit until auth is done.
+setup fresh
+new_binary="crashes until auth"
+install_now
+assert_eq 0 "$rc" "mac: a first install does not need a login"
+
+# 8. start and restart report a failure.
+setup stopped
+printf 'refused binary' > "$provider_bin"
+out="$( (do_start) 2>&1)"; rc=$?
+assert_eq 1 "$rc" "mac: start reports a failure"
+assert_hasnt "Provider started" "mac: a failed start is not reported as started"
+printf 'old binary' > "$state/loaded"
+out="$( (do_restart) 2>&1)"; rc=$?
+assert_eq 1 "$rc" "mac: restart reports a failure"
+assert_hasnt "Provider restarted" "mac: a failed restart is not reported as restarted"
+
 if [ "$fails" -ne 0 ]; then
     printf 'FAILED (%d failures)\n' "$fails"
     exit 1
