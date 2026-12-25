@@ -45,7 +45,7 @@ func TestHotswapDrainSamplesAfterProviderWorkersStop(t *testing.T) {
 	}()
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
-	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, cancel, &HotswapParentSession{}, os.Getpid(), true)
 	endDrain()
 	if <-drainFinishedEarly {
 		t.Fatal("drain exited before the provider workers stopped")
