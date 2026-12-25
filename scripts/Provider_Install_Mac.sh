@@ -112,7 +112,9 @@ service_running() {
 # --- plist ---
 
 write_plist() {
-    cat > "$plist_path" <<PLIST
+    # Written beside the target and renamed, so a full disk cannot leave a
+    # truncated plist that launchd refuses.
+    cat > "$plist_path.new" <<PLIST && mv -f "$plist_path.new" "$plist_path"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -312,6 +314,13 @@ prepare_release() {
 }
 # End release preflight
 
+# runs on every exit of the install
+install_cleanup() {
+    [ -z "$staged_bin" ] || rm -f "$staged_bin"
+    rm -f "$plist_path.new"
+    [ -z "$tmpdir" ] || rm -rf "$tmpdir"
+}
+
 do_install() {
     version="${1:-latest}"
 
@@ -361,7 +370,8 @@ do_install() {
         provider_digest=$(printf '%s' "$release_json" | python3 -c 'import sys,json; print(next((a.get("digest") or "" for a in json.load(sys.stdin)["assets"] if a["name"] == sys.argv[1]), ""))' "$provider_asset" 2>/dev/null) || provider_digest=
     fi
     tmpdir=
-    trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
+    staged_bin=""
+    trap 'install_cleanup' EXIT
     trap 'exit 1' HUP INT TERM
     fetch_provider() {
         if ! curl -fsSL "$tarball_url" -o "$tmpdir/provider.tar.gz"; then
@@ -386,15 +396,22 @@ do_install() {
 
     # Install binary
     mkdir -p "$install_path/bin"
-    cp "$provider_src" "$provider_bin" || { pr_err "Failed to install binary"; rm -rf "$tmpdir"; exit 1; }
-    chmod 755 "$provider_bin"
-    link_provider || true
-
-    # Write version file
-    echo "$tag" > "$install_path/version"
-
+    # Staged beside the live binary and renamed over it. Copying into the live
+    # file would cut it short on a full disk, and macOS can kill a signed
+    # program whose file changes while it runs.
+    staged_bin="$install_path/bin/.urnetwork.new.$$"
+    if ! cp "$provider_src" "$staged_bin" || ! chmod 755 "$staged_bin"; then
+        pr_err "Failed to stage the provider binary; the installed one is unchanged"
+        exit 1
+    fi
     # Remove quarantine attribute
-    xattr -d com.apple.quarantine "$provider_bin" 2>/dev/null || true
+    xattr -d com.apple.quarantine "$staged_bin" 2>/dev/null || true
+    if ! mv -f "$staged_bin" "$provider_bin"; then
+        pr_err "Failed to install binary"
+        exit 1
+    fi
+    staged_bin=""
+    link_provider || true
 
     # Install the tool: the Go urnet-tools binary (v3.23.0-fix.28+) shipped
     # as a release asset, digest-verified; fall back to the legacy shell
@@ -439,7 +456,10 @@ do_install() {
     # Create launchd plist
     mkdir -p "$(dirname "$plist_path")"
     mkdir -p "$log_dir"
-    write_plist
+    if ! write_plist; then
+        pr_err "Could not write %s" "$plist_path"
+        exit 1
+    fi
 
     # Load the service
     unload_service
@@ -457,6 +477,9 @@ do_install() {
             pr_info "Added %s to PATH in %s" "$install_path/bin" "$shell_rc"
         fi
     fi
+
+    # Written last: until here the previous version is the one that ran.
+    echo "$tag" > "$install_path/version" || pr_warn "Could not write %s" "$install_path/version"
 
     # Clean up
     rm -rf "$tmpdir"

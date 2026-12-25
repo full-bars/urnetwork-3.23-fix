@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **A macOS update no longer writes into the running provider.** The new binary and the launchd file are written beside the old ones and renamed, so a full disk cannot leave a cut provider that never starts again.
 - **The installer names the drop-in settings that a move to the system service leaves behind.** Settings such as a state directory in `~/.config/systemd/user/urnetwork.service.d/` do not apply to the system service, so the provider could start with another login and no warning.
 - **The install command shown when there is no terminal keeps your options.** It dropped `-t`, `-i` and `--system`, so a pasted command could install another version or use another path.
 - **A Linux install that fails or is interrupted after it stopped the provider starts it again.** A full disk, a failed setup step or Ctrl-C could leave the service stopped, and on OpenRC the message still said that the provider stays as it was.
