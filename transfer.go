@@ -6974,6 +6974,15 @@ func (self *ReceiveSequence) registerContracts(item *receiveItem) error {
 	}
 
 	nextReceiveContract.platformClock = self.client.platformClock
+	// A contract is good only between the two clients it names. A stream
+	// contract names both ends too, so its stream id is not compared.
+	if nextReceiveContract.path.SourceId != self.source.SourceId ||
+		nextReceiveContract.path.DestinationId != self.client.ClientId() {
+		self.peerAudit.Update(func(a *PeerAudit) {
+			a.badContract()
+		})
+		return errors.New("Contract path does not match receive path.")
+	}
 	if nextReceiveContract.expired() {
 		if nextReceiveContract.expiredClockSkewSuspect() {
 			if ok, _ := contractClockSkewLogThrottle.Allow(time.Now()); ok {
