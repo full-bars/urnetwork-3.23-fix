@@ -1682,7 +1682,7 @@ func startLifetimeCollector(ctx context.Context) {
 	lifetimeCollectorMu.Unlock()
 	go connect.HandleError(func() {
 		defer colCancel()
-		runLifetimeCollectorWithDone(colCtx, nil, nil, done)
+		runLifetimeCollectorWithDone(colCtx, nil, nil, nil, done)
 	})
 }
 
@@ -1698,10 +1698,15 @@ func runLifetimeCollectorWithClock(ctx context.Context, ticks <-chan time.Time, 
 	lifetimeCollectorDone = done
 	lifetimeCollectorCancel = colCancel
 	lifetimeCollectorMu.Unlock()
-	runLifetimeCollectorWithDone(colCtx, ticks, nowFn, done)
+	runLifetimeCollectorWithDone(colCtx, ticks, nil, nowFn, done)
 }
 
-func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
+// lifetimeEpochSyncInterval bounds how long this process can miss a traffic
+// reset made by another one. Untaken traffic cannot be split at the reset,
+// so it is attributed to the new epoch.
+const lifetimeEpochSyncInterval = time.Second
+
+func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan time.Time, nowFn func() time.Time, done chan struct{}) {
 	defer close(done)
 	if nowFn == nil {
 		nowFn = time.Now
@@ -1734,6 +1739,9 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		ticker = time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		ticks = ticker.C
+		syncTicker := time.NewTicker(lifetimeEpochSyncInterval)
+		defer syncTicker.Stop()
+		syncTicks = syncTicker.C
 	}
 	// Sampling runs every 10s, but the operator-facing [lifetime] and [relay]
 	// lines keep the one-minute cadence they had before the sampling got
@@ -1747,6 +1755,11 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks <-chan time.Time, n
 		case <-ctx.Done():
 			stopping = true
 		case <-ticks:
+		case <-syncTicks:
+			lifetimeStore.trafficMu.Lock()
+			lifetimeStore.syncTrafficEpoch()
+			lifetimeStore.trafficMu.Unlock()
+			continue
 		}
 
 		now := nowFn()
