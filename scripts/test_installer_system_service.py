@@ -38,6 +38,7 @@ FUNCTIONS = "\n".join(
         "system_main_pid",
         "system_wait",
         "system_rollback",
+        "warn_dropped_dropins",
         "system_install",
         "restore_system_binary",
         "restore_user_service",
@@ -332,6 +333,28 @@ echo "rc=$?"
                     "--user reset-failed urnetwork.service",
                 ],
             )
+
+    def test_the_move_names_the_drop_ins_it_does_not_take_over(self):
+        for dropin in (True, False):
+            with self.subTest(dropin=dropin), tempfile.TemporaryDirectory() as tmp:
+                result = run(r'''
+printf '[Service]\n' > "$systemd_service"
+[ "$DROPIN" = False ] || {
+    mkdir -p "$ROOT/user/urnetwork.service.d"
+    printf '[Service]\nEnvironment="URNETWORK_STATE_DIR=/data/ur"\n' > "$ROOT/user/urnetwork.service.d/state.conf"
+}
+user_unit_was_active=1
+setup_system_service
+echo "rc=$?"
+'''.replace("$DROPIN", str(dropin)), Path(tmp))
+                output = result.stdout + result.stderr
+                self.assertIn("rc=0", output)
+                kept = Path(tmp) / "user/urnetwork.service.d/state.conf"
+                self.assertEqual(kept.exists(), dropin)
+                self.assertEqual(str(kept) in output, dropin, output)
+                self.assertEqual("another login" in output, dropin, output)
+                # the installer does not copy settings a user wrote into a root unit
+                self.assertFalse((Path(tmp) / "etc/systemd/system/urnetwork.service.d").exists())
 
     def test_root_units_use_the_system_systemctl_not_the_users(self):
         with tempfile.TemporaryDirectory() as tmp:

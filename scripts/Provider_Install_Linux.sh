@@ -786,6 +786,25 @@ system_rollback ()
     fi
 }
 
+# The system unit is written from scratch, so the user unit's drop-ins stop
+# applying: a state directory, a proxy or a memory limit set there is gone. They
+# are named, never copied, because root would then run settings that any program
+# of this user can write.
+warn_dropped_dropins ()
+{
+    dropins_found=0
+    for dropin in "$systemd_service.d"/*.conf; do
+        [ -f "$dropin" ] || continue
+        if [ "$dropins_found" -eq 0 ]; then
+            dropins_found=1
+            pr_warn "The system service does not use the drop-in settings of the old user service:"
+        fi
+        pr_warn "    %s" "$dropin"
+    done
+    [ "$dropins_found" -eq 1 ] || return 0
+    pr_warn "If one of them sets a state directory, the provider now uses another login. To keep a setting, review the file, then copy it with sudo to %s/urnetwork.service.d/ and run: sudo systemctl daemon-reload && sudo systemctl restart urnetwork.service" "$system_unit_dir"
+}
+
 # the steps of setup_system_service. Everything that needs root comes first, and
 # the user unit is removed only once the system service has replaced it.
 system_install ()
@@ -930,6 +949,7 @@ system_install ()
         fi
 
         pr_info "Replaced the user's urnetwork.service with the system service"
+        warn_dropped_dropins
     fi
 
     return 0

@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **The installer names the drop-in settings that a move to the system service leaves behind.** Settings such as a state directory in `~/.config/systemd/user/urnetwork.service.d/` do not apply to the system service, so the provider could start with another login and no warning.
 - **The install command shown when there is no terminal keeps your options.** It dropped `-t`, `-i` and `--system`, so a pasted command could install another version or use another path.
 - **A Linux install that fails or is interrupted after it stopped the provider starts it again.** A full disk, a failed setup step or Ctrl-C could leave the service stopped, and on OpenRC the message still said that the provider stays as it was.
 - **An OpenRC install that stops early no longer breaks the next service start.** The old install tree in the home of the service user is removed only after the service uses the new one. A linked state directory is refused before anything is moved.
