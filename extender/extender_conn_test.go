@@ -172,7 +172,7 @@ func TestConnWithInitialBytesServesThePrefixFirst(t *testing.T) {
 
 // The per-source key of every bound is the address without its port, so a
 // source cannot multiply its budget by using more ports, and an ipv6 source
-// keys on the address alone (A5, A6, A9).
+// keys on its /64 (A5, A6, A9).
 func TestConnectionSourceAddressDropsThePort(t *testing.T) {
 	cases := []struct {
 		address string
@@ -181,11 +181,19 @@ func TestConnectionSourceAddressDropsThePort(t *testing.T) {
 		{address: "192.0.2.5:443", source: "192.0.2.5"},
 		// the same source on another port shares one budget
 		{address: "192.0.2.5:51234", source: "192.0.2.5"},
-		{address: "[2001:db8::1]:443", source: "2001:db8::1"},
-		{address: "[2001:db8::1]:51234", source: "2001:db8::1"},
+		{address: "[2001:db8::1]:443", source: "2001:db8::/64"},
+		{address: "[2001:db8::1]:51234", source: "2001:db8::/64"},
+		// and so does the same /64 on another address, a zone or not
+		{address: "[2001:db8::2:0:0:1]:443", source: "2001:db8::/64"},
+		{address: "[fe80::1%eth0]:443", source: "fe80::/64"},
+		{address: "[2001:db8:0:1::1]:443", source: "2001:db8:0:1::/64"},
+		// an ipv4 source is one address, mapped or not
+		{address: "[::ffff:192.0.2.5]:443", source: "192.0.2.5"},
 		// an address with no port is its own key
 		{address: "192.0.2.5", source: "192.0.2.5"},
-		{address: "2001:db8::1", source: "2001:db8::1"},
+		{address: "2001:db8::1", source: "2001:db8::/64"},
+		// what is not an address is its own key
+		{address: "pipe", source: "pipe"},
 		{address: "", source: ""},
 	}
 	for _, c := range cases {
@@ -200,8 +208,8 @@ func TestConnectionSourceAddressDropsThePort(t *testing.T) {
 	}{
 		{remoteAddr: &net.TCPAddr{IP: net.ParseIP("192.0.2.5"), Port: 443}, source: "192.0.2.5"},
 		{remoteAddr: &net.TCPAddr{IP: net.ParseIP("192.0.2.5"), Port: 51234}, source: "192.0.2.5"},
-		{remoteAddr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 443}, source: "2001:db8::1"},
-		{remoteAddr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 51234}, source: "2001:db8::1"},
+		{remoteAddr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 443}, source: "2001:db8::/64"},
+		{remoteAddr: &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 51234}, source: "2001:db8::/64"},
 		// an in-memory pipe has no address at all
 		{remoteAddr: nil, source: ""},
 	}

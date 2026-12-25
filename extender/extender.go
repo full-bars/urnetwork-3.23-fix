@@ -146,7 +146,8 @@ type ExtenderSettings struct {
 	// version this policy excludes is answered with a Version Negotiation
 	// packet naming the versions it does accept.
 	QuicVersionPolicy connect.QuicVersionPolicy
-	// Concurrent connections from one source address (A9). <= 0 disables.
+	// Concurrent connections from one source (A9), which here and in every other
+	// per-source bound is an ipv4 address or an ipv6 /64. <= 0 disables.
 	MaxConnectionCountPerSource int
 	// Concurrent connections over every carrier (A9). <= 0 disables.
 	MaxConnectionCount int
@@ -991,15 +992,35 @@ func remoteAddressString(remoteAddr net.Addr) string {
 	return remoteAddr.String()
 }
 
-// The limit key of a connection: the address without the port, so a source
-// cannot multiply its budget by using more ports.
+// The prefix of an ipv6 source that counts as one. It is the least a network is
+// given, so one host usually has all of it.
+const extenderSourceIpv6PrefixBitCount = 64
+
+// The limit key of a connection: the source without the port, so it cannot
+// multiply its budget by using more ports.
 func connectionSource(remoteAddr net.Addr) string {
 	return connectionSourceAddress(remoteAddressString(remoteAddr))
 }
 
 // The limit key of an address in text form, which is how a request carries the
-// peer it arrived from.
+// peer it arrived from: an ipv4 address, or the /64 of an ipv6 one, so a source
+// cannot multiply its budget by using more of its addresses either.
 func connectionSourceAddress(address string) string {
+	host := connectionHost(address)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, extenderSourceIpv6PrefixBitCount).Masked().String()
+}
+
+// The whole address of a peer in text form, without its port. The admission
+// limits judge this one, since they have prefixes of their own (A12).
+func connectionHost(address string) string {
 	if host, _, err := net.SplitHostPort(address); err == nil {
 		return host
 	}
