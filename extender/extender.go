@@ -2587,7 +2587,9 @@ func (self *ExtenderServer) serveHttpConnection(
 }
 
 // The v1 path: the header length has already been read. There is no response
-// frame and no service, exactly as the first release.
+// frame and no service, exactly as the first release. The header is read under
+// the header budget the connection already has (A9): a deadline set per read
+// would let a client that sends one byte at a time hold the connection.
 func (self *ExtenderServer) handleV1Connection(
 	ctx context.Context,
 	cancel context.CancelFunc,
@@ -2596,7 +2598,6 @@ func (self *ExtenderServer) handleV1Connection(
 ) {
 	headerBytes := make([]byte, headerByteCount)
 	for i := 0; i < headerByteCount; {
-		clientConn.SetReadDeadline(time.Now().Add(self.settings.ReadTimeout))
 		n, err := clientConn.Read(headerBytes[i:headerByteCount])
 		i += n
 		if err != nil {
