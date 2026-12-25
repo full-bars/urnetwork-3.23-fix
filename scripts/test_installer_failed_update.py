@@ -182,6 +182,40 @@ class FailedUpdate(unittest.TestCase):
         return Path(self.init.read_text().split('command="')[1].split('"')[0]).exists()
 
 
+class Migration(FailedUpdate):
+    def test_a_refused_state_link_changes_nothing(self):
+        self.install_tree(self.legacy)
+        (self.root / "disk").mkdir()
+        (self.home / ".urnetwork").symlink_to(self.root / "disk")
+        self.assertNotEqual(self.run_script("do_install\n"), 0, self.output)
+        self.assertIn("OUTSIDE the home", self.output)
+        self.assertTrue(self.legacy.exists(), self.output)
+        self.assertFalse(self.tree.exists(), self.output)
+        self.assertEqual(self.running(), "old binary")
+
+    def test_the_old_tree_stays_until_the_service_uses_the_new_one(self):
+        self.install_tree(self.legacy)
+        # a run that ends right after the migration, like a failed download
+        self.run_script("prepare_release() { exit 1; }\ndo_install\n")
+        self.assertTrue(self.service_command_exists(), self.output)
+        # and the next one, which finds the new tree already there
+        self.run_script("prepare_release() { exit 1; }\ndo_install\n")
+        self.assertTrue(self.service_command_exists(), self.output)
+
+    def test_a_finished_install_removes_the_old_tree(self):
+        self.install_tree(self.legacy)
+        self.assertEqual(self.run_script("do_install\n"), 0, self.output)
+        self.assertFalse(self.legacy.exists(), self.output)
+        self.assertEqual(self.running(), "new binary")
+        self.assertIn(str(self.tree), self.init.read_text())
+
+    def test_a_service_left_running_keeps_its_old_tree(self):
+        self.install_tree(self.legacy)
+        self.assertEqual(self.run_script("operation=update\nFORCE=0\ndo_install\n"), 0, self.output)
+        self.assertEqual(self.running(), "old binary")
+        self.assertTrue(self.legacy.exists(), self.output)
+
+
 class StateLink(FailedUpdate):
     def refused(self, home):
         return self.run_script("openrc_state_symlink_refused '%s'\n" % home) == 0

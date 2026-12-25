@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **An OpenRC install that stops early no longer breaks the next service start.** The old install tree in the home of the service user is removed only after the service uses the new one. A linked state directory is refused before anything is moved.
 - **The OpenRC installer keeps the login when it refuses a linked state directory.** The refusal now names the directory that holds the login and the commands that move it, or a bind mount. It also accepts a link that stays inside a home that is itself reached through a symlink.
 - **DoH redirects stay on the same server.** Redirects to another host or port, or to plain HTTP, fail that server.
 

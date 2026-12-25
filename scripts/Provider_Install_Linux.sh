@@ -2637,10 +2637,10 @@ openrc_maybe_redirect_install_path ()
 
     # Migrate an older OpenRC install out of the service user's home. Run as
     # root (or via sudo). The migration is idempotent so an interrupted run
-    # completes on the next invocation: a leftover legacy tree is removed
-    # whenever the new tree already exists (the copy direction is one-way —
-    # the new tree is authoritative once present), and a missing new tree
-    # triggers the copy. Skipped entirely during uninstall: there the legacy
+    # completes on the next invocation: a missing new tree triggers the copy,
+    # and the new tree is authoritative once present. The legacy tree stays
+    # until openrc_remove_legacy_tree runs, because the installed init script
+    # still starts the binary inside it. Skipped entirely during uninstall: there the legacy
     # location is cleaned by do_uninstall itself, and copying a tree just to
     # delete it seconds later is pointless.
     #
@@ -2651,43 +2651,58 @@ openrc_maybe_redirect_install_path ()
     # CONTENTS (shadow files, keys) into the root-owned tree as regular files
     # — an info leak. Refuse the migration outright when any component is a
     # symlink: prefer a fresh install over a copied /etc.
+    openrc_legacy_tree=""
     openrc_legacy_home="$(openrc_user_home)"
     if [ "$openrc_migrating" -eq 1 ] \
         && [ -n "$openrc_legacy_home" ] \
         && [ -e "$openrc_legacy_home/.local/share/urnetwork-provider" ]; then
-        openrc_legacy_ok=1
-        openrc_legacy_p="$openrc_legacy_home/.local/share/urnetwork-provider"
-        while [ "$openrc_legacy_p" != "/" ] && [ -n "$openrc_legacy_p" ]; do
-            if [ -L "$openrc_legacy_p" ]; then
-                openrc_legacy_ok=0
-                break
-            fi
-            openrc_legacy_p="$(dirname "$openrc_legacy_p")"
-        done
-        if [ "$openrc_legacy_ok" -ne 1 ]; then
+        if ! openrc_path_has_no_symlink "$openrc_legacy_home/.local/share/urnetwork-provider"; then
             pr_warn "the previous install at %s is a symlink; refusing to migrate it (a fresh install will be placed at %s)" \
                 "$openrc_legacy_home/.local/share/urnetwork-provider" "$openrc_install_root"
         elif [ ! -d "$openrc_install_root" ]; then
+            openrc_legacy_tree="$openrc_legacy_home/.local/share/urnetwork-provider"
             pr_info "Moving the existing OpenRC install out of %s into %s" \
                 "$openrc_legacy_home/.local/share/urnetwork-provider" "$openrc_install_root"
             ${SUDO:-} mkdir -p "$openrc_install_root" 2>/dev/null \
                 && ${SUDO:-} cp -a "$openrc_legacy_home/.local/share/urnetwork-provider/." "$openrc_install_root/" 2>/dev/null \
-                && ${SUDO:-} rm -rf "$openrc_legacy_home/.local/share/urnetwork-provider" 2>/dev/null \
                 || pr_warn "could not move the old install tree; continuing with the new location"
         else
-            # New tree present (previous migration completed or partially):
-            # drop the legacy tree now. This also covers the interrupted run
-            # that copied but failed to remove.
-            pr_info "Removing the legacy OpenRC install at %s (already relocated)" \
-                "$openrc_legacy_home/.local/share/urnetwork-provider"
-            ${SUDO:-} rm -rf "$openrc_legacy_home/.local/share/urnetwork-provider" 2>/dev/null \
-                || pr_warn "could not remove the legacy install tree at %s" "$openrc_legacy_home/.local/share/urnetwork-provider"
+            # New tree present: an earlier run copied it but did not finish.
+            openrc_legacy_tree="$openrc_legacy_home/.local/share/urnetwork-provider"
         fi
     fi
 
     install_path="$openrc_install_root"
     version_file="$install_path/.version"
     return 0
+}
+
+# openrc_path_has_no_symlink: true when neither $1 nor any directory above it
+# is a symlink.
+openrc_path_has_no_symlink ()
+{
+    _legacy_path="$1"
+    while [ "$_legacy_path" != "/" ] && [ -n "$_legacy_path" ]; do
+        [ ! -L "$_legacy_path" ] || return 1
+        _legacy_path="$(dirname "$_legacy_path")"
+    done
+}
+
+# openrc_remove_legacy_tree drops the install tree that was copied out of the
+# service user's home. Call it only when the installed init script names the new
+# tree and no provider runs from the old one: a service whose binary is gone
+# cannot respawn. The service user can write to these directories, so the
+# symlink check is repeated right before the removal.
+openrc_remove_legacy_tree ()
+{
+    [ -n "${openrc_legacy_tree:-}" ] && [ -e "$openrc_legacy_tree" ] || return 0
+    if ! openrc_path_has_no_symlink "$openrc_legacy_tree"; then
+        pr_warn "the old install tree at %s is behind a symlink; it was not removed" "$openrc_legacy_tree"
+        return 0
+    fi
+    pr_info "Removing the old OpenRC install at %s (now at %s)" "$openrc_legacy_tree" "$install_path"
+    ${SUDO:-} rm -rf "$openrc_legacy_tree" 2>/dev/null \
+        || pr_warn "could not remove the old install tree at %s" "$openrc_legacy_tree"
 }
 
 # openrc_pause_update_entry / openrc_restore_update_entry: move the periodic
@@ -3276,11 +3291,13 @@ EOF
             exit 1
         fi
         ${SUDO:-} rm -f "$install_path/bin/urnetwork.old" 2>/dev/null || true
+        openrc_remove_legacy_tree
     elif openrc_service_running; then
         # The service was left running (the non-forced update path): starting
         # it would print "already started" while the OLD binary is still live.
         pr_info "The service is still running the previous binary; restart it to apply: rc-service urnetwork restart"
     else
+        openrc_remove_legacy_tree
         pr_info "Start the service: rc-service urnetwork start"
     fi
 }
@@ -3714,6 +3731,13 @@ do_install ()
     # An explicit -i/--install path always wins. do_uninstall resolves the
     # same path through the same helper.
     openrc_path_before="$install_path"
+    # Refuse an unsafe state symlink before the migration below, so a refusal
+    # changes nothing at all.
+    if [ "$has_systemd" -eq 0 ] && [ "$has_openrc" -eq 1 ] && [ "$(id -u)" -eq 0 ] &&
+        openrc_state_symlink_refused "$(openrc_user_home)"; then
+        pr_err "The provider stays as it was."
+        exit 1
+    fi
     openrc_migrating=1
     openrc_maybe_redirect_install_path
     if [ "$install_path" != "$openrc_path_before" ]; then
