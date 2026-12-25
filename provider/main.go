@@ -8477,7 +8477,8 @@ Options:
                                      the flag is needed for any other new directory. Plain provide is unchanged.
     --no-port-mapping                Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
                                      TCP 443, UDP 443 and UDP 4053 to this host, which the extender does by
-                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
+                                     default behind a router. The same as URNETWORK_PORT_MAPPING=0.
+    --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.
                                      A missing .provider.key is refused instead of created.
