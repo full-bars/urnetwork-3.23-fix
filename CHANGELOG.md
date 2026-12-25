@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- Windows installer: a provider or tool file that cannot be replaced now stops the install, and the old file goes back in place. Before, the installer could delete the provider or keep the old one and still report the new version. An update while the provider runs now works and says that a restart is needed.
 - OpenBSD installer: the message for a link that could not be created now says that the command needs root.
 - **The FreeBSD installer can update a provider that is not enabled at boot.** With `urnetwork_enable=NO` the service command refuses a plain restart, so every update of a provider started by hand failed and rolled back. `start`, `stop` and `restart` had the same problem.
 - **A FreeBSD or OpenBSD update keeps the backup until the new provider has stayed up.** A new version that exited right after the start was reported as installed, and the previous binary was already deleted.
