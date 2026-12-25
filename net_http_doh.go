@@ -169,6 +169,9 @@ type DohSettings struct {
 	disableStaleAnswers bool
 	// fixedServers keeps the owner's named servers out of these settings.
 	fixedServers bool
+	// carriedNames marks settings for names resolved for others, whose answers
+	// are passed on as given (checkDohAnswer).
+	carriedNames bool
 	// MaxConcurrentResolutions bounds in-flight resolutions (DohCache.resolveSem) so a burst
 	// or flood of distinct names cannot fan out unbounded. 0 uses a sane default.
 	MaxConcurrentResolutions int
@@ -1874,9 +1877,9 @@ func dohQueryWithClientResult(
 			return newDohQueryResult()
 		}
 		if server.Format == DohFormatWire {
-			return dohQueryWire(queryCtx, httpClient, server.Url, recordType, name)
+			return checkDohAnswer(settings, name, dohQueryWire(queryCtx, httpClient, server.Url, recordType, name))
 		}
-		return dohQueryJson(queryCtx, httpClient, server.Url, recordType, name)
+		return checkDohAnswer(settings, name, dohQueryJson(queryCtx, httpClient, server.Url, recordType, name))
 	}
 
 	queryCount := len(dohServers) * len(domains)

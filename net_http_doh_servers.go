@@ -136,6 +136,7 @@ func (self *DohCache) view() (*DohSettings, *dohServerLists) {
 func CarriedDohSettings() *DohSettings {
 	settings := DefaultDohSettings()
 	settings.fixedServers = true
+	settings.carriedNames = true
 	settings.DnsResolverSettings.BackupDohServersIpv4 = carriedBackupDohServersIpv4()
 	settings.DnsResolverSettings.BackupDohServersIpv6 = carriedBackupDohServersIpv6()
 	return settings

@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **A false DoH answer for a platform name is dropped.** An unspecified, loopback, private, link local or multicast address for a name under `bringyour.com` or `ur.network` counts as no answer from that server, and the other servers are asked.
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The sign-in challenge check accepts a challenge that names its operator.** From 2027-01-12 the server writes every sign-in challenge as `Challenge: <token> for <operator domain>`. No released command signs a sign-in challenge, so this date does not affect the wallet commands.
