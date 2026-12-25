@@ -116,10 +116,19 @@ func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, dohFamilyOtherWait)
 	defer cancel()
+	return self.waitOtherResponded(waitCtx)
+}
+
+// waitOtherResponded waits for the other family's default server stage until
+// ctx ends and reports whether one of its servers responded.
+func (self *dohFamilyStage) waitOtherResponded(ctx context.Context) bool {
+	if self == nil || self.other == nil {
+		return false
+	}
 	select {
 	case <-self.other.ended:
 		return self.other.responded
-	case <-waitCtx.Done():
+	case <-ctx.Done():
 		return false
 	}
 }

@@ -167,3 +167,40 @@ func TestBootstrapDohReachesTheBackupsWhenBothFamiliesAreSilent(t *testing.T) {
 		time.Sleep(time.Minute)
 	})
 }
+
+// When one family's default servers and backups refuse and the other family's
+// default servers answer after the initial wait, the refused family still asks
+// the working family's servers after the backups give no answer.
+func TestBootstrapDohAsksSlowOtherFamilyAfterBackupsFail(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		refused  int
+		working  int
+		onlyAddr netip.Addr
+	}{
+		{"ipv4 refused, ipv6 slow, A only", 4, 6, netip.MustParseAddr("192.0.2.55")},
+		{"ipv6 refused, ipv4 slow, AAAA only", 6, 4, netip.MustParseAddr("2001:db8::55")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				working, _ := shippedDohTiers(test.working)
+				refusedPrimaries, _ := shippedDohTiers(test.refused)
+				_, backups := shippedDohTiers(0)
+				refused := append(slices.Clone(refusedPrimaries), backups...)
+				network := newDohTierTestNetwork(t, working, refused)
+				network.handler = func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(6 * time.Second)
+					writeDohWire(w, r, []netip.Addr{test.onlyAddr}, 60, false)
+				}
+				client := newDohFamilyTestClient(network.use(DefaultDohSettings()))
+				for range 2 {
+					ips := resolveDohFamilyTest(t, client)
+					if !slices.Contains(ips, test.onlyAddr) {
+						t.Errorf("%s is missing from %v", test.onlyAddr, ips)
+					}
+				}
+				time.Sleep(time.Minute)
+			})
+		})
+	}
+}

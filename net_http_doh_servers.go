@@ -336,8 +336,10 @@ func dohQueryTiered(
 	if len(backups) == 0 || !result.Exhausted {
 		return result
 	}
+	askedOther := false
 	if family.otherResponded(ctx) {
 		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+			askedOther = true
 			result = dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
 			if !result.Exhausted {
 				return result
@@ -345,11 +347,18 @@ func dohQueryTiered(
 		}
 	}
 	// the switch is read again: it may have been turned off since the lookup began
-	if ctx.Err() != nil || dohBackupDisabled.Load() {
-		return result
+	if ctx.Err() == nil && !dohBackupDisabled.Load() {
+		result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+		result.FromBackup = true
+		if result.Responded {
+			return result
+		}
 	}
-	result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
-	result.FromBackup = true
+	if !askedOther && family.waitOtherResponded(ctx) {
+		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+			return dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+		}
+	}
 	return result
 }
 
