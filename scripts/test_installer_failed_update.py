@@ -251,5 +251,97 @@ class StateLink(FailedUpdate):
         self.assertTrue(self.refused(linked), self.output)
 
 
+class StoppedService(FailedUpdate):
+    def test_a_full_disk_leaves_the_openrc_service_running(self):
+        self.install_tree(self.tree)
+        self.assertNotEqual(self.run_script("do_install\n", FAIL="stage"), 0)
+        self.assertIn("Failed to stage provider binary", self.output)
+        self.assertEqual(self.running(), "old binary", self.output)
+
+    def test_a_failed_openrc_setup_leaves_the_service_running(self):
+        for failure in ("finalize", "rc-update"):
+            with self.subTest(failure):
+                shutil.rmtree(self.root / "lib", ignore_errors=True)
+                self.install_tree(self.tree)
+                self.assertNotEqual(self.run_script("do_install\n", FAIL=failure), 0, self.output)
+                self.assertIsNotNone(self.running(), self.output)
+
+    def test_a_service_that_was_stopped_stays_stopped(self):
+        self.install_tree(self.tree, running=False)
+        self.assertNotEqual(self.run_script("do_install\n", FAIL="stage"), 0)
+        self.assertIsNone(self.running(), self.output)
+
+    def test_a_service_that_cannot_start_names_the_command(self):
+        self.install_tree(self.tree)
+        self.assertNotEqual(self.run_script(
+            'rc-service() { case "$2" in start) return 1 ;; esac; }\ndo_install\n', FAIL="stage"), 0)
+        self.assertIn("rc-service urnetwork start", self.output)
+
+    def test_an_interrupt_restores_the_openrc_service(self):
+        for failure in ("interrupt", "swapped-interrupt"):
+            with self.subTest(failure):
+                shutil.rmtree(self.root / "lib", ignore_errors=True)
+                self.install_tree(self.tree)
+                self.assertNotEqual(self.run_script("do_install\n", FAIL=failure), 0)
+                self.assertEqual(self.running(), "old binary", self.output)
+                self.assertEqual((self.tree / "bin/urnetwork").read_text(), "old binary")
+                self.assertIn("The provider stays as it was.", self.output)
+
+    def test_an_interrupt_that_cannot_restore_says_so(self):
+        self.install_tree(self.tree)
+        self.assertNotEqual(self.run_script(
+            'rc-service() { case "$2" in start) return 1 ;; esac; }\ndo_install\n', FAIL="interrupt"), 0)
+        self.assertNotIn("stays as it was", self.output)
+        self.assertIn("rc-service urnetwork start", self.output)
+
+    def test_an_interrupt_after_the_start_keeps_the_new_provider(self):
+        self.install_tree(self.tree)
+        self.assertNotEqual(self.run_script("do_install\n", FAIL="late-interrupt"), 0)
+        self.assertEqual(self.running(), "new binary", self.output)
+        self.assertNotIn("stays as it was", self.output)
+
+    def test_a_full_disk_leaves_the_user_service_on(self):
+        self.install_tree(self.tree)
+        (self.root / "units").mkdir()
+        (self.root / "units/urnetwork.service").write_text("[Service]\n")
+        self.assertNotEqual(self.run_script(r'''
+has_systemd=1
+has_openrc=0
+install_path="$openrc_install_root"
+install_systemd_units() { :; }
+stop_systemd_units() { systemctl --user disable --now urnetwork.service; systemd_units_stopped=1; provider_start_due=1; }
+do_install
+''', FAIL="stage"), 0)
+        calls = (self.root / "systemctl-calls").read_text().splitlines()
+        self.assertIn("--user disable --now urnetwork.service", calls)
+        self.assertIn("--user start urnetwork.service", calls[calls.index("--user disable --now urnetwork.service"):])
+        self.assertIn("--user enable urnetwork.service", calls)
+
+    def test_stopping_the_user_service_marks_it_for_a_start(self):
+        (self.root / "units").mkdir()
+        (self.root / "units/urnetwork.service").write_text("[Service]\n")
+        self.run_script(function("stop_systemd_units") + r'''
+systemctl() { case "$*" in *is-active*) echo active ;; esac; }
+stop_systemd_units
+echo "due=${provider_start_due:-0}"
+''')
+        self.assertIn("due=1", self.output)
+
+    def test_a_declined_prompt_leaves_the_user_service_alone(self):
+        (self.root / "units").mkdir()
+        (self.root / "units/urnetwork.service").write_text("[Service]\n")
+        self.run_script(function("stop_systemd_units") + r'''
+FORCE=0
+systemctl() { echo "$*" >> "$ROOT/systemctl-calls"; case "$*" in *is-active*) echo active ;; esac; }
+confirm_restart() { exit 1; }
+has_systemd=1
+user_unit_stopped=1
+trap restart_stopped_provider EXIT
+stop_systemd_units
+''')
+        self.assertEqual((self.root / "systemctl-calls").read_text().splitlines(),
+                         ["--user is-active urnetwork.service"], self.output)
+
+
 if __name__ == "__main__":
     unittest.main()

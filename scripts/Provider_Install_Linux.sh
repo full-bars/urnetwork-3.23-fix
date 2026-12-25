@@ -1042,10 +1042,52 @@ restore_user_service ()
     return 1
 }
 
+# starts the OpenRC service this run stopped
+start_stopped_openrc ()
+{
+    rc-service urnetwork start && return 0
+    pr_err "The provider is stopped. Start it with: rc-service urnetwork start"
+    return 1
+}
+
+# puts the previous binary back when this run already replaced it
+restore_swapped_binary ()
+{
+    # a backup this run did not make belongs to an older install
+    [ "${provider_swap_pending:-0}" -eq 1 ] && [ -f "$install_path/bin/urnetwork.old" ] || return 0
+    if ! ${SUDO:-} mv -f "$install_path/bin/urnetwork.old" "$install_path/bin/urnetwork"; then
+        pr_err "Could not restore the previous binary; it is at %s" "$install_path/bin/urnetwork.old"
+        return 1
+    fi
+    ensure_extender_cap "$install_path/bin/urnetwork" || { pr_warn "The restored provider could not keep TCP 443; run the installer again"; }
+}
+
+# Runs on every exit of the install. provider_start_due is 1 from the moment the
+# service is stopped until the install starts it, so an exit in between (a full
+# disk, a failed setup step) does not leave the provider down.
+restart_stopped_provider ()
+{
+    if [ "${has_systemd:-0}" -eq 0 ] && [ "${has_openrc:-0}" -eq 1 ]; then
+        openrc_restore_update_entry
+    fi
+    [ "${provider_start_due:-0}" -eq 1 ] || return 0
+    provider_start_due=0
+    if [ "${has_systemd:-0}" -eq 1 ]; then
+        restore_user_service || return 0
+    else
+        start_stopped_openrc || return 0
+    fi
+    pr_info "The install did not finish. The provider service was put back."
+}
+
 # runs on HUP, INT or TERM while the install runs
 install_interrupted ()
 {
     trap '' HUP INT TERM
+    if [ "${provider_restarted:-0}" -eq 1 ]; then
+        pr_err "Install interrupted. The provider already runs the new version; run the installer again to finish."
+        exit 1
+    fi
     if [ "${system_installed:-0}" -eq 1 ] && [ "${system_took_over:-0}" -eq 0 ]; then
         system_rollback
     fi
@@ -1055,6 +1097,14 @@ install_interrupted ()
     fi
     restore_failed=0
     binary_failed=0
+    if [ "${provider_start_due:-0}" -eq 1 ]; then
+        restore_swapped_binary || binary_failed=1
+        if [ "${has_systemd:-0}" -eq 0 ]; then
+            start_stopped_openrc || binary_failed=1
+        fi
+        # done here: the exit trap has nothing left to start
+        provider_start_due=0
+    fi
     if [ "${system_took_over:-0}" -eq 0 ]; then
         # a system service that ran before this install goes back to its binary
         restore_system_binary || binary_failed=1
@@ -1985,6 +2035,7 @@ stop_systemd_units ()
                 pr_info "Restart the service when convenient to apply the update: %s" "$(urnetwork_service_restart_hint)"
                 systemd_units_stopped=0
 
+                provider_start_due=1
                 systemctl --user disable --now urnetwork-update.timer || {
                     pr_err "Failed to disable urnetwork-update.timer before update; continuing anyway"
                 }
@@ -1999,6 +2050,7 @@ stop_systemd_units ()
             systemd_units_stopped=1
         fi
 
+        provider_start_due=1
         systemctl --user disable --now urnetwork.service || {
             pr_err "Failed to disable urnetwork.service; continuing anyway"
         }
@@ -2519,6 +2571,7 @@ EOF
             exit 1
         fi
         
+        provider_start_due=0
         if ! systemctl --user start urnetwork.service; then
             pr_err "Failed to restart urnetwork.service after update. The new binary and unit files are installed; the service start command failed. Retry with: systemctl --user daemon-reload && systemctl --user start urnetwork.service"
             if [ -f "$install_path/bin/urnetwork.old" ]; then
@@ -2563,6 +2616,7 @@ EOF
             fi
             exit 1
         fi
+        provider_restarted=1
         ${SUDO:-} rm -f "$install_path/bin/urnetwork.old" 2>/dev/null || true
         if [ "$unit_backup_made" -eq 1 ]; then
             rm -f "$systemd_service.old" 2>/dev/null || true
@@ -2570,6 +2624,7 @@ EOF
     elif [ "$unit_backup_made" -eq 1 ]; then
         rm -f "$systemd_service.old" 2>/dev/null || true
     fi
+    provider_start_due=0
 }
 
 # ---- OpenRC (Alpine and friends) -----------------------------------------
@@ -2815,6 +2870,7 @@ stop_openrc_units ()
     openrc_pause_update_entry
 
     pr_info "urnetwork (OpenRC service) is running — it will be stopped for the update and restarted once finished."
+    provider_start_due=1
     if rc-service urnetwork stop; then
         openrc_units_stopped=1
     else
@@ -3266,6 +3322,7 @@ EOF
     fi
 
     if [ "$openrc_units_stopped" -eq 1 ]; then
+        provider_start_due=0
         if ! rc-service urnetwork start; then
             pr_err "Failed to restart urnetwork after update"
             if [ -f "$install_path/bin/urnetwork.old" ]; then
@@ -3290,6 +3347,7 @@ EOF
             fi
             exit 1
         fi
+        provider_restarted=1
         ${SUDO:-} rm -f "$install_path/bin/urnetwork.old" 2>/dev/null || true
         openrc_remove_legacy_tree
     elif openrc_service_running; then
@@ -4056,7 +4114,9 @@ do_install ()
     pr_info "Downloading: %s" "$dl_url"
     
     tmpdir=
-    trap '[ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
+    provider_start_due=0
+    provider_restarted=0
+    trap 'restart_stopped_provider; [ -z "$tmpdir" ] || rm -rf "$tmpdir"' EXIT
     trap 'install_interrupted' HUP INT TERM
     user_unit_stopped=0
     system_took_over=0
