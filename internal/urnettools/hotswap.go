@@ -307,7 +307,7 @@ var ErrHotSwapOpenRC = errors.New("zero-downtime hotswap unavailable: the provid
 // launchd kills the whole process group — the successor included — and starts
 // a fresh provider, after the update already reported success. Declining keeps
 // the update on a plain service restart, which is what launchd does anyway.
-var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; this update uses a service restart")
+var ErrHotSwapLaunchd = errors.New("zero-downtime hotswap unavailable: the provider runs under launchd, which restarts the service when the parent exits; restart the provider manually after updating")
 
 // ErrHotSwapFreeBSD is returned on FreeBSD, where the rc script runs the
 // provider under daemon(8). A handoff leaves the successor outside daemon(8),

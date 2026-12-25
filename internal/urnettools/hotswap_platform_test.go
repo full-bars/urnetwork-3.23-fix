@@ -5,6 +5,7 @@ package urnettools
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,9 @@ func TestPlatformHotSwapDeclineIsNoOpAwayFromDarwinAndFreeBSD(t *testing.T) {
 func TestHotswapDeclineReasonNamesLaunchd(t *testing.T) {
 	if got := hotswapDeclineReason(ErrHotSwapLaunchd); got != "launchd" {
 		t.Fatalf("hotswapDeclineReason(ErrHotSwapLaunchd) = %q, want launchd", got)
+	}
+	if strings.Contains(ErrHotSwapLaunchd.Error(), "uses a service restart") {
+		t.Fatalf("ErrHotSwapLaunchd falsely promises an automatic service restart: %q", ErrHotSwapLaunchd.Error())
 	}
 	if got := hotswapDeclineReason(ErrHotSwapFreeBSD); got != "freebsd" {
 		t.Fatalf("hotswapDeclineReason(ErrHotSwapFreeBSD) = %q, want freebsd", got)
