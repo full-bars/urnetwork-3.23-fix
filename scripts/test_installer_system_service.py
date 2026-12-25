@@ -792,6 +792,37 @@ echo "rc=$? install_failed=$install_failed continued=yes"
                 for call in ("--user daemon-reload", "--user enable urnetwork.service", "--user start urnetwork.service"):
                     self.assertIn(call, calls)
 
+    def test_a_failed_setup_that_cannot_restore_the_binary_does_not_claim_success(self):
+        start = SCRIPT.index('    if [ "$system_service" -eq 1 ]; then\n        if ! setup_system_service')
+        end = SCRIPT.index("        install_openrc_units || exit 1", start)
+        block = SCRIPT[start:SCRIPT.rindex("\n    if ", start, end)]
+        for name, extra in {
+            "binary": "mv() { return 1; }",
+            "restart": 'sudo() { [ "$2" != restart ] && "$@"; }',
+        }.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = r'''
+mkdir -p "$install_path/bin"
+echo NEW > "$install_path/bin/urnetwork"
+echo OLD > "$install_path/bin/urnetwork.old"
+printf '[Service]\n' > "$systemd_service"
+system_service=1
+system_was_active=1
+provider_swap_pending=1
+user_unit_stopped=0
+operation=install
+install_failed=0
+setup_system_service() { return 1; }
+''' + extra + "\n" + block + r'''
+echo "install_failed=$install_failed continued=yes"
+'''
+                result = run(script, root)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("install_failed=1 continued=yes", result.stdout)
+                self.assertIn("could not be fully restored", result.stdout)
+                self.assertNotIn("The provider stays as it was.", result.stdout)
+
     def test_a_failed_system_setup_still_finishes_the_install_then_fails(self):
         body = SCRIPT[SCRIPT.index("\ndo_install ()\n"):]
         failure = body.index("install_failed=1")

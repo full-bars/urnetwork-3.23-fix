@@ -4268,8 +4268,13 @@ do_install ()
 
     if [ "$system_service" -eq 1 ]; then
         if ! setup_system_service; then
-            restore_system_binary
-            if restore_user_service; then
+            binary_failed=0
+            restore_system_binary || binary_failed=1
+            restore_failed=0
+            restore_user_service || restore_failed=1
+            if [ "$binary_failed" -eq 1 ]; then
+                pr_err "warning: The system service was not set up, and the provider could not be fully restored. See the messages above. The rest of the install continues."
+            elif [ "$restore_failed" -eq 0 ]; then
                 pr_err "warning: The system service was not set up. The provider stays as it was, and the rest of the install continues."
             else
                 pr_err "warning: The system service was not set up, and the user service or update timer could not be restored. See the commands above. The rest of the install continues."
