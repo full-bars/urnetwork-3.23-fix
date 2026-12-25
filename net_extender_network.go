@@ -342,6 +342,10 @@ type ExtenderNetworkClient struct {
 	directory      *ExtenderDirectory
 	settings       *ExtenderNetworkClientSettings
 
+	// silent default DoH servers, remembered across the bootstrap queries so
+	// that a later step still has time for the backups
+	dohPrimaryState dohPrimaryState
+
 	statusMonitor *MonitorValue[ExtenderNetworkClientStatus]
 	// closed and replaced on a wake request; a network change and a low-water
 	// drop both take this path
@@ -1036,7 +1040,7 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 	dohSettings, systemFallback := self.bootstrapResolution()
 	if dohSettings != nil {
 		dohCtx, cancel := bootstrapDohContext(ctx, systemFallback)
-		txts := DohQueryTxt(dohCtx, dohSettings, name)
+		txts := dohQueryTxtWithState(dohCtx, dohSettings, &self.dohPrimaryState, name)
 		cancel()
 		if 0 < len(txts) {
 			return txts, nil
@@ -1055,8 +1059,9 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 // bootstrapDohContext is the context of the DoH step of a bootstrap lookup.
 // With a system resolver to fall back to and a deadline to share, DoH gets
 // three quarters of the time left. A network that drops all DoH then still has
-// time for the system resolver, and the backup servers still have time after
-// silent default servers.
+// time for the system resolver. The backup servers have time after silent
+// default servers on a full budget, and on a later step because dohPrimaryState
+// then gives the default servers only half of it.
 func bootstrapDohContext(ctx context.Context, systemFallback bool) (context.Context, context.CancelFunc) {
 	if deadline, ok := ctx.Deadline(); ok && systemFallback {
 		remaining := time.Until(deadline)

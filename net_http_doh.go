@@ -479,7 +479,7 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 	httpClient := &http.Client{
 		Timeout:       settings.RequestTimeout,
 		Transport:     tr,
-		CheckRedirect: apiCheckRedirect,
+		CheckRedirect: dohCheckRedirect,
 	}
 	return httpClient
 }
@@ -1492,6 +1492,12 @@ func DohQueryWithDefaults(ctx context.Context, recordType string, domains ...str
 // one caller runs it once per bootstrap pass and the value is a signed record
 // that carries its own expiry (the extender dns bootstrap, E3).
 func DohQueryTxt(ctx context.Context, settings *DohSettings, name string) []string {
+	return dohQueryTxtWithState(ctx, settings, nil, name)
+}
+
+// dohQueryTxtWithState is DohQueryTxt for a caller that remembers silent primary
+// servers between its queries.
+func dohQueryTxtWithState(ctx context.Context, settings *DohSettings, state *dohPrimaryState, name string) []string {
 	httpClient := httpClientWithSettings(settings)
 	defer httpClient.CloseIdleConnections()
 
@@ -1501,7 +1507,7 @@ func DohQueryTxt(ctx context.Context, settings *DohSettings, name string) []stri
 		ctx,
 		httpClient,
 		nil,
-		nil,
+		state,
 		remoteDohServers(effective, 0),
 		backupDohServers(newDohServerLists(effective)),
 		0,
@@ -1535,11 +1541,23 @@ func DohQueryWithClient(
 	settings *DohSettings,
 	domains ...string,
 ) map[netip.Addr]int {
+	return dohQueryAddrTtlsWithState(ctx, httpClient, nil, ipVersion, recordType, settings, domains...)
+}
+
+func dohQueryAddrTtlsWithState(
+	ctx context.Context,
+	httpClient *http.Client,
+	state *dohPrimaryState,
+	ipVersion int,
+	recordType string,
+	settings *DohSettings,
+	domains ...string,
+) map[netip.Addr]int {
 	effective := effectiveDohSettings(settings)
 	// backups follow the asked ip version, not the settings' own
 	primaries := remoteDohServers(effective, ipVersion)
 	backups := backupDohServers(&dohServerLists{backupDoh: backupDohServersFor(effective, primaries, ipVersion)})
-	return dohQueryTiered(ctx, httpClient, nil, nil, primaries, backups, ipVersion, recordType, effective, domains...).usableTtls()
+	return dohQueryTiered(ctx, httpClient, nil, state, primaries, backups, ipVersion, recordType, effective, domains...).usableTtls()
 }
 
 // dohServerUrls is the url view of a server list, for the pairing helpers.

@@ -114,7 +114,10 @@ if command -v systemctl > /dev/null; then
 
     if [ -f "$service_path" ]; then
 	echo "$me: Removing systemd service - urnetwork.service"
-	systemctl --user disable --now urnetwork.service
+	if ! systemctl --user disable --now urnetwork.service; then
+	    echo "$me: Could not stop the user service, so its files and the provider were kept. Run this from your own login session. If this host has no user services, stop the provider, delete '$service_path' and run this again." >&2
+	    exit 1
+	fi
 	rm -f "$service_path"
     fi
 

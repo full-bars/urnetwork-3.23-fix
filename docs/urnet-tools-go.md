@@ -165,7 +165,7 @@ Rows: billable KiB/s, proxies up (mean), clients (mean), RSS (mean and max), hos
 | `set <key> <value>` | Set a runtime setting over the control socket. Prints `⚠ <key> requires a restart to take effect` when the provider reports the key has no live effect. Queued to `pending_overrides.json` when the provider is down, and applied once at the next start. |
 | `set <key>` | Show one setting's current value. Reads are not logged at the provider, because `status` polls them on every invocation. |
 | `unset <key>` | Clear a runtime setting back to its unit and code default. Use it where `off` is a value of its own (`tls-hello`, `h3`, `baseline`, `oom-cap`, `mem-shed` and the `proxy-*` switches). It applies live, except `profile`, `ramlogs` and `smart-dialer`, which need a restart. It is queued when the provider is down. |
-| `set <key> off` | Clear a runtime setting and restore its default. Same queueing behavior. For `tls-hello`, `h3`, `baseline`, `oom-cap`, `proxy-ipv6-probe`, `proxy-udp-ipv6` and `proxy-dualstack`, `off` is a stored value and does not clear the override. See each key's description. |
+| `set <key> off` | Clear a runtime setting and restore its default. Same queueing behavior. For switches such as `tls-hello`, `h3`, `baseline`, `oom-cap`, `mem-shed`, `proxy-ipv6-probe`, `proxy-udp-ipv6` and `proxy-dualstack`, `off` is a stored value and does not clear the override. Use `unset` to clear it. See each key's description. |
 | `history [limit]` | Show the provider's command audit trail from its 1000-entry circular ring. Defaults to the last 50, maximum 100. |
 | `dashboard` | Rich terminal status panel: state indicators, active settings, proxy sources, and restart warnings. Aliases `dash`, `panel`. |
 
@@ -210,7 +210,7 @@ Press the digit shown in the strip to open Gauges. OUT is a request leaving the 
 
 ### The CPU window request
 
-The Lanes and Gauges pages ask the provider for its CPU split with the control socket request `cpu_window`. The provider samples a window of about five seconds with the Go CPU profiler and reuses the result for 15 seconds, so repeated requests cost nothing. The reply carries a `state` (`ok`, `warming`, `busy` or `unavailable`), the age of the sample in milliseconds, the sample count, the lost and truncated flags, and one row per class in tenths of a percent. The classes are `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The rows add up to about 1000. The pages show `Collecting` for `warming` and `Profiler busy` for `busy`. An older provider answers with an unknown command error, and the pages show `Unavailable on this provider`.
+The Lanes and Gauges pages ask the provider for its CPU split with the control socket request `cpu_window`. The provider samples a window of about five seconds with the Go CPU profiler and reuses a successful result for 15 seconds, so requests during that time do not start another profile. The reply carries a `state` (`ok`, `warming`, `busy` or `unavailable`), the age of the sample in milliseconds, the sample count, the lost sample count and the truncated flag. Once a profile has succeeded, it also carries one row per class in tenths of a percent. The classes are `h3`, `h1`, `tls`, `proxy_dial`, `extender`, `contracts`, `gc`, `idle` and `other`. The rows add up to about 1000. The pages show `Collecting` for `warming` and `Profiler busy` for `busy`. An older provider answers with an unknown command error, and the pages show `Unavailable on this provider`.
 
 ## Graph time scales
 
@@ -802,9 +802,12 @@ every invocation, so logging them would bury the writes that matter.
 
 > [!TIP]
 > `urnet-tools status` also reports whether the control socket is actually
-> bound. A running PID with no reachable socket means a provider that is still
-> binding, a provider that binds again within about 30 seconds, or a second
-> provider of the same user.
+> bound. A running PID with no reachable socket can mean that the provider is
+> still starting, that another process holds the socket, that the socket stopped
+> answering, or that the bind failed. While another process holds the socket, the
+> provider tries again every second. It checks a bound socket every 30 seconds
+> and binds it again if it does not answer. A first bind that fails for any other
+> reason is not retried.
 
 ---
 

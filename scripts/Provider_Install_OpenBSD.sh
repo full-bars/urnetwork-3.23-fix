@@ -497,7 +497,7 @@ link_tool() {
             continue
         fi
         priv ln -sfn "$install_path/bin/$_target" "$_link" || {
-            pr_err "Could not link %s; provider binary was not replaced" "$_link"
+            pr_err "Could not link %s; provider binary was not replaced; run: ln -sf %s %s" "$_link" "$install_path/bin/$_target" "$_link"
             return 1
         }
     done

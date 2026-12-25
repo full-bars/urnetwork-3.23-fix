@@ -212,7 +212,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Behavior**:
 - **Shadow by default.** The `mem_shed` setting takes `on`, `off` or `shadow` (default `shadow`). `shadow` only logs `[proxy][memshed]` lines. `on` applies the cap through a proxy reload. `urnet-tools set mem-shed off` sends `off` as a value.
-- **Trigger and steps.** When the live heap stays at its limit and the host is short of memory for ten minutes, the cap drops by about 5 percent (rounded up) every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little, waits during a thrash escalation, regrows slowly to 90 percent of the starting pool when the host is calm, and expires after a day.
+- **Trigger and steps.** When the live heap plus stacks stays at its limit and the host is short of memory for ten minutes, the cap drops by about 5 percent (rounded up) every 5 minutes. It never goes below 50 proxies and never sheds more than 30 percent of the starting pool in a day. It stops for an hour when a step frees too little, waits during a thrash escalation, regrows slowly to 90 percent of the starting pool when the host is calm, and expires a day after the last step.
 - **Log lines.** Decided actions log as `[proxy][memshed] shed`, `[proxy][memshed] regrow` or `[proxy][memshed] <kind>` (`expire`, `blocked`, `floor`, `budget`). In `shadow` mode, `(shadow, nothing parked)` follows the kind.
 
 **How to Identify in New Upstream**: Search for `memShedMode`, `memShedDecide`, `activeMemShedCap` and `mem_shed`.
@@ -221,12 +221,12 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ## Per-proxy metric series are capped and a rendered scrape is reused
 
-**Purpose**: A host with thousands of proxies exported tens of thousands of per-proxy Prometheus lines at every scrape, and overlapping scrapes each paid for a full render. The render now exports per-proxy series only for the top earners and reuses one render for a short time.
+**Purpose**: A host with thousands of proxies exported tens of thousands of per-proxy Prometheus lines at every scrape, and overlapping scrapes each paid for a full render. The render now selects the proxies that get per-proxy series by recent earnings and reuses one render for a short time.
 
 **Files changed**: `metrics_proxy_series.go` (new), `metrics_cache.go` (new), `metrics_prometheus.go`, `provider/metrics_proxy_series.go` (new), `provider/control_state.go`, `provider/control_socket.go`, `internal/urnettools/control_client.go`, `internal/urnettools/restore_delegate.go`, `docs/Monitoring.md`, `docs/Configuration.md`.
 
 **Behavior**:
-- **Series cap.** `metrics_proxy_series` (default `200`) limits the proxies that get their own series. Membership is sticky, so a member keeps its series and its counters do not reset. `0` exports none and `all` exports every proxy. Totals still count every proxy. `urnet_proxy_series_tracked` and `urnet_proxy_series_exported` report the counts.
+- **Series cap.** `metrics_proxy_series` (default `200`) selects the top recent earners for their own series. Membership is sticky, so more proxies than the limit can have series. A member leaves only after at least a day as a member, once its rank is past 125% of the limit. Counters are cumulative totals. `0` exports none and `all` exports every proxy. Totals still count every proxy. `urnet_proxy_series_tracked` and `urnet_proxy_series_exported` report the counts.
 - **Scrape cache.** `metrics_cache_seconds` (default `15`, range `0` to `3600`) reuses a rendered scrape for that long. `0` turns the cache off. Concurrent scrapes share one render.
 - **Settings.** `urnet-tools set metrics-proxy-series <count|all>` and `urnet-tools set metrics-cache-seconds <0-3600>` apply live at the next scrape.
 

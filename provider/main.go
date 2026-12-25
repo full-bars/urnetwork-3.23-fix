@@ -5104,28 +5104,7 @@ func provide(opts docopt.Opts) {
 	// goroutine finish its final flushes and exit call before main() exits.
 	waitForHotswapDrain(15 * time.Second)
 
-	// All goroutines have finished. Log final status before exit.
-	tlog("[provider] exiting\n")
-	if globalEnforcementLog != nil {
-		globalEnforcementLog.flush()
-	}
-	critLogBounded(exitLogWait, "PROVIDER EXIT: normal shutdown (code=0)")
-	// Explicitly close the DoH cache and flush retention events before
-	// os.Exit(0) since defers do not run on os.Exit. Both are idempotent —
-	// safe if already called by their defer (flushRetentionEvents guards on
-	// retentionEventClosed; closeDohCache is safe to call twice).
-	closeDohCache()
-	flushRetentionEvents()
-	FlushPersistentErrors()
-	flushLifetimeAndClientsOnExit(5 * time.Second)
-	// the recorder's own close runs on a goroutine that nothing waits for
-	flushClientLimitLogOnExit(5 * time.Second)
-	flushVitalsOnExit(5 * time.Second)
-	flushMetricsCountersOnExit()
-	forceAuditPersist()
-	if !globalProxyUDPCheck.flushPersistWithin(2 * time.Second) {
-		tlog("[proxy][udp] probe state flush timed out\n")
-	}
+	writeLastState(closeDohCache)
 	// Stop the background STUN probe loop. Log-only, and it would die with the
 	// process anyway, but the loop waits on a five-minute timer between cycles
 	// and there is no reason to leave it running through shutdown.
