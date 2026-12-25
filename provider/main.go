@@ -1635,9 +1635,39 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			time.Sleep(time.Millisecond)
 		}
 		if !sampled {
+			// The collector still holds trafficMu, so a sample or a reset is in
+			// flight. Waiting it out past the deadline would drop the final
+			// process-local bytes entirely, so take them under the store mutex
+			// alone: the deltas are consumed once either way, and the only cost
+			// is that a reset racing this sample could attribute them to the era
+			// that just ended.
+			retry := time.Now().Add(waitTimeout)
+			for time.Until(retry) > 0 {
+				if lifetimeStore.mu.TryLock() {
+					billable, moved := connect.TakeProxyBandwidthDeltas()
+					lifetimeStore.BillableBytes += billable
+					lifetimeStore.MovedBytes += moved
+					if billable != 0 || moved != 0 {
+						lifetimeStore.dirty = true
+					}
+					lifetimeStore.countClientsLocked(found)
+					lifetimeStore.mu.Unlock()
+					sampled = true
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		if !sampled {
 			tlog("[metrics] skipped final bandwidth sample: store is busy\n")
 		}
-		if !lifetimeStore.FlushTimeout(time.Until(deadline)) {
+		// The sample loop can consume the whole deadline when the collector holds
+		// the store, so the flush gets its own bound rather than a negative one.
+		flushWait := time.Until(deadline)
+		if flushWait <= 0 {
+			flushWait = waitTimeout
+		}
+		if !lifetimeStore.FlushTimeout(flushWait) {
 			tlog("[metrics] lifetime store did not flush within %s before exit\n", waitTimeout)
 		}
 	}
@@ -4591,6 +4621,7 @@ func provide(opts docopt.Opts) {
 	}
 
 	var wg sync.WaitGroup
+	workersStopped := trackProviderWorkers()
 
 	// Sentinel goroutine to prevent wg.Wait() from unblocking
 	// if the hot-reloader drops active proxies to zero.
@@ -5095,6 +5126,7 @@ func provide(opts docopt.Opts) {
 	<-ctx.Done()
 	quiesceForRun(ctx, reloader)
 	wg.Wait()
+	workersStopped()
 	// A scan started over the control socket follows this context. Join it
 	// before the final state flushes so its probe results are written while
 	// the process is still alive. stopAndWait cancels and waits without
