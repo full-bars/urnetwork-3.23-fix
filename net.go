@@ -1102,7 +1102,7 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 			conn, err = proxyDialer.Dial(network, addr)
 		}
 		if dialFamily == 6 {
-			carrierIpv6.done(carrierKey, carrierProbe, err, err != nil && carrierIpv6Neutral(err))
+			carrierIpv6.done(carrierKey, carrierProbe, err, err != nil && carrierIpv6IgnoresError(err))
 		} else if dialFamily == 4 && err != nil && !carrierIpv6Neutral(err) {
 			carrierIpv6.noteV4Failure(self.Key())
 		}

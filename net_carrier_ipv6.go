@@ -26,8 +26,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -203,6 +206,21 @@ func CarrierIpv6Snapshot() []CarrierIpv6Status {
 	return carrierIpv6.Snapshot()
 }
 
+// suppressed reports whether explicit v6 dials through key are currently inside
+// a suppression cooldown window.
+func (self *carrierIpv6Table) suppressed(key string) bool {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	entry := self.entries[key]
+	return entry != nil && !entry.suppressedUntil.IsZero() && self.now().Before(entry.suppressedUntil)
+}
+
+// CarrierIpv6Suppressed reports whether explicit v6 dials through the carrier
+// keyed by ProxySettings.Key() are currently suppressed.
+func CarrierIpv6Suppressed(key string) bool {
+	return carrierIpv6.suppressed(key)
+}
+
 func (self CarrierIpv6Status) String() string {
 	return fmt.Sprintf("%s v6 suppressed until %s (failures=%d probing=%t)",
 		self.Carrier, self.SuppressedUntil.Format(time.RFC3339), self.ConsecutiveFailed, self.Probing)
@@ -225,4 +243,29 @@ func dialNamesFamily(network string, addr string) int {
 // NOT neutral: a v6 dial that hangs until the timeout is the signal.
 func carrierIpv6Neutral(err error) bool {
 	return errors.Is(err, context.Canceled)
+}
+
+// carrierIpv6IgnoresError reports whether a failed v6 dial through a proxy must
+// not count toward carrier IPv6 suppression:
+//   - caller cancellation (carrierIpv6Neutral),
+//   - a failure to connect to the proxy itself (Op == "dial"), which blames the
+//     proxy hop rather than the proxy's IPv6 egress,
+//   - SOCKS5 replies that come from the remote target or its path rather than a
+//     v6-less proxy: connection refused (0x05) proves the proxy routed IPv6 all
+//     the way to the target and received a TCP RST, and TTL expired (0x06) is a
+//     remote routing loop.
+func carrierIpv6IgnoresError(err error) bool {
+	if carrierIpv6Neutral(err) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if opErr, ok := cur.(*net.OpError); ok && opErr.Op == "dial" {
+			return true
+		}
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "connection refused") || strings.Contains(lower, "ttl expired")
 }

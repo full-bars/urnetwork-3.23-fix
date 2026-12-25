@@ -853,7 +853,7 @@ test_openrc_refuses_symlinked_state_dir() {
     assert_eq "1" "$rc" "a symlinked state dir fails the finalization closed"
     assert_eq "1" "$(echo "$out" | grep -c 'refusing to change ownership through it')" \
         "a symlinked state dir is reported instead of silently followed"
-    assert_eq "1" "$(echo "$out" | grep -c 'remove the symlink and re-run the installer')" \
+    assert_eq "1" "$(echo "$out" | grep -c 'the provider would start without its login')" \
         "a symlinked state dir tells the operator how to recover"
     assert_eq "0" "$(echo "$out" | grep -c 'chown the target yourself')" \
         "the refusal gives no chown advice that cannot work"

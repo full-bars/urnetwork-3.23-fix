@@ -372,9 +372,45 @@ priv_rm() {
     return 0
 }
 
+# The backup of the previous provider goes back on every exit between the swap
+# and a confirmed start: a failed step, a failed start or a dropped session.
+provider_backup=""
+swap_pending=0
+service_was_running=0
+service_touched=0
+
+rollback_provider() {
+    [ "$swap_pending" -eq 1 ] || return 0
+    swap_pending=0
+    if [ "$provider_backup" -ef "$provider_bin" ]; then
+        # two links to one file: the new binary never replaced it
+        priv rm -f "$provider_backup" 2>/dev/null
+        provider_backup=""
+        return 0
+    fi
+    if ! priv mv -f "$provider_backup" "$provider_bin"; then
+        pr_err "Could not restore the previous binary from %s. Put that file back at %s and start the service with: %s start" "$provider_backup" "$provider_bin" "$me"
+        # the only copy left: do not clean it up
+        provider_backup=""
+        return 1
+    fi
+    provider_backup=""
+    if [ "$service_was_running" -eq 0 ]; then
+        pr_warn "Restored the previous binary; the service was not running before and stays stopped"
+    elif [ "$service_touched" -eq 0 ]; then
+        pr_warn "Restored the previous binary; the running provider was not restarted"
+    elif restart_service; then
+        pr_warn "Restored the previous binary and restarted the service; the update did not apply"
+    else
+        pr_err "Restored the previous binary, but the service did not restart. Start it with: %s start" "$me"
+    fi
+}
+
 install_cleanup() {
     _status=$?
-    trap - EXIT INT TERM HUP
+    trap - EXIT
+    trap '' INT TERM HUP
+    rollback_provider
     priv_rm "$staged_bin"
     priv_rm "$staged_tool"
     priv_rm "$staged_version"
@@ -385,27 +421,37 @@ install_cleanup() {
     exit "$_status"
 }
 
+# The one* commands also work while urnetwork_enable is NO in rc.conf. Without
+# the prefix rc.subr refuses, so an operator who starts the provider by hand
+# could not update or stop it.
 load_service() {
-    priv service "$service_name" start
+    priv service "$service_name" onestart
 }
 
 unload_service() {
-    priv service "$service_name" stop
+    priv service "$service_name" onestop
 }
 
 restart_service() {
-    priv service "$service_name" restart
+    priv service "$service_name" onerestart
 }
 
 service_running() {
     # The script must exist first, or `service` errors on a fresh box.
-    [ -x "/usr/local/etc/rc.d/$service_name" ] || return 1
+    [ -x "$rc_script" ] || return 1
     # Through priv: the rc.d status check runs `kill -0` on the provider pid,
     # and for an invoking user whose uid differs from the service user that
     # returns EPERM, so an unprivileged status would report "not running" while
     # the provider is up. On update that would skip the restart and leave the
     # old binary running.
     priv service "$service_name" onestatus >/dev/null 2>&1
+}
+
+# A start only proves that the program was launched. True when the provider is
+# still there a few seconds later.
+service_stays_up() {
+    sleep 5
+    service_running
 }
 
 # set_rc_conf_default KEY VALUE sets an rc.conf variable only when it is not
@@ -451,8 +497,16 @@ remove_provider_link() {
 # into the file.
 
 write_rc_script() {
-    write_rc_script_body "${1:-$(resolve_service_user)}" > "$rc_script"
-    chmod 755 "$rc_script"
+    _rc_tmp=$(priv mktemp "$rc_script.new.XXXXXX") || return 1
+    # The live script is replaced only by the rename, so a failed write or
+    # chmod leaves the previous script untouched. An empty script would pass
+    # every service command without doing anything.
+    if ! write_rc_script_body "${1:-$(resolve_service_user)}" | priv tee "$_rc_tmp" > /dev/null ||
+       ! priv chmod 755 "$_rc_tmp" ||
+       ! priv mv -f "$_rc_tmp" "$rc_script"; then
+        priv rm -f "$_rc_tmp"
+        return 1
+    fi
 }
 
 # write_rc_script_body [user] emits the rc.d script on stdout so it can be piped
@@ -1156,14 +1210,17 @@ do_install() {
         fi
     fi
 
+    # From here until the new version runs, every exit goes back to the backup.
+    if service_running; then
+        service_was_running=1
+    fi
+    swap_pending="$had_old_binary"
+
     priv mv -f "$staged_tool" "$install_path/bin/urnet-tools" || { pr_err "Failed to install urnet-tools"; exit 1; }
     staged_tool=""
     priv mv -f "$staged" "$provider_bin" || {
         pr_err "Failed to install binary"
         priv_rm "$staged"
-        if [ "$had_old_binary" -eq 1 ] && [ ! -f "$provider_bin" ] && [ -f "$provider_backup" ]; then
-            priv mv -f "$provider_backup" "$provider_bin" 2>/dev/null || true
-        fi
         rm -rf "$tmpdir"
         exit 1
     }
@@ -1173,40 +1230,33 @@ do_install() {
     link_provider || true
 
 
+    # Written through priv (sudo) when not root.
     if [ "$(id -u)" != "0" ]; then
         pr_info "Installing the rc.d service requires root; re-running that step with sudo..."
-        if command -v sudo > /dev/null 2>&1; then
-            sudo mkdir -p "$(dirname "$rc_script")"
-            sudo tee "$rc_script" > /dev/null <<RCSCRIPT
-$(write_rc_script_body "$service_user")
-RCSCRIPT
-            sudo chmod 755 "$rc_script"
-            # Only when unset: an operator's explicit enable/user survives an update.
-            set_rc_conf_default "${service_name}_enable" YES
-            set_rc_conf_default "${service_name}_user" "$service_user"
-        else
-            pr_warn "sudo not found. Install the service manually:"
-            pr_warn "  sudo mkdir -p /usr/local/etc/rc.d"
-            pr_warn "  sudo %s install-service" "$me"
-        fi
-    else
-        mkdir -p "$(dirname "$rc_script")"
-        write_rc_script_body "$service_user" > "$rc_script"
-        chmod 755 "$rc_script"
-        # Only when unset: an operator's explicit enable/user survives an update.
-        set_rc_conf_default "${service_name}_enable" YES
-        set_rc_conf_default "${service_name}_user" "$service_user"
     fi
+    if ! priv mkdir -p "$(dirname "$rc_script")" ||
+       ! write_rc_script "$service_user"; then
+        pr_err "Could not write %s. After you fix the error above, run the installer again" "$rc_script"
+        exit 1
+    fi
+    # Only when unset: an operator's explicit enable/user survives an update.
+    set_rc_conf_default "${service_name}_enable" YES
+    set_rc_conf_default "${service_name}_user" "$service_user"
 
     # Start policy: a fresh install starts the service; an update restarts it
     # only if it was already running, so a deliberately stopped provider is not
     # resurrected by an unattended `update` from cron. Failures are fatal —
     # reporting "installed" for a service that did not start is a false green.
     service_ok=1
-    service_was_running=0
-    if service_running; then
-        service_was_running=1
-        restart_service || { service_ok=0; pr_err "Failed to restart the service after install"; }
+    if [ "$service_was_running" -eq 1 ]; then
+        service_touched=1
+        if ! restart_service; then
+            service_ok=0
+            pr_err "Failed to restart the service after install"
+        elif ! service_stays_up; then
+            service_ok=0
+            pr_err "The new version stopped right after it started"
+        fi
     elif [ "${UPDATING:-0}" != "1" ]; then
         load_service || { service_ok=0; pr_err "Failed to start the service"; }
     else
@@ -1214,22 +1264,10 @@ RCSCRIPT
     fi
 
     if [ "$service_ok" -ne 1 ]; then
-        if [ "$had_old_binary" -eq 1 ] && [ -f "$provider_backup" ]; then
-            if ! priv mv -f "$provider_backup" "$provider_bin"; then
-                pr_err "Could not restore previous binary from %s; service restart was not attempted" "$provider_backup"
-            elif [ "$service_was_running" -eq 1 ]; then
-                if restart_service; then
-                    pr_warn "Restored previous binary and restarted the service; update did not apply"
-                else
-                    pr_err "Restored previous binary but failed to restart the service"
-                fi
-            else
-                pr_warn "Restored previous binary; service was not running before install and remains stopped"
-            fi
-        fi
-        rm -rf "$tmpdir"
+        # install_cleanup puts the previous binary back
         exit 1
     fi
+    swap_pending=0
     if [ "$had_old_binary" -eq 1 ] && ! priv rm -f "$provider_backup" 2>/dev/null; then
         # The install is still good. Nothing later reads provider_backup, so say
         # where the stray copy is rather than dropping the failure silently.
@@ -1385,8 +1423,8 @@ do_install_service() {
         pr_err "re-run as a normal user, or set SERVICE_USER_OVERRIDE=<user>"
         exit 1
     fi
-    mkdir -p "$(dirname "$rc_script")"
-    write_rc_script "$service_user"
+    mkdir -p "$(dirname "$rc_script")" || { pr_err "cannot create service directory"; exit 1; }
+    write_rc_script "$service_user" || { pr_err "cannot write %s" "$rc_script"; exit 1; }
     sysrc "$service_name"_enable=YES
     sysrc "$service_name"_user="$service_user"
     pr_info "Service installed at %s (runs as %s)" "$rc_script" "$service_user"

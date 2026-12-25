@@ -972,9 +972,11 @@ func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, 
 		primaryCtx, cancel, primarySettings = self.primaryState.bound(ctx, self.settings, len(primaries))
 	}
 	defer cancel()
+	startTime := time.Now()
 	response, ok, exhausted := self.forwardRaw(primaryCtx, self.httpClient, primarySettings, primaries, qType, name)
-	self.primaryState.observe(ok, exhausted)
-	if ok || len(backups) == 0 || !exhausted || ctx.Err() != nil {
+	self.primaryState.observe(startTime, ok, exhausted)
+	// the switch is read again: it may have been turned off since the lookup began
+	if ok || len(backups) == 0 || !exhausted || ctx.Err() != nil || dohBackupDisabled.Load() {
 		return response, ok
 	}
 	response, ok, _ = self.forwardRaw(ctx, self.httpClient, self.settings, backups, qType, name)
@@ -1238,19 +1240,31 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	addrExpirations := map[netip.Addr]time.Time{}
 	cacheMiss := false
 	minCacheTtl := self.settings.MinCacheTtl
-	var bootstrapHardExpiration time.Time
+	// set for an answer that only a fallback gave: a backup DoH server or the
+	// bootstrap plain dns
+	var hardExpiration time.Time
 
 	settings, lists := self.view()
 	dohAsked := false
 	dohResponded := false
 
 	if self.settings.DnsResolverSettings.EnableRemoteDoh {
-		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
+		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, nil, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
 		dohAsked = true
 		dohResponded = queryResult.Responded
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
+		}
+		if queryResult.FromBackup && (0 < len(addrExpirations) || queryResult.Miss) {
+			// a network can forge the answers of some backups, so the default
+			// servers are asked again soon whatever the ttl says
+			hardExpiration = now.Add(self.settings.fallbackExpiration())
+			for addr, expireTime := range addrExpirations {
+				if hardExpiration.Before(expireTime) {
+					addrExpirations[addr] = hardExpiration
+				}
+			}
 		}
 		if len(addrExpirations) == 0 && queryResult.Miss {
 			cacheMiss = true
@@ -1350,15 +1364,12 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		// in Unicode form before it sends a query.
 		ips, err := self.bootstrapLookupIP(dohCtx, lookupNetwork, normalizeInternalDohName(q.Domain))
 		if err == nil {
-			expiration := self.settings.LocalExpiration
-			if self.settings.BootstrapPlainDnsExpiration > 0 {
-				expiration = min(expiration, self.settings.BootstrapPlainDnsExpiration)
-			}
+			expiration := self.settings.fallbackExpiration()
 			for _, ip := range ips {
 				if addr, ok := netIPAddr(ip); ok {
 					addrExpirations[addr] = now.Add(expiration)
 					// serve-stale must not extend a fallback answer past its cap
-					bootstrapHardExpiration = now.Add(expiration)
+					hardExpiration = now.Add(expiration)
 				}
 			}
 		}
@@ -1374,7 +1385,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 			Time:            now,
 			AddrExpirations: addrExpirations,
 			Miss:            cacheMiss && len(addrExpirations) == 0,
-			HardExpiration:  bootstrapHardExpiration,
+			HardExpiration:  hardExpiration,
 		}
 		func() {
 			self.stateLock.Lock()
@@ -1417,6 +1428,7 @@ func dohQueryTxtWithState(ctx context.Context, settings *DohSettings, state *doh
 		httpClient,
 		nil,
 		state,
+		nil,
 		remoteDohServers(effective, 0),
 		backupDohServers(newDohServerLists(effective)),
 		0,
@@ -1450,13 +1462,14 @@ func DohQueryWithClient(
 	settings *DohSettings,
 	domains ...string,
 ) map[netip.Addr]int {
-	return dohQueryAddrTtlsWithState(ctx, httpClient, nil, ipVersion, recordType, settings, domains...)
+	return dohQueryAddrTtlsWithState(ctx, httpClient, nil, nil, ipVersion, recordType, settings, domains...)
 }
 
 func dohQueryAddrTtlsWithState(
 	ctx context.Context,
 	httpClient *http.Client,
 	state *dohPrimaryState,
+	family *dohFamilyStage,
 	ipVersion int,
 	recordType string,
 	settings *DohSettings,
@@ -1466,7 +1479,7 @@ func dohQueryAddrTtlsWithState(
 	// backups follow the asked ip version, not the settings' own
 	primaries := remoteDohServers(effective, ipVersion)
 	backups := backupDohServers(&dohServerLists{backupDoh: backupDohServersFor(effective, primaries, ipVersion)})
-	return dohQueryTiered(ctx, httpClient, nil, state, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
+	return dohQueryTiered(ctx, httpClient, nil, state, family, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
 }
 
 // dohServerUrls is the url view of a server list, for the pairing helpers.
@@ -1848,6 +1861,8 @@ type dohQueryResult struct {
 	Responded bool
 	// Exhausted is set when every server was asked and none responded.
 	Exhausted bool
+	// FromBackup is set when the result is the backup servers'.
+	FromBackup bool
 }
 
 func newDohQueryResult() *dohQueryResult {
@@ -2301,8 +2316,8 @@ type DohResult struct {
 	AddrExpirations map[netip.Addr]time.Time
 	Miss            bool
 	// HardExpiration, when set, is the last instant the result may be served
-	// at all. Serve-stale does not extend it. Only answers from the bootstrap
-	// plain dns fallback carry one.
+	// at all. Serve-stale does not extend it. Only answers from a fallback, a
+	// backup DoH server or the bootstrap plain dns, carry one.
 	HardExpiration time.Time
 }
 
@@ -2313,6 +2328,9 @@ type DohResult struct {
 // what makes a cached NXDOMAIN/NODATA answer expire instead of persisting
 // forever.
 func (self *DohResult) Valid(now time.Time, missExpiration time.Duration) bool {
+	if !self.HardExpiration.IsZero() && !self.HardExpiration.After(now) {
+		return false
+	}
 	if len(self.AddrExpirations) == 0 {
 		return self.Miss && !self.Time.Add(missExpiration).Before(now)
 	}
@@ -2392,6 +2410,8 @@ const DefaultDnsUpgradeMaskAddress = "65.49.70.65"
 // HTTP clients directly on the cache instead of the remoteClient/localClient
 // wrappers.)
 func (self *DohCache) CloseIdleConnections() {
+	// servers that were silent on the last network may work on this one
+	self.primaryState.reset()
 	self.httpClient.CloseIdleConnections()
 	self.localHttpClient.CloseIdleConnections()
 }

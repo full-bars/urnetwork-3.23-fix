@@ -8,7 +8,9 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -27,9 +29,15 @@ func (self DnsServers) Empty() bool {
 }
 
 // ParseDnsServers reads a comma separated list of https DoH urls and ip
-// addresses. "" and "off" name no server.
+// addresses. "" and "off" name no server. A server named twice counts once.
 func ParseDnsServers(value string) (DnsServers, error) {
 	servers := DnsServers{}
+	add := func(list []string, server string) []string {
+		if slices.Contains(list, server) {
+			return list
+		}
+		return append(list, server)
+	}
 	if strings.EqualFold(strings.TrimSpace(value), "off") {
 		return servers, nil
 	}
@@ -40,20 +48,30 @@ func ParseDnsServers(value string) (DnsServers, error) {
 		}
 		if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
 			if addr.Unmap().Is4() {
-				servers.PlainIpv4 = append(servers.PlainIpv4, addr.Unmap().String())
+				servers.PlainIpv4 = add(servers.PlainIpv4, addr.Unmap().String())
 			} else {
-				servers.PlainIpv6 = append(servers.PlainIpv6, addr.String())
+				servers.PlainIpv6 = add(servers.PlainIpv6, addr.String())
 			}
 			continue
 		}
 		u, err := url.Parse(entry)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(entry, "?#") || !validDohPort(u.Port()) {
 			// the entry is not echoed: a url may carry a password
-			return DnsServers{}, fmt.Errorf("each DNS server must be an ip address without a port, or an https DoH url without a user or a query")
+			return DnsServers{}, fmt.Errorf("each DNS server must be an ip address without a port, or an https DoH url without a user, a query or a fragment, and with a port from 1 to 65535 if any")
 		}
-		servers.DohUrls = append(servers.DohUrls, entry)
+		servers.DohUrls = add(servers.DohUrls, entry)
 	}
 	return servers, nil
+}
+
+// validDohPort reports whether a url with this port can be dialed. A url without
+// one uses the default port.
+func validDohPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	number, err := strconv.Atoi(port)
+	return err == nil && 0 < number && number <= 65535
 }
 
 var (
@@ -92,6 +110,7 @@ func effectiveDohSettings(settings *DohSettings) *DohSettings {
 		for _, dohUrl := range servers.DohUrls {
 			if !slices.Contains(known, dohUrl) {
 				added = append(added, DohServer{Url: dohUrl, Format: DohFormatWire})
+				known = append(known, dohUrl)
 			}
 		}
 		resolver.RemoteDohServersIpv4 = slices.Concat(added, resolver.RemoteDohServersIpv4)
@@ -185,6 +204,15 @@ func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion
 	return dohServersFor(backups4, backups6, ipVersion)
 }
 
+// How long an answer that only a fallback gave is held at most: that of a backup
+// DoH server or of the bootstrap plain dns (BootstrapPlainDnsExpiration).
+func (self *DohSettings) fallbackExpiration() time.Duration {
+	if 0 < self.BootstrapPlainDnsExpiration {
+		return min(self.LocalExpiration, self.BootstrapPlainDnsExpiration)
+	}
+	return self.LocalExpiration
+}
+
 // backupDohServers are the servers to ask after the primaries, none when the
 // backups are off.
 func backupDohServers(lists *dohServerLists) []DohServer {
@@ -202,6 +230,48 @@ const dohPrimaryDownExpiration = 5 * time.Minute
 // does not stop them being asked: every lookup still asks them first.
 type dohPrimaryState struct {
 	downUntil atomic.Int64
+
+	stateLock sync.Mutex
+	// when a primary last responded to any lookup, or the network changed.
+	// What a lookup that began before it did not get says nothing.
+	respondedAt time.Time
+	// when the lookup that observed this state last began; afterDual keeps a
+	// family response since then from taking a stale dual mark.
+	lookupStart time.Time
+}
+
+// reset forgets what the last network showed, also of the lookups that still
+// run.
+func (self *dohPrimaryState) reset() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.respondedAt = time.Now()
+	self.downUntil.Store(0)
+}
+
+// responded records that a default server responded now: the defaults are not
+// all silent, and a lookup that began before this and got no answer says
+// nothing about them.
+func (self *dohPrimaryState) responded() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.respondedAt = time.Now()
+	self.downUntil.Store(0)
+}
+
+// respondedAfter reports whether a default server responded after startTime.
+func (self *dohPrimaryState) respondedAfter(startTime time.Time) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.respondedAt.After(startTime)
+}
+
+// lastLookupResponded reports whether a default server responded since the
+// last observed lookup began.
+func (self *dohPrimaryState) lastLookupResponded() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return !self.respondedAt.IsZero() && !self.respondedAt.Before(self.lookupStart)
 }
 
 // bound is the context and settings of the primary stage. While the primaries
@@ -221,13 +291,20 @@ func (self *dohPrimaryState) bound(ctx context.Context, settings *DohSettings, p
 	return ctx, func() {}, settings
 }
 
-func (self *dohPrimaryState) observe(responded bool, exhausted bool) {
+// observe records how the primary stage of a lookup that began at startTime
+// ended. A lookup that got no response says nothing when a primary responded to
+// another one meanwhile: its name is slow, and the name may be a stranger's.
+func (self *dohPrimaryState) observe(startTime time.Time, responded bool, exhausted bool) {
 	if self == nil {
 		return
 	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lookupStart = startTime
 	if responded {
+		self.respondedAt = time.Now()
 		self.downUntil.Store(0)
-	} else if exhausted {
+	} else if exhausted && !self.respondedAt.After(startTime) {
 		self.downUntil.Store(time.Now().Add(dohPrimaryDownExpiration).UnixNano())
 	}
 }
@@ -240,12 +317,14 @@ func dohExhausted(ctx context.Context, launched int, serverCount int, responded 
 
 // dohQueryTiered asks the primary servers, and the backup servers only when
 // none of the primaries responded. A response of any kind, a failure code
-// included, is a primary that works.
+// included, is a primary that works. While the primaries of the other ip family
+// respond (family), those are asked before the backups.
 func dohQueryTiered(
 	ctx context.Context,
 	httpClient *http.Client,
 	stats *serverStats,
 	state *dohPrimaryState,
+	family *dohFamilyStage,
 	primaries []DohServer,
 	backups []DohServer,
 	ipVersion int,
@@ -258,12 +337,37 @@ func dohQueryTiered(
 		primaryCtx, cancel, primarySettings = state.bound(ctx, settings, len(primaries))
 	}
 	defer cancel()
+	startTime := time.Now()
 	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
-	state.observe(result.Responded, result.Exhausted)
-	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
+	state.observe(startTime, result.Responded, result.Exhausted)
+	family.end(result.Responded, 0 < len(result.AddrTtls))
+	if len(backups) == 0 || !result.Exhausted {
 		return result
 	}
-	return dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+	askedOther := false
+	if family.otherResponded(ctx) {
+		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+			askedOther = true
+			result = dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+			if !result.Exhausted {
+				return result
+			}
+		}
+	}
+	// the switch is read again: it may have been turned off since the lookup began
+	if ctx.Err() == nil && !dohBackupDisabled.Load() {
+		result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+		result.FromBackup = true
+		if result.Responded {
+			return result
+		}
+	}
+	if !askedOther && family.waitOtherRespondedWithoutAddress(ctx) {
+		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+			return dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+		}
+	}
+	return result
 }
 
 // UserDnsServers returns the named servers of the process.

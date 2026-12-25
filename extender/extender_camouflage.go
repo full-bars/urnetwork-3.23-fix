@@ -540,7 +540,11 @@ func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, 
 	if dohCache == nil {
 		return nil, net.ErrClosed
 	}
-	addrs := dohCache.Query(ctx, recordType, target)
+	ctx, dialCancel := context.WithTimeout(ctx, spliceDialTimeout)
+	defer dialCancel()
+	lookupCtx, lookupCancel := context.WithTimeout(ctx, spliceDialTimeout/2)
+	addrs := dohCache.Query(lookupCtx, recordType, target)
+	lookupCancel()
 	if self.isClosed() {
 		return nil, net.ErrClosed
 	}
@@ -563,6 +567,16 @@ func (self *extenderCamouflage) spliceDial(ctx context.Context, network string, 
 	return self.server.dialContext()(ctx, network, net.JoinHostPort(target, "443"))
 }
 
+// The bound of the lookup and dial of one splice. The DoH lookup gets half of
+// it, so a network that drops DoH leaves time for the dial by name. A connection
+// the dial returns outlives it.
+const spliceDialTimeout = 5 * time.Second
+
+// The launch stagger of the DoH lookup of a splice, at most. Every server is
+// then asked inside the short lookup, which is what shows that they are all
+// silent and brings in the backups.
+const spliceDohServerStagger = 150 * time.Millisecond
+
 // The DoH cache the default splice dial resolves over, built once from the
 // server's DoH settings. Retirement may consume the once before first use;
 // callers must treat nil as a closed owner, never as a missing initialization.
@@ -575,6 +589,9 @@ func (self *extenderCamouflage) spliceDohCache() *connect.DohCache {
 		if dohSettings == nil {
 			dohSettings = carriedDohSettings()
 		}
+		copied := *dohSettings
+		copied.DohServerStagger = min(copied.DohServerStagger, spliceDohServerStagger)
+		dohSettings = &copied
 		self.dohCache = connect.NewDohCache(dohSettings)
 	})
 	if self.isClosed() {

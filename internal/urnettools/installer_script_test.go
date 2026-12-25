@@ -568,7 +568,7 @@ func TestFreeBSDInstallTreePermsGateGatesTheInstall(t *testing.T) {
 			}
 		case gateIdx >= 0 && exitIdx < 0 && line == "exit 1":
 			exitIdx = i
-		case strings.Contains(line, "write_rc_script_body") && rcIdx < 0:
+		case strings.Contains(line, "write_rc_script") && rcIdx < 0:
 			rcIdx = i
 		case strings.Contains(line, "URnetwork provider %s installed") && doneIdx < 0:
 			doneIdx = i
@@ -1149,6 +1149,19 @@ func runFreeBSDInstaller(t *testing.T, opts installerHarnessOpts) installerHarne
 	fnCompute := extractShellFunc(t, script, "compute_sha256_file")
 	fnVerify := extractShellFunc(t, script, "verify_sha256_file")
 	fnDoInstall := extractShellFunc(t, script, "do_install")
+	fnLinkProvider := extractShellFunc(t, script, "link_provider")
+	fnWriteRcScript := extractShellFunc(t, script, "write_rc_script")
+	fnRollbackProvider := extractShellFunc(t, script, "rollback_provider")
+	fnInstallCleanup := extractShellFunc(t, script, "install_cleanup")
+	if fnLinkProvider == "" {
+		t.Fatal("could not extract link_provider from FreeBSD script")
+	}
+	if fnWriteRcScript == "" {
+		t.Fatal("could not extract write_rc_script from FreeBSD script")
+	}
+	if fnRollbackProvider == "" || fnInstallCleanup == "" {
+		t.Fatal("could not extract rollback_provider or install_cleanup from FreeBSD script")
+	}
 	if fnListsAsset == "" {
 		t.Fatal("could not extract release_lists_asset from FreeBSD script")
 	}
@@ -1192,9 +1205,9 @@ assert_state_path_safe() { return 0; }
 set_rc_conf_default() { return 0; }
 write_rc_script_body() { echo "# rc"; }
 install_wrapper_tool() { return 0; }
-install_cleanup() { return 0; }
 resolve_service_user() { echo "testuser"; }
 service_running() { return 0; }
+service_stays_up() { return 0; }
 restart_service() {
     if [ "${FAIL_RESTART:-0}" = "1" ]; then
         return 1
@@ -1270,13 +1283,20 @@ state_dir=%q
 rc_script=%q
 me="urnet-tools"
 github_api="http://mock"
+provider_backup=""
+swap_pending=0
+service_was_running=0
+service_touched=0
+staged_bin=""
+staged_tool=""
+staged_version=""
 FAIL_RESTART=%q
 FAIL_CP=%q
 FAIL_MV=%q
 do_install "$version"
 `, tag, installPath, stateDir, rcScript, failRestartVal, failCpVal, failMvVal)
 
-	fullScript := harness + "\n" + fnScan + "\n" + fnListsAsset + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnDoInstall + "\n" + driver
+	fullScript := harness + "\n" + fnScan + "\n" + fnListsAsset + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnLinkProvider + "\n" + fnWriteRcScript + "\n" + fnRollbackProvider + "\n" + fnInstallCleanup + "\n" + fnDoInstall + "\n" + driver
 	cmd := exec.Command("/bin/sh", "-c", fullScript)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	if opts.noParser {
@@ -1367,7 +1387,11 @@ func runLinuxInstaller(t *testing.T, opts installerHarnessOpts) installerHarness
 	fnInstallSystemd := extractShellFunc(t, script, "install_systemd_units")
 	fnLinger := extractShellFunc(t, script, "installer_enable_linger")
 	fnLingerSummary := extractShellFunc(t, script, "installer_linger_summary")
+	fnRestartStopped := extractShellFunc(t, script, "restart_stopped_provider")
 	fnDoInstall := extractShellFunc(t, script, "do_install")
+	if fnRestartStopped == "" {
+		t.Fatal("could not extract restart_stopped_provider from Linux script")
+	}
 	if fnDoInstall == "" {
 		t.Fatal("could not extract do_install from Linux script")
 	}
@@ -1490,7 +1514,7 @@ systemd_units_stopped=1
 do_install
 `, tag, op, installPath, tempDir, failRestartVal, failCpVal, failMvVal, tempDir, tempDir, tempDir, tempDir)
 
-	fullScript := harness + "\n" + fnGetVersion + "\n" + fnGetDate + "\n" + fnListsAsset + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnSanitize + "\n" + fnInstallSystemd + "\n" + fnLinger + "\n" + fnLingerSummary + "\n" + fnDoInstall + "\n" + driver
+	fullScript := harness + "\n" + fnGetVersion + "\n" + fnGetDate + "\n" + fnListsAsset + "\n" + fnDigest + "\n" + fnCompute + "\n" + fnVerify + "\n" + fnSanitize + "\n" + fnInstallSystemd + "\n" + fnLinger + "\n" + fnLingerSummary + "\n" + fnRestartStopped + "\n" + fnDoInstall + "\n" + driver
 	cmd := exec.Command("/bin/sh", "-c", fullScript)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
 	if opts.failBackup {
