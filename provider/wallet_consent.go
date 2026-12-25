@@ -48,6 +48,7 @@ import (
 	"github.com/vedhavyas/go-subkey/v2"
 	"github.com/vedhavyas/go-subkey/v2/sr25519"
 
+	"github.com/urfoundation/sn/operatorlist"
 	"github.com/urfoundation/sn/ss58"
 	"github.com/urnetwork/connect"
 )
@@ -148,8 +149,11 @@ func snWalletChallenge(ctx context.Context, clientStrategy *connect.ClientStrate
 
 // The server issues 32 random bytes as padded url-safe base64 (44 characters
 // ending in "="); the bounds leave room for a longer challenge without letting
-// anything but the base64 alphabet through.
-var snChallengeMessagePattern = regexp.MustCompile(`^Sign in to URnetwork\nChallenge: ([A-Za-z0-9_-]{16,128}={0,2})\nTimestamp: ([0-9]{1,12})$`)
+// anything but the base64 alphabet through. A bound challenge adds " for " and
+// the operator's domain, and from 2027-01-12 the server issues only that form.
+// The first group is the whole challenge line, which the server also returns as
+// `challenge`; the second is the operator.
+var snChallengeMessagePattern = regexp.MustCompile(`^Sign in to URnetwork\nChallenge: ([A-Za-z0-9_-]{16,128}={0,2}(?: for ([^ \n]+))?)\nTimestamp: ([0-9]{1,12})$`)
 
 // a challenge lives 5 minutes; allow clock skew on top
 const snChallengeClockSkew = 10 * time.Minute
@@ -159,12 +163,16 @@ const snChallengeClockSkew = 10 * time.Minute
 // timestamp). The coldkey signs whatever text this function lets through, so a
 // compromised or mistaken endpoint must not be able to get a signature over an
 // arbitrary message.
+//
+// No command calls this: a signed wallet set is the network consent, so the
+// coldkey never signs a sign-in challenge. A caller added later must also check
+// that the operator named is the one it signs for, as the hotkey sign-in does.
 func snCheckChallengeMessage(message string, challenge string) error {
 	if message == "" {
 		return errors.New("wallet challenge: the server returned no message to sign")
 	}
 	match := snChallengeMessagePattern.FindStringSubmatch(message)
-	if match == nil {
+	if match == nil || (match[2] != "" && !operatorlist.ValidDomain(match[2])) {
 		return errors.New("wallet challenge: the message to sign is not the expected sign-in challenge; refusing to sign it")
 	}
 	// both fields come from the same server response, so equality alone proves
@@ -172,7 +180,7 @@ func snCheckChallengeMessage(message string, challenge string) error {
 	if challenge == "" || match[1] != challenge {
 		return errors.New("wallet challenge: the message to sign does not carry the issued challenge; refusing to sign it")
 	}
-	issued, err := strconv.ParseInt(match[2], 10, 64)
+	issued, err := strconv.ParseInt(match[3], 10, 64)
 	if err != nil {
 		return errors.New("wallet challenge: the challenge timestamp is not a number; refusing to sign it")
 	}

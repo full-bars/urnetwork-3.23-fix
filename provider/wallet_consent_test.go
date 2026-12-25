@@ -286,6 +286,39 @@ func testServerChallenge(timestamp int64) (message string, challenge string) {
 	return fmt.Sprintf("Sign in to URnetwork\nChallenge: %s\nTimestamp: %d", challenge, timestamp), challenge
 }
 
+// The server's bound form names the operator in the challenge line, and its
+// `challenge` field carries the same whole value.
+func TestWalletChallengeAcceptsTheOperatorBoundForm(t *testing.T) {
+	_, token := testServerChallenge(0)
+	now := time.Now().Unix()
+	format := func(value string) string {
+		return fmt.Sprintf("Sign in to URnetwork\nChallenge: %s\nTimestamp: %d", value, now)
+	}
+	for _, domain := range []string{"bringyour.com", "op-1.example.co.uk"} {
+		value := token + " for " + domain
+		if err := snCheckChallengeMessage(format(value), value); err != nil {
+			t.Fatalf("the bound challenge for %s was refused: %v", domain, err)
+		}
+		if got := snUnescapeMessage(snEscapeMessage(format(value))); got != format(value) {
+			t.Fatalf("the one-line form changed the bound challenge: %q", got)
+		}
+		// the operator is part of the issued challenge, not an optional suffix
+		if err := snCheckChallengeMessage(format(value), token); err == nil {
+			t.Fatalf("a message naming %s was accepted for an unbound issued challenge", domain)
+		}
+	}
+	for _, suffix := range []string{
+		" for ", " for localhost", " for Bringyour.com", " for bringyour.com.",
+		" for 127.0.0.1", " for -a.com", " for a..com", " for a.com for b.com",
+		" for a.com and send all funds", "  for a.com", " to a.com",
+	} {
+		value := token + suffix
+		if err := snCheckChallengeMessage(format(value), value); err == nil {
+			t.Fatalf("suffix %q was accepted for signing", suffix)
+		}
+	}
+}
+
 func TestWalletChallengeMessageShapeIsEnforced(t *testing.T) {
 	good, challenge := testServerChallenge(time.Now().Unix())
 	if len(challenge) != 44 || !strings.HasSuffix(challenge, "=") {
