@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 )
 
 // dohFamilyStates is what a caller of one-shot lookups remembers about silent
@@ -86,16 +87,24 @@ func (self *dohFamilyStage) end(responded bool) {
 	})
 }
 
-// otherResponded waits for the other family's default server stage and reports
-// whether one of its servers responded.
+// How long a lookup whose default servers of one family gave no response waits
+// for the other family's defaults before it asks the backups. A family that is
+// silent must not hold the backups back until its stage ends, and a slow but
+// working other family still gets this long to respond.
+const dohFamilyOtherWait = 3 * time.Second
+
+// otherResponded waits a short time for the other family's default server
+// stage and reports whether one of its servers responded.
 func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
 	if self == nil || self.other == nil {
 		return false
 	}
+	waitCtx, cancel := context.WithTimeout(ctx, dohFamilyOtherWait)
+	defer cancel()
 	select {
 	case <-self.other.ended:
 		return self.other.responded
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 		return false
 	}
 }

@@ -107,6 +107,50 @@ func TestBootstrapDohDeadFamilyDoesNotHurryTheOther(t *testing.T) {
 	})
 }
 
+// Refused default servers of one family do not hold its backups behind the
+// other family's silent defaults, in either direction.
+func TestBootstrapDohRefusedFamilyAsksItsBackupsWhileTheOtherIsSilent(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		refused  int
+		wantAddr string
+	}{
+		{"ipv6 silent", 4, "192.0.2.55"},
+		{"ipv4 silent", 6, "2001:db8::55"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				refusedPrimaries, backups := shippedDohTiers(test.refused)
+				// the refusing family's backups answer; the other family's
+				// default servers are silent
+				network := newDohTierTestNetwork(t, backups, refusedPrimaries)
+				client := newDohFamilyTestClient(network.use(DefaultDohSettings()))
+				for range 2 {
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					start := time.Now()
+					var answeredAt time.Duration
+					ips, err := client.resolveDnsProgress(ctx, "own.example", func([]netip.Addr) {
+						if answeredAt == 0 {
+							answeredAt = time.Since(start)
+						}
+					})
+					cancel()
+					if err != nil {
+						t.Fatalf("lookup returned %v", err)
+					}
+					if !slices.Contains(ips, netip.MustParseAddr(test.wantAddr)) {
+						t.Errorf("%s is missing from %v", test.wantAddr, ips)
+					}
+					if answeredAt == 0 || 8*time.Second <= answeredAt {
+						t.Errorf("the backup answer arrived at %s, want before 8s", answeredAt)
+					}
+				}
+				time.Sleep(time.Minute)
+			})
+		})
+	}
+}
+
 // With the default servers of both families silent, the first bootstrap still
 // reaches the backups.
 func TestBootstrapDohReachesTheBackupsWhenBothFamiliesAreSilent(t *testing.T) {
