@@ -1238,7 +1238,9 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	addrExpirations := map[netip.Addr]time.Time{}
 	cacheMiss := false
 	minCacheTtl := self.settings.MinCacheTtl
-	var bootstrapHardExpiration time.Time
+	// set for an answer that only a fallback gave: a backup DoH server or the
+	// bootstrap plain dns
+	var hardExpiration time.Time
 
 	settings, lists := self.view()
 	dohAsked := false
@@ -1251,6 +1253,16 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
+		}
+		if queryResult.FromBackup && (0 < len(addrExpirations) || queryResult.Miss) {
+			// a network can forge the answers of some backups, so the default
+			// servers are asked again soon whatever the ttl says
+			hardExpiration = now.Add(self.settings.fallbackExpiration())
+			for addr, expireTime := range addrExpirations {
+				if hardExpiration.Before(expireTime) {
+					addrExpirations[addr] = hardExpiration
+				}
+			}
 		}
 		if len(addrExpirations) == 0 && queryResult.Miss {
 			cacheMiss = true
@@ -1350,15 +1362,12 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		// in Unicode form before it sends a query.
 		ips, err := self.bootstrapLookupIP(dohCtx, lookupNetwork, normalizeInternalDohName(q.Domain))
 		if err == nil {
-			expiration := self.settings.LocalExpiration
-			if self.settings.BootstrapPlainDnsExpiration > 0 {
-				expiration = min(expiration, self.settings.BootstrapPlainDnsExpiration)
-			}
+			expiration := self.settings.fallbackExpiration()
 			for _, ip := range ips {
 				if addr, ok := netIPAddr(ip); ok {
 					addrExpirations[addr] = now.Add(expiration)
 					// serve-stale must not extend a fallback answer past its cap
-					bootstrapHardExpiration = now.Add(expiration)
+					hardExpiration = now.Add(expiration)
 				}
 			}
 		}
@@ -1374,7 +1383,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 			Time:            now,
 			AddrExpirations: addrExpirations,
 			Miss:            cacheMiss && len(addrExpirations) == 0,
-			HardExpiration:  bootstrapHardExpiration,
+			HardExpiration:  hardExpiration,
 		}
 		func() {
 			self.stateLock.Lock()
@@ -1848,6 +1857,8 @@ type dohQueryResult struct {
 	Responded bool
 	// Exhausted is set when every server was asked and none responded.
 	Exhausted bool
+	// FromBackup is set when the result is the backup servers'.
+	FromBackup bool
 }
 
 func newDohQueryResult() *dohQueryResult {
@@ -2301,8 +2312,8 @@ type DohResult struct {
 	AddrExpirations map[netip.Addr]time.Time
 	Miss            bool
 	// HardExpiration, when set, is the last instant the result may be served
-	// at all. Serve-stale does not extend it. Only answers from the bootstrap
-	// plain dns fallback carry one.
+	// at all. Serve-stale does not extend it. Only answers from a fallback, a
+	// backup DoH server or the bootstrap plain dns, carry one.
 	HardExpiration time.Time
 }
 
@@ -2313,6 +2324,9 @@ type DohResult struct {
 // what makes a cached NXDOMAIN/NODATA answer expire instead of persisting
 // forever.
 func (self *DohResult) Valid(now time.Time, missExpiration time.Duration) bool {
+	if !self.HardExpiration.IsZero() && !self.HardExpiration.After(now) {
+		return false
+	}
 	if len(self.AddrExpirations) == 0 {
 		return self.Miss && !self.Time.Add(missExpiration).Before(now)
 	}

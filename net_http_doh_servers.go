@@ -185,6 +185,15 @@ func backupDohServersFor(settings *DohSettings, primaries []DohServer, ipVersion
 	return dohServersFor(backups4, backups6, ipVersion)
 }
 
+// How long an answer that only a fallback gave is held at most: that of a backup
+// DoH server or of the bootstrap plain dns (BootstrapPlainDnsExpiration).
+func (self *DohSettings) fallbackExpiration() time.Duration {
+	if 0 < self.BootstrapPlainDnsExpiration {
+		return min(self.LocalExpiration, self.BootstrapPlainDnsExpiration)
+	}
+	return self.LocalExpiration
+}
+
 // backupDohServers are the servers to ask after the primaries, none when the
 // backups are off.
 func backupDohServers(lists *dohServerLists) []DohServer {
@@ -263,7 +272,9 @@ func dohQueryTiered(
 	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
 		return result
 	}
-	return dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+	result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+	result.FromBackup = true
+	return result
 }
 
 // UserDnsServers returns the named servers of the process.
