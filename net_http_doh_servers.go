@@ -269,7 +269,8 @@ func dohQueryTiered(
 	defer cancel()
 	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
 	state.observe(result.Responded, result.Exhausted)
-	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
+	// the switch is read again: it may have been turned off since the lookup began
+	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil || dohBackupDisabled.Load() {
 		return result
 	}
 	result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
