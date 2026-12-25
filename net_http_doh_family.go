@@ -105,8 +105,20 @@ func (self *dohFamilyStage) end(responded bool) {
 // How long a lookup whose default servers of one family gave no response waits
 // for the other family's defaults before it asks the backups. A family that is
 // silent must not hold the backups back until its stage ends, and a slow but
-// working other family still gets this long to respond.
+// working other family still gets this long to respond when the lookup has
+// enough time left.
 const dohFamilyOtherWait = 3 * time.Second
+
+// dohFamilyOtherWaitFor bounds the wait for the other family's default servers
+// to the smaller of dohFamilyOtherWait and a quarter of the lookup's remaining
+// deadline, so a short budget still leaves time for the backups.
+func dohFamilyOtherWaitFor(ctx context.Context) time.Duration {
+	wait := dohFamilyOtherWait
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, max(0, time.Until(deadline)/4))
+	}
+	return wait
+}
 
 // otherResponded waits a short time for the other family's default server
 // stage and reports whether one of its servers responded.
@@ -114,7 +126,16 @@ func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
 	if self == nil || self.other == nil {
 		return false
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, dohFamilyOtherWait)
+	select {
+	case <-self.other.ended:
+		return self.other.responded
+	default:
+	}
+	wait := dohFamilyOtherWaitFor(ctx)
+	if wait <= 0 {
+		return false
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	return self.waitOtherResponded(waitCtx)
 }

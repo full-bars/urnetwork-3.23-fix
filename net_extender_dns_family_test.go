@@ -204,3 +204,30 @@ func TestBootstrapDohAsksSlowOtherFamilyAfterBackupsFail(t *testing.T) {
 		})
 	}
 }
+
+// With a short budget, a refused family bounds its wait for the other family's
+// silent defaults to a share of the time left so the first lookup still reaches
+// the backups.
+func TestBootstrapDohShortBudgetReachesBackupsWhenOtherFamilyIsSilent(t *testing.T) {
+	for _, budget := range []time.Duration{4 * time.Second, 5 * time.Second} {
+		t.Run(budget.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				defer time.Sleep(time.Minute)
+				refusedPrimaries, backups := shippedDohTiers(4)
+				network := newDohTierTestNetwork(t, backups, refusedPrimaries)
+				client := newDohFamilyTestClient(network.use(DefaultDohSettings()))
+				for i := range 2 {
+					ctx, cancel := context.WithTimeout(t.Context(), budget)
+					ips, err := client.resolveDnsProgress(ctx, "own.example", nil)
+					cancel()
+					if err != nil {
+						t.Fatalf("lookup %d with %s budget returned %v", i+1, budget, err)
+					}
+					if !slices.Contains(ips, netip.MustParseAddr("192.0.2.55")) {
+						t.Fatalf("lookup %d with %s budget: 192.0.2.55 is missing from %v", i+1, budget, ips)
+					}
+				}
+			})
+		})
+	}
+}
