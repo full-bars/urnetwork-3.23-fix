@@ -22,6 +22,13 @@ func (self *dohFamilyStates) family(ipVersion int) *dohPrimaryState {
 	return &self.ipv4
 }
 
+// reset forgets what the last network showed.
+func (self *dohFamilyStates) reset() {
+	self.dual.reset()
+	self.ipv4.reset()
+	self.ipv6.reset()
+}
+
 // afterDual applies what a lookup over both families showed: servers that are
 // all silent are silent in each family. A response does not say which family
 // works, so it changes neither.

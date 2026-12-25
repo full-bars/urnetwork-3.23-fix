@@ -1298,6 +1298,9 @@ func (self *ClientStrategy) applyNetworkChangeWithLock() {
 			for d := range self.dialers {
 				d.Close()
 			}
+			if self.internalDohResolver != nil {
+				self.internalDohResolver.CloseIdleConnections()
+			}
 			self.appliedNetworkGeneration = generation
 		}
 	}

@@ -542,6 +542,7 @@ func (self *ExtenderNetworkClient) networkChanged() {
 		self.helloRearmed = true
 		return self.feedStream
 	}()
+	self.dohStates.reset()
 	self.directory.ExpireCountryHint()
 	self.directory.RefreshLatencies()
 	if feedStream != nil {

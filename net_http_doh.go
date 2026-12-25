@@ -2410,6 +2410,8 @@ const DefaultDnsUpgradeMaskAddress = "65.49.70.65"
 // HTTP clients directly on the cache instead of the remoteClient/localClient
 // wrappers.)
 func (self *DohCache) CloseIdleConnections() {
+	// servers that were silent on the last network may work on this one
+	self.primaryState.reset()
 	self.httpClient.CloseIdleConnections()
 	self.localHttpClient.CloseIdleConnections()
 }

@@ -232,8 +232,18 @@ type dohPrimaryState struct {
 	downUntil atomic.Int64
 
 	stateLock sync.Mutex
-	// when a primary last responded to any lookup
+	// when a primary last responded to any lookup, or the network changed.
+	// What a lookup that began before it did not get says nothing.
 	respondedAt time.Time
+}
+
+// reset forgets what the last network showed, also of the lookups that still
+// run.
+func (self *dohPrimaryState) reset() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.respondedAt = time.Now()
+	self.downUntil.Store(0)
 }
 
 // bound is the context and settings of the primary stage. While the primaries
