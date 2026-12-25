@@ -720,6 +720,9 @@ func NewExtenderServer(
 	// make its request; a proxied exchange on it is bounded by the proxy
 	self.http2Server = &http2.Server{
 		IdleTimeout: settings.HeaderTimeout,
+		// a client that stops reading its socket holds every stream of the
+		// connection, which the write deadline of one stream cannot end
+		WriteByteTimeout: settings.ProxyIdleTimeout,
 	}
 	self.httpServer = &http.Server{
 		Handler:           handler,
@@ -754,6 +757,9 @@ func NewExtenderServer(
 	self.h3Server = &http3.Server{
 		Handler:     handler,
 		IdleTimeout: settings.QuicIdleTimeout,
+		// the headers of a request have the budget the tcp server gives them, and
+		// the handler bounds the body, which this server does not (A9)
+		ReadHeaderTimeout: settings.HeaderTimeout,
 		// the udp carriers take the sni from the request, which carries the
 		// terminated connection state, so only the proxy budget and carrier
 		// identity are per connection here

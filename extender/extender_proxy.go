@@ -302,6 +302,7 @@ func (self *extenderProxy) serve(w http.ResponseWriter, req *http.Request) {
 			w.Header().Add(name, value)
 		}
 	}
+	setClientWriteDeadline(w, server.settings.ProxyIdleTimeout)
 	w.WriteHeader(upstreamResponse.StatusCode)
 	self.relayResponse(w, req, upstreamResponse.Body, upstreamCancel)
 }
@@ -438,6 +439,9 @@ func (self *extenderProxy) copyBody(
 				relayByteCount = proxyConn.takeRelayBudget(maxByteCount, n)
 			}
 			if 0 < relayByteCount {
+				// the watchdog ends only the upstream request, so a client that
+				// stops reading is ended by the deadline of its write
+				setClientWriteDeadline(w, self.server.settings.ProxyIdleTimeout)
 				if _, writeErr := w.Write(buffer[0:relayByteCount]); writeErr != nil {
 					return
 				}
@@ -584,5 +588,6 @@ func refuseRequest(
 		w.Header().Set("Connection", "close")
 		w.Header().Set("Content-Length", "0")
 	}
+	setClientWriteDeadline(w, server.settings.HeaderTimeout)
 	w.WriteHeader(statusCode)
 }
