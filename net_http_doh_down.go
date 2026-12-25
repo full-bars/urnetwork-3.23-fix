@@ -16,9 +16,13 @@ type dohStageReply[R any] struct {
 	// an answer the lookup can end with
 	answered bool
 	// "no such name" or no records
-	miss      bool
+	miss bool
+	// a response the first stage ends the lookup on, an answer or not
+	final     bool
 	responded bool
 	exhausted bool
+	// only a private address of a public platform name (checkDohAnswer)
+	lastResort bool
 }
 
 type dohStage[R any] func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[R]
@@ -27,7 +31,10 @@ type dohStage[R any] func(ctx context.Context, settings *DohSettings, servers []
 // named servers and one default, in turn over the defaults, so a dead list is
 // not waited for. The backups follow after a head start, and the other defaults
 // when the backups fail or stay silent. A response of any kind from a primary
-// clears the mark and keeps out the backups not yet asked.
+// clears the mark and keeps out the backups not yet asked. An answer ends the
+// lookup at once. A response with no answer waits for the stages before its own.
+// After a last resort every server is asked, and a public answer is waited for
+// only briefly.
 func askWhileDown[R any](
 	ctx context.Context,
 	state *dohPrimaryState,
@@ -72,6 +79,7 @@ func askWhileDown[R any](
 		defer settings.MemoryTarget.Release(dohQueryReserveByteCount)
 		staged.MemoryTarget = nil
 	}
+	stageSettings := &staged
 
 	stageCtx, stageCancel := context.WithCancel(ctx)
 	defer stageCancel()
@@ -80,8 +88,9 @@ func askWhileDown[R any](
 
 	start := func(ctx context.Context, servers []DohServer) chan dohStageReply[R] {
 		reply := make(chan dohStageReply[R], 1)
+		settings := stageSettings
 		go HandleError(func() {
-			reply <- ask(ctx, &staged, servers)
+			reply <- ask(ctx, settings, servers)
 		})
 		return reply
 	}
@@ -91,7 +100,7 @@ func askWhileDown[R any](
 	backupStarted, restStarted := false, false
 	backupTimer := time.NewTimer(stagger*time.Duration(len(named)) + head)
 	defer backupTimer.Stop()
-	var restTimer <-chan time.Time
+	var restTimer, lastResortTimer <-chan time.Time
 
 	startBackups := func() {
 		if backupStarted || ctx.Err() != nil {
@@ -109,8 +118,8 @@ func askWhileDown[R any](
 		restC = start(stageCtx, rest)
 	}
 
-	// the response of the first default, when it was not an answer
-	var said *dohStageReply[R]
+	// the responses with no answer, held by the stage that gave them
+	var firstSaid, backupSaid, restSaid, lastResort *dohStageReply[R]
 	var last dohStageReply[R]
 	exhausted := true
 	primaryResponded := false
@@ -118,21 +127,45 @@ func askWhileDown[R any](
 		state.observe(primaryResponded, reply.responded || reply.exhausted)
 		return reply
 	}
-	for firstC != nil || backupC != nil || restC != nil {
+	// a server gave an address: a public one may still come, from any server
+	holdLastResort := func(reply dohStageReply[R]) {
+		if !reply.lastResort || lastResort != nil {
+			return
+		}
+		lastResort = &reply
+		hurried := *stageSettings
+		hurried.DohServerStagger = 0
+		stageSettings = &hurried
+		lastResortTimer = time.After(dohLastResortWait)
+		startBackups()
+		startRest()
+	}
+	// whether a held response has no earlier stage left to wait for
+	settled := func() bool {
+		if lastResort != nil || firstC != nil {
+			return false
+		}
+		return backupSaid != nil || restSaid != nil && backupC == nil
+	}
+wait:
+	for !settled() && (firstC != nil || backupC != nil || restC != nil) {
 		select {
 		case reply := <-firstC:
 			firstC = nil
 			last = reply
 			exhausted = exhausted && reply.exhausted
+			holdLastResort(reply)
 			if reply.responded {
 				primaryResponded = true
-				if reply.answered {
+				if reply.answered || reply.final {
 					return end(reply)
 				}
 				// the other defaults may still have an answer
-				said = &reply
-				backupCancel()
-				backupC, backupStarted, restTimer = nil, true, nil
+				firstSaid = &reply
+				if lastResort == nil {
+					backupCancel()
+					backupC, backupStarted, restTimer = nil, true, nil
+				}
 				startRest()
 			} else {
 				startBackups()
@@ -143,27 +176,45 @@ func askWhileDown[R any](
 			backupC = nil
 			last = reply
 			exhausted = exhausted && reply.exhausted
+			holdLastResort(reply)
 			if reply.responded {
-				return end(reply)
+				if reply.answered {
+					return end(reply)
+				}
+				backupSaid = &reply
+				restTimer = nil
+			} else {
+				startRest()
 			}
-			startRest()
 		case <-restTimer:
 			startRest()
 		case reply := <-restC:
 			restC = nil
 			last = reply
 			exhausted = exhausted && reply.exhausted
+			holdLastResort(reply)
 			if reply.responded {
 				primaryResponded = true
-				if said != nil && !reply.answered && said.miss {
-					return end(*said)
+				if reply.answered {
+					return end(reply)
 				}
-				return end(reply)
+				restSaid = &reply
 			}
+		case <-lastResortTimer:
+			break wait
 		}
 	}
-	if said != nil {
-		return end(*said)
+	// an address before none, and a default before a backup. Between two
+	// defaults, "no such name" before a failure code.
+	switch {
+	case lastResort != nil:
+		return end(*lastResort)
+	case firstSaid != nil && (restSaid == nil || firstSaid.miss):
+		return end(*firstSaid)
+	case restSaid != nil:
+		return end(*restSaid)
+	case backupSaid != nil:
+		return end(*backupSaid)
 	}
 	last.exhausted = exhausted
 	return end(last)

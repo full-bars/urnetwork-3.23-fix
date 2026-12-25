@@ -228,7 +228,8 @@ func dohExhausted(ctx context.Context, launched int, serverCount int, responded 
 
 // dohQueryTiered asks the primary servers, and the backup servers only when
 // none of the primaries responded. A response of any kind, a failure code
-// included, is a primary that works.
+// included, is a primary that works. The exception is a private address for a
+// public platform name, after which the backups are asked for a public one.
 func dohQueryTiered(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -247,12 +248,14 @@ func dohQueryTiered(
 	if 0 < len(backups) && state.down() {
 		reply := askWhileDown(ctx, state, settings, primaries, backups, func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[*dohQueryResult] {
 			result := ask(ctx, settings, servers)
+			lastResort := result.lastResortOnly()
 			return dohStageReply[*dohQueryResult]{
-				value:     result,
-				answered:  0 < len(result.AddrTtls) || 0 < len(result.Txts),
-				miss:      result.Miss,
-				responded: result.Responded,
-				exhausted: result.Exhausted,
+				value:      result,
+				answered:   0 < len(result.AddrTtls) || 0 < len(result.Txts),
+				miss:       result.Miss,
+				responded:  result.Responded && !lastResort,
+				exhausted:  result.Exhausted,
+				lastResort: lastResort,
 			}
 		})
 		if reply.value == nil {
@@ -262,10 +265,22 @@ func dohQueryTiered(
 	}
 	result := ask(ctx, settings, primaries)
 	state.observe(result.Responded, result.Exhausted)
-	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
+	lastResort := result.lastResortOnly()
+	if len(backups) == 0 || !(result.Exhausted || lastResort) || ctx.Err() != nil {
 		return result
 	}
-	return ask(ctx, settings, backups)
+	if !lastResort {
+		return ask(ctx, settings, backups)
+	}
+	// ask every backup at once for a public address, and not for long
+	backupCtx, cancel := context.WithTimeout(ctx, dohLastResortWait)
+	defer cancel()
+	hurried := *settings
+	hurried.DohServerStagger = 0
+	if backup := ask(backupCtx, &hurried, backups); 0 < len(backup.AddrTtls) {
+		return backup
+	}
+	return result
 }
 
 // UserDnsServers returns the named servers of the process.

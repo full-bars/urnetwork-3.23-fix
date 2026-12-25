@@ -10,7 +10,7 @@
 
 ### Added
 
-- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
+- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A response from a default server, an error code included, keeps the backups out, with two exceptions. For five minutes after the default servers gave no response, the backups are also asked when the default tried first gives no response within about a second. A private or false address for a platform name does not keep them out either. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
 
@@ -26,8 +26,8 @@
 
 ### Fixed
 
-- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn, the backups about a second later, and the other defaults only if the backups fail. Any response from a default ends this.
-- **A false DoH answer for a platform name is dropped.** An unspecified, loopback, private, link local or multicast address for a name under `bringyour.com` or `ur.network` counts as no answer from that server, and the other servers are asked.
+- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn, the backups about a second later, and the other defaults only if the backups fail. Any response from a default ends this. A "no such name" or empty reply waits for the servers asked before it, which may still have an address.
+- **A false DoH answer for a platform name is dropped.** An unspecified, loopback, link local or multicast address for a name under `bringyour.com` or `ur.network` counts as no answer from that server, and the other servers are asked. A private or ULA address is used only when no server gives a public one, so private and fake-IP setups keep working. It is cached for 30 seconds.
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The sign-in challenge check accepts a challenge that names its operator.** From 2027-01-12 the server writes every sign-in challenge as `Challenge: <token> for <operator domain>`. No released command signs a sign-in challenge, so this date does not affect the wallet commands.

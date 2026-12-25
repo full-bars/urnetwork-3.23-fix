@@ -973,9 +973,11 @@ func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, 
 	if 0 < len(backups) && self.primaryState.down() {
 		reply := askWhileDown(ctx, &self.primaryState, self.settings, primaries, backups, func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[[]byte] {
 			response, ok, responded, exhausted := self.forwardRaw(ctx, self.httpClient, settings, servers, qType, name)
-			return dohStageReply[[]byte]{value: response, answered: ok, responded: responded, exhausted: exhausted}
+			answered := ok && dohWireHasAnswer(response, qType)
+			return dohStageReply[[]byte]{value: response, answered: answered, miss: ok && !answered, final: ok, responded: responded, exhausted: exhausted}
 		})
-		return reply.value, reply.answered
+		// only a usable response has a value
+		return reply.value, reply.value != nil
 	}
 	response, ok, responded, exhausted := self.forwardRaw(ctx, self.httpClient, self.settings, primaries, qType, name)
 	self.primaryState.observe(responded, exhausted)
@@ -984,6 +986,28 @@ func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, 
 	}
 	response, ok, _, _ = self.forwardRaw(ctx, self.httpClient, self.settings, backups, qType, name)
 	return response, ok
+}
+
+// dohWireHasAnswer reports a usable response that holds a record of the type
+// asked for, which NXDOMAIN and an empty answer do not.
+func dohWireHasAnswer(response []byte, qType dnsmessage.Type) bool {
+	var parser dnsmessage.Parser
+	header, err := parser.Start(response)
+	if err != nil || header.RCode != dnsmessage.RCodeSuccess || parser.SkipAllQuestions() != nil {
+		return false
+	}
+	for {
+		answer, err := parser.AnswerHeader()
+		if err != nil {
+			return false
+		}
+		if answer.Type == qType || qType == dnsmessage.TypeALL {
+			return true
+		}
+		if parser.SkipAnswer() != nil {
+			return false
+		}
+	}
 }
 
 // forwardRaw races one path's servers for a raw response. The first usable
@@ -1214,6 +1238,25 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 	return fl.addrs, fl.authoritative
 }
 
+// stalePublic reports a public address that QueryResult would serve stale.
+func (self *DohCache) stalePublic(q DohKey, now time.Time) bool {
+	if self.settings.disableStaleAnswers {
+		return false
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	r := self.queryResultExpiration[q]
+	if r == nil || !r.staleUsable(now) {
+		return false
+	}
+	for addr := range r.AddrExpirations {
+		if !addr.Unmap().IsPrivate() {
+			return true
+		}
+	}
+	return false
+}
+
 // resolve runs the resolver chain (remote DoH -> local DoH -> remote DNS -> local DNS) for one
 // query, caches an authoritative result, and returns the addresses plus whether the answer was
 // authoritative. it is not single-flighted itself; QueryResult coalesces concurrent callers.
@@ -1247,11 +1290,16 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	settings, lists := self.view()
 	dohAsked := false
 	dohResponded := false
+	// private addresses of a public platform name, see checkDohAnswer
+	var lastResortTtls map[netip.Addr]int
 
 	if self.settings.DnsResolverSettings.EnableRemoteDoh {
 		queryResult := dohQueryTiered(resolverCtx, self.httpClient, self.stats, &self.primaryState, lists.remoteDoh, backupDohServers(lists), settings.IpVersion, q.RecordType, settings, q.Domain)
 		dohAsked = true
 		dohResponded = queryResult.Responded
+		if queryResult.lastResortOnly() {
+			lastResortTtls = queryResult.LastResortTtls
+		}
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
@@ -1265,6 +1313,9 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		queryResult := dohQueryWithClientResult(resolverCtx, self.localHttpClient, self.stats, lists.localDoh, settings.IpVersion, q.RecordType, settings, q.Domain)
 		dohAsked = true
 		dohResponded = dohResponded || queryResult.Responded
+		if queryResult.lastResortOnly() && lastResortTtls == nil {
+			lastResortTtls = queryResult.LastResortTtls
+		}
 
 		for addr, ttlSeconds := range queryResult.AddrTtls {
 			addrExpirations[addr] = now.Add(max(time.Duration(ttlSeconds)*time.Second, minCacheTtl))
@@ -1286,6 +1337,16 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 	// IpVersion excludes) skips the fallback entirely rather than asking the
 	// resolver for an address the caller never wanted.
 	lookupNetwork, lookupFamilyEnabled := dnsLookupNetwork(q.RecordType, self.settings.IpVersion)
+
+	// with a last resort in hand, the plain dns steps are not waited for long
+	plainCtx := dohCtx
+	if lastResortTtls != nil {
+		var cancel, resolverCancel context.CancelFunc
+		plainCtx, cancel = context.WithTimeout(dohCtx, dohLastResortWait)
+		defer cancel()
+		resolverCtx, resolverCancel = context.WithTimeout(resolverCtx, dohLastResortWait)
+		defer resolverCancel()
+	}
 
 	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableRemoteDns {
 		// try the remote resolver. the per-lookup counter keeps this lookup's
@@ -1352,7 +1413,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		// The scope check above matches the ASCII form of the name, so the
 		// fallback asks for the same form. The pure-Go resolver rejects a name
 		// in Unicode form before it sends a query.
-		ips, err := self.bootstrapLookupIP(dohCtx, lookupNetwork, normalizeInternalDohName(q.Domain))
+		ips, err := self.bootstrapLookupIP(plainCtx, lookupNetwork, normalizeInternalDohName(q.Domain))
 		if err == nil {
 			expiration := self.settings.LocalExpiration
 			if self.settings.BootstrapPlainDnsExpiration > 0 {
@@ -1370,6 +1431,19 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 
 	if dohAsked && !dohResponded && dohAddrCount == 0 && 0 < len(addrExpirations) {
 		recordDohPlainFallback(self.log)
+	}
+
+	if len(addrExpirations) == 0 && lastResortTtls != nil {
+		// a server gave an address, so this is no miss
+		cacheMiss = false
+		// a public address still held from before wins (serve-stale)
+		if !self.stalePublic(q, now) {
+			// kept briefly: a sinkhole must not last for its own ttl
+			for addr := range lastResortTtls {
+				addrExpirations[addr] = now.Add(minCacheTtl)
+			}
+			recordDohResponse()
+		}
 	}
 
 	authoritative := 0 < len(addrExpirations) || cacheMiss
@@ -1452,7 +1526,7 @@ func DohQueryWithClient(
 	// backups follow the asked ip version, not the settings' own
 	primaries := remoteDohServers(effective, ipVersion)
 	backups := backupDohServers(&dohServerLists{backupDoh: backupDohServersFor(effective, primaries, ipVersion)})
-	return dohQueryTiered(ctx, httpClient, nil, nil, primaries, backups, ipVersion, recordType, effective, domains...).AddrTtls
+	return dohQueryTiered(ctx, httpClient, nil, nil, primaries, backups, ipVersion, recordType, effective, domains...).usableTtls()
 }
 
 // dohServerUrls is the url view of a server list, for the pairing helpers.
@@ -1834,6 +1908,22 @@ type dohQueryResult struct {
 	Responded bool
 	// Exhausted is set when every server was asked and none responded.
 	Exhausted bool
+	// LastResortTtls are private addresses answered for a public platform name
+	// (checkDohAnswer), used only when no server gives a public one.
+	LastResortTtls map[netip.Addr]int
+}
+
+// lastResortOnly reports a result with no address but a last resort.
+func (self *dohQueryResult) lastResortOnly() bool {
+	return len(self.AddrTtls) == 0 && 0 < len(self.LastResortTtls)
+}
+
+// usableTtls are the addresses a lookup that ends with this result gives.
+func (self *dohQueryResult) usableTtls() map[netip.Addr]int {
+	if self.lastResortOnly() {
+		return self.LastResortTtls
+	}
+	return self.AddrTtls
 }
 
 func newDohQueryResult() *dohQueryResult {
@@ -1916,6 +2006,8 @@ func dohQueryWithClientResult(
 	// answer (or any winning record) closes stop so later servers never fire.
 	launchCtx, launchCancel := context.WithCancel(queryCtx)
 	defer launchCancel()
+	// closed once a last resort is held: the other servers are asked at once
+	hurry := make(chan struct{})
 	go HandleError(func() {
 		for i := range orderedServers {
 			// stagger gates the delay BEFORE launching server i; a winner
@@ -1926,6 +2018,7 @@ func dohQueryWithClientResult(
 			if 0 < i && 0 < stagger {
 				select {
 				case <-time.After(stagger):
+				case <-hurry:
 				case <-stop:
 					return
 				case <-launchCtx.Done():
@@ -1958,11 +2051,12 @@ func dohQueryWithClientResult(
 	// the result of a wait that ended without an answer
 	ended := func() *dohQueryResult {
 		return &dohQueryResult{
-			AddrTtls:  mergedResult.AddrTtls,
-			Txts:      mergedResult.Txts,
-			Miss:      mergedResult.Miss,
-			Responded: mergedResult.Responded,
-			Exhausted: dohExhausted(ctx, int(launched.Load()), len(orderedServers), mergedResult.Responded),
+			AddrTtls:       mergedResult.AddrTtls,
+			Txts:           mergedResult.Txts,
+			Miss:           mergedResult.Miss,
+			Responded:      mergedResult.Responded,
+			Exhausted:      dohExhausted(ctx, int(launched.Load()), len(orderedServers), mergedResult.Responded),
+			LastResortTtls: mergedResult.LastResortTtls,
 		}
 	}
 	for range queryCount {
@@ -1984,6 +2078,16 @@ func dohQueryWithClientResult(
 				mergedResult.Miss = true
 			}
 			mergedResult.Responded = mergedResult.Responded || result.Responded
+			if 0 < len(result.LastResortTtls) {
+				if mergedResult.LastResortTtls == nil {
+					mergedResult.LastResortTtls = map[netip.Addr]int{}
+					close(hurry)
+					if lastResortTime := time.Now().Add(dohLastResortWait); lastResortTime.Before(endTime) {
+						endTime = lastResortTime
+					}
+				}
+				maps.Copy(mergedResult.LastResortTtls, result.LastResortTtls)
+			}
 			if 0 < len(mergedResult.AddrTtls) || 0 < len(mergedResult.Txts) {
 				stopLaunching()
 				return &dohQueryResult{
