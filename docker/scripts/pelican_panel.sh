@@ -3,6 +3,9 @@ set -e
 
 APP_DIR="/app"
 JWT_FILE="$HOME/.urnetwork/jwt"
+# A provider run at least this long counts as healthy, so the crash counter
+# resets: it is for consecutive crashes, not crashes spread over weeks.
+HEALTHY_RUN_SECONDS=300
 ENABLE_VNSTAT="false"
 
 # Accept URNETWORK_AUTH_CODE as an alias for AUTHCODE if unset
@@ -119,11 +122,25 @@ func_check_credentials() {
 
 # === Authentication (JWT) ===
 func_do_login() {
-    rm -f "$JWT_FILE" || true
-    log "[INFO] Removed existing JWT (if any)"
-    
     PROVIDER_BIN="$APP_DIR/urnetwork_${A_SYS_ARCH}_stable"
-    
+
+    # Reuse a valid stored JWT, the same as the shared stable and nightly
+    # loops. Deleting a working token on every container start forced a fresh
+    # login on each restart and left the provider unable to start when the
+    # login API was down.
+    if [ -s "$JWT_FILE" ]; then
+        if command -v validate_jwt_file >/dev/null 2>&1; then
+            if ! validate_jwt_file "$JWT_FILE"; then
+                log "[WARN] Stored JWT expired or invalid - removing stale token"
+                rm -f "$JWT_FILE"
+            fi
+        fi
+    fi
+    if [ -s "$JWT_FILE" ]; then
+        log "[INFO] Existing JWT found at $JWT_FILE - skipping authentication"
+        return 0
+    fi
+
     # Retry loop for authentication
     while true; do
         func_exit_if_stopping
@@ -249,10 +266,34 @@ func_start_provider(){
         PROVIDER_BIN="$APP_DIR/urnetwork_${A_SYS_ARCH}_stable"
 		BIN_VER="$($PROVIDER_BIN --version)"
 		log "[INFO] Running UrNetwork build ${BIN_VER}"
+        started_at="$(date +%s)"
         func_run_provider "$PROVIDER_BIN" provide
+        # A run that lasted counts as healthy: the crash counter is for
+        # consecutive crashes, not crashes spread over weeks.
+        if [ $(( $(date +%s) - started_at )) -ge "$HEALTHY_RUN_SECONDS" ]; then
+            failures=0
+        fi
         if [ "$code" -eq 0 ]; then
             log " [INFO] UrNetwork exited cleanly."
             break
+        fi
+        if [ "$code" -eq 78 ]; then
+            log "[WARN] Provider exited with auth error (code 78) — token expired or revoked."
+            rm -f "$JWT_FILE"
+            if [ -n "$USER_AUTH" ] && [ -n "$PASSWORD" ]; then
+                log "[INFO] Re-authenticating with USER_AUTH/PASSWORD..."
+                if "$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f && [ -s "$JWT_FILE" ]; then
+                    log "[INFO] Re-authentication successful. Restarting provider..."
+                    failures=0
+                    func_sleep 5
+                    continue
+                else
+                    log "[ERROR] Re-authentication failed."
+                fi
+            fi
+            log "[CRITICAL] Token expired/revoked and credentials unavailable. Check USER_AUTH/PASSWORD and restart."
+            func_sleep 30
+            exit 78
         fi
         if [ "$code" -eq 75 ]; then
             log "[INFO] UrNetwork requested planned restart (exit 75); restarting in 5s."
@@ -262,11 +303,15 @@ func_start_provider(){
         fi
         failures=$((failures+1))
         log "[WARN] UrNetwork crashed (#$failures; code=$code)"
+        # A generic crash says nothing about the login. Deleting the token here
+        # loses a working session on an OOM kill or a bad binary, and this loop
+        # never logs in again, so the provider would sit on "Authentication
+        # missing" until someone restarted the container. Only exit 78 clears
+        # the token. After repeated consecutive crashes, exit and let Docker
+        # restart the container with the session intact.
         if [ "$failures" -ge 3 ]; then
-            log "[ERROR] Too many crashes; clearing JWT and reauthenticating"
-            rm -f "$JWT_FILE" || true
-            func_check_credentials
-            failures=0
+            log "[ERROR] Too many consecutive crashes ($failures); exiting for Docker to restart. Session preserved."
+            exit 1
         fi
         log "[INFO] Waiting 60s before retry"
         func_sleep 60

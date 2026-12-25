@@ -116,5 +116,123 @@ kill "$WATCHER_PID" 2>/dev/null || true
         self.assertGreaterEqual(calls.count("update"), 4, output)
 
 
+class CrashCounterTest(unittest.TestCase):
+    """A generic crash must not delete a valid login."""
+
+    def make_provider(self, sandbox, flavor="stable"):
+        path = sandbox.app / ("urnetwork_test_" + flavor)
+        path.write_text(
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "  auth)\n"
+            "    echo auth >> \"$SANDBOX/calls\"\n"
+            "    printf 'new-token' > \"$HOME/.urnetwork/jwt\"\n"
+            "    echo \"Jwt written to $HOME/.urnetwork/jwt\"\n"
+            "    exit 0 ;;\n"
+            "  *) echo v1 ;;\n"
+            "esac\n")
+        path.chmod(0o755)
+        return path
+
+    def test_generic_crashes_keep_the_jwt(self):
+        sandbox = Sandbox(self, "stable")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text("token")
+        code, output = sandbox.run(r"""
+NOW=1000
+date() { case "$*" in "+%s") echo "$NOW" ;; *) command date "$@" ;; esac; }
+func_sleep() { :; }
+func_exit_if_stopping() { :; }
+resolve_provider_env_args() { PROVIDER_ENV_ARGS=""; }
+func_run_provider() { code=1; }
+if command -v func_start_provider_stable >/dev/null 2>&1; then
+  func_start_provider_stable
+else
+  func_start_provider
+fi
+""")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(jwt.read_text(), "token", "a generic crash deleted the stored JWT")
+
+    def test_healthy_run_resets_the_crash_counter(self):
+        sandbox = Sandbox(self, "stable")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text("token")
+        code, output = sandbox.run(r"""
+NOW=1000
+n=0
+date() { case "$*" in "+%s") echo "$NOW" ;; *) command date "$@" ;; esac; }
+func_sleep() { :; }
+func_exit_if_stopping() { [ "$n" -ge 5 ] && exit 0; return 0; }
+resolve_provider_env_args() { PROVIDER_ENV_ARGS=""; }
+func_run_provider() { n=$((n+1)); code=1; NOW=$((NOW + 400)); }
+if command -v func_start_provider_stable >/dev/null 2>&1; then
+  func_start_provider_stable
+else
+  func_start_provider
+fi
+""")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(jwt.read_text(), "token")
+
+    def test_auth_error_clears_the_jwt_and_reauthenticates(self):
+        sandbox = Sandbox(self, "stable")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text("stale")
+        code, output = sandbox.run(r"""
+NOW=1000
+n=0
+date() { case "$*" in "+%s") echo "$NOW" ;; *) command date "$@" ;; esac; }
+func_sleep() { :; }
+func_exit_if_stopping() { [ "$n" -ge 2 ] && exit 0; return 0; }
+resolve_provider_env_args() { PROVIDER_ENV_ARGS=""; }
+func_run_provider() { n=$((n+1)); code=78; }
+if command -v func_start_provider_stable >/dev/null 2>&1; then
+  func_start_provider_stable
+else
+  func_start_provider
+fi
+""")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(jwt.read_text(), "new-token", "exit 78 did not re-authenticate")
+        self.assertIn("auth", (sandbox.root / "calls").read_text().split())
+
+    def test_pelican_keeps_a_stored_jwt_on_start(self):
+        sandbox = Sandbox(self, "pelican")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text("token")
+        code, output = sandbox.run(r"""
+c=0
+func_sleep() { c=$((c+1)); [ "$c" -ge 2 ] && exit 0; return 0; }
+func_do_login
+echo returned >> "$SANDBOX/calls"
+""")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(jwt.read_text(), "token", "container start deleted the stored JWT")
+        calls = sandbox.root / "calls"
+        self.assertIn("returned", calls.read_text().split() if calls.exists() else [],
+                      "func_do_login did not return on a stored JWT")
+
+    def test_pelican_generic_crashes_keep_the_jwt(self):
+        sandbox = Sandbox(self, "pelican")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text("token")
+        code, output = sandbox.run(r"""
+NOW=1000
+date() { case "$*" in "+%s") echo "$NOW" ;; *) command date "$@" ;; esac; }
+func_sleep() { :; }
+func_exit_if_stopping() { :; }
+func_run_provider() { code=1; }
+func_start_provider
+""")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(jwt.read_text(), "token", "a generic crash deleted the stored JWT")
+
+
 if __name__ == "__main__":
     unittest.main()
