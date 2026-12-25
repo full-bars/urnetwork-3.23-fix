@@ -26,7 +26,7 @@
 
 ### Fixed
 
-- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn, the backups about a second later, and the other defaults only if the backups fail. Any response from a default ends this. A "no such name" or empty reply waits for the servers asked before it, which may still have an address.
+- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn, the backups about a second later, and the other defaults only if the backups fail. Any response from a default ends this. A "no such name" or empty reply waits for the servers asked before it, which may still have an address, for at most 3 seconds. A reply taken at that limit is cached for only 30 seconds.
 - **A false DoH answer for a platform name is dropped.** An unspecified, loopback, link local or multicast address for a name under `bringyour.com` or `ur.network` counts as no answer from that server, and the other servers are asked. A private or ULA address is used only when no server gives a public one, so private and fake-IP setups keep working. It is cached for 30 seconds.
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.

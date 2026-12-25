@@ -261,6 +261,7 @@ func dohQueryTiered(
 		if reply.value == nil {
 			return newDohQueryResult()
 		}
+		reply.value.BriefMiss = reply.capped
 		return reply.value
 	}
 	result := ask(ctx, settings, primaries)

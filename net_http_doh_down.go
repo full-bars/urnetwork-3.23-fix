@@ -4,11 +4,16 @@ import (
 	"context"
 	"slices"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // How long the one default asked while the primaries are down is alone, and how
 // long the backups then are, before more servers are asked.
 const dohDownHeadStart = time.Second
+
+// How long a "no such name" or empty reply waits for the servers asked before it.
+const dohMissHoldCap = 3 * time.Second
 
 // What one group of servers said.
 type dohStageReply[R any] struct {
@@ -23,6 +28,29 @@ type dohStageReply[R any] struct {
 	exhausted bool
 	// only a private address of a public platform name (checkDohAnswer)
 	lastResort bool
+	// a miss the lookup ended on because dohMissHoldCap ended
+	capped bool
+}
+
+// clampDohNegativeTtl lowers the negative TTL of a raw "no such name" or empty
+// response to limit. A response it cannot rewrite is returned as it is.
+func clampDohNegativeTtl(response []byte, limit time.Duration) []byte {
+	var message dnsmessage.Message
+	if message.Unpack(response) != nil {
+		return response
+	}
+	seconds := uint32(max(limit, 0) / time.Second)
+	for i := range message.Authorities {
+		if soa, ok := message.Authorities[i].Body.(*dnsmessage.SOAResource); ok {
+			message.Authorities[i].Header.TTL = min(message.Authorities[i].Header.TTL, seconds)
+			soa.MinTTL = min(soa.MinTTL, seconds)
+		}
+	}
+	clamped, err := message.Pack()
+	if err != nil {
+		return response
+	}
+	return clamped
 }
 
 type dohStage[R any] func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[R]
@@ -32,9 +60,10 @@ type dohStage[R any] func(ctx context.Context, settings *DohSettings, servers []
 // not waited for. The backups follow after a head start, and the other defaults
 // when the backups fail or stay silent. A response of any kind from a primary
 // clears the mark and keeps out the backups not yet asked. An answer ends the
-// lookup at once. A response with no answer waits for the stages before its own.
-// After a last resort every server is asked, and a public answer is waited for
-// only briefly.
+// lookup at once. A response with no answer waits for the stages before its own,
+// and a "no such name" or empty reply for no longer than dohMissHoldCap. After a
+// last resort every server is asked, and a public answer is waited for only
+// briefly.
 func askWhileDown[R any](
 	ctx context.Context,
 	state *dohPrimaryState,
@@ -79,6 +108,15 @@ func askWhileDown[R any](
 		defer settings.MemoryTarget.Release(dohQueryReserveByteCount)
 		staged.MemoryTarget = nil
 	}
+	// a group of servers holds its miss until all of them finish, so the cap
+	// starts when the first one arrives
+	missSeen := make(chan struct{}, 1)
+	staged.missSeen = func() {
+		select {
+		case missSeen <- struct{}{}:
+		default:
+		}
+	}
 	stageSettings := &staged
 
 	stageCtx, stageCancel := context.WithCancel(ctx)
@@ -100,10 +138,16 @@ func askWhileDown[R any](
 	backupStarted, restStarted := false, false
 	backupTimer := time.NewTimer(stagger*time.Duration(len(named)) + head)
 	defer backupTimer.Stop()
-	var restTimer, lastResortTimer <-chan time.Time
+	var restTimer, lastResortTimer, missTimer <-chan time.Time
+	startMissCap := func() {
+		if missTimer == nil {
+			missTimer = time.After(dohMissHoldCap)
+		}
+	}
+	capped := false
 
 	startBackups := func() {
-		if backupStarted || ctx.Err() != nil {
+		if backupStarted || stageCtx.Err() != nil {
 			return
 		}
 		backupStarted = true
@@ -111,7 +155,7 @@ func askWhileDown[R any](
 		restTimer = time.After(stagger*time.Duration(len(backups)-1) + head)
 	}
 	startRest := func() {
-		if restStarted || len(rest) == 0 || ctx.Err() != nil {
+		if restStarted || len(rest) == 0 || stageCtx.Err() != nil {
 			return
 		}
 		restStarted = true
@@ -124,6 +168,7 @@ func askWhileDown[R any](
 	exhausted := true
 	primaryResponded := false
 	end := func(reply dohStageReply[R]) dohStageReply[R] {
+		reply.capped = capped && reply.miss && !reply.answered
 		state.observe(primaryResponded, reply.responded || reply.exhausted)
 		return reply
 	}
@@ -162,6 +207,9 @@ wait:
 				}
 				// the other defaults may still have an answer
 				firstSaid = &reply
+				if reply.miss {
+					startMissCap()
+				}
 				if lastResort == nil {
 					backupCancel()
 					backupC, backupStarted, restTimer = nil, true, nil
@@ -182,6 +230,9 @@ wait:
 					return end(reply)
 				}
 				backupSaid = &reply
+				if reply.miss {
+					startMissCap()
+				}
 				restTimer = nil
 			} else {
 				startRest()
@@ -199,6 +250,18 @@ wait:
 					return end(reply)
 				}
 				restSaid = &reply
+				if reply.miss {
+					startMissCap()
+				}
+			}
+		case <-missSeen:
+			startMissCap()
+		case <-missTimer:
+			// every group still asked ends now, with what it has. A held last
+			// resort has its own, shorter wait.
+			if lastResort == nil {
+				capped = true
+				stageCancel()
 			}
 		case <-lastResortTimer:
 			break wait

@@ -52,6 +52,12 @@ func dohScriptClient(scripts map[string]dohScript) *http.Client {
 		switch script.say {
 		case "nxdomain":
 			message.Header.RCode = dnsmessage.RCodeNameError
+			// a long negative ttl, which a stub would keep the miss for
+			zone := dnsmessage.MustNewName("example.com.")
+			message.Authorities = []dnsmessage.Resource{{
+				Header: dnsmessage.ResourceHeader{Name: zone, Type: dnsmessage.TypeSOA, Class: dnsmessage.ClassINET, TTL: 3600},
+				Body:   &dnsmessage.SOAResource{NS: zone, MBox: zone, MinTTL: 3600},
+			}}
 		case "empty":
 		default:
 			addr := netip.MustParseAddr(script.say)
@@ -153,32 +159,86 @@ func TestDohDownLaterStageNoAddressKeepsEarlierStage(t *testing.T) {
 	}
 }
 
-// The held "no address" is the result when the earlier stage never answers, and
-// it is not cached while the lookup still waits.
+// The negative TTL of a raw response's SOA record, as a stub reads it.
+func dohNegativeTtl(t *testing.T, response []byte) time.Duration {
+	var message dnsmessage.Message
+	if err := message.Unpack(response); err != nil {
+		t.Fatal(err)
+	}
+	for _, authority := range message.Authorities {
+		if soa, ok := authority.Body.(*dnsmessage.SOAResource); ok {
+			return time.Duration(min(authority.Header.TTL, soa.MinTTL)) * time.Second
+		}
+	}
+	t.Fatal("no SOA record")
+	return 0
+}
+
+// A "no address" is held for an earlier server only for dohMissHoldCap after
+// it arrives, also when its own group still waits for a silent server. What the
+// cap ended is kept briefly.
+func TestDohDownHeldMissEndsAtTheCap(t *testing.T) {
+	// the backups start after the head start
+	allBackups := dohScripts(dohScript{}, dohScript{say: "nxdomain"})
+	oneBackup := dohScripts(dohScript{}, dohScript{})
+	oneBackup["b1"] = dohScript{say: "nxdomain"}
+	for name, scripts := range map[string]map[string]dohScript{
+		"every backup":                 allBackups,
+		"one backup, the other silent": oneBackup,
+	} {
+		dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
+			addrs, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
+			if len(addrs) != 0 || !authoritative || took < dohMissHoldCap || dohMissHoldCap+2*time.Second < took {
+				t.Errorf("%s: got %v authoritative=%t after %s", name, addrs, authoritative, took)
+			}
+			if !dohCached(cache, "A", "name.example.com") {
+				t.Errorf("%s: not cached", name)
+			}
+			time.Sleep(cache.settings.MinCacheTtl + time.Second)
+			public := dohScript{say: "192.0.2.1"}
+			cache.httpClient = dohScriptClient(dohScripts(public, public))
+			addrs, _, _ = dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
+			if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.1")}) {
+				t.Errorf("%s: got %v after the minimum ttl", name, addrs)
+			}
+		})
+	}
+	dohScriptTest(t, true, allBackups, func(t *testing.T, cache *DohCache) {
+		start := time.Now()
+		response, ok := cache.Forward(t.Context(), dnsmessage.TypeA, "name.example.com")
+		took := time.Since(start)
+		if !ok || !parseDohWire(response, dnsmessage.TypeA).Miss || took < dohMissHoldCap || dohMissHoldCap+2*time.Second < took {
+			t.Fatalf("forward: ok=%t after %s, want the NXDOMAIN at the cap", ok, took)
+		}
+		if ttl := dohNegativeTtl(t, response); cache.settings.MinCacheTtl < ttl {
+			t.Errorf("forward: negative ttl %s", ttl)
+		}
+	})
+}
+
+// A lookup shorter than the cap ends at its deadline, and nothing is cached.
 func TestDohDownHeldMissEndsAtTheDeadline(t *testing.T) {
 	scripts := dohScripts(dohScript{}, dohScript{say: "nxdomain"})
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
-		done := make(chan struct{})
-		var addrs []netip.Addr
-		var authoritative bool
-		var took time.Duration
-		go func() {
-			defer close(done)
-			addrs, authoritative, took = dohScriptQuery(cache, 8*time.Second, "A", "name.example.com")
-		}()
-		time.Sleep(4 * time.Second)
-		if dohCached(cache, "A", "name.example.com") {
-			t.Error("cached while the default could still answer")
-		}
-		<-done
-		if len(addrs) != 0 || !authoritative || took != 8*time.Second {
+		addrs, authoritative, took := dohScriptQuery(cache, 2*time.Second, "A", "name.example.com")
+		if len(addrs) != 0 || !authoritative || took != 2*time.Second {
 			t.Errorf("got %v authoritative=%t after %s, want the miss at the deadline", addrs, authoritative, took)
 		}
+		if dohCached(cache, "A", "name.example.com") {
+			t.Error("cached")
+		}
 	})
+}
+
+// A public address that arrives before the cap ends still wins.
+func TestDohDownPublicAnswerWithinTheCapWins(t *testing.T) {
+	scripts := dohScripts(dohScript{}, dohScript{say: "nxdomain"})
+	// the backups answer after about a second
+	scripts["d1"] = dohScript{after: dohMissHoldCap, say: "192.0.2.1"}
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
-		response, ok := cache.Forward(t.Context(), dnsmessage.TypeA, "name.example.com")
-		if !ok || !parseDohWire(response, dnsmessage.TypeA).Miss {
-			t.Errorf("forward: ok=%t, want the backup's NXDOMAIN", ok)
+		addrs, _, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
+		if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.1")}) {
+			t.Errorf("got %v after %s", addrs, took)
 		}
 	})
 }
@@ -192,6 +252,11 @@ func TestDohDownMissEndsAtOnceAfterEarlierStages(t *testing.T) {
 		// the backups start at once, one stagger apart
 		if !authoritative || took != cache.settings.DohServerStagger {
 			t.Errorf("authoritative=%t after %s", authoritative, took)
+		}
+		// no cap ended this one, so it keeps the usual lifetime
+		time.Sleep(cache.settings.MinCacheTtl + time.Second)
+		if _, authoritative, took = dohScriptQuery(cache, 15*time.Second, "A", "name.example.com"); !authoritative || took != 0 {
+			t.Errorf("not cached: authoritative=%t after %s", authoritative, took)
 		}
 	})
 }

@@ -172,6 +172,9 @@ type DohSettings struct {
 	// carriedNames marks settings for names resolved for others, whose answers
 	// are passed on as given (checkDohAnswer).
 	carriedNames bool
+	// missSeen, when set, is told of each "no such name" or empty reply as it
+	// arrives, before the servers asked with it have finished (askWhileDown)
+	missSeen func()
 	// MaxConcurrentResolutions bounds in-flight resolutions (DohCache.resolveSem) so a burst
 	// or flood of distinct names cannot fan out unbounded. 0 uses a sane default.
 	MaxConcurrentResolutions int
@@ -977,6 +980,10 @@ func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, 
 			return dohStageReply[[]byte]{value: response, answered: answered, miss: ok && !answered, final: ok, responded: responded, exhausted: exhausted}
 		})
 		// only a usable response has a value
+		if reply.capped {
+			// the caller's stub must not keep it for the zone's negative ttl
+			return clampDohNegativeTtl(reply.value, self.settings.MinCacheTtl), true
+		}
 		return reply.value, reply.value != nil
 	}
 	response, ok, responded, exhausted := self.forwardRaw(ctx, self.httpClient, self.settings, primaries, qType, name)
@@ -1284,6 +1291,8 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 
 	addrExpirations := map[netip.Addr]time.Time{}
 	cacheMiss := false
+	// a miss that dohMissHoldCap ended is kept for MinCacheTtl only
+	briefMiss := false
 	minCacheTtl := self.settings.MinCacheTtl
 	var bootstrapHardExpiration time.Time
 
@@ -1306,6 +1315,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		}
 		if len(addrExpirations) == 0 && queryResult.Miss {
 			cacheMiss = true
+			briefMiss = queryResult.BriefMiss
 		}
 	}
 
@@ -1453,6 +1463,9 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 			AddrExpirations: addrExpirations,
 			Miss:            cacheMiss && len(addrExpirations) == 0,
 			HardExpiration:  bootstrapHardExpiration,
+		}
+		if r.Miss && briefMiss {
+			r.HardExpiration = now.Add(minCacheTtl)
 		}
 		func() {
 			self.stateLock.Lock()
@@ -1904,6 +1917,9 @@ type dohQueryResult struct {
 	// Empty for an address query.
 	Txts []string
 	Miss bool
+	// BriefMiss is set when the Miss was taken because dohMissHoldCap ended,
+	// with an earlier server still to answer
+	BriefMiss bool
 	// Responded is set when a server sent a DNS response of any kind.
 	Responded bool
 	// Exhausted is set when every server was asked and none responded.
@@ -2076,6 +2092,9 @@ func dohQueryWithClientResult(
 			}
 			if result.Miss {
 				mergedResult.Miss = true
+				if settings.missSeen != nil {
+					settings.missSeen()
+				}
 			}
 			mergedResult.Responded = mergedResult.Responded || result.Responded
 			if 0 < len(result.LastResortTtls) {
@@ -2392,7 +2411,7 @@ type DohResult struct {
 	Miss            bool
 	// HardExpiration, when set, is the last instant the result may be served
 	// at all. Serve-stale does not extend it. Only answers from the bootstrap
-	// plain dns fallback carry one.
+	// plain dns fallback and misses that dohMissHoldCap ended carry one.
 	HardExpiration time.Time
 }
 
@@ -2404,6 +2423,9 @@ type DohResult struct {
 // forever.
 func (self *DohResult) Valid(now time.Time, missExpiration time.Duration) bool {
 	if len(self.AddrExpirations) == 0 {
+		if !self.HardExpiration.IsZero() && self.HardExpiration.Before(now) {
+			return false
+		}
 		return self.Miss && !self.Time.Add(missExpiration).Before(now)
 	}
 	for _, expireTime := range self.AddrExpirations {
