@@ -1035,7 +1035,10 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 ) ([]string, error) {
 	dohSettings, systemFallback := self.bootstrapResolution()
 	if dohSettings != nil {
-		if txts := DohQueryTxt(ctx, dohSettings, name); 0 < len(txts) {
+		dohCtx, cancel := bootstrapDohContext(ctx, systemFallback)
+		txts := DohQueryTxt(dohCtx, dohSettings, name)
+		cancel()
+		if 0 < len(txts) {
 			return txts, nil
 		}
 	}
@@ -1047,6 +1050,19 @@ func (self *ExtenderNetworkClient) resolveDnsTxt(
 		customResolver = self.clientStrategy.settings.ConnectSettings.Resolver
 	}
 	return dialResolver(customResolver).LookupTXT(ctx, name)
+}
+
+// bootstrapDohContext is the context of the DoH step of a bootstrap lookup.
+// With a system resolver to fall back to and a deadline to share, DoH gets
+// three quarters of the time left. A network that drops all DoH then still has
+// time for the system resolver, and the backup servers still have time after
+// silent default servers.
+func bootstrapDohContext(ctx context.Context, systemFallback bool) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && systemFallback {
+		remaining := time.Until(deadline)
+		return context.WithTimeout(ctx, remaining-remaining/4)
+	}
+	return context.WithCancel(ctx)
 }
 
 var errExtenderBootstrapNoProxiedAnswer = errors.New("no answer through the proxy's DoH")

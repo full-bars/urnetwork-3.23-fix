@@ -244,7 +244,7 @@ func (self *ExtenderNetworkClient) resolveDnsProgress(
 		}
 	}
 	if dohSettings != nil {
-		queryCtx, cancel := context.WithCancel(ctx)
+		queryCtx, cancel := bootstrapDohContext(ctx, systemFallback)
 		results := make(chan []netip.Addr, 2)
 		var workers sync.WaitGroup
 		defer func() {
