@@ -195,31 +195,18 @@ func backupDohServers(lists *dohServerLists) []DohServer {
 	return lists.backupDoh
 }
 
-// How long a cache keeps part of each lookup for the backups after no primary
-// responded.
+// How long the primaries stay marked down after they last gave no response.
 const dohPrimaryDownExpiration = 5 * time.Minute
 
-// dohPrimaryState remembers that a cache's primaries last gave no response. It
-// does not stop them being asked: every lookup still asks them first.
+// dohPrimaryState remembers that a cache's primaries last gave no response.
 type dohPrimaryState struct {
 	downUntil atomic.Int64
+	// the default asked first while down, in turn (askWhileDown)
+	probeNext atomic.Uint64
 }
 
-// bound is the context and settings of the primary stage. While the primaries
-// are down and the lookup has a deadline, they get half of the time that is
-// left, with their launches close enough together that all of them are asked
-// within it. Otherwise nothing changes, so a slow link loses no time.
-func (self *dohPrimaryState) bound(ctx context.Context, settings *DohSettings, primaryCount int) (context.Context, context.CancelFunc, *DohSettings) {
-	if self != nil && time.Now().UnixNano() < self.downUntil.Load() && 0 < primaryCount {
-		if deadline, ok := ctx.Deadline(); ok {
-			share := time.Until(deadline) / 2
-			boundCtx, cancel := context.WithTimeout(ctx, share)
-			bounded := *settings
-			bounded.DohServerStagger = min(settings.DohServerStagger, share/time.Duration(2*primaryCount))
-			return boundCtx, cancel, &bounded
-		}
-	}
-	return ctx, func() {}, settings
+func (self *dohPrimaryState) down() bool {
+	return self != nil && time.Now().UnixNano() < self.downUntil.Load()
 }
 
 func (self *dohPrimaryState) observe(responded bool, exhausted bool) {
@@ -254,17 +241,31 @@ func dohQueryTiered(
 	settings *DohSettings,
 	domains ...string,
 ) *dohQueryResult {
-	primaryCtx, cancel, primarySettings := ctx, context.CancelFunc(func() {}), settings
-	if 0 < len(backups) {
-		primaryCtx, cancel, primarySettings = state.bound(ctx, settings, len(primaries))
+	ask := func(ctx context.Context, settings *DohSettings, servers []DohServer) *dohQueryResult {
+		return dohQueryWithClientResult(ctx, httpClient, stats, servers, ipVersion, recordType, settings, domains...)
 	}
-	defer cancel()
-	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
+	if 0 < len(backups) && state.down() {
+		reply := askWhileDown(ctx, state, settings, primaries, backups, func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[*dohQueryResult] {
+			result := ask(ctx, settings, servers)
+			return dohStageReply[*dohQueryResult]{
+				value:     result,
+				answered:  0 < len(result.AddrTtls) || 0 < len(result.Txts),
+				miss:      result.Miss,
+				responded: result.Responded,
+				exhausted: result.Exhausted,
+			}
+		})
+		if reply.value == nil {
+			return newDohQueryResult()
+		}
+		return reply.value
+	}
+	result := ask(ctx, settings, primaries)
 	state.observe(result.Responded, result.Exhausted)
 	if len(backups) == 0 || !result.Exhausted || ctx.Err() != nil {
 		return result
 	}
-	return dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+	return ask(ctx, settings, backups)
 }
 
 // UserDnsServers returns the named servers of the process.

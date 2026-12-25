@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn, the backups about a second later, and the other defaults only if the backups fail. Any response from a default ends this.
 - **A false DoH answer for a platform name is dropped.** An unspecified, loopback, private, link local or multicast address for a name under `bringyour.com` or `ur.network` counts as no answer from that server, and the other servers are asked.
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.

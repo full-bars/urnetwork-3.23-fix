@@ -960,7 +960,7 @@ func (self *DohCache) Forward(ctx context.Context, qType dnsmessage.Type, domain
 	}
 	if rs.EnableLocalDoh {
 		servers := self.servers.localDoh
-		response, ok, _ := self.forwardRaw(forwardCtx, self.localHttpClient, self.settings, servers, qType, name)
+		response, ok, _, _ := self.forwardRaw(forwardCtx, self.localHttpClient, self.settings, servers, qType, name)
 		return response, ok
 	}
 	return nil, false
@@ -970,17 +970,19 @@ func (self *DohCache) Forward(ctx context.Context, qType dnsmessage.Type, domain
 func (self *DohCache) forwardTiered(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
 	primaries := self.servers.remoteDoh
 	backups := backupDohServers(self.servers)
-	primaryCtx, cancel, primarySettings := ctx, context.CancelFunc(func() {}), self.settings
-	if 0 < len(backups) {
-		primaryCtx, cancel, primarySettings = self.primaryState.bound(ctx, self.settings, len(primaries))
+	if 0 < len(backups) && self.primaryState.down() {
+		reply := askWhileDown(ctx, &self.primaryState, self.settings, primaries, backups, func(ctx context.Context, settings *DohSettings, servers []DohServer) dohStageReply[[]byte] {
+			response, ok, responded, exhausted := self.forwardRaw(ctx, self.httpClient, settings, servers, qType, name)
+			return dohStageReply[[]byte]{value: response, answered: ok, responded: responded, exhausted: exhausted}
+		})
+		return reply.value, reply.answered
 	}
-	defer cancel()
-	response, ok, exhausted := self.forwardRaw(primaryCtx, self.httpClient, primarySettings, primaries, qType, name)
-	self.primaryState.observe(ok, exhausted)
+	response, ok, responded, exhausted := self.forwardRaw(ctx, self.httpClient, self.settings, primaries, qType, name)
+	self.primaryState.observe(responded, exhausted)
 	if ok || len(backups) == 0 || !exhausted || ctx.Err() != nil {
 		return response, ok
 	}
-	response, ok, _ = self.forwardRaw(ctx, self.httpClient, self.settings, backups, qType, name)
+	response, ok, _, _ = self.forwardRaw(ctx, self.httpClient, self.settings, backups, qType, name)
 	return response, ok
 }
 
@@ -995,17 +997,17 @@ func (self *DohCache) forwardRaw(
 	servers []DohServer,
 	qType dnsmessage.Type,
 	name string,
-) (response []byte, usable bool, exhausted bool) {
+) (response []byte, usable bool, responded bool, exhausted bool) {
 	if len(servers) == 0 || settings.RequestTimeout <= 0 {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	// reserve memory from the optional budget; blocks until available (or ctx
 	// ends). released on return. no-op when MemoryTarget is nil.
-	if self.settings.MemoryTarget != nil {
-		if !self.settings.MemoryTarget.Acquire(ctx, dohQueryReserveByteCount) {
-			return nil, false, false
+	if settings.MemoryTarget != nil {
+		if !settings.MemoryTarget.Acquire(ctx, dohQueryReserveByteCount) {
+			return nil, false, false, false
 		}
-		defer self.settings.MemoryTarget.Release(dohQueryReserveByteCount)
+		defer settings.MemoryTarget.Release(dohQueryReserveByteCount)
 	}
 
 	orderedServers := servers
@@ -1050,19 +1052,18 @@ func (self *DohCache) forwardRaw(
 		}
 	})
 
-	responded := false
 	for range orderedServers {
 		select {
 		case <-ctx.Done():
-			return nil, false, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
+			return nil, false, responded, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
 		case result := <-results:
 			if result.ok {
-				return result.data, true, false
+				return result.data, true, true, false
 			}
 			responded = responded || result.responded
 		}
 	}
-	return nil, false, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
+	return nil, false, responded, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
 }
 
 // Close shuts the cache down: it cancels any in-flight DoH queries (derived from
