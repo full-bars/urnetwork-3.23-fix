@@ -345,8 +345,23 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			m.copyOnExit(buf)
 		}
 	}()
-	scr.SetMouse(m.mouse)
-	lastMouse := m.mouse
+	// The copy the c key asked for, until the drawer can send it. One still
+	// waiting when top ends is sent after the drawer has stopped.
+	var copyJob func() string
+	defer func() {
+		if copyJob != nil {
+			copyJob()
+		}
+	}()
+	// Stopped before the deferred copy and Close above, which write to the
+	// terminal themselves.
+	drawer := startTopDrawer(scr)
+	defer drawer.stop()
+	// The first frame goes out before any fetch is started, so it cannot be
+	// overtaken by a result.
+	if err := drawer.wait(); err != nil {
+		return err
+	}
 	// A screen is here, so the banner may offer the fix.
 	m.lingerFixable = true
 	var motionTicker *time.Ticker
@@ -364,10 +379,6 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		}
 		if _, ok := src.(socketTopSource); ok && !lingerBusy && (lingerAt.IsZero() || m.now().Sub(lingerAt) >= 30*time.Second) {
 			fetchLinger()
-		}
-		if m.mouse != lastMouse {
-			scr.SetMouse(m.mouse)
-			lastMouse = m.mouse
 		}
 		if hasProxyGrid && !detailBusy && m.cur >= 0 && m.cur < len(m.providers) && m.wantProxyDetail(m.now()) {
 			fetchDetail(m.gen, m.providers[m.cur])
@@ -415,14 +426,20 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 		// fast refresh interval is over a hundred wakeups a second. Drawing on
 		// each one costs a core's worth of CPU and sends the whole changed
 		// screen down the terminal link every time.
+		//
+		// Nothing is rendered while the drawer is busy, so a stalled terminal
+		// costs no work and the next frame is a current one.
 		var frameWait <-chan time.Time
-		if dirty {
+		if copyJob != nil && drawer.idle {
+			drawer.do(copyJob)
+			copyJob = nil
+		}
+		if dirty && drawer.idle {
 			if since := time.Since(lastDraw); lastDraw.IsZero() || since >= topMinFrame {
-				w, h := scr.Size()
-				buf.Resize(w, h)
+				buf.Resize(drawer.w, drawer.h)
 				buf.Fill(buf.Rect(), ' ', tui.Style{})
 				m.render(buf)
-				scr.Draw(buf)
+				drawer.draw(buf, m.mouse)
 				lastDraw, dirty = time.Now(), false
 			} else {
 				frameWait = time.After(topMinFrame - since)
@@ -440,6 +457,19 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			motionC = nil
 		}
 		select {
+		case r, open := <-drawer.ready:
+			notice, err := drawer.took(r, open)
+			if err != nil {
+				return err
+			}
+			if notice != "" {
+				m.setNotice(notice)
+				dirty = true
+			}
+			// the terminal was resized while the frame was on its way
+			if buf.Width() != drawer.w || buf.Height() != drawer.h {
+				dirty = true
+			}
 		case <-motionC:
 			dirty = true
 		case <-ctx.Done():
@@ -462,8 +492,13 @@ func runTop(ctx context.Context, scr tcellui.Screen, m *topModel, src topSource,
 			case topQuit:
 				return nil
 			case topCopy:
-				m.copyFrame(buf)
+				// taken now, from the frame the user is looking at
+				copyJob = m.copyJob(buf)
 			case topLingerEnable:
+				// the fix takes the terminal, so no frame may be on its way to it
+				if err := drawer.wait(); err != nil {
+					return err
+				}
 				// The fix runs here, on the loop's own goroutine: it may hand
 				// the terminal to a sudo prompt, so nothing else may draw. A
 				// terminal that did not come back cannot take a frame or a key,

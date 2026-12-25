@@ -332,12 +332,20 @@ func topClipMessage(r topClipResult) string {
 	return fmt.Sprintf("could not copy the screen: %v", r.err)
 }
 
-// copyFrame sends the frame the loop last drew to the clipboard. It runs on the
-// loop goroutine, so it reads the buffer the loop owns and never writes to the
-// terminal itself: the result is reported as the next frame's message line.
-func (m *topModel) copyFrame(b *tui.Buffer) {
+// copyJob takes the text of the frame the loop last drew and returns the send,
+// which runs on the drawer because it writes to the terminal. The send returns
+// the message line for the next frame. It is nil when there is nothing to copy.
+func (m *topModel) copyJob(b *tui.Buffer) func() string {
 	if m.clip == nil || b.Width() == 0 || b.Height() == 0 {
-		return
+		return nil
 	}
-	m.setNotice(topClipMessage(m.clip.copy(copyText(b, m.copyPlain))))
+	clip, text := m.clip, copyText(b, m.copyPlain)
+	return func() string { return topClipMessage(clip.copy(text)) }
+}
+
+// copyFrame is copyJob run at once, for a caller with no drawer.
+func (m *topModel) copyFrame(b *tui.Buffer) {
+	if job := m.copyJob(b); job != nil {
+		m.setNotice(job())
+	}
 }
