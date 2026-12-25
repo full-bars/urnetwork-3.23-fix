@@ -188,6 +188,19 @@ if [ "$os" = OpenBSD ]; then
         assert_rolled_back "a failed link"
     }
 fi
+if [ "$os" = FreeBSD ]; then
+    # started by hand while urnetwork_enable is NO
+    setup running
+    touch "$state/disabled"
+    update_now
+    assert_eq 0 "$rc" "an update works for a service that is not enabled"
+    assert_eq "new binary" "$(running)" "a service that is not enabled runs the new version"
+    out="$( (do_stop) 2>&1)"; rc=$?
+    assert_eq 0 "$rc" "stop works for a service that is not enabled"
+    assert_eq "stopped" "$(running)" "stop stops a service that is not enabled"
+    out="$( (do_start) 2>&1)"; rc=$?
+    assert_eq 0 "$rc" "start works for a service that is not enabled"
+fi
 
 if [ "$fails" -ne 0 ]; then
     printf 'FAILED (%d failures)\n' "$fails"

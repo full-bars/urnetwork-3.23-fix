@@ -421,16 +421,19 @@ install_cleanup() {
     exit "$_status"
 }
 
+# The one* commands also work while urnetwork_enable is NO in rc.conf. Without
+# the prefix rc.subr refuses, so an operator who starts the provider by hand
+# could not update or stop it.
 load_service() {
-    priv service "$service_name" start
+    priv service "$service_name" onestart
 }
 
 unload_service() {
-    priv service "$service_name" stop
+    priv service "$service_name" onestop
 }
 
 restart_service() {
-    priv service "$service_name" restart
+    priv service "$service_name" onerestart
 }
 
 service_running() {

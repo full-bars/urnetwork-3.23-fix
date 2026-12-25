@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **The FreeBSD installer can update a provider that is not enabled at boot.** With `urnetwork_enable=NO` the service command refuses a plain restart, so every update of a provider started by hand failed and rolled back. `start`, `stop` and `restart` had the same problem.
 - **A FreeBSD or OpenBSD update keeps the backup until the new provider has stayed up.** A new version that exited right after the start was reported as installed, and the previous binary was already deleted.
 - **The FreeBSD installer stops when it cannot write the service script.** The script was overwritten in place with no check. On a full disk it ended up empty, and an empty script passes every service command, so the installer reported success while the old version kept running and nothing started at boot.
 - **A FreeBSD or OpenBSD update that is interrupted goes back to the previous provider.** A dropped session between the stop and the start left the provider stopped. Every exit after the binary is replaced now puts the backup back and starts it if it ran before.
