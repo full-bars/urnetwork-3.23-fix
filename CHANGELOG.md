@@ -36,7 +36,7 @@
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service.
 - **The Linux uninstall script stops the services first.** If the system service cannot be stopped, for example without sudo, nothing is removed.
 - **A slow disk no longer holds up logging.** The client limit summary syncs its line without blocking the reader of the RAM log.
-- **A stalled disk no longer holds up the last log writes at exit.** They now have a time limit, at exit and at a hotswap.
+- **A stalled disk no longer holds up the last writes at exit.** Logs, state files and counters now have a time limit, at exit and at a hotswap.
 - **The extender secret is no longer written to the log.** A log line could print the whole extender settings, secret included. It now shows the profile, the address and the first 8 bytes of the public key.
 - **Windows: `urnet-tools` no longer waits forever for a locked settings file.** It gives up after the same wait as on Linux.
 - **Usage history forgets proxies whose stored totals are gone.** The provider kept the last counters of every proxy it ever reported, even after the per-proxy stored total it could be seeded from had expired or been evicted. The heartbeat now drops a baseline once that stored total is gone, so the map stays bounded without counting seeded bytes again.
