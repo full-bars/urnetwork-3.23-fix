@@ -70,7 +70,7 @@ func TestHotswapDrainExitsOnAStalledDisk(t *testing.T) {
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
 	endDrain()
-	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	select {
 	case code := <-exited:
 		if code != 0 {

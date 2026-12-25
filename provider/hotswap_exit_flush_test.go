@@ -53,7 +53,7 @@ func TestHotswapDrainFlushesStoresWithoutCollectors(t *testing.T) {
 	lifetimeCollectorMu.Unlock()
 	tracker.Observe(connect.Id{3}, now)
 
-	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	hotswapDrainMu.Lock()
 	drainDone = hotswapDrainDone
 	hotswapDrainMu.Unlock()
@@ -128,7 +128,7 @@ func TestHotswapDrainFlushesVitalsBeforeExit(t *testing.T) {
 	lifetimeCollectorCancel = nil
 	lifetimeCollectorMu.Unlock()
 
-	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, func() {}, &HotswapParentSession{}, os.Getpid(), true)
 	hotswapDrainMu.Lock()
 	drainDone = hotswapDrainDone
 	hotswapDrainMu.Unlock()

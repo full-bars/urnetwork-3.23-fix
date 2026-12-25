@@ -284,7 +284,7 @@ func waitForHotswapDrain(timeout time.Duration) bool {
 	}
 }
 
-func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int) {
+func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session *HotswapParentSession, parentPID int, mainPIDNotified bool) {
 	isHotSwapDraining.Store(true)
 	done := make(chan struct{})
 	hotswapDrainMu.Lock()
@@ -346,12 +346,18 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// final sample, with the client count, and persist it before terminating.
 		flushLifetimeAndClientsOnExit(5 * time.Second)
 		isHotSwapDraining.Store(false)
-		if candidateDied {
+		if candidateDied || !mainPIDNotified {
 			// The candidate already holds MainPID/traffic ownership; it died before
 			// taking over, so no process is left serving. Exit non-zero so systemd
 			// Restart=on-failure (or the Docker supervision loop) restarts the unit
 			// instead of leaving the node silently offline after a clean exit(0).
-			critLogBounded(exitLogWait, "FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+			// The same applies when systemd was never told the successor owns the
+			// unit: a clean exit(0) makes it stop the unit and the successor with it.
+			if candidateDied {
+				critLogBounded(exitLogWait, "FATAL: hotswap candidate died during parent drain; exiting non-zero for supervisor restart")
+			} else {
+				critLogBounded(exitLogWait, "FATAL: systemd MAINPID was not handed to the successor; exiting non-zero for supervisor restart")
+			}
 			// No candidate is left to catch up, so this exit has to persist the
 			// counters itself: it skips main's shutdown block the same way the
 			// clean path does.
@@ -841,7 +847,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 			return err
 		}
 		yieldCoordinatorSession()
-		handoffDrainParent(ctx, cancel, session, parentPID)
+		handoffDrainParent(ctx, cancel, session, parentPID, true)
 		return nil
 	}
 
@@ -955,8 +961,10 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 	yieldCoordinatorSession()
 
 	// Update systemd service manager with new MainPID (if running under systemd)
+	mainPIDNotified := true
 	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("NOTIFY_SOCKET") != "" {
 		if err := notifySystemdMainPID(childPID); err != nil {
+			mainPIDNotified = false
 			if errors.Is(err, ErrNoNotifySocket) {
 				tlog("⚠️ [hotswap] Running under systemd without Type=notify (NOTIFY_SOCKET unset). MainPID update skipped.\n")
 			} else {
@@ -967,7 +975,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		}
 	}
 
-	handoffDrainParent(ctx, cancel, session, parentPID)
+	handoffDrainParent(ctx, cancel, session, parentPID, mainPIDNotified)
 	return nil
 }
 

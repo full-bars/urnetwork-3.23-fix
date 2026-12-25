@@ -77,7 +77,7 @@ func TestHotswapDrainWaitsForProxyWorkersBeforeFinalSample(t *testing.T) {
 	})
 
 	drainCtx, endDrain := context.WithCancel(context.Background())
-	handoffDrainParent(drainCtx, cancelWorker, &HotswapParentSession{}, os.Getpid())
+	handoffDrainParent(drainCtx, cancelWorker, &HotswapParentSession{}, os.Getpid(), true)
 	endDrain()
 
 	if waitForHotswapDrain(250 * time.Millisecond) {
