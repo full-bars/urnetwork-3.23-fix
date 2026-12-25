@@ -2897,8 +2897,11 @@ openrc_state_symlink_refused ()
 {
     [ -L "$1/.urnetwork" ] || return 1
     _symlink_target="$(readlink -f "$1/.urnetwork" 2>/dev/null || true)"
+    # The home itself can be reached through a symlink, so compare resolved
+    # paths. An empty result must not become a pattern that matches everything.
+    _symlink_home="$(readlink -f "$1" 2>/dev/null || true)"
     case "$_symlink_target" in
-        "$1"/*)
+        "${_symlink_home:-$1}"/*)
             return 1
             ;;
     esac
@@ -2907,7 +2910,15 @@ openrc_state_symlink_refused ()
     else
         pr_err "%s/.urnetwork points OUTSIDE the home (%s) — refusing to change ownership through it" "$1" "$_symlink_target"
     fi
-    pr_err "remove the symlink and re-run the installer"
+    # Removing the link alone would start the provider with an empty state
+    # directory, so name the way that keeps the login.
+    if [ -n "$_symlink_target" ] && [ -d "$_symlink_target" ]; then
+        pr_err "The provider's login and proxy state are in %s. Do not only remove the symlink: the provider would start without its login." "$_symlink_target"
+        pr_err "Stop the service, move the state into the home, then re-run the installer: rc-service urnetwork stop; rm '%s/.urnetwork' && cp -a '%s' '%s/.urnetwork'" "$1" "$_symlink_target" "$1"
+        pr_err "To keep the state on the other disk, use a bind mount at %s/.urnetwork in place of the symlink." "$1"
+    else
+        pr_err "The symlink has no usable target. If the provider's login and proxy state are on another disk, mount it first. Then replace the symlink with that directory, or with a bind mount of it, and re-run the installer."
+    fi
     return 0
 }
 

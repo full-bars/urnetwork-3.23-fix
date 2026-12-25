@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- **The OpenRC installer keeps the login when it refuses a linked state directory.** The refusal now names the directory that holds the login and the commands that move it, or a bind mount. It also accepts a link that stays inside a home that is itself reached through a symlink.
 - **DoH redirects stay on the same server.** Redirects to another host or port, or to plain HTTP, fail that server.
 
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
