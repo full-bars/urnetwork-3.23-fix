@@ -3414,6 +3414,22 @@ func provide(opts docopt.Opts) {
 	// command so a client can request graceful shutdown remotely.
 	globalControlState.shutdownFn = cancel
 	var cleanupControlSocket func()
+	// A handoff abandoned after the commit point leaves the parent serving
+	// with the control socket it closed for the successor. Rebind it so
+	// urnet-tools can reach the provider again and the updater does not read
+	// a silent socket as a failed update.
+	setReopenHook(func() error {
+		if cleanupControlSocket != nil {
+			return nil
+		}
+		cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{})
+		if err != nil {
+			return err
+		}
+		cleanupControlSocket = cleanup
+		return nil
+	})
+	defer setReopenHook(nil)
 	if !isHotSwapCandidate {
 		var err error
 		// A command can arrive after the merge above consumed the queue but

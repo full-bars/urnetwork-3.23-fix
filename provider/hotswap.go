@@ -237,8 +237,7 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 		Version: RequireVersion(),
 	}); err != nil {
 		tlog("❌ [hotswap] Failed to send TAKEOVER: %v. Aborting handoff; live provider retained.\n", err)
-		session.Kill()
-		return err
+		return errors.Join(err, abortBatonHandoff(session))
 	}
 
 	// Wait for mandatory ACK from candidate before yielding our own
@@ -255,14 +254,12 @@ func handoffBatonSendTakeover(session *HotswapParentSession, parentPID, childPID
 	case res := <-ackCh:
 		if res.err != nil || res.msg.Type != HotswapMsgAck {
 			tlog("❌ [hotswap] Candidate failed active takeover (%v). Aborting handoff; live provider retained.\n", res.err)
-			session.Kill()
-			return fmt.Errorf("candidate takeover unconfirmed: %v", res.err)
+			return errors.Join(fmt.Errorf("candidate takeover unconfirmed: %v", res.err), abortBatonHandoff(session))
 		}
 		tlog("⚡ [hotswap] Candidate PID %d confirmed active takeover (ACK received)!\n", childPID)
 	case <-time.After(HotSwapAckTimeout):
 		tlog("❌ [hotswap] Candidate takeover ACK timed out (>%s). Aborting handoff; live provider retained.\n", HotSwapAckTimeout)
-		session.Kill()
-		return fmt.Errorf("candidate takeover ACK timed out (>%s)", HotSwapAckTimeout)
+		return errors.Join(fmt.Errorf("candidate takeover ACK timed out (>%s)", HotSwapAckTimeout), abortBatonHandoff(session))
 	}
 
 	return nil
@@ -705,6 +702,46 @@ func quiesceControlSocket() {
 	}
 	// Close the socket before aborting the in-flight capture.
 	abortDiagForHotSwap()
+}
+
+// controlSocketReopenForHotSwap rebinds the running process's control socket
+// after a handoff is abandoned. The commit point closes the socket before the
+// candidate confirms takeover, so an abort after that point leaves the parent
+// serving with no socket: urnet-tools cannot reach it, and the updater reads a
+// silent socket as a failed update and skips its rollback. Set by cmdProvide
+// alongside the quiesce hook. Idempotent; safe when nil.
+var controlSocketReopenForHotSwap func() error
+
+// setReopenHook installs or clears the reopen hook.
+func setReopenHook(f func() error) {
+	quiesceMu.Lock()
+	controlSocketReopenForHotSwap = f
+	quiesceMu.Unlock()
+}
+
+// reopenControlSocket runs the installed reopen hook, if any.
+func reopenControlSocket() error {
+	quiesceMu.Lock()
+	f := controlSocketReopenForHotSwap
+	quiesceMu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
+// abortBatonHandoff ends a handoff the parent is abandoning after the commit
+// point. The parent keeps serving, so the control socket it closed for the
+// successor has to answer again.
+func abortBatonHandoff(session *HotswapParentSession) error {
+	// Kill the candidate first: if it already bound the socket, its exit
+	// frees the path the rebind needs.
+	session.Kill()
+	if err := reopenControlSocket(); err != nil {
+		tlog("❌ [hotswap] Failed to restore control socket after aborted handoff: %v\n", err)
+		return fmt.Errorf("restore control socket after aborted handoff: %w", err)
+	}
+	return nil
 }
 
 // recordHotSwapAndFlush records the handoff in the audit ring and flushes
