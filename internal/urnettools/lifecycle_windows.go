@@ -31,6 +31,12 @@ func setAutoStart(p Provider, on bool) error {
 		if err := runSchtasks("/create", "/f", "/tn", taskName, "/tr", tr, "/sc", "onlogon"); err != nil {
 			return err
 		}
+		// schtasks /create leaves the 72-hour execution limit, the battery
+		// restrictions and no restart rule. The task is already created, so a
+		// failure here keeps autostart working as before.
+		if err := applyAutoStartTaskSettings(taskName); err != nil {
+			fmt.Fprintf(os.Stderr, "urnetwork autostart: task settings not applied: %v\n", err)
+		}
 		return removeLegacyStartupLnk()
 	}
 	_ = deleteTaskIfExists(taskName)
@@ -111,6 +117,45 @@ func toolExePath() string {
 		return filepath.Clean(exe)
 	}
 	return "urnet-tools.exe"
+}
+
+// applyAutoStartTaskSettings rewrites the task's XML so it has no 72-hour
+// execution limit, no battery restrictions and a restart on failure. The task
+// schtasks /create wrote stays in place when any step fails.
+func applyAutoStartTaskSettings(taskName string) error {
+	raw, err := schtasksOutput("/query", "/tn", taskName, "/xml")
+	if err != nil {
+		return err
+	}
+	text, encode := decodeTaskXML(raw)
+	patched, err := patchAutoStartTaskXML(text)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp("", "urnetwork-task-*.xml")
+	if err != nil {
+		return err
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	if _, err := f.Write(encode(patched)); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return runSchtasks("/create", "/f", "/tn", taskName, "/xml", path)
+}
+
+// schtasksOutput runs schtasks and returns its stdout bytes.
+func schtasksOutput(subcommand string, args ...string) ([]byte, error) {
+	full := append([]string{subcommand}, args...)
+	out, err := exec.Command("schtasks", full...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("schtasks %s: %w", subcommand, err)
+	}
+	return out, nil
 }
 
 // runSchtasks executes schtasks.exe with the given args and wraps failures
