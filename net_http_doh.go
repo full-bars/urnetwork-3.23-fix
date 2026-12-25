@@ -473,7 +473,7 @@ func httpClientWithDialerCounts(settings *DohSettings, dialContext DialContextFu
 	httpClient := &http.Client{
 		Timeout:       settings.RequestTimeout,
 		Transport:     tr,
-		CheckRedirect: apiCheckRedirect,
+		CheckRedirect: dohCheckRedirect,
 	}
 	return httpClient
 }

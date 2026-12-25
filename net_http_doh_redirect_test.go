@@ -36,12 +36,9 @@ func TestDohClientRefusesHttpsToHttpRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	response, err := client.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusFound {
-		t.Fatalf("status = %d, expected the redirect itself", response.StatusCode)
+	if err == nil {
+		response.Body.Close()
+		t.Fatal("expected the redirect to fail the DoH server")
 	}
 	if plainHits.Load() != 0 {
 		t.Fatal("the plain http redirect target was reached")

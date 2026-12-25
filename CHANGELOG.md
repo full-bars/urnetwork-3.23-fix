@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- **DoH redirects stay on the same server.** Redirects to another host or port, or to plain HTTP, fail that server.
+
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The sign-in challenge check accepts a challenge that names its operator.** From 2027-01-12 the server writes every sign-in challenge as `Challenge: <token> for <operator domain>`. No released command signs a sign-in challenge, so this date does not affect the wallet commands.
