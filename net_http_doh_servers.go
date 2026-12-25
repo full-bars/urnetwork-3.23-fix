@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,13 +55,23 @@ func ParseDnsServers(value string) (DnsServers, error) {
 			continue
 		}
 		u, err := url.Parse(entry)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(entry, "?#") || !validDohPort(u.Port()) {
 			// the entry is not echoed: a url may carry a password
-			return DnsServers{}, fmt.Errorf("each DNS server must be an ip address without a port, or an https DoH url without a user or a query")
+			return DnsServers{}, fmt.Errorf("each DNS server must be an ip address without a port, or an https DoH url without a user, a query or a fragment, and with a port from 1 to 65535 if any")
 		}
 		servers.DohUrls = add(servers.DohUrls, entry)
 	}
 	return servers, nil
+}
+
+// validDohPort reports whether a url with this port can be dialed. A url without
+// one uses the default port.
+func validDohPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	number, err := strconv.Atoi(port)
+	return err == nil && 0 < number && number <= 65535
 }
 
 var (
