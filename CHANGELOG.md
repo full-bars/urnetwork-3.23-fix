@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+### Security
+
+- Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 
 ### Extender
 

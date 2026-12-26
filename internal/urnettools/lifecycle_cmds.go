@@ -111,6 +111,15 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 	if err := guardSystemdProvider(p); err != nil {
 		return err
 	}
+	removeBinary, removeState := os.Remove, os.RemoveAll
+	if !dryRun {
+		var closePlan func()
+		removeBinary, removeState, closePlan, err = prepareUninstall(p)
+		if err != nil {
+			return fmt.Errorf("uninstall preflight: %w (nothing was removed)", err)
+		}
+		defer closePlan()
+	}
 	ok, err := confirmGate("uninstall (remove binary, state, and unit) for "+providerLabel(p), p, force, dryRun)
 	if err != nil {
 		return err
@@ -139,7 +148,7 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 	removedAny := false
 	hadErrors := false
 	if safeRemoveTarget(p.Binary) {
-		if err := os.Remove(p.Binary); err != nil {
+		if err := removeBinary(p.Binary); err != nil {
 			fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove binary %s: %v\n", p.Binary, err)
 			hadErrors = true
 		} else {
@@ -147,7 +156,7 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 		}
 	}
 	if safeRemoveTarget(p.StateDir) {
-		if err := os.RemoveAll(p.StateDir); err != nil {
+		if err := removeState(p.StateDir); err != nil {
 			fmt.Fprintf(os.Stderr, "uninstall: warning: could not remove state dir %s: %v\n", p.StateDir, err)
 			hadErrors = true
 		} else {
