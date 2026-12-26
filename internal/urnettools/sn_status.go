@@ -222,6 +222,7 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 
 	var errs []string
 	epochKnown := false
+	applyDnsBackupSetting(stateDir)
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 
 	// 1. Fetch Network Ranking

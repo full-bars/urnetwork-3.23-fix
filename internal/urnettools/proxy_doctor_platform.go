@@ -931,6 +931,7 @@ func (run *doctorPlatformRun) do() string {
 	run.save()
 	ctx, cancel := proxyDoctorPlatformSignalContext()
 	defer cancel()
+	applyDnsBackupSetting(run.stateDir)
 	run.strategy = proxyDoctorPlatformNewStrategy(ctx)
 
 	sent := false
