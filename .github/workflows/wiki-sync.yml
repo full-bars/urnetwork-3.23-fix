@@ -13,11 +13,37 @@ on:
 permissions:
   contents: read
 
+env:
+  GUIDE_PAGES: "README:Guides beginner:Beginner-Guide intermediate:Intermediate-Guide advanced:Advanced-Guide"
+
 jobs:
   check-links:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Guides are published under flat wiki page names with rewritten links.
+      # Build the same output here so the link checks cover it, not just the
+      # repository files. Keep these rewrites in step with sync-wiki below.
+      - name: Build published guide pages
+        run: |
+          mkdir -p published-guides
+          for pair in $GUIDE_PAGES; do
+            src="docs/guides/${pair%%:*}.md"
+            [ -f "$src" ] || continue
+            dst="published-guides/${pair##*:}.md"
+            cp "$src" "$dst"
+            sed -E -i \
+              -e "s#\]\(\.\./\.\./([A-Za-z0-9_./-]+)#](https://github.com/${GITHUB_REPOSITORY}/blob/main/\1#g" \
+              -e "s#\]\((\.\./)?images/([^)]+)\)#](https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/docs/images/\2)#g" \
+              -e "s#src=\"(\.\./)?images/([^\"]+)\"#src=\"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/docs/images/\2\"#g" \
+              -e 's#\]\(\.\./LOG_REFERENCE\.md#](Log-Message-Reference#g' \
+              -e 's#\]\(\.\./([A-Za-z0-9_-]+)\.md#](\1#g' \
+              "$dst"
+            for g in $GUIDE_PAGES; do
+              sed -E -i "s#\]\((\./)?${g%%:*}\.md#](${g##*:}#g" "$dst"
+            done
+          done
+
       # A relative "page.md" link inside the wiki resolves to a raw file and
       # shows the operator unformatted markdown, which is how a rendered guide
       # turns into a wall of text. Wiki pages are linked by page name.
@@ -27,10 +53,11 @@ jobs:
           while IFS= read -r hit; do
             echo "::error file=${hit%%:*}::relative markdown link; link the wiki page name instead: ${hit#*:}"
             status=1
-          # Only the pages the wiki publishes: top-level docs/*.md. The
-          # archive, spec and design trees stay in the repository.
+          # Only the pages the wiki publishes: top-level docs/*.md and the
+          # guide pages as rewritten for the wiki. The archive, spec and design
+          # trees stay in the repository.
           done < <(
-            for file in docs/*.md; do
+            for file in docs/*.md published-guides/*.md; do
               [ -f "$file" ] || continue
               sed -E -e "/^[[:space:]]*\`\`\`/,/^[[:space:]]*\`\`\`/s/.*//" \
                      -e "/^[[:space:]]*~~~/,/^[[:space:]]*~~~/s/.*//" \
@@ -40,13 +67,17 @@ jobs:
                 | sed "s|^|${file}:|" || true
             done
           )
+          if grep -nE '\]\((\.\./|\./|/|[A-Za-z0-9_.-]+/)' published-guides/*.md; then
+            echo "::error file=published-guides::published guide still has a relative file link"
+            status=1
+          fi
           exit $status
 
       # A leading slash resolves against the repository tree on a file view, so
       # such a link works on the wiki and is dead in the repository.
       - name: No root-relative links
         run: |
-          files=$(ls docs/*.md README.md LOG_REFERENCE.md 2>/dev/null)
+          files=$(ls docs/*.md docs/guides/*.md README.md LOG_REFERENCE.md published-guides/*.md 2>/dev/null)
           if grep -nE '\]\(/' $files; then
             echo "::error::root-relative markdown link, use the full https://github.com/ URL"
             exit 1
@@ -80,6 +111,26 @@ jobs:
             if [ -f "main-repo/docs/urnet-tools-go.md" ]; then
               cp -v main-repo/docs/urnet-tools-go.md wiki-repo/urnet-tools-Go.md
             fi
+            # Guides live one directory down in the repository but the wiki is
+            # flat: publish them under clear page names and rewrite every
+            # relative link so it works on the wiki. Keep these rewrites in
+            # step with the check-links job above.
+            for pair in $GUIDE_PAGES; do
+              src="main-repo/docs/guides/${pair%%:*}.md"
+              [ -f "$src" ] || continue
+              dst="wiki-repo/${pair##*:}.md"
+              cp -v "$src" "$dst"
+              sed -E -i \
+                -e "s#\]\(\.\./\.\./([A-Za-z0-9_./-]+)#](https://github.com/${GITHUB_REPOSITORY}/blob/main/\1#g" \
+                -e "s#\]\((\.\./)?images/([^)]+)\)#](https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/docs/images/\2)#g" \
+                -e "s#src=\"(\.\./)?images/([^\"]+)\"#src=\"https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/docs/images/\2\"#g" \
+                -e 's#\]\(\.\./LOG_REFERENCE\.md#](Log-Message-Reference#g' \
+                -e 's#\]\(\.\./([A-Za-z0-9_-]+)\.md#](\1#g' \
+                "$dst"
+              for g in $GUIDE_PAGES; do
+                sed -E -i "s#\]\((\./)?${g%%:*}\.md#](${g##*:}#g" "$dst"
+              done
+            done
             # The log reference lives at the repo root so the README and the
             # docs can link to it; the wiki is flat, so publish it as
             # Log-Message-Reference and point every link at the wiki page names.

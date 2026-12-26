@@ -159,7 +159,7 @@ urnet-tools proxy health
 
 On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloads\proxies.txt"`. More ways to load a list, including live URLs: [Adding Proxies](docs/Adding-Proxies.md).
 
-**That is all.** The Linux installer also sets up a weekly automatic update (`urnet-tools auto-update off` turns it off). For a slower walkthrough, pick a guide: [🐣 Beginner](docs/guides/beginner.md) · [🧭 Intermediate](docs/guides/intermediate.md) · [🚀 Advanced](docs/guides/advanced.md)
+**That is all.** The Linux installer also sets up a weekly automatic update (`urnet-tools auto-update off` turns it off). For a slower walkthrough, pick a guide: [🐣 Beginner](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Beginner-Guide) · [🧭 Intermediate](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Intermediate-Guide) · [🚀 Advanced](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide)
 
 ## 🔧 Daily commands
 
