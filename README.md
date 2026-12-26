@@ -24,8 +24,8 @@ Install it with one command, manage it with one tool, and see what every proxy i
 | | |
 | :--- | :--- |
 | 🩺 **Proxy health you can see**<br>Every proxy gets an A to F reachability grade, and the provider checks it again on a schedule. | 🔄 **Changes without a restart**<br>Add or remove proxies while the provider runs. New ones load within seconds. |
-| 🚀 **Updates with a safety net**<br>On systemd hosts, [HotSwap](docs/HotSwap.md) starts the new version before the old one stops, and rolls back if the new one fails. | 🎛 **Tuning that fits the machine**<br>Profiles from a small VPS to a large server. `auto` picks one from your RAM. |
-| 📊 **Real numbers**<br>A live terminal dashboard, billable and total traffic history, and [Prometheus metrics](docs/Monitoring.md) with a Grafana dashboard. | 🌍 **Help for censored networks**<br>The optional [extender role](docs/Extender.md) lets people in censored countries reach URnetwork through your host. |
+| 🚀 **Updates with a safety net**<br>On systemd hosts, [HotSwap](https://github.com/full-bars/urnetwork-3.23-fix/wiki/HotSwap) starts the new version before the old one stops, and rolls back if the new one fails. | 🎛 **Tuning that fits the machine**<br>Profiles from a small VPS to a large server. `auto` picks one from your RAM. |
+| 📊 **Real numbers**<br>A live terminal dashboard, billable and total traffic history, and [Prometheus metrics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring) with a Grafana dashboard. | 🌍 **Help for censored networks**<br>The optional [extender role](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Extender) lets people in censored countries reach URnetwork through your host. |
 
 What changed against the original provider, feature by feature: [FORK_CHANGES.md](FORK_CHANGES.md).
 
@@ -44,7 +44,7 @@ Pick your system:
 curl -fSsL https://dl.fullbars.xyz/install.sh | sh
 ```
 
-For Alpine/OpenRC, run the Linux installer from a root shell. See [docs/OpenRC.md](docs/OpenRC.md).
+For Alpine/OpenRC, run the Linux installer from a root shell. See [docs/OpenRC.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenRC).
 
 </details>
 
@@ -117,7 +117,7 @@ fetch -qo urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork
   sudo sh urnet-install.sh install
 ```
 
-The FreeBSD installer downloads the provider and installs an `rc.d` service. See [docs/FreeBSD.md](docs/FreeBSD.md).
+The FreeBSD installer downloads the provider and installs an `rc.d` service. See [docs/FreeBSD.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD).
 
 </details>
 
@@ -131,7 +131,7 @@ ftp -o urnet-install.sh https://raw.githubusercontent.com/full-bars/urnetwork-3.
   sh urnet-install.sh install
 ```
 
-The installer installs the provider and an `rc.d` service managed by `rcctl`. See [docs/OpenBSD.md](docs/OpenBSD.md).
+The installer installs the provider and an `rc.d` service managed by `rcctl`. See [docs/OpenBSD.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD).
 
 </details>
 
@@ -157,7 +157,7 @@ urnet-tools proxy add ~/proxies.txt
 urnet-tools proxy health
 ```
 
-On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloads\proxies.txt"`. More ways to load a list, including live URLs: [Adding Proxies](docs/Adding-Proxies.md).
+On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloads\proxies.txt"`. More ways to load a list, including live URLs: [Adding Proxies](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies).
 
 **That is all.** The Linux installer also sets up a weekly automatic update (`urnet-tools auto-update off` turns it off). For a slower walkthrough, pick a guide: [🐣 Beginner](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Beginner-Guide) · [🧭 Intermediate](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Intermediate-Guide) · [🚀 Advanced](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide)
 
@@ -176,24 +176,24 @@ On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloa
 | Update | `urnet-tools update` |
 | Move this node to another machine | `urnet-tools session save <file>`, then `session load <file>` there |
 
-Every command and option: [urnet-tools reference](docs/urnet-tools-go.md). If one machine runs several providers, add `--unit`, `--user` or `--network` to say which one you mean.
+Every command and option: [urnet-tools reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-Go). If one machine runs several providers, add `--unit`, `--user` or `--network` to say which one you mean.
 
-Every command, with when to use it: [docs/Commands.md](docs/Commands.md).
+Every command, with when to use it: [docs/Commands.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Commands).
 
 ## 🔎 Find an answer
 
 | Question | Go to |
 | :--- | :--- |
-| It does not work. Where do I start? | [Troubleshooting](docs/Troubleshooting.md) |
-| What does this log line mean? | [Log Message Reference](LOG_REFERENCE.md) |
-| Why are my proxies dead, or show no UDP? | [Proxy Management](docs/Proxy-Management.md) |
-| Can the provider follow a proxy list at a URL? | [Proxy URL Sources](docs/Proxy-URL-Sources.md) |
-| Do I need IPv6? | [Dual-Stack](docs/Dual-Stack.md) |
-| How do I tune a big server or a small VPS? | [Performance Tuning](docs/High-Volume-Performance-Tuning.md) |
-| Which setting or variable does that? | [Configuration](docs/Configuration.md) |
-| Which ports must I open? | None to provide. The [extender role](docs/Extender.md) needs some. |
-| How do I name my nodes on the dashboard? | [Node Identity](docs/Node-Identity.md) |
-| How do I run several containers on one host? | [Multi-Container Scaling](docs/Multi-Container-Scaling.md) |
+| It does not work. Where do I start? | [Troubleshooting](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Troubleshooting) |
+| What does this log line mean? | [Log Message Reference](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference) |
+| Why are my proxies dead, or show no UDP? | [Proxy Management](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-Management) |
+| Can the provider follow a proxy list at a URL? | [Proxy URL Sources](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-URL-Sources) |
+| Do I need IPv6? | [Dual-Stack](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Dual-Stack) |
+| How do I tune a big server or a small VPS? | [Performance Tuning](https://github.com/full-bars/urnetwork-3.23-fix/wiki/High-Volume-Performance-Tuning) |
+| Which setting or variable does that? | [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) |
+| Which ports must I open? | None to provide. The [extender role](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Extender) needs some. |
+| How do I name my nodes on the dashboard? | [Node Identity](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Node-Identity) |
+| How do I run several containers on one host? | [Multi-Container Scaling](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Container-Scaling) |
 
 ## 🐋 Docker
 
@@ -224,12 +224,12 @@ urnet-docker proxy add ~/proxies.txt
 urnet-docker logs
 ```
 
-Compose, email login, RAM logs, live proxy URLs, automatic updates and the Pelican panel: [Docker Deployment](docs/Docker-Deployment.md).
+Compose, email login, RAM logs, live proxy URLs, automatic updates and the Pelican panel: [Docker Deployment](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment).
 
 ## ₿ Get paid on Bittensor Subnet 25
 
 > [!IMPORTANT]
-> Most operators do **one thing, once**: sign a single wallet message from their own computer. Your nodes do not change. Start with the [Bittensor Quick Start](docs/Bittensor-Quick-Start.md).
+> Most operators do **one thing, once**: sign a single wallet message from their own computer. Your nodes do not change. Start with the [Bittensor Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start).
 
 Your recovery phrase never goes on a node, into a command or onto a website. Hotkeys, claim daemons, fleets and multiple operators are optional, and skipping them costs you nothing.
 
@@ -237,13 +237,13 @@ Your recovery phrase never goes on a node, into a command or onto a website. Hot
 
 | | |
 | :--- | :--- |
-| **Install** | [Linux, macOS, Windows](docs/Installation.md) · [Alpine (OpenRC)](docs/OpenRC.md) · [FreeBSD](docs/FreeBSD.md) · [OpenBSD](docs/OpenBSD.md) · [Docker](docs/Docker-Deployment.md) · [Pelican](pelican/README.md) |
-| **Proxies** | [Adding](docs/Adding-Proxies.md) · [Managing](docs/Proxy-Management.md) · [URL sources](docs/Proxy-URL-Sources.md) · [IPv4 and IPv6](docs/Dual-Stack.md) |
-| **Run** | [Commands](docs/Commands.md) · [urnet-tools](docs/urnet-tools-go.md) · [Configuration](docs/Configuration.md) · [HotSwap](docs/HotSwap.md) · [Hot-Restart](docs/Hot-Restart.md) · [Node identity](docs/Node-Identity.md) · [Extender](docs/Extender.md) |
-| **Scale and watch** | [Performance tuning](docs/High-Volume-Performance-Tuning.md) · [Multiple containers](docs/Multi-Container-Scaling.md) · [Monitoring](docs/Monitoring.md) · [Diagnostics](docs/Diagnostics.md) |
-| **Bittensor** | [Quick Start](docs/Bittensor-Quick-Start.md) · [Operations](docs/Bittensor-Operations.md) · [Glossary](docs/Bittensor-Glossary.md) · [Head tier](docs/Bittensor-Head-Tier.md) · [Claim daemons](docs/Bittensor-Claim-Daemons.md) · [Fleet](docs/Bittensor-Fleet.md) · [Fleet storage](docs/Fleet-Storage.md) · [Hotkey delegation](docs/Bittensor-Hotkey-Delegation.md) · [Multi-operator](docs/Multi-Operator.md) |
-| **Help** | [Troubleshooting](docs/Troubleshooting.md) · [Log messages](LOG_REFERENCE.md) |
-| **Project** | [Changelog](CHANGELOG.md) · [Fork changes](FORK_CHANGES.md) · [Project structure](docs/Project-Structure.md) · [CI checks](.github/CI.md) · [Wiki](https://github.com/full-bars/urnetwork-3.23-fix/wiki) |
+| **Install** | [Linux, macOS, Windows](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Installation) · [Alpine (OpenRC)](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenRC) · [FreeBSD](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD) · [OpenBSD](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD) · [Docker](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment) · [Pelican](pelican/README.md) |
+| **Proxies** | [Adding](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Adding-Proxies) · [Managing](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-Management) · [URL sources](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Proxy-URL-Sources) · [IPv4 and IPv6](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Dual-Stack) |
+| **Run** | [Commands](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Commands) · [urnet-tools](https://github.com/full-bars/urnetwork-3.23-fix/wiki/urnet-tools-Go) · [Configuration](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Configuration) · [HotSwap](https://github.com/full-bars/urnetwork-3.23-fix/wiki/HotSwap) · [Hot-Restart](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Hot-Restart) · [Node identity](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Node-Identity) · [Extender](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Extender) |
+| **Scale and watch** | [Performance tuning](https://github.com/full-bars/urnetwork-3.23-fix/wiki/High-Volume-Performance-Tuning) · [Multiple containers](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Container-Scaling) · [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring) · [Diagnostics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Diagnostics) |
+| **Bittensor** | [Quick Start](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Quick-Start) · [Operations](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Operations) · [Glossary](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Glossary) · [Head tier](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Head-Tier) · [Claim daemons](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Claim-Daemons) · [Fleet](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Fleet) · [Fleet storage](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Fleet-Storage) · [Hotkey delegation](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Bittensor-Hotkey-Delegation) · [Multi-operator](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Operator) |
+| **Help** | [Troubleshooting](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Troubleshooting) · [Log messages](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Log-Message-Reference) |
+| **Project** | [Changelog](CHANGELOG.md) · [Fork changes](FORK_CHANGES.md) · [Project structure](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Project-Structure) · [CI checks](.github/CI.md) · [Wiki](https://github.com/full-bars/urnetwork-3.23-fix/wiki) |
 
 <details>
 <summary><b>Platforms and builds</b></summary>
@@ -268,7 +268,7 @@ curl -fSsL https://dl.fullbars.xyz/uninstall.sh | sh
 
 **🍎 macOS**
 
-Do this by hand. See [docs/Installation.md](docs/Installation.md).
+Do this by hand. See [docs/Installation.md](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Installation).
 
 **🪟 Windows (PowerShell)**
 
@@ -291,7 +291,7 @@ rm ~/.local/bin/urnet-docker     # non-root install
 
 **😈 FreeBSD and 🐡 OpenBSD**
 
-Do this by hand. See the [FreeBSD Guide](docs/FreeBSD.md#uninstall) or the [OpenBSD Guide](docs/OpenBSD.md#uninstall).
+Do this by hand. See the [FreeBSD Guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/FreeBSD#uninstall) or the [OpenBSD Guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/OpenBSD#uninstall).
 
 </details>
 
