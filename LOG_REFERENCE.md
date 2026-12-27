@@ -469,6 +469,18 @@ Before the first check answers, a slot carries UDP on trust, with at most 4 unpr
 
 ---
 
+## 🌐 Users' IPv6 Dials (`[ipv6][client]`)
+
+The provider counts users' IPv6 connections through proxies. It prints this line in the important log when a count changes. The counts survive restarts.
+
+```
+[ipv6][client] dials through proxies: ok=12 failed=1 rescued=3
+```
+
+`ok` is connections that worked. `failed` is connections that failed through a proxy that is known to reach IPv6. `rescued` is connections that worked and that an earlier release would have refused.
+
+---
+
 ## 🌐 Proxy IPv6 Transport (`[ipv6] proxy identity`)
 
 A proxy that was measured to carry IPv6 gets one extra platform connection, pinned to IPv6 and dialed through the same proxy. The provider prints one line when that connection starts and one when it stops. The line names the reason. No line appears while nothing changes.

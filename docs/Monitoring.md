@@ -400,6 +400,9 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_audit_distrusted` | gauge | | 1 when the last pass tripped the mass-failure breaker |
 | `urnet_proxy_audit_thin_pass` | gauge | | 1 when too few proxies could be graded to trust the last pass |
 | `urnet_proxy_audit_parks_24h` | gauge | | Parks counted against the rolling 24h budget |
+| `urnet_client_ipv6_dials_total` | counter | `proxy`, `result` | Users' IPv6 connections through proxies, `ok` or `failed`. `proxy="capable"` is a proxy known to reach IPv6 and `other` is the rest. Persisted across restarts |
+| `urnet_client_ipv6_would_refuse_total` | counter | `proxy` | IPv6 connections that the former per-proxy rule would have refused |
+| `urnet_client_ipv6_rescued_total` | counter | `proxy` | Connections the former rule would have refused that connected |
 | `urnet_contracts_total` | counter | `result` | Contract outcomes, persisted across restarts |
 | `urnet_errors_total` | counter | `category` | Process-local error events. `transport` counts failed platform dials; `auth` counts failed provider authentication attempts; `worker` counts unexpected supervised loop exits; `control_socket` counts failed control socket starts. The reserved `ip`, `proxy` and `webrtc` categories have no producers here. |
 | `urnet_auth_outcomes_total` | counter | `result` | Provider authentication calls by `ok`, `rejected`, `rate_limited` or `error`. Reused identities count as `ok`; retries are counted separately. |
