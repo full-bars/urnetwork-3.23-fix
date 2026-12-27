@@ -46,29 +46,33 @@ func newProxyIPv4STUNCache(now func() time.Time, resolve func(context.Context, s
 }
 
 // proxyIPv4STUNLookup is one lookup that every caller for a host waits on. ips
-// and err are set before done is closed.
+// added and err are set before done is closed.
 type proxyIPv4STUNLookup struct {
-	done chan struct{}
-	ips  []net.IP
-	err  error
+	done  chan struct{}
+	ips   []net.IP
+	added time.Time
+	err   error
 }
 
 // lookup returns the address kept for host, or resolves it.
 func (c *proxyIPv4STUNCache) lookup(ctx context.Context, network string, host string) ([]net.IP, error) {
-	return c.get(ctx, network, host, proxyIPv4STUNCacheTTL)
+	ips, _, err := c.get(ctx, network, host, proxyIPv4STUNCacheTTL)
+	return ips, err
 }
 
 // refresh resolves host again unless its address was looked up moments ago. A
 // check uses it before it blames a proxy for silence from a kept address.
 func (c *proxyIPv4STUNCache) refresh(ctx context.Context, network string, host string) ([]net.IP, error) {
-	return c.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+	ips, _, err := c.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+	return ips, err
 }
 
-func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host string, maxAge time.Duration) ([]net.IP, error) {
+// get also returns when the address it gives was looked up.
+func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host string, maxAge time.Duration) ([]net.IP, time.Time, error) {
 	c.mu.Lock()
 	if entry, ok := c.entries[host]; ok && c.now().Sub(entry.added) < maxAge {
 		c.mu.Unlock()
-		return entry.ips, nil
+		return entry.ips, entry.added, nil
 	}
 	shared := c.pending[host]
 	if shared == nil {
@@ -81,10 +85,11 @@ func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host strin
 			ips, err := c.resolve(lookupCtx, network, host)
 			c.mu.Lock()
 			defer c.mu.Unlock()
+			added := c.now()
 			if err == nil && len(ips) > 0 {
-				c.entries[host] = proxyIPv4STUNCacheEntry{ips: ips, added: c.now()}
+				c.entries[host] = proxyIPv4STUNCacheEntry{ips: ips, added: added}
 			}
-			shared.ips, shared.err = ips, err
+			shared.ips, shared.added, shared.err = ips, added, err
 			delete(c.pending, host)
 			close(shared.done)
 		})
@@ -92,23 +97,10 @@ func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host strin
 	c.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, time.Time{}, ctx.Err()
 	case <-shared.done:
-		return shared.ips, shared.err
+		return shared.ips, shared.added, shared.err
 	}
-}
-
-// keptSince reports whether the address of a "host:port" server was looked up
-// before start, so this check did not confirm it.
-func (c *proxyIPv4STUNCache) keptSince(server string, start time.Time) bool {
-	host, _, err := net.SplitHostPort(server)
-	if err != nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[host]
-	return ok && entry.added.Before(start)
 }
 
 // forget drops the address of a "host:port" server that did not answer.

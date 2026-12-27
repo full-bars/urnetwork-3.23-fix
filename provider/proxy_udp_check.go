@@ -236,8 +236,15 @@ func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []strin
 	// Nothing answered. A kept address may be stale, and a verdict against the
 	// proxy would last for days, so look again and ask any address that moved.
 	confirmed := true
+	var added time.Time
+	refresh := func(ctx context.Context, network string, host string) ([]net.IP, error) {
+		ips, at, err := cache.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+		added = at
+		return ips, err
+	}
 	for _, server := range servers {
-		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.refresh)
+		added = time.Time{}
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, refresh)
 		if err != nil {
 			if asked[server] != "" {
 				confirmed = false
@@ -246,7 +253,7 @@ func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []strin
 		}
 		if destination.String() == asked[server] {
 			// kept from before this check and too new to look up again
-			if cache.keptSince(server, start) {
+			if !added.IsZero() && added.Before(start) {
 				confirmed = false
 			}
 			continue
