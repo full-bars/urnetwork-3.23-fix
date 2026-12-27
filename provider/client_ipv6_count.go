@@ -13,10 +13,11 @@ const clientIPv6LogInterval = 10 * time.Minute
 func clientIPv6Snapshot() *SnapshotClientIPv6 {
 	capable, other := connect.ClientIpv6Dials()
 	return &SnapshotClientIPv6{
-		OK:          capable.OK + other.OK,
-		Failed:      capable.Failed + other.Failed,
-		Rescued:     capable.Rescued + other.Rescued,
-		FailedOther: other.Failed,
+		OK:            capable.OK + other.OK,
+		Failed:        capable.Failed + other.Failed,
+		Rescued:       capable.Rescued + other.Rescued,
+		FailedOther:   other.Failed,
+		BillableBytes: connect.ProxyBandwidthIpv6Lifetime(),
 	}
 }
 

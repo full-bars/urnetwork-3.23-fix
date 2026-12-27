@@ -351,6 +351,9 @@ type SnapshotClientIPv6 struct {
 	Failed      uint64 `json:"failed"`
 	Rescued     uint64 `json:"rescued"`
 	FailedOther uint64 `json:"failed_other"`
+	// BillableBytes is the billable IPv6 traffic of the current proxies,
+	// over restarts.
+	BillableBytes uint64 `json:"billable_bytes"`
 }
 
 type SnapshotRestart struct {

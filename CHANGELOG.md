@@ -4,6 +4,7 @@
 
 ### Extender
 
+- **IPv6 traffic per proxy is saved.** The IPv6 part of each proxy's totals now survives restarts. `proxy_traffic.state` shows it in the `IPV6 BILLABLE` and `IPV6 TOTAL` columns, and the urtop IPv4 / IPv6 page shows the billable sum. Traffic from before this version counts as IPv4.
 - **Count of users' IPv6 connections through proxies.** The provider counts how many worked, failed, and were rescued because a user's IPv6 dial is now always tried. It shows on the urtop IPv4 / IPv6 page, in `/metrics` as `urnet_client_ipv6_*`, and in the important log as `[ipv6][client]`. The counts survive restarts.
 - **The proxy traffic report shows IPv6 per proxy.** `urnet-tools proxy traffic` adds IPv6 billable and total columns. They count since the last start.
 - **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.

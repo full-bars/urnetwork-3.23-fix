@@ -360,6 +360,6 @@ func (m *topModel) familyClientLine() string {
 		return ""
 	}
 	c := m.snap.Proxies.IPv6.Client
-	return fmt.Sprintf("Users' IPv6 through proxies: %d ok, %d failed (%d on unconfirmed proxies). Rescued by retrying: %d",
-		c.OK, c.Failed, c.FailedOther, c.Rescued)
+	return fmt.Sprintf("IPv6 through proxies: %s billable | %d ok, %d failed (%d unconfirmed), %d rescued",
+		tui.Bytes(float64(c.BillableBytes)), c.OK, c.Failed, c.FailedOther, c.Rescued)
 }

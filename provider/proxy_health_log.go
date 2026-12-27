@@ -234,7 +234,7 @@ func formatTrafficStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	fmt.Fprintf(&b, " Updated: %s\n", now.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "======================================================================================================\n")
 	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
-	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     | IPV6 BILL RUN     | IPV6 TOTAL RUN    |\n")
+	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     | IPV6 BILLABLE     | IPV6 TOTAL        |\n")
 	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
 
 	type proxyEntry struct {
