@@ -98,6 +98,19 @@ func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host strin
 	}
 }
 
+// keptSince reports whether the address of a "host:port" server was looked up
+// before start, so this check did not confirm it.
+func (c *proxyIPv4STUNCache) keptSince(server string, start time.Time) bool {
+	host, _, err := net.SplitHostPort(server)
+	if err != nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[host]
+	return ok && entry.added.Before(start)
+}
+
 // forget drops the address of a "host:port" server that did not answer.
 func (c *proxyIPv4STUNCache) forget(server string) {
 	host, _, err := net.SplitHostPort(server)

@@ -157,3 +157,14 @@ func TestUDPExitCutShortIsNotAVerdict(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// With no current address to ask, silence says nothing about the proxy.
+func TestUDPExitWithoutAnAddressIsNotAVerdict(t *testing.T) {
+	cache := newProxyIPv4STUNCache(time.Now, func(context.Context, string, string) ([]net.IP, error) {
+		return nil, errors.New("refused")
+	})
+	_, err := udpExitViaProxyWith(context.Background(), nil, []string{"stun.invalid:3478"}, cache)
+	if !errors.Is(err, errStunUnconfirmed) {
+		t.Fatalf("err = %v", err)
+	}
+}

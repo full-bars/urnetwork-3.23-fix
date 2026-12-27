@@ -208,7 +208,10 @@ func probeProxyUDPRelay(ctx context.Context, settings *connect.ProxySettings) (n
 	return dialSocks5UDP(ctx, settings.Network, settings.Address, settings.Auth)
 }
 
-var errStunCheckCutShort = errors.New("the STUN check ran out of time")
+var (
+	errStunCheckCutShort = errors.New("the STUN check ran out of time")
+	errStunUnconfirmed   = errors.New("no current STUN address could be asked")
+)
 
 // udpExitViaProxy asks a STUN server, through the already opened relay, which
 // address it sees the datagram from.
@@ -217,6 +220,7 @@ func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
 }
 
 func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []string, cache *proxyIPv4STUNCache) (string, error) {
+	start := cache.now()
 	asked := map[string]string{}
 	for _, server := range servers {
 		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.lookup)
@@ -224,26 +228,42 @@ func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []strin
 			continue
 		}
 		asked[server] = destination.String()
-		if exit, err := stunExitFrom(ctx, pc, destination); exit != "" || err != nil {
-			return exit, err
-		}
-	}
-	// Nothing answered. A kept address may be stale, and a verdict against the
-	// proxy would last for days, so look again and ask any address that moved.
-	for _, server := range servers {
-		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.refresh)
-		if err != nil || destination.String() == asked[server] {
-			continue
-		}
 		exit, err := stunExitFrom(ctx, pc, destination)
 		if exit != "" || (err != nil && ctx.Err() == nil) {
 			return exit, err
 		}
 	}
-	// Time ran out before every address was asked: that says nothing about the
-	// proxy.
+	// Nothing answered. A kept address may be stale, and a verdict against the
+	// proxy would last for days, so look again and ask any address that moved.
+	confirmed := true
+	for _, server := range servers {
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.refresh)
+		if err != nil {
+			if asked[server] != "" {
+				confirmed = false
+			}
+			continue
+		}
+		if destination.String() == asked[server] {
+			// kept from before this check and too new to look up again
+			if cache.keptSince(server, start) {
+				confirmed = false
+			}
+			continue
+		}
+		asked[server] = destination.String()
+		exit, err := stunExitFrom(ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
+			return exit, err
+		}
+	}
+	// Time ran out, no address could be asked, or one could not be confirmed:
+	// none of these says anything about the proxy.
 	if ctx.Err() != nil {
 		return "", errStunCheckCutShort
+	}
+	if len(asked) == 0 || !confirmed {
+		return "", errStunUnconfirmed
 	}
 	return "", errors.New("the relay never answered a STUN request")
 }
@@ -259,7 +279,11 @@ func stunExitFrom(ctx context.Context, pc net.PacketConn, destination *net.UDPAd
 		if _, err := pc.WriteTo(request, destination); err != nil {
 			return "", err
 		}
-		pc.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
+		deadline := time.Now().Add(udpCheckReplyTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		pc.SetReadDeadline(deadline)
 		for {
 			n, _, err := pc.ReadFrom(buffer)
 			if err != nil {
@@ -387,7 +411,7 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
-	if errors.Is(err, errStunCheckCutShort) {
+	if errors.Is(err, errStunCheckCutShort) || errors.Is(err, errStunUnconfirmed) {
 		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
 	}
 	if err != nil {
