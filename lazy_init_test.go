@@ -15,6 +15,18 @@ import (
 // ios network extension's memory budget). Each test below covers all of them,
 // so a new one is added here.
 
+// The lazily filled synthetic speed chunk holds the same bytes as upstream's.
+func TestLazySyntheticSpeedChunkIsTheInitChunk(t *testing.T) {
+	chunk := syntheticSpeedChunk()
+	if len(chunk) != syntheticSpeedChunkByteCount {
+		t.Fatalf("chunk is %d bytes, expected %d", len(chunk), syntheticSpeedChunkByteCount)
+	}
+	digest := sha256.Sum256(chunk)
+	if hex.EncodeToString(digest[:]) != "653f5cec98c039706a34d4a6d36ac73eedd26cf31dd0daac69656ab776b3ed33" {
+		t.Fatalf("chunk digest is %x, expected the init chunk's", digest)
+	}
+}
+
 // The lazily built country table is the table built at init: the digest is of
 // its 244 points as they were, code by code.
 func TestLazyCountryPointsAreTheInitTable(t *testing.T) {
@@ -52,6 +64,7 @@ func TestLazyInitConcurrentFirstUse(t *testing.T) {
 	type values struct {
 		countryPoints uintptr
 		spoofDomains  []string
+		chunk         *byte
 		point         *LocationCoordinates
 	}
 	start := make(chan struct{})
@@ -65,6 +78,7 @@ func TestLazyInitConcurrentFirstUse(t *testing.T) {
 			results[i] = values{
 				countryPoints: reflect.ValueOf(extenderCountryPoints()).Pointer(),
 				spoofDomains:  SpoofDomains(),
+				chunk:         &syntheticSpeedChunk()[0],
 				point:         extenderCountryPoint("jp"),
 			}
 		}()
@@ -73,6 +87,11 @@ func TestLazyInitConcurrentFirstUse(t *testing.T) {
 	wait.Wait()
 
 	first := results[0]
+	for i, result := range results {
+		if result.chunk != first.chunk {
+			t.Errorf("caller %d got its own speed chunk", i)
+		}
+	}
 	if first.point == nil || *first.point != (LocationCoordinates{Lat: 35.69, Lon: 139.69}) {
 		t.Errorf("point of jp is %v", first.point)
 	}
