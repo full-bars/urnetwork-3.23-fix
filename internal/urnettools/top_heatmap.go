@@ -535,16 +535,56 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		}
 	}
 	names := []string{"up", "dropped", "connecting", "dead", "parked"}
+	shortNames := []string{"up", "drop", "conn", "dead", "park"}
 	legend := fmt.Sprintf("%d up  %d dropped  %d connecting  %d dead  %d parked", counts[0], counts[1], counts[2], counts[3], counts[4])
 	if tui.StringWidth(legend) > w {
-		names = []string{"up", "drop", "conn", "dead", "park"}
+		names = shortNames
 	}
-	x := 0
+	// The direct connection (index 0) precedes the summary counts on the row.
+	direct := ""
 	for _, c := range cells {
 		if c.index == 0 {
-			x = b.Put("direct "+proxyCellStateName(c.state)+"  ", x, gridH, th.Dim)
+			direct = "direct " + proxyCellStateName(c.state) + "  "
 			break
 		}
+	}
+	// Held proxies are not in the grid cells (the platform's client limit
+	// holds them before they connect), so their count comes from the snapshot.
+	// Show it only when there is one, and shorten or drop it on narrow rows.
+	held := 0
+	if m.snap != nil {
+		held = m.snap.Proxies.Held
+	}
+	legendLine := func(names []string, heldText string) string {
+		parts := make([]string, 0, len(names)+1)
+		for i, name := range names {
+			parts = append(parts, fmt.Sprintf("%d %s", counts[i], name))
+		}
+		if heldText != "" {
+			parts = append(parts, heldText)
+		}
+		line := strings.Join(parts, "  ")
+		if direct != "" {
+			line = direct + "  " + line
+		}
+		return line
+	}
+	heldText := ""
+	if held > 0 {
+		heldText = fmt.Sprintf("%d held by the platform", held)
+		if tui.StringWidth(legendLine(names, heldText)) > w {
+			names = shortNames
+			if tui.StringWidth(legendLine(names, heldText)) > w {
+				heldText = fmt.Sprintf("%d held", held)
+				if tui.StringWidth(legendLine(names, heldText)) > w {
+					heldText = ""
+				}
+			}
+		}
+	}
+	x := 0
+	if direct != "" {
+		x = b.Put(direct, 0, gridH, th.Dim)
 	}
 	for i, name := range names {
 		st := m.proxyLegendStateStyle(uint8(i))
@@ -556,6 +596,12 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 		}
 		label := fmt.Sprintf("%d %s", counts[i], name)
 		x = b.Put(label, x, gridH, st)
+	}
+	if heldText != "" {
+		if x > 0 {
+			x = b.Put("  ", x, gridH, tui.Style{})
+		}
+		b.Put(heldText, x, gridH, th.Dim)
 	}
 }
 

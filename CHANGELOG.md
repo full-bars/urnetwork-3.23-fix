@@ -10,6 +10,8 @@
 
 ### Added
 
+- **urtop shows the proxies held by the platform beside the heatmap counts.** The Health heatmap legend adds `<n> held by the platform` when the platform's client limit is holding any, hidden at zero and shortened to `<n> held` or dropped on a narrow panel so the state counts stay readable.
+
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.
 
 - **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
