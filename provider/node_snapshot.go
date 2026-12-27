@@ -1436,6 +1436,7 @@ func readProxyBandwidth() (billable, total map[string]uint64, directions map[str
 	directions = make(map[string]directionLanes, len(bw))
 	for k, p := range bw {
 		billableRx, billableTx, totalRx, totalTx := p.LocalBytes()
+		v6 := p.LocalIPv6Bytes()
 		billable[k] = billableRx + billableTx
 		total[k] = totalRx + totalTx
 		directions[k] = directionLanes{
@@ -1446,10 +1447,10 @@ func readProxyBandwidth() (billable, total map[string]uint64, directions map[str
 			packetRx:   p.BillableRxPackets.Load(),
 			packetTx:   p.BillableTxPackets.Load(),
 
-			billableRxV6: p.BillableRxV6.Load(),
-			billableTxV6: p.BillableTxV6.Load(),
-			totalRxV6:    p.TotalRxV6.Load(),
-			totalTxV6:    p.TotalTxV6.Load(),
+			billableRxV6: v6.BillableRx,
+			billableTxV6: v6.BillableTx,
+			totalRxV6:    v6.TotalRx,
+			totalTxV6:    v6.TotalTx,
 		}
 	}
 	return billable, total, directions

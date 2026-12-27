@@ -1312,6 +1312,23 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 	metricsPersistMu.Unlock()
 }
 
+// proxyCountersOf reads the eight counters in one step: a credit writes the
+// total and its IPv6 part under trafficMu.
+func proxyCountersOf(bw *ProxyBandwidth) metricsProxyCounters {
+	bw.trafficMu.Lock()
+	defer bw.trafficMu.Unlock()
+	return metricsProxyCounters{
+		TotalRx:      bw.TotalRx.Load(),
+		TotalTx:      bw.TotalTx.Load(),
+		BillableRx:   bw.BillableRx.Load(),
+		BillableTx:   bw.BillableTx.Load(),
+		TotalRxV6:    bw.TotalRxV6.Load(),
+		TotalTxV6:    bw.TotalTxV6.Load(),
+		BillableRxV6: bw.BillableRxV6.Load(),
+		BillableTxV6: bw.BillableTxV6.Load(),
+	}
+}
+
 // rekeyProxyBandwidthLocked moves a slot's counters to a new identity. The
 // identity that leaves keeps what it counted in its stored base, and the new
 // identity's baseline starts at the counters the slot already holds, so the
@@ -1322,16 +1339,7 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 		return
 	}
 	retireProxyUsageLocked(oldKey, bw)
-	live := metricsProxyCounters{
-		TotalRx:      bw.TotalRx.Load(),
-		TotalTx:      bw.TotalTx.Load(),
-		BillableRx:   bw.BillableRx.Load(),
-		BillableTx:   bw.BillableTx.Load(),
-		TotalRxV6:    bw.TotalRxV6.Load(),
-		TotalTxV6:    bw.TotalTxV6.Load(),
-		BillableRxV6: bw.BillableRxV6.Load(),
-		BillableTxV6: bw.BillableTxV6.Load(),
-	}
+	live := proxyCountersOf(bw)
 	metricsPersistMu.Lock()
 	if metricsProxyBase == nil {
 		metricsProxyBase = map[string]metricsProxyCounters{}
@@ -1352,16 +1360,7 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	if key == "" || bw == nil {
 		return
 	}
-	live := metricsProxyCounters{
-		TotalRx:      bw.TotalRx.Load(),
-		TotalTx:      bw.TotalTx.Load(),
-		BillableRx:   bw.BillableRx.Load(),
-		BillableTx:   bw.BillableTx.Load(),
-		TotalRxV6:    bw.TotalRxV6.Load(),
-		TotalTxV6:    bw.TotalTxV6.Load(),
-		BillableRxV6: bw.BillableRxV6.Load(),
-		BillableTxV6: bw.BillableTxV6.Load(),
-	}
+	live := proxyCountersOf(bw)
 	metricsPersistMu.Lock()
 	if metricsProxyBase == nil {
 		// The flush assigns a pruned map, and pruning an empty set returns

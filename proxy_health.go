@@ -907,6 +907,15 @@ func (self *ProxyBandwidth) inheritV6(c metricsProxyCounters) {
 	self.inheritedV6.BillableTx = saturatingAddUint64(self.inheritedV6.BillableTx, c.BillableTxV6)
 }
 
+// LocalIPv6Bytes is LocalBytes for the IPv6 part.
+func (self *ProxyBandwidth) LocalIPv6Bytes() ProxyBandwidthFamily {
+	var f ProxyBandwidthFamily
+	if self != nil {
+		self.addLocalV6(&f)
+	}
+	return f
+}
+
 // addLocalV6 adds the record's IPv6 bytes of this process to f.
 func (self *ProxyBandwidth) addLocalV6(f *ProxyBandwidthFamily) {
 	f.BillableRx += subtractInherited(self.BillableRxV6.Load(), self.inheritedV6.BillableRx)

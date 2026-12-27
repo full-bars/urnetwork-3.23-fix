@@ -477,7 +477,7 @@ The provider counts users' IPv6 connections through proxies. It prints this line
 [ipv6][client] dials through proxies: ok=12 failed=1 rescued=3
 ```
 
-`ok` is connections that worked. `failed` is connections that failed through a proxy that is known to reach IPv6. `rescued` is connections that worked and that an earlier release would have refused.
+`ok` is connections that worked. `failed` is connections that failed through a proxy that is known to reach IPv6. A refused connection, an expired TTL and a failed dial to the proxy itself are not counted, because they do not show that IPv6 failed. `rescued` is connections that worked and that an earlier release would have refused.
 
 ---
 
