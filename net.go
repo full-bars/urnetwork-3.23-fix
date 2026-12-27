@@ -1135,6 +1135,11 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 // returned as is, so a byte is never counted twice, and a nil bw leaves the conn
 // alone.
 func trackDirect(conn net.Conn, bw *ProxyBandwidth) net.Conn {
+	// the speed test server is memory, not the internet: its bytes are not
+	// internet side traffic
+	if _, ok := conn.(*syntheticSpeedConn); ok {
+		return conn
+	}
 	if bw == nil {
 		return conn
 	}
