@@ -5,16 +5,20 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 const (
 	// The STUN hosts publish TTLs of a few minutes. The standard resolver does
 	// not report the TTL, so keep an address for a fixed time well below that.
 	proxyIPv4STUNCacheTTL = 60 * time.Second
-	// An unanswered check is usually a bad proxy, not a stale address. Drop an
-	// address early only once it is this old, so bad proxies cannot force a
-	// lookup for every check.
+	// An unanswered check is usually a bad proxy, not a stale address. Look an
+	// address up again early only once it is this old, so bad proxies cannot
+	// force a lookup for every check.
 	proxyIPv4STUNCacheMinAge = 10 * time.Second
+	// One slow resolver must leave the check time for the fallback host.
+	proxyIPv4STUNLookupLimit = 4 * time.Second
 )
 
 type proxyIPv4STUNCacheEntry struct {
@@ -27,6 +31,7 @@ type proxyIPv4STUNCacheEntry struct {
 type proxyIPv4STUNCache struct {
 	mu      sync.Mutex
 	entries map[string]proxyIPv4STUNCacheEntry
+	pending map[string]*proxyIPv4STUNLookup
 	now     func() time.Time
 	resolve func(context.Context, string, string) ([]net.IP, error)
 }
@@ -34,26 +39,63 @@ type proxyIPv4STUNCache struct {
 func newProxyIPv4STUNCache(now func() time.Time, resolve func(context.Context, string, string) ([]net.IP, error)) *proxyIPv4STUNCache {
 	return &proxyIPv4STUNCache{
 		entries: map[string]proxyIPv4STUNCacheEntry{},
+		pending: map[string]*proxyIPv4STUNLookup{},
 		now:     now,
 		resolve: resolve,
 	}
 }
 
+// proxyIPv4STUNLookup is one lookup that every caller for a host waits on. ips
+// and err are set before done is closed.
+type proxyIPv4STUNLookup struct {
+	done chan struct{}
+	ips  []net.IP
+	err  error
+}
+
+// lookup returns the address kept for host, or resolves it.
 func (c *proxyIPv4STUNCache) lookup(ctx context.Context, network string, host string) ([]net.IP, error) {
+	return c.get(ctx, network, host, proxyIPv4STUNCacheTTL)
+}
+
+// refresh resolves host again unless its address was looked up moments ago. A
+// check uses it before it blames a proxy for silence from a kept address.
+func (c *proxyIPv4STUNCache) refresh(ctx context.Context, network string, host string) ([]net.IP, error) {
+	return c.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+}
+
+func (c *proxyIPv4STUNCache) get(ctx context.Context, network string, host string, maxAge time.Duration) ([]net.IP, error) {
 	c.mu.Lock()
-	entry, ok := c.entries[host]
-	c.mu.Unlock()
-	if ok && c.now().Sub(entry.added) < proxyIPv4STUNCacheTTL {
+	if entry, ok := c.entries[host]; ok && c.now().Sub(entry.added) < maxAge {
+		c.mu.Unlock()
 		return entry.ips, nil
 	}
-	ips, err := c.resolve(ctx, network, host)
-	if err != nil || len(ips) == 0 {
-		return ips, err
+	shared := c.pending[host]
+	if shared == nil {
+		shared = &proxyIPv4STUNLookup{done: make(chan struct{})}
+		c.pending[host] = shared
+		// The lookup outlives the caller that started it: others may wait on it.
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proxyIPv4STUNLookupLimit)
+		go connect.HandleError(func() {
+			defer cancel()
+			ips, err := c.resolve(lookupCtx, network, host)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if err == nil && len(ips) > 0 {
+				c.entries[host] = proxyIPv4STUNCacheEntry{ips: ips, added: c.now()}
+			}
+			shared.ips, shared.err = ips, err
+			delete(c.pending, host)
+			close(shared.done)
+		})
 	}
-	c.mu.Lock()
-	c.entries[host] = proxyIPv4STUNCacheEntry{ips: ips, added: c.now()}
 	c.mu.Unlock()
-	return ips, nil
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-shared.done:
+		return shared.ips, shared.err
+	}
 }
 
 // forget drops the address of a "host:port" server that did not answer.

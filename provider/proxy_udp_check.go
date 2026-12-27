@@ -211,34 +211,58 @@ func probeProxyUDPRelay(ctx context.Context, settings *connect.ProxySettings) (n
 // udpExitViaProxy asks a STUN server, through the already opened relay, which
 // address it sees the datagram from.
 func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
-	buffer := make([]byte, 2048)
-	for _, server := range udpCheckStunServers {
-		destination, err := resolveProxyIPv4UDPAddr(ctx, server)
+	return udpExitViaProxyWith(ctx, pc, udpCheckStunServers, defaultProxyIPv4STUNCache)
+}
+
+func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []string, cache *proxyIPv4STUNCache) (string, error) {
+	asked := map[string]string{}
+	for _, server := range servers {
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.lookup)
 		if err != nil {
 			continue
 		}
-		request, transaction := newStunBindingRequest()
-		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			if _, err := pc.WriteTo(request, destination); err != nil {
-				return "", err
-			}
-			pc.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
-			for {
-				n, _, err := pc.ReadFrom(buffer)
-				if err != nil {
-					break
-				}
-				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
-					return ip.String(), nil
-				}
-			}
+		asked[server] = destination.String()
+		if exit, err := stunExitFrom(ctx, pc, destination); exit != "" || err != nil {
+			return exit, err
 		}
-		defaultProxyIPv4STUNCache.forget(server)
+	}
+	// Nothing answered. A kept address may be stale, and a verdict against the
+	// proxy would last for days, so look again and ask any address that moved.
+	for _, server := range servers {
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.refresh)
+		if err != nil || destination.String() == asked[server] {
+			continue
+		}
+		if exit, err := stunExitFrom(ctx, pc, destination); exit != "" || err != nil {
+			return exit, err
+		}
 	}
 	return "", errors.New("the relay never answered a STUN request")
+}
+
+// stunExitFrom asks one STUN address. An empty exit with no error means silence.
+func stunExitFrom(ctx context.Context, pc net.PacketConn, destination *net.UDPAddr) (string, error) {
+	buffer := make([]byte, 2048)
+	request, transaction := newStunBindingRequest()
+	for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := pc.WriteTo(request, destination); err != nil {
+			return "", err
+		}
+		pc.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
+		for {
+			n, _, err := pc.ReadFrom(buffer)
+			if err != nil {
+				break
+			}
+			if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
+				return ip.String(), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // tcpExitViaProxy asks a plain-HTTP address service, through the same proxy
