@@ -10,6 +10,8 @@
 
 ### Added
 
+- **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
+
 - **urtop shows the proxies held by the platform beside the heatmap counts.** The Health heatmap legend adds `<n> held by the platform` when the platform's client limit is holding any, hidden at zero and shortened to `<n> held` or dropped on a narrow panel so the state counts stay readable.
 
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.

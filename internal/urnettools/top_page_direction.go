@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/urnetwork/connect/internal/tui"
@@ -72,6 +73,54 @@ func (m *topModel) totalPageAvailable(tui.Rect) bool {
 	return m.directionAvailable() || (m.isBlendStyle() && m.blendTrafficAvailable())
 }
 
+// wireRatioMinBps is the billable rate below which the wire ratio is not shown:
+// on a nearly idle provider it is mostly handshakes and pings.
+const wireRatioMinBps = 1024
+
+// wireRatio is the bytes the provider moved for each billable byte, both
+// directions together, over the samples the graph window holds.
+func (m *topModel) wireRatio() (float64, bool) {
+	if !m.directionAvailable() {
+		return 0, false
+	}
+	_, _, _, _, _, interval, ok := m.directionData(false)
+	if !ok || interval <= 0 {
+		return 0, false
+	}
+	n := int(m.remoteWindow() / interval)
+	d := m.snap.Traffic.Directions
+	sum := func(h []float64) (total float64) {
+		for _, v := range h[max(0, len(h)-n):] {
+			total += v
+		}
+		return total
+	}
+	billable := sum(d.BillableTx.HistoryBps) + sum(d.BillableRx.HistoryBps)
+	samples := min(n, len(d.BillableTx.HistoryBps))
+	if samples == 0 || billable < wireRatioMinBps*float64(samples) {
+		return 0, false
+	}
+	return (sum(d.TotalTx.HistoryBps) + sum(d.TotalRx.HistoryBps)) / billable, true
+}
+
+// withWireRatio adds the wire ratio to a Total panel title when the whole of it
+// fits in a box of the given width, so it is never cut into a wrong number.
+func (m *topModel) withWireRatio(title string, width int) string {
+	r, ok := m.wireRatio()
+	if !ok {
+		return title
+	}
+	sep, times := " · ", "×"
+	if m.theme.ASCII {
+		sep, times = " - ", "x"
+	}
+	out := fmt.Sprintf("%s%swire %.1f%s billable", title, sep, r, times)
+	if len([]rune(out))+4 > width {
+		return title
+	}
+	return out
+}
+
 // drawBillablePage paints the billable direction page.
 func (m *topModel) drawBillablePage(b *tui.Buffer, content tui.Rect) {
 	m.drawDirectionPage(b, content, "billable", "Billable", true)
@@ -89,6 +138,9 @@ func (m *topModel) drawDirectionPage(b *tui.Buffer, content tui.Rect, id, title 
 		return
 	}
 	th := m.theme
+	if !billable {
+		title = m.withWireRatio(title, content.W)
+	}
 	box := tui.DrawBox(b.Sub(content), title, th.Frame, th.Border, th.Accent, th.ASCII)
 	m.record("box:"+id, content)
 	m.drawDirectionChart(box, id, billable, false)
@@ -165,7 +217,11 @@ func (m *topModel) drawDirectionChart(box *tui.Buffer, id string, billable, soli
 // window, and the mirrored upload and download chart filled solid inside it.
 func (m *topModel) drawOverviewDirection(b *tui.Buffer, name, id string, billable bool, sr topSeries) {
 	th := m.theme
-	box := tui.DrawBox(b, m.throughputTitle(name, sr), th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
+	title := m.throughputTitle(name, sr)
+	if !billable {
+		title = m.withWireRatio(title, b.Width())
+	}
+	box := tui.DrawBox(b, title, th.Frame, th.Border, m.hoverStyle("title:graph", th.Accent), th.ASCII)
 	m.drawDirectionChart(box, "overview "+id, billable, true)
 }
 
