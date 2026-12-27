@@ -236,3 +236,29 @@ func TestSyntheticSpeedConnIsNotTrackedAsInternetTraffic(t *testing.T) {
 		t.Fatalf("the speed test conn was wrapped: %T", got)
 	}
 }
+
+// A host's own address is refused even inside the speed test ranges.
+func TestPolicyKeepsTheProviderLocalRuleForSyntheticSpeed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	settings := defaultProviderLocalNetworksSettings()
+	settings.RefreshInterval = 0
+	networks := newProviderLocalNetworks(ctx, settings, func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("198.18.1.1"), Mask: net.CIDRMask(32, 32)}}, nil
+	}, time.After)
+	policy := DefaultEgressSecurityPolicyWithStats(ctx, DefaultSecurityPolicyStatsCollector())
+	policy.(*egressSecurityPolicy).providerLocal = newProviderLocalGuard(ctx, nil, networks)
+	for _, c := range []struct {
+		ip   string
+		want SecurityPolicyResult
+	}{
+		{"198.18.1.1", SecurityPolicyResultDrop},
+		{"198.18.2.2", SecurityPolicyResultAllow},
+	} {
+		ipPath := &IpPath{Version: 4, Protocol: IpProtocolTcp, DestinationIp: net.ParseIP(c.ip), DestinationPort: 80}
+		got, err := policy.Inspect(protocol.ProvideMode_Public, ipPath, nil)
+		if err != nil || got != c.want {
+			t.Errorf("%s: result=%v err=%v, want %v", c.ip, got, err, c.want)
+		}
+	}
+}
