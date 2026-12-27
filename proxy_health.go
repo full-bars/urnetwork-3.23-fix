@@ -916,16 +916,23 @@ func (self *ProxyBandwidth) addLocalV6(f *ProxyBandwidthFamily) {
 }
 
 // ProxyBandwidthIpv6Lifetime sums the billable IPv6 bytes of the registered
-// proxies, including what earlier runs of the provider counted for them.
-func ProxyBandwidthIpv6Lifetime() (billable uint64) {
+// proxies and of the direct connection, including what earlier runs of the
+// provider counted for them.
+func ProxyBandwidthIpv6Lifetime() (proxies, direct uint64) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	for _, h := range proxyHealthByIndex {
-		if h.bw != nil {
-			billable += h.bw.BillableRxV6.Load() + h.bw.BillableTxV6.Load()
+		if h.bw == nil {
+			continue
+		}
+		billable := h.bw.BillableRxV6.Load() + h.bw.BillableTxV6.Load()
+		if h.key == "direct" {
+			direct += billable
+		} else {
+			proxies += billable
 		}
 	}
-	return billable
+	return proxies, direct
 }
 
 func subtractInherited(counter, inherited uint64) uint64 {

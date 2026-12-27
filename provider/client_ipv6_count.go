@@ -12,12 +12,15 @@ const clientIPv6LogInterval = 10 * time.Minute
 
 func clientIPv6Snapshot() *SnapshotClientIPv6 {
 	capable, other := connect.ClientIpv6Dials()
+	proxies, direct := connect.ProxyBandwidthIpv6Lifetime()
 	return &SnapshotClientIPv6{
-		OK:            capable.OK + other.OK,
-		Failed:        capable.Failed + other.Failed,
-		Rescued:       capable.Rescued + other.Rescued,
-		FailedOther:   other.Failed,
-		BillableBytes: connect.ProxyBandwidthIpv6Lifetime(),
+		OK: capable.OK + other.OK,
+		// A dial through a proxy that does not reach IPv6 is not a failure of
+		// IPv6; /metrics still counts it.
+		Failed:      capable.Failed,
+		Rescued:     capable.Rescued + other.Rescued,
+		Bytes:       proxies,
+		DirectBytes: direct,
 	}
 }
 
@@ -35,9 +38,12 @@ func startClientIPv6Count(ctx context.Context) {
 				return
 			case <-ticker.C:
 			}
-			if now := *clientIPv6Snapshot(); now != last {
+			now := *clientIPv6Snapshot()
+			// Log dial changes only; bytes move all the time.
+			now.Bytes, now.DirectBytes = 0, 0
+			if now != last {
 				last = now
-				tlog("[ipv6][client] dials through proxies: ok=%d failed=%d rescued=%d failed_on_unconfirmed_proxies=%d\n", now.OK, now.Failed, now.Rescued, now.FailedOther)
+				tlog("[ipv6][client] dials through proxies: ok=%d failed=%d rescued=%d\n", now.OK, now.Failed, now.Rescued)
 			}
 		}
 	})

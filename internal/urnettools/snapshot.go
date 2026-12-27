@@ -347,13 +347,13 @@ type SnapshotProxyIPv6 struct {
 // ones the former per-proxy rule would have refused that connected. FailedOther
 // are failures through proxies not known to reach IPv6.
 type SnapshotClientIPv6 struct {
-	OK          uint64 `json:"ok"`
-	Failed      uint64 `json:"failed"`
-	Rescued     uint64 `json:"rescued"`
-	FailedOther uint64 `json:"failed_other"`
-	// BillableBytes is the billable IPv6 traffic of the current proxies,
-	// over restarts.
-	BillableBytes uint64 `json:"billable_bytes"`
+	OK      uint64 `json:"ok"`
+	Failed  uint64 `json:"failed"`
+	Rescued uint64 `json:"rescued"`
+	// Bytes and DirectBytes are the billable IPv6 traffic through the current
+	// proxies and on the direct connection, over restarts.
+	Bytes       uint64 `json:"billable_bytes"`
+	DirectBytes uint64 `json:"direct_billable_bytes"`
 }
 
 type SnapshotRestart struct {
