@@ -1079,6 +1079,7 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 		// through a carrier whose v6 keeps failing is refused at once, so the
 		// dial race falls to v4 instead of waiting out the timeout
 		dialFamily := dialNamesFamily(network, addr)
+		namedFamily := dialFamily
 		// A client's flow asked for this address and family and has no other
 		// one to fall to, so it is always tried, and a client's dead target is
 		// no verdict on the carrier. Only the provider's own dials use it.
@@ -1101,11 +1102,23 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 			}
 		}
 
+		// counted against the old rule (net_carrier_ipv6_client_count.go)
+		var countV6 func(error)
+		if namedFamily == 6 {
+			countV6 = clientIpv6.begin(self.Key(), isProviderNatClientDial(ctx))
+		}
+
 		var conn net.Conn
 		if v, ok := proxyDialer.(proxy.ContextDialer); ok {
 			conn, err = v.DialContext(dialCtx, network, addr)
 		} else {
 			conn, err = proxyDialer.Dial(network, addr)
+		}
+		if countV6 != nil {
+			countV6(err)
+		}
+		if namedFamily == 4 && err != nil && !carrierIpv6Neutral(err) {
+			clientIpv6.shadow.noteV4Failure(self.Key())
 		}
 		if dialFamily == 6 {
 			carrierIpv6.done(carrierKey, carrierProbe, err, err != nil && carrierIpv6IgnoresError(err))

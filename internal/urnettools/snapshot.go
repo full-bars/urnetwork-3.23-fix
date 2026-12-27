@@ -338,6 +338,19 @@ type SnapshotProxyIPv6 struct {
 	UDPYes     int   `json:"udp_yes"`
 	UDPNo      int   `json:"udp_no"`
 	UDPUnknown int   `json:"udp_unknown"`
+	// Client counts clients' IPv6 dials, over restarts. Nil from a provider
+	// that does not count them.
+	Client *SnapshotClientIPv6 `json:"client,omitempty"`
+}
+
+// SnapshotClientIPv6 sums clients' IPv6 dials through proxies. Rescued are the
+// ones the former per-proxy rule would have refused that connected. FailedOther
+// are failures through proxies not known to reach IPv6.
+type SnapshotClientIPv6 struct {
+	OK          uint64 `json:"ok"`
+	Failed      uint64 `json:"failed"`
+	Rescued     uint64 `json:"rescued"`
+	FailedOther uint64 `json:"failed_other"`
 }
 
 type SnapshotRestart struct {

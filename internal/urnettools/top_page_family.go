@@ -226,7 +226,13 @@ func (m *topModel) drawFamilyPage(b *tui.Buffer, content tui.Rect) {
 		return
 	}
 	// The share bar keeps the first row; the chart draws in the rest of the box.
-	inner := box.Sub(tui.Rect{X: 0, Y: familyShareBar, W: box.Width(), H: box.Height() - familyShareBar})
+	height := box.Height() - familyShareBar
+	// The last row counts clients' IPv6 dials, from a provider that reports them.
+	if line := m.familyClientLine(); line != "" && height > familyClientMinChart {
+		height--
+		box.Put(tui.Truncate(line, box.Width(), th.ASCII), 0, box.Height()-1, th.Dim)
+	}
+	inner := box.Sub(tui.Rect{X: 0, Y: familyShareBar, W: box.Width(), H: height})
 	if inner.Height() <= 0 {
 		return
 	}
@@ -342,4 +348,18 @@ func (m *topModel) drawFamilyShare(box *tui.Buffer, v4up, v6up, v4down, v6down [
 	if idle {
 		box.Put(tui.Truncate("  idle", max(box.Width()-x, 0), th.ASCII), x, row, th.Dim)
 	}
+}
+
+// familyClientMinChart is the chart height kept before the count line is drawn.
+const familyClientMinChart = 6
+
+// familyClientLine is the clients' IPv6 dial counts, or "" when the provider
+// does not report them.
+func (m *topModel) familyClientLine() string {
+	if m.snap == nil || m.snap.Proxies.IPv6 == nil || m.snap.Proxies.IPv6.Client == nil {
+		return ""
+	}
+	c := m.snap.Proxies.IPv6.Client
+	return fmt.Sprintf("Users' IPv6 through proxies: %d ok, %d failed (%d on unconfirmed proxies). Rescued by retrying: %d",
+		c.OK, c.Failed, c.FailedOther, c.Rescued)
 }

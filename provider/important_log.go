@@ -9,6 +9,7 @@ import "strings"
 // `give-up` cycles, `[net][s]select`); only the rare terminal `Permanently
 // removed` eviction line is kept from the proxy-init path.
 var importantLogMarkers = []string{
+	"[ipv6][client]",
 	"[profit]",
 	"[earn]",
 	// The process-wide STUN health aggregate (the "📡 [stun]" line, at most

@@ -45,6 +45,9 @@ func providerMetricCounters() map[string]uint64 {
 	for name, restarts := range snapshotLoopRestarts() {
 		out["loop_restarts."+name] = restarts
 	}
+	for key, v := range connect.ClientIpv6Counters() {
+		out[key] = v
+	}
 	return out
 }
 
@@ -73,6 +76,7 @@ func addProviderMetricCounters(vals map[string]uint64) {
 	addCounterTotal(&controlCmdsSet, vals["control_commands.set"])
 	addCounterTotal(&controlCmdsGet, vals["control_commands.get"])
 	addCounterTotal(&controlCmdsClear, vals["control_commands.clear"])
+	connect.AddClientIpv6Counters(vals, false)
 	for key, v := range vals {
 		name, ok := strings.CutPrefix(key, "loop_restarts.")
 		if !ok || name == "" {
@@ -89,6 +93,7 @@ func raiseProviderMetricCounters(vals map[string]uint64) {
 	raiseCounterTotal(&controlCmdsSet, vals["control_commands.set"])
 	raiseCounterTotal(&controlCmdsGet, vals["control_commands.get"])
 	raiseCounterTotal(&controlCmdsClear, vals["control_commands.clear"])
+	connect.AddClientIpv6Counters(vals, true)
 	for key, v := range vals {
 		name, ok := strings.CutPrefix(key, "loop_restarts.")
 		if !ok || name == "" {
