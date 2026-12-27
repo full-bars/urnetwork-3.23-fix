@@ -208,6 +208,8 @@ func probeProxyUDPRelay(ctx context.Context, settings *connect.ProxySettings) (n
 	return dialSocks5UDP(ctx, settings.Network, settings.Address, settings.Auth)
 }
 
+var errStunCheckCutShort = errors.New("the STUN check ran out of time")
+
 // udpExitViaProxy asks a STUN server, through the already opened relay, which
 // address it sees the datagram from.
 func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
@@ -233,9 +235,15 @@ func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []strin
 		if err != nil || destination.String() == asked[server] {
 			continue
 		}
-		if exit, err := stunExitFrom(ctx, pc, destination); exit != "" || err != nil {
+		exit, err := stunExitFrom(ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
 			return exit, err
 		}
+	}
+	// Time ran out before every address was asked: that says nothing about the
+	// proxy.
+	if ctx.Err() != nil {
+		return "", errStunCheckCutShort
 	}
 	return "", errors.New("the relay never answered a STUN request")
 }
@@ -379,6 +387,9 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
+	if errors.Is(err, errStunCheckCutShort) {
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
+	}
 	if err != nil {
 		// the relay opened but IPv4 STUN got no answer, so the proxy may still
 		// carry IPv6 UDP and must not be recorded as lacking a relay

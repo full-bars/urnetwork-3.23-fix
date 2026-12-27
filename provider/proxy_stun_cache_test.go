@@ -136,3 +136,24 @@ func TestProxyIPv4STUNCacheSharesOneLookup(t *testing.T) {
 		t.Fatal("a second lookup ran")
 	}
 }
+
+func TestUDPExitCutShortIsNotAVerdict(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	now := time.Unix(1000, 0)
+	cache := newProxyIPv4STUNCache(
+		func() time.Time { return now },
+		func(context.Context, string, string) ([]net.IP, error) { return []net.IP{net.IPv4(192, 0, 2, 1)}, nil },
+	)
+	cache.lookup(ctx, "ip4", "stun.invalid")
+	now = now.Add(proxyIPv4STUNCacheMinAge)
+	// the budget ends while the second look is under way
+	cache.resolve = func(context.Context, string, string) ([]net.IP, error) {
+		cancel()
+		return []net.IP{net.IPv4(192, 0, 2, 2)}, nil
+	}
+	_, err := udpExitViaProxyWith(ctx, &stunOnlyConn{}, []string{"stun.invalid:3478"}, cache)
+	if !errors.Is(err, errStunCheckCutShort) {
+		t.Fatalf("err = %v", err)
+	}
+}
