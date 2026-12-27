@@ -1,6 +1,6 @@
  urnet-tools top   tornado   v3.23.0-fix.32.1   up 3d 4h    FLOWING    16:04:31
  [2 Lanes] [3 Gauges] [4 Traffic] [5 Billable] [6 Total] [7 Bytes] [8 Host]
-╭ Total ───────────────────────────────────────────────────────────────────────╮
+╭ Total · wire 1.4× billable ──────────────────────────────────────────────────╮
 │upload ▲                                                          8.4 MiB/s  ▲│
 │                                                                   8.6 MiB/s ▲│
 │                                             ⣀⣀⡀ ⢀⣀⣀⣀⢀⣀⣀⣀⣀⣀⡤⣄⣠⠤⠤⠤⠤⠴⠒⠒⠚⠉⠙⠒⠋⠉⠓⠒⠒│
