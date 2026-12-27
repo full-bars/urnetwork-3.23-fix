@@ -213,7 +213,7 @@ func probeProxyUDPRelay(ctx context.Context, settings *connect.ProxySettings) (n
 func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
 	buffer := make([]byte, 2048)
 	for _, server := range udpCheckStunServers {
-		destination, err := net.ResolveUDPAddr("udp4", server)
+		destination, err := resolveProxyIPv4UDPAddr(ctx, server)
 		if err != nil {
 			continue
 		}
@@ -236,6 +236,7 @@ func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
 				}
 			}
 		}
+		defaultProxyIPv4STUNCache.forget(server)
 	}
 	return "", errors.New("the relay never answered a STUN request")
 }

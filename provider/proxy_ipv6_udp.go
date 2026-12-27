@@ -124,7 +124,7 @@ func proxyIPv6UDPStatus(tcpExit, udpExit string) string {
 // resolveProxyIPv4UDPAddr resolves a host:port to an IPv4 UDP address with the
 // probe's context so a slow DNS lookup ends with the probe.
 func resolveProxyIPv4UDPAddr(ctx context.Context, server string) (*net.UDPAddr, error) {
-	return resolveProxyIPv4UDPAddrWith(ctx, server, net.DefaultResolver.LookupIP)
+	return resolveProxyIPv4UDPAddrWith(ctx, server, defaultProxyIPv4STUNCache.lookup)
 }
 
 func resolveProxyIPv4UDPAddrWith(
