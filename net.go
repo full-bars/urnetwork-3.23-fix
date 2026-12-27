@@ -1079,6 +1079,12 @@ func (self *ProxySettings) NewDialContext(ctx context.Context, forward proxy.Dia
 		// through a carrier whose v6 keeps failing is refused at once, so the
 		// dial race falls to v4 instead of waiting out the timeout
 		dialFamily := dialNamesFamily(network, addr)
+		// A client's flow asked for this address and family and has no other
+		// one to fall to, so it is always tried, and a client's dead target is
+		// no verdict on the carrier. Only the provider's own dials use it.
+		if isProviderNatClientDial(ctx) {
+			dialFamily = 0
+		}
 		carrierKey := ""
 		carrierProbe := false
 		if dialFamily == 6 {

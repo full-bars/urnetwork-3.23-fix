@@ -28,6 +28,8 @@
 
 ### Fixed
 
+- **A client's IPv6 connection through a proxy is always tried.** After three failed IPv6 connections the provider refused every IPv6 connection through that proxy for 15 minutes, its clients' included. That rule now covers only the provider's own connections.
+
 - **`urnet-tools sn-status` and `urnet-tools proxy doctor` honor `dns_backup`.** Both build their own connect strategy outside a provider, so a saved or queued off now turns the backup DoH servers off for their platform requests too.
 - Windows installer: a provider or tool file that cannot be replaced now stops the install, and the old file goes back in place. Before, the installer could delete the provider or keep the old one and still report the new version. An update while the provider runs now works and says that a restart is needed.
 - OpenBSD installer: the message for a link that could not be created now says that the command needs root.

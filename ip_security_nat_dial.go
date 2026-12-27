@@ -41,6 +41,16 @@ func (self *providerNatDialPolicy) refuse(mode protocol.ProvideMode, address str
 // (providerEgressDialer).
 type providerNatDialKey struct{}
 
+// providerNatClientKey marks a dial made for a client's flow, as opposed to one
+// of the provider's own.
+type providerNatClientKey struct{}
+
+// isProviderNatClientDial reports whether ctx carries a client flow's dial.
+func isProviderNatClientDial(ctx context.Context) bool {
+	marked, _ := ctx.Value(providerNatClientKey{}).(bool)
+	return marked
+}
+
 // dialProviderNatDestination dials a nat flow's upstream. Custom and proxied
 // dials get the same destination check. A direct dial checks again at the
 // socket.
@@ -52,7 +62,7 @@ func dialProviderNatDestination(policy *providerNatDialPolicy, settings *Connect
 	if guard != nil && settings.ProxySettings == nil {
 		ctx = context.WithValue(ctx, providerNatDialKey{}, guard)
 	}
-	return settings.DialContext(ctx, network, address)
+	return settings.DialContext(context.WithValue(ctx, providerNatClientKey{}, true), network, address)
 }
 
 // withProviderDialPolicy copies the buffer settings so that this nat owns one
