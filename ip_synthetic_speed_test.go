@@ -225,3 +225,14 @@ func TestPolicyAdmitsOnlyTcpToSyntheticSpeed(t *testing.T) {
 		}
 	}
 }
+
+// Speed test bytes are made in memory, so they are not counted as internet side
+// traffic.
+func TestSyntheticSpeedConnIsNotTrackedAsInternetTraffic(t *testing.T) {
+	conn := newSyntheticSpeedConn()
+	defer conn.Close()
+	bw := &ProxyBandwidth{}
+	if got := trackDirect(conn, bw); got != net.Conn(conn) {
+		t.Fatalf("the speed test conn was wrapped: %T", got)
+	}
+}
