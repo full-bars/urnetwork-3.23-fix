@@ -118,6 +118,16 @@ func (self *egressSecurityPolicy) inspect(provideMode protocol.ProvideMode, ipPa
 		return SecurityPolicyResultAllow, nil
 	}
 
+	// TCP to the speed test ranges is answered in memory by the NAT and never
+	// dialed, so no destination rule applies to it
+	if isSyntheticSpeedDestination(ipPath) {
+		return SecurityPolicyResultAllow, nil
+	}
+	// only TCP is served there; anything else must not be dialed
+	if isSyntheticSpeedIp(ipPath.DestinationIp) {
+		return SecurityPolicyResultIncident, nil
+	}
+
 	if !isPublicUnicast(ipPath.DestinationIp) {
 		return SecurityPolicyResultIncident, nil
 	}
@@ -228,6 +238,12 @@ func (self *disableSecurityPolicy) Inspect(provideMode protocol.ProvideMode, ipP
 var cgnat4 = net.IPNet{
 	IP:   net.IPv4(100, 64, 0, 0),
 	Mask: net.CIDRMask(10, 32),
+}
+
+// isSyntheticSpeedDestination reports whether a packet goes to the synthetic
+// speed server: TCP to a benchmarking address (ip_synthetic_speed.go).
+func isSyntheticSpeedDestination(ipPath *IpPath) bool {
+	return ipPath.Protocol == IpProtocolTcp && isSyntheticSpeedIp(ipPath.DestinationIp)
 }
 
 func isPublicUnicast(ip net.IP) bool {

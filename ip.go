@@ -394,6 +394,7 @@ func DefaultUdpBufferSettings() *UdpBufferSettings {
 
 func DefaultTcpBufferSettings() *TcpBufferSettings {
 	tcpBufferSettings := &TcpBufferSettings{
+		EnableSyntheticSpeed: true,
 		// ConnectTimeout:     60 * time.Second,
 		ReadTimeout:        300 * time.Second,
 		WriteTimeout:       15 * time.Second,
@@ -2303,6 +2304,12 @@ type TcpBufferSettings struct {
 	// uses an lru cleanup where new sockets over the limit close old sockets
 	UserLimit int
 
+	// EnableSyntheticSpeed terminates TCP flows to the benchmark ranges
+	// 198.18.0.0/15 (RFC 2544) and 2001:2::/48 (RFC 5180) at an in-memory
+	// synthetic speed server (ip_synthetic_speed.go). False refuses those
+	// flows. They are never dialed either way.
+	EnableSyntheticSpeed bool
+
 	// test hook: invoked on the sequence just before tcpSend hands off sendItem
 	beforeSequenceSendForTest func(*TcpSequence)
 
@@ -2914,13 +2921,27 @@ func (self *TcpSequence) Run() {
 
 	// connect to upstream before sending the syn+ack
 	self.log.V(2).Infof("[init]tcp connect\n")
-	dialCtx, egressDial := self.egressTarget.dialContext(self.ctx)
+	var socket net.Conn
+	var err error
+	var egressDial *providerEgressDial
 	dialStart := time.Now()
-	socket, err := dialProviderNatDestination(self.tcpBufferSettings.providerDialPolicy, &self.tcpBufferSettings.ConnectSettings, self.provideMode,
-		dialCtx,
-		"tcp",
-		self.IpPath().DestinationHostPort(),
-	)
+	if isSyntheticSpeedIp(self.IpPath().DestinationIp) {
+		// The speed test address is answered in memory, or refused. It is never
+		// dialed: on a host the range can be a local proxy's fake-ip space.
+		if self.tcpBufferSettings.EnableSyntheticSpeed {
+			socket = newSyntheticSpeedConn()
+		} else {
+			err = errSyntheticSpeedDisabled
+		}
+	} else {
+		var dialCtx context.Context
+		dialCtx, egressDial = self.egressTarget.dialContext(self.ctx)
+		socket, err = dialProviderNatDestination(self.tcpBufferSettings.providerDialPolicy, &self.tcpBufferSettings.ConnectSettings, self.provideMode,
+			dialCtx,
+			"tcp",
+			self.IpPath().DestinationHostPort(),
+		)
+	}
 	if err != nil {
 		self.log.V(1).Infof("[init]tcp connect error = %s\n", errText(err))
 		// The source has not seen our synthetic syn-ack yet. Abandoning the
