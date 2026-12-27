@@ -233,9 +233,9 @@ func formatTrafficStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	fmt.Fprintf(&b, " URNETWORK PROXY TRAFFIC REPORT\n")
 	fmt.Fprintf(&b, " Updated: %s\n", now.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "======================================================================================================\n")
-	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+\n")
-	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     |\n")
-	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+\n")
+	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
+	fmt.Fprintf(&b, "| PROXY ID         | IP ADDRESS            | CLIENTS | MAX AGE | BILLABLE (TX/RX)  | TOTAL (TX/RX)     | IPV6 BILL RUN     | IPV6 TOTAL RUN    |\n")
+	fmt.Fprintf(&b, "+------------------+-----------------------+---------+---------+-------------------+-------------------+-------------------+-------------------+\n")
 
 	type proxyEntry struct {
 		Proxy string
@@ -262,7 +262,10 @@ func formatTrafficStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	for _, e := range entries {
 		billableStr := fmt.Sprintf("%s / %s", formatBytes(e.Bw.BillableTx.Load()), formatBytes(e.Bw.BillableRx.Load()))
 		totalStr := fmt.Sprintf("%s / %s", formatBytes(e.Bw.TotalTx.Load()), formatBytes(e.Bw.TotalRx.Load()))
-		fmt.Fprintf(&b, "| %-16s | %-21s | %-7d | %-7s | %-17s | %-17s |\n", e.Proxy, e.IP, e.Bw.Clients.Load(), formatAgeDuration(e.Bw.MaxAge()), billableStr, totalStr)
+		// The IPv6 columns are part of the totals and count since this start.
+		billableV6Str := fmt.Sprintf("%s / %s", formatBytes(e.Bw.BillableTxV6.Load()), formatBytes(e.Bw.BillableRxV6.Load()))
+		totalV6Str := fmt.Sprintf("%s / %s", formatBytes(e.Bw.TotalTxV6.Load()), formatBytes(e.Bw.TotalRxV6.Load()))
+		fmt.Fprintf(&b, "| %-16s | %-21s | %-7d | %-7s | %-17s | %-17s | %-17s | %-17s |\n", e.Proxy, e.IP, e.Bw.Clients.Load(), formatAgeDuration(e.Bw.MaxAge()), billableStr, totalStr, billableV6Str, totalV6Str)
 	}
 
 	return b.String()

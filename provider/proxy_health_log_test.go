@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,4 +207,25 @@ func TestWriteProxyTrafficState(t *testing.T) {
 	if !strings.Contains(string(state), "URNETWORK PROXY TRAFFIC REPORT") {
 		t.Fatalf("state file invalid:\n%s", state)
 	}
+}
+
+func TestTrafficStateFileListsIPv6PerProxy(t *testing.T) {
+	bw := &connect.ProxyBandwidth{}
+	bw.BillableTx.Store(4096)
+	bw.BillableTxV6.Store(2048)
+	out := formatTrafficStateFile(connect.ProxyHealthReport{
+		Bandwidth: map[string]*connect.ProxyBandwidth{"proxy[7] (192.0.2.7:1080)": bw},
+	}, time.Unix(0, 0))
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, "proxy[7]") {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		want := fmt.Sprintf("%s / %s", formatBytes(2048), formatBytes(0))
+		if len(parts) < 10 || strings.TrimSpace(parts[7]) != want {
+			t.Fatalf("IPv6 billable column in %q, want %q", line, want)
+		}
+		return
+	}
+	t.Fatalf("no row for the proxy in:\n%s", out)
 }
