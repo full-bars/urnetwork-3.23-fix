@@ -48,6 +48,10 @@ func dnsBackupValue(state *controlState) string {
 // bundle show it. A DoH url can carry an account id in its path, so only its
 // host is kept. urnet-tools has the same rule in diagSettingValue.
 func controlLogValue(key string, value string) string {
+	// the country is the operator's location, and the log goes into diag bundles
+	if key == connectionRegionKey && !strings.EqualFold(value, "off") {
+		return "(set)"
+	}
 	if key != "dns_servers" {
 		return value
 	}

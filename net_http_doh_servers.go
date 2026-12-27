@@ -97,8 +97,14 @@ func SetDohBackupEnabled(enabled bool) bool {
 // effectiveDohSettings is settings with the named servers applied. It returns
 // settings itself when none apply, and never writes to the caller's values.
 func effectiveDohSettings(settings *DohSettings) *DohSettings {
+	if settings.fixedServers || settings.DnsResolverSettings == nil {
+		return settings
+	}
+	if settings.FollowIngressCountry {
+		settings = ingressDohSettings(settings, IngressCountryCode())
+	}
 	servers := userDnsServers.Load()
-	if servers == nil || servers.Empty() || settings.fixedServers || settings.DnsResolverSettings == nil {
+	if servers == nil || servers.Empty() {
 		return settings
 	}
 	copied := *settings
@@ -135,7 +141,8 @@ type dohView struct {
 }
 
 func (self *DohCache) view() (*DohSettings, *dohServerLists) {
-	generation := userDnsServersGeneration.Load()
+	// both counters only grow, so their sum changes when either does
+	generation := userDnsServersGeneration.Load() + ingressCountryGeneration.Load()
 	if view := self.currentView.Load(); view != nil && view.generation == generation {
 		return view.settings, view.lists
 	}

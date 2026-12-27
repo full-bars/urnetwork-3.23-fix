@@ -449,7 +449,7 @@ func walletChallenge(opts docopt.Opts, out io.Writer) error {
 	}
 	ctx, cancel := walletCommandContext()
 	defer cancel()
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 	return snWalletNetworkConsentChallenge(ctx, out, clientStrategy, apiUrl, coldkeySs58, proof)
 }
 

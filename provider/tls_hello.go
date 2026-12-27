@@ -88,6 +88,10 @@ func initTlsHelloForCommand() {
 	if err := applyDnsServers(dnsServersValue(state)); err != nil {
 		tlog("[control] failed to apply dns_servers: %s\n", err)
 	}
+	_ = replayPendingKey(state, connectionRegionKey)
+	if err := applyConnectionRegion(connectionRegionValue(state)); err != nil {
+		tlog("[control] failed to apply connection_region: %s\n", err)
+	}
 	queueErr := replayPendingKey(state, "dns_backup")
 	if errors.Is(queueErr, fs.ErrNotExist) {
 		queueErr = nil

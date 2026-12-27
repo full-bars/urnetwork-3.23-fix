@@ -96,7 +96,7 @@ func (self *ClientStrategy) SetInternalDohSettings(dohSettings *DohSettings) {
 		if self.internalDohResolver == nil {
 			return nil
 		}
-		return self.internalDohResolver.replaceCache(NewDohCache(internalDohSettings(dohSettings, self.internalDohResolver.domains)))
+		return self.internalDohResolver.replaceCache(NewDohCache(self.internalDohResolver.dohSettings(dohSettings)))
 	}()
 	// closed outside the lock: closing joins the requests in flight on it
 	if replacedCache != nil {

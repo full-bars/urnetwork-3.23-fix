@@ -564,6 +564,7 @@ var liveEffectKeys = map[string]bool{
 	"tls_hello":                   true,
 	"dns_servers":                 true,
 	"dns_backup":                  true,
+	"connection_region":           true,
 	"ip_version":                  true,
 	"h1_plus":                     true,
 	"baseline":                    true,
@@ -634,6 +635,10 @@ func validateControlValue(key, value string) error {
 	case "dns_backup":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("dns_backup: must be on or off (got %q)", value)
+		}
+	case "connection_region":
+		if _, err := connect.ParseIngressCountryCode(value); err != nil {
+			return err
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
@@ -815,9 +820,11 @@ var liveDefaults = map[string]string{
 	// key did.
 	"proxy_target_family": proxyTargetFamilyDefault,
 	// Clearing the DNS keys names no server and turns the backups on.
-	"dns_servers":      "off",
-	"dns_backup":       "on",
-	"proxy_ipv6_probe": "on",
+	"dns_servers": "off",
+	"dns_backup":  "on",
+	// Clearing connection_region picks no country.
+	"connection_region": "off",
+	"proxy_ipv6_probe":  "on",
 	// Clearing h1_plus restores the default: H1+ upgrades allowed.
 	"p2p_source_binding":     connect.P2PSourceBindingDefault,
 	"p2p_forged_source_drop": "on",
@@ -1786,6 +1793,8 @@ var applyLiveSideEffect = func(key, value string) error {
 		tlog("⚙️ [control] applied h3_datagram=%s (was %s)\n", value, onOff(previous))
 	case "dns_servers":
 		return applyDnsServers(value)
+	case "connection_region":
+		return applyConnectionRegion(value)
 	case "dns_backup":
 		enabled := dnsBackupEnabledValue(value)
 		previous := connect.SetDohBackupEnabled(enabled)
@@ -2173,6 +2182,9 @@ func applyPersistedRuntimeTuning(state *controlState) {
 	}
 	if err := applyLiveSideEffect("dns_backup", dnsBackupValue(state)); err != nil {
 		tlog("[control] failed to apply dns_backup: %s\n", err)
+	}
+	if err := applyLiveSideEffect("connection_region", connectionRegionValue(state)); err != nil {
+		tlog("[control] failed to apply connection_region: %s\n", err)
 	}
 	// smart_dialer is restart-required (it is not in liveEffectKeys), so this
 	// startup replay is the only thing that hands the persisted value to the

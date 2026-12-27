@@ -202,6 +202,15 @@ type ClientStrategySettings struct {
 	// control connection is dialed by raw IP (ported from the upstream
 	// internal-DoH leaf; nil disables the rule).
 	InternalDohDomains []string
+	// InternalDohOnlyWithIngressCountry keeps InternalDohDomains on the host
+	// resolver until a connection region is picked (SetIngressCountryCode).
+	// With a region they resolve over DoH, with the region's servers first.
+	InternalDohOnlyWithIngressCountry bool
+	// ExtenderDirectoryFallback makes the strategy draw extender dialers from
+	// ExtenderDirectory once its direct dialers fail
+	// (net_http_directory_extenders.go). Set it through
+	// SetExtenderDirectoryFallback.
+	ExtenderDirectoryFallback bool
 
 	HelloRetryTimeout time.Duration
 
@@ -1730,11 +1739,13 @@ func (self *ClientStrategy) WsDialContext(ctx context.Context, url string, reque
 }
 
 func (self *ClientStrategy) collapseExtenderDialers() {
+	self.collapseDirectoryExtenderDialers(time.Now())
+
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 
 	for dialer, _ := range self.dialers {
-		if dialer.IsExtender() && dialer.IsLastSuccess() {
+		if !dialer.fromDirectory && dialer.IsExtender() && dialer.IsLastSuccess() {
 			if self.settings.ExtenderDropTimeout <= time.Now().Sub(dialer.lastErrorTime) {
 				dialer.Close()
 				delete(self.dialers, dialer)
@@ -1748,6 +1759,10 @@ func (self *ClientStrategy) expandExtenderDialers() (expandedDialers []*clientDi
 	// - distribute new ips evenly over new profiles
 	// - distribute existing ids as weighted where needed
 	// - `extenderIpSecrets` overrides new ips
+
+	if self.usesExtenderDirectory() {
+		return self.expandDirectoryExtenderDialers()
+	}
 
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
@@ -1979,6 +1994,11 @@ type clientDialer struct {
 	httpClient         *http.Client
 	plainHTTPTransport *http.Transport
 	websocketDialer    *websocket.Dialer
+
+	// fromDirectory is set on a dialer drawn from the extender directory
+	// (net_http_directory_extenders.go), with createTime for its expiry
+	fromDirectory bool
+	createTime    time.Time
 
 	settings *ClientStrategySettings
 }

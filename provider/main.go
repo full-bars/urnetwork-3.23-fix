@@ -1200,7 +1200,7 @@ func auth(opts docopt.Opts) {
 	ctx, cancel := context.WithCancel(event.Ctx())
 	defer cancel()
 
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 
@@ -2838,7 +2838,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 // endpoint — every call minted a new throwaway client_id + device row and
 // silently corrupted the on-disk token from network JWT to client JWT.
 func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
-	clientStrategy, err := newProviderClientStrategyWithDefaults(ctx)
+	clientStrategy, err := newProviderDirectPlatformStrategy(ctx, apiUrl)
 	if err != nil {
 		return "", err
 	}
@@ -3748,14 +3748,14 @@ func provide(opts docopt.Opts) {
 				fmt.Printf("subnet wallet not set: %s\n", err)
 				fmt.Printf("continuing to provide.\n")
 			} else {
-				walletClientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+				walletClientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 				if err := snSetWalletSigned(ctx, walletClientStrategy, apiUrl, coldkeySs58, walletProof); err != nil {
 					fmt.Printf("subnet wallet not set: %s\n", err)
 					fmt.Printf("continuing to provide. Retry with: provider wallet set <coldkey_ss58> --legacy-network-wallet\n")
 				}
 			}
 		} else {
-			walletClientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+			walletClientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 			if err := snSetWalletSigned(ctx, walletClientStrategy, apiUrl, coldkeySs58, walletProof); err != nil {
 				fmt.Printf("subnet wallet not set: %s\n", err)
 				fmt.Printf("continuing to provide. Retry with: provider wallet set <coldkey_ss58> followed by the same proof flags\n")
@@ -3915,6 +3915,23 @@ func provide(opts docopt.Opts) {
 		}
 		startSmartDialerProbes(proxyCtx, clientStrategy, apiUrl, probeTag)
 
+		// The slot's API requests. A proxied slot uses its own strategy, so
+		// they keep the proxy path. The direct slot gets one that can also go
+		// through an extender; its platform transports stay on clientStrategy.
+		apiStrategy := clientStrategy
+		if proxySettings == nil {
+			// The private extender override applies to these requests too.
+			directApiStrategy, err := newProviderDirectPlatformStrategy(proxyCtx, apiUrl)
+			if err != nil {
+				if proxyCtx.Err() == nil {
+					tlog("❌ [provider] invalid private extender configuration: %v. Refusing to start the direct slot so traffic does not bypass the private extender; fix it or clear it with `urnet-tools extender private clear`.\n", err)
+				}
+				return
+			}
+			defer directApiStrategy.Close()
+			apiStrategy = directApiStrategy
+		}
+
 		// Plumb the out-of-band peer-client-key fetcher so each
 		// per-peer encryption session can cross-check the
 		// contract-supplied public client key against the
@@ -3929,7 +3946,7 @@ func provide(opts docopt.Opts) {
 				return func(fetchCtx context.Context) ([]byte, error) {
 					r, err := connect.HttpGetWithStrategy(
 						fetchCtx,
-						clientStrategy,
+						apiStrategy,
 						fmt.Sprintf("%s/key/%s", apiUrl, peerId),
 						"",
 						&connect.GetClientKeyResult{},
@@ -4092,7 +4109,7 @@ func provide(opts docopt.Opts) {
 					}
 					identityKey := jwtStoreKey(proxySettings)
 					attemptStart := time.Now()
-					byClientJwt, clientId, reused, err = provideAuth(proxyCtx, clientStrategy, apiUrl, opts, nodeName, identityKey)
+					byClientJwt, clientId, reused, err = provideAuth(proxyCtx, apiStrategy, apiUrl, opts, nodeName, identityKey)
 					attemptDuration = time.Since(attemptStart)
 					attemptErr = err
 					release()
@@ -4138,6 +4155,9 @@ func provide(opts docopt.Opts) {
 						// it to the shared limiter even when the attempt was
 						// cut short by the connect deadline.
 						globalAuthRateLimiter.ReportResult(err)
+						if err != nil && isTimeoutFamilyError(err) {
+							globalConnectionRegionSuggestion.suggest()
+						}
 					}
 					if err == nil {
 						if reused {
@@ -4725,7 +4745,7 @@ func provide(opts docopt.Opts) {
 				replaced := make(chan clientJWTEntry, 1)
 				instanceId := connect.NewId()
 
-				clientOob := connect.NewApiOutOfBandControl(proxyCtx, clientStrategy, byClientJwt, apiUrl)
+				clientOob := connect.NewApiOutOfBandControl(proxyCtx, apiStrategy, byClientJwt, apiUrl)
 				connectClient := connect.NewClient(proxyCtx, clientId, clientOob, clientSettings)
 				defer func() {
 					unregisterEncryptionManager(connectClient.EncryptionSessionManager())
@@ -4857,6 +4877,17 @@ func provide(opts docopt.Opts) {
 				})
 				defer unregCloser()
 				defer closeIdentityTransport(platformTransport)
+				if proxySettings == nil {
+					clientLimit := platformSettings.ClientLimitBackoff
+					workers.Go(func() {
+						connect.HandleError(func() {
+							// a client limit hold is the platform's answer, so it was reached
+							globalConnectionRegionSuggestion.watch(proxyCtx, func() bool {
+								return platformTransport.IsConnected() || clientLimit != nil && clientLimit.Status().Exceeded
+							})
+						})
+					})
+				}
 				if familyGroup != nil {
 					familyGroupLive.Store(familyGroup)
 					defer familyGroupLive.CompareAndSwap(familyGroup, nil)
@@ -4897,7 +4928,7 @@ func provide(opts docopt.Opts) {
 					// reaches the server on the next hourly/401 renewal, not just mint.
 					DescribeFn:     func() string { return providerDescription(nodeName) },
 					ApiURL:         apiUrl,
-					ClientStrategy: clientStrategy,
+					ClientStrategy: apiStrategy,
 					OOB:            clientOob,
 					Transport:      platformTransport,
 					RenewNow:       renewNow,
@@ -6442,7 +6473,7 @@ func isRenewalTransient(err error) bool {
 // via its proxy, and would correlate the whole fleet to one host IP.
 func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.Id, description string, clientStrategy *connect.ClientStrategy) (string, error) {
 	if clientStrategy == nil {
-		clientStrategy = connect.NewClientStrategyWithDefaults(ctx)
+		clientStrategy = newProviderPlatformStrategy(ctx, apiUrl)
 	}
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 	api.SetByJwt(byJwt)

@@ -1080,6 +1080,16 @@ func (self *ExtenderNetworkClient) bootstrapResolution() (*DohSettings, bool) {
 		dohSettings = self.clientStrategy.DohSettings()
 	}
 	if self.clientStrategy == nil || self.clientStrategy.settings.ConnectSettings.ProxySettings == nil {
+		// with a connection region the platform's names go to DoH, the
+		// region's servers first, and never to the host resolver
+		if self.clientStrategy != nil && self.clientStrategy.settings.InternalDohOnlyWithIngressCountry && IngressCountryCode() != "" {
+			if dohSettings == nil {
+				dohSettings = DefaultDohSettings()
+			}
+			regionDohSettings := *dohSettings
+			regionDohSettings.FollowIngressCountry = true
+			return &regionDohSettings, false
+		}
 		return dohSettings, true
 	}
 	if dohSettings == nil {

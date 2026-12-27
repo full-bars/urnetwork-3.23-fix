@@ -162,6 +162,14 @@ type DohSettings struct {
 	// capacity.
 	NamedRemoteDohUrls []string
 	ConnectSettings
+	// IngressCountryCode is the country the operator declared the machine
+	// connects from, "" when none. It picks the plain resolvers of the last
+	// resort fallback (net_http_doh_bootstrap.go).
+	IngressCountryCode string
+	// FollowIngressCountry applies the process country
+	// (SetIngressCountryCode) to these settings. Set it only for the names the
+	// provider needs to reach the platform.
+	FollowIngressCountry bool
 	// BootstrapPlainDnsDomains limits plain DNS fallback to these control domains.
 	BootstrapPlainDnsDomains []string
 	// BootstrapPlainDnsReserve bounds the fallback share while reserving at least

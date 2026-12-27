@@ -584,6 +584,17 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 - A dial whose tls configuration the Chrome hello cannot carry exactly keeps Go's hello even with `tls_hello on`, and logs nothing: a client certificate, an ECH configuration, a restricted cipher, group or version set, or an `h2` offer on a net/http before Go 1.27.
 - The provider also accepts `clear` on the socket for this key, which hands the decision back to `URNETWORK_TLS_HELLO`. The CLI's `set tls-hello go` (or `off`) is a real value, not a clear, so a box that was switched to Go's hello keeps it across a restart, even when its unit sets `URNETWORK_TLS_HELLO=chrome`. Only a socket `clear` returns it to the environment setting.
 
+## Connection region (`connection_region` key)
+
+```text
+⚙️ [control] applied connection_region: set. Platform names now use DNS over HTTPS. This does not hide the provider.
+⚙️ [control] applied connection_region: off
+💡 [net] cannot reach the platform. If this machine is in one of these countries (cn, ir, kz, ru), try: urnet-tools set connection-region <code>. It does not hide the provider.
+```
+
+- The log does not name the country. `urnet-tools diag` shows the setting as `(set)`.
+- The `💡` line needs no region set. It is logged when the direct slot has had no platform connection for 5 minutes, or a direct sign-in times out. It is logged at most once in 6 hours.
+
 ## Secure DNS (`dns_servers` and `dns_backup` keys)
 
 ```text

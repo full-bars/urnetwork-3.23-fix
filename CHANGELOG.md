@@ -43,6 +43,12 @@
 - **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
+### Connection region and extender fallback
+
+- **New `connection_region` setting.** `urnet-tools set connection-region <cn|ir|kz|ru|off>`. Off by default, live, stored only on the machine and never sent. With a region, the platform's names are looked up over DoH, with the region's DoH servers ahead of the defaults (cn, ru). If every encrypted server fails, plain DNS is asked, using the region's plain servers. The setting does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used.
+- **The provider's own API requests can go through an extender** when a direct connection fails. Proxy slots, platform transports and the extender activation do not change.
+- **Regional DNS lists follow upstream connect.** `ir` is Shecan and Electro. `kz` is Cloudflare and Quad9 (was Google). `ru` uses NSDI's recursive resolvers. `tr` and `tm` have no list.
+
 ### Extender
 
 - **The log says when a carrier is lost or recovered.** At most one `[extender]` line per 5 minutes counts the losses and recoveries of tcp 443, udp 443, udp 4053, udp 53 and WebRTC. A window without a change writes nothing, and pending counts are written when the provider stops.
@@ -66,7 +72,7 @@
 - **A revoked extender key is posted again after a random wait of up to 5 minutes**, so that many hosts do not post at the same moment.
 - **Extender messages say whether to act.** A failed or rate limited probe and a lost gossip mesh now say that there is nothing to do or that traffic is not affected. A rate limited probe waits for the extender's `Retry-After`.
 - **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.
-- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
+- **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's platform connections do not dial extenders from the directory. Its own API requests can (see the connection region section).
 - **A limited extender keeps its Retry-After.** The provider waits at least as long as the extender names before it probes again, also when the extender leaves the probe window.
 - **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
 

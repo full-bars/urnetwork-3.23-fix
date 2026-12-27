@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // Probe result classification for the unified dual-stage probe.
@@ -229,7 +231,9 @@ func resolveAPIProbeAddr(host string, port uint16) (net.IP, uint16) {
 	if apiProbeAddr.ip != nil && apiProbeAddr.host == host && apiProbeAddr.port == port {
 		return apiProbeAddr.ip, apiProbeAddr.port
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(context.Background(), "ip4", host)
+	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer lookupCancel()
+	ips, err := connect.LookupPlatformIpv4(lookupCtx, host)
 	if err != nil || len(ips) == 0 {
 		return nil, 0
 	}

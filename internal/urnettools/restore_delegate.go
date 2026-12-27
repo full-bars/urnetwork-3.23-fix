@@ -261,6 +261,7 @@ var setKeyHelps = []string{
 	"  h3-datagram-send    on|off        send small frames as QUIC datagrams too (default: on, needs h3-datagram). Both ends must support sending. Falls back to the reliable stream if congested or blackholed",
 	"  tls-hello           go|chrome     which TLS ClientHello new connections present (default: chrome). chrome: a Chrome browser hello, which a filtering network is less likely to single out. go: Go's own hello. on and off also work: on is chrome, off is go. Live, no restart: only new dials change and open connections keep their handshake. Clearing returns to URNETWORK_TLS_HELLO (go or chrome). 'set tls-hello go' is the kill switch",
 	"  dns-servers         <list>|off    your own DNS servers, comma separated: https DoH urls and ip addresses. A DoH url is asked before the default DoH servers. An ip address is a plain DNS server (port 53) that replaces the built-in plain DNS servers (9.9.9.10, 1.1.1.1, 1.0.0.1, 185.222.222.222, 45.11.45.11), which answer when DoH cannot. The defaults stay as DoH servers. Each server asked learns the names. Live, no restart",
+	"  connection-region   cn|ir|kz|ru|off  the country this machine connects from (default: off). Looks up the platform names over DNS over HTTPS and asks that country's DNS servers first. If every encrypted server fails, plain DNS is asked, which the local network can read. Stored only on this machine, never sent. It does not hide the provider: the local network still sees the platform's address, and the name in the TLS handshake unless ECH is used. Live, no restart",
 	"  dns-backup          on|off        ask the backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the five default ones responds (default: on). Never asked while a default one works. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs, and names the extender looks up for others go only to DNS4EU and AdGuard. off turns off all five. Each server asked learns the names. Live, no restart. One-shot commands read it when they start, and claim-daemon reads it only when it starts",
 	"  baseline            on|off        record behavior, transport split, and lifetime counters to baseline.jsonl every 15m for 'baseline show|compare' (default: on)",
 	"  pprof               on|off|<ip:port>  loopback pprof server for goroutine, heap, and thread profiles (default: on at 127.0.0.1:6060)",
@@ -309,7 +310,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup", "connection_region":
 		return false
 	}
 	return true
@@ -673,6 +674,7 @@ func formatSets(p Provider, want string) error {
 		{"tls-hello", "tls_hello"},
 		{"dns-servers", "dns_servers"},
 		{"dns-backup", "dns_backup"},
+		{"connection-region", "connection_region"},
 		{"p2p-source-binding", "p2p_source_binding"},
 		{"p2p-forged-source-drop", "p2p_forged_source_drop"},
 		{"send-window-growth", "send_window_growth"},

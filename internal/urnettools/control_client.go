@@ -161,6 +161,8 @@ var controlKeyCanonical = map[string]string{
 	"dns_servers":                 "dns_servers",
 	"dns-backup":                  "dns_backup",
 	"dns_backup":                  "dns_backup",
+	"connection-region":           "connection_region",
+	"connection_region":           "connection_region",
 	"p2p-source-binding":          "p2p_source_binding",
 	"p2p_source_binding":          "p2p_source_binding",
 	"p2p-forged-source-drop":      "p2p_forged_source_drop",
@@ -357,6 +359,10 @@ func validateControlValue(canonicalKey, value string) error {
 		case "on", "off":
 		default:
 			return fmt.Errorf("%s: must be on or off (got %q)", canonicalKey, value)
+		}
+	case "connection_region":
+		if _, err := connect.ParseIngressCountryCode(value); err != nil {
+			return fmt.Errorf("connection-region: %w", err)
 		}
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
@@ -837,6 +843,18 @@ func applyControlOverride(p Provider, op, key, value string, dryRun bool) (bool,
 	}
 
 	return false, false, fmt.Errorf("control socket %s: %w", sockPath, dialErr)
+}
+
+// applyDnsSettings makes a one-shot command that builds its own connect
+// strategy follow the provider's DNS settings.
+func applyDnsSettings(stateDir string) error {
+	backupErr := applyDnsBackupSetting(stateDir)
+	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "connection_region")
+	if err == nil && found {
+		// an unreadable value leaves no region picked
+		_ = connect.SetIngressCountryCode(value)
+	}
+	return backupErr
 }
 
 // applyDnsBackupSetting makes a one-shot command that builds its own connect

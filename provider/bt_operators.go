@@ -302,7 +302,7 @@ func operatorAuth(ctx context.Context, opts docopt.Opts, out io.Writer) error {
 // single-operator auth command uses, against one operator's api url, without
 // writing anything: the caller writes the operator's jwt.
 func operatorNetworkLogin(ctx context.Context, opts docopt.Opts, apiUrl string) (string, error) {
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderPlatformStrategy(ctx, apiUrl)
 	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
 	if userAuth, err := opts.String("--user_auth"); err == nil && userAuth != "" {
 		password, _ := opts.String("--password")
