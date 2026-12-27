@@ -379,6 +379,15 @@ type ExtenderPingReporterSettings struct {
 	// Budget of one post. A failed post is retried after FlushTimeout.
 	RequestTimeout time.Duration
 
+	// Names the pinger in log lines, for a host with many of them. It must
+	// carry no credential. Empty names nothing.
+	Label string
+	// What the operator said of that token (net_extender_token_refusal.go). While it
+	// is refused no batch is posted: what comes due is dropped, as a batch the
+	// operator refuses is, and the first batch due under another token is posted.
+	// Nil keeps the reporter's own.
+	TokenRefusal *ExtenderTokenRefusal
+
 	// When set, replaces the post. Tests observe batches through it.
 	Post func(ctx context.Context, args *ExtenderPingReportArgs) (*ExtenderPingReportResult, error)
 }
@@ -437,6 +446,9 @@ func NewExtenderPingReporter(
 	}
 	if copied.RequestTimeout <= 0 {
 		copied.RequestTimeout = defaults.RequestTimeout
+	}
+	if copied.TokenRefusal == nil {
+		copied.TokenRefusal = NewExtenderTokenRefusal()
 	}
 	settings = &copied
 
@@ -511,7 +523,7 @@ func (self *ExtenderPingReporter) run() {
 		batch, wait := self.takeBatch(time.Now())
 		if 0 < len(batch) {
 			if err := self.post(batch); err != nil {
-				self.log.Infof("🌉 [extender]ping report err = %s\n", err)
+				self.log.Infof("🌉 [extender]%sping report not sent, retrying (nothing to do) err = %s\n", extenderLogLabel(self.settings.Label), err)
 				self.requeue(batch, time.Now())
 			}
 			// there may be more due; look again before waiting
@@ -577,8 +589,18 @@ func (self *ExtenderPingReporter) requeue(batch []*ExtenderPingReport, now time.
 }
 
 // Posts one batch. An operator refusal is logged and not retried: the pinger
-// cannot change what it measured, and retrying would only repeat the refusal.
+// cannot change what it measured, and retrying would only repeat the refusal. The
+// same goes for a refusal of the token, which also ends the batches after it until
+// the host has another.
 func (self *ExtenderPingReporter) post(batch []*ExtenderPingReport) error {
+	byJwt := ""
+	if self.settings.ByJwt != nil {
+		byJwt = self.settings.ByJwt()
+	}
+	sentTime := time.Now()
+	if self.settings.TokenRefusal.Refused(byJwt, sentTime) {
+		return nil
+	}
 	args := &ExtenderPingReportArgs{
 		Pings: slices.Clone(batch),
 	}
@@ -590,10 +612,6 @@ func (self *ExtenderPingReporter) post(batch []*ExtenderPingReport) error {
 	if self.settings.Post != nil {
 		result, err = self.settings.Post(ctx, args)
 	} else {
-		byJwt := ""
-		if self.settings.ByJwt != nil {
-			byJwt = self.settings.ByJwt()
-		}
 		result, err = PostExtenderPingReport(ctx, self.settings.ClientStrategy, self.settings.ApiUrl, byJwt, args)
 	}
 	func() {
@@ -601,11 +619,16 @@ func (self *ExtenderPingReporter) post(batch []*ExtenderPingReport) error {
 		defer self.stateLock.Unlock()
 		self.postCount += 1
 	}()
+	if self.settings.TokenRefusal.Observe(byJwt, err, time.Now()) {
+		self.settings.TokenRefusal.announceRefused(self.log, self.settings.Label, byJwt)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
+	self.settings.TokenRefusal.announceAccepted(self.log, self.settings.Label, sentTime)
 	if result != nil && result.Error != "" {
-		self.log.Infof("🌉 [extender]ping report refused = %s\n", result.Error)
+		self.log.Infof("🌉 [extender]%sping report refused = %s\n", extenderLogLabel(self.settings.Label), result.Error)
 	}
 	return nil
 }

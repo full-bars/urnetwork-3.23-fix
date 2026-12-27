@@ -45,6 +45,9 @@ type extenderActivationInputs struct {
 	// value: the watcher renews the token about every 12 hours and an
 	// activation can fall a day after the last one.
 	byJwt func() string
+	// tokenRefusal is what the platform said of that token, shared with the
+	// slot's ping reports and no other slot's.
+	tokenRefusal *connect.ExtenderTokenRefusal
 	// clientStrategy must dial direct and never through a proxy or an
 	// extender: the platform publishes the address it sees, so an activation
 	// that crossed one would list the wrong host.
@@ -382,6 +385,9 @@ func (r *extenderRole) activatorSettings(inputs *extenderActivationInputs) *conn
 	settings.ApiUrlV6 = familyServiceUrl(inputs.apiUrl, 6)
 	settings.HelloUrl = inputs.apiUrl
 	settings.ByJwt = inputs.byJwt
+	settings.TokenRefusal = inputs.tokenRefusal
+	// only the direct slot runs the activation
+	settings.Label = "direct"
 	settings.ClientStrategy = inputs.clientStrategy
 	settings.PublicKey = r.identityPublicKey()
 	settings.Carriers = r.activationCarriers
@@ -469,6 +475,17 @@ func (r *extenderRole) activationDnsPorts() []int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.dnsPorts)
+}
+
+// activationTokenChanged tells the running activation that the slot's token was
+// renewed, so a family held for a refused one posts at once.
+func (r *extenderRole) activationTokenChanged() {
+	r.mu.Lock()
+	activator := r.activator
+	r.mu.Unlock()
+	if activator != nil {
+		activator.TokenChanged()
+	}
 }
 
 // StartActivation attaches the activation loop for one direct slot. Calling it

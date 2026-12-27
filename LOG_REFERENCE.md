@@ -16,7 +16,7 @@ The `[extender] discovery started` line says the feed and gossip mesh are active
 🌉✅ [extender] gossip health is healthy: <reason>
 🌉⚠️ [extender] gossip health is <state>: <reason>
 🌉⚠️ [extender] gossip anomaly (<reason>): last <N> event(s): <events>
-🌉⚠️ [extender] gossip lost all mesh peers; it will keep trying to connect.
+🌉⚠️ [extender] gossip lost all mesh peers; it will keep trying to connect. Your traffic is not affected.
 🌉 [extender] gossip started locally but has no mesh peers yet; it will keep trying to connect.
 🌉 [extender] discovery is waiting for the platform directory, network host and extender identity; gossip has not started yet.
 🌉⚠️ [extender] gossip directory application errors: <N> since this role started; inspect the gossip logs for details.
@@ -856,6 +856,32 @@ urnet-tools logs                         # recent provider logs, then follow
 ```
 
 Lines tagged `[extender]` are mirrored into the important buffer. Outcomes (started, stopped, failed, refused, activated) are also written to the disk events log, so they survive a reboot; the five-minute reminder below is written to the ordinary log only, so it reaches the RAM log and the important log (which is bounded and rotated) but not the events log, and a long failure cannot fill it.
+
+### Timing reports and probes
+
+Each slot times how fast it reaches public extenders and sends the timings to the platform. These lines are about that measurement only. They do not stop your traffic.
+
+```
+🌉 [extender]proxy[12] <addr>: ping report not sent, retrying (nothing to do) err = Timeout.
+🌉 [extender]attestation probe: an extender is busy (rate limit) and is tried again later (nothing to do)
+🌉 [extender]attestation probe failed, tried again later (nothing to do) (<error type>)
+```
+
+### A refused login (401)
+
+The platform can refuse a slot's login. It can do this when the client was removed, or when the platform has a fault.
+
+```
+🌉⚠️ [extender]proxy[12] <addr>: the platform refused this slot's login (401). Nothing is posted with it until it changes, and it is tried again once a day. The provider keeps trying to renew it. With hot restart on (the default), a restart does not replace it until the saved login expires (about 24 h).
+🌉✅ [extender]proxy[12] <addr>: this slot's login is accepted again. Posting has resumed.
+```
+
+- The first line is logged once for each refused login. The slot stops its timing reports. The direct slot also stops its activation posts.
+- Only a 401 does this. A 403, a rate limit, a server error or a timeout is retried as usual.
+- Each slot is separate. One refused slot does not stop another slot.
+- A renewed login is used at once by the activation, and by the next timing report.
+- With hot restart on (the default), a restart reuses the saved login until it expires, about 24 hours. So a restart does not give a new identity before then. If you restart after it expires and the platform refuses to renew it, the provider makes a new identity.
+- While the login is refused, `IPv4` or `IPv6` in the extender lines and in `urnet-tools status` can read `the operator refused this extender's sign-in (401): it needs a new one`.
 
 ### Start, stop and the setting
 
@@ -1817,6 +1843,7 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 | Message | Meaning |
 |---|---|
 | `[hot-restart] loaded N stored identities` | Once at start. `carrying forward` is how many will be reused. Entries for proxies that have not reconnected in 30 days are pruned and counted. |
+| `[jwt-renew] ... the platform refused the renewal` | The platform answered and said no, so the identity can be removed. The provider keeps the identity and tries again. With hot restart on, a restart reuses the saved login until it expires. A restart after that tries to renew it, and makes a new identity only if the platform refuses. |
 | `[hot-restart] no stored client identities found` | An empty store: every proxy mints a fresh identity on its first sign-in. Expected on a first start, a warning after a restart. |
 | `[hot-restart] <key>: stored client JWT expired, renewed identity <id>` | The saved login had aged out and was renewed under the same client id. The identity and its history survive. |
 | `[hot-restart] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |

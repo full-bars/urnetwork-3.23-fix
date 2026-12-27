@@ -4710,10 +4710,20 @@ func provide(opts docopt.Opts) {
 					os.Exit(2)
 				}
 				extenderJwt := newJwtHolder(byClientJwt)
+				// what the platform said of that token, shared by this slot's loops
+				// that post with it and by no other slot
+				extenderTokenRefusal := connect.NewExtenderTokenRefusal()
+				onRenewed := extenderJwt.Set
+				if isNative && proxySettings == nil {
+					onRenewed = func(byJwt string) {
+						extenderJwt.Set(byJwt)
+						globalExtenderManager.ActivationTokenChanged()
+					}
+				}
 				workers.Go(func() {
 					runProxyJWTWatcher(proxyCtx, proxyJWTWatcherConfig{
 						Replacement: replaced,
-						OnRenewed:   extenderJwt.Set,
+						OnRenewed:   onRenewed,
 						IdentityKey: identityKey,
 						ClientID:    clientId,
 						CurrentJWT:  byClientJwt,
@@ -4743,6 +4753,7 @@ func provide(opts docopt.Opts) {
 						ctx:            proxyCtx,
 						apiUrl:         apiUrl,
 						byJwt:          extenderJwt.Get,
+						tokenRefusal:   extenderTokenRefusal,
 						clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
 					}
 					globalExtenderManager.AttachActivation(activation)
@@ -4755,6 +4766,10 @@ func provide(opts docopt.Opts) {
 				// client, each proxied slot through its own paced runner over the
 				// shared directory and its own proxy strategy.
 				if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
+					label := "direct"
+					if proxySettings != nil {
+						label = fmt.Sprintf("proxy[%d] %s", proxyIndex, redactedProxyAddress(proxySettings.Address))
+					}
 					detachProbe := globalExtenderManager.AttachProviderProbe(&extenderProbeSlotInputs{
 						ctx:            proxyCtx,
 						slotKey:        identityKey,
@@ -4764,6 +4779,8 @@ func provide(opts docopt.Opts) {
 						apiUrl:         apiUrl,
 						byJwt:          extenderJwt.Get,
 						clientStrategy: clientStrategy,
+						label:          label,
+						tokenRefusal:   extenderTokenRefusal,
 					})
 					defer detachProbe()
 				}

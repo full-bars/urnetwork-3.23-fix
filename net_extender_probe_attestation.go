@@ -427,7 +427,7 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 		limitedRetry = limitedErr.RetryAfter
 		self.log.Infof("🌉 [extender]attestation probe: an extender is busy (rate limit) and is tried again later (nothing to do)\n")
 	} else if err != nil {
-		self.log.Infof("🌉 [extender]attestation probe failed (%T)\n", err)
+		self.log.Infof("🌉 [extender]attestation probe failed, tried again later (nothing to do) (%T)\n", err)
 	} else {
 		for _, probe := range candidateProbe.probes {
 			pickedReporter.Report(ExtenderPingReportFromProbe(probe))

@@ -34,6 +34,10 @@ type extenderProbeSlotInputs struct {
 	apiUrl         string
 	byJwt          func() string
 	clientStrategy *connect.ClientStrategy
+	// names the slot in log lines, with no credential
+	label string
+	// what the platform said of this slot's token, never another slot's
+	tokenRefusal *connect.ExtenderTokenRefusal
 }
 
 type attachedProviderProbe struct {
@@ -255,6 +259,8 @@ func (pm *extenderProbeManager) attach(
 	reporterSettings.Log = extenderActivatorLogger{}
 	reporterSettings.ApiUrl = effectiveApiUrl
 	reporterSettings.ByJwt = inputs.byJwt
+	reporterSettings.Label = inputs.label
+	reporterSettings.TokenRefusal = inputs.tokenRefusal
 	reporterSettings.ClientStrategy = inputs.clientStrategy
 	if pm.configurePingReporter != nil {
 		pm.configurePingReporter(inputs, reporterSettings)

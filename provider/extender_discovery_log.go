@@ -73,7 +73,7 @@ func (s *discoveryLogState) linesWithEvents(d extenderDiscoverySnapshot, events 
 	if peers && !s.hadPeers {
 		out = append(out, fmt.Sprintf("🌉✅ [extender] gossip has %d mesh peer(s); receiving valid messages confirms records are arriving.\n", d.Peers))
 	} else if !peers && s.hadPeers {
-		out = append(out, "🌉⚠️ [extender] gossip lost all mesh peers; it will keep trying to connect.\n")
+		out = append(out, "🌉⚠️ [extender] gossip lost all mesh peers; it will keep trying to connect. Your traffic is not affected.\n")
 		anomalyReasons = append(anomalyReasons, "all mesh peers lost")
 	} else if !peers && entered {
 		out = append(out, "🌉 [extender] gossip started locally but has no mesh peers yet; it will keep trying to connect.\n")

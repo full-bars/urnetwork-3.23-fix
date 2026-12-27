@@ -390,6 +390,13 @@ func (m *extenderManager) AttachActivation(inputs *extenderActivationInputs) {
 	}()
 }
 
+// ActivationTokenChanged passes on that the direct slot's token was renewed.
+func (m *extenderManager) ActivationTokenChanged() {
+	if role := m.Role(); role != nil {
+		role.activationTokenChanged()
+	}
+}
+
 // DetachActivation drops the inputs of a slot that ended and stops the
 // activation that used them.
 func (m *extenderManager) DetachActivation(inputs *extenderActivationInputs) {
