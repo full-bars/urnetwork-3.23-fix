@@ -1286,8 +1286,24 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPNoRelay:
 		tlog("[proxy][udp] %s no udp relay (%s); h3 and client udp not used for this proxy, tcp only\n", identity, proxyUDPFailureClass(result.Err))
 	default:
+		if result.UDPExit == "" {
+			// no UDP exit was learned, so say nothing about the relay
+			tlog("[proxy][udp] %s udp check not finished (%s); client udp allowed, H3 waits for ok\n", identity, proxyUDPUnfinishedReason(result.Err))
+			return
+		}
 		tlog("[proxy][udp] %s udp relay works (exit %s) but the tcp exit could not be learned (%s); client udp allowed, H3 waits for ok\n", identity, result.UDPExit, proxyUDPFailureClass(result.Err))
 	}
+}
+
+// proxyUDPUnfinishedReason names why a check ended with no UDP exit. Only our
+// own two errors are printed as they are.
+func proxyUDPUnfinishedReason(err error) string {
+	for _, known := range []error{errStunCheckCutShort, errStunUnconfirmed} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return proxyUDPFailureClass(err)
 }
 
 // proxyUDPFailureClass keeps underlying network errors out of operator logs.
