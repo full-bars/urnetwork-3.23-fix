@@ -262,3 +262,39 @@ func TestPolicyKeepsTheProviderLocalRuleForSyntheticSpeed(t *testing.T) {
 		}
 	}
 }
+
+func TestSyntheticSpeedEdgeRequests(t *testing.T) {
+	header, bodyByteCount := syntheticRequest(t, "HEAD /ping HTTP/1.1\r\n\r\n")
+	if !strings.Contains(header, "Content-Length: 1") || bodyByteCount != 0 {
+		t.Fatalf("HEAD /ping: %d body bytes, %s", bodyByteCount, header)
+	}
+	header, bodyByteCount = syntheticRequest(t, "GET /download/0 HTTP/1.1\r\n\r\n")
+	if !strings.Contains(header, "Content-Length: 0") || bodyByteCount != 0 {
+		t.Fatalf("zero download: %d body bytes, %s", bodyByteCount, header)
+	}
+}
+
+func TestSyntheticSpeedChunkedUpload(t *testing.T) {
+	conn := newSyntheticSpeedConn()
+	defer conn.Close()
+	// split inside the size line and inside the data
+	parts := []string{
+		"POST /upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1",
+		"0\r\n0123456789",
+		"abcdef\r\n3;x=y\r\nxyz\r\n",
+	}
+	for _, part := range parts {
+		if _, err := conn.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+		if conn.head != "" {
+			t.Fatalf("answered before the last chunk: %s", conn.head)
+		}
+	}
+	if _, err := conn.Write([]byte("0\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conn.head, "received 19\n") {
+		t.Fatalf("unexpected answer: %q", conn.head)
+	}
+}

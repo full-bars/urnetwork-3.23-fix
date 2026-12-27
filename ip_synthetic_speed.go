@@ -104,6 +104,10 @@ type syntheticSpeedConn struct {
 	uploadActive    bool
 	uploadRemaining ByteCount
 	uploadTotal     ByteCount
+	// chunked upload state: `request` holds an unfinished size line and
+	// chunkRemaining counts the chunk data and its CRLF still to come
+	uploadChunked  bool
+	chunkRemaining ByteCount
 }
 
 func newSyntheticSpeedConn() *syntheticSpeedConn {
@@ -133,6 +137,10 @@ func (self *syntheticSpeedConn) Write(b []byte) (int, error) {
 	defer self.stateLock.Unlock()
 
 	if self.uploadActive {
+		if self.uploadChunked {
+			self.readChunksWithLock(b)
+			return n, nil
+		}
 		consume := min(ByteCount(n), self.uploadRemaining)
 		self.uploadRemaining -= consume
 		if self.uploadRemaining <= 0 {
@@ -155,7 +163,11 @@ func (self *syntheticSpeedConn) Write(b []byte) (int, error) {
 	if i := strings.Index(string(self.request), "\r\n\r\n"); i >= 0 {
 		header := string(self.request[:i])
 		bodyStart := len(self.request) - (i + 4)
+		body := self.request[i+4:]
 		self.routeWithLock(header, ByteCount(bodyStart))
+		if self.uploadChunked && self.uploadActive {
+			self.readChunksWithLock(body)
+		}
 	}
 	return n, nil
 }
@@ -173,11 +185,15 @@ func (self *syntheticSpeedConn) routeWithLock(header string, bodyStartByteCount 
 	case "GET", "HEAD":
 		if target == "/ping" {
 			self.respondWithLock("200 OK", []byte("p"))
+			if method == "HEAD" {
+				// same headers, no body
+				self.head = strings.TrimSuffix(self.head, "p")
+			}
 			return
 		}
 		byteCount := syntheticSpeedDefaultByteCount
 		if rest, ok := strings.CutPrefix(target, "/download/"); ok {
-			if v, err := strconv.ParseInt(strings.TrimSuffix(rest, "/"), 10, 64); err == nil && v > 0 {
+			if v, err := strconv.ParseInt(strings.TrimSuffix(rest, "/"), 10, 64); err == nil && v >= 0 {
 				byteCount = min(ByteCount(v), syntheticSpeedMaxByteCount)
 			}
 		}
@@ -193,7 +209,11 @@ func (self *syntheticSpeedConn) routeWithLock(header string, bodyStartByteCount 
 		self.signal()
 	case "POST", "PUT":
 		var contentLength ByteCount
+		chunked := false
 		for _, line := range lines[1:] {
+			if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Transfer-Encoding") {
+				chunked = strings.Contains(strings.ToLower(v), "chunked")
+			}
 			if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Content-Length") {
 				if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
 					contentLength = ByteCount(n)
@@ -201,6 +221,13 @@ func (self *syntheticSpeedConn) routeWithLock(header string, bodyStartByteCount 
 			}
 		}
 		self.uploadActive = true
+		if chunked {
+			// the size comes from the chunk framing, not Content-Length
+			self.uploadChunked = true
+			self.uploadTotal = 0
+			self.request = nil
+			return
+		}
 		self.uploadTotal = contentLength
 		self.uploadRemaining = contentLength - bodyStartByteCount
 		self.request = nil
@@ -209,6 +236,41 @@ func (self *syntheticSpeedConn) routeWithLock(header string, bodyStartByteCount 
 		}
 	default:
 		self.respondWithLock("405 Method Not Allowed", []byte("method not allowed"))
+	}
+}
+
+// readChunksWithLock counts the decoded bytes of a chunked body and answers at
+// the zero-length chunk. Trailers are ignored.
+func (self *syntheticSpeedConn) readChunksWithLock(b []byte) {
+	for 0 < len(b) {
+		if 0 < self.chunkRemaining {
+			consume := min(ByteCount(len(b)), self.chunkRemaining)
+			self.chunkRemaining -= consume
+			b = b[consume:]
+			continue
+		}
+		c := b[0]
+		b = b[1:]
+		if c != '\n' {
+			self.request = append(self.request, c)
+			if len(self.request) <= 1024 {
+				continue
+			}
+		}
+		line, _, _ := strings.Cut(strings.TrimSpace(string(self.request)), ";")
+		size, err := strconv.ParseInt(line, 16, 64)
+		self.request = nil
+		if err != nil || size < 0 || int64(syntheticSpeedMaxByteCount) < size {
+			self.uploadActive = false
+			self.respondWithLock("400 Bad Request", []byte("bad chunk"))
+			return
+		}
+		if size == 0 {
+			self.finishUploadWithLock()
+			return
+		}
+		self.uploadTotal += ByteCount(size)
+		self.chunkRemaining = ByteCount(size) + 2
 	}
 }
 
