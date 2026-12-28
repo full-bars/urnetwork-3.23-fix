@@ -37,6 +37,23 @@ go_go() {
     exec "$go_binary" "$@"
 }
 
+# set/unset/rename are confirm-gated in the Go client, which needs a terminal
+# for the prompt. The container has one provider and scripts run
+# `docker exec` without a TTY; the old wrapper never prompted either. Pass -f
+# unless the caller already did. -n/--dry-run still wins inside the Go client.
+go_go_container() {
+    case "$command" in
+        set|unset|rename|set-node-name) ;;
+        *) go_go "$@" ;;
+    esac
+    for arg in "$@"; do
+        case "$arg" in
+            -f|--force|-y|--yes) go_go "$@" ;;
+        esac
+    done
+    go_go "$@" -f
+}
+
 go_wrapper() {
     exec "$wrapper" "$@"
 }
@@ -152,7 +169,7 @@ container_help() {
 urnet-tools in this container
 
 Provider:
-  status                    service status and provider version
+  status                    health and live metrics of the provider
   auth <code>               authenticate the provider
   choose-network <api> <connect>
                             set the API and connect endpoints
@@ -160,6 +177,7 @@ Provider:
   usage [graphs]            billable and control traffic
   sn-status [--json]        Subnet 25 status
   fleet wallet <subcommand> Top 200 payout wallet check (status, set, check, clear)
+  extender [status|on|off]  extender role status and control
   top                       live full-screen view
   direct [on|off|status]    direct IP providing
   show-ip [on|off|status]   public IP on the dashboard label
@@ -172,11 +190,13 @@ Provider:
   version                   provider version
 
 Proxies, sessions and settings:
-  proxy <subcommand>        add, paste, clear, remove, remove-dead, scan,
-                            refresh, health, traffic, trim, audit,
+  proxy <subcommand>        add, paste, clear, remove, remove-dead, scan, doctor,
+                            refresh, health, traffic, trim, audit, ids,
                             exclude, summary, add-source, remove-source
   session save|load <file>  move the identity to another host
-  set <key> [<value>|off]   runtime setting
+  set <key> [<value>|off]   runtime setting through the provider control socket
+  get <key>                 show a runtime setting
+  unset <key>               clear a runtime setting
   fast-auth [on|off|status] auth rate limiter bypass
   self-heal [on|off|status] automatic proxy self-healing
   optimize                  kernel and container hints
@@ -274,12 +294,12 @@ done
 
 route=wrapper
 case "$command" in
-    help|top|direct|usage|sn-status|rename|show-ip|history|metrics|diag|config|fleet)
+    help|status|top|direct|usage|sn-status|rename|set-node-name|show-ip|ip-detect|ipdetect|history|metrics|diag|config|fleet|extender|wallet|baseline|autopilot|enforcement|dashboard|providers|default|get|show|unset|set|profile|smart-dialer)
         route=go
         ;;
     proxy)
         case "$subcommand" in
-            paste|audit|scan) route=go ;;
+            paste|audit|scan|doctor|ids) route=go ;;
         esac
         ;;
 esac
@@ -296,7 +316,7 @@ if [ "$route" = go ]; then
     if [ "$command" = proxy ] && [ "$has_leading" -eq 1 ] && leading_selectors_only "$leading_count" "$@"; then
         go_proxy_with_leading_selectors "$leading_count" "$@"
     fi
-    go_go "$@"
+    go_go_container "$@"
 fi
 
 # No command word at all (for example `-v` or `--version`): the wrapper owns

@@ -59,9 +59,14 @@ export -f run
 t "the wrapper under test is the repo wrapper" bash -c 'cmp -s "$wrapper" "$repo_wrapper"'
 t "the wrapper under test is executable" test -x "$wrapper"
 
-# Control: the dispatcher runs the real wrapper and the operation acts.
-t "set runs on the real wrapper" bash -c '[ "$(run set node-name probe)" = "Set node-name = probe" ]'
-t "set wrote the state file" test -f "$tmp/home/.urnetwork/node-name"
+# Control: set goes to the Go client, which talks to the provider control
+# socket. The shell wrapper itself must refuse set so a direct call cannot
+# write a wrong-named file and report success.
+t "set routes to Go with container force" bash -c 'out="$(run set node-name probe)"; [ "$out" = "$(printf "go\n<set>\n<node-name>\n<probe>\n<-f>")" ]'
+t "set did not write a wrapper state file" bash -c '! test -e "$1/.urnetwork/node-name" && ! test -e "$1/.urnetwork/self-heal"' _ "$tmp/home"
+rc=0
+out="$(HOME="$tmp/home" URNET_TOOLS_WRAPPER="$wrapper" "$wrapper" set node-name probe 2>&1)" || rc=$?
+t "real wrapper set refuses instead of writing a no-op file" bash -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "Go client"' _ "$rc" "$out"
 
 # A leading flag with a value reaches the operation it names. Under PELICAN
 # the update stops before the network, and its message shows which operation

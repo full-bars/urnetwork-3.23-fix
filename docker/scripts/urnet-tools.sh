@@ -405,28 +405,12 @@ case "$operation" in
         esac
         ;;
     set)
-        key="${1:-}"
-        val="${2:-}"
-        state_dir="$HOME/.urnetwork"
-        case "$key" in
-            ""|help|-h|--help)
-                echo "Usage: urnet-tools set <key> [<value>|off]"
-                echo "Keys: node-name, proxy-url-max, proxy-url-refresh, cleanup-scope, cleanup-interval, fast-auth"
-                ;;
-            *)
-                if [ -z "$val" ]; then
-                    f="$state_dir/$key"
-                    [ -f "$f" ] && echo "$key: $(cat "$f")" || echo "$key: (unset)"
-                elif [ "$val" = "off" ]; then
-                    rm -f "$state_dir/$key"
-                    echo "Cleared override for $key"
-                else
-                    mkdir -p "$state_dir"
-                    printf '%s\n' "$val" > "$state_dir/$key"
-                    echo "Set $key = $val"
-                fi
-                ;;
-        esac
+        # Settings now live in the provider control state, not plain files in
+        # ~/.urnetwork. Writing a file named after the key was a no-op even for
+        # the old keys (the provider reads node_name, not node-name). Send the
+        # operator to the Go client that talks to the control socket.
+        echo "ERROR: set in this container is handled by the Go client; run 'urnet-tools set <key> [<value>|off]' (or 'urnet-tools set help')" >&2
+        exit 1
         ;;
     -v|version)
         [ -x /usr/local/bin/provider ] && exec /usr/local/bin/provider -v || { echo "provider binary not found"; exit 1; }

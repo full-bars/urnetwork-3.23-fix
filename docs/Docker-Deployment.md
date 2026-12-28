@@ -34,22 +34,25 @@ urnet-docker update --unit urfix     # update a provider container in place (no 
 urnet-tools self-update              # same, for the process/systemd tool
 ```
 
-`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `show-ip`, `history`, `metrics`, `config`, `diag`, `proxy paste`, `proxy audit` and `proxy scan` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
+`urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `show-ip`, `history`, `metrics`, `config`, `diag`, `proxy paste`, `proxy audit`, `proxy scan` and `proxy doctor` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
 Inside the container, `urnet-tools` routes these commands to the Go client:
 
-- `top`
+- `status` and `top`
 - `direct` (and its `on`, `off` and `status` actions)
-- `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `config` and `diag`
-- `proxy paste`, `proxy audit` and `proxy scan`
+- `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `config`, `diag`, `extender`, `wallet`, `baseline`, `autopilot` and `providers`
+- `proxy paste`, `proxy audit`, `proxy scan`, `proxy doctor` and `proxy ids`
+- `set`, `unset` and `get` (every runtime setting is sent to the running provider over its control socket, or saved in provider state, so keys such as `log-level`, `dns-backup`, `send-window-growth` and `identity-self-heal` take effect)
 
-Host-only commands that do not apply inside a container (`reinstall`, `uninstall`, `auto-start`, `auto-update`, `wallet`, `hotswap`, `extender` and `ramlogs`) return a clear refusal in `urnet-docker` that names the Docker alternative to use instead.
+`set`, `unset` and `rename` skip the interactive confirmation prompt in the single-provider container, so `docker exec <container> urnet-tools set log-level quiet` works without `-f`. Pass `-n` to preview a change.
 
-Every other command the container supports runs through the shell wrapper. `urnet-tools help` lists the commands the container serves. `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
+Host-only commands that do not apply inside a container (`reinstall`, `uninstall`, `auto-start`, `auto-update`, `hotswap` and `ramlogs`) return a clear refusal in `urnet-docker` that names the Docker alternative to use instead.
+
+Every other command the container supports runs through the shell wrapper. That includes `auth`, `choose-network`, `logs`, `session`, `update`, `idle-update`, `fast-auth`, `self-heal`, `optimize`, `version` and the proxy commands `add`, `clear`, `remove`, `remove-dead`, `refresh`, `trim`, `exclude`, `summary`, `add-source`, `remove-source`, `health` and `traffic`. `urnet-tools help` lists the commands the container serves. `urnet-tools help <command>` prints the Go client page for one command. A Go-only command with no `urnet-docker` subcommand of its own still runs through the host tool, for example `urnet-docker exec -- urnet-tools show-ip status`.
 
 `urnet-tools` inside the container takes the Go client's target flags (`--unit`, `--user`, `--network`, `--network-id`, `--state-dir` and `--pid`) only on the commands the Go client runs. The container has one provider, so the wrapper commands refuse those flags instead of dropping them. The refusal is one line that names the flag.
 
-`--interval` refreshes the Go `top` view. A wrapper command refuses it under that name. Give an option of a command after the command, for example `urnet-tools update --tag <tag>` or `urnet-tools idle-update --window 600`.
+`--interval` refreshes the Go live views (`status` and `top`). A wrapper command refuses it under that name. Give an option of a command after the command, for example `urnet-tools update --tag <tag>` or `urnet-tools idle-update --window 600`.
 
 Common host-side commands:
 
