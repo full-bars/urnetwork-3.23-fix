@@ -556,7 +556,7 @@ func TestDohResolverRotationIsPerLookup(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			ctx := context.WithValue(context.Background(), lookupMark{}, &i)
-			cache.resolve(ctx, NewDohKey("A", fmt.Sprintf("lookup-%d.test", i)), time.Now())
+			cache.resolve(ctx, NewDohKey("A", fmt.Sprintf("lookup-%d.test", i)), time.Now(), false)
 		}(i)
 	}
 	wg.Wait()

@@ -1175,6 +1175,10 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 	var leader bool
 	var hit bool
 	var hitAddrs []netip.Addr
+	// the expired answer this lookup read, kept so a later eviction cannot
+	// change the fallback or whether a private last-resort answer wins
+	var staleAddrs []netip.Addr
+	stalePublic := false
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -1190,6 +1194,14 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 			// prune it once it ages out of dohStaleServeBound.
 			if !r.staleUsable(now) {
 				delete(self.queryResultExpiration, q)
+			} else if !self.settings.disableStaleAnswers {
+				staleAddrs = r.Addrs()
+				for _, addr := range staleAddrs {
+					if !addr.Unmap().IsPrivate() {
+						stalePublic = true
+						break
+					}
+				}
 			}
 		}
 		// single-flight: lead a new resolution for this key, or join the one already running
@@ -1229,47 +1241,26 @@ func (self *DohCache) QueryResult(ctx context.Context, recordType string, domain
 	case <-ctx.Done():
 		return nil, false
 	}
-	fl.addrs, fl.authoritative = self.resolve(ctx, q, now)
+	fl.addrs, fl.authoritative = self.resolve(ctx, q, now, stalePublic)
 	// serve-stale (RFC 8767): a live resolution that failed entirely (no
 	// addresses and not authoritative) should still serve a recently-expired
-	// cached record if we have one, so client traffic keeps flowing through a
-	// resolver outage / exit failover instead of returning SERVFAIL. An
-	// authoritative miss (NXDOMAIN/NODATA) is never served stale.
-	if len(fl.addrs) == 0 && !fl.authoritative && !self.settings.disableStaleAnswers {
-		self.stateLock.Lock()
-		if r := self.queryResultExpiration[q]; r != nil && r.staleUsable(now) {
-			fl.addrs = r.Addrs()
-			fl.authoritative = false
-			self.staleServeCount.Add(1)
-		}
-		self.stateLock.Unlock()
+	// cached record this lookup read, so client traffic keeps flowing through
+	// a resolver outage / exit failover instead of returning SERVFAIL, even
+	// when another lookup evicts the entry meanwhile. An authoritative miss
+	// (NXDOMAIN/NODATA) is never served stale.
+	if len(fl.addrs) == 0 && !fl.authoritative && 0 < len(staleAddrs) {
+		fl.addrs = staleAddrs
+		fl.authoritative = false
+		self.staleServeCount.Add(1)
 	}
 	return fl.addrs, fl.authoritative
-}
-
-// stalePublic reports a public address that QueryResult would serve stale.
-func (self *DohCache) stalePublic(q DohKey, now time.Time) bool {
-	if self.settings.disableStaleAnswers {
-		return false
-	}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	r := self.queryResultExpiration[q]
-	if r == nil || !r.staleUsable(now) {
-		return false
-	}
-	for addr := range r.AddrExpirations {
-		if !addr.Unmap().IsPrivate() {
-			return true
-		}
-	}
-	return false
 }
 
 // resolve runs the resolver chain (remote DoH -> local DoH -> remote DNS -> local DNS) for one
 // query, caches an authoritative result, and returns the addresses plus whether the answer was
 // authoritative. it is not single-flighted itself; QueryResult coalesces concurrent callers.
-func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]netip.Addr, bool) {
+// stalePublic is whether this lookup retained a stale public answer.
+func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stalePublic bool) ([]netip.Addr, bool) {
 	// derive the DoH query context from the caller ctx AND the cache lifecycle,
 	// so a Close() aborts in-flight queries promptly (P3-3). context.AfterFunc
 	// cancels the query when lifecycleCtx ends; the caller's ctx still bounds
@@ -1477,7 +1468,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		// a server gave an address, so this is no miss
 		cacheMiss = false
 		// a public address still held from before wins (serve-stale)
-		if !self.stalePublic(q, now) {
+		if !stalePublic {
 			// kept briefly: a sinkhole must not last for its own ttl or serve stale
 			for addr := range lastResortTtls {
 				addrExpirations[addr] = now.Add(minCacheTtl)

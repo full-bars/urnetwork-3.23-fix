@@ -543,6 +543,35 @@ func TestDohPlatformNameStalePublicBeatsPrivate(t *testing.T) {
 	})
 }
 
+// A stale public answer retained by the lookup keeps its precedence over a
+// private last-resort answer even when another name's insert prunes its cache
+// entry while the lookup resolves.
+func TestDohPlatformNameStalePublicSurvivesCacheEviction(t *testing.T) {
+	scripts := dohScripts(dohScript{say: "192.0.2.1"}, dohScript{say: "fail"})
+	dohScriptTest(t, false, scripts, func(t *testing.T, cache *DohCache) {
+		cache.settings.CacheMaxEntries = 1
+		dohScriptQuery(cache, 15*time.Second, "A", dohPlatformTestName)
+		time.Sleep(2 * time.Minute)
+		privateClient := dohScriptClient(dohScripts(dohScript{say: "10.0.0.1"}, dohScript{say: "10.0.0.1"}))
+		cache.httpClient = &http.Client{Transport: dohRoundTripper(func(r *http.Request) (*http.Response, error) {
+			cache.stateLock.Lock()
+			cache.queryResultExpiration[NewDohKey("A", "other.example.com")] = &DohResult{
+				Time: time.Now(),
+				AddrExpirations: map[netip.Addr]time.Time{
+					netip.MustParseAddr("192.0.2.9"): time.Now().Add(time.Hour),
+				},
+			}
+			cache.pruneCacheLocked(time.Now(), 0)
+			cache.stateLock.Unlock()
+			return privateClient.Transport.RoundTrip(r)
+		})}
+		addrs, _, _ := dohScriptQuery(cache, 15*time.Second, "A", dohPlatformTestName)
+		if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.1")}) {
+			t.Errorf("got %v, want the retained stale public address", addrs)
+		}
+	})
+}
+
 // The system resolver step still runs for a platform name: its public address
 // wins, and a silent one is not waited for.
 func TestDohPlatformNamePrivateAnswerAndSystemResolver(t *testing.T) {
