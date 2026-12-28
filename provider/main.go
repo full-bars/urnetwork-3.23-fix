@@ -6331,6 +6331,12 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 		}
 		authOutcomeCounts[outcome].Add(1)
 	}()
+	missingKey := missingClientRenewalKey(identityKey)
+	defer func() {
+		if returnErr == nil {
+			clearMissingClientAnswers(missingKey)
+		}
+	}()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		// No HOME: no persisted JWT possible. Surface as a normal error, not
@@ -6453,13 +6459,28 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						return renewedJwt, parsedId, true, nil
 					}
 					if errors.Is(renewErr, errClientMissing) {
+						// Only an owning account sign-in (no client claim) can
+						// establish that the platform no longer has this
+						// client. A client bearer for a sibling can receive
+						// the same missing answer while the client is alive,
+						// so it never proves loss and stays deferred.
+						owning := ""
+						if parsedId != (connect.Id{}) {
+							owning = recoveryNetwork(byJwt, entry.ByClientJWT, parsedId, time.Now())
+						}
 						if claim == entry.ClientID && accountNetworkId(entry.ByClientJWT) == currentNetworkId {
-							// The platform can answer this way for an active
-							// sibling. Keep the saved login and let the next
-							// renewal answer again; the expired token is not a
-							// successful login.
-							globalClientJWTStore.Touch(identityKey)
-							return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, errClientMissing)}
+							if owning == "" {
+								globalClientJWTStore.Touch(identityKey)
+								return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, errClientMissing)}
+							}
+							// The first answer keeps the saved login on doubt;
+							// a repeated answer for the same client reaches the
+							// confirmation path instead of deferring forever.
+							if noteMissingClientAnswer(missingKey, entry.ClientID, owning) < 2 {
+								globalClientJWTStore.Touch(identityKey)
+								return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, errClientMissing)}
+							}
+							return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its renewal answered missing again", Account: byJwt, Confirm: true}
 						}
 						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: byJwt, Confirm: true}
 					}

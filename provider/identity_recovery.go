@@ -74,6 +74,51 @@ func renewalRejection(r *connect.AuthNetworkClientResult) error {
 	return errors.New("auth-client renewal refused")
 }
 
+// missingClientRenewals counts consecutive missing-client renewal answers for
+// one saved login. A client bearer can get the same answer for an active
+// sibling, so only an owning account sign-in makes the answer evidence of
+// loss. The first answer keeps the saved login; a repeated answer for the same
+// client reaches the startup confirmation path instead of deferring forever.
+var missingClientRenewals struct {
+	mu   sync.Mutex
+	seen map[string]missingClientRenewal
+}
+
+type missingClientRenewal struct {
+	clientID string
+	network  string
+	count    int
+}
+
+func missingClientRenewalKey(identityKey string) string {
+	path := ""
+	if store := globalClientJWTStore; store != nil {
+		path = store.path
+	}
+	return path + "\x00" + identityKey
+}
+
+func noteMissingClientAnswer(key, clientID, network string) int {
+	missingClientRenewals.mu.Lock()
+	defer missingClientRenewals.mu.Unlock()
+	if missingClientRenewals.seen == nil {
+		missingClientRenewals.seen = make(map[string]missingClientRenewal)
+	}
+	answer := missingClientRenewals.seen[key]
+	if answer.clientID != clientID || answer.network != network {
+		answer = missingClientRenewal{clientID: clientID, network: network}
+	}
+	answer.count++
+	missingClientRenewals.seen[key] = answer
+	return answer.count
+}
+
+func clearMissingClientAnswers(key string) {
+	missingClientRenewals.mu.Lock()
+	delete(missingClientRenewals.seen, key)
+	missingClientRenewals.mu.Unlock()
+}
+
 // A client bearer can receive the same missing-row response for an active
 // sibling. Only an account bearer for this slot's network can establish loss.
 func recoveryNetwork(account, token string, id connect.Id, now time.Time) string {

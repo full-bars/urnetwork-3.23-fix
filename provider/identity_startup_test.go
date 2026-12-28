@@ -218,6 +218,72 @@ func TestRecoveryStartupOwnership(t *testing.T) {
 	}
 }
 
+// A repeated missing-client renewal answer for the same saved client under
+// the owning account sign-in reaches the confirmation path instead of
+// deferring startup forever; the saved login stays until confirmation.
+func TestRecoveryMissingClientRepeatsToConfirmation(t *testing.T) {
+	f := newRecoveryFixture(t)
+	expired := sessionTestToken(f.network, f.cfg.ClientID.String(), time.Now().Add(-time.Hour))
+	entry := f.old
+	entry.ByClientJWT = expired
+	if err := globalClientJWTStore.Put(f.cfg.IdentityKey, entry); err != nil {
+		t.Fatal(err)
+	}
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strategy := connect.NewClientStrategyWithDefaults(ctx)
+	got, id, reused, err := provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", f.cfg.IdentityKey)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) || !errors.Is(err, errClientMissing) || reused || got != "" || id != (connect.Id{}) {
+		t.Fatalf("first provideAuth = token=%q id=%v reused=%v err=%v, want the saved login deferred", got, id, reused, err)
+	}
+	got, id, reused, err = provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", f.cfg.IdentityKey)
+	var damaged *damagedStoredIdentity
+	if !errors.As(err, &damaged) || !damaged.Confirm || damaged.Entry.ClientID != entry.ClientID || damaged.Account != f.account || reused || got != "" || id != (connect.Id{}) {
+		t.Fatalf("repeated provideAuth = token=%q id=%v reused=%v err=%v, want the confirmation path", got, id, reused, err)
+	}
+	if saved, ok := globalClientJWTStore.Get(f.cfg.IdentityKey); !ok || saved.ByClientJWT != expired || saved.ClientID != entry.ClientID {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
+	}
+}
+
+// A client bearer for a sibling can get the same missing-client answer for an
+// active client, so it never proves loss: repeated answers stay deferred and
+// never reach the confirmation path or a replacement.
+func TestRecoveryMissingClientSiblingBearerStaysDeferred(t *testing.T) {
+	f := newRecoveryFixture(t)
+	sibling := sessionTestToken(f.network, connect.NewId().String(), f.now.Add(48*time.Hour))
+	if err := os.WriteFile(f.jwtPath, []byte(sibling), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expired := sessionTestToken(f.network, f.cfg.ClientID.String(), time.Now().Add(-time.Hour))
+	entry := f.old
+	entry.ByClientJWT = expired
+	if err := globalClientJWTStore.Put(f.cfg.IdentityKey, entry); err != nil {
+		t.Fatal(err)
+	}
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strategy := connect.NewClientStrategyWithDefaults(ctx)
+	for attempt := 1; attempt <= 3; attempt++ {
+		_, _, reused, err := provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", f.cfg.IdentityKey)
+		var deferred *storedRenewalFailure
+		var damaged *damagedStoredIdentity
+		if errors.As(err, &damaged) || !errors.As(err, &deferred) || !errors.Is(err, errClientMissing) || reused {
+			t.Fatalf("attempt %d: err=%v reused=%v, want a deferred failure that never confirms loss", attempt, err, reused)
+		}
+	}
+	if saved, ok := globalClientJWTStore.Get(f.cfg.IdentityKey); !ok || saved.ByClientJWT != expired || saved.ClientID != entry.ClientID {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
+	}
+}
+
 // A missing-client renewal answer for an expired saved login keeps the saved
 // login but does not serve the expired token as a successful login.
 func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
