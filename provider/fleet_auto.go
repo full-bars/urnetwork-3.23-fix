@@ -397,6 +397,27 @@ func (self *providerFleetStore) LoadSnFleetDeviceState() string {
 	return self.seen
 }
 
+// LoadSnFleetDeviceStateForReset reads the saved state as LoadSnFleetDeviceState
+// does and reports a read that failed now, so reset leaves a file it cannot
+// read in place instead of treating it as damaged.
+func (self *providerFleetStore) LoadSnFleetDeviceStateForReset() (string, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.overtaken = false
+	// a rename is whole without the lock, but Windows refuses one over a file that
+	// is being read. A new device has no directory to lock, and nothing to read
+	if unlock, err := self.lock(); err == nil {
+		defer unlock()
+	}
+	saved, err := readProviderFleetFileChecked(self.path)
+	if err != nil {
+		self.seen = "unreadable"
+		return "", err
+	}
+	self.seen = saved
+	return saved, nil
+}
+
 func (self *providerFleetStore) SaveSnFleetDeviceState(stateJson string) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -473,17 +494,27 @@ func (self *providerFleetStore) moveAsideDamaged() (string, error) {
 // A read that fails answers text that isn't a state, which stops signing. Answering
 // "" would pin the next coldkey as if this were a new device.
 func readProviderFleetFile(path string) string {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return ""
-	}
+	saved, err := readProviderFleetFileChecked(path)
 	if err != nil {
 		return "unreadable"
 	}
-	if len(raw) == 0 {
-		return "empty"
+	return saved
+}
+
+// readProviderFleetFileChecked answers the file text, "" when the file does
+// not exist and "empty" when it has no bytes, and reports a read that failed.
+func readProviderFleetFileChecked(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
 	}
-	return string(raw)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) == 0 {
+		return "empty", nil
+	}
+	return string(raw), nil
 }
 
 // One rename over a synced file, then a synced directory, so a crash leaves the old
@@ -1020,9 +1051,12 @@ func fleetLeaveSlot(apiUrl string, seed []byte, slot *providerFleetSlot) (string
 
 // resetUnreachableFleetStates clears payout wallet and hotkey pins in saved
 // state files whose proxy or credential is no longer configured, while keeping
-// their signed binding history and Left flag. Damaged or unreadable files are
-// moved aside with a message so sibling pin lookups do not stay blocked.
-func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect.Id]bool, stdout io.Writer) (handled int, failures []error) {
+// their signed binding history and Left flag. Only files saved for a network
+// the home's slots still name are cleared, so a host that moved to another
+// account keeps the pins its old devices had. State text that was read and
+// does not parse is moved aside with a message. A file that cannot be read
+// now, or a state of an unknown schema, is reported and left in place.
+func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect.Id]bool, currentNetworks map[connect.Id]bool, stdout io.Writer) (handled int, failures []error) {
 	stateDir := filepath.Join(self.keyDir, providerFleetStateDirName)
 	entries, err := os.ReadDir(stateDir)
 	if err != nil {
@@ -1053,18 +1087,31 @@ func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect
 		err = store.retryOvertaken(func() error {
 			clearedPin = false
 			movedPath = ""
-			saved := store.LoadSnFleetDeviceState()
+			saved, readErr := store.LoadSnFleetDeviceStateForReset()
+			if readErr != nil {
+				return fmt.Errorf("saved fleet state cannot be read now and was left in place: %w", readErr)
+			}
 			if saved == "" {
+				return nil
+			}
+			stateNetworkId, hasNetwork, stateErr := fleetdevice.SavedStateNetworkId(saved)
+			switch {
+			case errors.Is(stateErr, fleetdevice.ErrFleetStateUnreadable):
+				backupPath, moveErr := store.moveAsideDamaged()
+				if moveErr != nil {
+					return fmt.Errorf("saved fleet state is damaged and could not be moved aside: %w", moveErr)
+				}
+				movedPath = backupPath
+				return nil
+			case stateErr != nil:
+				return fmt.Errorf("%w and was left in place", stateErr)
+			}
+			if !hasNetwork || !currentNetworks[stateNetworkId] {
 				return nil
 			}
 			updated, changed, clearErr := fleetdevice.ClearStatePins(saved)
 			if clearErr != nil {
-				backupPath, moveErr := store.moveAsideDamaged()
-				if moveErr != nil {
-					return fmt.Errorf("saved fleet state is unreadable and could not be moved aside: %w", moveErr)
-				}
-				movedPath = backupPath
-				return nil
+				return fmt.Errorf("%w and was left in place", clearErr)
 			}
 			if !changed {
 				return nil
@@ -1081,7 +1128,7 @@ func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect
 		}
 		if movedPath != "" {
 			handled++
-			fmt.Fprintf(stdout, "%s saved fleet state was unreadable and was moved aside to %s.\n", label, movedPath)
+			fmt.Fprintf(stdout, "%s saved fleet state was damaged and was moved aside to %s.\n", label, movedPath)
 		} else if clearedPin {
 			handled++
 			fmt.Fprintf(stdout, "%s (unreachable) forgot its pinned coldkey and hotkey. Signed history and leave state were kept.\n", label)
@@ -1090,11 +1137,27 @@ func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect
 	return handled, failures
 }
 
+// providerFleetTokenNetworkId returns the network a slot's client JWT names,
+// read unverified: only the server verifies it.
+func providerFleetTokenNetworkId(token string) (connect.Id, bool) {
+	networkIdStr, ok := jwtNetworkId(token)
+	if !ok || networkIdStr == "" {
+		return connect.Id{}, false
+	}
+	networkId, err := connect.ParseId(networkIdStr)
+	if err != nil || networkId == (connect.Id{}) {
+		return connect.Id{}, false
+	}
+	return networkId, true
+}
+
 // fleetReset implements `provider fleet reset`: after a person decided a changed
 // coldkey or hotkey is real, or wants a device that left back in, each slot forgets
 // what it pinned and pins again at the next consent it sees. Unreachable saved
-// state files also have their pins cleared while keeping signed history and Left
-// state, and damaged files are moved aside. It asks no server.
+// state files of the home's current network also have their pins cleared while
+// keeping signed history and Left state. Damaged files are moved aside, while a
+// file that cannot be read now or has an unknown schema is reported and left in
+// place. It asks no server.
 func fleetReset(stdout io.Writer) error {
 	dir, err := providerFleetBindingStateDir()
 	if err != nil || dir == "" {
@@ -1112,8 +1175,12 @@ func fleetReset(stdout io.Writer) error {
 		slots = append(slots, homeSlots...)
 		failures = append(failures, homeFailures...)
 		reachable := map[connect.Id]bool{}
+		currentNetworks := map[connect.Id]bool{}
 		for _, slot := range homeSlots {
 			reachable[slot.clientId] = true
+			if networkId, ok := providerFleetTokenNetworkId(slot.token); ok {
+				currentNetworks[networkId] = true
+			}
 			// the api is only who the slot is signed in as
 			token := slot.token
 			api := fleetdevice.NewApi(DefaultApiUrl, nil, func() string { return token })
@@ -1125,7 +1192,7 @@ func fleetReset(stdout io.Writer) error {
 			}
 			fmt.Fprintf(stdout, "%s forgot its pinned coldkey and hotkey. It trusts the next payout consent it sees.\n", slot)
 		}
-		homeHandled, homeResetFailures := home.resetUnreachableFleetStates(reachable, stdout)
+		homeHandled, homeResetFailures := home.resetUnreachableFleetStates(reachable, currentNetworks, stdout)
 		handledUnreachable += homeHandled
 		failures = append(failures, homeResetFailures...)
 	}

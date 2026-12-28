@@ -980,6 +980,33 @@ func TestClearStatePinsPreservesHistoryAndLeft(t *testing.T) {
 	}
 }
 
+// S1: SavedStateNetworkId reports the network a saved state belongs to, and
+// the state errors name text that is not state apart from a newer schema.
+func TestSavedStateNetworkIdAndStateErrors(t *testing.T) {
+	saved := `{"schema":"` + snFleetDeviceStateSchema + `","network_id":"` + testingFleetNetworkId + `","client_id":"` + testingFleetClientId + `"}`
+	networkId, has, err := SavedStateNetworkId(saved)
+	if err != nil || !has || networkId != testingFleetId(t, testingFleetNetworkId) {
+		t.Fatalf("SavedStateNetworkId: network=%v has=%v err=%v", networkId, has, err)
+	}
+	if _, has, err := SavedStateNetworkId(`{"schema":"` + snFleetDeviceStateSchema + `","client_id":"` + testingFleetClientId + `"}`); err != nil || has {
+		t.Fatalf("expected a state with no network to report has=false, got has=%v err=%v", has, err)
+	}
+	if _, has, err := SavedStateNetworkId(`{"schema":"` + snFleetDeviceStateSchema + `","network_id":"not-an-id"}`); err != nil || has {
+		t.Fatalf("expected an unreadable network to report has=false, got has=%v err=%v", has, err)
+	}
+	for text, want := range map[string]error{
+		"{corrupt": ErrFleetStateUnreadable,
+		`{"schema":"urnetwork-fleet-device-state-v2"}`: ErrFleetStateUnknownSchema,
+	} {
+		if _, _, err := SavedStateNetworkId(text); !errors.Is(err, want) {
+			t.Fatalf("%s: SavedStateNetworkId err=%v, want %v", text, err, want)
+		}
+		if _, _, err := ClearStatePins(text); !errors.Is(err, want) {
+			t.Fatalf("%s: ClearStatePins err=%v, want %v", text, err, want)
+		}
+	}
+}
+
 // R4: SetCanSign blocks signing a new binding when the callback returns an error.
 func TestSnFleetDeviceCanSignBlocksNewBinding(t *testing.T) {
 	store := &testingFleetMemoryStore{}

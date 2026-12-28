@@ -1102,6 +1102,152 @@ func TestProviderFleetResetClearsUnreachablePinsAndMovesDamaged(t *testing.T) {
 	}
 }
 
+// fleetAutoPinnedState writes an unreachable saved state with a pinned payout
+// wallet, hotkey and one signed binding for the given network.
+func fleetAutoPinnedState(t *testing.T, dir, clientId, networkId string, left bool) string {
+	t.Helper()
+	var key [32]byte
+	key[0], key[31] = 0xaa, 0xbb
+	hash, err := fleetdevice.HashColdkey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema":             "urnetwork-fleet-device-state-v1",
+		"network_id":         networkId,
+		"client_id":          clientId,
+		"coldkey_hash":       hash,
+		"consent_generation": 2,
+		"hotkey":             "0x1111111111111111111111111111111111111111111111111111111111111111",
+		"signed": []map[string]any{
+			{"digest": "0x22", "generation": 1, "binding_json": "{}", "hotkey_signature": "0x33", "client_signature": "0x44"},
+		},
+		"left": left,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, providerFleetStateDirName, clientId+".json")
+	fleetAutoWrite(t, path, raw)
+	return path
+}
+
+// S1: reset clears pins only in unreachable states saved for the home's current
+// network. A state another network saved keeps its pins and history.
+func TestProviderFleetResetKeepsUnreachablePinsOfAnotherNetwork(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+
+	const (
+		ownClient   = "019b2e10-0000-4d3e-8f01-0000000000c9"
+		otherClient = "019b2e10-0000-4d3e-8f01-0000000000ca"
+		otherNet    = "019b2e10-0000-4d3e-8f01-0000000000ff"
+	)
+	ownPath := fleetAutoPinnedState(t, dir, ownClient, vectors.NetworkId, false)
+	otherPath := fleetAutoPinnedState(t, dir, otherClient, otherNet, true)
+	otherBefore, err := os.ReadFile(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := fleetReset(&out); err != nil {
+		t.Fatalf("fleetReset: %v", err)
+	}
+
+	ownRaw, err := os.ReadFile(ownPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownSummary, err := fleetdevice.InspectDeviceState(string(ownRaw))
+	if err != nil || ownSummary.Pinned || ownSummary.SignedCount != 1 {
+		t.Fatalf("expected the current network's unreachable state to forget its pin and keep history, got %+v err=%v", ownSummary, err)
+	}
+	otherRaw, err := os.ReadFile(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(otherRaw, otherBefore) {
+		t.Fatalf("expected another network's saved state to stay untouched, got %s", otherRaw)
+	}
+	otherSummary, err := fleetdevice.InspectDeviceState(string(otherRaw))
+	if err != nil || !otherSummary.Pinned || otherSummary.SignedCount != 1 || !otherSummary.Left {
+		t.Fatalf("expected another network's pins, history and leave state to be kept, got %+v err=%v", otherSummary, err)
+	}
+}
+
+// S2: reset moves aside only state text it read and does not parse. A file it
+// cannot read now, and a state of an unknown schema, stay in place.
+func TestProviderFleetResetLeavesUnreadableAndUnknownSchemaStates(t *testing.T) {
+	t.Run("unknown schema", func(t *testing.T) {
+		dir := fleetAutoHome(t)
+		vectors, seed := fleetAutoReadVectors(t)
+		fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+		fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+		const client = "019b2e10-0000-4d3e-8f01-0000000000cb"
+		path := filepath.Join(dir, providerFleetStateDirName, client+".json")
+		before := []byte(`{"schema":"urnetwork-fleet-device-state-v2","network_id":"` + vectors.NetworkId + `","client_id":"` + client + `"}`)
+		fleetAutoWrite(t, path, before)
+
+		var out bytes.Buffer
+		err := fleetReset(&out)
+		if err == nil || !strings.Contains(err.Error(), "unknown schema") {
+			t.Fatalf("expected reset to report the unknown schema, got err=%v out=%q", err, out.String())
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil || !bytes.Equal(raw, before) {
+			t.Fatalf("expected the newer state to stay in place, got %q err=%v", raw, readErr)
+		}
+		if moved, _ := filepath.Glob(path + ".damaged.*"); len(moved) != 0 {
+			t.Fatalf("expected no moved-aside copy, got %v", moved)
+		}
+	})
+
+	t.Run("unreadable now", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("needs a non-root user for the EACCES on the state file")
+		}
+		if runtime.GOOS == "windows" {
+			t.Skip("file modes do not deny a read on Windows")
+		}
+		dir := fleetAutoHome(t)
+		vectors, seed := fleetAutoReadVectors(t)
+		fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+		fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+		const client = "019b2e10-0000-4d3e-8f01-0000000000cc"
+		path := fleetAutoPinnedState(t, dir, client, vectors.NetworkId, true)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+		var out bytes.Buffer
+		err := fleetReset(&out)
+		if err == nil || !strings.Contains(err.Error(), "left in place") {
+			t.Fatalf("expected reset to report the unreadable file and leave it, got err=%v out=%q", err, out.String())
+		}
+		if _, statErr := os.Stat(path); statErr != nil {
+			t.Fatalf("expected the unreadable state to stay in place, stat err=%v", statErr)
+		}
+		if moved, _ := filepath.Glob(path + ".damaged.*"); len(moved) != 0 {
+			t.Fatalf("expected no moved-aside copy, got %v", moved)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		summary, inspectErr := fleetdevice.InspectDeviceState(string(raw))
+		if inspectErr != nil || !summary.Pinned || !summary.Left || summary.SignedCount != 1 {
+			t.Fatalf("expected the healthy file to keep its pins and history, got %+v err=%v", summary, inspectErr)
+		}
+	})
+}
+
 // R3: ensureProviderClientKeySeed lock wait exceeds the full retry backoff total.
 func TestProviderClientKeyLockTimeoutExceedsRetryTotal(t *testing.T) {
 	var retryTotal time.Duration

@@ -1046,6 +1046,39 @@ func (self *SnFleetDevice) Reset() error {
 	return nil
 }
 
+// Saved state problems a caller can tell apart. Text that is not state can be
+// moved aside as damaged, while a state of a newer schema is left in place so
+// its signer keeps its pins and history.
+var (
+	ErrFleetStateUnreadable    = errors.New("saved fleet state is unreadable")
+	ErrFleetStateUnknownSchema = errors.New("saved fleet state has an unknown schema")
+)
+
+// SavedStateNetworkId returns the network a saved fleet-binding state belongs
+// to. has is false when the state names no readable network. Text that is not
+// state returns ErrFleetStateUnreadable, and a state of an unknown schema
+// returns ErrFleetStateUnknownSchema, the same as ClearStatePins.
+func SavedStateNetworkId(saved string) (networkId connect.Id, has bool, err error) {
+	if saved == "" {
+		return connect.Id{}, false, nil
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return connect.Id{}, false, ErrFleetStateUnreadable
+	}
+	if state.Schema != snFleetDeviceStateSchema {
+		return connect.Id{}, false, ErrFleetStateUnknownSchema
+	}
+	if state.NetworkId == "" {
+		return connect.Id{}, false, nil
+	}
+	networkId, err = connect.ParseId(state.NetworkId)
+	if err != nil || networkId == (connect.Id{}) {
+		return connect.Id{}, false, nil
+	}
+	return networkId, true, nil
+}
+
 // DeviceStateSummary describes a saved fleet-binding state file without
 // exposing any payout wallet address.
 type DeviceStateSummary struct {
@@ -1064,10 +1097,10 @@ func InspectDeviceState(saved string) (DeviceStateSummary, error) {
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return DeviceStateSummary{}, errors.New("saved fleet state is unreadable")
+		return DeviceStateSummary{}, ErrFleetStateUnreadable
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return DeviceStateSummary{}, errors.New("saved fleet state has an unknown schema")
+		return DeviceStateSummary{}, ErrFleetStateUnknownSchema
 	}
 	if state.ColdkeyHash != nil {
 		if err := state.ColdkeyHash.Validate(); err != nil {
@@ -1093,10 +1126,10 @@ func DeviceStateColdkeyPin(saved string, networkId connect.Id) (*SaltedColdkeyHa
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return nil, errors.New("saved fleet state is unreadable")
+		return nil, ErrFleetStateUnreadable
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return nil, errors.New("saved fleet state has an unknown schema")
+		return nil, ErrFleetStateUnknownSchema
 	}
 	if state.NetworkId != networkId.String() {
 		return nil, nil
@@ -1132,10 +1165,10 @@ func MatchDeviceStateColdkey(saved string, candidate [32]byte) (pinned bool, mat
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return false, false, errors.New("saved fleet state is unreadable")
+		return false, false, ErrFleetStateUnreadable
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return false, false, errors.New("saved fleet state has an unknown schema")
+		return false, false, ErrFleetStateUnknownSchema
 	}
 	if state.ColdkeyHash != nil {
 		if err := state.ColdkeyHash.Validate(); err != nil {
@@ -1167,10 +1200,10 @@ func MarkStateLeft(saved string) (string, error) {
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return "", errors.New("saved fleet state is unreadable")
+		return "", ErrFleetStateUnreadable
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return "", errors.New("saved fleet state has an unknown schema")
+		return "", ErrFleetStateUnknownSchema
 	}
 	if state.Coldkey != "" {
 		legacy, err := ParseColdkeyAddress(state.Coldkey)
@@ -1204,10 +1237,10 @@ func ClearStatePins(saved string) (string, bool, error) {
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return "", false, errors.New("saved fleet state is unreadable")
+		return "", false, ErrFleetStateUnreadable
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return "", false, errors.New("saved fleet state has an unknown schema")
+		return "", false, ErrFleetStateUnknownSchema
 	}
 	changed := state.Coldkey != "" || state.ColdkeyHash != nil || state.ConsentGeneration != 0 || state.Hotkey != ""
 	state.Coldkey = ""
