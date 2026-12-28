@@ -549,6 +549,8 @@ The first run with a fresh volume adds `--allow-client-registration` because `AL
 - `ALL_OPERATORS`, `AUTO_REGISTER`, `HOTKEY_SEED_FILE`, `ALLOW_CLIENT_REGISTRATION`, `MAX_MEMORY` and `PROVIDER_ARGS` still map through `provider_env.sh`. With all of them unset, the command line is exactly `provide`.
 - The exit 75 planned-restart loop and the exit 78 auth loop keep their existing behavior.
 
+An expired token no longer stops a running provider. Every 10 minutes the container checks the saved token. If it has expired and `USER_AUTH` and `PASSWORD` are set, the container signs in again while the provider keeps running. Set `TOKEN_WATCH_SECONDS` to change the interval.
+
 The consolidation was checked with the Docker script suites and an old-versus-new offline equivalence matrix. The matrix covers `BUILD` and `AUTH` conflicts, credentials, the auth-code alias, a positional JWT, `TURBO`, `PELICAN` and both restart loops. Live Pelican and arm64 execution were not part of that check.
 
 ## 🧾 Startup Checks and Debug Output

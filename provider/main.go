@@ -3965,10 +3965,12 @@ func provide(opts docopt.Opts) {
 							// dropped" log messages on next restart.
 							globalProxySlowRetryState.ClearDropped(proxySettings.Key())
 						}
-						if !cutShortByDeadline {
+						// An expired account token is a local check, not a
+						// result from the API or a fault of the proxy.
+						if !cutShortByDeadline && !errors.Is(err, ErrTokenInvalid) {
 							globalAuthRateLimiter.ReportResultForProxy(err, globalProvenProxies.HasSucceeded(proxySettings.Key()))
 						}
-					} else {
+					} else if !errors.Is(err, ErrTokenInvalid) {
 						// Direct (non-proxy) path: there is no proxy whose
 						// latency could fake an API overload, so a sustained
 						// timeout-family error IS an overload signal — report
@@ -3994,7 +3996,13 @@ func provide(opts docopt.Opts) {
 				}
 
 				if errors.Is(err, ErrTokenInvalid) {
-					shmLogFatal(78, "token invalid or expired — exiting so the startup script can refresh it")
+					// A slot never exits the process. Park it until a new
+					// account token is on disk, then try again.
+					authFailures = 0
+					if waitErr := waitForAccountToken(proxyCtx, accountTokenPoll); waitErr != nil {
+						return "", connect.Id{}, false, waitErr
+					}
+					continue
 				}
 
 				var damaged *damagedStoredIdentity
@@ -4827,6 +4835,8 @@ func provide(opts docopt.Opts) {
 			}
 		}
 	}
+
+	exitIfNothingCanRun()
 
 	var wg sync.WaitGroup
 	workersStopped := trackProviderWorkers()
@@ -6336,7 +6346,19 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	byJwt := strings.TrimSpace(string(byJwtBytes))
 
 	// Layer 1: local pre-validation — avoids a network round-trip for an already-expired token.
+	// A stored client token that is still valid needs no server call, so the
+	// slot keeps serving on it. Everything else (renewal, mint) needs a valid
+	// account token.
 	if err := validateJWTExpiry(byJwt); err != nil {
+		if hotRestartEnabled() {
+			if entry, ok := globalClientJWTStore.Get(identityKey); ok {
+				if parsedId, usable := usableClientEntry(entry, byJwt); usable {
+					logAccountTokenExpired()
+					globalClientJWTStore.Touch(identityKey)
+					return entry.ByClientJWT, parsedId, true, nil
+				}
+			}
+		}
 		returnErr = err
 		return
 	}
@@ -6521,10 +6543,10 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 			returnErr = fmt.Errorf("client limit exceeded: %s", authClientResult.Result.Error.Message)
 			return
 		}
-		// Do NOT wrap in ErrTokenInvalid: that sentinel triggers shmLogFatal(78)
-		// which kills the entire provider process. Auth-client rejections (bad
+		// Do NOT wrap in ErrTokenInvalid: that sentinel parks the slot until
+		// the account token on disk changes. Auth-client rejections (bad
 		// device spec, unrecognized description, temporary server error) should
-		// retry via the normal backoff path, not crash all 120 nodes.
+		// retry via the normal backoff path.
 		returnErr = fmt.Errorf("auth-client rejected: %s", authClientResult.Result.Error.Message)
 		return
 	}

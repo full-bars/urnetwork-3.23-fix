@@ -47,7 +47,8 @@ var exitSelectors = map[string]map[string]bool{
 // reserved code. Every one of them is a provider-runtime path whose exit a
 // supervisor is expected to read.
 var allowedReservedExitSites = map[string]bool{
-	"main.go:provide":                         true, // 75 quarantine, 78 token
+	"main.go:provide":                         true, // 75 quarantine
+	"account_token.go:exitIfNothingCanRun":    true, // 78 expired token at start
 	"thrash_exit_note.go:thrashExitOnRestart": true, // 75 planned restart
 }
 

@@ -137,7 +137,7 @@ Exit `0` is a clean shutdown, for example after SIGTERM or a manual stop.
 | 20 | The proxy file given with `--proxy_file` cannot be read, or the proxy lock could not be taken. Check the path and the file permissions. |
 | 21 | The proxy file has no valid lines. The expected format is one `ip:port:user:pass` per line. |
 | 75 | A planned restart, or a rejected network sign-in. See [Exit 75](#exit-75). |
-| 78 | The token is expired or invalid. The container start script deletes the stale token and signs in again. See [Login and auth](#login-and-auth). |
+| 78 | The token is expired at start and no saved proxy identity can run, so nothing can run. The container start script deletes the stale token and signs in again. A provider that is already running does not exit for this. See [Login and auth](#login-and-auth). |
 
 ### `logs`
 
@@ -216,6 +216,7 @@ More container setup help is in [Docker Deployment](https://github.com/full-bars
 | Exit 13 | Finish the account setup in the app or on the web, then start again. |
 | Exit 15, or the auth code fails | Auth codes work only once and expire. Create a new one in the app or on the web. In Docker, mount `/root/.urnetwork` as a persistent volume, so a restart reuses the saved token and does not need the code again. |
 | Exit 78 again and again in a container | The saved token is not kept between restarts. Mount `/root/.urnetwork` as a persistent volume and check the credentials in the environment. |
+| `[auth] account token expired` in the log | Sign in again as the user that runs the provider: `urnetwork auth -f`. Do not restart. Parked proxies pick the new token up within a minute. Proxies with a valid saved identity keep running, but cannot renew it until you sign in. In Docker with `USER_AUTH` and `PASSWORD`, the container signs in again by itself within about 10 minutes. With an auth code, create a new code and recreate the container. |
 | A command says you are not logged in | The token in `~/.urnetwork/jwt` belongs to one user. Run the command as the user that runs the provider. |
 
 To check that a token exists without printing it:

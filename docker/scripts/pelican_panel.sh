@@ -207,6 +207,46 @@ func_do_login() {
     done
 }
 
+# === Token Refresh While Running ===
+# A running provider no longer exits when the account token expires: the
+# affected slots wait for a new token on disk. This watcher signs in again, so
+# no restart is needed.
+TOKEN_WATCH_SECONDS="${TOKEN_WATCH_SECONDS:-600}"
+
+func_refresh_expired_token() {
+    # A missing token is the login path's job, and without jq the check
+    # cannot tell a good token from a bad one.
+    [ -s "$JWT_FILE" ] || return 0
+    command -v validate_jwt_file >/dev/null 2>&1 || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    validate_jwt_file "$JWT_FILE" && return 0
+
+    log "[WARN] Token expired while running; signing in again with USER_AUTH/PASSWORD."
+    if "$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f >/dev/null 2>&1; then
+        log "[INFO] Signed in again; the provider picks the new token up without a restart."
+        return 0
+    fi
+    log "[CRITICAL] Token expired and sign-in did not succeed. Check USER_AUTH/PASSWORD."
+}
+
+func_start_token_watch() {
+    PROVIDER_BIN="$APP_DIR/urnetwork_${A_SYS_ARCH}_stable"
+    (
+      # The watcher and its sleep end with the supervisor. A left-over child
+      # would hold the container's output open.
+      _watch_sleep=""
+      trap 'kill "$_watch_sleep" 2>/dev/null; exit 0' TERM
+      while :; do
+        sleep "$TOKEN_WATCH_SECONDS" &
+        _watch_sleep=$!
+        wait "$_watch_sleep"
+        func_refresh_expired_token
+      done
+    ) &
+    TOKEN_WATCH_PID=$!
+    trap 'kill "$TOKEN_WATCH_PID" 2>/dev/null || true' EXIT
+}
+
 # === Client Identity Reporting ===
 # Fetches the public IP used to build this node's dashboard identity label
 # (node name @ redacted-IP [version]). Always on; no configuration required.
@@ -345,5 +385,6 @@ else
   func_check_credentials
   func_check_proxy || exit 1
   func_do_login
+  func_start_token_watch
   func_start_provider
 fi

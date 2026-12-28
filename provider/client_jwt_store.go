@@ -412,6 +412,18 @@ func (s *clientJWTStore) Put(key string, entry clientJWTEntry) error {
 	return s.flushBatchAt(jwtStoreCaller(), "put", map[string]clientJWTEntry{key: entry}, nil)
 }
 
+// all returns a copy of every stored entry.
+func (s *clientJWTStore) all() []clientJWTEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	entries := make([]clientJWTEntry, 0, len(s.entries))
+	for _, entry := range s.entries {
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
 // AnyNetworkID scans loaded store entries and returns the unambiguous non-empty
 // NetworkID found across all entries. If entries contain conflicting non-empty
 // NetworkIDs, it returns "" to prevent selecting an arbitrary network identity.

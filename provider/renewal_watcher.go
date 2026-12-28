@@ -238,6 +238,12 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			tlog("[jwt-renew] proxy[%d] cannot read account JWT or request canceled, retrying\n", cfg.ProxyIndex)
 			return false
 		}
+		if validateJWTExpiry(accountJWT) != nil {
+			// The server rejects a renewal under an expired account token.
+			// The next tick or 401 reads the file again.
+			logAccountTokenExpired()
+			return false
+		}
 		newJwt, err := renewClientJWTFn(renewCtx, cfg.ApiURL, accountJWT, cfg.ClientID, descriptionText(), cfg.ClientStrategy)
 		// Feed the outcome back so the limiter's AIMD adjusts (429s halve
 		// the rate, sustained success creeps it back up).

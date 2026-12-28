@@ -310,6 +310,7 @@ jobs:
           bash docker/scripts/test_provider_env.sh
           bash docker/scripts/test_jwt_auth_env.sh
           bash docker/scripts/test_jwt_local_validate.sh
+          bash docker/scripts/test_token_watch.sh
           bash docker/scripts/test_nightly_tarball_extract.sh
           bash docker/scripts/test_urnet_tools_status.sh
           bash docker/scripts/test_healthcheck.sh

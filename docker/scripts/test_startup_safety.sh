@@ -288,7 +288,7 @@ log() { :; }
 func_sleep() { :; }
 provider_env_validate() { return 0; }
 for f in func_get_architecture func_choose_network func_check_dir func_check_credentials \
-         func_report_identity func_ip_checker func_start_vnstat func_do_login func_start_provider; do
+         func_report_identity func_ip_checker func_start_vnstat func_do_login func_start_token_watch func_start_provider; do
   eval "$f() { echo $f >> \"\$ORDER\"; }"
 done
 func_check_update() { echo func_check_update >> "$ORDER"; }
