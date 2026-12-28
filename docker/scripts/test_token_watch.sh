@@ -18,14 +18,6 @@ check() {
     fi
 }
 
-extract_func() {
-    awk -v fn="$2" '
-        $0 ~ "^"fn"\\(\\) *\\{" { grab=1 }
-        grab { print }
-        grab && /^}/ { exit }
-    ' "$1"
-}
-
 token() { # exp
     payload=$(printf '{"exp":%s}' "$1" | base64 | tr -d '=\n' | tr '+/' '-_')
     printf 'e30.%s.sig' "$payload"
@@ -37,33 +29,50 @@ echo "$@" >> "$CALLS"
 STUB_EOF
 chmod +x "$tmp/provider"
 
-# run <script> <token exp or empty> <user> <password>: two checks in
+# A library copy of a script with the real helpers beside it, so the sourcing
+# the script does at startup is exercised. pelican_panel.sh is cut at its Main
+# section, and provider_common.sh in stable mode only defines functions.
+make_lib() {
+    dir="$tmp/lib-$1"
+    mkdir -p "$dir"
+    cp "$HERE/jwt_verify.sh" "$HERE/provider_env.sh" "$dir/"
+    if [ "$1" = pelican_panel.sh ]; then
+        awk '/^# Main$/{exit} {print}' "$HERE/$1" > "$dir/$1"
+    else
+        cp "$HERE/$1" "$dir/$1"
+    fi
+    printf '%s/%s' "$dir" "$1"
+}
+
+# run <lib path> <token exp or empty> <user> <password>: two checks in
 # one shell, then the number of sign-in calls.
 run() {
     : > "$tmp/calls"
-    rm -f "$tmp/jwt"
-    [ -n "$2" ] && token "$2" > "$tmp/jwt"
-    CALLS="$tmp/calls" JWT_FILE="$tmp/jwt" PROVIDER_BIN="$tmp/provider" \
-    USER_AUTH="$3" PASSWORD="$4" sh -c '
+    rm -rf "${tmp:?}/home"
+    mkdir -p "$tmp/home/.urnetwork"
+    [ -n "$2" ] && token "$2" > "$tmp/home/.urnetwork/jwt"
+    CALLS="$tmp/calls" HOME="$tmp/home" PROVIDER_BIN="$tmp/provider" \
+    USER_AUTH="$3" PASSWORD="$4" PROVIDER_MODE=stable sh -c '
         set -e
         . "$1"
         log() { :; }
-        eval "$2"
         func_refresh_expired_token
         func_refresh_expired_token
-    ' sh "$HERE/jwt_verify.sh" "$(extract_func "$HERE/$1" func_refresh_expired_token)"
+    ' "$1" "$1"
     wc -l < "$tmp/calls" | tr -d ' '
 }
 
 future=4102444800
 for script in provider_common.sh pelican_panel.sh; do
-    check "$script: valid token, no sign-in" "$(run "$script" $future u p)" 0
-    check "$script: missing token, no sign-in" "$(run "$script" '' u p)" 0
-    check "$script: expired token signs in" "$(run "$script" 1 u p)" 2
+    lib="$(make_lib "$script")"
+    check "$script: valid token, no sign-in" "$(run "$lib" $future u p)" 0
+    check "$script: missing token, no sign-in" "$(run "$lib" '' u p)" 0
+    check "$script: expired token signs in" "$(run "$lib" 1 u p)" 2
     check "$script: watcher starts before the provider loop" \
         "$(grep -c '^ *func_start_token_watch$' "$HERE/$script" | awk '{print ($1>0)?"yes":"no"}')" yes
 done
-check "provider_common.sh: no credentials, no sign-in" "$(run provider_common.sh 1 '' '')" 0
+check "provider_common.sh: no credentials, no sign-in" \
+    "$(run "$(make_lib provider_common.sh)" 1 '' '')" 0
 
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]

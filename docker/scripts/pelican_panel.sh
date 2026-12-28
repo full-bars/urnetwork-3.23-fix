@@ -3,6 +3,15 @@ set -e
 
 APP_DIR="/app"
 JWT_FILE="$HOME/.urnetwork/jwt"
+
+# Sourcing JWT verification helper
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$SCRIPT_DIR/jwt_verify.sh" ]; then
+  . "$SCRIPT_DIR/jwt_verify.sh"
+elif [ -f "/app/jwt_verify.sh" ]; then
+  . "/app/jwt_verify.sh"
+fi
+
 # A provider run at least this long counts as healthy, so the crash counter
 # resets: it is for consecutive crashes, not crashes spread over weeks.
 HEALTHY_RUN_SECONDS=300
