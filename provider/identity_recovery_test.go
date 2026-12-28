@@ -64,6 +64,30 @@ func TestIdentityRecoveryRefusalClassification(t *testing.T) {
 	}
 }
 
+func TestStartupRenewalRetryBackoff(t *testing.T) {
+	for _, code := range []int{403, 500, 503} {
+		err := &connect.HttpStatusError{StatusCode: code}
+		if d := startupRenewalRetryDelay(err, 1); d <= 0 || d > 15*time.Second {
+			t.Fatalf("status %d attempt 1 delay = %s, want short ramp", code, d)
+		}
+		if d := startupRenewalRetryDelay(err, 0); d <= 0 || d > 15*time.Second {
+			t.Fatalf("status %d attempt 0 delay = %s, want short ramp", code, d)
+		}
+		prev := time.Duration(0)
+		for attempt := 4; attempt <= 9; attempt++ {
+			d := startupRenewalRetryDelay(err, attempt)
+			if d <= prev || d < 30*time.Second {
+				t.Fatalf("status %d attempt %d delay = %s, want growth from 30s", code, attempt, d)
+			}
+			prev = d
+		}
+		d := startupRenewalRetryDelay(err, 100)
+		if d < 10*time.Minute || d > 11*time.Minute {
+			t.Fatalf("status %d attempt 100 delay = %s, want a 10 minute ceiling with jitter", code, d)
+		}
+	}
+}
+
 func TestIdentityRecoveryBudget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "budget")
 	now := time.Unix(1000, 0)

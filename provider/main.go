@@ -4014,7 +4014,7 @@ func provide(opts docopt.Opts) {
 						if decision == retryDamagedIdentity {
 							tlog("[identity] %s: saved login confirmation deferred (%s), keeping saved identity\n", proxyKeyDisplay(recoveryKey), redactedErrorMessage(confirmErr))
 							deferredFailures++
-							retryDelay := proxyAuthRetryDelay(confirmErr, deferredFailures)
+							retryDelay := startupRenewalRetryDelay(confirmErr, deferredFailures)
 							if wait := recoveryCurrentWait(account, recoveryKey, time.Now()); wait > retryDelay {
 								retryDelay = wait
 							}
@@ -4043,7 +4043,7 @@ func provide(opts docopt.Opts) {
 						}
 						tlog("[identity] %s: unusable saved login replacement deferred (%s), keeping saved identity\n", proxyKeyDisplay(recoveryKey), reason)
 						deferredFailures++
-						retryDelay := proxyAuthRetryDelay(err, deferredFailures)
+						retryDelay := startupRenewalRetryDelay(err, deferredFailures)
 						if wait := recoveryCurrentWait(account, recoveryKey, time.Now()); wait > retryDelay {
 							retryDelay = wait
 						}
@@ -4072,7 +4072,7 @@ func provide(opts docopt.Opts) {
 						// proxy with a broken path is given up instead of holding its place.
 					} else {
 						deferredFailures++
-						retryDelay := proxyAuthRetryDelay(deferred.error, deferredFailures)
+						retryDelay := startupRenewalRetryDelay(deferred.error, deferredFailures)
 						if account, readErr := readAccountJWT(); readErr == nil {
 							if wait := recoveryCurrentWait(account, jwtStoreKey(proxySettings), time.Now()); wait > retryDelay {
 								retryDelay = wait
@@ -5710,6 +5710,28 @@ func proxyAuthRetryDelay(err error, attempt int) time.Duration {
 		delay = 15 * time.Second
 	}
 	return delay
+}
+
+// startupRenewalRetryDelay bounds the retry loop of a saved login whose
+// startup renewal failed without a clear refusal. The first few attempts keep
+// the short auth retry ramp so a brief glitch recovers quickly. After that the
+// wait doubles from 30 seconds to a 10 minute ceiling, so a backend outage
+// does not retry every slot every 15 seconds.
+func startupRenewalRetryDelay(err error, attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt <= 3 {
+		return proxyAuthRetryDelay(err, attempt)
+	}
+	base := 30 * time.Second << min(attempt-4, 5)
+	if base > 10*time.Minute {
+		base = 10 * time.Minute
+	}
+	if short := proxyAuthRetryDelay(err, attempt); short > base {
+		base = short
+	}
+	return base + recoveryJitter(min(base/4, time.Minute))
 }
 
 // providerDescription builds the display-name string sent as the client
