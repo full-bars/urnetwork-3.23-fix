@@ -494,32 +494,15 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		case <-ctx.Done():
 			return recoveryResult{reason: "canceled"}
 		}
-		if !identityHandoff.TryRLock() {
-			<-identityMint
-			return recoveryResult{reason: "handoff", retry: time.Minute}
-		}
-		release, err := r.admit(ctx, 0)
-		if err != nil {
-			identityHandoff.RUnlock()
-			<-identityMint
-			if ctx.Err() != nil {
-				return recoveryResult{reason: "canceled"}
-			}
-			return recoveryResult{reason: "admission", retry: time.Minute}
-		}
-		unlockAll := func() {
-			release()
-			identityHandoff.RUnlock()
-			<-identityMint
-		}
-
+		// Reserve the account's next create turn before waiting for an
+		// admission slot, so a closed line never holds the admission gate.
 		granted, wait, err := reserveRecoveryTurn(path, cfg.IdentityKey, now())
 		if err != nil {
-			unlockAll()
+			<-identityMint
 			return recoveryResult{reason: "budget or storage", retry: time.Hour}
 		}
 		if !granted {
-			unlockAll()
+			<-identityMint
 			if wait <= 0 {
 				wait = recoverySpacing
 			}
@@ -532,22 +515,42 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 			_ = giveBackRecoveryTurn(path, cfg.IdentityKey, now())
 		}
 
+		release, err := r.admit(ctx, 0)
+		if err != nil {
+			giveBack()
+			<-identityMint
+			if ctx.Err() != nil {
+				return recoveryResult{reason: "canceled"}
+			}
+			return recoveryResult{reason: "admission", retry: time.Minute}
+		}
+		handoffHeld := false
+		unlockAll := func() {
+			release()
+			if handoffHeld {
+				identityHandoff.RUnlock()
+			}
+			<-identityMint
+		}
+
 		if !current() {
 			giveBack()
 			unlockAll()
 			return recoveryResult{reason: "ownership or hold changed", retry: time.Hour}
 		}
-		// Re-read the disk token before the create: another process may have
-		// renewed this client ID. The replacement write requires this exact
-		// token, so a change during the create aborts the write.
-		expected, existed, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
-		if !identityOK {
+		// Hold the handoff read lock only around the create and its save, so
+		// a hot swap never waits behind admission or a renewal check.
+		if !identityHandoff.TryRLock() {
 			giveBack()
 			unlockAll()
-			return recoveryResult{reason: "ownership changed or storage failed", retry: time.Hour}
+			return recoveryResult{reason: "handoff", retry: time.Minute}
 		}
+		handoffHeld = true
+
 		if !rechecked && now().Sub(since) >= recoveryRecheckAfter {
 			rechecked = true
+			identityHandoff.RUnlock()
+			handoffHeld = false
 			restored, rerr := recheck(ctx, account)
 			if restored {
 				giveBack()
@@ -563,6 +566,26 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 				}
 				return recoveryResult{reason: "recheck failed", retry: retry}
 			}
+			if !current() {
+				giveBack()
+				unlockAll()
+				return recoveryResult{reason: "ownership or hold changed", retry: time.Hour}
+			}
+			if !identityHandoff.TryRLock() {
+				giveBack()
+				unlockAll()
+				return recoveryResult{reason: "handoff", retry: time.Minute}
+			}
+			handoffHeld = true
+		}
+		// Re-read the disk token before the create: another process may have
+		// renewed this client ID. The replacement write requires this exact
+		// token, so a change during the create aborts the write.
+		expected, existed, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
+		if !identityOK {
+			giveBack()
+			unlockAll()
+			return recoveryResult{reason: "ownership changed or storage failed", retry: time.Hour}
 		}
 
 		recoveryAttempted.Add(1)

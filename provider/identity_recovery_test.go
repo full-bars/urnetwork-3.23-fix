@@ -432,6 +432,122 @@ func TestRecoveryWaitAndRefusalRules(t *testing.T) {
 	})
 }
 
+func TestRecoveryReservesTurnBeforeAdmissionAndReleasesHandoff(t *testing.T) {
+	setup := func(t *testing.T) (string, time.Time, string, connect.Id, string, clientJWTEntry) {
+		t.Helper()
+		home := setTestHome(t)
+		t.Setenv("URNETWORK_IDENTITY_SELF_HEAL", "1")
+		t.Setenv("URNETWORK_HOT_RESTART", "1")
+		t.Setenv("DISABLE_DIRECT_IP", "0")
+		path := filepath.Join(home, ".urnetwork", "store")
+		t.Cleanup(withGlobalStore(t, path))
+		now := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+		network := connect.NewId().String()
+		id := connect.NewId()
+		account := sessionTestToken(network, "", now.Add(1000*time.Hour))
+		if err := os.WriteFile(filepath.Join(home, ".urnetwork", "jwt"), []byte(account), 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := sessionTestToken(network, id.String(), now.Add(30*24*time.Hour))
+		entry := clientJWTEntry{ByClientJWT: old, NetworkID: network, ClientID: id.String(), MintedAt: now}
+		if err := globalClientJWTStore.Put("direct", entry); err != nil {
+			t.Fatal(err)
+		}
+		return path, now, network, id, account, entry
+	}
+
+	t.Run("reserves turn before admission without handoff lock", func(t *testing.T) {
+		_, now, network, id, account, old := setup(t)
+		budgetPath := globalClientJWTStore.path + ".recovery-" + network
+		replacement := sessionTestToken(network, connect.NewId().String(), now.Add(24*time.Hour))
+		admitCalls, mintCalls := 0, 0
+		reservedBeforeAdmit := false
+		handoffFreeDuringAdmit := false
+		r := &identityRecovery{
+			now:   func() time.Time { return now },
+			sleep: func(context.Context, time.Duration) error { return nil },
+			admit: func(context.Context, int) (func(), error) {
+				admitCalls++
+				if b, err := readRecoveryBudgetFile(budgetPath, now); err == nil {
+					_, reservedBeforeAdmit = b.Slots[recoverySlotName("direct")]
+				}
+				if identityHandoff.TryLock() {
+					handoffFreeDuringAdmit = true
+					identityHandoff.Unlock()
+				}
+				return func() {}, nil
+			},
+			mint: func(context.Context, string) (*connect.AuthNetworkClientResult, error) {
+				mintCalls++
+				return &connect.AuthNetworkClientResult{ByClientJwt: replacement}, nil
+			},
+		}
+		next, reason := r.replace(context.Background(), proxyJWTWatcherConfig{IdentityKey: "direct", ClientID: id}, account, old.ByClientJWT)
+		if next.ByClientJWT != replacement || mintCalls != 1 || admitCalls != 1 {
+			t.Fatalf("replace result=%s mintCalls=%d admitCalls=%d", reason, mintCalls, admitCalls)
+		}
+		if !reservedBeforeAdmit {
+			t.Fatal("admission ran before the recovery turn was reserved")
+		}
+		if !handoffFreeDuringAdmit {
+			t.Fatal("recovery held the handoff lock across admission")
+		}
+		if identityHandoff.TryLock() {
+			identityHandoff.Unlock()
+		} else {
+			t.Fatal("handoff read lock stayed held after replace")
+		}
+	})
+
+	t.Run("releases handoff during recheck", func(t *testing.T) {
+		_, now, network, id, account, old := setup(t)
+		budgetPath := globalClientJWTStore.path + ".recovery-" + network
+		b := recoveryBudget{Next: now.Add(11 * time.Minute), Slots: map[string]time.Time{}}
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := atomicWriteFileSynced(budgetPath, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		fakeNow := now
+		replacement := sessionTestToken(network, connect.NewId().String(), now.Add(24*time.Hour))
+		rechecks, mintCalls := 0, 0
+		handoffFreeDuringRecheck := false
+		r := &identityRecovery{
+			now:   func() time.Time { return fakeNow },
+			sleep: func(_ context.Context, d time.Duration) error { fakeNow = fakeNow.Add(d); return nil },
+			admit: func(context.Context, int) (func(), error) { return func() {}, nil },
+			mint: func(context.Context, string) (*connect.AuthNetworkClientResult, error) {
+				mintCalls++
+				return &connect.AuthNetworkClientResult{ByClientJwt: replacement}, nil
+			},
+		}
+		res := r.replaceSince(context.Background(), proxyJWTWatcherConfig{IdentityKey: "direct", ClientID: id}, account, old.ByClientJWT, now, func(context.Context, string) (bool, error) {
+			rechecks++
+			if identityHandoff.TryLock() {
+				handoffFreeDuringRecheck = true
+				identityHandoff.Unlock()
+			}
+			return false, errClientMissing
+		})
+		if res.next.ByClientJWT != replacement || rechecks != 1 || mintCalls != 1 {
+			t.Fatalf("recheck flow res=%+v rechecks=%d mintCalls=%d", res, rechecks, mintCalls)
+		}
+		if !handoffFreeDuringRecheck {
+			t.Fatal("recovery held the handoff lock during the renewal recheck")
+		}
+		if identityHandoff.TryLock() {
+			identityHandoff.Unlock()
+		} else {
+			t.Fatal("handoff read lock stayed held after the recheck")
+		}
+		if got, ok := newClientJWTStore(globalClientJWTStore.path).Get("direct"); !ok || got.ByClientJWT != replacement {
+			t.Fatalf("replacement was not stored: %+v ok=%v", got, ok)
+		}
+	})
+}
+
 func TestIdentityRecovery(t *testing.T) {
 	for _, mode := range []string{"running", "renewed", "expired", "returning", "direct-off", "wrong-network", "canceled", "reload", "swap", "disabled", "account", "client", "limit", "stale", "invalid", "degraded", "lost", "disk"} {
 		t.Run(mode, func(t *testing.T) {
