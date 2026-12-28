@@ -4576,17 +4576,21 @@ func (self *SendSequence) receiveAck(messageId Id, selective bool, tag *protocol
 		// release its share of the R-5 retained-byte budget.
 		if removed.retainAfterAckTimeout {
 			self.releaseRetained(removed)
-			if v := self.log.V(1); v.Enabled() {
-				v.Infof("[s]%s->%s...%s s(%s) retain acked — retention saved %x (%dB held %s past ack timeout, sendCount=%d)\n",
-					self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId,
-					removed.messageId, removed.messageByteCount, time.Now().Sub(removed.sendTime.Add(self.sendBufferSettings.AckTimeout)),
-					removed.sendCount)
-			}
-			if self.sendBufferSettings.RetentionEventCallback != nil {
-				self.sendBufferSettings.RetentionEventCallback(fmt.Sprintf(
-					"retain_ack held=%s msg=%x bytes=%d sendCount=%d",
-					time.Now().Sub(removed.sendTime.Add(self.sendBufferSettings.AckTimeout)),
-					removed.messageId, removed.messageByteCount, removed.sendCount))
+			// held is how long the item outlived the ack timeout. An ack that
+			// arrives before the timeout was not saved by retention, so it is
+			// not a hold and must not report a negative held time.
+			held := time.Since(removed.sendTime.Add(self.sendBufferSettings.AckTimeout))
+			if 0 < held {
+				if v := self.log.V(1); v.Enabled() {
+					v.Infof("[s]%s->%s...%s s(%s) retain acked — retention saved %x (%dB held %s past ack timeout, sendCount=%d)\n",
+						self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId,
+						removed.messageId, removed.messageByteCount, held, removed.sendCount)
+				}
+				if self.sendBufferSettings.RetentionEventCallback != nil {
+					self.sendBufferSettings.RetentionEventCallback(fmt.Sprintf(
+						"retain_ack held=%s msg=%x bytes=%d sendCount=%d",
+						held, removed.messageId, removed.messageByteCount, removed.sendCount))
+				}
 			}
 		}
 
