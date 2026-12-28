@@ -315,6 +315,7 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		}
 		res := recovery.replaceSince(ctx, cfg, confirmed, currentJwt, confirmedAt, recheck)
 		if res.renewed {
+			identityRecoveryClear(cfg.IdentityKey)
 			confirmed = ""
 			confirmedAt = time.Time{}
 			retryConfirmed = false

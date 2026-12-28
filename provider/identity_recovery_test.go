@@ -621,6 +621,133 @@ func TestIdentityRecoveryLiveSwitch(t *testing.T) {
 	}
 }
 
+func TestWatcherRenewedRecheckClearsReaperExemption(t *testing.T) {
+	home := setTestHome(t)
+	t.Setenv("URNETWORK_IDENTITY_SELF_HEAL", "1")
+	t.Setenv("URNETWORK_HOT_RESTART", "1")
+	t.Setenv("DISABLE_DIRECT_IP", "0")
+	path := filepath.Join(home, ".urnetwork", "store")
+	defer withGlobalStore(t, path)()
+	now := time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+	fakeNow := now
+	network := connect.NewId().String()
+	id := connect.NewId()
+	account := sessionTestToken(network, "", now.Add(99*time.Hour))
+	if err := os.WriteFile(filepath.Join(home, ".urnetwork", "jwt"), []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := "proxy-recheck"
+	old := sessionTestToken(network, id.String(), now.Add(30*24*time.Hour))
+	if err := globalClientJWTStore.Put(key, clientJWTEntry{ByClientJWT: old, ClientID: id.String(), NetworkID: network, MintedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	budget := recoveryBudget{Next: now.Add(11 * time.Minute), Slots: map[string]time.Time{}}
+	raw, err := json.Marshal(budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWriteFileSynced(globalClientJWTStore.path+".recovery-"+network, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	renewed := sessionTestToken(network, id.String(), now.Add(24*time.Hour))
+	prevRenew := renewClientJWTFn
+	defer func() { renewClientJWTFn = prevRenew }()
+	renewCalls := 0
+	renewedCh := make(chan struct{}, 1)
+	exemptDuringRenew := false
+	renewClientJWTFn = func(_ context.Context, _, bearer string, requested connect.Id, _ string, _ *connect.ClientStrategy) (string, error) {
+		renewCalls++
+		if bearer != account || requested != id {
+			return "", errors.New("wrong renewal target")
+		}
+		if renewCalls <= 2 {
+			return "", errClientMissing
+		}
+		exemptDuringRenew = identityRecoveryExempted(key, fakeNow)
+		select {
+		case renewedCh <- struct{}{}:
+		default:
+		}
+		return renewed, nil
+	}
+	prevDegraded := renewalBackendDegraded
+	renewalBackendDegraded = func() bool { return false }
+	defer func() { renewalBackendDegraded = prevDegraded }()
+	identityRecoveryClear(key)
+	defer identityRecoveryClear(key)
+	waitingBefore := identityWaitingCount()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mintCalls := 0
+	r := &identityRecovery{
+		now:   func() time.Time { return fakeNow },
+		sleep: func(_ context.Context, d time.Duration) error { fakeNow = fakeNow.Add(d); return nil },
+		admit: func(context.Context, int) (func(), error) { return func() {}, nil },
+		mint: func(context.Context, string) (*connect.AuthNetworkClientResult, error) {
+			mintCalls++
+			return nil, errors.New("must not create")
+		},
+	}
+	afterCalls := 0
+	cfg := proxyJWTWatcherConfig{
+		IdentityKey: key, ClientID: id, CurrentJWT: old, ProxyIndex: -1,
+		Replacement: make(chan clientJWTEntry, 1),
+		OOB:         connect.NewApiOutOfBandControl(ctx, nil, old, ""),
+		Refused:     make(chan struct{}, 1),
+		recovery:    r,
+		OnRenewed:   func(string) {},
+		after: func(time.Duration) <-chan time.Time {
+			afterCalls++
+			ch := make(chan time.Time, 1)
+			if afterCalls == 1 {
+				ch <- now
+				return ch
+			}
+			return make(chan time.Time)
+		},
+	}
+	cfg.Refused <- struct{}{}
+	done := make(chan struct{})
+	go func() { runProxyJWTWatcher(ctx, cfg); close(done) }()
+	select {
+	case <-renewedCh:
+	case <-time.After(3 * time.Second):
+		cancel()
+		<-done
+		t.Fatalf("renewal did not happen (renewCalls=%d)", renewCalls)
+	}
+	checkNow := fakeNow
+	if !exemptDuringRenew {
+		cancel()
+		<-done
+		t.Fatal("slot was not marked exempt while waiting for the identity")
+	}
+	deadline := time.After(2 * time.Second)
+	for identityRecoveryExempted(key, checkNow) {
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatal("renewed recheck left the reaper exemption active")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+	if mintCalls != 0 {
+		t.Fatalf("mint calls = %d, want 0", mintCalls)
+	}
+	if gotWaiting := identityWaitingCount(); gotWaiting != waitingBefore {
+		t.Fatalf("waiting slots = %d, want %d after the renewal", gotWaiting, waitingBefore)
+	}
+	if len(cfg.Replacement) != 0 {
+		t.Fatal("renewal stored a replacement instead of renewing")
+	}
+	if got, ok := newClientJWTStore(path).Get(key); !ok || got.ByClientJWT != renewed {
+		t.Fatalf("stored entry = %+v ok=%v, want renewed token", got, ok)
+	}
+}
+
 func TestIdentityRecoveryReaperExemption(t *testing.T) {
 	key := "proxy-a"
 	identityRecoveryClear(key)
@@ -629,11 +756,18 @@ func TestIdentityRecoveryReaperExemption(t *testing.T) {
 	if identityRecoveryExempted(key, now) {
 		t.Fatal("exempt before marked")
 	}
+	waitingBefore := identityWaitingCount()
 	identityWaitingForIdentity(key)
+	if got := identityWaitingCount(); got != waitingBefore+1 {
+		t.Fatalf("waiting slots = %d, want %d", got, waitingBefore+1)
+	}
 	if !identityRecoveryExempted(key, now.Add(48*time.Hour)) {
 		t.Fatal("waiting identity was not exempt")
 	}
 	identitySettling(key, now)
+	if got := identityWaitingCount(); got != waitingBefore {
+		t.Fatalf("waiting slots after settling = %d, want %d", got, waitingBefore)
+	}
 	if !identityRecoveryExempted(key, now.Add(degradedReaperMinDownTime-time.Second)) {
 		t.Fatal("settling slot was not exempt")
 	}

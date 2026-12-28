@@ -712,12 +712,7 @@ func recoveryProgressLine() string {
 	if rejected == 0 {
 		return ""
 	}
-	replaced := recoveryReplaced.Load()
-	remaining := uint64(0)
-	if rejected > replaced {
-		remaining = rejected - replaced
-	}
-	return fmt.Sprintf("[identity] progress: %d rejected, %d replaced, %d waiting", rejected, replaced, remaining)
+	return fmt.Sprintf("[identity] progress: %d rejected, %d replaced, %d waiting", rejected, recoveryReplaced.Load(), identityWaitingCount())
 }
 
 func recoveryJitter(window time.Duration) time.Duration {
@@ -731,20 +726,37 @@ func recoveryJitter(window time.Duration) time.Duration {
 // must not judge that slot: it is down because of its identity, not its proxy.
 var identityRecoveryExempt sync.Map
 
+// identityWaitingKeys holds the slot keys that wait in line for a replacement.
+// The progress line reads this set so a slot that renewed or left stops
+// counting as waiting.
+var identityWaitingKeys sync.Map
+
 func identityRecoveryExempted(key string, now time.Time) bool {
 	until, ok := identityRecoveryExempt.Load(key)
 	return ok && now.Before(until.(time.Time))
 }
 
+func identityWaitingCount() uint64 {
+	var count uint64
+	identityWaitingKeys.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	return count
+}
+
 func identityWaitingForIdentity(key string) {
+	identityWaitingKeys.Store(key, struct{}{})
 	identityRecoveryExempt.Store(key, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC))
 }
 
 func identitySettling(key string, now time.Time) {
+	identityWaitingKeys.Delete(key)
 	identityRecoveryExempt.Store(key, now.Add(degradedReaperMinDownTime))
 }
 
 func identityRecoveryClear(key string) {
+	identityWaitingKeys.Delete(key)
 	identityRecoveryExempt.Delete(key)
 }
 
