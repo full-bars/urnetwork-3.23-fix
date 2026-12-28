@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,4 +359,152 @@ func fmtHex(b []byte) string {
 		out = append(out, digits[v>>4], digits[v&0x0f])
 	}
 	return string(out)
+}
+
+// singleProcessMutexGate models the Windows process-wide mutex the fleet lock
+// used to take: one mutex for every lock path, held until unlock.
+type singleProcessMutexGate struct {
+	mu sync.Mutex
+}
+
+func (self *singleProcessMutexGate) tryLock(string) bool { return self.mu.TryLock() }
+func (self *singleProcessMutexGate) unlock(string)       { self.mu.Unlock() }
+
+// Finding 1 (blocking): the pin lock must not nest the process-wide mutex. The
+// Windows lock needs an in-process gate held for the whole lock tenure, and one
+// shared mutex used to be that gate for every path. The pin callback still
+// scans and saves through the fleet store, whose lock goes through the cleanup
+// gate: with that gate modeled as a single mutex, the pin lock must finish.
+func TestProviderFleetPinLockDoesNotNestWindowsProcessMutex(t *testing.T) {
+	dir := fleetAutoHome(t)
+	prev := clientIdentityLockGate
+	clientIdentityLockGate = &singleProcessMutexGate{}
+	t.Cleanup(func() { clientIdentityLockGate = prev })
+
+	net := fleetAutoReadVectorsNet(t)
+	fleetAutoWrite(t, filepath.Join(dir, providerFleetStateDirName, fleetAutoClientB+".json"), fleetReviewPinnedState(t, fleetAutoClientB, net))
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	store := newProviderFleetStore(dir, clientA)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- providerFleetWithPinLock(dir, func() error {
+			if _, err := loadProviderFleetSiblingColdkeyPins(dir, clientA, fleetAutoId(t, net)); err != nil {
+				return err
+			}
+			if !store.SaveSnFleetDeviceState(string(fleetReviewPinnedState(t, fleetAutoClientA, net))) {
+				return errors.New("the fleet state could not be saved inside the pin lock")
+			}
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pin lock callback blocked on the process-wide mutex")
+	}
+}
+
+func TestPathLockGateKeepsLockPathsIndependent(t *testing.T) {
+	gate := newPathLockGate()
+	if !gate.tryLock("pin.lock") {
+		t.Fatal("first lock not acquired")
+	}
+	defer gate.unlock("pin.lock")
+	if !gate.tryLock("store.lock") {
+		t.Fatal("a lock on another path waited on the held path")
+	}
+	if gate.tryLock("pin.lock") {
+		t.Fatal("the same path was locked twice")
+	}
+	gate.unlock("store.lock")
+}
+
+// Finding 3 (blocking): a directory named like a client state file fails the
+// sibling scan closed, like any other nonregular sibling.
+func TestProviderFleetSiblingScanRejectsDirectoryNamedForClient(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), ".urnetwork")
+	netA := "019b2e10-0000-4d3e-8f01-000000000001"
+	fleetAutoWrite(t, filepath.Join(stateDir, providerFleetStateDirName, fleetAutoClientA+".json"), fleetReviewPinnedState(t, fleetAutoClientA, netA))
+	if err := os.Mkdir(filepath.Join(stateDir, providerFleetStateDirName, fleetAutoClientB+".json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := loadProviderFleetSiblingColdkeyPins(stateDir, fleetReviewID(t, "019b2e10-0000-4d3e-8f01-0000000000ff"), fleetReviewID(t, netA))
+	if err == nil {
+		t.Fatalf("expected a directory named like a client state to fail the scan, got pin %+v", pin)
+	}
+}
+
+// Finding 2 (blocking): a wallet check written while the device holds the pin
+// lock stops the consent pin and the signature, and the lock lives in the
+// shared wallet directory of an operator child.
+func TestProviderFleetWalletChangeUnderPinLockStopsPinAndSign(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, _ := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	device := fleetAutoDevice(t, server, dir, fleetAutoClientA)
+	device.SetExpectedColdkey(func() (*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetExpectedColdkey(dir)
+	})
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) ([]*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPins(dir, clientA, nid)
+	})
+	var b [32]byte
+	b[0] = 0x42
+	hashB, err := fleetdevice.HashColdkey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := json.Marshal(hashB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walletPath := filepath.Join(dir, providerFleetStateDirName, providerFleetPayoutWalletFile)
+	var writeOnce sync.Once
+	device.SetSiblingPinCommitLock(func(fn func() error) error {
+		return providerFleetWithPinLock(dir, func() error {
+			writeOnce.Do(func() { fleetAutoWrite(t, walletPath, rawB) })
+			return fn()
+		})
+	})
+	result, err := device.CheckSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Action != fleetdevice.SnFleetDeviceActionRefused || result.RefusalCode != fleetdevice.SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
+		t.Fatalf("expected configured-check refusal, got %+v", result)
+	}
+	server.lock.Lock()
+	defer server.lock.Unlock()
+	for _, sent := range server.signatures {
+		if sent["client_signature"] != "" {
+			t.Fatalf("sent a signature under stale policy: %+v", sent)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, providerFleetStateDirName, fleetAutoClientA+".json")); !os.IsNotExist(err) {
+		t.Fatalf("saved a pin under stale policy: %v", err)
+	}
+}
+
+func TestProviderFleetPinLockUsesSharedWalletDirForOperatorChild(t *testing.T) {
+	dir := fleetAutoHome(t)
+	child := filepath.Join(dir, "operators", "example.com", ".urnetwork")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fleetWalletCheckDirEnv, dir)
+	if err := providerFleetWithPinLock(child, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, providerFleetStateDirName, "pin.lock")); err != nil {
+		t.Fatalf("the pin lock is not in the shared wallet directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(child, providerFleetStateDirName, "pin.lock")); !os.IsNotExist(err) {
+		t.Fatalf("the operator child took its own pin lock: %v", err)
+	}
 }
