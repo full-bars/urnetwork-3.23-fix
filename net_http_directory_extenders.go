@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"time"
@@ -64,19 +65,28 @@ func directoryExtenderPriority(connectMode ExtenderConnectMode) int {
 	}
 }
 
+// directPhase ends half way to the deadline of ctx. After it, a strategy with
+// the fallback stops waiting on direct dialers, so that the rest of the request
+// is left for the extenders. It never ends for other strategies. It only marks
+// the time: dials keep ctx.
+func (self *ClientStrategy) directPhase(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && self.usesExtenderDirectory() {
+		return context.WithTimeout(ctx, time.Until(deadline)/2)
+	}
+	return context.WithCancel(context.Background())
+}
+
 // expandDirectoryExtenderDialers adds one dialer per carrier of new directory
 // addresses. The directory is read with no lock held.
 func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []*clientDialer, expandedExtenderIps []netip.Addr) {
 	directory := self.settings.ExtenderDirectory
 
-	visitedIps := []netip.Addr{}
 	profileCount := 0
 	func() {
 		self.mutex.Lock()
 		defer self.mutex.Unlock()
 		for dialer := range self.dialers {
 			if dialer.extenderConfig != nil {
-				visitedIps = append(visitedIps, dialer.extenderConfig.Ip)
 				profileCount += 1
 			}
 		}
@@ -90,12 +100,15 @@ func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []
 	if self.settings.DisableManualExtenders {
 		draw = directory.VerifiedCandidates
 	}
+	// An address is drawn again while it has a dialer, so that a carrier cut
+	// by the count is added later. The duplicates are dropped below.
+	drawCount := count + profileCount
 	families := [][]*ExtenderCandidate{}
 	if !self.settings.ConnectSettings.DisableIpv4 {
-		families = append(families, draw(4, count, visitedIps...))
+		families = append(families, draw(4, drawCount))
 	}
 	if !self.settings.ConnectSettings.DisableIpv6 && nettest.SupportsIPv6() {
-		families = append(families, draw(6, count, visitedIps...))
+		families = append(families, draw(6, drawCount))
 	}
 
 	spoofDomains, _ := directorySpoofDomains(directory)
@@ -140,11 +153,14 @@ func (self *ClientStrategy) expandDirectoryExtenderDialers() (expandedDialers []
 		mode ExtenderConnectMode
 	}
 	present := map[ipMode]bool{}
+	profileCount = 0
 	for dialer := range self.dialers {
 		if config := dialer.extenderConfig; config != nil {
 			present[ipMode{config.Ip, config.Profile.ConnectMode}] = true
+			profileCount += 1
 		}
 	}
+	count = min(count, self.settings.MaxExtenderCount-profileCount)
 	now := time.Now()
 	for _, extenderConfig := range extenderConfigs {
 		if count <= len(expandedDialers) {

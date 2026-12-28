@@ -148,3 +148,26 @@ func TestPlatformNamesLeaveProxiedStrategiesAlone(t *testing.T) {
 		t.Fatal("a proxied strategy resolves platform names itself")
 	}
 }
+
+// A plain server the user named replaces the region's plain servers too.
+func TestNamedPlainServerWinsOverTheRegion(t *testing.T) {
+	setTestIngressCountry(t, "cn")
+	previous := userDnsServers.Load()
+	t.Cleanup(func() { userDnsServers.Store(previous) })
+	userDnsServers.Store(&DnsServers{PlainIpv4: []string{"192.0.2.53"}})
+
+	settings := DefaultDohSettings()
+	settings.FollowIngressCountry = true
+	if plain := bootstrapPlainDnsServers(effectiveDohSettings(settings), "udp4"); !slices.Equal(plain, []string{"192.0.2.53"}) {
+		t.Fatalf("plain last resort %v", plain)
+	}
+}
+
+func TestInternalDohSettingsKeepAnExplicitIngressFollow(t *testing.T) {
+	settings := DefaultDohSettings()
+	settings.FollowIngressCountry = true
+	resolver := &internalDohResolver{domains: []string{"example.com"}}
+	if !resolver.dohSettings(settings).FollowIngressCountry {
+		t.Fatal("the flag was cleared")
+	}
+}

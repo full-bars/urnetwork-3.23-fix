@@ -127,6 +127,8 @@ func effectiveDohSettings(settings *DohSettings) *DohSettings {
 		resolver.LocalDnsIpv4, resolver.LocalDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
 		resolver.RemoteDnsIpv4, resolver.RemoteDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
 		copied.namedPlainDns = true
+		// the user's plain servers also replace the region's
+		copied.IngressCountryCode = ""
 	}
 	copied.DnsResolverSettings = &resolver
 	return &copied

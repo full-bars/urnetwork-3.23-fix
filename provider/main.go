@@ -2849,7 +2849,7 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 		newJwt, fallback, err := networkRefreshJWT(ctx, clientStrategy, apiUrl, byJwt)
 		if err == nil {
 			tlog("🔑 [jwt] refresh → network-refresh ok: network JWT received (%d chars)\n", len(newJwt))
-			if err := verifyRefreshedJWT(ctx, apiUrl, newJwt, "network-refresh"); err != nil {
+			if err := verifyRefreshedJWT(ctx, clientStrategy, apiUrl, newJwt, "network-refresh"); err != nil {
 				return "", err
 			}
 			return newJwt, nil
@@ -2927,7 +2927,7 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 
 	tlog("🔑 [jwt] refresh → step 2/3 ok: network JWT received (%d chars)\n", len(newJwt))
 
-	if err := verifyRefreshedJWT(ctx, apiUrl, newJwt, "step 3/3"); err != nil {
+	if err := verifyRefreshedJWT(ctx, clientStrategy, apiUrl, newJwt, "step 3/3"); err != nil {
 		return "", err
 	}
 
@@ -2938,23 +2938,18 @@ func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
 // lightweight read-only endpoint before the caller writes it to disk, so a
 // dead token never replaces a working one. label keeps the legacy path's
 // "step 3/3" log lines and names the network-refresh path in its own.
-func verifyRefreshedJWT(ctx context.Context, apiUrl, byJwt, label string) error {
+func verifyRefreshedJWT(ctx context.Context, clientStrategy *connect.ClientStrategy, apiUrl, byJwt, label string) error {
 	tlog("🔑 [jwt] refresh → %s: verifying new token against %s/transfer/stats...\n", label, apiUrl)
 
-	req, err := http.NewRequestWithContext(ctx, "GET", apiUrl+"/transfer/stats", nil)
+	verifyCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	body, err := connect.HttpGetWithStrategyRaw(verifyCtx, clientStrategy, apiUrl+"/transfer/stats", byJwt)
 	if err != nil {
-		return fmt.Errorf("could not build verification request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+byJwt)
-	verifyClient := &http.Client{Timeout: 30 * time.Second}
-	resp, err := verifyClient.Do(req)
-	if err != nil {
+		var statusErr *connect.HttpStatusError
+		if errors.As(err, &statusErr) {
+			return fmt.Errorf("fresh token rejected by server (HTTP %d)", statusErr.StatusCode)
+		}
 		return fmt.Errorf("fresh token failed verification: %w", err)
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("fresh token rejected by server (HTTP %d)", resp.StatusCode)
 	}
 
 	var stats struct {
@@ -2962,9 +2957,9 @@ func verifyRefreshedJWT(ctx context.Context, apiUrl, byJwt, label string) error 
 		UnpaidBytes uint64 `json:"unpaid_bytes_provided"`
 	}
 	if err := json.Unmarshal(body, &stats); err == nil {
-		tlog("🔑 [jwt] refresh → %s ok: verification passed (HTTP %d, unpaid: %s, paid: %s)\n", label, resp.StatusCode, formatBytes(stats.UnpaidBytes), formatBytes(stats.PaidBytes))
+		tlog("🔑 [jwt] refresh → %s ok: verification passed (unpaid: %s, paid: %s)\n", label, formatBytes(stats.UnpaidBytes), formatBytes(stats.PaidBytes))
 	} else {
-		tlog("🔑 [jwt] refresh → %s ok: verification passed (HTTP %d)\n", label, resp.StatusCode)
+		tlog("🔑 [jwt] refresh → %s ok: verification passed\n", label)
 	}
 	return nil
 }

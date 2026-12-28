@@ -593,7 +593,7 @@ Which ClientHello the normal and resilient dialers present is a control key. It 
 ```
 
 - The log does not name the country. `urnet-tools diag` shows the setting as `(set)`.
-- The `💡` line needs no region set. It is logged when the direct slot has had no platform connection for 5 minutes, or a direct sign-in times out. It is logged at most once in 6 hours.
+- The `💡` line shows only when no region is set. It shows when the direct slot has had no platform connection for 5 minutes, or when a direct sign-in times out. It shows at most once in 6 hours.
 
 ## Secure DNS (`dns_servers` and `dns_backup` keys)
 

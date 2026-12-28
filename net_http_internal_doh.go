@@ -72,7 +72,7 @@ func clientStrategySettingsWithInternalDoh(settings *ClientStrategySettings) (*C
 // dohSettings is the settings of this resolver's cache.
 func (self *internalDohResolver) dohSettings(settings *DohSettings) *DohSettings {
 	copied := internalDohSettings(settings, self.domains)
-	copied.FollowIngressCountry = self.onlyWithIngressCountry
+	copied.FollowIngressCountry = copied.FollowIngressCountry || self.onlyWithIngressCountry
 	return copied
 }
 
