@@ -92,8 +92,10 @@ func TestDrawProxyGridUpAndLegend(t *testing.T) {
 	b := tui.New(20, 9)
 	m.drawProxyGrid(b)
 	s := b.String()
-	if !strings.Contains(s, "87 up") {
-		t.Fatalf("legend should show 88 up, got:\n%s", s)
+	for _, label := range []string{"87up", "0dr", "0cn", "0dd", "0pk"} {
+		if !strings.Contains(s, label) {
+			t.Fatalf("legend should show state count %q, got:\n%s", label, s)
+		}
 	}
 	// no crash, and the grid area is drawn with filled dots.
 	if !strings.Contains(s, "∙") {

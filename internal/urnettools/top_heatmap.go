@@ -536,6 +536,8 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	}
 	names := []string{"up", "dropped", "connecting", "dead", "parked"}
 	shortNames := []string{"up", "drop", "conn", "dead", "park"}
+	compactNames := []string{"up", "dr", "cn", "dd", "pk"}
+	microNames := []string{"u", "d", "c", "x", "p"}
 	// The direct connection (index 0) precedes the summary counts on the row.
 	direct := ""
 	for _, c := range cells {
@@ -551,54 +553,87 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	if m.snap != nil {
 		held = m.snap.Proxies.Held
 	}
-	legendLine := func(names []string, heldText string) string {
-		parts := make([]string, 0, len(names)+1)
-		for i, name := range names {
-			parts = append(parts, fmt.Sprintf("%d %s", counts[i], name))
+	type legendChoice struct {
+		names  []string
+		sep    string
+		tight  bool
+		held   string
+		direct bool
+	}
+	renderLegend := func(c legendChoice) string {
+		parts := make([]string, 0, len(c.names)+1)
+		for i, name := range c.names {
+			if c.tight {
+				parts = append(parts, fmt.Sprintf("%d%s", counts[i], name))
+			} else {
+				parts = append(parts, fmt.Sprintf("%d %s", counts[i], name))
+			}
 		}
-		if heldText != "" {
-			parts = append(parts, heldText)
+		if c.held != "" {
+			parts = append(parts, c.held)
 		}
-		line := strings.Join(parts, "  ")
-		if direct != "" {
-			line = direct + "  " + line
+		line := strings.Join(parts, c.sep)
+		if direct != "" && c.direct {
+			line = direct + c.sep + line
 		}
 		return line
 	}
-	heldText := ""
+	heldFull, heldShort := "", ""
 	if held > 0 {
-		heldText = fmt.Sprintf("%d held by the platform", held)
+		heldFull = fmt.Sprintf("%d held by the platform", held)
+		heldShort = fmt.Sprintf("%d held", held)
 	}
-	// the whole row decides, the "direct" prefix included
-	if tui.StringWidth(legendLine(names, heldText)) > w {
-		names = shortNames
-		if heldText != "" && tui.StringWidth(legendLine(names, heldText)) > w {
-			heldText = fmt.Sprintf("%d held", held)
-			if tui.StringWidth(legendLine(names, heldText)) > w {
-				heldText = ""
-			}
+	// The whole row decides, the "direct" prefix included. The order keeps the
+	// existing wide rows (and the held phrase) first, then falls back to
+	// tighter label sets until every state count fits, never clipping a label.
+	choices := []legendChoice{{names: names, sep: "  ", held: heldFull, direct: true}}
+	if heldFull != "" {
+		choices = append(choices, legendChoice{names: shortNames, sep: "  ", held: heldFull, direct: true})
+	}
+	if heldShort != "" && heldShort != heldFull {
+		choices = append(choices, legendChoice{names: shortNames, sep: "  ", held: heldShort, direct: true})
+	}
+	choices = append(choices,
+		legendChoice{names: shortNames, sep: "  ", direct: true},
+		legendChoice{names: compactNames, sep: " ", held: heldShort, direct: true},
+		legendChoice{names: compactNames, sep: " ", direct: true},
+		legendChoice{names: compactNames, sep: " ", held: heldShort},
+		legendChoice{names: compactNames, sep: " "},
+		legendChoice{names: compactNames, sep: " ", tight: true, held: heldShort},
+		legendChoice{names: compactNames, sep: " ", tight: true},
+		legendChoice{names: microNames, sep: " ", tight: true},
+		legendChoice{names: microNames, sep: "", tight: true},
+	)
+	chosen := choices[len(choices)-1]
+	for _, candidate := range choices {
+		if tui.StringWidth(renderLegend(candidate)) <= w {
+			chosen = candidate
+			break
 		}
 	}
 	x := 0
-	if direct != "" {
+	if direct != "" && chosen.direct {
 		x = b.Put(direct, 0, gridH, th.Dim)
 	}
-	for i, name := range names {
+	for i, name := range chosen.names {
 		st := m.proxyLegendStateStyle(uint8(i))
 		if counts[i] == 0 {
 			st = th.Dim
 		}
 		if x > 0 {
-			x = b.Put("  ", x, gridH, tui.Style{})
+			x = b.Put(chosen.sep, x, gridH, tui.Style{})
 		}
 		label := fmt.Sprintf("%d %s", counts[i], name)
+		if chosen.tight {
+			label = fmt.Sprintf("%d%s", counts[i], name)
+		}
 		x = b.Put(label, x, gridH, st)
 	}
-	if heldText != "" {
+	if chosen.held != "" {
 		if x > 0 {
-			x = b.Put("  ", x, gridH, tui.Style{})
+			x = b.Put(chosen.sep, x, gridH, tui.Style{})
 		}
-		b.Put(heldText, x, gridH, th.Dim)
+		b.Put(chosen.held, x, gridH, th.Dim)
 	}
 }
 

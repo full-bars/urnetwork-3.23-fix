@@ -62,17 +62,20 @@ func TestDrawProxyGridShowsHeldCount(t *testing.T) {
 }
 
 // A narrow panel keeps the state counts readable: the held phrase shortens,
-// then drops, rather than pushing the counts off the row or overflowing it.
+// then drops, and the state labels tighten before any label is clipped. Every
+// state count is asserted at every width so removing the counts below a narrow
+// width fails this test.
 func TestDrawProxyGridHeldCountNarrow(t *testing.T) {
 	cases := []struct {
-		w    int
-		want string
+		w        int
+		wantHeld string
+		labels   []string
 	}{
-		{120, "9 held by the platform"},
-		{80, "9 held by the platform"},
-		{60, "9 held"},
-		{48, ""},
-		{20, ""},
+		{120, "9 held by the platform", []string{"3 up", "1 dropped", "1 connecting", "1 dead", "0 parked"}},
+		{80, "9 held by the platform", []string{"3 up", "1 drop", "1 conn", "1 dead", "0 park"}},
+		{60, "9 held", []string{"3 up", "1 drop", "1 conn", "1 dead", "0 park"}},
+		{48, "9 held", []string{"3 up", "1 dr", "1 cn", "1 dd", "0 pk"}},
+		{20, "", []string{"3up", "1dr", "1cn", "1dd", "0pk"}},
 	}
 	for _, c := range cases {
 		m, _ := heatGridHeldModel(t, 9)
@@ -80,14 +83,16 @@ func TestDrawProxyGridHeldCountNarrow(t *testing.T) {
 		m.drawProxyGrid(b)
 		got := b.String()
 		legend := strings.Split(got, "\n")[9]
-		if c.want != "" && !strings.Contains(legend, c.want) {
-			t.Fatalf("width %d: legend %q missing %q", c.w, legend, c.want)
+		if c.wantHeld != "" && !strings.Contains(legend, c.wantHeld) {
+			t.Fatalf("width %d: legend %q missing %q", c.w, legend, c.wantHeld)
 		}
-		if c.want == "" && strings.Contains(legend, "held") {
+		if c.wantHeld == "" && strings.Contains(legend, "held") {
 			t.Fatalf("width %d: legend %q kept the held count on a narrow row", c.w, legend)
 		}
-		if !strings.Contains(legend, "up") {
-			t.Fatalf("width %d: legend %q lost the state counts", c.w, legend)
+		for _, label := range c.labels {
+			if !strings.Contains(legend, label) {
+				t.Fatalf("width %d: legend %q missing state count %q", c.w, legend, label)
+			}
 		}
 		for y, line := range strings.Split(got, "\n") {
 			if tui.StringWidth(line) > c.w {
@@ -107,6 +112,29 @@ func TestDrawProxyGridLegendFitsWithDirectPrefix(t *testing.T) {
 		legend := strings.Split(b.String(), "\n")[9]
 		if !strings.Contains(legend, "direct ") || !strings.Contains(legend, want) {
 			t.Fatalf("width %d: legend %q missing %q", w, legend, want)
+		}
+	}
+	// A connecting direct prefix adds the most cells; the compact labels still
+	// keep every state count on the row, parked included.
+	for _, w := range []int{48, 50} {
+		m, _ := heatGridHeldModel(t, 0)
+		m.proxyCells[0].state = connect.ProxyCellConnecting
+		b := tui.New(w, 10)
+		m.drawProxyGrid(b)
+		got := b.String()
+		legend := strings.Split(got, "\n")[9]
+		if !strings.Contains(legend, "direct connecting") {
+			t.Fatalf("width %d: legend %q lost the direct prefix", w, legend)
+		}
+		for _, label := range []string{"3 up", "1 dr", "1 cn", "1 dd", "0 pk"} {
+			if !strings.Contains(legend, label) {
+				t.Fatalf("width %d: legend %q missing state count %q", w, legend, label)
+			}
+		}
+		for y, line := range strings.Split(got, "\n") {
+			if tui.StringWidth(line) > w {
+				t.Fatalf("width %d: row %d is %d cells wide: %q", w, y, tui.StringWidth(line), line)
+			}
 		}
 	}
 }
