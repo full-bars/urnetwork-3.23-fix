@@ -231,8 +231,13 @@ func (s *clientJWTStore) loadLocked() {
 	var entries map[string]clientJWTEntry
 	if err := json.Unmarshal(data, &entries); err != nil || entries == nil {
 		s.loadErr = fmt.Errorf("saved client logins are unreadable")
-		// Keep the raw bytes available for recovery.
-		s.snapshotLocked(data, 0)
+		// Repeated reads of a damaged file must leave every good backup intact.
+		path := s.path + ".corrupt"
+		if prev, err := os.ReadFile(path); err != nil || !bytes.Equal(prev, data) {
+			if err := atomicWriteFileSynced(path, data, 0600); err != nil {
+				tlog("[jwt-store] could not save damaged login file: %v\n", err)
+			}
+		}
 		tlog("⚠️ [jwt-store] corrupt %s, keeping file for recovery\n", s.path)
 		return
 	}

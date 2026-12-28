@@ -211,13 +211,10 @@ func TestClientJWTStoreCorruptFileSnapshotsRawBytes(t *testing.T) {
 	store := newClientJWTStore(path)
 	_, _ = store.Get("any") // triggers loadLocked
 
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	matches, _ := filepath.Glob(filepath.Join(dir, base+"-*.bak"))
-	if len(matches) != 1 {
-		t.Fatalf("expected 1 backup from corrupt-file path, got %d", len(matches))
+	got, err := os.ReadFile(path + ".corrupt")
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, _ := os.ReadFile(matches[0])
 	if string(got) != string(corrupt) {
 		t.Errorf("backup should contain raw corrupt bytes, got %q", got)
 	}
