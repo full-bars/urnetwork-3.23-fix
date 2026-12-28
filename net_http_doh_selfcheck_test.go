@@ -57,6 +57,7 @@ func TestDohPlatformNameRejectsImpossibleAnswers(t *testing.T) {
 		"169.254.1.1", "fe80::1",
 		"224.0.0.1", "ff02::1",
 		"::ffff:10.0.0.1", "::ffff:127.0.0.1",
+		"255.255.255.255", "::ffff:255.255.255.255",
 	}
 	for _, name := range []string{"api.bringyour.com", "extender.ur.network", "API.BringYour.com.", "bringyour.com"} {
 		for _, bad := range impossible {
@@ -160,6 +161,18 @@ func TestDohSystemResolverSinkholeIsDropped(t *testing.T) {
 				t.Errorf("doh 0.0.0.0: got %v, want empty", addrs)
 			}
 		})
+	}
+}
+
+// The plain-DNS platform check drops the IPv4 limited broadcast address too,
+// including its IPv4-mapped IPv6 form.
+func TestDohPlatformNamePlainRejectsBroadcast(t *testing.T) {
+	settings := DefaultDohSettings()
+	for _, ip := range []string{"255.255.255.255", "::ffff:255.255.255.255"} {
+		public, private := checkPlainPlatformIps(settings, "api.bringyour.com", []net.IP{net.ParseIP(ip)}, false)
+		if len(public) != 0 || len(private) != 0 {
+			t.Errorf("%s: got public=%v private=%v, want it dropped", ip, public, private)
+		}
 	}
 }
 

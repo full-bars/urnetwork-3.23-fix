@@ -29,7 +29,8 @@ func publicPlatformName(name string) bool {
 func impossiblePublicAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	return addr.IsUnspecified() || addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() || addr.IsMulticast()
+		addr.IsLinkLocalUnicast() || addr.IsMulticast() ||
+		addr.Is4() && addr.As4() == [4]byte{255, 255, 255, 255}
 }
 
 // How long a lookup that holds a private answer for a public platform name
