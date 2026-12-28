@@ -34,6 +34,10 @@ type lifetimeMetrics struct {
 	// Serializes sampling with reset and protects the baseline callback.
 	trafficMu            sync.Mutex
 	resetTrafficBaseline func()
+	// tlsOnlyBaseline is the pqeTotalCounts TLSOnlyLifetime last sampled into
+	// this store. Guarded by trafficMu; the collector and the exit sample
+	// share it so each increment is added once.
+	tlsOnlyBaseline uint64
 
 	// Persistent totals (the authoritative numbers).
 	PQEOpens      uint64 `json:"pqe_opens"`

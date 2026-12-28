@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -50,5 +52,62 @@ func TestTLSOnlyInMetricsAndRetirement(t *testing.T) {
 	encryptionManagers.mu.Unlock()
 	if got := pqeTotalCounts().TLSOnlyLifetime; got != before+4 {
 		t.Fatal("retired count lost", got)
+	}
+}
+
+// A peer that leaves after the collector's final sample, while the exit path
+// waits for workers, is still counted in the persisted total, and the
+// collector and exit path share one delta baseline so nothing is counted
+// twice.
+func TestFlushLifetimeOnExitPersistsTLSOnlyGainedAfterCollectorStops(t *testing.T) {
+	_, counters, lp := setupLifetimeCollectorTest(t)
+	if err := connect.RestoreMetricsCounters(counters); err != nil {
+		t.Fatal(err)
+	}
+	useLifetimeStore(t, lp)
+	t.Cleanup(func() {
+		connect.SetNATClientObserver(nil)
+		lifetimeCollectorMu.Lock()
+		lifetimeCollectorDone = nil
+		lifetimeCollectorMu.Unlock()
+	})
+	// Keep the package-global retired total as this test found it.
+	encryptionManagers.mu.Lock()
+	pqeRetired.mu.Lock()
+	origRetired := pqeRetired.counts.TLSOnlyLifetime
+	pqeRetired.mu.Unlock()
+	encryptionManagers.mu.Unlock()
+	t.Cleanup(func() {
+		encryptionManagers.mu.Lock()
+		pqeRetired.mu.Lock()
+		pqeRetired.counts.TLSOnlyLifetime = origRetired
+		pqeRetired.mu.Unlock()
+		encryptionManagers.mu.Unlock()
+	})
+
+	before := pqeTotalCounts().TLSOnlyLifetime
+	encryptionManagers.mu.Lock()
+	retirePQE(connect.PQECounts{TLSOnlyLifetime: 3})
+	encryptionManagers.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startLifetimeCollector(ctx)
+	cancel()
+	if !waitForLifetimeCollector(5 * time.Second) {
+		t.Fatal("lifetime collector did not stop")
+	}
+	if got := loadLifetimeMetrics(lp).TLSOnlyTotal(); got != uint64(before)+3 {
+		t.Fatalf("after the collector stopped: %d, want %d", got, uint64(before)+3)
+	}
+
+	// A served TLS-only peer leaves during the exit window, after the
+	// collector's last sample and before the store flushes.
+	encryptionManagers.mu.Lock()
+	retirePQE(connect.PQECounts{TLSOnlyLifetime: 2})
+	encryptionManagers.mu.Unlock()
+
+	flushLifetimeAndClientsOnExit(5 * time.Second)
+	if got := loadLifetimeMetrics(lp).TLSOnlyTotal(); got != uint64(before)+5 {
+		t.Fatalf("TLS only peers after the exit flush: %d, want %d", got, uint64(before)+5)
 	}
 }

@@ -1640,6 +1640,9 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 		sampled := false
 		for time.Until(deadline) > 0 {
 			if lifetimeStore.trafficMu.TryLock() {
+				// Read the TLS-only counter under the collector's lock, then
+				// apply it under the store mutex with the shared baseline.
+				pq := pqeTotalCounts()
 				if lifetimeStore.mu.TryLock() {
 					billable, moved := connect.TakeProxyBandwidthDeltas()
 					lifetimeStore.BillableBytes += billable
@@ -1648,6 +1651,10 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 						lifetimeStore.dirty = true
 					}
 					lifetimeStore.countClientsLocked(found)
+					if delta := uDelta(uint64(pq.TLSOnlyLifetime), &lifetimeStore.tlsOnlyBaseline); delta != 0 {
+						lifetimeStore.TLSOnlyPeers += delta
+						lifetimeStore.dirty = true
+					}
 					lifetimeStore.mu.Unlock()
 					sampled = true
 				}
@@ -1664,7 +1671,8 @@ func flushLifetimeAndClientsOnExit(waitTimeout time.Duration) {
 			// process-local bytes entirely, so take them under the store mutex
 			// alone: the deltas are consumed once either way, and the only cost
 			// is that a reset racing this sample could attribute them to the era
-			// that just ended.
+			// that just ended. The TLS-only counter is left for the collector
+			// here, since its baseline is guarded by trafficMu.
 			retry := time.Now().Add(waitTimeout)
 			for time.Until(retry) > 0 {
 				if lifetimeStore.mu.TryLock() {
@@ -1735,7 +1743,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	var prevPQE, prevClas, prevTLSOnly uint64
+	var prevPQE, prevClas uint64
 	var prevUp, prevDeny int64
 	prevRxPerProxy := map[string]uint64{}
 	prevTxPerProxy := map[string]uint64{}
@@ -1801,7 +1809,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 			billableSum,
 		)
 		lifetimeStore.AddMoved(movedSum)
-		lifetimeStore.AddTLSOnly(uDelta(uint64(pq.TLSOnlyLifetime), &prevTLSOnly))
+		lifetimeStore.AddTLSOnly(uDelta(uint64(pq.TLSOnlyLifetime), &lifetimeStore.tlsOnlyBaseline))
 		lifetimeStore.CountClients(foundClients())
 		lifetimeStore.trafficMu.Unlock()
 		if stopping {
