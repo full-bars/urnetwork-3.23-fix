@@ -237,8 +237,9 @@ func TestSyntheticSpeedConnIsNotTrackedAsInternetTraffic(t *testing.T) {
 	}
 }
 
-// A host's own address is refused even inside the speed test ranges.
-func TestPolicyKeepsTheProviderLocalRuleForSyntheticSpeed(t *testing.T) {
+// Speed test connections are answered in memory and never reach the host, so
+// they pass even at an address the host holds.
+func TestPolicyAllowsSyntheticSpeedAtAHostAddress(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	settings := defaultProviderLocalNetworksSettings()
@@ -252,7 +253,7 @@ func TestPolicyKeepsTheProviderLocalRuleForSyntheticSpeed(t *testing.T) {
 		ip   string
 		want SecurityPolicyResult
 	}{
-		{"198.18.1.1", SecurityPolicyResultDrop},
+		{"198.18.1.1", SecurityPolicyResultAllow},
 		{"198.18.2.2", SecurityPolicyResultAllow},
 	} {
 		ipPath := &IpPath{Version: 4, Protocol: IpProtocolTcp, DestinationIp: net.ParseIP(c.ip), DestinationPort: 80}

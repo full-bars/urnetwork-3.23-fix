@@ -119,13 +119,8 @@ func (self *egressSecurityPolicy) inspect(provideMode protocol.ProvideMode, ipPa
 	}
 
 	// TCP to the speed test ranges is answered in memory by the NAT and never
-	// dialed, so of the destination rules only the provider-local one applies
+	// dialed, so no destination rule applies to it
 	if isSyntheticSpeedDestination(ipPath) {
-		// a host can hold an address in these ranges itself, and the
-		// provider-local rule still applies to it
-		if self.providerLocal != nil && self.providerLocal.inspect(ipPath.DestinationIp) == providerLocalYes {
-			return SecurityPolicyResultDrop, nil
-		}
 		return SecurityPolicyResultAllow, nil
 	}
 	// only TCP is served there; anything else must not be dialed
