@@ -905,6 +905,10 @@ type peerEncryptionSession struct {
 	// reports the same family it opened with.
 	pqeOpenReported bool
 	pqeWasOpen      bool
+	// everVerified stays set after close, and served is set once application
+	// frames are delivered from the peer. Both feed the manager's peerVisit.
+	everVerified bool
+	served       atomic.Bool
 	// epoch is the newest handshake epoch — in-flight (handshaking) or, once it
 	// establishes, the established one. A client restart or an inbound
 	// ClientHello on an already-established session installs a fresh in-flight
@@ -1617,6 +1621,7 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 			self.stateLock.Lock()
 			if !self.pqeOpenReported {
 				self.pqeOpenReported = true
+				self.everVerified = true
 				self.pqeWasOpen = self.pqeOfEpoch(e)
 				report = true
 			}
@@ -2685,6 +2690,48 @@ type EncryptionSessionManager struct {
 	// provider's periodic [pqe] log line (windows + lifetime). Not nil once the
 	// manager is constructed.
 	pqeTracker *PQETracker
+	// visits joins the sessions one peer holds at the same time, so a peer
+	// without end to end encryption is counted once. Guarded by stateLock.
+	visits map[Id]*peerVisit
+}
+
+type peerVisit struct {
+	sessions         int
+	served, verified bool
+}
+
+// startVisitWithLock adds a session to the peer's visit.
+func (self *EncryptionSessionManager) startVisitWithLock(peerId Id) {
+	if self.visits == nil {
+		self.visits = map[Id]*peerVisit{}
+	}
+	visit := self.visits[peerId]
+	if visit == nil {
+		visit = &peerVisit{}
+		self.visits[peerId] = visit
+	}
+	visit.sessions++
+}
+
+// endVisitWithLock removes a session from the peer's visit. When the last one
+// goes, a peer that was served and never verified is counted as TLS only.
+func (self *EncryptionSessionManager) endVisitWithLock(session *peerEncryptionSession) {
+	visit := self.visits[session.peerId]
+	if visit == nil {
+		return
+	}
+	session.stateLock.Lock()
+	visit.verified = visit.verified || session.everVerified
+	session.stateLock.Unlock()
+	visit.served = visit.served || session.served.Load()
+	visit.sessions--
+	if 0 < visit.sessions {
+		return
+	}
+	delete(self.visits, session.peerId)
+	if visit.served && !visit.verified && self.pqeTracker != nil {
+		self.pqeTracker.NoteTLSOnly()
+	}
 }
 
 func NewEncryptionSessionManager(ctx context.Context, client *Client, clientKeyManager *ClientKeyManager, settings *EncryptionSettings) *EncryptionSessionManager {
@@ -3192,6 +3239,7 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 	s := newPeerEncryptionSession(self.ctx, self, self.client, peerId, role, self.settings, companion)
 	self.liveSessionCount++
 	self.sessions[key] = s
+	self.startVisitWithLock(peerId)
 	self.client.log.V(1).Infof("[tls]%s opened session for peer %s as %s c=%t\n", self.client.ClientTag(), peerId, role, companion)
 	go func() {
 		defer func() {
@@ -3205,6 +3253,7 @@ func (self *EncryptionSessionManager) getOrCreateWithLock(peerId Id, role sequen
 				if self.sessions[key] == s {
 					delete(self.sessions, key)
 				}
+				self.endVisitWithLock(s)
 			}()
 			// a removed session may shrink the established + verified peer set
 			self.peerIdentityChanged()

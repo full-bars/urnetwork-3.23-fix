@@ -39,6 +39,8 @@ type PQETracker struct {
 	clasActive   int
 	pqeLifetime  int64
 	clasLifetime int64
+	// peers served and gone without ever verifying an end to end session
+	tlsOnlyLifetime int64
 
 	// Handshake stages. Attempts and established are per handshake epoch (a
 	// rekey counts again); verified is per session (first verified epoch
@@ -135,6 +137,14 @@ func (t *PQETracker) NoteOpen(pqe bool) {
 	t.mu.Unlock()
 }
 
+// NoteTLSOnly records one peer that was served and left without a verified
+// end to end session.
+func (t *PQETracker) NoteTLSOnly() {
+	t.mu.Lock()
+	t.tlsOnlyLifetime++
+	t.mu.Unlock()
+}
+
 // NoteClose records an e2e session torn down. pqe true = post-quantum.
 func (t *PQETracker) NoteClose(pqe bool) {
 	t.mu.Lock()
@@ -166,6 +176,10 @@ type PQECounts struct {
 	ClasDay      int64
 	ClasWeek     int64
 	ClasLifetime int64
+	// TLSOnlyLifetime counts peers, not sessions: peers that were served and
+	// left without ever verifying an end to end session, so only the
+	// transport TLS protected their traffic.
+	TLSOnlyLifetime int64
 
 	// Handshake stages, lifetime. TLSFailed and Established are outcomes of
 	// completed TLS stages. IdentityFailed counts peer proof failures.
@@ -189,7 +203,8 @@ func (t *PQETracker) Snapshot() PQECounts {
 	c := PQECounts{
 		ActivePQE: int64(t.pqeActive), ActiveClas: int64(t.clasActive),
 		PQELifetime: t.pqeLifetime, ClasLifetime: t.clasLifetime,
-		Attempts: t.attempts, Established: t.established, TLSFailed: t.tlsFailed,
+		TLSOnlyLifetime: t.tlsOnlyLifetime,
+		Attempts:        t.attempts, Established: t.established, TLSFailed: t.tlsFailed,
 		Verified: t.verified, IdentityFailed: t.identityFailed,
 	}
 	count := func(slice []time.Time, cut time.Time) int64 {

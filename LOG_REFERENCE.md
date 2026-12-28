@@ -1389,7 +1389,7 @@ Each line means the last write did not finish. The saved totals are short by wha
 ## ♾️ All-Time Lifetime Metrics (`[lifetime]`)
 
 ```
-♾️ [lifetime] all-time (since 2026-12-01 09:14 PST): post-quantum=50 classical=0 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB (since 2026-12-01 09:14 PST)
+♾️ [lifetime] all-time (since 2026-12-01 09:14 PST): post-quantum=50 classical=0 tls-only=12 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB (since 2026-12-01 09:14 PST)
 ```
 
 Printed at most once a minute, and only when a total changed or the traffic totals were reset. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 30-second flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the live counters: a source counter that restarts contributes zero for that sample. A power loss loses at most one throttle window of deltas.

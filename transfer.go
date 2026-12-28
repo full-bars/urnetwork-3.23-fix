@@ -6862,6 +6862,9 @@ func (self *ReceiveSequence) receiveHead(item *receiveItem) {
 			item.sourceMismatch.rejected()
 		}
 	}
+	if self.session != nil && 0 < len(appFrames) {
+		self.session.served.Store(true)
+	}
 	// The delivery point: the item passed the contract check, and its frames
 	// reach the application or the session. A discarded item recorded rejected
 	// above, so this records nothing for it.

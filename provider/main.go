@@ -1459,6 +1459,7 @@ func retirePQE(c connect.PQECounts) {
 	defer pqeRetired.mu.Unlock()
 	pqeRetired.counts.PQELifetime += c.PQELifetime
 	pqeRetired.counts.ClasLifetime += c.ClasLifetime
+	pqeRetired.counts.TLSOnlyLifetime += c.TLSOnlyLifetime
 	pqeRetired.counts.Attempts += c.Attempts
 	pqeRetired.counts.Established += c.Established
 	pqeRetired.counts.TLSFailed += c.TLSFailed
@@ -1479,6 +1480,7 @@ func pqeTotalCounts() connect.PQECounts {
 	pqeRetired.mu.Lock()
 	total.PQELifetime = pqeRetired.counts.PQELifetime
 	total.ClasLifetime = pqeRetired.counts.ClasLifetime
+	total.TLSOnlyLifetime = pqeRetired.counts.TLSOnlyLifetime
 	total.Attempts = pqeRetired.counts.Attempts
 	total.Established = pqeRetired.counts.Established
 	total.TLSFailed = pqeRetired.counts.TLSFailed
@@ -1503,6 +1505,7 @@ func pqeTotalCounts() connect.PQECounts {
 		total.ClasDay += c.ClasDay
 		total.ClasWeek += c.ClasWeek
 		total.ClasLifetime += c.ClasLifetime
+		total.TLSOnlyLifetime += c.TLSOnlyLifetime
 		total.Attempts += c.Attempts
 		total.Established += c.Established
 		total.TLSFailed += c.TLSFailed
@@ -1732,7 +1735,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	var prevPQE, prevClas uint64
+	var prevPQE, prevClas, prevTLSOnly uint64
 	var prevUp, prevDeny int64
 	prevRxPerProxy := map[string]uint64{}
 	prevTxPerProxy := map[string]uint64{}
@@ -1798,6 +1801,7 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 			billableSum,
 		)
 		lifetimeStore.AddMoved(movedSum)
+		lifetimeStore.AddTLSOnly(uDelta(uint64(pq.TLSOnlyLifetime), &prevTLSOnly))
 		lifetimeStore.CountClients(foundClients())
 		lifetimeStore.trafficMu.Unlock()
 		if stopping {
@@ -1820,11 +1824,12 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 		// printed line, and at most once a minute).
 		rollup, lifeSince, lifeApprox, trafficSince, trafficApprox, trafficEpoch := lifetimeStore.RollupSnapshot()
 		a1, a2, a3, a4, a5, a6, a7 := rollup[0], rollup[1], rollup[2], rollup[3], rollup[4], rollup[5], rollup[6]
-		current := lifetimeLogState{counters: [7]uint64{a1, a2, a3, a4, a5, a6, a7}, trafficSince: trafficSince, trafficApprox: trafficApprox, epoch: trafficEpoch}
+		tlsOnly := lifetimeStore.TLSOnlyTotal()
+		current := lifetimeLogState{tlsOnly: tlsOnly, counters: [7]uint64{a1, a2, a3, a4, a5, a6, a7}, trafficSince: trafficSince, trafficApprox: trafficApprox, epoch: trafficEpoch}
 		if current.shouldLog(lifetimeLog, now.Sub(lastLifetimeLog) >= logEvery) {
-			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s (%s)\n",
+			tlog("♾️ [lifetime] all-time (%s): post-quantum=%d classical=%d tls-only=%d contracts_acquired=%d denied=%d proxies_recovered=%d lost=%d billable_total=%s (%s)\n",
 				sinceLabel(lifeSince, lifeApprox),
-				a1, a2, a3, a4, a5, a6, fmtBytes(a7), sinceLabel(trafficSince, trafficApprox))
+				a1, a2, tlsOnly, a3, a4, a5, a6, fmtBytes(a7), sinceLabel(trafficSince, trafficApprox))
 			lifetimeLog = current
 			lastLifetimeLog = now
 		}

@@ -315,6 +315,11 @@ func writePQESessionMetrics(b *strings.Builder, pq connect.PQECounts) {
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"pqe\"} %d\n", pq.PQELifetime)
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"classical\"} %d\n", pq.ClasLifetime)
 
+	// A separate family because the unit is peers, not sessions.
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Peers served without end to end encryption (TLS only), counted when they leave.\n")
+	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only_total counter\n")
+	fmt.Fprintf(b, "urnet_peers_tls_only_total %d\n", pq.TLSOnlyLifetime)
+
 	fmt.Fprintf(b, "# HELP urnet_sessions_opened_recent Sessions opened in the last hour, day, or week.\n")
 	fmt.Fprintf(b, "# TYPE urnet_sessions_opened_recent gauge\n")
 	fmt.Fprintf(b, "urnet_sessions_opened_recent{window=\"hour\",encryption=\"pqe\"} %d\n", pq.PQEHour)
@@ -504,6 +509,9 @@ func providerExtraMetrics() string {
 		fmt.Fprintf(&b, "# TYPE urnet_lifetime_sessions_total counter\n")
 		fmt.Fprintf(&b, "urnet_lifetime_sessions_total{encryption=\"pqe\"} %d\n", pqe)
 		fmt.Fprintf(&b, "urnet_lifetime_sessions_total{encryption=\"classical\"} %d\n", clas)
+		fmt.Fprintf(&b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime TLS only peers (persists across restarts).\n")
+		fmt.Fprintf(&b, "# TYPE urnet_lifetime_peers_tls_only_total counter\n")
+		fmt.Fprintf(&b, "urnet_lifetime_peers_tls_only_total %d\n", lm.TLSOnlyTotal())
 
 		fmt.Fprintf(&b, "# HELP urnet_lifetime_contracts_total Lifetime contract outcomes.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_lifetime_contracts_total counter\n")
