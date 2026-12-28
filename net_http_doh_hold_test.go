@@ -466,6 +466,45 @@ func TestDohPlatformNamePrivateAnswerIsTheLastResort(t *testing.T) {
 	}
 }
 
+// A private last-resort answer for one family is not returned before the other
+// family's default servers are asked: a public answer from them wins.
+func TestDohPlatformNamePrivateLastResortAsksOtherFamily(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings := dohDownSettings()
+		settings.IpVersion = 0
+		settings.DohServerStagger = 0
+		wire := func(hosts ...string) []DohServer {
+			servers := []DohServer{}
+			for _, host := range hosts {
+				servers = append(servers, DohServer{Url: "https://" + host + "/dns-query", Format: DohFormatWire})
+			}
+			return servers
+		}
+		settings.DnsResolverSettings.RemoteDohServersIpv4 = wire("d4a", "d4b")
+		settings.DnsResolverSettings.RemoteDohServersIpv6 = wire("d6a", "d6b")
+		settings.DnsResolverSettings.BackupDohServersIpv4 = wire("b4a", "b4b")
+		settings.DnsResolverSettings.BackupDohServersIpv6 = wire("b6a", "b6b")
+		scripts := map[string]dohScript{
+			"d4a": {say: "10.0.0.1"}, "d4b": {say: "10.0.0.1"},
+			"d6a": {say: "192.0.2.1"}, "d6b": {say: "192.0.2.1"},
+			"b4a": {say: "fail"}, "b4b": {say: "fail"},
+			"b6a": {say: "fail"}, "b6b": {say: "fail"},
+		}
+		client := dohScriptClient(scripts)
+		stages := newDohFamilyStages([]int{4, 6})
+		stages[1].end(true, false)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		primaries := remoteDohServers(settings, 4)
+		backups := backupDohServersFor(settings, primaries, 4)
+		result := dohQueryTiered(ctx, client, nil, &dohPrimaryState{}, stages[0], primaries, backups, 4, "A", settings, dohPlatformTestName)
+		addrs := result.usableTtls()
+		if _, ok := addrs[netip.MustParseAddr("192.0.2.1")]; !ok || len(addrs) != 1 {
+			t.Fatalf("got %v, want the other family's public answer", addrs)
+		}
+	})
+}
+
 // A public address from any server wins over private ones.
 func TestDohPlatformNamePublicAnswerBeatsPrivate(t *testing.T) {
 	private := dohScript{after: 10 * time.Millisecond, say: "10.0.0.1"}

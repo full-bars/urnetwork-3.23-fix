@@ -407,6 +407,18 @@ func dohQueryTieredWithProbe(
 		return result
 	}
 	if lastResort {
+		// a private answer is only a last resort: before returning it, ask the
+		// other family's defaults the way a lookup with no answer does, then
+		// the backups, then wait for that family's silent stage
+		askedOther := false
+		if family.otherResponded(ctx) {
+			if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+				askedOther = true
+				if other := ask(ctx, settings, others, family.other.ipVersion); 0 < len(other.AddrTtls) {
+					return other
+				}
+			}
+		}
 		if ctx.Err() == nil && !dohBackupDisabled.Load() {
 			// ask every backup at once for a public address, and not for long
 			backupCtx, cancel := context.WithTimeout(ctx, dohLastResortWait)
@@ -416,6 +428,13 @@ func dohQueryTieredWithProbe(
 			if backup := ask(backupCtx, &hurried, backups, ipVersion); 0 < len(backup.AddrTtls) {
 				backup.FromBackup = true
 				return backup
+			}
+		}
+		if !askedOther && family.waitOtherRespondedWithoutAddress(ctx) {
+			if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+				if other := ask(ctx, settings, others, family.other.ipVersion); 0 < len(other.AddrTtls) {
+					return other
+				}
 			}
 		}
 		return result
