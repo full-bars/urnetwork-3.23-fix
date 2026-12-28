@@ -543,7 +543,7 @@ These come from the hotkey delegation, the claim daemons and the fleet group. Th
 
 **What to do:**
 
-1. Wait. The provider keeps trying to renew the login. When it works, the log reads `this slot's login is accepted again`.
+1. Wait. The provider asks the platform to renew the login when a post is refused this way. When it works, the log reads `this slot's login is accepted again`.
 2. If the line stays, restart the provider after the saved login expires, about 24 hours after it was made. With hot restart on (the default), a restart before that reuses the same login.
 3. If the platform then refuses to renew it, the provider makes a new identity.
 

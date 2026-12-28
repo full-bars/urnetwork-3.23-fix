@@ -10,7 +10,8 @@ import (
 // they post with (EXTENDER.md G3).
 //
 // An extender posts to the operator under its client's token from several loops:
-// the activation and the ping reports. When its network removes the client, every one of
+// the activation, the ping reports, the camouflage report, and the measurement
+// certificate and reports. When its network removes the client, every one of
 // those posts is answered 401, and no wait changes that: a removed client does not
 // come back, its host signs in again as a new client, with a new token. A loop that
 // retries on its own backoff therefore posts for as long as the process runs, and
@@ -54,10 +55,22 @@ type ExtenderTokenRefusal struct {
 	refusedTime time.Time
 	// whether a logged refusal has had no accepted post since
 	announced bool
+	// called outside the lock after each 401 is recorded, with the token it was
+	// for. A provider uses it to renew the credential at once.
+	onRefused func(byJwt string)
 }
 
 func NewExtenderTokenRefusal() *ExtenderTokenRefusal {
 	return &ExtenderTokenRefusal{}
+}
+
+// SetOnRefused sets the function called outside the lock after each 401 is
+// recorded, with the token it carried. A provider uses it to renew the credential
+// at once. Set it before the refusal is shared with any loop.
+func (self *ExtenderTokenRefusal) SetOnRefused(onRefused func(byJwt string)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.onRefused = onRefused
 }
 
 // Whether the operator refused `byJwt`, so nothing should be posted with it at `now`.
@@ -87,26 +100,30 @@ func (self *ExtenderTokenRefusal) Observe(byJwt string, err error, now time.Time
 		return false
 	}
 	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
 	self.refusedTime = now
 	if refusal, ok := self.refusals[byJwt]; ok {
 		refusal.refusedTime = now
-		return true
-	}
-	if self.refusals == nil {
-		self.refusals = map[string]*extenderRefusedToken{}
-	}
-	if extenderTokenRefusalMaxCount <= len(self.refusals) {
-		oldestJwt := ""
-		var oldestTime time.Time
-		for jwt, refusal := range self.refusals {
-			if oldestJwt == "" || refusal.refusedTime.Before(oldestTime) {
-				oldestJwt, oldestTime = jwt, refusal.refusedTime
-			}
+	} else {
+		if self.refusals == nil {
+			self.refusals = map[string]*extenderRefusedToken{}
 		}
-		delete(self.refusals, oldestJwt)
+		if extenderTokenRefusalMaxCount <= len(self.refusals) {
+			oldestJwt := ""
+			var oldestTime time.Time
+			for jwt, refusal := range self.refusals {
+				if oldestJwt == "" || refusal.refusedTime.Before(oldestTime) {
+					oldestJwt, oldestTime = jwt, refusal.refusedTime
+				}
+			}
+			delete(self.refusals, oldestJwt)
+		}
+		self.refusals[byJwt] = &extenderRefusedToken{refusedTime: now}
 	}
-	self.refusals[byJwt] = &extenderRefusedToken{refusedTime: now}
+	onRefused := self.onRefused
+	self.stateLock.Unlock()
+	if onRefused != nil {
+		onRefused(byJwt)
+	}
 	return true
 }
 
@@ -121,7 +138,11 @@ func (self *ExtenderTokenRefusal) announceRefused(log Logger, label string, byJw
 	}
 	refusal.logged = true
 	self.announced = true
-	log.Infof("🌉⚠️ [extender]%sthe platform refused this slot's login (401). Nothing is posted with it until it changes, and it is tried again once a day. The provider keeps trying to renew it. With hot restart on (the default), a restart does not replace it until the saved login expires (about 24 h).\n", extenderLogLabel(label))
+	renewal := ""
+	if self.onRefused != nil {
+		renewal = " The provider asks the platform to renew it when a post is refused this way."
+	}
+	log.Infof("🌉⚠️ [extender]%sthe platform refused this slot's login (401). Nothing is posted with it until it changes, and it is tried again once a day.%s With hot restart on (the default), a restart does not replace it until the saved login expires (about 24 h).\n", extenderLogLabel(label), renewal)
 }
 
 // Logs, once, that a post was accepted after a logged refusal. `sentTime` is when

@@ -872,7 +872,7 @@ Each slot times how fast it reaches public extenders and sends the timings to th
 The platform can refuse a slot's login. It can do this when the client was removed, or when the platform has a fault.
 
 ```
-🌉⚠️ [extender]proxy[12] <addr>: the platform refused this slot's login (401). Nothing is posted with it until it changes, and it is tried again once a day. The provider keeps trying to renew it. With hot restart on (the default), a restart does not replace it until the saved login expires (about 24 h).
+🌉⚠️ [extender]proxy[12] <addr>: the platform refused this slot's login (401). Nothing is posted with it until it changes, and it is tried again once a day. The provider asks the platform to renew it when a post is refused this way. With hot restart on (the default), a restart does not replace it until the saved login expires (about 24 h).
 🌉✅ [extender]proxy[12] <addr>: this slot's login is accepted again. Posting has resumed.
 ```
 
