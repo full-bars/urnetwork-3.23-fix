@@ -141,6 +141,92 @@ func TestRedactProxyCredentialsUserinfoSweep(t *testing.T) {
 	}
 }
 
+// A line holding more than one proxy address keeps every address and its
+// separator; only the credentials are removed, and each address keeps its
+// outer scheme.
+func TestRedactProxyCredentialsKeepsEachAddress(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "comma separated",
+			in:   "http://u:pw@first.example:1080,http://v:***@second.example:1080",
+			want: "http://first.example:1080,http://second.example:1080",
+		},
+		{
+			name: "semicolon separated",
+			in:   "socks5://u:pw@first.example:1080;socks5://v:***@second.example:1080",
+			want: "socks5://first.example:1080;socks5://second.example:1080",
+		},
+		{
+			name: "space separated",
+			in:   "http://u:pw@first.example:1080 http://v:***@second.example:1080",
+			want: "http://first.example:1080 http://second.example:1080",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := RedactProxyCredentials(testCase.in); got != testCase.want {
+				t.Fatalf("\n in : %s\n got: %s\nwant: %s", testCase.in, got, testCase.want)
+			}
+		})
+	}
+}
+
+// A URI scheme fixes the credential's start, so a named host needs no port
+// after it: the userinfo is removed with or without a port. Text without a
+// scheme keeps its old limit, where a named host must carry a port.
+func TestRedactProxyCredentialsSchemeNamedHostWithoutPort(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "a named host with no port",
+			in:   "dial http://alice:secret@proxy.example failed",
+			want: "dial http://proxy.example failed",
+		},
+		{
+			name: "a named host with no port and a path",
+			in:   "socks5://alice:secret@proxy.example/path",
+			want: "socks5://proxy.example/path",
+		},
+		{
+			name: "a user name alone with no port",
+			in:   "http://alice@proxy.example",
+			want: "http://proxy.example",
+		},
+		{
+			name: "a quoted url in an error",
+			in:   `Get "https://alice:secret@proxy.example": refused`,
+			want: `Get "https://proxy.example": refused`,
+		},
+		{
+			name: "a numeric host with no port still redacts",
+			in:   "http://alice:secret@192.0.2.1",
+			want: "http://192.0.2.1",
+		},
+		{
+			name: "a bare @name in text without a scheme stays",
+			in:   "contact alice@proxy.example for help",
+			want: "contact alice@proxy.example for help",
+		},
+		{
+			name: "a scheme-less named host with no port stays",
+			in:   "dial alice:secret@proxy.example failed",
+			want: "dial alice:secret@proxy.example failed",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := RedactProxyCredentials(testCase.in); got != testCase.want {
+				t.Fatalf("\n in : %s\n got: %s\nwant: %s", testCase.in, got, testCase.want)
+			}
+		})
+	}
+}
+
 // The rule for '=': at the start of a token, after a plain identifier, it
 // separates a key from its value and the key stays. A password whose
 // sub-delimiters include '=' is removed whole, and an ordinary key is not.

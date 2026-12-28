@@ -586,6 +586,9 @@ func redactProxyCredentials(text string, stats *proxyRedactStats) string {
 	if !strings.Contains(text, "@") {
 		return text
 	}
+	// a named host without a port counts only when a scheme qualifies the
+	// credential, so a line with no "://" never pays for that check
+	hasScheme := strings.Contains(text, "://")
 	out := text
 	search := 0
 	// floor is the end of the last address a credential was removed from
@@ -599,7 +602,7 @@ func redactProxyCredentials(text string, stats *proxyRedactStats) string {
 		// the text after the '@' decides whether the run in front of it is
 		// userinfo: only an address a proxy could be dialed at has any
 		host, port, ok := proxyTokenAfter(out, at+1)
-		if !ok || !proxyTokenNamesAddress(host, port) {
+		if !ok || !proxyTokenNamesAddress(out, at, floor, host, port, hasScheme, stats) {
 			search = at + 1
 			continue
 		}
@@ -616,14 +619,15 @@ func redactProxyCredentials(text string, stats *proxyRedactStats) string {
 
 // proxyTokenNamesAddress reports whether the token after an '@' is an address a
 // proxy is dialed at, which is what makes the run in front of it a credential.
-// A name needs its port, and a token with no port at all counts only when it is
-// a numeric address, so a bare "@name" in prose stays as it is.
-func proxyTokenNamesAddress(host string, port string) bool {
+// A name needs its port, and a token with no port at all counts when it is a
+// numeric address or a URI scheme opens the credential, so a bare "@name" in
+// prose stays as it is.
+func proxyTokenNamesAddress(text string, at int, floor int, host string, port string, hasScheme bool, stats *proxyRedactStats) bool {
 	if !ProxyHostAllowed(host) {
 		return false
 	}
 	if port == "" {
-		return proxyIsAddr(host)
+		return proxyIsAddr(host) || (hasScheme && 0 <= proxySchemeTokenStart(text, at, floor, stats))
 	}
 	return ProxyPortAllowed(port)
 }
@@ -740,7 +744,7 @@ func splitAddressToken(token string) (string, string) {
 // operator ends up with, so a later "://" is part of the credential and never a
 // new URL to start from.
 func proxyAuthorityStart(text string, end int, floor int, stats *proxyRedactStats) int {
-	if start := proxySchemeTokenStart(text, end, stats); 0 <= start {
+	if start := proxySchemeTokenStart(text, end, floor, stats); 0 <= start {
 		return start
 	}
 	start := proxyCredentialStart(text, end, stats)
@@ -769,10 +773,17 @@ func proxyAuthorityStart(text string, end int, floor int, stats *proxyRedactStat
 // punctuation a password may carry in that form, stops at whitespace and at a
 // key's '=', then skips the quote or bracket a log line puts in front of the
 // value. The token counts only when a run of scheme bytes opens it and the
-// bytes after that run are "://".
-func proxySchemeTokenStart(text string, end int, stats *proxyRedactStats) int {
+// bytes after that run are "://". A credential already handled ends at floor,
+// so when a ',' or ';' sits there the next address's token opens behind it.
+func proxySchemeTokenStart(text string, end int, floor int, stats *proxyRedactStats) int {
 	start := end
-	for limit := max(end-proxyCredentialScanLimit, 0); limit < start; {
+	limit := max(end-proxyCredentialScanLimit, 0)
+	separator := 0
+	if 0 < floor && floor < end && (text[floor] == ',' || text[floor] == ';') {
+		separator = floor
+		limit = max(limit, separator)
+	}
+	for limit < start {
 		if text[start-1] == '=' && proxyEqualsIsKey(text, start-1) {
 			break
 		}
@@ -781,7 +792,11 @@ func proxySchemeTokenStart(text string, end int, stats *proxyRedactStats) int {
 		}
 		start--
 	}
-	stats.add(end - start)
+	walked := end - start
+	if 0 < separator && start == separator {
+		start++
+	}
+	stats.add(walked)
 	for start < end && proxyTokenOpenByte(text[start]) {
 		start++
 	}
