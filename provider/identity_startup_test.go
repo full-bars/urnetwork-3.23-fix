@@ -217,3 +217,30 @@ func TestRecoveryStartupOwnership(t *testing.T) {
 		})
 	}
 }
+
+// A missing-client renewal answer for an expired saved login keeps the saved
+// login but does not serve the expired token as a successful login.
+func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
+	f := newRecoveryFixture(t)
+	expired := sessionTestToken(f.network, f.cfg.ClientID.String(), time.Now().Add(-time.Hour))
+	entry := f.old
+	entry.ByClientJWT = expired
+	if err := globalClientJWTStore.Put(f.cfg.IdentityKey, entry); err != nil {
+		t.Fatal(err)
+	}
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return "", errClientMissing
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strategy := connect.NewClientStrategyWithDefaults(ctx)
+	got, id, reused, err := provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", f.cfg.IdentityKey)
+	var deferred *storedRenewalFailure
+	if !errors.As(err, &deferred) || reused || got != "" || id != (connect.Id{}) {
+		t.Fatalf("provideAuth = token=%q id=%v reused=%v err=%v, want the saved login kept and the login deferred", got, id, reused, err)
+	}
+	saved, ok := globalClientJWTStore.Get(f.cfg.IdentityKey)
+	if !ok || saved.ByClientJWT != expired || saved.ClientID != entry.ClientID {
+		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
+	}
+}

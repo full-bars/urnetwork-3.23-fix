@@ -6454,7 +6454,12 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 					}
 					if errors.Is(renewErr, errClientMissing) {
 						if claim == entry.ClientID && accountNetworkId(entry.ByClientJWT) == currentNetworkId {
-							return entry.ByClientJWT, parsedId, true, nil
+							// The platform can answer this way for an active
+							// sibling. Keep the saved login and let the next
+							// renewal answer again; the expired token is not a
+							// successful login.
+							globalClientJWTStore.Touch(identityKey)
+							return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, errClientMissing)}
 						}
 						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: byJwt, Confirm: true}
 					}
