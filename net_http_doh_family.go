@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -70,12 +71,19 @@ func (self *dohFamilyStates) afterFamily(ipVersion int) {
 type dohFamilyStage struct {
 	ipVersion int
 	other     *dohFamilyStage
+	state     atomic.Pointer[dohPrimaryState]
 
 	endOnce sync.Once
 	ended   chan struct{}
 	// set before ended closes
 	responded bool
 	answered  bool
+}
+
+func (self *dohFamilyStage) setState(state *dohPrimaryState) {
+	if self != nil && state != nil {
+		self.state.Store(state)
+	}
 }
 
 // newDohFamilyStages are the stages of the lookups over ipVersions, one or both
@@ -142,6 +150,58 @@ func (self *dohFamilyStage) otherResponded(ctx context.Context) bool {
 	defer cancel()
 	responded, _ := self.waitOther(waitCtx)
 	return responded
+}
+
+// otherResultWhileDown waits for the other family's default server stage from
+// askWhileDown. When the other family is known healthy, it waits longer than
+// dohFamilyOtherWait so a slow working family finishes before backups are
+// asked. skipBackups is true when the other family already returned an address
+// after the normal short wait, so this family neither leaks the name to
+// backups nor spends another slow round-trip on the other family's servers.
+func (self *dohFamilyStage) otherResultWhileDown(ctx context.Context) (askOther bool, skipBackups bool) {
+	if self == nil || self.other == nil {
+		return false, false
+	}
+	select {
+	case <-self.other.ended:
+		return self.other.responded, false
+	default:
+	}
+	shortWait := dohFamilyOtherWaitFor(ctx)
+	if 0 < shortWait {
+		shortCtx, cancel := context.WithTimeout(ctx, shortWait)
+		responded, _ := self.waitOther(shortCtx)
+		cancel()
+		if responded {
+			return true, false
+		}
+		select {
+		case <-self.other.ended:
+			return self.other.responded, false
+		default:
+		}
+	}
+	if !self.other.state.Load().knownHealthy() {
+		return false, false
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return false, false
+	}
+	extraWait := max(0, time.Until(deadline)*3/4)
+	if extraWait <= 0 {
+		return false, false
+	}
+	extraCtx, cancel := context.WithTimeout(ctx, extraWait)
+	responded, answered := self.waitOther(extraCtx)
+	cancel()
+	if responded {
+		if answered {
+			return false, true
+		}
+		return true, false
+	}
+	return false, false
 }
 
 // waitOther waits for the other family's default server stage until ctx ends

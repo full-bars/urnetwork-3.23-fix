@@ -155,6 +155,7 @@ func (self *DohCache) view() (*DohSettings, *dohServerLists) {
 func CarriedDohSettings() *DohSettings {
 	settings := DefaultDohSettings()
 	settings.fixedServers = true
+	settings.carriedNames = true
 	settings.DnsResolverSettings.BackupDohServersIpv4 = carriedBackupDohServersIpv4()
 	settings.DnsResolverSettings.BackupDohServersIpv6 = carriedBackupDohServersIpv6()
 	return settings
@@ -222,14 +223,14 @@ func backupDohServers(lists *dohServerLists) []DohServer {
 	return lists.backupDoh
 }
 
-// How long a cache keeps part of each lookup for the backups after no primary
-// responded.
+// How long the primaries stay marked down after they last gave no response.
 const dohPrimaryDownExpiration = 5 * time.Minute
 
-// dohPrimaryState remembers that a cache's primaries last gave no response. It
-// does not stop them being asked: every lookup still asks them first.
+// dohPrimaryState remembers that a cache's primaries last gave no response.
 type dohPrimaryState struct {
 	downUntil atomic.Int64
+	// the default asked first while down, in turn (askWhileDown)
+	probeNext atomic.Uint64
 
 	stateLock sync.Mutex
 	// when a primary last responded to any lookup, or the network changed.
@@ -238,6 +239,21 @@ type dohPrimaryState struct {
 	// when the lookup that observed this state last began; afterDual keeps a
 	// family response since then from taking a stale dual mark.
 	lookupStart time.Time
+}
+
+func (self *dohPrimaryState) down() bool {
+	return self != nil && time.Now().UnixNano() < self.downUntil.Load()
+}
+
+// knownHealthy reports whether this state has seen a default server respond
+// and is not currently marked down.
+func (self *dohPrimaryState) knownHealthy() bool {
+	if self == nil || self.down() {
+		return false
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return !self.respondedAt.IsZero()
 }
 
 // reset forgets what the last network showed, also of the lookups that still
@@ -274,23 +290,6 @@ func (self *dohPrimaryState) lastLookupResponded() bool {
 	return !self.respondedAt.IsZero() && !self.respondedAt.Before(self.lookupStart)
 }
 
-// bound is the context and settings of the primary stage. While the primaries
-// are down and the lookup has a deadline, they get half of the time that is
-// left, with their launches close enough together that all of them are asked
-// within it. Otherwise nothing changes, so a slow link loses no time.
-func (self *dohPrimaryState) bound(ctx context.Context, settings *DohSettings, primaryCount int) (context.Context, context.CancelFunc, *DohSettings) {
-	if self != nil && time.Now().UnixNano() < self.downUntil.Load() && 0 < primaryCount {
-		if deadline, ok := ctx.Deadline(); ok {
-			share := time.Until(deadline) / 2
-			boundCtx, cancel := context.WithTimeout(ctx, share)
-			bounded := *settings
-			bounded.DohServerStagger = min(settings.DohServerStagger, share/time.Duration(2*primaryCount))
-			return boundCtx, cancel, &bounded
-		}
-	}
-	return ctx, func() {}, settings
-}
-
 // observe records how the primary stage of a lookup that began at startTime
 // ended. A lookup that got no response says nothing when a primary responded to
 // another one meanwhile: its name is slow, and the name may be a stranger's.
@@ -317,8 +316,10 @@ func dohExhausted(ctx context.Context, launched int, serverCount int, responded 
 
 // dohQueryTiered asks the primary servers, and the backup servers only when
 // none of the primaries responded. A response of any kind, a failure code
-// included, is a primary that works. While the primaries of the other ip family
-// respond (family), those are asked before the backups.
+// included, is a primary that works. The exception is a private address for a
+// public platform name, after which the backups are asked for a public one.
+// While the primaries of the other ip family respond (family), those are asked
+// before the backups.
 func dohQueryTiered(
 	ctx context.Context,
 	httpClient *http.Client,
@@ -332,23 +333,97 @@ func dohQueryTiered(
 	settings *DohSettings,
 	domains ...string,
 ) *dohQueryResult {
-	primaryCtx, cancel, primarySettings := ctx, context.CancelFunc(func() {}), settings
-	if 0 < len(backups) {
-		primaryCtx, cancel, primarySettings = state.bound(ctx, settings, len(primaries))
+	return dohQueryTieredWithProbe(ctx, nil, httpClient, stats, state, family, primaries, backups, ipVersion, recordType, settings, domains...)
+}
+
+func dohQueryTieredWithProbe(
+	ctx context.Context,
+	probeParent context.Context,
+	httpClient *http.Client,
+	stats *serverStats,
+	state *dohPrimaryState,
+	family *dohFamilyStage,
+	primaries []DohServer,
+	backups []DohServer,
+	ipVersion int,
+	recordType string,
+	settings *DohSettings,
+	domains ...string,
+) *dohQueryResult {
+	family.setState(state)
+	ask := func(runCtx context.Context, runSettings *DohSettings, servers []DohServer, ver int) *dohQueryResult {
+		return dohQueryWithClientResult(runCtx, httpClient, stats, servers, ver, recordType, runSettings, domains...)
 	}
-	defer cancel()
+	toStageReply := func(result *dohQueryResult) dohStageReply[*dohQueryResult] {
+		lastResort := result.lastResortOnly()
+		return dohStageReply[*dohQueryResult]{
+			value:        result,
+			answered:     0 < len(result.AddrTtls) || 0 < len(result.Txts),
+			miss:         result.Miss,
+			responded:    result.Responded && !lastResort,
+			anyResponded: result.Responded || result.AnyResponded,
+			exhausted:    result.Exhausted,
+			lastResort:   lastResort,
+		}
+	}
+	if 0 < len(backups) && state.down() {
+		var askOther dohStage[*dohQueryResult]
+		var askedOther atomic.Bool
+		if family != nil && family.other != nil {
+			askOther = func(runCtx context.Context, runSettings *DohSettings, servers []DohServer) dohStageReply[*dohQueryResult] {
+				askedOther.Store(true)
+				return toStageReply(ask(runCtx, runSettings, servers, family.other.ipVersion))
+			}
+		}
+		reply := askWhileDown(ctx, probeParent, state, family, settings, primaries, backups, func(runCtx context.Context, runSettings *DohSettings, servers []DohServer) dohStageReply[*dohQueryResult] {
+			return toStageReply(ask(runCtx, runSettings, servers, ipVersion))
+		}, askOther)
+		if reply.value == nil {
+			if !askedOther.Load() && family.waitOtherRespondedWithoutAddress(ctx) {
+				if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+					return ask(ctx, settings, others, family.other.ipVersion)
+				}
+			}
+			return newDohQueryResult()
+		}
+		reply.value.BriefMiss = reply.capped
+		if reply.fromBackup {
+			reply.value.FromBackup = true
+		}
+		if !reply.responded && !reply.lastResort && !askedOther.Load() && family.waitOtherRespondedWithoutAddress(ctx) {
+			if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
+				return ask(ctx, settings, others, family.other.ipVersion)
+			}
+		}
+		return reply.value
+	}
 	startTime := time.Now()
-	result := dohQueryWithClientResult(primaryCtx, httpClient, stats, primaries, ipVersion, recordType, primarySettings, domains...)
-	state.observe(startTime, result.Responded, result.Exhausted)
+	result := ask(ctx, settings, primaries, ipVersion)
+	state.observe(startTime, result.Responded || result.AnyResponded, result.Exhausted)
 	family.end(result.Responded, 0 < len(result.AddrTtls))
-	if len(backups) == 0 || !result.Exhausted {
+	lastResort := result.lastResortOnly()
+	if len(backups) == 0 || !(result.Exhausted || lastResort) {
+		return result
+	}
+	if lastResort {
+		if ctx.Err() == nil && !dohBackupDisabled.Load() {
+			// ask every backup at once for a public address, and not for long
+			backupCtx, cancel := context.WithTimeout(ctx, dohLastResortWait)
+			defer cancel()
+			hurried := *settings
+			hurried.DohServerStagger = 0
+			if backup := ask(backupCtx, &hurried, backups, ipVersion); 0 < len(backup.AddrTtls) {
+				backup.FromBackup = true
+				return backup
+			}
+		}
 		return result
 	}
 	askedOther := false
 	if family.otherResponded(ctx) {
 		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
 			askedOther = true
-			result = dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+			result = ask(ctx, settings, others, family.other.ipVersion)
 			if !result.Exhausted {
 				return result
 			}
@@ -356,7 +431,7 @@ func dohQueryTiered(
 	}
 	// the switch is read again: it may have been turned off since the lookup began
 	if ctx.Err() == nil && !dohBackupDisabled.Load() {
-		result = dohQueryWithClientResult(ctx, httpClient, stats, backups, ipVersion, recordType, settings, domains...)
+		result = ask(ctx, settings, backups, ipVersion)
 		result.FromBackup = true
 		if result.Responded {
 			return result
@@ -364,7 +439,7 @@ func dohQueryTiered(
 	}
 	if !askedOther && family.waitOtherRespondedWithoutAddress(ctx) {
 		if others := family.otherDohServers(settings, primaries); 0 < len(others) && ctx.Err() == nil {
-			return dohQueryWithClientResult(ctx, httpClient, stats, others, family.other.ipVersion, recordType, settings, domains...)
+			return ask(ctx, settings, others, family.other.ipVersion)
 		}
 	}
 	return result
