@@ -20,26 +20,27 @@ import (
 // do not know. Optional fields are pointers: the provider omits what the
 // platform cannot supply, and nil must stay distinguishable from zero.
 type NodeSnapshot struct {
-	V               int                    `json:"v"`
-	Version         string                 `json:"version"`
-	PreviousVersion *string                `json:"previous_version,omitempty"`
-	StartedAt       string                 `json:"started_at,omitempty"`
-	Now             string                 `json:"now,omitempty"`
-	UptimeSeconds   float64                `json:"uptime_seconds"`
-	State           string                 `json:"state"` // starting, degraded, idle, flowing
-	Busy            bool                   `json:"busy"`
-	RestartPending  bool                   `json:"restart_pending"`
-	H3Mode          string                 `json:"h3_mode,omitempty"` // empty when the provider omits the setting
-	Rate            SnapshotRate           `json:"rate"`
-	Clients         int                    `json:"clients"`
-	UniqueClients   *SnapshotUniqueClients `json:"unique_clients,omitempty"`
-	Sessions        SnapshotSessions       `json:"sessions"`
-	Proxies         SnapshotProxies        `json:"proxies"`
-	Pressure        float64                `json:"pressure"`
-	Restart         SnapshotRestart        `json:"restart"`
-	Resources       SnapshotResources      `json:"resources"`
-	IdleHint        *string                `json:"idle_hint,omitempty"`
-	StateReason     *string                `json:"state_reason,omitempty"`
+	IdentityRecovery map[string]uint64      `json:"identity_recovery,omitempty"`
+	V                int                    `json:"v"`
+	Version          string                 `json:"version"`
+	PreviousVersion  *string                `json:"previous_version,omitempty"`
+	StartedAt        string                 `json:"started_at,omitempty"`
+	Now              string                 `json:"now,omitempty"`
+	UptimeSeconds    float64                `json:"uptime_seconds"`
+	State            string                 `json:"state"` // starting, degraded, idle, flowing
+	Busy             bool                   `json:"busy"`
+	RestartPending   bool                   `json:"restart_pending"`
+	H3Mode           string                 `json:"h3_mode,omitempty"` // empty when the provider omits the setting
+	Rate             SnapshotRate           `json:"rate"`
+	Clients          int                    `json:"clients"`
+	UniqueClients    *SnapshotUniqueClients `json:"unique_clients,omitempty"`
+	Sessions         SnapshotSessions       `json:"sessions"`
+	Proxies          SnapshotProxies        `json:"proxies"`
+	Pressure         float64                `json:"pressure"`
+	Restart          SnapshotRestart        `json:"restart"`
+	Resources        SnapshotResources      `json:"resources"`
+	IdleHint         *string                `json:"idle_hint,omitempty"`
+	StateReason      *string                `json:"state_reason,omitempty"`
 	// Traffic is billable versus total bytes. Nil from a provider that
 	// predates it.
 	Traffic *SnapshotTraffic `json:"traffic,omitempty"`

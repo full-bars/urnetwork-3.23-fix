@@ -251,6 +251,7 @@ var controlKeys = map[string]bool{
 	"proxy_audit":                 true,
 	"udp_probe":                   true,
 	"proxy_udp_ipv6":              true,
+	"identity_self_heal":          true,
 	"proxy_dualstack":             true,
 	"pprof":                       true,
 	"smart_dialer":                true,

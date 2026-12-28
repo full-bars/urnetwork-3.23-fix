@@ -822,6 +822,9 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		return nil
 	}
 	defer hotSwapLock.Unlock()
+	// Finish any admitted replacement before the candidate snapshots identities.
+	identityHandoff.Lock()
+	defer identityHandoff.Unlock()
 
 	if isHotSwapDraining.Load() {
 		tlog("⚠️ [hotswap] Process is already draining; ignoring trigger\n")

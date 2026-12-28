@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -366,10 +367,7 @@ func TestProvideAuthRenewsOnExpiredEntry(t *testing.T) {
 	}
 }
 
-func TestProvideAuthFallsThroughOnRenewalFailure(t *testing.T) {
-	// Renewal errored (e.g. server-side rejection) → do NOT update the store,
-	// do NOT return reused=true, do NOT return the old (expired) JWT. The
-	// caller should fall through to a fresh mint in the lower code.
+func TestProvideAuthKeepsIdentityOnRefusal(t *testing.T) {
 	home, restoreHome := withHome(t)
 	defer restoreHome()
 	writeAccountJWT(t, home, map[string]interface{}{
@@ -398,17 +396,9 @@ func TestProvideAuthFallsThroughOnRenewalFailure(t *testing.T) {
 	}
 
 	t.Setenv("URNETWORK_HOT_RESTART", "1")
-	// provideAuth will proceed past the renewal failure into the fresh-mint
-	// path which dials the API. With apiUrl="" the NewBringYourApi call
-	// panics or errors — we just need to assert the store wasn't updated.
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected: the lower path can't run without an API. What we
-			// really care about is that the store is unchanged.
-		}
-	}()
-	_, _, _, _ = provideAuth(nil, nil, "", docopt.Opts{}, "node", "direct")
-
+	if _, _, _, err := provideAuth(context.Background(), nil, "", docopt.Opts{}, "node", "direct"); !errors.Is(err, errFakeRenew) {
+		t.Fatalf("expected refusal, got %v", err)
+	}
 	stored, ok := globalClientJWTStore.Get("direct")
 	if !ok {
 		t.Fatal("store entry should still exist (renewal failure must not delete)")

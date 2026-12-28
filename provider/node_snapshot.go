@@ -15,12 +15,13 @@ import (
 // pinned by the fixtures in testdata/livestatus. Fields are only ever added.
 // Optional fields are omitted when unknown, never zeroed.
 type NodeSnapshot struct {
-	V               int       `json:"v"`
-	Version         string    `json:"version"`
-	PreviousVersion string    `json:"previous_version,omitempty"`
-	StartedAt       time.Time `json:"started_at"`
-	Now             time.Time `json:"now"`
-	UptimeSeconds   float64   `json:"uptime_seconds"`
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
+	V                int               `json:"v"`
+	Version          string            `json:"version"`
+	PreviousVersion  string            `json:"previous_version,omitempty"`
+	StartedAt        time.Time         `json:"started_at"`
+	Now              time.Time         `json:"now"`
+	UptimeSeconds    float64           `json:"uptime_seconds"`
 
 	// State is one of starting, degraded, idle, flowing.
 	State string `json:"state"`
@@ -1250,14 +1251,15 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	pressure := c.src.pressure()
 
 	snap := &NodeSnapshot{
-		V:               snapshotSchemaVersion,
-		Version:         c.src.version(),
-		PreviousVersion: c.src.prevVer(),
-		StartedAt:       c.src.startedAt.UTC(),
-		Now:             now.UTC(),
-		UptimeSeconds:   uptime.Seconds(),
-		Busy:            avg1m >= snapshotIdleBps,
-		RestartPending:  c.src.restartPending(),
+		IdentityRecovery: identityRecoveryStatus(),
+		V:                snapshotSchemaVersion,
+		Version:          c.src.version(),
+		PreviousVersion:  c.src.prevVer(),
+		StartedAt:        c.src.startedAt.UTC(),
+		Now:              now.UTC(),
+		UptimeSeconds:    uptime.Seconds(),
+		Busy:             avg1m >= snapshotIdleBps,
+		RestartPending:   c.src.restartPending(),
 		Rate: SnapshotRate{
 			NowBps:          nowBps,
 			Avg1mBps:        avg1m,

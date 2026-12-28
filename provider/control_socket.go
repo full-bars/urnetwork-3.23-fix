@@ -112,8 +112,9 @@ type controlResponse struct {
 	Traffic *LiveTraffic `json:"traffic,omitempty"`
 	// Internals and Goroutines are the runtime views urnet-tools top draws,
 	// answered by "internals" and "goroutines".
-	Internals  *NodeInternals   `json:"internals,omitempty"`
-	Goroutines *GoroutineGroups `json:"goroutines,omitempty"`
+	Internals        *NodeInternals    `json:"internals,omitempty"`
+	Goroutines       *GoroutineGroups  `json:"goroutines,omitempty"`
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 	// ProxyAudit is the proxy audit engine's last completed tick, answered by
 	// "status" and "audit". Nil before its first tick or on a provider that predates it.
 	ProxyAudit *proxyAuditStatus `json:"proxy_audit,omitempty"`
@@ -568,6 +569,7 @@ var liveEffectKeys = map[string]bool{
 	"proxy_audit":                 true,
 	"udp_probe":                   true,
 	"proxy_udp_ipv6":              true,
+	"identity_self_heal":          true,
 	"proxy_dualstack":             true,
 	"pprof":                       true,
 	"oom_cap":                     true,
@@ -697,7 +699,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("%s: must be off, count or drop (got %q)", key, value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -1336,7 +1338,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			settings[k] = si
 		}
 		snap := proxyAuditStatusSnapshot()
-		return controlResponse{OK: true, Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap}
+		return controlResponse{OK: true, IdentityRecovery: identityRecoveryStatus(), Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap}
 
 	case "audit":
 		switch req.Action {

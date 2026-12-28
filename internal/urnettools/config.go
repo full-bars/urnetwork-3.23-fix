@@ -205,6 +205,9 @@ func runConfig(out io.Writer, args []string) error {
 	}
 
 	fmt.Fprintln(out)
+	if r := resp.IdentityRecovery; r != nil {
+		fmt.Fprintf(out, "Identity recovery: confirmed=%d deferred=%d attempted=%d replaced=%d\n", r["confirmed"], r["deferred"], r["attempted"], r["replaced"])
+	}
 	fmt.Fprintf(out, "%d settings from %d sources\n", len(resp.Settings), len(sources))
 	return nil
 }

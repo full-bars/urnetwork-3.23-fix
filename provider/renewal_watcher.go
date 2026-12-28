@@ -2,25 +2,14 @@ package main
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/urnetwork/connect"
 )
 
-// renewalMutex serializes /network/auth-client renewal calls process-wide so
-// boxes with many proxies (50-60+) don't stampede the API with simultaneous
-// requests and get them all rejected/rate-limited.
-//
-// The mutex deliberately covers the whole renewal (network call + store write
-// + OOB/transport hot-swap): releasing it around just the store write would
-// let the HTTP calls overlap, which is the stampede the mutex exists to
-// prevent. Renewals are naturally staggered (each proxy mints at a different
-// time, and the 12h pre-expiry window absorbs scheduling jitter), so actual
-// contention is rare. Worst case for a 60-proxy box renewing back-to-back at
-// ~300ms per auth-client call is ~18s of serialized renewals — acceptable,
-// and it happens only on the pathological "every token expires at once" case.
-var renewalMutex sync.Mutex
+// A cancellable queue serializes renewals. A removed slot can leave
+// immediately even when many other slots are waiting for a reply.
+var renewalMutex = make(chan struct{}, 1)
 
 // proxyJWTRenewBefore is how long before a client JWT's exp claim the watcher
 // renews it. Tokens live 24h on the beta backend (and now mainnet's new
@@ -38,6 +27,11 @@ const proxyJWTRenewTimeout = 30 * time.Second
 // proxyJWTWatcherConfig carries everything the per-proxy renewal watcher
 // needs. Every field except Tick is populated by the provideWithProxy wiring.
 type proxyJWTWatcherConfig struct {
+	Replacement chan<- clientJWTEntry
+	// Deterministic watcher tests can supply a clock and fake platform.
+	after    func(time.Duration) <-chan time.Time
+	recovery *identityRecovery
+
 	IdentityKey string
 	ClientID    connect.Id
 	// CurrentJWT is the live client JWT the proxy started with. It seeds the
@@ -77,12 +71,6 @@ type proxyJWTWatcherConfig struct {
 	// reused on every renewal so the server sees a stable session identity
 	// instead of a fresh one per token rotation.
 	InstanceId connect.Id
-	// RevocationDone, when set, is closed by a successful renewal so the
-	// pre-existing revocation watcher (watchReusedIdentityForRevocation)
-	// stops racing the renewal watcher on the same store entry: without it,
-	// a renewed-but-not-yet-reconnected proxy could be evicted as
-	// "never authenticated" and the entry deleted under the fresh token.
-	RevocationDone chan struct{}
 	// OnRenewed, when set, receives every renewed JWT right after it is
 	// swapped into the OOB control and the transport. The extender activation
 	// reads the live token through it, so a post a day after the last one never
@@ -127,16 +115,29 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		}
 	})
 
+	currentJwt := cfg.CurrentJWT
+	if currentJwt == "" {
+		if entry, ok := globalClientJWTStore.Get(cfg.IdentityKey); ok {
+			currentJwt = entry.ByClientJWT
+		}
+	}
+
+	now := time.Now
+	if cfg.recovery != nil {
+		now = cfg.recovery.now
+	}
+	var retry <-chan time.Time
+	var finished bool
+	var missingAccount string
+	var confirmed string
+	var delay time.Duration
 	renew := func() bool {
-		accountJWT, err := readAccountJWT()
-		if err != nil {
-			tlog("⚠️ [jwt-renew] proxy[%d] %s: cannot read account JWT: %v\n", cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), err)
+		select {
+		case renewalMutex <- struct{}{}:
+		case <-ctx.Done():
 			return false
 		}
-
-		renewalMutex.Lock()
-		defer renewalMutex.Unlock()
-
+		defer func() { <-renewalMutex }()
 		renewCtx, cancel := context.WithTimeout(ctx, proxyJWTRenewTimeout)
 		defer cancel()
 
@@ -145,30 +146,51 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		// renewal per backend-401 — the fast-path fires as fast as the
 		// backend rejects, and the mutex serializes but does not rate-limit.
 		if err := globalAuthRateLimiter.Wait(renewCtx); err != nil {
+			missingAccount = ""
 			tlog("⚠️ [jwt-renew] proxy[%d] %s renewal skipped: rate limiter: %v\n", cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), err)
 			return false
 		}
 
+		accountJWT, err := readAccountJWT()
+		if err != nil || renewCtx.Err() != nil {
+			missingAccount = ""
+			tlog("[jwt-renew] proxy[%d] cannot read account JWT or request canceled, retrying\n", cfg.ProxyIndex)
+			return false
+		}
 		description := cfg.Description
 		if cfg.DescribeFn != nil {
 			description = cfg.DescribeFn()
 		}
-		newJwt, err := renewClientJWT(renewCtx, cfg.ApiURL, accountJWT, cfg.ClientID, description, cfg.ClientStrategy)
+		newJwt, err := renewClientJWTFn(renewCtx, cfg.ApiURL, accountJWT, cfg.ClientID, description, cfg.ClientStrategy)
 		// Feed the outcome back so the limiter's AIMD adjusts (429s halve
 		// the rate, sustained success creeps it back up).
 		globalAuthRateLimiter.ReportResult(err)
 		if err != nil {
-			if isRenewalTransient(err) {
-				tlog("⚠️ [jwt-renew] proxy[%d] %s renewal failed: %v (will retry)\n", cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), err)
+			delay = max(delay, recoveryHold(err))
+			if cfg.Replacement != nil && !renewalBackendDegraded() && err == errClientMissing &&
+				recoveryNetwork(accountJWT, currentJwt, cfg.ClientID, now()) != "" {
+				if missingAccount == accountJWT {
+					confirmed = accountJWT
+				} else {
+					missingAccount = accountJWT
+					delay = time.Minute
+					tlog("[identity] proxy[%d] same-ID renewal reports missing client, checking again before replacement\n", cfg.ProxyIndex)
+				}
 			} else {
-				// the platform answered and said no: the identity cannot be
-				// renewed. Retrying is all this watcher can do; a fresh
-				// identity needs a restart (or URNETWORK_EVICT_REVOKED_IDENTITIES=1)
-				tlog("⚠️ [jwt-renew] proxy[%d] %s the platform refused the renewal: %v (the identity may be revoked; a restart mints a fresh one)\n", cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), err)
+				missingAccount = ""
+				tlog("[jwt-renew] proxy[%d] renewal failed, keeping identity for retry\n", cfg.ProxyIndex)
 			}
 			return false
 		}
-
+		missingAccount = ""
+		if cfg.Replacement != nil {
+			latest, readErr := readAccountJWT()
+			exp := parseJWTExpiryTime(newJwt)
+			if !identityCurrent(ctx, cfg.IdentityKey) || readErr != nil || latest != accountJWT ||
+				accountNetworkId(newJwt) != accountNetworkId(accountJWT) || exp == nil || !exp.After(now()) {
+				return false
+			}
+		}
 		cfg.OOB.SetByJwt(newJwt)
 		if cfg.OnRenewed != nil {
 			cfg.OnRenewed(newJwt)
@@ -185,32 +207,18 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 				networkID = prev.NetworkID
 			}
 		}
-		if err := globalClientJWTStore.Put(cfg.IdentityKey, clientJWTEntry{
+		if err := globalClientJWTStore.rotate(cfg.IdentityKey, currentJwt, clientJWTEntry{
 			ByClientJWT: newJwt,
 			ClientID:    cfg.ClientID.String(),
 			NetworkID:   networkID,
 			MintedAt:    time.Now(),
-		}); err != nil {
+		}, func() bool { return identityCurrent(ctx, cfg.IdentityKey) }); err != nil {
 			tlog("⚠️ [jwt-renew] proxy[%d] %s renewal OK in memory but store write failed: %v — keeping old token armed for retry\n",
 				cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), err)
-			// Do NOT ResetAudit401Count and do NOT stand down the revocation
-			// watcher: the in-memory swap is live but the persistence failed, so
-			// a restart would load the old (expiring) token. Keep the 401 counter
-			// armed and currentJwt on the old token so the next trigger renews
-			// again; the disk failure is logged loudly above.
 			return false
 		}
+		currentJwt = newJwt
 		cfg.OOB.ResetAudit401Count()
-		// The identity is demonstrably alive (server just re-signed it), so
-		// the revocation watcher must stand down — otherwise it can evict
-		// this entry while the transport is still reconnecting.
-		if cfg.RevocationDone != nil {
-			select {
-			case <-cfg.RevocationDone:
-			default:
-				close(cfg.RevocationDone)
-			}
-		}
 		if exp := parseJWTExpiryTime(newJwt); exp != nil {
 			tlog("🔁 [jwt-renew] proxy[%d] %s renewed client JWT (client_id %s, exp %s)\n",
 				cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), cfg.ClientID, formatDuration(time.Until(*exp)))
@@ -219,20 +227,6 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 				cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), cfg.ClientID)
 		}
 		return true
-	}
-
-	// H2: track the live token in the watcher, not just the store. A store
-	// entry can vanish (mint-time Put failure, revocation-watcher eviction,
-	// disk error), which would silently disable the exp-driven check. The
-	// store remains the persistence sink; the live copy is the source of
-	// truth for the expiry decision. Prefer the JWT the proxy actually
-	// started with (CurrentJWT) — it is in scope at the call site and can't
-	// be missing due to a store write failure.
-	currentJwt := cfg.CurrentJWT
-	if currentJwt == "" {
-		if entry, ok := globalClientJWTStore.Get(cfg.IdentityKey); ok {
-			currentJwt = entry.ByClientJWT
-		}
 	}
 
 	// H-4: snapshot the transport auth-failure count at startup and refresh
@@ -247,6 +241,9 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 	}
 
 	renewIfNeeded := func(reason string, force bool) {
+		if retry != nil {
+			return
+		}
 		need := force || cfg.OOB.Audit401Count() > 0
 		if !need && cfg.ProxyIndex >= 0 && connect.ProxyAuthFailureCount(cfg.ProxyIndex)-authFailureBaseline >= revokedIdentityAuthFailureThreshold {
 			// The transport auth path is separate from the OOB; repeated
@@ -255,19 +252,42 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			need = true
 		}
 		if !need && currentJwt != "" {
-			if exp := parseJWTExpiryTime(currentJwt); exp != nil && time.Until(*exp) < proxyJWTRenewBefore {
+			if exp := parseJWTExpiryTime(currentJwt); exp != nil && exp.Sub(now()) < proxyJWTRenewBefore {
 				need = true
 			}
 		}
 		if need {
 			tlog("🔁 [jwt-renew] proxy[%d] %s renewal trigger: %s\n", cfg.ProxyIndex, proxyKeyDisplay(cfg.IdentityKey), reason)
+			delay = 10 * time.Minute
+			confirmed = ""
 			if renew() {
-				if entry, ok := globalClientJWTStore.Get(cfg.IdentityKey); ok {
-					currentJwt = entry.ByClientJWT
-				}
 				if cfg.ProxyIndex >= 0 {
 					authFailureBaseline = connect.ProxyAuthFailureCount(cfg.ProxyIndex)
 				}
+			} else if cfg.Replacement != nil && ctx.Err() == nil {
+				if confirmed != "" {
+					missingAccount = ""
+					recoveryConfirmed.Add(1)
+					next, reason := recoverIdentity(ctx, cfg, confirmed, currentJwt)
+					if next.ByClientJWT != "" {
+						recoveryReplaced.Add(1)
+						tlog("[identity] proxy[%d] stored replacement, rebuilding session\n", cfg.ProxyIndex)
+						select {
+						case cfg.Replacement <- next:
+							finished = true
+						case <-ctx.Done():
+						}
+						return
+					}
+					recoveryDeferred.Add(1)
+					tlog("[identity] proxy[%d] replacement deferred (%s), keeping saved identity\n", cfg.ProxyIndex, reason)
+					delay = max(delay, time.Hour)
+				}
+				after := cfg.after
+				if after == nil {
+					after = time.After
+				}
+				retry = after(delay + recoveryJitter(delay/2))
 			}
 		}
 	}
@@ -276,10 +296,13 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 	// must not sit as a black hole until the first hourly tick.
 	renewIfNeeded("startup check", false)
 
-	for {
+	for !finished {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry:
+			retry = nil
+			renewIfNeeded("retry", true)
 		case <-tick:
 			renewIfNeeded("hourly check", false)
 		case <-cfg.RenewNow:

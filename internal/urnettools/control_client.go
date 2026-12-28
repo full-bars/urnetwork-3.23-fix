@@ -122,7 +122,8 @@ type controlResponse struct {
 	ProxyCellDetail []ProxyCellDetail `json:"proxy_cell_detail,omitempty"`
 	// Vitals is the vitals history answered by the "vitals" command.
 	// Absent from providers that predate it.
-	Vitals *diagVitalsHistory `json:"vitals,omitempty"`
+	Vitals           *diagVitalsHistory `json:"vitals,omitempty"`
+	IdentityRecovery map[string]uint64  `json:"identity_recovery,omitempty"`
 	// ProxyAudit is the provider's proxy audit status, answered by "status" and "audit".
 	ProxyAudit *ProxyAuditStatus `json:"proxy_audit,omitempty"`
 	Audit      *ProxyAuditStatus `json:"audit,omitempty"`
@@ -187,6 +188,8 @@ var controlKeyCanonical = map[string]string{
 	"udp_probe":                   "udp_probe",
 	"proxy-udp-ipv6":              "proxy_udp_ipv6",
 	"proxy_udp_ipv6":              "proxy_udp_ipv6",
+	"identity-self-heal":          "identity_self_heal",
+	"identity_self_heal":          "identity_self_heal",
 	"proxy-dualstack":             "proxy_dualstack",
 	"proxy_dualstack":             "proxy_dualstack",
 	"pprof":                       "pprof",
@@ -346,7 +349,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

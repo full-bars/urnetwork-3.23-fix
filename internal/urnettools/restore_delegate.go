@@ -268,6 +268,7 @@ var setKeyHelps = []string{
 	"  udp-probe           on|off        run background UDP coverage sweeps (default: on). Client safety checks stay active when sweeps are off",
 	"  proxy-ipv6-probe    on|off        probe proxies for IPv6 capability during sweeps (default: on)",
 	"  proxy-udp-ipv6      on|off        relay client UDP to IPv6 destinations via proxies measured to carry it (default: on). off refuses every IPv6 destination",
+	"  identity-self-heal  on|off        replace confirmed missing clients (default: on)",
 	"  proxy-dualstack     on|off        let IPv6-capable proxies connect to the platform over IPv6 as dual stack (default: on, emergency off switch)",
 	"  extender            on|off        enable or disable the extender role (default: on)",
 	"  extender-discovery  off|on|feed-only  serve directory feed and optionally join gossip (default: on when extender is on)",
@@ -307,7 +308,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
 		return false
 	}
 	return true
@@ -681,6 +682,7 @@ func formatSets(p Provider, want string) error {
 		{"proxy-target-family", "proxy_target_family"},
 		{"proxy-ipv6-probe", "proxy_ipv6_probe"},
 		{"proxy-udp-ipv6", "proxy_udp_ipv6"},
+		{"identity-self-heal", "identity_self_heal"},
 		{"proxy-dualstack", "proxy_dualstack"},
 		{"h1-plus", "h1_plus"},
 		{"baseline", "baseline"},
