@@ -127,3 +127,48 @@ func TestRecoveryEmptyTokenOwnershipChanged(t *testing.T) {
 		t.Fatal("overwrote a different client with the same empty token")
 	}
 }
+
+func TestRecoveryOverlappingRefusal(t *testing.T) {
+	for _, order := range []string{"during replacement", "after replacement", "during registration"} {
+		t.Run(order, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			path := recoveryBudgetPath(f.network)
+			hold := func() { recordRecoveryHold(f.account, time.Hour, f.now) }
+			if order == "during registration" {
+				hold()
+				resetRecoveryRefusals(f.account, f.now)
+			} else {
+				mint := f.r.mint
+				f.r.mint = func(ctx context.Context, account string) (*connect.AuthNetworkClientResult, error) {
+					if order == "during replacement" {
+						hold()
+					}
+					return mint(ctx, account)
+				}
+				res := f.r.replaceSince(t.Context(), f.cfg, f.account, f.old.ByClientJWT, f.now, nil)
+				if res.next.ByClientJWT == "" {
+					t.Fatal(res.reason)
+				}
+				if order == "after replacement" {
+					hold()
+				}
+			}
+			b, err := readRecoveryBudgetFile(path, f.now)
+			if err != nil || b.Refusals != 1 || !b.HoldUntil.Equal(b.Next) || !b.Next.Equal(f.now.Add(time.Hour)) {
+				t.Fatalf("active hold lost: %+v, %v", b, err)
+			}
+			if ok, _, err := reserveRecoveryTurn(path, "fresh", b.HoldUntil); err != nil || !ok {
+				t.Fatal("hold did not expire", err)
+			}
+			b, err = readRecoveryBudgetFile(path, f.now.Add(time.Hour))
+			if err != nil || b.HoldUntil.After(f.now.Add(time.Hour)) || !b.Next.After(b.HoldUntil) {
+				t.Fatal("replacement spacing extended the registration hold", err)
+			}
+			resetRecoveryRefusals(f.account, f.now.Add(time.Hour))
+			b, err = readRecoveryBudgetFile(path, f.now.Add(time.Hour))
+			if err != nil || b.Refusals != 0 {
+				t.Fatal("expired hold survived success", err)
+			}
+		})
+	}
+}

@@ -112,10 +112,11 @@ func identityCurrent(ctx context.Context, key string) bool {
 // Reserve before dispatch. A lost reply, crash or failed store commit
 // consumes the slot's allowance too. Never persist proxy keys or credentials.
 type recoveryBudget struct {
-	Next     time.Time            `json:"next"`
-	Refusals int                  `json:"refusals,omitempty"`
-	Slots    map[string]time.Time `json:"slots"`
-	Lost     map[string]int       `json:"lost,omitempty"`
+	Next      time.Time            `json:"next"`
+	HoldUntil time.Time            `json:"hold_until"`
+	Refusals  int                  `json:"refusals,omitempty"`
+	Slots     map[string]time.Time `json:"slots"`
+	Lost      map[string]int       `json:"lost,omitempty"`
 }
 
 func recoverySlotName(key string) string {
@@ -130,19 +131,9 @@ func recoveryBudgetPath(network string) string {
 }
 
 func readRecoveryBudgetLocked(path string, now time.Time) (recoveryBudget, error) {
-	b := recoveryBudget{Slots: map[string]time.Time{}, Lost: map[string]int{}}
-	data, err := os.ReadFile(path)
+	b, err := readRecoveryBudgetFile(path, now)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return b, nil
-		}
 		return b, err
-	}
-	if json.Unmarshal(data, &b) != nil || b.Slots == nil || b.Refusals < 0 {
-		return b, errors.New("recovery budget unreadable")
-	}
-	if b.Lost == nil {
-		b.Lost = map[string]int{}
 	}
 	for slot, until := range b.Slots {
 		if !now.Before(until) {
@@ -210,6 +201,10 @@ func readRecoveryBudgetFile(path string, now time.Time) (recoveryBudget, error) 
 	if json.Unmarshal(data, &b) != nil || b.Slots == nil || b.Refusals < 0 {
 		return b, errors.New("recovery budget unreadable")
 	}
+	// Older budgets used Next for both spacing and refusal holds.
+	if b.HoldUntil.IsZero() && b.Refusals > 0 {
+		b.HoldUntil = b.Next
+	}
 	if b.Lost == nil {
 		b.Lost = map[string]int{}
 	}
@@ -262,7 +257,9 @@ func giveBackRecoveryTurn(path, key string, now time.Time) error {
 func recordRecoverySuccess(path, key string, now time.Time) error {
 	return updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
 		slot := recoverySlotName(key)
-		b.Refusals = 0
+		if !b.HoldUntil.After(now) {
+			b.Refusals = 0
+		}
 		b.Slots[slot] = now.Add(recoverySlotCooldown)
 		delete(b.Lost, slot)
 		return true
@@ -276,17 +273,26 @@ func recordRecoveryRefusalTurn(path, key string, retryAfter time.Duration, now t
 	err := updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
 		slot := recoverySlotName(key)
 		delete(b.Slots, slot)
-		b.Refusals++
-		hold = recoveryRefusalDelay(b.Refusals)
-		if retryAfter > hold {
-			hold = retryAfter
-		}
-		if until := now.Add(hold); until.After(b.Next) {
-			b.Next = until
-		}
+		hold = b.recordRefusal(retryAfter, now)
 		return true
 	})
 	return hold, err
+}
+
+func (b *recoveryBudget) recordRefusal(retryAfter time.Duration, now time.Time) time.Duration {
+	b.Refusals++
+	hold := recoveryRefusalDelay(b.Refusals)
+	if retryAfter > hold {
+		hold = retryAfter
+	}
+	until := now.Add(hold)
+	if until.After(b.HoldUntil) {
+		b.HoldUntil = until
+	}
+	if until.After(b.Next) {
+		b.Next = until
+	}
+	return b.HoldUntil.Sub(now)
 }
 
 func recoveryRefusalDelay(refusals int) time.Duration {
@@ -353,14 +359,7 @@ func recordRecoveryHold(account string, retryAfter time.Duration, now time.Time)
 	}
 	var hold time.Duration
 	err := updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
-		b.Refusals++
-		hold = recoveryRefusalDelay(b.Refusals)
-		if retryAfter > hold {
-			hold = retryAfter
-		}
-		if until := now.Add(hold); until.After(b.Next) {
-			b.Next = until
-		}
+		hold = b.recordRefusal(retryAfter, now)
 		return true
 	})
 	if err != nil {
@@ -380,7 +379,7 @@ func resetRecoveryRefusals(account string, now time.Time) {
 		return
 	}
 	_ = updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
-		if b.Refusals == 0 {
+		if b.Refusals == 0 || b.HoldUntil.After(now) {
 			return false
 		}
 		b.Refusals = 0
