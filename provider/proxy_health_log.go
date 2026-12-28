@@ -296,12 +296,17 @@ func formatEventLines(r connect.ProxyHealthReport, now time.Time) []string {
 
 const proxyHealthLogMaxBytes = 20 * 1024 * 1024 // 20 MB
 
-// proxyHealthLogMu serialises every append and rotation of proxy_health.log.
-// Two independent writers touch that file: the retention writer (a long-lived
-// goroutine holding an open handle) and writeProxyHealthEvents (the heartbeat).
-// Without a shared lock, a rotation by one renames the file out from under the
-// other's open descriptor, and the loser's subsequent writes land in the renamed
-// generation; the next rotation then overwrites .1 and those events are gone.
+// proxyRetentionLogPath is the append-only retention telemetry log beside
+// proxy_health.log. It has its own rotation and size cap, so a burst of
+// retention events cannot rotate health history out of proxy_health.log.
+func proxyRetentionLogPath(dir string) string {
+	return filepath.Join(dir, "proxy_retention.log")
+}
+
+// proxyHealthLogMu serialises every append and rotation of the persistent
+// health and retention logs. proxy_health.log and proxy_retention.log have
+// separate writers and separate rotation files, so a retention burst cannot
+// rotate or overwrite health transition history.
 var proxyHealthLogMu sync.Mutex
 
 // proxyHealthDir resolves the directory for the persistent files:
@@ -454,10 +459,11 @@ func startRetentionEventWriter() {
 	})
 }
 
-// retentionLogWriter appends retention lines to proxy_health.log, keeping the
-// file open across batches. The handle is reopened when the file is rotated:
-// renaming a path that is still open would leave every later append going to
-// the rotated generation, so the writer must notice the rename and reopen.
+// retentionLogWriter appends retention lines to proxy_retention.log, keeping
+// the file open across batches. The handle is reopened when the path no longer
+// names the same file: renaming a path that is still open would leave every
+// later append going to the rotated generation, so the writer must notice the
+// replacement and reopen.
 type retentionLogWriter struct {
 	path   string
 	f      *os.File
@@ -478,13 +484,12 @@ func (w *retentionLogWriter) write(events []string) {
 	}
 	proxyHealthLogMu.Lock()
 	defer proxyHealthLogMu.Unlock()
-	// The other writer (writeProxyHealthEvents) rotates by renaming the file
-	// under this lock, which leaves an open handle here pointing at the rotated
-	// generation while the path string is unchanged. Compare the handle with
-	// what the path names NOW, and reopen when they differ. The live size is
-	// re-read at the same time, because the other writer's appends never pass
-	// through w.bytes.
-	if size, live := w.liveSize(filepath.Join(dir, "proxy_health.log")); live {
+	// A rotation or replacement of the retention file leaves an open handle
+	// here pointing at the old generation while the path string is unchanged.
+	// Compare the handle with what the path names NOW, and reopen when they
+	// differ. The live size is re-read at the same time, because bytes added
+	// outside this writer never pass through w.bytes.
+	if size, live := w.liveSize(proxyRetentionLogPath(dir)); live {
 		w.bytes = size
 	} else {
 		w.reopen(dir)
@@ -520,9 +525,8 @@ func (w *retentionLogWriter) write(events []string) {
 	}
 	n, err := w.f.WriteString(b.String())
 	if err != nil {
-		// The handle went bad (rotation by the OTHER writer, truncation, disk).
-		// Drop it so the next batch reopens rather than writing into a dead
-		// file forever.
+		// The handle went bad (replaced, truncated, disk). Drop it so the next
+		// batch reopens rather than writing into a dead file forever.
 		w.close()
 		return
 	}
@@ -532,8 +536,7 @@ func (w *retentionLogWriter) write(events []string) {
 // liveSize reports whether the open handle is still the file path names, and
 // that file's current size. It is false when there is no handle, the handle was
 // opened for a different path, the path no longer exists, or the path now names
-// a different file (the other writer rotated it). The caller holds
-// proxyHealthLogMu.
+// a different file (rotated or replaced). The caller holds proxyHealthLogMu.
 func (w *retentionLogWriter) liveSize(path string) (int64, bool) {
 	if w.f == nil || w.path != path {
 		return 0, false
@@ -551,7 +554,7 @@ func (w *retentionLogWriter) liveSize(path string) (int64, bool) {
 
 func (w *retentionLogWriter) reopen(dir string) {
 	w.close()
-	w.path = filepath.Join(dir, "proxy_health.log")
+	w.path = proxyRetentionLogPath(dir)
 	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return

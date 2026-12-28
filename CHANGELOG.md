@@ -47,6 +47,8 @@
 
 ### Fixed
 
+- **Retention telemetry no longer fills the proxy health history.** A retained item acknowledged before its ack timeout no longer logs a `retain_ack` row with a negative held time. Retention rows go to `proxy_retention.log` (rotated at 20 MB, one generation kept), so `proxy_health.log` keeps the dead, recovered and never-up history.
+
 - **A client's IPv6 connection through a proxy is always tried.** After three failed IPv6 connections the provider refused every IPv6 connection through that proxy for 15 minutes, its clients' included. That rule now covers only the provider's own connections.
 
 - **The apps' speed test answers its edge-case requests.** `HEAD /ping` gets its headers and no body. `GET /download/0` gets no body. A chunked upload is answered at its last chunk, with the decoded size.

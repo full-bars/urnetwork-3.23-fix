@@ -43,6 +43,18 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 - `urnet-tools update` does not install an older release unless `--tag` names it.
 - Docker (`docker/scripts/provider_common.sh`): only exit code 78 clears the stored token. Three consecutive crashes exit with code 1. The nightly watcher no longer starts a second provider.
 
+## Retention telemetry log and ack event (2026-12-28)
+
+**Purpose**: Keep retention telemetry out of the proxy health history and report a real hold time on a retained ack.
+
+**Files changed**: `transfer.go`, `provider/proxy_health_log.go`, `provider/retention_writer_test.go`, `LOG_REFERENCE.md`, `CHANGELOG.md`. **Files added**: `transfer_retain_ack_test.go`.
+
+**Behavior**:
+- A `retain_ack` event fires only when a retained item was acknowledged after its ack timeout. `held` is the time past that timeout and is positive. Acks before the timeout no longer emit an event or log line.
+- Retention rows (`RETAIN`) go to `proxy_retention.log` (rotated to `.1` at 20 MB, one generation kept). `proxy_health.log` keeps only health transitions, so retention telemetry cannot rotate dead or recovered history away.
+
+**How to Identify in New Upstream**: search for `proxyRetentionLogPath` and `retain_ack held=`.
+
 ---
 
 ## Receive hold limits and full-contract nack refusal (2026-12-23)

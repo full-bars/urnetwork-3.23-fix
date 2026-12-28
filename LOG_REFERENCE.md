@@ -51,7 +51,7 @@ The provider resumed writing to the named file after it was replaced or removed,
 
 ### Other append logs
 
-The retention writer for `proxy_health.log` compares its open file with the path before each batch and reopens after a replacement. Its other writer opens and closes the file per batch. `events.log` and fatal log records open and close per call. Enforcement, usage history, action ledger, baseline and grade logs likewise open and close for each append. These short-lived descriptors can still race with a concurrent rotation for an individual record, but do not remain orphaned across subsequent appends.
+The retention writer for `proxy_retention.log` compares its open file with the path before each batch and reopens after a replacement. The `proxy_health.log` writer opens and closes the file per batch. `events.log` and fatal log records open and close per call. Enforcement, usage history, action ledger, baseline and grade logs likewise open and close for each append. These short-lived descriptors can still race with a concurrent rotation for an individual record, but do not remain orphaned across subsequent appends.
 
 The important log's RAM fallback is excluded from periodic reopen checks. It is trimmed in place, but removal or replacement by another process can still orphan its descriptor.
 
@@ -1113,6 +1113,16 @@ With no held slots the wording is the same as before. When nothing is up and slo
 | `RECOVERED` | A proxy that was down came back up. `after=` shows how long it was down (only when a `downSince` was recorded). |
 | `DROPPED` | A proxy that was up went down (worked before, now not). |
 | `NEVER UP` | A proxy that never connected within a full pulse cycle. Emitted **once per proxy** (the `deadLogged` latch) prevents repeat rows for the same proxy. |
+
+### `proxy_retention.log` row format
+
+Retention telemetry is appended to `proxy_retention.log` beside `proxy_health.log` (rotated to `proxy_retention.log.1` at 20 MB, one generation kept). The separate file stops a burst of retention rows from filling `proxy_health.log` or rotating its transition history away.
+
+```
+| 2026-08-04T00:12:03Z | RETAIN    | -                |                       | retain_ack held=3s msg=1a2b bytes=1200 sendCount=2 |
+```
+
+Rows carry `RETAIN` and the event text. `retain_ack` reports an item acknowledged after its ack timeout and the time held past that timeout, `retain_drop` a backstop drop, `retain_seq_exit` a retained item dropped on sequence teardown, `retain_cap_denied` a retention cap refusal, and `retain_silence` a sequence that ended while its destination acknowledged nothing.
 
 > [!IMPORTANT]
 > `NEVER UP` rows were unreachable before the connecting-state bound shipped (the `!connecting` gate could never pass for a never-up proxy, so the path was latently dead). A fleet that has never seen `NEVER UP` rows will start seeing them for proxies that genuinely never connected within 65 minutes. This is a fixed latent bug; the rows are diagnostics only and nothing alerts on them.

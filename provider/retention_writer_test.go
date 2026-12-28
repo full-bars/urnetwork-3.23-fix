@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 // The retention writer used to do a full open/stat/write/close cycle PER
@@ -29,7 +32,7 @@ func TestRetentionWriterWritesEveryEventInOrder(t *testing.T) {
 		}
 		w.write(batch)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "proxy_health.log"))
+	b, err := os.ReadFile(proxyRetentionLogPath(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,7 @@ func TestRetentionBatchDrainsMoreThanOneEvent(t *testing.T) {
 func TestRetentionWriterRotatesBeforeTheCrossingWrite(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_PROXY_HEALTH_DIR", dir)
-	path := filepath.Join(dir, "proxy_health.log")
+	path := proxyRetentionLogPath(dir)
 
 	w := newRetentionLogWriter()
 	defer w.close()
@@ -181,25 +184,83 @@ func itoa(i int) string {
 	return string(b)
 }
 
-// The heartbeat writer (writeProxyHealthEvents) rotates proxy_health.log by
-// renaming it while the retention writer still holds an open handle. Comparing
-// the path string cannot see that: the path is unchanged, the handle now points
-// at the renamed generation, and on POSIX writes to it still succeed. Every
-// later RETAIN line then went to .1, and the next rotation replaced .1 and
-// deleted them. The writer must notice the handle no longer names the live file
-// and reopen it.
-func TestRetentionWriterReopensAfterTheHeartbeatRotatesTheFile(t *testing.T) {
+// Retention rows go to their own capped file. proxy_health.log keeps the
+// dead/recovered transition history even while retention telemetry writes and
+// rotates at full speed.
+func TestRetentionLogKeepsHealthHistorySeparate(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_PROXY_HEALTH_DIR", dir)
-	path := filepath.Join(dir, "proxy_health.log")
+
+	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	report := connect.ProxyHealthReport{
+		Recovered:     []connect.ProxyEvent{{Index: 1, Address: "b:1", After: time.Minute}},
+		NewlyDegraded: []connect.ProxyEvent{{Index: 2, Address: "c:1"}},
+	}
+	writeProxyHealthEvents(dir, report, now)
+	healthPath := filepath.Join(dir, "proxy_health.log")
+	healthBefore, err := os.ReadFile(healthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(healthBefore), "RECOVERED") || !strings.Contains(string(healthBefore), "DROPPED") {
+		t.Fatalf("health log missing transition rows: %q", healthBefore)
+	}
+
+	w := newRetentionLogWriter()
+	defer w.close()
+	w.write([]string{"retain_ack held=1s msg=aa bytes=1 sendCount=1"})
+
+	healthAfter, err := os.ReadFile(healthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(healthAfter) != string(healthBefore) {
+		t.Fatalf("retention write changed proxy_health.log: before=%q after=%q", healthBefore, healthAfter)
+	}
+	retention, err := os.ReadFile(proxyRetentionLogPath(dir))
+	if err != nil || !strings.Contains(string(retention), "retain_ack held=1s") {
+		t.Fatalf("retention row missing from proxy_retention.log: err=%v body=%q", err, retention)
+	}
+
+	// Rotating the full retention log must not touch the health log.
+	if err := os.Truncate(proxyRetentionLogPath(dir), proxyHealthLogMaxBytes); err != nil {
+		t.Fatal(err)
+	}
+	w.write([]string{"crossing-line"})
+	if _, err := os.Stat(proxyRetentionLogPath(dir) + ".1"); err != nil {
+		t.Fatalf("retention log did not rotate: %v", err)
+	}
+	if _, err := os.Stat(healthPath + ".1"); !os.IsNotExist(err) {
+		t.Fatalf("retention rotation also rotated proxy_health.log: %v", err)
+	}
+	healthAfterRotation, err := os.ReadFile(healthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(healthAfterRotation) != string(healthBefore) {
+		t.Fatalf("retention rotation changed proxy_health.log: before=%q after=%q", healthBefore, healthAfterRotation)
+	}
+}
+
+// A rotated or replaced retention file must leave the open handle pointing at
+// the old generation's successor. Comparing the path string cannot see the
+// swap because the path is unchanged, and writes to the old handle still
+// succeed on POSIX. The writer must compare the handle with the path and
+// reopen it.
+func TestRetentionWriterReopensAfterTheFileIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URNETWORK_PROXY_HEALTH_DIR", dir)
+	path := proxyRetentionLogPath(dir)
 
 	w := newRetentionLogWriter()
 	defer w.close()
 	w.write([]string{"before-rotation"})
 
-	// the other writer rotates the file and starts a fresh one
-	rotateIfNeeded(path, 0)
-	if err := os.WriteFile(path, []byte("| heartbeat line |\n"), 0o644); err != nil {
+	// the file is rotated and a fresh one takes its place
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("| replacement line |\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,33 +271,33 @@ func TestRetentionWriterReopensAfterTheHeartbeatRotatesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(live), "after-rotation") {
-		t.Fatalf("a RETAIN line written after the rotation must land in the live file, live=%q", live)
+		t.Fatalf("a RETAIN line written after the replacement must land in the live file, live=%q", live)
 	}
 	rotated, err := os.ReadFile(path + ".1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(rotated), "after-rotation") {
-		t.Fatalf("a RETAIN line written after the rotation went into the rotated generation: %q", rotated)
+		t.Fatalf("a RETAIN line written after the replacement went into the rotated generation: %q", rotated)
 	}
 	if !strings.Contains(string(rotated), "before-rotation") {
 		t.Fatalf("the rotated generation must keep what was written before it: %q", rotated)
 	}
 }
 
-// The byte count that triggers rotation is the writer's own; appends by the
-// heartbeat writer make it stale. Re-reading the live size under the lock keeps
-// the 20 MB cap honest.
+// The byte count that triggers rotation is the writer's own. Re-reading the
+// live size under the lock keeps the 20 MB cap honest if the file grew outside
+// the cached count.
 func TestRetentionWriterRefreshesItsSizeFromTheLiveFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("URNETWORK_PROXY_HEALTH_DIR", dir)
-	path := filepath.Join(dir, "proxy_health.log")
+	path := proxyRetentionLogPath(dir)
 
 	w := newRetentionLogWriter()
 	defer w.close()
 	w.write([]string{"first"})
 
-	// the heartbeat writer appends through its own handle
+	// another process appends through its own handle
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
