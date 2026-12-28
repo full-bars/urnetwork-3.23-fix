@@ -190,6 +190,8 @@ var controlKeyCanonical = map[string]string{
 	"proxy-dualstack":             "proxy_dualstack",
 	"proxy_dualstack":             "proxy_dualstack",
 	"pprof":                       "pprof",
+	"log-level":                   "log_level",
+	"log_level":                   "log_level",
 	"proxy-url-max":               "proxy_url_max",
 	"proxy_url_max":               "proxy_url_max",
 	"metrics-proxy-series":        "metrics_proxy_series",
@@ -261,6 +263,12 @@ func validateControlValue(canonicalKey, value string) error {
 	case "dns_servers":
 		if _, err := connect.ParseDnsServers(value); err != nil {
 			return fmt.Errorf("dns-servers: %w", err)
+		}
+	case "log_level":
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "quiet", "normal":
+		default:
+			return fmt.Errorf("log-level: must be quiet or normal (got %q)", value)
 		}
 	case "extender_discovery":
 		switch strings.ToLower(strings.TrimSpace(value)) {

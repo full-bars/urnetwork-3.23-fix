@@ -591,6 +591,7 @@ var liveEffectKeys = map[string]bool{
 	"extender_seed_mirrors":       true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,
+	"log_level":                   true,
 }
 
 // needsRestart returns true if setting this key requires a provider restart
@@ -632,6 +633,10 @@ func validateControlValue(key, value string) error {
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
 			return fmt.Errorf("tls_hello: must be go or chrome (on and off also work: on is chrome, off is go), got %q", value)
+		}
+	case "log_level":
+		if _, ok := parseLogLevel(value); !ok {
+			return fmt.Errorf("log_level: must be quiet or normal (got %q)", value)
 		}
 	case "extender_discovery":
 		if !validExtenderDiscoveryMode(value) {
@@ -841,6 +846,10 @@ func applyLiveDefault(key string, scoped ...*controlState) error {
 		// Clearing the key hands the decision back to URNETWORK_H3, which is
 		// what a restart would use, so the live state matches the persisted one.
 		return applyLiveSideEffect(key, h3DefaultModeName())
+	}
+	if key == "log_level" {
+		// Clearing hands the decision back to URNETWORK_LOG_LEVEL.
+		return applyLiveSideEffect(key, resolveLogLevel(state))
 	}
 	if key == "extender" {
 		// Clearing hands the decision back to URNETWORK_EXTENDER (or the on
@@ -1720,6 +1729,8 @@ var applyLiveSideEffect = func(key, value string) error {
 		return applyExtenderLive(value)
 	case "pprof":
 		return applyPprofMode(value)
+	case "log_level":
+		return applyLogLevel(value)
 	case "metrics_listen":
 		return applyMetricsListenLive()
 	case "h3":
@@ -2039,6 +2050,10 @@ func startDefaultMetrics(state *controlState, hotSwapCandidate bool) {
 }
 
 func applyPersistedRuntimeTuning(state *controlState) {
+	// first, so the settings below log at the chosen level
+	if err := applyLiveSideEffect("log_level", resolveLogLevel(state)); err != nil {
+		tlog("[control] failed to apply log_level: %s\n", err)
+	}
 	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit"} {
 		value, ok := state.get(key)
 		if !ok {

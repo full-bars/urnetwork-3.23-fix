@@ -829,10 +829,19 @@ func (self *ContractManager) HandleControlFrame(contractKey ContractKey, frame *
 						if self.settings != nil && self.settings.ProxyDescription != "" {
 							proxyTag = " | " + self.settings.ProxyDescription
 						}
-						self.client.log.Infof("💚 [contract] acquired%s size=%s destination=%s\n",
-							proxyTag,
-							ByteCountHumanReadable(ByteCount(storedContract.GetTransferByteCount())),
-							contractKey.Destination.DestinationId)
+						if QuietLog() {
+							noteQuietContractEvent(time.Now(), fmt.Sprintf("[contract] acquired%s size=%s destination=%s",
+								proxyTag,
+								ByteCountHumanReadable(ByteCount(storedContract.GetTransferByteCount())),
+								contractKey.Destination.DestinationId))
+						} else {
+							self.client.log.Infof("💚 [contract] acquired%s size=%s destination=%s\n",
+								proxyTag,
+								ByteCountHumanReadable(ByteCount(storedContract.GetTransferByteCount())),
+								contractKey.Destination.DestinationId)
+						}
+						contractsOpenedTotal.Add(1)
+						contractsOpenedByteTotal.Add(uint64(storedContract.GetTransferByteCount()))
 						atomic.AddUint64(&contractsAcquired, 1)
 						self.clearDenial(contractKey.Destination.DestinationId)
 						return nil
@@ -860,6 +869,7 @@ func (self *ContractManager) HandleControlFrame(contractKey ContractKey, frame *
 		for _, contractError := range contractErrors {
 			self.client.log.Infof("⛔ [contract] denied%s = %s destination=%s\n", proxyTag, contractError, contractKey.Destination.DestinationId)
 			atomic.AddUint64(&contractsDenied, 1)
+			contractsDeniedTotal.Add(1)
 			c := func() {
 				contractStatus := &ContractStatus{
 					Key:   contractKey,
@@ -1537,9 +1547,13 @@ func (self *ContractManager) CloseContractWithCheckpoint(
 		if self.settings != nil {
 			proxyDesc = self.settings.ProxyDescription
 		}
-		self.client.log.Infof("%s\n",
-			closeContractLineWithProxy(checkpoint, ackedByteCount, allottedByteCount, util, contractKey.Destination.DestinationId, proxyDesc))
+		if !QuietLog() {
+			self.client.log.Infof("%s\n",
+				closeContractLineWithProxy(checkpoint, ackedByteCount, allottedByteCount, util, contractKey.Destination.DestinationId, proxyDesc))
+		}
 		if !checkpoint {
+			contractsClosedTotal.Add(1)
+			contractsAckedByteTotal.Add(uint64(ackedByteCount))
 			atomic.AddUint64(&contractUtilSum, uint64(util))
 		}
 	}

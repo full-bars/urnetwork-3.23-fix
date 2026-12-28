@@ -408,6 +408,7 @@ func RegisterProxy(index int, address, key string) {
 	}
 	if h.key != key {
 		h.cellRevision++
+		backendHealth.Forget(index)
 	}
 	if h.key != "" && h.key != key {
 		h.clientLimit = nil
@@ -694,6 +695,28 @@ func UnregisterProxy(id int) {
 		retireProxyV6Locked(h.bw)
 	}
 	delete(proxyHealthByIndex, id)
+	backendHealth.Forget(id)
+}
+
+// ProxyBackendStates lists every registered slot with what its transport says,
+// for the backend health summary. Unlike the health snapshot it changes no
+// baseline, so it can be called at any rate.
+func ProxyBackendStates() []BackendProxyState {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	now := time.Now()
+	states := make([]BackendProxyState, 0, len(proxyHealthByIndex))
+	for _, idx := range sortedIndicesLocked() {
+		h := proxyHealthByIndex[idx]
+		states = append(states, BackendProxyState{
+			Index:    idx,
+			Address:  h.address,
+			Up:       h.currentlyUp,
+			Starting: !h.currentlyUp && h.connectingActive(now),
+			Held:     !h.clientLimitUntil(now).IsZero(),
+		})
+	}
+	return states
 }
 
 // ProxyHealthCount returns the number of registered proxies (0 = non-proxy mode).
@@ -1607,6 +1630,7 @@ func UnregisterProxyByKey(key string) {
 	for idx, entry := range proxyHealthByIndex {
 		if entry == h {
 			delete(proxyHealthByIndex, idx)
+			backendHealth.Forget(idx)
 			break
 		}
 	}

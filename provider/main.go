@@ -2507,7 +2507,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			// (keepalive), so without this gate every proxy prints a line every tick
 			// (thousands of lines), burying other log output. The total rollup below
 			// still accounts for all proxies, active or idle.
-			if clients == 0 {
+			// quiet hides the per-proxy detail; the total line below and the
+			// backend health summary stay
+			if clients == 0 || connect.QuietLog() {
 				continue
 			}
 			ageStr := ""
@@ -3636,6 +3638,7 @@ func provide(opts docopt.Opts) {
 	go connect.HandleError(func() { runEarningWindows(ctx) })
 	startLifetimeCollector(ctx)
 	go connect.HandleError(func() { runProfitHeartbeat(ctx) })
+	go connect.HandleError(func() { runBackendHealthLog(ctx) })
 	go connect.HandleError(func() { runBillableRateWriter(ctx) })
 	go connect.HandleError(func() { runNodeSnapshotSampler(ctx) })
 	if os.Getenv("NOTIFY_SOCKET") != "" {
@@ -7890,6 +7893,12 @@ func proxyActivity() {
 
 		// Recent contracts
 		contractMu.Lock()
+		if ok {
+			// the quiet log level keeps "acquired" lines out of the log
+			if data, err := os.ReadFile(filepath.Join(healthDir, contractEventsFileName)); err == nil {
+				recentContracts = mergeContractEvents(recentContracts, string(data), maxEvents)
+			}
+		}
 		if len(recentContracts) > 0 {
 			out.WriteString(fmt.Sprintf("\nRecent Contracts:\n"))
 			start := len(recentContracts) - 10
@@ -7905,6 +7914,32 @@ func proxyActivity() {
 		out.WriteString("\n[q] quit\n")
 		fmt.Print(out.String())
 	}
+}
+
+// mergeContractEvents adds the events of the state file that the view does not
+// show yet and keeps the newest limit lines, in time order.
+func mergeContractEvents(recent []string, data string, limit int) []string {
+	seen := map[string]bool{}
+	for _, line := range recent {
+		seen[line] = true
+	}
+	added := false
+	for _, line := range strings.Split(data, "\n") {
+		if line != "" && !seen[line] {
+			recent = append(recent, line)
+			added = true
+		}
+	}
+	if added {
+		// glog lines lead with a severity letter before the same MMDD time
+		sort.SliceStable(recent, func(i int, j int) bool {
+			return strings.TrimLeft(recent[i], "IWE") < strings.TrimLeft(recent[j], "IWE")
+		})
+	}
+	if limit < len(recent) {
+		recent = recent[len(recent)-limit:]
+	}
+	return recent
 }
 
 func activitySnapshot(shmLog string) {

@@ -1144,6 +1144,52 @@ An hourly retry sweep is performed to wake stalled transports. This marker logs 
 
 ---
 
+## 🔇 Quiet log level and `[health][backend]`
+
+The default log level is `normal`. `urnet-tools set log-level quiet` hides the lines that fill most of a large log. The change is live. `urnet-tools set log-level normal` brings them back. `URNETWORK_LOG_LEVEL=quiet` sets it at start. A saved setting wins over the variable.
+
+On a sample of about 22 minutes from a host with about 2000 proxies, the hidden lines were about 94% of the log bytes.
+
+Errors, warnings and state changes are never hidden. A failed `[net][s]select` line stays (it is rate limited as before). `[contract] denied` and `[contract]oob err` stay. Proxy up, down, degraded, recovered, held and identity refused lines stay.
+
+| Hidden line | Where you find the same facts in quiet mode |
+| :--- | :--- |
+| `[net][s]select: ... success=N` (a request that worked) | `[health][backend]` summary every 5 minutes: proxies that talk to the backend, requests `ok` and `errors`. A `[health][backend]` warning when a proxy has no good request. |
+| `[contract] acquired` | Summary `contracts opened=N (bytes)`. `urnet-tools proxy activity` still lists the last events. `urnet_*` contract metrics. |
+| `[contract] closed` and `checkpointed` | Summary `closed=N acked=bytes`. The `[health]` contract figures stay. |
+| transfer `contract set <id>` | Summary `contracts opened=N`. |
+| `pool[...] tag=N ...` and the healthy pool verdict after it | The `[health][pool]` line every 5 minutes. A pool warning stays. |
+| `[traffic] proxy[N] ...` (one line for each active proxy) | `[traffic] total` every 5 minutes and the summary `traffic rx= tx=`. `urnet-tools proxy traffic` lists each proxy. |
+
+### The summary
+
+```
+❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GB) closed=1180 acked=310.00 MB denied=4; traffic rx=2.10 GB tx=1.90 GB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
+```
+
+| Field | Meaning |
+|---|---|
+| talk to the backend normally | At least one API request worked in this period. |
+| failing | At least 3 failed requests with no success between them, over 5 minutes or more. |
+| idle | The transport is up and the proxy made no request. This is not a failure. A proxy makes requests only when a client needs a contract or a token needs renewal. |
+| transport down | No platform connection. See the `[health][proxies]` lines. |
+| starting | Still connects for the first time, or waits for its turn to reconnect. |
+| held | The platform client limit holds it. |
+| with few errors | Errors only, too few or too new to call it failing. |
+
+A request with no answer, an HTTP 401, 403, 429 or 5xx counts as an error. Only API requests count. A platform connection that is only idle makes no request.
+
+### State change lines
+
+```
+⚠️ [health][backend] 40 proxies have no good backend request (causes: 40x Timeout): proxy[1] (...) for 5m: ...; and 35 more
+✅ [health][backend] 40 reach the backend again: proxy[1] (...); and 35 more
+```
+
+Each line names 5 proxies and counts the rest. There is at most one line of each kind every 30 seconds. A proxy is reported once for each failure period. `[health][backend]` lines also go to the important log.
+
+---
+
 ## 🔀 Outbound Connection Health (3.23-fix variant)
 
 ```
@@ -1190,6 +1236,8 @@ The selector tracks per-strategy success rates and prefers whichever is most rel
 ---
 
 ## 📡 Relay Traffic Rates
+
+With `log-level quiet` the per-proxy `[traffic]` lines are hidden. The `total` line stays.
 
 ```
 [traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 active_proxies=2 billable_today=1.5 GB earning=yes

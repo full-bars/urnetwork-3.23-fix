@@ -331,6 +331,7 @@ func TestControlClient_AllKeysCanonicalizationAndValidation(t *testing.T) {
 		{"proxy-target-family", "proxy_target_family", "proxy"},
 		{"proxy-ipv6-probe", "proxy_ipv6_probe", "on"},
 		{"h1-plus", "h1_plus", "on"},
+		{"log-level", "log_level", "quiet"},
 		{"oom-cap", "oom_cap", "shadow"},
 		{"metrics", "metrics", "on"},
 		{"extender", "extender", "on"},

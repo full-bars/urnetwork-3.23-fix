@@ -490,7 +490,9 @@ func poolStats(pools []*messagePool) {
 						defer debugStateLock.Unlock()
 						caller = poolCallerLabel(tagCallers[uint8(tag)])
 					}()
-					DefaultLogger().Infof("pool[%d] tag=%d [%s] r=%d/t=%d/c=%d = %.2f%% return / %.2f%% reuse\n", pool.size, tag, caller, returned, taken, created, 100*ratio, 100*reuse)
+					if !QuietLog() {
+						DefaultLogger().Infof("pool[%d] tag=%d [%s] r=%d/t=%d/c=%d = %.2f%% return / %.2f%% reuse\n", pool.size, tag, caller, returned, taken, created, 100*ratio, 100*reuse)
+					}
 					stats = append(stats, poolTagStat{PoolSize: pool.size, Tag: tag, Caller: caller, Taken: taken, Returned: returned, Created: created})
 				}
 			}
@@ -499,7 +501,9 @@ func poolStats(pools []*messagePool) {
 		// One line at the end of the dump says whether any of the above is a
 		// problem, so nobody has to read the wall of counters to find out.
 		if summary := watch.observe(stats); summary.Healthy() {
-			DefaultLogger().Infof("%s\n", summary)
+			if !QuietLog() {
+				DefaultLogger().Infof("%s\n", summary)
+			}
 		} else {
 			DefaultLogger().Warningf("%s\n", summary)
 		}

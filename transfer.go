@@ -3921,7 +3921,9 @@ func (self *SendSequence) updateContract(messageByteCount ByteCount) bool {
 				)
 
 				// FIXME
-				self.log.Infof("[s]%s->%s...%s s(%s) contract set %s\n", self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId, nextSendContract.contractId)
+				if !QuietLog() {
+					self.log.Infof("[s]%s->%s...%s s(%s) contract set %s\n", self.client.ClientTag(), self.intermediaryIds, self.destination.DestinationId, self.destination.StreamId, nextSendContract.contractId)
+				}
 
 				return true
 

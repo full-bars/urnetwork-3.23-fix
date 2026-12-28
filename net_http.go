@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 
-	// "errors"
+	"errors"
 	"fmt"
 	"io"
 	mathrand "math/rand"
@@ -1231,7 +1231,9 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 					self.mutex.Lock()
 					self.failureCount = 0
 					self.mutex.Unlock()
-					self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
+					if !QuietLog() {
+						self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
+					}
 					self.noteExtenderReached(dialer)
 					return result
 				}
@@ -1349,8 +1351,10 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 
 	result, evalErr := self.parallelEvalErr(request.Context(), eval, false)
 	if result == nil {
+		self.noteBackendRequest(request.Context().Err(), nil, evalErr)
 		return nil, evalErr
 	}
+	self.noteBackendRequest(request.Context().Err(), &result.httpResult, result.err)
 	return &result.httpResult, result.err
 }
 
@@ -1363,6 +1367,17 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	// 2. retest and expand dialers using get of the hello request.
 	//    This is a basic ping to the server, which is run in parallel.
 	// 3. continue from 1 until timeout
+
+	// the last dial error, so a request that only times out still names a cause
+	var lastErrMutex sync.Mutex
+	var lastErr error
+	noteErr := func(err error) {
+		if err != nil {
+			lastErrMutex.Lock()
+			defer lastErrMutex.Unlock()
+			lastErr = err
+		}
+	}
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		httpClient := self.httpClientForDialer(dialer)
@@ -1382,6 +1397,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		noteErr(err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1407,6 +1423,7 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
+		noteErr(err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1429,8 +1446,16 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 
 	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
 	if result == nil {
+		lastErrMutex.Lock()
+		cause := lastErr
+		lastErrMutex.Unlock()
+		if cause == nil {
+			cause = errors.New("timeout")
+		}
+		self.noteBackendRequest(request.Context().Err(), nil, cause)
 		return nil, fmt.Errorf("Timeout.")
 	}
+	self.noteBackendRequest(request.Context().Err(), &result.httpResult, result.err)
 	return &result.httpResult, result.err
 }
 
