@@ -343,3 +343,61 @@ func TestDohNamedPlainServerPrivateAnswerIsTrusted(t *testing.T) {
 		}
 	})
 }
+
+// When dns-servers names plain DNS servers, the bootstrap plain fallback dials
+// those same named servers and must trust their private platform answers for
+// the full fallback expiration instead of demoting them to MinCacheTtl.
+func TestDohNamedPlainBootstrapPrivateAnswerIsTrusted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prev := UserDnsServers()
+		defer SetUserDnsServers(prev)
+		SetUserDnsServers(DnsServers{PlainIpv4: []string{"10.0.0.53"}})
+
+		settings := dohDownSettings()
+		settings.DnsResolverSettings = &DnsResolverSettings{}
+		settings.BootstrapPlainDnsDomains = []string{"bringyour.com"}
+		cache := NewDohCache(settings)
+		defer cache.Close()
+		calls := 0
+		cache.bootstrapLookupIP = func(context.Context, string, string) ([]net.IP, error) {
+			calls++
+			return []net.IP{net.ParseIP("10.0.0.1")}, nil
+		}
+
+		addrs, authoritative, _ := dohScriptQuery(cache, 15*time.Second, "A", "boot1.bringyour.com")
+		if !authoritative || !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("10.0.0.1")}) {
+			t.Fatalf("first query: got %v authoritative=%t, want trusted 10.0.0.1", addrs, authoritative)
+		}
+		time.Sleep(cache.settings.MinCacheTtl + time.Second)
+		cache.bootstrapLookupIP = func(context.Context, string, string) ([]net.IP, error) {
+			calls++
+			return []net.IP{net.ParseIP("192.0.2.9")}, nil
+		}
+		before := calls
+		addrs, authoritative, _ = dohScriptQuery(cache, 15*time.Second, "A", "boot1.bringyour.com")
+		if calls != before || !authoritative || !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("10.0.0.1")}) {
+			t.Errorf("after MinCacheTtl: got %v authoritative=%t asked=%t, want cached 10.0.0.1", addrs, authoritative, calls != before)
+		}
+
+		// Without named plain servers, a bootstrap private answer is still demoted
+		// to the brief MinCacheTtl last resort.
+		SetUserDnsServers(DnsServers{})
+		cache.bootstrapLookupIP = func(context.Context, string, string) ([]net.IP, error) {
+			calls++
+			return []net.IP{net.ParseIP("10.0.0.1")}, nil
+		}
+		addrs, _, _ = dohScriptQuery(cache, 15*time.Second, "A", "boot2.bringyour.com")
+		if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("10.0.0.1")}) {
+			t.Fatalf("unnamed first query: got %v, want 10.0.0.1", addrs)
+		}
+		time.Sleep(cache.settings.MinCacheTtl + time.Second)
+		cache.bootstrapLookupIP = func(context.Context, string, string) ([]net.IP, error) {
+			calls++
+			return []net.IP{net.ParseIP("192.0.2.9")}, nil
+		}
+		addrs, _, _ = dohScriptQuery(cache, 15*time.Second, "A", "boot2.bringyour.com")
+		if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.9")}) {
+			t.Errorf("unnamed after MinCacheTtl: got %v, want re-queried 192.0.2.9", addrs)
+		}
+	})
+}

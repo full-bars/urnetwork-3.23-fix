@@ -191,9 +191,9 @@ func TestDohDownServfailAfterHeldBackupMissWaitsForRest(t *testing.T) {
 }
 
 // A backup reply with no answer (SERVFAIL or NXDOMAIN) while defaults are
-// marked down still asks the remaining defaults, and a silent probe with a
-// backup SERVFAIL is bounded by the miss cap instead of waiting for the full
-// request timeout.
+// marked down still asks the remaining defaults. A silent probe with a backup
+// SERVFAIL and failing remaining defaults finishes at the lookup deadline
+// without returning a false authoritative miss.
 func TestDohDownBackupNoAnswerAsksRemainingDefaults(t *testing.T) {
 	for _, probe := range []struct {
 		name   string
@@ -222,13 +222,14 @@ func TestDohDownBackupNoAnswerAsksRemainingDefaults(t *testing.T) {
 		}
 	}
 	// When the probe is silent, backups return SERVFAIL, and the remaining
-	// defaults fail, the lookup ends at the cap instead of waiting 15s.
+	// defaults fail, the lookup waits to its deadline without returning an
+	// authoritative miss.
 	scripts := dohScripts(dohScript{say: "fail"}, dohScript{say: "servfail"})
 	scripts["d1"] = dohScript{}
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
-		addrs, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
-		if len(addrs) != 0 || authoritative || took > dohMissHoldCap+3*time.Second {
-			t.Errorf("silent probe + backup servfail: got %v authoritative=%t after %s, want bounded failure", addrs, authoritative, took)
+		addrs, authoritative, took := dohScriptQuery(cache, 5*time.Second, "A", "name.example.com")
+		if len(addrs) != 0 || authoritative || took != 5*time.Second {
+			t.Errorf("silent probe + backup servfail: got %v authoritative=%t after %s, want deadline failure", addrs, authoritative, took)
 		}
 	})
 }
@@ -248,46 +249,74 @@ func dohNegativeTtl(t *testing.T, response []byte) time.Duration {
 	return 0
 }
 
-// A "no address" is held for an earlier server only for dohMissHoldCap after
-// it arrives, also when its own group still waits for a silent server. What the
-// cap ended is kept briefly.
-func TestDohDownHeldMissEndsAtTheCap(t *testing.T) {
-	// the backups start after the head start
-	allBackups := dohScripts(dohScript{}, dohScript{say: "nxdomain"})
-	oneBackup := dohScripts(dohScript{}, dohScript{})
-	oneBackup["b1"] = dohScript{say: "nxdomain"}
-	for name, scripts := range map[string]map[string]dohScript{
-		"every backup":                 allBackups,
-		"one backup, the other silent": oneBackup,
-	} {
+// A backup NXDOMAIN or SERVFAIL must not cut off a slow remaining default or a
+// slow probe before its timeout, and a slow probe answer clears the down mark.
+func TestDohDownSlowDefaultBeatsBackupNoAnswer(t *testing.T) {
+	want := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	cases := []struct {
+		name           string
+		probe          dohScript
+		backup         string
+		rest           dohScript
+		checkClearMark bool
+		checkNoNeg     bool
+	}{
+		{
+			name:       "probe fail + backup nxdomain + rest 2.5s",
+			probe:      dohScript{say: "fail"},
+			backup:     "nxdomain",
+			rest:       dohScript{after: 2500 * time.Millisecond, say: "192.0.2.1"},
+			checkNoNeg: true,
+		},
+		{
+			name:   "probe silent + backup servfail + rest 3.5s",
+			probe:  dohScript{},
+			backup: "servfail",
+			rest:   dohScript{after: 3500 * time.Millisecond, say: "192.0.2.1"},
+		},
+		{
+			name:           "probe 5s + backup nxdomain + rest fail",
+			probe:          dohScript{after: 5 * time.Second, say: "192.0.2.1"},
+			backup:         "nxdomain",
+			rest:           dohScript{say: "fail"},
+			checkClearMark: true,
+		},
+		{
+			name:           "probe 5s + backup servfail + rest fail",
+			probe:          dohScript{after: 5 * time.Second, say: "192.0.2.1"},
+			backup:         "servfail",
+			rest:           dohScript{say: "fail"},
+			checkClearMark: true,
+		},
+	}
+	for _, tc := range cases {
+		scripts := dohScripts(tc.rest, dohScript{say: tc.backup})
+		scripts["d1"] = tc.probe
 		dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
-			addrs, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
-			if len(addrs) != 0 || !authoritative || took < dohMissHoldCap || dohMissHoldCap+2*time.Second < took {
-				t.Errorf("%s: got %v authoritative=%t after %s", name, addrs, authoritative, took)
+			addrs, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "slow.example.com")
+			if !authoritative || !slices.Equal(addrs, want) {
+				t.Fatalf("%s query: got %v authoritative=%t after %s, want %v", tc.name, addrs, authoritative, took, want)
 			}
-			if !dohCached(cache, "A", "name.example.com") {
-				t.Errorf("%s: not cached", name)
+			if tc.checkClearMark && cache.primaryState.down() {
+				t.Errorf("%s: slow probe answered but down mark stayed set", tc.name)
 			}
-			time.Sleep(cache.settings.MinCacheTtl + time.Second)
-			public := dohScript{say: "192.0.2.1"}
-			cache.httpClient = dohScriptClient(dohScripts(public, public))
-			addrs, _, _ = dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
-			if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.1")}) {
-				t.Errorf("%s: got %v after the minimum ttl", name, addrs)
+			if tc.checkNoNeg {
+				cache.httpClient = dohScriptClient(dohScripts(dohScript{say: "192.0.2.1"}, dohScript{say: "192.0.2.1"}))
+				addrs2, auth2, _ := dohScriptQuery(cache, 15*time.Second, "A", "slow.example.com")
+				if !auth2 || !slices.Equal(addrs2, want) {
+					t.Errorf("%s repeat: got %v authoritative=%t, want %v", tc.name, addrs2, auth2, want)
+				}
+			}
+		})
+		dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			response, ok := cache.Forward(ctx, dnsmessage.TypeA, "slow.example.com")
+			if !ok || len(parseDohWire(response, dnsmessage.TypeA).AddrTtls) != 1 {
+				t.Errorf("%s forward: ok=%t, want address", tc.name, ok)
 			}
 		})
 	}
-	dohScriptTest(t, true, allBackups, func(t *testing.T, cache *DohCache) {
-		start := time.Now()
-		response, ok := cache.Forward(t.Context(), dnsmessage.TypeA, "name.example.com")
-		took := time.Since(start)
-		if !ok || !parseDohWire(response, dnsmessage.TypeA).Miss || took < dohMissHoldCap || dohMissHoldCap+2*time.Second < took {
-			t.Fatalf("forward: ok=%t after %s, want the NXDOMAIN at the cap", ok, took)
-		}
-		if ttl := dohNegativeTtl(t, response); cache.settings.MinCacheTtl < ttl {
-			t.Errorf("forward: negative ttl %s", ttl)
-		}
-	})
 }
 
 // A held miss that ends at a shorter DoH reserve deadline is still capped
@@ -333,11 +362,11 @@ func TestDohDownHeldMissEndsAtTheDeadline(t *testing.T) {
 	})
 }
 
-// A public address that arrives before the cap ends still wins.
+// A slow public address from the probed default still beats a backup miss.
 func TestDohDownPublicAnswerWithinTheCapWins(t *testing.T) {
 	scripts := dohScripts(dohScript{}, dohScript{say: "nxdomain"})
 	// the backups answer after about a second
-	scripts["d1"] = dohScript{after: dohMissHoldCap, say: "192.0.2.1"}
+	scripts["d1"] = dohScript{after: 5 * time.Second, say: "192.0.2.1"}
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
 		addrs, _, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
 		if !slices.Equal(addrs, []netip.Addr{netip.MustParseAddr("192.0.2.1")}) {
@@ -352,11 +381,11 @@ func TestDohDownMissEndsAtOnceAfterEarlierStages(t *testing.T) {
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
 		_, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
 		// the backups run one stagger apart, then the remaining three defaults
-		// fail one stagger apart, ending before dohMissHoldCap
+		// fail one stagger apart
 		if !authoritative || took != 3*cache.settings.DohServerStagger {
 			t.Errorf("authoritative=%t after %s", authoritative, took)
 		}
-		// no cap ended this one, so it keeps the fallback lifetime (60s)
+		// no deadline cut this one short, so it keeps the fallback lifetime (60s)
 		time.Sleep(cache.settings.MinCacheTtl + time.Second)
 		if _, authoritative, took = dohScriptQuery(cache, 15*time.Second, "A", "name.example.com"); !authoritative || took != 0 {
 			t.Errorf("not cached: authoritative=%t after %s", authoritative, took)

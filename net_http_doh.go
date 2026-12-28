@@ -172,9 +172,6 @@ type DohSettings struct {
 	// carriedNames marks settings for names resolved for others, whose answers
 	// are passed on as given (checkDohAnswer).
 	carriedNames bool
-	// missSeen, when set, is told of each "no such name" or empty reply as it
-	// arrives, before the servers asked with it have finished (askWhileDown).
-	missSeen func()
 	// namedPlainDns is set while the plain DNS servers of these settings are the
 	// owner's named ones (effectiveDohSettings).
 	namedPlainDns bool
@@ -1459,7 +1456,7 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time) ([]n
 		// in Unicode form before it sends a query.
 		ips, err := self.bootstrapLookupIP(plainCtx, lookupNetwork, normalizeInternalDohName(q.Domain))
 		if err == nil {
-			publicAddrs, privateAddrs := checkPlainPlatformIps(settings, q.Domain, ips, false)
+			publicAddrs, privateAddrs := checkPlainPlatformIps(settings, q.Domain, ips, settings.namedPlainDns)
 			expiration := self.settings.fallbackExpiration()
 			for _, addr := range publicAddrs {
 				addrExpirations[addr] = now.Add(expiration)
@@ -2152,9 +2149,6 @@ func dohQueryWithClientResult(
 			}
 			if result.Miss {
 				mergedResult.Miss = true
-				if settings.missSeen != nil {
-					settings.missSeen()
-				}
 			}
 			mergedResult.Responded = mergedResult.Responded || result.Responded
 			mergedResult.AnyResponded = mergedResult.AnyResponded || result.Responded || result.AnyResponded
