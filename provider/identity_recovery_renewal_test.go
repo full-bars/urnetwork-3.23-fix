@@ -82,22 +82,58 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The disk token changed since it was re-read: replacement must not write.
-	if err := newClientJWTStore(path).rotate("k", oldToken, entry, func() bool { return true }); err != nil {
+	if err := newClientJWTStore(path).rotate("k", oldToken, true, entry, func() bool { return true }); err != nil {
 		t.Fatal("expected matching re-read token to write")
 	}
 	// Restore old, then simulate a concurrent change after re-read.
 	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: oldToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}); err != nil {
 		t.Fatal(err)
 	}
-	expected, _, ok := newClientJWTStore(path).identityToken("k", oldID.String(), network)
-	if !ok || expected != oldToken {
-		t.Fatalf("re-read token = %q ok=%v", expected, ok)
+	expected, existed, ok := newClientJWTStore(path).identityToken("k", oldID.String(), network)
+	if !ok || !existed || expected != oldToken {
+		t.Fatalf("re-read token = %q existed=%v ok=%v", expected, existed, ok)
 	}
 	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: otherToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := newClientJWTStore(path).rotate("k", expected, entry, func() bool { return true }); err == nil {
+	if err := newClientJWTStore(path).rotate("k", expected, existed, entry, func() bool { return true }); err == nil {
 		t.Fatal("replacement wrote over a token that changed after re-read")
+	}
+
+	// A missing disk entry is accepted only when the re-read found none.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := newClientJWTStore(path).rotate("k", "", true, entry, func() bool { return true }); err == nil {
+		t.Fatal("replacement wrote when the re-read found an existing entry and disk has none")
+	}
+	if err := newClientJWTStore(path).rotate("k", "", false, entry, func() bool { return true }); err != nil {
+		t.Fatalf("replacement of a missing entry refused: %v", err)
+	}
+	if got, ok := newClientJWTStore(path).Get("k"); !ok || got.ByClientJWT != newToken {
+		t.Fatal("replacement of a missing entry was not stored")
+	}
+
+	// A damaged entry with an empty token can be replaced when the re-read
+	// saw that same entry. A non-empty token written after the re-read blocks it.
+	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: "", ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	expected, existed, ok = newClientJWTStore(path).identityToken("k", oldID.String(), network)
+	if !ok || !existed || expected != "" {
+		t.Fatalf("damaged re-read token = %q existed=%v ok=%v", expected, existed, ok)
+	}
+	if err := newClientJWTStore(path).rotate("k", expected, existed, entry, func() bool { return true }); err != nil {
+		t.Fatalf("replacement of an empty-token entry refused: %v", err)
+	}
+	if got, ok := newClientJWTStore(path).Get("k"); !ok || got.ByClientJWT != newToken {
+		t.Fatal("replacement of an empty-token entry was not stored")
+	}
+	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: otherToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := newClientJWTStore(path).rotate("k", "", true, entry, func() bool { return true }); err == nil {
+		t.Fatal("empty-token replacement wrote over a token that changed after re-read")
 	}
 }
 

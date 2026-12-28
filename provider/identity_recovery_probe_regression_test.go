@@ -228,6 +228,30 @@ func TestDamagedSavedEntryBecomesPacedReplacement(t *testing.T) {
 			t.Fatal("new damaged-listing replacement was not stored")
 		}
 	})
+
+	t.Run("empty saved token is replaced and stored", func(t *testing.T) {
+		oldID := connect.NewId()
+		entry := clientJWTEntry{ByClientJWT: "", ClientID: oldID.String(), NetworkID: network, MintedAt: now}
+		path := newSetup(t, entry, account)
+		newID := connect.NewId()
+		newToken := sessionTestToken(network, newID.String(), now.Add(24*time.Hour))
+		calls := 0
+		r := &identityRecovery{now: func() time.Time { return now },
+			sleep: func(context.Context, time.Duration) error { return nil },
+			admit: func(context.Context, int) (func(), error) { return func() {}, nil },
+			mint: func(context.Context, string) (*connect.AuthNetworkClientResult, error) {
+				calls++
+				return &connect.AuthNetworkClientResult{ByClientJwt: newToken}, nil
+			}}
+		cfg := proxyJWTWatcherConfig{IdentityKey: "direct", recovery: r}
+		next, reason := recoverDamagedIdentity(context.Background(), cfg, account, entry)
+		if next.ByClientJWT != newToken || calls != 1 {
+			t.Fatalf("recoverDamagedIdentity = %+v %s calls=%d", next, reason, calls)
+		}
+		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != newToken {
+			t.Fatal("empty-token replacement was not stored")
+		}
+	})
 }
 
 func TestRenewalTransportFailureClassification(t *testing.T) {

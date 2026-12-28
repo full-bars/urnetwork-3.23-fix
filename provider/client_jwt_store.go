@@ -438,10 +438,12 @@ func (s *clientJWTStore) flushBatchAt(site, op string, upserts map[string]client
 	return s.flushChecked(site, op, upserts, deletes, nil)
 }
 
-// rotate writes a replacement only while the disk still holds the exact token
-// that was confirmed missing. Callers re-read the disk token under the write
-// lock before calling so a concurrent writer cannot be clobbered.
-func (s *clientJWTStore) rotate(key, old string, entry clientJWTEntry, current func() bool) error {
+// rotate writes a replacement only while the disk still holds the entry that
+// was confirmed missing. existed reports whether that entry was on disk, so a
+// damaged entry with an empty token can still be replaced. Callers re-read the
+// disk token under the write lock before calling so a concurrent writer cannot
+// be clobbered.
+func (s *clientJWTStore) rotate(key, old string, existed bool, entry clientJWTEntry, current func() bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
@@ -450,7 +452,7 @@ func (s *clientJWTStore) rotate(key, old string, entry clientJWTEntry, current f
 			return false
 		}
 		existing, ok := disk[key]
-		if old == "" {
+		if !existed {
 			return !ok
 		}
 		return ok && existing.ByClientJWT == old

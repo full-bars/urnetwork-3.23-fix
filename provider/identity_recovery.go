@@ -540,7 +540,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		// Re-read the disk token before the create: another process may have
 		// renewed this client ID. The replacement write requires this exact
 		// token, so a change during the create aborts the write.
-		expected, _, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
+		expected, existed, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
 		if !identityOK {
 			giveBack()
 			unlockAll()
@@ -582,7 +582,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 				err = errors.New("invalid create response")
 			} else {
 				next := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: now()}
-				if rotateErr := store.rotate(cfg.IdentityKey, expected, next, current); rotateErr != nil {
+				if rotateErr := store.rotate(cfg.IdentityKey, expected, existed, next, current); rotateErr != nil {
 					wait, _ := recordRecoveryLost(path, cfg.IdentityKey, now())
 					unlockAll()
 					if wait <= 0 {
