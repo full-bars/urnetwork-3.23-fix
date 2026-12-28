@@ -106,18 +106,15 @@ func providerClientKeyLockTimeout() time.Duration {
 // (nil, nil). Any unreadable, invalid, or corrupt file returns an error so the
 // signer fails closed.
 func loadProviderFleetExpectedColdkey(stateDir string) (*fleetdevice.SaltedColdkeyHash, error) {
-	path := filepath.Join(stateDir, providerFleetStateDirName, providerFleetPayoutWalletFile)
-	info, err := os.Stat(path)
+	file, err := openFleetPayoutWalletFile(stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode().Perm()&0077 != 0 {
-		_ = os.Chmod(path, 0600)
-	}
-	raw, err := os.ReadFile(path)
+	defer file.Close()
+	raw, err := io.ReadAll(file)
 	if err != nil {
 		return nil, err
 	}
@@ -187,18 +184,19 @@ func providerFleetSiblingLock(stateDir string) *sync.Mutex {
 	return mu
 }
 
-// loadProviderFleetSiblingColdkeyPin scans saved sibling slot states in
-// <stateDir>/fleet-binding/ and returns the salted coldkey hash pinned for
-// networkId by any sibling slot. States saved under a different network_id are
-// ignored so switching accounts does not lock the host out. Separate installs
-// keep their own state directory.
-func loadProviderFleetSiblingColdkeyPin(stateDir string, selfClientId connect.Id, networkId connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
+// loadProviderFleetSiblingColdkeyPins scans every saved sibling slot state in
+// <stateDir>/fleet-binding/ and returns the salted coldkey hashes pinned for
+// networkId. Every sibling state is inspected: an unreadable one fails closed
+// even when a readable pin was seen first. States saved under a different
+// network_id are ignored. Separate installs keep their own state directory.
+func loadProviderFleetSiblingColdkeyPins(stateDir string, selfClientId connect.Id, networkId connect.Id) ([]*fleetdevice.SaltedColdkeyHash, error) {
 	dir := filepath.Join(stateDir, providerFleetStateDirName)
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
+	var pins []*fleetdevice.SaltedColdkeyHash
 	// Hold the same per-directory lock used by providerFleetStore so concurrent
 	// writes and Windows renames do not race with sibling reads.
 	lockStore := &providerFleetStore{path: filepath.Join(dir, selfClientId.String()+".json")}
@@ -224,16 +222,48 @@ func loadProviderFleetSiblingColdkeyPin(stateDir string, selfClientId connect.Id
 		if err != nil || id == selfClientId {
 			continue
 		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return nil, infoErr
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("refusing sibling fleet state %s: not a regular file", name)
+		}
 		saved := readProviderFleetFile(filepath.Join(dir, name))
 		pin, err := fleetdevice.DeviceStateColdkeyPin(saved, networkId)
 		if err != nil {
 			return nil, err
 		}
 		if pin != nil {
-			return pin, nil
+			pins = append(pins, pin)
 		}
 	}
-	return nil, nil
+	return pins, nil
+}
+
+// providerFleetWithPinLock runs fn while holding one lock shared by every
+// process that commits a first pin in this state directory.
+func providerFleetWithPinLock(stateDir string, fn func() error) error {
+	dir := filepath.Join(stateDir, providerFleetStateDirName)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "pin")
+	deadline := time.Now().Add(providerFleetLockTimeout)
+	for {
+		unlock, err := tryClientIdentityCleanupLock(path)
+		if err != nil {
+			return err
+		}
+		if unlock != nil {
+			defer unlock()
+			return fn()
+		}
+		if !time.Now().Before(deadline) {
+			return errors.New("the fleet pin is locked by another process")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // providerFleetBindingStateDir returns the state directory that holds
@@ -659,8 +689,11 @@ func startProviderFleetAutoSign(ctx context.Context, apiUrl string, clientStrate
 	device.SetExpectedColdkey(func() (*fleetdevice.SaltedColdkeyHash, error) {
 		return loadProviderFleetExpectedColdkey(expectedDir)
 	})
-	device.SetSiblingColdkeyPin(providerFleetSiblingLock(stateDir), func(networkId connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
-		return loadProviderFleetSiblingColdkeyPin(stateDir, clientId, networkId)
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(stateDir), func(networkId connect.Id) ([]*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPins(stateDir, clientId, networkId)
+	})
+	device.SetSiblingPinCommitLock(func(fn func() error) error {
+		return providerFleetWithPinLock(stateDir, fn)
 	})
 	device.SetCanSign(providerFleetHotRestartCheck(provider, out))
 	go func() {

@@ -107,12 +107,13 @@ func fleetAutoWriteStore(t *testing.T, dir string, clients map[string]string) {
 }
 
 type fleetAutoServer struct {
-	lock       sync.Mutex
-	work       json.RawMessage
-	signatures []map[string]string
-	leaves     map[string][]map[string]any
-	statuses   map[string]int
-	bound      bool
+	lock         sync.Mutex
+	work         json.RawMessage
+	signatures   []map[string]string
+	leaves       map[string][]map[string]any
+	statuses     map[string]int
+	statusBodies map[string]string
+	bound        bool
 	// runs before an answer, with no lock held
 	beforeAnswer func(path string)
 	server       *httptest.Server
@@ -120,7 +121,7 @@ type fleetAutoServer struct {
 
 func newFleetAutoServer(t *testing.T) *fleetAutoServer {
 	t.Helper()
-	self := &fleetAutoServer{leaves: map[string][]map[string]any{}, statuses: map[string]int{}}
+	self := &fleetAutoServer{leaves: map[string][]map[string]any{}, statuses: map[string]int{}, statusBodies: map[string]string{}}
 	self.server = httptest.NewServer(http.HandlerFunc(self.serve))
 	t.Cleanup(self.server.Close)
 	return self
@@ -142,7 +143,11 @@ func (self *fleetAutoServer) serve(w http.ResponseWriter, request *http.Request)
 	self.lock.Lock()
 	defer self.lock.Unlock()
 	if status := self.statuses[client]; status != 0 {
-		http.Error(w, "synthetic refusal", status)
+		body := self.statusBodies[client]
+		if body == "" {
+			body = "synthetic refusal"
+		}
+		http.Error(w, body, status)
 		return
 	}
 	switch request.URL.Path {
@@ -967,27 +972,27 @@ func TestProviderFleetSiblingColdkeyPinLookup(t *testing.T) {
 	fleetAutoWrite(t, filepath.Join(stateDir, providerFleetStateDirName, clientA.String()+".json"), stateBytes)
 
 	// Sibling slot B under same network_id sees slot A's pin.
-	pin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientB, netA)
-	if err != nil || pin == nil || !pin.Match(keyA) || pin.Match(keyB) {
-		t.Fatalf("expected sibling pin for netA to match keyA: pin=%v err=%v", pin, err)
+	pins, err := loadProviderFleetSiblingColdkeyPins(stateDir, clientB, netA)
+	if err != nil || len(pins) != 1 || !pins[0].Match(keyA) || pins[0].Match(keyB) {
+		t.Fatalf("expected sibling pin for netA to match keyA: pins=%v err=%v", pins, err)
 	}
 
 	// Self slot A does not count itself as a sibling.
-	selfPin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientA, netA)
-	if err != nil || selfPin != nil {
-		t.Fatalf("expected self slot to be skipped: pin=%v err=%v", selfPin, err)
+	selfPins, err := loadProviderFleetSiblingColdkeyPins(stateDir, clientA, netA)
+	if err != nil || len(selfPins) != 0 {
+		t.Fatalf("expected self slot to be skipped: pins=%v err=%v", selfPins, err)
 	}
 
 	// Account switch (different network_id) ignores slot A's pin.
-	otherNetPin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientB, netB)
-	if err != nil || otherNetPin != nil {
-		t.Fatalf("expected pin under netA to be ignored for netB: pin=%v err=%v", otherNetPin, err)
+	otherNetPins, err := loadProviderFleetSiblingColdkeyPins(stateDir, clientB, netB)
+	if err != nil || len(otherNetPins) != 0 {
+		t.Fatalf("expected pin under netA to be ignored for netB: pins=%v err=%v", otherNetPins, err)
 	}
 
 	// Separate install has no sibling pin.
-	separatePin, err := loadProviderFleetSiblingColdkeyPin(otherInstallDir, clientB, netA)
-	if err != nil || separatePin != nil {
-		t.Fatalf("expected separate install to keep its own state: pin=%v err=%v", separatePin, err)
+	separatePins, err := loadProviderFleetSiblingColdkeyPins(otherInstallDir, clientB, netA)
+	if err != nil || len(separatePins) != 0 {
+		t.Fatalf("expected separate install to keep its own state: pins=%v err=%v", separatePins, err)
 	}
 }
 
@@ -1090,8 +1095,8 @@ func TestProviderFleetResetClearsUnreachablePinsAndMovesDamaged(t *testing.T) {
 	// After reset, slot A with sibling pin lookup enabled must pin the new consent and sign.
 	clientA := fleetAutoId(t, fleetAutoClientA)
 	device := fleetAutoDevice(t, server, dir, fleetAutoClientA)
-	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
-		return loadProviderFleetSiblingColdkeyPin(dir, clientA, nid)
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) ([]*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPins(dir, clientA, nid)
 	})
 	result, err := device.CheckSync(t.Context())
 	if err != nil {

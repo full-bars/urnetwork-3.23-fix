@@ -256,8 +256,16 @@ func writePayoutWalletHash(stateDir string, p *Provider, hashed *fleetdevice.Sal
 }
 
 func loadPayoutWalletHashFile(stateDir string) (*fleetdevice.SaltedColdkeyHash, bool, error) {
-	path := filepath.Join(stateDir, fleetBindingDirName, fleetPayoutWalletFile)
-	raw, err := os.ReadFile(path)
+	dir := filepath.Join(stateDir, fleetBindingDirName)
+	dirHandle, err := openStateDirHandle(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	defer dirHandle.Close()
+	raw, err := dirHandle.readFile(fleetPayoutWalletFile, 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}
