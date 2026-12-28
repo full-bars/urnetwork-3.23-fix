@@ -221,8 +221,11 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 	}
 
 	var errs []string
+	var warnings []string
 	epochKnown := false
-	applyDnsBackupSetting(stateDir)
+	if err := applyDnsBackupSetting(stateDir); err != nil {
+		warnings = append(warnings, fmt.Sprintf("dns_backup setting could not be read, falling back to the default: %v", err))
+	}
 	api := newSnStatusAPI(context.Background(), apiUrl, byJwt)
 
 	// 1. Fetch Network Ranking
@@ -325,8 +328,9 @@ func FetchSnStatus(p Provider) (*SnStatusInfo, error) {
 		}
 	}
 
-	if len(errs) > 0 {
-		info.Error = strings.Join(errs, "; ")
+	all := append(append([]string{}, errs...), warnings...)
+	if len(all) > 0 {
+		info.Error = strings.Join(all, "; ")
 		// Return error when both independent API calls failed (ranking + epoch).
 		// Claim is nested inside epoch success, so 2 errors = total failure.
 		// Partial failure: info has some data, info.Error explains what went wrong, nil error.

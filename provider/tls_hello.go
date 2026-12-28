@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,21 +72,34 @@ func resolveTlsHelloName(state *controlState) string {
 // value from the state file wins over the environment default, and a state file
 // that cannot be read follows the environment default.
 func initTlsHelloForCommand() {
-	state, err := loadControlState()
-	if err != nil {
-		state = nil
+	state, stateErr := loadControlState()
+	if stateErr != nil {
+		state = newControlState()
 	}
-	replayPendingTlsHello(state)
+	if err := replayPendingTlsHello(state); err != nil {
+		tlog("⚠️ [control] tls_hello queued overrides could not be read: %s\n", err)
+	}
 	connect.SetTlsClientHelloChrome(resolveTlsHello(state))
-	// these commands resolve names too, so the DNS settings hold for them
-	if state != nil {
-		replayPendingKey(state, "dns_servers")
-		replayPendingKey(state, "dns_backup")
-		if err := applyDnsServers(dnsServersValue(state)); err != nil {
-			tlog("[control] failed to apply dns_servers: %s\n", err)
-		}
-		connect.SetDohBackupEnabled(dnsBackupValue(state) == "on")
+	// These commands resolve names too, so the DNS settings hold for them.
+	_ = replayPendingKey(state, "dns_servers")
+	if err := applyDnsServers(dnsServersValue(state)); err != nil {
+		tlog("[control] failed to apply dns_servers: %s\n", err)
 	}
+	queueErr := replayPendingKey(state, "dns_backup")
+	value := dnsBackupValue(state)
+	if stateErr != nil || queueErr != nil {
+		cause := ""
+		switch {
+		case stateErr != nil && queueErr != nil:
+			cause = fmt.Sprintf("provider_state.json: %v, queued overrides: %v", stateErr, queueErr)
+		case stateErr != nil:
+			cause = fmt.Sprintf("provider_state.json: %v", stateErr)
+		default:
+			cause = fmt.Sprintf("queued overrides: %v", queueErr)
+		}
+		tlog("⚠️ [control] dns_backup setting could not be read: %s, in force: %s\n", cause, value)
+	}
+	connect.SetDohBackupEnabled(dnsBackupEnabledValue(value))
 }
 
 // replayPendingTlsHello applies the tls_hello ops that urnet-tools queued while
@@ -93,29 +107,32 @@ func initTlsHelloForCommand() {
 // a `set tls-hello go` made on a stopped or fresh node holds for auth and claim
 // too. It reads the file and leaves it in place: provide() still merges and
 // removes it later.
-func replayPendingTlsHello(state *controlState) {
-	replayPendingKey(state, "tls_hello")
+func replayPendingTlsHello(state *controlState) error {
+	return replayPendingKey(state, "tls_hello")
 }
 
-// replayPendingKey is replayPendingTlsHello for any key.
-func replayPendingKey(state *controlState, key string) {
+// replayPendingKey is replayPendingTlsHello for any key. A read error in the
+// middle of the plan is returned so a caller can warn that the setting fell
+// back to its default.
+func replayPendingKey(state *controlState, key string) error {
 	if state == nil {
-		return
+		return nil
 	}
 	path, err := pendingOverridesPath()
 	if err != nil {
-		return
+		return err
 	}
 	snap := state.snapshotValues()
 	plan := planControlOverlay(filepath.Dir(path), snap.claims)
 	overlay := controlOverlayValues(snap.values, plan, snap.superseded, snap.supersededKeys)
 	if value, ok := overlay[key]; ok {
 		if stored, exists := snap.values[key]; !exists || stored != value {
-			state.setWithValue(key, value, SourcePending)
+			_ = state.setWithValue(key, value, SourcePending)
 		}
-		return
+		return plan.StopErr
 	}
 	if _, exists := snap.values[key]; exists {
 		state.clear(key)
 	}
+	return plan.StopErr
 }

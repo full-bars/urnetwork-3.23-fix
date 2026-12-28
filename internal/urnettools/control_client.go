@@ -829,13 +829,15 @@ func applyControlOverride(p Provider, op, key, value string, dryRun bool) (bool,
 // strategy follow the provider's dns_backup setting. The connect switch is
 // process state and starts on in a fresh process, so a stored or queued off
 // has to be read before the command can resolve a backup name. An unset or
-// unreadable setting leaves the default on.
-func applyDnsBackupSetting(stateDir string) {
+// unreadable setting leaves the default on. A read error is returned so the
+// caller can warn instead of silently using the default.
+func applyDnsBackupSetting(stateDir string) error {
 	value, _, found, err := queryControlOverride(Provider{StateDir: stateDir}, "dns_backup")
 	if err != nil {
-		return
+		return err
 	}
 	connect.SetDohBackupEnabled(!(found && strings.EqualFold(strings.TrimSpace(value), "off")))
+	return nil
 }
 
 // queryControlOverride retrieves the current value for canonicalKey on provider p. Checks the socket first, then pending_overrides.json, then legacy files.

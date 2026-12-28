@@ -1747,8 +1747,9 @@ var applyLiveSideEffect = func(key, value string) error {
 	case "dns_servers":
 		return applyDnsServers(value)
 	case "dns_backup":
-		connect.SetDohBackupEnabled(!strings.EqualFold(value, "off"))
-		tlog("⚙️ [control] applied dns_backup=%s\n", onOff(connect.DohBackupEnabled()))
+		enabled := dnsBackupEnabledValue(value)
+		previous := connect.SetDohBackupEnabled(enabled)
+		tlog("⚙️ [control] applied dns_backup=%s (was %s)\n", onOff(enabled), onOff(previous))
 	case "tls_hello":
 		// The hello is chosen when a connection is dialed (see
 		// connect.SetTlsClientHelloChrome), so a change applies to every new
@@ -2126,7 +2127,9 @@ func applyPersistedRuntimeTuning(state *controlState) {
 		// the parser names no entry: a url may carry a password
 		tlog("[control] failed to apply dns_servers: %s\n", err)
 	}
-	connect.SetDohBackupEnabled(dnsBackupValue(state) == "on")
+	if err := applyLiveSideEffect("dns_backup", dnsBackupValue(state)); err != nil {
+		tlog("[control] failed to apply dns_backup: %s\n", err)
+	}
 	// smart_dialer is restart-required (it is not in liveEffectKeys), so this
 	// startup replay is the only thing that hands the persisted value to the
 	// dialer. A `set` on a running provider persists and reports needs_restart;

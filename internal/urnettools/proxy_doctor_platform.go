@@ -876,7 +876,7 @@ func runProxyDoctorPlatform(progress io.Writer, target doctorTargetInfo, report 
 	case mem.NextCheckAt.After(now):
 		p.StoppedReason = "asked_recently"
 	default:
-		run := &doctorPlatformRun{local: local, mem: mem, p: p, progress: progress, started: now, stateDir: report.StateDir}
+		run := &doctorPlatformRun{local: local, mem: mem, p: p, progress: progress, started: now, stateDir: report.StateDir, report: report}
 		p.StoppedReason = run.do()
 		end := proxyDoctorPlatformNow()
 		// A failed run asks again no sooner than a finished one; a throttled
@@ -904,6 +904,8 @@ type doctorPlatformRun struct {
 	progress   io.Writer
 	started    time.Time
 	stateDir   string
+	report     *ProxyDoctorReport
+	dnsWarned  bool
 	strategy   *connect.ClientStrategy
 	saveFailed bool
 }
@@ -931,7 +933,15 @@ func (run *doctorPlatformRun) do() string {
 	run.save()
 	ctx, cancel := proxyDoctorPlatformSignalContext()
 	defer cancel()
-	applyDnsBackupSetting(run.stateDir)
+	if err := applyDnsBackupSetting(run.stateDir); err != nil && !run.dnsWarned {
+		run.dnsWarned = true
+		warning := fmt.Sprintf("dns_backup setting could not be read, falling back to the default: %v", err)
+		if run.report != nil {
+			run.report.Warnings = append(run.report.Warnings, warning)
+		} else {
+			fmt.Fprintf(run.progress, "warning: %s\n", warning)
+		}
+	}
 	run.strategy = proxyDoctorPlatformNewStrategy(ctx)
 
 	sent := false

@@ -31,9 +31,15 @@ func dnsServersValue(state *controlState) string {
 	return "off"
 }
 
+func dnsBackupEnabledValue(value string) bool {
+	return !strings.EqualFold(strings.TrimSpace(value), "off")
+}
+
 func dnsBackupValue(state *controlState) string {
-	if v, ok := state.get("dns_backup"); ok && strings.EqualFold(v, "off") {
-		return "off"
+	if state != nil {
+		if v, ok := state.get("dns_backup"); ok && strings.EqualFold(strings.TrimSpace(v), "off") {
+			return "off"
+		}
 	}
 	return "on"
 }
