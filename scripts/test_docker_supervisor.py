@@ -5,6 +5,8 @@ The real shell functions run in a scratch directory with a stub provider. Time,
 sleeps, process lookups and signals are stubbed, so nothing outside the scratch
 directory is read, started or signalled.
 """
+import base64
+import json
 import pathlib
 import re
 import shutil
@@ -14,6 +16,13 @@ import unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "docker" / "scripts"
 SHARED = (SCRIPTS / "provider_common.sh").exists()
+
+
+def stored_jwt(exp):
+    """A stored account token shaped like a real one: header.payload.sig."""
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode())
+    return "e30." + payload.rstrip(b"=").decode() + ".sig"
+
 
 STUBS = r"""
 log() { printf '%s\n' "$*"; }
@@ -204,7 +213,8 @@ fi
         sandbox = Sandbox(self, "pelican")
         self.make_provider(sandbox)
         jwt = sandbox.state / "jwt"
-        jwt.write_text("token")
+        token = stored_jwt(4102444800)
+        jwt.write_text(token)
         code, output = sandbox.run(r"""
 c=0
 func_sleep() { c=$((c+1)); [ "$c" -ge 2 ] && exit 0; return 0; }
@@ -212,10 +222,29 @@ func_do_login
 echo returned >> "$SANDBOX/calls"
 """)
         self.assertEqual(code, 0, output)
-        self.assertEqual(jwt.read_text(), "token", "container start deleted the stored JWT")
+        self.assertEqual(jwt.read_text(), token, "container start deleted the stored JWT")
         calls = sandbox.root / "calls"
         self.assertIn("returned", calls.read_text().split() if calls.exists() else [],
                       "func_do_login did not return on a stored JWT")
+
+    def test_pelican_replaces_an_expired_stored_jwt_on_start(self):
+        sandbox = Sandbox(self, "pelican")
+        self.make_provider(sandbox)
+        jwt = sandbox.state / "jwt"
+        jwt.write_text(stored_jwt(1))
+        code, output = sandbox.run(r"""
+func_sleep() { :; }
+func_exit_if_stopping() { :; }
+func_do_login
+echo returned >> "$SANDBOX/calls"
+""")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(jwt.read_text(), "new-token", "an expired stored JWT was kept")
+        calls = sandbox.root / "calls"
+        self.assertIn("returned", calls.read_text().split() if calls.exists() else [],
+                      "func_do_login did not return after a new JWT")
+        self.assertIn("auth", calls.read_text().split() if calls.exists() else [],
+                      "an expired stored JWT did not trigger a sign-in")
 
     def test_pelican_generic_crashes_keep_the_jwt(self):
         sandbox = Sandbox(self, "pelican")
