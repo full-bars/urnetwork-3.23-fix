@@ -434,7 +434,7 @@ func (r *identityRecovery) replaceSince(ctx context.Context, cfg proxyJWTWatcher
 	if network == "" || store.path == "" || !identityRecoveryEnabled() {
 		return recoveryResult{reason: "disabled or unverified account"}
 	}
-	return r.replaceCore(ctx, cfg, account, old, cfg.ClientID.String(), network, since, recheck, store)
+	return r.replaceCore(ctx, cfg, account, old, cfg.ClientID.String(), network, since, recheck, store, false)
 }
 
 // prepareDispatch advances only this reservation. The clock starts inside the
@@ -486,7 +486,7 @@ func (r *identityRecovery) prepareDispatch(path, key string, deadline time.Time,
 	return false
 }
 
-func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherConfig, account, oldToken, oldID, network string, since time.Time, recheck func(context.Context, string) (bool, error), store *clientJWTStore) recoveryResult {
+func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherConfig, account, oldToken, oldID, network string, since time.Time, recheck func(context.Context, string) (bool, error), store *clientJWTStore, requireSaved bool) recoveryResult {
 	path := recoveryBudgetPath(network)
 	if path == "" || !identityRecoveryEnabled() {
 		return recoveryResult{reason: "disabled or unverified account"}
@@ -578,7 +578,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 			return abort("ownership or hold changed", time.Minute)
 		}
 		expected, existed, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
-		if !identityOK {
+		if !identityOK || (requireSaved && (!existed || expected != oldToken)) {
 			return abort("ownership changed or storage failed", time.Hour)
 		}
 		// A concurrent renewal invalidates the earlier proof even before ten minutes.
@@ -701,7 +701,7 @@ func recoverDamagedIdentity(ctx context.Context, cfg proxyJWTWatcherConfig, acco
 			return false, errors.New("saved login needs confirmation")
 		}
 	}
-	res := r.replaceCore(ctx, cfg, account, old.ByClientJWT, old.ClientID, network, r.clock()(), recheck, store)
+	res := r.replaceCore(ctx, cfg, account, old.ByClientJWT, old.ClientID, network, r.clock()(), recheck, store, true)
 	return res.next, res.reason
 }
 
@@ -791,7 +791,7 @@ func handleDamagedSavedIdentity(
 			identityRecoveryClear(key)
 		}
 	}()
-	if damaged.Account == "" || damaged.Account != account {
+	if damaged.Account != account || recoveryAccountNetwork(account, time.Now()) == "" {
 		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed before saved login confirmation")
 	}
 	clientID, err := connect.ParseId(damaged.Entry.ClientID)
@@ -827,7 +827,7 @@ func handleDamagedSavedIdentity(
 			NetworkID:   networkID,
 			MintedAt:    time.Now(),
 		}
-		if err := store.rotateSameIdentity(key, next, current); err != nil {
+		if err := store.rotate(key, damaged.Entry.ClientID, damaged.Entry.ByClientJWT, true, next, current); err != nil {
 			return retryDamagedIdentity, clientJWTEntry{}, err
 		}
 		return salvagedDamagedIdentity, next, nil

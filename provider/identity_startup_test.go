@@ -175,3 +175,45 @@ func TestRecoveryDamagedStartupExemption(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryStartupOwnership(t *testing.T) {
+	for _, mode := range []string{"sibling", "deleted", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			key := f.cfg.IdentityKey
+			switch mode {
+			case "sibling":
+				sibling := sessionTestToken(f.network, connect.NewId().String(), f.now)
+				d := &damagedStoredIdentity{Entry: f.old, Account: sibling, Confirm: true}
+				decision, _, _ := handleDamagedSavedIdentity(t.Context(), d, sibling, key, globalClientJWTStore, func(context.Context, string, connect.Id) (string, error) { return "", errClientMissing }, f.r.sleep, func() bool { return true })
+				if decision != retryDamagedIdentity {
+					t.Fatal("a sibling authorized rejection")
+				}
+			default:
+				f.old.ClientID = "bad"
+				f.old.ByClientJWT = "damaged"
+				if err := globalClientJWTStore.Put(key, f.old); err != nil {
+					t.Fatal(err)
+				}
+				f.r.admit = func(context.Context, int) (func(), error) {
+					if mode == "deleted" {
+						if err := globalClientJWTStore.Delete(key); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						other := f.old
+						other.ByClientJWT = "another"
+						if err := globalClientJWTStore.Put(key, other); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return func() {}, nil
+				}
+				recoverDamagedIdentity(t.Context(), f.cfg, f.account, f.old)
+				if f.calls != 0 {
+					t.Fatal("allocated for a changed saved login")
+				}
+			}
+		})
+	}
+}
