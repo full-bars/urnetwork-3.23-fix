@@ -8,6 +8,10 @@
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
 - API clients no longer follow a redirect from `https://` to `http://`, which sent the token in clear text. Plain `http://` and `ws://` requests on the extender and VLESS routes are refused, instead of leaving the host past a SOCKS proxy. The streaming POST uses the caller's route.
 
+### Provider identities
+
+- A running slot can recover a client removed on the website. It renews the same ID first and saves a replacement before it rebuilds the session. Use `urnet-tools set identity-self-heal off` to disable replacement.
+
 ### Extender
 
 - **IPv6 traffic per proxy is saved.** The IPv6 part of each proxy's totals now survives restarts. `proxy_traffic.state` shows it in the `IPV6 BILLABLE` and `IPV6 TOTAL` columns, and the urtop IPv4 / IPv6 page shows the billable sum for proxies and, apart from it, for the direct connection. That line and the log count a failed IPv6 dial only when the proxy is known to reach IPv6. Traffic from before this version counts as IPv4.

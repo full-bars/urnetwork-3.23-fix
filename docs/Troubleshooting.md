@@ -548,3 +548,11 @@ See [When it is not working](https://github.com/full-bars/urnetwork-3.23-fix/wik
 - [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring#troubleshooting): metrics targets and dashboards
 - [Diagnostics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Diagnostics): `urnet-tools diag` messages
 - [Beginner guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Beginner-Guide#troubleshooting) and [Advanced guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide#-troubleshooting)
+
+## A slot stays offline after I remove clients on the website
+
+Leave the provider running. A saved login can still have weeks left before it expires. The platform can close a WebSocket after it opens. You may see no HTTP 401. When the platform refuses the login, the provider asks to renew that client ID. A proxy that was offline can do this when it connects again.
+
+Check `urnet-tools status --json` for `identity_recovery`. The counters show confirmed checks, deferred attempts, create requests and stored replacements since startup. Check the `[identity]` lines for the reason a slot waits. Check the client limit and available disk space. Keep the account file and the saved logins in place. A restart does not clear the recovery budget.
+
+Large removals can take days to recover. The provider saves the new login before it rebuilds the affected session. That session can drop connections. The slot keeps its local totals. The new client has its own platform history.

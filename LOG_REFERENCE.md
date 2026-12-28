@@ -1793,9 +1793,9 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 📸 [jwt-store] snapshot saved to <path> (812 entries)
 ⚠️ [jwt-store] snapshot to <path> failed: <error>
 ⚠️ [jwt-store] failed to prune old backup <path>: <error>
-⚠️ [jwt-store] reused client identity for 203.0.113.9:1080 never authenticated after 5 transport auth failures — evicted, will mint fresh on next retry/restart
-🛑 [jwt-store] identity for 203.0.113.9:1080 renewed successfully — revocation watcher standing down
-⚠️ [jwt-renew] proxy[7] 203.0.113.9:1080: cannot read account JWT: <error>
+[identity] proxy[7] same-ID renewal reports missing client, checking again before replacement
+[identity] proxy[7] replacement deferred (client or rate limit), keeping saved identity
+[identity] proxy[7] stored replacement, rebuilding session
 [proxy][identity] 203.0.113.9:1080 split into 3 identities on adoption; 203.0.113.9:1080 (user us***rA) kept id=7 and history, the rest start fresh
 ```
 
@@ -1807,10 +1807,11 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 | `[hot-restart] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |
 | `[jwt-store] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
 | `[jwt-store] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
-| `[jwt-store] reused client identity ... never authenticated ... evicted` | A reused login drew 5 refusals that count — `ProxyAuthRejectionCount` reaches 5, so only transport-authentication refusals, not timeouts — without ever coming up, which is how a revoked identity looks. Eviction is off unless `URNETWORK_EVICT_REVOKED_IDENTITIES=1`, and it never runs while the backend is degraded: a timeout or an overloaded gateway says nothing about the identity. When it is on, the login is removed so the next attempt mints a fresh one. |
-| `[jwt-store] identity ... renewed successfully — revocation watcher standing down` | The eviction watch ended because the login renewed fine: no eviction. |
-| `[jwt-store] failed to evict possibly-revoked identity` | The eviction itself failed (disk error). The login stays and is retried. |
-| `[jwt-renew] ... cannot read account JWT` | A renewal could not run because the account token in `~/.urnetwork/jwt` is unreadable. Run `provider auth` again. |
+| `[identity] ... same-ID renewal reports missing client` | The platform cannot find this slot's client on the same network. The provider checks again after a delay. |
+| `[identity] ... replacement deferred` | The slot keeps its saved login. The reason can be a hold, a changed owner, the attempt budget or a storage error. The provider retries automatically. |
+| `[identity] ... stored replacement` | The new client login is on disk. Only this session restarts. |
+| `[jwt-renew] ... renewal failed` | The provider keeps the login and retries. An HTTP error alone cannot remove it. |
+| `[jwt-renew] ... cannot read account JWT` | Check that the provider can read its account file. |
 | `[proxy][identity] ... split into N identities on adoption` | Older state was stored under a bare address, and several proxy accounts now share that address. Exactly one identity (the smallest key) inherits the history; the others start fresh. Earnings and slow-retry state use the same rule, with `earnings for ...` or `slow-retry state for ...` in the line. |
 
 ---
@@ -2308,3 +2309,6 @@ A one-shot proxy subcommand never exits `75`. A `proxy remove-source` that canno
 
 - `[extender] camouflage: ...` says whether camouflage is on and prints its status.
 - `[extender] seed: ...` says whether a signed seed list could be checked, and when it made extenders usable again.
+
+
+The metric `urnet_identity_recovery_total` counts events by `event` (`confirmed`, `deferred`, `attempted` and `replaced`). These are process counters. A slot can contribute more than once.
