@@ -5,6 +5,7 @@
 
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
+- Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
 
 ### Extender
 

@@ -3,6 +3,7 @@
 package urnettools
 
 import (
+	"debug/buildinfo"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,15 @@ import (
 )
 
 var uninstallEuid = os.Geteuid
+
+// uninstallProviderBuild reports whether a file is a build of the provider.
+// A process is discovered by its argv[0], which any user can set, so root
+// checks the file itself before removing it from outside the home. The build
+// information survives a rename, a custom path and -trimpath.
+var uninstallProviderBuild = func(f *os.File) bool {
+	info, err := buildinfo.Read(f)
+	return err == nil && (info.Main.Path == "github.com/urnetwork/connect" || info.Main.Path == "github.com/urfoundation/sn")
+}
 
 // Pin both parents before prompting or stopping anything. A missing target
 // stays a no-op even if someone creates a new tree during the stop.
@@ -192,6 +202,20 @@ func pinExternalBinary(parent, name string, parents *[]func() error) (func(strin
 			return func(string) error { return nil }, nil
 		}
 		return nil, fmt.Errorf("invalid binary %s/%s: %v", parent, name, err)
+	}
+	// A symlink is followed to read it; only the link itself is removed.
+	target, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	provider := false
+	if err == nil {
+		file := os.NewFile(uintptr(target), name)
+		provider = uninstallProviderBuild(file)
+		file.Close()
+	}
+	if !provider {
+		unix.Close(fd)
+		return func(string) error {
+			return fmt.Errorf("not a urnetwork provider build; remove it by hand if it is")
+		}, nil
 	}
 	*parents = append(*parents, func() error { return unix.Close(fd) })
 	return func(string) error { return unix.Unlinkat(fd, name, 0) }, nil

@@ -135,6 +135,9 @@ func TestRootUninstallSkipsInexactBinaryPath(t *testing.T) {
 func TestRootUninstallSymlinkedBinaryParent(t *testing.T) {
 	simulateRootUninstall(t)
 	trustTestDirs(t)
+	old := uninstallProviderBuild
+	uninstallProviderBuild = func(*os.File) bool { return true }
+	t.Cleanup(func() { uninstallProviderBuild = old })
 	for _, test := range []struct {
 		name     string
 		absolute bool
@@ -227,6 +230,45 @@ func assertGone(t *testing.T, paths ...string) {
 	for _, path := range paths {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s remains: %v", path, err)
+		}
+	}
+}
+
+// argv[0] is the process owner's choice, so a program outside the home that is
+// not a provider build stays. A renamed provider build is removed.
+func TestRootUninstallRemovesOnlyProviderBuildsOutsideHome(t *testing.T) {
+	simulateRootUninstall(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, other := t.TempDir(), t.TempDir()
+	if other, err = filepath.EvalSymlinks(other); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(other, "systemctl")
+	writeUninstallFiles(t, foreign)
+	renamed := filepath.Join(other, "my-provider")
+	if err := os.Symlink(self, renamed); err != nil {
+		t.Fatal(err)
+	}
+	for binary, removed := range map[string]bool{foreign: false, renamed: true} {
+		p := Provider{StateHome: home, StateDir: filepath.Join(home, ".urnetwork"), Binary: binary}
+		writeUninstallFiles(t, filepath.Join(p.StateDir, "jwt"))
+		removeBinary, removeState, closePlan, err := prepareUninstall(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := removeBinary(binary); (err == nil) != removed {
+			t.Fatal(binary, err)
+		}
+		if err := removeState(p.StateDir); err != nil {
+			t.Fatal(err)
+		}
+		closePlan()
+		_, err = os.Lstat(binary)
+		if os.IsNotExist(err) != removed {
+			t.Fatal(binary, err)
 		}
 	}
 }
