@@ -188,6 +188,25 @@ func snFleetParseHex(value string) ([]byte, error) {
 	return hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(value), "0x"))
 }
 
+// snFleetDecodeDeviceState reads the schema before the whole state, so a state
+// of a newer schema stays a known newer format even when a field's type changed.
+func snFleetDecodeDeviceState(saved string) (*snFleetDeviceState, error) {
+	header := &struct {
+		Schema string `json:"schema"`
+	}{}
+	if err := json.Unmarshal([]byte(saved), header); err != nil {
+		return nil, ErrFleetStateUnreadable
+	}
+	if header.Schema != snFleetDeviceStateSchema {
+		return nil, ErrFleetStateUnknownSchema
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return nil, ErrFleetStateUnreadable
+	}
+	return state, nil
+}
+
 // The saved state, or a new one for this identity. Text that isn't a state is an
 // error: the device can't tell what it pinned, and a new state would pin whatever
 // arrives next. A state of another identity, when a host signs in somewhere else,
@@ -201,12 +220,12 @@ func snFleetLoadDeviceState(saved string, networkId connect.Id, clientId connect
 	if saved == "" {
 		return fresh, false, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		if errors.Is(err, ErrFleetStateUnknownSchema) {
+			return nil, false, errors.New("the saved fleet state has another format")
+		}
 		return nil, false, errors.New("the saved fleet state can't be read")
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return nil, false, errors.New("the saved fleet state has another format")
 	}
 	if state.NetworkId != networkId.String() || state.ClientId != clientId.String() {
 		return fresh, false, nil
@@ -1062,12 +1081,9 @@ func SavedStateNetworkId(saved string) (networkId connect.Id, has bool, err erro
 	if saved == "" {
 		return connect.Id{}, false, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return connect.Id{}, false, ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return connect.Id{}, false, ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return connect.Id{}, false, err
 	}
 	if state.NetworkId == "" {
 		return connect.Id{}, false, nil
@@ -1095,12 +1111,9 @@ func InspectDeviceState(saved string) (DeviceStateSummary, error) {
 	if saved == "" {
 		return DeviceStateSummary{}, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return DeviceStateSummary{}, ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return DeviceStateSummary{}, ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return DeviceStateSummary{}, err
 	}
 	if state.ColdkeyHash != nil {
 		if err := state.ColdkeyHash.Validate(); err != nil {
@@ -1124,12 +1137,9 @@ func DeviceStateColdkeyPin(saved string, networkId connect.Id) (*SaltedColdkeyHa
 	if saved == "" {
 		return nil, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return nil, ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return nil, ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return nil, err
 	}
 	if state.NetworkId != networkId.String() {
 		return nil, nil
@@ -1163,12 +1173,9 @@ func MatchDeviceStateColdkey(saved string, candidate [32]byte) (pinned bool, mat
 	if saved == "" {
 		return false, false, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return false, false, ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return false, false, ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return false, false, err
 	}
 	if state.ColdkeyHash != nil {
 		if err := state.ColdkeyHash.Validate(); err != nil {
@@ -1198,12 +1205,9 @@ func MarkStateLeft(saved string) (string, error) {
 	if saved == "" {
 		return "", errors.New("saved fleet state is empty")
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return "", ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return "", ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return "", err
 	}
 	if state.Coldkey != "" {
 		legacy, err := ParseColdkeyAddress(state.Coldkey)
@@ -1235,12 +1239,9 @@ func ClearStatePins(saved string) (string, bool, error) {
 	if saved == "" {
 		return "", false, nil
 	}
-	state := &snFleetDeviceState{}
-	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return "", false, ErrFleetStateUnreadable
-	}
-	if state.Schema != snFleetDeviceStateSchema {
-		return "", false, ErrFleetStateUnknownSchema
+	state, err := snFleetDecodeDeviceState(saved)
+	if err != nil {
+		return "", false, err
 	}
 	changed := state.Coldkey != "" || state.ColdkeyHash != nil || state.ConsentGeneration != 0 || state.Hotkey != ""
 	state.Coldkey = ""

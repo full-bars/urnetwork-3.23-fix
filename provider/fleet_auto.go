@@ -1154,6 +1154,18 @@ func providerFleetTokenNetworkId(token string) (connect.Id, bool) {
 	return networkId, true
 }
 
+// providerFleetHomeNetworkId returns the network this state directory is signed
+// in to, from its own jwt file. Slot tokens are only a fallback: a configured
+// proxy that has not started since an account switch still holds a token for
+// the old account.
+func providerFleetHomeNetworkId(home *providerFleetHome) (connect.Id, bool) {
+	token, err := readOperatorJwt(filepath.Join(home.keyDir, "jwt"))
+	if err != nil {
+		return connect.Id{}, false
+	}
+	return providerFleetTokenNetworkId(token)
+}
+
 // fleetReset implements `provider fleet reset`: after a person decided a changed
 // coldkey or hotkey is real, or wants a device that left back in, each slot forgets
 // what it pinned and pins again at the next consent it sees. Unreachable saved
@@ -1179,10 +1191,16 @@ func fleetReset(stdout io.Writer) error {
 		failures = append(failures, homeFailures...)
 		reachable := map[connect.Id]bool{}
 		currentNetworks := map[connect.Id]bool{}
+		homeNetworkId, homeHasNetwork := providerFleetHomeNetworkId(home)
+		if homeHasNetwork {
+			currentNetworks[homeNetworkId] = true
+		}
 		for _, slot := range homeSlots {
 			reachable[slot.clientId] = true
-			if networkId, ok := providerFleetTokenNetworkId(slot.token); ok {
-				currentNetworks[networkId] = true
+			if !homeHasNetwork {
+				if networkId, ok := providerFleetTokenNetworkId(slot.token); ok {
+					currentNetworks[networkId] = true
+				}
 			}
 			// the api is only who the slot is signed in as
 			token := slot.token

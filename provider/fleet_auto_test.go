@@ -1248,6 +1248,106 @@ func TestProviderFleetResetLeavesUnreadableAndUnknownSchemaStates(t *testing.T) 
 	})
 }
 
+// T1: reset reads the current network from the home's own jwt file, and uses
+// the slot tokens only when that file names no network. A configured proxy
+// that has not started since an account switch still holds an old token.
+func TestProviderFleetResetReadsNetworkFromHomeJwt(t *testing.T) {
+	const (
+		ownClient   = "019b2e10-0000-4d3e-8f01-0000000000c9"
+		otherClient = "019b2e10-0000-4d3e-8f01-0000000000ca"
+		otherNet    = "019b2e10-0000-4d3e-8f01-0000000000ff"
+	)
+	setup := func(t *testing.T) (string, string, string) {
+		dir := fleetAutoHome(t)
+		vectors, seed := fleetAutoReadVectors(t)
+		fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+		fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+		ownPath := fleetAutoPinnedState(t, dir, ownClient, vectors.NetworkId, false)
+		otherPath := fleetAutoPinnedState(t, dir, otherClient, otherNet, true)
+		return dir, ownPath, otherPath
+	}
+	t.Run("home jwt names the current account", func(t *testing.T) {
+		dir, ownPath, otherPath := setup(t)
+		otherToken, err := gojwt.NewWithClaims(gojwt.SigningMethodNone, gojwt.MapClaims{"network_id": otherNet, "client_id": ownClient}).SignedString(gojwt.UnsafeAllowNoneSignatureType)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fleetAutoWrite(t, filepath.Join(dir, "jwt"), []byte(otherToken))
+		ownBefore, err := os.ReadFile(ownPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		if err := fleetReset(&out); err != nil {
+			t.Fatalf("fleetReset: %v", err)
+		}
+		ownAfter, err := os.ReadFile(ownPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(ownAfter, ownBefore) {
+			t.Fatalf("expected the old account's state to stay untouched, got %s", ownAfter)
+		}
+		otherAfter, err := os.ReadFile(otherPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherSummary, err := fleetdevice.InspectDeviceState(string(otherAfter))
+		if err != nil || otherSummary.Pinned || otherSummary.SignedCount != 1 {
+			t.Fatalf("expected the home jwt's network state to forget its pin and keep history, got %+v err=%v", otherSummary, err)
+		}
+	})
+	t.Run("slot tokens when the home jwt names no network", func(t *testing.T) {
+		_, ownPath, otherPath := setup(t)
+		var out bytes.Buffer
+		if err := fleetReset(&out); err != nil {
+			t.Fatalf("fleetReset: %v", err)
+		}
+		ownAfter, err := os.ReadFile(ownPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownSummary, err := fleetdevice.InspectDeviceState(string(ownAfter))
+		if err != nil || ownSummary.Pinned || ownSummary.SignedCount != 1 {
+			t.Fatalf("expected the slot token's network state to forget its pin and keep history, got %+v err=%v", ownSummary, err)
+		}
+		otherAfter, err := os.ReadFile(otherPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(otherAfter), `"left":true`) || !strings.Contains(string(otherAfter), `"coldkey_hash"`) {
+			t.Fatalf("expected another network's state to keep its pins and leave state, got %s", otherAfter)
+		}
+	})
+}
+
+// T2: a state of a newer schema whose other fields changed type is still read
+// as a newer schema and left in place, not moved aside as damaged text.
+func TestProviderFleetResetLeavesNewerSchemaWithChangedFieldTypes(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+	const client = "019b2e10-0000-4d3e-8f01-0000000000cd"
+	path := filepath.Join(dir, providerFleetStateDirName, client+".json")
+	before := []byte(`{"schema":"urnetwork-fleet-device-state-v2","network_id":"` + vectors.NetworkId + `","signed":{"1":{}}}`)
+	fleetAutoWrite(t, path, before)
+
+	var out bytes.Buffer
+	err := fleetReset(&out)
+	if err == nil || !strings.Contains(err.Error(), "unknown schema") {
+		t.Fatalf("expected reset to report the unknown schema, got err=%v out=%q", err, out.String())
+	}
+	raw, readErr := os.ReadFile(path)
+	if readErr != nil || !bytes.Equal(raw, before) {
+		t.Fatalf("expected the newer state to stay in place, got %q err=%v", raw, readErr)
+	}
+	if moved, _ := filepath.Glob(path + ".damaged.*"); len(moved) != 0 {
+		t.Fatalf("expected no moved-aside copy, got %v", moved)
+	}
+}
+
 // S3: a provider home that happens to sit under a folder named operators keeps
 // its own check directory. Only a provider state folder below the home is an
 // operator child's base.

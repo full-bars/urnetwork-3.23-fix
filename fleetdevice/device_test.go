@@ -996,13 +996,26 @@ func TestSavedStateNetworkIdAndStateErrors(t *testing.T) {
 	}
 	for text, want := range map[string]error{
 		"{corrupt": ErrFleetStateUnreadable,
-		`{"schema":"urnetwork-fleet-device-state-v2"}`: ErrFleetStateUnknownSchema,
+		`{"schema":"urnetwork-fleet-device-state-v2"}`:                   ErrFleetStateUnknownSchema,
+		`{"schema":"urnetwork-fleet-device-state-v2","signed":{"1":{}}}`: ErrFleetStateUnknownSchema,
 	} {
 		if _, _, err := SavedStateNetworkId(text); !errors.Is(err, want) {
 			t.Fatalf("%s: SavedStateNetworkId err=%v, want %v", text, err, want)
 		}
 		if _, _, err := ClearStatePins(text); !errors.Is(err, want) {
 			t.Fatalf("%s: ClearStatePins err=%v, want %v", text, err, want)
+		}
+		if _, err := InspectDeviceState(text); !errors.Is(err, want) {
+			t.Fatalf("%s: InspectDeviceState err=%v, want %v", text, err, want)
+		}
+		if _, err := DeviceStateColdkeyPin(text, testingFleetId(t, testingFleetNetworkId)); !errors.Is(err, want) {
+			t.Fatalf("%s: DeviceStateColdkeyPin err=%v, want %v", text, err, want)
+		}
+		if _, _, err := MatchDeviceStateColdkey(text, [32]byte{1}); !errors.Is(err, want) {
+			t.Fatalf("%s: MatchDeviceStateColdkey err=%v, want %v", text, err, want)
+		}
+		if _, err := MarkStateLeft(text); !errors.Is(err, want) {
+			t.Fatalf("%s: MarkStateLeft err=%v, want %v", text, err, want)
 		}
 	}
 }
