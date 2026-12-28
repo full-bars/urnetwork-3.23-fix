@@ -140,6 +140,7 @@ func TestFleetWalletTargetIgnoresStateDirOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
 	t.Setenv("URNETWORK_STATE_DIR", over)
 
 	origDiscover := discoverForFleet
