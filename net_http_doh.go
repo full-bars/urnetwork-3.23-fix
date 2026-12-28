@@ -1301,9 +1301,15 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 	dohResponded := false
 	// private addresses of a public platform name, see checkDohAnswer
 	var lastResortTtls map[netip.Addr]int
+	// boundPlain starts the last-resort budget on the plain dns contexts; set
+	// once those contexts exist below
+	var boundPlain func()
 	addLastResort := func(addr netip.Addr, ttl int) {
 		if lastResortTtls == nil {
 			lastResortTtls = map[netip.Addr]int{}
+			if boundPlain != nil {
+				boundPlain()
+			}
 		}
 		lastResortTtls[addr] = ttl
 	}
@@ -1364,14 +1370,27 @@ func (self *DohCache) resolve(ctx context.Context, q DohKey, now time.Time, stal
 	// resolver for an address the caller never wanted.
 	lookupNetwork, lookupFamilyEnabled := dnsLookupNetwork(q.RecordType, self.settings.IpVersion)
 
-	// with a last resort in hand, the plain dns steps are not waited for long
+	// with a last resort in hand, the plain dns steps are not waited for long;
+	// a last resort recorded by one of them starts the same bound when it lands
 	plainCtx := dohCtx
+	var plainCancel, resolverPlainCancel context.CancelFunc
+	defer func() {
+		if plainCancel != nil {
+			plainCancel()
+		}
+		if resolverPlainCancel != nil {
+			resolverPlainCancel()
+		}
+	}()
+	boundPlain = func() {
+		if plainCancel != nil {
+			return
+		}
+		plainCtx, plainCancel = context.WithTimeout(dohCtx, dohLastResortWait)
+		resolverCtx, resolverPlainCancel = context.WithTimeout(resolverCtx, dohLastResortWait)
+	}
 	if lastResortTtls != nil {
-		var cancel, resolverCancel context.CancelFunc
-		plainCtx, cancel = context.WithTimeout(dohCtx, dohLastResortWait)
-		defer cancel()
-		resolverCtx, resolverCancel = context.WithTimeout(resolverCtx, dohLastResortWait)
-		defer resolverCancel()
+		boundPlain()
 	}
 
 	if len(addrExpirations) == 0 && lookupFamilyEnabled && self.settings.DnsResolverSettings.EnableRemoteDns {
