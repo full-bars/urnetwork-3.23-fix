@@ -23,13 +23,13 @@ func TestRetainedAckEventOnlyWhenHeldPastAckTimeout(t *testing.T) {
 
 	fast := addRetainedItem(seq, 1, func(error) {})
 	seq.receiveAck(fast.messageId, false, nil)
-	if len(events) != 0 {
-		t.Fatalf("ack before the ack timeout fired retention events %v; want none", events)
-	}
 	for _, event := range events {
 		if strings.Contains(event, "held=-") {
 			t.Fatalf("negative held time in retention event %q", event)
 		}
+	}
+	if len(events) != 0 {
+		t.Fatalf("ack before the ack timeout fired retention events %v; want none", events)
 	}
 
 	held := addRetainedItem(seq, 2, func(error) {})
