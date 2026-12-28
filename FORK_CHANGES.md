@@ -4,7 +4,7 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 **Fork Based On**: urnetwork/connect v3.23  
 **Repository**: github.com/full-bars/urnetwork-3.23-fix  
-**Latest published release**: v3.23.0-fix.37.4 (see [releases/v3.23.0-fix.37.4.md](releases/v3.23.0-fix.37.4.md))
+**Latest published release**: v3.23.0-fix.38.0 (see [releases/v3.23.0-fix.38.0.md](releases/v3.23.0-fix.38.0.md))
 
 ## What this fork changes vs upstream
 
@@ -32,6 +32,16 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 | Bittensor command families | `provider fleet`, `provider wallet hotkey`, `provider claim-daemon` and `claim-daemon-v2`, `provider operators` and `provide --all-operators` | The same families, plus `provider head-status` (read-only head-tier check in plain words). See `docs/Bittensor-Operations.md` and `docs/Bittensor-Fleet.md` |
 | Memory-thrash recovery | None | Swap-thrash watchdog with a supervised exit-75 restart (systemd, OpenRC and containers all restart it, and self-heal is the one switch) |
 | Windows operations | A sign-in startup service, with no `urnet-tools` | `urnet-tools` runs natively on Windows: no `tail`, `sudo` or WSL, and its log follower survives rotation |
+
+---
+
+## Router port mapping, proxy doctor, release signatures and Docker login (2026-12-28)
+
+- The extender maps TCP 443, UDP 443 and UDP 4053 on the home router with PCP, NAT-PMP or UPnP IGD (`provider/extender_portmap.go`, `connect/portmap`). It is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off. Mappings follow the bound carriers, and a PCP router hands the old mappings of a killed provider to the new one.
+- `urnet-tools proxy doctor` is a read-only diagnosis (`internal/urnettools/proxy_doctor*.go`). Its platform answers are kept 6 hours in `proxy_doctor_platform.json`. `--dry-run` asks the platform nothing. Exit codes are 0 (no warnings), 2 (warnings) and 1 (state not readable).
+- Release checksums are `SHA256SUMS`. `urnet-tools update` checks a signature when a release has one (`internal/releasesignature`). Docs: `docs/RELEASE_SIGNATURES.md`. The shell and PowerShell installers and the Docker update scripts do not check it.
+- `urnet-tools update` does not install an older release unless `--tag` names it.
+- Docker (`docker/scripts/provider_common.sh`): only exit code 78 clears the stored token. Three consecutive crashes exit with code 1. The nightly watcher no longer starts a second provider.
 
 ---
 

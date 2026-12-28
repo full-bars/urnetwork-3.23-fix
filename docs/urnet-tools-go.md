@@ -59,6 +59,8 @@ Both are cross-compiled from one Go source — the shell↔PowerShell drift is g
 | `set extender-udp53 <on\|off>` | Enable or disable the UDP 53 DNS carrier. Default: `on`. A change restarts an active extender role. Port 53 needs bind permission. `URNETWORK_EXTENDER_DNS53=off` also disables it. |
 | `set extender-camouflage <on\|off>` | Run the camouflage role on the extender's TCP carrier, with the splice off. Default: `on`. A change restarts an active extender role. |
 | `set extender-seed-mirrors <urls>` | HTTPS mirrors of the signed extender seed, comma separated, each `url` or `url@ip[:port]`. Default: none. `off` clears them. Applies live. |
+| `set dns-servers <list\|off>` | Your own DNS servers: https DoH URLs and IP addresses, comma separated. A DoH URL is asked before the default servers. An IP address replaces the built-in plain DNS servers. `off` clears the list. Applies without a restart. See `dns_servers` in Configuration.md. |
+| `set dns-backup <on\|off>` | Ask the five backup DoH servers (AliDNS, DNSPod, Yandex, DNS4EU, AdGuard) when none of the four default servers answers. Default: `on`. `off` stops all five without a restart. See `dns_backup` in Configuration.md. |
 | `set udp-probe <on\|off>` | Control the live proxy UDP background sweep. Default: `on`. A running sweep continues. |
 | `set proxy-dualstack <on\|off>` | Emergency switch for the extra IPv6 platform connection of proxies that were measured to carry IPv6. Default: `on`. `off` stops every extra connection and keeps them off. |
 | `set proxy-udp-ipv6 <on\|off>` | Relay client UDP to IPv6 destinations through proxies that were measured to carry it. Default: `on`. `off` refuses every IPv6 destination. |

@@ -6,6 +6,7 @@
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
+- API clients no longer follow a redirect from `https://` to `http://`, which sent the token in clear text. Plain `http://` and `ws://` requests on the extender and VLESS routes are refused, instead of leaving the host past a SOCKS proxy. The streaming POST uses the caller's route.
 
 ### Extender
 
@@ -40,6 +41,9 @@
 - **The extender asks the home router to forward its ports.** Behind a home or mobile router the extender had no inbound path, so the platform's probe could not reach TCP 443. The extender now asks the router by PCP, NAT-PMP or UPnP IGD to forward TCP 443, UDP 443 and UDP 4053, for the carriers that are bound. It never asks for UDP 53. A host with a public IPv4 address maps nothing. The IPv4 activation offers the external ports the router gives, and the IPv6 activation offers the bound ports. A mapping that lands or moves is posted at once. The extender renews the mappings and removes them when it stops. The record carries optional ports per address (`TcpPort`, `UdpPort`, `DnsPorts`), which an older record and an older operator leave as before. `urnet-tools extender status` shows a `Port mapping` row. The mapping is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off, and the flag reaches every child of `provide --all-operators`.
 - **Memory pressure and thrash lines reach the important log.** Each memory-pressure decision, each thrash-watchdog state change and the cleanup line that reports an eviction are kept there, not only on the RAM log.
 - **`urnet-tools proxy doctor` warns about an old OOM cap.** A cap in `oom_cap.json` older than seven days is reported with its age. The cap relaxes only at a provider start, and the report changes nothing.
+- **Release signatures.** Each release carries `SHA256SUMS`. `urnet-tools update` verifies the signature with the built-in keys when a release has one, and warns when it has none. A signed list must name the tarball of the tag being installed. The shell and PowerShell installers and the Docker update scripts do not check signatures. See `docs/RELEASE_SIGNATURES.md`.
+- **Operator list signature.** `provider operators` prints the serial of the signed operator list and says when a signed list moves an operator's endpoints. An operator folder that holds a sign-in, names no client and has no client history registers its client by itself.
+- **Release and state folder warnings.** Two minutes after start and every six hours, the provider reads the release feed. It warns when a newer release is out and nothing installs it. It also warns at start when the state directory will be lost. `URNETWORK_NO_RELEASE_CHECK=1` turns the feed check off.
 
 ### Fixed
 
@@ -75,6 +79,11 @@
 - **A network that drops all DoH no longer stops the extender from using the system resolver.** The DoH step of a bootstrap lookup now leaves it part of the time.
 - **urtop keeps polling and reading keys while the terminal stalls.** A slow or blocked terminal, such as a stalled SSH link, stopped it from doing both.
 - **The sign-in challenge check accepts a challenge that names its operator.** From 2027-01-12 the server writes every sign-in challenge as `Challenge: <token> for <operator domain>`. No released command signs a sign-in challenge, so this date does not affect the wallet commands.
+- **No silent downgrade.** `urnet-tools update` does not install an older release when the release feed hides newer ones. Name the version with `--tag` to go back.
+- **Docker keeps the login after a generic crash.** Only exit code 78 clears the token. A run that lasted counts as healthy and resets the crash counter. Three consecutive crashes exit with code 1 and keep the login. The nightly watcher no longer starts a second provider.
+- **DoH checks resolvers against the system roots.** Before, every DoH lookup with the default resolvers was refused, so names went over plain DNS. A host with no certificate store uses a built-in copy of the public roots for DoH only.
+- **An extender posts without WebRTC to an older operator.** When an operator refuses the WebRTC carrier as unknown, the activation retries at once without it, and keeps it off later posts.
+- **A camouflage splice lookup and dial end after 5 seconds.** The lookup gets half of that, so the host resolver is still reached.
 - **`diag --share` hides the server's address when the extender was refused.** The platform's refusal quotes the address it tried. It is now replaced like the server's other addresses.
 - **The diag bundle no longer shows DoH URL paths.** A path can hold an account id. Only the host of each `dns_servers` entry is shown.
 - **An interrupted install restores the previous provider.** Ctrl-C or a dropped session while the system service restarts now puts the previous binary back and restarts the service. A failed system service setup now says so when the previous provider could not be restored.
