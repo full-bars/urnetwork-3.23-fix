@@ -164,6 +164,38 @@ func TestExtenderActivatorPostsARefusedTokenOnce(t *testing.T) {
 	}
 }
 
+// The refusal hold starts when the 401 arrives, not when the pass read its
+// clock before the post: a slow post must not shorten the day-long hold.
+func TestExtenderActivatorHoldCountsFromTheRefusal(t *testing.T) {
+	tokenRefusal := NewExtenderTokenRefusal()
+	fixture := newTestTokenActivatorFixture(t, func(settings *ExtenderActivatorSettings) {
+		settings.TokenRefusal = tokenRefusal
+	})
+	base := fixture.clock.Now()
+	fixture.operator.setRefusedJwt(testRemovedJwt)
+	var once sync.Once
+	fixture.operator.setBeforeTokenRefused(func() {
+		once.Do(func() { fixture.clock.advance(50 * time.Second) })
+	})
+	fixture.pass(0)
+	if got := fixture.operator.postCount(4); got != 1 {
+		t.Fatalf("posts = %d v4, expected the pass to post once", got)
+	}
+
+	// the 401 arrived 50s after the pass read its clock, so the hold runs
+	// to 50s past base + the refusal timeout
+	refusedAt := base.Add(50 * time.Second)
+	if !tokenRefusal.Refused(testRemovedJwt, refusedAt) {
+		t.Fatal("the token was not refused at the 401 time")
+	}
+	if !tokenRefusal.Refused(testRemovedJwt, base.Add(ExtenderTokenRefusalTimeout+time.Second)) {
+		t.Fatal("the refusal hold expired early, counted from the pass clock before the 401")
+	}
+	if tokenRefusal.Refused(testRemovedJwt, refusedAt.Add(ExtenderTokenRefusalTimeout+time.Second)) {
+		t.Fatal("the refusal hold did not expire a day after the 401")
+	}
+}
+
 // Root cause: a pass reads its clock once, before it takes what woke it, and a refusal
 // that another loop met in between lay ahead of that clock. It counted as none, so the
 // pass posted under the refused token, once for every family. Observable: a network

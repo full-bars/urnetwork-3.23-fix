@@ -2411,7 +2411,7 @@ func (self *ExtenderActivator) activateUrl(
 		// the causes of every attempt, which an exhausted request's own
 		// message hides (connect#229)
 		self.log.Infof("🌉 [extender] activate v%d failed carriers=%s api=%s last_remote=%s elapsed=%s attempts=%d error=%s\n", ipVersion, strings.Join(carriers, ","), activationLogAddress(apiUrl), trace.remote.Load(), duration.Round(time.Millisecond), trace.attempts.Load(), activationLogText(httpRequestErrorWithCauses(err), jwt, apiUrl))
-		if self.settings.TokenRefusal.Observe(jwt, err, now) {
+		if self.settings.TokenRefusal.Observe(jwt, err, self.settings.Now()) {
 			self.settings.TokenRefusal.announceRefused(self.log, self.settings.Label, jwt)
 			self.recordFailure(ipVersion, now, extenderActivateTokenRefusedMessage, false, duration)
 			// a refused token activates nothing, whatever record stands
