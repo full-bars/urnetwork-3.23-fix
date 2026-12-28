@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -107,8 +108,58 @@ func TestBackendReporterGroupsAndSummarizes(t *testing.T) {
 }
 
 func TestMergeContractEventsOrdersByTime(t *testing.T) {
-	got := mergeContractEvents([]string{"I1227 10:00:02 [contract] denied"}, "1227 10:00:01 [contract] acquired\n1227 10:00:03 [contract] acquired\n", 2)
+	got := mergeContractEvents([]string{"I1227 10:00:02 [contract] denied"}, "1227 10:00:01 [contract] acquired\n1227 10:00:03 [contract] acquired\n", 2, time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC))
 	if len(got) != 2 || !strings.HasPrefix(got[0], "I1227 10:00:02") || !strings.HasPrefix(got[1], "1227 10:00:03") {
 		t.Fatalf("got %v", got)
 	}
+}
+
+func TestMergeContractEventsAcrossNewYear(t *testing.T) {
+	recent := []string{"I1231 23:59:58 [contract] denied", "1231 23:59:59 [contract] acquired"}
+	data := "0101 00:00:01 [contract] acquired\n"
+	for _, now := range []time.Time{
+		time.Date(2027, 1, 1, 0, 0, 2, 0, time.UTC),
+		// a viewer whose zone is behind the provider's is still in December
+		time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC),
+	} {
+		got := mergeContractEvents(append([]string(nil), recent...), data, 2, now)
+		if len(got) != 2 || !strings.HasPrefix(got[0], "1231") || !strings.HasPrefix(got[1], "0101") {
+			t.Fatalf("now=%s got %v", now, got)
+		}
+	}
+}
+
+func TestBackendReporterCountsProxyAddedInWindow(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	bytes := map[string][2]uint64{"a": {100, 100}}
+	var lines []string
+	reporter := &backendReporter{
+		tracker: connect.NewBackendHealthTracker(),
+		states:  func() []connect.BackendProxyState { return nil },
+		bytes:   func() map[string][2]uint64 { return maps.Clone(bytes) },
+		totals:  func() connect.ContractTotals { return connect.ContractTotals{} },
+		logf:    func(line string) { lines = append(lines, line) },
+	}
+	reporter.reset(start)
+	bytes["b"] = [2]uint64{100 << 20, 1 << 20}
+	reporter.tick(start.Add(backendSummaryInterval))
+	want := "traffic rx=" + fmtBytes(100<<20) + " tx=" + fmtBytes(1<<20)
+	if len(lines) != 1 || !strings.Contains(lines[0], want) {
+		t.Fatalf("want %q in %v", want, lines)
+	}
+}
+
+// The default byte source counts from zero for a proxy that starts in this
+// process, which is what makes a key without a baseline all in-window.
+func TestProxyByteTotalsOfNewProxy(t *testing.T) {
+	const index, key = 7310, "quiet-window-proxy"
+	connect.RegisterProxy(index, "192.0.2.1:1080", key)
+	defer connect.UnregisterProxy(index)
+	connect.RegisterProxyBandwidth(index).TotalRx.Add(42)
+	for k, v := range proxyByteTotals() {
+		if strings.Contains(k, key) && v[0] == 42 {
+			return
+		}
+	}
+	t.Fatalf("new proxy missing: %v", proxyByteTotals())
 }

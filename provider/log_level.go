@@ -194,11 +194,9 @@ func (self *backendReporter) tick(now time.Time) {
 	current := self.bytes()
 	t := backendTraffic{}
 	for key, c := range current {
-		p, ok := self.prevBytes[key]
-		if !ok {
-			// a new record may carry restored totals; count from here
-			continue
-		}
+		// a key with no baseline started in this window, and the byte source
+		// holds no restored totals, so all of its bytes are in-window
+		p := self.prevBytes[key]
 		if p[0] < c[0] {
 			t.rx += c[0] - p[0]
 		}
@@ -219,10 +217,13 @@ func (self *backendReporter) tick(now time.Time) {
 	self.logf(backendSummaryLine(self.tracker.TakeWindow(self.states(), now), t, window.Truncate(time.Second)))
 }
 
+// proxyByteTotals is the bytes this process moved per proxy identity. It leaves
+// out totals restored from disk and continues across a proxy that leaves and
+// returns.
 func proxyByteTotals() map[string][2]uint64 {
 	out := map[string][2]uint64{}
-	for key, bw := range connect.ProxyBandwidthSnapshotByKey() {
-		out[key] = [2]uint64{bw.TotalRx.Load(), bw.TotalTx.Load()}
+	for key, usage := range connect.ProxyUsageByKey() {
+		out[key] = [2]uint64{usage.TotalRx, usage.TotalTx}
 	}
 	return out
 }

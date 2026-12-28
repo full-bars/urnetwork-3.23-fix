@@ -884,6 +884,17 @@ type evalResult struct {
 	httpResult
 }
 
+// callIsEnding is true when an error seen now is the doing of the call's own
+// cancel or deadline, not a cause. A dial's deadline derives from the request
+// deadline and can fire a moment before the context reports done.
+func callIsEnding(handleCtx context.Context) bool {
+	if handleCtx.Err() != nil {
+		return true
+	}
+	deadline, ok := handleCtx.Deadline()
+	return ok && time.Until(deadline) < dialDeadlineNoise
+}
+
 func newEvalResultFromHttpResponse(response *http.Response, err error) *evalResult {
 	if err == nil {
 		defer response.Body.Close()
@@ -952,13 +963,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 	// noteFailed records a dial error unless the call is already over: a dial
 	// cancelled by the deadline is the deadline's doing, not a cause
 	noteFailed := func(result *evalResult) {
-		if result == nil || result.err == nil || handleCtx.Err() != nil {
-			return
-		}
-		// a dial's own deadline derives from the request deadline and can fire a
-		// moment before the context reports done; an error landing that close to
-		// the deadline is the deadline's doing, not a cause
-		if deadline, ok := handleCtx.Deadline(); ok && time.Until(deadline) < dialDeadlineNoise {
+		if result == nil || result.err == nil || callIsEnding(handleCtx) {
 			return
 		}
 		rec.note(result.err)
@@ -1371,8 +1376,8 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	// the last dial error, so a request that only times out still names a cause
 	var lastErrMutex sync.Mutex
 	var lastErr error
-	noteErr := func(err error) {
-		if err != nil {
+	noteErr := func(handleCtx context.Context, err error) {
+		if err != nil && !callIsEnding(handleCtx) {
 			lastErrMutex.Lock()
 			defer lastErrMutex.Unlock()
 			lastErr = err
@@ -1397,7 +1402,6 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
-		noteErr(err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1415,7 +1419,10 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			dialer.observeConnect(establishTime)
 		}
 
-		return newEvalResultFromHttpResponse(response, err)
+		// the result also carries a failure to read the body
+		result := newEvalResultFromHttpResponse(response, err)
+		noteErr(handleCtx, result.err)
+		return result
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		httpClient := self.httpClientForDialer(dialer)
@@ -1423,7 +1430,6 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
 		response, err := httpClientForRequest(httpClient, helloRequest).Do(timing.trace(handleCtx, helloRequest, startDial))
-		noteErr(err)
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1441,7 +1447,9 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			dialer.observeConnect(establishTime)
 		}
 
-		return newEvalResultFromHttpResponse(response, err)
+		result := newEvalResultFromHttpResponse(response, err)
+		noteErr(handleCtx, result.err)
+		return result
 	}
 
 	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)

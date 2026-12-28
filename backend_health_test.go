@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -173,5 +174,101 @@ func TestQuietContractEventsKeepTheNewest(t *testing.T) {
 	SetQuietLog(false)
 	if lines, _ := QuietContractEvents(); len(lines) != 0 {
 		t.Fatal("events stay after quiet is off")
+	}
+}
+
+// backendRequestCause runs one serial request that cannot succeed and returns
+// the cause the tracker recorded for the direct slot. The hello request works,
+// so only the handler of the request decides the failure.
+func backendRequestCause(t *testing.T, handle http.HandlerFunc) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/hello" {
+			handle(w, r)
+		}
+	}))
+	defer server.Close()
+
+	settings := DefaultClientStrategySettings()
+	settings.EnableResilient = false
+	settings.RequestTimeout, settings.ConnectTimeout = 2*time.Second, 2*time.Second
+	strategy := NewClientStrategy(t.Context(), settings)
+	defer strategy.Close()
+
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	BackendHealth().Forget(0)
+	defer BackendHealth().Forget(0)
+	if _, err := strategy.HttpSerial(r, hello); err == nil {
+		t.Fatal("the request must fail")
+	}
+	BackendHealth().mu.Lock()
+	defer BackendHealth().mu.Unlock()
+	record := BackendHealth().records[0]
+	if record == nil {
+		t.Fatal("nothing recorded")
+	}
+	return record.lastError
+}
+
+// rawResponse writes exactly these bytes and closes the connection.
+func rawResponse(t *testing.T, w http.ResponseWriter, raw string) {
+	conn, buffer, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer conn.Close()
+	buffer.WriteString(raw)
+	buffer.Flush()
+}
+
+func TestBackendHealthRecordsBodyReadFailure(t *testing.T) {
+	cause := backendRequestCause(t, func(w http.ResponseWriter, r *http.Request) {
+		rawResponse(t, w, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort")
+	})
+	if !strings.Contains(cause, "unexpected EOF") {
+		t.Fatalf("cause=%q", cause)
+	}
+}
+
+func TestBackendHealthDeadlineKeepsCause(t *testing.T) {
+	var calls atomic.Int32
+	cause := backendRequestCause(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			rawResponse(t, w, "not http\r\n\r\n")
+			return
+		}
+		<-r.Context().Done()
+	})
+	if !strings.Contains(cause, "malformed HTTP") {
+		t.Fatalf("cause=%q", cause)
+	}
+}
+
+func TestBackendHealthResetKeepsRecovery(t *testing.T) {
+	tracker := NewBackendHealthTracker()
+	states := []BackendProxyState{{Index: 1, Up: true}, {Index: 2, Up: true}}
+	at := func(m int) time.Time { return backendTestStart.Add(time.Duration(m) * time.Minute) }
+	for _, index := range []int{1, 2} {
+		for range 3 {
+			tracker.Record(index, "boom", at(0))
+		}
+	}
+	tracker.Check(states, at(5))
+	// both recover while nothing checks, and 2 fails again
+	tracker.Record(1, "", at(6))
+	tracker.Record(2, "", at(6))
+	tracker.Record(2, "boom", at(7))
+	tracker.ResetReported()
+	_, recovered := tracker.Check(states, at(8))
+	if len(recovered) != 1 || recovered[0].Index != 1 {
+		t.Fatalf("recovered=%v", recovered)
 	}
 }

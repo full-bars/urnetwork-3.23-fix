@@ -85,13 +85,14 @@ func (self *BackendHealthTracker) Record(index int, errorText string, now time.T
 	r.lastError = errorText
 }
 
-// ResetReported lets every current failure be reported again.
+// ResetReported lets every current failure be reported again. A recovery that
+// no Check has returned yet stays pending, unless the slot failed again.
 func (self *BackendHealthTracker) ResetReported() {
 	self.mu.Lock()
 	defer self.mu.Unlock()
 	for _, r := range self.records {
 		r.reported = false
-		r.recovered = false
+		r.recovered = r.recovered && r.streak == 0
 	}
 }
 

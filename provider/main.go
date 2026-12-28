@@ -7896,7 +7896,7 @@ func proxyActivity() {
 		if ok {
 			// the quiet log level keeps "acquired" lines out of the log
 			if data, err := os.ReadFile(filepath.Join(healthDir, contractEventsFileName)); err == nil {
-				recentContracts = mergeContractEvents(recentContracts, string(data), maxEvents)
+				recentContracts = mergeContractEvents(recentContracts, string(data), maxEvents, time.Now())
 			}
 		}
 		if len(recentContracts) > 0 {
@@ -7917,8 +7917,9 @@ func proxyActivity() {
 }
 
 // mergeContractEvents adds the events of the state file that the view does not
-// show yet and keeps the newest limit lines, in time order.
-func mergeContractEvents(recent []string, data string, limit int) []string {
+// show yet and keeps the newest limit lines, in time order. The lines carry no
+// year, so now decides it.
+func mergeContractEvents(recent []string, data string, limit int, now time.Time) []string {
 	seen := map[string]bool{}
 	for _, line := range recent {
 		seen[line] = true
@@ -7931,15 +7932,38 @@ func mergeContractEvents(recent []string, data string, limit int) []string {
 		}
 	}
 	if added {
-		// glog lines lead with a severity letter before the same MMDD time
 		sort.SliceStable(recent, func(i int, j int) bool {
-			return strings.TrimLeft(recent[i], "IWE") < strings.TrimLeft(recent[j], "IWE")
+			return contractEventTime(recent[i], now).Before(contractEventTime(recent[j], now))
 		})
 	}
 	if limit < len(recent) {
 		recent = recent[len(recent)-limit:]
 	}
 	return recent
+}
+
+// contractEventTime reads the "MMDD hh:mm:ss" time of a contract line and gives
+// it the year that puts it nearest to now, so December sorts before January. A
+// line without a time sorts first.
+func contractEventTime(line string, now time.Time) time.Time {
+	// glog lines lead with a severity letter before the same MMDD time
+	line = strings.TrimLeft(line, "IWE")
+	const layout = "0102 15:04:05"
+	if len(line) < len(layout) {
+		return time.Time{}
+	}
+	at, err := time.Parse(layout, line[:len(layout)])
+	if err != nil {
+		return time.Time{}
+	}
+	var nearest time.Time
+	for year := now.Year() - 1; year <= now.Year()+1; year++ {
+		t := time.Date(year, at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), 0, now.Location())
+		if nearest.IsZero() || t.Sub(now).Abs() < nearest.Sub(now).Abs() {
+			nearest = t
+		}
+	}
+	return nearest
 }
 
 func activitySnapshot(shmLog string) {
