@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/urfoundation/sn/ss58"
@@ -327,4 +329,203 @@ func TestRedactColdkeyTextAdjacentCharactersAndLeaveError(t *testing.T) {
 	if strings.Contains(err.Error(), "relay failed") {
 		t.Fatalf("leave error echoed untrusted server text: %v", err)
 	}
+}
+
+// Finding 2 (blocking): a wallet check change that completes under the same
+// lock the wallet writer takes must gate the pin, signature and resend commits
+// that run under it, including a change made while waiting for the lock.
+func TestSnFleetDeviceWalletChangeUnderCommitLock(t *testing.T) {
+	ctx := context.Background()
+	keyA := testingFleetPublic(t, testingFleetColdkeySeed)
+	keyB := testingFleetPublic(t, testingFleetOtherColdkeySeed)
+	hashA, err := HashColdkey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashA2, err := HashColdkey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashB, err := HashColdkey(keyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// two separately salted pins of the same wallet A
+	siblingPins := []*SaltedColdkeyHash{hashA, hashA2}
+	pinnedWork := func() *snFleetDeviceWork {
+		work := testingFleetWork(t, testingFleetColdkeySeed, testingFleetHotkeySeed, 1)
+		work.Consent = testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1)
+		return work
+	}
+	bindingWork := func() *snFleetDeviceWork {
+		return testingFleetWork(t, testingFleetColdkeySeed, testingFleetHotkeySeed, 1)
+	}
+	type fixture struct {
+		device  *SnFleetDevice
+		server  *testingFleetServer
+		signer  *testingFleetSigner
+		store   *testingFleetMemoryStore
+		current *atomic.Pointer[SaltedColdkeyHash]
+		broken  *atomic.Bool
+	}
+	newFixture := func(t *testing.T, work *snFleetDeviceWork) *fixture {
+		t.Helper()
+		f := &fixture{
+			server:  &testingFleetServer{work: work},
+			signer:  newTestingFleetSigner(t),
+			store:   &testingFleetMemoryStore{},
+			current: &atomic.Pointer[SaltedColdkeyHash]{},
+			broken:  &atomic.Bool{},
+		}
+		f.server.store = f.store
+		f.current.Store(hashA)
+		f.device = newTestingFleetDevice(t, f.server, f.signer, f.store)
+		f.device.SetExpectedColdkey(func() (*SaltedColdkeyHash, error) {
+			if f.broken.Load() {
+				return nil, errors.New("corrupt file")
+			}
+			return f.current.Load(), nil
+		})
+		f.device.SetSiblingColdkeyPin(&sync.Mutex{}, func(connect.Id) ([]*SaltedColdkeyHash, error) {
+			return siblingPins, nil
+		})
+		return f
+	}
+	signedSent := func(server *testingFleetServer) int {
+		server.lock.Lock()
+		defer server.lock.Unlock()
+		n := 0
+		for _, sent := range server.signatures {
+			if sent.ClientSignature != "" {
+				n++
+			}
+		}
+		return n
+	}
+	assertNoSigning := func(t *testing.T, f *fixture) {
+		t.Helper()
+		if f.signer.bindings != 0 {
+			t.Fatalf("signed a binding under stale policy: bindings=%d", f.signer.bindings)
+		}
+		if f.store.saved != "" {
+			t.Fatalf("saved a pin under stale policy: %s", f.store.saved)
+		}
+		if n := signedSent(f.server); n != 0 {
+			t.Fatalf("sent %d signature(s) under stale policy", n)
+		}
+	}
+
+	t.Run("switch at commit entry refuses fresh consent and binding", func(t *testing.T) {
+		f := newFixture(t, pinnedWork())
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error {
+			f.current.Store(hashB)
+			return fn()
+		})
+		result, err := f.device.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
+			t.Fatalf("expected configured-check refusal, got %+v", result)
+		}
+		assertNoSigning(t, f)
+	})
+
+	t.Run("switch at commit entry refuses resend", func(t *testing.T) {
+		f := newFixture(t, pinnedWork())
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error { return fn() })
+		if result, err := f.device.CheckSync(ctx); err != nil || result.Action != SnFleetDeviceActionSigned {
+			t.Fatalf("setup sign failed: %+v %v", result, err)
+		}
+		if f.signer.bindings != 1 || signedSent(f.server) != 1 {
+			t.Fatalf("setup: bindings=%d sent=%d", f.signer.bindings, signedSent(f.server))
+		}
+		f.server.lock.Lock()
+		f.server.work = bindingWork()
+		f.server.lock.Unlock()
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error {
+			f.current.Store(hashB)
+			return fn()
+		})
+		result, err := f.device.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
+			t.Fatalf("expected configured-check refusal for the resend, got %+v", result)
+		}
+		if f.signer.bindings != 1 || signedSent(f.server) != 1 {
+			t.Fatalf("resent under stale policy: bindings=%d sent=%d", f.signer.bindings, signedSent(f.server))
+		}
+	})
+
+	t.Run("unchanged check still signs then resends with one signing operation", func(t *testing.T) {
+		f := newFixture(t, pinnedWork())
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error { return fn() })
+		first, err := f.device.CheckSync(ctx)
+		if err != nil || first.Action != SnFleetDeviceActionSigned {
+			t.Fatalf("first check failed: %+v %v", first, err)
+		}
+		f.server.lock.Lock()
+		f.server.work = bindingWork()
+		f.server.lock.Unlock()
+		second, err := f.device.CheckSync(ctx)
+		if err != nil || second.Action != SnFleetDeviceActionResent {
+			t.Fatalf("second check failed: %+v %v", second, err)
+		}
+		if f.signer.bindings != 1 {
+			t.Fatalf("signed %d times, want one signing operation", f.signer.bindings)
+		}
+		if n := signedSent(f.server); n != 2 {
+			t.Fatalf("sent %d signed submissions, want the sign and one resend", n)
+		}
+	})
+
+	t.Run("change during lock wait is seen before the decision", func(t *testing.T) {
+		f := newFixture(t, pinnedWork())
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var once sync.Once
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error {
+			once.Do(func() { close(entered) })
+			<-release
+			return fn()
+		})
+		type outcome struct {
+			result *SnFleetDeviceCheckResult
+			err    error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			result, err := f.device.CheckSync(ctx)
+			done <- outcome{result, err}
+		}()
+		<-entered
+		f.current.Store(hashB)
+		close(release)
+		got := <-done
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.result.Action != SnFleetDeviceActionRefused || got.result.RefusalCode != SnFleetRefusalColdkeyChanged || !got.result.ExpectedColdkeyMismatch {
+			t.Fatalf("expected configured-check refusal, got %+v", got.result)
+		}
+		assertNoSigning(t, f)
+	})
+
+	t.Run("unreadable check under commit lock stops signing", func(t *testing.T) {
+		f := newFixture(t, pinnedWork())
+		f.device.SetSiblingPinCommitLock(func(fn func() error) error {
+			f.broken.Store(true)
+			return fn()
+		})
+		result, err := f.device.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalStateUnreadable {
+			t.Fatalf("expected unreadable-check refusal, got %+v", result)
+		}
+		assertNoSigning(t, f)
+	})
 }
