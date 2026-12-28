@@ -1178,6 +1178,15 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 func (self *ClientStrategy) serialEval(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult) *evalResult {
 	return self.serialEvalWithTimeout(ctx, eval, helloEval, 0)
 }
+
+type singlePostAttemptKey struct{}
+
+// WithSinglePostAttempt stops strategy retries after an ambiguous POST.
+// Dialer discovery may still probe with GET before the first attempt.
+func WithSinglePostAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singlePostAttemptKey{}, true)
+}
+
 func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult, requestTimeout time.Duration) *evalResult {
 	if requestTimeout <= 0 {
 		requestTimeout = self.settings.RequestTimeout
@@ -1240,6 +1249,9 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 						self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
 					}
 					self.noteExtenderReached(dialer)
+					return result
+				}
+				if ctx.Value(singlePostAttemptKey{}) == true {
 					return result
 				}
 				if ok, suppressed := shouldLogSelectErr(); ok {
@@ -1401,7 +1413,13 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		startDial := time.Now()
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		client := httpClientForRequest(httpClient, request)
+		if request.Context().Value(singlePostAttemptKey{}) == true {
+			once := *client
+			once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &once
+		}
+		response, err := client.Do(timing.trace(handleCtx, request, startDial))
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
