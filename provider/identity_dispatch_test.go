@@ -97,7 +97,7 @@ func TestRecoveryInterruptedTurnKeepsLostHistory(t *testing.T) {
 	if ok, _, err := reserveRecoveryTurn(path, key, f.now); !ok || err != nil {
 		t.Fatal(err)
 	}
-	if err := giveBackRecoveryTurn(path, key, f.now); err != nil {
+	if err := giveBackRecoveryTurn(path, key, f.now, f.now.Add(recoverySlotCooldown)); err != nil {
 		t.Fatal(err)
 	}
 	if d, err := recordRecoveryLost(path, key, f.now.Add(time.Minute)); err != nil || d != 24*time.Hour {
@@ -168,6 +168,70 @@ func TestRecoveryOverlappingRefusal(t *testing.T) {
 			b, err = readRecoveryBudgetFile(path, f.now.Add(time.Hour))
 			if err != nil || b.Refusals != 0 {
 				t.Fatal("expired hold survived success", err)
+			}
+		})
+	}
+}
+
+func TestRecoveryDispatchDiskDelay(t *testing.T) {
+	for _, mode := range []string{"lock", "persist", "hold", "owner", "login", "another turn"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			path := recoveryBudgetPath(f.network)
+			injected := false
+			f.r.updateDispatch = func(path string, at time.Time, change func(*recoveryBudget) bool) error {
+				if injected {
+					return updateRecoveryBudgetLocked(path, at, change)
+				}
+				injected = true
+				if mode == "lock" {
+					f.now = f.now.Add(7 * time.Second)
+				}
+				if err := updateRecoveryBudgetLocked(path, at, change); err != nil {
+					return err
+				}
+				switch mode {
+				case "persist":
+					f.now = f.now.Add(7 * time.Second)
+				case "hold":
+					recordRecoveryHold(f.account, time.Hour, f.now)
+				case "owner":
+					return os.WriteFile(f.jwtPath, []byte("changed"), 0600)
+				case "login":
+					entry := f.old
+					entry.ByClientJWT = sessionTestToken(f.network, entry.ClientID, f.now.Add(2*time.Hour))
+					return globalClientJWTStore.Put(f.cfg.IdentityKey, entry)
+				case "another turn":
+					f.now = f.now.Add(25 * time.Hour)
+					if ok, _, err := reserveRecoveryTurn(path, f.cfg.IdentityKey, f.now); err != nil || !ok {
+						t.Fatal("could not simulate successor", err)
+					}
+				}
+				return nil
+			}
+			mint := f.r.mint
+			f.r.mint = func(ctx context.Context, account string) (*connect.AuthNetworkClientResult, error) {
+				if ok, wait, err := reserveRecoveryTurn(path, "peer", f.now); ok || err != nil || wait < recoverySpacing {
+					t.Errorf("peer granted=%v wait=%v err=%v at send", ok, wait, err)
+				}
+				return mint(ctx, account)
+			}
+			res := f.r.replaceSince(t.Context(), f.cfg, f.account, f.old.ByClientJWT, f.now, nil)
+			if !injected {
+				t.Fatal("dispatch did not reach budget")
+			}
+			if mode == "persist" || mode == "lock" {
+				if f.calls != 1 || res.next.ByClientJWT == "" {
+					t.Fatal("delayed send failed", res.reason)
+				}
+			} else if f.calls != 0 {
+				t.Fatal("stale dispatch sent")
+			}
+			if mode == "another turn" {
+				b, err := readRecoveryBudgetFile(path, f.now)
+				if err != nil || !b.Slots[recoverySlotName(f.cfg.IdentityKey)].Equal(f.now.Add(recoverySlotCooldown)) {
+					t.Fatal("overwrote successor cooldown", err)
+				}
 			}
 		})
 	}
