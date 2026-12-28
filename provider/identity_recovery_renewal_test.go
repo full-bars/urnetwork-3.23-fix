@@ -137,6 +137,47 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 	}
 }
 
+func TestInMemoryStoreHonorsIdentityChecks(t *testing.T) {
+	network := connect.NewId().String()
+	id, otherID := connect.NewId(), connect.NewId()
+	token := sessionTestToken(network, id.String(), time.Unix(1000, 0))
+	renewed := sessionTestToken(network, id.String(), time.Unix(2000, 0))
+	store := newClientJWTStore("")
+	entry := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}
+	if err := store.Put("k", entry); err != nil {
+		t.Fatalf("in-memory put: %v", err)
+	}
+	renewedEntry := clientJWTEntry{ByClientJWT: renewed, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}
+	if err := store.rotateSameIdentity("k", renewedEntry, func() bool { return true }); err != nil {
+		t.Fatalf("in-memory same-ID renewal refused: %v", err)
+	}
+	if got, ok := store.Get("k"); !ok || got.ByClientJWT != renewed {
+		t.Fatalf("in-memory renewal entry = %+v ok=%v", got, ok)
+	}
+	if err := store.rotateSameIdentity("k", entry, func() bool { return false }); err == nil {
+		t.Fatal("in-memory store ignored current()")
+	}
+	if got, _ := store.Get("k"); got.ByClientJWT != renewed {
+		t.Fatal("refused in-memory write changed the entry")
+	}
+	otherEntry := clientJWTEntry{ByClientJWT: token, ClientID: otherID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}
+	if err := store.rotateSameIdentity("k", otherEntry, func() bool { return true }); err == nil {
+		t.Fatal("in-memory renewal overwrote another client ID")
+	}
+	if err := store.Put("k", clientJWTEntry{ByClientJWT: "", ClientID: id.String(), NetworkID: network}); err != nil {
+		t.Fatalf("in-memory empty-token put: %v", err)
+	}
+	if err := store.rotate("k", "", true, otherEntry, func() bool { return true }); err != nil {
+		t.Fatalf("in-memory empty-token replacement refused: %v", err)
+	}
+	if got, _ := store.Get("k"); got.ByClientJWT != token || got.ClientID != otherID.String() {
+		t.Fatalf("in-memory replacement = %+v", got)
+	}
+	if err := store.rotate("k", "", false, renewedEntry, func() bool { return true }); err == nil {
+		t.Fatal("in-memory rotate accepted an existing entry with existed false")
+	}
+}
+
 func TestWatcherRenewalUsesStoredNetworkIDWhenAccountHasNone(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

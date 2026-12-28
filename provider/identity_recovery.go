@@ -118,17 +118,6 @@ type recoveryBudget struct {
 	Lost     map[string]int       `json:"lost,omitempty"`
 }
 
-// Consult the small budget before queuing or decoding thousands of saved JWTs.
-// The locked update below remains authoritative across processes.
-func recoveryWindowOpen(path string, now time.Time) bool {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return true
-	}
-	var b recoveryBudget
-	return err == nil && json.Unmarshal(data, &b) == nil && b.Slots != nil && !now.Before(b.Next)
-}
-
 func recoverySlotName(key string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 }

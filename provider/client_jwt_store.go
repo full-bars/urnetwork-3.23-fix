@@ -529,6 +529,9 @@ func (s *clientJWTStore) flushChecked(site, op string, upserts map[string]client
 		if s.entries == nil {
 			s.entries = map[string]clientJWTEntry{}
 		}
+		if check != nil && !check(s.entries) {
+			return fmt.Errorf("identity ownership changed")
+		}
 		for key, entry := range upserts {
 			s.entries[key] = entry
 		}
