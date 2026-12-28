@@ -132,7 +132,6 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		recovery = defaultIdentityRecovery(cfg)
 	}
 	var retry <-chan time.Time
-	var retryConfirmed bool
 	var finished bool
 	var missingAccount string
 	var confirmed string
@@ -152,10 +151,8 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			}
 		}
 		latest, readErr := readAccountJWT()
-		exp := parseJWTExpiryTime(newJwt)
-		newNetwork := accountNetworkId(newJwt)
 		if !identityCurrent(ctx, cfg.IdentityKey) || readErr != nil || latest != accountJwt ||
-			(renewNetwork != "" && newNetwork != "" && newNetwork != renewNetwork) || exp == nil || !exp.After(now()) {
+			validateRenewedLogin(newJwt, cfg.ClientID, renewNetwork, now()) != nil {
 			return false
 		}
 		cfg.OOB.SetByJwt(newJwt)
@@ -263,6 +260,9 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 					}
 				} else {
 					missingAccount = accountJWT
+					if identityRecoveryEnabled() {
+						identityWaitingForIdentity(cfg.IdentityKey)
+					}
 					delay = time.Minute
 					tlog("[identity] proxy[%d] same-ID renewal reports missing client, checking again before replacement\n", cfg.ProxyIndex)
 				}
@@ -290,11 +290,10 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		authFailureBaseline = connect.ProxyAuthFailureCount(cfg.ProxyIndex)
 	}
 
-	scheduleRetry := func(d time.Duration, forConfirmed bool) {
+	scheduleRetry := func(d time.Duration) {
 		if d <= 0 {
 			d = time.Hour
 		}
-		retryConfirmed = forConfirmed
 		after := cfg.after
 		if after == nil {
 			after = time.After
@@ -318,7 +317,6 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			identityRecoveryClear(cfg.IdentityKey)
 			confirmed = ""
 			confirmedAt = time.Time{}
-			retryConfirmed = false
 			if cfg.ProxyIndex >= 0 {
 				authFailureBaseline = connect.ProxyAuthFailureCount(cfg.ProxyIndex)
 			}
@@ -343,7 +341,13 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		if line := recoveryProgressLine(); line != "" {
 			tlog("%s\n", line)
 		}
-		scheduleRetry(res.retry, true)
+		// A deferred attempt can outlive its account token or its proof.
+		// Start the next check with the current account and a fresh pair of answers.
+		confirmed, missingAccount = "", ""
+		if !identityRecoveryEnabled() {
+			identityRecoveryClear(cfg.IdentityKey)
+		}
+		scheduleRetry(res.retry)
 	}
 
 	renewIfNeeded := func(reason string, force bool) {
@@ -368,6 +372,7 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			confirmed = ""
 			confirmedAt = time.Time{}
 			if renew() {
+				identityRecoveryClear(cfg.IdentityKey)
 				if cfg.ProxyIndex >= 0 {
 					authFailureBaseline = connect.ProxyAuthFailureCount(cfg.ProxyIndex)
 				}
@@ -375,7 +380,10 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 				if confirmed != "" {
 					attemptReplacement()
 				} else {
-					scheduleRetry(delay, false)
+					if missingAccount == "" {
+						identityRecoveryClear(cfg.IdentityKey)
+					}
+					scheduleRetry(delay)
 				}
 			}
 		}
@@ -394,11 +402,7 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			return
 		case <-retry:
 			retry = nil
-			if retryConfirmed && confirmed != "" {
-				attemptReplacement()
-			} else {
-				renewIfNeeded("retry", true)
-			}
+			renewIfNeeded("retry", true)
 		case <-tick:
 			renewIfNeeded("hourly check", false)
 		case <-cfg.RenewNow:
