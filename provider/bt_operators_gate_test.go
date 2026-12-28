@@ -154,7 +154,7 @@ func TestARejectedSignInIsNotSetAsideWithoutTheFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := parseOperatorsArgsForTest(t, []string{"provide", "--api_url=https://api.example"})
-	rejected := networkCredentialRejection(&connect.HttpStatusError{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: []byte("nope")})
+	rejected := networkCredentialRejection(&connect.HttpStatusError{StatusCode: http.StatusUnauthorized, Status: "401 Unauthorized", Body: []byte("nope")}, "synthetic-network-token")
 	if quarantine, ok, err := quarantineRejectedOperatorSignIn(opts, rejected); ok || err != nil {
 		t.Fatalf("unflagged quarantine = %+v, %t, %v", quarantine, ok, err)
 	}

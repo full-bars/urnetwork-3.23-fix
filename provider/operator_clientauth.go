@@ -29,6 +29,7 @@ package main
 // token immediately precedes the rename.
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -57,7 +58,10 @@ func (self *RegistrationRefusedError) Error() string {
 // the network token that a registration or a renewal sent: the sign-in has
 // expired, its credentials were rotated, or its network is gone. Only a new
 // sign-in resolves it.
-type NetworkCredentialRejectedError struct{ cause error }
+type NetworkCredentialRejectedError struct {
+	cause  error
+	digest [sha256.Size]byte
+}
 
 func (self *NetworkCredentialRejectedError) Error() string {
 	return "the network sign-in was rejected or has expired"
@@ -92,9 +96,9 @@ func confirmedClientRefreshRejection(err error) bool {
 
 // networkCredentialRejection types a confirmed rejection of the network token
 // a request carried. Every other error is returned as it is.
-func networkCredentialRejection(err error) error {
-	if err != nil && confirmedClientRefreshRejection(err) {
-		return &NetworkCredentialRejectedError{cause: err}
+func networkCredentialRejection(err error, bearer string) error {
+	if confirmedClientRefreshRejection(err) {
+		return &NetworkCredentialRejectedError{cause: err, digest: sha256.Sum256([]byte(bearer))}
 	}
 	return err
 }
@@ -393,8 +397,8 @@ func providerStateJwtPath() (string, error) {
 // with --quarantine-rejected-sign-in. It reports whether it quarantined; the
 // caller then exits with providerQuarantinedExitCode so its supervisor signs
 // in again.
-func quarantineRejectedOperatorSignIn(opts docopt.Opts, err error) (NetworkTokenQuarantine, bool, error) {
-	if !IsNetworkCredentialRejected(err) {
+func quarantineRejectedOperatorSignIn(opts docopt.Opts, errRejected error) (NetworkTokenQuarantine, bool, error) {
+	if !IsNetworkCredentialRejected(errRejected) {
 		return NetworkTokenQuarantine{}, false, nil
 	}
 	if quarantine, _ := opts.Bool("--quarantine-rejected-sign-in"); !quarantine {
@@ -407,6 +411,10 @@ func quarantineRejectedOperatorSignIn(opts docopt.Opts, err error) (NetworkToken
 	token, err := readOperatorJwt(jwtPath)
 	if err != nil {
 		return NetworkTokenQuarantine{}, false, err
+	}
+	var rejected *NetworkCredentialRejectedError
+	if !errors.As(errRejected, &rejected) || rejected.digest != sha256.Sum256([]byte(token)) {
+		return NetworkTokenQuarantine{}, false, nil
 	}
 	return QuarantineNetworkToken(jwtPath, token, time.Now())
 }

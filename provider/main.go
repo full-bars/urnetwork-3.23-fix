@@ -6314,9 +6314,9 @@ var renewClientJWTFn = renewClientJWT
 
 // storedRenewalError types a rejected account sign-in for an operator child,
 // so the supervisor sets the token aside and signs in again.
-func storedRenewalError(opts docopt.Opts, err error) error {
+func storedRenewalError(opts docopt.Opts, bearer string, err error) error {
 	if operatorChild, _ := opts.Bool("--operator-child"); operatorChild {
-		return networkCredentialRejection(err)
+		return networkCredentialRejection(err, bearer)
 	}
 	return err
 }
@@ -6458,7 +6458,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						}
 						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: byJwt, Confirm: true}
 					}
-					return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, renewErr)}
+					return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, renewErr)}
 				}
 				reused = true
 				// Self-heal: stamp the current network_id onto legacy
@@ -6537,7 +6537,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 		// node keeps the original error text, which its scripts match on.
 		returnErr = authClientResult.Error
 		if operatorChild, _ := opts.Bool("--operator-child"); operatorChild {
-			returnErr = networkCredentialRejection(returnErr)
+			returnErr = networkCredentialRejection(returnErr, byJwt)
 		}
 		return
 	}
