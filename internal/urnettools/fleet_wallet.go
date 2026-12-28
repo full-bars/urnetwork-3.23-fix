@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -21,6 +22,12 @@ import (
 const (
 	fleetBindingDirName   = "fleet-binding"
 	fleetPayoutWalletFile = "payout-wallet.json"
+	// The pin lock the provider holds while it commits a pin, signature or
+	// resend from the payout wallet check. Wallet set and clear take the same
+	// lock in the shared wallet directory so a change cannot land under a
+	// decision already made from the old check.
+	fleetPinLockFile          = "pin.lock"
+	fleetWalletPinLockTimeout = 30 * time.Second
 )
 
 // Test seams for fleet wallet commands.
@@ -249,6 +256,11 @@ func writePayoutWalletHash(stateDir string, p *Provider, hashed *fleetdevice.Sal
 			return fmt.Errorf("set owner on fleet-binding directory: %w", err)
 		}
 	}
+	unlock, err := h.lockFile(fleetPinLockFile, fleetWalletPinLockTimeout)
+	if err != nil {
+		return fmt.Errorf("lock payout wallet check: %w", err)
+	}
+	defer unlock()
 	if err := h.writeOwned(fleetPayoutWalletFile, data, 0o600); err != nil {
 		return fmt.Errorf("write payout wallet hash: %w", err)
 	}
@@ -506,13 +518,31 @@ func cmdFleetWalletStatus(args []string) error {
 }
 
 func cmdFleetWalletClear(args []string) error {
-	stateDir, _, label, err := resolveFleetWalletTarget(args)
+	stateDir, p, label, err := resolveFleetWalletTarget(args)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(stateDir, fleetBindingDirName, fleetPayoutWalletFile)
-	if err := os.Remove(path); err != nil {
+	fleetDir := filepath.Join(stateDir, fleetBindingDirName)
+	stateHome := filepath.Dir(stateDir)
+	if p != nil && p.StateHome != "" {
+		stateHome = p.StateHome
+	}
+	h, err := openStateDirIn(stateHome, fleetDir)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(fleetWalletStdout, "payout wallet check (%s): already not set\n", label)
+			return nil
+		}
+		return fmt.Errorf("open fleet-binding directory %s: %w", fleetDir, err)
+	}
+	defer h.Close()
+	unlock, err := h.lockFile(fleetPinLockFile, fleetWalletPinLockTimeout)
+	if err != nil {
+		return fmt.Errorf("lock payout wallet check: %w", err)
+	}
+	defer unlock()
+	if err := h.unlink(fleetPayoutWalletFile); err != nil {
+		if os.IsNotExist(err) {
 			fmt.Fprintf(fleetWalletStdout, "payout wallet check (%s): already not set\n", label)
 			return nil
 		}
