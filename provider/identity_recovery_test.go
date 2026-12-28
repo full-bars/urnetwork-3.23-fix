@@ -671,7 +671,15 @@ func TestIdentityRecovery(t *testing.T) {
 					return "", errClientMissing
 				}
 				got, gotID, reused, err := provideAuth(ctx, nil, "", docopt.Opts{}, "test", key)
-				if err != nil || !reused || got != old || gotID != id {
+				if mode == "expired" {
+					var deferred *storedRenewalFailure
+					if !errors.As(err, &deferred) || reused || got != "" || gotID != (connect.Id{}) {
+						t.Fatalf("expired startup = token=%q id=%v reused=%v err=%v, want deferred saved login", got, gotID, reused, err)
+					}
+					if saved, ok := globalClientJWTStore.Get(key); !ok || saved.ByClientJWT != old {
+						t.Fatal("expired startup dropped the saved login")
+					}
+				} else if err != nil || !reused || got != old || gotID != id {
 					t.Fatalf("startup %v %v", reused, err)
 				}
 				result := make(chan clientJWTEntry, 1)
