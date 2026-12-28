@@ -25,6 +25,9 @@ const (
 	recoveryRefusalMax    = time.Hour
 	recoveryLostFirst     = time.Hour
 	recoveryRecheckAfter  = 10 * time.Minute
+	// recoveryPoll bounds a wait for a recovery turn, so an account switch
+	// is rediscovered at the poll interval rather than at the cooldown end.
+	recoveryPoll = 5 * time.Minute
 )
 
 var (
@@ -522,6 +525,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		if wait, err := recoveryBudgetWait(path, cfg.IdentityKey, now()); err != nil {
 			return recoveryResult{reason: "budget or storage", retry: time.Hour}
 		} else if wait > 0 {
+			wait = min(wait, recoveryPoll)
 			if err := sleep(ctx, wait+recoveryJitter(min(wait, recoverySpacingJitter))); err != nil {
 				return recoveryResult{reason: "canceled"}
 			}
@@ -549,6 +553,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 			if wait <= 0 {
 				wait = recoverySpacing
 			}
+			wait = min(wait, recoveryPoll)
 			if err := sleep(ctx, wait+recoveryJitter(min(wait, recoverySpacingJitter))); err != nil {
 				return recoveryResult{reason: "canceled"}
 			}

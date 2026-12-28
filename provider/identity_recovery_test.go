@@ -921,3 +921,39 @@ func TestIdentityRecoveryReaperExemption(t *testing.T) {
 		t.Fatalf("filtered = %+v", filtered)
 	}
 }
+
+// A long cooldown or refusal hold is rechecked at each poll, so an account
+// switch is seen without waiting out the old account's wait.
+func TestRecoveryWaitBoundedByPoll(t *testing.T) {
+	for _, mode := range []string{"hold", "cooldown"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			path := recoveryBudgetPath(f.network)
+			if mode == "hold" {
+				recordRecoveryHold(f.account, 24*time.Hour, f.now)
+			} else {
+				if err := recordRecoverySuccess(path, f.cfg.IdentityKey, f.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var slept []time.Duration
+			f.r.sleep = func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				if err := os.WriteFile(f.jwtPath, []byte(sessionTestToken(connect.NewId().String(), "", f.now.Add(48*time.Hour))), 0600); err != nil {
+					t.Error(err)
+				}
+				return nil
+			}
+			res := f.r.replaceSince(context.Background(), f.cfg, f.account, f.old.ByClientJWT, f.now, nil)
+			if len(slept) != 1 {
+				t.Fatalf("slept %v times, want one bounded poll", slept)
+			}
+			if slept[0] < recoveryPoll || slept[0] > recoveryPoll+recoverySpacingJitter {
+				t.Fatalf("first wait = %s, want bounded by poll %s", slept[0], recoveryPoll)
+			}
+			if res.retry != time.Minute {
+				t.Fatalf("result = %+v, want the account change noticed", res)
+			}
+		})
+	}
+}
