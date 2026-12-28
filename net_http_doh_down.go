@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -273,7 +274,10 @@ func askWhileDown[R any](
 	primaryResponded := false
 	end := func(reply dohStageReply[R]) dohStageReply[R] {
 		family.end(primaryResponded, reply.answered && !reply.fromBackup)
-		reply.capped = deadlineCutShort && reply.miss && !reply.answered
+		// a stage reply can win the select against a deadline that has ended
+		// the wait just as it became ready, so the context state counts too
+		deadlineEnded := deadlineCutShort || errors.Is(ctx.Err(), context.DeadlineExceeded)
+		reply.capped = deadlineEnded && reply.miss && !reply.answered
 		if !probeDetached {
 			state.observe(startTime, primaryResponded, firstC == nil && (reply.responded || reply.exhausted))
 		}

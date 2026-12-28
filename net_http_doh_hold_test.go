@@ -375,6 +375,37 @@ func TestDohDownPublicAnswerWithinTheCapWins(t *testing.T) {
 	})
 }
 
+// deadlineEndedContext reports a wait that ended at its deadline while its
+// Done channel is not selectable, as when the stage reply won the select
+// against Done. It tests how the returned miss is classified, not the select.
+type deadlineEndedContext struct{ context.Context }
+
+func (deadlineEndedContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (deadlineEndedContext) Done() <-chan struct{}       { return nil }
+func (deadlineEndedContext) Err() error                  { return context.DeadlineExceeded }
+
+// A held miss whose wait ended at the lookup deadline is capped even when the
+// stage reply became ready at the same time and won the select.
+func TestDohDownReturnedMissAtDeadlineIsCapped(t *testing.T) {
+	settings := dohDownSettings()
+	settings.DohServerStagger = 0
+	const url = "https://d.example/dns-query"
+	settings.NamedRemoteDohUrls = []string{url}
+	servers := []DohServer{{Url: url, Format: DohFormatWire}}
+	state := &dohPrimaryState{}
+	ask := func(context.Context, *DohSettings, []DohServer) dohStageReply[*dohQueryResult] {
+		result := newDohQueryResult()
+		result.Miss = true
+		result.Responded = true
+		return dohStageReply[*dohQueryResult]{value: result, miss: true, responded: true}
+	}
+	ctx := deadlineEndedContext{Context: t.Context()}
+	reply := askWhileDown(ctx, nil, state, nil, settings, servers, nil, ask, nil)
+	if !reply.capped || !reply.miss {
+		t.Fatalf("capped=%t miss=%t, want a capped miss at the deadline", reply.capped, reply.miss)
+	}
+}
+
 // A miss with no earlier stage left ends at once.
 func TestDohDownMissEndsAtOnceAfterEarlierStages(t *testing.T) {
 	scripts := dohScripts(dohScript{say: "fail"}, dohScript{say: "nxdomain"})
