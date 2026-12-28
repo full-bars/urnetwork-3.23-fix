@@ -115,3 +115,63 @@ func TestRecoveryPreservesUnreadableStore(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryDamagedStartupExemption(t *testing.T) {
+	for _, mode := range []string{"cancel", "defer", "salvage", "replace"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			key := f.cfg.IdentityKey
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			d := &damagedStoredIdentity{Account: f.account, Confirm: true, Entry: f.old}
+			checkWaiting := func() {
+				if _, ok := identityWaitingKeys.Load(key); !ok || !identityRecoveryExempted(key, f.now) {
+					t.Error("startup exposed slot during recovery")
+				}
+			}
+			decision, _, err := handleDamagedSavedIdentity(ctx, d, f.account, key, globalClientJWTStore,
+				func(context.Context, string, connect.Id) (string, error) {
+					checkWaiting()
+					if mode == "salvage" {
+						return f.old.ByClientJWT, nil
+					}
+					return "", errClientMissing
+				}, func(ctx context.Context, delay time.Duration) error {
+					checkWaiting()
+					if mode == "cancel" {
+						cancel()
+					}
+					return ctx.Err()
+				}, func() bool { return ctx.Err() == nil })
+			switch mode {
+			case "cancel":
+				if decision != retryDamagedIdentity || !errors.Is(err, context.Canceled) {
+					t.Fatal("confirmation ignored cancellation")
+				}
+			case "salvage":
+				if decision != salvagedDamagedIdentity {
+					t.Fatal("renewal failed", err)
+				}
+			default:
+				if decision != replaceDamagedIdentity {
+					t.Fatal("replacement denied", err)
+				}
+				checkWaiting()
+				f.r.admit = func(context.Context, int) (func(), error) {
+					checkWaiting()
+					if mode == "defer" {
+						return nil, errors.New("busy")
+					}
+					return func() {}, nil
+				}
+				next, reason := recoverDamagedIdentity(ctx, f.cfg, f.account, f.old)
+				if (next.ByClientJWT != "") != (mode == "replace") {
+					t.Fatal(reason)
+				}
+			}
+			if _, ok := identityWaitingKeys.Load(key); ok || identityRecoveryExempted(key, f.now) != (mode == "replace") || identityRecoveryExempted(key, f.now.Add(degradedReaperMinDownTime)) {
+				t.Fatal("incorrect waiting or settling state")
+			}
+		})
+	}
+}

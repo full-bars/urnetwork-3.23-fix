@@ -4045,9 +4045,7 @@ func provide(opts docopt.Opts) {
 						if proxySettings != nil {
 							cfg.ProxyIndex = proxySettings.Index
 						}
-						identityWaitingForIdentity(recoveryKey)
 						next, reason := recoverDamagedIdentity(proxyCtx, cfg, account, damaged.Entry)
-						identitySettling(recoveryKey, time.Now())
 						if next.ByClientJWT != "" {
 							tlog("[identity] %s: stored replacement (client_id %s) for unusable saved login\n", proxyKeyDisplay(recoveryKey), next.ClientID)
 							continue

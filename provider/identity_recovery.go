@@ -676,11 +676,19 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 
 // recoverDamagedIdentity replaces a saved entry that has no usable client
 // identity. It shares the replacement pacing and holds with the normal path.
-func recoverDamagedIdentity(ctx context.Context, cfg proxyJWTWatcherConfig, account string, old clientJWTEntry) (clientJWTEntry, string) {
+func recoverDamagedIdentity(ctx context.Context, cfg proxyJWTWatcherConfig, account string, old clientJWTEntry) (next clientJWTEntry, reason string) {
 	r := cfg.recovery
 	if r == nil {
 		r = defaultIdentityRecovery(cfg)
 	}
+	identityWaitingForIdentity(cfg.IdentityKey)
+	defer func() {
+		if next.ByClientJWT == "" {
+			identityRecoveryClear(cfg.IdentityKey)
+		} else {
+			identitySettling(cfg.IdentityKey, r.clock()())
+		}
+	}()
 	network := recoveryAccountNetwork(account, r.clock()())
 	store := globalClientJWTStore
 	if network == "" || store.path == "" || !identityRecoveryEnabled() {
@@ -772,10 +780,17 @@ func handleDamagedSavedIdentity(
 	renew func(context.Context, string, connect.Id) (string, error),
 	sleep func(context.Context, time.Duration) error,
 	current func() bool,
-) (damagedIdentityDecision, clientJWTEntry, error) {
+) (decision damagedIdentityDecision, saved clientJWTEntry, err error) {
 	if !damaged.Confirm {
 		return replaceDamagedIdentity, clientJWTEntry{}, nil
 	}
+	// A confirmed loss hands the waiting slot to recoverDamagedIdentity.
+	identityWaitingForIdentity(key)
+	defer func() {
+		if decision != replaceDamagedIdentity {
+			identityRecoveryClear(key)
+		}
+	}()
 	if damaged.Account == "" || damaged.Account != account {
 		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed before saved login confirmation")
 	}
