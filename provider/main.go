@@ -6454,6 +6454,12 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
 							ByClientJWT: renewedJwt, ClientID: entry.ClientID, NetworkID: currentNetworkId, MintedAt: time.Now(),
 						}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); putErr != nil {
+							if errors.Is(putErr, errIdentityOwnershipChanged) {
+								// Another writer now owns this slot: the renewed
+								// token must not become the slot's credential.
+								tlog("🔥 [hot-restart] %s: renewal of identity %s was refused by the store: %v\n", displayKey, parsedId, putErr)
+								return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, fmt.Errorf("renewal of %s refused by the client store: %w", parsedId, putErr))}
+							}
 							tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
 						}
 						return renewedJwt, parsedId, true, nil

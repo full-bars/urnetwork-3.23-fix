@@ -310,3 +310,41 @@ func TestRecoveryMissingClientKeepsLoginOnDoubt(t *testing.T) {
 		t.Fatalf("saved login = %+v ok=%v, want the expired token kept", saved, ok)
 	}
 }
+
+// A renewal whose store write is refused because another writer owns the slot
+// must not report the renewed token as live or persist it.
+func TestStartupRenewalRefusedByStoreOwnershipDoesNotBind(t *testing.T) {
+	f := newRecoveryFixture(t)
+	expired := sessionTestToken(f.network, f.cfg.ClientID.String(), time.Now().Add(-time.Hour))
+	entry := f.old
+	entry.ByClientJWT = expired
+	if err := globalClientJWTStore.Put(f.cfg.IdentityKey, entry); err != nil {
+		t.Fatal(err)
+	}
+	renewed := sessionTestToken(f.network, f.cfg.ClientID.String(), time.Now().Add(time.Hour))
+	otherID := connect.NewId().String()
+	other := sessionTestToken(f.network, otherID, time.Now().Add(time.Hour))
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		// Another writer saves a different client for this slot while the
+		// renewal is in flight.
+		next := entry
+		next.ClientID = otherID
+		next.ByClientJWT = other
+		if err := globalClientJWTStore.Put(f.cfg.IdentityKey, next); err != nil {
+			t.Fatal(err)
+		}
+		return renewed, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strategy := connect.NewClientStrategyWithDefaults(ctx)
+	got, id, reused, err := provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", f.cfg.IdentityKey)
+	var deferred *storedRenewalFailure
+	if err == nil || !errors.As(err, &deferred) || reused || got != "" || id != (connect.Id{}) {
+		t.Fatalf("ownership refusal: token=%q id=%v reused=%v err=%v, want a deferred failure", got, id, reused, err)
+	}
+	saved, ok := globalClientJWTStore.Get(f.cfg.IdentityKey)
+	if !ok || saved.ClientID != otherID || saved.ByClientJWT != other {
+		t.Fatalf("saved login = %+v ok=%v, want the other writer's client kept", saved, ok)
+	}
+}
