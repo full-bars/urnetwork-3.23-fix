@@ -1867,7 +1867,7 @@ func serveMetrics(ln net.Listener) {
 	connect.SetMetricsCacheTTLFunc(metricsCacheTTL)
 	connect.SetPersistentErrorFunc(IncrPersistentError)
 	server := &http.Server{
-		Handler:           connect.PrometheusHandler(),
+		Handler:           withMetricsProbe(connect.PrometheusHandler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}

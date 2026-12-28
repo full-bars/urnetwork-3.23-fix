@@ -284,6 +284,9 @@ type metricsMultiListener struct {
 	listeners []net.Listener
 	failed    map[string]bool
 	closed    bool
+
+	// probes are the reports on taken addresses still in flight
+	probes sync.WaitGroup
 }
 
 func newMetricsMultiListener(port int, first net.Listener) *metricsMultiListener {
@@ -358,7 +361,13 @@ func (m *metricsMultiListener) addTailscale(wait time.Duration) {
 			first := !m.failed[addr]
 			m.failed[addr] = true
 			m.mu.Unlock()
-			if first {
+			if first && isAddrInUse(err) {
+				m.probes.Add(1)
+				go func() {
+					defer m.probes.Done()
+					m.reportTakenAddr(addr, err)
+				}()
+			} else if first {
 				tlog("[metrics] could not serve /metrics on Tailscale address %s: %v\n", addr, err)
 			}
 			continue

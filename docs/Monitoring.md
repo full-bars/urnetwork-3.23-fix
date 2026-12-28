@@ -78,7 +78,7 @@ The setting survives restarts and updates. Run `urnet-tools metrics status` at a
 | `urnet-tools metrics listen <ip:port>` | Exactly that address |
 | `URNETWORK_METRICS=<ip:port>` set in the environment | Exactly that address (overrides everything above) |
 
-The default port is 9100. If another program already uses it (Prometheus's `node_exporter` does), the provider takes the next free port up to 9103. Use whatever `metrics status` prints.
+The default port is 9100. If another program already uses it (Prometheus's `node_exporter` does), the provider takes the next free port up to 9103. Use whatever `metrics status` prints. If another program holds the Tailscale address's port and forwards it to the provider (`tailscale serve` does this), the start-up line says `/metrics` is already reachable there.
 
 > [!TIP]
 > Tailscale is the easiest way to connect Prometheus to providers on different networks. If Tailscale starts after the provider, the provider starts serving on the Tailscale address within 30 seconds. No restart is needed.
