@@ -94,3 +94,26 @@ func TestMetricsPortHeldByAnotherProgram(t *testing.T) {
 		t.Fatalf("claimed another program as this process: %s", out)
 	}
 }
+
+// A redirect to loopback cannot prove the tailnet endpoint forwards remote
+// scrapes here: the loopback handler would see the probe while a remote
+// scraper would not.
+func TestMetricsRedirectToLoopbackIsNotForwarded(t *testing.T) {
+	out := startMetricsBehind(t, func(tailnetAddr string, loopbackAddr string) {
+		ln, err := net.Listen("tcp", tailnetAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://"+loopbackAddr+"/metrics", http.StatusFound)
+		})}
+		go server.Serve(ln)
+		t.Cleanup(func() { server.Close() })
+	})
+	if !strings.Contains(out, "could not serve /metrics on Tailscale address") {
+		t.Fatalf("no failure line: %s", out)
+	}
+	if strings.Contains(out, "already reachable") {
+		t.Fatalf("a loopback redirect counted as forwarded: %s", out)
+	}
+}

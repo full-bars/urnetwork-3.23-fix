@@ -52,8 +52,13 @@ func reachesThisProcess(addr string) bool {
 		return false
 	}
 	request.Header.Set(metricsProbeHeader, value)
-	// never through an environment proxy: the question is about this host
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	// never through an environment proxy: the question is about this host.
+	// A redirect must not count either: a loopback handler would see the probe
+	// header while remote scrapers still cannot reach this endpoint.
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return false
