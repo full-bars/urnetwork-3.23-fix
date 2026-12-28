@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -365,9 +366,11 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 		for offset := 0; offset < len(entries); offset += 1 {
 			entryIndex := (startIndex + offset) % len(entries)
 			entry := entries[entryIndex]
-			// only the window's due times are kept, which bounds them
-			for key := range entry.dueTimes {
-				if !slices.Contains(windowKeys, key) {
+			// a future due time is kept even when its candidate left the
+			// window, so a limited candidate returning before its Retry-After
+			// is not probed early; only a deadline that has passed is dropped
+			for key, dueTime := range entry.dueTimes {
+				if !extenderBefore(now, dueTime) {
 					delete(entry.dueTimes, key)
 				}
 			}
@@ -417,7 +420,13 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 		},
 	)
 	outcome := ExtenderPingUnattested
-	if err != nil {
+	// an extender that limited the probe names how long to wait
+	limitedRetry := time.Duration(0)
+	var limitedErr *ExtenderLimitedError
+	if errors.As(err, &limitedErr) {
+		limitedRetry = limitedErr.RetryAfter
+		self.log.Infof("🌉 [extender]attestation probe: an extender is busy (rate limit) and is tried again later (nothing to do)\n")
+	} else if err != nil {
 		self.log.Infof("🌉 [extender]attestation probe failed (%T)\n", err)
 	} else {
 		for _, probe := range candidateProbe.probes {
@@ -425,9 +434,11 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 		}
 		outcome, _ = candidateProbe.outcome()
 	}
-	dueTime := now.Add(self.settings.RetryTimeout)
+	// counted from the answer: a slow probe must not bring a Retry-After forward
+	answerTime := self.settings.Now()
+	dueTime := answerTime.Add(max(self.settings.RetryTimeout, limitedRetry))
 	if outcome == ExtenderPingCosigned {
-		dueTime = now.Add(self.settings.RefreshTimeout)
+		dueTime = answerTime.Add(self.settings.RefreshTimeout)
 	}
 	func() {
 		self.stateLock.Lock()
