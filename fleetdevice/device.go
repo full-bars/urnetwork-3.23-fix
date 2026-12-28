@@ -130,6 +130,10 @@ type SnFleetDeviceLeaveOutcome struct {
 	Left bool `json:"left"`
 	// the first epoch this device is back in the pool; 0 when it was never bound
 	EffectiveEpoch int64 `json:"effective_epoch"`
+	// true only when GET /sn/fleet/device/binding returned 404 and the device
+	// had no local signed binding history: local signing is stopped, remote state
+	// is unknown (not confirmed on chain).
+	RemoteUnknown bool `json:"remote_unknown,omitempty"`
 }
 
 // SnFleetDeviceListener hears each background check of SnFleetDevice.RunWithContext.
@@ -139,23 +143,27 @@ type SnFleetDeviceListener interface {
 
 // One binding this device signed.
 type snFleetSignedBinding struct {
-	Digest          string                `json:"digest"`
-	Generation      int64                 `json:"generation"`
-	BindingJson     string                `json:"binding_json"`
-	HotkeySignature string                `json:"hotkey_signature"`
-	ClientSignature string                `json:"client_signature"`
-	Authorization   *snFleetSignedMessage `json:"authorization"`
-	SignedMillis    int64                 `json:"signed_millis"`
+	Digest          string `json:"digest"`
+	Generation      int64  `json:"generation"`
+	BindingJson     string `json:"binding_json"`
+	HotkeySignature string `json:"hotkey_signature"`
+	ClientSignature string `json:"client_signature"`
+	// Legacy field only: stripped on load and never written on new bindings so
+	// no plaintext coldkey address is retained on disk.
+	Authorization *snFleetSignedMessage `json:"authorization,omitempty"`
+	SignedMillis  int64                 `json:"signed_millis"`
 }
 
-// What a device remembers. Keys are 0x hex.
+// What a device remembers. The payout coldkey is stored only as a salted hash.
 type snFleetDeviceState struct {
 	Schema    string `json:"schema"`
 	NetworkId string `json:"network_id"`
 	ClientId  string `json:"client_id"`
-	// the coldkey of the network's consent when this device first saw one
-	Coldkey           string `json:"coldkey,omitempty"`
-	ConsentGeneration int64  `json:"consent_generation,omitempty"`
+	// Legacy plaintext coldkey field: migrated to ColdkeyHash on load and never written.
+	Coldkey string `json:"coldkey,omitempty"`
+	// Salted hash of the coldkey from the network's consent when this device pinned it.
+	ColdkeyHash       *SaltedColdkeyHash `json:"coldkey_hash,omitempty"`
+	ConsentGeneration int64              `json:"consent_generation,omitempty"`
 	// the hotkey that coldkey first authorized
 	Hotkey string `json:"hotkey,omitempty"`
 	// newest last
@@ -164,6 +172,10 @@ type snFleetDeviceState struct {
 	Left bool `json:"left,omitempty"`
 	// when the next check is due, so a restart doesn't ask sooner than the server said
 	NextCheckMillis int64 `json:"next_check_millis,omitempty"`
+}
+
+func (self *snFleetDeviceState) hasColdkeyPin() bool {
+	return self != nil && self.ColdkeyHash != nil
 }
 
 func snFleetHex(b []byte) string {
@@ -178,22 +190,55 @@ func snFleetParseHex(value string) ([]byte, error) {
 // error: the device can't tell what it pinned, and a new state would pin whatever
 // arrives next. A state of another identity, when a host signs in somewhere else,
 // is not this device's history.
-func snFleetLoadDeviceState(saved string, networkId connect.Id, clientId connect.Id) (*snFleetDeviceState, error) {
+//
+// Any legacy plaintext coldkey pin or saved authorization text containing a
+// coldkey is migrated in place to a salted hash / redacted form, returning
+// migrated=true so the caller persists the scrubbed state immediately.
+func snFleetLoadDeviceState(saved string, networkId connect.Id, clientId connect.Id) (*snFleetDeviceState, bool, error) {
 	fresh := &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: networkId.String(), ClientId: clientId.String()}
 	if saved == "" {
-		return fresh, nil
+		return fresh, false, nil
 	}
 	state := &snFleetDeviceState{}
 	if err := json.Unmarshal([]byte(saved), state); err != nil {
-		return nil, errors.New("the saved fleet state can't be read")
+		return nil, false, errors.New("the saved fleet state can't be read")
 	}
 	if state.Schema != snFleetDeviceStateSchema {
-		return nil, errors.New("the saved fleet state has another format")
+		return nil, false, errors.New("the saved fleet state has another format")
 	}
 	if state.NetworkId != networkId.String() || state.ClientId != clientId.String() {
-		return fresh, nil
+		return fresh, false, nil
 	}
-	return state, nil
+	migrated := false
+	if state.ColdkeyHash != nil {
+		if err := state.ColdkeyHash.Validate(); err != nil {
+			return nil, false, errors.New("the saved fleet state has an invalid payout wallet hash")
+		}
+	}
+	if state.Coldkey != "" {
+		legacyKey, err := ParseColdkeyAddress(state.Coldkey)
+		if err != nil {
+			return nil, false, errors.New("the saved fleet state has an invalid legacy payout wallet pin")
+		}
+		if state.ColdkeyHash == nil {
+			hashed, err := HashColdkey(legacyKey)
+			if err != nil {
+				return nil, false, errors.New("could not migrate legacy payout wallet pin")
+			}
+			state.ColdkeyHash = hashed
+		} else if !state.ColdkeyHash.Match(legacyKey) {
+			return nil, false, errors.New("the saved fleet state has conflicting payout wallet pins")
+		}
+		state.Coldkey = ""
+		migrated = true
+	}
+	for _, signed := range state.Signed {
+		if signed != nil && signed.Authorization != nil {
+			signed.Authorization = nil
+			migrated = true
+		}
+	}
+	return state, migrated, nil
 }
 
 func snFleetDeviceRefusal(code string, format string, args ...any) *SnFleetDeviceCheckResult {
@@ -201,7 +246,7 @@ func snFleetDeviceRefusal(code string, format string, args ...any) *SnFleetDevic
 }
 
 // What a consent check decided.
-func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent *snFleetSignedMessage) (*SnFleetDeviceCheckResult, bool) {
+func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent *snFleetSignedMessage, expected *SaltedColdkeyHash) (*SnFleetDeviceCheckResult, bool) {
 	statement, err := decodeSnNetworkConsentStatement(consent.Message)
 	if err != nil {
 		return snFleetDeviceRefusal(SnFleetRefusalBadConsent, "The network's consent can't be read."), false
@@ -213,14 +258,21 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 	if err != nil || !fleetauth.VerifyWalletSignature(statement.Coldkey, consent.Message, signature) {
 		return snFleetDeviceRefusal(SnFleetRefusalBadConsent, "The network's consent isn't signed by its coldkey."), false
 	}
-	coldkey := snFleetHex(statement.Coldkey[:])
-	if state.Coldkey == "" {
-		state.Coldkey = coldkey
+	if expected != nil && !expected.Match(statement.Coldkey) {
+		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
+	}
+	if !state.hasColdkeyPin() {
+		hashed, err := HashColdkey(statement.Coldkey)
+		if err != nil {
+			return snFleetDeviceRefusal(SnFleetRefusalBadConsent, "The network's payout wallet could not be pinned."), false
+		}
+		state.Coldkey = ""
+		state.ColdkeyHash = hashed
 		state.ConsentGeneration = int64(statement.Generation)
 		return nil, true
 	}
-	if state.Coldkey != coldkey {
-		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's coldkey changed from %s to %s, so this device stopped signing. If that was you, run the reset for this device.", state.Coldkey, coldkey), false
+	if !state.ColdkeyHash.Match(statement.Coldkey) {
+		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet changed from the pinned wallet, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
 	}
 	if state.ConsentGeneration < int64(statement.Generation) {
 		state.ConsentGeneration = int64(statement.Generation)
@@ -231,7 +283,7 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 
 // Whether an authorization names other keys than this device pinned, with no binding to
 // decide about. An authorization that doesn't verify says nothing.
-func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *snFleetSignedMessage) *SnFleetDeviceCheckResult {
+func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *snFleetSignedMessage, expected *SaltedColdkeyHash) *SnFleetDeviceCheckResult {
 	if signed == nil || state.Left {
 		return nil
 	}
@@ -243,7 +295,10 @@ func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *s
 	if err != nil || authorization.NetworkID != [16]byte(networkId) {
 		return nil
 	}
-	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); state.Coldkey != "" && refusal != nil {
+	if expected != nil && !expected.Match(authorization.Coldkey) {
+		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
+	}
+	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); state.hasColdkeyPin() && refusal != nil {
 		return refusal
 	}
 	return snFleetHotkeyRefusal(state, authorization.Hotkey)
@@ -251,11 +306,10 @@ func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *s
 
 // The refusal of a hotkey another coldkey authorized than the one this device pinned.
 func snFleetColdkeyRefusal(state *snFleetDeviceState, authorized [32]byte) *SnFleetDeviceCheckResult {
-	coldkey := snFleetHex(authorized[:])
-	if coldkey == state.Coldkey {
+	if state.hasColdkeyPin() && state.ColdkeyHash.Match(authorized) {
 		return nil
 	}
-	return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by %s, but this device pinned the coldkey %s, so it stopped signing. If the network changed its coldkey, run the reset for this device.", coldkey, state.Coldkey)
+	return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a different payout wallet than the one this device pinned, so it stopped signing. Test an address with: urnet-tools fleet wallet check")
 }
 
 // The refusal of another hotkey than the one this device pinned, once it pinned one.
@@ -281,7 +335,7 @@ type snFleetBindingDecision struct {
 // snFleetCheckBinding runs every check a device owes a binding, in the order that
 // says the most useful thing when several fail. The state's hotkey pin is set only
 // when the binding passes all of them, so a refused binding pins nothing.
-func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, clientId connect.Id, clientKey []byte, work *snFleetDeviceWork) *snFleetBindingDecision {
+func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, clientId connect.Id, clientKey []byte, work *snFleetDeviceWork, expected *SaltedColdkeyHash) *snFleetBindingDecision {
 	refuse := func(code string, format string, args ...any) *snFleetBindingDecision {
 		return &snFleetBindingDecision{refusal: snFleetDeviceRefusal(code, format, args...)}
 	}
@@ -311,8 +365,8 @@ func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, client
 	if len(clientKey) != ed25519.PublicKeySize || string(binding.ClientKey[:]) != string(clientKey) {
 		return refused(SnFleetRefusalOtherClientKey, "The binding names another client key, %s.", snFleetHex(binding.ClientKey[:]))
 	}
-	if state.Coldkey == "" {
-		return refused(SnFleetRefusalColdkeyNotPinned, "This device hasn't seen its network's consent, so it has no coldkey to trust.")
+	if !state.hasColdkeyPin() {
+		return refused(SnFleetRefusalColdkeyNotPinned, "This device hasn't seen its network's consent, so it has no payout wallet pinned.")
 	}
 	if work.Authorization == nil {
 		return refused(SnFleetRefusalBadAuthorization, "The binding comes with no authorization from the network's coldkey.")
@@ -328,6 +382,9 @@ func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, client
 	if authorization.NetworkID != [16]byte(networkId) {
 		return refused(SnFleetRefusalBadAuthorization, "The authorization names another network.")
 	}
+	if expected != nil && !expected.Match(authorization.Coldkey) {
+		return refused(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
+	}
 	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); refusal != nil {
 		return refusedWith(refusal)
 	}
@@ -340,6 +397,15 @@ func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, client
 	hotkeySignature, err := snFleetParseHex(work.HotkeySignature)
 	if err != nil || !fleetauth.VerifyHotkey(*binding, hotkeySignature) {
 		return refused(SnFleetRefusalBadHotkeySignature, "The hotkey's signature over the binding doesn't verify.")
+	}
+	var maxSignedGen uint64
+	for _, signed := range state.Signed {
+		if uint64(signed.Generation) > maxSignedGen {
+			maxSignedGen = uint64(signed.Generation)
+		}
+	}
+	if binding.Generation < maxSignedGen {
+		return refused(SnFleetRefusalGenerationReplayed, "This device already signed generation %d, so it won't resend or sign an older binding for generation %d.", maxSignedGen, binding.Generation)
 	}
 	for _, signed := range state.Signed {
 		if signed.Digest == decision.digest {
@@ -369,16 +435,42 @@ type snFleetDeviceSigner interface {
 
 // SnFleetDevice runs a device's half of the claim. Safe for concurrent use.
 type SnFleetDevice struct {
-	server   snFleetServer
-	signer   snFleetDeviceSigner
-	clientId connect.Id
-	store    SnFleetDeviceStore
-	now      func() time.Time
+	server          snFleetServer
+	signer          snFleetDeviceSigner
+	clientId        connect.Id
+	store           SnFleetDeviceStore
+	expectedColdkey func() (*SaltedColdkeyHash, error)
+	now             func() time.Time
 	// [0, n)
 	random func(n int64) int64
 	sleep  func(ctx context.Context, delay time.Duration) bool
 
 	stateLock sync.Mutex
+}
+
+// SetExpectedColdkey configures an optional salted-hash payout wallet check.
+// When the callback returns (nil, nil), no check is configured and first consent
+// is pinned as usual. When it returns an error, signing fails closed.
+func (self *SnFleetDevice) SetExpectedColdkey(fn func() (*SaltedColdkeyHash, error)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.expectedColdkey = fn
+}
+
+func (self *SnFleetDevice) loadExpectedColdkey() (*SaltedColdkeyHash, error) {
+	if self.expectedColdkey == nil {
+		return nil, nil
+	}
+	h, err := self.expectedColdkey()
+	if err != nil {
+		return nil, err
+	}
+	if h != nil {
+		if err := h.Validate(); err != nil {
+			return nil, errors.New("the configured payout wallet check is unreadable")
+		}
+	}
+	return h, nil
 }
 
 func newSnFleetDevice(server snFleetServer, signer snFleetDeviceSigner, clientId connect.Id, store SnFleetDeviceStore) *SnFleetDevice {
@@ -460,10 +552,17 @@ func (self *SnFleetDevice) savedState() (*snFleetDeviceState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	state, _, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	return state, err
 }
 
 func (self *SnFleetDevice) saveState(state *snFleetDeviceState) bool {
+	state.Coldkey = ""
+	for _, signed := range state.Signed {
+		if signed != nil {
+			signed.Authorization = nil
+		}
+	}
 	encoded, err := json.Marshal(state)
 	if err != nil {
 		return false
@@ -483,18 +582,26 @@ func (self *SnFleetDevice) checkWithLock(ctx context.Context) (*SnFleetDeviceChe
 	if err != nil {
 		return nil, err
 	}
-	state, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	state, migrated, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
 		// no request either: nothing it could answer is usable
 		result := snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "%s, so this device stopped signing.", err)
 		result.NextCheckSeconds = int64(self.nextCheck(0) / time.Second)
 		return result, nil
 	}
+	if migrated && !self.saveState(state) {
+		return nil, errors.New("the migrated fleet state could not be saved")
+	}
+	expected, err := self.loadExpectedColdkey()
+	if err != nil {
+		result := snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "The configured payout wallet check can't be read, so this device stopped signing.")
+		result.NextCheckSeconds = int64(self.nextCheck(0) / time.Second)
+		return result, nil
+	}
 	work, err := self.server.snFleetDeviceWork(ctx, &snFleetDeviceWorkArgs{
 		// asking for the consent says this device wants in, so one that left before it
-		// saw a consent doesn't
-		NeedConsent: state.Coldkey == "" && !state.Left,
-		Coldkey:     state.Coldkey,
+		// saw a consent doesn't. The coldkey is never sent in query parameters.
+		NeedConsent: !state.hasColdkeyPin() && !state.Left,
 		Hotkey:      state.Hotkey,
 	})
 	if err != nil {
@@ -505,13 +612,13 @@ func (self *SnFleetDevice) checkWithLock(ctx context.Context) (*SnFleetDeviceChe
 	}
 	result := &SnFleetDeviceCheckResult{Action: SnFleetDeviceActionNone}
 	if state.Left && work.LeaveAgain {
-		outcome, err := self.leaveWithLock(ctx)
+		outcome, err := self.leaveWithLock(ctx, true)
 		if err != nil {
 			return nil, err
 		}
 		result.leftAgain = outcome
 	}
-	if err := self.applyWork(ctx, state, networkId, work, result); err != nil {
+	if err := self.applyWork(ctx, state, networkId, work, expected, result); err != nil {
 		return nil, err
 	}
 	result.BindingOpen = work.BindingOpen
@@ -519,15 +626,15 @@ func (self *SnFleetDevice) checkWithLock(ctx context.Context) (*SnFleetDeviceChe
 	return result, nil
 }
 
-func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceState, networkId connect.Id, work *snFleetDeviceWork, result *SnFleetDeviceCheckResult) error {
+func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceState, networkId connect.Id, work *snFleetDeviceWork, expected *SaltedColdkeyHash, result *SnFleetDeviceCheckResult) error {
 	stateChanged := false
 	if work.Consent != nil {
-		refusal, changed := snFleetPinConsent(state, networkId, work.Consent)
+		refusal, changed := snFleetPinConsent(state, networkId, work.Consent, expected)
 		if refusal != nil {
+			// Any consent refusal stops processing this response immediately,
+			// even when a binding accompanies it.
 			*result = *refusal
-			if work.BindingJson == "" {
-				return nil
-			}
+			return nil
 		}
 		if changed {
 			stateChanged = true
@@ -540,7 +647,7 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 		}
 		// a device whose pins differ is told the authorization and offered no binding, so
 		// it can say why it isn't chosen
-		if refusal := snFleetCheckPins(state, networkId, work.Authorization); refusal != nil {
+		if refusal := snFleetCheckPins(state, networkId, work.Authorization, expected); refusal != nil {
 			*result = *refusal
 		}
 		return nil
@@ -549,7 +656,7 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 	if err != nil {
 		return err
 	}
-	decision := snFleetCheckBinding(state, networkId, self.clientId, clientKey, work)
+	decision := snFleetCheckBinding(state, networkId, self.clientId, clientKey, work, expected)
 	if decision.refusal != nil {
 		if stateChanged && !self.saveState(state) {
 			return errors.New("the fleet state could not be saved")
@@ -574,7 +681,6 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 			BindingJson:     work.BindingJson,
 			HotkeySignature: work.HotkeySignature,
 			ClientSignature: signature,
-			Authorization:   work.Authorization,
 			SignedMillis:    self.now().UnixMilli(),
 		}
 		state.Signed = append(state.Signed, signed)
@@ -643,14 +749,19 @@ func (self *SnFleetDevice) firstCheck() time.Duration {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if networkId, err := self.networkId(); err == nil {
-		state, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
-		if err == nil && 0 < state.NextCheckMillis {
-			due := time.UnixMilli(state.NextCheckMillis).Sub(self.now())
-			switch {
-			case due <= 0:
-				return time.Duration(self.random(int64(snFleetDeviceCheckOverdue)))
-			case due <= snFleetDeviceCheckMax+snFleetDeviceCheckMax/4:
-				return due
+		state, migrated, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+		if err == nil {
+			if migrated {
+				self.saveState(state)
+			}
+			if 0 < state.NextCheckMillis {
+				due := time.UnixMilli(state.NextCheckMillis).Sub(self.now())
+				switch {
+				case due <= 0:
+					return time.Duration(self.random(int64(snFleetDeviceCheckOverdue)))
+				case due <= snFleetDeviceCheckMax+snFleetDeviceCheckMax/4:
+					return due
+				}
 			}
 		}
 	}
@@ -666,7 +777,7 @@ func (self *SnFleetDevice) saveNextCheck(delay time.Duration) {
 	if err != nil {
 		return
 	}
-	state, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	state, _, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
 		return
 	}
@@ -682,20 +793,20 @@ func (self *SnFleetDevice) saveNextCheck(delay time.Duration) {
 func (self *SnFleetDevice) LeaveSync(ctx context.Context) (*SnFleetDeviceLeaveOutcome, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.leaveWithLock(ctx)
+	return self.leaveWithLock(ctx, false)
 }
 
-func (self *SnFleetDevice) leaveWithLock(ctx context.Context) (*SnFleetDeviceLeaveOutcome, error) {
+func (self *SnFleetDevice) leaveWithLock(ctx context.Context, requireLocalHistory bool) (*SnFleetDeviceLeaveOutcome, error) {
 	networkId, err := self.networkId()
 	if err != nil {
 		return nil, err
 	}
-	state, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	state, migrated, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
 		// nothing readable to keep
 		state = &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: networkId.String(), ClientId: self.clientId.String()}
 	}
-	if !state.Left {
+	if !state.Left || migrated {
 		state.Left = true
 		if !self.saveState(state) {
 			return nil, errors.New("the fleet state could not be saved")
@@ -705,6 +816,13 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context) (*SnFleetDeviceLea
 	for range 2 {
 		binding, err := self.server.snFleetDeviceBinding(ctx)
 		if err != nil {
+			var status *connect.HttpStatusError
+			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+				if len(state.Signed) == 0 {
+					return &SnFleetDeviceLeaveOutcome{Left: false, RemoteUnknown: true}, nil
+				}
+				return nil, errors.New("the server returned 404 for binding lookup, so remote revocation of saved bindings could not be proved; local auto-signing is disabled")
+			}
 			return nil, err
 		}
 		if binding == nil {
@@ -714,7 +832,7 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context) (*SnFleetDeviceLea
 		effective := int64(0)
 		if binding.Bound && binding.CurrentEpoch < binding.ValidToEpoch {
 			effective = binding.CurrentEpoch + 1
-			signature, err := self.signRevoke(state, binding, effective)
+			signature, err := self.signRevoke(state, binding, effective, requireLocalHistory)
 			if err != nil {
 				return nil, err
 			}
@@ -722,13 +840,17 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context) (*SnFleetDeviceLea
 		}
 		result, err := self.server.snFleetDeviceLeave(ctx, args)
 		if err != nil {
+			var status *connect.HttpStatusError
+			if errors.As(err, &status) && status.StatusCode == http.StatusNotFound {
+				return nil, errors.New("the server returned 404 for the leave request after binding lookup; local auto-signing is disabled, but remote revocation was not accepted")
+			}
 			return nil, err
 		}
 		if result == nil {
 			return nil, errSnFleetNoResult
 		}
 		if result.Error != nil {
-			return nil, errors.New(result.Error.Message)
+			return nil, errors.New(RedactColdkeyText(result.Error.Message))
 		}
 		if result.Left {
 			back := result.EffectiveEpoch
@@ -748,9 +870,12 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context) (*SnFleetDeviceLea
 
 // The revocation to sign. A deployment this device saved from its own binding is
 // used over the one the server names, and if they differ the device says so.
-func (self *SnFleetDevice) signRevoke(state *snFleetDeviceState, binding *snFleetDeviceBinding, effective int64) (string, error) {
+// When requireLocalHistory is true (automatic background retries), a matching
+// locally saved binding for the generation is required.
+func (self *SnFleetDevice) signRevoke(state *snFleetDeviceState, binding *snFleetDeviceBinding, effective int64, requireLocalHistory bool) (string, error) {
 	coordinator := binding.Coordinator
 	chainId, netuid := binding.ChainId, binding.Netuid
+	matchedSaved := false
 	for _, signed := range state.Signed {
 		if signed.Generation != binding.Generation {
 			continue
@@ -762,6 +887,13 @@ func (self *SnFleetDevice) signRevoke(state *snFleetDeviceState, binding *snFlee
 		if saved.ChainID != uint64(chainId) || int64(saved.Netuid) != netuid || snFleetHex(saved.Coordinator[:]) != strings.ToLower(coordinator) {
 			return "", errors.New("the server names another deployment than this device's binding")
 		}
+		if effective < 0 || uint64(effective) > saved.ValidToEpoch+1 {
+			return "", errors.New("the server names an effective epoch beyond this device's saved binding")
+		}
+		matchedSaved = true
+	}
+	if requireLocalHistory && !matchedSaved {
+		return "", errors.New("automatic leave retry refused: no matching locally saved binding for this generation")
 	}
 	revoke, err := json.Marshal(map[string]any{
 		"chain_id":        chainId,
@@ -787,16 +919,123 @@ func (self *SnFleetDevice) Reset() error {
 	if err != nil {
 		return err
 	}
-	state, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
+	state, _, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
 		// nothing readable to keep
 		state = &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: networkId.String(), ClientId: self.clientId.String()}
 	}
-	state.Coldkey, state.ConsentGeneration, state.Hotkey, state.Left = "", 0, "", false
+	state.Coldkey, state.ColdkeyHash, state.ConsentGeneration, state.Hotkey, state.Left = "", nil, 0, "", false
 	if !self.saveState(state) {
 		return errors.New("the fleet state could not be saved")
 	}
 	return nil
+}
+
+// DeviceStateSummary describes a saved fleet-binding state file without
+// exposing any payout wallet address.
+type DeviceStateSummary struct {
+	ClientId        string
+	Pinned          bool
+	LegacyPlaintext bool
+	SignedCount     int
+	Left            bool
+}
+
+// InspectDeviceState parses a saved fleet-binding state JSON string and returns
+// its non-sensitive summary.
+func InspectDeviceState(saved string) (DeviceStateSummary, error) {
+	if saved == "" {
+		return DeviceStateSummary{}, nil
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return DeviceStateSummary{}, errors.New("saved fleet state is unreadable")
+	}
+	if state.Schema != snFleetDeviceStateSchema {
+		return DeviceStateSummary{}, errors.New("saved fleet state has an unknown schema")
+	}
+	if state.ColdkeyHash != nil {
+		if err := state.ColdkeyHash.Validate(); err != nil {
+			return DeviceStateSummary{}, errors.New("saved fleet state has an invalid payout wallet hash")
+		}
+	}
+	return DeviceStateSummary{
+		ClientId:        state.ClientId,
+		Pinned:          state.ColdkeyHash != nil || state.Coldkey != "",
+		LegacyPlaintext: state.Coldkey != "",
+		SignedCount:     len(state.Signed),
+		Left:            state.Left,
+	}, nil
+}
+
+// MatchDeviceStateColdkey reports whether a saved fleet-binding state has a
+// pinned coldkey and whether it matches candidate in constant time.
+func MatchDeviceStateColdkey(saved string, candidate [32]byte) (pinned bool, matched bool, err error) {
+	if saved == "" {
+		return false, false, nil
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return false, false, errors.New("saved fleet state is unreadable")
+	}
+	if state.Schema != snFleetDeviceStateSchema {
+		return false, false, errors.New("saved fleet state has an unknown schema")
+	}
+	if state.ColdkeyHash != nil {
+		if err := state.ColdkeyHash.Validate(); err != nil {
+			return true, false, errors.New("saved fleet state has an invalid payout wallet hash")
+		}
+		return true, state.ColdkeyHash.Match(candidate), nil
+	}
+	if state.Coldkey != "" {
+		legacy, err := ParseColdkeyAddress(state.Coldkey)
+		if err != nil {
+			return true, false, errors.New("saved fleet state has an invalid legacy payout wallet pin")
+		}
+		// Constant-time compare via a fresh hash or subtle compare.
+		h, err := HashColdkey(legacy)
+		if err != nil {
+			return true, false, err
+		}
+		return true, h.Match(candidate), nil
+	}
+	return false, false, nil
+}
+
+// MarkStateLeft marks a saved state file's Left flag true without needing
+// network access or a client JWT (used when a proxy was removed so local
+// signing stays disabled even if the identity later returns).
+func MarkStateLeft(saved string) (string, error) {
+	if saved == "" {
+		return "", errors.New("saved fleet state is empty")
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return "", errors.New("saved fleet state is unreadable")
+	}
+	if state.Schema != snFleetDeviceStateSchema {
+		return "", errors.New("saved fleet state has an unknown schema")
+	}
+	if state.Coldkey != "" {
+		legacy, err := ParseColdkeyAddress(state.Coldkey)
+		if err == nil && state.ColdkeyHash == nil {
+			if hashed, hashErr := HashColdkey(legacy); hashErr == nil {
+				state.ColdkeyHash = hashed
+			}
+		}
+		state.Coldkey = ""
+	}
+	for _, signed := range state.Signed {
+		if signed != nil {
+			signed.Authorization = nil
+		}
+	}
+	state.Left = true
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 // The network a client JWT names, read unverified: only the server verifies it.

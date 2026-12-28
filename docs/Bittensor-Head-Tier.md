@@ -18,21 +18,25 @@ A network can claim a Top 200 spot from the URnetwork app. Its providers need no
 - carries a valid hotkey signature,
 - names a hotkey that the network's coldkey authorized for this deployment.
 
-It pins the coldkey the first time it sees the network's payout consent. It pins the hotkey the first time it sees one authorized. A changed coldkey or hotkey stops all signing until you reset it, and the log says why. It signs one binding for each generation. A restart sends the saved signature again.
+It pins a salted hash of the payout wallet the first time it sees the network's payout consent. It pins the hotkey the first time it sees one authorized. You can optionally set an expected payout wallet check with `urnet-tools fleet wallet set` (it reads the address from a hidden prompt or stdin and stores only a salted hash with mode `0600`). When set, the provider signs only when the consent matches that check. A changed payout wallet or hotkey stops all signing until you reset it, and the log says why without printing any wallet address. Use `urnet-tools fleet wallet check` to test whether an address matches the check or pin, and `urnet-tools fleet wallet status` to inspect pin status. It signs one binding for each generation. A restart sends the saved signature again.
 
 **Commands.**
 
 ```
 provider provide --no-fleet-auto-sign   # never ask for a binding, never sign one
 provider fleet leave                    # back in the pool from the next epoch
-provider fleet reset                    # accept a changed coldkey or hotkey, or rejoin after leaving
+provider fleet reset                    # accept a changed payout wallet or hotkey, or rejoin after leaving
+urnet-tools fleet wallet status         # show payout wallet check and pin status
+urnet-tools fleet wallet set            # set optional payout wallet check (prompt or stdin)
+urnet-tools fleet wallet check          # test whether an address matches the check or pin
+urnet-tools fleet wallet clear          # remove the optional payout wallet check
 ```
 
 `URNETWORK_FLEET_AUTO_SIGN=0` is the same as `--no-fleet-auto-sign`. For a system service, put it in the service environment. A container takes it with `-e`. Every operator of `--all-operators` follows it.
 
-`provider fleet leave` signs a revocation with the client key and sends it through URnetwork's relay, for every proxy and every operator on the host. URnetwork does not touch and is not responsible for any user funds. If some devices fail, such as behind a proxy that is down, run it again. A provider that left signs nothing more until `provider fleet reset`. A proxy that you removed from the host is not covered. Run both commands as the user the provider runs as.
+`provider fleet leave` disables local auto-signing first, then signs a revocation with the client key and sends it through URnetwork's relay for every reachable proxy and operator on the host. URnetwork does not touch and is not responsible for any user funds. If a proxy was removed while it still had saved binding history on disk, `leave` disables its local state and reports incomplete coverage. If some devices fail, such as behind a proxy that is down, run it again. A provider that left signs nothing more until `provider fleet reset`. Run both commands as the user the provider runs as.
 
-**State.** The provider saves what it pinned and signed under `fleet-binding/` in its state folder. Keep that folder. A host that loses its state folder, such as a container with no volume, gets a new client key and cannot end its old binding. The binding runs to its end.
+**State.** The provider saves its salted wallet pin, optional wallet check (`payout-wallet.json`) and signed bindings under `fleet-binding/` in its state folder (mode `0600`). Keep that folder. A host that loses its state folder, such as a container with no volume, gets a new client key and cannot end its old binding. The binding runs to its end.
 
 ## Should I even consider it?
 

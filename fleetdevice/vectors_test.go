@@ -11,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -113,6 +115,16 @@ func TestSnFleetDeviceMatchesTheReferenceByteForByte(t *testing.T) {
 		t.Fatalf("client key %s, want %s", key, vectors.ClientKey)
 	}
 	millis := regexp.MustCompile(`"signed_millis":\d+`)
+	stripColdkeyQuery := func(rawUrl string) string {
+		parsed, err := url.Parse(rawUrl)
+		if err != nil {
+			return rawUrl
+		}
+		q := parsed.Query()
+		q.Del("coldkey")
+		parsed.RawQuery = q.Encode()
+		return parsed.RequestURI()
+	}
 	step := func(name string, want testingVectorStep, run func() error) {
 		t.Helper()
 		lock.Lock()
@@ -126,6 +138,7 @@ func TestSnFleetDeviceMatchesTheReferenceByteForByte(t *testing.T) {
 		lock.Unlock()
 		wantRequests := []testingVectorRequest{}
 		for _, request := range want.Requests {
+			request.Url = stripColdkeyQuery(request.Url)
 			if !slices.Contains(wantRequests, request) {
 				wantRequests = append(wantRequests, request)
 			}
@@ -133,8 +146,46 @@ func TestSnFleetDeviceMatchesTheReferenceByteForByte(t *testing.T) {
 		if !slices.Equal(got, wantRequests) {
 			t.Fatalf("%s requests:\n%q\nwant:\n%q", name, got, wantRequests)
 		}
-		if state := millis.ReplaceAllString(store.saved, `"signed_millis":0`); state != want.State {
-			t.Fatalf("%s state:\n%s\nwant:\n%s", name, state, want.State)
+		// Compare saved state structure without plaintext coldkey or authorization.
+		var gotState, wantState snFleetDeviceState
+		if err := json.Unmarshal([]byte(millis.ReplaceAllString(store.saved, `"signed_millis":0`)), &gotState); err != nil {
+			t.Fatalf("%s got state unmarshal: %v", name, err)
+		}
+		if err := json.Unmarshal([]byte(want.State), &wantState); err != nil {
+			t.Fatalf("%s want state unmarshal: %v", name, err)
+		}
+		if gotState.Coldkey != "" {
+			t.Fatalf("%s saved plaintext coldkey", name)
+		}
+		if wantState.Coldkey != "" {
+			wantKey, err := ParseColdkeyAddress(wantState.Coldkey)
+			if err != nil {
+				t.Fatalf("%s parse want coldkey: %v", name, err)
+			}
+			if gotState.ColdkeyHash == nil || !gotState.ColdkeyHash.Match(wantKey) {
+				t.Fatalf("%s coldkey_hash does not match reference coldkey", name)
+			}
+			if strings.Contains(store.saved, wantState.Coldkey) {
+				t.Fatalf("%s plaintext coldkey hex leaked into saved state", name)
+			}
+		} else if gotState.ColdkeyHash != nil {
+			t.Fatalf("%s unexpected coldkey_hash after reset", name)
+		}
+		for _, s := range gotState.Signed {
+			if s.Authorization != nil {
+				t.Fatalf("%s retained plaintext authorization in signed binding", name)
+			}
+		}
+		// Normalize salted hash and legacy fields to compare every remaining field byte-for-byte.
+		gotState.ColdkeyHash = nil
+		wantState.Coldkey = ""
+		for _, s := range wantState.Signed {
+			s.Authorization = nil
+		}
+		gotNorm, _ := json.Marshal(&gotState)
+		wantNorm, _ := json.Marshal(&wantState)
+		if string(gotNorm) != string(wantNorm) {
+			t.Fatalf("%s state:\n%s\nwant:\n%s", name, gotNorm, wantNorm)
 		}
 	}
 	check := func() error { _, err := device.CheckSync(ctx); return err }

@@ -829,12 +829,12 @@ The net effect is that a proxy holds its place only by continuing to pass. The A
 
 | Line | Meaning |
 |------|---------|
-| `provider <n> saw this network's payout consent and pinned its coldkey` | First sight of the consent. |
+| `provider <n> saw this network's payout consent and pinned its payout wallet (verify with: urnet-tools fleet wallet check; set a check with: urnet-tools fleet wallet set)` | First sight of the consent. The wallet is stored only as a salted hash. |
 | `provider <n> signed its Top 200 fleet binding, generation <g>` | It checked a binding and signed it. |
 | `provider <n> sent its saved Top 200 fleet binding again, generation <g>` | A retry. No new signature. |
 | `provider <n> signs no Top 200 fleet binding (<code>): <why>` | Refused. For `coldkey_changed`, `hotkey_changed`, `device_left` and `state_unreadable` the line ends with `The reset is: provider fleet reset`. |
 | `...; the server didn't take it, so it will try again` | Suffix when the send failed. |
-| `provider <n> Top 200 auto-signing is off: <error>` | The state folder could not be found. |
+| `provider <n> Top 200 auto-signing is off: <error>` | The state folder or recoverable client credentials could not be verified. |
 | `provider <n> Top 200 auto-signing stopped: <error>` | An internal fault. Providing goes on. |
 
 ## 🌉 Extender (`[extender]`, `[health][extender]`)

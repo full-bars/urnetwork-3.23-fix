@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urfoundation/sn/operatorlist"
+	"github.com/urfoundation/sn/ss58"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/fleetdevice"
@@ -368,7 +370,7 @@ func TestProviderFleetLeaveAndReset(t *testing.T) {
 	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &out); err != nil {
 		t.Fatal(err)
 	}
-	if said := out.String(); !strings.Contains(said, "back in the pool from epoch 8") || !strings.HasSuffix(said, "\n"+providerFleetFundsDisclaimer+"\n") {
+	if said := out.String(); !strings.Contains(said, "remote leave request accepted for relay (effective epoch 8)") || !strings.HasSuffix(said, "\n"+providerFleetFundsDisclaimer+"\n") {
 		t.Fatalf("said %q", said)
 	}
 	if server.leavesOf(fleetAutoClientA) == 0 || server.leavesOf(removed) != 0 {
@@ -519,4 +521,157 @@ func TestProviderFleetAutoSignStops(t *testing.T) {
 	token := fleetAutoToken(t, fleetAutoClientA)
 	stop := startProviderFleetAutoSign(ctx, "http://127.0.0.1:1", nil, func() string { return token }, fleetAutoId(t, fleetAutoClientA), seed, 0, &bytes.Buffer{})
 	stop()
+}
+
+// Finding 2: two simultaneous first starts must converge on one durable client key.
+func TestEnsureProviderClientKeySeedConcurrentFirstStarts(t *testing.T) {
+	dir := fleetAutoHome(t)
+	const workers = 4
+	seeds := make([][]byte, workers)
+	errs := make([]error, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			seeds[idx], errs[idx] = ensureProviderClientKeySeed()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d failed: %v", i, errs[i])
+		}
+		if len(seeds[i]) != 32 {
+			t.Fatalf("worker %d got %d-byte seed", i, len(seeds[i]))
+		}
+		if !bytes.Equal(seeds[i], seeds[0]) {
+			t.Fatalf("worker %d got different seed than worker 0", i)
+		}
+	}
+	keyPath := filepath.Join(dir, ".provider.key")
+	disk, err := os.ReadFile(keyPath)
+	if err != nil || !bytes.Equal(disk, seeds[0]) {
+		t.Fatalf("disk key mismatch: err=%v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(keyPath)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("expected 0600 mode on .provider.key, got %v err=%v", info.Mode().Perm(), err)
+		}
+	}
+}
+
+// Finding 2: auto-signing refuses to start if .provider.key or .client_jwts.json
+// is missing, mismatched, or not recoverable on disk.
+func TestVerifyProviderAutoSignCredentials(t *testing.T) {
+	dir := fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	clientId := fleetAutoId(t, fleetAutoClientA)
+
+	// Missing .provider.key on disk.
+	if err := verifyProviderAutoSignCredentials("direct", clientId, seed, seed); err == nil {
+		t.Fatal("expected error when .provider.key is missing")
+	}
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+
+	// Missing .client_jwts.json on disk.
+	if err := verifyProviderAutoSignCredentials("direct", clientId, seed, seed); err == nil {
+		t.Fatal("expected error when .client_jwts.json is missing")
+	}
+
+	// Wrong client_id in .client_jwts.json.
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientB})
+	if err := verifyProviderAutoSignCredentials("direct", clientId, seed, seed); err == nil {
+		t.Fatal("expected error when persisted JWT names another client_id")
+	}
+
+	// Matching key and JWT succeeds.
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+	if err := verifyProviderAutoSignCredentials("direct", clientId, seed, seed); err != nil {
+		t.Fatalf("expected success with recoverable key and JWT: %v", err)
+	}
+
+	// Live seed differs from owned seed.
+	otherSeed := append([]byte(nil), seed...)
+	otherSeed[0] ^= 0xff
+	if err := verifyProviderAutoSignCredentials("direct", clientId, otherSeed, seed); err == nil {
+		t.Fatal("expected error when live seed differs from owned seed")
+	}
+}
+
+// Finding 5: a removed proxy with saved signed binding history must be reported
+// as incomplete coverage (not silently skipped), while still disabling local signing.
+func TestProviderFleetLeaveReportsRemovedProxyWithSavedBindings(t *testing.T) {
+	dir := fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.bound = true
+	const removed = "019b2e10-0000-4d3e-8f01-0000000000c9"
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA, "192.0.2.9:1080": removed})
+
+	// Write a saved state with signed binding history for the removed proxy client.
+	savedState := `{"schema":"urnetwork-fleet-device-state-v1","network_id":"019b2e10-0000-4d3e-8f01-000000000001","client_id":"` + removed + `","signed":[{"digest":"0x11","generation":1,"binding_json":"{}","hotkey_signature":"0x22","client_signature":"0x33","signed_millis":1}]}`
+	removedPath := filepath.Join(dir, providerFleetStateDirName, removed+".json")
+	fleetAutoWrite(t, removedPath, []byte(savedState))
+
+	var out bytes.Buffer
+	err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &out)
+	if err == nil || !strings.Contains(err.Error(), removed) {
+		t.Fatalf("expected incomplete coverage error naming removed client %s, got: %v", removed, err)
+	}
+	if server.leavesOf(fleetAutoClientA) == 0 || server.leavesOf(removed) != 0 {
+		t.Fatalf("reachable direct slot must still leave, removed proxy credential must stay off direct: %v", server.leaves)
+	}
+	raw, readErr := os.ReadFile(removedPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	summary, inspectErr := fleetdevice.InspectDeviceState(string(raw))
+	if inspectErr != nil || !summary.Left {
+		t.Fatalf("unreachable saved state must be marked Left locally: summary=%+v err=%v", summary, inspectErr)
+	}
+}
+
+func TestLoadProviderFleetExpectedColdkey(t *testing.T) {
+	dir := fleetAutoHome(t)
+	h, err := loadProviderFleetExpectedColdkey(dir)
+	if err != nil || h != nil {
+		t.Fatalf("unset check should return (nil, nil), got (%+v, %v)", h, err)
+	}
+	walletPath := filepath.Join(dir, providerFleetStateDirName, providerFleetPayoutWalletFile)
+	fleetAutoWrite(t, walletPath, []byte("not-json"))
+	if _, err := loadProviderFleetExpectedColdkey(dir); err == nil {
+		t.Fatal("corrupt payout-wallet.json must fail closed")
+	}
+	var key [32]byte
+	key[0] = 0x42
+	hashed, err := fleetdevice.HashColdkey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(hashed)
+	fleetAutoWrite(t, walletPath, raw)
+	loaded, err := loadProviderFleetExpectedColdkey(dir)
+	if err != nil || loaded == nil || !loaded.Match(key) {
+		t.Fatalf("valid payout-wallet.json did not load/match: %+v %v", loaded, err)
+	}
+}
+
+func TestProviderDiagScrubRedactsSS58Address(t *testing.T) {
+	var key [32]byte
+	key[0], key[31] = 0x77, 0x88
+	addr, err := ss58.Encode(key, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := diagScrubText("error for coldkey " + addr + " in provider log")
+	if strings.Contains(out, addr) || !strings.Contains(out, "REDACTED") {
+		t.Fatalf("provider diagScrubText did not redact SS58 address: %q", out)
+	}
 }

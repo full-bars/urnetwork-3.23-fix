@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/urfoundation/sn/ss58"
 )
 
 // Tool-side diag collection: the parts the running provider cannot
@@ -289,8 +291,17 @@ func diagScrubTextPreservingHosts(text string, preserve map[string]bool, hosts m
 		}
 		return "user REDACTED"
 	})
+	// Bittensor SS58 addresses (prefix 42, checksum-verified so normal text is untouched).
+	s = diagSS58CandidateRe.ReplaceAllStringFunc(s, func(m string) string {
+		if _, err := ss58.DecodeWithPrefix(m, 42); err == nil {
+			return "REDACTED"
+		}
+		return m
+	})
 	return s
 }
+
+var diagSS58CandidateRe = regexp.MustCompile(`\b5[1-9A-HJ-NP-Za-km-z]{46,47}\b`)
 
 // diagRedactBasic removes Basic credentials that stand without a header name.
 // They are base64 of "user:password", which tells them from the word "basic"

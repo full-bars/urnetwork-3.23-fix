@@ -3679,6 +3679,14 @@ func provide(opts docopt.Opts) {
 	var proxyCancelMu sync.Mutex
 	proxyCancelMap := map[string]context.CancelFunc{}
 
+	// Open or create the single durable client key seed before any slot starts,
+	// so simultaneous first starts and concurrent slots never mint separate
+	// unrecoverable keys.
+	ownedClientKeySeed, err := ensureProviderClientKeySeed()
+	if err != nil {
+		shmLogFatal(20, "[provider] stored client key unusable: %v", err)
+	}
+
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
 		clientStrategySettings := providerClientStrategySettings(apiUrl)
 		clientStrategySettings.ProxySettings = proxySettings
@@ -3716,6 +3724,7 @@ func provide(opts docopt.Opts) {
 			}
 			return
 		}
+		clientSettings.ClientKeySeed = append([]byte(nil), ownedClientKeySeed...)
 		enableProviderEncryption(clientSettings)
 		localUserNatSettings := connect.DefaultLocalUserNatSettings()
 
@@ -4642,10 +4651,16 @@ func provide(opts docopt.Opts) {
 
 		// Top 200 auto-signing: ask the server, slowly, whether this network
 		// chose this client, and sign a checked binding with its client key.
+		// Verify that the client key and client JWT are durably recoverable on
+		// disk before signing so `provider fleet leave` can always revoke it.
 		if keyManager := connectClient.ClientKeyManager(); keyManager != nil && fleetAutoSignEnabled() {
 			if seed := keyManager.Seed(); 0 < len(seed) {
-				stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)
-				defer stopFleetAutoSign()
+				if verifyErr := verifyProviderAutoSignCredentials(identityKey, clientId, seed, ownedClientKeySeed); verifyErr != nil {
+					fmt.Fprintf(os.Stderr, "provider %d Top 200 auto-signing is off: %v\n", proxyIndex, verifyErr)
+				} else {
+					stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)
+					defer stopFleetAutoSign()
+				}
 			}
 		}
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/internal/durablesync"
 )
 
 // clientJWTStaleAfter is how long an entry for a proxy that is no longer
@@ -576,6 +577,9 @@ func (s *clientJWTStore) flushBatchAt(site, op string, upserts map[string]client
 
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		os.Remove(tmpPath)
+		return err
+	}
+	if err := durablesync.SyncParent(s.path); err != nil {
 		return err
 	}
 	s.flushes++

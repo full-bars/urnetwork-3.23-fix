@@ -254,9 +254,10 @@ type testingFleetServer struct {
 	events *[]string
 	store  *testingFleetMemoryStore
 
-	binding *snFleetDeviceBinding
-	leaves  []*snFleetDeviceLeaveArgs
-	leave   func(args *snFleetDeviceLeaveArgs) *snFleetDeviceLeaveResult
+	binding    *snFleetDeviceBinding
+	bindingErr error
+	leaves     []*snFleetDeviceLeaveArgs
+	leave      func(args *snFleetDeviceLeaveArgs) *snFleetDeviceLeaveResult
 	// the leave can't be sent
 	leaveErr error
 }
@@ -307,6 +308,9 @@ func (self *testingFleetServer) snFleetDeviceSignature(_ context.Context, args *
 func (self *testingFleetServer) snFleetDeviceBinding(context.Context) (*snFleetDeviceBinding, error) {
 	self.lock.Lock()
 	defer self.lock.Unlock()
+	if self.bindingErr != nil {
+		return nil, self.bindingErr
+	}
 	if self.binding == nil {
 		return &snFleetDeviceBinding{}, nil
 	}

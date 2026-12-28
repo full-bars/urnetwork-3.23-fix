@@ -28,8 +28,12 @@ func TestSnFleetDevicePinsColdkeyOnFirstSightOfConsent(t *testing.T) {
 		t.Fatalf("action %+v", result)
 	}
 	coldkey := testingFleetPublic(t, testingFleetColdkeySeed)
-	if state := store.state(t); state.Coldkey != snFleetHex(coldkey[:]) || state.Hotkey != "" {
+	state := store.state(t)
+	if state.Coldkey != "" || state.ColdkeyHash == nil || !state.ColdkeyHash.Match(coldkey) || state.Hotkey != "" {
 		t.Fatalf("state %+v", state)
+	}
+	if strings.Contains(store.saved, snFleetHex(coldkey[:])) {
+		t.Fatalf("plaintext coldkey hex leaked into saved state: %s", store.saved)
 	}
 	if !server.workAsked[0] {
 		t.Fatal("an unpinned device did not ask for the consent")
@@ -85,8 +89,8 @@ func TestSnFleetDeviceSignsACheckedBinding(t *testing.T) {
 		t.Fatalf("state %+v", state)
 	}
 	saved := state.Signed[0]
-	if saved.BindingJson != work.BindingJson || saved.HotkeySignature != work.HotkeySignature || saved.Authorization == nil || saved.Authorization.Message != work.Authorization.Message {
-		t.Fatalf("the device didn't save what it received: %+v", saved)
+	if saved.BindingJson != work.BindingJson || saved.HotkeySignature != work.HotkeySignature || saved.Authorization != nil {
+		t.Fatalf("the device didn't save expected binding state (or retained plaintext authorization): %+v", saved)
 	}
 }
 
@@ -273,12 +277,16 @@ func TestSnFleetDeviceRefuses(t *testing.T) {
 			before: func(state *snFleetDeviceState) { state.Left = true },
 		},
 	}
+	pinnedColdkeyHash, err := HashColdkey(pinnedColdkey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			store := &testingFleetMemoryStore{}
 			state := &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: testingFleetNetworkId, ClientId: testingFleetClientId}
 			if !c.unpin {
-				state.Coldkey = snFleetHex(pinnedColdkey[:])
+				state.ColdkeyHash = pinnedColdkeyHash
 				state.ConsentGeneration = 1
 				state.Hotkey = snFleetHex(pinnedHotkey[:])
 			}
@@ -746,13 +754,25 @@ func TestSnFleetDeviceLeavesWithAnUnreadableState(t *testing.T) {
 }
 
 // A leave whose revocation never reached the chain is asked for again by the server, and
-// the device runs it with its check.
+// the device runs it with its check when it has matching local binding history.
 func TestSnFleetDeviceLeavesAgainWhenAsked(t *testing.T) {
 	ctx := context.Background()
 	store := &testingFleetMemoryStore{}
-	server := &testingFleetServer{binding: &snFleetDeviceBinding{Bound: true, ChainId: 964, Netuid: 25, Coordinator: testingFleetCoordinatorHex(), Generation: 3, ValidFromEpoch: 5, ValidToEpoch: 16, CurrentEpoch: 7}}
+	work := testingFleetWork(t, testingFleetColdkeySeed, testingFleetHotkeySeed, 3)
+	work.Consent = testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1)
+	server := &testingFleetServer{
+		store:   store,
+		work:    work,
+		binding: &snFleetDeviceBinding{Bound: true, ChainId: 964, Netuid: 25, Coordinator: testingFleetCoordinatorHex(), Generation: 3, ValidFromEpoch: 5, ValidToEpoch: 16, CurrentEpoch: 7},
+	}
 	signer := newTestingFleetSigner(t)
 	device := newTestingFleetDevice(t, server, signer, store)
+
+	// sign generation 3 first so local history matches the binding
+	if _, err := device.CheckSync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	signedBeforeLeave := signer.bindings
 	server.work = &snFleetDeviceWork{NextCheckSeconds: 21600, LeaveAgain: true}
 
 	// one that didn't leave isn't taken out by the server's word
@@ -768,13 +788,13 @@ func TestSnFleetDeviceLeavesAgainWhenAsked(t *testing.T) {
 	if err != nil || result.leftAgain == nil || result.leftAgain.EffectiveEpoch != 9 || result.NextCheckSeconds != 21600 {
 		t.Fatalf("%+v %v", result, err)
 	}
-	if len(server.leaves) != 2 || server.leaves[1].EffectiveEpoch != 9 || signer.bindings != 0 {
+	if len(server.leaves) != 2 || server.leaves[1].EffectiveEpoch != 9 || signer.bindings != signedBeforeLeave {
 		t.Fatalf("leaves %+v, signed %d", server.leaves, signer.bindings)
 	}
 }
 
-// A device says which keys it pinned, so the server doesn't choose one that would refuse,
-// and the answer tells the device why it isn't chosen. That changes nothing it keeps.
+// A device reports its hotkey pin (never the coldkey), and checks authorizations
+// locally without changing its pins.
 func TestSnFleetDeviceSaysItsPins(t *testing.T) {
 	ctx := context.Background()
 	store := &testingFleetMemoryStore{}
@@ -785,7 +805,7 @@ func TestSnFleetDeviceSaysItsPins(t *testing.T) {
 	if _, err := device.CheckSync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	coldkey, hotkey := testingFleetPublic(t, testingFleetColdkeySeed), testingFleetPublic(t, testingFleetHotkeySeed)
+	hotkey := testingFleetPublic(t, testingFleetHotkeySeed)
 	for _, row := range []struct {
 		name        string
 		coldkeySeed [32]byte
@@ -803,11 +823,11 @@ func TestSnFleetDeviceSaysItsPins(t *testing.T) {
 		if err != nil || result.RefusalCode != row.want || result.NextCheckSeconds != 21600 {
 			t.Fatalf("%s: %+v %v", row.name, result, err)
 		}
-		if len(server.signatures) != signed || store.state(t).Coldkey != before.Coldkey || store.state(t).Hotkey != before.Hotkey {
+		if len(server.signatures) != signed || store.state(t).Coldkey != "" || store.state(t).Hotkey != before.Hotkey {
 			t.Fatalf("%s: it posted or changed something", row.name)
 		}
 		asked := server.workArgs[len(server.workArgs)-1]
-		if asked != (snFleetDeviceWorkArgs{Coldkey: snFleetHex(coldkey[:]), Hotkey: snFleetHex(hotkey[:])}) {
+		if asked != (snFleetDeviceWorkArgs{Hotkey: snFleetHex(hotkey[:])}) {
 			t.Fatalf("%s: asked %+v", row.name, asked)
 		}
 	}
