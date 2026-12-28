@@ -84,11 +84,15 @@ func usableClientEntry(entry clientJWTEntry, accountJwt string) (connect.Id, boo
 	if entry.NetworkID != "" && entry.NetworkID != networkId {
 		return connect.Id{}, false
 	}
-	if validateJWTExpiry(entry.ByClientJWT) != nil || !jwtContainsClientId(entry.ByClientJWT) {
+	if network := accountNetworkId(entry.ByClientJWT); network != "" && network != networkId {
+		return connect.Id{}, false
+	}
+	claim := jwtClientId(entry.ByClientJWT)
+	if validateJWTExpiry(entry.ByClientJWT) != nil || !jwtContainsClientId(entry.ByClientJWT) || claim != entry.ClientID {
 		return connect.Id{}, false
 	}
 	clientId, err := connect.ParseId(entry.ClientID)
-	if err != nil {
+	if err != nil || clientId == (connect.Id{}) {
 		return connect.Id{}, false
 	}
 	return clientId, true

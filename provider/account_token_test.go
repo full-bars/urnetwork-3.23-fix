@@ -22,14 +22,22 @@ func expiredAccountJWT(t *testing.T, home string) {
 }
 
 func storedClientEntry(clientId connect.Id, networkId string, exp time.Time) clientJWTEntry {
+	return storedClientEntryWithToken(clientId, clientId.String(), networkId, "", exp)
+}
+
+func storedClientEntryWithToken(clientId connect.Id, tokenClientId, networkId, tokenNetworkId string, exp time.Time) clientJWTEntry {
+	claims := map[string]interface{}{
+		"client_id": tokenClientId,
+		"exp":       float64(exp.Unix()),
+	}
+	if tokenNetworkId != "" {
+		claims["network_id"] = tokenNetworkId
+	}
 	return clientJWTEntry{
-		ByClientJWT: createFakeJWTWithClaims(map[string]interface{}{
-			"client_id": clientId.String(),
-			"exp":       float64(exp.Unix()),
-		}),
-		ClientID:  clientId.String(),
-		NetworkID: networkId,
-		MintedAt:  time.Now(),
+		ByClientJWT: createFakeJWTWithClaims(claims),
+		ClientID:    clientId.String(),
+		NetworkID:   networkId,
+		MintedAt:    time.Now(),
 	}
 }
 
@@ -64,9 +72,13 @@ func TestProvideAuthExpiredAccountTokenWithoutUsableTokenNeedsNoServer(t *testin
 	expiredAccountJWT(t, home)
 	useTestClientStore(t, home+"/.urnetwork/.client_jwts.json")
 
+	clientId := connect.NewId()
+	otherId := connect.NewId()
 	for name, entry := range map[string]clientJWTEntry{
-		"expired client token": storedClientEntry(connect.NewId(), tokenTestNetworkId, time.Unix(1, 0)),
-		"other network":        storedClientEntry(connect.NewId(), "network-b", time.Now().Add(time.Hour)),
+		"expired client token":              storedClientEntry(clientId, tokenTestNetworkId, time.Unix(1, 0)),
+		"other network":                     storedClientEntry(clientId, "network-b", time.Now().Add(time.Hour)),
+		"legacy entry, token other network": storedClientEntryWithToken(clientId, clientId.String(), "", "network-b", time.Now().Add(time.Hour)),
+		"token names another client":        storedClientEntryWithToken(clientId, otherId.String(), tokenTestNetworkId, tokenTestNetworkId, time.Now().Add(time.Hour)),
 	} {
 		if err := globalClientJWTStore.Put("direct", entry); err != nil {
 			t.Fatal(err)
@@ -76,6 +88,30 @@ func TestProvideAuthExpiredAccountTokenWithoutUsableTokenNeedsNoServer(t *testin
 		if !errors.Is(err, ErrTokenInvalid) {
 			t.Fatalf("%s: err=%v, want ErrTokenInvalid", name, err)
 		}
+	}
+}
+
+func TestUsableClientEntryRejectsUnsafeStoredTokens(t *testing.T) {
+	account := createFakeJWTWithClaims(map[string]interface{}{
+		"network_id": tokenTestNetworkId,
+		"exp":        float64(1),
+	})
+	clientId := connect.NewId()
+	otherId := connect.NewId()
+	future := time.Now().Add(time.Hour)
+
+	if _, ok := usableClientEntry(storedClientEntryWithToken(clientId, clientId.String(), "", "network-b", future), account); ok {
+		t.Fatal("a legacy entry whose client token belongs to another network must not be usable")
+	}
+	if _, ok := usableClientEntry(storedClientEntryWithToken(clientId, clientId.String(), "", tokenTestNetworkId, future), account); !ok {
+		t.Fatal("a legacy entry whose client token belongs to the account network must be usable")
+	}
+	if _, ok := usableClientEntry(storedClientEntryWithToken(clientId, otherId.String(), tokenTestNetworkId, tokenTestNetworkId, future), account); ok {
+		t.Fatal("an entry whose client token names another client must not be usable")
+	}
+	zero := connect.Id{}
+	if _, ok := usableClientEntry(storedClientEntryWithToken(zero, zero.String(), tokenTestNetworkId, tokenTestNetworkId, future), account); ok {
+		t.Fatal("an all-zero client id must not be usable")
 	}
 }
 
