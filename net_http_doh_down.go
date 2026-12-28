@@ -156,7 +156,9 @@ func askWhileDown[R any](
 	staged := *settings
 	staged.DohServerStagger = stagger
 	// one reservation for the lookup: the stages overlap, and each reserving
-	// would leave a small budget's later stages waiting for the first
+	// would leave a small budget's later stages waiting for the first. The
+	// reservation is released on return so a detached probe does not block the
+	// next lookup on a one-query budget.
 	if settings.MemoryTarget != nil {
 		if !settings.MemoryTarget.Acquire(ctx, dohQueryReserveByteCount) {
 			family.end(false, false)
@@ -374,10 +376,9 @@ wait:
 					return end(reply)
 				}
 				backupSaid = &reply
-				if reply.miss {
-					startMissCap()
-				}
+				startMissCap()
 				restTimer = nil
+				startRest()
 			} else {
 				startRest()
 			}

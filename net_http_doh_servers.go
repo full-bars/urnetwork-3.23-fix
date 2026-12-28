@@ -120,6 +120,7 @@ func effectiveDohSettings(settings *DohSettings) *DohSettings {
 	if 0 < len(servers.PlainIpv4) || 0 < len(servers.PlainIpv6) {
 		resolver.LocalDnsIpv4, resolver.LocalDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
 		resolver.RemoteDnsIpv4, resolver.RemoteDnsIpv6 = servers.PlainIpv4, servers.PlainIpv6
+		copied.namedPlainDns = true
 	}
 	copied.DnsResolverSettings = &resolver
 	return &copied

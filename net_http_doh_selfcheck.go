@@ -74,9 +74,9 @@ func checkDohAnswer(settings *DohSettings, serverUrl string, name string, result
 
 // checkPlainPlatformIps sorts plain DNS answers for a public platform name in
 // the same way as checkDohAnswer: impossible addresses are dropped, and
-// private addresses are returned as a last resort so they never beat a public
-// answer or a stale public cache entry.
-func checkPlainPlatformIps(settings *DohSettings, name string, ips []net.IP) (public []netip.Addr, private []netip.Addr) {
+// private addresses are returned as a last resort unless trustPrivate is set
+// for a server the owner named.
+func checkPlainPlatformIps(settings *DohSettings, name string, ips []net.IP, trustPrivate bool) (public []netip.Addr, private []netip.Addr) {
 	check := !settings.carriedNames && publicPlatformName(name)
 	for _, ip := range ips {
 		addr, ok := netIPAddr(ip)
@@ -90,7 +90,7 @@ func checkPlainPlatformIps(settings *DohSettings, name string, ips []net.IP) (pu
 		if impossiblePublicAddr(addr) {
 			continue
 		}
-		if addr.Unmap().IsPrivate() {
+		if !trustPrivate && addr.Unmap().IsPrivate() {
 			private = append(private, addr)
 			continue
 		}

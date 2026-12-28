@@ -213,7 +213,7 @@ func TestDohDownMarkLastsWhileBackupsAnswer(t *testing.T) {
 	})
 }
 
-// S2: Slow but working defaults clear the down mark even when backups answer
+// Slow but working defaults clear the down mark even when backups answer
 // faster during the head start.
 func TestDohDownSlowRecoveredDefaultsClearTheMark(t *testing.T) {
 	scripts := dohScripts(dohScript{after: 1500 * time.Millisecond, say: "192.0.2.1"}, dohScript{after: 100 * time.Millisecond, say: "192.0.2.2"})
@@ -228,7 +228,7 @@ func TestDohDownSlowRecoveredDefaultsClearTheMark(t *testing.T) {
 	})
 }
 
-// S8: On a dual-stack cache, askWhileDown probes one IPv4 and one IPv6 default
+// On a dual-stack cache, askWhileDown probes one IPv4 and one IPv6 default
 // so an IPv4-only host does not waste probes on unreachable IPv6 defaults.
 func TestDohDownDualStackProbesBothFamilies(t *testing.T) {
 	settings := func() *DohSettings {
