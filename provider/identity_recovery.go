@@ -226,14 +226,21 @@ func (r identityRecovery) replace(ctx context.Context, cfg proxyJWTWatcherConfig
 	}
 	defer release()
 	// Check the durable revision again after queueing, before spending capacity.
-	if !current() || r.held(r.now()) || !store.matchesIdentity(cfg.IdentityKey, old, cfg.ClientID.String(), network) {
+	if !current() || r.held(r.now()) || !store.matchesIdentity(cfg.IdentityKey, cfg.ClientID.String(), network) {
 		return none, "hold or stale identity"
 	}
 	if !updateRecoveryBudget(path, cfg.IdentityKey, r.now(), 0) {
 		return none, "budget or storage"
 	}
-	if !current() || r.held(r.now()) || !store.matchesIdentity(cfg.IdentityKey, old, cfg.ClientID.String(), network) {
+	if !current() || r.held(r.now()) || !store.matchesIdentity(cfg.IdentityKey, cfg.ClientID.String(), network) {
 		return none, "ownership or hold changed"
+	}
+	// Re-read the disk token for this client ID before the create: another
+	// process may have renewed it. The replacement write then requires that
+	// exact token, so a change during the create aborts the replacement.
+	expected, _, identityOK := store.identityToken(cfg.IdentityKey, cfg.ClientID.String(), network)
+	if !identityOK {
+		return none, "ownership changed or storage failed"
 	}
 	recoveryAttempted.Add(1)
 	result, err := r.mint(connect.WithSinglePostAttempt(ctx), account)
@@ -257,25 +264,10 @@ func (r identityRecovery) replace(ctx context.Context, cfg proxyJWTWatcherConfig
 		return none, "invalid response"
 	}
 	next := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: r.now()}
-	if store.rotate(cfg.IdentityKey, old, next, current) != nil {
+	if store.rotate(cfg.IdentityKey, expected, next, current) != nil {
 		return none, "ownership changed or storage failed"
 	}
 	return next, "stored"
-}
-
-func (s *clientJWTStore) matchesIdentity(key, old, id, network string) bool {
-	unlock, err := acquireJWTStoreLock(s.path)
-	if err != nil {
-		return false
-	}
-	defer unlock()
-	var disk map[string]clientJWTEntry
-	data, err := os.ReadFile(s.path)
-	if err != nil || json.Unmarshal(data, &disk) != nil {
-		return false
-	}
-	e := disk[key]
-	return e.ByClientJWT == old && e.ClientID == id && e.NetworkID == network
 }
 
 func recoverIdentity(ctx context.Context, cfg proxyJWTWatcherConfig, account, old string) (clientJWTEntry, string) {

@@ -183,11 +183,18 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 			return false
 		}
 		missingAccount = ""
+		renewNetwork := accountNetworkId(accountJWT)
+		if renewNetwork == "" {
+			if prev, ok := globalClientJWTStore.Get(cfg.IdentityKey); ok {
+				renewNetwork = prev.NetworkID
+			}
+		}
 		if cfg.Replacement != nil {
 			latest, readErr := readAccountJWT()
 			exp := parseJWTExpiryTime(newJwt)
+			newNetwork := accountNetworkId(newJwt)
 			if !identityCurrent(ctx, cfg.IdentityKey) || readErr != nil || latest != accountJWT ||
-				accountNetworkId(newJwt) != accountNetworkId(accountJWT) || exp == nil || !exp.After(now()) {
+				(renewNetwork != "" && newNetwork != "" && newNetwork != renewNetwork) || exp == nil || !exp.After(now()) {
 				return false
 			}
 		}
@@ -198,16 +205,14 @@ func runProxyJWTWatcher(ctx context.Context, cfg proxyJWTWatcherConfig) {
 		if cfg.Transport != nil {
 			cfg.Transport.SetAuth(newProviderClientAuth(newJwt, cfg.InstanceId))
 		}
-		// Keep the previous NetworkID when the account JWT parse fails: a
-		// mismatch would make the store treat the entry as mint-fresh on
+		// Keep the stored network when the account JWT has no network_id claim.
+		// A mismatch would make the store treat the entry as mint-fresh on
 		// restart, silently losing the identity we just renewed.
-		networkID := accountNetworkId(accountJWT)
+		networkID := renewNetwork
 		if networkID == "" {
-			if prev, ok := globalClientJWTStore.Get(cfg.IdentityKey); ok {
-				networkID = prev.NetworkID
-			}
+			networkID = accountNetworkId(newJwt)
 		}
-		if err := globalClientJWTStore.rotate(cfg.IdentityKey, currentJwt, clientJWTEntry{
+		if err := globalClientJWTStore.rotateSameIdentity(cfg.IdentityKey, clientJWTEntry{
 			ByClientJWT: newJwt,
 			ClientID:    cfg.ClientID.String(),
 			NetworkID:   networkID,

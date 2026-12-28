@@ -4676,7 +4676,7 @@ func provide(opts docopt.Opts) {
 			for identityCurrent(proxyCtx, identityKey) {
 				account, readErr := readAccountJWT()
 				if readErr == nil && accountNetworkId(account) == next.NetworkID &&
-					!isHotSwapDraining.Load() && globalClientJWTStore.matchesIdentity(identityKey, next.ByClientJWT, next.ClientID, next.NetworkID) &&
+					!isHotSwapDraining.Load() && globalClientJWTStore.matchesIdentity(identityKey, next.ClientID, next.NetworkID) &&
 					loadProviderIdentityMaterialContext(proxyCtx, clientSettings) == nil {
 					break
 				}
@@ -6226,7 +6226,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 					renewedJwt, renewErr := renewClientJWTFn(ctx, apiUrl, byJwt, parsedId, description, clientStrategy)
 					if renewErr == nil {
 						tlog("🔥 [hot-restart] %s: stored client JWT expired, renewed identity %s\n", displayKey, parsedId)
-						if putErr := globalClientJWTStore.rotate(identityKey, entry.ByClientJWT, clientJWTEntry{
+						if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
 							ByClientJWT: renewedJwt,
 							ClientID:    entry.ClientID,
 							NetworkID:   currentNetworkId,
@@ -6251,7 +6251,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 					renewedJwt, renewErr := renewClientJWTFn(ctx, apiUrl, byJwt, parsedId, description, clientStrategy)
 					if renewErr == nil {
 						tlog("🔥 [hot-restart] %s: stored client JWT missing client_id claim, salvaged identity via renewal: %s\n", displayKey, parsedId)
-						if putErr := globalClientJWTStore.rotate(identityKey, entry.ByClientJWT, clientJWTEntry{
+						if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
 							ByClientJWT: renewedJwt,
 							ClientID:    entry.ClientID,
 							NetworkID:   currentNetworkId,
@@ -6276,7 +6276,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 				// current one — after the first reuse they match, so this
 				// is a one-time write per proxy at startup, not per-auth.
 				if entry.NetworkID != currentNetworkId {
-					if putErr := globalClientJWTStore.rotate(identityKey, entry.ByClientJWT, clientJWTEntry{
+					if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
 						ByClientJWT: entry.ByClientJWT,
 						ClientID:    entry.ClientID,
 						NetworkID:   currentNetworkId,

@@ -438,21 +438,101 @@ func (s *clientJWTStore) flushBatchAt(site, op string, upserts map[string]client
 	return s.flushChecked(site, op, upserts, deletes, nil)
 }
 
+// rotate writes a replacement only while the disk still holds the exact token
+// that was confirmed missing. Callers re-read the disk token under the write
+// lock before calling so a concurrent writer cannot be clobbered.
 func (s *clientJWTStore) rotate(key, old string, entry clientJWTEntry, current func() bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
 	return s.flushChecked(jwtStoreCaller(), "rotate", map[string]clientJWTEntry{key: entry}, nil, func(disk map[string]clientJWTEntry) bool {
-		return old != "" && disk[key].ByClientJWT == old && current()
+		if !current() {
+			return false
+		}
+		existing, ok := disk[key]
+		if old == "" {
+			return !ok
+		}
+		return ok && existing.ByClientJWT == old
 	})
 }
 
-func (s *clientJWTStore) flushChecked(site, op string, upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool) error {
-	if check != nil && s.path == "" {
-		return fmt.Errorf("no durable identity store")
+// rotateSameIdentity persists a renewal of the same client ID. The token on
+// disk may differ, or the entry may be missing after a failed save, but an
+// entry for another client ID or network is never overwritten.
+func (s *clientJWTStore) rotateSameIdentity(key string, entry clientJWTEntry, current func() bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadLocked()
+	return s.flushChecked(jwtStoreCaller(), "renew", map[string]clientJWTEntry{key: entry}, nil, func(disk map[string]clientJWTEntry) bool {
+		if !current() {
+			return false
+		}
+		existing, ok := disk[key]
+		if !ok {
+			return true
+		}
+		if existing.ClientID != entry.ClientID {
+			return false
+		}
+		return existing.NetworkID == "" || existing.NetworkID == entry.NetworkID
+	})
+}
+
+// identityToken returns the saved token for key when the disk entry is absent
+// or still names the same client ID and network. A missing entry returns an
+// empty token with exists false and ok true. Any read or mismatch failure is
+// ok false.
+func (s *clientJWTStore) identityToken(key, id, network string) (string, bool, bool) {
+	if s.path == "" {
+		return "", false, true
 	}
+	unlock, err := acquireJWTStoreLock(s.path)
+	if err != nil {
+		return "", false, false
+	}
+	defer unlock()
+	var disk map[string]clientJWTEntry
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, true
+		}
+		return "", false, false
+	}
+	if json.Unmarshal(data, &disk) != nil {
+		return "", false, false
+	}
+	existing, ok := disk[key]
+	if !ok {
+		return "", false, true
+	}
+	if existing.ClientID != id || (existing.NetworkID != "" && existing.NetworkID != network) {
+		return "", false, false
+	}
+	return existing.ByClientJWT, true, true
+}
+
+// matchesIdentity reports whether the durable entry for key names id and
+// network. The token is not compared, so a same-ID renewal by another process
+// does not hide the entry.
+func (s *clientJWTStore) matchesIdentity(key, id, network string) bool {
+	_, exists, ok := s.identityToken(key, id, network)
+	return ok && exists
+}
+
+func (s *clientJWTStore) flushChecked(site, op string, upserts map[string]clientJWTEntry, deletes []string, check func(map[string]clientJWTEntry) bool) error {
 	// In-memory-only mode (HOME unavailable at init): nothing to persist.
 	if s.path == "" {
+		if s.entries == nil {
+			s.entries = map[string]clientJWTEntry{}
+		}
+		for key, entry := range upserts {
+			s.entries[key] = entry
+		}
+		for _, key := range deletes {
+			delete(s.entries, key)
+		}
 		return nil
 	}
 	start := s.now()

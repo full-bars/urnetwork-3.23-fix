@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+)
+
+func sessionTestToken(network, client string, exp time.Time) string {
+	claims := map[string]any{"exp": exp.Unix()}
+	if network != "" {
+		claims["network_id"] = network
+	}
+	if client != "" {
+		claims["client_id"] = client
+	}
+	return createFakeJWTWithClaims(claims)
+}
+
+func TestRotateSameIdentityHealsMissingAndAdoptedToken(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	network, otherNetwork := connect.NewId().String(), connect.NewId().String()
+	id, otherID := connect.NewId(), connect.NewId()
+	oldToken := sessionTestToken(network, id.String(), time.Unix(1000, 0))
+	newToken := sessionTestToken(network, id.String(), time.Unix(2000, 0))
+	entry := clientJWTEntry{ByClientJWT: newToken, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}
+
+	// A missing store file is accepted for a same-ID renewal.
+	store := newClientJWTStore(path)
+	if err := store.rotateSameIdentity("k", entry, func() bool { return true }); err != nil {
+		t.Fatalf("missing entry renewal refused: %v", err)
+	}
+	if got, _ := store.Get("k"); got.ByClientJWT != newToken {
+		t.Fatal("missing entry renewal was not stored")
+	}
+
+	// A different token for the same client ID is adopted.
+	other := newClientJWTStore(path)
+	otherEntry := clientJWTEntry{ByClientJWT: oldToken, ClientID: id.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}
+	if err := other.Put("k", otherEntry); err != nil {
+		t.Fatal(err)
+	}
+	store2 := newClientJWTStore(path)
+	if err := store2.rotateSameIdentity("k", entry, func() bool { return true }); err != nil {
+		t.Fatalf("same-ID token adoption refused: %v", err)
+	}
+	disk := newClientJWTStore(path)
+	if got, _ := disk.Get("k"); got.ByClientJWT != newToken {
+		t.Fatal("adopted renewal token was not stored")
+	}
+
+	// Another client ID or network in the durable entry is never overwritten.
+	for _, wrong := range []clientJWTEntry{
+		{ByClientJWT: oldToken, ClientID: otherID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)},
+		{ByClientJWT: oldToken, ClientID: id.String(), NetworkID: otherNetwork, MintedAt: time.Unix(1000, 0)},
+	} {
+		if err := disk.Put("k", wrong); err != nil {
+			t.Fatal(err)
+		}
+		if err := newClientJWTStore(path).rotateSameIdentity("k", entry, func() bool { return true }); err == nil {
+			t.Fatalf("renewal overwrote %+v", wrong)
+		}
+	}
+}
+
+func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	network := connect.NewId().String()
+	oldID, newID := connect.NewId(), connect.NewId()
+	oldToken := sessionTestToken(network, oldID.String(), time.Unix(1000, 0))
+	otherToken := sessionTestToken(network, oldID.String(), time.Unix(2000, 0))
+	newToken := sessionTestToken(network, newID.String(), time.Unix(3000, 0))
+	entry := clientJWTEntry{ByClientJWT: newToken, ClientID: newID.String(), NetworkID: network, MintedAt: time.Unix(3000, 0)}
+	store := newClientJWTStore(path)
+	if err := store.Put("k", clientJWTEntry{ByClientJWT: oldToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	// The disk token changed since it was re-read: replacement must not write.
+	if err := newClientJWTStore(path).rotate("k", oldToken, entry, func() bool { return true }); err != nil {
+		t.Fatal("expected matching re-read token to write")
+	}
+	// Restore old, then simulate a concurrent change after re-read.
+	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: oldToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(1000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	expected, _, ok := newClientJWTStore(path).identityToken("k", oldID.String(), network)
+	if !ok || expected != oldToken {
+		t.Fatalf("re-read token = %q ok=%v", expected, ok)
+	}
+	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: otherToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := newClientJWTStore(path).rotate("k", expected, entry, func() bool { return true }); err == nil {
+		t.Fatal("replacement wrote over a token that changed after re-read")
+	}
+}
+
+func TestWatcherRenewalUsesStoredNetworkIDWhenAccountHasNone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	network := connect.NewId().String()
+	id := connect.NewId()
+	now := time.Unix(1700000000, 0)
+	// Account token has no network_id claim.
+	account := sessionTestToken("", "", now.Add(99*time.Hour))
+	if err := os.MkdirAll(filepath.Join(home, ".urnetwork"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".urnetwork", "jwt"), []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".urnetwork", "store")
+	defer withGlobalStore(t, path)()
+	old := sessionTestToken(network, id.String(), now.Add(30*time.Minute))
+	if err := globalClientJWTStore.Put("k", clientJWTEntry{ByClientJWT: old, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	renewed := sessionTestToken(network, id.String(), now.Add(24*time.Hour))
+	prev := renewClientJWTFn
+	defer func() { renewClientJWTFn = prev }()
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		return renewed, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := proxyJWTWatcherConfig{
+		IdentityKey: "k", ClientID: id, CurrentJWT: old, ProxyIndex: -1,
+		Replacement: make(chan clientJWTEntry, 1),
+		OOB:         connect.NewApiOutOfBandControl(ctx, nil, old, ""),
+		recovery:    &identityRecovery{now: func() time.Time { return now }, held: func(time.Time) bool { return false }},
+		after: func(time.Duration) <-chan time.Time {
+			c := make(chan time.Time, 1)
+			return c
+		},
+	}
+	done := make(chan struct{})
+	go func() { runProxyJWTWatcher(ctx, cfg); close(done) }()
+	deadline := time.After(3 * time.Second)
+	for {
+		if got, ok := newClientJWTStore(path).Get("k"); ok && got.ByClientJWT == renewed {
+			break
+		}
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatal("stored entry was not renewed")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	<-done
+	if len(cfg.Replacement) != 0 {
+		t.Fatal("renewal stored a replacement instead of renewing")
+	}
+	got, ok := newClientJWTStore(path).Get("k")
+	if !ok || got.ByClientJWT != renewed || got.NetworkID != network {
+		t.Fatalf("stored entry = %+v ok=%v, want renewed token with stored network", got, ok)
+	}
+}
