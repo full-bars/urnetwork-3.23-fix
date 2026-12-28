@@ -7,10 +7,16 @@
 - Root uninstall with `sudo` on macOS and FreeBSD accepts the state under `$HOME` of a stopped install. A symlinked `/usr/local` or `/opt` that only root can change is followed. A relative or unclean binary path is left in place with a warning and the rest is still removed.
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
 - API clients no longer follow a redirect from `https://` to `http://`, which sent the token in clear text. Plain `http://` and `ws://` requests on the extender and VLESS routes are refused, instead of leaving the host past a SOCKS proxy. The streaming POST uses the caller's route.
+- The payout wallet check (`payout-wallet.json`) is not read through a link. A saved fleet state that is not a regular file stops signing. Every saved sibling slot of the same network is checked for a different payout wallet pin, not only the first one found.
+- `urnet-tools fleet wallet set` and `clear` take the provider's pin lock, so a change does not land during a pin, signature or resend. The provider reads the check again before each commit.
+- Proxy logs hide the password of a proxy URL with a scheme and a host name but no port. A second address on the same line keeps its own address and separator.
 
 ### Provider identities
 
 - A running slot can recover a client removed on the website. It renews the same ID first and saves a replacement before it rebuilds the session. Use `urnet-tools set identity-self-heal off` to disable replacement.
+- A replacement needs the saved login to match the client it replaces. A renewal that another client writer displaced is refused and does not save its token.
+- A repeated missing-client answer from the account sign-in goes to the confirmation check. A client bearer for a sibling client never proves that a client is gone.
+- A slot in a long wait checks for an account switch at least every 5 minutes.
 
 ### Extender
 
@@ -20,6 +26,7 @@
 - **Fewer DNS lookups from the proxy UDP check.** The IPv4 address of the STUN server is kept for 60 seconds. An unanswered check looks it up again early.
 - **The extender runs the camouflage role.** A client that holds the extender's camouflage key can reach the tcp carrier with a hello that looks like a borrowed site's. The key is published only while at least one borrowed name verifies. The borrowed-name list bundled in this build is empty, so no key is published yet and the status reads `not covered: no_verified_target`. The splice to the borrowed site stays off. Turn the role off with `urnet-tools set extender-camouflage off`.
 - **Seed mirrors can refill the extender directory.** `urnet-tools set extender-seed-mirrors <url[@ip]>,...` names https mirrors of the signed seed. The provider asks them only when no extender in its directory is usable and the platform does not answer. There is no mirror by default. A seed refills the directory for discovery and probes. The provider's own platform connection does not dial extenders from the directory.
+- **A limited extender keeps its Retry-After.** The provider waits at least as long as the extender names before it probes again, also when the extender leaves the probe window.
 - **A wrong host clock is corrected from the platform's answers.** The provider names the platform's api hosts to its connection strategies, so the camouflage clock can use their `Date` header.
 
 ### Added
@@ -55,6 +62,12 @@
 
 ### Fixed
 
+- **An expired saved login waits.** It is not served as a successful sign-in. A saved login is used only when it names this network and the saved client. The startup exit 78 check looks only at the slots that the start launches.
+- **A refused sign-in is set aside only when it is the same token.** A newer sign-in is never moved.
+- **The Docker Pelican panel watches the account token** when `USER_AUTH` and `PASSWORD` are set.
+- **Secure DNS answers are checked more strictly.** The IPv4 broadcast address is refused as an answer for a platform name, in DoH and plain DNS. A private answer from the other IP family's default servers is checked before it is used. A remote plain DNS private answer has a bounded wait.
+- **The `/metrics` reachability check does not follow redirects.** A redirect to a local address no longer counts as reachable.
+- **The `urnet-tools top` heatmap legend keeps every state count visible on a narrow row.** It uses tighter labels until the whole row fits, so the parked count is not cut off.
 - **A broken `dns_backup` setting gives a warning.** When the saved state cannot be read, `urnet-tools` one-shot commands, `sn-status` and `proxy doctor` log `dns_backup setting could not be read, falling back to the default` and use the default `on`. Queued overrides still replay.
 - **The `urnet-tools top` heatmap legend fits its row.** The legend picks its short labels when the full text is too wide, and that check now counts the held text too.
 - **Retention telemetry no longer fills the proxy health history.** A retained item acknowledged before its ack timeout no longer logs a `retain_ack` row with a negative held time. Retention rows go to `proxy_retention.log` (rotated at 20 MB, one generation kept), so `proxy_health.log` keeps the dead, recovered and never-up history.
