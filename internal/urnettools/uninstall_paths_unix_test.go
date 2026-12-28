@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func simulateRootUninstall(t *testing.T) {
@@ -88,6 +90,143 @@ func TestRootUninstallPinsCustomInstall(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(victim, name)); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// sudo can keep $HOME while the stopped-install fallback reports root.
+func TestRootUninstallAllowsSudoStoppedFallback(t *testing.T) {
+	simulateRootUninstall(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := Provider{User: "root", StateDir: filepath.Join(home, ".urnetwork"), Binary: filepath.Join(home, ".local", "share", "urnetwork")}
+	writeUninstallFiles(t, p.Binary, filepath.Join(p.StateDir, "jwt"))
+	removeAll(t, p)
+	assertGone(t, p.Binary, p.StateDir)
+}
+
+func TestRootUninstallSkipsInexactBinaryPath(t *testing.T) {
+	simulateRootUninstall(t)
+	home, other := t.TempDir(), t.TempDir()
+	kept := filepath.Join(other, "urnetwork")
+	for _, binary := range []string{"urnetwork", other + "//urnetwork"} {
+		p := Provider{StateHome: home, StateDir: filepath.Join(home, ".urnetwork"), Binary: binary}
+		writeUninstallFiles(t, kept, filepath.Join(p.StateDir, "jwt"))
+		removeBinary, removeState, closePlan, err := prepareUninstall(p)
+		if err != nil {
+			t.Fatal(binary, err)
+		}
+		if safeRemoveTarget(binary) && removeBinary(binary) == nil {
+			t.Fatal("reported a removal", binary)
+		}
+		if err := removeState(p.StateDir); err != nil {
+			t.Fatal(err)
+		}
+		closePlan()
+		assertGone(t, p.StateDir)
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A symlinked system directory is followed only along directories that others
+// cannot change.
+func TestRootUninstallSymlinkedBinaryParent(t *testing.T) {
+	simulateRootUninstall(t)
+	trustTestDirs(t)
+	for _, test := range []struct {
+		name     string
+		absolute bool
+		writable bool
+	}{{"absolute", true, false}, {"relative", false, false}, {"writable target", true, true}} {
+		t.Run(test.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			real := filepath.Join(root, "var", "usrlocal")
+			writeUninstallFiles(t, filepath.Join(real, "lib", "urnetwork"))
+			target := "var/usrlocal"
+			if test.absolute {
+				target = real
+			}
+			if err := os.Symlink(target, filepath.Join(root, "local")); err != nil {
+				t.Fatal(err)
+			}
+			if test.writable {
+				if err := os.Chmod(real, 0o777); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := Provider{StateHome: home, StateDir: filepath.Join(home, ".urnetwork"), Binary: filepath.Join(root, "local", "lib", "urnetwork")}
+			if test.writable {
+				if _, _, _, err := prepareUninstall(p); err == nil {
+					t.Fatal("followed a link into a writable directory")
+				}
+				return
+			}
+			removeAll(t, p)
+			assertGone(t, filepath.Join(real, "lib", "urnetwork"))
+		})
+	}
+}
+
+// With the real rule, a link in a directory the caller owns is not followed.
+func TestRootUninstallRejectsUntrustedSymlinkedParent(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("needs an unprivileged owner")
+	}
+	simulateRootUninstall(t)
+	home, root := t.TempDir(), t.TempDir()
+	writeUninstallFiles(t, filepath.Join(root, "real", "urnetwork"))
+	if err := os.Symlink("real", filepath.Join(root, "local")); err != nil {
+		t.Fatal(err)
+	}
+	p := Provider{StateHome: home, StateDir: filepath.Join(home, ".urnetwork"), Binary: filepath.Join(root, "local", "urnetwork")}
+	if _, _, _, err := prepareUninstall(p); err == nil {
+		t.Fatal("followed an untrusted link")
+	}
+}
+
+func trustTestDirs(t *testing.T) {
+	old := uninstallTrustedDir
+	uninstallTrustedDir = func(st *unix.Stat_t) bool {
+		mode := uint32(st.Mode)
+		return (st.Uid == 0 || int(st.Uid) == os.Getuid()) && (mode&0o022 == 0 || mode&unix.S_ISVTX != 0)
+	}
+	t.Cleanup(func() { uninstallTrustedDir = old })
+}
+
+func writeUninstallFiles(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func removeAll(t *testing.T, p Provider) {
+	t.Helper()
+	removeBinary, removeState, closePlan, err := prepareUninstall(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closePlan()
+	if err := removeBinary(p.Binary); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeState(p.StateDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertGone(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s remains: %v", path, err)
 		}
 	}
 }

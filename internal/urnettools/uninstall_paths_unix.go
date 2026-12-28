@@ -27,6 +27,13 @@ func prepareUninstall(p Provider) (func(string) error, func(string) error, func(
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
+	if p.StateHome == "" {
+		// The macOS and FreeBSD stopped fallbacks name no home and put the
+		// state under $HOME, which sudo can keep while the user reads root.
+		if env, err := os.UserHomeDir(); err == nil && p.StateDir == filepath.Join(env, ".urnetwork") {
+			home = env
+		}
+	}
 	var parents []func() error
 	closeAll := func() {
 		for _, r := range parents {
@@ -39,7 +46,14 @@ func prepareUninstall(p Provider) (func(string) error, func(string) error, func(
 			return noop, nil
 		}
 		if !safeRemoveTarget(path) || filepath.Clean(path) != path {
-			return nil, fmt.Errorf("unsafe uninstall target %q", path)
+			if state {
+				return nil, fmt.Errorf("unsafe uninstall target %q", path)
+			}
+			// A relative or unclean binary path (macOS ps) must not stop the
+			// rest of the uninstall. It is left in place.
+			return func(string) error {
+				return fmt.Errorf("not an exact absolute path; remove it by hand")
+			}, nil
 		}
 		parent, name := filepath.Dir(path), filepath.Base(path)
 		var dir *os.Root
@@ -105,25 +119,70 @@ func prepareUninstall(p Provider) (func(string) error, func(string) error, func(
 	return nil, nil, nil, err
 }
 
-func pinExternalBinary(parent, name string, parents *[]func() error) (func(string) error, error) {
+// uninstallTrustedDir reports whether only root can change a directory's names.
+var uninstallTrustedDir = func(st *unix.Stat_t) bool {
+	return st.Uid == 0 && uint32(st.Mode)&0o022 == 0
+}
+
+// openBinaryParent opens parent one name at a time. A symlink (a moved
+// /usr/local or /opt) is followed only when every directory on the whole
+// resolved path is one only root can change. A missing name is ENOENT.
+func openBinaryParent(parent string) (int, error) {
 	const flags = unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_RDONLY | unix.O_CLOEXEC
 	fd, err := unix.Open("/", flags, 0)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(parent, "/"), "/") {
-		if part == "" {
+	trusted, links := true, 0
+	check := func() {
+		var st unix.Stat_t
+		trusted = trusted && unix.Fstat(fd, &st) == nil && uninstallTrustedDir(&st)
+	}
+	check()
+	parts := strings.Split(parent, "/")
+	for len(parts) > 0 {
+		part := parts[0]
+		parts = parts[1:]
+		if part == "" || part == "." {
 			continue
 		}
-		next, e := unix.Openat(fd, part, flags, 0)
+		next, err := unix.Openat(fd, part, flags, 0)
+		if err == nil {
+			unix.Close(fd)
+			fd = next
+			check()
+			continue
+		}
+		buf := make([]byte, 4096)
+		n, linkErr := unix.Readlinkat(fd, part, buf)
+		if linkErr != nil || !trusted || links >= 40 {
+			unix.Close(fd)
+			return -1, err
+		}
+		links++
+		target := string(buf[:n])
+		if filepath.IsAbs(target) {
+			unix.Close(fd)
+			if fd, err = unix.Open("/", flags, 0); err != nil {
+				return -1, err
+			}
+		}
+		parts = append(strings.Split(target, "/"), parts...)
+	}
+	if links > 0 && !trusted {
 		unix.Close(fd)
-		if errors.Is(e, unix.ENOENT) {
-			return func(string) error { return nil }, nil
-		}
-		if e != nil {
-			return nil, fmt.Errorf("open binary parent %s: %w", parent, e)
-		}
-		fd = next
+		return -1, fmt.Errorf("symlinked path leads to a directory that others can change")
+	}
+	return fd, nil
+}
+
+func pinExternalBinary(parent, name string, parents *[]func() error) (func(string) error, error) {
+	fd, err := openBinaryParent(parent)
+	if errors.Is(err, unix.ENOENT) {
+		return func(string) error { return nil }, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open binary parent %s: %w", parent, err)
 	}
 	var st unix.Stat_t
 	err = unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW)
