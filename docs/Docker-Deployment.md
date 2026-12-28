@@ -42,7 +42,7 @@ Inside the container, `urnet-tools` routes these commands to the Go client:
 - `direct` (and its `on`, `off` and `status` actions)
 - `usage`, `sn-status`, `rename`, `show-ip`, `history`, `metrics`, `config`, `diag`, `extender`, `wallet`, `baseline`, `autopilot` and `providers`
 - `proxy paste`, `proxy audit`, `proxy scan`, `proxy doctor` and `proxy ids`
-- `set`, `unset` and `get` (every runtime setting is sent to the running provider over its control socket, or saved in provider state, so keys such as `log-level`, `dns-backup`, `send-window-growth` and `identity-self-heal` take effect)
+- `set`, `unset` and `get` (every runtime setting goes through the Go client to the running provider's control socket, so keys such as `log-level`, `dns-backup`, `send-window-growth` and `identity-self-heal` take effect; with no running provider the command fails instead of pretending to save the change)
 
 `set`, `unset` and `rename` skip the interactive confirmation prompt in the single-provider container, so `docker exec <container> urnet-tools set log-level quiet` works without `-f`. Pass `-n` to preview a change.
 
