@@ -555,4 +555,4 @@ Leave the provider running. A saved login can still have weeks left before it ex
 
 Check `urnet-tools status --json` for `identity_recovery`. The counters show confirmed checks, deferred attempts, create requests and stored replacements since startup. Check the `[identity]` lines for the reason a slot waits. Check the client limit and available disk space. Keep the account file and the saved logins in place. A restart does not clear the recovery budget.
 
-Large removals can take days to recover. The provider saves the new login before it rebuilds the affected session. That session can drop connections. The slot keeps its local totals. The new client has its own platform history.
+Replacements are paced about 5 seconds apart, so a removal of hundreds of clients can finish in under an hour unless the platform refuses new clients. A refusal holds every slot for 5 minutes and doubles up to 1 hour while refusals continue. The provider saves the new login before it rebuilds the affected session. That session can drop connections. The slot keeps its local totals. The new client has its own platform history.

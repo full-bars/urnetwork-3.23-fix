@@ -134,7 +134,7 @@ func TestWatcherRenewalUsesStoredNetworkIDWhenAccountHasNone(t *testing.T) {
 		IdentityKey: "k", ClientID: id, CurrentJWT: old, ProxyIndex: -1,
 		Replacement: make(chan clientJWTEntry, 1),
 		OOB:         connect.NewApiOutOfBandControl(ctx, nil, old, ""),
-		recovery:    &identityRecovery{now: func() time.Time { return now }, held: func(time.Time) bool { return false }},
+		recovery:    &identityRecovery{now: func() time.Time { return now }, sleep: func(context.Context, time.Duration) error { return nil }},
 		after: func(time.Duration) <-chan time.Time {
 			c := make(chan time.Time, 1)
 			return c

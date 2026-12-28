@@ -1794,8 +1794,9 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 ⚠️ [jwt-store] snapshot to <path> failed: <error>
 ⚠️ [jwt-store] failed to prune old backup <path>: <error>
 [identity] proxy[7] same-ID renewal reports missing client, checking again before replacement
+[identity] progress: 583 rejected, 40 replaced, 543 waiting
 [identity] proxy[7] replacement deferred (client or rate limit), keeping saved identity
-[identity] proxy[7] stored replacement, rebuilding session
+[identity] proxy[7] stored replacement (client_id <id>), rebuilding session
 [proxy][identity] 203.0.113.9:1080 split into 3 identities on adoption; 203.0.113.9:1080 (user us***rA) kept id=7 and history, the rest start fresh
 ```
 
@@ -1808,7 +1809,8 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 | `[jwt-store] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
 | `[jwt-store] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
 | `[identity] ... same-ID renewal reports missing client` | The platform cannot find this slot's client on the same network. The provider checks again after a delay. |
-| `[identity] ... replacement deferred` | The slot keeps its saved login. The reason can be a hold, a changed owner, the attempt budget or a storage error. The provider retries automatically. |
+| `[identity] progress: ...` | How many slots have been confirmed missing, how many received a stored replacement, and how many wait in line since startup. |
+| `[identity] ... replacement deferred` | The slot keeps its saved login and waits in line or for a refusal hold. The reason can be a hold, a shared create turn, a changed owner, the attempt budget or a storage error. The provider retries automatically. |
 | `[identity] ... stored replacement` | The new client login is on disk. Only this session restarts. |
 | `[jwt-renew] ... renewal failed` | The provider keeps the login and retries. An HTTP error alone cannot remove it. |
 | `[jwt-renew] ... cannot read account JWT` | Check that the provider can read its account file. |
@@ -2311,4 +2313,4 @@ A one-shot proxy subcommand never exits `75`. A `proxy remove-source` that canno
 - `[extender] seed: ...` says whether a signed seed list could be checked, and when it made extenders usable again.
 
 
-The metric `urnet_identity_recovery_total` counts events by `event` (`confirmed`, `deferred`, `attempted` and `replaced`). These are process counters. A slot can contribute more than once.
+The metric `urnet_identity_recovery_total` counts events by `event` (`confirmed`, `deferred`, `attempted`, `replaced` and `rejected`). These are process counters. A slot can contribute more than once.
