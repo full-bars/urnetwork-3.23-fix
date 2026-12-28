@@ -109,6 +109,19 @@ func loadProviderFleetExpectedColdkey(stateDir string) (*fleetdevice.SaltedColdk
 	return h, nil
 }
 
+// providerFleetBindingStateDir returns the state directory that holds
+// .provider.key, .client_jwts.json, and fleet-binding/. It always resolves
+// beside .provider.key (~/.urnetwork) even when URNETWORK_STATE_DIR is set, so
+// signing, payout wallet checks, pre-sign verification, and leave/reset agree
+// on the same folder.
+func providerFleetBindingStateDir() (string, error) {
+	p, err := providerStatePath(".provider.key")
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(p), nil
+}
+
 // ensureProviderClientKeySeed opens or creates the single durable Ed25519 client
 // key seed in .provider.key before any provider slot starts. A cross-process lock
 // prevents simultaneous first starts from generating conflicting seeds, and a
@@ -140,7 +153,7 @@ func ensureProviderClientKeySeed() ([]byte, error) {
 	}
 	defer unlock()
 
-	seed, err := readProviderClientKeySeed()
+	seed, err := readProviderClientKeySeedWithRetry(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -158,28 +171,33 @@ func ensureProviderClientKeySeed() ([]byte, error) {
 	if err := atomicWriteFile(p, fresh, 0600); err != nil {
 		return nil, fmt.Errorf("persist provider client key: %w", err)
 	}
-	verified, err := readProviderClientKeySeed()
+	verified, err := readProviderClientKeySeedWithRetry(context.Background())
 	if err != nil || !bytes.Equal(verified, fresh) {
 		return nil, errors.New("provider client key could not be verified on disk after save")
 	}
 	return verified, nil
 }
 
-// verifyProviderAutoSignCredentials checks that this slot's live client seed
-// matches both the startup-owned seed and the retained .provider.key on disk,
-// and that the slot's client JWT is durably present in .client_jwts.json so
-// `provider fleet leave` can recover and revoke any binding this slot signs.
+// verifyProviderAutoSignCredentials checks that hot restart is enabled, that
+// this slot's live client seed matches both the startup-owned seed and the
+// retained .provider.key on disk, and that the slot's client JWT is durably
+// present in .client_jwts.json so `provider fleet leave` can recover and revoke
+// any binding this slot signs.
 func verifyProviderAutoSignCredentials(identityKey string, clientId connect.Id, liveSeed []byte, ownedSeed []byte) error {
+	if !hotRestartEnabled() {
+		return errors.New("hot restart is off (URNETWORK_HOT_RESTART=0), so client credentials are not kept across restarts")
+	}
 	if len(ownedSeed) != ed25519.SeedSize || !bytes.Equal(liveSeed, ownedSeed) {
 		return errors.New("slot client key does not match the startup-owned provider key")
 	}
-	diskSeed, err := readProviderClientKeySeed()
+	stateDir, err := providerFleetBindingStateDir()
+	if err != nil || stateDir == "" {
+		return errors.New("cannot determine provider state directory for credential verification")
+	}
+	home := &providerFleetHome{dir: stateDir, keyDir: stateDir}
+	diskSeed, err := home.clientKey()
 	if err != nil || !bytes.Equal(diskSeed, liveSeed) {
 		return errors.New("retained .provider.key on disk does not match the live client key")
-	}
-	stateDir := mustStateDir()
-	if stateDir == "" {
-		return errors.New("cannot determine provider state directory for JWT verification")
 	}
 	storePath := filepath.Join(stateDir, providerClientHistoryFile)
 	raw, err := os.ReadFile(storePath)
@@ -360,6 +378,7 @@ type providerFleetLog struct {
 
 func (self *providerFleetLog) SnFleetDeviceChecked(result *fleetdevice.SnFleetDeviceCheckResult) {
 	line := ""
+	keepPublicHex := false
 	switch result.Action {
 	case fleetdevice.SnFleetDeviceActionPinned:
 		line = "saw this network's payout consent and pinned its payout wallet (verify with: urnet-tools fleet wallet check; set a check with: urnet-tools fleet wallet set)"
@@ -369,9 +388,14 @@ func (self *providerFleetLog) SnFleetDeviceChecked(result *fleetdevice.SnFleetDe
 		line = fmt.Sprintf("sent its saved Top 200 fleet binding again, generation %d", result.Generation)
 	case fleetdevice.SnFleetDeviceActionRefused:
 		// also with no binding offered, when the network's keys aren't the pinned ones
-		line = fmt.Sprintf("signs no Top 200 fleet binding (%s): %s", result.RefusalCode, fleetdevice.RedactColdkeyText(result.RefusalMessage))
+		keepPublicHex = result.RefusalCode == fleetdevice.SnFleetRefusalHotkeyChanged
+		line = fmt.Sprintf("signs no Top 200 fleet binding (%s): %s", result.RefusalCode, fleetdevice.RedactWalletLogText(result.RefusalMessage, keepPublicHex))
 		switch result.RefusalCode {
-		case fleetdevice.SnFleetRefusalColdkeyChanged, fleetdevice.SnFleetRefusalHotkeyChanged, fleetdevice.SnFleetRefusalLeft, fleetdevice.SnFleetRefusalStateUnreadable:
+		case fleetdevice.SnFleetRefusalColdkeyChanged:
+			if !result.ExpectedColdkeyMismatch && !strings.Contains(result.RefusalMessage, "configured payout wallet check") {
+				line += " The reset is: provider fleet reset"
+			}
+		case fleetdevice.SnFleetRefusalHotkeyChanged, fleetdevice.SnFleetRefusalLeft, fleetdevice.SnFleetRefusalStateUnreadable:
 			line += " The reset is: provider fleet reset"
 		}
 	default:
@@ -380,7 +404,7 @@ func (self *providerFleetLog) SnFleetDeviceChecked(result *fleetdevice.SnFleetDe
 	if result.SendFailed && result.Action != fleetdevice.SnFleetDeviceActionRefused {
 		line += "; the server didn't take it, so it will try again"
 	}
-	line = providerFleetLogText(line)
+	line = providerFleetLogText(line, keepPublicHex)
 	self.stateLock.Lock()
 	repeated := line == self.last
 	self.last = line
@@ -391,8 +415,8 @@ func (self *providerFleetLog) SnFleetDeviceChecked(result *fleetdevice.SnFleetDe
 }
 
 // One bounded line of plain text: a refusal quotes what the server sent.
-func providerFleetLogText(text string) string {
-	text = fleetdevice.RedactColdkeyText(text)
+func providerFleetLogText(text string, keepPublicHex bool) string {
+	text = fleetdevice.RedactWalletLogText(text, keepPublicHex)
 	text = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
@@ -409,7 +433,7 @@ func providerFleetLogText(text string) string {
 // here can stop providing: a store or server that fails only means no binding.
 // byJwt is the slot's live client JWT, and clientStrategy dials as the slot does.
 func startProviderFleetAutoSign(ctx context.Context, apiUrl string, clientStrategy *connect.ClientStrategy, byJwt func() string, clientId connect.Id, clientKeySeed []byte, provider int, out io.Writer) (stop func()) {
-	stateDir, err := providerStateDir()
+	stateDir, err := providerFleetBindingStateDir()
 	if err != nil {
 		fmt.Fprintf(out, "provider %d Top 200 auto-signing is off: %v\n", provider, err)
 		return func() {}
@@ -472,15 +496,12 @@ func readProviderFleetHomes(dir string, keyDir string) ([]*providerFleetHome, er
 	}
 	for _, entry := range entries {
 		if entry.IsDir() {
-			// the operator's directory is its child's HOME
+			// the operator's directory is its child's HOME, so its .provider.key
+			// and fleet-binding/ live in its own .urnetwork directory even when
+			// URNETWORK_STATE_DIR is set in the environment
 			operatorDir := operatorlist.DomainStateDir(dir, entry.Name())
 			state := filepath.Join(operatorDir, operatorStateSubdirectory)
-			// a set URNETWORK_STATE_DIR is inherited, and holds every child's key
-			operatorKeyDir := state
-			if strings.TrimSpace(os.Getenv("URNETWORK_STATE_DIR")) != "" {
-				operatorKeyDir = keyDir
-			}
-			homes = append(homes, &providerFleetHome{dir: state, keyDir: operatorKeyDir, operatorDir: operatorDir, operator: entry.Name()})
+			homes = append(homes, &providerFleetHome{dir: state, keyDir: state, operatorDir: operatorDir, operator: entry.Name()})
 		}
 	}
 	return homes, nil
@@ -677,16 +698,14 @@ func (self *providerFleetHome) reconcileSavedFleetStates(reachable map[connect.I
 }
 
 // Every slot of this host, and what of it can't be read: the rest still leaves.
-func readProviderFleetSlots() (slots []*providerFleetSlot, failures []error, err error) {
-	dir := mustStateDir()
-	if dir == "" {
+// Only leave reconciles unreachable saved fleet states (marking them Left);
+// reset must never mark an unreachable slot as left.
+func readProviderFleetSlots(reconcileUnreachable bool) (slots []*providerFleetSlot, failures []error, err error) {
+	dir, err := providerFleetBindingStateDir()
+	if err != nil || dir == "" {
 		return nil, nil, errors.New("cannot determine the provider state directory (~/.urnetwork)")
 	}
-	keyDir, err := providerStateDir()
-	if err != nil {
-		return nil, nil, err
-	}
-	homes, err := readProviderFleetHomes(dir, keyDir)
+	homes, err := readProviderFleetHomes(dir, dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -694,11 +713,13 @@ func readProviderFleetSlots() (slots []*providerFleetSlot, failures []error, err
 		homeSlots, homeFailures := home.slots()
 		slots = append(slots, homeSlots...)
 		failures = append(failures, homeFailures...)
-		reachable := map[connect.Id]bool{}
-		for _, slot := range homeSlots {
-			reachable[slot.clientId] = true
+		if reconcileUnreachable {
+			reachable := map[connect.Id]bool{}
+			for _, slot := range homeSlots {
+				reachable[slot.clientId] = true
+			}
+			failures = append(failures, home.reconcileSavedFleetStates(reachable)...)
 		}
-		failures = append(failures, home.reconcileSavedFleetStates(reachable)...)
 	}
 	if len(slots) == 0 && len(failures) == 0 {
 		return nil, nil, errors.New("this device has no client identity: it was never bound")
@@ -722,7 +743,7 @@ const providerFleetFundsDisclaimer = "URnetwork does not touch and is not respon
 // endpoint, no relayer key. Each slot is back in the pool from the next epoch. Run
 // again, it finishes the slots that failed.
 func fleetLeave(opts docopt.Opts, stdout io.Writer) error {
-	slots, failures, err := readProviderFleetSlots()
+	slots, failures, err := readProviderFleetSlots(true)
 	if err != nil {
 		return err
 	}
@@ -816,7 +837,7 @@ func fleetLeaveSlot(apiUrl string, seed []byte, slot *providerFleetSlot) (string
 // coldkey or hotkey is real, or wants a device that left back in, each slot forgets
 // what it pinned and pins again at the next consent it sees. It asks no server.
 func fleetReset(stdout io.Writer) error {
-	slots, failures, err := readProviderFleetSlots()
+	slots, failures, err := readProviderFleetSlots(false)
 	if err != nil {
 		return err
 	}

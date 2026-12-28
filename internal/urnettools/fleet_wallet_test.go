@@ -129,3 +129,64 @@ func TestDiagScrubRedactsSS58Address(t *testing.T) {
 		t.Fatalf("diagScrubText did not redact SS58 address: %q", scrubbed)
 	}
 }
+
+// N1: fleet wallet set/status/check ignore URNETWORK_STATE_DIR and write beside
+// .provider.key (~/.urnetwork) both when no provider is running and when one is.
+func TestFleetWalletTargetIgnoresStateDirOverride(t *testing.T) {
+	home := t.TempDir()
+	over := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".urnetwork"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("URNETWORK_STATE_DIR", over)
+
+	origDiscover := discoverForFleet
+	origIn, origOut, origTTY := fleetWalletStdin, fleetWalletStdout, fleetWalletIsTerminal
+	t.Cleanup(func() {
+		discoverForFleet = origDiscover
+		fleetWalletStdin, fleetWalletStdout, fleetWalletIsTerminal = origIn, origOut, origTTY
+	})
+	discoverForFleet = func() []Provider { return nil }
+	fleetWalletIsTerminal = func() bool { return false }
+
+	var key [32]byte
+	key[0] = 7
+	addr, err := ss58.Encode(key, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	fleetWalletStdin = strings.NewReader(addr + "\n")
+	fleetWalletStdout = &out
+	if err := cmdFleetWalletSet(nil); err != nil {
+		t.Fatalf("cmdFleetWalletSet: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".urnetwork", fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatalf("expected payout-wallet.json under HOME/.urnetwork: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(over, fleetBindingDirName, fleetPayoutWalletFile)); !os.IsNotExist(err) {
+		t.Fatalf("payout-wallet.json must not be written under URNETWORK_STATE_DIR, err=%v", err)
+	}
+}
+
+// N12: writePayoutWalletHash fails if opening the provider state directory for
+// ownership fails instead of silently continuing.
+func TestWritePayoutWalletHashFailsWhenStateDirOpenFails(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, ".urnetwork")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var key [32]byte
+	key[0] = 9
+	hashed, err := fleetdevice.HashColdkey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingStateDir := filepath.Join(base, "missing-state")
+	p := &Provider{StateDir: missingStateDir, StateHome: base}
+	if err := writePayoutWalletHash(stateDir, p, hashed); err == nil {
+		t.Fatal("expected error when openProviderStateDir fails")
+	}
+}

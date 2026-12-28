@@ -133,10 +133,6 @@ func resolveFleetWalletTarget(args []string) (stateDir string, provider *Provide
 		}
 		return dir, &p, providerLabel(p), nil
 	}
-	if envDir := strings.TrimSpace(os.Getenv("URNETWORK_STATE_DIR")); envDir != "" {
-		expanded := expandFleetStateDir(envDir)
-		return expanded, &Provider{StateDir: expanded, StateHome: filepath.Dir(expanded)}, expanded, nil
-	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return "", nil, "", errors.New("cannot determine provider state directory; pass --state-dir")
@@ -183,11 +179,13 @@ func writePayoutWalletHash(stateDir string, p *Provider, hashed *fleetdevice.Sal
 	}
 	defer h.Close()
 	if p != nil && p.StateDir != "" {
-		if ref, refErr := openProviderStateDir(*p); refErr == nil {
-			defer ref.Close()
-			if err := h.adoptOwnerOf(ref); err != nil {
-				return fmt.Errorf("set owner on fleet-binding directory: %w", err)
-			}
+		ref, err := openProviderStateDir(*p)
+		if err != nil {
+			return fmt.Errorf("open provider state dir %s for ownership: %w", p.StateDir, err)
+		}
+		defer ref.Close()
+		if err := h.adoptOwnerOf(ref); err != nil {
+			return fmt.Errorf("set owner on fleet-binding directory: %w", err)
 		}
 	}
 	if err := h.writeOwned(fleetPayoutWalletFile, data, 0o600); err != nil {

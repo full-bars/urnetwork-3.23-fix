@@ -159,6 +159,7 @@ Provider:
   rename <name>             set the dashboard display name
   usage [graphs]            billable and control traffic
   sn-status [--json]        Subnet 25 status
+  fleet wallet <subcommand> Top 200 payout wallet check (status, set, check, clear)
   top                       live full-screen view
   direct [on|off|status]    direct IP providing
   show-ip [on|off|status]   public IP on the dashboard label
@@ -273,7 +274,7 @@ done
 
 route=wrapper
 case "$command" in
-    help|top|direct|usage|sn-status|rename|show-ip|history|metrics|diag|config)
+    help|top|direct|usage|sn-status|rename|show-ip|history|metrics|diag|config|fleet)
         route=go
         ;;
     proxy)

@@ -73,11 +73,14 @@ func TestSnFleetDeviceExpectedColdkeyOptionalCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged {
+		if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
 			t.Fatalf("expected coldkey mismatch refusal, got %+v", result)
 		}
-		if signer.bindings != 0 || len(server.signatures) != 0 {
-			t.Fatalf("must not sign or send on mismatch: signed=%d sent=%d", signer.bindings, len(server.signatures))
+		if signer.bindings != 0 {
+			t.Fatalf("must not sign on mismatch: signed=%d", signer.bindings)
+		}
+		if len(server.signatures) != 1 || server.signatures[0].Refusal != SnFleetRefusalColdkeyChanged || server.signatures[0].ClientSignature != "" || server.signatures[0].Digest == "" {
+			t.Fatalf("expected refusal report for offered binding with no signature, got %+v", server.signatures)
 		}
 		if store.saved != "" {
 			t.Fatalf("must not pin mismatched coldkey: saved=%s", store.saved)
@@ -238,8 +241,11 @@ func TestSnFleetDeviceConsentRefusalStopsCombinedResponse(t *testing.T) {
 	if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged {
 		t.Fatalf("expected consent refusal to stop response, got %+v", result)
 	}
-	if signer.bindings != 1 || len(server.signatures) != 1 {
-		t.Fatalf("combined response must not sign or send binding after consent refusal: signed=%d sent=%d", signer.bindings, len(server.signatures))
+	if signer.bindings != 1 {
+		t.Fatalf("combined response must not sign binding after consent refusal: signed=%d", signer.bindings)
+	}
+	if len(server.signatures) != 2 || server.signatures[1].Refusal != SnFleetRefusalColdkeyChanged || server.signatures[1].ClientSignature != "" || server.signatures[1].Digest == "" {
+		t.Fatalf("combined response must report refusal for offered binding with no signature: %+v", server.signatures)
 	}
 }
 
@@ -374,5 +380,55 @@ func TestRedactColdkeyText(t *testing.T) {
 	}
 	if !strings.Contains(out, "[redacted-wallet]") || !strings.Contains(out, "[redacted-hex]") {
 		t.Fatalf("expected redaction markers in %q", out)
+	}
+}
+
+func TestSnFleetDeviceConsentRefusalWithoutBindingSendsNothing(t *testing.T) {
+	ctx := context.Background()
+	store := &testingFleetMemoryStore{}
+	work := &snFleetDeviceWork{
+		NextCheckSeconds: 3600,
+		Consent:          testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1),
+	}
+	server := &testingFleetServer{store: store, work: work}
+	signer := newTestingFleetSigner(t)
+	device := newTestingFleetDevice(t, server, signer, store)
+
+	otherHash, err := HashColdkey(testingFleetPublic(t, testingFleetOtherColdkeySeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.SetExpectedColdkey(func() (*SaltedColdkeyHash, error) { return otherHash, nil })
+
+	result, err := device.CheckSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Action != SnFleetDeviceActionRefused || result.RefusalCode != SnFleetRefusalColdkeyChanged || !result.ExpectedColdkeyMismatch {
+		t.Fatalf("expected coldkey mismatch refusal, got %+v", result)
+	}
+	if signer.bindings != 0 || len(server.signatures) != 0 {
+		t.Fatalf("consent refusal with no binding must not sign or send: signed=%d sent=%d", signer.bindings, len(server.signatures))
+	}
+}
+
+func TestRedactWalletLogTextKeepsPublicHexAndLength(t *testing.T) {
+	coldkey := testingFleetPublic(t, testingFleetColdkeySeed)
+	addr, err := ss58.Encode(coldkey, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hotkeyA := "0x" + strings.Repeat("ab", 32)
+	hotkeyB := "0x" + strings.Repeat("cd", 32)
+	msg := "The fleet's hotkey changed from " + hotkeyA + " to " + hotkeyB + " wallet " + addr + " " + strings.Repeat("x", 160) + " The reset is: provider fleet reset"
+	out := RedactWalletLogText(msg, true)
+	if strings.Contains(out, addr) || !strings.Contains(out, "[redacted-wallet]") {
+		t.Fatalf("expected SS58 wallet address to be redacted: %q", out)
+	}
+	if !strings.Contains(out, hotkeyA) || !strings.Contains(out, hotkeyB) {
+		t.Fatalf("expected public hotkeys to remain visible: %q", out)
+	}
+	if !strings.Contains(out, "The reset is: provider fleet reset") {
+		t.Fatalf("expected reset hint to survive past 240 runes: %q", out)
 	}
 }

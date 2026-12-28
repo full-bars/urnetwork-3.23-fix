@@ -108,6 +108,14 @@ t "usage routes to Go" bash -c 'eq "$(run usage 24h)" "go
 <24h>"'
 t "sn-status routes to Go" bash -c 'eq "$(run sn-status)" "go
 <sn-status>"'
+t "fleet wallet status routes to Go" bash -c 'eq "$(run fleet wallet status)" "go
+<fleet>
+<wallet>
+<status>"'
+t "fleet wallet set routes to Go" bash -c 'eq "$(run fleet wallet set)" "go
+<fleet>
+<wallet>
+<set>"'
 t "rename routes to Go" bash -c 'eq "$(run rename mybox)" "go
 <rename>
 <mybox>"'

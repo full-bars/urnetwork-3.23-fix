@@ -5286,6 +5286,30 @@ func loadProviderIdentityMaterial(clientSettings *connect.ClientSettings) error 
 	return loadProviderIdentityMaterialContext(context.Background(), clientSettings)
 }
 
+// readProviderClientKeySeedWithRetry reads .provider.key and retries transient
+// read errors with providerIdentityRetryBackoff. An invalid key size fails
+// immediately so the stored file is never replaced.
+func readProviderClientKeySeedWithRetry(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; ; attempt++ {
+		seed, err := readProviderClientKeySeed()
+		if err == nil {
+			return seed, nil
+		}
+		if errors.Is(err, errProviderKeyInvalidSize) {
+			return nil, fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if attempt >= len(providerIdentityRetryBackoff) {
+			return nil, fmt.Errorf("stored client key unusable: %w", err)
+		}
+		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
+			return nil, fmt.Errorf("stored client key unusable: %w", waitErr)
+		}
+	}
+}
+
 // loadProviderIdentityMaterialContext fills clientSettings from the stored
 // provider client key and TLS certificate. A missing file is a fresh install
 // and is not an error. A transient client key read error is retried with
@@ -5293,25 +5317,9 @@ func loadProviderIdentityMaterial(clientSettings *connect.ClientSettings) error 
 // immediately so the stored file is never replaced. An invalid TLS bundle is
 // moved aside with a timestamp and regenerated so the slot keeps serving.
 func loadProviderIdentityMaterialContext(ctx context.Context, clientSettings *connect.ClientSettings) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var seed []byte
-	var err error
-	for attempt := 0; ; attempt++ {
-		seed, err = readProviderClientKeySeed()
-		if err == nil {
-			break
-		}
-		if errors.Is(err, errProviderKeyInvalidSize) {
-			return fmt.Errorf("stored client key unusable: %w", err)
-		}
-		if attempt >= len(providerIdentityRetryBackoff) {
-			return fmt.Errorf("stored client key unusable: %w", err)
-		}
-		if waitErr := providerIdentityRetryWait(ctx, providerIdentityRetryBackoff[attempt]); waitErr != nil {
-			return fmt.Errorf("stored client key unusable: %w", waitErr)
-		}
+	seed, err := readProviderClientKeySeedWithRetry(ctx)
+	if err != nil {
+		return err
 	}
 	if 0 < len(seed) {
 		clientSettings.ClientKeySeed = seed

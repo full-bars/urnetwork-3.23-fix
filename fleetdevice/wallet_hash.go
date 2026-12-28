@@ -155,10 +155,22 @@ func deriveColdkeyArgon2id(coldkey [32]byte, salt []byte, timeCost uint32, memor
 	return argon2.IDKey(input, salt, timeCost, memoryKiB, threads, saltedColdkeyHashLen)
 }
 
-// RedactColdkeyText strips control characters, caps length, and redacts any
-// valid Bittensor SS58 address (prefix 42) or 32-byte 0x hex key from text
-// returned by a remote server or written to logs.
+// RedactColdkeyText strips control characters, caps length at 240 runes, and
+// redacts any valid Bittensor SS58 address (prefix 42) or 32-byte 0x hex key
+// from text returned by a remote server or written to logs.
 func RedactColdkeyText(text string) string {
+	return redactWalletText(text, 240, true)
+}
+
+// RedactWalletLogText strips control characters, caps length at 1000 runes, and
+// redacts any valid Bittensor SS58 address (prefix 42). When keepPublicHex is
+// false it also redacts 32-byte 0x hex values. Keep keepPublicHex true only for
+// locally formatted messages whose hex values are known public hotkeys.
+func RedactWalletLogText(text string, keepPublicHex bool) string {
+	return redactWalletText(text, 1000, !keepPublicHex)
+}
+
+func redactWalletText(text string, maxRunes int, redactHex32 bool) string {
 	cleaned := strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
@@ -171,10 +183,14 @@ func RedactColdkeyText(text string) string {
 		}
 		return candidate
 	})
-	cleaned = hex32CandidateRe.ReplaceAllString(cleaned, "[redacted-hex]")
+	if redactHex32 {
+		cleaned = hex32CandidateRe.ReplaceAllString(cleaned, "[redacted-hex]")
+	}
 	cleaned = strings.TrimSpace(cleaned)
-	if runes := []rune(cleaned); len(runes) > 240 {
-		cleaned = string(runes[:240]) + "..."
+	if maxRunes > 0 {
+		if runes := []rune(cleaned); len(runes) > maxRunes {
+			cleaned = string(runes[:maxRunes]) + "..."
+		}
 	}
 	return cleaned
 }

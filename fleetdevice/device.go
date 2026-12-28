@@ -112,6 +112,8 @@ type SnFleetDeviceCheckResult struct {
 	RefusalCode string `json:"refusal_code,omitempty"`
 	// why, in a sentence for a log or a screen
 	RefusalMessage string `json:"refusal_message,omitempty"`
+	// true when the refusal came from the optional configured payout wallet check
+	ExpectedColdkeyMismatch bool `json:"expected_coldkey_mismatch,omitempty"`
 	// the binding's generation, 0 when there was none
 	Generation  int64 `json:"generation,omitempty"`
 	BindingOpen bool  `json:"binding_open"`
@@ -259,7 +261,9 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 		return snFleetDeviceRefusal(SnFleetRefusalBadConsent, "The network's consent isn't signed by its coldkey."), false
 	}
 	if expected != nil && !expected.Match(statement.Coldkey) {
-		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
+		r := snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet does not match the configured payout wallet check, so this device stopped signing. Test an address with urnet-tools fleet wallet check, or update the check with urnet-tools fleet wallet set or clear.")
+		r.ExpectedColdkeyMismatch = true
+		return r, false
 	}
 	if !state.hasColdkeyPin() {
 		hashed, err := HashColdkey(statement.Coldkey)
@@ -296,7 +300,9 @@ func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *s
 		return nil
 	}
 	if expected != nil && !expected.Match(authorization.Coldkey) {
-		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
+		r := snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with urnet-tools fleet wallet check, or update the check with urnet-tools fleet wallet set or clear.")
+		r.ExpectedColdkeyMismatch = true
+		return r
 	}
 	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); state.hasColdkeyPin() && refusal != nil {
 		return refusal
@@ -383,7 +389,9 @@ func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, client
 		return refused(SnFleetRefusalBadAuthorization, "The authorization names another network.")
 	}
 	if expected != nil && !expected.Match(authorization.Coldkey) {
-		return refused(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
+		r := snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with urnet-tools fleet wallet check, or update the check with urnet-tools fleet wallet set or clear.")
+		r.ExpectedColdkeyMismatch = true
+		return refusedWith(r)
 	}
 	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); refusal != nil {
 		return refusedWith(refusal)
@@ -632,8 +640,23 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 		refusal, changed := snFleetPinConsent(state, networkId, work.Consent, expected)
 		if refusal != nil {
 			// Any consent refusal stops processing this response immediately,
-			// even when a binding accompanies it.
+			// even when a binding accompanies it. When a binding is present,
+			// report the refusal for its digest so the server stops offering it,
+			// while still signing nothing and saving no pin.
 			*result = *refusal
+			if work.BindingJson != "" {
+				if binding, err := snParseFleetBinding(work.BindingJson); err == nil {
+					if digest, err := binding.Digest(); err == nil {
+						result.Generation = int64(binding.Generation)
+						if _, err := self.server.snFleetDeviceSignature(ctx, &snFleetDeviceSignatureArgs{
+							Digest:  snFleetHex(digest[:]),
+							Refusal: refusal.RefusalCode,
+						}); err != nil {
+							result.SendFailed = true
+						}
+					}
+				}
+			}
 			return nil
 		}
 		if changed {

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
 
@@ -674,4 +675,195 @@ func TestProviderDiagScrubRedactsSS58Address(t *testing.T) {
 	if strings.Contains(out, addr) || !strings.Contains(out, "REDACTED") {
 		t.Fatalf("provider diagScrubText did not redact SS58 address: %q", out)
 	}
+}
+
+// N1 and N2: with URNETWORK_STATE_DIR set, fleet-binding, payout-wallet.json,
+// pre-sign verification, and leave all stay beside .provider.key (~/.urnetwork).
+func TestProviderFleetStateDirOverrideStaysBesideProviderKey(t *testing.T) {
+	dir := fleetAutoHome(t)
+	override := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", override)
+
+	seed, err := ensureProviderClientKeySeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+	if err := verifyProviderAutoSignCredentials("direct", fleetAutoId(t, fleetAutoClientA), seed, seed); err != nil {
+		t.Fatalf("pre-sign verification failed with URNETWORK_STATE_DIR set: %v", err)
+	}
+	stateDir, err := providerFleetBindingStateDir()
+	if err != nil || stateDir != dir {
+		t.Fatalf("providerFleetBindingStateDir() = (%q, %v), want (%q, nil)", stateDir, err, dir)
+	}
+	server := newFleetAutoServer(t)
+	server.bound = true
+	var out bytes.Buffer
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &out); err != nil {
+		t.Fatalf("fleetLeave failed with URNETWORK_STATE_DIR set: %v", err)
+	}
+	if server.leavesOf(fleetAutoClientA) != 1 {
+		t.Fatalf("expected 1 leave for direct slot, got %d", server.leavesOf(fleetAutoClientA))
+	}
+}
+
+// N6: auto-signing stays off when hot restart is disabled.
+func TestVerifyProviderAutoSignCredentialsRefusesHotRestartOff(t *testing.T) {
+	dir := fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+	t.Setenv("URNETWORK_HOT_RESTART", "0")
+
+	err := verifyProviderAutoSignCredentials("direct", fleetAutoId(t, fleetAutoClientA), seed, seed)
+	if err == nil || !strings.Contains(err.Error(), "hot restart") {
+		t.Fatalf("expected hot restart refusal, got %v", err)
+	}
+}
+
+// N7: provider fleet reset must not mark unreachable saved states as Left.
+func TestProviderFleetResetDoesNotMarkUnreachableLeft(t *testing.T) {
+	dir := fleetAutoHome(t)
+	const removed = "019b2e10-0000-4d3e-8f01-0000000000c9"
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA, "192.0.2.9:1080": removed})
+	removedPath := filepath.Join(dir, providerFleetStateDirName, removed+".json")
+	fleetAutoWrite(t, removedPath, []byte(`{"schema":"urnetwork-fleet-device-state-v1","network_id":"019b2e10-0000-4d3e-8f01-000000000001","client_id":"`+removed+`"}`))
+
+	var out bytes.Buffer
+	if err := fleetReset(&out); err != nil {
+		t.Fatalf("fleetReset: %v", err)
+	}
+	raw, err := os.ReadFile(removedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := fleetdevice.InspectDeviceState(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Left {
+		t.Fatalf("fleetReset must not mark unreachable slot Left, got %+v", summary)
+	}
+}
+
+// N8: with URNETWORK_STATE_DIR set and multiple operators, each operator keeps
+// its own key and fleet-binding folder so leave succeeds with no false failures.
+func TestProviderFleetLeaveMultipleOperatorsWithStateDirOverride(t *testing.T) {
+	dir := fleetAutoHome(t)
+	override := t.TempDir()
+	t.Setenv("URNETWORK_STATE_DIR", override)
+
+	_, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.bound = true
+	for domain, clientId := range map[string]string{"a.example": fleetAutoClientA, "b.example": fleetAutoClientB} {
+		if _, err := operatorlist.CheckPin(dir, operatorlist.Operator{Domain: domain, ApiUrl: server.server.URL, ConnectUrl: "wss://connect." + domain}, true); err != nil {
+			t.Fatal(err)
+		}
+		opState := filepath.Join(operatorlist.DomainStateDir(dir, domain), operatorStateSubdirectory)
+		fleetAutoWrite(t, filepath.Join(opState, ".provider.key"), seed)
+		fleetAutoWriteStore(t, opState, map[string]string{"direct": clientId})
+		fleetAutoWrite(t, filepath.Join(opState, providerFleetStateDirName, clientId+".json"), []byte(`{"schema":"urnetwork-fleet-device-state-v1","network_id":"019b2e10-0000-4d3e-8f01-000000000001","client_id":"`+clientId+`","signed":[{"digest":"0x11","generation":1,"binding_json":"{}"}]}`))
+	}
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &bytes.Buffer{}); err != nil {
+		t.Fatalf("expected clean multi-operator leave with URNETWORK_STATE_DIR set, got: %v", err)
+	}
+	if server.leavesOf(fleetAutoClientA) != 1 || server.leavesOf(fleetAutoClientB) != 1 {
+		t.Fatalf("expected 1 leave per operator, got A=%d B=%d", server.leavesOf(fleetAutoClientA), server.leavesOf(fleetAutoClientB))
+	}
+}
+
+// N9: startup key open retries transient read errors and fails fast on invalid key size.
+func TestEnsureProviderClientKeySeedRetriesTransientReadError(t *testing.T) {
+	dir := fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	keyPath := filepath.Join(dir, ".provider.key")
+	fleetAutoWrite(t, keyPath, seed)
+
+	origRead := providerStateReadFile
+	origWait := providerIdentityRetryWait
+	origBackoff := providerIdentityRetryBackoff
+	t.Cleanup(func() {
+		providerStateReadFile = origRead
+		providerIdentityRetryWait = origWait
+		providerIdentityRetryBackoff = origBackoff
+	})
+	providerIdentityRetryWait = func(ctx context.Context, d time.Duration) error { return nil }
+	providerIdentityRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+
+	attempts := 0
+	providerStateReadFile = func(name string) ([]byte, error) {
+		attempts++
+		if attempts <= 2 {
+			return nil, errors.New("transient io error")
+		}
+		return os.ReadFile(name)
+	}
+	got, err := ensureProviderClientKeySeed()
+	if err != nil {
+		t.Fatalf("expected retry to recover from transient error: %v", err)
+	}
+	if !bytes.Equal(got, seed) || attempts != 3 {
+		t.Fatalf("unexpected result: attempts=%d len=%d", attempts, len(got))
+	}
+
+	// Invalid key size must fail fast without retrying.
+	attempts = 0
+	providerStateReadFile = func(name string) ([]byte, error) {
+		attempts++
+		return []byte("short"), nil
+	}
+	if _, err := ensureProviderClientKeySeed(); !errors.Is(err, errProviderKeyInvalidSize) || attempts != 1 {
+		t.Fatalf("expected immediate invalid-size failure (1 attempt), got attempts=%d err=%v", attempts, err)
+	}
+}
+
+// N11: log text keeps reset hint on pinned mismatch, advises fleet wallet set/clear
+// (not reset) on configured check mismatch, and keeps public hotkeys visible.
+func TestProviderFleetLogMessages(t *testing.T) {
+	hotkeyA := "0x" + strings.Repeat("ab", 32)
+	hotkeyB := "0x" + strings.Repeat("cd", 32)
+
+	t.Run("pinned wallet mismatch keeps reset hint", func(t *testing.T) {
+		var out bytes.Buffer
+		(&providerFleetLog{out: &out}).SnFleetDeviceChecked(&fleetdevice.SnFleetDeviceCheckResult{
+			Action:         fleetdevice.SnFleetDeviceActionRefused,
+			RefusalCode:    fleetdevice.SnFleetRefusalColdkeyChanged,
+			RefusalMessage: "The network's payout wallet changed from the pinned wallet, so this device stopped signing. Test an address with: urnet-tools fleet wallet check",
+		})
+		if !strings.Contains(out.String(), "The reset is: provider fleet reset") {
+			t.Fatalf("reset hint was clipped or missing: %q", out.String())
+		}
+	})
+
+	t.Run("configured wallet check mismatch omits reset hint", func(t *testing.T) {
+		var out bytes.Buffer
+		(&providerFleetLog{out: &out}).SnFleetDeviceChecked(&fleetdevice.SnFleetDeviceCheckResult{
+			Action:                  fleetdevice.SnFleetDeviceActionRefused,
+			RefusalCode:             fleetdevice.SnFleetRefusalColdkeyChanged,
+			ExpectedColdkeyMismatch: true,
+			RefusalMessage:          "The hotkey is authorized by a payout wallet that does not match the configured payout wallet check, so this device stopped signing. Test an address with urnet-tools fleet wallet check, or update the check with urnet-tools fleet wallet set or clear.",
+		})
+		if strings.Contains(out.String(), "provider fleet reset") {
+			t.Fatalf("configured wallet check mismatch should not advise fleet reset: %q", out.String())
+		}
+		if !strings.Contains(out.String(), "urnet-tools fleet wallet set or clear") {
+			t.Fatalf("configured wallet check mismatch should advise set or clear: %q", out.String())
+		}
+	})
+
+	t.Run("hotkey changed keeps public hotkeys and reset hint", func(t *testing.T) {
+		var out bytes.Buffer
+		(&providerFleetLog{out: &out}).SnFleetDeviceChecked(&fleetdevice.SnFleetDeviceCheckResult{
+			Action:         fleetdevice.SnFleetDeviceActionRefused,
+			RefusalCode:    fleetdevice.SnFleetRefusalHotkeyChanged,
+			RefusalMessage: "The fleet's hotkey changed from " + hotkeyA + " to " + hotkeyB + ", so this device stopped signing. If that was you, run the reset for this device.",
+		})
+		if !strings.Contains(out.String(), hotkeyA) || !strings.Contains(out.String(), hotkeyB) {
+			t.Fatalf("hotkey changed log redacted public hotkeys: %q", out.String())
+		}
+		if !strings.Contains(out.String(), "The reset is: provider fleet reset") {
+			t.Fatalf("hotkey changed log clipped reset hint: %q", out.String())
+		}
+	})
 }
