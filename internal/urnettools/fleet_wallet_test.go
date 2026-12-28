@@ -3,6 +3,7 @@ package urnettools
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -284,5 +285,71 @@ func TestFleetWalletAllOperatorsHostCheckAndDiscovery(t *testing.T) {
 	}
 	if strings.Contains(outBuf.String(), addrA) {
 		t.Fatalf("check output leaked wallet address")
+	}
+}
+
+// R2: passing an operator child folder via --state-dir or discovering only an
+// operator child maps to the parent host state directory so the child never
+// ignores a saved check.
+func TestFleetWalletMapsOperatorChildTargetToParent(t *testing.T) {
+	baseHome := t.TempDir()
+	baseState := filepath.Join(baseHome, ".urnetwork")
+	opState := filepath.Join(baseState, "operators", "only-child.example", ".urnetwork")
+	if err := os.MkdirAll(opState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var keyA [32]byte
+	keyA[0], keyA[31] = 0x71, 0x72
+	addrA, err := ss58.Encode(keyA, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origDiscover := discoverForFleet
+	origIn, origOut, origErr, origTTY := fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal
+	t.Cleanup(func() {
+		discoverForFleet = origDiscover
+		fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal = origIn, origOut, origErr, origTTY
+	})
+	fleetWalletIsTerminal = func() bool { return false }
+
+	// Explicit --state-dir pointing at an operator child maps to parent.
+	var outBuf, errBuf bytes.Buffer
+	fleetWalletStdin = strings.NewReader(addrA + "\n")
+	fleetWalletStdout = &outBuf
+	fleetWalletStderr = &errBuf
+	if err := cmdFleetWalletSet([]string{"--state-dir", opState}); err != nil {
+		t.Fatalf("cmdFleetWalletSet --state-dir child: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(baseState, fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatalf("expected check saved in parent state dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(opState, fleetBindingDirName, fleetPayoutWalletFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no check saved in child state dir, stat err=%v", err)
+	}
+	if strings.Contains(outBuf.String(), addrA) || strings.Contains(errBuf.String(), addrA) {
+		t.Fatalf("output leaked wallet address")
+	}
+
+	// Remove parent check, then simulate Discover returning only the child.
+	if err := os.Remove(filepath.Join(baseState, fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatal(err)
+	}
+	discoverForFleet = func() []Provider {
+		return []Provider{
+			{User: "prov", StateDir: opState, StateHome: filepath.Dir(opState), Running: true},
+		}
+	}
+	outBuf.Reset()
+	fleetWalletStdin = strings.NewReader(addrA + "\n")
+	if err := cmdFleetWalletSet(nil); err != nil {
+		t.Fatalf("cmdFleetWalletSet child-only discovery: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(baseState, fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatalf("expected child-only discovery to save check in parent state dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(opState, fleetBindingDirName, fleetPayoutWalletFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no check saved in child state dir after discovery, stat err=%v", err)
 	}
 }

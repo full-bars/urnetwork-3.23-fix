@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -921,5 +922,91 @@ func TestSnFleetRevokeSignsOnlyThisClient(t *testing.T) {
 		if signature, err := signer.SignSnFleetRevoke(text); err == nil || signature != "" {
 			t.Errorf("%s: signed %s", name, signature)
 		}
+	}
+}
+
+// R1: ClearStatePins removes coldkey/hotkey pins and legacy authorization text
+// while keeping signed history and the Left flag, and rejects corrupt JSON.
+func TestClearStatePinsPreservesHistoryAndLeft(t *testing.T) {
+	var key [32]byte
+	key[0], key[31] = 0x55, 0x66
+	h, err := HashColdkey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema":             snFleetDeviceStateSchema,
+		"network_id":         testingFleetNetworkId,
+		"client_id":          testingFleetClientId,
+		"coldkey_hash":       h,
+		"consent_generation": 4,
+		"hotkey":             "0x1111111111111111111111111111111111111111111111111111111111111111",
+		"signed": []map[string]any{
+			{
+				"digest":           "0xaa",
+				"generation":       1,
+				"binding_json":     "{}",
+				"hotkey_signature": "0xbb",
+				"client_signature": "0xcc",
+				"authorization":    map[string]any{"message": "legacy coldkey text", "signature": "0xdd"},
+			},
+		},
+		"left": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, changed, err := ClearStatePins(string(raw))
+	if err != nil || !changed {
+		t.Fatalf("ClearStatePins: changed=%v err=%v", changed, err)
+	}
+	summary, err := InspectDeviceState(updated)
+	if err != nil {
+		t.Fatalf("InspectDeviceState: %v", err)
+	}
+	if summary.Pinned || summary.SignedCount != 1 || !summary.Left {
+		t.Fatalf("unexpected summary after ClearStatePins: %+v", summary)
+	}
+	if strings.Contains(updated, "legacy coldkey text") || strings.Contains(updated, "0x1111111111111111111111111111111111111111111111111111111111111111") {
+		t.Fatalf("expected hotkey pin and legacy authorization to be cleared: %s", updated)
+	}
+	// Second clear is a no-op.
+	if _, changed2, err := ClearStatePins(updated); err != nil || changed2 {
+		t.Fatalf("expected second ClearStatePins to be a no-op: changed=%v err=%v", changed2, err)
+	}
+	// Corrupt JSON returns an error.
+	if _, _, err := ClearStatePins("{corrupt"); err == nil {
+		t.Fatal("expected error for corrupt state JSON")
+	}
+}
+
+// R4: SetCanSign blocks signing a new binding when the callback returns an error.
+func TestSnFleetDeviceCanSignBlocksNewBinding(t *testing.T) {
+	store := &testingFleetMemoryStore{}
+	work := testingFleetWork(t, testingFleetColdkeySeed, testingFleetHotkeySeed, 1)
+	work.Consent = testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1)
+	server := &testingFleetServer{store: store, work: work}
+	signer := newTestingFleetSigner(t)
+	device := newTestingFleetDevice(t, server, signer, store)
+
+	allow := false
+	device.SetCanSign(func() error {
+		if !allow {
+			return errors.New("hot restart is off")
+		}
+		return nil
+	})
+	if _, err := device.CheckSync(context.Background()); err == nil || !strings.Contains(err.Error(), "hot restart") {
+		t.Fatalf("expected canSign error, got %v", err)
+	}
+	if signer.bindings != 0 || len(server.signatures) != 0 {
+		t.Fatalf("expected no binding signed or sent when canSign blocks: bindings=%d sigs=%d", signer.bindings, len(server.signatures))
+	}
+
+	// Re-enabling allows the binding to be signed.
+	allow = true
+	result, err := device.CheckSync(context.Background())
+	if err != nil || result.Action != SnFleetDeviceActionSigned {
+		t.Fatalf("expected signed once canSign allows, got result=%+v err=%v", result, err)
 	}
 }

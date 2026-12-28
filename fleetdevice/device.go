@@ -457,6 +457,7 @@ type SnFleetDevice struct {
 	expectedColdkey   func() (*SaltedColdkeyHash, error)
 	siblingColdkeyPin func(networkId connect.Id) (*SaltedColdkeyHash, error)
 	siblingPinLock    *sync.Mutex
+	canSign           func() error
 	now               func() time.Time
 	// [0, n)
 	random func(n int64) int64
@@ -483,6 +484,14 @@ func (self *SnFleetDevice) SetSiblingColdkeyPin(lock *sync.Mutex, fn func(networ
 	defer self.stateLock.Unlock()
 	self.siblingPinLock = lock
 	self.siblingColdkeyPin = fn
+}
+
+// SetCanSign configures an optional runtime check called before signing a new
+// binding. Returning an error stops the signature from being created or sent.
+func (self *SnFleetDevice) SetCanSign(fn func() error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.canSign = fn
 }
 
 func (self *SnFleetDevice) loadExpectedColdkey() (*SaltedColdkeyHash, error) {
@@ -769,6 +778,14 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 	signed := decision.signed
 	action := SnFleetDeviceActionResent
 	if signed == nil {
+		if self.canSign != nil {
+			if err := self.canSign(); err != nil {
+				if stateChanged && !self.saveState(state) {
+					return errors.New("the fleet state could not be saved")
+				}
+				return err
+			}
+		}
 		signature, err := self.signer.SignSnFleetBinding(work.BindingJson)
 		if err != nil {
 			return err
@@ -1175,6 +1192,42 @@ func MarkStateLeft(saved string) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// ClearStatePins clears payout wallet and hotkey pins from a saved state file
+// without needing network access or a client JWT. Signed binding history and
+// the Left flag are preserved. Returns changed=true when any pin or legacy
+// authorization field was cleared.
+func ClearStatePins(saved string) (string, bool, error) {
+	if saved == "" {
+		return "", false, nil
+	}
+	state := &snFleetDeviceState{}
+	if err := json.Unmarshal([]byte(saved), state); err != nil {
+		return "", false, errors.New("saved fleet state is unreadable")
+	}
+	if state.Schema != snFleetDeviceStateSchema {
+		return "", false, errors.New("saved fleet state has an unknown schema")
+	}
+	changed := state.Coldkey != "" || state.ColdkeyHash != nil || state.ConsentGeneration != 0 || state.Hotkey != ""
+	state.Coldkey = ""
+	state.ColdkeyHash = nil
+	state.ConsentGeneration = 0
+	state.Hotkey = ""
+	for _, signed := range state.Signed {
+		if signed != nil && signed.Authorization != nil {
+			signed.Authorization = nil
+			changed = true
+		}
+	}
+	if !changed {
+		return saved, false, nil
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return "", false, err
+	}
+	return string(encoded), true, nil
 }
 
 // The network a client JWT names, read unverified: only the server verifies it.

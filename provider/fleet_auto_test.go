@@ -990,3 +990,168 @@ func TestProviderFleetSiblingColdkeyPinLookup(t *testing.T) {
 		t.Fatalf("expected separate install to keep its own state: pin=%v err=%v", separatePin, err)
 	}
 }
+
+// R1: provider fleet reset clears wallet and hotkey pins in unreachable state
+// files while keeping signed history and Left flags, moves damaged leftover
+// files aside with a message, and allows a new consent to be pinned afterwards.
+func TestProviderFleetResetClearsUnreachablePinsAndMovesDamaged(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+
+	const (
+		removedLeft    = "019b2e10-0000-4d3e-8f01-0000000000c9"
+		removedNotLeft = "019b2e10-0000-4d3e-8f01-0000000000ca"
+		removedDamaged = "019b2e10-0000-4d3e-8f01-0000000000cb"
+	)
+	var oldKey [32]byte
+	oldKey[0], oldKey[31] = 0xaa, 0xbb
+	oldHash, err := fleetdevice.HashColdkey(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	netId := "019b2e10-0000-4d3e-8f01-000000000001"
+	writeUnreachable := func(clientId string, left bool) string {
+		raw, err := json.Marshal(map[string]any{
+			"schema":             "urnetwork-fleet-device-state-v1",
+			"network_id":         netId,
+			"client_id":          clientId,
+			"coldkey_hash":       oldHash,
+			"consent_generation": 2,
+			"hotkey":             "0x1111111111111111111111111111111111111111111111111111111111111111",
+			"signed": []map[string]any{
+				{"digest": "0x22", "generation": 1, "binding_json": "{}", "hotkey_signature": "0x33", "client_signature": "0x44"},
+			},
+			"left": left,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, providerFleetStateDirName, clientId+".json")
+		fleetAutoWrite(t, p, raw)
+		return p
+	}
+	leftPath := writeUnreachable(removedLeft, true)
+	notLeftPath := writeUnreachable(removedNotLeft, false)
+	damagedPath := filepath.Join(dir, providerFleetStateDirName, removedDamaged+".json")
+	fleetAutoWrite(t, damagedPath, []byte("{corrupt"))
+
+	var out bytes.Buffer
+	if err := fleetReset(&out); err != nil {
+		t.Fatalf("fleetReset: %v", err)
+	}
+
+	// Unreachable pinned files must have pins cleared while keeping signed history and Left flag.
+	for _, tc := range []struct {
+		name     string
+		path     string
+		wantLeft bool
+	}{
+		{"left", leftPath, true},
+		{"not-left", notLeftPath, false},
+	} {
+		raw, err := os.ReadFile(tc.path)
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.name, err)
+		}
+		summary, err := fleetdevice.InspectDeviceState(string(raw))
+		if err != nil {
+			t.Fatalf("inspect %s: %v", tc.name, err)
+		}
+		if summary.Pinned {
+			t.Fatalf("%s: expected pin to be cleared after reset, got %+v", tc.name, summary)
+		}
+		if summary.SignedCount != 1 {
+			t.Fatalf("%s: expected signed history to be kept, got %+v", tc.name, summary)
+		}
+		if summary.Left != tc.wantLeft {
+			t.Fatalf("%s: expected Left=%v to be kept, got %+v", tc.name, tc.wantLeft, summary)
+		}
+		if strings.Contains(string(raw), "0x1111111111111111111111111111111111111111111111111111111111111111") {
+			t.Fatalf("%s: expected hotkey pin to be cleared", tc.name)
+		}
+	}
+
+	// Damaged file must be moved aside with a message.
+	if _, err := os.Stat(damagedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected damaged state file to be moved aside, stat err=%v", err)
+	}
+	movedMatches, err := filepath.Glob(damagedPath + ".damaged.*")
+	if err != nil || len(movedMatches) != 1 {
+		t.Fatalf("expected 1 moved-aside damaged file, got %v (err=%v)", movedMatches, err)
+	}
+	if !strings.Contains(out.String(), removedDamaged) || !strings.Contains(out.String(), "moved aside") {
+		t.Fatalf("expected reset output to report moved-aside damaged file, got %q", out.String())
+	}
+
+	// After reset, slot A with sibling pin lookup enabled must pin the new consent and sign.
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	device := fleetAutoDevice(t, server, dir, fleetAutoClientA)
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(dir), func(nid connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPin(dir, clientA, nid)
+	})
+	result, err := device.CheckSync(t.Context())
+	if err != nil {
+		t.Fatalf("CheckSync after reset: %v", err)
+	}
+	if result.Action != fleetdevice.SnFleetDeviceActionSigned {
+		t.Fatalf("expected signed after reset, got %+v", result)
+	}
+}
+
+// R3: ensureProviderClientKeySeed lock wait exceeds the full retry backoff total.
+func TestProviderClientKeyLockTimeoutExceedsRetryTotal(t *testing.T) {
+	var retryTotal time.Duration
+	for _, d := range providerIdentityRetryBackoff {
+		retryTotal += d
+	}
+	wait := providerClientKeyLockTimeout()
+	if wait <= retryTotal {
+		t.Fatalf("lock wait %v must exceed retry total %v", wait, retryTotal)
+	}
+}
+
+// R4: turning hot restart off at runtime stops new bindings from being signed.
+func TestProviderFleetHotRestartOffAtRuntimeStopsSigning(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+
+	var logBuf bytes.Buffer
+	device := fleetAutoDevice(t, server, dir, fleetAutoClientA)
+	device.SetCanSign(providerFleetHotRestartCheck(0, &logBuf))
+
+	// Flip hot_restart off at runtime via control state (same path as control_socket.go).
+	prev, hadPrev := globalControlState.get("hot_restart")
+	globalControlState.set("hot_restart", "off")
+	t.Cleanup(func() {
+		if hadPrev {
+			globalControlState.set("hot_restart", prev)
+		} else {
+			globalControlState.clear("hot_restart")
+		}
+	})
+
+	if _, err := device.CheckSync(t.Context()); err == nil || !strings.Contains(err.Error(), "hot restart") {
+		t.Fatalf("expected runtime hot restart refusal, got %v", err)
+	}
+	if len(server.signatures) != 0 {
+		t.Fatalf("expected no signature sent while hot restart is off, got %v", server.signatures)
+	}
+	if !strings.Contains(logBuf.String(), "hot restart is off") {
+		t.Fatalf("expected log message about hot restart off, got %q", logBuf.String())
+	}
+
+	// Re-enabling hot_restart allows signing to proceed.
+	globalControlState.set("hot_restart", "on")
+	result, err := device.CheckSync(t.Context())
+	if err != nil || result.Action != fleetdevice.SnFleetDeviceActionSigned {
+		t.Fatalf("expected signed after re-enabling hot restart, got result=%+v err=%v", result, err)
+	}
+}

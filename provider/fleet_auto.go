@@ -85,6 +85,22 @@ const providerFleetLockFileName = "store"
 
 const providerFleetLockTimeout = 5 * time.Second
 
+// providerClientKeyLockTimeout returns how long ensureProviderClientKeySeed
+// waits for the .provider.key lock. It exceeds the full retry backoff total so
+// a second starting process does not time out while the first holds the lock
+// through transient disk read retries.
+func providerClientKeyLockTimeout() time.Duration {
+	var retryTotal time.Duration
+	for _, d := range providerIdentityRetryBackoff {
+		retryTotal += d
+	}
+	wait := 2*retryTotal + providerFleetLockTimeout
+	if wait < providerFleetLockTimeout {
+		return providerFleetLockTimeout
+	}
+	return wait
+}
+
 // loadProviderFleetExpectedColdkey loads the optional salted-hash payout wallet
 // check from <stateDir>/fleet-binding/payout-wallet.json. Missing file returns
 // (nil, nil). Any unreadable, invalid, or corrupt file returns an error so the
@@ -243,7 +259,7 @@ func ensureProviderClientKeySeed() ([]byte, error) {
 		return nil, err
 	}
 	lockPath := filepath.Join(filepath.Dir(p), ".provider.key")
-	deadline := time.Now().Add(providerFleetLockTimeout)
+	deadline := time.Now().Add(providerClientKeyLockTimeout())
 	var unlock func()
 	for {
 		u, lockErr := tryClientIdentityCleanupLock(lockPath)
@@ -422,6 +438,38 @@ func (self *providerFleetStore) retryOvertaken(change func() error) error {
 	return change()
 }
 
+// moveAsideDamaged renames an unreadable state file out of the way while
+// holding the store lock so sibling lookups no longer fail on it.
+func (self *providerFleetStore) moveAsideDamaged() (string, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	unlock, err := self.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if _, err := os.Stat(self.path); errors.Is(err, os.ErrNotExist) {
+		self.seen = ""
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	base := fmt.Sprintf("%s.damaged.%d", self.path, time.Now().UTC().UnixNano())
+	backupPath := base
+	for i := 1; ; i++ {
+		if _, err := os.Stat(backupPath); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		backupPath = fmt.Sprintf("%s.%d", base, i)
+	}
+	if err := os.Rename(self.path, backupPath); err != nil {
+		return "", err
+	}
+	self.seen = ""
+	_ = durablesync.SyncParent(self.path)
+	return backupPath, nil
+}
+
 // A read that fails answers text that isn't a state, which stops signing. Answering
 // "" would pin the next coldkey as if this were a new device.
 func readProviderFleetFile(path string) string {
@@ -537,6 +585,30 @@ func providerFleetLogText(text string, keepPublicHex bool) string {
 	return text
 }
 
+// providerFleetHotRestartCheck verifies at signing time that hot restart is
+// still enabled so a runtime hot_restart=off change stops new bindings from
+// being signed.
+func providerFleetHotRestartCheck(provider int, out io.Writer) func() error {
+	var mu sync.Mutex
+	logged := false
+	return func() error {
+		if hotRestartEnabled() {
+			mu.Lock()
+			logged = false
+			mu.Unlock()
+			return nil
+		}
+		mu.Lock()
+		shouldLog := !logged
+		logged = true
+		mu.Unlock()
+		if shouldLog && out != nil {
+			fmt.Fprintf(out, "provider %d Top 200 auto-signing skipped: hot restart is off, so client credentials are not kept across restarts\n", provider)
+		}
+		return errors.New("hot restart is off, so client credentials are not kept across restarts")
+	}
+}
+
 // startProviderFleetAutoSign runs one slot's checks until the slot ends. Nothing
 // here can stop providing: a store or server that fails only means no binding.
 // byJwt is the slot's live client JWT, and clientStrategy dials as the slot does.
@@ -556,6 +628,7 @@ func startProviderFleetAutoSign(ctx context.Context, apiUrl string, clientStrate
 	device.SetSiblingColdkeyPin(providerFleetSiblingLock(stateDir), func(networkId connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
 		return loadProviderFleetSiblingColdkeyPin(stateDir, clientId, networkId)
 	})
+	device.SetCanSign(providerFleetHotRestartCheck(provider, out))
 	go func() {
 		defer close(done)
 		defer func() {
@@ -945,25 +1018,119 @@ func fleetLeaveSlot(apiUrl string, seed []byte, slot *providerFleetSlot) (string
 	return fmt.Sprintf("local auto-signing disabled; remote leave request accepted for relay (effective epoch %d). Run provider fleet reset to re-enable.", outcome.EffectiveEpoch), nil
 }
 
+// resetUnreachableFleetStates clears payout wallet and hotkey pins in saved
+// state files whose proxy or credential is no longer configured, while keeping
+// their signed binding history and Left flag. Damaged or unreadable files are
+// moved aside with a message so sibling pin lookups do not stay blocked.
+func (self *providerFleetHome) resetUnreachableFleetStates(reachable map[connect.Id]bool, stdout io.Writer) (handled int, failures []error) {
+	stateDir := filepath.Join(self.keyDir, providerFleetStateDirName)
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, []error{fmt.Errorf("%s: read saved fleet states: %w", stateDir, err)}
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || name == providerFleetPayoutWalletFile {
+			continue
+		}
+		clientId, err := connect.ParseId(strings.TrimSuffix(name, ".json"))
+		if err != nil || reachable[clientId] {
+			continue
+		}
+		label := fmt.Sprintf("client %s", clientId)
+		if self.operator != "" {
+			label = fmt.Sprintf("client %s (%s)", clientId, self.operator)
+		}
+		store := newProviderFleetStore(self.keyDir, clientId)
+		var clearedPin bool
+		var movedPath string
+		err = store.retryOvertaken(func() error {
+			clearedPin = false
+			movedPath = ""
+			saved := store.LoadSnFleetDeviceState()
+			if saved == "" {
+				return nil
+			}
+			updated, changed, clearErr := fleetdevice.ClearStatePins(saved)
+			if clearErr != nil {
+				backupPath, moveErr := store.moveAsideDamaged()
+				if moveErr != nil {
+					return fmt.Errorf("saved fleet state is unreadable and could not be moved aside: %w", moveErr)
+				}
+				movedPath = backupPath
+				return nil
+			}
+			if !changed {
+				return nil
+			}
+			if !store.SaveSnFleetDeviceState(updated) {
+				return errors.New("the fleet state could not be saved")
+			}
+			clearedPin = true
+			return nil
+		})
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", label, err))
+			continue
+		}
+		if movedPath != "" {
+			handled++
+			fmt.Fprintf(stdout, "%s saved fleet state was unreadable and was moved aside to %s.\n", label, movedPath)
+		} else if clearedPin {
+			handled++
+			fmt.Fprintf(stdout, "%s (unreachable) forgot its pinned coldkey and hotkey. Signed history and leave state were kept.\n", label)
+		}
+	}
+	return handled, failures
+}
+
 // fleetReset implements `provider fleet reset`: after a person decided a changed
 // coldkey or hotkey is real, or wants a device that left back in, each slot forgets
-// what it pinned and pins again at the next consent it sees. It asks no server.
+// what it pinned and pins again at the next consent it sees. Unreachable saved
+// state files also have their pins cleared while keeping signed history and Left
+// state, and damaged files are moved aside. It asks no server.
 func fleetReset(stdout io.Writer) error {
-	slots, failures, err := readProviderFleetSlots(false)
+	dir, err := providerFleetBindingStateDir()
+	if err != nil || dir == "" {
+		return errors.New("cannot determine the provider state directory (~/.urnetwork)")
+	}
+	homes, err := readProviderFleetHomes(dir, dir)
 	if err != nil {
 		return err
 	}
-	for _, slot := range slots {
-		// the api is only who the slot is signed in as
-		token := slot.token
-		api := fleetdevice.NewApi(DefaultApiUrl, nil, func() string { return token })
-		store := newProviderFleetStore(slot.home.keyDir, slot.clientId)
-		err := store.retryOvertaken(fleetdevice.NewSnFleetDeviceWithClientKey(api, slot.clientId, nil, store).Reset)
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", slot, err))
-			continue
+	var slots []*providerFleetSlot
+	var failures []error
+	handledUnreachable := 0
+	for _, home := range homes {
+		homeSlots, homeFailures := home.slots()
+		slots = append(slots, homeSlots...)
+		failures = append(failures, homeFailures...)
+		reachable := map[connect.Id]bool{}
+		for _, slot := range homeSlots {
+			reachable[slot.clientId] = true
+			// the api is only who the slot is signed in as
+			token := slot.token
+			api := fleetdevice.NewApi(DefaultApiUrl, nil, func() string { return token })
+			store := newProviderFleetStore(slot.home.keyDir, slot.clientId)
+			resetErr := store.retryOvertaken(fleetdevice.NewSnFleetDeviceWithClientKey(api, slot.clientId, nil, store).Reset)
+			if resetErr != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", slot, resetErr))
+				continue
+			}
+			fmt.Fprintf(stdout, "%s forgot its pinned coldkey and hotkey. It trusts the next payout consent it sees.\n", slot)
 		}
-		fmt.Fprintf(stdout, "%s forgot its pinned coldkey and hotkey. It trusts the next payout consent it sees.\n", slot)
+		homeHandled, homeResetFailures := home.resetUnreachableFleetStates(reachable, stdout)
+		handledUnreachable += homeHandled
+		failures = append(failures, homeResetFailures...)
+	}
+	if len(slots) == 0 && handledUnreachable == 0 && len(failures) == 0 {
+		return errors.New("this device has no client identity: it was never bound")
 	}
 	return errors.Join(failures...)
 }

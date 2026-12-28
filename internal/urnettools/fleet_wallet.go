@@ -123,21 +123,29 @@ func operatorParentStateDir(stateDir string) (string, bool) {
 }
 
 // filterFleetWalletProviders collapses --all-operators child processes into
-// their supervisor's base state directory when the supervisor is present, so
-// one host-wide payout wallet check targets the base directory cleanly while
-// separate installs remain distinct.
+// their supervisor's base state directory so one host-wide payout wallet check
+// always targets the base directory, even when discovery finds only a child.
+// Separate installs remain distinct.
 func filterFleetWalletProviders(providers []Provider) []Provider {
 	baseDirs := map[string]bool{}
 	for _, p := range providers {
 		if p.StateDir != "" {
-			baseDirs[filepath.Clean(p.StateDir)] = true
+			if _, isChild := operatorParentStateDir(p.StateDir); !isChild {
+				baseDirs[filepath.Clean(p.StateDir)] = true
+			}
 		}
 	}
 	out := make([]Provider, 0, len(providers))
 	for _, p := range providers {
 		if p.StateDir != "" {
-			if parent, ok := operatorParentStateDir(p.StateDir); ok && baseDirs[filepath.Clean(parent)] {
-				continue
+			if parent, ok := operatorParentStateDir(p.StateDir); ok {
+				cleanedParent := filepath.Clean(parent)
+				if baseDirs[cleanedParent] {
+					continue
+				}
+				baseDirs[cleanedParent] = true
+				p.StateDir = parent
+				p.StateHome = filepath.Dir(parent)
 			}
 		}
 		out = append(out, p)
@@ -155,6 +163,9 @@ func resolveFleetWalletTarget(args []string) (stateDir string, provider *Provide
 	}
 	if t.StateDir != "" {
 		expanded := expandFleetStateDir(t.StateDir)
+		if parent, ok := operatorParentStateDir(expanded); ok {
+			expanded = parent
+		}
 		return expanded, &Provider{StateDir: expanded, StateHome: filepath.Dir(expanded)}, expanded, nil
 	}
 	hasSelector := t.Unit != "" || t.User != "" || t.Network != "" || t.NetworkID != "" || t.PID != 0
@@ -172,6 +183,11 @@ func resolveFleetWalletTarget(args []string) (stateDir string, provider *Provide
 		}
 		if dir == "" {
 			return "", nil, "", fmt.Errorf("provider %s has no resolvable state dir", providerLabel(p))
+		}
+		if parent, ok := operatorParentStateDir(dir); ok {
+			dir = parent
+			p.StateDir = parent
+			p.StateHome = filepath.Dir(parent)
 		}
 		return dir, &p, providerLabel(p), nil
 	}
