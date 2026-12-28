@@ -742,15 +742,20 @@ func TestSnFleetDeviceThatLeftDoesNotAskToComeBack(t *testing.T) {
 	}
 }
 
-// Leaving works on a state that can't be read: nothing in it is needed to leave, and a
-// device that can't leave would be stuck in the spot.
+// Leaving does not replace a state it can't read: signed history and leave
+// evidence must survive for explicit recovery.
 func TestSnFleetDeviceLeavesWithAnUnreadableState(t *testing.T) {
 	store := &testingFleetMemoryStore{saved: "not a state"}
 	server := &testingFleetServer{binding: &snFleetDeviceBinding{Bound: true, ChainId: 964, Netuid: 25, Coordinator: testingFleetCoordinatorHex(), Generation: 3, ValidFromEpoch: 5, ValidToEpoch: 16, CurrentEpoch: 7}}
 	device := newTestingFleetDevice(t, server, newTestingFleetSigner(t), store)
-	outcome, err := device.LeaveSync(context.Background())
-	if err != nil || !outcome.Left || outcome.EffectiveEpoch != 8 || !store.state(t).Left {
-		t.Fatalf("%+v %v, state %+v", outcome, err, store.state(t))
+	if _, err := device.LeaveSync(context.Background()); err == nil {
+		t.Fatal("expected leave to fail on an unreadable state")
+	}
+	if store.saved != "not a state" || store.saves != 0 {
+		t.Fatalf("leave replaced unreadable state: saves=%d saved=%q", store.saves, store.saved)
+	}
+	if len(server.leaves) != 0 {
+		t.Fatalf("leave sent a request for unreadable state: %+v", server.leaves)
 	}
 }
 

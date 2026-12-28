@@ -267,7 +267,7 @@ func snFleetDeviceRefusal(code string, format string, args ...any) *SnFleetDevic
 }
 
 // What a consent check decided.
-func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent *snFleetSignedMessage, expected *SaltedColdkeyHash, siblingPin *SaltedColdkeyHash) (*SnFleetDeviceCheckResult, bool) {
+func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent *snFleetSignedMessage, expected *SaltedColdkeyHash, siblingPins []*SaltedColdkeyHash) (*SnFleetDeviceCheckResult, bool) {
 	statement, err := decodeSnNetworkConsentStatement(consent.Message)
 	if err != nil {
 		return snFleetDeviceRefusal(SnFleetRefusalBadConsent, "The network's consent can't be read."), false
@@ -285,7 +285,7 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 		return r, false
 	}
 	if !state.hasColdkeyPin() {
-		if siblingPin != nil && !siblingPin.Match(statement.Coldkey) {
+		if !siblingPinsMatch(siblingPins, statement.Coldkey) {
 			return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet does not match the wallet pinned by sibling slots on this provider, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
 		}
 		hashed, err := HashColdkey(statement.Coldkey)
@@ -300,6 +300,9 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 	if !state.ColdkeyHash.Match(statement.Coldkey) {
 		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet changed from the pinned wallet, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
 	}
+	if !siblingPinsMatch(siblingPins, statement.Coldkey) {
+		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The network's payout wallet does not match the wallet pinned by sibling slots on this provider, so this device stopped signing. Test an address with: urnet-tools fleet wallet check"), false
+	}
 	if state.ConsentGeneration < int64(statement.Generation) {
 		state.ConsentGeneration = int64(statement.Generation)
 		return nil, true
@@ -309,7 +312,7 @@ func snFleetPinConsent(state *snFleetDeviceState, networkId connect.Id, consent 
 
 // Whether an authorization names other keys than this device pinned, with no binding to
 // decide about. An authorization that doesn't verify says nothing.
-func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *snFleetSignedMessage, expected *SaltedColdkeyHash, siblingPin *SaltedColdkeyHash) *SnFleetDeviceCheckResult {
+func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *snFleetSignedMessage, expected *SaltedColdkeyHash, siblingPins []*SaltedColdkeyHash) *SnFleetDeviceCheckResult {
 	if signed == nil || state.Left {
 		return nil
 	}
@@ -330,7 +333,8 @@ func snFleetCheckPins(state *snFleetDeviceState, networkId connect.Id, signed *s
 		if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); refusal != nil {
 			return refusal
 		}
-	} else if siblingPin != nil && !siblingPin.Match(authorization.Coldkey) {
+	}
+	if !siblingPinsMatch(siblingPins, authorization.Coldkey) {
 		return snFleetDeviceRefusal(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a different payout wallet than the one pinned by sibling slots on this provider, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
 	}
 	return snFleetHotkeyRefusal(state, authorization.Hotkey)
@@ -367,7 +371,7 @@ type snFleetBindingDecision struct {
 // snFleetCheckBinding runs every check a device owes a binding, in the order that
 // says the most useful thing when several fail. The state's hotkey pin is set only
 // when the binding passes all of them, so a refused binding pins nothing.
-func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, clientId connect.Id, clientKey []byte, work *snFleetDeviceWork, expected *SaltedColdkeyHash) *snFleetBindingDecision {
+func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, clientId connect.Id, clientKey []byte, work *snFleetDeviceWork, expected *SaltedColdkeyHash, siblingPins []*SaltedColdkeyHash) *snFleetBindingDecision {
 	refuse := func(code string, format string, args ...any) *snFleetBindingDecision {
 		return &snFleetBindingDecision{refusal: snFleetDeviceRefusal(code, format, args...)}
 	}
@@ -422,6 +426,9 @@ func snFleetCheckBinding(state *snFleetDeviceState, networkId connect.Id, client
 	if refusal := snFleetColdkeyRefusal(state, authorization.Coldkey); refusal != nil {
 		return refusedWith(refusal)
 	}
+	if !siblingPinsMatch(siblingPins, authorization.Coldkey) {
+		return refused(SnFleetRefusalColdkeyChanged, "The hotkey is authorized by a different payout wallet than the one pinned by sibling slots on this provider, so this device stopped signing. Test an address with: urnet-tools fleet wallet check")
+	}
 	if authorization.Hotkey != binding.Hotkey || authorization.ChainID != binding.ChainID || authorization.Netuid != binding.Netuid || authorization.Coordinator != binding.Coordinator {
 		return refused(SnFleetRefusalNotAuthorized, "The binding's hotkey or deployment isn't the one the coldkey authorized.")
 	}
@@ -469,15 +476,17 @@ type snFleetDeviceSigner interface {
 
 // SnFleetDevice runs a device's half of the claim. Safe for concurrent use.
 type SnFleetDevice struct {
-	server            snFleetServer
-	signer            snFleetDeviceSigner
-	clientId          connect.Id
-	store             SnFleetDeviceStore
-	expectedColdkey   func() (*SaltedColdkeyHash, error)
-	siblingColdkeyPin func(networkId connect.Id) (*SaltedColdkeyHash, error)
-	siblingPinLock    *sync.Mutex
-	canSign           func() error
-	now               func() time.Time
+	server          snFleetServer
+	signer          snFleetDeviceSigner
+	clientId        connect.Id
+	store           SnFleetDeviceStore
+	expectedColdkey func() (*SaltedColdkeyHash, error)
+	// optional lookup of sibling slots' pins under the same network
+	siblingColdkeyPin    func(networkId connect.Id) ([]*SaltedColdkeyHash, error)
+	siblingPinLock       *sync.Mutex
+	siblingPinCommitLock func(func() error) error
+	canSign              func() error
+	now                  func() time.Time
 	// [0, n)
 	random func(n int64) int64
 	sleep  func(ctx context.Context, delay time.Duration) bool
@@ -498,11 +507,20 @@ func (self *SnFleetDevice) SetExpectedColdkey(fn func() (*SaltedColdkeyHash, err
 // sibling slot of the same running provider under the same network id.
 // When lock is non-nil it is held across the sibling lookup and the save of a
 // new pin so two sibling slots cannot race to pin different wallets.
-func (self *SnFleetDevice) SetSiblingColdkeyPin(lock *sync.Mutex, fn func(networkId connect.Id) (*SaltedColdkeyHash, error)) {
+func (self *SnFleetDevice) SetSiblingColdkeyPin(lock *sync.Mutex, fn func(networkId connect.Id) ([]*SaltedColdkeyHash, error)) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.siblingPinLock = lock
 	self.siblingColdkeyPin = fn
+}
+
+// SetSiblingPinCommitLock configures an optional cross-process serializer held
+// across the sibling scan and the save of a first pin. When nil, only the
+// in-process lock passed to SetSiblingColdkeyPin serializes writers.
+func (self *SnFleetDevice) SetSiblingPinCommitLock(withLock func(func() error) error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.siblingPinCommitLock = withLock
 }
 
 // SetCanSign configures an optional runtime check called before signing a new
@@ -529,20 +547,42 @@ func (self *SnFleetDevice) loadExpectedColdkey() (*SaltedColdkeyHash, error) {
 	return h, nil
 }
 
-func (self *SnFleetDevice) loadSiblingColdkeyPin(networkId connect.Id) (*SaltedColdkeyHash, error) {
+func (self *SnFleetDevice) loadSiblingColdkeyPins(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
 	if self.siblingColdkeyPin == nil {
 		return nil, nil
 	}
-	h, err := self.siblingColdkeyPin(networkId)
+	pins, err := self.siblingColdkeyPin(networkId)
 	if err != nil {
 		return nil, err
 	}
-	if h != nil {
-		if err := h.Validate(); err != nil {
-			return nil, errors.New("a sibling slot's payout wallet pin is unreadable")
+	for _, h := range pins {
+		if h != nil {
+			if err := h.Validate(); err != nil {
+				return nil, errors.New("a sibling slot's payout wallet pin is unreadable")
+			}
 		}
 	}
-	return h, nil
+	return pins, nil
+}
+
+func (self *SnFleetDevice) withSiblingPinLocks(fn func() error) error {
+	if self.siblingPinLock != nil {
+		self.siblingPinLock.Lock()
+		defer self.siblingPinLock.Unlock()
+	}
+	if self.siblingPinCommitLock != nil {
+		return self.siblingPinCommitLock(fn)
+	}
+	return fn()
+}
+
+func siblingPinsMatch(pins []*SaltedColdkeyHash, candidate [32]byte) bool {
+	for _, pin := range pins {
+		if pin != nil && !pin.Match(candidate) {
+			return false
+		}
+	}
+	return true
 }
 
 func newSnFleetDevice(server snFleetServer, signer snFleetDeviceSigner, clientId connect.Id, store SnFleetDeviceStore) *SnFleetDevice {
@@ -682,6 +722,14 @@ func (self *SnFleetDevice) checkWithLock(ctx context.Context) (*SnFleetDeviceChe
 	if work == nil {
 		return nil, errSnFleetNoResult
 	}
+	// The operator can finish a wallet check change while the request is in
+	// flight. Re-read the policy before pinning, signing or resending.
+	expected, err = self.loadExpectedColdkey()
+	if err != nil {
+		result := snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "The configured payout wallet check can't be read, so this device stopped signing.")
+		result.NextCheckSeconds = int64(self.nextCheck(0) / time.Second)
+		return result, nil
+	}
 	result := &SnFleetDeviceCheckResult{Action: SnFleetDeviceActionNone}
 	if state.Left && work.LeaveAgain {
 		outcome, err := self.leaveWithLock(ctx, true)
@@ -703,38 +751,30 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 	if work.Consent != nil {
 		var refusal *SnFleetDeviceCheckResult
 		var changed bool
-		if !state.hasColdkeyPin() && self.siblingColdkeyPin != nil {
-			if self.siblingPinLock != nil {
-				self.siblingPinLock.Lock()
-			}
-			siblingPin, siblingErr := self.loadSiblingColdkeyPin(networkId)
-			if siblingErr != nil {
-				if self.siblingPinLock != nil {
-					self.siblingPinLock.Unlock()
+		if self.siblingColdkeyPin != nil {
+			savePinErr := self.withSiblingPinLocks(func() error {
+				siblingPins, siblingErr := self.loadSiblingColdkeyPins(networkId)
+				if siblingErr != nil {
+					refusal = snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "A sibling slot's saved fleet state can't be read, so this device stopped signing.")
+					return nil
 				}
-				*result = *snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "A sibling slot's saved fleet state can't be read, so this device stopped signing.")
+				refusal, changed = snFleetPinConsent(state, networkId, work.Consent, expected, siblingPins)
+				if refusal == nil && changed && !self.saveState(state) {
+					return errors.New("the fleet state could not be saved")
+				}
 				return nil
-			}
-			refusal, changed = snFleetPinConsent(state, networkId, work.Consent, expected, siblingPin)
-			savedNow := true
-			if refusal == nil && changed {
-				savedNow = self.saveState(state)
-			}
-			if self.siblingPinLock != nil {
-				self.siblingPinLock.Unlock()
-			}
-			if !savedNow {
-				return errors.New("the fleet state could not be saved")
-			}
-			if refusal == nil && changed {
-				result.Action = SnFleetDeviceActionPinned
+			})
+			if savePinErr != nil {
+				return savePinErr
 			}
 		} else {
 			refusal, changed = snFleetPinConsent(state, networkId, work.Consent, expected, nil)
 			if refusal == nil && changed {
 				stateChanged = true
-				result.Action = SnFleetDeviceActionPinned
 			}
+		}
+		if refusal == nil && changed {
+			result.Action = SnFleetDeviceActionPinned
 		}
 		if refusal != nil {
 			// Any consent refusal stops processing this response immediately,
@@ -762,10 +802,13 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 		if stateChanged && !self.saveState(state) {
 			return errors.New("the fleet state could not be saved")
 		}
-		var siblingPin *SaltedColdkeyHash
-		if !state.hasColdkeyPin() && work.Authorization != nil && self.siblingColdkeyPin != nil {
-			var siblingErr error
-			siblingPin, siblingErr = self.loadSiblingColdkeyPin(networkId)
+		var siblingPins []*SaltedColdkeyHash
+		if work.Authorization != nil && self.siblingColdkeyPin != nil {
+			siblingErr := self.withSiblingPinLocks(func() error {
+				var err error
+				siblingPins, err = self.loadSiblingColdkeyPins(networkId)
+				return err
+			})
 			if siblingErr != nil {
 				*result = *snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "A sibling slot's saved fleet state can't be read, so this device stopped signing.")
 				return nil
@@ -773,7 +816,7 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 		}
 		// a device whose pins differ is told the authorization and offered no binding, so
 		// it can say why it isn't chosen
-		if refusal := snFleetCheckPins(state, networkId, work.Authorization, expected, siblingPin); refusal != nil {
+		if refusal := snFleetCheckPins(state, networkId, work.Authorization, expected, siblingPins); refusal != nil {
 			*result = *refusal
 		}
 		return nil
@@ -782,7 +825,19 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 	if err != nil {
 		return err
 	}
-	decision := snFleetCheckBinding(state, networkId, self.clientId, clientKey, work, expected)
+	var siblingPins []*SaltedColdkeyHash
+	if self.siblingColdkeyPin != nil {
+		siblingErr := self.withSiblingPinLocks(func() error {
+			var err error
+			siblingPins, err = self.loadSiblingColdkeyPins(networkId)
+			return err
+		})
+		if siblingErr != nil {
+			*result = *snFleetDeviceRefusal(SnFleetRefusalStateUnreadable, "A sibling slot's saved fleet state can't be read, so this device stopped signing.")
+			return nil
+		}
+	}
+	decision := snFleetCheckBinding(state, networkId, self.clientId, clientKey, work, expected, siblingPins)
 	if decision.refusal != nil {
 		if stateChanged && !self.saveState(state) {
 			return errors.New("the fleet state could not be saved")
@@ -796,15 +851,16 @@ func (self *SnFleetDevice) applyWork(ctx context.Context, state *snFleetDeviceSt
 	}
 	signed := decision.signed
 	action := SnFleetDeviceActionResent
-	if signed == nil {
-		if self.canSign != nil {
-			if err := self.canSign(); err != nil {
-				if stateChanged && !self.saveState(state) {
-					return errors.New("the fleet state could not be saved")
-				}
-				return err
+	// The runtime check also gates a resend: it is a signature leaving this device.
+	if self.canSign != nil {
+		if err := self.canSign(); err != nil {
+			if stateChanged && !self.saveState(state) {
+				return errors.New("the fleet state could not be saved")
 			}
+			return err
 		}
+	}
+	if signed == nil {
 		signature, err := self.signer.SignSnFleetBinding(work.BindingJson)
 		if err != nil {
 			return err
@@ -937,8 +993,7 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context, requireLocalHistor
 	}
 	state, migrated, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
-		// nothing readable to keep
-		state = &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: networkId.String(), ClientId: self.clientId.String()}
+		return nil, fmt.Errorf("the saved fleet state was left in place and leave did not run; back it up before explicit recovery: %w", err)
 	}
 	if !state.Left || migrated {
 		state.Left = true
@@ -984,7 +1039,7 @@ func (self *SnFleetDevice) leaveWithLock(ctx context.Context, requireLocalHistor
 			return nil, errSnFleetNoResult
 		}
 		if result.Error != nil {
-			return nil, errors.New(RedactColdkeyText(result.Error.Message))
+			return nil, errors.New("the server refused the leave request")
 		}
 		if result.Left {
 			back := result.EffectiveEpoch
@@ -1055,8 +1110,7 @@ func (self *SnFleetDevice) Reset() error {
 	}
 	state, _, err := snFleetLoadDeviceState(self.store.LoadSnFleetDeviceState(), networkId, self.clientId)
 	if err != nil {
-		// nothing readable to keep
-		state = &snFleetDeviceState{Schema: snFleetDeviceStateSchema, NetworkId: networkId.String(), ClientId: self.clientId.String()}
+		return fmt.Errorf("the saved fleet state was left in place and reset did not run; back it up before explicit recovery: %w", err)
 	}
 	state.Coldkey, state.ColdkeyHash, state.ConsentGeneration, state.Hotkey, state.Left = "", nil, 0, "", false
 	if !self.saveState(state) {

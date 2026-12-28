@@ -36,8 +36,7 @@ const (
 
 var (
 	saltedColdkeyDeriveMu sync.Mutex
-	ss58CandidateRe       = regexp.MustCompile(`\b5[1-9A-HJ-NP-Za-km-z]{46,47}\b`)
-	hex32CandidateRe      = regexp.MustCompile(`\b0[xX][0-9a-fA-F]{64}\b`)
+	hex32CandidateRe      = regexp.MustCompile(`0[xX][0-9a-fA-F]{64,}`)
 )
 
 // SaltedColdkeyHash stores a salted Argon2id hash of a 32-byte coldkey public key.
@@ -170,6 +169,33 @@ func RedactWalletLogText(text string, keepPublicHex bool) string {
 	return redactWalletText(text, 1000, !keepPublicHex)
 }
 
+func redactSs58Candidates(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] == '5' {
+			matched := 0
+			for _, length := range []int{48, 47} {
+				if i+length > len(text) {
+					continue
+				}
+				candidate := text[i : i+length]
+				if _, err := ss58.DecodeWithPrefix(candidate, saltedColdkeySs58Prefix); err == nil {
+					matched = length
+					break
+				}
+			}
+			if 0 < matched {
+				out.WriteString("[redacted-wallet]")
+				i += matched
+				continue
+			}
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
+}
+
 func redactWalletText(text string, maxRunes int, redactHex32 bool) string {
 	cleaned := strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
@@ -177,12 +203,7 @@ func redactWalletText(text string, maxRunes int, redactHex32 bool) string {
 		}
 		return r
 	}, text)
-	cleaned = ss58CandidateRe.ReplaceAllStringFunc(cleaned, func(candidate string) string {
-		if _, err := ss58.DecodeWithPrefix(candidate, saltedColdkeySs58Prefix); err == nil {
-			return "[redacted-wallet]"
-		}
-		return candidate
-	})
+	cleaned = redactSs58Candidates(cleaned)
 	if redactHex32 {
 		cleaned = hex32CandidateRe.ReplaceAllString(cleaned, "[redacted-hex]")
 	}

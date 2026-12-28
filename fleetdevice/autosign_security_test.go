@@ -472,8 +472,12 @@ func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
 		work.Consent = testingFleetConsent(t, testingFleetOtherColdkeySeed, testingFleetNetworkId, 2)
 		newServer := &testingFleetServer{store: newStore, work: work}
 		newDevice := newTestingFleetDevice(t, newServer, newSigner, newStore)
-		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return DeviceStateColdkeyPin(siblingStore.LoadSnFleetDeviceState(), networkId)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			pin, err := DeviceStateColdkeyPin(siblingStore.LoadSnFleetDeviceState(), networkId)
+			if err != nil || pin == nil {
+				return nil, err
+			}
+			return []*SaltedColdkeyHash{pin}, nil
 		})
 
 		res, err := newDevice.CheckSync(ctx)
@@ -512,8 +516,8 @@ func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
 			},
 		}
 		newDevice := newTestingFleetDevice(t, newServer, newSigner, newStore)
-		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return hashA, nil
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			return []*SaltedColdkeyHash{hashA}, nil
 		})
 		res, err := newDevice.CheckSync(ctx)
 		if err != nil {
@@ -552,8 +556,12 @@ func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
 			},
 		}
 		newDevice := newTestingFleetDevice(t, newServer, newTestingFleetSigner(t), newStore)
-		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return DeviceStateColdkeyPin(oldStore.LoadSnFleetDeviceState(), networkId)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			pin, err := DeviceStateColdkeyPin(oldStore.LoadSnFleetDeviceState(), networkId)
+			if err != nil || pin == nil {
+				return nil, err
+			}
+			return []*SaltedColdkeyHash{pin}, nil
 		})
 		res, err := newDevice.CheckSync(ctx)
 		if err != nil {
@@ -582,11 +590,19 @@ func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
 				Consent:          testingFleetConsent(t, testingFleetOtherColdkeySeed, testingFleetNetworkId, 1),
 			},
 		}, newTestingFleetSigner(t), storeB)
-		devA.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return DeviceStateColdkeyPin(storeB.LoadSnFleetDeviceState(), networkId)
+		devA.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			pin, err := DeviceStateColdkeyPin(storeB.LoadSnFleetDeviceState(), networkId)
+			if err != nil || pin == nil {
+				return nil, err
+			}
+			return []*SaltedColdkeyHash{pin}, nil
 		})
-		devB.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return DeviceStateColdkeyPin(storeA.LoadSnFleetDeviceState(), networkId)
+		devB.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			pin, err := DeviceStateColdkeyPin(storeA.LoadSnFleetDeviceState(), networkId)
+			if err != nil || pin == nil {
+				return nil, err
+			}
+			return []*SaltedColdkeyHash{pin}, nil
 		})
 
 		start := make(chan struct{})
@@ -636,8 +652,12 @@ func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
 			},
 		}
 		newDevice := newTestingFleetDevice(t, newServer, newTestingFleetSigner(t), newStore)
-		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
-			return DeviceStateColdkeyPin("not-json", networkId)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) ([]*SaltedColdkeyHash, error) {
+			pin, err := DeviceStateColdkeyPin("not-json", networkId)
+			if err != nil || pin == nil {
+				return nil, err
+			}
+			return []*SaltedColdkeyHash{pin}, nil
 		})
 		res, err := newDevice.CheckSync(ctx)
 		if err != nil {

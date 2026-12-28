@@ -244,10 +244,12 @@ type testingFleetServer struct {
 
 	network string
 
-	work       *snFleetDeviceWork
-	workErr    error
-	workAsked  []bool
-	workArgs   []snFleetDeviceWorkArgs
+	work      *snFleetDeviceWork
+	workErr   error
+	workAsked []bool
+	workArgs  []snFleetDeviceWorkArgs
+	// runs after the work is chosen, before it is returned, with no lock held
+	onWork     func()
 	signatures []*snFleetDeviceSignatureArgs
 	signErr    error
 	// the order of everything that happened, for ordering checks
@@ -276,17 +278,25 @@ func (self *testingFleetServer) snFleetByJwt() string {
 
 func (self *testingFleetServer) snFleetDeviceWork(_ context.Context, args *snFleetDeviceWorkArgs) (*snFleetDeviceWork, error) {
 	self.lock.Lock()
-	defer self.lock.Unlock()
 	self.workAsked = append(self.workAsked, args.NeedConsent)
 	self.workArgs = append(self.workArgs, *args)
-	if self.workErr != nil {
-		return nil, self.workErr
-	}
+	workErr := self.workErr
+	var work *snFleetDeviceWork
 	if self.work == nil {
-		return &snFleetDeviceWork{NextCheckSeconds: 21600}, nil
+		work = &snFleetDeviceWork{NextCheckSeconds: 21600}
+	} else {
+		copied := *self.work
+		work = &copied
 	}
-	work := *self.work
-	return &work, nil
+	onWork := self.onWork
+	self.lock.Unlock()
+	if onWork != nil {
+		onWork()
+	}
+	if workErr != nil {
+		return nil, workErr
+	}
+	return work, nil
 }
 
 func (self *testingFleetServer) snFleetDeviceSignature(_ context.Context, args *snFleetDeviceSignatureArgs) (*snFleetDeviceSignatureResult, error) {
