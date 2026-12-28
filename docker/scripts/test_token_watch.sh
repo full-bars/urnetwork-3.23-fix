@@ -45,12 +45,14 @@ make_lib() {
 }
 
 # run <lib path> <token exp or empty> <user> <password>: two checks in
-# one shell, then the number of sign-in calls.
+# one shell, then the number of sign-in calls, or shell-exit-<status> when the
+# helper shell itself failed so the test cannot read that as zero calls.
 run() {
     : > "$tmp/calls"
     rm -rf "${tmp:?}/home"
     mkdir -p "$tmp/home/.urnetwork"
     [ -n "$2" ] && token "$2" > "$tmp/home/.urnetwork/jwt"
+    status=0
     CALLS="$tmp/calls" HOME="$tmp/home" PROVIDER_BIN="$tmp/provider" \
     USER_AUTH="$3" PASSWORD="$4" PROVIDER_MODE=stable sh -c '
         set -e
@@ -58,7 +60,11 @@ run() {
         log() { :; }
         func_refresh_expired_token
         func_refresh_expired_token
-    ' "$1" "$1"
+    ' "$1" "$1" || status=$?
+    if [ "$status" -ne 0 ]; then
+        printf 'shell-exit-%s' "$status"
+        return
+    fi
     wc -l < "$tmp/calls" | tr -d ' '
 }
 
@@ -74,6 +80,11 @@ for script in provider_common.sh pelican_panel.sh; do
 done
 check "pelican_panel.sh: jwt branch starts the token watcher" \
     "$(sed -n '/^if \[ "\$BUILD" = "jwt" \]/,/^else$/p' "$HERE/pelican_panel.sh" | grep -c '^ *func_start_token_watch$' | awk '{print ($1>0)?"yes":"no"}')" yes
+badlib="$tmp/failing_refresh.sh"
+cat > "$badlib" <<'BAD_EOF'
+func_refresh_expired_token() { return 1; }
+BAD_EOF
+check "a failed helper shell is reported" "$(run "$badlib" 1 u p)" "shell-exit-1"
 
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
