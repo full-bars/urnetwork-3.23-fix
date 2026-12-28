@@ -242,3 +242,70 @@ func TestWatcherRenewalUsesStoredNetworkIDWhenAccountHasNone(t *testing.T) {
 		t.Fatalf("stored entry = %+v ok=%v, want renewed token with stored network", got, ok)
 	}
 }
+
+func TestWatcherSkipsRenewalUnderExpiredAccountToken(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	network := connect.NewId().String()
+	id := connect.NewId()
+	now := time.Unix(1700000000, 0)
+	// The account token is expired on the watcher's clock.
+	account := sessionTestToken(network, "", now.Add(-time.Hour))
+	if err := os.MkdirAll(filepath.Join(home, ".urnetwork"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".urnetwork", "jwt"), []byte(account), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".urnetwork", "store")
+	defer withGlobalStore(t, path)()
+	old := sessionTestToken(network, id.String(), now.Add(30*time.Minute))
+	if err := globalClientJWTStore.Put("k", clientJWTEntry{ByClientJWT: old, ClientID: id.String(), NetworkID: network, MintedAt: now.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	prev := renewClientJWTFn
+	defer func() { renewClientJWTFn = prev }()
+	called := make(chan struct{}, 1)
+	renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+		select {
+		case called <- struct{}{}:
+		default:
+		}
+		return sessionTestToken(network, id.String(), now.Add(24*time.Hour)), nil
+	}
+	attempted := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := proxyJWTWatcherConfig{
+		IdentityKey: "k", ClientID: id, CurrentJWT: old, ProxyIndex: -1,
+		Replacement: make(chan clientJWTEntry, 1),
+		OOB:         connect.NewApiOutOfBandControl(ctx, nil, old, ""),
+		recovery:    &identityRecovery{now: func() time.Time { return now }, sleep: func(context.Context, time.Duration) error { return nil }},
+		after: func(time.Duration) <-chan time.Time {
+			select {
+			case attempted <- struct{}{}:
+			default:
+			}
+			return make(chan time.Time)
+		},
+	}
+	done := make(chan struct{})
+	go func() { runProxyJWTWatcher(ctx, cfg); close(done) }()
+	select {
+	case <-attempted:
+	case <-called:
+		cancel()
+		<-done
+		t.Fatal("watcher renewed under an account token expired on its clock")
+	}
+	cancel()
+	<-done
+	if len(called) != 0 {
+		t.Fatal("watcher called renewal under an expired account token")
+	}
+	got, ok := newClientJWTStore(path).Get("k")
+	if !ok || got.ByClientJWT != old {
+		t.Fatalf("stored entry = %+v ok=%v, want the old token", got, ok)
+	}
+}

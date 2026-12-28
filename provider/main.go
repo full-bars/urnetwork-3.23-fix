@@ -602,10 +602,16 @@ var ErrTokenInvalid = errors.New("auth: token is invalid or expired")
 // validateJWTExpiry parses the JWT locally to check the 'exp' claim.
 // It returns ErrTokenInvalid if the token is definitely expired (with 30s leeway).
 func validateJWTExpiry(byJwt string) error {
+	return validateJWTExpiryAt(byJwt, time.Now())
+}
+
+// validateJWTExpiryAt is validateJWTExpiry at an explicit time, so a caller
+// with an injected clock (the renewal watcher) decides expiry on that clock.
+func validateJWTExpiryAt(byJwt string, now time.Time) error {
 	expParser := gojwt.NewParser()
 	if tok, _, parseErr := expParser.ParseUnverified(byJwt, gojwt.MapClaims{}); parseErr == nil {
 		if claims, ok := tok.Claims.(gojwt.MapClaims); ok {
-			if exp, ok := claims["exp"].(float64); ok && time.Now().Unix() > int64(exp)+30 {
+			if exp, ok := claims["exp"].(float64); ok && now.Unix() > int64(exp)+30 {
 				return ErrTokenInvalid
 			}
 		}
