@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/docopt/docopt-go"
+	"github.com/urnetwork/connect"
+)
+
+func TestRecoveryStartupCustody(t *testing.T) {
+	for _, mode := range []string{"mismatched", "bad-id", "wrong-network", "corrupt", "hold"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			entry := f.old
+			key := f.cfg.IdentityKey
+			switch mode {
+			case "mismatched":
+				entry.ByClientJWT = sessionTestToken(f.network, connect.NewId().String(), f.now)
+			case "bad-id":
+				entry.ClientID = "broken"
+			case "wrong-network":
+				entry.ByClientJWT = sessionTestToken(connect.NewId().String(), entry.ClientID, f.now)
+			case "corrupt":
+				if err := os.WriteFile(globalClientJWTStore.path, []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				globalClientJWTStore = newClientJWTStore(globalClientJWTStore.path)
+				key = "new"
+			case "hold":
+				recordRecoveryHold(f.account, time.Hour, f.now)
+				key = "new"
+			}
+			if key != "new" {
+				if err := globalClientJWTStore.Put(key, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			renewClientJWTFn = func(_ context.Context, _, _ string, id connect.Id, _ string, _ *connect.ClientStrategy) (string, error) {
+				if id != f.cfg.ClientID {
+					t.Fatal("wrong renewal target")
+				}
+				return f.old.ByClientJWT, nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			strategy := connect.NewClientStrategyWithDefaults(ctx)
+			got, id, _, err := provideAuth(ctx, strategy, ":", docopt.Opts{}, "node", key)
+			if mode == "mismatched" || mode == "bad-id" {
+				if err != nil || got != f.old.ByClientJWT || id != f.cfg.ClientID {
+					t.Fatalf("lost usable identity: %v", err)
+				}
+				if saved, _ := newClientJWTStore(globalClientJWTStore.path).Get(key); saved.ClientID != f.old.ClientID || saved.ByClientJWT != got {
+					t.Fatal("repair did not persist")
+				}
+			} else {
+				var deferred *storedRenewalFailure
+				if !errors.As(err, &deferred) {
+					t.Fatalf("unsafe startup did not defer: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryConfirmationSafety(t *testing.T) {
+	for _, mode := range []string{"account", "wrong-network", "rate", "expired", "wrong-id"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			d := &damagedStoredIdentity{Account: f.account, Confirm: true, Entry: f.old}
+			calls := 0
+			decision, _, err := handleDamagedSavedIdentity(context.Background(), d, f.account, f.cfg.IdentityKey, globalClientJWTStore,
+				func(context.Context, string, connect.Id) (string, error) {
+					calls++
+					switch mode {
+					case "account":
+						return "", errClientMissing
+					case "rate":
+						return "", &connect.HttpStatusError{StatusCode: 429, RetryAfter: time.Hour}
+					case "expired":
+						return sessionTestToken(f.network, f.old.ClientID, time.Unix(1, 0)), nil
+					case "wrong-id":
+						return sessionTestToken(f.network, connect.NewId().String(), f.now), nil
+					default:
+						return sessionTestToken(connect.NewId().String(), f.old.ClientID, f.now), nil
+					}
+				}, f.r.sleep, func() bool { return mode != "account" })
+			if decision != retryDamagedIdentity || err == nil || mode == "account" && calls != 0 {
+				t.Fatalf("decision %d calls %d error %v", decision, calls, err)
+			}
+			if mode == "rate" {
+				b, err := readRecoveryBudgetFile(recoveryBudgetPath(f.network), f.now)
+				if err != nil || b.Refusals != 1 {
+					t.Fatalf("missing hold: %v %v", b, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryPreservesUnreadableStore(t *testing.T) {
+	f := newRecoveryFixture(t)
+	for _, data := range []string{"", "null", "{"} {
+		if err := os.WriteFile(globalClientJWTStore.path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := globalClientJWTStore.rotateSameIdentity(f.cfg.IdentityKey, f.old, func() bool { return true }); err == nil {
+			t.Fatal("renewal overwrote an unreadable store")
+		}
+		if raw, err := os.ReadFile(globalClientJWTStore.path); err != nil || string(raw) != data {
+			t.Fatal("lost original bytes")
+		}
+	}
+}

@@ -745,14 +745,23 @@ func handleDamagedSavedIdentity(
 			return retryDamagedIdentity, clientJWTEntry{}, err
 		}
 	}
+	if !current() {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during confirmation")
+	}
 	renewedJwt, renewErr := renew(ctx, damaged.Account, clientID)
+	if retryAfter, ok := renewalRefusal(renewErr); ok {
+		recordRecoveryHold(account, retryAfter, time.Now())
+	}
+	if !current() {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed during renewal")
+	}
 	if renewErr == nil {
-		if renewedJwt == "" {
-			return retryDamagedIdentity, clientJWTEntry{}, errors.New("renewal returned no client login")
-		}
 		networkID := accountNetworkId(account)
 		if networkID == "" {
 			networkID = damaged.Entry.NetworkID
+		}
+		if err := validateRenewedLogin(renewedJwt, clientID, networkID, time.Now()); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
 		}
 		next := clientJWTEntry{
 			ByClientJWT: renewedJwt,
@@ -885,4 +894,13 @@ func closeIdentityTransport(t providerPlatformTransport) {
 	} else {
 		t.Close()
 	}
+}
+
+func validateRenewedLogin(token string, id connect.Id, network string, now time.Time) error {
+	exp := parseJWTExpiryTime(token)
+	actual := accountNetworkId(token)
+	if jwtClientId(token) != id.String() || exp == nil || !exp.After(now) || (actual != "" && network != "" && actual != network) {
+		return errors.New("renewal returned an invalid client login")
+	}
+	return nil
 }
