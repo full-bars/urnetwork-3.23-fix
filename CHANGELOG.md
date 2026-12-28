@@ -20,7 +20,7 @@
 
 ### Added
 
-- **Quiet log level (opt-in).** `urnet-tools set log-level quiet` (or `URNETWORK_LOG_LEVEL=quiet`) hides the successful `[net][s]select` lines, `[contract] acquired`, `closed` and `checkpointed`, `contract set`, the per-tag pool lines and the per-proxy `[traffic]` lines, live, with no restart. A `[health][backend]` summary every 5 minutes and a warning when a proxy has no good backend request replace them. Errors, warnings and state changes stay. The default stays `normal`.
+- **Quiet log level (opt-in).** `urnet-tools set log-level quiet` (or `URNETWORK_LOG_LEVEL=quiet`) hides the successful `[net][s]select` lines, `[contract] acquired`, `closed` and `checkpointed`, `contract set`, the per-tag pool lines and the per-proxy `[traffic]` lines, live, with no restart. A `[health][backend]` summary every 5 minutes replaces them, at `quiet` only. A warning when a proxy has no good backend request shows at both levels, and at `normal` it is coalesced to at most one warning and one recovery line every 5 minutes. Errors, warnings and state changes stay. The default stays `normal`.
 
 - **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
 

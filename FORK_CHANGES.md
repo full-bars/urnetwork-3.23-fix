@@ -5374,7 +5374,7 @@ Command help displays real flags and descriptions across `status`, `top`, `provi
 
 ## Quiet log level and backend health summary (2026-12-27)
 
-**Purpose**: Cut the log volume of a large proxy pool without losing the facts that the per-request lines carried. Opt-in, never the default.
+**Purpose**: Cut the log volume of a large proxy pool without losing the facts that the per-request lines carried. Opt-in, never the default. The `[health][backend]` warning and recovery lines show at both levels, coalesced to at most one of each every 5 minutes at `normal`. The summary is `quiet` only.
 
 **Files Modified**: `log_quiet.go` and `backend_health.go` (new), `net_http.go`, `transfer_contract_manager.go`, `transfer.go`, `message_pool.go`, `proxy_health.go`, `provider/log_level.go` (new), `provider/main.go`, `provider/control_socket.go`, `provider/control_state.go`, `internal/urnettools`.
 

@@ -23,6 +23,12 @@ const (
 const (
 	backendCheckInterval   = 30 * time.Second
 	backendSummaryInterval = 5 * time.Minute
+	// backendWarnInterval is the least time between two backend health lines at
+	// the normal log level. Quiet mode has the summary to explain the level and
+	// writes each state change as it happens. Normal mode has no summary, so the
+	// lines are coalesced to this pace: a proxy that keeps failing and
+	// recovering costs at most one warning and one recovery line per interval.
+	backendWarnInterval = 5 * time.Minute
 	// backendNamedLimit is how many proxies one line names. The rest are counted.
 	backendNamedLimit = 5
 )
@@ -166,6 +172,21 @@ type backendReporter struct {
 	lastSummary time.Time
 	prevBytes   map[string][2]uint64
 	prevTotals  connect.ContractTotals
+
+	// normal log level state, held until the rate limit allows the next line
+	lastWarn         time.Time
+	pendingFailing   map[int]pendingBackend
+	pendingRecovered map[int]connect.BackendProxyProblem
+	warned           map[int]bool
+}
+
+// pendingBackend is a slot the tracker named, waiting for the next normal-mode
+// health line.
+type pendingBackend struct {
+	problem connect.BackendProxyProblem
+	// at is when the tracker named the slot, so the age the line prints counts
+	// to the moment the line is written
+	at time.Time
 }
 
 // reset starts a new window, for the moment quiet is turned on.
@@ -175,7 +196,91 @@ func (self *backendReporter) reset(now time.Time) {
 	self.prevTotals = self.totals()
 	// drop request counts from before
 	self.tracker.TakeWindow(nil, now)
+	self.resetNormal()
+}
+
+// resetNormal starts the normal level over. Every slot that is failing now is
+// named again, so a switch to normal keeps showing the trouble it has.
+func (self *backendReporter) resetNormal() {
+	self.lastWarn = time.Time{}
+	self.pendingFailing = map[int]pendingBackend{}
+	self.pendingRecovered = map[int]connect.BackendProxyProblem{}
+	self.warned = map[int]bool{}
 	self.tracker.ResetReported()
+}
+
+func (self *backendReporter) initNormal() {
+	if self.pendingFailing == nil {
+		self.pendingFailing = map[int]pendingBackend{}
+	}
+	if self.pendingRecovered == nil {
+		self.pendingRecovered = map[int]connect.BackendProxyProblem{}
+	}
+	if self.warned == nil {
+		self.warned = map[int]bool{}
+	}
+}
+
+// tickNormal checks the backend health while the log level is normal. The
+// summary is quiet only. The failing and recovery lines are the same ones quiet
+// mode writes, coalesced into at most one failing line and one recovery line
+// per backendWarnInterval, so a proxy that flaps cannot flood the log.
+func (self *backendReporter) tickNormal(now time.Time) {
+	self.initNormal()
+	failing, recovered := self.tracker.Check(self.states(), now)
+	for _, p := range failing {
+		self.pendingFailing[p.Index] = pendingBackend{problem: p, at: now}
+		delete(self.pendingRecovered, p.Index)
+	}
+	for _, p := range recovered {
+		delete(self.pendingFailing, p.Index)
+		self.pendingRecovered[p.Index] = p
+	}
+	if now.Sub(self.lastWarn) < backendWarnInterval {
+		return
+	}
+	self.flushNormal(now)
+}
+
+// flushNormal writes the lines the rate limit held.
+func (self *backendReporter) flushNormal(now time.Time) {
+	failing := make([]connect.BackendProxyProblem, 0, len(self.pendingFailing))
+	for _, pending := range self.pendingFailing {
+		problem := pending.problem
+		if since := now.Sub(pending.at); 0 < since {
+			problem.Since += since
+		}
+		failing = append(failing, problem)
+	}
+	// A slot that failed and recovered between two lines was never announced as
+	// failing, so there is no recovery to report for it.
+	recovered := make([]connect.BackendProxyProblem, 0, len(self.pendingRecovered))
+	for index, p := range self.pendingRecovered {
+		if self.warned[index] {
+			recovered = append(recovered, p)
+		}
+		delete(self.warned, index)
+	}
+	sortBackendProblemsByIndex(failing)
+	sortBackendProblemsByIndex(recovered)
+	if 0 < len(failing) {
+		self.logf(backendFailingLine(failing))
+		for _, p := range failing {
+			self.warned[p.Index] = true
+		}
+	}
+	if 0 < len(recovered) {
+		self.logf(backendRecoveredLine(recovered))
+	}
+	self.pendingFailing = map[int]pendingBackend{}
+	self.pendingRecovered = map[int]connect.BackendProxyProblem{}
+	if 0 < len(failing) || 0 < len(recovered) {
+		self.lastWarn = now
+	}
+}
+
+func sortBackendProblemsByIndex(problems []connect.BackendProxyProblem) {
+	sort.Slice(problems, func(i int, j int) bool { return problems[i].Index < problems[j].Index })
 }
 
 func (self *backendReporter) tick(now time.Time) {
@@ -241,7 +346,8 @@ func writeContractEvents(dir string, lines []string) error {
 	return os.Rename(tmp, path)
 }
 
-// runBackendHealthLog writes the quiet level's replacement lines.
+// runBackendHealthLog writes the quiet level's replacement lines and the
+// backend health warnings, which show at both log levels.
 func runBackendHealthLog(ctx context.Context) {
 	reporter := &backendReporter{
 		tracker: connect.BackendHealth(),
@@ -263,12 +369,21 @@ func runBackendHealthLog(ctx context.Context) {
 			return
 		case now = <-ticker.C:
 		}
+		if lastCheck.IsZero() {
+			lastCheck = now
+		}
 		if !connect.QuietLog() {
 			if quiet {
 				quiet = false
 				if dir, ok := proxyHealthDir(); ok {
 					os.Remove(filepath.Join(dir, contractEventsFileName))
 				}
+				reporter.resetNormal()
+				lastCheck = now
+			}
+			if backendCheckInterval <= now.Sub(lastCheck) {
+				lastCheck = now
+				reporter.tickNormal(now)
 			}
 			continue
 		}

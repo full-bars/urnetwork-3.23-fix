@@ -236,6 +236,8 @@ On a host with many proxies, most log bytes are `[net][s]select`, `[contract]` a
 
 Errors, warnings and state changes still show. To check one proxy in detail, use `normal` for a short time.
 
+The `[health][backend]` warning when a proxy stops reaching the backend shows at both log levels. At `normal` it comes at most once every 5 minutes.
+
 If you see `[health][backend] ... no good backend request`, the named proxy failed 3 or more requests in 5 minutes and none worked. Read the error at the end of the line:
 
 - `HTTP 401` or `403`: the platform refused the proxy's identity.

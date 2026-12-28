@@ -1163,6 +1163,8 @@ Errors, warnings and state changes are never hidden. A failed `[net][s]select` l
 
 ### The summary
 
+The summary is written at the `quiet` level only. The failing and recovery lines in the next section show at both levels.
+
 ```
 ❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GB) closed=1180 acked=310.00 MB denied=4; traffic rx=2.10 GB tx=1.90 GB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
 ```
@@ -1186,7 +1188,9 @@ A request with no answer, an HTTP 401, 403, 429 or 5xx counts as an error. Only 
 ✅ [health][backend] 40 reach the backend again: proxy[1] (...); and 35 more
 ```
 
-Each line names 5 proxies and counts the rest. There is at most one line of each kind every 30 seconds. A proxy is reported once for each failure period. `[health][backend]` lines also go to the important log.
+Each line names 5 proxies and counts the rest. A proxy is reported once for each failure period. `[health][backend]` lines also go to the important log.
+
+These two lines show at both log levels. At `quiet` a line is written as soon as a check sees the change, so there is at most one line of each kind every 30 seconds. At `normal` the lines are coalesced: at most one warning and one recovery line every 5 minutes. The warning then names the proxies that are still failing, with the full age of the failure. A proxy that fails and recovers between two lines at `normal` is not named.
 
 ---
 
