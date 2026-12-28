@@ -152,17 +152,17 @@ func TestRedactProxyCredentialsKeepsEachAddress(t *testing.T) {
 	}{
 		{
 			name: "comma separated",
-			in:   "http://u:pw@first.example:1080,http://v:***@second.example:1080",
+			in:   "http://u:pw@first.example:1080,http://v:pw2@second.example:1080",
 			want: "http://first.example:1080,http://second.example:1080",
 		},
 		{
 			name: "semicolon separated",
-			in:   "socks5://u:pw@first.example:1080;socks5://v:***@second.example:1080",
+			in:   "socks5://u:pw@first.example:1080;socks5://v:pw2@second.example:1080",
 			want: "socks5://first.example:1080;socks5://second.example:1080",
 		},
 		{
 			name: "space separated",
-			in:   "http://u:pw@first.example:1080 http://v:***@second.example:1080",
+			in:   "http://u:pw@first.example:1080 http://v:pw2@second.example:1080",
 			want: "http://first.example:1080 http://second.example:1080",
 		},
 	} {
@@ -278,27 +278,27 @@ func TestRedactProxyCredentialsSchemeDelimiters(t *testing.T) {
 		},
 		{
 			name: "a comma in the password",
-			in:   `Get "socks5://demo:***@` + hostPort + tail,
+			in:   `Get "socks5://demo:pre,fix@` + hostPort + tail,
 			want: `Get "socks5://` + hostPort + `/health": connection refused`,
 		},
 		{
 			name: "a pipe in the password",
-			in:   `Get "socks5://demo:***@` + hostPort + tail,
+			in:   `Get "socks5://demo:pre|fix@` + hostPort + tail,
 			want: `Get "socks5://` + hostPort + `/health": connection refused`,
 		},
 		{
 			name: "a bracket in the password",
-			in:   `Get "socks5://demo:***@` + hostPort + tail,
+			in:   `Get "socks5://demo:pre[fix]@` + hostPort + tail,
 			want: `Get "socks5://` + hostPort + `/health": connection refused`,
 		},
 		{
 			name: "a paren and a brace in the password",
-			in:   `Get "socks5://demo:***@` + hostPort + tail,
+			in:   `Get "socks5://demo:pre(fix){x}@` + hostPort + tail,
 			want: `Get "socks5://` + hostPort + `/health": connection refused`,
 		},
 		{
 			name: "a backslash the printer doubled",
-			in:   `Get "socks5://demo:***@` + hostPort + tail,
+			in:   `Get "socks5://demo:pre\\fix@` + hostPort + tail,
 			want: `Get "socks5://` + hostPort + `/health": connection refused`,
 		},
 		{
