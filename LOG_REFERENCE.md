@@ -1184,9 +1184,21 @@ An hourly retry sweep is performed to wake stalled transports. This marker logs 
 
 ---
 
+## Start-up and run-time warnings
+
+These lines name a state that needs your action. The provider keeps running after each one.
+
+- **State folder.** At start the provider warns when its state folder does not outlive its container or the machine. The warning title is one of `This device's identity is lost at every reboot`, `This device's identity is lost when its container stops` or `This device's identity is lost with its container`. Keep the state folder on a volume. See [Troubleshooting](docs/Troubleshooting.md#the-log-says-the-state-folder-will-be-lost).
+- **Newer release.** The provider asks the release feed two minutes after start and every six hours. When a newer release is out and nothing installs it, the warning title is `provider <tag> is out, and this provider runs <build>`. A container is told to pull the new image. Any other install is told to run `urnet-tools update`, or its package manager's command. Set `URNETWORK_NO_RELEASE_CHECK=1` to stop the check.
+- **Account token expired.** `[auth] account token expired: new and renewing slots are parked, slots with a valid client token keep running until it expires. ACTION: ...` New and renewing slots wait for a new token. Sign in again with `urnetwork auth -f`. Do not restart. The message is written once for each period, not for each slot.
+- **`dns_backup` setting.** The provider logs `[control] dns_backup setting could not be read: <error>, in force: <value>` when the saved setting cannot be read. `urnet-tools` commands log `dns_backup setting could not be read, falling back to the default: <error>` and use `on`.
+- **Metrics address.** `[metrics] could not serve /metrics on Tailscale address <address>: <error>` means the `/metrics` endpoint did not start on that address. A redirect does not count as reachable.
+
 ## 🔇 Quiet log level and `[health][backend]`
 
 The default log level is `normal`. `urnet-tools set log-level quiet` hides the lines that fill most of a large log. The change is live. `urnet-tools set log-level normal` brings them back. `URNETWORK_LOG_LEVEL=quiet` sets it at start. A saved setting wins over the variable.
+
+We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem.
 
 On a sample of about 22 minutes from a host with about 2000 proxies, the hidden lines were about 94% of the log bytes.
 

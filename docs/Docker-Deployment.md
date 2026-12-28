@@ -478,12 +478,24 @@ For traffic telemetry, use the Prometheus `/metrics` endpoint. It is on by defau
 | `URNETWORK_PROFILE` | Optional | Hardware profile (`auto`, `lowmem`, `eco`, `turbo-v4`, `turbo-v8`). |
 | `TURBO` | Optional | Shorthand for turbo mode (`v4` or `v8`). |
 | `URNETWORK_METRICS` | Optional | Prometheus listen address (e.g. `:9100`). |
+| `URNETWORK_LOG_LEVEL` | Optional | `normal` (default) or `quiet`. Read at start. A saved `log-level` setting wins. We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem. |
+| `URNETWORK_PORT_MAPPING` | Optional | `0` turns off the router port mapping for the extender. It is on by default. Add `--no-port-mapping` to `PROVIDER_ARGS` to get the same result. |
+| `URNETWORK_FLEET_AUTO_SIGN` | Optional | `0` stops this container from asking for or signing a Top 200 fleet binding. It is on by default. Add `--no-fleet-auto-sign` to `PROVIDER_ARGS` to get the same result. |
+| `URNETWORK_NO_RELEASE_CHECK` | Optional | `1` stops the provider from reading the release feed. |
 | `ALL_OPERATORS` | Optional | Set to `1` to run `provide --all-operators`: one child provider per operator in the published list. The single `USER_AUTH`/`PASSWORD` login is skipped because each operator signs in on its own. See [Multi-Operator](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Multi-Operator). |
 | `AUTO_REGISTER` | Optional | With `ALL_OPERATORS=1`: add `--auto-register`, signing in to each operator with the hotkey. Requires `HOTKEY_SEED_FILE`. |
 | `HOTKEY_SEED_FILE` | Optional | With `ALL_OPERATORS=1`: path to the 32-byte hotkey seed used by `--auto-register`. Mount the file read-only. |
 | `ALLOW_CLIENT_REGISTRATION` | Optional | `auto`, `Y` or `N`. `Y` always adds `--allow-client-registration`; `N` never does; `auto` adds it only when `/root/.urnetwork` has neither `.provider.key` nor an `operators/` directory (a fresh identity). |
 | `MAX_MEMORY` | Optional | Passed as `--max-memory=<mem>`, for example `2gib`. With `ALL_OPERATORS=1` the supervisor splits it across the operator children. |
 | `PROVIDER_ARGS` | Optional | Extra `provide` arguments appended verbatim and split on whitespace, for v33 flags without a dedicated variable (for example `--operators-url=... --operators-refresh=30m`). |
+
+### Crashes, restarts and sign-in
+
+- After three provider crashes in a row, the container exits with code 1. It keeps your login. Docker starts the container again only when a restart policy is set, such as `--restart unless-stopped`. Keep that policy.
+- A crash of any kind keeps the saved login. Only exit code 78 clears it.
+- Keep your `/root/.urnetwork` volume. A container with no volume gets a new client key, and the provider warns about it at start.
+- In the Pelican panel with `USER_AUTH` and `PASSWORD`, the start checks the token while the provider runs. It checks every 600 seconds (`TOKEN_WATCH_SECONDS`). It signs in again when the token has expired. The provider picks up the new token without a restart.
+- Set these settings when you create the container, with `-e`. Use the variables in the table above.
 
 ### 🧩 Multi-Operator Flags
 

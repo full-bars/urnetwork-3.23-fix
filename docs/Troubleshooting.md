@@ -202,7 +202,12 @@ Exit 75 has two causes. Read the exit log line before you act.
 2. Find it in [Exit codes](#exit-codes).
 3. Read the log. Run `docker exec <container> logs` when RAM logs are on. If it prints `RAMLOGS are not enabled`, run `docker logs <container>` instead.
 4. Exit 78: the start script already tried to sign in again. Check that `USER_AUTH` and `PASSWORD`, or `URNETWORK_AUTH_CODE`, are set correctly.
-5. Any other code points to a configuration or environment problem. The `FATAL` message names it.
+5. Exit 1 after three crashes in a row: the container keeps its login. Set a restart policy such as `--restart unless-stopped`, so Docker starts the container again.
+6. Any other code points to a configuration or environment problem. The `FATAL` message names it.
+
+### The log says the state folder will be lost
+
+At start the provider warns when its state folder does not outlive the container or the machine. The warning names the cause, for example `This device's identity is lost with its container`. Keep your `/root/.urnetwork` volume. A new container with no volume registers a new device.
 
 More container setup help is in [Docker Deployment](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment).
 
@@ -235,7 +240,7 @@ On a host with many proxies, most log bytes are `[net][s]select`, `[contract]` a
 2. Watch the `[health][backend]` line. It comes every 5 minutes.
 3. To get all lines back, run `urnet-tools set log-level normal`.
 
-Errors, warnings and state changes still show. To check one proxy in detail, use `normal` for a short time.
+Errors, warnings and state changes still show. We do not recommend `quiet` while you are troubleshooting. It hides lines that can help find the problem. To check one proxy in detail, use `normal` for a short time.
 
 The `[health][backend]` warning when a proxy stops reaching the backend shows at both log levels. At `normal` it comes at most once every 5 minutes.
 
@@ -268,6 +273,7 @@ Check the self-heal state with `urnet-tools self-heal status`.
 | :--- | :--- | :--- |
 | Proxies are marked `NEVER UP` or `DROPPED` | `urnet-tools proxy health` (read only) | Fix or replace the failing proxies. To drop them, run `urnet-tools proxy remove-dead`. |
 | No traffic flows | `urnet-tools proxy traffic` (read only) | See the [proxy problems table](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide#-troubleshooting) and the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md) for `[proxy]` lines. |
+| Proxies are missing or earn nothing | `urnet-tools proxy doctor` (read only, changes nothing). Use `--dry-run` to skip the platform questions. | Follow the verdict and its next step. Exit code 0 means no warnings, 2 means warnings, 1 means the state could not be read. |
 | `proxy refresh` exits with 52 | The provider has run for less than 8 hours. | Wait, or run `urnet-tools proxy refresh --force`. |
 | `[proxy][udp] ... tcp only, no udp` | The line names the cause and when the proxy is checked again. | The proxy still serves TCP. If one proxy repeats the line for hours, ask the proxy seller for SOCKS5 UDP ASSOCIATE support, or replace it. |
 
@@ -290,6 +296,10 @@ Adding and managing proxies is covered in [Adding Proxies](https://github.com/fu
 - Watch `urnet_doh_plain_dns_fallback_total` to see if it still rises.
 
 Docker bridges provide only IPv4 by default, so a container runs IPv4-only unless you use host networking or set up an IPv6 network. See [Docker IPv6](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Docker-Deployment#ipv6) and [Dual-Stack and IPv6 Support](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Dual-Stack).
+
+### A warning says dns_backup setting could not be read
+
+The saved `dns_backup` setting cannot be read. The provider and `urnet-tools` then use the default, `on`. Queued overrides still apply. Set the value again with `urnet-tools set dns-backup on` or `urnet-tools set dns-backup off`.
 
 ### Connections fail since the Chrome TLS hello became the default
 

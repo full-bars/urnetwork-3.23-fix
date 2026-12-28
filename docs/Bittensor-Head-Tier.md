@@ -34,6 +34,13 @@ urnet-tools fleet wallet clear          # remove the optional payout wallet chec
 
 `URNETWORK_FLEET_AUTO_SIGN=0` is the same as `--no-fleet-auto-sign`. For a system service, put it in the service environment. A container takes it with `-e`. Every operator of `--all-operators` follows it.
 
+**Wallet check rules.**
+
+- Every saved slot of the same network is checked. A different payout wallet pin in any saved slot stops signing.
+- The provider does not follow a link to `payout-wallet.json`. It refuses a saved state file that is not a regular file.
+- `urnet-tools fleet wallet set` and `clear` take the same pin lock as the provider. The provider reads the check again before each pin, signature and resend.
+- `provider fleet leave` and `provider fleet reset` leave a file they cannot read in place.
+
 `provider fleet leave` disables local auto-signing first, then signs a revocation with the client key and sends it through URnetwork's relay for every reachable proxy and operator on the host. URnetwork does not touch and is not responsible for any user funds. If a proxy was removed while it still had saved binding history on disk, `leave` disables its local state and reports incomplete coverage. If some devices fail, such as behind a proxy that is down, run it again. A provider that left signs nothing more until `provider fleet reset`. `provider fleet reset` clears pins on reachable slots and on unreachable saved state files that belong to the network the host is signed in to, keeping signed history and leave state. It moves damaged state files aside. It reports a file it cannot read now or whose schema is newer and leaves that file in place. Run both commands as the user the provider runs as.
 
 **State.** The provider saves its salted wallet pin, optional wallet check (`payout-wallet.json`) and signed bindings under `fleet-binding/` in its state folder (mode `0600`). Keep that folder. A host that loses its state folder, such as a container with no volume, gets a new client key and cannot end its old binding. The binding runs to its end.

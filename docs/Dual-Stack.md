@@ -135,11 +135,17 @@ A proxied identity reaches the platform through its proxy, so these settings do 
 
 - **Today:** automatic, and no flag. Since `v3.23.0-fix.35.3` the provider keeps a
   verdict per proxy carrier. After three consecutive IPv6 failures through one
-  carrier it refuses IPv6 there for 15 minutes and sends the dial race straight
-  to IPv4, then lets one probe through when the cooldown ends. A streak expires
-  after ten minutes, so old failures do not add up, and a probe that fails
-  re-arms the cooldown. A cancelled dial is not counted, and a carrier that fails
-  IPv4 too has its streak reset rather than blamed for IPv6.
+  carrier it refuses IPv6 for the provider's own connections through that
+  carrier for 15 minutes. It sends the dial race straight to IPv4, then lets one
+  probe through when the cooldown ends. A streak expires after ten minutes, so
+  old failures do not add up, and a probe that fails re-arms the cooldown. A
+  cancelled dial is not counted, and a carrier that fails IPv4 too has its
+  streak reset rather than blamed for IPv6.
+- **Failures that do not count:** a target that refuses the connection, a TTL
+  expired reply, and a failed dial to the proxy itself. None of them starts the
+  cooldown.
+- **Your clients' IPv6 connections are always tried.** The cooldown does not
+  refuse them.
 - **If you want per-proxy IPv6 earlier than that:** nothing to set. The verdict
   is learned from traffic. An exit that gains IPv6 is not offered it until the
   cooldown ends. The first IPv6 dial through that carrier after the cooldown is
