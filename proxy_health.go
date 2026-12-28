@@ -31,6 +31,7 @@ func proxyBandwidthSnapshot(bw *ProxyBandwidth) *ProxyBandwidth {
 	out.inheritedMovedTx = bw.inheritedMovedTx
 	out.inheritedBillableRx = bw.inheritedBillableRx
 	out.inheritedBillableTx = bw.inheritedBillableTx
+	out.inheritedV6 = bw.inheritedV6
 	out.TotalRxV6.Store(bw.TotalRxV6.Load())
 	out.TotalTxV6.Store(bw.TotalTxV6.Load())
 	out.BillableRxV6.Store(bw.BillableRxV6.Load())
@@ -96,8 +97,12 @@ type ProxyBandwidth struct {
 	// cannot wrap before the inherited amount is subtracted.
 	inheritedBillableRx uint64
 	inheritedBillableTx uint64
-	inheritedMovedRx    uint64
-	inheritedMovedTx    uint64
+	// inheritedV6 is the part of the IPv6 counters restored from the store.
+	// The process-wide IPv6 series leave it out, as they did before the
+	// per-proxy IPv6 totals were saved.
+	inheritedV6      ProxyBandwidthFamily
+	inheritedMovedRx uint64
+	inheritedMovedTx uint64
 	// takenBillable and takenMoved track the process-local bytes already
 	// consumed by TakeProxyBandwidthDeltas. All are guarded by proxyHealthMu.
 	takenBillable uint64
@@ -890,6 +895,55 @@ func takeProxyBandwidthDeltaLocked(bw *ProxyBandwidth) (billable, moved uint64) 
 	return billable, moved
 }
 
+// inheritV6 adds restored IPv6 totals to the record. Caller holds proxyHealthMu.
+func (self *ProxyBandwidth) inheritV6(c metricsProxyCounters) {
+	self.TotalRxV6.Add(c.TotalRxV6)
+	self.TotalTxV6.Add(c.TotalTxV6)
+	self.BillableRxV6.Add(c.BillableRxV6)
+	self.BillableTxV6.Add(c.BillableTxV6)
+	self.inheritedV6.TotalRx = saturatingAddUint64(self.inheritedV6.TotalRx, c.TotalRxV6)
+	self.inheritedV6.TotalTx = saturatingAddUint64(self.inheritedV6.TotalTx, c.TotalTxV6)
+	self.inheritedV6.BillableRx = saturatingAddUint64(self.inheritedV6.BillableRx, c.BillableRxV6)
+	self.inheritedV6.BillableTx = saturatingAddUint64(self.inheritedV6.BillableTx, c.BillableTxV6)
+}
+
+// LocalIPv6Bytes is LocalBytes for the IPv6 part.
+func (self *ProxyBandwidth) LocalIPv6Bytes() ProxyBandwidthFamily {
+	var f ProxyBandwidthFamily
+	if self != nil {
+		self.addLocalV6(&f)
+	}
+	return f
+}
+
+// addLocalV6 adds the record's IPv6 bytes of this process to f.
+func (self *ProxyBandwidth) addLocalV6(f *ProxyBandwidthFamily) {
+	f.BillableRx += subtractInherited(self.BillableRxV6.Load(), self.inheritedV6.BillableRx)
+	f.BillableTx += subtractInherited(self.BillableTxV6.Load(), self.inheritedV6.BillableTx)
+	f.TotalRx += subtractInherited(self.TotalRxV6.Load(), self.inheritedV6.TotalRx)
+	f.TotalTx += subtractInherited(self.TotalTxV6.Load(), self.inheritedV6.TotalTx)
+}
+
+// ProxyBandwidthIpv6Lifetime sums the billable IPv6 bytes of the registered
+// proxies and of the direct connection, including what earlier runs of the
+// provider counted for them.
+func ProxyBandwidthIpv6Lifetime() (proxies, direct uint64) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	for _, h := range proxyHealthByIndex {
+		if h.bw == nil {
+			continue
+		}
+		billable := h.bw.BillableRxV6.Load() + h.bw.BillableTxV6.Load()
+		if h.key == "direct" {
+			direct += billable
+		} else {
+			proxies += billable
+		}
+	}
+	return proxies, direct
+}
+
 func subtractInherited(counter, inherited uint64) uint64 {
 	if counter < inherited {
 		return 0
@@ -1111,10 +1165,10 @@ func retireProxyV6Locked(bw *ProxyBandwidth) {
 	}
 	bw.trafficMu.Lock()
 	live := ProxyBandwidthFamily{
-		BillableRx: bw.BillableRxV6.Load(),
-		BillableTx: bw.BillableTxV6.Load(),
-		TotalRx:    bw.TotalRxV6.Load(),
-		TotalTx:    bw.TotalTxV6.Load(),
+		BillableRx: subtractInherited(bw.BillableRxV6.Load(), bw.inheritedV6.BillableRx),
+		BillableTx: subtractInherited(bw.BillableTxV6.Load(), bw.inheritedV6.BillableTx),
+		TotalRx:    subtractInherited(bw.TotalRxV6.Load(), bw.inheritedV6.TotalRx),
+		TotalTx:    subtractInherited(bw.TotalTxV6.Load(), bw.inheritedV6.TotalTx),
 	}
 	bw.trafficMu.Unlock()
 	// Only the increase over what this record already contributed goes into
@@ -1154,10 +1208,7 @@ func ProxyBandwidthFamilyTotalsMonotonic() ProxyBandwidthFamily {
 		if h.bw == nil {
 			continue
 		}
-		f.BillableRx += h.bw.BillableRxV6.Load()
-		f.BillableTx += h.bw.BillableTxV6.Load()
-		f.TotalRx += h.bw.TotalRxV6.Load()
-		f.TotalTx += h.bw.TotalTxV6.Load()
+		h.bw.addLocalV6(&f)
 	}
 	return f
 }
@@ -1165,9 +1216,8 @@ func ProxyBandwidthFamilyTotalsMonotonic() ProxyBandwidthFamily {
 // ProxyBandwidthFamilyTotals sums the IPv6 byte counters across every registered
 // proxy. They cover only IPv6 traffic: IPv4 is derived by the reader from the
 // matching ProxyBandwidth*Totals figure minus these, which is why the IPv4
-// accounting path pays no extra atomic add. A record re-registered after a
-// provider restart starts these counters at zero (they are not persisted), so
-// the persisted bytes read as IPv4 until new IPv6 traffic arrives. The sums drop
+// accounting path pays no extra atomic add. Totals restored from
+// the store are left out, so those bytes read as IPv4 here. The sums drop
 // when a proxy is removed from the pool, so a reader derives rates from deltas
 // and skips a decrease.
 func ProxyBandwidthFamilyTotals() ProxyBandwidthFamily {
@@ -1178,10 +1228,7 @@ func ProxyBandwidthFamilyTotals() ProxyBandwidthFamily {
 		if h.bw == nil {
 			continue
 		}
-		f.BillableRx += h.bw.BillableRxV6.Load()
-		f.BillableTx += h.bw.BillableTxV6.Load()
-		f.TotalRx += h.bw.TotalRxV6.Load()
-		f.TotalTx += h.bw.TotalTxV6.Load()
+		h.bw.addLocalV6(&f)
 	}
 	return f
 }
@@ -1225,10 +1272,7 @@ func ProxyBandwidthTrafficTotals() ProxyBandwidthTraffic {
 		t.TotalTx += bw.TotalTx.Load()
 		t.BillableRxPackets += bw.BillableRxPackets.Load()
 		t.BillableTxPackets += bw.BillableTxPackets.Load()
-		t.V6.BillableRx += bw.BillableRxV6.Load()
-		t.V6.BillableTx += bw.BillableTxV6.Load()
-		t.V6.TotalRx += bw.TotalRxV6.Load()
-		t.V6.TotalTx += bw.TotalTxV6.Load()
+		bw.addLocalV6(&t.V6)
 		bw.trafficMu.Unlock()
 	}
 	return t

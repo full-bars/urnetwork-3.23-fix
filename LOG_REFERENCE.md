@@ -449,6 +449,7 @@ The provider checks whether a proxy relays UDP and whether its UDP and TCP exits
 | `udp exits from X but tcp from Y; h3 and client udp not used for this proxy` | UDP relays, but to a different exit than TCP. H3 and client UDP are withheld: the two protocols would present different addresses, so the identity would appear to change address. |
 | `no udp relay (<reason>); h3 and client udp not used for this proxy, tcp only` | UDP does not relay at all, usually a SOCKS or upstream that does not support it. The proxy still serves TCP, on the TCP transports only. Its clients' UDP is refused. |
 | `udp relay works (exit X) but the tcp exit could not be learned (<error>); client udp allowed, H3 waits for ok` | The check could not verify the TCP exit. Client UDP can use the relay provisionally. Proxy H3 waits for a matching exit. |
+| `udp check not finished (<reason>); client udp allowed, H3 waits for ok` | The check ended before it learned a UDP exit, so it says nothing about the relay. It is checked again later. |
 | `client udp refused: <reason> (N since the last line for this proxy)` | A client UDP flow on this identity was refused: `no-relay` or `exit-mismatch` from the check above, `association failed` when a UDP association of the slot could not be set up or dropped, or `ipv6 destination`. Printed at most once every 10 minutes per proxy and reason. N counts the refusals since the previous line. A refused flow is never sent from the host's own address instead. |
 
 A proxy with a confirmed missing relay or mismatched exit is not offered for H3 or client UDP, but still serves TCP. A refused UDP flow never falls back to the host address. Client UDP to an IPv6 destination is relayed only through a proxy that was measured to carry IPv6 over TCP and UDP with matching exits, and only while `proxy_udp_ipv6` is on (the default). Proxied identities close a UDP flow after 120 seconds without sends or without replies, since each flow holds a connection on the proxy. A proxy that flips between lines has an intermittent UDP path.
@@ -466,6 +467,18 @@ A proxy with a confirmed missing relay or mismatched exit is not offered for H3 
 | `tcp only, no udp: <cause> (the proxy is checked again in <wait>)` | A check failed, or a UDP association failed or dropped. The slot closed its associations and carries TCP only until a later check passes. `<cause>` is a SOCKS5 reply or a short failure class. It never holds the proxy password. | None for a short outage. If one proxy repeats this line for hours, ask the proxy seller whether it supports SOCKS5 UDP ASSOCIATE. |
 
 Before the first check answers, a slot carries UDP on trust, with at most 4 unproven flows and 3 seconds to set each one up. Further flows are refused at once. The wait after a failure starts at 10 seconds and doubles to 30 minutes. A proxy that refuses the UDP command or its address type starts at 30 minutes and doubles to 3 hours. Each wait varies by up to 10 percent. A slot that carries UDP checks its proxy again about every 30 minutes. The wait goes back to the short end only after the slot has carried UDP for 10 minutes.
+
+---
+
+## 🌐 Users' IPv6 Dials (`[ipv6][client]`)
+
+The provider counts users' IPv6 connections through proxies. It prints this line in the important log when a count changes. The counts survive restarts.
+
+```
+[ipv6][client] dials through proxies: ok=12 failed=1 rescued=3
+```
+
+`ok` is connections that worked. `failed` is connections that failed through a proxy that is known to reach IPv6. A refused connection, an expired TTL and a failed dial to the proxy itself are not counted, because they do not show that IPv6 failed. `rescued` is connections that worked and that an earlier release would have refused.
 
 ---
 

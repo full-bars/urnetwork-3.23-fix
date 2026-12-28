@@ -208,36 +208,100 @@ func probeProxyUDPRelay(ctx context.Context, settings *connect.ProxySettings) (n
 	return dialSocks5UDP(ctx, settings.Network, settings.Address, settings.Auth)
 }
 
+var (
+	errStunCheckCutShort = errors.New("the STUN check ran out of time")
+	errStunUnconfirmed   = errors.New("no current STUN address could be asked")
+)
+
 // udpExitViaProxy asks a STUN server, through the already opened relay, which
 // address it sees the datagram from.
 func udpExitViaProxy(ctx context.Context, pc net.PacketConn) (string, error) {
-	buffer := make([]byte, 2048)
-	for _, server := range udpCheckStunServers {
-		destination, err := net.ResolveUDPAddr("udp4", server)
+	return udpExitViaProxyWith(ctx, pc, udpCheckStunServers, defaultProxyIPv4STUNCache)
+}
+
+func udpExitViaProxyWith(ctx context.Context, pc net.PacketConn, servers []string, cache *proxyIPv4STUNCache) (string, error) {
+	start := cache.now()
+	asked := map[string]string{}
+	for _, server := range servers {
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, cache.lookup)
 		if err != nil {
 			continue
 		}
-		request, transaction := newStunBindingRequest()
-		for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
+		asked[server] = destination.String()
+		exit, err := stunExitFrom(ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
+			return exit, err
+		}
+	}
+	// Nothing answered. A kept address may be stale, and a verdict against the
+	// proxy would last for days, so look again and ask any address that moved.
+	confirmed := true
+	var added time.Time
+	refresh := func(ctx context.Context, network string, host string) ([]net.IP, error) {
+		ips, at, err := cache.get(ctx, network, host, proxyIPv4STUNCacheMinAge)
+		added = at
+		return ips, err
+	}
+	for _, server := range servers {
+		added = time.Time{}
+		destination, err := resolveProxyIPv4UDPAddrWith(ctx, server, refresh)
+		if err != nil {
+			if asked[server] != "" {
+				confirmed = false
 			}
-			if _, err := pc.WriteTo(request, destination); err != nil {
-				return "", err
+			continue
+		}
+		if destination.String() == asked[server] {
+			// kept from before this check and too new to look up again
+			if !added.IsZero() && added.Before(start) {
+				confirmed = false
 			}
-			pc.SetReadDeadline(time.Now().Add(udpCheckReplyTimeout))
-			for {
-				n, _, err := pc.ReadFrom(buffer)
-				if err != nil {
-					break
-				}
-				if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
-					return ip.String(), nil
-				}
+			continue
+		}
+		asked[server] = destination.String()
+		exit, err := stunExitFrom(ctx, pc, destination)
+		if exit != "" || (err != nil && ctx.Err() == nil) {
+			return exit, err
+		}
+	}
+	// Time ran out, no address could be asked, or one could not be confirmed:
+	// none of these says anything about the proxy.
+	if ctx.Err() != nil {
+		return "", errStunCheckCutShort
+	}
+	if len(asked) == 0 || !confirmed {
+		return "", errStunUnconfirmed
+	}
+	return "", errors.New("the relay never answered a STUN request")
+}
+
+// stunExitFrom asks one STUN address. An empty exit with no error means silence.
+func stunExitFrom(ctx context.Context, pc net.PacketConn, destination *net.UDPAddr) (string, error) {
+	buffer := make([]byte, 2048)
+	request, transaction := newStunBindingRequest()
+	for attempt := 0; attempt < udpCheckStunAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := pc.WriteTo(request, destination); err != nil {
+			return "", err
+		}
+		deadline := time.Now().Add(udpCheckReplyTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		pc.SetReadDeadline(deadline)
+		for {
+			n, _, err := pc.ReadFrom(buffer)
+			if err != nil {
+				break
+			}
+			if ip, ok := parseStunMappedAddress(buffer[:n], transaction); ok {
+				return ip.String(), nil
 			}
 		}
 	}
-	return "", errors.New("the relay never answered a STUN request")
+	return "", nil
 }
 
 // tcpExitViaProxy asks a plain-HTTP address service, through the same proxy
@@ -354,6 +418,9 @@ func checkProxyUDP(ctx context.Context, settings *connect.ProxySettings) proxyUD
 	}
 	defer pc.Close()
 	udpExit, err := udpExitViaProxy(ctx, pc)
+	if errors.Is(err, errStunCheckCutShort) || errors.Is(err, errStunUnconfirmed) {
+		return proxyUDPResult{Status: proxyUDPUnknown, Err: err}
+	}
 	if err != nil {
 		// the relay opened but IPv4 STUN got no answer, so the proxy may still
 		// carry IPv6 UDP and must not be recorded as lacking a relay
@@ -1219,8 +1286,24 @@ func logProxyUDPResult(settings *connect.ProxySettings, previous *proxyUDPResult
 	case proxyUDPNoRelay:
 		tlog("[proxy][udp] %s no udp relay (%s); h3 and client udp not used for this proxy, tcp only\n", identity, proxyUDPFailureClass(result.Err))
 	default:
+		if result.UDPExit == "" {
+			// no UDP exit was learned, so say nothing about the relay
+			tlog("[proxy][udp] %s udp check not finished (%s); client udp allowed, H3 waits for ok\n", identity, proxyUDPUnfinishedReason(result.Err))
+			return
+		}
 		tlog("[proxy][udp] %s udp relay works (exit %s) but the tcp exit could not be learned (%s); client udp allowed, H3 waits for ok\n", identity, result.UDPExit, proxyUDPFailureClass(result.Err))
 	}
+}
+
+// proxyUDPUnfinishedReason names why a check ended with no UDP exit. Only our
+// own two errors are printed as they are.
+func proxyUDPUnfinishedReason(err error) string {
+	for _, known := range []error{errStunCheckCutShort, errStunUnconfirmed} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return proxyUDPFailureClass(err)
 }
 
 // proxyUDPFailureClass keeps underlying network errors out of operator logs.

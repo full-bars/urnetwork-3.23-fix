@@ -479,6 +479,24 @@ func providerExtraMetrics() string {
 	fmt.Fprintf(&b, "urnet_traffic_v6_bytes_total{kind=\"total\",dir=\"rx\"} %d\n", fam.TotalRx)
 	fmt.Fprintf(&b, "urnet_traffic_v6_bytes_total{kind=\"total\",dir=\"tx\"} %d\n", fam.TotalTx)
 
+	// --- clients' IPv6 dials through proxies ---
+	capable, other := connect.ClientIpv6Dials()
+	fmt.Fprintf(&b, "# HELP urnet_client_ipv6_dials_total Clients' IPv6 dials through a proxy by proxy class and result.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_client_ipv6_dials_total counter\n")
+	for _, c := range []struct {
+		class string
+		n     connect.ClientIpv6DialCounts
+	}{{"capable", capable}, {"other", other}} {
+		fmt.Fprintf(&b, "urnet_client_ipv6_dials_total{proxy=\"%s\",result=\"ok\"} %d\n", c.class, c.n.OK)
+		fmt.Fprintf(&b, "urnet_client_ipv6_dials_total{proxy=\"%s\",result=\"failed\"} %d\n", c.class, c.n.Failed)
+	}
+	fmt.Fprintf(&b, "# HELP urnet_client_ipv6_would_refuse_total Clients' IPv6 dials the former per-proxy rule would have refused.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_client_ipv6_would_refuse_total counter\n")
+	fmt.Fprintf(&b, "urnet_client_ipv6_would_refuse_total{proxy=\"capable\"} %d\nurnet_client_ipv6_would_refuse_total{proxy=\"other\"} %d\n", capable.WouldRefuse, other.WouldRefuse)
+	fmt.Fprintf(&b, "# HELP urnet_client_ipv6_rescued_total Refused-before dials that connected.\n")
+	fmt.Fprintf(&b, "# TYPE urnet_client_ipv6_rescued_total counter\n")
+	fmt.Fprintf(&b, "urnet_client_ipv6_rescued_total{proxy=\"capable\"} %d\nurnet_client_ipv6_rescued_total{proxy=\"other\"} %d\n", capable.Rescued, other.Rescued)
+
 	// --- Lifetime persisted metrics ---
 	if lm := lifetimeStore; lm != nil {
 		pqe, clas, up, deny, recov, lost, bill := lm.Snapshot()

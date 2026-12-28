@@ -1107,7 +1107,7 @@ func TestIPv6ReviewIPv4STUNLookupStallLeavesTimeForFallback(t *testing.T) {
 		return &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 3478}, nil
 	}
 	pc := &ipv6STUNPacketConn{mapped: net.ParseIP("2001:db8::42")}
-	if !proxyIPv4STUNAliveWith(stageCtx, pc, servers, resolve) {
+	if !proxyIPv4STUNAliveWith(stageCtx, pc, servers, resolve, func(string) {}) {
 		t.Fatal("live IPv4 STUN check returned false after a stalled first lookup left time for the fallback")
 	}
 	if calls.Load() != 2 {

@@ -422,6 +422,21 @@ type SnapshotProxyIPv6 struct {
 	UDPYes     int   `json:"udp_yes"`
 	UDPNo      int   `json:"udp_no"`
 	UDPUnknown int   `json:"udp_unknown"`
+	// Client counts clients' IPv6 dials through proxies, over restarts.
+	Client *SnapshotClientIPv6 `json:"client,omitempty"`
+}
+
+// SnapshotClientIPv6 sums those dials. Rescued are the ones the former
+// per-proxy rule would have refused that connected. FailedOther are failures
+// through proxies not known to reach IPv6.
+type SnapshotClientIPv6 struct {
+	OK      uint64 `json:"ok"`
+	Failed  uint64 `json:"failed"`
+	Rescued uint64 `json:"rescued"`
+	// Bytes and DirectBytes are the billable IPv6 traffic through the current
+	// proxies and on the direct connection, over restarts.
+	Bytes       uint64 `json:"billable_bytes"`
+	DirectBytes uint64 `json:"direct_billable_bytes"`
 }
 
 // SnapshotDirectCapability is the display-only native identity result. It is
@@ -1421,6 +1436,7 @@ func readProxyBandwidth() (billable, total map[string]uint64, directions map[str
 	directions = make(map[string]directionLanes, len(bw))
 	for k, p := range bw {
 		billableRx, billableTx, totalRx, totalTx := p.LocalBytes()
+		v6 := p.LocalIPv6Bytes()
 		billable[k] = billableRx + billableTx
 		total[k] = totalRx + totalTx
 		directions[k] = directionLanes{
@@ -1431,10 +1447,10 @@ func readProxyBandwidth() (billable, total map[string]uint64, directions map[str
 			packetRx:   p.BillableRxPackets.Load(),
 			packetTx:   p.BillableTxPackets.Load(),
 
-			billableRxV6: p.BillableRxV6.Load(),
-			billableTxV6: p.BillableTxV6.Load(),
-			totalRxV6:    p.TotalRxV6.Load(),
-			totalTxV6:    p.TotalTxV6.Load(),
+			billableRxV6: v6.BillableRx,
+			billableTxV6: v6.BillableTx,
+			totalRxV6:    v6.TotalRx,
+			totalTxV6:    v6.TotalTx,
 		}
 	}
 	return billable, total, directions
@@ -1479,6 +1495,7 @@ func productionSnapshotSources() snapshotSources {
 			if proxied {
 				sp.UDP = globalProxyUDPCheck.coverage(online, time.Now())
 				sp.IPv6 = globalProxyUDPCheck.ipv6Coverage(online, time.Now())
+				sp.IPv6.Client = clientIPv6Snapshot()
 			}
 			if scan := proxyScanState(); scan.Running || !scan.Started.IsZero() {
 				copyOf := scan

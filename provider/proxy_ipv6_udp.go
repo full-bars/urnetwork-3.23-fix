@@ -124,7 +124,7 @@ func proxyIPv6UDPStatus(tcpExit, udpExit string) string {
 // resolveProxyIPv4UDPAddr resolves a host:port to an IPv4 UDP address with the
 // probe's context so a slow DNS lookup ends with the probe.
 func resolveProxyIPv4UDPAddr(ctx context.Context, server string) (*net.UDPAddr, error) {
-	return resolveProxyIPv4UDPAddrWith(ctx, server, net.DefaultResolver.LookupIP)
+	return resolveProxyIPv4UDPAddrWith(ctx, server, defaultProxyIPv4STUNCache.lookup)
 }
 
 func resolveProxyIPv4UDPAddrWith(
@@ -167,7 +167,7 @@ func resolveProxyIPv4UDPAddrWith(
 // IPv4 UDP verdict so IPv6 STUN silence is only classified as "no" on a proven
 // working relay.
 func proxyIPv4STUNAlive(ctx context.Context, pc net.PacketConn) bool {
-	return proxyIPv4STUNAliveWith(ctx, pc, udpCheckStunServers, resolveProxyIPv4UDPAddr)
+	return proxyIPv4STUNAliveWith(ctx, pc, udpCheckStunServers, resolveProxyIPv4UDPAddr, defaultProxyIPv4STUNCache.forget)
 }
 
 func proxyIPv4STUNAliveWith(
@@ -175,6 +175,8 @@ func proxyIPv4STUNAliveWith(
 	pc net.PacketConn,
 	servers []string,
 	resolve func(context.Context, string) (*net.UDPAddr, error),
+	// silent is told about a server that let a full wait pass.
+	silent func(server string),
 ) bool {
 	buffer := make([]byte, 2048)
 	for _, server := range servers {
@@ -209,6 +211,10 @@ func proxyIPv4STUNAliveWith(
 		for {
 			n, _, err := pc.ReadFrom(buffer)
 			if err != nil {
+				var timeout net.Error
+				if errors.As(err, &timeout) && timeout.Timeout() && ctx.Err() == nil {
+					silent(server)
+				}
 				break
 			}
 			if _, ok := parseStunMappedAddress(buffer[:n], transaction); ok {

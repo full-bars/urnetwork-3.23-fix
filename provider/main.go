@@ -3461,6 +3461,7 @@ func provide(opts docopt.Opts) {
 	// A HotSwap candidate restores but does not start the periodic writer: the
 	// parent is still serving and must stay the only writer until takeover.
 	initMetricsCountersPersistence(!isHotSwapCandidate)
+	startClientIPv6Count(ctx)
 	initAuditRing()
 	// A Docker in-place execve successor is not a candidate process (no
 	// IPC descriptor) but the env marker survives the exec, so both kinds

@@ -69,7 +69,20 @@ func familySplitLayout(innerW, innerH int) familySplitMode {
 // familySplitModeFor reports the split layout that fits inside a content rect
 // (box border = 2 cells on each axis, plus the share bar row).
 func (m *topModel) familySplitModeFor(content tui.Rect) familySplitMode {
-	return familySplitLayout(content.W-2, content.H-2-familyShareBar)
+	height := content.H - 2 - familyShareBar
+	if m.familyClientRow(height) != "" {
+		height--
+	}
+	return familySplitLayout(content.W-2, height)
+}
+
+// familyClientRow is the clients' IPv6 dial line, when a chart area of this
+// height keeps a row for it.
+func (m *topModel) familyClientRow(height int) string {
+	if height <= familyClientMinChart {
+		return ""
+	}
+	return m.familyClientLine()
 }
 
 // familySplitHint returns the footer hint for the split toggle on the IPv4 / IPv6 page.
@@ -226,7 +239,13 @@ func (m *topModel) drawFamilyPage(b *tui.Buffer, content tui.Rect) {
 		return
 	}
 	// The share bar keeps the first row; the chart draws in the rest of the box.
-	inner := box.Sub(tui.Rect{X: 0, Y: familyShareBar, W: box.Width(), H: box.Height() - familyShareBar})
+	height := box.Height() - familyShareBar
+	// The last row counts clients' IPv6 dials, from a provider that reports them.
+	if line := m.familyClientRow(height); line != "" {
+		height--
+		box.Put(tui.Truncate(line, box.Width(), th.ASCII), 0, box.Height()-1, th.Dim)
+	}
+	inner := box.Sub(tui.Rect{X: 0, Y: familyShareBar, W: box.Width(), H: height})
 	if inner.Height() <= 0 {
 		return
 	}
@@ -342,4 +361,18 @@ func (m *topModel) drawFamilyShare(box *tui.Buffer, v4up, v6up, v4down, v6down [
 	if idle {
 		box.Put(tui.Truncate("  idle", max(box.Width()-x, 0), th.ASCII), x, row, th.Dim)
 	}
+}
+
+// familyClientMinChart is the chart height kept before the count line is drawn.
+const familyClientMinChart = 6
+
+// familyClientLine is the clients' IPv6 dial counts, or "" when the provider
+// does not report them.
+func (m *topModel) familyClientLine() string {
+	if m.snap == nil || m.snap.Proxies.IPv6 == nil || m.snap.Proxies.IPv6.Client == nil {
+		return ""
+	}
+	c := m.snap.Proxies.IPv6.Client
+	return fmt.Sprintf("IPv6 via proxies: %s, %d ok, %d failed, %d rescued | direct: %s",
+		tui.Bytes(float64(c.Bytes)), c.OK, c.Failed, c.Rescued, tui.Bytes(float64(c.DirectBytes)))
 }

@@ -128,7 +128,12 @@ type metricsProxyCounters struct {
 	TotalTx    uint64 `json:"total_tx"`
 	BillableRx uint64 `json:"billable_rx"`
 	BillableTx uint64 `json:"billable_tx"`
-	LastSeen   int64  `json:"last_seen_unix"`
+	// The IPv6 part of the four totals above.
+	TotalRxV6    uint64 `json:"total_rx_v6,omitempty"`
+	TotalTxV6    uint64 `json:"total_tx_v6,omitempty"`
+	BillableRxV6 uint64 `json:"billable_rx_v6,omitempty"`
+	BillableTxV6 uint64 `json:"billable_tx_v6,omitempty"`
+	LastSeen     int64  `json:"last_seen_unix"`
 }
 
 // metricsCountersFile is the on-disk shape. PID and ProcessStartUnix are
@@ -870,11 +875,15 @@ func snapshotMetricsCounters(records map[string]*ProxyBandwidth) (metricsCounter
 	for key, bw := range records {
 		bw.trafficMu.Lock()
 		proxies[key] = metricsProxyCounters{
-			TotalRx:    bw.TotalRx.Load(),
-			TotalTx:    bw.TotalTx.Load(),
-			BillableRx: bw.BillableRx.Load(),
-			BillableTx: bw.BillableTx.Load(),
-			LastSeen:   time.Now().Unix(),
+			TotalRx:      bw.TotalRx.Load(),
+			TotalTx:      bw.TotalTx.Load(),
+			BillableRx:   bw.BillableRx.Load(),
+			BillableTx:   bw.BillableTx.Load(),
+			TotalRxV6:    bw.TotalRxV6.Load(),
+			TotalTxV6:    bw.TotalTxV6.Load(),
+			BillableRxV6: bw.BillableRxV6.Load(),
+			BillableTxV6: bw.BillableTxV6.Load(),
+			LastSeen:     time.Now().Unix(),
 		}
 		bw.trafficMu.Unlock()
 	}
@@ -1266,6 +1275,7 @@ func seedProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	bw.inheritedMovedTx = saturatingAddUint64(bw.inheritedMovedTx, base.TotalTx)
 	bw.inheritedBillableRx = saturatingAddUint64(bw.inheritedBillableRx, base.BillableRx)
 	bw.inheritedBillableTx = saturatingAddUint64(bw.inheritedBillableTx, base.BillableTx)
+	bw.inheritV6(base)
 }
 
 // catchUpProxyBandwidth adds the part of the stored totals a live record has
@@ -1294,11 +1304,29 @@ func catchUpProxyBandwidth(key string, want metricsProxyCounters) {
 		h.bw.inheritedMovedTx = saturatingAddUint64(h.bw.inheritedMovedTx, delta.TotalTx)
 		h.bw.inheritedBillableRx = saturatingAddUint64(h.bw.inheritedBillableRx, delta.BillableRx)
 		h.bw.inheritedBillableTx = saturatingAddUint64(h.bw.inheritedBillableTx, delta.BillableTx)
+		h.bw.inheritV6(delta)
 	}
 	h.bw.persistedBaseline = addProxyCounters(h.bw.persistedBaseline, delta)
 	credit.known = mergeProxyCounters2(credit.known, want)
 	h.bw.persisted[key] = credit
 	metricsPersistMu.Unlock()
+}
+
+// proxyCountersOf reads the eight counters in one step: a credit writes the
+// total and its IPv6 part under trafficMu.
+func proxyCountersOf(bw *ProxyBandwidth) metricsProxyCounters {
+	bw.trafficMu.Lock()
+	defer bw.trafficMu.Unlock()
+	return metricsProxyCounters{
+		TotalRx:      bw.TotalRx.Load(),
+		TotalTx:      bw.TotalTx.Load(),
+		BillableRx:   bw.BillableRx.Load(),
+		BillableTx:   bw.BillableTx.Load(),
+		TotalRxV6:    bw.TotalRxV6.Load(),
+		TotalTxV6:    bw.TotalTxV6.Load(),
+		BillableRxV6: bw.BillableRxV6.Load(),
+		BillableTxV6: bw.BillableTxV6.Load(),
+	}
 }
 
 // rekeyProxyBandwidthLocked moves a slot's counters to a new identity. The
@@ -1311,12 +1339,7 @@ func rekeyProxyBandwidthLocked(oldKey, newKey string, bw *ProxyBandwidth) {
 		return
 	}
 	retireProxyUsageLocked(oldKey, bw)
-	live := metricsProxyCounters{
-		TotalRx:    bw.TotalRx.Load(),
-		TotalTx:    bw.TotalTx.Load(),
-		BillableRx: bw.BillableRx.Load(),
-		BillableTx: bw.BillableTx.Load(),
-	}
+	live := proxyCountersOf(bw)
 	metricsPersistMu.Lock()
 	if metricsProxyBase == nil {
 		metricsProxyBase = map[string]metricsProxyCounters{}
@@ -1337,12 +1360,7 @@ func foldProxyBandwidthLocked(key string, bw *ProxyBandwidth) {
 	if key == "" || bw == nil {
 		return
 	}
-	live := metricsProxyCounters{
-		TotalRx:    bw.TotalRx.Load(),
-		TotalTx:    bw.TotalTx.Load(),
-		BillableRx: bw.BillableRx.Load(),
-		BillableTx: bw.BillableTx.Load(),
-	}
+	live := proxyCountersOf(bw)
 	metricsPersistMu.Lock()
 	if metricsProxyBase == nil {
 		// The flush assigns a pruned map, and pruning an empty set returns
@@ -1538,19 +1556,27 @@ func queueProxyCounters(key string, bw *ProxyBandwidth, live metricsProxyCounter
 
 func addProxyCounters(a, b metricsProxyCounters) metricsProxyCounters {
 	return metricsProxyCounters{
-		TotalRx:    saturatingAddUint64(a.TotalRx, b.TotalRx),
-		TotalTx:    saturatingAddUint64(a.TotalTx, b.TotalTx),
-		BillableRx: saturatingAddUint64(a.BillableRx, b.BillableRx),
-		BillableTx: saturatingAddUint64(a.BillableTx, b.BillableTx),
+		TotalRx:      saturatingAddUint64(a.TotalRx, b.TotalRx),
+		TotalTx:      saturatingAddUint64(a.TotalTx, b.TotalTx),
+		BillableRx:   saturatingAddUint64(a.BillableRx, b.BillableRx),
+		BillableTx:   saturatingAddUint64(a.BillableTx, b.BillableTx),
+		TotalRxV6:    saturatingAddUint64(a.TotalRxV6, b.TotalRxV6),
+		TotalTxV6:    saturatingAddUint64(a.TotalTxV6, b.TotalTxV6),
+		BillableRxV6: saturatingAddUint64(a.BillableRxV6, b.BillableRxV6),
+		BillableTxV6: saturatingAddUint64(a.BillableTxV6, b.BillableTxV6),
 	}
 }
 
 func subProxyCounters(hi, lo metricsProxyCounters) metricsProxyCounters {
 	return metricsProxyCounters{
-		TotalRx:    subFloor(hi.TotalRx, lo.TotalRx),
-		TotalTx:    subFloor(hi.TotalTx, lo.TotalTx),
-		BillableRx: subFloor(hi.BillableRx, lo.BillableRx),
-		BillableTx: subFloor(hi.BillableTx, lo.BillableTx),
+		TotalRx:      subFloor(hi.TotalRx, lo.TotalRx),
+		TotalTx:      subFloor(hi.TotalTx, lo.TotalTx),
+		BillableRx:   subFloor(hi.BillableRx, lo.BillableRx),
+		BillableTx:   subFloor(hi.BillableTx, lo.BillableTx),
+		TotalRxV6:    subFloor(hi.TotalRxV6, lo.TotalRxV6),
+		TotalTxV6:    subFloor(hi.TotalTxV6, lo.TotalTxV6),
+		BillableRxV6: subFloor(hi.BillableRxV6, lo.BillableRxV6),
+		BillableTxV6: subFloor(hi.BillableTxV6, lo.BillableTxV6),
 	}
 }
 
@@ -1872,11 +1898,15 @@ func mergeExtraSources(a, b map[string]map[string]uint64) map[string]map[string]
 
 func mergeProxyCounters2(a, b metricsProxyCounters) metricsProxyCounters {
 	return metricsProxyCounters{
-		TotalRx:    max(a.TotalRx, b.TotalRx),
-		TotalTx:    max(a.TotalTx, b.TotalTx),
-		BillableRx: max(a.BillableRx, b.BillableRx),
-		BillableTx: max(a.BillableTx, b.BillableTx),
-		LastSeen:   max(a.LastSeen, b.LastSeen),
+		TotalRx:      max(a.TotalRx, b.TotalRx),
+		TotalTx:      max(a.TotalTx, b.TotalTx),
+		BillableRx:   max(a.BillableRx, b.BillableRx),
+		BillableTx:   max(a.BillableTx, b.BillableTx),
+		TotalRxV6:    max(a.TotalRxV6, b.TotalRxV6),
+		TotalTxV6:    max(a.TotalTxV6, b.TotalTxV6),
+		BillableRxV6: max(a.BillableRxV6, b.BillableRxV6),
+		BillableTxV6: max(a.BillableTxV6, b.BillableTxV6),
+		LastSeen:     max(a.LastSeen, b.LastSeen),
 	}
 }
 
