@@ -656,6 +656,45 @@ func TestExtenderActivatorCarrierSkipLeavesAnotherTriggersPost(t *testing.T) {
 	fixture.waitPost()
 }
 
+// A revocation whose post time falls after a pending carrier-only deadline clears
+// the carrier-only markers: the earlier deadline runs as a post owed for the
+// revocation instead of being skipped back to the regular daily tick.
+func TestExtenderActivatorRevocationKeepsEarlierCarrierDeadline(t *testing.T) {
+	fixture := newTestActivatorFixtureWithPrepare(t, func(fixture *testActivatorFixture) {
+		fixture.carriers = []string{ExtenderCarrierTcp, ExtenderCarrierDns}
+	}, func(settings *ExtenderActivatorSettings) {
+		settings.postJitterForTest = func(time.Duration) time.Duration { return 3 * time.Minute }
+		settings.RevokedPostJitter = 5 * time.Minute
+	})
+	fixture.waitFirstPass()
+	fixture.waitActivation()
+	fixture.waitActivation()
+	fixture.step(time.Minute)
+	serving := []string{ExtenderCarrierTcp, ExtenderCarrierQuic, ExtenderCarrierDns}
+	down := []string{ExtenderCarrierTcp, ExtenderCarrierDns}
+	// The quic carrier returns, scheduling a carrier-only post in 3 minutes, then
+	// dies again before that post comes due.
+	fixture.setCarriers(serving...)
+	fixture.activator.CarriersChanged()
+	fixture.step(time.Minute)
+	fixture.setCarriers(down...)
+	fixture.activator.CarriersChanged()
+	fixture.step(time.Minute)
+	// A revocation posts after its own 3 minute draw, later than the carrier
+	// deadline already scheduled.
+	fixture.revoke()
+	fixture.waitPass()
+	deadline := fixture.clock.Now().Add(time.Minute)
+	fixture.step(time.Minute)
+	for range 2 {
+		post := fixture.waitPost()
+		if !post.postTime.Equal(deadline) {
+			t.Fatalf("post at %s, expected the earlier deadline %s", post.postTime, deadline)
+		}
+	}
+	fixture.expectFamilyPostCounts("at the earlier carrier deadline", 2, 2)
+}
+
 // A family on a hold posts at its end with what is serving then, so a carrier's return
 // is no reason to cut that short.
 func TestExtenderActivatorCarrierReturnKeepsAHold(t *testing.T) {

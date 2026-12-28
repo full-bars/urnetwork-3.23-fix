@@ -1522,6 +1522,10 @@ func (self *ExtenderActivator) takeForcedActivate() bool {
 // (G3, RevokedPostJitter). A sooner post stands.
 func (self *ExtenderActivator) scheduleRevokedFamilies(now time.Time) {
 	for _, schedule := range self.schedules {
+		// a revocation is a post the family owes on its own, so a deadline
+		// already drawn for a carrier it missed runs for the revocation
+		schedule.carrierPostTime = time.Time{}
+		schedule.carrierTickTime = time.Time{}
 		postTime := now.Add(uniformJitter(self.settings.RevokedPostJitter, self.settings.postJitterForTest))
 		if postTime.Before(schedule.nextActivateTime) {
 			schedule.nextActivateTime = postTime
