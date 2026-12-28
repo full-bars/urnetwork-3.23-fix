@@ -62,25 +62,23 @@ func TestProviderFleetRechecksWalletCheckAfterFetchingWork(t *testing.T) {
 		return loadProviderFleetExpectedColdkey(dir)
 	})
 	walletPath := filepath.Join(dir, providerFleetStateDirName, providerFleetPayoutWalletFile)
+	var b [32]byte
+	b[0] = 0x42
+	hashB, err := fleetdevice.HashColdkey(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawB, err := json.Marshal(hashB)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var writeOnce sync.Once
 	server.beforeAnswer = func(path string) {
 		if path != "/sn/fleet/device" {
 			return
 		}
 		writeOnce.Do(func() {
-			var b [32]byte
-			b[0] = 0x42
-			hash, err := fleetdevice.HashColdkey(b)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			raw, err := json.Marshal(hash)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			fleetAutoWrite(t, walletPath, raw)
+			fleetAutoWrite(t, walletPath, rawB)
 		})
 	}
 	result, err := device.CheckSync(t.Context())
