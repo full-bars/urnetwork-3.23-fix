@@ -3281,6 +3281,7 @@ func runDegradedProxyReaper(ctx context.Context, proxyCancelMap map[string]conte
 func provide(opts docopt.Opts) {
 	// before anything reads the environment for the extender role
 	applyNoPortMappingFlag(opts)
+	applyNoFleetAutoSignFlag(opts)
 	// An operator child of provide --all-operators gets the strict identity
 	// gate: a missing .provider.key there is recovery work, never a request
 	// for a new identity. Plain provide and auth-provide keep the v33
@@ -4637,6 +4638,15 @@ func provide(opts docopt.Opts) {
 				clientStrategy: clientStrategy,
 			})
 			defer detachProbe()
+		}
+
+		// Top 200 auto-signing: ask the server, slowly, whether this network
+		// chose this client, and sign a checked binding with its client key.
+		if keyManager := connectClient.ClientKeyManager(); keyManager != nil && fleetAutoSignEnabled() {
+			if seed := keyManager.Seed(); 0 < len(seed) {
+				stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)
+				defer stopFleetAutoSign()
+			}
 		}
 
 		localUserNat := connect.NewLocalUserNat(proxyCtx, clientId.String(), bw, localUserNatSettings)
@@ -8502,6 +8512,7 @@ Usage:
         [--auto-register --hotkey_seed_file=<file> | --hotkey_seed_file=<file>]
         [--port=<port>] [--max-memory=<mem>] [--allow-client-registration]
         [--no-port-mapping]
+        [--no-fleet-auto-sign]
         [--api_url=<api_url>]
         [-v...]
     provider provide [--port=<port>]
@@ -8513,6 +8524,7 @@ Usage:
         [--quarantine-rejected-sign-in]
         [--operator-child]
         [--no-port-mapping]
+        [--no-fleet-auto-sign]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8531,6 +8543,7 @@ Usage:
         [--max-memory=<mem>]
         [--allow-client-registration]
         [--no-port-mapping]
+        [--no-fleet-auto-sign]
         [--proxy_file=<proxy_file>]
         [--file=<file>]
         [--proxy_url=<proxy_url>...]
@@ -8577,6 +8590,10 @@ Usage:
     provider bind-head --manifest=<file> --hotkey_seed_file=<file> --valid_from_epoch=<n> --valid_to_epoch=<n> [--client_id=<hex16>] [--client_seed_file=<file>] [--rpc=<rpc_url>]... [--key_file=<key_file>] [--dry-run]
         [-v...]
     provider unbind-head --manifest=<file> --effective_epoch=<n> [--client_id=<hex16>] [--client_seed_file=<file>] [--rpc=<rpc_url>]... [--key_file=<key_file>] [--dry-run]
+        [-v...]
+    provider fleet leave [--api_url=<api_url>]
+        [-v...]
+    provider fleet reset
         [-v...]
     provider fleet storage request --mount_path=<path> --filesystem_uuid=<uuid> --filesystem_type=<type>
         --former-writers-stopped --no-previous-owner-state --evidence=<text>
@@ -8670,6 +8687,12 @@ Options:
     --no-port-mapping                Don't ask the router (UPnP, NAT-PMP or PCP) to forward the extender's
                                      TCP 443, UDP 443 and UDP 4053 to this host, which the extender does by
                                      default behind a router. The same as URNETWORK_PORT_MAPPING=0.
+    --no-fleet-auto-sign             provide: this device never signs a Top 200 fleet binding by itself, and
+                                     never asks for one. It stays in the pool. Without it, a device signs only
+                                     a binding of its own client id and key, under a hotkey its network's
+                                     coldkey authorized. The same as URNETWORK_FLEET_AUTO_SIGN=0, which a
+                                     service needs in its environment. provider fleet leave ends a binding the
+                                     device already signed.
     --quarantine-rejected-sign-in    Internal: a rejected network sign-in is set aside and the process exits so
                                      its supervisor can sign in again.
     --operator-child                 Internal: this process is one operator child of provide --all-operators.

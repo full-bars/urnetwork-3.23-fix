@@ -172,6 +172,7 @@ func newOperatorSupervisorSettings(opts docopt.Opts) (operatorSupervisorSettings
 func provideAllOperatorsCmd(opts docopt.Opts) {
 	// the operator children inherit this environment, so the flag reaches them
 	applyNoPortMappingFlag(opts)
+	applyNoFleetAutoSignFlag(opts)
 	if err := allOperatorsArgsError(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "provide --all-operators: %v\n", err)
 		os.Exit(1)

@@ -6,6 +6,34 @@
 > [!NOTE]
 > Checked against upstream sn `6ba0e1fc`, server `e25b2419`, connect `4493953f` and sdk `a3048a4e` (2026-11-28), and against [upstream's notices](https://github.com/urfoundation/sn/tree/main/mainnet/notices/). The numbers on this page come from the approved mainnet policy ([`deploy/mainnet/policy-v1.yml`](https://github.com/urfoundation/sn/blob/main/deploy/mainnet/policy-v1.yml) in sn) and those notices. Upstream still changes this area often, so read [Current status](#current-status) before you spend anything.
 
+## Top 200 from the app
+
+A network can claim a Top 200 spot from the URnetwork app. Its providers need no command for it, and the rest of this page (keys, manifest, burn, binding) is not for this route. Operators who hold their own fleet hotkey keep using the manual route below.
+
+**What the provider does.** While the server says binding is closed, a provider only reads its network's payout consent and asks about once a week whether there is anything to do. While binding is open it asks a few times a day, at random times. The server chooses the devices, at most 7 for a fleet. A chosen provider signs its binding by itself with the client key it already holds, saves the result and sends the signature. The fleet hotkey is never on the host.
+
+**What it checks first.** A provider signs only a binding that:
+
+- names its own client id and client key,
+- carries a valid hotkey signature,
+- names a hotkey that the network's coldkey authorized for this deployment.
+
+It pins the coldkey the first time it sees the network's payout consent. It pins the hotkey the first time it sees one authorized. A changed coldkey or hotkey stops all signing until you reset it, and the log says why. It signs one binding for each generation. A restart sends the saved signature again.
+
+**Commands.**
+
+```
+provider provide --no-fleet-auto-sign   # never ask for a binding, never sign one
+provider fleet leave                    # back in the pool from the next epoch
+provider fleet reset                    # accept a changed coldkey or hotkey, or rejoin after leaving
+```
+
+`URNETWORK_FLEET_AUTO_SIGN=0` is the same as `--no-fleet-auto-sign`. For a system service, put it in the service environment. A container takes it with `-e`. Every operator of `--all-operators` follows it.
+
+`provider fleet leave` signs a revocation with the client key and sends it through URnetwork's relay, for every proxy and every operator on the host. URnetwork does not touch and is not responsible for any user funds. If some devices fail, such as behind a proxy that is down, run it again. A provider that left signs nothing more until `provider fleet reset`. A proxy that you removed from the host is not covered. Run both commands as the user the provider runs as.
+
+**State.** The provider saves what it pinned and signed under `fleet-binding/` in its state folder. Keep that folder. A host that loses its state folder, such as a container with no volume, gets a new client key and cannot end its old binding. The binding runs to its end.
+
 ## Should I even consider it?
 
 Answer all five. One "no" means stay in the pool.

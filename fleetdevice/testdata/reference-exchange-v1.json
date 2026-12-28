@@ -1,0 +1,168 @@
+{
+  "binding": {
+    "bound": true,
+    "chain_id": 964,
+    "coordinator": "0xc18925925e2b7bb9059b7d696b8c92762ae86406",
+    "current_epoch": 6,
+    "generation": 3,
+    "netuid": 25,
+    "valid_from_epoch": 5,
+    "valid_to_epoch": 16
+  },
+  "binding_digest": "0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7",
+  "client_id": "019b2e10-0000-4d3e-8f01-0000000000c1",
+  "client_key": "0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23",
+  "client_seed": "0xa000000000000000000000000000000000000000000000000000000000000000",
+  "leave": {
+    "requests": [
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device/binding",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device/binding",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device/binding",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device/binding",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "POST",
+        "url": "/sn/fleet/device/leave",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": "{\"generation\":3,\"effective_epoch\":7,\"client_signature\":\"0x6ce41c22d7db6f38a029494a98a225faf7667d82f38d41eb8a2fc1a0d6078be4a6d83ef1736510ace9cfda6948e918489b18707c1d9dc301340eb9550715a50d\"}"
+      }
+    ],
+    "state": "{\"schema\":\"urnetwork-fleet-device-state-v1\",\"network_id\":\"019b2e10-0000-4d3e-8f01-000000000001\",\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"coldkey\":\"0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\",\"consent_generation\":1,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"signed\":[{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"generation\":3,\"binding_json\":\"{\\\"chain_id\\\":964,\\\"client_id\\\":\\\"019b2e10-0000-4d3e-8f01-0000000000c1\\\",\\\"client_key\\\":\\\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\\\",\\\"commitment_hash\\\":\\\"0xaa00000000000000000000000000000000000000000000000000000000000000\\\",\\\"coordinator\\\":\\\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\\\",\\\"fleet_id\\\":\\\"0xf100000000000000000000000000000000000000000000000000000000000000\\\",\\\"generation\\\":3,\\\"hotkey\\\":\\\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\\\",\\\"netuid\\\":25,\\\"valid_from_epoch\\\":5,\\\"valid_to_epoch\\\":16}\",\"hotkey_signature\":\"0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\",\"authorization\":{\"message\":\"Authorize URnetwork fleet hotkey\\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\\nschema: urnetwork-fleet-hotkey-authorization-v1\\nchain_id: 964\\nnetuid: 25\\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK\",\"signature\":\"0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d\"},\"signed_millis\":0}],\"left\":true}"
+  },
+  "network_id": "019b2e10-0000-4d3e-8f01-000000000001",
+  "replay": {
+    "requests": [
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?coldkey=0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\u0026hotkey=0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?coldkey=0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\u0026hotkey=0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "POST",
+        "url": "/sn/fleet/device/signature",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": "{\"digest\":\"0x839f4b29ec7f5c7d827644327b0d872da7d3c3d603090968125a89314f7e7b5b\",\"refusal\":\"generation_replayed\"}"
+      }
+    ],
+    "state": "{\"schema\":\"urnetwork-fleet-device-state-v1\",\"network_id\":\"019b2e10-0000-4d3e-8f01-000000000001\",\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"coldkey\":\"0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\",\"consent_generation\":1,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"signed\":[{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"generation\":3,\"binding_json\":\"{\\\"chain_id\\\":964,\\\"client_id\\\":\\\"019b2e10-0000-4d3e-8f01-0000000000c1\\\",\\\"client_key\\\":\\\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\\\",\\\"commitment_hash\\\":\\\"0xaa00000000000000000000000000000000000000000000000000000000000000\\\",\\\"coordinator\\\":\\\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\\\",\\\"fleet_id\\\":\\\"0xf100000000000000000000000000000000000000000000000000000000000000\\\",\\\"generation\\\":3,\\\"hotkey\\\":\\\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\\\",\\\"netuid\\\":25,\\\"valid_from_epoch\\\":5,\\\"valid_to_epoch\\\":16}\",\"hotkey_signature\":\"0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\",\"authorization\":{\"message\":\"Authorize URnetwork fleet hotkey\\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\\nschema: urnetwork-fleet-hotkey-authorization-v1\\nchain_id: 964\\nnetuid: 25\\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK\",\"signature\":\"0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d\"},\"signed_millis\":0}]}"
+  },
+  "replay_work": {
+    "authorization": {
+      "message": "Authorize URnetwork fleet hotkey\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\nschema: urnetwork-fleet-hotkey-authorization-v1\nchain_id: 964\nnetuid: 25\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK",
+      "signature": "0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d"
+    },
+    "binding_json": "{\"chain_id\":964,\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"client_key\":\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\",\"commitment_hash\":\"0xbb00000000000000000000000000000000000000000000000000000000000000\",\"coordinator\":\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\",\"fleet_id\":\"0xf100000000000000000000000000000000000000000000000000000000000000\",\"generation\":3,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"netuid\":25,\"valid_from_epoch\":5,\"valid_to_epoch\":16}",
+    "binding_open": true,
+    "hotkey_signature": "0x68db1a25a824d7f455e0b57fd6d3364d54cddc58b6eddf3c68795952d9b75c45dba097637a9d5f4ed96a0909870551fe5da9fc04436b8bc2a7decef43743228a",
+    "next_check_seconds": 3600
+  },
+  "resend": {
+    "requests": [
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?coldkey=0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\u0026hotkey=0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?coldkey=0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\u0026hotkey=0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?coldkey=0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\u0026hotkey=0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "POST",
+        "url": "/sn/fleet/device/signature",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": "{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\"}"
+      }
+    ],
+    "state": "{\"schema\":\"urnetwork-fleet-device-state-v1\",\"network_id\":\"019b2e10-0000-4d3e-8f01-000000000001\",\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"coldkey\":\"0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\",\"consent_generation\":1,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"signed\":[{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"generation\":3,\"binding_json\":\"{\\\"chain_id\\\":964,\\\"client_id\\\":\\\"019b2e10-0000-4d3e-8f01-0000000000c1\\\",\\\"client_key\\\":\\\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\\\",\\\"commitment_hash\\\":\\\"0xaa00000000000000000000000000000000000000000000000000000000000000\\\",\\\"coordinator\\\":\\\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\\\",\\\"fleet_id\\\":\\\"0xf100000000000000000000000000000000000000000000000000000000000000\\\",\\\"generation\\\":3,\\\"hotkey\\\":\\\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\\\",\\\"netuid\\\":25,\\\"valid_from_epoch\\\":5,\\\"valid_to_epoch\\\":16}\",\"hotkey_signature\":\"0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\",\"authorization\":{\"message\":\"Authorize URnetwork fleet hotkey\\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\\nschema: urnetwork-fleet-hotkey-authorization-v1\\nchain_id: 964\\nnetuid: 25\\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK\",\"signature\":\"0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d\"},\"signed_millis\":0}]}"
+  },
+  "reset": {
+    "requests": [],
+    "state": "{\"schema\":\"urnetwork-fleet-device-state-v1\",\"network_id\":\"019b2e10-0000-4d3e-8f01-000000000001\",\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"signed\":[{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"generation\":3,\"binding_json\":\"{\\\"chain_id\\\":964,\\\"client_id\\\":\\\"019b2e10-0000-4d3e-8f01-0000000000c1\\\",\\\"client_key\\\":\\\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\\\",\\\"commitment_hash\\\":\\\"0xaa00000000000000000000000000000000000000000000000000000000000000\\\",\\\"coordinator\\\":\\\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\\\",\\\"fleet_id\\\":\\\"0xf100000000000000000000000000000000000000000000000000000000000000\\\",\\\"generation\\\":3,\\\"hotkey\\\":\\\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\\\",\\\"netuid\\\":25,\\\"valid_from_epoch\\\":5,\\\"valid_to_epoch\\\":16}\",\"hotkey_signature\":\"0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\",\"authorization\":{\"message\":\"Authorize URnetwork fleet hotkey\\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\\nschema: urnetwork-fleet-hotkey-authorization-v1\\nchain_id: 964\\nnetuid: 25\\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK\",\"signature\":\"0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d\"},\"signed_millis\":0}]}"
+  },
+  "sign": {
+    "requests": [
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?need_consent=1",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?need_consent=1",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?need_consent=1",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "GET",
+        "url": "/sn/fleet/device?need_consent=1",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": ""
+      },
+      {
+        "method": "POST",
+        "url": "/sn/fleet/device/signature",
+        "auth": "Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+        "body": "{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\"}"
+      }
+    ],
+    "state": "{\"schema\":\"urnetwork-fleet-device-state-v1\",\"network_id\":\"019b2e10-0000-4d3e-8f01-000000000001\",\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"coldkey\":\"0x84d594609248875c3c4c0654a2e30c1b56d1486664c56b0588eed3ed984aca77\",\"consent_generation\":1,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"signed\":[{\"digest\":\"0x75bec4347ee5ccfd8aba98a8e052b6ec10c662bf9d489cecf4fdd845cfe0a8b7\",\"generation\":3,\"binding_json\":\"{\\\"chain_id\\\":964,\\\"client_id\\\":\\\"019b2e10-0000-4d3e-8f01-0000000000c1\\\",\\\"client_key\\\":\\\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\\\",\\\"commitment_hash\\\":\\\"0xaa00000000000000000000000000000000000000000000000000000000000000\\\",\\\"coordinator\\\":\\\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\\\",\\\"fleet_id\\\":\\\"0xf100000000000000000000000000000000000000000000000000000000000000\\\",\\\"generation\\\":3,\\\"hotkey\\\":\\\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\\\",\\\"netuid\\\":25,\\\"valid_from_epoch\\\":5,\\\"valid_to_epoch\\\":16}\",\"hotkey_signature\":\"0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b\",\"client_signature\":\"0xfef4e90805516f5b39dac032fa6f995a778323cd98d9d0a59b4bf8b68bbd2bb715d54130856719e75c479ea71f3fa53c9091f9c2742558240d73ea29b47b0907\",\"authorization\":{\"message\":\"Authorize URnetwork fleet hotkey\\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\\nschema: urnetwork-fleet-hotkey-authorization-v1\\nchain_id: 964\\nnetuid: 25\\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK\",\"signature\":\"0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d\"},\"signed_millis\":0}]}"
+  },
+  "token": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJjbGllbnRfaWQiOiIwMTliMmUxMC0wMDAwLTRkM2UtOGYwMS0wMDAwMDAwMDAwYzEiLCJuZXR3b3JrX2lkIjoiMDE5YjJlMTAtMDAwMC00ZDNlLThmMDEtMDAwMDAwMDAwMDAxIn0.",
+  "work": {
+    "authorization": {
+      "message": "Authorize URnetwork fleet hotkey\nThis lets the hotkey below claim a Top 200 spot for this network's devices. It can't move funds.\nschema: urnetwork-fleet-hotkey-authorization-v1\nchain_id: 964\nnetuid: 25\ncoordinator: 0xc18925925e2b7bb9059b7d696b8c92762ae86406\nnetwork_id: 019b2e10-0000-4d3e-8f01-000000000001\ncoldkey: 5F4sdAWrBoSUhWP2RAgNvg6svqAPSCdCfg5ofUspHpoBKEfq\nhotkey: 5CCb8pYMGwPW7gTvCPvTP8Hv6SFQfXzFTRkQoNPeQywo2fxK",
+      "signature": "0xb2337f98c13b2a1f11a243633b1a416dc57659b584651977ae9a3eeeb955050ecb5b604eafe52fce436cba3ab64f1718520b9b69f6fb1cc2a32f2201b4e3f88d"
+    },
+    "binding_json": "{\"chain_id\":964,\"client_id\":\"019b2e10-0000-4d3e-8f01-0000000000c1\",\"client_key\":\"0x0591f2b05c34875cd8b748fc8e87f907013b8400429042e806228c0c1bf2ad23\",\"commitment_hash\":\"0xaa00000000000000000000000000000000000000000000000000000000000000\",\"coordinator\":\"0xc18925925e2b7bb9059b7d696b8c92762ae86406\",\"fleet_id\":\"0xf100000000000000000000000000000000000000000000000000000000000000\",\"generation\":3,\"hotkey\":\"0x06035629ca3f4199b4ccc67f6dc1c4628c04714dc401c2a1498cd0ab61c05d11\",\"netuid\":25,\"valid_from_epoch\":5,\"valid_to_epoch\":16}",
+    "binding_open": true,
+    "consent": {
+      "message": "Approve URnetwork network wallet mapping\n{\"schema\":\"urnetwork-network-wallet-mapping-consent-v1\",\"scope\":\"network\",\"domain\":{\"d\":1},\"user_id\":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"network_id\":[1,155,46,16,0,0,77,62,143,1,0,0,0,0,0,1],\"coldkey\":[132,213,148,96,146,72,135,92,60,76,6,84,162,227,12,27,86,209,72,102,100,197,107,5,136,238,211,237,152,74,202,119],\"generation\":1,\"previous_hash\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"nonce\":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],\"issued_at\":1000,\"expires_at\":1300,\"from_epoch\":5,\"through_epoch\":65540,\"prospective\":{\"p\":1}}",
+      "signature": "0x1c54e1a615aa87f9fdccb957bdbc918d4aabbc7ede1e69037af492e92c75630d19c9c77fd8a79a2c94f30c3b9df8b02bb171d46eb757bc88f7c9088448c63780"
+    },
+    "hotkey_signature": "0x04dbf4d230d3ec8d4d5a70ad41430eb23cb94e92e6e061b6d60bd47ea7596f4217f89f754fe0b1d32e03225cd1970cd9635b2988fdd558f2af677f77ba06148b",
+    "next_check_seconds": 3600
+  }
+}

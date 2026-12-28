@@ -20,6 +20,8 @@
 
 ### Added
 
+- **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` ends a binding, and `provider fleet reset` accepts a changed coldkey or hotkey. A running provider asks the platform about its network at random times, at most every ten minutes.
+
 - **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
 
 - **urtop shows the proxies held by the platform beside the heatmap counts.** The Health heatmap legend adds `<n> held by the platform` when the platform's client limit is holding any, hidden at zero and shortened to `<n> held` or dropped on a narrow panel so the state counts stay readable.

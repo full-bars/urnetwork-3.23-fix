@@ -21,6 +21,7 @@ This is a map of the 3.23-fix repository. It is written for people who want to f
 | `protocol/` | Protocol Buffer definitions. Generated Go code is not edited by hand. |
 | `api/` | API endpoint definitions. |
 | `blocker/`, `security/` | Generators for the built-in blocklist data. `blocker/sign` signs a network update payload. [Blocklist Sync](docs/Blocklist-Sync.md) explains how the tables stay current. |
+| `fleetdevice/` | The provider's half of a Top 200 claim: it checks a fleet binding and signs it with the client key. `fleetdevice/fleetauth/` holds the hotkey authorization and signature checks. |
 | `durablesys/`, `durablevolume/`, `hotkeywallet/` | Storage and wallet helpers used by the Bittensor claim and fleet storage tools. `durablevolume` also exposes `CheckOwnerLocalPreparation`, a read-only owner-local plan preflight check used before applying fleet storage. |
 | `third_party/` | Vendored dependencies we patch (see `THIRD_PARTY_LICENSES.md`). |
 | `connectctl/`, `emoji/` | Upstream tools copied in as they are. |

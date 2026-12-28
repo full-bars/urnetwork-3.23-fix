@@ -1,0 +1,522 @@
+// Top 200 auto-signing in this provider: the store beside the running checks,
+// the opt-out, and leave and reset over every slot of a host. The device's own
+// checks and signatures are package fleetdevice's tests; the signed messages
+// here are the ones recorded in its byte vectors.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	gojwt "github.com/golang-jwt/jwt/v5"
+
+	"github.com/urfoundation/sn/operatorlist"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/fleetdevice"
+)
+
+const (
+	fleetAutoClientA = "019b2e10-0000-4d3e-8f01-0000000000c1"
+	fleetAutoClientB = "019b2e10-0000-4d3e-8f01-0000000000c2"
+)
+
+type fleetAutoVectors struct {
+	NetworkId  string          `json:"network_id"`
+	ClientSeed string          `json:"client_seed"`
+	Work       json.RawMessage `json:"work"`
+}
+
+func fleetAutoReadVectors(t *testing.T) (*fleetAutoVectors, []byte) {
+	t.Helper()
+	raw, err := os.ReadFile("../fleetdevice/testdata/reference-exchange-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vectors := &fleetAutoVectors{}
+	if err := json.Unmarshal(raw, vectors); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := hex.DecodeString(strings.TrimPrefix(vectors.ClientSeed, "0x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vectors, seed
+}
+
+// A host with nothing on it, in a home of its own.
+func fleetAutoHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("URNETWORK_STATE_DIR", "")
+	dir := filepath.Join(home, ".urnetwork")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func fleetAutoToken(t *testing.T, clientId string) string {
+	t.Helper()
+	vectors, _ := fleetAutoReadVectors(t)
+	token, err := gojwt.NewWithClaims(gojwt.SigningMethodNone, gojwt.MapClaims{"network_id": vectors.NetworkId, "client_id": clientId}).SignedString(gojwt.UnsafeAllowNoneSignatureType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func fleetAutoWrite(t *testing.T, path string, content []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The client store of a state directory, by store key.
+func fleetAutoWriteStore(t *testing.T, dir string, clients map[string]string) {
+	t.Helper()
+	entries := map[string]clientJWTEntry{}
+	for key, clientId := range clients {
+		entries[key] = clientJWTEntry{ByClientJWT: fleetAutoToken(t, clientId), ClientID: clientId}
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetAutoWrite(t, filepath.Join(dir, ".client_jwts.json"), raw)
+}
+
+type fleetAutoServer struct {
+	lock       sync.Mutex
+	work       json.RawMessage
+	signatures []map[string]string
+	leaves     map[string][]map[string]any
+	statuses   map[string]int
+	bound      bool
+	// runs before an answer, with no lock held
+	beforeAnswer func(path string)
+	server       *httptest.Server
+}
+
+func newFleetAutoServer(t *testing.T) *fleetAutoServer {
+	t.Helper()
+	self := &fleetAutoServer{leaves: map[string][]map[string]any{}, statuses: map[string]int{}}
+	self.server = httptest.NewServer(http.HandlerFunc(self.serve))
+	t.Cleanup(self.server.Close)
+	return self
+}
+
+func (self *fleetAutoServer) serve(w http.ResponseWriter, request *http.Request) {
+	if !strings.HasPrefix(request.URL.Path, "/sn/fleet/") {
+		return
+	}
+	clientId, err := providerFleetClientId(strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer "))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	client := clientId.String()
+	if self.beforeAnswer != nil {
+		self.beforeAnswer(request.URL.Path)
+	}
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	if status := self.statuses[client]; status != 0 {
+		http.Error(w, "synthetic refusal", status)
+		return
+	}
+	switch request.URL.Path {
+	case "/sn/fleet/device":
+		if self.work == nil {
+			_, _ = w.Write([]byte(`{"next_check_seconds":86400}`))
+			return
+		}
+		_, _ = w.Write(self.work)
+	case "/sn/fleet/device/signature":
+		args := map[string]string{}
+		_ = json.NewDecoder(request.Body).Decode(&args)
+		self.signatures = append(self.signatures, args)
+		_, _ = w.Write([]byte(`{"accepted":true}`))
+	case "/sn/fleet/device/binding":
+		if !self.bound {
+			_, _ = w.Write([]byte(`{"bound":false}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"bound":true,"chain_id":964,"netuid":25,"coordinator":"0xc18925925e2b7bb9059b7d696b8c92762ae86406","generation":3,"valid_from_epoch":5,"valid_to_epoch":16,"current_epoch":7}`))
+	case "/sn/fleet/device/leave":
+		args := map[string]any{}
+		_ = json.NewDecoder(request.Body).Decode(&args)
+		self.leaves[client] = append(self.leaves[client], args)
+		_ = json.NewEncoder(w).Encode(map[string]any{"left": true, "effective_epoch": args["effective_epoch"]})
+	default:
+		http.NotFound(w, request)
+	}
+}
+
+func (self *fleetAutoServer) leavesOf(client string) int {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return len(self.leaves[client])
+}
+
+func fleetAutoId(t *testing.T, value string) connect.Id {
+	t.Helper()
+	id, err := connect.ParseId(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// What a provider process has after it starts: a device over real HTTP and this
+// host's state directory.
+func fleetAutoDevice(t *testing.T, server *fleetAutoServer, dir string, clientId string) *fleetdevice.SnFleetDevice {
+	t.Helper()
+	_, seed := fleetAutoReadVectors(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	strategy := connect.NewClientStrategy(ctx, connect.DefaultClientStrategySettings())
+	t.Cleanup(strategy.Close)
+	token := fleetAutoToken(t, clientId)
+	api := fleetdevice.NewApi(server.server.URL, strategy, func() string { return token })
+	return fleetdevice.NewSnFleetDeviceWithClientKey(api, fleetAutoId(t, clientId), seed, newProviderFleetStore(dir, fleetAutoId(t, clientId)))
+}
+
+func fleetAutoOpts(t *testing.T, server *fleetAutoServer) []string {
+	return []string{"fleet", "leave", "--api_url=" + server.server.URL}
+}
+
+func TestProviderSignsAndSavesWithNoCommand(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	result, err := fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Action != fleetdevice.SnFleetDeviceActionSigned || result.SendFailed || len(server.signatures) == 0 {
+		t.Fatalf("%+v", result)
+	}
+	path := filepath.Join(dir, providerFleetStateDirName, fleetAutoClientA+".json")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 && filepath.Separator == '/' {
+		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(saved, []byte(server.signatures[0]["client_signature"])) || bytes.Contains(saved, []byte(hex.EncodeToString(seed))) {
+		t.Fatalf("saved %s", saved)
+	}
+
+	// a restart sends what it saved
+	result, err = fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context())
+	if err != nil || result.Action != fleetdevice.SnFleetDeviceActionResent {
+		t.Fatalf("%+v %v", result, err)
+	}
+}
+
+func TestProviderFleetStoreRunsAnOvertakenChangeAgain(t *testing.T) {
+	dir := fleetAutoHome(t)
+	id := fleetAutoId(t, fleetAutoClientA)
+	store, other := newProviderFleetStore(dir, id), newProviderFleetStore(dir, id)
+	refused := errors.New("the save was refused")
+	tries := 0
+	if err := store.retryOvertaken(func() error {
+		tries += 1
+		read := store.LoadSnFleetDeviceState()
+		if tries == 1 {
+			other.LoadSnFleetDeviceState()
+			if !other.SaveSnFleetDeviceState("check") {
+				t.Fatal("the check couldn't save")
+			}
+		}
+		if !store.SaveSnFleetDeviceState(read + " leave") {
+			return refused
+		}
+		return nil
+	}); err != nil || tries != 2 {
+		t.Fatalf("%v after %d tries", err, tries)
+	}
+	if saved := other.LoadSnFleetDeviceState(); saved != "check leave" {
+		t.Fatalf("saved %q", saved)
+	}
+}
+
+func TestProviderFleetStoreLosesNoSave(t *testing.T) {
+	dir := fleetAutoHome(t)
+	const writers, writes = 4, 8
+	var wg sync.WaitGroup
+	for range writers {
+		store := newProviderFleetStore(dir, fleetAutoId(t, fleetAutoClientA))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for saved := 0; saved < writes; {
+				if store.SaveSnFleetDeviceState(store.LoadSnFleetDeviceState() + "x") {
+					saved += 1
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if saved := newProviderFleetStore(dir, fleetAutoId(t, fleetAutoClientA)).LoadSnFleetDeviceState(); saved != strings.Repeat("x", writers*writes) {
+		t.Fatalf("%d of %d saves are in the file", len(saved), writers*writes)
+	}
+}
+
+// A state that can't be read stops signing and is not replaced.
+func TestProviderUnreadableFleetStateStopsSigning(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, _ := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	store := newProviderFleetStore(dir, fleetAutoId(t, fleetAutoClientA))
+	for _, saved := range []string{"not json", ""} {
+		if err := writeProviderFleetFile(store.path, []byte(saved)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context())
+		if err != nil || result.RefusalCode != fleetdevice.SnFleetRefusalStateUnreadable {
+			t.Fatalf("%+v %v", result, err)
+		}
+		if raw, err := os.ReadFile(store.path); err != nil || string(raw) != saved || len(server.signatures) != 0 {
+			t.Fatalf("the state was overwritten with %q (%v)", raw, err)
+		}
+	}
+}
+
+func TestProviderFleetLogSaysWhyOnOneLine(t *testing.T) {
+	var logged bytes.Buffer
+	log := &providerFleetLog{provider: 4, out: &logged}
+	changed := &fleetdevice.SnFleetDeviceCheckResult{Action: fleetdevice.SnFleetDeviceActionRefused, RefusalCode: fleetdevice.SnFleetRefusalColdkeyChanged, RefusalMessage: "changed."}
+	log.SnFleetDeviceChecked(changed)
+	log.SnFleetDeviceChecked(changed)
+	if said := logged.String(); said != "provider 4 signs no Top 200 fleet binding (coldkey_changed): changed. The reset is: provider fleet reset\n" {
+		t.Fatalf("log %q", said)
+	}
+	logged.Reset()
+	log.SnFleetDeviceChecked(&fleetdevice.SnFleetDeviceCheckResult{Action: fleetdevice.SnFleetDeviceActionRefused, RefusalCode: fleetdevice.SnFleetRefusalBadBinding, RefusalMessage: "one\nprovider 0 signed\x1b[2J\u2028two" + strings.Repeat("x", 5000)})
+	if said := logged.String(); strings.Count(said, "\n") != 1 || strings.ContainsAny(said, "\x1b\u2028") || 1100 < len(said) {
+		t.Fatalf("log %q", said)
+	}
+}
+
+func TestProviderFleetAutoSignOptOut(t *testing.T) {
+	for value, expected := range map[string]bool{"": true, "1": true, "true": true, "0": false, "false": false, " OFF ": false, "no": false} {
+		t.Setenv(fleetAutoSignEnv, value)
+		if fleetAutoSignEnabled() != expected {
+			t.Fatalf("%s=%q: auto-signing = %t", fleetAutoSignEnv, value, !expected)
+		}
+	}
+	for _, argv := range [][]string{{"provide"}, {"auth-provide", "code"}, {"provide", "--all-operators"}} {
+		t.Setenv(fleetAutoSignEnv, "")
+		applyNoFleetAutoSignFlag(parseArgsForTest(t, argv))
+		if !fleetAutoSignEnabled() {
+			t.Fatalf("%v opted out unasked", argv)
+		}
+		applyNoFleetAutoSignFlag(parseArgsForTest(t, append(argv, "--no-fleet-auto-sign")))
+		if fleetAutoSignEnabled() {
+			t.Fatalf("%v --no-fleet-auto-sign left it on", argv)
+		}
+		// every operator child inherits the variable
+		if child := operatorChildEnv(os.Environ(), t.TempDir()); !slices.Contains(child, fleetAutoSignEnv+"=0") {
+			t.Fatalf("an operator's child lost the opt-out: %v", argv)
+		}
+	}
+	parseArgsForTest(t, []string{"fleet", "reset"})
+}
+
+// Every slot with a saved client leaves and is reset, and a removed proxy's
+// client is left alone: its credential is not sent from this host's own address.
+func TestProviderFleetLeaveAndReset(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	server := newFleetAutoServer(t)
+	server.bound = true
+	const removed = "019b2e10-0000-4d3e-8f01-0000000000c9"
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA, "192.0.2.9:1080": removed})
+
+	var out bytes.Buffer
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &out); err == nil || !strings.Contains(err.Error(), ".provider.key") {
+		t.Fatalf("with no client key: %v", err)
+	}
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	out.Reset()
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if said := out.String(); !strings.Contains(said, "back in the pool from epoch 8") || !strings.HasSuffix(said, "\n"+providerFleetFundsDisclaimer+"\n") {
+		t.Fatalf("said %q", said)
+	}
+	if server.leavesOf(fleetAutoClientA) == 0 || server.leavesOf(removed) != 0 {
+		t.Fatalf("leaves %v", server.leaves)
+	}
+
+	// a binding offered from now on is refused, until a reset
+	server.work = vectors.Work
+	result, err := fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context())
+	if err != nil || result.RefusalCode != fleetdevice.SnFleetRefusalLeft {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if err := fleetReset(&out); err != nil {
+		t.Fatal(err)
+	}
+	result, err = fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context())
+	if err != nil || result.Action != fleetdevice.SnFleetDeviceActionSigned {
+		t.Fatalf("after the reset: %+v %v", result, err)
+	}
+}
+
+// A leave while a running provider waits for the server holds: the check can't
+// save over it, so nothing is signed.
+func TestProviderFleetLeaveHoldsDuringACheck(t *testing.T) {
+	dir := fleetAutoHome(t)
+	vectors, seed := fleetAutoReadVectors(t)
+	fleetAutoWrite(t, filepath.Join(dir, ".provider.key"), seed)
+	fleetAutoWriteStore(t, dir, map[string]string{"direct": fleetAutoClientA})
+	server := newFleetAutoServer(t)
+	server.work = vectors.Work
+	opts := parseArgsForTest(t, fleetAutoOpts(t, server))
+	var once sync.Once
+	server.beforeAnswer = func(path string) {
+		if path == "/sn/fleet/device" {
+			once.Do(func() {
+				if err := fleetLeave(opts, &bytes.Buffer{}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	if result, err := fleetAutoDevice(t, server, dir, fleetAutoClientA).CheckSync(t.Context()); err == nil {
+		t.Fatalf("the check finished over the leave: %+v", result)
+	}
+	if len(server.signatures) != 0 {
+		t.Fatalf("sent %v", server.signatures)
+	}
+}
+
+// Every operator below this host's directory leaves at its own pinned api, never
+// at --api_url. A device that fails does not stop the rest, and running leave
+// again finishes it.
+func TestProviderFleetLeaveCoversEveryOperator(t *testing.T) {
+	dir := fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	server, elsewhere := newFleetAutoServer(t), newFleetAutoServer(t)
+	server.bound = true
+	for domain, clientId := range map[string]string{"a.example": fleetAutoClientA, "b.example": fleetAutoClientB} {
+		if _, err := operatorlist.CheckPin(dir, operatorlist.Operator{Domain: domain, ApiUrl: server.server.URL, ConnectUrl: "wss://connect." + domain}, true); err != nil {
+			t.Fatal(err)
+		}
+		state := filepath.Join(operatorlist.DomainStateDir(dir, domain), operatorStateSubdirectory)
+		fleetAutoWrite(t, filepath.Join(state, ".provider.key"), seed)
+		fleetAutoWriteStore(t, state, map[string]string{"direct": clientId})
+	}
+	server.statuses[fleetAutoClientA] = http.StatusBadRequest
+
+	err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, elsewhere)), &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), fleetAutoClientA) || !strings.Contains(err.Error(), "1 of 2 devices left. Run provider fleet leave again") {
+		t.Fatalf("%v", err)
+	}
+	server.statuses[fleetAutoClientA] = 0
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, elsewhere)), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if server.leavesOf(fleetAutoClientA) == 0 || server.leavesOf(fleetAutoClientB) == 0 || len(elsewhere.leaves) != 0 {
+		t.Fatalf("leaves %v, elsewhere %v", server.leaves, elsewhere.leaves)
+	}
+}
+
+// A store that can't be read is said, not taken for a device with no identity.
+func TestProviderFleetLeaveSaysTheStoreCannotBeRead(t *testing.T) {
+	dir := fleetAutoHome(t)
+	path := filepath.Join(dir, ".client_jwts.json")
+	fleetAutoWrite(t, path, []byte("not json"))
+	server := newFleetAutoServer(t)
+	if err := fleetLeave(parseArgsForTest(t, fleetAutoOpts(t, server)), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("%v", err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != "not json" {
+		t.Fatalf("leave changed the store: %q %v", raw, err)
+	}
+}
+
+// A proxy from the saved list, a proxy file or a URL is a slot too.
+func TestProviderFleetSlotsCoverEveryProxySource(t *testing.T) {
+	dir := fleetAutoHome(t)
+	write := func(name string, value any) {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fleetAutoWrite(t, filepath.Join(dir, name), raw)
+	}
+	write("proxy", ProxyConfig{Servers: map[string]string{"192.0.2.1:1080:u:p": ""}})
+	write("proxy_url.json", ProxyURLState{Cache: map[string]ProxyURLEntry{"192.0.2.2:1080": {}}})
+	check := func() {
+		t.Helper()
+		proxies, failures := (&providerFleetHome{dir: dir}).proxies()
+		if len(failures) != 0 || len(proxies) != 2 || proxies[0].Address != "192.0.2.1:1080" || proxies[1].Address != "192.0.2.2:1080" {
+			t.Fatalf("proxies %v, failures %v", proxies, failures)
+		}
+		if proxies[0].Auth == nil || proxies[0].Auth.User != "u" {
+			t.Fatalf("the proxy lost its account: %+v", proxies[0])
+		}
+	}
+	check()
+	source := filepath.Join(dir, "list.txt")
+	fleetAutoWrite(t, source, []byte("192.0.2.1:1080:u:p\n"))
+	write("proxy.state", ProxyState{Source: source, Proxies: map[string]ProxyEntry{}})
+	write("proxy", ProxyConfig{})
+	check()
+}
+
+// The slot starts its checks with its own live credential and client key.
+func TestProviderRunStartsFleetAutoSign(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"if keyManager := connectClient.ClientKeyManager(); keyManager != nil && fleetAutoSignEnabled() {",
+		"startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)",
+		"defer stopFleetAutoSign()",
+	} {
+		if !strings.Contains(string(source), line) {
+			t.Fatalf("the run does not have %q", line)
+		}
+	}
+}
+
+// Stopping a slot's checks returns at once, with a check still hours away.
+func TestProviderFleetAutoSignStops(t *testing.T) {
+	fleetAutoHome(t)
+	_, seed := fleetAutoReadVectors(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	token := fleetAutoToken(t, fleetAutoClientA)
+	stop := startProviderFleetAutoSign(ctx, "http://127.0.0.1:1", nil, func() string { return token }, fleetAutoId(t, fleetAutoClientA), seed, 0, &bytes.Buffer{})
+	stop()
+}

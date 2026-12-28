@@ -174,6 +174,13 @@ func fleetCommand(opts docopt.Opts) error {
 	if mustBoolOpt(opts, "init") {
 		return fleetInit(opts, os.Stdout, processStderr, fleetInitRandom)
 	}
+	// these act on this host's own devices: no manifest, no keys but the client's
+	if mustBoolOpt(opts, "leave") {
+		return fleetLeave(opts, os.Stdout)
+	}
+	if mustBoolOpt(opts, "reset") {
+		return fleetReset(os.Stdout)
+	}
 	if mustBoolOpt(opts, "storage") {
 		return fleetStorage(context.Background(), opts, os.Stdout, processStderr)
 	}

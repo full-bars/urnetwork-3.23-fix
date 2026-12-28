@@ -109,7 +109,17 @@ var cliCommandHelp = map[string]struct {
 		summary: "Claim each account automatically once its balance passes a threshold.",
 	},
 	"fleet": {
-		summary: "Head-tier fleet management: manifests, registration, bindings and revocation.\nRegistration is a dry run unless --apply is given. On mainnet the writes need the\nstorage declaration that provider fleet storage prepares.",
+		summary: "Head-tier fleet management: manifests, registration, bindings and revocation.\nRegistration is a dry run unless --apply is given. On mainnet the writes need the\nstorage declaration that provider fleet storage prepares.\n\nA device whose network claims its Top 200 spot in the app needs none of these: it\nsigns by itself. Two commands are for it: leave and reset.",
+		examples: []string{
+			"provider fleet leave    # this device goes back to the pool from the next epoch",
+			"provider fleet reset    # accept a changed coldkey or hotkey, or rejoin after leaving",
+		},
+	},
+	"fleet leave": {
+		summary: "Take this device out of the Top 200 fleet its network claimed in the app, from the\nnext epoch, and sign no other binding. It covers every proxy slot and every operator\nof this host. If some devices fail, run it again to finish them. Run it as the user\nthe provider runs as.",
+	},
+	"fleet reset": {
+		summary: "Forget the coldkey and hotkey this device trusts, and that it left. It trusts the\nnext payout consent of its network that it sees. Use it after your network changed its\ncoldkey or hotkey, or to let a device that left back in.",
 	},
 	"fleet init": {
 		summary: "Build a canonical fleet manifest locally. The manifest goes to stdout; its commitment and member count go to stderr.",
