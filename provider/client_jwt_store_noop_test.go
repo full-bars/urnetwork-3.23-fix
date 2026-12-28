@@ -101,25 +101,39 @@ func TestJWTStoreChangedPutWritesOnceAndIsDurable(t *testing.T) {
 
 // The skip compares against the file as read under the lock on every flush,
 // not against a remembered digest, so a file changed underneath this process
-// is never mistaken for "already saved".
+// is never mistaken for "already saved". Each case gets its own store, so one
+// case leaving a damaged file behind cannot decide the next one.
 func TestJWTStoreNoopSkipDoesNotFireWhenFileChangedUnderneath(t *testing.T) {
-	s := newJWTStoreForTest(t)
 	e := fixedEntry("jwt-a")
-	if err := s.Put("p1", e); err != nil {
-		t.Fatal(err)
-	}
-	for name, mutate := range map[string]func(){
-		"emptied":   func() { os.WriteFile(s.path, []byte("{}"), 0600) },
-		"corrupted": func() { os.WriteFile(s.path, []byte("not json"), 0600) },
-		"removed":   func() { os.Remove(s.path) },
-		"other key": func() { newClientJWTStore(s.path).Put("p2", fixedEntry("jwt-z")) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			if err := s.Put("p1", e); err != nil { // restore known state
+	for name, mutate := range map[string]func(t *testing.T, s *clientJWTStore){
+		"emptied": func(t *testing.T, s *clientJWTStore) {
+			if err := os.WriteFile(s.path, []byte("{}"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			skipped := s.skipped
-			mutate()
+		},
+		"corrupted": func(t *testing.T, s *clientJWTStore) {
+			if err := os.WriteFile(s.path, []byte("not json"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed": func(t *testing.T, s *clientJWTStore) {
+			if err := os.Remove(s.path); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"other key": func(t *testing.T, s *clientJWTStore) {
+			if err := newClientJWTStore(s.path).Put("p2", fixedEntry("jwt-z")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newJWTStoreForTest(t)
+			if err := s.Put("p1", e); err != nil {
+				t.Fatal(err)
+			}
+			skipped, flushes := s.skipped, s.flushes
+			mutate(t, s)
 			if name == "other key" {
 				// Disk now has p1 and p2; saving p1 again changes nothing and
 				// must skip, the control for the cases above.
@@ -129,6 +143,22 @@ func TestJWTStoreNoopSkipDoesNotFireWhenFileChangedUnderneath(t *testing.T) {
 				if s.skipped != skipped+1 {
 					t.Fatal("control: identical content should have skipped")
 				}
+				return
+			}
+			if name == "corrupted" {
+				// Saved logins are never thrown away to make room: a store
+				// that cannot be read is refused and its bytes left for
+				// recovery.
+				if err := s.Put("p1", e); err == nil {
+					t.Fatal("a damaged store was overwritten")
+				}
+				if s.skipped != skipped || s.flushes != flushes {
+					t.Fatalf("refusal counted as a write: flushes=%d skipped=%d", s.flushes, s.skipped)
+				}
+				if raw, err := os.ReadFile(s.path); err != nil || string(raw) != "not json" {
+					t.Fatalf("damaged bytes not preserved: %q %v", raw, err)
+				}
+				noTempLeft(t, filepath.Dir(s.path))
 				return
 			}
 			if err := s.Put("p1", e); err != nil {

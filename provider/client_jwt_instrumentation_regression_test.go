@@ -9,22 +9,29 @@ import (
 	"time"
 )
 
-func TestJWTStoreFailedRenameNotCompleted(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "target")
+// A write that does not complete must not be counted as completed, and the
+// next one that lands reports the attempt that failed before it. A store path
+// that cannot be read as a store (a directory here) is refused before any
+// write is attempted; a write that starts and fails counts the attempt only.
+func TestJWTStoreFailedWriteNotCompleted(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "target")
 	if err := os.Mkdir(p, 0700); err != nil {
 		t.Fatal(err)
 	}
 	s := newClientJWTStore(p)
 	s.configured = map[string]struct{}{}
+	var putErr error
 	out := captureTlog(t, func() {
-		if err := s.Put("x", clientJWTEntry{MintedAt: time.Now()}); err == nil {
-			t.Fatal("expected failure")
-		}
+		putErr = s.Put("x", clientJWTEntry{MintedAt: time.Now()})
 	})
-	if s.attempts != 1 || s.flushes != 0 || strings.Contains(out, "[jwt-store] write") || strings.Contains(out, "client_jwt_store: save") {
-		t.Fatalf("failed rename counted as completed: flushes=%d log=%s", s.flushes, out)
+	if putErr == nil {
+		t.Fatal("expected failure")
 	}
-	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".client_jwts-*.tmp"))
+	if s.attempts != 0 || s.flushes != 0 || strings.Contains(out, "[jwt-store] write") || strings.Contains(out, "client_jwt_store: save") {
+		t.Fatalf("refused write counted as attempted: attempts=%d flushes=%d log=%s", s.attempts, s.flushes, out)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".client_jwts-*.tmp"))
 	if len(matches) != 0 {
 		t.Fatalf("temp file leaked: %v", matches)
 	}
@@ -32,11 +39,40 @@ func TestJWTStoreFailedRenameNotCompleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = captureTlog(t, func() {
-		if err := s.Put("x", clientJWTEntry{MintedAt: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
+		putErr = s.Put("x", clientJWTEntry{MintedAt: time.Now()})
 	})
-	if !strings.Contains(out, "attempts=2 completed=1") {
+	if putErr != nil {
+		t.Fatal(putErr)
+	}
+	if !strings.Contains(out, "attempts=1 completed=1") {
+		t.Fatalf("wrong retry counters: %s", out)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	out = captureTlog(t, func() {
+		putErr = s.Put("x", clientJWTEntry{ByClientJWT: "jwt-b", MintedAt: time.Now()})
+	})
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if putErr == nil {
+		t.Fatal("a changed Put into an unwritable store directory returned nil")
+	}
+	if s.attempts != 2 || s.flushes != 1 || strings.Contains(out, "client_jwt_store: save") {
+		t.Fatalf("failed write counted as completed: attempts=%d flushes=%d log=%s", s.attempts, s.flushes, out)
+	}
+	out = captureTlog(t, func() {
+		putErr = s.Put("x", clientJWTEntry{ByClientJWT: "jwt-b", MintedAt: time.Now()})
+	})
+	if putErr != nil {
+		t.Fatal(putErr)
+	}
+	if !strings.Contains(out, "attempts=3 completed=2") {
 		t.Fatalf("wrong retry counters: %s", out)
 	}
 }
