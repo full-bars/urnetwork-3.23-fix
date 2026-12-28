@@ -666,10 +666,83 @@ func (e *storedRenewalFailure) Unwrap() error { return e.error }
 type damagedStoredIdentity struct {
 	Entry  clientJWTEntry
 	Reason string
+	// Account holds the account token that received the first gone-client
+	// answer. Confirm asks for one more renewal answer before replacement.
+	Account string
+	Confirm bool
 }
 
 func (e *damagedStoredIdentity) Error() string {
 	return "saved client identity is unusable: " + e.Reason
+}
+
+const (
+	identityConfirmationDelay  = 60 * time.Second
+	identityConfirmationJitter = 30 * time.Second
+)
+
+type damagedIdentityDecision int
+
+const (
+	replaceDamagedIdentity damagedIdentityDecision = iota
+	retryDamagedIdentity
+	salvagedDamagedIdentity
+)
+
+// handleDamagedSavedIdentity confirms a gone-client answer before replacing a
+// saved entry that has a valid client ID. It waits 60 to 90 seconds and asks
+// the platform once more with the same account token. A second gone answer
+// allows replacement, a successful renewal is stored as a same-ID renewal, and
+// any other answer asks the caller to retry later.
+func handleDamagedSavedIdentity(
+	ctx context.Context,
+	damaged *damagedStoredIdentity,
+	account string,
+	key string,
+	store *clientJWTStore,
+	renew func(context.Context, string, connect.Id) (string, error),
+	sleep func(context.Context, time.Duration) error,
+	current func() bool,
+) (damagedIdentityDecision, clientJWTEntry, error) {
+	if !damaged.Confirm {
+		return replaceDamagedIdentity, clientJWTEntry{}, nil
+	}
+	if damaged.Account == "" || damaged.Account != account {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("account changed before saved login confirmation")
+	}
+	clientID, err := connect.ParseId(damaged.Entry.ClientID)
+	if err != nil {
+		return retryDamagedIdentity, clientJWTEntry{}, errors.New("saved client ID is unreadable")
+	}
+	if sleep != nil {
+		if err := sleep(ctx, identityConfirmationDelay+recoveryJitter(identityConfirmationJitter)); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
+		}
+	}
+	renewedJwt, renewErr := renew(ctx, damaged.Account, clientID)
+	if renewErr == nil {
+		if renewedJwt == "" {
+			return retryDamagedIdentity, clientJWTEntry{}, errors.New("renewal returned no client login")
+		}
+		networkID := accountNetworkId(account)
+		if networkID == "" {
+			networkID = damaged.Entry.NetworkID
+		}
+		next := clientJWTEntry{
+			ByClientJWT: renewedJwt,
+			ClientID:    damaged.Entry.ClientID,
+			NetworkID:   networkID,
+			MintedAt:    time.Now(),
+		}
+		if err := store.rotateSameIdentity(key, next, current); err != nil {
+			return retryDamagedIdentity, clientJWTEntry{}, err
+		}
+		return salvagedDamagedIdentity, next, nil
+	}
+	if errors.Is(renewErr, errClientMissing) {
+		return replaceDamagedIdentity, clientJWTEntry{}, nil
+	}
+	return retryDamagedIdentity, clientJWTEntry{}, renewErr
 }
 
 // isRenewalTransportFailure reports whether a renewal failed before the

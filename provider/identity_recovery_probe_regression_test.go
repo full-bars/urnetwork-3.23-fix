@@ -185,6 +185,9 @@ func TestDamagedSavedEntryBecomesPacedReplacement(t *testing.T) {
 		if !errors.As(err, &damaged) {
 			t.Fatalf("err=%T %v, want damagedStoredIdentity", err, err)
 		}
+		if damaged.Confirm {
+			t.Fatal("unreadable client ID asked for a renewal confirmation")
+		}
 	})
 
 	t.Run("missing claim and gone client", func(t *testing.T) {
@@ -201,6 +204,29 @@ func TestDamagedSavedEntryBecomesPacedReplacement(t *testing.T) {
 		var damaged *damagedStoredIdentity
 		if !errors.As(err, &damaged) {
 			t.Fatalf("err=%T %v, want damagedStoredIdentity", err, err)
+		}
+		if !damaged.Confirm || damaged.Account != account {
+			t.Fatalf("damaged confirmation = %v account match = %v", damaged.Confirm, damaged.Account == account)
+		}
+	})
+
+	t.Run("mismatched claim and gone client", func(t *testing.T) {
+		entry := clientJWTEntry{ByClientJWT: sessionTestToken(network, connect.NewId().String(), time.Now().Add(-time.Hour)), ClientID: connect.NewId().String(), NetworkID: network, MintedAt: now}
+		newSetup(t, entry, account)
+		prev := renewClientJWTFn
+		defer func() { renewClientJWTFn = prev }()
+		renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+			return "", errClientMissing
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_, _, _, err := provideAuth(ctx, nil, "", docopt.Opts{}, "n", "direct")
+		var damaged *damagedStoredIdentity
+		if !errors.As(err, &damaged) {
+			t.Fatalf("err=%T %v, want damagedStoredIdentity", err, err)
+		}
+		if !damaged.Confirm || damaged.Account != account {
+			t.Fatalf("damaged confirmation = %v account match = %v", damaged.Confirm, damaged.Account == account)
 		}
 	})
 
@@ -250,6 +276,165 @@ func TestDamagedSavedEntryBecomesPacedReplacement(t *testing.T) {
 		}
 		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != newToken {
 			t.Fatal("empty-token replacement was not stored")
+		}
+	})
+}
+
+func TestGoneSavedIdentityNeedsSecondCheck(t *testing.T) {
+	setup := func(t *testing.T) (context.Context, *damagedStoredIdentity, string, string, connect.Id, time.Time, string) {
+		t.Helper()
+		home := setTestHome(t)
+		t.Setenv("URNETWORK_IDENTITY_SELF_HEAL", "1")
+		t.Setenv("URNETWORK_HOT_RESTART", "1")
+		path := filepath.Join(home, ".urnetwork", "store")
+		t.Cleanup(withGlobalStore(t, path))
+		now := time.Now()
+		network := connect.NewId().String()
+		id := connect.NewId()
+		account := sessionTestToken(network, "", now.Add(99*time.Hour))
+		if err := os.WriteFile(filepath.Join(home, ".urnetwork", "jwt"), []byte(account), 0600); err != nil {
+			t.Fatal(err)
+		}
+		entry := clientJWTEntry{ByClientJWT: sessionTestToken(network, "", now.Add(time.Hour)), ClientID: id.String(), NetworkID: network, MintedAt: now}
+		if err := globalClientJWTStore.Put("direct", entry); err != nil {
+			t.Fatal(err)
+		}
+		prev := renewClientJWTFn
+		t.Cleanup(func() { renewClientJWTFn = prev })
+		firstCalls := 0
+		renewClientJWTFn = func(context.Context, string, string, connect.Id, string, *connect.ClientStrategy) (string, error) {
+			firstCalls++
+			return "", errClientMissing
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.Cleanup(cancel)
+		_, _, _, err := provideAuth(ctx, nil, "", docopt.Opts{}, "n", "direct")
+		var damaged *damagedStoredIdentity
+		if !errors.As(err, &damaged) {
+			t.Fatalf("err=%T %v, want damagedStoredIdentity", err, err)
+		}
+		if !damaged.Confirm || damaged.Account != account || firstCalls != 1 {
+			t.Fatalf("damaged confirm=%v accountMatch=%v renewCalls=%d", damaged.Confirm, damaged.Account == account, firstCalls)
+		}
+		return ctx, damaged, account, network, id, now, path
+	}
+	checkWait := func(t *testing.T, d time.Duration) {
+		t.Helper()
+		if d < identityConfirmationDelay || d >= identityConfirmationDelay+identityConfirmationJitter {
+			t.Fatalf("confirmation wait = %s, want 60 to 90 seconds", d)
+		}
+	}
+
+	t.Run("second gone answer allows replacement", func(t *testing.T) {
+		ctx, damaged, account, network, _, now, path := setup(t)
+		var slept time.Duration
+		sleepCalls, secondCalls := 0, 0
+		decision, salvaged, err := handleDamagedSavedIdentity(ctx, damaged, account, "direct", globalClientJWTStore,
+			func(context.Context, string, connect.Id) (string, error) {
+				secondCalls++
+				return "", errClientMissing
+			},
+			func(_ context.Context, d time.Duration) error { sleepCalls++; slept = d; return nil },
+			func() bool { return true },
+		)
+		if decision != replaceDamagedIdentity || salvaged.ByClientJWT != "" || err != nil || secondCalls != 1 || sleepCalls != 1 {
+			t.Fatalf("decision=%v salvaged=%+v err=%v secondCalls=%d sleepCalls=%d", decision, salvaged, err, secondCalls, sleepCalls)
+		}
+		checkWait(t, slept)
+		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != damaged.Entry.ByClientJWT {
+			t.Fatal("first gone answer changed the saved login")
+		}
+		newID := connect.NewId()
+		newToken := sessionTestToken(network, newID.String(), now.Add(24*time.Hour))
+		mintCalls := 0
+		r := &identityRecovery{now: func() time.Time { return now },
+			sleep: func(context.Context, time.Duration) error { return nil },
+			admit: func(context.Context, int) (func(), error) { return func() {}, nil },
+			mint: func(context.Context, string) (*connect.AuthNetworkClientResult, error) {
+				mintCalls++
+				return &connect.AuthNetworkClientResult{ByClientJwt: newToken}, nil
+			}}
+		next, reason := recoverDamagedIdentity(ctx, proxyJWTWatcherConfig{IdentityKey: "direct", recovery: r}, account, damaged.Entry)
+		if next.ByClientJWT != newToken || mintCalls != 1 {
+			t.Fatalf("recoverDamagedIdentity = %+v %s mintCalls=%d", next, reason, mintCalls)
+		}
+		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != newToken {
+			t.Fatal("replacement after second gone answer was not stored")
+		}
+	})
+
+	t.Run("second answer renews and stores same identity", func(t *testing.T) {
+		ctx, damaged, account, network, id, now, path := setup(t)
+		renewed := sessionTestToken(network, id.String(), now.Add(24*time.Hour))
+		var slept time.Duration
+		decision, salvaged, err := handleDamagedSavedIdentity(ctx, damaged, account, "direct", globalClientJWTStore,
+			func(context.Context, string, connect.Id) (string, error) { return renewed, nil },
+			func(_ context.Context, d time.Duration) error { slept = d; return nil },
+			func() bool { return true },
+		)
+		if decision != salvagedDamagedIdentity || salvaged.ByClientJWT != renewed || err != nil {
+			t.Fatalf("decision=%v salvaged=%+v err=%v", decision, salvaged, err)
+		}
+		checkWait(t, slept)
+		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != renewed || got.ClientID != id.String() {
+			t.Fatalf("salvaged login = %+v", got)
+		}
+	})
+
+	t.Run("second answer error defers", func(t *testing.T) {
+		ctx, damaged, account, _, _, _, path := setup(t)
+		decision, _, err := handleDamagedSavedIdentity(ctx, damaged, account, "direct", globalClientJWTStore,
+			func(context.Context, string, connect.Id) (string, error) {
+				return "", &connect.HttpStatusError{StatusCode: 503}
+			},
+			func(context.Context, time.Duration) error { return nil },
+			func() bool { return true },
+		)
+		if decision != retryDamagedIdentity || err == nil {
+			t.Fatalf("decision=%v err=%v, want retry", decision, err)
+		}
+		if got, _ := newClientJWTStore(path).Get("direct"); got.ByClientJWT != damaged.Entry.ByClientJWT {
+			t.Fatal("transient second answer changed the saved login")
+		}
+	})
+
+	t.Run("account change defers before waiting", func(t *testing.T) {
+		ctx, damaged, _, _, _, _, _ := setup(t)
+		sleepCalls, renewCalls := 0, 0
+		decision, _, err := handleDamagedSavedIdentity(ctx, damaged, damaged.Account+"x", "direct", globalClientJWTStore,
+			func(context.Context, string, connect.Id) (string, error) { renewCalls++; return "", nil },
+			func(context.Context, time.Duration) error { sleepCalls++; return nil },
+			func() bool { return true },
+		)
+		if decision != retryDamagedIdentity || err == nil || sleepCalls != 0 || renewCalls != 0 {
+			t.Fatalf("decision=%v err=%v sleepCalls=%d renewCalls=%d", decision, err, sleepCalls, renewCalls)
+		}
+	})
+
+	t.Run("canceled wait defers", func(t *testing.T) {
+		ctx, damaged, account, _, _, _, _ := setup(t)
+		renewCalls := 0
+		decision, _, err := handleDamagedSavedIdentity(ctx, damaged, account, "direct", globalClientJWTStore,
+			func(context.Context, string, connect.Id) (string, error) { renewCalls++; return "", nil },
+			func(context.Context, time.Duration) error { return context.Canceled },
+			func() bool { return true },
+		)
+		if decision != retryDamagedIdentity || !errors.Is(err, context.Canceled) || renewCalls != 0 {
+			t.Fatalf("decision=%v err=%v renewCalls=%d", decision, err, renewCalls)
+		}
+	})
+
+	t.Run("unconfirmed damaged entry replaces at once", func(t *testing.T) {
+		sleepCalls, renewCalls := 0, 0
+		decision, _, err := handleDamagedSavedIdentity(context.Background(),
+			&damagedStoredIdentity{Entry: clientJWTEntry{ClientID: "bad"}},
+			"", "direct", newClientJWTStore(""),
+			func(context.Context, string, connect.Id) (string, error) { renewCalls++; return "", nil },
+			func(context.Context, time.Duration) error { sleepCalls++; return nil },
+			func() bool { return true },
+		)
+		if decision != replaceDamagedIdentity || err != nil || sleepCalls != 0 || renewCalls != 0 {
+			t.Fatalf("decision=%v err=%v sleepCalls=%d renewCalls=%d", decision, err, sleepCalls, renewCalls)
 		}
 	})
 }

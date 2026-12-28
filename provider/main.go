@@ -3992,6 +3992,39 @@ func provide(opts docopt.Opts) {
 					account, readErr := readAccountJWT()
 					if readErr == nil {
 						recoveryKey := jwtStoreKey(proxySettings)
+						decision, salvaged, confirmErr := handleDamagedSavedIdentity(
+							proxyCtx,
+							damaged,
+							account,
+							recoveryKey,
+							globalClientJWTStore,
+							func(rctx context.Context, bearer string, clientID connect.Id) (string, error) {
+								return renewClientJWTFn(rctx, apiUrl, bearer, clientID, providerDescription(nodeName), clientStrategy)
+							},
+							sessionRecoverySleep,
+							func() bool {
+								latest, err := readAccountJWT()
+								return err == nil && latest == account && identityCurrent(proxyCtx, recoveryKey) && !isHotSwapDraining.Load()
+							},
+						)
+						if decision == salvagedDamagedIdentity {
+							tlog("[identity] %s: saved login renewed after a gone reply (client_id %s)\n", proxyKeyDisplay(recoveryKey), salvaged.ClientID)
+							continue
+						}
+						if decision == retryDamagedIdentity {
+							tlog("[identity] %s: saved login confirmation deferred (%s), keeping saved identity\n", proxyKeyDisplay(recoveryKey), redactedErrorMessage(confirmErr))
+							deferredFailures++
+							retryDelay := proxyAuthRetryDelay(confirmErr, deferredFailures)
+							if wait := recoveryCurrentWait(account, recoveryKey, time.Now()); wait > retryDelay {
+								retryDelay = wait
+							}
+							select {
+							case <-proxyCtx.Done():
+								return "", connect.Id{}, false, proxyCtx.Err()
+							case <-time.After(retryDelay):
+								continue
+							}
+						}
 						cfg := proxyJWTWatcherConfig{
 							IdentityKey:    recoveryKey,
 							Description:    providerDescription(nodeName),
@@ -6320,7 +6353,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						// saved identity for delayed confirmation, never fall into ordinary creation.
 						return entry.ByClientJWT, parsedId, true, nil
 					}
-					return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token does not name it"}
+					return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token does not name it", Account: byJwt, Confirm: true}
 				}
 				return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, renewErr)}
 			} else if !jwtContainsClientId(entry.ByClientJWT) {
@@ -6347,7 +6380,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 					return renewedJwt, parsedId, true, nil
 				}
 				if errors.Is(renewErr, errClientMissing) {
-					return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token has no client_id claim"}
+					return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token has no client_id claim", Account: byJwt, Confirm: true}
 				}
 				return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, renewErr)}
 			} else if parsedId, parseErr := connect.ParseId(entry.ClientID); parseErr != nil {
