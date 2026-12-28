@@ -96,3 +96,17 @@ func TestDrawProxyGridHeldCountNarrow(t *testing.T) {
 		}
 	}
 }
+
+// The "direct" prefix takes room too: with nothing held, the labels shorten
+// when the whole row would not fit, and every count stays on screen.
+func TestDrawProxyGridLegendFitsWithDirectPrefix(t *testing.T) {
+	for w, want := range map[int]string{50: "0 park", 80: "0 parked"} {
+		m, _ := heatGridHeldModel(t, 0)
+		b := tui.New(w, 10)
+		m.drawProxyGrid(b)
+		legend := strings.Split(b.String(), "\n")[9]
+		if !strings.Contains(legend, "direct ") || !strings.Contains(legend, want) {
+			t.Fatalf("width %d: legend %q missing %q", w, legend, want)
+		}
+	}
+}

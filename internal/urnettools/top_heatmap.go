@@ -536,10 +536,6 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	}
 	names := []string{"up", "dropped", "connecting", "dead", "parked"}
 	shortNames := []string{"up", "drop", "conn", "dead", "park"}
-	legend := fmt.Sprintf("%d up  %d dropped  %d connecting  %d dead  %d parked", counts[0], counts[1], counts[2], counts[3], counts[4])
-	if tui.StringWidth(legend) > w {
-		names = shortNames
-	}
 	// The direct connection (index 0) precedes the summary counts on the row.
 	direct := ""
 	for _, c := range cells {
@@ -572,13 +568,14 @@ func (m *topModel) drawProxyGrid(b *tui.Buffer) {
 	heldText := ""
 	if held > 0 {
 		heldText = fmt.Sprintf("%d held by the platform", held)
-		if tui.StringWidth(legendLine(names, heldText)) > w {
-			names = shortNames
+	}
+	// the whole row decides, the "direct" prefix included
+	if tui.StringWidth(legendLine(names, heldText)) > w {
+		names = shortNames
+		if heldText != "" && tui.StringWidth(legendLine(names, heldText)) > w {
+			heldText = fmt.Sprintf("%d held", held)
 			if tui.StringWidth(legendLine(names, heldText)) > w {
-				heldText = fmt.Sprintf("%d held", held)
-				if tui.StringWidth(legendLine(names, heldText)) > w {
-					heldText = ""
-				}
+				heldText = ""
 			}
 		}
 	}
