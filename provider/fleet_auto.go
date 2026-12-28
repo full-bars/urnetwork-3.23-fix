@@ -132,7 +132,10 @@ func loadProviderFleetExpectedColdkey(stateDir string) (*fleetdevice.SaltedColdk
 }
 
 // providerOperatorParentStateDir extracts <base> from an operator child's
-// <base>/operators/<domain>/.urnetwork state directory path.
+// <home>/.urnetwork/operators/<domain>/.urnetwork state directory path. The
+// parent of operators/ must itself be a .urnetwork state folder, so a normal
+// install whose home happens to sit under a folder named operators is not
+// taken for an operator child.
 func providerOperatorParentStateDir(stateDir string) (string, bool) {
 	cleaned := filepath.Clean(stateDir)
 	if filepath.Base(cleaned) != operatorStateSubdirectory {
@@ -144,7 +147,7 @@ func providerOperatorParentStateDir(stateDir string) (string, bool) {
 		return "", false
 	}
 	baseDir := filepath.Dir(operatorsDir)
-	if baseDir == "" || baseDir == "." || baseDir == operatorsDir {
+	if baseDir == "" || baseDir == "." || baseDir == operatorsDir || filepath.Base(baseDir) != operatorStateSubdirectory {
 		return "", false
 	}
 	return baseDir, true

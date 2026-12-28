@@ -104,7 +104,10 @@ func expandFleetStateDir(dir string) string {
 }
 
 // operatorParentStateDir returns <base> when stateDir has the --all-operators
-// child layout <base>/operators/<domain>/.urnetwork.
+// child layout <base>/.urnetwork/operators/<domain>/.urnetwork, where <base>
+// is the home holding the supervisor's .urnetwork state folder. The parent of
+// operators/ must itself be a .urnetwork folder, so a normal install whose
+// home sits under a folder named operators is not taken for an operator child.
 func operatorParentStateDir(stateDir string) (string, bool) {
 	cleaned := filepath.Clean(stateDir)
 	if filepath.Base(cleaned) != ".urnetwork" {
@@ -116,7 +119,7 @@ func operatorParentStateDir(stateDir string) (string, bool) {
 		return "", false
 	}
 	baseDir := filepath.Dir(operatorsDir)
-	if baseDir == "" || baseDir == "." || baseDir == operatorsDir {
+	if baseDir == "" || baseDir == "." || baseDir == operatorsDir || filepath.Base(baseDir) != ".urnetwork" {
 		return "", false
 	}
 	return baseDir, true

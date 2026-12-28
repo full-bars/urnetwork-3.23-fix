@@ -1248,6 +1248,21 @@ func TestProviderFleetResetLeavesUnreadableAndUnknownSchemaStates(t *testing.T) 
 	})
 }
 
+// S3: a provider home that happens to sit under a folder named operators keeps
+// its own check directory. Only a provider state folder below the home is an
+// operator child's base.
+func TestProviderOperatorParentStateDirNeedsURNStateBase(t *testing.T) {
+	standalone := filepath.Join(t.TempDir(), "operators", "bob", ".urnetwork")
+	if parent, ok := providerOperatorParentStateDir(standalone); ok || parent != "" {
+		t.Fatalf("expected a standalone home under an operators folder to map nowhere, got %q ok=%v", parent, ok)
+	}
+	base := filepath.Join(t.TempDir(), ".urnetwork")
+	child := filepath.Join(base, "operators", "alpha.example", ".urnetwork")
+	if parent, ok := providerOperatorParentStateDir(child); !ok || parent != base {
+		t.Fatalf("expected the operator child to map to %s, got %q ok=%v", base, parent, ok)
+	}
+}
+
 // R3: ensureProviderClientKeySeed lock wait exceeds the full retry backoff total.
 func TestProviderClientKeyLockTimeoutExceedsRetryTotal(t *testing.T) {
 	var retryTotal time.Duration

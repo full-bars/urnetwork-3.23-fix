@@ -353,3 +353,50 @@ func TestFleetWalletMapsOperatorChildTargetToParent(t *testing.T) {
 		t.Fatalf("expected no check saved in child state dir after discovery, stat err=%v", err)
 	}
 }
+
+// S3: a normal install whose home sits under a folder named operators keeps
+// its check in its own state directory, not two levels up.
+func TestFleetWalletStandaloneHomeUnderOperatorsFolder(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "operators", "bob")
+	stateDir := filepath.Join(home, ".urnetwork")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var key [32]byte
+	key[0], key[31] = 0x19, 0x2a
+	addr, err := ss58.Encode(key, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origDiscover := discoverForFleet
+	origIn, origOut, origErr, origTTY := fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal
+	t.Cleanup(func() {
+		discoverForFleet = origDiscover
+		fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal = origIn, origOut, origErr, origTTY
+	})
+	fleetWalletIsTerminal = func() bool { return false }
+	discoverForFleet = func() []Provider {
+		return []Provider{
+			{User: "bob", StateDir: stateDir, StateHome: home, Running: true},
+		}
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	fleetWalletStdin = strings.NewReader(addr + "\n")
+	fleetWalletStdout = &outBuf
+	fleetWalletStderr = &errBuf
+	if err := cmdFleetWalletSet(nil); err != nil {
+		t.Fatalf("cmdFleetWalletSet: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatalf("expected the check in the install's own state directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, fleetBindingDirName, fleetPayoutWalletFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no check two levels up under %s, stat err=%v", root, err)
+	}
+	if strings.Contains(outBuf.String(), addr) || strings.Contains(errBuf.String(), addr) {
+		t.Fatalf("output leaked wallet address")
+	}
+}
