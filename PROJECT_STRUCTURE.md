@@ -88,6 +88,7 @@ The Go files in the repo root are one package. Names start with the topic.
 | `ip*.go` | Packet relay, fragments, ICMP, UDP polling, and the security policy (`ip_security*.go`: blocklists and traffic classification). |
 | `net*.go` | HTTP, DNS-over-HTTPS (`net_http_doh*.go`, including `net_http_doh_bootstrap.go` plain DNS fallback), the smart dialer and resilient connections. |
 | `proxy_health.go`, `proxy_scout_score.go`, `proxy_target_family.go` | Proxy health scoring shared with the provider. |
+| `log_quiet.go`, `backend_health.go`, `provider/log_level.go` | The opt-in quiet log level and the backend health summary that replaces the hidden lines. |
 | `routing_class*.go`, `socket_bytes.go`, `platform_*.go`, `stun_*.go` | Traffic classes, byte accounting, platform limits and STUN checks. |
 | `tuning.go`, `audit*.go`, `sysmem_*.go`, `memory_budget.go`, `message_pool.go`, `provider_share_limiter.go` | Auto-tuning by RAM, the start-up system auditor, buffer pooling and the optional pacing of provider returns. |
 | `metrics_*.go`, `log*.go`, `trace.go`, `profiling.go` | Metrics and logging helpers, including the scrape cache and per-proxy series limit. |

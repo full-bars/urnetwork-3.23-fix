@@ -23,6 +23,8 @@ The platform has reached its limit on concurrent clients, and these identities r
 | Exit `12`, `13`, `15` or `78`, or the auth code fails | [Login and auth](#login-and-auth) |
 | `[t]auth error ... = Timeout.` or `[contract]oob err` lines | [Platform timeouts and contract errors](#platform-timeouts-and-contract-errors) |
 | Proxies are dead, degraded or never come up | [Proxies](#proxies) |
+| The log is very large, or grows too fast | [The log is too noisy](#the-log-is-too-noisy) |
+| `[health][backend] ... no good backend request` | [The log is too noisy](#the-log-is-too-noisy) |
 | `connect: could not pin the socket ...` on Windows or macOS | [Egress interface pin failures](#egress-interface-pin-failures) |
 | No IPv6 inside a container | [Network and IPv6](#network-and-ipv6) |
 | A client cannot reach an address next to the provider | [A destination next to the provider is refused](#a-destination-next-to-the-provider-is-refused) |
@@ -223,6 +225,27 @@ test -s ~/.urnetwork/jwt && echo present
 ```
 
 ---
+
+## The log is too noisy
+
+On a host with many proxies, most log bytes are `[net][s]select`, `[contract]` and pool lines.
+
+1. Run `urnet-tools set log-level quiet`. The change is live. No restart is needed.
+2. Watch the `[health][backend]` line. It comes every 5 minutes.
+3. To get all lines back, run `urnet-tools set log-level normal`.
+
+Errors, warnings and state changes still show. To check one proxy in detail, use `normal` for a short time.
+
+The `[health][backend]` warning when a proxy stops reaching the backend shows at both log levels. At `normal` it comes at most once every 5 minutes.
+
+If you see `[health][backend] ... no good backend request`, the named proxy failed 3 or more requests in 5 minutes and none worked. Read the error at the end of the line:
+
+- `HTTP 401` or `403`: the platform refused the proxy's identity.
+- `HTTP 429`: the platform is rate limiting.
+- `HTTP 5xx` or `Timeout`: a platform or proxy problem. If many proxies fail at once, the platform is the likely cause.
+- A proxy dial error: check that proxy with `urnet-tools proxy health`.
+
+See the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md) for each hidden line and its replacement.
 
 ## Platform timeouts and contract errors
 
@@ -525,3 +548,11 @@ See [When it is not working](https://github.com/full-bars/urnetwork-3.23-fix/wik
 - [Monitoring](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Monitoring#troubleshooting): metrics targets and dashboards
 - [Diagnostics](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Diagnostics): `urnet-tools diag` messages
 - [Beginner guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Beginner-Guide#troubleshooting) and [Advanced guide](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide#-troubleshooting)
+
+## A slot stays offline after I remove clients on the website
+
+Leave the provider running. A saved login can still have weeks left before it expires. The platform can close a WebSocket after it opens. You may see no HTTP 401. When the platform refuses the login, the provider asks to renew that client ID. A proxy that was offline can do this when it connects again.
+
+Check `urnet-tools status --json` for `identity_recovery`. The counters show confirmed checks, deferred attempts, create requests and stored replacements since startup. Check the `[identity]` lines for the reason a slot waits. Check the client limit and available disk space. Keep the account file and the saved logins in place. A restart does not clear the recovery budget.
+
+Replacements are paced about 5 seconds apart, so a removal of hundreds of clients can finish in under an hour unless the platform refuses new clients. A refusal holds every slot for 5 minutes and doubles up to 1 hour while refusals continue. The provider saves the new login before it rebuilds the affected session. That session can drop connections. The slot keeps its local totals. The new client has its own platform history.

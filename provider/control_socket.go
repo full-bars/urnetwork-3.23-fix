@@ -112,8 +112,9 @@ type controlResponse struct {
 	Traffic *LiveTraffic `json:"traffic,omitempty"`
 	// Internals and Goroutines are the runtime views urnet-tools top draws,
 	// answered by "internals" and "goroutines".
-	Internals  *NodeInternals   `json:"internals,omitempty"`
-	Goroutines *GoroutineGroups `json:"goroutines,omitempty"`
+	Internals        *NodeInternals    `json:"internals,omitempty"`
+	Goroutines       *GoroutineGroups  `json:"goroutines,omitempty"`
+	IdentityRecovery map[string]uint64 `json:"identity_recovery,omitempty"`
 	// ProxyAudit is the proxy audit engine's last completed tick, answered by
 	// "status" and "audit". Nil before its first tick or on a provider that predates it.
 	ProxyAudit *proxyAuditStatus `json:"proxy_audit,omitempty"`
@@ -568,6 +569,7 @@ var liveEffectKeys = map[string]bool{
 	"proxy_audit":                 true,
 	"udp_probe":                   true,
 	"proxy_udp_ipv6":              true,
+	"identity_self_heal":          true,
 	"proxy_dualstack":             true,
 	"pprof":                       true,
 	"oom_cap":                     true,
@@ -591,6 +593,7 @@ var liveEffectKeys = map[string]bool{
 	"extender_seed_mirrors":       true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,
+	"log_level":                   true,
 }
 
 // needsRestart returns true if setting this key requires a provider restart
@@ -632,6 +635,10 @@ func validateControlValue(key, value string) error {
 	case "tls_hello":
 		if _, ok := canonicalTlsHelloValue(value); !ok {
 			return fmt.Errorf("tls_hello: must be go or chrome (on and off also work: on is chrome, off is go), got %q", value)
+		}
+	case "log_level":
+		if _, ok := parseLogLevel(value); !ok {
+			return fmt.Errorf("log_level: must be quiet or normal (got %q)", value)
 		}
 	case "extender_discovery":
 		if !validExtenderDiscoveryMode(value) {
@@ -692,7 +699,7 @@ func validateControlValue(key, value string) error {
 		default:
 			return fmt.Errorf("%s: must be off, count or drop (got %q)", key, value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "proxy_ipv6_probe":
 		switch valLower {
 		case "on", "off":
 		default:
@@ -841,6 +848,10 @@ func applyLiveDefault(key string, scoped ...*controlState) error {
 		// Clearing the key hands the decision back to URNETWORK_H3, which is
 		// what a restart would use, so the live state matches the persisted one.
 		return applyLiveSideEffect(key, h3DefaultModeName())
+	}
+	if key == "log_level" {
+		// Clearing hands the decision back to URNETWORK_LOG_LEVEL.
+		return applyLiveSideEffect(key, resolveLogLevel(state))
 	}
 	if key == "extender" {
 		// Clearing hands the decision back to URNETWORK_EXTENDER (or the on
@@ -1327,7 +1338,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 			settings[k] = si
 		}
 		snap := proxyAuditStatusSnapshot()
-		return controlResponse{OK: true, Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap}
+		return controlResponse{OK: true, IdentityRecovery: identityRecoveryStatus(), Settings: settings, StartupValues: startupValues(), MetricsAddrs: metricsServedAddrs(), ProxyAudit: snap, Audit: snap}
 
 	case "audit":
 		switch req.Action {
@@ -1720,6 +1731,8 @@ var applyLiveSideEffect = func(key, value string) error {
 		return applyExtenderLive(value)
 	case "pprof":
 		return applyPprofMode(value)
+	case "log_level":
+		return applyLogLevel(value)
 	case "metrics_listen":
 		return applyMetricsListenLive()
 	case "h3":
@@ -1854,7 +1867,7 @@ func serveMetrics(ln net.Listener) {
 	connect.SetMetricsCacheTTLFunc(metricsCacheTTL)
 	connect.SetPersistentErrorFunc(IncrPersistentError)
 	server := &http.Server{
-		Handler:           connect.PrometheusHandler(),
+		Handler:           withMetricsProbe(connect.PrometheusHandler()),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
@@ -2039,6 +2052,10 @@ func startDefaultMetrics(state *controlState, hotSwapCandidate bool) {
 }
 
 func applyPersistedRuntimeTuning(state *controlState) {
+	// first, so the settings below log at the chosen level
+	if err := applyLiveSideEffect("log_level", resolveLogLevel(state)); err != nil {
+		tlog("[control] failed to apply log_level: %s\n", err)
+	}
 	for _, key := range []string{"p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit"} {
 		value, ok := state.get(key)
 		if !ok {

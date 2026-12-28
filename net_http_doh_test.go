@@ -66,7 +66,7 @@ func TestDohQuery(t *testing.T) {
 	assert.Equal(t, err, nil)
 
 	for range 10 {
-		ips := DohQuery(ctx, 4, "A", settings, "test1.bringyour.com")
+		ips := DohQuery(ctx, 4, "A", settings, "test1.example.com")
 		if len(ips) == 0 {
 			// Should not happen against the local server; fail fast instead
 			// of the old retry-forever loop.
@@ -105,7 +105,7 @@ func TestDohCache(t *testing.T) {
 	assert.Equal(t, err, nil)
 
 	for range 10 {
-		ips := dohCache.Query(ctx, "A", "test1.bringyour.com")
+		ips := dohCache.Query(ctx, "A", "test1.example.com")
 		if len(ips) == 0 {
 			t.Fatal("DohCache returned no answers against the local test server")
 		}

@@ -251,6 +251,7 @@ var controlKeys = map[string]bool{
 	"proxy_audit":                 true,
 	"udp_probe":                   true,
 	"proxy_udp_ipv6":              true,
+	"identity_self_heal":          true,
 	"proxy_dualstack":             true,
 	"pprof":                       true,
 	"smart_dialer":                true,
@@ -269,6 +270,7 @@ var controlKeys = map[string]bool{
 	"oom_cap":                     true,
 	"proxy_target_family":         true,
 	"proxy_ipv6_probe":            true,
+	"log_level":                   true,
 }
 
 // globalControlState is the single provider-wide instance. Set by
@@ -457,6 +459,7 @@ func (s *controlState) statusSnapshot() map[string]struct {
 		"proxy_ipv6_probe": os.Getenv("URNETWORK_PROXY_IPV6_PROBE"),
 		"gogc":             os.Getenv("GOGC"),
 		"gomemlimit":       os.Getenv("GOMEMLIMIT"),
+		"log_level":        os.Getenv("URNETWORK_LOG_LEVEL"),
 	}
 
 	out := make(map[string]struct {

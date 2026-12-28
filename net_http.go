@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 
-	// "errors"
+	"errors"
 	"fmt"
 	"io"
 	mathrand "math/rand"
@@ -884,6 +884,17 @@ type evalResult struct {
 	httpResult
 }
 
+// callIsEnding is true when an error seen now is the doing of the call's own
+// cancel or deadline, not a cause. A dial's deadline derives from the request
+// deadline and can fire a moment before the context reports done.
+func callIsEnding(handleCtx context.Context) bool {
+	if handleCtx.Err() != nil {
+		return true
+	}
+	deadline, ok := handleCtx.Deadline()
+	return ok && time.Until(deadline) < dialDeadlineNoise
+}
+
 func newEvalResultFromHttpResponse(response *http.Response, err error) *evalResult {
 	if err == nil {
 		defer response.Body.Close()
@@ -952,13 +963,7 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 	// noteFailed records a dial error unless the call is already over: a dial
 	// cancelled by the deadline is the deadline's doing, not a cause
 	noteFailed := func(result *evalResult) {
-		if result == nil || result.err == nil || handleCtx.Err() != nil {
-			return
-		}
-		// a dial's own deadline derives from the request deadline and can fire a
-		// moment before the context reports done; an error landing that close to
-		// the deadline is the deadline's doing, not a cause
-		if deadline, ok := handleCtx.Deadline(); ok && time.Until(deadline) < dialDeadlineNoise {
+		if result == nil || result.err == nil || callIsEnding(handleCtx) {
 			return
 		}
 		rec.note(result.err)
@@ -1173,6 +1178,15 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 func (self *ClientStrategy) serialEval(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult) *evalResult {
 	return self.serialEvalWithTimeout(ctx, eval, helloEval, 0)
 }
+
+type singlePostAttemptKey struct{}
+
+// WithSinglePostAttempt stops strategy retries after an ambiguous POST.
+// Dialer discovery may still probe with GET before the first attempt.
+func WithSinglePostAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singlePostAttemptKey{}, true)
+}
+
 func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func(ctx context.Context, dialer *clientDialer) *evalResult, helloEval func(ctx context.Context, dialer *clientDialer) *evalResult, requestTimeout time.Duration) *evalResult {
 	if requestTimeout <= 0 {
 		requestTimeout = self.settings.RequestTimeout
@@ -1231,8 +1245,13 @@ func (self *ClientStrategy) serialEvalWithTimeout(ctx context.Context, eval func
 					self.mutex.Lock()
 					self.failureCount = 0
 					self.mutex.Unlock()
-					self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
+					if !QuietLog() {
+						self.log.Infof("🌐 [net][s]select: %s dur=%dms\n", dialer.logLine(nil), dialDur.Milliseconds())
+					}
 					self.noteExtenderReached(dialer)
+					return result
+				}
+				if ctx.Value(singlePostAttemptKey{}) == true {
 					return result
 				}
 				if ok, suppressed := shouldLogSelectErr(); ok {
@@ -1349,8 +1368,10 @@ func (self *ClientStrategy) HttpParallel(request *http.Request) (*httpResult, er
 
 	result, evalErr := self.parallelEvalErr(request.Context(), eval, false)
 	if result == nil {
+		self.noteBackendRequest(request.Context().Err(), nil, evalErr)
 		return nil, evalErr
 	}
+	self.noteBackendRequest(request.Context().Err(), &result.httpResult, result.err)
 	return &result.httpResult, result.err
 }
 
@@ -1363,6 +1384,17 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 	// 2. retest and expand dialers using get of the hello request.
 	//    This is a basic ping to the server, which is run in parallel.
 	// 3. continue from 1 until timeout
+
+	// the last dial error, so a request that only times out still names a cause
+	var lastErrMutex sync.Mutex
+	var lastErr error
+	noteErr := func(handleCtx context.Context, err error) {
+		if err != nil && !callIsEnding(handleCtx) {
+			lastErrMutex.Lock()
+			defer lastErrMutex.Unlock()
+			lastErr = err
+		}
+	}
 
 	eval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		httpClient := self.httpClientForDialer(dialer)
@@ -1381,7 +1413,13 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 		startDial := time.Now()
 		timing := &dialTiming{}
 		sendTime := extenderCamouflageLocalNow()
-		response, err := httpClientForRequest(httpClient, request).Do(timing.trace(handleCtx, request, startDial))
+		client := httpClientForRequest(httpClient, request)
+		if request.Context().Value(singlePostAttemptKey{}) == true {
+			once := *client
+			once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client = &once
+		}
+		response, err := client.Do(timing.trace(handleCtx, request, startDial))
 		self.observeExtenderCamouflagePlatformTime(response, err, sendTime)
 		if log := self.log.V(2); log.Enabled() {
 			if err != nil {
@@ -1399,7 +1437,10 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			dialer.observeConnect(establishTime)
 		}
 
-		return newEvalResultFromHttpResponse(response, err)
+		// the result also carries a failure to read the body
+		result := newEvalResultFromHttpResponse(response, err)
+		noteErr(handleCtx, result.err)
+		return result
 	}
 	helloEval := func(handleCtx context.Context, dialer *clientDialer) *evalResult {
 		httpClient := self.httpClientForDialer(dialer)
@@ -1424,13 +1465,23 @@ func (self *ClientStrategy) httpSerial(request *http.Request, helloRequest *http
 			dialer.observeConnect(establishTime)
 		}
 
-		return newEvalResultFromHttpResponse(response, err)
+		result := newEvalResultFromHttpResponse(response, err)
+		noteErr(handleCtx, result.err)
+		return result
 	}
 
 	result := self.serialEvalWithTimeout(request.Context(), eval, helloEval, requestTimeout)
 	if result == nil {
+		lastErrMutex.Lock()
+		cause := lastErr
+		lastErrMutex.Unlock()
+		if cause == nil {
+			cause = errors.New("timeout")
+		}
+		self.noteBackendRequest(request.Context().Err(), nil, cause)
 		return nil, fmt.Errorf("Timeout.")
 	}
+	self.noteBackendRequest(request.Context().Err(), &result.httpResult, result.err)
 	return &result.httpResult, result.err
 }
 

@@ -228,3 +228,38 @@ func TestClientJWTStoreFind(t *testing.T) {
 		t.Fatalf("a partial address must not match, got %q %v", key, cands)
 	}
 }
+
+func TestClientJWTStoreCorruptRetriesPreserveBackup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store")
+	good := path + "-20000101.bak"
+	if err := os.WriteFile(good, []byte(`{"direct":{"client_id":"saved"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newClientJWTStore(path)
+	for i := 0; i < clientJWTMaxBackups; i++ {
+		if _, _, err := s.login("slot"); err == nil {
+			t.Fatal("accepted corruption")
+		}
+		files, _ := filepath.Glob(path + "-*.bak")
+		for _, file := range files {
+			if err := os.Chtimes(file, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := os.Stat(good); err != nil {
+		t.Fatal("last good backup evicted", err)
+	}
+	if data, err := os.ReadFile(path + ".corrupt"); err != nil || string(data) != "{" {
+		t.Fatal("lost damaged bytes", err)
+	}
+	if err := os.Rename(good, path); err != nil {
+		t.Fatal(err)
+	}
+	if entry, ok, err := s.login("direct"); err != nil || !ok || entry.ClientID != "saved" {
+		t.Fatal("failed to reload restored file", err)
+	}
+}

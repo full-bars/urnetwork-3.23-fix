@@ -249,6 +249,7 @@ var setKeyHelps = []string{
 	"  metrics             on|off        enable the Prometheus /metrics endpoint",
 	"  metrics-listen      auto|<ip:port>  /metrics listen address (default: auto). auto binds loopback and every Tailscale IPv4 (0.0.0.0 in a container). An explicit address is used as-is. off clears back to auto. Live: rebinds a running listener",
 	"  h3                  off|direct|on|auto|N|max  H3, H3 over DNS and the DNS pump are fallbacks behind H1. direct: direct slot only. on: also run plain H3 beside H1 on that slot. N: add up to N ranked proxies. all: fill the memory-based ceiling (0 to 64 proxy slots). auto: grow and shed the ranked set with memory pressure. Proxy H3 requires a SOCKS5 UDP relay with verdict ok and DNS over HTTPS through the same proxy. off: H1 only. Clearing restores URNETWORK_H3 and the startup default",
+	"  log-level           quiet|normal  quiet hides per-request and per-contract log lines and writes a backend health summary every 5m; a backend warning shows at both levels; errors stay (default: normal, env URNETWORK_LOG_LEVEL)",
 	"  h1-plus             on|off        enable H1+ transport fallback (applies live)",
 	"  ip-version          dual|ipv4|ipv6|legacy  IP family preference for provider connections",
 	"  proxy-target-family v4|proxy      target IP family for proxied traffic",
@@ -267,6 +268,7 @@ var setKeyHelps = []string{
 	"  udp-probe           on|off        run background UDP coverage sweeps (default: on). Client safety checks stay active when sweeps are off",
 	"  proxy-ipv6-probe    on|off        probe proxies for IPv6 capability during sweeps (default: on)",
 	"  proxy-udp-ipv6      on|off        relay client UDP to IPv6 destinations via proxies measured to carry it (default: on). off refuses every IPv6 destination",
+	"  identity-self-heal  on|off        replace confirmed missing clients (default: on)",
 	"  proxy-dualstack     on|off        let IPv6-capable proxies connect to the platform over IPv6 as dual stack (default: on, emergency off switch)",
 	"  extender            on|off        enable or disable the extender role (default: on)",
 	"  extender-discovery  off|on|feed-only  serve directory feed and optionally join gossip (default: on when extender is on)",
@@ -306,7 +308,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
 		return false
 	}
 	return true
@@ -680,11 +682,13 @@ func formatSets(p Provider, want string) error {
 		{"proxy-target-family", "proxy_target_family"},
 		{"proxy-ipv6-probe", "proxy_ipv6_probe"},
 		{"proxy-udp-ipv6", "proxy_udp_ipv6"},
+		{"identity-self-heal", "identity_self_heal"},
 		{"proxy-dualstack", "proxy_dualstack"},
 		{"h1-plus", "h1_plus"},
 		{"baseline", "baseline"},
 		{"proxy-audit", "proxy_audit"},
 		{"pprof", "pprof"},
+		{"log-level", "log_level"},
 	}
 
 	for _, item := range orderedKeys {

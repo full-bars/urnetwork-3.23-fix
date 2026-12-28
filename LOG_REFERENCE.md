@@ -1158,6 +1158,56 @@ An hourly retry sweep is performed to wake stalled transports. This marker logs 
 
 ---
 
+## 🔇 Quiet log level and `[health][backend]`
+
+The default log level is `normal`. `urnet-tools set log-level quiet` hides the lines that fill most of a large log. The change is live. `urnet-tools set log-level normal` brings them back. `URNETWORK_LOG_LEVEL=quiet` sets it at start. A saved setting wins over the variable.
+
+On a sample of about 22 minutes from a host with about 2000 proxies, the hidden lines were about 94% of the log bytes.
+
+Errors, warnings and state changes are never hidden. A failed `[net][s]select` line stays (it is rate limited as before). `[contract] denied` and `[contract]oob err` stay. Proxy up, down, degraded, recovered, held and identity refused lines stay.
+
+| Hidden line | Where you find the same facts in quiet mode |
+| :--- | :--- |
+| `[net][s]select: ... success=N` (a request that worked) | `[health][backend]` summary every 5 minutes: proxies that talk to the backend, requests `ok` and `errors`. A `[health][backend]` warning when a proxy has no good request. |
+| `[contract] acquired` | Summary `contracts opened=N (bytes)`. `urnet-tools proxy activity` still lists the last events. `urnet_*` contract metrics. |
+| `[contract] closed` and `checkpointed` | Summary `closed=N acked=bytes`. The `[health]` contract figures stay. |
+| transfer `contract set <id>` | Summary `contracts opened=N`. |
+| `pool[...] tag=N ...` and the healthy pool verdict after it | The `[health][pool]` line every 5 minutes. A pool warning stays. |
+| `[traffic] proxy[N] ...` (one line for each active proxy) | `[traffic] total` every 5 minutes and the summary `traffic rx= tx=`. `urnet-tools proxy traffic` lists each proxy. |
+
+### The summary
+
+The summary is written at the `quiet` level only. The failing and recovery lines in the next section show at both levels.
+
+```
+❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GB) closed=1180 acked=310.00 MB denied=4; traffic rx=2.10 GB tx=1.90 GB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
+```
+
+| Field | Meaning |
+|---|---|
+| talk to the backend normally | At least one API request worked in this period. |
+| failing | At least 3 failed requests with no success between them, over 5 minutes or more. |
+| idle | The transport is up and the proxy made no request. This is not a failure. A proxy makes requests only when a client needs a contract or a token needs renewal. |
+| transport down | No platform connection. See the `[health][proxies]` lines. |
+| starting | Still connects for the first time, or waits for its turn to reconnect. |
+| held | The platform client limit holds it. |
+| with few errors | Errors only, too few or too new to call it failing. |
+
+A request with no answer, an HTTP 401, 403, 429 or 5xx counts as an error. Only API requests count. A platform connection that is only idle makes no request.
+
+### State change lines
+
+```
+⚠️ [health][backend] 40 proxies have no good backend request (causes: 40x Timeout): proxy[1] (...) for 5m: ...; and 35 more
+✅ [health][backend] 40 reach the backend again: proxy[1] (...); and 35 more
+```
+
+Each line names 5 proxies and counts the rest. A proxy is reported once for each failure period. `[health][backend]` lines also go to the important log.
+
+These two lines show at both log levels. At `quiet` a line is written as soon as a check sees the change, so there is at most one line of each kind every 30 seconds. At `normal` the lines are coalesced: at most one warning and one recovery line every 5 minutes. The warning then names the proxies that are still failing, with the full age of the failure. A proxy that fails and recovers between two lines at `normal` is not named.
+
+---
+
 ## 🔀 Outbound Connection Health (3.23-fix variant)
 
 ```
@@ -1204,6 +1254,8 @@ The selector tracks per-strategy success rates and prefers whichever is most rel
 ---
 
 ## 📡 Relay Traffic Rates
+
+With `log-level quiet` the per-proxy `[traffic]` lines are hidden. The `total` line stays.
 
 ```
 [traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 active_proxies=2 billable_today=1.5 GB earning=yes
@@ -1755,9 +1807,10 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 📸 [jwt-store] snapshot saved to <path> (812 entries)
 ⚠️ [jwt-store] snapshot to <path> failed: <error>
 ⚠️ [jwt-store] failed to prune old backup <path>: <error>
-⚠️ [jwt-store] reused client identity for 203.0.113.9:1080 never authenticated after 5 transport auth failures — evicted, will mint fresh on next retry/restart
-🛑 [jwt-store] identity for 203.0.113.9:1080 renewed successfully — revocation watcher standing down
-⚠️ [jwt-renew] proxy[7] 203.0.113.9:1080: cannot read account JWT: <error>
+[identity] proxy[7] same-ID renewal reports missing client, checking again before replacement
+[identity] progress: 583 rejected, 40 replaced, 543 waiting
+[identity] proxy[7] replacement deferred (client or rate limit), keeping saved identity
+[identity] proxy[7] stored replacement (client_id <id>), rebuilding session
 [proxy][identity] 203.0.113.9:1080 split into 3 identities on adoption; 203.0.113.9:1080 (user us***rA) kept id=7 and history, the rest start fresh
 ```
 
@@ -1769,10 +1822,12 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 | `[hot-restart] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |
 | `[jwt-store] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
 | `[jwt-store] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
-| `[jwt-store] reused client identity ... never authenticated ... evicted` | A reused login drew 5 refusals that count — `ProxyAuthRejectionCount` reaches 5, so only transport-authentication refusals, not timeouts — without ever coming up, which is how a revoked identity looks. Eviction is off unless `URNETWORK_EVICT_REVOKED_IDENTITIES=1`, and it never runs while the backend is degraded: a timeout or an overloaded gateway says nothing about the identity. When it is on, the login is removed so the next attempt mints a fresh one. |
-| `[jwt-store] identity ... renewed successfully — revocation watcher standing down` | The eviction watch ended because the login renewed fine: no eviction. |
-| `[jwt-store] failed to evict possibly-revoked identity` | The eviction itself failed (disk error). The login stays and is retried. |
-| `[jwt-renew] ... cannot read account JWT` | A renewal could not run because the account token in `~/.urnetwork/jwt` is unreadable. Run `provider auth` again. |
+| `[identity] ... same-ID renewal reports missing client` | The platform cannot find this slot's client on the same network. The provider checks again after a delay. |
+| `[identity] progress: ...` | How many slots have been confirmed missing, how many received a stored replacement, and how many are waiting in line now. |
+| `[identity] ... replacement deferred` | The slot keeps its saved login and waits in line or for a refusal hold. The reason can be a hold, a shared create turn, a changed owner, the attempt budget or a storage error. The provider retries automatically. |
+| `[identity] ... stored replacement` | The new client login is on disk. Only this session restarts. |
+| `[jwt-renew] ... renewal failed` | The provider keeps the login and retries. An HTTP error alone cannot remove it. |
+| `[jwt-renew] ... cannot read account JWT` | Check that the provider can read its account file. |
 | `[proxy][identity] ... split into N identities on adoption` | Older state was stored under a bare address, and several proxy accounts now share that address. Exactly one identity (the smallest key) inherits the history; the others start fresh. Earnings and slow-retry state use the same rule, with `earnings for ...` or `slow-retry state for ...` in the line. |
 
 ---
@@ -2270,3 +2325,6 @@ A one-shot proxy subcommand never exits `75`. A `proxy remove-source` that canno
 
 - `[extender] camouflage: ...` says whether camouflage is on and prints its status.
 - `[extender] seed: ...` says whether a signed seed list could be checked, and when it made extenders usable again.
+
+
+The metric `urnet_identity_recovery_total` counts events by `event` (`confirmed`, `deferred`, `attempted`, `replaced` and `rejected`). These are process counters. A slot can contribute more than once.

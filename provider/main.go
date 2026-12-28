@@ -2507,7 +2507,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			// (keepalive), so without this gate every proxy prints a line every tick
 			// (thousands of lines), burying other log output. The total rollup below
 			// still accounts for all proxies, active or idle.
-			if clients == 0 {
+			// quiet hides the per-proxy detail; the total line below and the
+			// backend health summary stay
+			if clients == 0 || connect.QuietLog() {
 				continue
 			}
 			ageStr := ""
@@ -3186,7 +3188,7 @@ func reapProxies(toReap []connect.DegradedProxyEntry, proxyCancelMap map[string]
 	var reaped int64
 	for _, p := range toReap {
 		proxyCancelMu.Lock()
-		if !isStillDegraded(degradedEntryKey(p)) {
+		if !isStillDegraded(degradedEntryKey(p)) || identityRecoveryExempted(degradedEntryKey(p), time.Now()) {
 			proxyCancelMu.Unlock()
 			continue
 		}
@@ -3223,7 +3225,7 @@ func degradedReaperPass(
 		return 0, true
 	}
 
-	degraded := degradedProxies()
+	degraded := filterIdentityRecoveryExempt(degradedProxies(), time.Now())
 	if len(degraded) <= 1 {
 		return 0, false
 	}
@@ -3349,6 +3351,8 @@ func provide(opts docopt.Opts) {
 	var isHotSwapCandidate bool
 	var hotSwapIPC io.ReadWriteCloser
 	var candidateAckOnce sync.Once
+	var candidateAckFailed bool
+	var candidateAckErr error
 	if ipcFile, isChild := getHotSwapChildIPC(); isChild {
 		isHotSwapCandidate = true
 		metricsHandoffPending.Store(true)
@@ -3637,6 +3641,7 @@ func provide(opts docopt.Opts) {
 	go connect.HandleError(func() { runEarningWindows(ctx) })
 	startLifetimeCollector(ctx)
 	go connect.HandleError(func() { runProfitHeartbeat(ctx) })
+	go connect.HandleError(func() { runBackendHealthLog(ctx) })
 	go connect.HandleError(func() { runBillableRateWriter(ctx) })
 	go connect.HandleError(func() { runNodeSnapshotSampler(ctx) })
 	if os.Getenv("NOTIFY_SOCKET") != "" {
@@ -3688,6 +3693,9 @@ func provide(opts docopt.Opts) {
 	}
 
 	provideWithProxy := func(proxyCtx context.Context, proxySettings *connect.ProxySettings, isNative bool, isURLSourced bool) {
+		if proxySettings == nil {
+			proxyCtx = withProxyLaunchGen(proxyCtx, beginProxyLaunch("direct"))
+		}
 		clientStrategySettings := providerClientStrategySettings(apiUrl)
 		clientStrategySettings.ProxySettings = proxySettings
 		// the slot's udp: its proxy's relay while the proxy carries udp, and
@@ -3779,7 +3787,7 @@ func provide(opts docopt.Opts) {
 			}
 		}
 
-		byClientJwt, clientId, reused, err := func() (string, connect.Id, bool, error) {
+		byClientJwt, clientId, _, err := func() (string, connect.Id, bool, error) {
 			// Consecutive auth failures (network errors, API timeouts, or token
 			// rejection). After maxAuthFailures the proxy gives up and goes offline
 			// until the next hourly pulse.
@@ -3799,6 +3807,7 @@ func provide(opts docopt.Opts) {
 				maxAuthFailures = unprovenMaxAuthFailures
 			}
 			authFailures := 0
+			deferredFailures := 0
 			// Per-attempt measurements for this retry ladder: how long the
 			// attempt waited for an admission slot, how long the attempt itself
 			// ran, its raw error, and whether it was cut short by the connect
@@ -3986,6 +3995,115 @@ func provide(opts docopt.Opts) {
 
 				if errors.Is(err, ErrTokenInvalid) {
 					shmLogFatal(78, "token invalid or expired — exiting so the startup script can refresh it")
+				}
+
+				var damaged *damagedStoredIdentity
+				if errors.As(err, &damaged) {
+					account, readErr := readAccountJWT()
+					if readErr == nil {
+						recoveryKey := jwtStoreKey(proxySettings)
+						decision, salvaged, confirmErr := handleDamagedSavedIdentity(
+							proxyCtx,
+							damaged,
+							account,
+							recoveryKey,
+							globalClientJWTStore,
+							func(rctx context.Context, bearer string, clientID connect.Id) (string, error) {
+								release, admitErr := globalProxyAdmissionGate.Admit(rctx, 0)
+								if admitErr != nil {
+									return "", admitErr
+								}
+								defer release()
+								checkCtx, cancel := context.WithTimeout(rctx, proxyJWTRenewTimeout)
+								defer cancel()
+								token, renewErr := renewClientJWTFn(checkCtx, apiUrl, bearer, clientID, providerDescription(nodeName), clientStrategy)
+								globalAuthRateLimiter.ReportResult(renewErr)
+								return token, renewErr
+							},
+							sessionRecoverySleep,
+							func() bool {
+								latest, err := readAccountJWT()
+								return err == nil && latest == account && identityCurrent(proxyCtx, recoveryKey) && !isHotSwapDraining.Load()
+							},
+						)
+						if decision == salvagedDamagedIdentity {
+							tlog("[identity] %s: saved login renewed after a gone reply (client_id %s)\n", proxyKeyDisplay(recoveryKey), salvaged.ClientID)
+							continue
+						}
+						if decision == retryDamagedIdentity {
+							tlog("[identity] %s: saved login confirmation deferred (%s), keeping saved identity\n", proxyKeyDisplay(recoveryKey), redactedErrorMessage(confirmErr))
+							deferredFailures++
+							retryDelay := startupRenewalRetryDelay(confirmErr, deferredFailures)
+							if wait := recoveryCurrentWait(account, recoveryKey, time.Now()); wait > retryDelay {
+								retryDelay = wait
+							}
+							select {
+							case <-proxyCtx.Done():
+								return "", connect.Id{}, false, proxyCtx.Err()
+							case <-time.After(retryDelay):
+								continue
+							}
+						}
+						cfg := proxyJWTWatcherConfig{
+							IdentityKey:    recoveryKey,
+							Description:    providerDescription(nodeName),
+							DescribeFn:     func() string { return providerDescription(nodeName) },
+							ApiURL:         apiUrl,
+							ClientStrategy: clientStrategy,
+							ProxyIndex:     0,
+						}
+						if proxySettings != nil {
+							cfg.ProxyIndex = proxySettings.Index
+						}
+						next, reason := recoverDamagedIdentity(proxyCtx, cfg, account, damaged.Entry)
+						if next.ByClientJWT != "" {
+							tlog("[identity] %s: stored replacement (client_id %s) for unusable saved login\n", proxyKeyDisplay(recoveryKey), next.ClientID)
+							continue
+						}
+						tlog("[identity] %s: unusable saved login replacement deferred (%s), keeping saved identity\n", proxyKeyDisplay(recoveryKey), reason)
+						deferredFailures++
+						retryDelay := startupRenewalRetryDelay(err, deferredFailures)
+						if wait := recoveryCurrentWait(account, recoveryKey, time.Now()); wait > retryDelay {
+							retryDelay = wait
+						}
+						select {
+						case <-proxyCtx.Done():
+							return "", connect.Id{}, false, proxyCtx.Err()
+						case <-time.After(retryDelay):
+							continue
+						}
+					}
+				}
+
+				var deferred *storedRenewalFailure
+				if errors.As(err, &deferred) {
+					if proxySettings != nil {
+						tlog("[proxy][init] proxy[%d] (%s) saved login renewal deferred (%s), keeping saved identity\n",
+							proxySettings.Index, redactedProxyAddress(proxySettings.Address), redactedErrorMessage(deferred.error))
+					} else if isNative {
+						tlog("[proxy][init] proxy[0] (direct) saved login renewal deferred (%s), keeping saved identity\n", redactedErrorMessage(deferred.error))
+					} else {
+						tlog("[init] saved login renewal deferred (%s), keeping saved identity\n", redactedErrorMessage(deferred.error))
+					}
+					if proxySettings != nil && isRenewalTransportFailure(deferred.error) {
+						// A transport failure through the proxy is the proxy path's
+						// failure too, so the normal ladder below counts it and a URL
+						// proxy with a broken path is given up instead of holding its place.
+					} else {
+						deferredFailures++
+						retryDelay := startupRenewalRetryDelay(deferred.error, deferredFailures)
+						if account, readErr := readAccountJWT(); readErr == nil {
+							if wait := recoveryCurrentWait(account, jwtStoreKey(proxySettings), time.Now()); wait > retryDelay {
+								retryDelay = wait
+							}
+						}
+						select {
+						case <-proxyCtx.Done():
+							return "", connect.Id{}, false, proxyCtx.Err()
+						case <-time.After(retryDelay):
+							continue
+						}
+					}
 				}
 
 				if strings.Contains(err.Error(), "Jwt does not exist") {
@@ -4309,382 +4427,404 @@ func provide(opts docopt.Opts) {
 			proxyIndex = proxySettings.Index
 		}
 
-		instanceId := connect.NewId()
-
-		clientOob := connect.NewApiOutOfBandControl(proxyCtx, clientStrategy, byClientJwt, apiUrl)
-		connectClient := connect.NewClient(proxyCtx, clientId, clientOob, clientSettings)
-		defer func() {
-			unregisterEncryptionManager(connectClient.EncryptionSessionManager())
-			connectClient.Close()
-		}()
-		registerEncryptionManager(connectClient.EncryptionSessionManager())
-
-		// Persist the live identity material so the next process
-		// start loads the same values. Skip when running as a HotSwap
-		// candidate: the parent has already persisted these, and writing
-		// from two live processes risks stale-map overwrites (F-9).
-		if !isHotSwapCandidate {
-			if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
-				if seed := keyManager.Seed(); 0 < len(seed) {
-					if err := writeProviderClientKeySeed(seed); err != nil {
-						fmt.Printf("provider client key save failed: %s\n", err)
-					}
-				}
-			}
-			if encManager := connectClient.EncryptionSessionManager(); encManager != nil {
-				certPem := encManager.ProvideTlsCertificatePem()
-				keyPem := encManager.ProvideTlsPrivateKeyPem()
-				if 0 < len(certPem) && 0 < len(keyPem) {
-					if err := writeProviderTlsCertAndKey(certPem, keyPem); err != nil {
-						fmt.Printf("provider tls cert/key save failed: %s\n", err)
-					}
-				}
-			}
-		}
-
-		// routeManager := connect.NewRouteManager(connectClient)
-		// contractManager := connect.NewContractManagerWithDefaults(connectClient)
-		// connectClient.Setup(routeManager, contractManager)
-		// go connectClient.Run()
-
-		fmt.Printf("instance_id: %s\n", instanceId)
-
-		auth := newProviderClientAuth(byClientJwt, instanceId)
-		// The bandwidth record has to exist before the transport starts. With
-		// URNETWORK_H3 the transport launches runH3 in its own goroutine, and
-		// runH3 wraps the host UDP socket through the identity's bandwidth
-		// record: a record registered after this call leaves that socket
-		// unwrapped and its bytes uncounted for the life of the session.
-		var bw *connect.ProxyBandwidth
-		if proxySettings != nil {
-			bw = connect.RegisterProxyBandwidth(proxySettings.Index)
-		} else if isNative {
-			bw = connect.RegisterProxyBandwidth(0)
-		}
-		// the identity's settings, with its fallback carriers pointed at the alt
-		// service of the platform's space (alt_url.go)
-		platformSettings := providerPlatformTransportSettings(proxySettings, isNative, connectUrl, slotUdp)
-		// the native identity's transports keep per-family counters and write the
-		// [ipv6] connect / session lines (connect/transport_family_stats.go)
-		platformSettings.FamilyEvents = isNative && proxySettings == nil
-		// one H1+ collector for every identity, exported as urnet_h1plus_*
-		platformSettings.H1PlusStats = h1PlusProcessStats
-		// one live H1 gauge for every identity: websocket and H1+ connections
-		// up right now, reported with the live traffic sample
-		platformSettings.H1ConnectionStats = h1ConnectionProcessStats
-		startH1PlusSummaryLog(context.Background())
-		if platformSettings.EnableH3 {
-			tlog("[t]h3 eligible for the direct identity, currently %s (urnet-tools set h3 on|off or URNETWORK_H3): H3 runs beside H1 and falls back to H1 quietly\n",
-				onOff(resolveH3Setting(globalControlState, currentProxyResolution())))
-		}
-		platformSettings.ClientLimitBackoff = clientLimitHoldWithContext(proxyCtx, clientId, time.Now(), jwtStoreKey(proxySettings))
-		if proxySettings != nil {
-			connect.SetProxyClientLimitBackoff(proxySettings.Index, proxySettings.Key(), platformSettings.ClientLimitBackoff)
-		} else if isNative {
-			connect.SetProxyClientLimitBackoff(0, "direct", platformSettings.ClientLimitBackoff)
-		}
-		// The platform refusing the credential (revoked, expired, rejected) is the
-		// signal to renew it now: the transport holds the refused JWT for minutes,
-		// and only a new one ends the hold early. Nonblocking, as the engine requires.
-		renewNow := make(chan struct{}, 1)
-		// a refusal forces a renewal: it is counted by neither the OOB 401 counter
-		// nor the transport auth-failure counter the watcher otherwise reads
-		refused := make(chan struct{}, 1)
-		platformSettings.AuthorizationClosed = func(cause connect.AuthorizationCloseCause) {
-			switch cause {
-			case connect.AuthorizationCloseRevoked, connect.AuthorizationCloseExpired, connect.AuthorizationCloseRejected:
-				select {
-				case refused <- struct{}{}:
-				default:
-				}
-			}
-		}
-		// Only the direct identity can hold a transport per address family (see
-		// family_transport.go); every proxied identity builds exactly the single
-		// transport it always has.
-		useFamily, familyReason := useFamilyTransports(proxySettings, isNative, connectUrl)
-		if isNative {
-			recordFamilyTransportDecision(useFamily, familyReason)
-		}
-		platformTransport, _, familyGroup := newProviderPlatformTransport(
-			proxyCtx, clientStrategySettings, clientStrategy, connectClient.RouteManager(),
-			connectUrl, auth, platformSettings, useFamily,
-		)
-		// A proxied identity keeps exactly the legacy transport it always had. When
-		// its proxy was measured to carry IPv6, a controller adds one IPv6 pinned
-		// transport through the same proxy beside it (proxy_dualstack.go), so the
-		// platform sees the proxy's IPv6 exit and categorizes the identity as dual
-		// stack. The wrapper forwards credential renewals to both and closes both.
-		if proxySettings != nil && !useFamily {
-			proxiedTransport := newProxiedPlatformTransport(platformTransport, auth)
-			platformTransport = proxiedTransport
-			if buildIPv6 := newProxiedIPv6Builder(proxyCtx, clientStrategySettings, connectClient.RouteManager(), connectUrl, platformSettings); buildIPv6 != nil {
-				ipv6Controller := &proxiedIPv6Controller{
-					store:     globalProxyUDPCheck,
-					key:       proxySettings.Key(),
-					transport: proxiedTransport,
-					build:     buildIPv6,
-					enabled:   proxyDualstackEnabled,
-				}
-				go connect.HandleError(func() {
-					ipv6Controller.run(proxyCtx, proxyDualstackPollInterval)
-				})
-			}
-		}
-		// Register coordinator closer so HotSwap yields the coordinator session cleanly during handoff.
-		// Defer unregister so proxy reloads or shutdowns don't leak stale closers (F-5).
-		unregCloser := RegisterCoordinatorCloser(func() {
-			platformTransport.Close()
-		})
-		defer unregCloser()
-		if familyGroup != nil {
-			familyGroupLive.Store(familyGroup)
-			defer familyGroupLive.CompareAndSwap(familyGroup, nil)
-			// prompt teardown of the group's three transports and two strategies
-			defer familyGroup.Close()
-			stopFamilyStatus := startFamilyStatusReporter(proxyCtx, familyGroup)
-			defer stopFamilyStatus()
-		}
-
 		// If candidate child, announce ACK to parent once the first live transport is active
 		var unregSocketCloser func()
-		candidateAckOnce.Do(func() {
-			if isHotSwapCandidate && hotSwapIPC != nil {
-				_ = runHotSwapChildAck(hotSwapIPC)
-				// hotSwapIPC is not reassigned: provide()'s deferred Close() also
-				// runs on this same handle, and Close() on both *os.File (Unix)
-				// and net.Conn (Windows) is safe to call twice (the second call
-				// returns an error that the deferred call discards). Reassigning
-				// to nil here raced with that deferred read since sync.Once only
-				// orders callers of Do, not the unrelated deferred statement in
-				// provide().
-				_ = hotSwapIPC.Close()
-				// Now that takeover is complete and process is live, arm signal listener for future hotswaps
-				startHotSwapSignalListener(ctx, cancel, opts)
-				setHotSwapTrigger(func() error {
-					return runHotSwapParentHandoff(ctx, cancel, opts)
-				})
-
-				// Wait for the parent to actually release the control socket before
-				// reloading state and binding our own. The parent only closes it when
-				// it processes our ACK inside yieldCoordinatorSession (hotswap.go), so
-				// reloading/binding immediately after sending ACK races it: a `set`
-				// to the still-open parent socket would persist after our snapshot,
-				// and binding while the parent's listener is still alive makes
-				// removeStaleSocket refuse (correctly). The binder would retry and
-				// bind once the parent lets go, but waiting here keeps the window
-				// without a socket short. So wait until the parent's socket
-				// is gone; any set in that window then fails and falls back to
-				// pending_overrides.json, which the merge below consumes.
-				waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
-
-				// Reload persisted control state now, not the snapshot loaded at
-				// candidate spawn time: the parent still owned provider_state.json
-				// and could accept `urnet-tools set` (and its own control socket)
-				// for the whole pre-flight+drain window. A command that landed
-				// there after this candidate started but before it reaches this
-				// point would otherwise be silently dropped — the promoted
-				// candidate would bind its own socket on the stale snapshot.
-				if reloaded, err := loadControlState(); err != nil {
-					tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
-				} else {
-					// Adopt the reloaded values in place rather than
-					// reassigning globalControlState itself: other proxy
-					// goroutines call globalControlState.get(...) (e.g.
-					// hotRestartEnabled) concurrently with this takeover, and
-					// swapping the pointer out from under them is an
-					// unsynchronized race distinct from anything s.mu
-					// protects.
-					globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
-				}
-				mergePendingOverridesAtStartup(globalControlState)
-				applyPersistedRuntimeTuning(globalControlState)
-
-				// The parent flushed its final audit entries before the
-				// takeover message; this ring was loaded at spawn time and
-				// predates that write, so pull them in now. Without this the
-				// handoff event and the last control-socket commands would
-				// exist only on disk and be dropped by the next persist.
-				mergeAuditRingFromDisk()
-				// The parent persists again at the end of its drain, from a ring
-				// without our entries. Re-merge and persist once that is over so
-				// a crash soon after takeover cannot lose our start entry.
-				go connect.HandleError(func() {
-					reconcileAuditRingAfterHandoff(ctx, HotSwapDrainTimeout+auditReconcileGrace)
-				})
-
-				startMetricsAfterTakeover(globalControlState)
-				// The candidate restored the counter store at spawn time, before
-				// the parent's final flush. Catch up to it and only now become
-				// the store's writer.
-				startMetricsCountersAfterTakeover(ctx)
-
-				// Bind control socket now that the parent yielded its listener.
-				// The helper merges the queue again after the bind with socket
-				// mutations held back, so a command queued while the parent
-				// still held the socket cannot be overwritten by an older op.
-				if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
-					tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
-					connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
-					// Do not carry the parent's socket closer into the hotswap
-					// commit point: this process never bound that socket.
-					setQuiesceHook(nil)
-				} else {
-					cleanupControlSocket = cleanup
-					// Takeover is complete and this process owns the
-					// socket: stamp it so the version reply proves the
-					// handoff to update verification.
-					markHotSwapTakeover()
-					// Same nil-out wrapper as the parent path: quiesce once,
-					// then this process's socket is no longer ours to remove.
-					setQuiesceHook(func() {
-						if cleanupControlSocket != nil {
-							cleanupControlSocket()
-							cleanupControlSocket = nil
-						}
-					})
-					unregSocketCloser = RegisterCoordinatorCloser(func() {
-						if cleanupControlSocket != nil {
-							cleanupControlSocket()
-							cleanupControlSocket = nil
-							setQuiesceHook(nil)
-						}
-					})
-				}
+		defer func() {
+			if unregSocketCloser != nil {
+				unregSocketCloser()
 			}
-			_ = notifySystemdReady()
-			startLivenessWatchdog(ctx)
-		})
-		// unregSocketCloser must stay registered for the provider's lifetime (or
-		// until a later HotSwap explicitly closes it): it guards the promoted
-		// candidate's control socket, and a defer scoped to the candidateAckOnce.Do
-		// closure above would unregister it as soon as that closure returns,
-		// long before the provider actually exits or hands off again.
-		if unregSocketCloser != nil {
-			defer unregSocketCloser()
-		}
-		// go platformTransport.Run(connectClient.RouteManager())
+		}()
+		acknowledge := func() {
+			candidateAckOnce.Do(func() {
+				if isHotSwapCandidate && hotSwapIPC != nil {
+					candidateAckErr = runHotSwapChildAck(hotSwapIPC)
+					candidateAckFailed = candidateAckErr != nil
+					// hotSwapIPC is not reassigned: provide()'s deferred Close() also
+					// runs on this same handle, and Close() on both *os.File (Unix)
+					// and net.Conn (Windows) is safe to call twice (the second call
+					// returns an error that the deferred call discards). Reassigning
+					// to nil here raced with that deferred read since sync.Once only
+					// orders callers of Do, not the unrelated deferred statement in
+					// provide().
+					_ = hotSwapIPC.Close()
+					// Now that takeover is complete and process is live, arm signal listener for future hotswaps
+					startHotSwapSignalListener(ctx, cancel, opts)
+					setHotSwapTrigger(func() error {
+						return runHotSwapParentHandoff(ctx, cancel, opts)
+					})
 
-		// The renewal watcher closes revocationDone on a successful renewal:
-		// the identity is then demonstrably alive, and the revocation watcher
-		// must stop before it evicts the fresh entry while the transport is
-		// still reconnecting.
-		revocationDone := make(chan struct{})
+					// Wait for the parent to actually release the control socket before
+					// reloading state and binding our own. The parent only closes it when
+					// it processes our ACK inside yieldCoordinatorSession (hotswap.go), so
+					// reloading/binding immediately after sending ACK races it: a `set`
+					// to the still-open parent socket would persist after our snapshot,
+					// and binding while the parent's listener is still alive makes
+					// removeStaleSocket refuse (correctly). The binder would retry and
+					// bind once the parent lets go, but waiting here keeps the window
+					// without a socket short. So wait until the parent's socket
+					// is gone; any set in that window then fails and falls back to
+					// pending_overrides.json, which the merge below consumes.
+					waitForControlSocketRelease(HotSwapAckTimeout + 15*time.Second)
 
-		if reused {
-			// The reuse path in provideAuth never contacts the server, so a
-			// client_id that was revoked server-side for a reason other than
-			// local JWT expiry would otherwise never be noticed — transport
-			// auth would just keep retrying the same rejected identity
-			// forever. Watch for that specific signature (transport never
-			// authenticates even once, auth failures keep piling up) and
-			// evict the persisted entry so the next mint attempt starts
-			// fresh instead of repeating a dead identity indefinitely.
-			go watchReusedIdentityForRevocation(proxyCtx, identityKey, proxyIndex, revocationDone)
-		}
+					// Reload persisted control state now, not the snapshot loaded at
+					// candidate spawn time: the parent still owned provider_state.json
+					// and could accept `urnet-tools set` (and its own control socket)
+					// for the whole pre-flight+drain window. A command that landed
+					// there after this candidate started but before it reaches this
+					// point would otherwise be silently dropped — the promoted
+					// candidate would bind its own socket on the stale snapshot.
+					if reloaded, err := loadControlState(); err != nil {
+						tlog("[control] candidate failed to reload provider_state.json on takeover, keeping pre-flight snapshot: %s\n", err)
+					} else {
+						// Adopt the reloaded values in place rather than
+						// reassigning globalControlState itself: other proxy
+						// goroutines call globalControlState.get(...) (e.g.
+						// hotRestartEnabled) concurrently with this takeover, and
+						// swapping the pointer out from under them is an
+						// unsynchronized race distinct from anything s.mu
+						// protects.
+						globalControlState.replaceAllWithMetaAndClaims(reloaded.values, reloaded.meta, reloaded.appliedClaims, reloaded.superseded, reloaded.supersededKeys)
+					}
+					mergePendingOverridesAtStartup(globalControlState)
+					applyPersistedRuntimeTuning(globalControlState)
 
-		// In-process client-JWT renewal: the beta backend (and mainnet's new
-		// token format) now mints 24h client JWTs, and nothing upstream renews
-		// them for long-lived providers. Without this, every proxy's client
-		// JWT expires ~24h after start and the provider becomes a black hole
-		// (audit/contract OOB 401s, no new contracts). The watcher renews each
-		// proxy's JWT 12h before expiry (hourly retry), immediately on a 401,
-		// and at startup if the reused token is already expired, preserving
-		// the client_id identity. On backends still issuing long-lived tokens
-		// the 12h threshold never fires — a no-op.
-		// The extender activation reads the live token through this holder,
-		// which the watcher updates on every renewal.
-		extenderJwt := newJwtHolder(byClientJwt)
-		go runProxyJWTWatcher(proxyCtx, proxyJWTWatcherConfig{
-			OnRenewed:   extenderJwt.Set,
-			IdentityKey: identityKey,
-			ClientID:    clientId,
-			CurrentJWT:  byClientJwt,
-			Description: providerDescription(nodeName),
-			// Recompute on every renewal instead of reusing the startup value:
-			// providerDescription re-resolves the node-name override and public
-			// IP each call, so a runtime `urnet-tools rename`/show-ip change
-			// reaches the server on the next hourly/401 renewal, not just mint.
-			DescribeFn:     func() string { return providerDescription(nodeName) },
-			ApiURL:         apiUrl,
-			ClientStrategy: clientStrategy,
-			OOB:            clientOob,
-			Transport:      platformTransport,
-			RenewNow:       renewNow,
-			Refused:        refused,
-			ProxyIndex:     proxyIndex,
-			InstanceId:     instanceId,
-			RevocationDone: revocationDone,
-		})
+					// The parent flushed its final audit entries before the
+					// takeover message; this ring was loaded at spawn time and
+					// predates that write, so pull them in now. Without this the
+					// handoff event and the last control-socket commands would
+					// exist only on disk and be dropped by the next persist.
+					mergeAuditRingFromDisk()
+					// The parent persists again at the end of its drain, from a ring
+					// without our entries. Re-merge and persist once that is over so
+					// a crash soon after takeover cannot lose our start entry.
+					go connect.HandleError(func() {
+						reconcileAuditRingAfterHandoff(ctx, HotSwapDrainTimeout+auditReconcileGrace)
+					})
 
-		// The extender role listens from process start but can only ask the
-		// platform to list this host once the direct slot has authenticated.
-		// Attach the activation now, with the live token and a strategy that
-		// can only dial direct. Only the direct slot qualifies.
-		if isNative && proxySettings == nil {
-			globalExtenderManager.AttachActivation(&extenderActivationInputs{
-				ctx:            proxyCtx,
-				apiUrl:         apiUrl,
-				byJwt:          extenderJwt.Get,
-				clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
+					startMetricsAfterTakeover(globalControlState)
+					// The candidate restored the counter store at spawn time, before
+					// the parent's final flush. Catch up to it and only now become
+					// the store's writer.
+					startMetricsCountersAfterTakeover(ctx)
+
+					// Bind control socket now that the parent yielded its listener.
+					// The helper merges the queue again after the bind with socket
+					// mutations held back, so a command queued while the parent
+					// still held the socket cannot be overwritten by an older op.
+					if cleanup, err := startControlSocketAndMergeQueue(ctx, globalControlState, time.Time{}); err != nil {
+						tlog("[control] candidate failed to start control socket on takeover: %s\n", err)
+						connect.RecordError(connect.ErrorControl, "control socket failed to start on takeover")
+						// Do not carry the parent's socket closer into the hotswap
+						// commit point: this process never bound that socket.
+						setQuiesceHook(nil)
+					} else {
+						cleanupControlSocket = cleanup
+						// Takeover is complete and this process owns the
+						// socket: stamp it so the version reply proves the
+						// handoff to update verification.
+						markHotSwapTakeover()
+						// Same nil-out wrapper as the parent path: quiesce once,
+						// then this process's socket is no longer ours to remove.
+						setQuiesceHook(func() {
+							if cleanupControlSocket != nil {
+								cleanupControlSocket()
+								cleanupControlSocket = nil
+							}
+						})
+						unregSocketCloser = RegisterCoordinatorCloser(func() {
+							if cleanupControlSocket != nil {
+								cleanupControlSocket()
+								cleanupControlSocket = nil
+								setQuiesceHook(nil)
+							}
+						})
+					}
+				}
+				_ = notifySystemdReady()
+				startLivenessWatchdog(ctx)
 			})
 		}
 
-		// Every authenticated provider slot attests its own extender latency
-		// probes under its own client key and reports them under its own live
-		// client JWT (GEOMAP B5): the direct slot on the process network
-		// client, each proxied slot through its own paced runner over the
-		// shared directory and its own proxy strategy.
-		if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
-			detachProbe := globalExtenderManager.AttachProviderProbe(&extenderProbeSlotInputs{
-				ctx:            proxyCtx,
-				slotKey:        identityKey,
-				direct:         proxySettings == nil,
-				clientId:       clientId,
-				sign:           keyManager.Sign,
-				apiUrl:         apiUrl,
-				byJwt:          extenderJwt.Get,
-				clientStrategy: clientStrategy,
-			})
-			defer detachProbe()
-		}
+		// Retain the launch, strategy, counters and cancel registration across
+		// sessions. Only the objects bound to one client ID are rebuilt.
+		firstSession := true
+		for identityCurrent(proxyCtx, identityKey) {
+			next := func(proxyCtx context.Context) clientJWTEntry {
+				proxyCtx, stop := context.WithCancel(proxyCtx)
+				defer stop()
+				var workers sync.WaitGroup
+				replaced := make(chan clientJWTEntry, 1)
+				instanceId := connect.NewId()
 
-		// Top 200 auto-signing: ask the server, slowly, whether this network
-		// chose this client, and sign a checked binding with its client key.
-		// Verify that the client key and client JWT are durably recoverable on
-		// disk before signing so `provider fleet leave` can always revoke it.
-		if keyManager := connectClient.ClientKeyManager(); keyManager != nil && fleetAutoSignEnabled() {
-			if seed := keyManager.Seed(); 0 < len(seed) {
-				if verifyErr := verifyProviderAutoSignCredentials(identityKey, clientId, seed, ownedClientKeySeed); verifyErr != nil {
-					fmt.Fprintf(os.Stderr, "provider %d Top 200 auto-signing is off: %v\n", proxyIndex, verifyErr)
-				} else {
-					stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)
-					defer stopFleetAutoSign()
+				clientOob := connect.NewApiOutOfBandControl(proxyCtx, clientStrategy, byClientJwt, apiUrl)
+				connectClient := connect.NewClient(proxyCtx, clientId, clientOob, clientSettings)
+				defer func() {
+					unregisterEncryptionManager(connectClient.EncryptionSessionManager())
+					connectClient.Close()
+				}()
+				registerEncryptionManager(connectClient.EncryptionSessionManager())
+
+				// Persist the live identity material so the next process
+				// start loads the same values. Skip when running as a HotSwap
+				// candidate: the parent has already persisted these, and writing
+				// from two live processes risks stale-map overwrites (F-9).
+				if firstSession && !isHotSwapCandidate {
+					if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
+						if seed := keyManager.Seed(); 0 < len(seed) {
+							if err := writeProviderClientKeySeed(seed); err != nil {
+								fmt.Printf("provider client key save failed: %s\n", err)
+							}
+						}
+					}
+					if encManager := connectClient.EncryptionSessionManager(); encManager != nil {
+						certPem := encManager.ProvideTlsCertificatePem()
+						keyPem := encManager.ProvideTlsPrivateKeyPem()
+						if 0 < len(certPem) && 0 < len(keyPem) {
+							if err := writeProviderTlsCertAndKey(certPem, keyPem); err != nil {
+								fmt.Printf("provider tls cert/key save failed: %s\n", err)
+							}
+						}
+					}
+				}
+
+				// routeManager := connect.NewRouteManager(connectClient)
+				// contractManager := connect.NewContractManagerWithDefaults(connectClient)
+				// connectClient.Setup(routeManager, contractManager)
+				// go connectClient.Run()
+
+				fmt.Printf("instance_id: %s\n", instanceId)
+
+				auth := newProviderClientAuth(byClientJwt, instanceId)
+				// The bandwidth record has to exist before the transport starts. With
+				// URNETWORK_H3 the transport launches runH3 in its own goroutine, and
+				// runH3 wraps the host UDP socket through the identity's bandwidth
+				// record: a record registered after this call leaves that socket
+				// unwrapped and its bytes uncounted for the life of the session.
+				var bw *connect.ProxyBandwidth
+				if proxySettings != nil {
+					bw = connect.RegisterProxyBandwidth(proxySettings.Index)
+				} else if isNative {
+					bw = connect.RegisterProxyBandwidth(0)
+				}
+				// the identity's settings, with its fallback carriers pointed at the alt
+				// service of the platform's space (alt_url.go)
+				platformSettings := providerPlatformTransportSettings(proxySettings, isNative, connectUrl, slotUdp)
+				// the native identity's transports keep per-family counters and write the
+				// [ipv6] connect / session lines (connect/transport_family_stats.go)
+				platformSettings.FamilyEvents = isNative && proxySettings == nil
+				// one H1+ collector for every identity, exported as urnet_h1plus_*
+				platformSettings.H1PlusStats = h1PlusProcessStats
+				// one live H1 gauge for every identity: websocket and H1+ connections
+				// up right now, reported with the live traffic sample
+				platformSettings.H1ConnectionStats = h1ConnectionProcessStats
+				startH1PlusSummaryLog(context.Background())
+				if platformSettings.EnableH3 {
+					tlog("[t]h3 eligible for the direct identity, currently %s (urnet-tools set h3 on|off or URNETWORK_H3): H3 runs beside H1 and falls back to H1 quietly\n",
+						onOff(resolveH3Setting(globalControlState, currentProxyResolution())))
+				}
+				platformSettings.ClientLimitBackoff = clientLimitHoldWithContext(proxyCtx, clientId, time.Now(), jwtStoreKey(proxySettings))
+				if proxySettings != nil {
+					connect.SetProxyClientLimitBackoff(proxySettings.Index, proxySettings.Key(), platformSettings.ClientLimitBackoff)
+				} else if isNative {
+					connect.SetProxyClientLimitBackoff(0, "direct", platformSettings.ClientLimitBackoff)
+				}
+				// The platform refusing the credential (revoked, expired, rejected) is the
+				// signal to renew it now: the transport holds the refused JWT for minutes,
+				// and only a new one ends the hold early. Nonblocking, as the engine requires.
+				renewNow := make(chan struct{}, 1)
+				// a refusal forces a renewal: it is counted by neither the OOB 401 counter
+				// nor the transport auth-failure counter the watcher otherwise reads
+				refused := make(chan struct{}, 1)
+				platformSettings.AuthorizationClosed = func(cause connect.AuthorizationCloseCause) {
+					switch cause {
+					case connect.AuthorizationCloseRevoked, connect.AuthorizationCloseExpired, connect.AuthorizationCloseRejected:
+						select {
+						case refused <- struct{}{}:
+						default:
+						}
+					}
+				}
+				// Only the direct identity can hold a transport per address family (see
+				// family_transport.go); every proxied identity builds exactly the single
+				// transport it always has.
+				useFamily, familyReason := useFamilyTransports(proxySettings, isNative, connectUrl)
+				if isNative {
+					recordFamilyTransportDecision(useFamily, familyReason)
+				}
+				platformTransport, _, familyGroup := newProviderPlatformTransport(
+					proxyCtx, clientStrategySettings, clientStrategy, connectClient.RouteManager(),
+					connectUrl, auth, platformSettings, useFamily,
+				)
+				// A proxied identity keeps exactly the legacy transport it always had. When
+				// its proxy was measured to carry IPv6, a controller adds one IPv6 pinned
+				// transport through the same proxy beside it (proxy_dualstack.go), so the
+				// platform sees the proxy's IPv6 exit and categorizes the identity as dual
+				// stack. The wrapper forwards credential renewals to both and closes both.
+				if proxySettings != nil && !useFamily {
+					proxiedTransport := newProxiedPlatformTransport(platformTransport, auth)
+					platformTransport = proxiedTransport
+					if buildIPv6 := newProxiedIPv6Builder(proxyCtx, clientStrategySettings, connectClient.RouteManager(), connectUrl, platformSettings); buildIPv6 != nil {
+						ipv6Controller := &proxiedIPv6Controller{
+							store:     globalProxyUDPCheck,
+							key:       proxySettings.Key(),
+							transport: proxiedTransport,
+							build:     buildIPv6,
+							enabled:   proxyDualstackEnabled,
+						}
+						workers.Go(func() { connect.HandleError(func() { ipv6Controller.run(proxyCtx, proxyDualstackPollInterval) }) })
+					}
+				}
+				// Register coordinator closer so HotSwap yields the coordinator session cleanly during handoff.
+				// Defer unregister so proxy reloads or shutdowns don't leak stale closers (F-5).
+				unregCloser := RegisterCoordinatorCloser(func() {
+					platformTransport.Close()
+				})
+				defer unregCloser()
+				defer closeIdentityTransport(platformTransport)
+				if familyGroup != nil {
+					familyGroupLive.Store(familyGroup)
+					defer familyGroupLive.CompareAndSwap(familyGroup, nil)
+					stopFamilyStatus := startFamilyStatusReporter(proxyCtx, familyGroup)
+					defer stopFamilyStatus()
+				}
+
+				acknowledge()
+				if candidateAckFailed {
+					tlog("❌ [hotswap] candidate takeover ACK failed (%v); exiting so the old process keeps the provider\n", candidateAckErr)
+					stop()
+					workers.Wait()
+					os.Exit(2)
+				}
+				extenderJwt := newJwtHolder(byClientJwt)
+				workers.Go(func() {
+					runProxyJWTWatcher(proxyCtx, proxyJWTWatcherConfig{
+						Replacement: replaced,
+						OnRenewed:   extenderJwt.Set,
+						IdentityKey: identityKey,
+						ClientID:    clientId,
+						CurrentJWT:  byClientJwt,
+						Description: providerDescription(nodeName),
+						// Recompute on every renewal instead of reusing the startup value:
+						// providerDescription re-resolves the node-name override and public
+						// IP each call, so a runtime `urnet-tools rename`/show-ip change
+						// reaches the server on the next hourly/401 renewal, not just mint.
+						DescribeFn:     func() string { return providerDescription(nodeName) },
+						ApiURL:         apiUrl,
+						ClientStrategy: clientStrategy,
+						OOB:            clientOob,
+						Transport:      platformTransport,
+						RenewNow:       renewNow,
+						Refused:        refused,
+						ProxyIndex:     proxyIndex,
+						InstanceId:     instanceId,
+					})
+				})
+
+				// The extender role listens from process start but can only ask the
+				// platform to list this host once the direct slot has authenticated.
+				// Attach the activation now, with the live token and a strategy that
+				// can only dial direct. Only the direct slot qualifies.
+				if isNative && proxySettings == nil {
+					activation := &extenderActivationInputs{
+						ctx:            proxyCtx,
+						apiUrl:         apiUrl,
+						byJwt:          extenderJwt.Get,
+						clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
+					}
+					globalExtenderManager.AttachActivation(activation)
+					defer globalExtenderManager.DetachActivation(activation)
+				}
+
+				// Every authenticated provider slot attests its own extender latency
+				// probes under its own client key and reports them under its own live
+				// client JWT (GEOMAP B5): the direct slot on the process network
+				// client, each proxied slot through its own paced runner over the
+				// shared directory and its own proxy strategy.
+				if keyManager := connectClient.ClientKeyManager(); keyManager != nil {
+					detachProbe := globalExtenderManager.AttachProviderProbe(&extenderProbeSlotInputs{
+						ctx:            proxyCtx,
+						slotKey:        identityKey,
+						direct:         proxySettings == nil,
+						clientId:       clientId,
+						sign:           keyManager.Sign,
+						apiUrl:         apiUrl,
+						byJwt:          extenderJwt.Get,
+						clientStrategy: clientStrategy,
+					})
+					defer detachProbe()
+				}
+
+				// Top 200 auto-signing: ask the server, slowly, whether this network
+				// chose this client, and sign a checked binding with its client key.
+				// Verify that the client key and client JWT are durably recoverable on
+				// disk before signing so `provider fleet leave` can always revoke it.
+				if keyManager := connectClient.ClientKeyManager(); keyManager != nil && fleetAutoSignEnabled() {
+					if seed := keyManager.Seed(); 0 < len(seed) {
+						if verifyErr := verifyProviderAutoSignCredentials(identityKey, clientId, seed, ownedClientKeySeed); verifyErr != nil {
+							fmt.Fprintf(os.Stderr, "provider %d Top 200 auto-signing is off: %v\n", proxyIndex, verifyErr)
+						} else {
+							stopFleetAutoSign := startProviderFleetAutoSign(proxyCtx, apiUrl, clientStrategy, extenderJwt.Get, clientId, seed, proxyIndex, os.Stderr)
+							defer stopFleetAutoSign()
+						}
+					}
+				}
+
+				localUserNat := connect.NewLocalUserNat(proxyCtx, clientId.String(), bw, localUserNatSettings)
+				defer localUserNat.Close()
+				remoteUserNatProvider := connect.NewRemoteUserNatProvider(connectClient, localUserNat, bw, remoteUserNatProviderSettings)
+				defer remoteUserNatProvider.Close()
+				if proxySettings != nil {
+					startProxyBenchmarks(proxyCtx, bw, proxySettings)
+				}
+
+				provideModes := map[protocol.ProvideMode]bool{
+					protocol.ProvideMode_Public:  true,
+					protocol.ProvideMode_Network: true,
+				}
+				connectClient.ContractManager().SetProvideModes(provideModes)
+
+				if proxySettings != nil {
+					retireMetrics := registerContractCallback(proxySettings.Index, connectClient)
+					defer retireMetrics()
+				}
+
+				defer func() { stop(); workers.Wait() }()
+				select {
+				case <-proxyCtx.Done():
+					return clientJWTEntry{}
+				case entry := <-replaced:
+					return entry
+				}
+			}(proxyCtx)
+			if next.ByClientJWT == "" || !identityCurrent(proxyCtx, identityKey) {
+				return
+			}
+			firstSession = false
+			// The first session may have generated the shared key and certificate.
+			waitedLogged := false
+			for identityCurrent(proxyCtx, identityKey) {
+				account, readErr := readAccountJWT()
+				if readErr == nil && accountNetworkId(account) == next.NetworkID &&
+					!isHotSwapDraining.Load() && globalClientJWTStore.matchesIdentity(identityKey, next.ClientID, next.NetworkID) &&
+					loadProviderIdentityMaterialContext(proxyCtx, clientSettings) == nil {
+					break
+				}
+				if !waitedLogged {
+					waitedLogged = true
+					tlog("[identity] proxy[%d] waiting for replacement identity %s to be ready (account, store or key material changed)\n", proxyIndex, next.ClientID)
+				}
+
+				select {
+				case <-proxyCtx.Done():
+					return
+				case <-time.After(time.Minute):
 				}
 			}
-		}
-
-		localUserNat := connect.NewLocalUserNat(proxyCtx, clientId.String(), bw, localUserNatSettings)
-		defer localUserNat.Close()
-		remoteUserNatProvider := connect.NewRemoteUserNatProvider(connectClient, localUserNat, bw, remoteUserNatProviderSettings)
-		defer remoteUserNatProvider.Close()
-		if proxySettings != nil {
-			startProxyBenchmarks(proxyCtx, bw, proxySettings)
-		}
-
-		provideModes := map[protocol.ProvideMode]bool{
-			protocol.ProvideMode_Public:  true,
-			protocol.ProvideMode_Network: true,
-		}
-		connectClient.ContractManager().SetProvideModes(provideModes)
-
-		if proxySettings != nil {
-			retireMetrics := registerContractCallback(proxySettings.Index, connectClient)
-			defer retireMetrics()
-		}
-
-		select {
-		case <-proxyCtx.Done():
+			byClientJwt = next.ByClientJWT
+			clientId, err = connect.ParseId(next.ClientID)
+			if err != nil {
+				return
+			}
 		}
 	}
 
@@ -5614,6 +5754,28 @@ func proxyAuthRetryDelay(err error, attempt int) time.Duration {
 	return delay
 }
 
+// startupRenewalRetryDelay bounds the retry loop of a saved login whose
+// startup renewal failed without a clear refusal. The first few attempts keep
+// the short auth retry ramp so a brief glitch recovers quickly. After that the
+// wait doubles from 30 seconds to a 10 minute ceiling, so a backend outage
+// does not retry every slot every 15 seconds.
+func startupRenewalRetryDelay(err error, attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt <= 3 {
+		return proxyAuthRetryDelay(err, attempt)
+	}
+	base := 30 * time.Second << min(attempt-4, 5)
+	if base > 10*time.Minute {
+		base = 10 * time.Minute
+	}
+	if short := proxyAuthRetryDelay(err, attempt); short > base {
+		base = short
+	}
+	return base + recoveryJitter(min(base/4, time.Minute))
+}
+
 // providerDescription builds the display-name string sent as the client
 // description at mint AND renewal time: "Identity [Version]", where Identity
 // is the node name (URNETWORK_NODE_NAME, else HOST_HOSTNAME, else hostname,
@@ -6031,8 +6193,7 @@ func newProviderAuthClientArgsForRenewal(description string, clientId connect.Id
 // verdict on the identity: a dropped connection, a timeout, a 5xx/408/429 answer
 // or a cancelled context. It says nothing about whether the client still exists,
 // so the caller must retry rather than throw the identity away by minting a new
-// one. A verdict ("Client does not exist.", a refusal, a mismatched client id)
-// is a plain error and still falls through to a fresh mint.
+// one. Only the exact missing-client response can start confirmation.
 type renewalTransientError struct{ err error }
 
 func (e *renewalTransientError) Error() string { return e.err.Error() }
@@ -6081,7 +6242,7 @@ func renewClientJWT(ctx context.Context, apiUrl, byJwt string, clientId connect.
 		return "", fmt.Errorf("empty result from auth-client renewal API")
 	}
 	if result.Result.Error != nil {
-		return "", fmt.Errorf("auth-client renewal rejected: %s", result.Result.Error.Message)
+		return "", renewalRejection(result.Result)
 	}
 	if result.Result.ByClientJwt == "" {
 		return "", fmt.Errorf("empty by_client_jwt in renewal response")
@@ -6131,6 +6292,15 @@ var renewalBackendDegraded = connect.BackendDegraded
 // real network-backed renewClientJWT but can be overridden in tests to exercise
 // the renew-on-expiry branch of provideAuth deterministically.
 var renewClientJWTFn = renewClientJWT
+
+// storedRenewalError types a rejected account sign-in for an operator child,
+// so the supervisor sets the token aside and signs in again.
+func storedRenewalError(opts docopt.Opts, err error) error {
+	if operatorChild, _ := opts.Bool("--operator-child"); operatorChild {
+		return networkCredentialRejection(err)
+	}
+	return err
+}
 
 func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, apiUrl string, opts docopt.Opts, nodeName string, identityKey string) (byClientJwt string, clientId connect.Id, reused bool, returnErr error) {
 	outcome := authError
@@ -6200,7 +6370,9 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	currentNetworkId, haveCurrentNetworkId := jwtNetworkId(byJwt)
 	displayKey := proxyKeyDisplay(identityKey)
 	if hotRestartEnabled() {
-		if entry, ok := globalClientJWTStore.Get(identityKey); ok {
+		if entry, ok, loadErr := globalClientJWTStore.login(identityKey); loadErr != nil {
+			return "", connect.Id{}, false, &storedRenewalFailure{loadErr}
+		} else if ok {
 			// If the account JWT has no network_id claim, fill it in from the stored entry
 			// to reuse/renew the existing client ID instead of minting a fresh one.
 			if !haveCurrentNetworkId && entry.NetworkID != "" {
@@ -6216,63 +6388,47 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 			}
 			if !haveCurrentNetworkId || (entry.NetworkID != "" && entry.NetworkID != currentNetworkId) {
 				tlog("🔥 [hot-restart] %s: network_id mismatch (stored=%q current=%q have_current=%v), minting fresh\n", displayKey, entry.NetworkID, currentNetworkId, haveCurrentNetworkId)
-			} else if reuseErr := validateJWTExpiry(entry.ByClientJWT); reuseErr != nil {
-				// Stored client JWT expired: try renewal-with-same-client_id
-				// before falling through to fresh mint, so the operator's
-				// identities (and their server-side reliability reputation)
-				// survive even when the JWT has aged out of its 24h window.
-				if parsedId, parseErr := connect.ParseId(entry.ClientID); parseErr == nil {
-					renewedJwt, renewErr := renewClientJWTFn(ctx, apiUrl, byJwt, parsedId, description, clientStrategy)
-					if renewErr == nil {
-						tlog("🔥 [hot-restart] %s: stored client JWT expired, renewed identity %s\n", displayKey, parsedId)
-						if putErr := globalClientJWTStore.Put(identityKey, clientJWTEntry{
-							ByClientJWT: renewedJwt,
-							ClientID:    entry.ClientID,
-							NetworkID:   currentNetworkId,
-							MintedAt:    time.Now(),
-						}); putErr != nil {
-							tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
-						}
-						return renewedJwt, parsedId, true, nil
-					}
-					if isRenewalTransient(renewErr) {
-						tlog("🔥 [hot-restart] %s: stored client JWT expired, renewal of identity %s failed without a verdict (%v); keeping the identity and retrying instead of minting a new one\n", displayKey, parsedId, renewErr)
-						returnErr = fmt.Errorf("renewal of %s deferred: %w", parsedId, renewErr)
-						return
-					}
-					tlog("🔥 [hot-restart] %s: stored client JWT expired, renewal attempt failed (%v), minting fresh\n", displayKey, renewErr)
-				} else {
-					tlog("🔥 [hot-restart] %s: stored client JWT expired, invalid client_id %q (%v), minting fresh\n", displayKey, entry.ClientID, parseErr)
-				}
-			} else if !jwtContainsClientId(entry.ByClientJWT) {
-				// Stored JWT missing client_id claim in payload: prioritize salvaging the
-				// identity via renewal instead of minting fresh if client_id is valid.
-				if parsedId, parseErr := connect.ParseId(entry.ClientID); parseErr == nil {
-					renewedJwt, renewErr := renewClientJWTFn(ctx, apiUrl, byJwt, parsedId, description, clientStrategy)
-					if renewErr == nil {
-						tlog("🔥 [hot-restart] %s: stored client JWT missing client_id claim, salvaged identity via renewal: %s\n", displayKey, parsedId)
-						if putErr := globalClientJWTStore.Put(identityKey, clientJWTEntry{
-							ByClientJWT: renewedJwt,
-							ClientID:    entry.ClientID,
-							NetworkID:   currentNetworkId,
-							MintedAt:    time.Now(),
-						}); putErr != nil {
-							tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
-						}
-						return renewedJwt, parsedId, true, nil
-					}
-					if isRenewalTransient(renewErr) {
-						tlog("🔥 [hot-restart] %s: stored client JWT missing client_id claim, renewal of identity %s failed without a verdict (%v); keeping the identity and retrying instead of minting a new one\n", displayKey, parsedId, renewErr)
-						returnErr = fmt.Errorf("renewal of %s deferred: %w", parsedId, renewErr)
-						return
-					}
-					tlog("🔥 [hot-restart] %s: stored client JWT missing client_id claim, renewal salvage failed (%v), minting fresh\n", displayKey, renewErr)
-				} else {
-					tlog("🔥 [hot-restart] %s: stored client JWT missing client_id claim, minting fresh\n", displayKey)
-				}
-			} else if parsedId, parseErr := connect.ParseId(entry.ClientID); parseErr != nil {
-				tlog("🔥 [hot-restart] %s: stored client_id %q failed to parse (%v), minting fresh\n", displayKey, entry.ClientID, parseErr)
+			} else if network := accountNetworkId(entry.ByClientJWT); network != "" && network != currentNetworkId {
+				return "", connect.Id{}, false, &storedRenewalFailure{errors.New("saved token belongs to a different network")}
 			} else {
+				parsedId, parseErr := connect.ParseId(entry.ClientID)
+				claim := jwtClientId(entry.ByClientJWT)
+				if parseErr != nil || parsedId == (connect.Id{}) {
+					// A damaged index can still have an intact login for this network.
+					parsedId, parseErr = connect.ParseId(claim)
+					if parseErr != nil || parsedId == (connect.Id{}) || accountNetworkId(entry.ByClientJWT) != currentNetworkId {
+						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "unreadable saved client ID"}
+					}
+					original := entry
+					entry.ClientID = parsedId.String()
+					if err := globalClientJWTStore.repairLogin(identityKey, original, entry); err != nil {
+						return "", connect.Id{}, false, &storedRenewalFailure{err}
+					}
+				}
+				if validateJWTExpiry(entry.ByClientJWT) != nil || claim != entry.ClientID || parseJWTExpiryTime(entry.ByClientJWT) == nil {
+					renewedJwt, renewErr := renewClientJWTFn(ctx, apiUrl, byJwt, parsedId, description, clientStrategy)
+					if retryAfter, ok := renewalRefusal(renewErr); ok {
+						recordRecoveryHold(byJwt, retryAfter, time.Now())
+					}
+					if renewErr == nil {
+						if err := validateRenewedLogin(renewedJwt, parsedId, currentNetworkId, time.Now()); err != nil {
+							return "", connect.Id{}, false, &storedRenewalFailure{err}
+						}
+						if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
+							ByClientJWT: renewedJwt, ClientID: entry.ClientID, NetworkID: currentNetworkId, MintedAt: time.Now(),
+						}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); putErr != nil {
+							tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
+						}
+						return renewedJwt, parsedId, true, nil
+					}
+					if errors.Is(renewErr, errClientMissing) {
+						if claim == entry.ClientID && accountNetworkId(entry.ByClientJWT) == currentNetworkId {
+							return entry.ByClientJWT, parsedId, true, nil
+						}
+						return "", connect.Id{}, false, &damagedStoredIdentity{Entry: entry, Reason: "saved client is gone and its token lacks matching claims", Account: byJwt, Confirm: true}
+					}
+					return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, renewErr)}
+				}
 				reused = true
 				// Self-heal: stamp the current network_id onto legacy
 				// entries (stored with NetworkID="") so a future
@@ -6282,12 +6438,12 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 				// current one — after the first reuse they match, so this
 				// is a one-time write per proxy at startup, not per-auth.
 				if entry.NetworkID != currentNetworkId {
-					if putErr := globalClientJWTStore.Put(identityKey, clientJWTEntry{
+					if putErr := globalClientJWTStore.rotateSameIdentity(identityKey, clientJWTEntry{
 						ByClientJWT: entry.ByClientJWT,
 						ClientID:    entry.ClientID,
 						NetworkID:   currentNetworkId,
 						MintedAt:    entry.MintedAt,
-					}); putErr != nil {
+					}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); putErr != nil {
 						tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", displayKey, putErr)
 					}
 				}
@@ -6299,7 +6455,19 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 		}
 	}
 
-	api := connect.NewBringYourApi(ctx, clientStrategy, apiUrl)
+	// A refusal pauses creates across the account. Same-ID renewals above
+	// remain available during the hold.
+	if path := recoveryBudgetPath(currentNetworkId); path != "" {
+		now := time.Now()
+		b, err := readRecoveryBudgetFile(path, now)
+		if err != nil {
+			return "", connect.Id{}, false, &storedRenewalFailure{err}
+		}
+		if b.HoldUntil.After(now) {
+			return "", connect.Id{}, false, &storedRenewalFailure{errIdentityLimit}
+		}
+	}
+	api := connect.NewBringYourApi(connect.WithSinglePostAttempt(ctx), clientStrategy, apiUrl)
 
 	api.SetByJwt(byJwt)
 
@@ -6327,6 +6495,9 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	}
 
 	if authClientResult.Error != nil {
+		if retryAfter, ok := recoveryRefusal(authClientResult.Error); ok {
+			recordRecoveryHold(byJwt, retryAfter, time.Now())
+		}
 		if strings.HasPrefix(authClientResult.Error.Error(), "429 ") {
 			outcome = authRateLimited
 		}
@@ -6346,6 +6517,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	if authClientResult.Result.Error != nil {
 		outcome = authRejected
 		if authClientResult.Result.Error.ClientLimitExceeded {
+			recordRecoveryHold(byJwt, 0, time.Now())
 			returnErr = fmt.Errorf("client limit exceeded: %s", authClientResult.Result.Error.Message)
 			return
 		}
@@ -6396,95 +6568,13 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 	}); putErr != nil {
 		tlog("⚠️ [jwt-store] failed to persist client JWT for %s: %v\n", displayKey, putErr)
 	}
+	resetRecoveryRefusals(byJwt, time.Now())
 
 	return
 }
 
-// revokedIdentityAuthFailureThreshold is how many transport auth failures a
-// reused identity is allowed before it's treated as revoked rather than
-// merely unlucky (network blip, transient API error).
+// Transport failures can trigger same-ID renewal only.
 const revokedIdentityAuthFailureThreshold = 5
-
-// revocationCheckInterval is how often the revocation watcher looks. A variable
-// so tests need not wait minutes.
-var revocationCheckInterval = 2 * time.Minute
-
-// identityEvictionEnabled reports whether the revocation watcher may delete a
-// saved client identity at all. Off unless an operator sets
-// URNETWORK_EVICT_REVOKED_IDENTITIES=1: deleting an identity loses its history
-// and mints a new one, and the platform answers a revoked token by closing the
-// socket after the upgrade rather than with a 401, so the only 401s and 403s the
-// watcher can see are from gateways and WAFs. A proxy whose identity is truly
-// dead just keeps retrying under the backoff, which is far cheaper than losing a
-// good identity. A variable so tests can force either answer.
-var identityEvictionEnabled = func() bool {
-	return os.Getenv("URNETWORK_EVICT_REVOKED_IDENTITIES") == "1"
-}
-
-// identityEvictionBlocked reports whether evicting a saved client identity must
-// wait because the backend is failing. A variable so tests can force either answer.
-var identityEvictionBlocked = connect.BackendDegraded
-
-// watchReusedIdentityForRevocation polls proxyIndex's transport health and
-// evicts identityKey from the client JWT store if the reused identity keeps
-// failing to authenticate and never once comes up. See the call site for
-// why this can't be detected any other way: the reuse path is intentionally
-// server-round-trip-free, so nothing else observes a server-side rejection.
-//
-// revocationDone, when non-nil, is closed by the renewal watcher on a
-// successful renewal: the identity is then demonstrably alive (the server
-// just re-signed it), so this watcher stops before it evicts the fresh entry
-// while the transport is still reconnecting.
-func watchReusedIdentityForRevocation(ctx context.Context, identityKey string, proxyIndex int, revocationDone <-chan struct{}) {
-	displayKey := proxyKeyDisplay(identityKey)
-	ticker := time.NewTicker(revocationCheckInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-revocationDone:
-			tlog("🛑 [jwt-store] identity for %s renewed successfully — revocation watcher standing down\n", displayKey)
-			return
-		case <-ticker.C:
-		}
-		if connect.ProxyEverUp(proxyIndex) {
-			// Authenticated successfully at least once — the identity is good.
-			return
-		}
-		// Only the platform explicitly refusing this identity counts. A timeout, an
-		// overloaded gateway or a flapping connection is not a revocation, and
-		// treating it as one deletes a good identity (and its earnings history) the
-		// moment the backend has a bad hour. Never decide this during an outage.
-		if connect.ProxyAuthRejectionCount(proxyIndex) >= revokedIdentityAuthFailureThreshold && !identityEvictionBlocked() {
-			if !identityEvictionEnabled() {
-				tlog("⚠️ [jwt-store] identity for %s was refused %d times; NOT evicting it (automatic eviction is off, set URNETWORK_EVICT_REVOKED_IDENTITIES=1 to enable)\n",
-					displayKey, revokedIdentityAuthFailureThreshold)
-				return
-			}
-			// Re-check the renewal signal AFTER the failure-count check: the
-			// renewal watcher may have closed revocationDone while this
-			// goroutine was between its select and this eviction decision
-			// (renewal writes the store then closes the channel synchronously,
-			// but we could have already passed the select). Without this
-			// double-check, a successfully renewed identity could be evicted
-			// out from under the reconnecting transport.
-			select {
-			case <-revocationDone:
-				tlog("🛑 [jwt-store] identity for %s renewed successfully — revocation watcher standing down\n", displayKey)
-				return
-			default:
-			}
-			if delErr := globalClientJWTStore.Delete(identityKey); delErr != nil {
-				tlog("⚠️ [jwt-store] failed to evict possibly-revoked identity for %s: %v\n", displayKey, delErr)
-			} else {
-				tlog("⚠️ [jwt-store] reused client identity for %s never authenticated after %d transport auth failures — evicted, will mint fresh on next retry/restart\n",
-					displayKey, revokedIdentityAuthFailureThreshold)
-			}
-			return
-		}
-	}
-}
 
 type Status struct {
 }
@@ -7923,6 +8013,12 @@ func proxyActivity() {
 
 		// Recent contracts
 		contractMu.Lock()
+		if ok {
+			// the quiet log level keeps "acquired" lines out of the log
+			if data, err := os.ReadFile(filepath.Join(healthDir, contractEventsFileName)); err == nil {
+				recentContracts = mergeContractEvents(recentContracts, string(data), maxEvents, time.Now())
+			}
+		}
 		if len(recentContracts) > 0 {
 			out.WriteString(fmt.Sprintf("\nRecent Contracts:\n"))
 			start := len(recentContracts) - 10
@@ -7938,6 +8034,56 @@ func proxyActivity() {
 		out.WriteString("\n[q] quit\n")
 		fmt.Print(out.String())
 	}
+}
+
+// mergeContractEvents adds the events of the state file that the view does not
+// show yet and keeps the newest limit lines, in time order. The lines carry no
+// year, so now decides it.
+func mergeContractEvents(recent []string, data string, limit int, now time.Time) []string {
+	seen := map[string]bool{}
+	for _, line := range recent {
+		seen[line] = true
+	}
+	added := false
+	for _, line := range strings.Split(data, "\n") {
+		if line != "" && !seen[line] {
+			recent = append(recent, line)
+			added = true
+		}
+	}
+	if added {
+		sort.SliceStable(recent, func(i int, j int) bool {
+			return contractEventTime(recent[i], now).Before(contractEventTime(recent[j], now))
+		})
+	}
+	if limit < len(recent) {
+		recent = recent[len(recent)-limit:]
+	}
+	return recent
+}
+
+// contractEventTime reads the "MMDD hh:mm:ss" time of a contract line and gives
+// it the year that puts it nearest to now, so December sorts before January. A
+// line without a time sorts first.
+func contractEventTime(line string, now time.Time) time.Time {
+	// glog lines lead with a severity letter before the same MMDD time
+	line = strings.TrimLeft(line, "IWE")
+	const layout = "0102 15:04:05"
+	if len(line) < len(layout) {
+		return time.Time{}
+	}
+	at, err := time.Parse(layout, line[:len(layout)])
+	if err != nil {
+		return time.Time{}
+	}
+	var nearest time.Time
+	for year := now.Year() - 1; year <= now.Year()+1; year++ {
+		t := time.Date(year, at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), 0, now.Location())
+		if nearest.IsZero() || t.Sub(now).Abs() < nearest.Sub(now).Abs() {
+			nearest = t
+		}
+	}
+	return nearest
 }
 
 func activitySnapshot(shmLog string) {

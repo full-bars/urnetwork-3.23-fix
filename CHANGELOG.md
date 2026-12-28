@@ -8,6 +8,10 @@
 - Root uninstall on Unix removes a binary outside the provider's home only when it is a provider build. A process is found by its name, which any user can set.
 - API clients no longer follow a redirect from `https://` to `http://`, which sent the token in clear text. Plain `http://` and `ws://` requests on the extender and VLESS routes are refused, instead of leaving the host past a SOCKS proxy. The streaming POST uses the caller's route.
 
+### Provider identities
+
+- A running slot can recover a client removed on the website. It renews the same ID first and saves a replacement before it rebuilds the session. Use `urnet-tools set identity-self-heal off` to disable replacement.
+
 ### Extender
 
 - **IPv6 traffic per proxy is saved.** The IPv6 part of each proxy's totals now survives restarts. `proxy_traffic.state` shows it in the `IPV6 BILLABLE` and `IPV6 TOTAL` columns, and the urtop IPv4 / IPv6 page shows the billable sum for proxies and, apart from it, for the direct connection. That line and the log count a failed IPv6 dial only when the proxy is known to reach IPv6. Traffic from before this version counts as IPv4.
@@ -22,13 +26,15 @@
 
 - **Top 200 spots need no command.** When a network claims a Top 200 spot from the app, a chosen provider checks the fleet binding and signs it with its own client key. The fleet hotkey is never on the host. `--no-fleet-auto-sign` or `URNETWORK_FLEET_AUTO_SIGN=0` turns it off. `provider fleet leave` ends a binding, and `provider fleet reset` accepts a changed coldkey or hotkey. A running provider asks the platform about its network at random times, at most every ten minutes.
 
+- **Quiet log level (opt-in).** `urnet-tools set log-level quiet` (or `URNETWORK_LOG_LEVEL=quiet`) hides the successful `[net][s]select` lines, `[contract] acquired`, `closed` and `checkpointed`, `contract set`, the per-tag pool lines and the per-proxy `[traffic]` lines, live, with no restart. A `[health][backend]` summary every 5 minutes replaces them, at `quiet` only. A warning when a proxy has no good backend request shows at both levels, and at `normal` it is coalesced to at most one warning and one recovery line every 5 minutes. Errors, warnings and state changes stay. The default stays `normal`.
+
 - **urtop shows how many bytes are moved for each billable byte.** The Total traffic panel title adds `wire 1.8× billable`, both directions together over the graph window. It is left out when almost nothing billable is moving or the title does not fit.
 
 - **urtop shows the proxies held by the platform beside the heatmap counts.** The Health heatmap legend adds `<n> held by the platform` when the platform's client limit is holding any, hidden at zero and shortened to `<n> held` or dropped on a narrow panel so the state counts stay readable.
 
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.
 
-- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A backup is not asked while a default server works, even one that answers with an error. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
+- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A response from a default server, an error code included, keeps the backups out, with two exceptions. For five minutes after the default servers gave no response, the backups are also asked when the default tried first gives no response within about a second. A private or false address for a platform name from a default server does not keep them out either. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
 
@@ -49,8 +55,12 @@
 
 ### Fixed
 
+- **A broken `dns_backup` setting gives a warning.** When the saved state cannot be read, `urnet-tools` one-shot commands, `sn-status` and `proxy doctor` log `dns_backup setting could not be read, falling back to the default` and use the default `on`. Queued overrides still replay.
+- **The `urnet-tools top` heatmap legend fits its row.** The legend picks its short labels when the full text is too wide, and that check now counts the held text too.
 - **Retention telemetry no longer fills the proxy health history.** A retained item acknowledged before its ack timeout no longer logs a `retain_ack` row with a negative held time. Retention rows go to `proxy_retention.log` (rotated at 20 MB, one generation kept), so `proxy_health.log` keeps the dead, recovered and never-up history.
-
+- **Dead default DoH servers are no longer waited for.** After the default servers gave no response, a lookup asks one of them in turn (or one per IP family on dual-stack lists), the backups about a second later, and the other defaults when the backups give no address. A slow working default still clears the down mark when its probe finishes. A "no such name" or empty reply waits for the remaining servers so a slow working default is not cut off, and one taken at a deadline is cached for at most 30 seconds.
+- **A false DNS answer for a platform name is dropped.** An unspecified, loopback, link local or multicast address for a name under `bringyour.com` or `ur.network` is dropped in both DoH and plain DNS answers, and the other servers are asked. A private or ULA address from a default or backup server is used only when no server gives a public one, and is cached for at most 30 seconds without serve-stale. A private address from a server named with `dns-servers` is trusted directly.
+- **`/metrics` behind `tailscale serve` no longer reads as a failure.** When another program holds the Tailscale port and forwards it to this provider, the start-up line now says `/metrics` is already reachable there. The provider checks this with one request to that address. If the request does not arrive here, the line says `could not serve /metrics`, as before.
 - **A client's IPv6 connection through a proxy is always tried.** After three failed IPv6 connections the provider refused every IPv6 connection through that proxy for 15 minutes, its clients' included. That rule now covers only the provider's own connections.
 
 - **The apps' speed test answers its edge-case requests.** `HEAD /ping` gets its headers and no body. `GET /download/0` gets no body. A chunked upload is answered at its last chunk, with the decoded size.
