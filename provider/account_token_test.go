@@ -115,23 +115,57 @@ func TestUsableClientEntryRejectsUnsafeStoredTokens(t *testing.T) {
 	}
 }
 
+func TestLaunchClientJWTKeys(t *testing.T) {
+	a := &connect.ProxySettings{Address: "10.0.0.1:1080"}
+	b := &connect.ProxySettings{Address: "10.0.0.2:1080"}
+	got := launchClientJWTKeys([]*connect.ProxySettings{a, b}, false)
+	want := []string{directProxyKey, a.Key(), b.Key()}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("keys with direct = %v, want %v", got, want)
+	}
+	got = launchClientJWTKeys([]*connect.ProxySettings{a}, true)
+	want = []string{a.Key()}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("keys without direct = %v, want %v", got, want)
+	}
+	if got := launchClientJWTKeys(nil, true); len(got) != 0 {
+		t.Fatalf("no direct and no proxies = %v, want none", got)
+	}
+}
+
 func TestNothingCanRun(t *testing.T) {
 	home, restore := withHome(t)
 	defer restore()
 	store := newClientJWTStore(home + "/.urnetwork/.client_jwts.json")
 
-	if nothingCanRun(store) {
+	if nothingCanRun(store, []string{directProxyKey}) {
 		t.Fatal("a missing account token must wait for sign-in, not exit")
 	}
 	expiredAccountJWT(t, home)
-	if !nothingCanRun(store) {
+	if !nothingCanRun(store, []string{directProxyKey}) {
 		t.Fatal("expired account token and empty store must end the start")
 	}
-	if err := store.Put("1.2.3.4:1080", storedClientEntry(connect.NewId(), tokenTestNetworkId, time.Now().Add(time.Hour))); err != nil {
+	valid := storedClientEntry(connect.NewId(), tokenTestNetworkId, time.Now().Add(time.Hour))
+	if err := store.Put(directProxyKey, valid); err != nil {
 		t.Fatal(err)
 	}
-	if nothingCanRun(store) {
-		t.Fatal("a slot with a valid stored client token can run")
+	if nothingCanRun(store, []string{directProxyKey}) {
+		t.Fatal("a launched slot with a valid stored client token can run")
+	}
+	if !nothingCanRun(store, nil) {
+		t.Fatal("a saved token for no launched slot must not prevent the exit")
+	}
+	if !nothingCanRun(store, []string{"10.0.0.1:1080"}) {
+		t.Fatal("a saved direct token must not prevent the exit when direct is off")
+	}
+	if err := store.Put("10.0.0.1:1080", valid); err != nil {
+		t.Fatal(err)
+	}
+	if nothingCanRun(store, []string{"10.0.0.1:1080"}) {
+		t.Fatal("a launched proxy slot with a valid stored client token can run")
+	}
+	if !nothingCanRun(store, []string{"10.0.0.2:1080"}) {
+		t.Fatal("a saved token for a held or removed proxy must not prevent the exit")
 	}
 }
 

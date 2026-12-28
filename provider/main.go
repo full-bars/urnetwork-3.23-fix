@@ -4836,8 +4836,6 @@ func provide(opts docopt.Opts) {
 		}
 	}
 
-	exitIfNothingCanRun()
-
 	var wg sync.WaitGroup
 	workersStopped := trackProviderWorkers()
 
@@ -5063,6 +5061,11 @@ func provide(opts docopt.Opts) {
 	// The toggle file always wins — `provider direct on` re-enables direct
 	// even if the env var was set, and vice versa.
 	noDirect := !isDirectEnabled()
+	// Now that the slots this start launches are known, the expired-token exit
+	// applies only when none of them has a usable stored client token. A saved
+	// token for a removed, held or disabled slot must not keep the process up
+	// while every launched slot parks.
+	exitIfNothingCanRun(launchClientJWTKeys(launchSettings, noDirect))
 	// The extender serving role is process-wide and ON by default. The manager
 	// starts and stops it to match `urnet-tools extender on|off` and the direct
 	// slot (only that slot's egress is this host's own address, which is the

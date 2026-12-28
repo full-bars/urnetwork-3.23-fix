@@ -98,10 +98,25 @@ func usableClientEntry(entry clientJWTEntry, accountJwt string) (connect.Id, boo
 	return clientId, true
 }
 
+// launchClientJWTKeys lists the stored-token keys for the slots this start
+// launches: the direct slot only when direct is enabled, plus every proxy that
+// survived the startup cap. A saved token for a removed or held proxy is not a
+// slot that can serve, so it must not hold the startup exit open.
+func launchClientJWTKeys(launchSettings []*connect.ProxySettings, noDirect bool) []string {
+	keys := make([]string, 0, len(launchSettings)+1)
+	if !noDirect {
+		keys = append(keys, directProxyKey)
+	}
+	for _, proxySettings := range launchSettings {
+		keys = append(keys, jwtStoreKey(proxySettings))
+	}
+	return keys
+}
+
 // nothingCanRun reports the one case that still ends the process: the account
 // token is expired and no stored client token can serve. A missing token is not
 // this case, because the slots wait for the first sign-in.
-func nothingCanRun(store *clientJWTStore) bool {
+func nothingCanRun(store *clientJWTStore, launchKeys []string) bool {
 	byJwt, err := readAccountJWT()
 	if err != nil || validateJWTExpiry(byJwt) == nil {
 		return false
@@ -109,7 +124,11 @@ func nothingCanRun(store *clientJWTStore) bool {
 	if !hotRestartEnabled() {
 		return true
 	}
-	for _, entry := range store.all() {
+	for _, key := range launchKeys {
+		entry, ok := store.Get(key)
+		if !ok {
+			continue
+		}
 		if _, ok := usableClientEntry(entry, byJwt); ok {
 			return false
 		}
@@ -119,8 +138,8 @@ func nothingCanRun(store *clientJWTStore) bool {
 
 // exitIfNothingCanRun keeps the startup exit that supervisors act on (the
 // container scripts delete the token and sign in again on status 78).
-func exitIfNothingCanRun() {
-	if nothingCanRun(globalClientJWTStore) {
+func exitIfNothingCanRun(launchKeys []string) {
+	if nothingCanRun(globalClientJWTStore, launchKeys) {
 		shmLogFatal(78, "account token expired and no stored client token can be used, so nothing can run. ACTION: %s", accountTokenAction)
 	}
 }
