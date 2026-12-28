@@ -82,7 +82,7 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The disk token changed since it was re-read: replacement must not write.
-	if err := newClientJWTStore(path).rotate("k", oldToken, true, entry, func() bool { return true }); err != nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), oldToken, true, entry, func() bool { return true }); err != nil {
 		t.Fatal("expected matching re-read token to write")
 	}
 	// Restore old, then simulate a concurrent change after re-read.
@@ -96,7 +96,7 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: otherToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := newClientJWTStore(path).rotate("k", expected, existed, entry, func() bool { return true }); err == nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), expected, existed, entry, func() bool { return true }); err == nil {
 		t.Fatal("replacement wrote over a token that changed after re-read")
 	}
 
@@ -104,10 +104,10 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := newClientJWTStore(path).rotate("k", "", true, entry, func() bool { return true }); err == nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), "", true, entry, func() bool { return true }); err == nil {
 		t.Fatal("replacement wrote when the re-read found an existing entry and disk has none")
 	}
-	if err := newClientJWTStore(path).rotate("k", "", false, entry, func() bool { return true }); err != nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), "", false, entry, func() bool { return true }); err != nil {
 		t.Fatalf("replacement of a missing entry refused: %v", err)
 	}
 	if got, ok := newClientJWTStore(path).Get("k"); !ok || got.ByClientJWT != newToken {
@@ -123,7 +123,7 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 	if !ok || !existed || expected != "" {
 		t.Fatalf("damaged re-read token = %q existed=%v ok=%v", expected, existed, ok)
 	}
-	if err := newClientJWTStore(path).rotate("k", expected, existed, entry, func() bool { return true }); err != nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), expected, existed, entry, func() bool { return true }); err != nil {
 		t.Fatalf("replacement of an empty-token entry refused: %v", err)
 	}
 	if got, ok := newClientJWTStore(path).Get("k"); !ok || got.ByClientJWT != newToken {
@@ -132,7 +132,7 @@ func TestRotateReplacementRequiresExactRereadToken(t *testing.T) {
 	if err := newClientJWTStore(path).Put("k", clientJWTEntry{ByClientJWT: otherToken, ClientID: oldID.String(), NetworkID: network, MintedAt: time.Unix(2000, 0)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := newClientJWTStore(path).rotate("k", "", true, entry, func() bool { return true }); err == nil {
+	if err := newClientJWTStore(path).rotate("k", oldID.String(), "", true, entry, func() bool { return true }); err == nil {
 		t.Fatal("empty-token replacement wrote over a token that changed after re-read")
 	}
 }
@@ -167,13 +167,13 @@ func TestInMemoryStoreHonorsIdentityChecks(t *testing.T) {
 	if err := store.Put("k", clientJWTEntry{ByClientJWT: "", ClientID: id.String(), NetworkID: network}); err != nil {
 		t.Fatalf("in-memory empty-token put: %v", err)
 	}
-	if err := store.rotate("k", "", true, otherEntry, func() bool { return true }); err != nil {
+	if err := store.rotate("k", id.String(), "", true, otherEntry, func() bool { return true }); err != nil {
 		t.Fatalf("in-memory empty-token replacement refused: %v", err)
 	}
 	if got, _ := store.Get("k"); got.ByClientJWT != token || got.ClientID != otherID.String() {
 		t.Fatalf("in-memory replacement = %+v", got)
 	}
-	if err := store.rotate("k", "", false, renewedEntry, func() bool { return true }); err == nil {
+	if err := store.rotate("k", id.String(), "", false, renewedEntry, func() bool { return true }); err == nil {
 		t.Fatal("in-memory rotate accepted an existing entry with existed false")
 	}
 }

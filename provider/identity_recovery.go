@@ -138,7 +138,7 @@ func readRecoveryBudgetLocked(path string, now time.Time) (recoveryBudget, error
 		}
 		return b, err
 	}
-	if json.Unmarshal(data, &b) != nil || b.Slots == nil {
+	if json.Unmarshal(data, &b) != nil || b.Slots == nil || b.Refusals < 0 {
 		return b, errors.New("recovery budget unreadable")
 	}
 	if b.Lost == nil {
@@ -207,7 +207,7 @@ func readRecoveryBudgetFile(path string, now time.Time) (recoveryBudget, error) 
 		}
 		return b, err
 	}
-	if json.Unmarshal(data, &b) != nil || b.Slots == nil {
+	if json.Unmarshal(data, &b) != nil || b.Slots == nil || b.Refusals < 0 {
 		return b, errors.New("recovery budget unreadable")
 	}
 	if b.Lost == nil {
@@ -219,6 +219,10 @@ func readRecoveryBudgetFile(path string, now time.Time) (recoveryBudget, error) 
 // reserveRecoveryTurn takes one replacement turn for key, or reports how long
 // until one is available. The turn is written before the create is sent.
 func reserveRecoveryTurn(path, key string, now time.Time) (bool, time.Duration, error) {
+	return reserveRecoveryUntil(path, key, now, now.Add(recoverySpacing+recoveryJitter(recoverySpacingJitter)))
+}
+
+func reserveRecoveryUntil(path, key string, now, deadline time.Time) (bool, time.Duration, error) {
 	granted := false
 	var wait time.Duration
 	err := updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
@@ -231,7 +235,7 @@ func reserveRecoveryTurn(path, key string, now time.Time) (bool, time.Duration, 
 			wait = until.Sub(now)
 			return false
 		}
-		b.Next = now.Add(recoverySpacing + recoveryJitter(recoverySpacingJitter))
+		b.Next = deadline
 		b.Slots[slot] = now.Add(recoverySlotCooldown)
 		granted = true
 		return true
@@ -251,7 +255,6 @@ func giveBackRecoveryTurn(path, key string, now time.Time) error {
 			return false
 		}
 		delete(b.Slots, slot)
-		delete(b.Lost, slot)
 		return true
 	})
 }
@@ -273,7 +276,6 @@ func recordRecoveryRefusalTurn(path, key string, retryAfter time.Duration, now t
 	err := updateRecoveryBudgetLocked(path, now, func(b *recoveryBudget) bool {
 		slot := recoverySlotName(key)
 		delete(b.Slots, slot)
-		delete(b.Lost, slot)
 		b.Refusals++
 		hold = recoveryRefusalDelay(b.Refusals)
 		if retryAfter > hold {
@@ -427,7 +429,7 @@ func (r *identityRecovery) replace(ctx context.Context, cfg proxyJWTWatcherConfi
 // the account's next turn, rechecks once when the wait lasted over ten
 // minutes, and never writes the new login before the platform returns it.
 func (r *identityRecovery) replaceSince(ctx context.Context, cfg proxyJWTWatcherConfig, account, old string, since time.Time, recheck func(context.Context, string) (bool, error)) recoveryResult {
-	network := recoveryNetwork(account, old, cfg.ClientID, r.now())
+	network := recoveryNetwork(account, old, cfg.ClientID, r.clock()())
 	store := globalClientJWTStore
 	if network == "" || store.path == "" || !identityRecoveryEnabled() {
 		return recoveryResult{reason: "disabled or unverified account"}
@@ -436,7 +438,6 @@ func (r *identityRecovery) replaceSince(ctx context.Context, cfg proxyJWTWatcher
 }
 
 func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherConfig, account, oldToken, oldID, network string, since time.Time, recheck func(context.Context, string) (bool, error), store *clientJWTStore) recoveryResult {
-	_ = oldToken
 	path := recoveryBudgetPath(network)
 	if path == "" || !identityRecoveryEnabled() {
 		return recoveryResult{reason: "disabled or unverified account"}
@@ -452,20 +453,22 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 	if since.IsZero() {
 		since = now()
 	}
-	current := func() bool {
-		if isHotSwapDraining.Load() || !identityCurrent(ctx, cfg.IdentityKey) || !identityRecoveryEnabled() || renewalBackendDegraded() {
+	owned := func() bool {
+		if !identityCurrent(ctx, cfg.IdentityKey) {
 			return false
 		}
 		a, err := readAccountJWT()
 		return err == nil && a == account && recoveryAccountNetwork(a, now()) == network
 	}
-	rechecked := recheck == nil
+	current := func() bool {
+		return owned() && !isHotSwapDraining.Load() && identityRecoveryEnabled() && !renewalBackendDegraded()
+	}
 	for {
 		if ctx.Err() != nil {
 			return recoveryResult{reason: "canceled"}
 		}
 		if !current() {
-			return recoveryResult{reason: "hold or ownership change", retry: time.Hour}
+			return recoveryResult{reason: "hold or ownership change", retry: time.Minute}
 		}
 		if wait, err := recoveryBudgetWait(path, cfg.IdentityKey, now()); err != nil {
 			return recoveryResult{reason: "budget or storage", retry: time.Hour}
@@ -485,7 +488,9 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 		}
 		// Reserve the account's next create turn before waiting for an
 		// admission slot, so a closed line never holds the admission gate.
-		granted, wait, err := reserveRecoveryTurn(path, cfg.IdentityKey, now())
+		reservedAt := now()
+		deadline := reservedAt.Add(recoverySpacing + recoveryJitter(recoverySpacingJitter))
+		granted, wait, err := reserveRecoveryUntil(path, cfg.IdentityKey, reservedAt, deadline)
 		if err != nil {
 			<-identityMint
 			return recoveryResult{reason: "budget or storage", retry: time.Hour}
@@ -513,68 +518,70 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 			}
 			return recoveryResult{reason: "admission", retry: time.Minute}
 		}
-		handoffHeld := false
-		unlockAll := func() {
+		abort := func(reason string, retry time.Duration) recoveryResult {
+			giveBack()
 			release()
-			if handoffHeld {
-				identityHandoff.RUnlock()
-			}
 			<-identityMint
+			return recoveryResult{reason: reason, retry: retry}
 		}
-
 		if !current() {
-			giveBack()
-			unlockAll()
-			return recoveryResult{reason: "ownership or hold changed", retry: time.Hour}
+			return abort("ownership or hold changed", time.Minute)
 		}
-		// Hold the handoff read lock only around the create and its save, so
-		// a hot swap never waits behind admission or a renewal check.
-		if !identityHandoff.TryRLock() {
-			giveBack()
-			unlockAll()
-			return recoveryResult{reason: "handoff", retry: time.Minute}
-		}
-		handoffHeld = true
-
-		if !rechecked && now().Sub(since) >= recoveryRecheckAfter {
-			rechecked = true
-			identityHandoff.RUnlock()
-			handoffHeld = false
-			restored, rerr := recheck(ctx, account)
-			if restored {
-				giveBack()
-				unlockAll()
-				return recoveryResult{reason: "renewed", renewed: true}
-			}
-			if rerr != nil && !errors.Is(rerr, errClientMissing) {
-				giveBack()
-				unlockAll()
-				retry := time.Minute
-				if wait := recoveryCurrentWait(account, cfg.IdentityKey, now()); wait > retry {
-					retry = wait
-				}
-				return recoveryResult{reason: "recheck failed", retry: retry}
-			}
-			if !current() {
-				giveBack()
-				unlockAll()
-				return recoveryResult{reason: "ownership or hold changed", retry: time.Hour}
-			}
-			if !identityHandoff.TryRLock() {
-				giveBack()
-				unlockAll()
-				return recoveryResult{reason: "handoff", retry: time.Minute}
-			}
-			handoffHeld = true
-		}
-		// Re-read the disk token before the create: another process may have
-		// renewed this client ID. The replacement write requires this exact
-		// token, so a change during the create aborts the write.
 		expected, existed, identityOK := store.identityToken(cfg.IdentityKey, oldID, network)
 		if !identityOK {
-			giveBack()
-			unlockAll()
-			return recoveryResult{reason: "ownership changed or storage failed", retry: time.Hour}
+			return abort("ownership changed or storage failed", time.Hour)
+		}
+		// A concurrent renewal invalidates the earlier proof even before ten minutes.
+		if (recheck != nil && now().Sub(since) >= recoveryRecheckAfter) || (existed && expected != oldToken) {
+			if recheck == nil {
+				return abort("saved login needs a new check", time.Minute)
+			}
+			checkCtx, cancelCheck := context.WithTimeout(ctx, proxyJWTRenewTimeout)
+			restored, rerr := recheck(checkCtx, account)
+			cancelCheck()
+			if restored {
+				res := abort("renewed", 0)
+				res.renewed = true
+				return res
+			}
+			if !errors.Is(rerr, errClientMissing) {
+				res := abort("recheck failed", time.Minute)
+				res.retry = max(res.retry, recoveryCurrentWait(account, cfg.IdentityKey, now()))
+				return res
+			}
+			token, exists, ok := store.identityToken(cfg.IdentityKey, oldID, network)
+			if !ok || exists != existed || token != expected {
+				return abort("saved login changed during recheck", time.Minute)
+			}
+		}
+		if !identityHandoff.TryRLock() {
+			return abort("handoff", time.Minute)
+		}
+		if !current() {
+			identityHandoff.RUnlock()
+			return abort("ownership or hold changed", time.Minute)
+		}
+		// Admission or a recheck may outlast the spacing or race a refusal.
+		// Only our own reservation can be advanced to the actual dispatch time.
+		dispatch := now()
+		err = updateRecoveryBudgetLocked(path, dispatch, func(b *recoveryBudget) bool {
+			slot := recoverySlotName(cfg.IdentityKey)
+			if !b.Slots[slot].Equal(reservedAt.Add(recoverySlotCooldown)) ||
+				!b.Next.Equal(deadline) {
+				return false
+			}
+			b.Next = dispatch.Add(recoverySpacing + recoveryJitter(recoverySpacingJitter))
+			b.Slots[slot] = dispatch.Add(recoverySlotCooldown)
+			return true
+		})
+		if err != nil {
+			identityHandoff.RUnlock()
+			return abort("budget changed before dispatch", time.Minute)
+		}
+		unlockAll := func() {
+			identityHandoff.RUnlock()
+			release()
+			<-identityMint
 		}
 
 		recoveryAttempted.Add(1)
@@ -594,7 +601,7 @@ func (r *identityRecovery) replaceCore(ctx context.Context, cfg proxyJWTWatcherC
 				err = errors.New("invalid create response")
 			} else {
 				next := clientJWTEntry{ByClientJWT: token, ClientID: id.String(), NetworkID: network, MintedAt: now()}
-				if rotateErr := store.rotate(cfg.IdentityKey, expected, existed, next, current); rotateErr != nil {
+				if rotateErr := store.rotate(cfg.IdentityKey, oldID, expected, existed, next, owned); rotateErr != nil {
 					wait, _ := recordRecoveryLost(path, cfg.IdentityKey, now())
 					unlockAll()
 					if wait <= 0 {
@@ -636,7 +643,14 @@ func recoverDamagedIdentity(ctx context.Context, cfg proxyJWTWatcherConfig, acco
 	if network == "" || store.path == "" || !identityRecoveryEnabled() {
 		return clientJWTEntry{}, "disabled or unverified account"
 	}
-	res := r.replaceCore(ctx, cfg, account, old.ByClientJWT, old.ClientID, network, r.clock()(), nil, store)
+	// A readable ID must return through startup confirmation after a long wait.
+	var recheck func(context.Context, string) (bool, error)
+	if _, err := connect.ParseId(old.ClientID); err == nil {
+		recheck = func(context.Context, string) (bool, error) {
+			return false, errors.New("saved login needs confirmation")
+		}
+	}
+	res := r.replaceCore(ctx, cfg, account, old.ByClientJWT, old.ClientID, network, r.clock()(), recheck, store)
 	return res.next, res.reason
 }
 
