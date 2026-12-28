@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -52,6 +53,67 @@ func TestTLSOnlyPeerCountedOncePerVisit(t *testing.T) {
 		if counts.TLSOnlyLifetime != test.want || counts.PQELifetime != 0 || counts.ClasLifetime != 0 {
 			t.Fatal(test.name, counts.TLSOnlyLifetime, counts.PQELifetime, counts.ClasLifetime)
 		}
+	}
+}
+
+// A visit whose epoch was verified and promoted stays verified even when a
+// restart supersedes the epoch before the post-promotion check: it must not
+// be counted as TLS-only.
+func TestTLSOnlyVerifiedWhenEpochSupersededAfterPromotion(t *testing.T) {
+	sess, _, _, peerPriv, cleanup := newTestSessionForIdentityProof(t)
+	defer cleanup()
+
+	original := sess.epoch
+	replacement := &tlsHandshakeEpoch{handshakeDone: make(chan struct{})}
+	sess.afterIdentityPromotedForTest = func() {
+		sess.stateLock.Lock()
+		sess.epoch = replacement
+		sess.stateLock.Unlock()
+	}
+	peerPub := peerPriv.Public().(ed25519.PublicKey)
+	proof := ed25519.Sign(peerPriv, original.tlsExporter)
+	sess.receivePeerIdentityProof(proof)
+	sess.SetPeerClientPublicKey(peerPub)
+
+	sess.stateLock.Lock()
+	defer sess.stateLock.Unlock()
+	if sess.establishedEpoch != original {
+		t.Fatalf("established epoch = %v, want the verified epoch promoted", sess.establishedEpoch)
+	}
+	if sess.epoch != replacement {
+		t.Fatal("test did not supersede the epoch after promotion")
+	}
+	if !sess.everVerified {
+		t.Fatal("verified promoted epoch did not mark the visit verified")
+	}
+}
+
+// An epoch superseded before promotion still must not mark the visit verified.
+func TestTLSOnlyEpochSupersededBeforePromotionNotVerified(t *testing.T) {
+	sess, _, _, peerPriv, cleanup := newTestSessionForIdentityProof(t)
+	defer cleanup()
+
+	peerPub := peerPriv.Public().(ed25519.PublicKey)
+	sess.SetPeerClientPublicKey(peerPub)
+	stale := sess.epoch
+	replacement := &tlsHandshakeEpoch{handshakeDone: make(chan struct{})}
+	sess.stateLock.Lock()
+	stale.pendingPeerIdentityProof = ed25519.Sign(peerPriv, stale.tlsExporter)
+	sess.epoch = replacement
+	sess.stateLock.Unlock()
+
+	sess.maybeVerifyPendingPeerIdentityProof(stale)
+
+	sess.stateLock.Lock()
+	defer sess.stateLock.Unlock()
+	if !stale.peerIdentityVerified {
+		t.Fatal("stale epoch proof did not verify")
+	}
+	if sess.establishedEpoch != nil {
+		t.Fatal("stale epoch was promoted")
+	}
+	if sess.everVerified {
+		t.Fatal("superseded epoch marked the visit verified")
 	}
 }
 

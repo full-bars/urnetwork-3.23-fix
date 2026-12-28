@@ -861,6 +861,9 @@ type peerEncryptionSession struct {
 	// Test barriers around epoch selection and certificate match recording.
 	afterSealingEpochForTest      func()
 	beforeCertVerifiedMarkForTest func()
+	// afterIdentityPromotedForTest runs after a verified epoch is promoted and
+	// before the post-promotion check, so a test can supersede it in between.
+	afterIdentityPromotedForTest func()
 
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -1593,6 +1596,10 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 			// win; establishing a stale epoch would serve an outdated cipher.
 			if self.epoch == e {
 				self.markEstablishedWithLock(e)
+				// Sticky while still holding the lock that promoted the epoch:
+				// a restart may supersede e before the post-promotion check
+				// below, and the visit must still count as verified.
+				self.everVerified = true
 			}
 		} else {
 			firstIdentityFailure = !e.identityFailed
@@ -1600,6 +1607,9 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 		}
 	}()
 	if ok {
+		if self.afterIdentityPromotedForTest != nil {
+			self.afterIdentityPromotedForTest()
+		}
 		// Report the open only when this epoch actually won promotion (self.epoch
 		// == e). A stale/losing epoch that verifies identity first must not consume
 		// the per-session once-guard or log "e2e session up" for a handshake that
