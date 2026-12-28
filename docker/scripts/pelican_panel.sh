@@ -230,12 +230,14 @@ func_refresh_expired_token() {
     command -v jq >/dev/null 2>&1 || return 0
     validate_jwt_file "$JWT_FILE" && return 0
 
-    log "[WARN] Token expired while running; signing in again with USER_AUTH/PASSWORD."
-    if "$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f >/dev/null 2>&1; then
-        log "[INFO] Signed in again; the provider picks the new token up without a restart."
-        return 0
+    if [ -n "${USER_AUTH:-}" ] && [ -n "${PASSWORD:-}" ]; then
+        log "[WARN] Token expired while running; signing in again with USER_AUTH/PASSWORD."
+        if "$PROVIDER_BIN" auth --user_auth="$USER_AUTH" --password="$PASSWORD" -f >/dev/null 2>&1; then
+            log "[INFO] Signed in again; the provider picks the new token up without a restart."
+            return 0
+        fi
     fi
-    log "[CRITICAL] Token expired and sign-in did not succeed. Check USER_AUTH/PASSWORD."
+    log "[CRITICAL] Token expired and sign-in is not possible. Check USER_AUTH/PASSWORD, or set a new auth code and restart."
 }
 
 func_start_token_watch() {
@@ -387,6 +389,7 @@ if [ "$BUILD" = "jwt" ]; then
   func_get_architecture
   func_report_identity
   func_check_proxy || exit 1
+  func_start_token_watch
   func_start_provider_jwt
 else
   func_get_architecture

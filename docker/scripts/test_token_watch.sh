@@ -68,11 +68,12 @@ for script in provider_common.sh pelican_panel.sh; do
     check "$script: valid token, no sign-in" "$(run "$lib" $future u p)" 0
     check "$script: missing token, no sign-in" "$(run "$lib" '' u p)" 0
     check "$script: expired token signs in" "$(run "$lib" 1 u p)" 2
+    check "$script: no credentials, no sign-in" "$(run "$lib" 1 '' '')" 0
     check "$script: watcher starts before the provider loop" \
         "$(grep -c '^ *func_start_token_watch$' "$HERE/$script" | awk '{print ($1>0)?"yes":"no"}')" yes
 done
-check "provider_common.sh: no credentials, no sign-in" \
-    "$(run "$(make_lib provider_common.sh)" 1 '' '')" 0
+check "pelican_panel.sh: jwt branch starts the token watcher" \
+    "$(sed -n '/^if \[ "\$BUILD" = "jwt" \]/,/^else$/p' "$HERE/pelican_panel.sh" | grep -c '^ *func_start_token_watch$' | awk '{print ($1>0)?"yes":"no"}')" yes
 
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
