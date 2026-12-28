@@ -190,3 +190,99 @@ func TestWritePayoutWalletHashFailsWhenStateDirOpenFails(t *testing.T) {
 		t.Fatal("expected error when openProviderStateDir fails")
 	}
 }
+
+// N3: one host-wide payout wallet check covers all --all-operators children,
+// and status/check/set inspect pinned states inside operators/<domain>/.urnetwork.
+func TestFleetWalletAllOperatorsHostCheckAndDiscovery(t *testing.T) {
+	baseHome := t.TempDir()
+	baseState := filepath.Join(baseHome, ".urnetwork")
+	opState := filepath.Join(baseState, "operators", "alpha.example", ".urnetwork")
+	opFleetDir := filepath.Join(opState, fleetBindingDirName)
+	if err := os.MkdirAll(opFleetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var keyA, keyB [32]byte
+	keyA[0], keyA[31] = 0x21, 0x42
+	keyB[0], keyB[31] = 0x63, 0x84
+	addrA, err := ss58.Encode(keyA, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrB, err := ss58.Encode(keyB, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hashA, err := fleetdevice.HashColdkey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateBytes, err := json.Marshal(map[string]any{
+		"schema":       "urnetwork-fleet-device-state-v1",
+		"network_id":   "019b2e10-0000-4d3e-8f01-000000000001",
+		"client_id":    "019b2e10-0000-4d3e-8f01-000000000011",
+		"coldkey_hash": hashA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opFleetDir, "019b2e10-0000-4d3e-8f01-000000000011.json"), stateBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origDiscover := discoverForFleet
+	origIn, origOut, origErr, origTTY := fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal
+	t.Cleanup(func() {
+		discoverForFleet = origDiscover
+		fleetWalletStdin, fleetWalletStdout, fleetWalletStderr, fleetWalletIsTerminal = origIn, origOut, origErr, origTTY
+	})
+	fleetWalletIsTerminal = func() bool { return false }
+	// Simulate Discover returning both the --all-operators supervisor and its child.
+	discoverForFleet = func() []Provider {
+		return []Provider{
+			{Unit: "urnetwork.service", User: "prov", StateDir: baseState, StateHome: baseHome, Running: true},
+			{User: "prov", StateDir: opState, StateHome: filepath.Dir(opState), Running: true},
+		}
+	}
+
+	// Set with a mismatched wallet must resolve the host base state dir cleanly
+	// and warn about the mismatched operator child pin without echoing any address.
+	var outBuf, errBuf bytes.Buffer
+	fleetWalletStdin = strings.NewReader(addrB + "\n")
+	fleetWalletStdout = &outBuf
+	fleetWalletStderr = &errBuf
+	if err := cmdFleetWalletSet(nil); err != nil {
+		t.Fatalf("cmdFleetWalletSet with supervisor + child discovery: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "warning: 1 pinned device(s) do not match") {
+		t.Fatalf("expected mismatch warning for operator child pin, got: %q", outBuf.String())
+	}
+	if strings.Contains(outBuf.String(), addrB) || strings.Contains(errBuf.String(), addrB) {
+		t.Fatalf("output leaked wallet address")
+	}
+	if _, err := os.Stat(filepath.Join(baseState, fleetBindingDirName, fleetPayoutWalletFile)); err != nil {
+		t.Fatalf("expected single host payout-wallet.json at base state dir: %v", err)
+	}
+
+	// Status must count the operator child's pinned device.
+	outBuf.Reset()
+	if err := cmdFleetWalletStatus(nil); err != nil {
+		t.Fatalf("cmdFleetWalletStatus: %v", err)
+	}
+	if !strings.Contains(outBuf.String(), "pinned devices: 1 of 1") {
+		t.Fatalf("expected status to include operator child pin, got: %q", outBuf.String())
+	}
+
+	// Check with addrA must see the operator child pin match and the host check mismatch.
+	outBuf.Reset()
+	fleetWalletStdin = strings.NewReader(addrA + "\n")
+	if err := cmdFleetWalletCheck(nil); err == nil {
+		t.Fatal("expected check mismatch when host check differs from operator child pin")
+	}
+	if !strings.Contains(outBuf.String(), "1 matched, 0 mismatched") {
+		t.Fatalf("expected check to report operator child pin matched, got: %q", outBuf.String())
+	}
+	if strings.Contains(outBuf.String(), addrA) {
+		t.Fatalf("check output leaked wallet address")
+	}
+}

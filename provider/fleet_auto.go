@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,11 @@ import (
 // Off with 0, false, off or no. A service keeps it from its environment, and every
 // child of --all-operators inherits it.
 const fleetAutoSignEnv = "URNETWORK_FLEET_AUTO_SIGN"
+
+// Internal: set by provide --all-operators for its operator children so one
+// host-wide payout wallet check covers every operator on the host. This holds
+// a state directory path only and never holds a wallet address.
+const fleetWalletCheckDirEnv = "URNETWORK_FLEET_WALLET_CHECK_DIR"
 
 // Whether this run asks for and signs Top 200 bindings: unless its operator opted out.
 func fleetAutoSignEnabled() bool {
@@ -107,6 +113,108 @@ func loadProviderFleetExpectedColdkey(stateDir string) (*fleetdevice.SaltedColdk
 		return nil, err
 	}
 	return h, nil
+}
+
+// providerOperatorParentStateDir extracts <base> from an operator child's
+// <base>/operators/<domain>/.urnetwork state directory path.
+func providerOperatorParentStateDir(stateDir string) (string, bool) {
+	cleaned := filepath.Clean(stateDir)
+	if filepath.Base(cleaned) != operatorStateSubdirectory {
+		return "", false
+	}
+	operatorDir := filepath.Dir(cleaned)
+	operatorsDir := filepath.Dir(operatorDir)
+	if filepath.Base(operatorsDir) != "operators" {
+		return "", false
+	}
+	baseDir := filepath.Dir(operatorsDir)
+	if baseDir == "" || baseDir == "." || baseDir == operatorsDir {
+		return "", false
+	}
+	return baseDir, true
+}
+
+// providerFleetExpectedColdkeyDir returns the directory holding the host's
+// single payout-wallet.json check. Under --all-operators, children read the
+// supervisor's base state directory via fleetWalletCheckDirEnv (or by resolving
+// their --operator-child path) so one check covers every operator on the host.
+// Separate installs keep their own state directory.
+func providerFleetExpectedColdkeyDir(stateDir string) string {
+	if envDir := strings.TrimSpace(os.Getenv(fleetWalletCheckDirEnv)); envDir != "" {
+		return envDir
+	}
+	if slices.Contains(os.Args[1:], "--operator-child") {
+		if parent, ok := providerOperatorParentStateDir(stateDir); ok {
+			return parent
+		}
+	}
+	return stateDir
+}
+
+var (
+	providerFleetSiblingLocksMu sync.Mutex
+	providerFleetSiblingLocks   = map[string]*sync.Mutex{}
+)
+
+func providerFleetSiblingLock(stateDir string) *sync.Mutex {
+	cleaned := filepath.Clean(stateDir)
+	providerFleetSiblingLocksMu.Lock()
+	defer providerFleetSiblingLocksMu.Unlock()
+	mu := providerFleetSiblingLocks[cleaned]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		providerFleetSiblingLocks[cleaned] = mu
+	}
+	return mu
+}
+
+// loadProviderFleetSiblingColdkeyPin scans saved sibling slot states in
+// <stateDir>/fleet-binding/ and returns the salted coldkey hash pinned for
+// networkId by any sibling slot. States saved under a different network_id are
+// ignored so switching accounts does not lock the host out. Separate installs
+// keep their own state directory.
+func loadProviderFleetSiblingColdkeyPin(stateDir string, selfClientId connect.Id, networkId connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
+	dir := filepath.Join(stateDir, providerFleetStateDirName)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	// Hold the same per-directory lock used by providerFleetStore so concurrent
+	// writes and Windows renames do not race with sibling reads.
+	lockStore := &providerFleetStore{path: filepath.Join(dir, selfClientId.String()+".json")}
+	if unlock, err := lockStore.lock(); err == nil {
+		defer unlock()
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || name == providerFleetPayoutWalletFile {
+			continue
+		}
+		id, err := connect.ParseId(strings.TrimSuffix(name, ".json"))
+		if err != nil || id == selfClientId {
+			continue
+		}
+		saved := readProviderFleetFile(filepath.Join(dir, name))
+		pin, err := fleetdevice.DeviceStateColdkeyPin(saved, networkId)
+		if err != nil {
+			return nil, err
+		}
+		if pin != nil {
+			return pin, nil
+		}
+	}
+	return nil, nil
 }
 
 // providerFleetBindingStateDir returns the state directory that holds
@@ -440,9 +548,13 @@ func startProviderFleetAutoSign(ctx context.Context, apiUrl string, clientStrate
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	expectedDir := providerFleetExpectedColdkeyDir(stateDir)
 	device := fleetdevice.NewSnFleetDeviceWithClientKey(fleetdevice.NewApi(apiUrl, clientStrategy, byJwt), clientId, clientKeySeed, newProviderFleetStore(stateDir, clientId))
 	device.SetExpectedColdkey(func() (*fleetdevice.SaltedColdkeyHash, error) {
-		return loadProviderFleetExpectedColdkey(stateDir)
+		return loadProviderFleetExpectedColdkey(expectedDir)
+	})
+	device.SetSiblingColdkeyPin(providerFleetSiblingLock(stateDir), func(networkId connect.Id) (*fleetdevice.SaltedColdkeyHash, error) {
+		return loadProviderFleetSiblingColdkeyPin(stateDir, clientId, networkId)
 	})
 	go func() {
 		defer close(done)

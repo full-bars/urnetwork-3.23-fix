@@ -103,6 +103,48 @@ func expandFleetStateDir(dir string) string {
 	return dir
 }
 
+// operatorParentStateDir returns <base> when stateDir has the --all-operators
+// child layout <base>/operators/<domain>/.urnetwork.
+func operatorParentStateDir(stateDir string) (string, bool) {
+	cleaned := filepath.Clean(stateDir)
+	if filepath.Base(cleaned) != ".urnetwork" {
+		return "", false
+	}
+	operatorDir := filepath.Dir(cleaned)
+	operatorsDir := filepath.Dir(operatorDir)
+	if filepath.Base(operatorsDir) != "operators" {
+		return "", false
+	}
+	baseDir := filepath.Dir(operatorsDir)
+	if baseDir == "" || baseDir == "." || baseDir == operatorsDir {
+		return "", false
+	}
+	return baseDir, true
+}
+
+// filterFleetWalletProviders collapses --all-operators child processes into
+// their supervisor's base state directory when the supervisor is present, so
+// one host-wide payout wallet check targets the base directory cleanly while
+// separate installs remain distinct.
+func filterFleetWalletProviders(providers []Provider) []Provider {
+	baseDirs := map[string]bool{}
+	for _, p := range providers {
+		if p.StateDir != "" {
+			baseDirs[filepath.Clean(p.StateDir)] = true
+		}
+	}
+	out := make([]Provider, 0, len(providers))
+	for _, p := range providers {
+		if p.StateDir != "" {
+			if parent, ok := operatorParentStateDir(p.StateDir); ok && baseDirs[filepath.Clean(parent)] {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func resolveFleetWalletTarget(args []string) (stateDir string, provider *Provider, label string, err error) {
 	t, rest, err := parseTargetFlagsLenient(args)
 	if err != nil {
@@ -116,7 +158,7 @@ func resolveFleetWalletTarget(args []string) (stateDir string, provider *Provide
 		return expanded, &Provider{StateDir: expanded, StateHome: filepath.Dir(expanded)}, expanded, nil
 	}
 	hasSelector := t.Unit != "" || t.User != "" || t.Network != "" || t.NetworkID != "" || t.PID != 0
-	providers := discoverForFleet()
+	providers := filterFleetWalletProviders(discoverForFleet())
 	if hasSelector || len(providers) > 0 {
 		p, err := selectTarget(providers, t)
 		if err != nil {
@@ -213,9 +255,8 @@ func loadPayoutWalletHashFile(stateDir string) (*fleetdevice.SaltedColdkeyHash, 
 	return h, true, nil
 }
 
-func listFleetStateFiles(stateDir string) ([]string, error) {
-	dir := filepath.Join(stateDir, fleetBindingDirName)
-	entries, err := os.ReadDir(dir)
+func listFleetBindingDirFiles(bindingDir string) ([]string, error) {
+	entries, err := os.ReadDir(bindingDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -234,7 +275,29 @@ func listFleetStateFiles(stateDir string) ([]string, error) {
 		if _, err := connect.ParseId(strings.TrimSuffix(name, ".json")); err != nil {
 			continue
 		}
-		paths = append(paths, filepath.Join(dir, name))
+		paths = append(paths, filepath.Join(bindingDir, name))
+	}
+	return paths, nil
+}
+
+func listFleetStateFiles(stateDir string) ([]string, error) {
+	paths, err := listFleetBindingDirFiles(filepath.Join(stateDir, fleetBindingDirName))
+	if err != nil {
+		return nil, err
+	}
+	opEntries, err := os.ReadDir(filepath.Join(stateDir, "operators"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, entry := range opEntries {
+		if !entry.IsDir() {
+			continue
+		}
+		opPaths, opErr := listFleetBindingDirFiles(filepath.Join(stateDir, "operators", entry.Name(), ".urnetwork", fleetBindingDirName))
+		if opErr != nil {
+			return nil, opErr
+		}
+		paths = append(paths, opPaths...)
 	}
 	sort.Strings(paths)
 	return paths, nil

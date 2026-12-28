@@ -521,16 +521,27 @@ func (self *operatorSupervisor) childArgs(spec operatorChildSpec) []string {
 // switch: it is what os.UserHomeDir reads on unix, and USERPROFILE (with
 // HOMEDRIVE/HOMEPATH) is what it reads on windows.
 func operatorChildEnv(environ []string, directory string) []string {
-	env := make([]string, 0, len(environ)+2)
+	return operatorChildEnvForBase(environ, "", directory)
+}
+
+// operatorChildEnvForBase builds an operator child's environment and passes
+// the supervisor's base state directory in fleetWalletCheckDirEnv so the host's
+// single payout wallet check reaches every --all-operators child.
+func operatorChildEnvForBase(environ []string, baseStateDir string, directory string) []string {
+	env := make([]string, 0, len(environ)+3)
 	for _, entry := range environ {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH":
+		case "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", fleetWalletCheckDirEnv:
 			continue
 		}
 		env = append(env, entry)
 	}
-	return append(env, "HOME="+directory, "USERPROFILE="+directory)
+	env = append(env, "HOME="+directory, "USERPROFILE="+directory)
+	if baseStateDir != "" {
+		env = append(env, fleetWalletCheckDirEnv+"="+baseStateDir)
+	}
+	return env
 }
 
 // A child that cannot start counts as one that exited at once.
@@ -544,7 +555,7 @@ func (self *operatorSupervisor) start(domain string, state *operatorState, spec 
 		return self.hooks.start(operatorChildCommand{
 			path: self.settings.executable,
 			args: self.childArgs(spec),
-			env:  operatorChildEnv(os.Environ(), directory),
+			env:  operatorChildEnvForBase(os.Environ(), self.settings.baseStateDir, directory),
 		})
 	}()
 	if err != nil {

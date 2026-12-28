@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/urfoundation/sn/ss58"
@@ -431,4 +432,219 @@ func TestRedactWalletLogTextKeepsPublicHexAndLength(t *testing.T) {
 	if !strings.Contains(out, "The reset is: provider fleet reset") {
 		t.Fatalf("expected reset hint to survive past 240 runes: %q", out)
 	}
+}
+
+// N10: all slots of one running provider share one payout wallet per network_id.
+// A new slot refuses a wallet that differs from what a sibling slot pinned,
+// ignores pins saved under a different network_id, and serializes concurrent first pins.
+func TestSnFleetDeviceSiblingWalletPinEnforcement(t *testing.T) {
+	ctx := context.Background()
+	otherNetworkId := "019b2e10-0000-4d3e-8f01-000000000099"
+	coldkeyA := testingFleetPublic(t, testingFleetColdkeySeed)
+	coldkeyB := testingFleetPublic(t, testingFleetOtherColdkeySeed)
+	addrA, err := ss58.Encode(coldkeyA, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addrB, err := ss58.Encode(coldkeyB, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("new slot refuses different wallet than sibling pin and reports refusal", func(t *testing.T) {
+		siblingStore := &testingFleetMemoryStore{}
+		siblingServer := &testingFleetServer{
+			store: siblingStore,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}
+		sibling := newTestingFleetDevice(t, siblingServer, newTestingFleetSigner(t), siblingStore)
+		if res, err := sibling.CheckSync(ctx); err != nil || res.Action != SnFleetDeviceActionPinned {
+			t.Fatalf("sibling pin failed: res=%+v err=%v", res, err)
+		}
+
+		// New slot receives consent + binding for wallet B under the same network_id.
+		newStore := &testingFleetMemoryStore{}
+		newSigner := newTestingFleetSigner(t)
+		work := testingFleetWork(t, testingFleetOtherColdkeySeed, testingFleetHotkeySeed, 1)
+		work.Consent = testingFleetConsent(t, testingFleetOtherColdkeySeed, testingFleetNetworkId, 2)
+		newServer := &testingFleetServer{store: newStore, work: work}
+		newDevice := newTestingFleetDevice(t, newServer, newSigner, newStore)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return DeviceStateColdkeyPin(siblingStore.LoadSnFleetDeviceState(), networkId)
+		})
+
+		res, err := newDevice.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Action != SnFleetDeviceActionRefused || res.RefusalCode != SnFleetRefusalColdkeyChanged || res.ExpectedColdkeyMismatch {
+			t.Fatalf("expected sibling coldkey refusal, got %+v", res)
+		}
+		if strings.Contains(res.RefusalMessage, addrA) || strings.Contains(res.RefusalMessage, addrB) {
+			t.Fatalf("refusal message leaked wallet address: %q", res.RefusalMessage)
+		}
+		if newSigner.bindings != 0 {
+			t.Fatalf("new slot must not sign for a different wallet than sibling")
+		}
+		if newStore.saved != "" {
+			t.Fatalf("new slot must not save a pin for a refused wallet")
+		}
+		if len(newServer.signatures) != 1 || newServer.signatures[0].Refusal != SnFleetRefusalColdkeyChanged || newServer.signatures[0].ClientSignature != "" {
+			t.Fatalf("expected refusal report for accompanying binding, got %+v", newServer.signatures)
+		}
+	})
+
+	t.Run("new slot accepts same wallet as sibling pin", func(t *testing.T) {
+		hashA, err := HashColdkey(coldkeyA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newStore := &testingFleetMemoryStore{}
+		newSigner := newTestingFleetSigner(t)
+		newServer := &testingFleetServer{
+			store: newStore,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}
+		newDevice := newTestingFleetDevice(t, newServer, newSigner, newStore)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return hashA, nil
+		})
+		res, err := newDevice.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Action != SnFleetDeviceActionPinned {
+			t.Fatalf("expected matching wallet to pin, got %+v", res)
+		}
+		if strings.Contains(newStore.saved, addrA) {
+			t.Fatalf("saved state leaked plaintext wallet address")
+		}
+	})
+
+	t.Run("pins under a different network_id are ignored on account switch", func(t *testing.T) {
+		oldStore := &testingFleetMemoryStore{}
+		oldServer := &testingFleetServer{
+			store:   oldStore,
+			network: otherNetworkId,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetColdkeySeed, otherNetworkId, 1),
+			},
+		}
+		oldDevice := newTestingFleetDevice(t, oldServer, newTestingFleetSigner(t), oldStore)
+		if res, err := oldDevice.CheckSync(ctx); err != nil || res.Action != SnFleetDeviceActionPinned {
+			t.Fatalf("old network pin failed: res=%+v err=%v", res, err)
+		}
+
+		// Switched account (testingFleetNetworkId != otherNetworkId) must ignore the old pin.
+		newStore := &testingFleetMemoryStore{}
+		newServer := &testingFleetServer{
+			store: newStore,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetOtherColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}
+		newDevice := newTestingFleetDevice(t, newServer, newTestingFleetSigner(t), newStore)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return DeviceStateColdkeyPin(oldStore.LoadSnFleetDeviceState(), networkId)
+		})
+		res, err := newDevice.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Action != SnFleetDeviceActionPinned {
+			t.Fatalf("expected account switch to ignore pin from different network_id, got %+v", res)
+		}
+	})
+
+	t.Run("concurrent first consent between sibling slots pins only one wallet", func(t *testing.T) {
+		var sharedLock sync.Mutex
+		storeA := &testingFleetMemoryStore{}
+		storeB := &testingFleetMemoryStore{}
+		devA := newTestingFleetDevice(t, &testingFleetServer{
+			store: storeA,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}, newTestingFleetSigner(t), storeA)
+		devB := newTestingFleetDevice(t, &testingFleetServer{
+			store: storeB,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetOtherColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}, newTestingFleetSigner(t), storeB)
+		devA.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return DeviceStateColdkeyPin(storeB.LoadSnFleetDeviceState(), networkId)
+		})
+		devB.SetSiblingColdkeyPin(&sharedLock, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return DeviceStateColdkeyPin(storeA.LoadSnFleetDeviceState(), networkId)
+		})
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var resA, resB *SnFleetDeviceCheckResult
+		var errA, errB error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			resA, errA = devA.CheckSync(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			resB, errB = devB.CheckSync(ctx)
+		}()
+		close(start)
+		wg.Wait()
+		if errA != nil || errB != nil {
+			t.Fatalf("unexpected errors: errA=%v errB=%v", errA, errB)
+		}
+		pinnedCount := 0
+		refusedCount := 0
+		for _, r := range []*SnFleetDeviceCheckResult{resA, resB} {
+			switch r.Action {
+			case SnFleetDeviceActionPinned:
+				pinnedCount++
+			case SnFleetDeviceActionRefused:
+				if r.RefusalCode == SnFleetRefusalColdkeyChanged {
+					refusedCount++
+				}
+			}
+		}
+		if pinnedCount != 1 || refusedCount != 1 {
+			t.Fatalf("expected exactly 1 pinned and 1 refused, got A=%+v B=%+v", resA, resB)
+		}
+	})
+
+	t.Run("unreadable sibling state fails closed", func(t *testing.T) {
+		newStore := &testingFleetMemoryStore{}
+		newServer := &testingFleetServer{
+			store: newStore,
+			work: &snFleetDeviceWork{
+				NextCheckSeconds: 3600,
+				Consent:          testingFleetConsent(t, testingFleetColdkeySeed, testingFleetNetworkId, 1),
+			},
+		}
+		newDevice := newTestingFleetDevice(t, newServer, newTestingFleetSigner(t), newStore)
+		newDevice.SetSiblingColdkeyPin(nil, func(networkId connect.Id) (*SaltedColdkeyHash, error) {
+			return DeviceStateColdkeyPin("not-json", networkId)
+		})
+		res, err := newDevice.CheckSync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Action != SnFleetDeviceActionRefused || res.RefusalCode != SnFleetRefusalStateUnreadable {
+			t.Fatalf("expected unreadable refusal, got %+v", res)
+		}
+	})
 }

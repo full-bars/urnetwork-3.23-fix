@@ -867,3 +867,126 @@ func TestProviderFleetLogMessages(t *testing.T) {
 		}
 	})
 }
+
+// N3: one host-wide payout wallet check covers every --all-operators child via
+// fleetWalletCheckDirEnv (and --operator-child path fallback), while separate
+// installs keep their own check directory.
+func TestProviderFleetAllOperatorsWalletCheckReachesChildren(t *testing.T) {
+	baseHome := t.TempDir()
+	baseState := filepath.Join(baseHome, ".urnetwork")
+	opDir := operatorlist.DomainStateDir(baseState, "alpha.example")
+	opState := filepath.Join(opDir, operatorStateSubdirectory)
+	if err := os.MkdirAll(opState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var keyA, keyB [32]byte
+	keyA[0], keyA[31] = 0x12, 0x34
+	keyB[0], keyB[31] = 0x56, 0x78
+	hashA, err := fleetdevice.HashColdkey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(hashA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetAutoWrite(t, filepath.Join(baseState, providerFleetStateDirName, providerFleetPayoutWalletFile), encoded)
+
+	// Supervisor child env passes the base state dir (never a wallet address).
+	childEnv := operatorChildEnvForBase(os.Environ(), baseState, opDir)
+	wantEnv := fleetWalletCheckDirEnv + "=" + baseState
+	if !slices.Contains(childEnv, wantEnv) {
+		t.Fatalf("operator child env missing %s", wantEnv)
+	}
+
+	// Child resolves the host-wide payout-wallet.json via env.
+	t.Setenv(fleetWalletCheckDirEnv, baseState)
+	gotDir := providerFleetExpectedColdkeyDir(opState)
+	if gotDir != baseState {
+		t.Fatalf("expected child check dir %s, got %s", baseState, gotDir)
+	}
+	loaded, err := loadProviderFleetExpectedColdkey(gotDir)
+	if err != nil || loaded == nil || !loaded.Match(keyA) || loaded.Match(keyB) {
+		t.Fatalf("child failed to enforce host payout wallet check: loaded=%v err=%v", loaded, err)
+	}
+
+	// Path fallback when running with --operator-child and no env var.
+	t.Setenv(fleetWalletCheckDirEnv, "")
+	if parent, ok := providerOperatorParentStateDir(opState); !ok || parent != baseState {
+		t.Fatalf("expected operator parent %s, got %q ok=%v", baseState, parent, ok)
+	}
+
+	// Separate install keeps its own state directory.
+	otherState := filepath.Join(t.TempDir(), ".urnetwork")
+	if err := os.MkdirAll(otherState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if dir := providerFleetExpectedColdkeyDir(otherState); dir != otherState {
+		t.Fatalf("separate install must use its own state dir %s, got %s", otherState, dir)
+	}
+	if otherLoaded, err := loadProviderFleetExpectedColdkey(otherState); err != nil || otherLoaded != nil {
+		t.Fatalf("separate install must not inherit host check: loaded=%v err=%v", otherLoaded, err)
+	}
+}
+
+// N10: sibling slot pin lookup enforces one wallet per network_id within one
+// provider state directory, ignores pins saved under another network_id, and
+// keeps separate installs isolated.
+func TestProviderFleetSiblingColdkeyPinLookup(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), ".urnetwork")
+	otherInstallDir := filepath.Join(t.TempDir(), ".urnetwork")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherInstallDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	netA := fleetAutoId(t, "019b2e10-0000-4d3e-8f01-000000000001")
+	netB := fleetAutoId(t, "019b2e10-0000-4d3e-8f01-000000000002")
+	clientA := fleetAutoId(t, fleetAutoClientA)
+	clientB := fleetAutoId(t, fleetAutoClientB)
+
+	var keyA, keyB [32]byte
+	keyA[0], keyA[31] = 0x11, 0x22
+	keyB[0], keyB[31] = 0x33, 0x44
+	hashA, err := fleetdevice.HashColdkey(keyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateBytes, err := json.Marshal(map[string]any{
+		"schema":       "urnetwork-fleet-device-state-v1",
+		"network_id":   netA.String(),
+		"client_id":    clientA.String(),
+		"coldkey_hash": hashA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetAutoWrite(t, filepath.Join(stateDir, providerFleetStateDirName, clientA.String()+".json"), stateBytes)
+
+	// Sibling slot B under same network_id sees slot A's pin.
+	pin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientB, netA)
+	if err != nil || pin == nil || !pin.Match(keyA) || pin.Match(keyB) {
+		t.Fatalf("expected sibling pin for netA to match keyA: pin=%v err=%v", pin, err)
+	}
+
+	// Self slot A does not count itself as a sibling.
+	selfPin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientA, netA)
+	if err != nil || selfPin != nil {
+		t.Fatalf("expected self slot to be skipped: pin=%v err=%v", selfPin, err)
+	}
+
+	// Account switch (different network_id) ignores slot A's pin.
+	otherNetPin, err := loadProviderFleetSiblingColdkeyPin(stateDir, clientB, netB)
+	if err != nil || otherNetPin != nil {
+		t.Fatalf("expected pin under netA to be ignored for netB: pin=%v err=%v", otherNetPin, err)
+	}
+
+	// Separate install has no sibling pin.
+	separatePin, err := loadProviderFleetSiblingColdkeyPin(otherInstallDir, clientB, netA)
+	if err != nil || separatePin != nil {
+		t.Fatalf("expected separate install to keep its own state: pin=%v err=%v", separatePin, err)
+	}
+}
