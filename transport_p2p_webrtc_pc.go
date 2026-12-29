@@ -38,6 +38,23 @@ func applyP2pUdpSocketBuffers(connection any, byteCount int) {
 	}
 }
 
+// webRtcPeerConnectionOptions carries per-peer-connection behavior that is
+// not part of the shared WebRtcSettings.
+type webRtcPeerConnectionOptions struct {
+	quietPionLogs bool
+}
+
+type webRtcPeerConnectionOption func(*webRtcPeerConnectionOptions)
+
+// withQuietPionLogs suppresses pion logs below Error on this peer connection.
+// The extender carrier serves arbitrary clients and pion's ice scope logs
+// candidate addresses at debug/trace; those stay out of operator logs.
+func withQuietPionLogs() webRtcPeerConnectionOption {
+	return func(options *webRtcPeerConnectionOptions) {
+		options.quietPionLogs = true
+	}
+}
+
 // createWebRtcPeerConnection builds one peer connection and returns the cancel
 // func for its per-generation ICE name resolver, which the caller must call
 // before PeerConnection.Close (see ice_resolve_net.go and peerConn.Run).
@@ -45,9 +62,13 @@ func applyP2pUdpSocketBuffers(connection any, byteCount int) {
 // The ctx is the peer generation's context; Pion gathers ICE server hostnames
 // through the returned resolver, so a lookup parked for this generation is
 // canceled when the generation retires.
-func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebRtcSettings) (*webrtc.PeerConnection, context.CancelFunc, error) {
+func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebRtcSettings, options ...webRtcPeerConnectionOption) (*webrtc.PeerConnection, context.CancelFunc, error) {
+	peerOptions := webRtcPeerConnectionOptions{}
+	for _, option := range options {
+		option(&peerOptions)
+	}
 	s := webrtc.SettingEngine{}
-	s.LoggerFactory = &pionLoggerFactory{log: loggerOrDefault(settings.Log)}
+	s.LoggerFactory = &pionLoggerFactory{log: loggerOrDefault(settings.Log), errorOnly: peerOptions.quietPionLogs}
 	s.DetachDataChannels()
 	s.SetSCTPMaxReceiveBufferSize( /*16 * 1024 * 1024*/ uint32(settings.ReceiveBufferSize))
 	s.SetReceiveMTU( /*16384*/ uint(settings.ReceiveMtu))

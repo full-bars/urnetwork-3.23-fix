@@ -583,32 +583,44 @@ type WebRtcSettings struct {
 // (stdout), bypassing per-client logging entirely.
 // pion levels map: Error->Errorf, Warn->Warningf, Info->V(1), Debug/Trace->V(2).
 type pionLoggerFactory struct {
-	log Logger
+	log       Logger
+	errorOnly bool
 }
 
 func (self *pionLoggerFactory) NewLogger(scope string) logging.LeveledLogger {
 	return &pionLeveledLogger{
-		log:   self.log,
-		scope: scope,
+		log:       self.log,
+		scope:     scope,
+		errorOnly: self.errorOnly,
 	}
 }
 
 type pionLeveledLogger struct {
-	log   Logger
-	scope string
+	log       Logger
+	scope     string
+	errorOnly bool
 }
 
 func (self *pionLeveledLogger) Trace(msg string) {
+	if self.errorOnly {
+		return
+	}
 	self.log.V(2).Infof("[pion:%s]%s", self.scope, msg)
 }
 
 func (self *pionLeveledLogger) Tracef(format string, args ...any) {
+	if self.errorOnly {
+		return
+	}
 	if v := self.log.V(2); v.Enabled() {
 		v.Infof("[pion:"+self.scope+"]"+format, args...)
 	}
 }
 
 func (self *pionLeveledLogger) Debug(msg string) {
+	if self.errorOnly {
+		return
+	}
 	self.log.V(2).Infof("[pion:%s]%s", self.scope, msg)
 }
 
@@ -622,22 +634,34 @@ func (self *pionLeveledLogger) Debugf(format string, args ...any) {
 			stunTally.record(false, self.log)
 		}
 	}
+	if self.errorOnly {
+		return
+	}
 	if v := self.log.V(2); v.Enabled() {
 		v.Infof("[pion:"+self.scope+"]"+format, args...)
 	}
 }
 
 func (self *pionLeveledLogger) Info(msg string) {
+	if self.errorOnly {
+		return
+	}
 	self.log.V(1).Infof("[pion:%s]%s", self.scope, msg)
 }
 
 func (self *pionLeveledLogger) Infof(format string, args ...any) {
+	if self.errorOnly {
+		return
+	}
 	if v := self.log.V(1); v.Enabled() {
 		v.Infof("[pion:"+self.scope+"]"+format, args...)
 	}
 }
 
 func (self *pionLeveledLogger) Warn(msg string) {
+	if self.errorOnly {
+		return
+	}
 	self.log.Warningf("[pion:%s]%s", self.scope, msg)
 }
 
@@ -647,6 +671,9 @@ func (self *pionLeveledLogger) Warnf(format string, args ...any) {
 	// count one fail pulse toward the process-wide [stun] aggregate.
 	if isStunFailLine(self.scope, fmt.Sprintf(format, args...)) {
 		stunTally.record(false, self.log)
+	}
+	if self.errorOnly {
+		return
 	}
 	self.log.Warningf("[pion:"+self.scope+"]"+format, args...)
 }

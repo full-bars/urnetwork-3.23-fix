@@ -209,7 +209,7 @@ func (self *WebRtcExtenderCarrier) newPeerConnection() (*webrtc.PeerConnection, 
 	if closed {
 		return nil, nil, ErrWebRtcExtenderCarrierUnavailable
 	}
-	return createWebRtcPeerConnection(self.ctx, false, self.settings)
+	return createWebRtcPeerConnection(self.ctx, false, self.settings, withQuietPionLogs())
 }
 
 func (self *WebRtcExtenderCarrier) openTimeout() time.Duration {

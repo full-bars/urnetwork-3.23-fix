@@ -7,11 +7,13 @@ import (
 	"io"
 	mathrand "math/rand"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-playground/assert/v2"
+	"github.com/pion/webrtc/v4"
 
 	"github.com/urnetwork/connect/protocol"
 )
@@ -619,5 +621,146 @@ func TestPeerConnPassiveAnnouncesEvenWithAnEarlyOffer(t *testing.T) {
 		AssertEqual(t, signals.Signals[0].SignalType, protocol.SignalType_WaitingForSdpOffer)
 	case <-time.After(5 * time.Second):
 		t.Fatal("a passive peer with an early offer did not announce itself")
+	}
+}
+
+// pionTestLog records every line routed through the shared Logger, tagged by
+// the level it arrived on, so tests can assert what a peer connection emits.
+type pionTestLog struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (self *pionTestLog) add(line string) {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	self.lines = append(self.lines, line)
+}
+
+func (self *pionTestLog) snapshot() []string {
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	return append([]string(nil), self.lines...)
+}
+
+func (self *pionTestLog) Info(args ...any) { self.add("info " + fmt.Sprint(args...)) }
+func (self *pionTestLog) Infof(format string, args ...any) {
+	self.add("info " + fmt.Sprintf(format, args...))
+}
+func (self *pionTestLog) Warningf(format string, args ...any) {
+	self.add("warn " + fmt.Sprintf(format, args...))
+}
+func (self *pionTestLog) Errorf(format string, args ...any) {
+	self.add("error " + fmt.Sprintf(format, args...))
+}
+func (self *pionTestLog) V(level int32) Verbose {
+	return &pionTestVerbose{log: self, prefix: fmt.Sprintf("v%d ", level)}
+}
+
+type pionTestVerbose struct {
+	log    *pionTestLog
+	prefix string
+}
+
+func (self *pionTestVerbose) Enabled() bool    { return true }
+func (self *pionTestVerbose) Info(args ...any) { self.log.add(self.prefix + fmt.Sprint(args...)) }
+func (self *pionTestVerbose) Infof(format string, args ...any) {
+	self.log.add(self.prefix + fmt.Sprintf(format, args...))
+}
+
+func TestPionLoggerErrorOnlyHidesCandidateLogs(t *testing.T) {
+	log := &pionTestLog{}
+	full := &pionLeveledLogger{log: log, scope: "ice"}
+	full.Trace("trace 198.51.100.7:443")
+	full.Debug("debug 198.51.100.7:443")
+	full.Info("info 198.51.100.7:443")
+	full.Warn("warn 198.51.100.7:443")
+	full.Error("error kept")
+	if lines := log.snapshot(); len(lines) != 5 {
+		t.Fatalf("normal logger emitted %d lines, want 5: %v", len(lines), lines)
+	}
+
+	quietLog := &pionTestLog{}
+	quiet := &pionLeveledLogger{log: quietLog, scope: "ice", errorOnly: true}
+	quiet.Trace("trace 198.51.100.7:443")
+	quiet.Tracef("trace %s", "198.51.100.7:443")
+	quiet.Debug("debug 198.51.100.7:443")
+	quiet.Debugf("debug %s", "198.51.100.7:443")
+	quiet.Info("info 198.51.100.7:443")
+	quiet.Infof("info %s", "198.51.100.7:443")
+	quiet.Warn("warn 198.51.100.7:443")
+	quiet.Warnf("warn %s", "198.51.100.7:443")
+	quiet.Error("error kept")
+	quiet.Errorf("error %s", "kept")
+	lines := quietLog.snapshot()
+	if len(lines) != 2 {
+		t.Fatalf("error-only logger emitted %d lines, want the 2 errors: %v", len(lines), lines)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "198.51.100.7") {
+			t.Fatalf("error-only logger emitted a candidate address: %q", line)
+		}
+	}
+}
+
+func TestExtenderCarrierPeerConnectionHidesPionBelowError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	gather := func(t *testing.T, settings *WebRtcSettings, options ...webRtcPeerConnectionOption) {
+		pc, cancelResolve, err := createWebRtcPeerConnection(ctx, false, settings, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			cancelResolve()
+			_ = pc.Close()
+		}()
+		offer, err := pc.CreateOffer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gatherComplete := webrtc.GatheringCompletePromise(pc)
+		if err := pc.SetLocalDescription(offer); err != nil {
+			t.Fatal(err)
+		}
+		<-gatherComplete
+	}
+
+	quietLog := &pionTestLog{}
+	quietSettings := DefaultWebRtcExtenderSettings()
+	quietSettings.Log = quietLog
+	quietSettings.UseLoopbackOnlyIceInterfaces = true
+	quietSettings.IceServerUrls = nil
+	quietSettings.IceServerPoolUrls = nil
+	carrier := NewWebRtcExtenderCarrier(ctx, quietSettings, nil)
+	defer carrier.Close()
+	pc, cancelResolve, err := carrier.newPeerConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherComplete := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherComplete
+	cancelResolve()
+	_ = pc.Close()
+	if lines := quietLog.snapshot(); len(lines) != 0 {
+		t.Fatalf("the extender carrier emitted pion logs below error: %v", lines)
+	}
+
+	controlLog := &pionTestLog{}
+	controlSettings := DefaultWebRtcExtenderSettings()
+	controlSettings.Log = controlLog
+	controlSettings.UseLoopbackOnlyIceInterfaces = true
+	controlSettings.IceServerUrls = nil
+	controlSettings.IceServerPoolUrls = nil
+	gather(t, controlSettings)
+	if lines := controlLog.snapshot(); len(lines) == 0 {
+		t.Fatal("the control peer connection emitted no pion logs; the test cannot observe them")
 	}
 }
