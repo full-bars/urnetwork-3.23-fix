@@ -12,23 +12,43 @@ import (
 )
 
 const dohScoresFilename = ".doh_scores"
+const dohSpeedsFilename = ".doh_speeds"
 const dohScoresSaveInterval = 5 * time.Minute
 
 var dohScoresMu sync.Mutex
 
-// dohScoresPath returns the path to the persisted server-score file.
-func dohScoresPath() (string, error) {
+func dohStatePath(filename string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".urnetwork", dohScoresFilename), nil
+	return filepath.Join(home, ".urnetwork", filename), nil
+}
+
+// dohScoresPath returns the path to the persisted server-score file.
+func dohScoresPath() (string, error) {
+	return dohStatePath(dohScoresFilename)
+}
+
+// dohSpeedsPath returns the path to the persisted server response-time file.
+func dohSpeedsPath() (string, error) {
+	return dohStatePath(dohSpeedsFilename)
 }
 
 // loadDohScores reads the previously-persisted server scores from disk.
 // Returns an empty map when the file doesn't exist (first run).
 func loadDohScores() (map[string]float64, error) {
-	p, err := dohScoresPath()
+	return loadDohState(dohScoresFilename)
+}
+
+// loadDohSpeeds reads the previously-persisted server response times from disk.
+// Returns an empty map when the file doesn't exist (an older version's state).
+func loadDohSpeeds() (map[string]float64, error) {
+	return loadDohState(dohSpeedsFilename)
+}
+
+func loadDohState(filename string) (map[string]float64, error) {
+	p, err := dohStatePath(filename)
 	if err != nil {
 		return nil, err
 	}
@@ -39,26 +59,36 @@ func loadDohScores() (map[string]float64, error) {
 		}
 		return nil, err
 	}
-	var scores map[string]float64
-	if err := json.Unmarshal(b, &scores); err != nil {
+	var values map[string]float64
+	if err := json.Unmarshal(b, &values); err != nil {
 		return nil, err
 	}
-	if scores == nil {
-		scores = map[string]float64{}
+	if values == nil {
+		values = map[string]float64{}
 	}
-	return scores, nil
+	return values, nil
 }
 
 // saveDohScores writes the current server scores to disk as JSON,
 // atomically (tmp+rename), with 0600 permissions. Creates the
 // ~/.urnetwork directory if it does not exist.
 func saveDohScores(scores map[string]float64) error {
-	if len(scores) == 0 {
+	return saveDohState(dohScoresFilename, scores)
+}
+
+// saveDohSpeeds writes the current server response times to their own file, so
+// the score file stays the map[string]float64 an older build reads.
+func saveDohSpeeds(speeds map[string]float64) error {
+	return saveDohState(dohSpeedsFilename, speeds)
+}
+
+func saveDohState(filename string, values map[string]float64) error {
+	if len(values) == 0 {
 		return nil
 	}
 	dohScoresMu.Lock()
 	defer dohScoresMu.Unlock()
-	p, err := dohScoresPath()
+	p, err := dohStatePath(filename)
 	if err != nil {
 		return err
 	}
@@ -67,7 +97,7 @@ func saveDohScores(scores map[string]float64) error {
 		return err
 	}
 	tmp := p + ".tmp"
-	b, err := json.Marshal(scores)
+	b, err := json.Marshal(values)
 	if err != nil {
 		return err
 	}
@@ -91,10 +121,28 @@ func initPersistentDohCache(ctx context.Context) (*connect.DohCache, func()) {
 	} else if len(scores) > 0 {
 		settings.ServerStatsSeed = scores
 	}
+	if speeds, err := loadDohSpeeds(); err != nil {
+		tlog("[doh] warning: could not load persisted server speeds: %v\n", err)
+	} else if len(speeds) > 0 {
+		settings.ServerSpeedSeed = speeds
+	}
 
 	cache := connect.NewDohCache(settings)
 	connect.SetSharedDohCache(cache)
 	cache.Warm()
+
+	persist := func(suffix string) {
+		if scores := cache.ServerScores(); len(scores) > 0 {
+			if err := saveDohScores(scores); err != nil {
+				tlog("[doh] warning: could not persist server scores%s: %v\n", suffix, err)
+			}
+		}
+		if speeds := cache.ServerSpeeds(); len(speeds) > 0 {
+			if err := saveDohSpeeds(speeds); err != nil {
+				tlog("[doh] warning: could not persist server speeds%s: %v\n", suffix, err)
+			}
+		}
+	}
 
 	// Periodic persistence goroutine — saves scores every 5m so a crash
 	// loses at most one window of signal.
@@ -104,11 +152,7 @@ func initPersistentDohCache(ctx context.Context) (*connect.DohCache, func()) {
 		for {
 			select {
 			case <-ticker.C:
-				if scores := cache.ServerScores(); len(scores) > 0 {
-					if err := saveDohScores(scores); err != nil {
-						tlog("[doh] warning: could not persist server scores: %v\n", err)
-					}
-				}
+				persist("")
 			case <-ctx.Done():
 				return
 			}
@@ -118,11 +162,7 @@ func initPersistentDohCache(ctx context.Context) (*connect.DohCache, func()) {
 	// Returns a deferred cleanup that saves final scores, clears the shared
 	// cache reference, and shuts down in-flight queries.
 	close := func() {
-		if scores := cache.ServerScores(); len(scores) > 0 {
-			if err := saveDohScores(scores); err != nil {
-				tlog("[doh] warning: could not persist server scores on shutdown: %v\n", err)
-			}
-		}
+		persist(" on shutdown")
 		connect.SetSharedDohCache(nil)
 		cache.Close()
 	}

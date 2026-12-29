@@ -876,7 +876,7 @@ func DefaultPlatformTransportSettings() *PlatformTransportSettings {
 		H3Port:          443,
 		DnsPort:         DefaultDnsPort,
 		DnsPumpHost:     DefaultDnsPumpHost,
-		DnsTlds:         [][]byte{[]byte(DefaultDnsTld)},
+		DnsTlds:         DefaultDnsTlds(),
 		// servers are migrated on 2025-06-12. We can remove this and always use true.
 		V2H1Auth: true,
 		// H1+ is opt-out (H1PLUS.md). Each dial tries the authenticated custom

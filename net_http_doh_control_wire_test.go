@@ -74,13 +74,13 @@ func TestControlDohWirePresetsAndCustomJSON(t *testing.T) {
 	const wire = "https://77.88.8.8/dns-query"
 	const custom = "https://192.0.2.99/dns-query"
 	const defaultURL = "https://1.1.1.1/dns-query"
-	const defaultWire = "https://9.9.9.9/dns-query"
+	const defaultWire = "https://9.9.9.10/dns-query"
 	settings := ControlDohSettings([]string{wire, custom, defaultURL, defaultWire}, nil)
 	seen := map[string][]DohFormat{}
 	for _, server := range remoteDohServers(settings, 4) {
 		seen[server.Url] = append(seen[server.Url], server.Format)
 	}
-	for url, want := range map[string]DohFormat{wire: DohFormatWire, custom: DohFormatJson, defaultURL: DohFormatJson, defaultWire: DohFormatWire} {
+	for url, want := range map[string]DohFormat{wire: DohFormatWire, custom: DohFormatJson, defaultURL: DohFormatWire, defaultWire: DohFormatWire} {
 		if got := seen[url]; len(got) != 1 || got[0] != want {
 			t.Errorf("%s formats %v, want one %s", url, got, want)
 		}
@@ -93,8 +93,8 @@ func TestControlDohWirePresetsAndCustomJSON(t *testing.T) {
 func TestControlDohDefaultPortKeepsPresetFormat(t *testing.T) {
 	const preset = "https://77.88.8.8:443/dns-query"
 	const customPort = "https://77.88.8.8:8443/dns-query"
-	const defaultPort = "https://9.9.9.9:443/dns-query"
-	settings := ControlDohSettings([]string{preset, customPort, defaultPort, "https://9.9.9.9/dns-query"}, nil)
+	const defaultPort = "https://9.9.9.10:443/dns-query"
+	settings := ControlDohSettings([]string{preset, customPort, defaultPort, "https://9.9.9.10/dns-query"}, nil)
 	formats := map[string]DohFormat{}
 	for _, server := range remoteDohServers(settings, 4) {
 		formats[server.Url] = server.Format
@@ -102,7 +102,7 @@ func TestControlDohDefaultPortKeepsPresetFormat(t *testing.T) {
 	if formats[preset] != DohFormatWire || formats[customPort] != DohFormatJson || formats[defaultPort] != DohFormatWire {
 		t.Fatalf("unexpected formats: %v", formats)
 	}
-	if _, duplicate := formats["https://9.9.9.9/dns-query"]; duplicate {
+	if _, duplicate := formats["https://9.9.9.10/dns-query"]; duplicate {
 		t.Fatal("equivalent default URL was not deduplicated")
 	}
 	if settings.ServerStatsSeed[preset] != dohSeedMaxScore || settings.ServerStatsSeed[defaultPort] != dohSeedMaxScore {
