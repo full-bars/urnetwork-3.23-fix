@@ -641,14 +641,17 @@ func TestExtenderCarrierEndIsLoggedAtErrorLevel(t *testing.T) {
 	testEventually(t, "the accept error's line", func() bool {
 		return 0 < log.errorLineCount(fmt.Sprintf("tcp port %d", fixture.tcpPort), "too many open files")
 	})
-	listener.setStandingErr(errors.New("the listener died"))
+	listener.setStandingErr(&net.OpError{Op: "accept", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: 4242}, Err: net.ErrClosed})
 	testEventually(t, "the carrier's end", func() bool {
-		return 0 < log.errorLineCount(fmt.Sprintf("tcp carrier on port %d", fixture.tcpPort), "the listener died")
+		return 0 < log.errorLineCount(fmt.Sprintf("tcp carrier on port %d", fixture.tcpPort), net.ErrClosed.Error())
 	})
-	fixture.currentQuicConn().failNextRead(errors.New("the socket died"))
+	fixture.currentQuicConn().failNextRead(errors.New("write to 203.0.113.9:5555 failed"))
 	testEventually(t, "the udp carrier's end", func() bool {
-		return 0 < log.errorLineCount(fmt.Sprintf("quic carrier on port %d", fixture.quicPort), "the socket died")
+		return 0 < log.errorLineCount(fmt.Sprintf("quic carrier on port %d", fixture.quicPort), "unclassified")
 	})
+	if count := log.errorLineCount("203.0.113.9"); count != 0 {
+		t.Fatalf("%d carrier log lines name the client address", count)
+	}
 	// retries are not a line each, here at the 1 s cap of the retry
 	if count := log.errorLineCount("too many open files"); count != 1 {
 		t.Fatalf("%d lines of the accept error, expected one an interval", count)

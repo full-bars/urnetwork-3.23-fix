@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	// "runtime/debug"
 
@@ -481,7 +482,7 @@ func (self *packetTranslation) encodeDns() {
 
 					// _, err = self.packetConn.WriteTo(packetData, p.addr)
 					// if err != nil {
-					// 	self.log.Infof("[pt]write err = %s\n", err)
+					// 	self.log.Infof("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 					// 	return err
 					// }
 
@@ -508,7 +509,7 @@ func (self *packetTranslation) encodeDns() {
 						select {
 						case <-self.ctx.Done():
 						default:
-							self.log.Infof("[pt]write err = %s\n", err)
+							self.log.Infof("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 						}
 						return
 					}
@@ -541,7 +542,7 @@ func (self *packetTranslation) encodeDns() {
 							select {
 							case <-self.ctx.Done():
 							default:
-								self.log.Infof("[pt]write err = %s\n", err)
+								self.log.Infof("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 							}
 							return
 						}
@@ -566,7 +567,7 @@ func (self *packetTranslation) encodeDns() {
 						select {
 						case <-self.ctx.Done():
 						default:
-							self.log.Infof("[pt]write err = %s\n", err)
+							self.log.Infof("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 						}
 						return
 					}
@@ -681,7 +682,7 @@ func (self *packetTranslation) encodeDns() {
 					select {
 					case <-self.ctx.Done():
 					default:
-						self.log.Errorf("[pt]write err = %s\n", err)
+						self.log.Errorf("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 						self.endWith(err)
 					}
 					return
@@ -695,7 +696,7 @@ func (self *packetTranslation) encodeDns() {
 					select {
 					case <-self.ctx.Done():
 					default:
-						self.log.Errorf("[pt]write err = %s\n", err)
+						self.log.Errorf("[pt]write err = %s\n", packetTranslationWriteErrorText(err))
 						self.endWith(err)
 					}
 					return
@@ -745,9 +746,38 @@ func (self *packetTranslation) dropServerWrite(err error) error {
 		return err
 	}
 	if allowed, suppressed := self.writeDropLog.Allow(time.Now()); allowed {
-		self.log.Errorf("[pt]dropped a datagram, %d more since the last line: %s\n", suppressed, err)
+		self.log.Errorf("[pt]dropped a datagram, %d more since the last line: %s\n", suppressed, packetTranslationWriteErrorText(err))
 	}
 	return nil
+}
+
+// packetTranslationWriteErrorText names a write failure without the socket's
+// destination address, which is a client's address on the extender carriers.
+// The class is an errno, a standard error or a fixed text, never err's own
+// net.OpError text.
+func packetTranslationWriteErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	switch {
+	case errors.Is(err, net.ErrClosed):
+		return net.ErrClosed.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded.Error()
+	case errors.Is(err, context.Canceled):
+		return context.Canceled.Error()
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return os.ErrDeadlineExceeded.Error()
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return os.ErrDeadlineExceeded.Error()
+	}
+	return "write failed"
 }
 
 // Whether a read error of a server mode's socket is one to wait out: what

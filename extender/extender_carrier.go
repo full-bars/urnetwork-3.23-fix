@@ -172,8 +172,10 @@ func (self *ExtenderServer) superviseCarrier(
 			return
 		}
 		if err == nil {
-			err = errors.New("the carrier stopped serving")
+			err = extenderFixedError("the carrier stopped serving")
 		}
+		// the error can name a client address, so only its class leaves here
+		err = extenderErrorClass(err)
 		connect.DefaultLogger().Errorf(
 			"🌉❌ [extender] the %s carrier on port %d ended and will be rebuilt: %s\n",
 			carrierPort.carrier,
