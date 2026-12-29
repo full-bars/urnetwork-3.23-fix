@@ -408,7 +408,12 @@ func statusBriefProxies(text string) string {
 		return "0/0 proxies"
 	}
 	if i := strings.Index(text, ", "); i >= 0 {
-		fmt.Sscanf(text[i+2:], "%d not connected", &notConnected)
+		// Sscanf stores the number even when the words after it differ, as in
+		// "71 not back yet", so only a full match counts.
+		var n int
+		if _, err := fmt.Sscanf(text[i+2:], "%d not connected", &n); err == nil {
+			notConnected = n
+		}
 	}
 	total := connected + notConnected
 	if total == 0 {

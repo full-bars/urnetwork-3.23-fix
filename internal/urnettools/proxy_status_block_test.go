@@ -174,6 +174,8 @@ func TestStatusBriefProxiesParsesNewText(t *testing.T) {
 		{"58 connected", "58/58 proxies"},
 		{"58 connected, 2 not connected: 2 dropped", "58/60 proxies"},
 		{"58 connected, 5 not connected: 3 connecting, 2 held by the platform, 3 parked", "58/63 proxies"},
+		{"528 connected, 71 not back yet", "528/528 proxies"},
+		{"58 connected, 5 parked", "58/58 proxies"},
 		{"0 connected", "0/0 proxies"},
 		{"unavailable", "0/0 proxies"},
 	}
