@@ -2881,7 +2881,7 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 			h1Carried := h1ModeStats.counters(h1Framed)
 			self.setRegistered(true)
 			// fork: the H1 connection is the proxy health signal (scout, reaper,
-			// grade governor) and the [health] proxies=N count; the auxiliary H3
+			// grade governor) and the [health] live proxy count; the auxiliary H3
 			// transport never feeds either
 			self.noteIdentityTransportUp()
 

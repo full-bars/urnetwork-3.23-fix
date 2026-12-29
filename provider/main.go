@@ -2568,14 +2568,11 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		}
 		tlog("%s\n", buildLine)
 
-		healthLine := fmt.Sprintf("❤️ [health] uptime=%s profile=%s heap=%dMiB sys=%dMiB goroutines=%d connections=%d proxies=%d",
-			uptime, profile, heapMiB, sysMiB, runtime.NumGoroutine(), connect.ActiveConnectionCount(), connect.ActiveProxyConnections())
-		if dohFailures > 0 {
-			healthLine += fmt.Sprintf(" dns_failures=%d", dohFailures)
-		}
+		healthLine := healthSummaryLine(uptime.String(), profile, heapMiB, sysMiB, runtime.NumGoroutine(), connect.ActiveConnectionCount(), dohFailures)
 		healthLine += connect.TransportModeStats().HealthSuffix()
 		healthLine += connect.H3DatagramCounters().HealthSuffix()
 		tlog("%s\n", healthLine)
+		tlog("%s\n", proxiesConnectedNowLine(int(connect.ActiveProxyConnectionsExcludingDirect()), connect.DirectTransportActive()))
 		// The extender's whole standing on one line, so nobody sifts the log to
 		// learn whether it is on, which ports are up, what each address family
 		// is doing, and whom it is helping.
@@ -2633,12 +2630,10 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// leading ones keeps working. Held slots wait on the platform's client
 		// limit and are neither up nor down. The direct slot is not a proxy and
 		// is excluded from every proxy count, matching the [profit] line.
-		tlog("❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d held=%d (since-start %s)\n",
-			counts.up, counts.dead, counts.degraded,
-			counts.recovered, counts.lost,
-			counts.lifetimeRecovered, counts.lifetimeLost,
-			counts.held,
-			clockLabel(startTime))
+		tlog("%s\n", formatProxyHealthSummaryLine(counts, clockLabel(startTime)))
+		windowLine, restartLine := proxyEventLines(interval, counts.recovered, counts.lost, counts.lifetimeRecovered, counts.lifetimeLost)
+		tlog("%s\n", windowLine)
+		tlog("%s\n", restartLine)
 		tlog("%s\n", governHealthLine(connect.GovernorStatusNow()))
 		// Feed the persistent all-time store: this loop is the exclusive
 		// consumer of the heartbeat report, so transition deltas are
@@ -2678,7 +2673,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		billableDelta := addProxyDeltas(prevBillable, curBillable)
 		var totalRxDelta, totalTxDelta uint64
 		totalClients := counts.clients
-		activeProxies := 0
 		serving := counts.serving
 		for key, bw := range report.Bandwidth {
 			rx := bw.TotalRx.Load()
@@ -2711,7 +2705,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			if rxDelta == 0 && txDelta == 0 {
 				continue
 			}
-			activeProxies++
 
 			// Only emit a per-proxy line when the proxy is actually carrying client
 			// sessions. Connected-but-idle proxies still move a few bytes per tick
@@ -2771,16 +2764,16 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		if trafficEarning(billableDelta, totalClients) {
 			earning = "yes"
 		}
-		tlog("📈 [traffic] total rx=%s tx=%s clients=%d active_proxies=%d billable_today=%s earning=%s peak_rx=%s peak_tx=%s\n",
+		tlog("%s\n", formatTrafficTotalLine(
 			fmtRate(float64(totalRxDelta)/elapsed),
 			fmtRate(float64(totalTxDelta)/elapsed),
 			totalClients,
-			activeProxies,
 			fmtBytes(totalBillable),
 			earning,
 			fmtRate(peak.rx),
 			fmtRate(peak.tx),
-		)
+		))
+		tlog("%s\n", trafficServingNowLine(serving, directServing(report.Bandwidth)))
 		// [earn] surfaces utilization: how many up proxies are actually carrying
 		// users (serving) vs sitting idle. Sustained high idle with up>0 means the
 		// platform is not assigning users to this node — an earning signal distinct

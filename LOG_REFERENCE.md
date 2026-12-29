@@ -1023,7 +1023,8 @@ Lower-level activation lines, useful when a refusal needs explaining:
 
 ```
 [health][build] v3.23.0-fix.31.8 profile=auto host=node-a
-[health] uptime=15m0s profile=auto heap=80MiB sys=255MiB goroutines=2156 connections=998 proxies=1150
+[health] uptime=15m0s profile=auto heap=80MiB sys=255MiB goroutines=2156 connections=998
+❤️ [health] Proxies connected now: 1150, plus direct
 ```
 
 With the extender on, a `🌉❤️ [health][extender]` line follows each tick (ports, each address family, clients and requests served). See [Extender](#-extender-extender-healthextender).
@@ -1054,11 +1055,11 @@ Fires every 5 minutes (default). Provides passive liveness confirmation and reso
 | `sys` | Total RAM reserved from the OS (includes stack, heap, and unused reservations). |
 | `goroutines` | Number of live goroutines. Useful for spotting leaks or runaway growth (e.g., the self-wake loop fixed in v3.23.0-fix.24.33). |
 | `connections` | Total number of **active end-user NAT sessions** (TCP/UDP) currently routing through the provider. |
-| `proxies` | Total number of **authenticated, working proxy links** to the platform (how many proxies from your list are online). |
+| `Proxies connected now` | Next line: live proxy identities with a platform transport, direct excluded. It ends `, plus direct` when the direct connection is up and `, no direct` when it is not. Direct is never counted as a proxy. |
 
 **What to watch for:**
-- `connections` staying at 0 — the provider is running but no traffic is being routed (normal if `proxies` is also 0, otherwise indicates lack of users).
-- `proxies` much lower than your `proxy.txt` count — indicates many proxies are failing auth or networking (check `[net][s]select` logs).
+- `connections` staying at 0 — the provider is running but no traffic is being routed (normal if `Proxies connected now` is also 0, otherwise indicates lack of users).
+- `Proxies connected now` much lower than your `proxy.txt` count — indicates many proxies are failing auth or networking (check `[net][s]select` logs).
 - `heap` growing continuously over hours/days — potential memory leak.
 - `heap` vs `connections` — if heap grows while connections stay flat, memory is being consumed by something other than traffic (e.g. large proxy list storage).
 - `goroutines` climbing steadily while load is flat — likely a goroutine leak (watch for repeated logs that should fire once per process, such as `[tune] auto-profile`).
@@ -1107,21 +1108,23 @@ steps.
 In addition to the main `[health]` line, when running with a proxy list the provider emits proxy health lines:
 
 ```
-❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d held=%d (since-start %s)
+❤️ [health][proxies] up=%d dead=%d degraded=%d held=%d (since-start %s)
+❤️ [health] Last 5 minutes: 2 proxy connections, 1 disconnection
+❤️ [health] Since restart: 42 proxy connections, 7 disconnections
 [health][proxies] unreachable (dead): proxy[112] (203.0.113.11:1081), proxy[266] (203.0.113.14:1081), ... (+2 more)
 [health][proxies] failing (degraded): proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
 
-Held identities wait for the platform limit on concurrent clients and appear separately from dropped proxies in the health report. Every `[health][proxies]` count (and the `Verdict:` line that follows) covers real proxies only; the native `[direct]` transport is not a proxy and is reported by the `[profit]` line (`mode=direct`).
+Held identities wait for the platform limit on concurrent clients and appear separately from dropped proxies in the health report. Every `[health][proxies]` count, the event lines, and the `Verdict:` line that follows cover real proxies only; the native `[direct]` transport is not a proxy and is reported by the `[profit]` line (`mode=direct`).
 
 | Field | Meaning |
 |---|---|
-| `up` | Current number of up proxies (`up` agrees with `proxies=N`). |
+| `up` | Current number of up proxies. |
 | `dead` | Proxies that have never successfully authenticated (trustworthy after ~1h). |
 | `degraded` | Proxies that worked before but are currently down. |
-| `recovered` / `lost` | Down->up and up->down transitions since the last heartbeat. |
-| `lifetime_recovered` / `lifetime_lost` | Cumulative transition counts since process start. |
 | `held` | Slots that wait on the platform's concurrent client limit. They are neither up nor down, and they are not a proxy fault. The field comes after the older ones, so a parser of the leading fields keeps working. |
+| `Last …` | Events since the previous heartbeat, over the real heartbeat interval (default 5 minutes). A proxy connection is a proxy that became up; a first connection counts. A disconnection is a proxy that was up and dropped. A never-connected proxy that turns dead is not a disconnection. |
+| `Since restart` | The same connection and disconnection events counted since the process started. |
 
 The one-line `❤️ [health] Verdict:` that follows counts held slots in its total and names them:
 
@@ -1296,7 +1299,8 @@ The selector tracks per-strategy success rates and prefers whichever is most rel
 With `log-level quiet` the per-proxy `[traffic]` lines are hidden. The `total` line stays.
 
 ```
-[traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 active_proxies=2 billable_today=1.50 GiB earning=yes
+[traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 billable_today=1.50 GiB earning=yes
+📈 [traffic] Proxies serving a client now: 2, plus direct
 [traffic] proxy[124] (203.0.113.19:1081) rx=2.3 MB/s tx=0.8 MB/s clients=1 age=5m12s billable_today=1.20 GiB
 [traffic] proxy[230] (203.0.113.13:1081) rx=0.4 MB/s tx=0.1 MB/s clients=0 billable_today=340.0 MiB
 ```
@@ -1309,7 +1313,7 @@ Fires on every health heartbeat tick (same cadence as `[health]`). Measures **ac
 | `clients` | Number of end-user relay sessions active on this proxy right now. |
 | `age` | How long the current client session has been continuously present (shown when `clients > 0`). |
 | `billable_today` | Cumulative billable bytes relayed through this proxy since midnight (local time). Resets at midnight. On the `total` line it is the fleet-wide sum. |
-| `active_proxies` | How many proxies moved any bytes since the last tick (summary line only). |
+| `Proxies serving a client now` | Next line: how many proxies have at least one client right now, direct excluded. `, plus direct` is appended only while the direct connection also has a client; an idle direct is not mentioned. |
 | `earning` | `yes` if any billable bytes moved this tick with a client connected, else `no` (summary line only) — a quick grep for "is this node earning at all". |
 
 The per-proxy lines only appear for proxies that moved bytes since the last tick — proxies with zero traffic are omitted. The `total` summary line always appears so you have one line to grep even when nothing is flowing (`rx=0 B/s tx=0 B/s clients=0`).

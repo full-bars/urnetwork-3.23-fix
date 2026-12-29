@@ -215,9 +215,9 @@ The message pool free-list is auto-sized to RAM/32 at startup, capped at 256 MiB
 
 ### Log levels
 
-- `[health][proxies]` — per-cycle proxy counts (up, down, degraded, recovered)
+- `[health][proxies]` — per-cycle proxy counts (up, dead, degraded, held) and connection events
 - `[profit]` — earnings heartbeat (reason, clients, rate)
-- `[traffic]` — bandwidth summary (rx, tx, active proxies)
+- `[traffic]` — bandwidth summary (rx, tx, proxies serving a client)
 - `[c]ping` — contract pings (suppressed when healthy)
 - `[t]auth` — transport auth events
 - `[net][s]select` — control-plane dial results
