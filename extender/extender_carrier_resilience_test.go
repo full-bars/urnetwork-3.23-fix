@@ -428,11 +428,11 @@ func TestExtenderRebuildsALostUdpCarrier(t *testing.T) {
 			if carrier == connect.ExtenderCarrierDns {
 				packetConn = fixture.currentDnsConn()
 			}
-			packetConn.failNextRead(errors.New("the test's socket failed"))
+			packetConn.failNextRead(&net.OpError{Op: "read", Net: "udp", Addr: &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: 4242}, Err: syscall.EIO})
 
 			fixture.waitCarrier(carrier, false)
-			if err := fixture.server.ListenErrors()[carrier]; err == nil || !strings.Contains(err.Error(), "the test's socket failed") {
-				t.Fatalf("listen error = %v, expected the socket's", err)
+			if err := fixture.server.ListenErrors()[carrier]; err == nil || err.Error() != syscall.EIO.Error() {
+				t.Fatalf("listen error = %v, expected the socket's errno and no address", err)
 			}
 			if carrier == connect.ExtenderCarrierDns && len(fixture.server.DnsPorts()) != 0 {
 				t.Fatalf("dns ports = %v with the carrier gone", fixture.server.DnsPorts())
