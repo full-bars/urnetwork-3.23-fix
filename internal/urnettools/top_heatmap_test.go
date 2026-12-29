@@ -418,7 +418,7 @@ func TestTopCompactShowsPlatformHold(t *testing.T) {
 	b := tui.New(100, 2)
 	m.drawProxies(b)
 	got := b.String()
-	for _, want := range []string{"0 dropped", "9 held by the platform"} {
+	for _, want := range []string{"0 connected", "9 not connected: 9 held by the platform"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("top is missing %q:\n%s", want, got)
 		}

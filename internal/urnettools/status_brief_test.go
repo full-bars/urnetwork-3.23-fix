@@ -66,7 +66,7 @@ func TestStatusBriefLine(t *testing.T) {
 		Rows: []statusRow{
 			{"Version", statusOK, "v1"},
 			{"Health", statusOK, "flowing"},
-			{"Proxies", statusOK, "10 up, 2 degraded, 0 connecting, 0 dead"},
+			{"Proxies", statusOK, "10 connected, 2 not connected: 2 dropped"},
 			{"Extender", statusOK, "active"},
 		},
 	}
@@ -107,7 +107,7 @@ func TestStatusBriefLineStates(t *testing.T) {
 				Snapshot: &NodeSnapshot{State: "stopped"},
 				Rows: []statusRow{
 					{"Health", statusBad, "provider stopped"},
-					{"Proxies", statusOK, "0 up, 0 degraded, 0 connecting, 0 dead"},
+					{"Proxies", statusOK, "0 connected"},
 					{"Extender", statusUnknown, "unavailable"},
 				},
 			},

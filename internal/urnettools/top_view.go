@@ -312,8 +312,10 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			proxiesTitle = "Proxies [IPv6]"
 		}
 	}
-	if m.snap != nil && m.snap.Proxies.SavedUnreached > 0 {
-		proxiesTitle += fmt.Sprintf(" · %d saved up, unreached", m.snap.Proxies.SavedUnreached)
+	if m.snap != nil {
+		if suffix := NotBackYetShort(m.snap.Proxies.SavedUnreached); suffix != "" {
+			proxiesTitle += " · " + suffix
+		}
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
@@ -917,24 +919,19 @@ func (m *topModel) drawProxiesCompact(b *tui.Buffer) {
 		}
 		return
 	}
-	x := 0
-	for i, st := range []struct {
-		label string
-		n     int
-		on    tui.Style
-	}{{"up", p.Up, th.OK}, {"dropped", p.Degraded, th.Warn}, {"connecting", p.Connecting, tui.Style{}}, {"dead", p.Dead, th.Bad}} {
-		style := st.on
-		if st.n == 0 {
-			style = th.Dim
-		}
-		if i > 0 {
-			x = b.Put("   ", x, 0, tui.Style{})
-		}
-		x = b.Put(strconv.Itoa(st.n)+" "+st.label, x, 0, style)
+	pool := proxyPoolBreakdown(p)
+	connectedStyle := th.OK
+	if pool.Connected == 0 {
+		connectedStyle = th.Dim
 	}
-	if p.Held > 0 {
+	x := b.Put(pool.ConnectedLine(), 0, 0, connectedStyle)
+	if line := pool.NotConnectedLine(); line != "" {
+		style := th.Dim
+		if p.Degraded > 0 || p.Dead > 0 {
+			style = th.Warn
+		}
 		x = b.Put("   ", x, 0, tui.Style{})
-		b.Put(strconv.Itoa(p.Held)+" held by the platform", x, 0, th.Dim)
+		b.Put(line, x, 0, style)
 	}
 	// Coverage: add below when there is room.
 	curY := 1
@@ -1021,8 +1018,8 @@ func (m *topModel) drawProxies(b *tui.Buffer) {
 		n     int
 		fill  tui.Style
 	}{
-		{"up", p.Up, th.OK}, {"dropped", p.Degraded, th.Warn},
-		{"connecting", p.Connecting, th.Dim}, {"dead", p.Dead, th.Bad},
+		{"connected", p.Up, th.OK}, {"connecting", p.Connecting, th.Dim},
+		{"dropped", p.Degraded, th.Warn}, {"dead", p.Dead, th.Bad},
 	}
 	if p.Held > 0 {
 		bars = append(bars, struct {
@@ -1612,7 +1609,8 @@ func (m *topModel) drawCompact(b *tui.Buffer) {
 	if m.snap != nil && in.Height() > 1 {
 		in.Put(" "+tui.Rate(m.rates().billable), x, 0, tui.Style{})
 		p := m.snap.Proxies
-		in.Put(tui.Truncate(fmt.Sprintf("clients %d  up %d/%d", m.snap.Clients, p.Up, p.Up+p.Degraded+p.Connecting+p.Dead+p.Held), in.Width(), th.ASCII), 0, 1, th.Dim)
+		pool := proxyPoolBreakdown(p)
+		in.Put(tui.Truncate(fmt.Sprintf("clients %d  connected %d/%d", m.snap.Clients, pool.Connected, pool.Connected+pool.NotConnected), in.Width(), th.ASCII), 0, 1, th.Dim)
 		if in.Height() > 2 {
 			history := m.history()
 			if len(m.trafficHistory.billable) > 0 {

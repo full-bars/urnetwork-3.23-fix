@@ -154,7 +154,7 @@ func TestTopCompactPanelKeepsTheIPv6Row(t *testing.T) {
 	buf := tui.New(100, m.proxiesRows()-2)
 	m.drawProxiesCompact(buf)
 	out := buf.String()
-	for _, want := range []string{"1 up", "udp 1 ok", "IPv6 proxies: ", "1 yes"} {
+	for _, want := range []string{"1 connected", "udp 1 ok", "IPv6 proxies: ", "1 yes"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("compact panel missing %q:\n%s", want, out)
 		}

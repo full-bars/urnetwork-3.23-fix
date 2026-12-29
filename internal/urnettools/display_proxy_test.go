@@ -16,14 +16,23 @@ func TestDisplayDoesNotAddSavedOrDroppedToLive(t *testing.T) {
 		t.Fatal(b.String())
 	}
 	out := renderLiveBlock(m.snap, liveOpts{Width: 120}, "")
-	if !strings.Contains(out, "2 up") || !strings.Contains(out, "4 at startup still unreached") {
-		t.Fatal(out)
+	for _, want := range []string{
+		"2 connected",
+		"7 not connected: 4 connecting, 3 dropped",
+		"Of the proxies that worked before the restart, 4 are not back yet",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("live block missing %q:\n%s", want, out)
+		}
 	}
 }
 
 func TestStatusSummarySeparatesSavedGrades(t *testing.T) {
 	rows := makeStatusRows(Provider{Running: true}, &NodeSnapshot{Proxies: SnapshotProxies{Up: 1, SavedUnreached: 5}}, ExtenderReading{}, nil)
-	if got := rows[2].Text; !strings.Contains(got, "1 up,") || !strings.Contains(got, "5 saved up at startup still unreached") {
+	if got := rows[2].Text; !strings.Contains(got, "1 connected") || !strings.Contains(got, "5 not back yet") {
 		t.Fatal(got)
+	}
+	if strings.Contains(rows[2].Text, "saved up") {
+		t.Fatal(rows[2].Text)
 	}
 }

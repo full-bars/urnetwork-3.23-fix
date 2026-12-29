@@ -612,8 +612,8 @@ func TestTopBlendUpCountExcludesDegraded(t *testing.T) {
 	b := tui.New(140, 40)
 	m.render(b)
 	out := b.String()
-	if !strings.Contains(out, "Up") || !strings.Contains(out, "5 / 10") {
-		t.Fatalf("up count should exclude degraded proxies over the full pool:\n%s", out)
+	if !strings.Contains(out, "Connected") || !strings.Contains(out, "5 / 10") {
+		t.Fatalf("connected count should exclude degraded proxies over the full pool:\n%s", out)
 	}
 }
 

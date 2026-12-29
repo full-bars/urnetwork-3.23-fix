@@ -59,12 +59,13 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 	if s != nil {
 		v := s.Proxies
 		proxy.Level = statusOK
-		proxy.Text = fmt.Sprintf("%d up, %d degraded, %d connecting, %d dead", v.Up, v.Degraded, v.Connecting, v.Dead)
-		if v.SavedUnreached > 0 {
-			proxy.Text += fmt.Sprintf(", %d saved up at startup still unreached", v.SavedUnreached)
+		pool := proxyPoolBreakdown(v)
+		proxy.Text = pool.ConnectedLine()
+		if line := pool.NotConnectedLine(); line != "" {
+			proxy.Text += ", " + line
 		}
-		if v.Held > 0 {
-			proxy.Text += fmt.Sprintf(", %d held by the platform", v.Held)
+		if suffix := NotBackYetShort(v.SavedUnreached); suffix != "" {
+			proxy.Text += ", " + suffix
 		}
 		if v.Parked != nil {
 			proxy.Text += fmt.Sprintf(", %d parked", *v.Parked)
@@ -399,16 +400,21 @@ func statusBriefTail(d statusData) string {
 	return strings.Join(parts, " ")
 }
 
-// statusBriefProxies turns "58 up, 2 degraded, 0 connecting, 0 dead, trim
-// 12/20" into "58/60 proxies".
+// statusBriefProxies turns "58 connected, 2 not connected: 2 dropped, trim
+// 12/20" into "58/60 proxies": connected over connected plus not connected.
 func statusBriefProxies(text string) string {
-	var up, degraded, connecting, dead int
-	fmt.Sscanf(text, "%d up, %d degraded, %d connecting, %d dead", &up, &degraded, &connecting, &dead)
-	total := up + degraded + connecting + dead
+	var connected, notConnected int
+	if _, err := fmt.Sscanf(text, "%d connected", &connected); err != nil {
+		return "0/0 proxies"
+	}
+	if i := strings.Index(text, ", "); i >= 0 {
+		fmt.Sscanf(text[i+2:], "%d not connected", &notConnected)
+	}
+	total := connected + notConnected
 	if total == 0 {
 		return "0/0 proxies"
 	}
-	return fmt.Sprintf("%d/%d proxies", up, total)
+	return fmt.Sprintf("%d/%d proxies", connected, total)
 }
 
 func statusBriefExtender(text string) string {

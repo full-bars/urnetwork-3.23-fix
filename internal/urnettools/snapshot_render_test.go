@@ -377,7 +377,7 @@ func TestRenderLivePlatformHold(t *testing.T) {
 	s.Proxies.HeldUntilMin = from.Unix()
 	s.Proxies.HeldUntilMax = to.Unix()
 	got := renderLiveBlock(s, liveOpts{Width: 120}, "")
-	for _, want := range []string{"0 dropped", "9 held by the platform", "9, retry between 10:37 and 10:45"} {
+	for _, want := range []string{"0 connected", "9 not connected: 9 held by the platform", "9, retry between 10:37 and 10:45"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("status is missing %q:\n%s", want, got)
 		}

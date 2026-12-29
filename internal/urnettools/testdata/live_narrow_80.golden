@@ -5,7 +5,8 @@ Live (provider v3.23.0-fix.32.1)   FLOWING
   moved       45.0 GiB billable, 90.0 GiB total (provider counters)
               256.0 TiB billable lifetime (start unknown)
   clients     212 (sessions: 200 pqe, 12 classical)
-  proxies     58 up, 2 dropped, 0 connecting, 0 dead
+  proxies     58 connected
+              2 not connected: 2 dropped
   uptime      3d 4h
               last restart: update (v3.23.0-fix.32.0 to v3.23.0-fix.32.1)
   memory      1.8 GiB heap of 4.0 GiB limit, RSS 2.1 GiB, 1204 goroutines
