@@ -548,6 +548,8 @@ The role also exports its state to Prometheus. Turn metrics on with `urnet-tools
 
 | What you see | What it means | What to do |
 |---|---|---|
+| `the tcp carrier on port 443 ended and will be rebuilt: …` | A carrier stopped while serving. The provider binds it again by itself. | Nothing, unless the line repeats. A `is serving again` line follows. |
+| `accept on tcp port 443 failed, …, retrying` | The host is short of a resource, often file descriptors. | Raise the open file limit if it repeats. |
 | `CANNOT USE tcp 443 … address already in use` | Something else holds TCP 443 (often caddy or nginx). | Stop or move it. The extender retries every 3 minutes by itself. |
 | `CANNOT USE tcp 443 … permission denied` | The provider may not bind below 1024. | Configure `net.ipv4.ip_unprivileged_port_start=443` via `urnet-tools extender setup` (sysctl route), or run `sudo setcap cap_net_bind_service=+ep <provider binary>` (capability route), or run as root. |
 | `bound, not confirmed` | The port is bound, but the platform's answer for this IP family does not say yet whether it accepted the carrier. | First check that the family is active in the same health line. If it says `IPv4 ACTIVE` or `IPv6 ACTIVE`, wait for the platform's answer. The status becomes `bound, accepted` once it arrives. If the family says `not active`, such as an IPv6 family on a host with no public IPv6 address, the status stays as it is until the family activates. |

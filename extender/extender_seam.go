@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
-	"errors"
 	"net"
 	"net/http"
 	"time"
@@ -50,10 +49,10 @@ func (self *ExtenderServer) newNLayerConnectSettings() *connect.ConnectSettings 
 func (self *ExtenderServer) checkNLayerDepth(header *protocol.ExtenderHeader) error {
 	depth := int64(header.HopCount) + 1
 	if maxDepth := self.settings.NLayerMaxDepth; 0 < maxDepth && int64(maxDepth) < depth {
-		return errors.New("the request would be one extender too deep")
+		return extenderFixedError("the request would be one extender too deep")
 	}
 	if header.HopCount == ^uint32(0) {
-		return errors.New("the request has crossed too many extenders")
+		return extenderFixedError("the request has crossed too many extenders")
 	}
 	return nil
 }
@@ -72,7 +71,7 @@ func (self *ExtenderServer) serveNLayer(
 	clientAddress string,
 	header *protocol.ExtenderHeader,
 ) {
-	self.reportError("nlayer", errors.New("the NLayer relay is not built in this phase"))
+	self.reportError("nlayer", extenderFixedError("the NLayer relay is not built in this phase"))
 }
 
 // serveNLayerProbe relays a probe of an NLayer extender to the end of its
@@ -82,7 +81,7 @@ func (self *extenderHandler) serveNLayerProbe(
 	req *http.Request,
 	header *protocol.ExtenderHeader,
 ) {
-	self.refuse(w, req, "probe", errors.New("the NLayer relay is not built in this phase"))
+	self.refuse(w, req, "probe", extenderFixedError("the NLayer relay is not built in this phase"))
 }
 
 // --- lag.dev measurement API ---

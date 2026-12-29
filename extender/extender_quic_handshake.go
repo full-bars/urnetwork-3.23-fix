@@ -2,7 +2,6 @@ package extender
 
 import (
 	"context"
-	"errors"
 	"net"
 	"sync"
 
@@ -95,7 +94,7 @@ type extenderQuicHandshakeContextKey struct{}
 func (self *extenderQuicHandshakes) connContext(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
 	release, ok := self.begin(info.RemoteAddr, info.AddrVerified)
 	if !ok {
-		return nil, errors.New("the source is over its handshake bound")
+		return nil, extenderFixedError("the source is over its handshake bound")
 	}
 	context.AfterFunc(ctx, release)
 	return context.WithValue(ctx, extenderQuicHandshakeContextKey{}, release), nil

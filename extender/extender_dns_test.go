@@ -652,6 +652,7 @@ func TestExtenderForwarderReleasesTheInFlightSlotBeforeTheAnswer(t *testing.T) {
 
 	const source = "192.0.2.21"
 	forwarder := &extenderDnsForwarder{
+		ctx:          server.ctx,
 		server:       server,
 		sourceStates: map[string]*extenderDnsSource{},
 	}

@@ -173,6 +173,9 @@ Key variables:
 2. Provider logs: `urnet-tools logs -i`
 3. Check ramlog (if ramlogs enabled): `tail -100 /dev/shm/urnetwork.log`
 
+### Extender carrier stopped
+The provider binds a stopped carrier again by itself. Look for `ended and will be rebuilt` and then `is serving again` (`grep 🌉 ` in the logs). Act only if the lines repeat. See [Log Reference](LOG_REFERENCE.md).
+
 ## Documentation Index
 
 | Doc | Covers |

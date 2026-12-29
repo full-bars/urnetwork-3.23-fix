@@ -329,14 +329,20 @@ func (self *ExtenderServer) closedAtAccept(remoteAddr net.Addr) bool {
 	}
 	now := self.admissionNow()
 
-	self.admission.stateLock.Lock()
-	defer self.admission.stateLock.Unlock()
-	entry := self.admission.subnetEntries[subnetHash]
-	if entry == nil || entry.refusalBucket.updateTime.IsZero() {
-		// never refused
-		return false
+	closed := func() bool {
+		self.admission.stateLock.Lock()
+		defer self.admission.stateLock.Unlock()
+		entry := self.admission.subnetEntries[subnetHash]
+		if entry == nil || entry.refusalBucket.updateTime.IsZero() {
+			// never refused
+			return false
+		}
+		return !entry.refusalBucket.refill(now, refusalRate, refusalBurst)
+	}()
+	if closed {
+		self.connectionRefused(&self.connectionRefusals.atAcceptCount)
 	}
-	return !entry.refusalBucket.refill(now, refusalRate, refusalBurst)
+	return closed
 }
 
 // Drops every subnet that is indistinguishable from one never seen: its
