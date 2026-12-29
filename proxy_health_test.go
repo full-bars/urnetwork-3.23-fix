@@ -1147,3 +1147,22 @@ func TestRetiredProxyIdleEviction(t *testing.T) {
 		t.Fatal("idle record not evicted")
 	}
 }
+
+// The events count from process start, before the first heartbeat sets its
+// baseline, include a flap inside one tick, and leave out the direct slot.
+func TestProxyConnectionEventsCountStartupAndFlaps(t *testing.T) {
+	ResetProxyHealthForTesting()
+	t.Cleanup(ResetProxyHealthForTesting)
+	RegisterProxy(0, "direct", "direct")
+	RegisterProxy(1, "192.0.2.1:1080", "p1")
+	markProxyUp(0)
+	markProxyUp(1)
+	ProxyHealthHeartbeat(false)
+	markProxyDown(1)
+	markProxyDown(1)
+	markProxyUp(1)
+	markProxyDown(0)
+	if up, down := ProxyConnectionEvents(); up != 2 || down != 1 {
+		t.Fatalf("events = %d/%d, want 2/1", up, down)
+	}
+}

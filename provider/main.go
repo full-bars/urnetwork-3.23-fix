@@ -2204,23 +2204,27 @@ func hasRealProxy(health map[string]connect.ProxyHealthStatus) bool {
 // counts for [health][proxies], [earn] and the Verdict. The native [direct]
 // slot is not a proxy: it is excluded from every proxy count and from serving
 // (matching profitTransportCounts), while its client sessions still count in
-// clients. Lifetime transition totals subtract direct's events seen while this
-// tracker runs.
+// clients. It also remembers the event totals of the previous heartbeat, so the
+// "Last ..." line covers only what happened since then.
 type proxyHealthDisplay struct {
-	directRecovered int
-	directLost      int
+	prevConnections    int
+	prevDisconnections int
+}
+
+// events returns the connections and disconnections since the previous call.
+func (d *proxyHealthDisplay) events(connections, disconnections int) (newConnections, newDisconnections int) {
+	newConnections, newDisconnections = connections-d.prevConnections, disconnections-d.prevDisconnections
+	d.prevConnections, d.prevDisconnections = connections, disconnections
+	return
 }
 
 type proxyHealthDisplayCounts struct {
 	up, dead, degraded, held int
-	recovered, lost          int
-	lifetimeRecovered        int
-	lifetimeLost             int
 	serving                  int
 	clients                  int64
 }
 
-func (d *proxyHealthDisplay) counts(report connect.ProxyHealthReport, health map[string]connect.ProxyHealthStatus) proxyHealthDisplayCounts {
+func proxyDisplayCounts(report connect.ProxyHealthReport, health map[string]connect.ProxyHealthStatus) proxyHealthDisplayCounts {
 	_, clients, serving, up, _ := profitTransportCounts(report.Up, report.Bandwidth, health)
 	c := proxyHealthDisplayCounts{up: up, serving: serving, clients: clients}
 	for _, entry := range report.Dead {
@@ -2237,28 +2241,6 @@ func (d *proxyHealthDisplay) counts(report connect.ProxyHealthReport, health map
 		if !isDirectAddr(held.Entry) {
 			c.held++
 		}
-	}
-	for _, ev := range report.Recovered {
-		if isDirectAddr(ev.Address) {
-			d.directRecovered++
-		} else {
-			c.recovered++
-		}
-	}
-	for _, ev := range report.NewlyDegraded {
-		if isDirectAddr(ev.Address) {
-			d.directLost++
-		} else {
-			c.lost++
-		}
-	}
-	c.lifetimeRecovered = report.LifetimeRecovered - d.directRecovered
-	if c.lifetimeRecovered < 0 {
-		c.lifetimeRecovered = 0
-	}
-	c.lifetimeLost = report.LifetimeLost - d.directLost
-	if c.lifetimeLost < 0 {
-		c.lifetimeLost = 0
 	}
 	return c
 }
@@ -2623,7 +2605,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		now := time.Now()
 		report := connect.ProxyHealthHeartbeat(uptime >= deadConfirmDelay)
 		health := connect.ProxyHealthByKey()
-		counts := display.counts(report, health)
+		counts := proxyDisplayCounts(report, health)
 		hasProxies := hasRealProxy(health)
 		deadList := withoutDirectEntries(report.Dead)
 		degradedList := withoutDirectEntries(report.Degraded)
@@ -2632,7 +2614,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// limit and are neither up nor down. The direct slot is not a proxy and
 		// is excluded from every proxy count, matching the [profit] line.
 		tlog("%s\n", formatProxyHealthSummaryLine(counts, clockLabel(startTime)))
-		windowLine, restartLine := proxyEventLines(interval, counts.recovered, counts.lost, counts.lifetimeRecovered, counts.lifetimeLost)
+		connections, disconnections := connect.ProxyConnectionEvents()
+		newConnections, newDisconnections := display.events(connections, disconnections)
+		windowLine, restartLine := proxyEventLines(interval, newConnections, newDisconnections, connections, disconnections)
 		tlog("%s\n", windowLine)
 		tlog("%s\n", restartLine)
 		tlog("%s\n", governHealthLine(connect.GovernorStatusNow()))

@@ -20,10 +20,6 @@ func TestProxyHealthDisplayCountsExcludeDirect(t *testing.T) {
 			{Entry: "proxy[0] (direct)"},
 			{Entry: "proxy[11] (p4)"},
 		},
-		Recovered:         []connect.ProxyEvent{{Index: 0, Address: "direct"}, {Index: 1, Address: "p1"}},
-		NewlyDegraded:     []connect.ProxyEvent{{Index: 0, Address: "direct"}, {Index: 1, Address: "p1"}},
-		LifetimeRecovered: 5,
-		LifetimeLost:      4,
 		Bandwidth: map[string]*connect.ProxyBandwidth{
 			"proxy[0] (direct)": directBW,
 			"proxy[1] (p1)":     p1BW,
@@ -35,28 +31,22 @@ func TestProxyHealthDisplayCountsExcludeDirect(t *testing.T) {
 		"p1":           {Health: "up"},
 		"p2":           {Health: "dead"},
 	}
-	var d proxyHealthDisplay
-	c := d.counts(report, health)
+	c := proxyDisplayCounts(report, health)
 	if c.up != 1 || c.dead != 1 || c.degraded != 1 || c.held != 1 {
 		t.Fatalf("counts = up %d dead %d degraded %d held %d, want 1/1/1/1", c.up, c.dead, c.degraded, c.held)
-	}
-	if c.recovered != 1 || c.lost != 1 || c.lifetimeRecovered != 4 || c.lifetimeLost != 3 {
-		t.Fatalf("transitions = recovered %d lost %d lifetime %d/%d, want 1/1/4/3",
-			c.recovered, c.lost, c.lifetimeRecovered, c.lifetimeLost)
 	}
 	if c.serving != 1 || c.clients != 3 {
 		t.Fatalf("traffic = serving %d clients %d, want 1/3", c.serving, c.clients)
 	}
+}
 
-	// A second direct transition is also kept out of the proxy lifetime totals.
-	report.Recovered = []connect.ProxyEvent{{Index: 0, Address: "direct"}, {Index: 2, Address: "p2"}}
-	report.NewlyDegraded = nil
-	report.LifetimeRecovered = 6
-	report.LifetimeLost = 4
-	c = d.counts(report, health)
-	if c.recovered != 1 || c.lifetimeRecovered != 4 || c.lost != 0 || c.lifetimeLost != 3 {
-		t.Fatalf("second tick = recovered %d/%d lost %d/%d, want 1/4 0/3",
-			c.recovered, c.lifetimeRecovered, c.lost, c.lifetimeLost)
+func TestProxyHealthDisplayEventsSincePreviousHeartbeat(t *testing.T) {
+	var d proxyHealthDisplay
+	if c, l := d.events(500, 2); c != 500 || l != 2 {
+		t.Fatalf("first heartbeat = %d/%d, want the startup events 500/2", c, l)
+	}
+	if c, l := d.events(501, 2); c != 1 || l != 0 {
+		t.Fatalf("second heartbeat = %d/%d, want 1/0", c, l)
 	}
 }
 

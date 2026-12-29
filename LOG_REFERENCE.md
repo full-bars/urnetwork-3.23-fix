@@ -1123,7 +1123,7 @@ Held identities wait for the platform limit on concurrent clients and appear sep
 | `dead` | Proxies that have never successfully authenticated (trustworthy after ~1h). |
 | `degraded` | Proxies that worked before but are currently down. |
 | `held` | Slots that wait on the platform's concurrent client limit. They are neither up nor down, and they are not a proxy fault. The field comes after the older ones, so a parser of the leading fields keeps working. |
-| `Last …` | Events since the previous heartbeat, over the real heartbeat interval (default 5 minutes). A proxy connection is a proxy that became up; a first connection counts. A disconnection is a proxy that was up and dropped. A never-connected proxy that turns dead is not a disconnection. |
+| `Last …` | Events since the previous heartbeat, over the real heartbeat interval (default 5 minutes). A proxy connection is a proxy that became up; a first connection counts, including those made during startup before the first heartbeat. A disconnection is a proxy that was up and dropped, also when it came back before the next heartbeat. A never-connected proxy that turns dead is not a disconnection. |
 | `Since restart` | The same connection and disconnection events counted since the process started. |
 
 The one-line `❤️ [health] Verdict:` that follows counts held slots in its total and names them:
