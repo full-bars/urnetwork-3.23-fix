@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func TestCPUWindowExpires(t *testing.T) {
 		b := tui.New(120, 40)
 		renderFresh(m, b)
 		text := b.String()
-		if !strings.Contains(text, "Unavailable on this provider") || strings.Contains(text, "samples, ") || strings.Contains(text, "% H3") {
+		if !strings.Contains(text, "Sample expired") || strings.Contains(text, "samples, ") || strings.Contains(text, "% H3") {
 			t.Errorf("%s page shows an old window:\n%s", page, text)
 		}
 	}
@@ -114,5 +115,30 @@ func TestCPUWindowFailedFetchClearsIt(t *testing.T) {
 	// Lamps stay off without a current window.
 	if lamps := panelLampStates(false, m.cpuWin(), 0, 0); lamps[2] || lamps[5] {
 		t.Fatalf("lamps lit without a window: %v", lamps)
+	}
+}
+
+func TestCPUWindowFailureMessages(t *testing.T) {
+	m := newTestModel(tui.DefaultTheme(), topProviders(1), &fakeClock{t: topBase})
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{os.ErrDeadlineExceeded, "Request timed out"},
+		{errCPURejected, "Request rejected"},
+		{errCPUReply, "Invalid CPU reply"},
+		{errors.New("private socket path"), "Socket request failed"},
+	} {
+		m.applyCPU(m.gen, m.lossSeq, nil, tc.err, topBase)
+		if got := m.cpuStatus(m.cpuWin()); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+		for _, width := range []int{72, 120} {
+			b := tui.New(width, 1)
+			drawCPUStatus(b, 0, tc.want, m.theme)
+			if !strings.Contains(b.String(), "CPU breakdown  "+tc.want) {
+				t.Fatal(b.String())
+			}
+		}
 	}
 }

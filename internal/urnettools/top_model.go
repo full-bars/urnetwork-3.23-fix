@@ -127,15 +127,24 @@ func (socketTopSource) FetchCPUWindow(p Provider) (*panelCPUWindow, error) {
 	return decodePanelCPUResponse(resp)
 }
 
+var errCPUReply = errors.New("invalid cpu window response")
+var errCPURejected = errors.New("cpu window request rejected")
+
 func decodePanelCPUResponse(resp controlResponse) (*panelCPUWindow, error) {
-	var window panelCPUWindow
-	if err := json.Unmarshal(resp.Raw, &window); err == nil && panelCPUValidState(window.State) {
-		return &window, nil
-	}
 	if !resp.OK {
-		return &panelCPUWindow{State: "unavailable"}, nil
+		if strings.HasPrefix(resp.Error, "unknown command") {
+			return &panelCPUWindow{State: "unavailable"}, nil
+		}
+		return nil, errCPURejected
 	}
-	return nil, fmt.Errorf("invalid cpu window response")
+	// Raw holds the whole control reply, including the command envelope.
+	var reply struct {
+		Window panelCPUWindow `json:"cpu_window"`
+	}
+	if json.Unmarshal(resp.Raw, &reply) != nil || !panelCPUValidState(reply.Window.State) {
+		return nil, errCPUReply
+	}
+	return &reply.Window, nil
 }
 
 func (socketTopSource) FetchTraffic(p Provider) (*LiveTraffic, error) {
@@ -184,9 +193,10 @@ type topEvent struct {
 }
 
 type topModel struct {
-	panelCPU   *panelCPUWindow
-	panelCPUAt time.Time // when the request for panelCPU started
-	linger     []topLingerReading
+	panelCPU        *panelCPUWindow
+	panelCPUFailure string
+	panelCPUAt      time.Time // when the request for panelCPU started
+	linger          []topLingerReading
 	// lingerFix is the confirmation dialog and the run in progress.
 	lingerFix topLingerFix
 	// lingerFixable is set by the run loop when a screen is there to run the
@@ -828,8 +838,20 @@ func (m *topModel) applyCPU(gen, lossSeq int, window *panelCPUWindow, err error,
 	if gen != m.gen || lossSeq != m.lossSeq {
 		return
 	}
+	m.panelCPUFailure = ""
 	if err != nil || window == nil {
 		m.panelCPU, m.panelCPUAt = nil, time.Time{}
+		var timeout net.Error
+		switch {
+		case err == nil || errors.Is(err, errCPUReply):
+			m.panelCPUFailure = "Invalid CPU reply"
+		case errors.Is(err, errCPURejected):
+			m.panelCPUFailure = "Request rejected"
+		case errors.As(err, &timeout) && timeout.Timeout():
+			m.panelCPUFailure = "Request timed out"
+		default:
+			m.panelCPUFailure = "Socket request failed"
+		}
 		return
 	}
 	m.panelCPU, m.panelCPUAt = window, at
@@ -948,7 +970,7 @@ func (m *topModel) lost(now time.Time, err error) {
 	// reset below starts.
 	m.lossSeq++
 	// The CPU window is a reading from before the outage too.
-	m.panelCPU, m.panelCPUAt = nil, time.Time{}
+	m.panelCPU, m.panelCPUAt, m.panelCPUFailure = nil, time.Time{}, ""
 	reason := "no answer"
 	if err != nil {
 		reason = strings.TrimPrefix(err.Error(), errSnapshotUnavailable.Error()+": ")
@@ -1056,7 +1078,7 @@ func (m *topModel) noteChange(now time.Time, prev, cur *NodeSnapshot) {
 		m.cpu.reset()
 		m.host = topHostHistory{}
 		// a window read from the old process is not the new one's
-		m.panelCPU, m.panelCPUAt = nil, time.Time{}
+		m.panelCPU, m.panelCPUAt, m.panelCPUFailure = nil, time.Time{}, ""
 		txt := restartEventText(cur)
 		if txt == "" {
 			txt = "restart"
@@ -1508,7 +1530,7 @@ func (m *topModel) selectProviderIndex(i int) topEffect {
 	m.cur = i
 	m.gen++
 	m.conn, m.snap, m.events = topConnecting, nil, nil
-	m.panelCPU, m.panelCPUAt = nil, time.Time{}
+	m.panelCPU, m.panelCPUAt, m.panelCPUFailure = nil, time.Time{}, ""
 	m.actionRun, m.actionSeq = "", 0
 	m.downSince, m.nextRetry, m.lastErr = time.Time{}, time.Time{}, ""
 	m.fetching, m.lastFetch = false, time.Time{}

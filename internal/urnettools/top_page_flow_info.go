@@ -54,7 +54,7 @@ func (m *topModel) flowSocketRates() (rx, tx string) {
 func (m *topModel) flowCPURows(b *tui.Buffer, x, y, width int) {
 	th, cpu := m.theme, m.cpuWin()
 	b.Put(tui.Truncate("What the host spends CPU on", width, th.ASCII), x, y, th.Accent)
-	if status := panelCPUStatus(cpu); status != "" {
+	if status := m.cpuStatus(cpu); status != "" {
 		b.Put(status, x, y+1, th.Dim)
 		return
 	}
@@ -112,7 +112,7 @@ func (m *topModel) drawFlowInfo(in *tui.Buffer, g flowGeo, goldBottom int) {
 func (m *topModel) drawFlowCompactInfo(in *tui.Buffer, y int) {
 	th, cpu := m.theme, m.cpuWin()
 	w := in.Width() - 2
-	if status := panelCPUStatus(cpu); status != "" {
+	if status := m.cpuStatus(cpu); status != "" {
 		in.Put(tui.Truncate("CPU  "+status, w, th.ASCII), 1, y, th.Dim)
 	} else {
 		parts := []string{"CPU"}

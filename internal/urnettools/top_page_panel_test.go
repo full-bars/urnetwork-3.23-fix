@@ -147,7 +147,7 @@ func TestPanelCPUStates(t *testing.T) {
 			}
 		})
 	}
-	if panelCPUStatus(nil) != "Unavailable on this provider" {
+	if panelCPUStatus(nil) != "Waiting for first sample" {
 		t.Fatal("nil source")
 	}
 	src := newDemoTopSource(func() time.Time { return topBase })
@@ -189,8 +189,8 @@ func TestPanelLamps(t *testing.T) {
 func TestPanelCPUProviderResponses(t *testing.T) {
 	for _, state := range []string{"ok", "warming", "busy", "unavailable"} {
 		t.Run(state, func(t *testing.T) {
-			raw := `{"state":"` + state + `","age_ms":12,"samples":3,"lost":1,"truncated":true,"rows":[{"class":"h3","tenths":240}]}`
-			w, err := decodePanelCPUResponse(controlResponse{Raw: []byte(raw)})
+			raw := `{"ok":true,"cpu_window":{"state":"` + state + `","age_ms":12,"samples":3,"lost":1,"truncated":true,"rows":[{"class":"h3","tenths":240}]}}`
+			w, err := decodePanelCPUResponse(controlResponse{OK: true, Raw: []byte(raw)})
 			if err != nil || w.State != state || w.AgeMS != 12 || w.Samples != 3 || w.Lost != 1 || !w.Truncated || panelCPUValue(w, "h3") != 240 {
 				t.Fatalf("response: %#v, %v", w, err)
 			}

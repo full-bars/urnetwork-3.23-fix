@@ -78,7 +78,7 @@ func TestFlowCPUStates(t *testing.T) {
 			}
 		}
 	}
-	if text := flowFrame(t, 120, 40, false, nil, 0); !strings.Contains(text, "Unavailable on this provider") {
+	if text := flowFrame(t, 120, 40, false, nil, 0); !strings.Contains(text, "Waiting for first sample") {
 		t.Errorf("no window must read unavailable:\n%s", text)
 	}
 }

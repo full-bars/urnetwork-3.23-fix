@@ -106,9 +106,21 @@ func panelNeedle(stale, cpuDial, cpuOK bool, value float64) (float64, bool) {
 	return value, true
 }
 
+func (m *topModel) cpuStatus(w *panelCPUWindow) string {
+	if w == nil {
+		if m.panelCPUFailure != "" {
+			return m.panelCPUFailure
+		}
+		if m.panelCPU != nil {
+			return "Sample expired"
+		}
+	}
+	return panelCPUStatus(w)
+}
+
 func panelCPUStatus(w *panelCPUWindow) string {
 	if w == nil {
-		return "Unavailable on this provider"
+		return "Waiting for first sample"
 	}
 	switch w.State {
 	case "ok":
@@ -336,8 +348,8 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	if compact {
 		legendY = 14
 	}
-	if status := panelCPUStatus(cpu); status != "" && !compact {
-		m.systemText(in, legendY, status, th.Dim)
+	if status := m.cpuStatus(cpu); status != "" && !compact {
+		drawCPUStatus(in, legendY, status, th)
 	} else if !compact {
 		width := max(1, w/5)
 		for i, class := range panelCPUClasses {
@@ -352,8 +364,8 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 		}
 	}
 	if compact {
-		if status := panelCPUStatus(cpu); status != "" {
-			in.Put(status, 0, 11, th.Dim)
+		if status := m.cpuStatus(cpu); status != "" {
+			drawCPUStatus(in, 11, status, th)
 		} else {
 			for i, class := range panelCPUClasses[:5] {
 				text := fmt.Sprintf("%d%% %s", (panelCPUValue(cpu, class.key)+5)/10, class.name)
@@ -518,4 +530,9 @@ func (m *topModel) drawPanelPage(b *tui.Buffer, content tui.Rect) {
 	} else {
 		m.systemText(in, socketY, sockets+"  coverage incomplete", th.Dim)
 	}
+}
+
+func drawCPUStatus(in *tui.Buffer, y int, status string, th tui.Theme) {
+	line := tui.Truncate("CPU breakdown  "+status, in.Width(), th.ASCII)
+	in.Put(line, (in.Width()-tui.StringWidth(line))/2, y, th.Dim)
 }
