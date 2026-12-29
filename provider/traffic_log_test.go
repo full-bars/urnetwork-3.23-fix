@@ -123,6 +123,23 @@ func TestTrafficVelocityComparesAndPrintsRates(t *testing.T) {
 	}
 }
 
+func TestProfitContractFields(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		acquired, denied, utilSum uint64
+		want                      string
+	}{
+		{"nothing happened", 0, 0, 0, ""},
+		{"denied only", 0, 4, 0, " contracts=0 denied=4 avg_util=n/a"},
+		{"acquired and denied", 4, 1, 200, " contracts=4 denied=1 avg_util=50%"},
+		{"acquired only", 3, 0, 300, " contracts=3 denied=0 avg_util=100%"},
+	} {
+		if got := profitContractFields(tc.acquired, tc.denied, tc.utilSum); got != tc.want {
+			t.Errorf("%s: profitContractFields(%d, %d, %d) = %q, want %q", tc.name, tc.acquired, tc.denied, tc.utilSum, got, tc.want)
+		}
+	}
+}
+
 func TestTrafficPeakUsesRates(t *testing.T) {
 	var p trafficPeak
 	// Fast short tick: 600 B/s.

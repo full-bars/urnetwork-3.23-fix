@@ -2284,6 +2284,19 @@ func withoutDirectHeld(held []connect.HeldProxy) []connect.HeldProxy {
 	return out
 }
 
+// profitContractFields formats the contracts=/denied=/avg_util= group of the
+// [profit] line. With no acquired contracts the mean utilization is undefined
+// (denials only), so it prints n/a instead of a false 0%.
+func profitContractFields(acquired, denied, utilSum uint64) string {
+	if acquired+denied == 0 {
+		return ""
+	}
+	if acquired == 0 {
+		return fmt.Sprintf(" contracts=%d denied=%d avg_util=n/a", acquired, denied)
+	}
+	return fmt.Sprintf(" contracts=%d denied=%d avg_util=%d%%", acquired, denied, utilSum/acquired)
+}
+
 // profitIdleLogInterval caps how often a non-earning [profit] line is
 // printed, so quiet periods (warmup, no assigned clients) don't flood the
 // log at the 15s tick rate.
@@ -2385,14 +2398,7 @@ func runProfitHeartbeat(ctx context.Context) {
 				profitEmoji = "💰 "
 			}
 			acquired, denied, utilSum := connect.ContractMetricsSnapshot()
-			contractFields := ""
-			if acquired+denied > 0 {
-				avgUtil := uint64(0)
-				if acquired > 0 {
-					avgUtil = utilSum / acquired
-				}
-				contractFields = fmt.Sprintf(" contracts=%d denied=%d avg_util=%d%%", acquired, denied, avgUtil)
-			}
+			contractFields := profitContractFields(acquired, denied, utilSum)
 			// mode= is the stable, greppable field (direct|proxies|mixed|none);
 			// modeNote is a human tail that only appears when there is
 			// something non-obvious to say, so a healthy earning pool stays a
