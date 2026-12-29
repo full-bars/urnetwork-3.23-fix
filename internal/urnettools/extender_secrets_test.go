@@ -195,6 +195,47 @@ func TestExtenderSecretFilesSendReloadCommands(t *testing.T) {
 	}
 }
 
+// The subcommand word is part of the argv the dispatcher receives, so
+// `extender secrets set` and `extender private set` must skip it.
+func TestExtenderSecretsCommandsAcceptSubcommandWord(t *testing.T) {
+	dir := t.TempDir()
+	origProc, origStop := discoverProcessesFn, discoverStoppedFn
+	t.Cleanup(func() { discoverProcessesFn, discoverStoppedFn = origProc, origStop })
+	discoverProcessesFn = func() []Provider {
+		return []Provider{{User: currentUserName(), Unit: "urnetwork.service", StateDir: dir}}
+	}
+	discoverStoppedFn = func([]Provider) []Provider { return nil }
+	origInput := extenderSecretsInput
+	t.Cleanup(func() { extenderSecretsInput = origInput })
+
+	captureStdout(t, func() {
+		if err := cmdExtenderSecrets([]string{"secrets", "status"}); err != nil {
+			t.Errorf("secrets status: %v", err)
+		}
+		if err := cmdExtenderPrivate([]string{"private", "status"}); err != nil {
+			t.Errorf("private status: %v", err)
+		}
+	})
+	extenderSecretsInput = strings.NewReader(urnetSecretProbe + "\n")
+	captureStdout(t, func() {
+		if err := cmdExtenderSecrets([]string{"secrets", "set"}); err != nil {
+			t.Errorf("secrets set: %v", err)
+		}
+	})
+	if _, err := os.Stat(filepath.Join(dir, extenderSecretsFileName)); err != nil {
+		t.Fatalf("secrets set did not write its file: %v", err)
+	}
+	extenderSecretsInput = strings.NewReader("private-secret\n")
+	captureStdout(t, func() {
+		if err := cmdExtenderPrivate([]string{"private", "set", "203.0.113.5"}); err != nil {
+			t.Errorf("private set: %v", err)
+		}
+	})
+	if _, err := os.Stat(filepath.Join(dir, extenderPrivateExtendersFileName)); err != nil {
+		t.Fatalf("private set did not write its file: %v", err)
+	}
+}
+
 // Status never prints a secret value: the state file, the env var and the
 // private-extender file all report counts and addresses only.
 func TestExtenderSecretStatusPrintsNoSecrets(t *testing.T) {

@@ -269,6 +269,9 @@ func cmdExtenderSecrets(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(rest) > 0 && strings.EqualFold(strings.TrimSpace(rest[0]), "secrets") {
+		rest = rest[1:]
+	}
 	action := "status"
 	if len(rest) > 0 {
 		switch strings.ToLower(strings.TrimSpace(rest[0])) {
@@ -395,6 +398,9 @@ func cmdExtenderPrivate(args []string) error {
 	t, rest, err := parseTargetFlags(filtered)
 	if err != nil {
 		return err
+	}
+	if len(rest) > 0 && strings.EqualFold(strings.TrimSpace(rest[0]), "private") {
+		rest = rest[1:]
 	}
 	action := "status"
 	addrArg := ""
