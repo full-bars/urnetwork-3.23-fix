@@ -253,6 +253,11 @@ func (m *extenderManager) Reading() extenderControlReading {
 		}
 		reading.Ports = append(reading.Ports, extenderPortReading{Name: port.name, Up: up, Error: listenError, Disabled: disabled})
 	}
+	// no port: a row only while the carrier is offered
+	webRtcUp, _ := portUp(connect.ExtenderCarrierWebRtc)
+	if webRtcUp {
+		reading.Ports = append(reading.Ports, extenderPortReading{Name: connect.ExtenderCarrierWebRtc, Up: true})
+	}
 	// dns 53 always has a row, so an operator can tell a disabled, a bound, a
 	// failed and a never requested port apart.
 	switch state := dns53State(snapshot); state {
@@ -291,7 +296,7 @@ func (m *extenderManager) Reading() extenderControlReading {
 			// one post covers both rows, so show its outcome on both.
 			family = families[0]
 		}
-		familyReading := extenderFamilyReadingOf(ipVersion, family, activator != nil, tcpUp, tcpDisabled, time.Now())
+		familyReading := extenderFamilyReadingOf(ipVersion, family, activator != nil, tcpUp || webRtcUp, tcpDisabled, time.Now())
 		familyReading.Ports = extenderFamilyPorts(reading.Ports, family, familyReading.State == extenderFamilyActivated)
 		reading.Families = append(reading.Families, familyReading)
 	}
@@ -307,15 +312,20 @@ func extenderFamilyPorts(ports []extenderPortReading, family *connect.ExtenderFa
 		} else if port.Up {
 			state = "bound, not confirmed"
 			fields := strings.Fields(port.Name)
-			if active && family != nil && len(fields) == 2 {
+			// webrtc is the one carrier with no port number
+			webRtc := port.Name == connect.ExtenderCarrierWebRtc
+			if active && family != nil && (len(fields) == 2 || webRtc) {
 				if !extenderFamilyAnswerKnown(family) {
 					// a family restored from a pacing record written before the
 					// platform's answer was stored: the port is bound, and the
 					// platform's view of it has not been checked since the restart
 					state = "bound, not checked since restart"
 				} else {
-					number, _ := strconv.Atoi(fields[1])
-					carrier := map[string]string{"tcp": connect.ExtenderCarrierTcp, "udp": connect.ExtenderCarrierQuic, "dns": connect.ExtenderCarrierDns}[fields[0]]
+					number, carrier := 0, connect.ExtenderCarrierWebRtc
+					if !webRtc {
+						number, _ = strconv.Atoi(fields[1])
+						carrier = map[string]string{"tcp": connect.ExtenderCarrierTcp, "udp": connect.ExtenderCarrierQuic, "dns": connect.ExtenderCarrierDns}[fields[0]]
+					}
 					accepted := slices.Contains(family.Carriers, carrier)
 					if carrier == connect.ExtenderCarrierDns {
 						accepted = accepted && slices.Contains(family.DnsPorts, number)

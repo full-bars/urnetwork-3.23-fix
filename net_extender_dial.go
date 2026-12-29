@@ -211,9 +211,10 @@ func dialExtenderStream(
 	extenderTlsConfig *tls.Config,
 ) (net.Conn, *protocol.ExtenderResponse, error) {
 	if extenderConfig.Profile.ConnectMode == ExtenderConnectModeWebRtc {
-		// the webrtc carrier is a later phase (EXTENDER.md S); the records and
-		// directory layer names it, but no dial builds it here
-		return nil, nil, fmt.Errorf("the %s carrier is not built", ExtenderConnectModeWebRtc)
+		// the webrtc carrier builds its own header: with no outer leaf to
+		// pin, it always challenges when the config names the extender's
+		// key (net_extender_webrtc.go)
+		return dialExtenderWebRtc(ctx, connectSettings, extenderConfig, extenderDial)
 	}
 
 	headerBytes, err := extenderRequestHeaderBytes(extenderConfig, extenderDial)

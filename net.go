@@ -428,6 +428,13 @@ type ConnectSettings struct {
 
 	DialContextSettings *DialContextSettings
 
+	// WebRtcExtenderCarrier, when set, is the dial side of the peer-to-peer
+	// webrtc extender carrier (EXTENDER.md S, net_extender_webrtc.go): it
+	// resolves an extender's identity key to its signaling, which a dial
+	// profile in ExtenderConnectModeWebRtc carries. Nil, the default, leaves
+	// every webrtc dial unavailable.
+	WebRtcExtenderCarrier *WebRtcExtenderCarrier
+
 	// DialControl, when set, runs on every socket the default dialer creates,
 	// letting the caller bind egress or mark the socket (ported from upstream
 	// net.go at 20b29f79; nil is a no-op).

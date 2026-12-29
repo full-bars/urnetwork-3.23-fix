@@ -52,6 +52,9 @@ type extenderActivationInputs struct {
 	// extender: the platform publishes the address it sees, so an activation
 	// that crossed one would list the wrong host.
 	clientStrategy *connect.ClientStrategy
+	// webRtcManager is the slot's client's, where the webrtc carrier's offers
+	// arrive. Nil serves no webrtc.
+	webRtcManager *connect.WebRtcManager
 }
 
 // jwtHolder is the value the JWT renewal watcher updates and the activation
@@ -392,6 +395,10 @@ func (r *extenderRole) activatorSettings(inputs *extenderActivationInputs) *conn
 	settings.PublicKey = r.identityPublicKey()
 	settings.Carriers = r.activationCarriers
 	settings.DnsPorts = r.activationDnsPorts
+	if inputs.webRtcManager != nil {
+		// a post offers webrtc only while the platform can relay an offer
+		settings.WebRtcSignaling = inputs.webRtcManager.ExtenderCarrierSignaling
+	}
 	if r.portMappingEnabled() {
 		// an ipv4 post offers the router's ports, an ipv6 post the bound ones
 		settings.FamilyOfferedPorts = r.familyOfferedPorts
@@ -518,6 +525,12 @@ func (r *extenderRole) StartActivation(inputs *extenderActivationInputs) {
 		return
 	}
 	r.mu.Unlock()
+	// ahead of the waits below: with tcp 443 held this starts the role
+	r.attachWebRtc(inputs.webRtcManager)
+	// the slot's end detaches it, whether or not an activation was installed
+	if manager := inputs.webRtcManager; manager != nil {
+		context.AfterFunc(inputs.ctx, func() { r.detachWebRtc(manager) })
+	}
 
 	// Keep the old loop alive while a replacement waits for the platform.
 	r.primeRootKeys(inputs, extenderRootKeysPrimeTimeout)

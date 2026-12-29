@@ -957,6 +957,12 @@ func (self *Client) ClientKeyManager() *ClientKeyManager {
 	return self.clientKeyManager
 }
 
+// WebRtcManager is the manager of this client's peer connections and of the
+// signaling of the webrtc extender carrier.
+func (self *Client) WebRtcManager() *WebRtcManager {
+	return self.webRtcManager
+}
+
 func (self *Client) RouteManager() *RouteManager {
 	return self.routeManager
 }

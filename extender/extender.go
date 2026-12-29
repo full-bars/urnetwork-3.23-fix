@@ -2561,7 +2561,9 @@ func (self *ExtenderServer) HandleWebRtcExtenderStream(ctx context.Context, conn
 		self.workers.Done()
 	}()
 
-	handleCtx, handleCancel := context.WithCancel(ctx)
+	// named so the per-port counters, which have no webrtc port, do not count
+	// the stream as tcp 443
+	handleCtx, handleCancel := context.WithCancel(withExtenderCarrier(ctx, connect.ExtenderCarrierWebRtc))
 	defer handleCancel()
 	defer conn.Close()
 	// the carrier has no name and negotiates no protocol: http/1.1, the one

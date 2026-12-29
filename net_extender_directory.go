@@ -1655,6 +1655,15 @@ func (self *ExtenderDirectory) RecordFailure(ip netip.Addr, connectMode Extender
 	if address == nil {
 		return
 	}
+	// a webrtc join this client could not make (the nats between the two ends,
+	// its own signaling) holds no address that also lists a socket carrier
+	// (EXTENDER.md S8, S9)
+	if connectMode == ExtenderConnectModeWebRtc && self.addressServesSocketCarrierWithLock(address) {
+		if self.log.V(2).Enabled() {
+			self.log.Infof("🌉 [extender]failure %s %s held against no socket carrier\n", ip, connectMode)
+		}
+		return
+	}
 	address.failureCount += 1
 	address.consecutiveFailureCount += 1
 	address.lastFailureTime = now
@@ -1677,6 +1686,27 @@ func (self *ExtenderDirectory) RecordFailure(ip netip.Addr, connectMode Extender
 	} else {
 		self.counterChangedWithLock()
 	}
+}
+
+// Whether the verified record of an address lists a socket carrier for it:
+// tcp, quic or dns. An address with no verified record is dialed on the
+// carrier defaults, which are all socket carriers.
+func (self *ExtenderDirectory) addressServesSocketCarrierWithLock(address *extenderDirectoryAddress) bool {
+	keyRecord := self.keyHexRecords[address.publicKeyHex]
+	if keyRecord == nil || keyRecord.recordBody == nil {
+		return true
+	}
+	carriers := recordAddressCarriers(keyRecord.recordBody, address.ip)
+	if carriers == nil {
+		return true
+	}
+	for _, carrier := range carriers {
+		switch carrier {
+		case ExtenderCarrierTcp, ExtenderCarrierQuic, ExtenderCarrierDns:
+			return true
+		}
+	}
+	return false
 }
 
 // Records a 429 from an address (A12): it is left alone until the Retry-After

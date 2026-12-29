@@ -160,6 +160,11 @@ type RouteManager struct {
 	mutex            sync.Mutex
 	writerMatchState *MatchState
 	readerMatchState *MatchState
+
+	// whether a send transport is registered, and the monitor of its changes,
+	// both guarded by mutex
+	activeTransport        bool
+	activeTransportMonitor *Monitor
 }
 
 func NewRouteManager(ctx context.Context, clientTag string) *RouteManager {
@@ -169,10 +174,11 @@ func NewRouteManager(ctx context.Context, clientTag string) *RouteManager {
 func NewRouteManagerWithLogger(ctx context.Context, clientTag string, log Logger) *RouteManager {
 	log = loggerOrDefault(log)
 	return &RouteManager{
-		ctx:              ctx,
-		clientTag:        clientTag,
-		log:              log,
-		writerMatchState: NewMatchState(ctx, clientTag, log, true, Transport.MatchesSend),
+		ctx:                    ctx,
+		clientTag:              clientTag,
+		log:                    log,
+		activeTransportMonitor: NewMonitor(),
+		writerMatchState:       NewMatchState(ctx, clientTag, log, true, Transport.MatchesSend),
 		// `weightedRoutes=false` because unless there is a cpu limit this is not needed
 		readerMatchState: NewMatchState(ctx, clientTag, log, false, Transport.MatchesReceive),
 	}
@@ -251,6 +257,26 @@ func (self *RouteManager) UpdateTransportWithProperties(
 
 	self.writerMatchState.updateTransportWithProperties(transport, routes, properties)
 	self.readerMatchState.updateTransportWithProperties(transport, routes, properties)
+
+	active := false
+	for _, routes := range self.writerMatchState.transportRoutes {
+		if 0 < len(routes) {
+			active = true
+			break
+		}
+	}
+	if active != self.activeTransport {
+		self.activeTransport = active
+		self.activeTransportMonitor.NotifyAll()
+	}
+}
+
+// ActiveTransportNotify reports whether a send transport is registered, with a
+// channel that closes at the next change, taken in one step.
+func (self *RouteManager) ActiveTransportNotify() (bool, <-chan struct{}) {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	return self.activeTransport, self.activeTransportMonitor.NotifyChannel()
 }
 
 func (self *RouteManager) RemoveTransport(transport Transport) {
