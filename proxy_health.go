@@ -506,6 +506,18 @@ func SetSavedProxyUp(keys []string) {
 	}
 }
 
+// RetainSavedProxyUp drops the identities that are no longer configured, so a
+// removed proxy is not reported as waiting for its first connection.
+func RetainSavedProxyUp(configured func(key string) bool) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	for key := range savedUnreached {
+		if !configured(key) {
+			delete(savedUnreached, key)
+		}
+	}
+}
+
 // SavedProxyUnreached counts the startup cohort still awaiting a first connection.
 func SavedProxyUnreached() int {
 	proxyHealthMu.Lock()

@@ -41,3 +41,13 @@ func TestProxyHealthMetricDoesNotPromoteSavedGrades(t *testing.T) {
 		t.Fatal("scrape rewrote saved health")
 	}
 }
+
+func TestSavedUpDropsProxiesNoLongerConfigured(t *testing.T) {
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	connect.SetSavedProxyUp([]string{"kept", "removed"})
+	connect.RetainSavedProxyUp(func(key string) bool { return key == "kept" })
+	if n := connect.SavedProxyUnreached(); n != 1 {
+		t.Fatalf("saved unreached = %d, want 1", n)
+	}
+}

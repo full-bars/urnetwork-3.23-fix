@@ -1459,6 +1459,15 @@ func (r *ProxyReloader) reload() {
 		}
 	}
 
+	// Same gate as the removal loop: without the URL cache the desired set is
+	// incomplete and cannot say what is still configured.
+	if urlCacheLoaded {
+		connect.RetainSavedProxyUp(func(key string) bool {
+			_, ok := desiredSet[key]
+			return ok
+		})
+	}
+
 	// Addresses shed by the trim cap below. Their state entry (ID, health,
 	// downtime, grade) must survive the removal loop: the shed is a capacity
 	// decision, not a verdict on the proxy, and dropping the entry would make a
