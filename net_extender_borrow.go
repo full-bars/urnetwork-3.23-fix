@@ -42,23 +42,30 @@ import (
 // the deliberate degrade-to-legacy fallback, not a defect.
 
 // The borrow resource shares the spoof resource's mask size and codec
-// (EncodeSpoofDomainsResource / DecodeSpoofDomainsResource).
+// (EncodeSpoofDomainsResource / decodeSpoofDomainListFile), and is decoded
+// the same way: on first use, in place from the embedded set, so no process
+// holds the resource from init.
 //
 //go:embed res/extender_borrow*.bin
 var extenderBorrowResources embed.FS
-
-// The bundled global borrow list in its resource form.
-var extenderBorrowResource, _ = extenderBorrowResources.ReadFile(BorrowResourcePath(""))
 
 var (
 	borrowDomainsOnce      sync.Once
 	borrowDomainsStateLock sync.Mutex
 	borrowDomainsValues    []string
+	// the manifest of the bundled global list (net_extender_borrow_manifest.go),
+	// nil without one and while a test's names stand in for the bundled ones
+	borrowManifestValue *extenderBorrowManifest
 	// the files the country lists are read from: the embedded resources, unless
 	// a test installed others
 	borrowCountryResources fs.FS = extenderBorrowResources
 	// the decoded country lists by country code, read on first use
 	borrowCountryDomainsValues = map[string][]string{}
+	// counts the changes tests make to the lists (setBorrowDomainsForTest,
+	// setBorrowCountryResourcesForTest) and their restores, so what is built
+	// from the lists (bundledExtenderCamouflageBorrowLists) is built again
+	// after one. Never changes outside tests.
+	borrowDomainsGeneration uint64
 )
 
 // BorrowDomains is the bundled global borrow list, decoded on first use. The
@@ -66,14 +73,12 @@ var (
 // an empty list, which degrades the splice to the legacy terminate path (P5).
 func BorrowDomains() []string {
 	borrowDomainsOnce.Do(func() {
-		borrowDomains, err := DecodeSpoofDomainsResource(extenderBorrowResource)
-		if err != nil {
-			borrowDomains = []string{}
-		}
+		borrowDomains, manifest := readExtenderBorrowResource(extenderBorrowResources, BorrowResourcePath(""))
 		borrowDomainsStateLock.Lock()
 		defer borrowDomainsStateLock.Unlock()
 		if borrowDomainsValues == nil {
 			borrowDomainsValues = borrowDomains
+			borrowManifestValue = manifest
 		}
 	})
 	borrowDomainsStateLock.Lock()
@@ -90,11 +95,16 @@ func setBorrowDomainsForTest(borrowDomains []string) func() {
 	borrowDomainsStateLock.Lock()
 	defer borrowDomainsStateLock.Unlock()
 	previousBorrowDomains := borrowDomainsValues
+	previousBorrowManifest := borrowManifestValue
 	borrowDomainsValues = slices.Clone(borrowDomains)
+	borrowManifestValue = nil
+	borrowDomainsGeneration += 1
 	return func() {
 		borrowDomainsStateLock.Lock()
 		defer borrowDomainsStateLock.Unlock()
 		borrowDomainsValues = previousBorrowDomains
+		borrowManifestValue = previousBorrowManifest
+		borrowDomainsGeneration += 1
 	}
 }
 
@@ -127,6 +137,15 @@ func BorrowDomainsForCountry(countryCode string) []string {
 	return BorrowDomains()
 }
 
+// Decodes a borrow resource file via DecodeSpoofDomainsResource.
+func decodeExtenderBorrowDomainsFile(resources fs.FS, resourcePath string) ([]string, error) {
+	resource, err := fs.ReadFile(resources, resourcePath)
+	if err != nil {
+		return nil, err
+	}
+	return DecodeSpoofDomainsResource(resource)
+}
+
 // A country's bundled borrow list, decoded on first use; empty when there is
 // none. The code is already normalized.
 func countryBorrowDomains(countryCode string) []string {
@@ -136,14 +155,31 @@ func countryBorrowDomains(countryCode string) []string {
 	borrowDomains, ok := borrowCountryDomainsValues[countryCode]
 	if !ok {
 		borrowDomains = []string{}
-		if resource, err := fs.ReadFile(borrowCountryResources, BorrowResourcePath(countryCode)); err == nil {
-			if decodedBorrowDomains, err := DecodeSpoofDomainsResource(resource); err == nil {
-				borrowDomains = decodedBorrowDomains
-			}
+		if decodedBorrowDomains, err := decodeExtenderBorrowDomainsFile(borrowCountryResources, BorrowResourcePath(countryCode)); err == nil {
+			borrowDomains = decodedBorrowDomains
 		}
 		borrowCountryDomainsValues[countryCode] = borrowDomains
 	}
 	return slices.Clone(borrowDomains)
+}
+
+// The bundled global list with its manifest.
+func bundledBorrowList() *ExtenderBorrowList {
+	BorrowDomains()
+	borrowDomainsStateLock.Lock()
+	defer borrowDomainsStateLock.Unlock()
+	return newExtenderBorrowList("", borrowDomainsValues, borrowManifestValue)
+}
+
+// A country's bundled list with its manifest. The code is already normalized.
+func bundledCountryBorrowList(countryCode string) *ExtenderBorrowList {
+	names := countryBorrowDomains(countryCode)
+	resources := func() fs.FS {
+		borrowDomainsStateLock.Lock()
+		defer borrowDomainsStateLock.Unlock()
+		return borrowCountryResources
+	}()
+	return newExtenderBorrowList(countryCode, names, readExtenderBorrowManifestFile(resources, BorrowResourcePath(countryCode), names))
 }
 
 // Installs other files in place of the embedded country lists and returns the
@@ -155,12 +191,22 @@ func setBorrowCountryResourcesForTest(resources fs.FS) func() {
 	previousBorrowDomainsValues := borrowCountryDomainsValues
 	borrowCountryResources = resources
 	borrowCountryDomainsValues = map[string][]string{}
+	borrowDomainsGeneration += 1
 	return func() {
 		borrowDomainsStateLock.Lock()
 		defer borrowDomainsStateLock.Unlock()
 		borrowCountryResources = previousResources
 		borrowCountryDomainsValues = previousBorrowDomainsValues
+		borrowDomainsGeneration += 1
 	}
+}
+
+// The generation of the lists (borrowDomainsGeneration): a list built from
+// them while it holds is current.
+func currentBorrowDomainsGeneration() uint64 {
+	borrowDomainsStateLock.Lock()
+	defer borrowDomainsStateLock.Unlock()
+	return borrowDomainsGeneration
 }
 
 // VerifyExtenderBorrowDomain reports whether a candidate borrowed name is a
