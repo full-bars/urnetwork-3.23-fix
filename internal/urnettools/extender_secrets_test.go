@@ -367,6 +367,81 @@ func TestExtenderSecretStatusPrintsNoSecrets(t *testing.T) {
 	}
 }
 
+// The provider's live reading wins over the shell's environment and files: a
+// secret configured in the service unit shows as private even when the login
+// shell has none, and a cleared secret shows as open even when the shell has
+// a stale variable.
+func TestExtenderSecretStatusUsesProviderReading(t *testing.T) {
+	dir := t.TempDir()
+	p := Provider{StateDir: dir}
+	t.Setenv("URNETWORK_EXTENDER_SECRETS", "")
+	t.Setenv("URNETWORK_EXTENDER_SECRETS_FILE", "")
+	prev := socketExtenderFn
+	t.Cleanup(func() { socketExtenderFn = prev })
+
+	socketExtenderFn = func(Provider) (*ExtenderReading, error) {
+		return &ExtenderReading{Known: true, Source: SourceControlSocket, Private: true, SecretCount: 2, SecretSource: "urnet-tools (state file)"}, nil
+	}
+	out := captureStdout(t, func() {
+		if err := printExtenderSecretsStatus(p); err != nil {
+			t.Errorf("status: %v", err)
+		}
+	})
+	if !strings.Contains(out, "2 shared secret(s)") || !strings.Contains(out, "private") || strings.Contains(out, "open") {
+		t.Fatalf("provider private reading did not win:\\n%s", out)
+	}
+
+	// Reverse: the shell has a stale variable, the provider is open.
+	t.Setenv("URNETWORK_EXTENDER_SECRETS", urnetSecretProbe)
+	socketExtenderFn = func(Provider) (*ExtenderReading, error) {
+		return &ExtenderReading{Known: true, Source: SourceControlSocket, Private: false}, nil
+	}
+	out = captureStdout(t, func() {
+		if err := printExtenderSecretsStatus(p); err != nil {
+			t.Errorf("status: %v", err)
+		}
+	})
+	if !strings.Contains(out, "open") || strings.Contains(out, "private") {
+		t.Fatalf("provider open reading did not win:\\n%s", out)
+	}
+	if strings.Contains(out, urnetSecretProbe) {
+		t.Fatalf("status leaked the secret:\\n%s", out)
+	}
+
+	// Private extender override status also follows the provider.
+	socketExtenderFn = func(Provider) (*ExtenderReading, error) {
+		return &ExtenderReading{
+			Known:                  true,
+			Source:                 SourceControlSocket,
+			PrivateExtenders:       []string{"203.0.113.5"},
+			PrivateExtendersSource: "urnet-tools (state file)",
+		}, nil
+	}
+	out = captureStdout(t, func() {
+		if err := printPrivateExtenderStatus(p); err != nil {
+			t.Errorf("private status: %v", err)
+		}
+	})
+	if !strings.Contains(out, "203.0.113.5") || !strings.Contains(out, "urnet-tools (state file)") {
+		t.Fatalf("private status did not follow provider:\\n%s", out)
+	}
+	addr := netip.MustParseAddr("203.0.113.5")
+	if _, err := setPrivateExtenderFile(p, map[netip.Addr]string{addr: urnetSecretProbe}, []netip.Addr{addr}); err != nil {
+		t.Fatal(err)
+	}
+	socketExtenderFn = func(Provider) (*ExtenderReading, error) {
+		return &ExtenderReading{Known: true, Source: SourceControlSocket}, nil
+	}
+	out = captureStdout(t, func() {
+		if err := printPrivateExtenderStatus(p); err != nil {
+			t.Errorf("private status: %v", err)
+		}
+	})
+	if !strings.Contains(out, "none") {
+		t.Fatalf("provider cleared override did not win over the local file:\\n%s", out)
+	}
+}
+
 func TestExtenderBlockShowsPrivateModeWithoutSecrets(t *testing.T) {
 	out := renderExtender(t, ExtenderReading{
 		Source: SourceControlSocket, Known: true, Setting: "on",

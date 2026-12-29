@@ -363,6 +363,20 @@ func printExtenderReloadResult(live bool) {
 }
 
 func printExtenderSecretsStatus(p Provider) error {
+	if reading, err := socketExtenderFn(p); err == nil && reading != nil && reading.Known {
+		if reading.Private {
+			source := reading.SecretSource
+			if source == "" {
+				source = "configuration"
+			}
+			fmt.Printf("Extender secrets: %d shared secret(s) from %s (provider)\n", reading.SecretCount, source)
+			fmt.Println("Mode: private (public activation, public discovery and public gossip are skipped)")
+			return nil
+		}
+		fmt.Println("Extender secrets: none")
+		fmt.Println("Mode: open (default); anyone who knows this host's address can ask it to relay")
+		return nil
+	}
 	statePath := filepath.Join(p.StateDir, extenderSecretsFileName)
 	if raw, err := readBoundedExtenderFile(statePath); err == nil {
 		count := len(parseExtenderSecretLines(raw))
@@ -513,6 +527,10 @@ func cmdExtenderPrivate(args []string) error {
 }
 
 func printPrivateExtenderStatus(p Provider) error {
+	if reading, err := socketExtenderFn(p); err == nil && reading != nil && reading.Known {
+		printPrivateExtenderAddrList(reading.PrivateExtenders, reading.PrivateExtendersSource)
+		return nil
+	}
 	statePath := filepath.Join(p.StateDir, extenderPrivateExtendersFileName)
 	if raw, err := readBoundedExtenderFile(statePath); err == nil {
 		entries, order, perr := parsePrivateExtenderLines(raw)
@@ -576,13 +594,25 @@ func printPrivateExtenderStatus(p Provider) error {
 }
 
 func printPrivateExtenderAddrs(order []netip.Addr, entries map[netip.Addr]string, source string) {
-	parts := make([]string, 0, len(order))
+	addrs := make([]string, 0, len(order))
 	for _, addr := range order {
-		parts = append(parts, addr.String()+" (secret configured)")
+		addrs = append(addrs, addr.String())
 	}
-	if len(parts) == 0 {
+	if len(addrs) == 0 {
 		fmt.Printf("Private extender override: none in %s\n", source)
 		return
+	}
+	printPrivateExtenderAddrList(addrs, source)
+}
+
+func printPrivateExtenderAddrList(addrs []string, source string) {
+	if len(addrs) == 0 {
+		fmt.Println("Private extender override: none (normal extender discovery)")
+		return
+	}
+	parts := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		parts = append(parts, addr+" (secret configured)")
 	}
 	fmt.Printf("Private extender override: %s (from %s)\n", strings.Join(parts, ", "), source)
 }
