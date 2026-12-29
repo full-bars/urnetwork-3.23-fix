@@ -113,6 +113,16 @@ type extenderControlReading struct {
 	RoleState     string `json:"role_state,omitempty"`
 	OffReason     string `json:"off_reason,omitempty"`
 	Note          string `json:"note,omitempty"`
+	// Private is true when the running extender requires a shared secret.
+	// SecretCount and SecretSource describe the configuration and never
+	// carry a secret value.
+	Private      bool   `json:"private,omitempty"`
+	SecretCount  int    `json:"secret_count,omitempty"`
+	SecretSource string `json:"secret_source,omitempty"`
+	// PrivateExtenders are the operator's client-side private extender
+	// overrides (addresses only; the secrets stay in memory and on disk).
+	PrivateExtenders       []string `json:"private_extenders,omitempty"`
+	PrivateExtendersSource string   `json:"private_extenders_source,omitempty"`
 	// Activating is whether the direct slot has attached the activation loop
 	Activating bool                  `json:"activating"`
 	Ports      []extenderPortReading `json:"ports,omitempty"`
@@ -160,6 +170,10 @@ func (m *extenderManager) Reading() extenderControlReading {
 	if on {
 		reading.Setting = "on"
 	}
+	if addrs, source := globalPrivateExtenders.Summary(); len(addrs) > 0 {
+		reading.PrivateExtenders = addrs
+		reading.PrivateExtendersSource = source
+	}
 	role := m.Role()
 	if role == nil {
 		reading.RoleState = extenderStateOff
@@ -173,6 +187,9 @@ func (m *extenderManager) Reading() extenderControlReading {
 	reading.Running = true
 	reading.RoleState = snapshot.State
 	reading.Note = snapshot.Note
+	reading.Private = snapshot.Private
+	reading.SecretCount = snapshot.SecretCount
+	reading.SecretSource = snapshot.SecretSource
 	reading.TcpRetries = snapshot.TcpRetries
 	reading.TcpBlockedSinceMs = unixMs(snapshot.TcpBlockedSince)
 	reading.TcpHolder = snapshot.TcpHolder
@@ -383,6 +400,9 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s", tag, strings.ReplaceAll(reading.RoleState, "_", " "))
+	if reading.Private {
+		fmt.Fprintf(&b, " (private mode, %d shared secret(s))", reading.SecretCount)
+	}
 
 	var ports []string
 	tcpDown := false

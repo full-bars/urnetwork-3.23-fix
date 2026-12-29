@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,23 @@ func (m *extenderManager) restartCarriersIfChanged() error {
 	return m.restartCarriersLocked(true)
 }
 
+// ReloadSecrets re-reads the configured extender shared secrets and restarts
+// the running role if the secret set changed (or if loading failed, failing
+// closed). Safe to call from the control socket.
+func (m *extenderManager) ReloadSecrets() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.role == nil {
+		return m.reconcileLocked("extender secrets changed")
+	}
+	secrets, _, err := loadExtenderAllowedSecrets(m.environ, providerStatePath)
+	if err == nil && slices.Equal(secrets, m.role.allowedSecretsCopy()) {
+		return nil
+	}
+	m.stopLocked("extender secrets changed")
+	return m.reconcileLocked("extender secrets changed")
+}
+
 func (m *extenderManager) restartCarriersLocked(onlyIfChanged bool) error {
 	if m.role == nil {
 		return nil
@@ -292,7 +310,12 @@ func (m *extenderManager) startLocked(why string, source string) error {
 	m.role = role
 	extenderDiscoveryApplyMu.Lock()
 	mode := extenderDiscoveryOn
-	if saved, ok := globalControlState.get("extender_discovery"); ok {
+	if role.isPrivate() {
+		// Public gossip and feed peers cannot authenticate to a private
+		// extender and a private extender must not advertise itself to the
+		// public gossip mesh.
+		mode = extenderDiscoveryOff
+	} else if saved, ok := globalControlState.get("extender_discovery"); ok {
 		if validExtenderDiscoveryMode(saved) {
 			mode = normalizeExtenderDiscoveryMode(saved)
 		} else {
@@ -305,11 +328,19 @@ func (m *extenderManager) startLocked(why string, source string) error {
 	extenderDiscoveryApplyMu.Unlock()
 	m.offReason = ""
 	m.lastOffLine = ""
-	importantLogf("🌉✅ [extender] started (%s; setting from %s). It listens for censored clients on tcp 443 (required), then udp 443 and dns 4053, then asks the platform to list this host.\n", why, source)
+	if role.isPrivate() {
+		src := role.secretSourceName()
+		if src == "" {
+			src = "configuration"
+		}
+		importantLogf("🌉✅ [extender] started in private mode (%s; %d shared secret(s) from %s). Public activation and public discovery are skipped.\n", why, role.secretCount(), src)
+	} else {
+		importantLogf("🌉✅ [extender] started (%s; setting from %s). It listens for censored clients on tcp 443 (required), then udp 443 and dns 4053, then asks the platform to list this host.\n", why, source)
+	}
 	// the new role's counters start from zero
 	m.tallyRef().Rebase()
 	m.bytesTallyRef().Rebase()
-	if m.inputs != nil {
+	if m.inputs != nil && !role.isPrivate() {
 		role.StartActivation(m.inputs)
 	}
 	return nil

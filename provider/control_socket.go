@@ -1503,6 +1503,21 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		}
 		return controlResponse{OK: true, Value: reason}
 
+	case "extender_secrets_reload":
+		// Re-read the operator's shared-secret files and restart the role
+		// when the set changed. `urnet-tools extender secrets` and
+		// `urnet-tools extender private` send this after a file change.
+		if err := globalExtenderManager.ReloadSecrets(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
+
+	case "extender_private_reload":
+		if err := globalPrivateExtenders.Reload(); err != nil {
+			return controlResponse{OK: false, Error: err.Error()}
+		}
+		return controlResponse{OK: true}
+
 	case "shutdown":
 		// Record the operator's remote stop in the audit ring.
 		recordAndPersist(CommandAudit{
