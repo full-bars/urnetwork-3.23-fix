@@ -397,6 +397,9 @@ func (r *extenderRole) setDiscoveryMode(mode string) error {
 	if r.discovery == nil {
 		return errors.New("the extender role is not running")
 	}
+	if r.isPrivate() && normalizeExtenderDiscoveryMode(mode) != extenderDiscoveryOff {
+		return fmt.Errorf("extender discovery stays off on a private extender (shared secrets configured); got %q", mode)
+	}
 	if err := r.discovery.setMode(mode); err != nil {
 		return err
 	}

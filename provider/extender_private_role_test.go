@@ -95,6 +95,41 @@ func TestExtenderRolePrivateServerUsesAllowedSecrets(t *testing.T) {
 	}
 }
 
+// Public discovery stays off on a private extender even if a live control
+// command asks for it.
+func TestPrivateExtenderRefusesDiscoveryOn(t *testing.T) {
+	withTempHome(t)
+	config := testExtenderRoleConfigWithoutRootKeys(t)
+	config.allowedSecrets = []string{testExtenderSecretA}
+	config.secretSource = "test"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	role, err := startExtenderRole(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitExtenderRoleReady(t, role)
+	defer closeExtenderRole(t, role)
+
+	if !role.isPrivate() {
+		t.Fatal("role is not private")
+	}
+	for _, mode := range []string{"on", "feed-only", "ON"} {
+		if err := role.setDiscoveryMode(mode); err == nil {
+			t.Fatalf("private extender accepted discovery mode %q", mode)
+		}
+		if got := role.discoverySnapshot(); got.Requested != extenderDiscoveryOff || got.State != extenderDiscoveryStateOff {
+			t.Fatalf("after refused %q snapshot = %+v", mode, got)
+		}
+	}
+	if err := applyExtenderDiscoveryMode("on"); err == nil {
+		t.Fatal("the control path turned public discovery on for a private extender")
+	}
+	if err := role.setDiscoveryMode(extenderDiscoveryOff); err != nil {
+		t.Fatalf("off was refused on a private extender: %v", err)
+	}
+}
+
 // A secret-protected extender skips public activation: the platform's
 // unauthenticated activation probe is refused by the server (above), so the
 // loop is never attached and the host is never listed.
