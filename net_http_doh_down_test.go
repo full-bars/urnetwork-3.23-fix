@@ -309,7 +309,7 @@ func TestDohDownCarriedNamesKeepTheirBackups(t *testing.T) {
 		return settings
 	}
 	dohDownTest(t, settings, func(t *testing.T, cache *DohCache, fake *dohFakeNet) {
-		allowed := []string{"1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222", "86.54.11.100", "94.140.14.140"}
+		allowed := []string{"1.1.1.1", "9.9.9.10", "1.0.0.1", "185.222.222.222", "45.11.45.11", "86.54.11.100", "94.140.14.140"}
 		// every server silent, then the two backups answering
 		for i, modes := range []map[string]int{{}, {"86.54.11.100": dohFakeAnswer, "94.140.14.140": dohFakeAnswer}} {
 			cache.primaryState.observe(time.Now(), false, true)

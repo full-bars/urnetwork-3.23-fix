@@ -177,7 +177,7 @@ func TestDohBackupAfterSilentPrimaries(t *testing.T) {
 func TestDohBackupDefaults(t *testing.T) {
 	resolver := DefaultDnsResolverSettings()
 	primaries := dohServerUrls(resolver.RemoteDohServersIpv4)
-	if len(primaries) != 4 {
+	if len(primaries) != 5 {
 		t.Fatalf("primaries changed: %v", primaries)
 	}
 	backups := dohServerUrls(resolver.BackupDohServersIpv4)

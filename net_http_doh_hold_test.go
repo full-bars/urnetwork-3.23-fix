@@ -411,9 +411,9 @@ func TestDohDownMissEndsAtOnceAfterEarlierStages(t *testing.T) {
 	scripts := dohScripts(dohScript{say: "fail"}, dohScript{say: "nxdomain"})
 	dohScriptTest(t, true, scripts, func(t *testing.T, cache *DohCache) {
 		_, authoritative, took := dohScriptQuery(cache, 15*time.Second, "A", "name.example.com")
-		// the backups run one stagger apart, then the remaining three defaults
-		// fail one stagger apart
-		if !authoritative || took != 3*cache.settings.DohServerStagger {
+		// immediate failures and nxdomain responses advance to the next server
+		// without waiting out DohServerStagger
+		if !authoritative || took != 0 {
 			t.Errorf("authoritative=%t after %s", authoritative, took)
 		}
 		// no deadline cut this one short, so it keeps the fallback lifetime (60s)

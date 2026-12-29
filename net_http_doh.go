@@ -87,27 +87,33 @@ func DefaultDohSettings() *DohSettings {
 // the remote doh servers are queried in parallel and the first server to return records wins
 // (see dohQueryWithClientResult). each server is tagged with the format it speaks: Cloudflare and
 // Google use the JSON API (application/dns-json, ?name=&type=); Quad9 and OpenDNS speak RFC 8484
-// wire-format on :443 — both are supported. a server addressed by ip is dialed under the name its operator serves DoH under, and its
-// certificate is verified against that name (DohTlsServerName). Quad9's
-// JSON :5053 endpoint is retired / port-blocked, so it is queried as wire.
-// https://developers.google.com/speed/public-dns/docs/doh/json
+// a server addressed by ip is dialed under the name its operator serves DoH under, and its
+// certificate is verified against that name (DohTlsServerName); these all serve wire-format on :443.
+// https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/
+//
+// The defaults are Cloudflare (1.1.1.1 and 1.0.0.1), Quad9 unfiltered (9.9.9.10), and DNS.SB
+// (185.222.222.222 and 45.11.45.11) over RFC 8484 wire format. Neither the defaults nor the
+// regional lists name Google Public DNS or OpenDNS; a user can still name any of them in their
+// own settings.
 func DefaultDnsResolverSettings() *DnsResolverSettings {
 	return &DnsResolverSettings{
 		EnableRemoteDoh: true,
 		EnableLocalDns:  true,
 		RemoteDohServersIpv4: []DohServer{
-			{Url: "https://1.1.1.1/dns-query", Format: DohFormatJson},        // Cloudflare
-			{Url: "https://8.8.8.8/resolve", Format: DohFormatJson},          // Google
-			{Url: "https://9.9.9.9/dns-query", Format: DohFormatWire},        // Quad9 (RFC 8484)
-			{Url: "https://208.67.222.222/dns-query", Format: DohFormatWire}, // OpenDNS (RFC 8484)
+			{Url: "https://1.1.1.1/dns-query", Format: DohFormatWire},         // Cloudflare
+			{Url: "https://9.9.9.10/dns-query", Format: DohFormatWire},        // Quad9, unfiltered
+			{Url: "https://1.0.0.1/dns-query", Format: DohFormatWire},         // Cloudflare
+			{Url: "https://185.222.222.222/dns-query", Format: DohFormatWire}, // DNS.SB
+			{Url: "https://45.11.45.11/dns-query", Format: DohFormatWire},     // DNS.SB
 		},
 		// the same operators over IPv6. Used only when the host has global IPv6
 		// (IpVersion 0, see defaultDohIpVersion); each is dialed under its operator's name.
 		RemoteDohServersIpv6: []DohServer{
-			{Url: "https://[2606:4700:4700::1111]/dns-query", Format: DohFormatJson}, // Cloudflare
-			{Url: "https://[2001:4860:4860::8888]/resolve", Format: DohFormatJson},   // Google
-			{Url: "https://[2620:fe::fe]/dns-query", Format: DohFormatWire},          // Quad9 (RFC 8484)
-			{Url: "https://[2620:119:35::35]/dns-query", Format: DohFormatWire},      // OpenDNS (RFC 8484)
+			{Url: "https://[2606:4700:4700::1111]/dns-query", Format: DohFormatWire}, // Cloudflare
+			{Url: "https://[2620:fe::10]/dns-query", Format: DohFormatWire},          // Quad9, unfiltered
+			{Url: "https://[2606:4700:4700::1001]/dns-query", Format: DohFormatWire}, // Cloudflare
+			{Url: "https://[2a09::]/dns-query", Format: DohFormatWire},               // DNS.SB
+			{Url: "https://[2a11::]/dns-query", Format: DohFormatWire},               // DNS.SB
 		},
 		// asked only when none of the servers above responded. Each one asked
 		// learns the name, so these lists are for names the provider itself
@@ -129,16 +135,22 @@ func DefaultDnsResolverSettings() *DnsResolverSettings {
 			{Url: "https://[2a10:50c0::1:ff]/dns-query", Format: DohFormatWire},         // AdGuard, unfiltered
 		},
 		// local plain-dns servers: host-side resolution, and the tunnel resolver
-		// when the local-dns toggle is enabled. Quad9 (9.9.9.9) leads so the OS does
+		// when the local-dns toggle is enabled. Quad9 (9.9.9.10) leads so the OS does
 		// not auto-upgrade the tunnel resolver to encrypted DNS (which would bypass
 		// the UpgradeMux); see the sdk's defaultTunnelDnsServersIpv4
 		LocalDnsIpv4: []string{
-			"9.9.9.9", // Quad9
-			"1.1.1.1", // Cloudflare
+			"9.9.9.10",        // Quad9, unfiltered
+			"1.1.1.1",         // Cloudflare
+			"1.0.0.1",         // Cloudflare
+			"185.222.222.222", // DNS.SB
+			"45.11.45.11",     // DNS.SB
 		},
 		LocalDnsIpv6: []string{
-			"2620:fe::fe",          // Quad9
+			"2620:fe::10",          // Quad9, unfiltered
 			"2606:4700:4700::1111", // Cloudflare
+			"2606:4700:4700::1001", // Cloudflare
+			"2a09::",               // DNS.SB
+			"2a11::",               // DNS.SB
 		},
 	}
 }
@@ -2090,6 +2102,9 @@ func dohQueryWithClientResult(
 	defer launchCancel()
 	// closed once a last resort is held: the other servers are asked at once
 	hurry := make(chan struct{})
+	// signaled when all launched servers have failed, so the next server launches
+	// immediately instead of waiting out the full stagger after a refusal
+	nextWave := make(chan struct{}, 1)
 	go HandleError(func() {
 		for i := range orderedServers {
 			// stagger gates the delay BEFORE launching server i; a winner
@@ -2100,6 +2115,7 @@ func dohQueryWithClientResult(
 			if 0 < i && 0 < stagger {
 				select {
 				case <-time.After(stagger):
+				case <-nextWave:
 				case <-hurry:
 				case <-stop:
 					return
@@ -2142,6 +2158,7 @@ func dohQueryWithClientResult(
 			LastResortTtls: mergedResult.LastResortTtls,
 		}
 	}
+	completed := 0
 	for range queryCount {
 		timeout := endTime.Sub(time.Now())
 		if timeout <= 0 {
@@ -2151,6 +2168,7 @@ func dohQueryWithClientResult(
 		case <-queryCtx.Done():
 			return ended()
 		case result := <-receiveResults:
+			completed += 1
 			maps.Copy(mergedResult.AddrTtls, result.AddrTtls)
 			for _, txt := range result.Txts {
 				if !slices.Contains(mergedResult.Txts, txt) {
@@ -2179,6 +2197,12 @@ func dohQueryWithClientResult(
 					Txts:         mergedResult.Txts,
 					Responded:    true,
 					AnyResponded: true,
+				}
+			}
+			if completed >= int(launched.Load())*len(domains) {
+				select {
+				case nextWave <- struct{}{}:
+				default:
 				}
 			}
 		case <-time.After(timeout):
