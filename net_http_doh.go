@@ -85,10 +85,10 @@ func DefaultDohSettings() *DohSettings {
 // 4. if enable local dns, local dns
 //
 // the remote doh servers are queried in parallel and the first server to return records wins
-// (see dohQueryWithClientResult). each server is tagged with the format it speaks: Cloudflare and
-// Google use the JSON API (application/dns-json, ?name=&type=); Quad9 and OpenDNS speak RFC 8484
-// a server addressed by ip is dialed under the name its operator serves DoH under, and its
-// certificate is verified against that name (DohTlsServerName); these all serve wire-format on :443.
+// (see dohQueryWithClientResult). each server carries its format: the defaults below use the
+// RFC 8484 wire format on :443, and a server named with the JSON format is asked with
+// application/dns-json (dohQueryJson). a server addressed by ip is dialed under the name its
+// operator serves DoH under, and its certificate is verified against that name (DohTlsServerName).
 // https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/
 //
 // The defaults are Cloudflare (1.1.1.1 and 1.0.0.1), Quad9 unfiltered (9.9.9.10), and DNS.SB

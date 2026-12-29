@@ -61,15 +61,15 @@ var dohOperatorTlsNames = []*dohOperatorTlsName{
 	{tlsServerName: "security.cloudflare-dns.com", addrs: []string{"1.1.1.2", "1.0.0.2", "2606:4700:4700::1112", "2606:4700:4700::1002"}},
 	// Cloudflare's family filter, which a user may name
 	{tlsServerName: "family.cloudflare-dns.com", addrs: []string{"1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"}},
-	// Quad9's unfiltered service, which a user may name
+	// Quad9's unfiltered service, a default
 	{tlsServerName: "dns10.quad9.net", addrs: []string{"9.9.9.10", "2620:fe::10"}},
-	// Quad9's filtering service, a default
+	// Quad9's filtering service, which a user may name
 	{tlsServerName: "dns.quad9.net", addrs: []string{"9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"}},
-	// DNS.SB, which a user may name
+	// DNS.SB, a default
 	{tlsServerName: "doh.dns.sb", addrs: []string{"185.222.222.222", "45.11.45.11", "2a09::", "2a11::"}},
-	// Google Public DNS, a default
+	// Google Public DNS, which a user may name
 	{tlsServerName: "dns.google", addrs: []string{"8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"}},
-	// OpenDNS, a default
+	// OpenDNS, which a user may name
 	{tlsServerName: "doh.opendns.com", addrs: []string{"208.67.222.222", "208.67.220.220", "2620:119:35::35", "2620:119:53::53"}},
 	// Alidns, a cn bootstrap preset and a backup. Its certificate names its v4
 	// addresses and none of its v6 addresses.
