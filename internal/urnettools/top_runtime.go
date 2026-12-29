@@ -232,6 +232,8 @@ func (m *topModel) applyInternals(gen int, in *NodeInternals, err error) {
 	case errors.Is(err, errRuntimeViewUnsupported):
 		r.ok, r.gOK, r.showing = false, false, false
 		r.cur, r.recent, r.groups, r.gor = nil, nil, nil, nil
+	case isTimeoutErr(err):
+		// keep the last reading; expireReadings drops it when it gets old
 	case err != nil || in == nil:
 		r.clearReading()
 	default:
@@ -282,6 +284,8 @@ func (m *topModel) applyGroups(gen int, g *GoroutineGroups, err error) {
 	switch {
 	case errors.Is(err, errRuntimeViewUnsupported):
 		r.gOK, r.showing = false, false
+	case isTimeoutErr(err):
+		// keep the last reading; expireReadings drops it when it gets old
 	case err != nil || g == nil:
 		r.groups = nil
 	default:

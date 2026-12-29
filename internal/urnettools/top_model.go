@@ -785,6 +785,9 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	case errors.Is(err, errTrafficUnsupported):
 		m.trafficOK = false
 		m.clearTraffic()
+	case isTimeoutErr(err):
+		// one slow reply only skips a sample; expireReadings drops the data
+		// when the replies stay away
 	case err != nil || lt == nil:
 		m.clearTraffic()
 	default:
