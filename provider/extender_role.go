@@ -40,10 +40,18 @@ const (
 	// extenderEnv is the optional environment default for the role: off/0/false
 	// turns it off. The control setting (urnet-tools extender) beats it.
 	extenderEnv = "URNETWORK_EXTENDER"
-	// extenderDns53Env controls the second dns port. Like the miner, the role
-	// also tries 53 beside 4053 by default; off/0/false keeps it to 4053. The
-	// bind is additive and never required, so a provider that cannot bind 53
-	// (no capability, or another resolver holds it) still serves 4053.
+	// extenderTcp443Env, extenderUdp443Env, extenderUdp4053Env and
+	// extenderUdp53Env are the startup environment defaults for each extender
+	// carrier (all on by default). A saved control setting overrides its
+	// variable.
+	extenderTcp443Env  = "URNETWORK_EXTENDER_TCP443"
+	extenderUdp443Env  = "URNETWORK_EXTENDER_UDP443"
+	extenderUdp4053Env = "URNETWORK_EXTENDER_UDP4053"
+	extenderUdp53Env   = "URNETWORK_EXTENDER_UDP53"
+	// extenderDns53Env is the legacy environment switch for UDP 53. When
+	// neither extender_udp53 nor URNETWORK_EXTENDER_UDP53 is set, off/0/false
+	// keeps DNS to 4053 (reported as not_requested). The bind is additive and
+	// never required, so a provider that cannot bind 53 still serves 4053.
 	extenderDns53Env = "URNETWORK_EXTENDER_DNS53"
 	// extenderKeyFileName is the identity seed of the serving role, alongside
 	// the provider's other state. The public half names the extender in every
@@ -83,6 +91,56 @@ var extenderRoleStates = []string{
 // started. It stays set after close so /metrics keeps reporting a stable
 // state instead of dropping the series.
 var globalExtenderRole atomic.Pointer[extenderRole]
+
+// extenderCarrierEnvName maps a carrier control key to its environment
+// variable, empty for non-carrier keys.
+func extenderCarrierEnvName(key string) string {
+	switch key {
+	case "extender_tcp443":
+		return extenderTcp443Env
+	case "extender_udp443":
+		return extenderUdp443Env
+	case "extender_udp4053":
+		return extenderUdp4053Env
+	case "extender_udp53":
+		return extenderUdp53Env
+	}
+	return ""
+}
+
+// extenderCarrierEnvEnabled reports the startup default of a carrier key from
+// the environment: on unless its variable is off/0/false/no.
+func extenderCarrierEnvEnabled(key string, environ func(string) string) bool {
+	if envName := extenderCarrierEnvName(key); envName != "" {
+		switch strings.ToLower(strings.TrimSpace(environ(envName))) {
+		case "off", "0", "false", "no":
+			return false
+		case "on", "1", "true", "yes":
+			return true
+		}
+	}
+	if key == "extender_udp53" {
+		return extenderDnsPrivilegedPortRequested(environ)
+	}
+	return true
+}
+
+// extenderCarrierDisabled reports whether a carrier is turned off by its
+// control setting or its carrier environment variable (control wins).
+func extenderCarrierDisabled(key string, environ func(string) string) (disabled bool, explicit bool) {
+	if value, ok := globalControlState.get(key); ok {
+		return strings.EqualFold(strings.TrimSpace(value), "off"), true
+	}
+	if envName := extenderCarrierEnvName(key); envName != "" {
+		switch strings.ToLower(strings.TrimSpace(environ(envName))) {
+		case "off", "0", "false", "no":
+			return true, true
+		case "on", "1", "true", "yes":
+			return false, true
+		}
+	}
+	return false, false
+}
 
 // extenderDnsPrivilegedPortRequested reports whether the dns carrier should
 // also try 53: yes unless it is switched off. It is meaningful only when the
@@ -189,20 +247,40 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 		config.camouflage = true
 	}
 	config.disabledCarriers = make(map[string]bool)
+	udp53Explicit := false
 	for _, item := range []struct{ key, name string }{
-		{"extender_udp443", "udp 443"}, {"extender_udp4053", "dns 4053"}, {"extender_udp53", "dns 53"},
+		{"extender_tcp443", "tcp 443"},
+		{"extender_udp443", "udp 443"},
+		{"extender_udp4053", "dns 4053"},
+		{"extender_udp53", "dns 53"},
 	} {
-		if value, ok := globalControlState.get(item.key); ok && strings.EqualFold(value, "off") {
+		disabled, explicit := extenderCarrierDisabled(item.key, os.Getenv)
+		if disabled {
 			config.disabledCarriers[item.name] = true
 		}
+		if item.key == "extender_udp53" && explicit {
+			udp53Explicit = true
+			config.dnsPrivilegedPort = !disabled
+		}
 	}
-	if config.disabledCarriers["udp 443"] {
-		config.ports[connect.ExtenderTcpPort] = []connect.ExtenderConnectMode{connect.ExtenderConnectModeTcpTls}
+	if config.disabledCarriers["tcp 443"] || config.disabledCarriers["udp 443"] {
+		var modes443 []connect.ExtenderConnectMode
+		if !config.disabledCarriers["tcp 443"] {
+			modes443 = append(modes443, connect.ExtenderConnectModeTcpTls)
+		}
+		if !config.disabledCarriers["udp 443"] {
+			modes443 = append(modes443, connect.ExtenderConnectModeQuic)
+		}
+		if len(modes443) == 0 {
+			delete(config.ports, connect.ExtenderTcpPort)
+		} else {
+			config.ports[connect.ExtenderTcpPort] = modes443
+		}
 	}
 	if config.disabledCarriers["dns 4053"] {
 		delete(config.ports, connect.ExtenderDnsPort)
 	}
-	if config.disabledCarriers["dns 53"] {
+	if !udp53Explicit && config.disabledCarriers["dns 53"] {
 		config.dnsPrivilegedPort = false
 	}
 	// An explicit 53 mode is needed when there is no 4053 mode to widen.
@@ -434,10 +512,42 @@ func (r *extenderRole) CloseAndWait() {
 	<-r.done
 }
 
+func (r *extenderRole) tcpConfigured() bool {
+	for _, modes := range r.config.ports {
+		if slices.Contains(modes, connect.ExtenderConnectModeTcpTls) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *extenderRole) hasConfiguredCarriers() bool {
+	for _, modes := range r.config.ports {
+		if len(modes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *extenderRole) run() {
 	defer close(r.done)
 	defer globalExtenderRole.CompareAndSwap(r, nil)
 	defer r.shutdown()
+
+	if !r.hasConfiguredCarriers() {
+		r.mu.Lock()
+		r.carriers = map[string]bool{}
+		r.dnsPorts = nil
+		r.udpPortReasons = map[int]string{}
+		r.state = extenderStateOff
+		r.note = "all carriers disabled by setting"
+		r.mu.Unlock()
+		r.markReady()
+		r.publishStatus("all carriers disabled by setting")
+		<-r.ctx.Done()
+		return
+	}
 
 	for {
 		if r.ctx.Err() != nil {
@@ -474,12 +584,12 @@ func (r *extenderRole) run() {
 		r.reconcilePortMapping()
 		r.publishStatus("listening")
 
-		// The primary server only exists once tcp 443 was bound. If that carrier is
-		// lost later while the role runs, retry it on its own server so rebinding it
-		// never interrupts the udp carriers.
+		// When tcp 443 is configured and lost later while the role runs, retry
+		// it on its own server so rebinding it never interrupts the udp
+		// carriers. When tcp 443 is disabled by setting, never retry it.
 		tcpTimer := time.NewTimer(r.config.retryInterval)
 		tcpRetryC := tcpTimer.C
-		if r.tcpBound() {
+		if !r.tcpConfigured() || r.tcpBound() {
 			if !tcpTimer.Stop() {
 				<-tcpTimer.C
 			}
@@ -551,35 +661,42 @@ func (r *extenderRole) run() {
 // port would only be exposed for no client. It returns no server then, and the
 // run loop tries again after the retry interval.
 func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, error) {
-	held, tcpErr := r.config.listen("tcp", fmt.Sprintf(":%d", connect.ExtenderTcpPort))
-	if tcpErr != nil {
+	var held net.Listener
+	if r.tcpConfigured() {
+		var tcpErr error
+		held, tcpErr = r.config.listen("tcp", fmt.Sprintf(":%d", connect.ExtenderTcpPort))
+		if tcpErr != nil {
+			if held != nil {
+				held.Close()
+			}
+			r.recordListenError(connect.ExtenderCarrierTcp, tcpErr)
+			r.mu.Lock()
+			retried := r.tcpTried
+			r.tcpTried = true
+			if retried {
+				r.tcpRetries += 1
+			}
+			r.carriers = map[string]bool{}
+			r.dnsPorts = nil
+			r.udpPortReasons = map[int]string{}
+			if r.state != extenderStateError {
+				r.state = extenderStateTcpUnavailable
+			}
+			r.mu.Unlock()
+			if retried {
+				r.remindTcpStillHeld(tcpErr)
+			}
+			return nil, nil, nil
+		}
+		r.mu.Lock()
+		r.tcpTried = true
+		r.mu.Unlock()
+	}
+	ports := r.ports(held != nil)
+	if len(ports) == 0 {
 		if held != nil {
 			held.Close()
 		}
-		r.recordListenError(connect.ExtenderCarrierTcp, tcpErr)
-		r.mu.Lock()
-		retried := r.tcpTried
-		r.tcpTried = true
-		if retried {
-			r.tcpRetries += 1
-		}
-		r.carriers = map[string]bool{}
-		r.dnsPorts = nil
-		r.udpPortReasons = map[int]string{}
-		if r.state != extenderStateError {
-			r.state = extenderStateTcpUnavailable
-		}
-		r.mu.Unlock()
-		if retried {
-			r.remindTcpStillHeld(tcpErr)
-		}
-		return nil, nil, nil
-	}
-	r.mu.Lock()
-	r.tcpTried = true
-	r.mu.Unlock()
-	ports := r.ports(held != nil)
-	if len(ports) == 0 {
 		return nil, nil, fmt.Errorf("no extender carrier is configured")
 	}
 	server, camouflage, err := r.newServer(ports, held)
@@ -954,13 +1071,13 @@ func (r *extenderRole) refreshLocked() {
 	switch {
 	case len(r.servers) == 0 || len(carriers) == 0:
 		if r.state != extenderStateError {
-			if listenErrors[connect.ExtenderCarrierTcp] != "" {
+			if r.tcpConfigured() && listenErrors[connect.ExtenderCarrierTcp] != "" {
 				r.state = extenderStateTcpUnavailable
 			} else {
 				r.state = extenderStateUnavailable
 			}
 		}
-	case !carriers[connect.ExtenderCarrierTcp]:
+	case r.tcpConfigured() && !carriers[connect.ExtenderCarrierTcp]:
 		r.state = extenderStateTcpUnavailable
 	default:
 		r.state = extenderStateServing

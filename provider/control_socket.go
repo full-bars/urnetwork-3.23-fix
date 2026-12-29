@@ -586,6 +586,7 @@ var liveEffectKeys = map[string]bool{
 	"metrics_listen":              true,
 	"extender":                    true,
 	"extender_discovery":          true,
+	"extender_tcp443":             true,
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,
@@ -620,7 +621,7 @@ func validateControlValue(key, value string) error {
 		if _, err := parseExtenderSeedMirrors(value); err != nil {
 			return fmt.Errorf("extender_seed_mirrors: %w", err)
 		}
-	case "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage":
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage":
 		if valLower != "on" && valLower != "off" {
 			return fmt.Errorf("%s: must be on or off (got %q)", key, value)
 		}
@@ -798,6 +799,7 @@ var liveDefaults = map[string]string{
 	// releasing the live override so the persisted value rules.
 	"proxy_audit":        "off",
 	"extender_discovery": "on",
+	"extender_tcp443":    "on",
 	"extender_udp443":    "on",
 	"extender_udp4053":   "on",
 	"extender_udp53":     "on",
