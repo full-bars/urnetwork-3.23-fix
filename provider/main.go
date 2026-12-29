@@ -1908,15 +1908,8 @@ func runLifetimeCollectorWithDone(ctx context.Context, ticks, syncTicks <-chan t
 		}
 		lifetimeStore.MaybeFlush(now)
 
-		var clients uint64
-		serving := 0
 		_, _, _, bw, _ := connect.ProxyHealthSnapshot()
-		for _, b := range bw {
-			if c := b.Clients.Load(); c > 0 {
-				clients += uint64(c)
-				serving++
-			}
-		}
+		clients, serving := proxyClientsAndServing(bw)
 
 		// All-time rollup line (only once something changed since the last
 		// printed line, and at most once a minute).
@@ -2179,6 +2172,118 @@ func profitTransportCounts(proxiesUp int, bw map[string]*connect.ProxyBandwidth,
 	return
 }
 
+// proxyClientsAndServing counts client sessions across every transport and how
+// many real proxies carry at least one. The native [direct] slot is not a
+// proxy: its clients count in clients but not in serving (matching the
+// [profit] line).
+func proxyClientsAndServing(bw map[string]*connect.ProxyBandwidth) (clients int64, serving int) {
+	for key, b := range bw {
+		if c := b.Clients.Load(); c > 0 {
+			clients += c
+			if !isDirectAddr(key) {
+				serving++
+			}
+		}
+	}
+	return
+}
+
+// hasRealProxy reports whether any non-direct proxy identity is registered.
+func hasRealProxy(health map[string]connect.ProxyHealthStatus) bool {
+	for key := range health {
+		if !isDirectAddr(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// proxyHealthDisplay converts a raw health heartbeat report into proxy-only
+// counts for [health][proxies], [earn] and the Verdict. The native [direct]
+// slot is not a proxy: it is excluded from every proxy count and from serving
+// (matching profitTransportCounts), while its client sessions still count in
+// clients. Lifetime transition totals subtract direct's events seen while this
+// tracker runs.
+type proxyHealthDisplay struct {
+	directRecovered int
+	directLost      int
+}
+
+type proxyHealthDisplayCounts struct {
+	up, dead, degraded, held int
+	recovered, lost          int
+	lifetimeRecovered        int
+	lifetimeLost             int
+	serving                  int
+	clients                  int64
+}
+
+func (d *proxyHealthDisplay) counts(report connect.ProxyHealthReport, health map[string]connect.ProxyHealthStatus) proxyHealthDisplayCounts {
+	_, clients, serving, up, _ := profitTransportCounts(report.Up, report.Bandwidth, health)
+	c := proxyHealthDisplayCounts{up: up, serving: serving, clients: clients}
+	for _, entry := range report.Dead {
+		if !isDirectAddr(entry) {
+			c.dead++
+		}
+	}
+	for _, entry := range report.Degraded {
+		if !isDirectAddr(entry) {
+			c.degraded++
+		}
+	}
+	for _, held := range report.Held {
+		if !isDirectAddr(held.Entry) {
+			c.held++
+		}
+	}
+	for _, ev := range report.Recovered {
+		if isDirectAddr(ev.Address) {
+			d.directRecovered++
+		} else {
+			c.recovered++
+		}
+	}
+	for _, ev := range report.NewlyDegraded {
+		if isDirectAddr(ev.Address) {
+			d.directLost++
+		} else {
+			c.lost++
+		}
+	}
+	c.lifetimeRecovered = report.LifetimeRecovered - d.directRecovered
+	if c.lifetimeRecovered < 0 {
+		c.lifetimeRecovered = 0
+	}
+	c.lifetimeLost = report.LifetimeLost - d.directLost
+	if c.lifetimeLost < 0 {
+		c.lifetimeLost = 0
+	}
+	return c
+}
+
+// withoutDirectEntries drops the native [direct] slot from a formatted proxy
+// list so the dead/degraded detail lines match the proxy-only counts.
+func withoutDirectEntries(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !isDirectAddr(entry) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// withoutDirectHeld drops the native [direct] slot from a held-proxy list.
+func withoutDirectHeld(held []connect.HeldProxy) []connect.HeldProxy {
+	out := make([]connect.HeldProxy, 0, len(held))
+	for _, h := range held {
+		if !isDirectAddr(h.Entry) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // profitIdleLogInterval caps how often a non-earning [profit] line is
 // printed, so quiet periods (warmup, no assigned clients) don't flood the
 // log at the 15s tick rate.
@@ -2420,6 +2525,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	// velocity and peak tracking
 	var peak trafficPeak
 	velocity := trafficVelocity{lastLog: time.Now()}
+	var display proxyHealthDisplay
 
 	for {
 		select {
@@ -2511,14 +2617,20 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 
 		now := time.Now()
 		report := connect.ProxyHealthHeartbeat(uptime >= deadConfirmDelay)
+		health := connect.ProxyHealthByKey()
+		counts := display.counts(report, health)
+		hasProxies := hasRealProxy(health)
+		deadList := withoutDirectEntries(report.Dead)
+		degradedList := withoutDirectEntries(report.Degraded)
 		// held= comes after the existing fields so a parser that reads the
 		// leading ones keeps working. Held slots wait on the platform's client
-		// limit and are neither up nor down.
+		// limit and are neither up nor down. The direct slot is not a proxy and
+		// is excluded from every proxy count, matching the [profit] line.
 		tlog("❤️ [health][proxies] up=%d dead=%d degraded=%d recovered=%d lost=%d lifetime_recovered=%d lifetime_lost=%d held=%d (since-start %s)\n",
-			report.Up, len(report.Dead), len(report.Degraded),
-			len(report.Recovered), len(report.NewlyDegraded),
-			report.LifetimeRecovered, report.LifetimeLost,
-			len(report.Held),
+			counts.up, counts.dead, counts.degraded,
+			counts.recovered, counts.lost,
+			counts.lifetimeRecovered, counts.lifetimeLost,
+			counts.held,
 			clockLabel(startTime))
 		tlog("%s\n", governHealthLine(connect.GovernorStatusNow()))
 		// Feed the persistent all-time store: this loop is the exclusive
@@ -2531,11 +2643,11 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		lifetimeStore.Add(0, 0, 0, 0,
 			uint64(len(report.Recovered)),
 			uint64(len(report.NewlyDegraded))+uint64(len(report.NewlyDead)), 0)
-		if len(report.Dead) > 0 {
-			tlog("[health][proxies] unreachable (dead): %s\n", capProxyList(report.Dead, proxyHealthListCap))
+		if len(deadList) > 0 {
+			tlog("[health][proxies] unreachable (dead): %s\n", capProxyList(deadList, proxyHealthListCap))
 		}
-		if len(report.Degraded) > 0 {
-			tlog("[health][proxies] failing (degraded): %s\n", capProxyList(report.Degraded, proxyHealthListCap))
+		if len(degradedList) > 0 {
+			tlog("[health][proxies] failing (degraded): %s\n", capProxyList(degradedList, proxyHealthListCap))
 		}
 
 		// Reset midnight checkpoints when the day rolls over.
@@ -2558,17 +2670,13 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		}
 		billableDelta := addProxyDeltas(prevBillable, curBillable)
 		var totalRxDelta, totalTxDelta uint64
-		var totalClients int64
+		totalClients := counts.clients
 		activeProxies := 0
-		serving := 0
+		serving := counts.serving
 		for key, bw := range report.Bandwidth {
 			rx := bw.TotalRx.Load()
 			tx := bw.TotalTx.Load()
 			clients := bw.Clients.Load()
-			totalClients += clients
-			if clients > 0 {
-				serving++
-			}
 			prev, seen := prevTick[key]
 			if !seen {
 				// First sight of this proxy: anchor its rate baseline at the
@@ -2670,25 +2778,28 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// users (serving) vs sitting idle. Sustained high idle with up>0 means the
 		// platform is not assigning users to this node — an earning signal distinct
 		// from [traffic] (bytes) and [contract] (assignments).
-		idle := report.Up - serving
+		idle := counts.up - serving
 		if idle < 0 {
 			idle = 0
 		}
 		tlog("[earn] proxies_up=%d serving=%d idle=%d clients=%d\n",
-			report.Up, serving, idle, totalClients)
+			counts.up, serving, idle, totalClients)
 
 		// Plain-sentence verdict (readability contract): one line, checked in
 		// severity order. "earning" means traffic RIGHT NOW (serving > 0),
 		// not billable-today, so a box that is quiet after the midnight reset
-		// reads idle rather than unhealthy.
-		verdict := proxyHealthVerdict(uptime, deadConfirmDelay, report.Up, len(report.Dead), len(report.Degraded),
-			len(report.Held), serving, earliestHold(report.Held))
-		// a tcp 443 that stays blocked keeps this host out of the extender list,
-		// which the proxy counts above never show
-		if clause := extenderBlockedClause(globalExtenderManager.Reading(), time.Now()); clause != "" {
-			verdict += " " + clause
+		// reads idle rather than unhealthy. A direct-only node has no proxy
+		// pool to judge and gets its verdict from the [profit] line instead.
+		if hasProxies {
+			verdict := proxyHealthVerdict(uptime, deadConfirmDelay, counts.up, counts.dead, counts.degraded,
+				counts.held, serving, earliestHold(withoutDirectHeld(report.Held)))
+			// a tcp 443 that stays blocked keeps this host out of the extender list,
+			// which the proxy counts above never show
+			if clause := extenderBlockedClause(globalExtenderManager.Reading(), time.Now()); clause != "" {
+				verdict += " " + clause
+			}
+			tlog("%s\n", verdict)
 		}
-		tlog("%s\n", verdict)
 
 		// See desiredAddressesForHistoryPruning for why this isn't just
 		// currently-registered health entries.

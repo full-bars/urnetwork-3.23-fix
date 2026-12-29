@@ -1112,7 +1112,7 @@ In addition to the main `[health]` line, when running with a proxy list the prov
 [health][proxies] failing (degraded): proxy[49] (203.0.113.16:1081), proxy[1037] (203.0.113.17:1081), proxy[660] (98.76.54.32:1081)
 ```
 
-Held identities wait for the platform limit on concurrent clients and appear separately from dropped proxies in the health report.
+Held identities wait for the platform limit on concurrent clients and appear separately from dropped proxies in the health report. Every `[health][proxies]` count (and the `Verdict:` line that follows) covers real proxies only; the native `[direct]` transport is not a proxy and is reported by the `[profit]` line (`mode=direct`).
 
 | Field | Meaning |
 |---|---|
@@ -1422,7 +1422,7 @@ Printed at most once a minute, and only when a total changed or the traffic tota
 🛰️ [relay] as-hop: 27 clients via 12 proxies — 32.5 KB/s in, 8.1 KB/s out
 ```
 
-Printed at most once a minute, only while clients are routed through this node. The rates cover the time since the last line. It counts bytes the node forwards as an intermediate hop. Tunnels that end here are counted by `🔐 [pqe]`.
+Printed at most once a minute, only while clients are routed through this node. The rates cover the time since the last line. It counts bytes the node forwards as an intermediate hop. Tunnels that end here are counted by `🔐 [pqe]`. The proxy count excludes the native `[direct]` transport, whose client sessions still count in the client total.
 
 ---
 
@@ -1463,7 +1463,7 @@ Two distinct `[earn]` lines surface **how much** and **how well** the node is ea
 
 **Rolling windows** (`billable_1m`/`5m`/`15m`/`60m`) — emitted per minute by `runEarningWindows`. Cumulative billable bytes over the trailing 1/5/15/60-minute windows, so you can see the trend at a glance. `active=yes` when any billable bytes moved in the last minute.
 
-**Proxy utilization** (`proxies_up`/`serving`/`idle`/`clients`) — emitted on the 5-minute health tick. Shows how many up proxies are actually carrying users (`serving`) versus sitting `idle`. Sustained high `idle` with `proxies_up > 0` means the platform is **not assigning users** to this node — an earning signal distinct from `[traffic]` (bytes) and `[contract]` (assignments).
+**Proxy utilization** (`proxies_up`/`serving`/`idle`/`clients`) — emitted on the 5-minute health tick. Shows how many up proxies are actually carrying users (`serving`) versus sitting `idle`. Sustained high `idle` with `proxies_up > 0` means the platform is **not assigning users** to this node — an earning signal distinct from `[traffic]` (bytes) and `[contract]` (assignments). `proxies_up`, `serving` and `idle` count real proxies only, matching `[profit]`; `clients` includes the native `[direct]` transport's sessions.
 
 ---
 
