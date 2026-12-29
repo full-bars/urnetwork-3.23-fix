@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -148,21 +148,36 @@ func hostMatchesPattern(host string, pattern string) bool {
 	return false
 }
 
-// Reserves one proxied slot for a source address (A5).
+// Reserves one proxied slot for a source address (A5). A refusal is counted
+// (ConnectionStats).
 func (self *extenderProxy) beginConnection(source string) bool {
 	settings := self.server.settings
+	refusals := &self.server.connectionRefusals
+	refusedCount := func() *atomic.Int64 {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if 0 < settings.ProxyMaxConnectionCount && settings.ProxyMaxConnectionCount <= self.connectionCount {
+			return &refusals.proxyByTotalCount
+		}
+		if 0 < settings.ProxyMaxConnectionCountPerSource &&
+			settings.ProxyMaxConnectionCountPerSource <= self.sourceConnectionCounts[source] {
+			return &refusals.proxyBySourceCount
+		}
+		self.connectionCount += 1
+		self.sourceConnectionCounts[source] += 1
+		return nil
+	}()
+	if refusedCount != nil {
+		self.server.connectionRefused(refusedCount)
+		return false
+	}
+	return true
+}
+
+func (self *extenderProxy) openCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if 0 < settings.ProxyMaxConnectionCount && settings.ProxyMaxConnectionCount <= self.connectionCount {
-		return false
-	}
-	if 0 < settings.ProxyMaxConnectionCountPerSource &&
-		settings.ProxyMaxConnectionCountPerSource <= self.sourceConnectionCounts[source] {
-		return false
-	}
-	self.connectionCount += 1
-	self.sourceConnectionCounts[source] += 1
-	return true
+	return self.connectionCount
 }
 
 // Releases one proxied slot.
@@ -246,7 +261,7 @@ func (self *extenderProxy) serve(w http.ResponseWriter, req *http.Request) {
 			req,
 			http.StatusForbidden,
 			"proxy name",
-			fmt.Errorf("server name %q is not on the whitelist", serverName),
+			extenderFixedError("the server name is not on the whitelist"),
 		)
 		return
 	}
@@ -259,7 +274,7 @@ func (self *extenderProxy) serve(w http.ResponseWriter, req *http.Request) {
 			req,
 			http.StatusServiceUnavailable,
 			"proxy limit",
-			fmt.Errorf("%s is over the proxied connection bound", source),
+			extenderFixedError("the source is over the proxied connection bound"),
 		)
 		return
 	}
@@ -315,7 +330,7 @@ func (self *extenderProxy) readRequestBody(req *http.Request) (io.Reader, error)
 		return nil, nil
 	}
 	if 0 < maxByteCount && maxByteCount < req.ContentLength {
-		return nil, fmt.Errorf("request body is %d bytes, at most %d", req.ContentLength, maxByteCount)
+		return nil, extenderFixedError("the request body is over its byte limit")
 	}
 	var reader io.Reader = req.Body
 	if 0 < maxByteCount {
@@ -326,7 +341,7 @@ func (self *extenderProxy) readRequestBody(req *http.Request) (io.Reader, error)
 		return nil, err
 	}
 	if 0 < maxByteCount && maxByteCount < int64(len(bodyBytes)) {
-		return nil, fmt.Errorf("request body is over %d bytes", maxByteCount)
+		return nil, extenderFixedError("the request body is over its byte limit")
 	}
 	return bytes.NewReader(bodyBytes), nil
 }
@@ -410,7 +425,7 @@ func (self *extenderProxy) relayResponse(
 				}
 				idleTimer.Reset(settings.ProxyIdleTimeout)
 			case <-idleTimer.C:
-				self.server.reportError("proxy relay", fmt.Errorf("the upstream site stopped sending"))
+				self.server.reportError("proxy relay", extenderFixedError("the upstream site stopped sending"))
 				upstreamCancel()
 				return
 			}
@@ -450,10 +465,7 @@ func (self *extenderProxy) copyBody(
 				}
 			}
 			if relayByteCount < n {
-				self.server.reportError("proxy relay", fmt.Errorf(
-					"the relayed response reached %d bytes",
-					maxByteCount,
-				))
+				self.server.reportError("proxy relay", extenderFixedError("the relayed response reached its byte limit"))
 				return
 			}
 			if progress != nil {
@@ -582,7 +594,7 @@ func refuseRequest(
 	carrier := extenderRequestCarrier(req)
 	server.usage.recordRefusal(stage)
 	server.usage.recordCarrierRefusal(carrier, stage)
-	server.noteCarrierRefusal(carrier, stage, err)
+	server.noteCarrierRefusal(carrier, stage, extenderErrorClass(err))
 	server.reportError(stage, err)
 	if req.ProtoMajor == 1 {
 		w.Header().Set("Connection", "close")

@@ -350,6 +350,9 @@ func extenderKeyIdString(seed []byte) string {
 // extenderRole is one running serving role. Its goroutine owns the servers;
 // every field read from /metrics or the status path is behind mu.
 type extenderRole struct {
+	// signalled, without blocking, when a server lost or regained a carrier
+	carriersChangedC chan struct{}
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	config extenderRoleConfig
@@ -481,6 +484,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		ctx:                      roleCtx,
 		cancel:                   cancel,
 		config:                   config,
+		carriersChangedC:         make(chan struct{}, 1),
 		keyId:                    extenderKeyIdString(seed),
 		state:                    extenderStateStarting,
 		carriers:                 map[string]bool{},
@@ -655,6 +659,13 @@ func (r *extenderRole) run() {
 			case <-r.ctx.Done():
 				tcpTimer.Stop()
 				return
+			case <-r.carriersChangedC:
+				r.mu.Lock()
+				r.refreshLocked()
+				r.mu.Unlock()
+				r.reconcileDiscovery()
+				r.reconcilePortMapping()
+				r.publishStatus("carriers changed")
 			case <-tcpRetryC:
 				if !r.tcpBound() {
 					var errCh chan error
@@ -912,10 +923,27 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 	// Activation attaches the shared directory after the listeners start.
 	settings.ProbePeerVerifier = r.verifyProbePeer
 	settings.DnsPrivilegedPort = r.config.dnsPrivilegedPort
-	settings.ListenErrorHandler = r.recordListenError
+	var server *extender.ExtenderServer
+	settings.ListenErrorHandler = func(carrier string, err error) {
+		r.carrierListenFailed(server, carrier, err)
+	}
+	// a carrier that was lost or came back after serving started; the run loop
+	// reads the new set (G2)
+	settings.CarriersChangeHandler = func() {
+		select {
+		case r.carriersChangedC <- struct{}{}:
+		default:
+		}
+	}
 	settings.ListenPacket = r.config.listenPacket
+	tcpHeld := held != nil
 	settings.Listen = func(network string, address string) (net.Listener, error) {
 		if held == nil {
+			// a server that took the held tcp 443 listener binds it again
+			// itself when that listener ends under it
+			if _, tcp := ports[connect.ExtenderTcpPort]; tcp && tcpHeld {
+				return r.config.listen(network, address)
+			}
 			return nil, fmt.Errorf("extender: no held listener for %s %s", network, address)
 		}
 		listener := held
@@ -930,14 +958,39 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 		}
 		camouflage.ConfigureServer(settings)
 	}
-	return extender.NewExtenderServer(
+	server = extender.NewExtenderServer(
 		r.ctx,
 		r.allowedSecretsCopy(),
 		r.config.allowedHosts,
 		ports,
 		r.config.forwardDialer,
 		settings,
-	), camouflage, nil
+	)
+	return server, camouflage, nil
+}
+
+// carrierListenFailed records a carrier that did not bind, or that was lost
+// while its server was serving. A lost carrier is rebuilt by the server, so it
+// does not get the blocked-port advice of a first bind.
+func (r *extenderRole) carrierListenFailed(server *extender.ExtenderServer, carrier string, err error) {
+	select {
+	case <-server.Listening():
+	default:
+		r.recordListenError(carrier, err)
+		return
+	}
+	message := err.Error()
+	r.mu.Lock()
+	previous := r.listenErrors[carrier]
+	r.listenErrors[carrier] = message
+	if carrier == connect.ExtenderCarrierTcp && r.tcpBlockedSince.IsZero() {
+		r.tcpBlockedSince = time.Now()
+	}
+	r.mu.Unlock()
+	if previous == message {
+		return
+	}
+	importantLogf("🌉❌ [extender] the %s carrier is not listening: %v. It is bound again on its own, so no action is needed unless this repeats.\n", carrier, err)
 }
 
 // serve starts the server goroutine and returns the channel its error arrives

@@ -177,9 +177,7 @@ func (self *ExtenderServer) relayDatagram(
 		select {
 		case <-relayCtx.Done():
 		case <-idle.C:
-			self.reportError("datagram relay idle", fmt.Errorf(
-				"no datagram in either direction for %s", extenderDatagramIdleTimeout,
-			))
+			self.reportError("datagram relay idle", extenderFixedError("no datagram in either direction within the idle timeout"))
 		}
 		clientConn.Close()
 		forwardConn.Close()
@@ -202,12 +200,12 @@ func (self *ExtenderServer) dialDatagramForward(
 		if forwardConn != nil {
 			forwardConn.Close()
 		}
-		self.reportError("datagram forward dial", err)
+		self.reportError(ExtenderErrorStageDatagramForwardDial, err)
 		return nil, err
 	}
 	if forwardConn == nil {
 		err = fmt.Errorf("datagram forward dial returned nil connection")
-		self.reportError("datagram forward dial", err)
+		self.reportError(ExtenderErrorStageDatagramForwardDial, err)
 		return nil, err
 	}
 	return forwardConn, nil

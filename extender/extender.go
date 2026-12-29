@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -117,6 +118,13 @@ func DefaultExtenderSettings() *ExtenderSettings {
 		AdmissionIpv4PrefixBitCount:         29,
 		AdmissionIpv6PrefixBitCount:         56,
 		AdmissionMinSubnetCount:             4096,
+
+		AcceptRetryMinBackoff:       5 * time.Millisecond,
+		AcceptRetryMaxBackoff:       1 * time.Second,
+		AcceptDownTimeout:           30 * time.Second,
+		CarrierRebuildMinBackoff:    1 * time.Second,
+		CarrierRebuildMaxBackoff:    5 * time.Minute,
+		CarrierRebuildStableTimeout: 5 * time.Minute,
 
 		ExtenderCamouflageTimeWindow:         2 * time.Minute,
 		ExtenderCamouflageReplayTagCount:     65536,
@@ -420,15 +428,44 @@ type ExtenderSettings struct {
 	// ErrorHandler, when set, receives connection-stage failures. Measurement
 	// tests use it to make an otherwise client-visible timeout attributable.
 	// It runs synchronously and must not block. Nil retains the silent
-	// production behavior.
+	// production behavior. No client's address reaches it: only the dial of a
+	// destination or a hop reports its whole error, and every other stage reports
+	// which class of failure it was (extender_error.go).
 	ErrorHandler func(stage string, err error)
 	// ListenErrorHandler, when set, receives the bind failure of one carrier
 	// (G2). Each carrier is bound independently: a failure disables that
 	// carrier and is reported here once, and only a failure of every carrier
 	// ends ListenAndServe with an error. The provider role logs it once and
 	// retries on the activation cadence, never as a user-visible error. It
-	// runs synchronously and must not block.
+	// also receives the failure of a carrier that was serving, and each new
+	// reason its rebuild fails for (extender_carrier.go). It runs synchronously
+	// and must not block.
 	ListenErrorHandler func(carrier string, err error)
+	// CarriersChangeHandler, when set, is called after Carriers changed once
+	// serving has started: a carrier was lost or came back (G2). It runs
+	// synchronously and must not block.
+	CarriersChangeHandler func()
+	// ConnectionRefusedHandler, when set, is called after a connection limit
+	// refused a connection, which is then in ConnectionStats (A9). Nothing else
+	// tells of one: the connection is closed without a response. It is told
+	// nothing of the connection, runs synchronously on its goroutine, and must
+	// not block.
+	ConnectionRefusedHandler func()
+	// The wait after an accept error that is worth retrying, doubling from the
+	// min to the max, as net/http waits (extender_carrier.go). A listener that
+	// keeps failing this way for AcceptDownTimeout is reported lost until its
+	// accepts stop failing.
+	AcceptRetryMinBackoff time.Duration
+	AcceptRetryMaxBackoff time.Duration
+	AcceptDownTimeout     time.Duration
+	// The wait before rebuilding a carrier that ended under a live server,
+	// doubling from the min to the max, with jitter so a fleet that lost its
+	// carriers together does not rebuild together. It starts over once a
+	// carrier has served for CarrierRebuildStableTimeout, so one that binds and
+	// dies at once is not rebuilt in a loop (extender_carrier.go).
+	CarrierRebuildMinBackoff    time.Duration
+	CarrierRebuildMaxBackoff    time.Duration
+	CarrierRebuildStableTimeout time.Duration
 	// CertificateHandler, when set, receives the outer sni of every handshake
 	// as its certificate is selected, on every carrier. Tests use it to observe
 	// what a dial presented; an empty name is a ClientHello that carried no sni
@@ -466,6 +503,7 @@ type ExtenderServer struct {
 
 	connectionCount        int
 	sourceConnectionCounts map[string]int
+	connectionRefusals     extenderConnectionRefusals
 	quicConnCarriers       map[*quic.Conn]string
 	// the handshakes of the udp carriers that are not connections yet
 	quicHandshakes *extenderQuicHandshakes
@@ -551,7 +589,8 @@ type ExtenderServer struct {
 	// the carriers whose bind succeeded, in wire order. Empty until
 	// ListenAndServe has bound them, because a carrier that did not bind must
 	// not be offered to a client or to an activation (G2).
-	carriers []string
+	carriers          []string
+	carrierPortCounts map[string]int
 	// the dns ports whose bind succeeded, ascending, which is the order a
 	// client dials the ports a record lists in (L2). What the activation
 	// advertises, so a port that did not bind is never probed.
@@ -670,6 +709,7 @@ func NewExtenderServer(
 		allowedHosts:             allowedHosts,
 		ports:                    ports,
 		carriers:                 []string{},
+		carrierPortCounts:        map[string]int{},
 		dnsPorts:                 []int{},
 		carrierListenErrs:        map[string]error{},
 		udpPortListenErrs:        map[int]error{},
@@ -735,7 +775,9 @@ func NewExtenderServer(
 		// and net/http clears the deadline on hijack, so the relay that
 		// follows an accepted request keeps only its own deadlines (A9)
 		ReadTimeout: settings.HeaderTimeout,
-		ErrorLog:    log.New(extenderLogWriter{}, "", 0),
+		// net/http, http2 and http3 name the client's address in most of what
+		// they log, so it goes nowhere. The handler logs its own panics.
+		ErrorLog: log.New(io.Discard, "", 0),
 		// the sni of a terminated tcp connection is not on the request, which
 		// is no longer a *tls.Conn, so it is carried on the connection context
 		// along with the per-connection proxy budget (A3, A5)
@@ -880,15 +922,6 @@ var extenderCarrierOrder = []string{
 	connect.ExtenderCarrierWebRtc,
 }
 
-// extenderLogWriter keeps the http server's internal errors on the same log as
-// the rest of the extender without exposing a writer to callers.
-type extenderLogWriter struct{}
-
-func (self extenderLogWriter) Write(b []byte) (int, error) {
-	log.Printf("🌉 [extender] http: %s", strings.TrimSpace(string(b)))
-	return len(b), nil
-}
-
 // Begins one owned server operation unless shutdown has already started.
 func (self *ExtenderServer) beginWorker() bool {
 	self.stateLock.Lock()
@@ -954,24 +987,30 @@ func (self *ExtenderServer) removeCloser(ownedCloser *extenderOwnedCloser) {
 
 // Reserves one connection slot for a source address (A9). A refused
 // connection is closed by the caller without a response, so a flood costs the
-// extender only an accept.
+// extender only an accept, and is counted (ConnectionStats).
 func (self *ExtenderServer) beginConnection(remoteAddr net.Addr) bool {
 	source := connectionSource(remoteAddr)
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.closing {
-		return false
+	ok, refusedCount := func() (bool, *atomic.Int64) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if self.closing {
+			return false, nil
+		}
+		if 0 < self.settings.MaxConnectionCount && self.settings.MaxConnectionCount <= self.connectionCount {
+			return false, &self.connectionRefusals.byTotalCount
+		}
+		if 0 < self.settings.MaxConnectionCountPerSource &&
+			self.settings.MaxConnectionCountPerSource <= self.sourceConnectionCounts[source] {
+			return false, &self.connectionRefusals.bySourceCount
+		}
+		self.connectionCount += 1
+		self.sourceConnectionCounts[source] += 1
+		return true, nil
+	}()
+	if refusedCount != nil {
+		self.connectionRefused(refusedCount)
 	}
-	if 0 < self.settings.MaxConnectionCount && self.settings.MaxConnectionCount <= self.connectionCount {
-		return false
-	}
-	if 0 < self.settings.MaxConnectionCountPerSource &&
-		self.settings.MaxConnectionCountPerSource <= self.sourceConnectionCounts[source] {
-		return false
-	}
-	self.connectionCount += 1
-	self.sourceConnectionCounts[source] += 1
-	return true
+	return ok
 }
 
 // Releases one connection slot.
@@ -1113,6 +1152,7 @@ func (self *ExtenderServer) ListenAndServe() error {
 
 	// one bound tcp listener, accepted only after every carrier has bound
 	type boundListener struct {
+		port          int
 		listener      net.Listener
 		ownedListener *extenderOwnedListener
 	}
@@ -1143,34 +1183,18 @@ func (self *ExtenderServer) ListenAndServe() error {
 			continue
 		}
 
-		log.Printf("🌉 [extender] listen tcp %d", port)
-		listen := net.Listen
-		if self.settings.Listen != nil {
-			listen = self.settings.Listen
-		}
-		listener, err := listen("tcp", fmt.Sprintf(":%d", port))
-		if err != nil {
-			// Ownership transfers for every non-nil callback result, even when
-			// the callback rejects that result with an error.
-			if listener != nil {
-				listener.Close()
-			}
-			self.reportListenError(connect.ExtenderCarrierTcp, err)
-			bindErrs = append(bindErrs, err)
-			continue
-		}
-		if listener == nil {
-			err := fmt.Errorf("extender listener factory returned nil")
-			self.reportListenError(connect.ExtenderCarrierTcp, err)
-			bindErrs = append(bindErrs, err)
-			continue
-		}
-		ownedListener, ok := self.addListener(listener)
-		if !ok {
+		listener, ownedListener, err := self.bindTcpCarrier(port)
+		if errors.Is(err, errExtenderServerClosing) {
 			// shutdown started while binding, which is not a bind failure
 			return nil
 		}
+		if err != nil {
+			self.reportListenError(connect.ExtenderCarrierTcp, err)
+			bindErrs = append(bindErrs, err)
+			continue
+		}
 		boundListeners = append(boundListeners, &boundListener{
+			port:          port,
 			listener:      listener,
 			ownedListener: ownedListener,
 		})
@@ -1190,34 +1214,18 @@ func (self *ExtenderServer) ListenAndServe() error {
 		}
 		carrier := connect.ExtenderCarrierForConnectMode(connectMode)
 
-		log.Printf("🌉 [extender] listen udp %d (%s)", port, connectMode)
-		listenPacket := net.ListenPacket
-		if self.settings.ListenPacket != nil {
-			listenPacket = self.settings.ListenPacket
+		packetConn, ownedCloser, err := self.bindUdpCarrier(port, connectMode)
+		if errors.Is(err, errExtenderServerClosing) {
+			// shutdown started while binding, which is not a bind failure
+			return nil
 		}
-		packetConn, err := listenPacket("udp", fmt.Sprintf(":%d", port))
 		if err != nil {
-			if packetConn != nil {
-				packetConn.Close()
-			}
-			self.reportListenError(carrier, err)
-			self.setUdpPortListenError(port, err)
-			bindErrs = append(bindErrs, err)
-			continue
-		}
-		if packetConn == nil {
-			err := fmt.Errorf("extender packet listener factory returned nil")
 			self.reportListenError(carrier, err)
 			self.setUdpPortListenError(port, err)
 			bindErrs = append(bindErrs, err)
 			continue
 		}
 		self.setUdpPortListenError(port, nil)
-		ownedCloser, ok := self.addCloser(func() { packetConn.Close() })
-		if !ok {
-			// shutdown started while binding, which is not a bind failure
-			return nil
-		}
 		boundPacketConns = append(boundPacketConns, &boundPacketConn{
 			connectMode: connectMode,
 			port:        port,
@@ -1256,51 +1264,28 @@ func (self *ExtenderServer) ListenAndServe() error {
 	self.markListening()
 
 	for _, bound := range boundListeners {
-		listener := bound.listener
 		if !self.beginWorker() {
 			// shutdown started while binding, which is not a bind failure
 			return nil
 		}
-		go func() {
+		// a panic in a carrier or its owner's handler ends there (extender_carrier.go),
+		// so one that gets this far is the supervision's own, which leaves that port
+		// with nothing looking after it, and is for the owner to replace
+		go connect.HandleError(func() {
 			defer self.endWorker()
-			connect.HandleError(func() {
-				defer self.Close()
-
-				for {
-					select {
-					case <-self.ctx.Done():
-						return
-					default:
-					}
-
-					conn, err := listener.Accept()
-					if err != nil {
-						log.Printf("🌉 [extender] accept error: %s", err)
-						return
-					}
-					self.startConnection(conn)
-				}
-			}, self.cancel)
-		}()
+			self.superviseTcpCarrier(bound.port, bound.listener, bound.ownedListener)
+		}, self.cancel)
 	}
 
 	for _, bound := range boundPacketConns {
-		connectMode := bound.connectMode
-		port := bound.port
-		packetConn := bound.packetConn
 		if !self.beginWorker() {
 			// shutdown started while binding, which is not a bind failure
 			return nil
 		}
-		go func() {
+		go connect.HandleError(func() {
 			defer self.endWorker()
-			connect.HandleError(func() {
-				defer self.Close()
-				if err := self.serveQuicCarrier(connectMode, port, packetConn); err != nil {
-					log.Printf("🌉 [extender] udp carrier %s exited: %s", connectMode, err)
-				}
-			}, self.cancel)
-		}()
+			self.superviseUdpCarrier(bound.port, bound.connectMode, bound.packetConn, bound.ownedCloser)
+		}, self.cancel)
 	}
 
 	select {
@@ -1308,6 +1293,22 @@ func (self *ExtenderServer) ListenAndServe() error {
 	}
 
 	return nil
+}
+
+// Done closes when the server has ended: Close, the end of its context, or a
+// ListenAndServe that could not start. Nothing else ends it (ListenAndServe), so
+// an owner that did neither reads this as a server gone for good, which it
+// replaces (G2).
+func (self *ExtenderServer) Done() <-chan struct{} {
+	return self.ctx.Done()
+}
+
+// Binds one TCP carrier port through the Listen seam or net.Listen.
+func (self *ExtenderServer) listenTcp(address string) (net.Listener, error) {
+	if self.settings.Listen != nil {
+		return self.settings.Listen("tcp", address)
+	}
+	return net.Listen("tcp", address)
 }
 
 // Listening closes once every carrier bind has been attempted, and at the
@@ -1373,6 +1374,13 @@ func (self *ExtenderServer) listenPorts() map[int][]connect.ExtenderConnectMode 
 func (self *ExtenderServer) addDnsPort(port int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if self.closing {
+		return
+	}
+	self.addDnsPortWithLock(port)
+}
+
+func (self *ExtenderServer) addDnsPortWithLock(port int) {
 	if slices.Contains(self.dnsPorts, port) {
 		return
 	}
@@ -1396,6 +1404,14 @@ func (self *ExtenderServer) DnsPorts() []int {
 func (self *ExtenderServer) addCarrier(carrier string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if self.closing {
+		return
+	}
+	self.addCarrierWithLock(carrier)
+}
+
+func (self *ExtenderServer) addCarrierWithLock(carrier string) {
+	self.carrierPortCounts[carrier] += 1
 	if slices.Contains(self.carriers, carrier) {
 		return
 	}
@@ -1431,6 +1447,8 @@ func (self *ExtenderServer) serveQuicCarrier(
 ) error {
 	carrier := extenderCarrierPortLabel(connectMode, port)
 	carrierPacketConn := packetConn
+	// what ended the carrier below its quic transport, which sees only a close
+	endError := func() error { return nil }
 	if connectMode == connect.ExtenderConnectModeDns {
 		ptSettings := connect.DefaultPacketTranslationSettings()
 		dnsTlds := [][]byte{}
@@ -1467,6 +1485,7 @@ func (self *ExtenderServer) serveQuicCarrier(
 			self.removeCloser(ownedCloser)
 		}()
 		carrierPacketConn = translation
+		endError = translation.EndError
 	}
 
 	quicTransport := &quic.Transport{
@@ -1504,7 +1523,7 @@ func (self *ExtenderServer) serveQuicCarrier(
 	// handshake (A12)
 	quicConfig.GetConfigForClient = func(info *quic.ClientInfo) (*quic.Config, error) {
 		if self.closedAtAccept(info.RemoteAddr) {
-			return nil, fmt.Errorf("%s is past its admission refusals", connectionSource(info.RemoteAddr))
+			return nil, extenderFixedError("the source is past its admission refusals")
 		}
 		return quicConfig, nil
 	}
@@ -1525,6 +1544,9 @@ func (self *ExtenderServer) serveQuicCarrier(
 	for {
 		quicConn, err := listener.Accept(self.ctx)
 		if err != nil {
+			if cause := endError(); cause != nil {
+				return fmt.Errorf("%w: %w", err, cause)
+			}
 			return err
 		}
 		self.quicHandshakes.complete(quicConn)
@@ -1570,6 +1592,11 @@ func (self *ExtenderServer) Close() {
 	}
 	self.closing = true
 	self.cancel()
+	// nothing serves from here, which is what a status or an activation that
+	// reads the carriers after this must be told (G2)
+	self.carriers = []string{}
+	self.carrierPortCounts = map[string]int{}
+	self.dnsPorts = []int{}
 	listeners := make([]net.Listener, 0, len(self.listeners))
 	for ownedListener := range self.listeners {
 		listeners = append(listeners, ownedListener.listener)
@@ -1640,7 +1667,7 @@ func (self *ExtenderServer) IsAllowedHost(host string) bool {
 			return true
 		}
 		if strings.HasPrefix(allowedHost, "*.") {
-			if strings.HasSuffix(host, allowedHost[1:]) {
+			if strings.HasSuffix(host, allowedHost[1:]) && isHostName(strings.ToLower(host)) {
 				return true
 			}
 		}
@@ -2422,13 +2449,6 @@ func (self *ExtenderServer) RealityPublicKey() []byte {
 	return self.camouflage.StaticPublicKey()
 }
 
-// Connection errors are observable only when a caller installs the test seam.
-func (self *ExtenderServer) reportError(stage string, err error) {
-	if self.settings.ErrorHandler != nil {
-		self.settings.ErrorHandler(stage, err)
-	}
-}
-
 func (self *ExtenderServer) refuseV1(ctx context.Context, stage string, err error) {
 	carrier := extenderContextCarrier(ctx)
 	if carrier == "" {
@@ -2436,7 +2456,7 @@ func (self *ExtenderServer) refuseV1(ctx context.Context, stage string, err erro
 	}
 	self.usage.recordRefusal(stage)
 	self.usage.recordCarrierRefusal(carrier, stage)
-	self.noteCarrierRefusal(carrier, stage, err)
+	self.noteCarrierRefusal(carrier, stage, extenderErrorClass(err))
 	self.reportError(stage, err)
 }
 
@@ -2643,18 +2663,18 @@ func (self *ExtenderServer) handleV1Connection(
 
 	header := &protocol.ExtenderHeader{}
 	if err := proto.Unmarshal(headerBytes, header); err != nil {
-		self.refuseV1(ctx, "header decode", err)
+		self.refuseV1(ctx, "header decode", extenderFixedError("the extender header does not parse"))
 		return
 	}
 
 	if !self.IsAllowedSecret(header) {
-		self.refuseV1(ctx, "header authorization", fmt.Errorf("secret signature is not allowed"))
+		self.refuseV1(ctx, "header authorization", extenderFixedError("secret signature is not allowed"))
 		return
 	}
 	// a v1 header is an action like any other (A12), refused by the close
 	// since v1 has no status to answer with
 	if limit, _ := self.admitAction(remoteAddressString(clientConn.RemoteAddr()), 0 < len(self.allowedSecrets)); limit != extenderAdmitted {
-		self.refuseV1(ctx, extenderAdmissionStage(limit), fmt.Errorf("the source is over its admission limit"))
+		self.refuseV1(ctx, extenderAdmissionStage(limit), extenderFixedError("the source is over its admission limit"))
 		return
 	}
 	// v1 has no refusal but the close, and a v1 header is always a forward
@@ -2663,7 +2683,7 @@ func (self *ExtenderServer) handleV1Connection(
 		return
 	}
 	if !self.IsAllowedHost(header.DestinationHost) {
-		self.refuseV1(ctx, "destination authorization", fmt.Errorf("host %q is not allowed", header.DestinationHost))
+		self.refuseV1(ctx, "destination authorization", extenderFixedError("the destination host is not allowed"))
 		return
 	}
 	if self.settings.HeaderHandler != nil {
@@ -2735,12 +2755,12 @@ func (self *ExtenderServer) dialForward(
 		if forwardConn != nil {
 			forwardConn.Close()
 		}
-		self.reportError("forward dial", err)
+		self.reportError(ExtenderErrorStageForwardDial, err)
 		return nil, err
 	}
 	if forwardConn == nil {
 		err = fmt.Errorf("forward dial returned nil connection")
-		self.reportError("forward dial", err)
+		self.reportError(ExtenderErrorStageForwardDial, err)
 		return nil, err
 	}
 	return forwardConn, nil

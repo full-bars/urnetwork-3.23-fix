@@ -66,7 +66,7 @@ func TestServiceHandlersAttachDetachAndInitialSettings(t *testing.T) {
 				t.Helper()
 				stage, message = "", ""
 				w := serviceTestRequest(t, server, service)
-				if w.Code != http.StatusForbidden || w.Body.Len() != 0 || w.Header().Get("Connection") != "close" || w.Header().Get("Content-Length") != "0" || stage != "service" || message != fmt.Sprintf("service %d is not available", service) {
+				if w.Code != http.StatusForbidden || w.Body.Len() != 0 || w.Header().Get("Connection") != "close" || w.Header().Get("Content-Length") != "0" || stage != "service" || message != "the service is not available" {
 					t.Fatalf("refusal: status=%d body=%q headers=%v stage=%q error=%q", w.Code, w.Body.String(), w.Header(), stage, message)
 				}
 			}

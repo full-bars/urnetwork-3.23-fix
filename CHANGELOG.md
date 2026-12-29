@@ -24,6 +24,11 @@
 
 ### Extender
 
+- **A carrier that stops is brought back.** One failed accept, a failed UDP socket or a panic in one carrier no longer closes every carrier for the life of the process. Each port is rebuilt on its own, after about 1 second, doubling to 5 minutes.
+- **No client address in the extender's failure output.** Refusal log lines and the failure handler carry only the kind of failure. Request details logged by the HTTP server are dropped, and a panic in a request handler logs where it happened.
+- **A forward under a `*.` allowed host must be a host name.** Other text that only ends in the suffix is refused.
+- A lost or rebuilt carrier updates the status, the activation and the router port mapping.
+- **The camouflage name list takes less memory.** The first load and each dial that picks a name allocate far less, which counts on hosts with many proxies.
 - **IPv6 traffic per proxy is saved.** The IPv6 part of each proxy's totals now survives restarts. `proxy_traffic.state` shows it in the `IPV6 BILLABLE` and `IPV6 TOTAL` columns, and the urtop IPv4 / IPv6 page shows the billable sum for proxies and, apart from it, for the direct connection. That line and the log count a failed IPv6 dial only when the proxy is known to reach IPv6. Traffic from before this version counts as IPv4.
 - **Count of users' IPv6 connections through proxies.** The provider counts how many worked, failed, and were rescued because a user's IPv6 dial is now always tried. It shows on the urtop IPv4 / IPv6 page, in `/metrics` as `urnet_client_ipv6_*`, and in the important log as `[ipv6][client]`. The counts survive restarts.
 - **The proxy traffic report shows IPv6 per proxy.** `urnet-tools proxy traffic` adds IPv6 billable and total columns. The totals survive restarts.

@@ -901,6 +901,22 @@ The platform can refuse a slot's login. It can do this when the client was remov
 - `FAILED to start` is logged once per distinct error, however long it keeps failing (a corrupt identity file, say). The provider keeps working, and the start is retried every 15 seconds, so fixing the cause brings the extender up by itself.
 - `⚙️ [control] set extender=...` is the usual control-socket confirmation. `urnet-tools extender disable` sends `off` and `enable` sends `on`, and the change applies at once with no restart.
 
+### A carrier that stops while serving
+
+A port that fails after it was bound is bound again by the provider, after about 1 second, doubling to 5 minutes. The other ports keep serving.
+
+```
+🌉❌ [extender] the <carrier> carrier on port <port> ended and will be rebuilt: <reason>
+🌉❌ [extender] the <carrier> carrier is not listening: <reason>. It is bound again on its own, so no action is needed unless this repeats.
+🌉❌ [extender] the <carrier> carrier on port <port> did not bind again: <reason>
+🌉✅ [extender] the <carrier> carrier on port <port> is serving again
+🌉⚠️ [extender] accept on tcp port <port> failed, <N> more since the last line, retrying: <reason>
+🌉❌ [extender] a request's handler panicked at <file:line>
+```
+
+- `accept ... failed` is a shortage on the host, such as open files. The same listener is retried. Logged at most once a minute.
+- A refusal line names the carrier, the stage and the kind of failure. It holds no client address and no host name the client asked for.
+
 ### Extender setup
 
 `urnet-tools extender setup` inspects TCP 443 occupancy, the selected low-port route and the host firewall. It prints exact commands and asks before applying them. Only explicit `--yes` (`-y`) or `--force` approval allows non-interactive changes. UDP 53 is optional and user-managed; setup does not open it. On firewalld, setup plans runtime and permanent rules separately and does not reload the service. When setup adds `cap_net_bind_service`, it preserves the binary's existing file capabilities.
