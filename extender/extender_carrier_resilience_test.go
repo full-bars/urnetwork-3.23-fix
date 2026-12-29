@@ -502,11 +502,22 @@ func TestExtenderLostDnsPortLeavesTheOther(t *testing.T) {
 	if listenErrs := fixture.server.ListenErrors(); 0 < len(listenErrs) {
 		t.Fatalf("listen errors = %v, expected none for a serving carrier", listenErrs)
 	}
+	// the lost port carries its reason for the status; the serving port does not
+	udpErrs := fixture.server.UdpPortListenErrors()
+	if udpErrs[connect.DefaultDnsPort] == nil {
+		t.Fatalf("lost dns port has no listen error: %v", udpErrs)
+	}
+	if udpErrs[fixture.dnsPort] != nil {
+		t.Fatalf("serving dns port has a listen error: %v", udpErrs)
+	}
 
 	close(releaseBind)
 	testEventually(t, "the port to return", func() bool {
 		return slices.Equal(fixture.server.DnsPorts(), allPorts)
 	})
+	if len(fixture.server.UdpPortListenErrors()) != 0 {
+		t.Fatalf("rebuilt dns port kept its error: %v", fixture.server.UdpPortListenErrors())
+	}
 }
 
 // A rebuilt dns carrier leaves no forwarder workers behind. Each one starts a

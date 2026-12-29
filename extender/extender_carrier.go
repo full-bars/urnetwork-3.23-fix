@@ -437,6 +437,9 @@ func (self *ExtenderServer) carrierPortLost(carrierPort *extenderCarrierPort, er
 	if !changed {
 		return
 	}
+	if carrierPort.carrier == connect.ExtenderCarrierDns {
+		self.setUdpPortListenError(carrierPort.port, err)
+	}
 	self.notifyListenError(carrierPort, err)
 	self.notifyCarriersChange()
 }
@@ -451,6 +454,9 @@ func (self *ExtenderServer) carrierPortBindFailed(carrierPort *extenderCarrierPo
 			self.carrierListenErrs[carrierPort.carrier] = err
 		}
 	}()
+	if carrierPort.carrier == connect.ExtenderCarrierDns {
+		self.setUdpPortListenError(carrierPort.port, err)
+	}
 	self.notifyListenError(carrierPort, err)
 }
 
@@ -470,6 +476,9 @@ func (self *ExtenderServer) carrierPortServing(carrierPort *extenderCarrierPort)
 		return true
 	}()
 	if changed {
+		if carrierPort.carrier == connect.ExtenderCarrierDns {
+			self.setUdpPortListenError(carrierPort.port, nil)
+		}
 		self.notifyCarriersChange()
 	}
 }

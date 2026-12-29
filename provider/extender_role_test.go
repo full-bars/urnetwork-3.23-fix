@@ -374,6 +374,22 @@ func TestExtenderRoleDns53FailureKeepsServing(t *testing.T) {
 	closeExtenderRole(t, role)
 }
 
+// A lost dns port names itself, not the whole dns carrier.
+func TestCarrierListenLostPortsNamesLostDnsPort(t *testing.T) {
+	lost := errors.New("socket failed")
+	where, ports := carrierListenLostPorts(connect.ExtenderCarrierDns, map[int]error{connect.DefaultDnsPort: lost, connect.ExtenderDnsPort: nil}, []int{connect.ExtenderDnsPort})
+	if where != " on port 53" || ports != "port 53" {
+		t.Fatalf("one lost port = (%q, %q)", where, ports)
+	}
+	where, ports = carrierListenLostPorts(connect.ExtenderCarrierDns, map[int]error{connect.DefaultDnsPort: lost, connect.ExtenderDnsPort: lost}, nil)
+	if where != " on port 53 and port 4053" || ports != "port 53 and port 4053" {
+		t.Fatalf("both ports lost = (%q, %q)", where, ports)
+	}
+	if where, ports := carrierListenLostPorts(connect.ExtenderCarrierTcp, map[int]error{53: lost}, nil); where != "" || ports != "" {
+		t.Fatalf("tcp carrier got a dns port label: (%q, %q)", where, ports)
+	}
+}
+
 func TestExtenderRoleMetricsOffAndRelayedBytes(t *testing.T) {
 	off := renderExtenderRoleMetrics(extenderRoleSnapshot{})
 	for _, want := range []string{

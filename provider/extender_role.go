@@ -979,7 +979,11 @@ func (r *extenderRole) carrierListenFailed(server *extender.ExtenderServer, carr
 		r.recordListenError(carrier, err)
 		return
 	}
+	where, ports := carrierListenLostPorts(carrier, server.UdpPortListenErrors(), server.DnsPorts())
 	message := err.Error()
+	if ports != "" {
+		message = ports + ": " + message
+	}
 	r.mu.Lock()
 	previous := r.listenErrors[carrier]
 	r.listenErrors[carrier] = message
@@ -990,7 +994,37 @@ func (r *extenderRole) carrierListenFailed(server *extender.ExtenderServer, carr
 	if previous == message {
 		return
 	}
-	importantLogf("🌉❌ [extender] the %s carrier is not listening: %v. It is bound again on its own, so no action is needed unless this repeats.\n", carrier, err)
+	importantLogf("🌉❌ [extender] the %s carrier%s is not listening: %v. It is bound again on its own, so no action is needed unless this repeats.\n", carrier, where, err)
+}
+
+// carrierListenLostPorts names the lost ports of a multi-port carrier so a
+// loss of one dns port is not reported as the whole carrier. The port label
+// also enters the dedupe message, so a later loss of another port with the
+// same error still logs once.
+func carrierListenLostPorts(carrier string, udpErrors map[int]error, dnsPorts []int) (where string, ports string) {
+	if carrier != connect.ExtenderCarrierDns {
+		return "", ""
+	}
+	bound := map[int]bool{}
+	for _, port := range dnsPorts {
+		bound[port] = true
+	}
+	missing := []int{}
+	for port, err := range udpErrors {
+		if err != nil && !bound[port] {
+			missing = append(missing, port)
+		}
+	}
+	if len(missing) == 0 {
+		return "", ""
+	}
+	slices.Sort(missing)
+	labels := make([]string, len(missing))
+	for i, port := range missing {
+		labels[i] = fmt.Sprintf("port %d", port)
+	}
+	ports = strings.Join(labels, " and ")
+	return " on " + ports, ports
 }
 
 // serve starts the server goroutine and returns the channel its error arrives
