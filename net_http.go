@@ -134,6 +134,9 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 		MinNextConnectDelay: 100 * time.Millisecond,
 		MaxNextConnectDelay: 1000 * time.Millisecond,
 
+		DnsTldSilenceTimeout:    1500 * time.Millisecond,
+		DnsTldUnansweredTimeout: 10 * time.Minute,
+
 		ConnectSettings: *DefaultConnectSettings(),
 	}
 }
@@ -224,6 +227,15 @@ type ClientStrategySettings struct {
 
 	MinNextConnectDelay time.Duration
 	MaxNextConnectDelay time.Duration
+
+	// How long a dns carrier connection that sent packets and heard nothing
+	// counts as unanswered when it closes (transport_dns_tld.go). Shorter than
+	// ExtenderDnsRaceStallTimeout so a race-evicted silent attempt records the
+	// tld as unanswered.
+	DnsTldSilenceTimeout time.Duration
+	// How long an unanswered dns carrier tld waits behind the fallback tld
+	// before being tried again (transport_dns_tld.go).
+	DnsTldUnansweredTimeout time.Duration
 
 	ConnectSettings
 }
@@ -389,6 +401,14 @@ func NewClientStrategy(ctx context.Context, settings *ClientStrategySettings) *C
 	// wire the internal DoH resolver when InternalDohDomains are configured
 	// (ported from upstream net_http.go at 20b29f79; inert when unset)
 	settings, internalDohResolver := clientStrategySettingsWithInternalDoh(settings)
+
+	// the dns carriers of the strategy, its extenders' too, share what they
+	// learn of their tlds (transport_dns_tld.go).
+	{
+		copied := *settings
+		copied.ConnectSettings.dnsTldOrder = newDnsTldOrder(settings)
+		settings = &copied
+	}
 
 	// create dialers to match settings
 	dialers := map[*clientDialer]bool{}

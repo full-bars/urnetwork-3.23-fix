@@ -48,8 +48,8 @@ func TestDnsTldDefaults(t *testing.T) {
 	for name, tlds := range map[string][][]byte{
 		"platform transport": DefaultPlatformTransportSettings().DnsTlds,
 	} {
-		if len(tlds) != 1 || string(tlds[0]) != DefaultDnsTld {
-			t.Errorf("%s dns tlds = %q, expected %q", name, tlds, DefaultDnsTld)
+		if !slices.EqualFunc(tlds, DefaultDnsTlds(), bytes.Equal) {
+			t.Errorf("%s dns tlds = %q, expected %q", name, tlds, DefaultDnsTlds())
 		}
 	}
 	if tld := DefaultExtenderActivatorSettings().DnsTld; tld != DefaultDnsTld {
@@ -90,12 +90,12 @@ func TestPlatformTransportDnsTldFallsBackToTheDefault(t *testing.T) {
 	settings := DefaultPlatformTransportSettings()
 	settings.DnsTlds = nil
 	transport := &PlatformTransport{settings: settings}
-	if tld := string(transport.randomDnsTld()); tld != DefaultDnsTld {
+	if tld := string(transport.nextDnsTld(dnsTldPathListener).tld); tld != DefaultDnsTld {
 		t.Errorf("tld = %q, expected %q", tld, DefaultDnsTld)
 	}
-	settings.DnsTlds = [][]byte{[]byte(LegacyDnsTld)}
-	if tld := string(transport.randomDnsTld()); tld != LegacyDnsTld {
-		t.Errorf("tld = %q, expected %q", tld, LegacyDnsTld)
+	settings.DnsTlds = [][]byte{[]byte("x.example.")}
+	if tld := string(transport.nextDnsTld(dnsTldPathListener).tld); tld != "x.example." {
+		t.Errorf("tld = %q, expected the settings' own", tld)
 	}
 }
 

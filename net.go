@@ -328,6 +328,10 @@ type ConnectSettings struct {
 	// Log, when set, is used by the connect functions. nil resolves to
 	// DefaultLogger().
 	Log Logger
+	// The order a strategy's dns carriers take their tlds in
+	// (transport_dns_tld.go), which NewClientStrategy sets on its own copy. Nil
+	// outside a strategy: each dial then takes its first tld.
+	dnsTldOrder *dnsTldOrder
 
 	// The QUIC versions the platform h3 carriers offer (net_quic_version.go).
 	// The zero value offers version 2 first with version 1 behind it.
