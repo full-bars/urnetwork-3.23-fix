@@ -106,8 +106,25 @@ func TestRegisterDebugTagLockedAvoidsCollisions(t *testing.T) {
 	debugStateLock.Lock()
 	defer debugStateLock.Unlock()
 
-	// Register two fake sites that hash to the same tag.
-	const hashed = uint8(200)
+	// Register two fake sites that hash to the same tag. Pick a hash whose tag
+	// and next tag are both unused: with debugTags on, the test binary
+	// registers a tag per call site and the registry can be nearly full by the
+	// time this runs, in which case there is nowhere for the collision probe
+	// to move and both sites legitimately share one tag.
+	hashed := uint8(0)
+	for h := 254; 2 <= h; h-- {
+		if _, used := tagCallers[uint8(h)]; used {
+			continue
+		}
+		if _, used := tagCallers[uint8(h+1)]; used {
+			continue
+		}
+		hashed = uint8(h)
+		break
+	}
+	if hashed == 0 {
+		t.Skip("fewer than two pool tags free; collision probe has nowhere to move")
+	}
 	a := registerDebugTagLocked([2]uintptr{0xA1, 0xA2}, [2]uintptr{}, hashed)
 	b := registerDebugTagLocked([2]uintptr{0xB1, 0xB2}, [2]uintptr{}, hashed)
 	t.Cleanup(func() {
