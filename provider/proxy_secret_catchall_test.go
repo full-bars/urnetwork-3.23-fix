@@ -92,6 +92,7 @@ func TestProxySecretCatchAllFlow(t *testing.T) {
 
 	// ---- Walk test home for any files containing canary strings ----
 	privateConfig := filepath.Join(home, ".urnetwork", "proxy")
+	proxyStateFile := filepath.Join(home, ".urnetwork", "proxy.state")
 	err := filepath.WalkDir(home, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -121,6 +122,20 @@ func TestProxySecretCatchAllFlow(t *testing.T) {
 			}
 			if !strings.Contains(string(data), canaryPass) {
 				t.Errorf("private proxy configuration does not hold the imported credentials: %s", path)
+			}
+			return nil
+		}
+		if path == proxyStateFile {
+			// proxy.state v2 keys entries by ProxySettings.Key() (address +
+			// username for shared-gateway identity), never by password or token,
+			// and must stay mode 0600.
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+				t.Errorf("proxy.state is not mode 0600: %s", path)
+			}
+			for _, secret := range []string{canaryPass, canaryToken} {
+				if strings.Contains(string(data), secret) {
+					t.Errorf("%s contains a canary secret", path)
+				}
 			}
 			return nil
 		}

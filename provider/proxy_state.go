@@ -374,3 +374,22 @@ func tagProxySourceIfUnset(state *ProxyState, address, source string) {
 	// recovery scouts are ranked partly by provenance (see proxy_scout.go)
 	registerScoutSource(address, entry.Source)
 }
+
+// registerAndPersistStartupProxies resolves stable IDs for launched proxies,
+// registers them in the live registry, tags their provenance in state, and
+// writes proxy.state. Doing this before releasing the startup proxy lock
+// ensures the initial reload and heartbeat see every startup proxy on disk
+// instead of an empty Proxies map.
+func registerAndPersistStartupProxies(state *ProxyState, launchSettings []*connect.ProxySettings, sourceOf map[string]string) error {
+	for _, proxySettings := range launchSettings {
+		key := proxySettings.Key()
+		stableID := resolveProxyID(state, key)
+		proxySettings.Index = stableID
+		// register first: the prune keeps the tag of a registered proxy
+		connect.RegisterProxy(stableID, proxySettings.Address, key)
+		tagProxySourceIfUnset(state, key, sourceOf[key])
+	}
+	state.NextID = currentProxyIDCounter()
+	applyProxyLaunchReasons(state)
+	return writeProxyState(state)
+}

@@ -5156,10 +5156,9 @@ func provide(opts docopt.Opts) {
 		tlog("[no-direct] providing on direct/local IP is disabled; using proxy list only\n")
 	}
 
-	// Persist the initial state snapshot now that all IDs are resolved.
-	proxyState.NextID = currentProxyIDCounter()
-	applyProxyLaunchReasons(proxyState)
-	if err := writeProxyState(proxyState); err != nil {
+	// Resolve IDs, register launched proxies, and persist the initial state
+	// snapshot before releasing the lock or starting the reloader/heartbeat.
+	if err := registerAndPersistStartupProxies(proxyState, launchSettings, proxySourceOf); err != nil {
 		tlog("[proxy] warning: could not write proxy.state: %v\n", err)
 	}
 	releaseProxyLock()
@@ -5185,12 +5184,6 @@ func provide(opts docopt.Opts) {
 		finishProxy(fmt.Sprintf("%d servers", len(allProxySettings)))
 
 		for _, proxySettings := range launchSettings {
-			key := proxySettings.Key()
-			stableID := resolveProxyID(proxyState, key)
-			proxySettings.Index = stableID
-			// register first: the prune keeps the tag of a registered proxy
-			connect.RegisterProxy(stableID, proxySettings.Address, key)
-			tagProxySourceIfUnset(proxyState, key, proxySourceOf[key])
 			fmt.Println(proxyStartupLine(proxySettings))
 		}
 

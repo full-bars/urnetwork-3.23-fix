@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1784,6 +1785,52 @@ func (r *ProxyReloader) reload() {
 		}
 	} else {
 		tlog("[proxy] skipping state prune this cycle: proxy_url.json unavailable\n")
+	}
+
+	// Reconcile running desired proxies that are absent from r.state.Proxies
+	// (e.g. proxy.state was missing, emptied, or recreated externally while
+	// those proxies kept running). Reuse the ID recorded when the proxy was
+	// launched when available so proxy.state matches the live registry.
+	r.cancelMapMu.Lock()
+	var missingRunning []struct {
+		key   string
+		index int
+	}
+	for key := range r.cancelMap {
+		if key == directProxyKey {
+			continue
+		}
+		if _, desired := desiredSet[key]; !desired {
+			continue
+		}
+		if _, ok := r.state.Proxies[key]; ok {
+			continue
+		}
+		idx := 0
+		if r.runningAuth != nil {
+			if prev := r.runningAuth[key]; prev != nil {
+				idx = prev.Index
+			}
+		}
+		missingRunning = append(missingRunning, struct {
+			key   string
+			index int
+		}{key: key, index: idx})
+	}
+	r.cancelMapMu.Unlock()
+	if len(missingRunning) > 0 {
+		sort.Slice(missingRunning, func(i, j int) bool {
+			return missingRunning[i].key < missingRunning[j].key
+		})
+		for _, item := range missingRunning {
+			if item.index > 0 {
+				r.state.Proxies[item.key] = ProxyEntry{ID: item.index}
+				initProxyIDCounter(item.index)
+			} else {
+				resolveProxyID(r.state, item.key)
+			}
+			tagProxySourceIfUnset(r.state, item.key, sourceOf[item.key])
+		}
 	}
 
 	// Persist the new state snapshot. proxyStateMu prevents the heartbeat
