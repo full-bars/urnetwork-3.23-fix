@@ -912,6 +912,9 @@ type peerEncryptionSession struct {
 	// frames are delivered from the peer. Both feed the manager's peerVisit.
 	everVerified bool
 	served       atomic.Bool
+	// visitEnded is set when this session left its peer's visit, so a late
+	// report from it does not touch a newer visit. Guarded by manager.stateLock.
+	visitEnded bool
 	// epoch is the newest handshake epoch — in-flight (handshaking) or, once it
 	// establishes, the established one. A client restart or an inbound
 	// ClientHello on an already-established session installs a fresh in-flight
@@ -1613,7 +1616,7 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 	if becameVerified && self.manager != nil {
 		// the visit leaves the live TLS-only count as soon as a session of the
 		// peer verifies, even when a restart supersedes this epoch below
-		self.manager.noteSessionVerified(self.peerId)
+		self.manager.noteSessionVerified(self)
 	}
 	if ok {
 		if self.afterIdentityPromotedForTest != nil {
@@ -2425,7 +2428,7 @@ func (self *peerEncryptionSession) noteServed() {
 		return
 	}
 	if self.manager != nil {
-		self.manager.noteSessionServed(self.peerId)
+		self.manager.noteSessionServed(self)
 	}
 }
 
@@ -2750,6 +2753,7 @@ func (self *EncryptionSessionManager) startVisitWithLock(peerId Id) {
 // endVisitWithLock removes a session from the peer's visit. When the last one
 // goes, a peer that was served and never verified is counted as TLS only.
 func (self *EncryptionSessionManager) endVisitWithLock(session *peerEncryptionSession) {
+	session.visitEnded = true
 	visit := self.visits[session.peerId]
 	if visit == nil {
 		return
@@ -2797,11 +2801,11 @@ func (self *EncryptionSessionManager) syncVisitTLSOnlyLiveWithLock(visit *peerVi
 // noteSessionServed records that a session delivered application frames from
 // its peer, so the peer enters the live TLS-only count unless one of its
 // sessions has verified an end to end session.
-func (self *EncryptionSessionManager) noteSessionServed(peerId Id) {
+func (self *EncryptionSessionManager) noteSessionServed(session *peerEncryptionSession) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	visit := self.visits[peerId]
-	if visit == nil {
+	visit := self.visits[session.peerId]
+	if visit == nil || session.visitEnded {
 		return
 	}
 	visit.served = true
@@ -2810,11 +2814,11 @@ func (self *EncryptionSessionManager) noteSessionServed(peerId Id) {
 
 // noteSessionVerified records that a session verified its peer's identity, so
 // the peer leaves the live TLS-only count.
-func (self *EncryptionSessionManager) noteSessionVerified(peerId Id) {
+func (self *EncryptionSessionManager) noteSessionVerified(session *peerEncryptionSession) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	visit := self.visits[peerId]
-	if visit == nil {
+	visit := self.visits[session.peerId]
+	if visit == nil || session.visitEnded {
 		return
 	}
 	visit.verified = true

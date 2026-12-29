@@ -98,7 +98,7 @@ func TestTLSOnlyLiveCountTracksVisits(t *testing.T) {
 		if got := live(m); got != 1 {
 			t.Fatal("after served", got)
 		}
-		m.noteSessionVerified(peerId)
+		m.noteSessionVerified(s)
 		if got := live(m); got != 0 {
 			t.Fatal("after verify", got)
 		}
@@ -114,7 +114,7 @@ func TestTLSOnlyLiveCountTracksVisits(t *testing.T) {
 		m := newManager()
 		peerId := NewId()
 		s := m.Acquire(peerId, sequenceTlsRoleServer, false)
-		m.noteSessionVerified(peerId)
+		m.noteSessionVerified(s)
 		s.noteServed()
 		if got := live(m); got != 0 {
 			t.Fatal("verified peer entered", got)
@@ -196,7 +196,7 @@ func TestTLSOnlyLiveCountTracksVisits(t *testing.T) {
 		if got := live(m); got != 2 {
 			t.Fatal("two peers", got)
 		}
-		m.noteSessionVerified(a)
+		m.noteSessionVerified(sa)
 		if got := live(m); got != 1 {
 			t.Fatal("one verified", got)
 		}
@@ -382,5 +382,32 @@ func countTlsOnlyFrames(frames []*protocol.Frame, count *int64) {
 				atomic.AddInt64(count, 1)
 			}
 		}
+	}
+}
+
+// A late report from a session that already left must not change the count of
+// the same peer's next visit.
+func TestTLSOnlyLateReportIgnoredByNextVisit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := NewClientWithDefaults(ctx, NewId(), NewNoContractClientOob())
+	defer client.Cancel()
+	settings := DefaultEncryptionSettings()
+	settings.Mode = EncryptionModeOpportunistic
+	manager := NewEncryptionSessionManager(ctx, client, nil, settings)
+	peerId := NewId()
+	old := manager.Acquire(peerId, sequenceTlsRoleServer, false)
+	old.Release()
+	waitForSessionCount(t, manager, 0)
+	next := manager.Acquire(peerId, sequenceTlsRoleServer, false)
+	defer next.Release()
+	old.noteServed()
+	if n := manager.PQECounts().ActiveTLSOnly; n != 0 {
+		t.Fatal("late served report counted for the next visit", n)
+	}
+	next.noteServed()
+	manager.noteSessionVerified(old)
+	if n := manager.PQECounts().ActiveTLSOnly; n != 1 {
+		t.Fatal("late verified report hid the next visit", n)
 	}
 }
