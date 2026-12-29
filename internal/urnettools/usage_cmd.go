@@ -154,7 +154,7 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	if len(snaps) == 0 {
 		showSession()
 		if direct {
-			fmt.Println("No direct usage history yet.")
+			fmt.Println("No direct usage history yet. Direct tracking starts with this provider version.")
 			return nil
 		}
 		fmt.Printf("No usage history yet for %s (state dir %s).\n", providerLabel(p), stateDir)
@@ -166,7 +166,7 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	if direct {
 		if len(directSnaps) == 0 {
 			showSession()
-			fmt.Println("No direct usage history yet.")
+			fmt.Println("No direct usage history yet. Direct tracking starts with this provider version.")
 			return nil
 		}
 		snaps = directSnaps

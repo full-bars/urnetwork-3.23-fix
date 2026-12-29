@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -33,5 +34,29 @@ func TestStatusTrafficCoversIndependentPeriods(t *testing.T) {
 	}
 	if got := trafficStartLine(tr); got != "billed Oct 1  moved <Dec 28" {
 		t.Fatal(got)
+	}
+}
+
+func TestUsageBeforeFirstHourlyRow(t *testing.T) {
+	dir := t.TempDir()
+	oldFetch, oldProcesses, oldStopped := fetchSnapshotFn, discoverProcessesFn, discoverStoppedFn
+	t.Cleanup(func() { fetchSnapshotFn, discoverProcessesFn, discoverStoppedFn = oldFetch, oldProcesses, oldStopped })
+	discoverProcessesFn = func() []Provider { return []Provider{{StateDir: dir, Running: true}} }
+	discoverStoppedFn = func([]Provider) []Provider { return nil }
+	fetchSnapshotFn = func(Provider) (*NodeSnapshot, json.RawMessage, error) {
+		return &NodeSnapshot{Traffic: &SnapshotTraffic{BillableBytes: 19, TotalBytes: 41, DirectSession: &SessionBytes{Billable: 7, Total: 12}}}, nil, nil
+	}
+	for _, tc := range []struct {
+		direct bool
+		want   string
+	}{{true, "12 B"}, {false, "41 B"}} {
+		out := captureStdout(t, func() {
+			if err := cmdUsageCardsMode(nil, tc.direct); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !strings.Contains(out, "SINCE START") || !strings.Contains(out, tc.want) {
+			t.Fatal(out)
+		}
 	}
 }
