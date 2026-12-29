@@ -325,6 +325,9 @@ type topModel struct {
 	showLifetimeTraffic bool
 	hideNowBytes        bool
 	uniqueClientRows    int
+	// showEncryption replaces the Now panel's compact pq/cl/tls row with the
+	// full encryption breakdown table while the Now popup is open.
+	showEncryption bool
 
 	// The steady axis of each graph: one pair for the provider's own history
 	// and one per graph window, so a level change does not carry a scale.

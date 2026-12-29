@@ -14,7 +14,7 @@ func (m *topModel) drawDetails(b *tui.Buffer) {
 	case "goroutines":
 		w, h = min(b.Width(), 100), min(b.Height(), 30)
 	case "now":
-		w, h = min(b.Width(), 78), min(b.Height(), 26)
+		w, h = min(b.Width(), 78), min(b.Height(), 32)
 	case "extender":
 		w, h = min(b.Width(), 82), min(b.Height(), 30)
 	case "internals":
@@ -92,14 +92,21 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 	prevLifetime := m.showLifetimeTraffic
 	prevHideBytes := m.hideNowBytes
 	prevUnique := m.uniqueClientRows
+	prevEncryption := m.showEncryption
 	defer func() {
 		m.showPeaks = prevPeaks
 		m.showFamilyRates = prevFamily
 		m.showLifetimeTraffic = prevLifetime
 		m.hideNowBytes = prevHideBytes
 		m.uniqueClientRows = prevUnique
+		m.showEncryption = prevEncryption
 	}()
 
+	encRows := 0
+	if m.snap != nil {
+		encRows = len(encryptionPopupLines(m.snap, content.Width(), m.theme.ASCII))
+	}
+	m.showEncryption = encRows > 0
 	m.hideNowBytes = false
 	m.showLifetimeTraffic = m.hasTraffic()
 	_, _, _, _, haveFamily := m.familyRates()
@@ -138,8 +145,9 @@ func (m *topModel) drawNowPopup(content *tui.Buffer) {
 		} else {
 			n += 3 // current, 1m and 5m average
 		}
-		n += 3 // clients, sessions and pressure
-		n++    // reserved row for restart pending
+		n += 2 // clients and pressure
+		n += encRows
+		n++ // reserved row for restart pending
 		n += m.uniqueClientRows
 		return n + reasonLines
 	}

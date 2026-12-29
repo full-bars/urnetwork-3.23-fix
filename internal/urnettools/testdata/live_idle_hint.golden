@@ -1,6 +1,10 @@
 [1;36mLive[0m (provider v3.23.0-fix.32.1)   [33mIDLE[0m
   throughput  0 B/s   1m 0 B/s   5m 120 B/s   ▁▁▁▁▁▁▁▁▁▁▁▁
-  clients     0 (sessions: 200 pqe, 12 classical)
+  clients     0
+  encryption                             now  all time
+              post-quantum sessions      200   unknown  TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records
+              classical sessions          12   unknown  TLS 1.3, X25519 key exchange; AES-256-GCM records
+              TLS only peers         unknown   unknown  no end to end session; transport TLS to the platform only
   proxies     0 connected  [31m[0m[90m░░░░░░░░░░░░[0m
               58 not connected: 12 connecting, 46 dead
   uptime      3d 4h   last restart: unclean

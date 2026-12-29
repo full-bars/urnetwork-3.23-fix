@@ -72,6 +72,8 @@ func blendTestSnapshot(withV6 bool) *NodeSnapshot {
 	ltBill := uint64(256 * 1024 * 1024 * 1024 * 1024)
 	ltTot := uint64(390 * 1024 * 1024 * 1024 * 1024)
 
+	tlsOnlyLive := 3
+	blendLtPQE, blendLtClas, blendLtTLS := uint64(2081), uint64(270), uint64(341)
 	snap := &NodeSnapshot{
 		Version:       "v3.23.0-fix",
 		State:         "flowing",
@@ -80,7 +82,10 @@ func blendTestSnapshot(withV6 bool) *NodeSnapshot {
 		Clients:       212,
 		Pressure:      0.42,
 		Proxies:       SnapshotProxies{Up: 58, Degraded: 2, Connecting: 0, Dead: 0},
-		Sessions:      SnapshotSessions{PQE: 200, Classical: 12},
+		Sessions: SnapshotSessions{
+			PQE: 200, Classical: 12, TLSOnly: &tlsOnlyLive,
+			Lifetime: &SnapshotSessionLifetime{PQE: &blendLtPQE, Classical: &blendLtClas, TLSOnly: &blendLtTLS},
+		},
 		UniqueClients: &SnapshotUniqueClients{Lifetime: 4820, Hour: 240, Day: 1210},
 		Rate: SnapshotRate{
 			NowBps:                 billTx.NowBps + billRx.NowBps,
@@ -410,7 +415,7 @@ func TestTopBlendPopupsContainAllFields(t *testing.T) {
 
 	// N = Now popup
 	nowTxt := renderPopup('N', 120, 40)
-	for _, want := range []string{"Now", "h3:hybrid", "RATE", "billable", "total", "family", "BYTES", "session", "lifetime", "clients", "212", "uniq", "sessions", "200 pqe", "pressure", "RESTART PENDING"} {
+	for _, want := range []string{"Now", "h3:hybrid", "RATE", "billable", "total", "family", "BYTES", "session", "lifetime", "clients", "212", "uniq", "ENCRYPTION", "post-quantum sessions", "2081", "classical sessions", "270", "TLS only peers", "341", "pressure", "RESTART PENDING"} {
 		if !strings.Contains(nowTxt, want) {
 			t.Errorf("Now popup missing %q:\n%s", want, nowTxt)
 		}

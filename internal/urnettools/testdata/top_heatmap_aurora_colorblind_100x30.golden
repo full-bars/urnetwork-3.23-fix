@@ -10,7 +10,7 @@
 │    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒⠒⠒⠒⠋⠉⠉⠁        ⠈⠉⠉⠙⠒⠒⠲⠒⠒⠒⠋⠉⠉⠁        ⠈⠉⠉⠙⠒⠒⠒││ moved        90G        -  │
 ╰ Cube-root scale  ◆ peak ───────────────────────────────────────────╯│                            │
 ╭ Proxies ───────────────────────────────────────────────────────────╮│clients   212               │
-│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││sessions  200 pqe / 12 cl   │
+│oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││sessions  pq200 cl12 tls3   │
 │oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││pressure  ██▊░░░░░░░░░░ 0.21│
 │oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││                            │
 │oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo││                            │

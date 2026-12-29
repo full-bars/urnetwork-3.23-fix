@@ -1300,7 +1300,25 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			row("uniq", fmt.Sprintf("%d (%d/%d)", u.Lifetime, u.Hour, u.Day), tui.Style{})
 		}
 	}
-	row("sessions", fmt.Sprintf("%d pqe / %d cl", s.Sessions.PQE, classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)), tui.Style{})
+	if m.showEncryption {
+		lines := encryptionPopupLines(s, b.Width(), th.ASCII)
+		for i, ln := range lines {
+			if y >= b.Height() {
+				break
+			}
+			style := tui.Style{}
+			switch {
+			case i == 0:
+				style = th.Accent
+			case i > len(encryptionRows(s)):
+				style = th.Dim
+			}
+			b.Put(tui.Truncate(ln, b.Width(), th.ASCII), 0, y, style)
+			y++
+		}
+	} else {
+		row("sessions", fmt.Sprintf("pq%d cl%d tls%s", s.Sessions.PQE, s.Sessions.Classical, encryptionShortCount(s)), tui.Style{})
+	}
 	tui.DrawBar(b.Sub(tui.Rect{Y: y, W: b.Width(), H: 1}), tui.Bar{
 		Label: "pressure", LabelWidth: topKeyColumn - 1, Value: fmt.Sprintf("%.2f", s.Pressure), Frac: s.Pressure,
 		LabelStyle: th.Dim, Fill: th.Level(s.Pressure, 0.7, 0.9), Empty: th.Dim,

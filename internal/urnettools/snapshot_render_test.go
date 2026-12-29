@@ -99,12 +99,62 @@ func TestRenderLiveBlockMinimalOptionals(t *testing.T) {
 	s.Resources.MemLimitBytes, s.Resources.RSSBytes = nil, nil
 	s.Resources.OpenFDs, s.Resources.FDLimit = nil, nil
 	out := renderLiveBlock(s, liveOpts{}, "")
-	for _, bad := range []string{"limit", "RSS", "fds", " to "} {
+	for _, bad := range []string{"limit", "RSS", "fds", "v3.23.0-fix.32.0 to"} {
 		if strings.Contains(out, bad) {
 			t.Fatalf("omitted field %q leaked into output:\n%s", bad, out)
 		}
 	}
 	assertGolden(t, "live_minimal_optionals", out)
+}
+
+func TestRenderLiveBlockEncryptionTable(t *testing.T) {
+	s := loadSnapshotFixture(t, "node_snapshot_v1.json")
+	wide := renderLiveBlock(s, liveOpts{Width: 200}, "")
+	for _, want := range []string{
+		"encryption", "now", "all time",
+		"post-quantum sessions", "2081", "classical sessions", "270",
+		"TLS only peers", "341",
+		"TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records",
+		"TLS 1.3, X25519 key exchange; AES-256-GCM records",
+		"no end to end session; transport TLS to the platform only",
+	} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide status missing %q:\n%s", want, wide)
+		}
+	}
+	for _, ln := range strings.Split(wide, "\n") {
+		if strings.Contains(ln, "TLS only peers") || strings.Contains(ln, "encryption ") || strings.Contains(ln, "classical sessions") || strings.Contains(ln, "post-quantum sessions") {
+			if strings.Contains(ln, "unknown") {
+				t.Fatalf("reported values must not read unknown: %q", ln)
+			}
+		}
+	}
+	narrow := renderLiveBlock(s, liveOpts{Width: 80}, "")
+	if !strings.Contains(narrow, "detail") || !strings.Contains(narrow, "AES-256-GCM") {
+		t.Fatalf("narrow status missing the detail line:\n%s", narrow)
+	}
+	if strings.Contains(narrow, "key exchange; AES-256-GCM records") {
+		t.Fatalf("narrow status must keep the parameter names on the detail line:\n%s", narrow)
+	}
+
+	// An older provider that reports neither live TLS only peers nor the
+	// persisted totals keeps those figures unknown.
+	old := loadSnapshotFixture(t, "node_snapshot_v1_idle_minimal.json")
+	unknown := renderLiveBlock(old, liveOpts{Width: 200}, "")
+	if !strings.Contains(unknown, "TLS only peers") || !strings.Contains(unknown, "unknown") {
+		t.Fatalf("unreported figures must stay unknown:\n%s", unknown)
+	}
+
+	// A recorded key-exchange group other than the two defaults is named.
+	s.Sessions.Handshake = &SnapshotHandshake{Curves: []SnapshotHandshakeCurve{{Curve: "SecP256r1MLKEM768", Count: new(int64(4))}}}
+	other := renderLiveBlock(s, liveOpts{Width: 200}, "")
+	if !strings.Contains(other, "negotiated group SecP256r1MLKEM768 (4)") {
+		t.Fatalf("recorded other group missing:\n%s", other)
+	}
+	narrowOther := renderLiveBlock(s, liveOpts{Width: 80}, "")
+	if !strings.Contains(narrowOther, "recorded") || !strings.Contains(narrowOther, "SecP256r1MLKEM768 (4)") {
+		t.Fatalf("narrow recorded other group missing:\n%s", narrowOther)
+	}
 }
 
 func TestRenderLiveBlockNarrow80(t *testing.T) {

@@ -10,7 +10,7 @@
 │    40 MiB/s┤    ⠈⠉⠉⠙⠒⠒⠒⠒⠒│  Dot fade time     ◂ 5 s ▸                 │oved        90G        -  │
 ╰ Cube-root scale  ◆ peak ─│  Dot motion        ◂ pulse ▸               │                          │
 ╭ Total traffic, 10m ──────│  Heatmap style     ◂ Glow ▸                │ients   212               │
-│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒⠒⠲│  Heatmap view      ◂ Health ▸              │ssions  200 pqe / 12 cl   │
+│    60 MiB/s┤   ⣀⣀⣠⠤⠤⠤⠖⠒⠒⠲│  Heatmap view      ◂ Health ▸              │ssions  pq200 cl12 tls3   │
 │            │⠚⠉⠉⠁         │  Capability scan   ◂ press Enter ▸         │essure  ██▊░░░░░░░░░░ 0.21│
 │            │             │  Reset traffic     ◂ confirm ▸             │                          │
 │       0 B/s┤             │  Reset clients     ◂ confirm ▸             │                          │

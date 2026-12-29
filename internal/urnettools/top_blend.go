@@ -449,9 +449,9 @@ func (m *topModel) drawBlendSummaryStrip(b *tui.Buffer) {
 	sBox := tui.DrawBox(b.Sub(cols[1]), "SESSIONS", th.Frame, th.Border, th.Dim, th.ASCII)
 	if m.snap != nil {
 		s := m.snap
-		kvRight(sBox, 0, "Clients", strconv.Itoa(s.Clients), tui.Style{})
-		kvRight(sBox, 1, "PQE", strconv.Itoa(s.Sessions.PQE), tui.Style{})
-		kvRight(sBox, 2, "Classic", strconv.Itoa(classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)), tui.Style{})
+		kvRight(sBox, 0, "PQE", strconv.Itoa(s.Sessions.PQE), tui.Style{})
+		kvRight(sBox, 1, "Classical", strconv.Itoa(s.Sessions.Classical), tui.Style{})
+		kvRight(sBox, 2, "TLS only", encryptionShortCount(s), tui.Style{})
 	} else {
 		sBox.Put("no data", 0, 0, th.Dim)
 	}

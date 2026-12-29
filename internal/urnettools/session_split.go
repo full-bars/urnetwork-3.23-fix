@@ -1,14 +1,109 @@
 package urnettools
 
-// classicalSessions is the number of clients that are not on a post-quantum
-// session: every client except the ones counted as post-quantum.
-//
-// The provider counts a session only after an end to end key exchange has
-// finished. A client that never starts one, such as an older client or one that
-// falls back to plaintext, is in neither of the provider's two counts, so the
-// provider's classical count alone is almost always 0. The counted classical
-// sessions are kept as a floor so the figure never drops below what the
-// provider did count.
-func classicalSessions(clients, pqe, counted int) int {
-	return max(clients-pqe, counted, 0)
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// What each encryption kind uses, verified against the connect session code:
+// transfer_encrypt.go requires TLS 1.3 and offers X25519MLKEM768 then X25519
+// (DefaultSequencePostQuantumCurves), and transfer_encrypt_record.go wraps
+// records with AES-256-GCM from the TLS exporter. A peer with no verified end
+// to end session only has the transport TLS to the platform.
+const (
+	encryptionPQEUses       = "TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records"
+	encryptionClassicalUses = "TLS 1.3, X25519 key exchange; AES-256-GCM records"
+	encryptionTLSOnlyUses   = "no end to end session; transport TLS to the platform only"
+)
+
+// encryptionUnknown is shown when the provider does not report a figure. It
+// stays unknown rather than reading as a zero count.
+const encryptionUnknown = "unknown"
+
+// encryptionRow is one row of the provider-counted encryption breakdown.
+type encryptionRow struct {
+	Name    string
+	Unit    string
+	Now     string
+	AllTime string
+	Uses    string
+}
+
+// encryptionRows is the provider's counted breakdown: active end to end
+// sessions by key-exchange family, live peers with no verified end to end
+// session, and the persisted all-time totals. Classical is the provider's
+// counted value, never inferred from clients minus post-quantum. PQE and
+// classical count sessions; TLS only counts peers.
+func encryptionRows(s *NodeSnapshot) []encryptionRow {
+	if s == nil {
+		return nil
+	}
+	rows := []encryptionRow{
+		{Name: "post-quantum", Unit: "sessions", Now: strconv.Itoa(s.Sessions.PQE), AllTime: encryptionUnknown, Uses: encryptionPQEUses},
+		{Name: "classical", Unit: "sessions", Now: strconv.Itoa(s.Sessions.Classical), AllTime: encryptionUnknown, Uses: encryptionClassicalUses},
+		{Name: "TLS only", Unit: "peers", Now: encryptionUnknown, AllTime: encryptionUnknown, Uses: encryptionTLSOnlyUses},
+	}
+	if s.Sessions.TLSOnly != nil {
+		rows[2].Now = strconv.Itoa(*s.Sessions.TLSOnly)
+	}
+	if lt := s.Sessions.Lifetime; lt != nil {
+		if lt.PQE != nil {
+			rows[0].AllTime = strconv.FormatUint(*lt.PQE, 10)
+		}
+		if lt.Classical != nil {
+			rows[1].AllTime = strconv.FormatUint(*lt.Classical, 10)
+		}
+		if lt.TLSOnly != nil {
+			rows[2].AllTime = strconv.FormatUint(*lt.TLSOnly, 10)
+		}
+	}
+	return rows
+}
+
+// recordedOtherCurves lists the key-exchange groups the provider's handshake
+// histogram recorded that are not the two the code offers by default, so the
+// names above never claim a group when another one answered.
+func recordedOtherCurves(s *NodeSnapshot) []string {
+	if s == nil || s.Sessions.Handshake == nil {
+		return nil
+	}
+	var out []string
+	for _, c := range s.Sessions.Handshake.Curves {
+		if c.Curve == "" || c.Curve == "none" || c.Count == nil || *c.Count <= 0 {
+			continue
+		}
+		if c.Curve == "X25519MLKEM768" || c.Curve == "X25519" {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s (%d)", c.Curve, *c.Count))
+	}
+	return out
+}
+
+// encryptionDetailLine is the compact naming line for narrow screens.
+func encryptionDetailLine(s *NodeSnapshot) string {
+	line := "post-quantum TLS 1.3 X25519MLKEM768, classical TLS 1.3 X25519, both AES-256-GCM; TLS only no e2e, platform TLS only"
+	if extra := recordedOtherCurves(s); len(extra) > 0 {
+		line += "; recorded group " + strings.Join(extra, ", ")
+	}
+	return line
+}
+
+// encryptionShortCount is the compact sidebar value for live TLS-only peers:
+// the count, or "?" when the provider does not report it.
+func encryptionShortCount(s *NodeSnapshot) string {
+	if s == nil || s.Sessions.TLSOnly == nil {
+		return "?"
+	}
+	return strconv.Itoa(*s.Sessions.TLSOnly)
+}
+
+// maxEncryptionCellWidth is the widest value in a column, for alignment.
+func maxEncryptionCellWidth(cells []string) int {
+	w := 0
+	for _, c := range cells {
+		w = max(w, len(c))
+	}
+	return w
 }

@@ -3,6 +3,7 @@ package urnettools
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -200,6 +201,76 @@ func wrapRow(r liveRow, width int) []string {
 	return append(lines, strings.TrimRight(cur, " "))
 }
 
+// encryptionStatusLines draws the Live block's encryption breakdown: a table
+// of post-quantum, classical and TLS only with now and all time columns, units
+// on each row. A terminal wide enough for the parameter names gets one beside
+// each row; a narrower one gets a single compact detail line (which wraps).
+func encryptionStatusLines(s *NodeSnapshot, o liveOpts) []string {
+	rows := encryptionRows(s)
+	if len(rows) == 0 {
+		return nil
+	}
+	names := make([]string, len(rows))
+	nows := make([]string, len(rows))
+	alls := make([]string, len(rows))
+	for i, r := range rows {
+		names[i] = r.Name + " " + r.Unit
+		nows[i] = r.Now
+		alls[i] = r.AllTime
+	}
+	nameW := maxEncryptionCellWidth(names)
+	nowW := max(maxEncryptionCellWidth(nows), len("now"))
+	allW := max(maxEncryptionCellWidth(alls), len("all time"))
+	prefix := fmt.Sprintf("  %-*s  ", liveLabelWidth, "encryption")
+	indent := strings.Repeat(" ", liveIndent)
+	tableWidth := liveIndent + nameW + 2 + nowW + 2 + allW
+
+	wrapNarrow := func(lines []string) []string {
+		detail := liveRow{label: "detail", sep: " ", segs: strings.Fields(encryptionDetailLine(s))}
+		return append(lines, wrapRow(detail, o.Width)...)
+	}
+
+	// Too narrow for the three columns: name each row as one wrapped sentence.
+	if o.Width > 0 && tableWidth > o.Width {
+		var out []string
+		for _, r := range rows {
+			text := fmt.Sprintf("%s: %s now, %s all time %s", r.Name, r.Now, r.AllTime, r.Unit)
+			for _, ln := range wrapText(text, max(o.Width-2, 1), 64, o.ASCII) {
+				out = append(out, "  "+ln)
+			}
+		}
+		return wrapNarrow(out)
+	}
+
+	out := []string{strings.TrimRight(prefix+strings.Repeat(" ", nameW)+"  "+fmt.Sprintf("%*s  %*s", nowW, "now", allW, "all time"), " ")}
+	for i := range rows {
+		out = append(out, strings.TrimRight(fmt.Sprintf("%s%-*s  %*s  %*s", indent, nameW, names[i], nowW, nows[i], allW, alls[i]), " "))
+	}
+
+	// The parameter names fit on each row only on a wide terminal.
+	wide := o.Width <= 0
+	if !wide {
+		wide = true
+		for _, r := range rows {
+			if tableWidth+2+len(r.Uses) > o.Width {
+				wide = false
+				break
+			}
+		}
+	}
+	if !wide {
+		return wrapNarrow(out)
+	}
+	for i, r := range rows {
+		out[i+1] += "  " + r.Uses
+	}
+	if extra := recordedOtherCurves(s); len(extra) > 0 {
+		rec := liveRow{label: "recorded", sep: ", ", segs: []string{"negotiated group " + strings.Join(extra, ", ")}}
+		out = append(out, wrapRow(rec, o.Width)...)
+	}
+	return out
+}
+
 // renderLiveBlock draws the live section of `urnet-tools status`. Every line
 // ends in a newline; the block starts with a header, no leading blank line.
 // pressureSummary, when non-empty, is the provider's persisted one-sentence
@@ -275,9 +346,10 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		emit(rateRow("throughput", s.Rate.NowBps, s.Rate.Avg1mBps, s.Rate.Avg5mBps, s.Rate.HistoryBps))
 	}
 
-	emit(liveRow{label: "clients", segs: []string{
-		fmt.Sprintf("%d (sessions: %d pqe, %d classical)", s.Clients, s.Sessions.PQE, classicalSessions(s.Clients, s.Sessions.PQE, s.Sessions.Classical)),
-	}})
+	emit(liveRow{label: "clients", segs: []string{strconv.Itoa(s.Clients)}})
+	for _, ln := range encryptionStatusLines(s, o) {
+		b.WriteString(ln + "\n")
+	}
 
 	pool := proxyPoolBreakdown(s.Proxies)
 	proxyRow := liveRow{label: "proxies", segs: []string{pool.ConnectedLine()}}

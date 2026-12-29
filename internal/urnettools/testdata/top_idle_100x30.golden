@@ -5,7 +5,7 @@
 │            │                                                       ││1m avg    0 B/s             │
 │            │                                                       ││5m avg    120 B/s           │
 │            │                                                       ││clients   0                 │
-│            │                                                       ││sessions  200 pqe / 12 cl   │
+│            │                                                       ││sessions  pq200 cl12 tls?   │
 │            │                                                       ││pressure  ██▊░░░░░░░░░░ 0.21│
 │            │                                                       ││                            │
 │       0 B/s┤⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀││all 58 proxies down or      │

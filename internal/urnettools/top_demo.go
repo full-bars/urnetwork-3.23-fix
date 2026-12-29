@@ -258,6 +258,11 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 	// The load swings between 0.3 and 0.9 of a core, so the CPU seconds are its
 	// running total.
 	cpuSeconds := 0.6*s - 15*math.Cos(s/50)
+	liveTLSOnly := int(1120+30*math.Sin(s/75)) - int(90+20*math.Sin(s/70)) - 60
+	if liveTLSOnly < 0 {
+		liveTLSOnly = 0
+	}
+	lifetimePQE, lifetimeClas, lifetimeTLS := uint64(2081), uint64(270), uint64(341)
 	return &NodeSnapshot{
 		V:               1,
 		Version:         "v3.23.0-fix.demo",
@@ -278,6 +283,8 @@ func (d demoTopSource) Fetch(Provider) (*NodeSnapshot, error) {
 		Clients: 150 + int(60*math.Sin(s/90)),
 		Sessions: SnapshotSessions{
 			PQE: 90 + int(20*math.Sin(s/70)), Classical: 60,
+			TLSOnly:  &liveTLSOnly,
+			Lifetime: &SnapshotSessionLifetime{PQE: &lifetimePQE, Classical: &lifetimeClas, TLSOnly: &lifetimeTLS},
 			Handshake: &SnapshotHandshake{
 				Attempts: new(int64(2743)), TLSOK: new(int64(2607)), TLSFailed: new(int64(128)),
 				Verified: new(int64(2351)), IdentityFailed: new(int64(12)),

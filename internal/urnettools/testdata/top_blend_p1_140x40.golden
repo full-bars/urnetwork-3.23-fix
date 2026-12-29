@@ -31,9 +31,9 @@
 │44s         v6 strip          now││44s         v6 strip          now││44s         v6 strip          now││44s         v6 strip          now│
 ╰─────────────────────────────────╯╰─────────────────────────────────╯╰─────────────────────────────────╯╰─────────────────────────────────╯
 ╭ PROXIES ────────────────────────╮╭ SESSIONS ───────────────────────╮╭ RESOURCES ──────────────────────╮╭ BYTES ──────────────────────────╮
-│Connected                 58 / 60││Clients                       212││Heap                  1.8/4.0 GiB││Session                  90.0 GiB│
-│Dropped                         2││PQE                           200││RSS                       2.1 GiB││Billable                 45.0 GiB│
-│Connecting                      0││Classic                        12││File descriptors      310 / 65536││Lifetime billed         256.0 TiB│
+│Connected                 58 / 60││PQE                           200││Heap                  1.8/4.0 GiB││Session                  90.0 GiB│
+│Dropped                         2││Classical                      12││RSS                       2.1 GiB││Billable                 45.0 GiB│
+│Connecting                      0││TLS only                        3││File descriptors      310 / 65536││Lifetime billed         256.0 TiB│
 ╰─────────────────────────────────╯╰─────────────────────────────────╯╰─────────────────────────────────╯╰─────────────────────────────────╯
  X EXTENDER  serving 37 clients  912 / 24h   5820 / 7d   41032 / all  DNS 4053 DOWN  ipv6 not active               ↓ in  ↑ out  since start
  tcp443 ↓800.0M ↑200.0M v4 60% v6 40%  udp443 ↓320.0M ↑80.0M v4 75% v6 25%  udp4053 ↓48.0M ↑12.0M v4 50% v6 50%  udp53 ↓16.0M ↑4.0M
