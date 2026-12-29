@@ -23,7 +23,11 @@ The everyday `urnet-tools` and `urnetwork` commands. See [urnet-tools](urnet-too
 | `urnet-tools hotswap` | Swap to an updated binary without a gap where no process is running (needs a `Type=notify` unit; otherwise `update` falls back to a restart). Proxy connections still ramp back over about 30 s. Procedure and measured costs: [docs/HotSwap.md](HotSwap) |
 | `urnet-tools config [--json]` | Show every provider setting with the source it came from, so you can see which writer won |
 | `urnet-tools history [limit]` | Read the provider's command audit trail, now including lifecycle events (start, hotswap, shutdown) alongside `set`/`clear` changes |
-| `urnet-tools top` (or `urtop` on Linux) | Live full-screen dashboard with ten pages (Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4/IPv6, Bytes, Host), fixed graph scales, color themes, clipboard copy and a fix for systemd lingering |
+| `urnet-tools top [--style split\|blend] [--theme <name>]` (or `urtop` on Linux) | Live full-screen dashboard with ten pages (Overview, Lanes, Gauges, Traffic, Billable, Total, Transports, IPv4/IPv6, Bytes, Host), fixed graph scales, two layouts (`split`, `blend`), color themes, clipboard copy and a fix for systemd lingering |
+| `urnet-tools diag [--profile] [--share]` | A provider misbehaves and you need evidence for support. The default is a light bundle with no CPU profile. `--profile` adds a forced garbage collection and a 30 second CPU profile. `--share` also writes a redacted archive that is safe to send |
+| `urnet-tools proxy doctor [--json] [--dry-run]` | Proxies are missing or earn nothing and you want the reason in plain words. The first line is the verdict. Exit code 0 means no warnings, 2 means warnings |
+| `urnet-tools extender status` | You want the active extender ports, the IPv4 and IPv6 state, the peers and any issues |
+| `urnet-tools fleet wallet status\|set\|check\|clear` | You want to set or check the optional payout wallet check for Top 200 auto-signing. The address is read from a prompt or stdin and never printed |
 | `urnet-tools dashboard` | Terminal status panel: state, active settings, proxy sources, restart warnings |
 | `urnet-tools metrics on/off` | Toggle the Prometheus `/metrics` endpoint live, no restart |
 | `urnet-tools profile [name]` | Show or set the memory and GC tuning profile |
@@ -55,4 +59,7 @@ cat proxies.txt | urnet-docker proxy paste
 urnet-docker proxy traffic
 urnet-docker direct status
 urnet-docker usage
+urnet-docker diag
+urnet-docker proxy doctor
+urnet-docker set help
 ```

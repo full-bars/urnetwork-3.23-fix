@@ -124,7 +124,7 @@ urnet-tools extender enable
 
 `on` and `off` work too. Both apply to the running provider at once, with no restart and no unit file or drop-in. The setting is stored by the provider's control socket, so it survives restarts and updates.
 
-`URNETWORK_EXTENDER=off` in the environment still works as a startup default. The control setting beats it, and an unrecognised value is ignored (the default, on, applies) and logged. In Docker, where `urnet-tools extender` is not available, use the environment variable and restart the container.
+`URNETWORK_EXTENDER=off` in the environment still works as a startup default. The control setting beats it, and an unrecognised value is ignored (the default, on, applies) and logged. In Docker, read the extender lines with `docker logs <container> | grep 🌉`. To turn the role off at start, set `URNETWORK_EXTENDER=off` and restart the container.
 
 The role runs from the provider's direct slot, because only that slot's egress is this host's own address. Configured proxies do not prevent it. A proxy can never be an extender, because the platform would dial the proxy's address and no part of this provider listens there. Turning direct providing off (`urnet-tools direct off`) does stop the role. The provider then logs `[extender] off: direct providing is disabled` and carries on without it. A proxied provider marks its platform connection. The platform may count that connection at no head unit, capture-the-flag unit or extender unit. A bound proxy slot earns no pool share.
 
@@ -511,7 +511,7 @@ In every case:
 
 - The auth code is single-use. Keep `/root/.urnetwork` on a persistent volume: after the first start the saved login is used (`-e AUTH=authcode` with no code works), and the volume also keeps the extender identity and listing.
 - No extender variable is needed. To keep the role off in a container, set `-e URNETWORK_EXTENDER=off`.
-- `urnet-tools extender` is not available inside the container. Read the state with `docker logs <container> | grep 🌉` (the `[health][extender]` line repeats every few minutes) and control the role with the environment variable.
+- Read the state with `docker logs <container> | grep 🌉` (the `[health][extender]` line repeats every few minutes). Control the role with the environment variable `URNETWORK_EXTENDER`.
 - The port also has to be open on the host's firewall and forwarded by whatever sits in front of the host.
 
 ## Reading the log

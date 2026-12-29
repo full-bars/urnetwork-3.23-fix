@@ -26,7 +26,10 @@ Read `summary.txt` first. The verdict is at the top. Files in the bundle:
 | `settings.txt` | Effective settings with their source, credentials removed |
 | `metrics.txt` | One Prometheus metrics snapshot |
 | `gossip-events.json` | Recent structured gossip events |
+| `vitals.txt` | Vitals for the last 24 hours: memory, open files, load, goroutines and connections, with the time each peak happened. Written by the tool. |
 | `tool-notes.txt` | Where the tool collected its log lines |
+
+The vitals history comes from the running provider. If the provider does not answer, the tool reads its vitals segment files instead. The read is size-bounded and forces no garbage collection.
 
 Treat the bundle as sensitive. Profiles can contain session tokens or other private data. Review it before sharing and use a private channel.
 

@@ -36,6 +36,8 @@ urnet-tools self-update              # same, for the process/systemd tool
 
 `urnet-docker` forwards `direct`, `usage`, `rename`, `sn-status`, `top`, `show-ip`, `history`, `metrics`, `config`, `diag`, `proxy paste`, `proxy audit`, `proxy scan` and `proxy doctor` to the Go client inside the image. The shell wrapper still owns the commands it already implemented.
 
+`urnet-docker` has its own `set`, `rename`, `fast-auth`, `session`, `self-heal` and `diag` commands. Each one runs the matching `urnet-tools` command in the container. `urnet-docker` has no `unset`, `get`, `extender` or `fleet` command. To run one of these, use `urnet-docker exec --unit <unit> -- urnet-tools <command>`.
+
 Inside the container, `urnet-tools` routes these commands to the Go client:
 
 - `status` and `top`

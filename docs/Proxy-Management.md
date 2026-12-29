@@ -286,6 +286,17 @@ urnet-tools proxy traffic                            # Binary
 docker exec urfix cat /root/.urnetwork/proxy_traffic.state  # Docker
 ```
 
+### 🩺 Proxy Doctor
+`urnet-tools proxy doctor` says in plain words why proxies are missing or earn nothing. The first line is the verdict. Below it are the warnings, the billable traffic of the up proxies, what the platform says about the idle proxies, and the local details (caps, proxies not running, proxies not up).
+
+```sh
+urnet-tools proxy doctor              # Binary, in a terminal
+urnet-tools proxy doctor --json       # every proxy, asks the platform nothing
+urnet-tools proxy doctor --dry-run    # no platform questions, saves nothing
+```
+
+The doctor changes no setting and stops no proxy. In a terminal it may ask the platform about the idle proxies and save the answers for 6 hours. It asks again no sooner than 5 minutes after a run. `--json` and `--dry-run` ask the platform nothing. Exit code 0 means no warnings. Exit code 2 means warnings. Exit code 1 means the state could not be read.
+
 ## Why a proxy is not running
 
 Each entry in `proxy.state` can carry `last_launch_error` and `last_launch_at`. The first says why the last launch did not stay up, or why the proxy is held. The second says when that was.

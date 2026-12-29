@@ -170,6 +170,8 @@ On Windows, use a Windows path: `urnet-tools proxy add "$env:USERPROFILE\Downloa
 | Read the logs | `urnet-tools logs` (`urlogs` on Linux) |
 | Add proxies | `urnet-tools proxy add <file or URL>` |
 | Find bad proxies | `urnet-tools proxy health` |
+| Find out why proxies earn nothing | `urnet-tools proxy doctor` |
+| Capture diagnostics for support | `urnet-tools diag` (add `--share` for a copy that is safe to send) |
 | Remove dead proxies | `urnet-tools proxy remove-dead` |
 | Cap how many proxies run | `urnet-tools proxy trim <count>` |
 | See traffic totals | `urnet-tools usage` |
