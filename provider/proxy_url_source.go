@@ -486,11 +486,11 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 			return fmt.Errorf("could not update proxy.state: %w", err)
 		}
 	} else {
+		for _, key := range healthyKeys(addrsBySource["url"], connect.ProxyHealthByKey) {
+			tlog("🧯 [proxy][pressure] shedding HEALTHY proxy %s (last resort, pool over target)\n", proxyKeyDisplay(key))
+		}
 		now := time.Now()
 		for _, key := range addrsBySource["url"] {
-			if connect.ProxyHealthByKey()[key].Health == "up" {
-				tlog("🧯 [proxy][pressure] shedding HEALTHY proxy %s (last resort, pool over target)\n", proxyKeyDisplay(key))
-			}
 			applyShedBackoff(key, now)
 		}
 	}
@@ -2104,3 +2104,19 @@ func outageEvictionHoldLog(what string) {
 // evicting the proxy. During an outage every proxy fails to authenticate, so it
 // must not.
 func proxyGiveUpMayCount() bool { return !degradedReaperFrozen() }
+
+// healthyKeys returns the keys whose proxy is up. It reads the health map once:
+// every read copies the whole registry under its lock.
+func healthyKeys(keys []string, health func() map[string]connect.ProxyHealthStatus) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	live := health()
+	var up []string
+	for _, key := range keys {
+		if live[key].Health == "up" {
+			up = append(up, key)
+		}
+	}
+	return up
+}

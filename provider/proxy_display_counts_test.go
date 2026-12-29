@@ -94,3 +94,14 @@ func TestHasRealProxy(t *testing.T) {
 		t.Fatal("direct plus proxy health map reported no real proxy")
 	}
 }
+
+func TestHealthyKeysReadsTheRegistryOnce(t *testing.T) {
+	reads := 0
+	got := healthyKeys([]string{"a", "b", "c"}, func() map[string]connect.ProxyHealthStatus {
+		reads++
+		return map[string]connect.ProxyHealthStatus{"a": {Health: "up"}, "b": {Health: "dead"}}
+	})
+	if reads != 1 || len(got) != 1 || got[0] != "a" {
+		t.Fatalf("reads=%d healthy=%v, want one read and only a", reads, got)
+	}
+}
