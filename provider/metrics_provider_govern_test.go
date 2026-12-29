@@ -17,10 +17,32 @@ func TestGovernHealthLine_CarriesTheOperatorFacts(t *testing.T) {
 	for _, want := range []string{
 		"[health][govern]", "mode=enforce", "verdict=degraded", "rate=8.0/s",
 		"waiting=3100", "attempts=138", "connected=45", "died_young=42", "flap_backoffs=77",
-		"speedtests=", "echoed_MB=",
+		"speedtests=", "echoed=",
 	} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("missing %q in %q", want, line)
+		}
+	}
+}
+
+func TestGovernHealthLineFormatsEchoedBytes(t *testing.T) {
+	s := connect.GovernorStatus{Mode: "enforce", Verdict: "ok", BudgetRate: 200}
+	for _, tc := range []struct {
+		name   string
+		stats  connect.SpeedEchoStats
+		want   string
+		absent string
+	}{
+		{"sub-MiB is not truncated to 0 MiB", connect.SpeedEchoStats{Tests: 3, EchoedBytes: 1_000_000}, "speedtests=3 echoed=977 KiB", "echoed=0"},
+		{"large total in GiB", connect.SpeedEchoStats{Tests: 2368, EchoedBytes: 3 << 30}, "speedtests=2368 echoed=3.00 GiB", "echoed_MB"},
+		{"zero and negative stay zero", connect.SpeedEchoStats{Tests: 0, EchoedBytes: -5}, "echoed=0 B", "echoed_MB"},
+	} {
+		line := governHealthLineFor(s, tc.stats)
+		if !strings.Contains(line, tc.want) {
+			t.Errorf("%s: line %q lacks %q", tc.name, line, tc.want)
+		}
+		if strings.Contains(line, tc.absent) {
+			t.Errorf("%s: line %q contains %q", tc.name, line, tc.absent)
 		}
 	}
 }

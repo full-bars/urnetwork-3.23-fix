@@ -11,11 +11,18 @@ import (
 // [health][proxies]: whether the backend reads as degraded, what the shared
 // connect budget is doing about it, and how many connects died young.
 func governHealthLine(s connect.GovernorStatus) string {
-	ss := connect.SpeedEchoStatsNow()
+	return governHealthLineFor(s, connect.SpeedEchoStatsNow())
+}
+
+func governHealthLineFor(s connect.GovernorStatus, ss connect.SpeedEchoStats) string {
+	echoed := uint64(0)
+	if ss.EchoedBytes > 0 {
+		echoed = uint64(ss.EchoedBytes)
+	}
 	return fmt.Sprintf(
-		"❤️ [health][govern] mode=%s verdict=%s rate=%.1f/s waiting=%d attempts=%d connected=%d died_young=%d would_hold=%d flap_backoffs=%d speedtests=%d echoed_MB=%d",
+		"❤️ [health][govern] mode=%s verdict=%s rate=%.1f/s waiting=%d attempts=%d connected=%d died_young=%d would_hold=%d flap_backoffs=%d speedtests=%d echoed=%s",
 		s.Mode, s.Verdict, s.BudgetRate, s.Waiting, s.Attempts, s.Connected, s.DiedYoung, s.WouldHold, s.FlapBackoffs,
-		ss.Tests, ss.EchoedBytes>>20,
+		ss.Tests, fmtBytes(echoed),
 	)
 }
 

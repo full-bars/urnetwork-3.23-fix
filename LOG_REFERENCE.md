@@ -722,7 +722,7 @@ With `URNETWORK_GOVERN=shadow` the governor observes and logs without delaying a
 [govern] attempt cap off: attempts are succeeding again (recent attempts=66 connected=19)
 [t]flap 01a02cf8-... session lived 3.2s, holding reconnect 8.1s (14 suppressed)
 [proxy][outage] url reaper (212 probe results ignored) held off: the backend is degraded, so proxy failures are not evidence; no proxy will be removed or blacklisted until it heals
-❤️ [health][govern] mode=enforce verdict=ok rate=200.0/s waiting=0 attempts=40 connected=17 died_young=8 would_hold=0 flap_backoffs=168 speedtests=2368 echoed_MB=1190
+❤️ [health][govern] mode=enforce verdict=ok rate=200.0/s waiting=0 attempts=40 connected=17 died_young=8 would_hold=0 flap_backoffs=168 speedtests=2368 echoed=1.16 GiB
 ```
 
 **The `[govern]` window line** is printed every minute while the verdict is degraded and every 5 minutes as a heartbeat when healthy.
@@ -753,7 +753,7 @@ With `URNETWORK_GOVERN=shadow` the governor observes and logs without delaying a
 
 **`[proxy][outage]`** means an automatic eviction pass (URL reaper, URL cleanup, or give-up eviction) held off because the backend is degraded. Nothing is removed or blacklisted until it heals.
 
-**`[health][govern]`** adds `speedtests` (platform speed tests started, about two per connect) and `echoed_MB` (what the provider echoed back). The speed test is always echoed in full: a test that does not come back is retried by the server.
+**`[health][govern]`** adds `speedtests` (platform speed tests started, about two per connect) and `echoed` (what the provider echoed back, formatted in B/KiB/MiB/GiB like the other byte totals). The speed test is always echoed in full: a test that does not come back is retried by the server.
 
 ---
 
