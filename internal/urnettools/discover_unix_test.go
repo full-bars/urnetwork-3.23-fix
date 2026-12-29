@@ -689,3 +689,27 @@ func TestClassifyContainerByNamespaceAndCgroupPure(t *testing.T) {
 		t.Error("foreign-ns + plain systemd cgroup must NOT classify as a container")
 	}
 }
+
+func TestUnitDiscoveryAvoidsRedundantPropertyProbes(t *testing.T) {
+	const unit = "urnetwork-extra.service"
+	input := unit + " loaded inactive\n" + unit + " enabled\n"
+	calls := 0
+	got := parseUnitLines(input, []Provider{{Unit: "urnetwork.service"}}, func(string) string { t.Fatal("looked up owner of a rejected sibling"); return "" }, func(string) string { calls++; return "/bin/unrelated" })
+	if len(got) != 0 || calls != 1 {
+		t.Fatalf("got %+v with %d binary probes", got, calls)
+	}
+	calls = 0
+	got = parseUnitLines(input, nil, func(string) string { calls++; return "" }, func(string) string { return "/bin/urnetwork" })
+	if len(got) != 1 || calls != 1 {
+		t.Fatalf("got %+v with %d owner probes", got, calls)
+	}
+}
+
+func TestUnitDiscoveryOverlapsManagersInStableOrder(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	got := scanManagers(func() []Provider { close(started); <-release; return []Provider{{Unit: "system"}} }, func() []Provider { <-started; close(release); return []Provider{{Unit: "user"}} })
+	if len(got) != 2 || got[0].Unit != "system" || got[1].Unit != "user" {
+		t.Fatal(got)
+	}
+}

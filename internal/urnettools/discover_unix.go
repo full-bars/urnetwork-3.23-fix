@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -455,9 +456,25 @@ func attachUnits(procs []Provider) {
 // that plausibly run a provider (a user unit that looks like a provider, or
 // a .urnetwork state dir), bounded to those users.
 func discoverSystemdUnits(running []Provider) []Provider {
-	out := discoverSystemUnits(running)
-	out = append(out, discoverUserUnits(running)...)
-	return out
+	return scanManagers(func() []Provider { return discoverSystemUnits(running) }, func() []Provider { return discoverUserUnits(running) })
+}
+
+// The system listing (including list-unit-files) has no bearing on which
+// user managers to query. Start both paths together, merge in stable order.
+func scanManagers(system, users func() []Provider) []Provider {
+	systemResult := make(chan []Provider, 1)
+	go func() { systemResult <- system() }()
+	userResult := users()
+	return append(<-systemResult, userResult...)
+}
+
+// Trace only the phase, never account names, unit names or ExecStart contents.
+func discoveryProbe(phase string, timeout time.Duration, args ...string) ([]byte, error) {
+	if os.Getenv("URNET_DEBUG") != "" {
+		start := time.Now()
+		defer func() { fmt.Fprintf(os.Stderr, "systemd discovery %s elapsed=%v\n", phase, time.Since(start)) }()
+	}
+	return execWithTimeout(timeout, "systemctl", args...)
 }
 
 // discoverSystemUnits scans the system manager's unit listing.
@@ -465,14 +482,14 @@ func discoverSystemUnits(running []Provider) []Provider {
 	// --plain strips the leading "●"/space state column so fields[0] is the
 	// unit name; without it a loaded-failed unit parses as "●" and is never
 	// matched (CI unix-lifecycle: fake unit installed but undiscoverable).
-	out, err := execWithTimeout(5*time.Second, "systemctl", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+	out, err := discoveryProbe("system list-units", 5*time.Second, "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 	if err != nil {
 		return nil // no systemd (container/other init) — process scan is enough
 	}
 	// list-units --all misses never-started units that exist on disk;
 	// list-unit-files scans the unit paths and sees them. Merge both so a
 	// freshly-installed (stopped) provider is discoverable.
-	if fb, ferr := execWithTimeout(5*time.Second, "systemctl", "--plain", "list-unit-files", "--no-legend", "--no-pager"); ferr == nil {
+	if fb, ferr := discoveryProbe("system list-unit-files", 5*time.Second, "--plain", "list-unit-files", "--type=service", "--no-legend", "--no-pager"); ferr == nil {
 		out = append(out, '\n')
 		out = append(out, fb...)
 	}
@@ -492,7 +509,7 @@ func discoverSystemUnits(running []Provider) []Provider {
 // may be nil for the system manager.
 func unitProperty(scope []string, unit, prop string) string {
 	args := append(append([]string{}, scope...), "show", unit, "-p", prop, "--value")
-	b, err := execWithTimeout(5*time.Second, "systemctl", args...)
+	b, err := discoveryProbe("show "+prop, 5*time.Second, args...)
 	if err != nil {
 		return ""
 	}
@@ -560,17 +577,21 @@ func parseUnitLines(text string, running []Provider, userFor, binaryFor func(uni
 		if !isProviderUnit(unit) {
 			continue
 		}
-		// Skip units already backed by a running process (matched by unit
-		// name via the provider's Unit field, set below).  Also catches
-		// duplicates from user-level systemd where attachUnits cannot
-		// parse the cgroup to set Unit — falls back to state-dir match.
-		if alreadyBackedByRunning(running, unit, userFor) {
-			continue
-		}
-		if seen[unit] {
+		// A loaded service normally appears in both listings. Deduplicate
+		// before invoking systemctl show or looking up the account.
+		if seen[unit] || unitIn(running, unit) {
 			continue
 		}
 		seen[unit] = true
+		getUser := sync.OnceValue(func() string {
+			if userFor == nil {
+				return ""
+			}
+			return userFor(unit)
+		})
+		if alreadyBackedByRunning(running, unit, func(string) string { return getUser() }) {
+			continue
+		}
 		binary := ""
 		if binaryFor != nil {
 			binary = binaryFor(unit)
@@ -598,14 +619,14 @@ func parseUnitLines(text string, running []Provider, userFor, binaryFor func(uni
 				// state dir.  Prevents phantom providers from
 				// non-provider siblings that share the prefix.
 				if !isExactProviderBinary(unit) {
-					user := userFor(unit)
+					user := getUser()
 					if sd := unitStateDir(user); !dirExists(sd) {
 						continue
 					}
 				}
 			}
 		}
-		out = append(out, providerFromUnit(unit, userFor(unit), binary))
+		out = append(out, providerFromUnit(unit, getUser(), binary))
 	}
 	return out
 }
@@ -627,7 +648,12 @@ func discoverUserUnits(running []Provider) []Provider {
 	}
 	// Broaden to any user with provider-ish files in their home (bounded:
 	// only users with evidence, never all of /etc/passwd).
-	if usersByFile, err := providerCandidateUsers(); err == nil {
+	start := time.Now()
+	usersByFile, err := providerCandidateUsers()
+	if os.Getenv("URNET_DEBUG") != "" {
+		fmt.Fprintf(os.Stderr, "systemd discovery account scan elapsed=%v\n", time.Since(start))
+	}
+	if err == nil {
 		for _, u := range usersByFile {
 			users[u] = true
 		}
@@ -642,12 +668,12 @@ func discoverUserUnits(running []Provider) []Provider {
 		if user == current {
 			// --plain strips the leading "●"/space state column so
 			// fields[0] is the unit name (see discoverSystemUnits).
-			b, err = execWithTimeout(5*time.Second, "systemctl", "--user", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+			b, err = discoveryProbe("user list-units", 5*time.Second, "--user", "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 			if err == nil {
 				// list-units --all misses never-started units that exist
 				// on disk (a fresh fake/stopped provider); list-unit-files
 				// scans the unit paths and sees them. Merge both.
-				if fb, ferr := execWithTimeout(5*time.Second, "systemctl", "--user", "--plain", "list-unit-files", "--no-legend", "--no-pager"); ferr == nil {
+				if fb, ferr := discoveryProbe("user list-unit-files", 5*time.Second, "--user", "--plain", "list-unit-files", "--type=service", "--no-legend", "--no-pager"); ferr == nil {
 					b = append(b, '\n')
 					b = append(b, fb...)
 				}
@@ -658,7 +684,7 @@ func discoverUserUnits(running []Provider) []Provider {
 			// service accounts), skip this user entirely. The old code
 			// fell back to the current user's manager and labelled every
 			// unit with the wrong user, creating ghost providers.
-			b, err = execWithTimeout(10*time.Second, "systemctl", "--user", "-M", user+"@", "--plain", "list-units", "--all", "--no-legend", "--no-pager")
+			b, err = discoveryProbe("cross-user list-units", 10*time.Second, "--user", "-M", user+"@", "--plain", "list-units", "--type=service", "--all", "--no-legend", "--no-pager")
 			if err != nil {
 				continue
 			}
