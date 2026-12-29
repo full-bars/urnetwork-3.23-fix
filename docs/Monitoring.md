@@ -382,7 +382,8 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_proxy_earnings_share` | gauge | `bottom` | Percent of recent billable bytes (decayed, half-life of two days) held by the lowest 10, 25 and 50 percent of tracked proxies |
 | `urnet_proxies_known` | gauge | | Proxies in the provider's proxy state |
 | `urnet_proxy_grades` | gauge | `tier` | Proxies by grade: A, B, C, D, F, pending or ungraded. Pending takes precedence over a previous grade. |
-| `urnet_proxy_health` | gauge | `status` | Proxies by recorded health |
+| `urnet_proxy_health` | gauge | `status` | Known proxies by live health. A proxy that is up only in the saved state is counted as `last_known_up` |
+| `urnet_proxy_saved_unreached` | gauge | | Proxies that were up at startup and have not been reached by this process |
 | `urnet_proxy_graded_recent` | gauge | | Proxies graded in the last hour |
 | `urnet_proxy_graded_stale` | gauge | | Proxies with an older grade |
 | `urnet_proxy_auth_failures` | gauge | | Auth failures summed over current proxies |

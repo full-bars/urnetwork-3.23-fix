@@ -35,6 +35,17 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## WebRTC carrier, private extenders, carrier switches, encryption table and DNS defaults (2026-12-29)
+
+- The extender can be reached over a webrtc carrier with no public inbound address. It is on by default on the direct slot only. `URNETWORK_EXTENDER_WEBRTC=off` turns it off. One extender answers at most 64 sessions, 8 per source (`net_extender_webrtc*.go`).
+- Private extender mode and a direct slot override use shared secrets in 0600 state files (`urnet-tools extender secrets` and `extender private`). An invalid override fails closed.
+- Each socket carrier has its own switch (`extender_tcp443`, `extender_udp443`, `extender_udp4053`, `extender_udp53`), all on by default.
+- `urnet-tools status` and `top` show post-quantum, classical and TLS only figures. Proxy counts in status, logs and metrics leave out the direct connection.
+- Default DoH servers are Cloudflare, Quad9 unfiltered and DNS.SB (`net_http_doh.go`). Server response times are kept in `.doh_speeds`.
+- See CHANGELOG.md for the full list and `docs/Extender.md` for the extender.
+
+---
+
 ## Router port mapping, proxy doctor, release signatures and Docker login (2026-12-28)
 
 - The extender maps TCP 443, UDP 443 and UDP 4053 on the home router with PCP, NAT-PMP or UPnP IGD (`provider/extender_portmap.go`, `connect/portmap`). It is on by default. `URNETWORK_PORT_MAPPING=0` or `provider provide --no-port-mapping` turns it off. Mappings follow the bound carriers, and a PCP router hands the old mappings of a killed provider to the new one.

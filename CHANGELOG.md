@@ -20,10 +20,16 @@
 
 ### Monitoring
 
+- **Encryption in status and top.** `urnet-tools status`, and the `N` popup of `top`, show post-quantum, classical and TLS only figures, now and all time. A figure the provider does not report reads `unknown`. `/metrics` adds the live `urnet_peers_tls_only` gauge.
+- **Proxy health metrics use live health.** `urnet_proxy_health` puts a proxy that was up only in the saved state under `last_known_up`. `urnet_proxy_saved_unreached` counts the proxies that were up at startup and not reached yet.
 - **A "TLS only" count.** Peers served without end to end encryption, for example apps with post-quantum turned off, were in neither the post-quantum nor the classical count. The `[lifetime]` line now shows `tls-only=`, and `/metrics` has `urnet_peers_tls_only_total` and `urnet_lifetime_peers_tls_only_total`. It counts peers, not sessions, when a peer leaves.
 
 ### Extender
 
+- **Each extender carrier has its own switch.** `urnet-tools set extender-tcp443`, `extender-udp443`, `extender-udp4053` and `extender-udp53`, or the matching `URNETWORK_EXTENDER_*` variables. All are on by default. With all four off and the WebRTC carrier off, the extender stays idle.
+- **WebRTC sessions are limited.** One extender answers at most 64 sessions at once, and 8 from one source.
+- **A lost DNS port is reported on its own.** The log names the port and the status keeps its error until it serves again.
+- **The DNS carrier waits longer before it tries the second port.** It waits 1 second, not 250 ms. It drops a silent attempt after 2 seconds when memory is short.
 - **Private extenders.** `urnet-tools extender secrets set` makes this host a private extender that requires a shared secret and skips public activation, discovery and gossip. `urnet-tools extender private set <address>` points the direct slot's platform connection and JWT refresh at a private extender and nothing else. Secrets stay in 0600 files, never in argv, logs or status. An invalid configuration fails closed. Ordinary DNS still answers on UDP 4053 and 53 without a secret. See `docs/Extender.md`.
 - **Saved UDP 53 setting beats the environment.** With a saved `extender-udp53 on` (or `URNETWORK_EXTENDER_UDP53=on`) and legacy `URNETWORK_EXTENDER_DNS53=off`, UDP 53 opens; the saved setting now wins, where before the environment did. Set `extender-udp53 off` to keep UDP 53 closed. Other hosts are unchanged.
 - **WebRTC carrier, on by default.** An extender can now be reached by ICE hole punching, with the offer sent through the platform to the direct slot. It opens short-lived UDP ports and asks public STUN servers for the host's address. It opens no fixed port. A host whose TCP 443 is held by another program is now offered this way, and its UDP ports are then bound too. Direct-slot dials to other extenders can use it. Proxy slots do not. Set `URNETWORK_EXTENDER_WEBRTC=off` to turn it off.
@@ -56,7 +62,7 @@
 
 - **The apps' speed test works through this provider.** The provider answers the test addresses (198.18.0.0/15 and 2001:2::/48, TCP) from memory and never dials them.
 
-- **Backup DoH servers.** When none of the four default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A response from a default server, an error code included, keeps the backups out, with two exceptions. For five minutes after the default servers gave no response, the backups are also asked when the default tried first gives no response within about a second. A private or false address for a platform name from a default server does not keep them out either. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
+- **Backup DoH servers.** When none of the five default DoH servers sends a response, the provider asks AliDNS, DNSPod, Yandex, DNS4EU and AdGuard. On a host with IPv6 the IPv6 address of AliDNS, Yandex, DNS4EU and AdGuard is asked too. DNSPod publishes no IPv6 DoH address. A response from a default server, an error code included, keeps the backups out, with two exceptions. For five minutes after the default servers gave no response, the backups are also asked when the default tried first gives no response within about a second. A private or false address for a platform name from a default server does not keep them out either. Each server asked learns the name. AliDNS, DNSPod and Yandex are asked only for names the provider itself needs. For names it looks up for others (the extender's DNS forwarder and the site a camouflage splice opens) the only backups are DNS4EU and AdGuard. All five are on by default, and `urnet-tools set dns-backup off` (`dns_backup off`) turns all of them off without a restart.
 
 - **Your own DNS servers.** `urnet-tools set dns-servers <list>` takes https DoH urls and ip addresses, comma separated. A DoH url is asked before the default servers. An ip address replaces the built-in plain DNS servers. It applies without a restart, and `off` clears it.
 
@@ -77,6 +83,13 @@
 
 ### Fixed
 
+- **The status block says connected and not connected.** `urnet-tools status` shows how many proxies are connected, how many are not connected and why, and how many worked before the restart and are not back yet. `top` uses the same meaning. The direct connection is named beside the count and is not a proxy.
+- **Log lines no longer count the direct connection as a proxy.** `[health]` names live proxies and direct on their own lines. It reports connection and disconnection events instead of recovered and lost counts. `[traffic] total` drops `active_proxies`. A direct connection that is down now says why.
+- **Log byte units read `KiB`, `MiB` and `GiB`.** The numbers were already binary. `[health][govern]` shows `echoed` with a real unit.
+- **Traffic figures are corrected.** Peaks and velocity are compared as rates. `billable_today` includes proxies that are idle on this tick. `earning=yes` needs billable bytes and a connected client. A profit line with no acquired contracts prints `avg_util=n/a`.
+- **Proxy counts cover only this run.** A proxy counts as running only when this run reached it. A removed proxy leaves the saved count. A saved "up" grade without a live connection is shown apart as saved and unreached.
+- **`urnet-tools top` readings are kept honest.** One slow reply no longer drops the live readings. An old or failed reading is no longer shown as live. The CPU view says why it has no sample. Figures for this run are labelled apart from lifetime totals. Heatmap popups name the last interval and the oldest session age.
+- **`urnet-tools` finds providers faster** on hosts with many systemd user accounts.
 - **An expired saved login waits.** It is not served as a successful sign-in. A saved login is used only when it names this network and the saved client. The startup exit 78 check looks only at the slots that the start launches.
 - **A refused sign-in is set aside only when it is the same token.** A newer sign-in is never moved.
 - **The Docker Pelican panel watches the account token** when `USER_AUTH` and `PASSWORD` are set.
@@ -233,6 +246,11 @@
 
 ### Changed
 
+- **The default DoH servers changed.** They are Cloudflare (`1.1.1.1`, `1.0.0.1`), Quad9 unfiltered (`9.9.9.10`) and DNS.SB (`185.222.222.222`, `45.11.45.11`). Google Public DNS, OpenDNS and the filtered Quad9 address are no longer defaults. You can still name them with `urnet-tools set dns-servers`.
+- **DoH prefers faster servers.** The provider keeps each server's response time in `~/.urnetwork/.doh_speeds`. A network change clears it. Slower servers are still asked at times.
+- **A refused DoH server no longer delays the next one** in the extender's DNS forwarder.
+- **DNS carriers fall back to the older domain.** When the preferred domain gets no answer for 1.5 seconds, the provider uses the older one for 10 minutes on that network.
+- **The DNS carrier API dialer starts later.** It waits 3 seconds for the other dialers, unless they all fail first or it already won on this network.
 - API clients limit concurrent HTTPS connections per host to reduce handshake bursts after network changes.
 - **The sender stays within the receive window a peer advertises while the path is losing data.** After a peer reports holding data behind a gap, a send sequence keeps no more outstanding than the smaller of its own window and the peer's advertised one, for 30 seconds, and always at least one message. Before, it could send far more than a small peer can hold and then resend what the peer dropped. On a clean path nothing changes.
 
