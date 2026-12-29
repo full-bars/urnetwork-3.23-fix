@@ -186,20 +186,27 @@ type ExtenderReading struct {
 	// Source is where the reading came from; set by this package.
 	Source string `json:"-"`
 
-	Known         bool             `json:"known"`
-	Setting       string           `json:"setting"`
-	SettingSource string           `json:"setting_source,omitempty"`
-	Running       bool             `json:"running"`
-	RoleState     string           `json:"role_state,omitempty"`
-	OffReason     string           `json:"off_reason,omitempty"`
-	Note          string           `json:"note,omitempty"`
-	Activating    bool             `json:"activating"`
-	Ports         []ExtenderPort   `json:"ports,omitempty"`
-	DnsPorts      []int            `json:"dns_ports,omitempty"`
-	TcpRetries    int64            `json:"tcp_retries,omitempty"`
-	Families      []ExtenderFamily `json:"families,omitempty"`
-	LiveClients   int              `json:"live_clients"`
-	Served        ExtenderServed   `json:"served"`
+	Known         bool   `json:"known"`
+	Setting       string `json:"setting"`
+	SettingSource string `json:"setting_source,omitempty"`
+	Running       bool   `json:"running"`
+	RoleState     string `json:"role_state,omitempty"`
+	OffReason     string `json:"off_reason,omitempty"`
+	Note          string `json:"note,omitempty"`
+	// Private mode and the operator's private extender override, metadata
+	// only: secret values never leave the provider process or the 0600 file.
+	Private                bool             `json:"private,omitempty"`
+	SecretCount            int              `json:"secret_count,omitempty"`
+	SecretSource           string           `json:"secret_source,omitempty"`
+	PrivateExtenders       []string         `json:"private_extenders,omitempty"`
+	PrivateExtendersSource string           `json:"private_extenders_source,omitempty"`
+	Activating             bool             `json:"activating"`
+	Ports                  []ExtenderPort   `json:"ports,omitempty"`
+	DnsPorts               []int            `json:"dns_ports,omitempty"`
+	TcpRetries             int64            `json:"tcp_retries,omitempty"`
+	Families               []ExtenderFamily `json:"families,omitempty"`
+	LiveClients            int              `json:"live_clients"`
+	Served                 ExtenderServed   `json:"served"`
 
 	RelayBytesIn  int64 `json:"relay_bytes_in,omitempty"`
 	RelayBytesOut int64 `json:"relay_bytes_out,omitempty"`
@@ -448,6 +455,12 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 		setting += "  (" + r.SettingSource + ")"
 	}
 	fmt.Fprintf(w, "  Setting:           %s\n", setting)
+	if r.Private {
+		fmt.Fprintf(w, "  Private mode:      %d shared secret(s) from %s; public activation and discovery skipped\n", r.SecretCount, r.SecretSource)
+	}
+	if len(r.PrivateExtenders) > 0 {
+		fmt.Fprintf(w, "  Private extender:  %s (from %s)\n", strings.Join(r.PrivateExtenders, ", "), r.PrivateExtendersSource)
+	}
 	if r.Discovery != nil {
 		d := r.Discovery
 		fmt.Fprintf(w, "  Discovery:         %s (requested: %s)\n", d.State, d.Requested)

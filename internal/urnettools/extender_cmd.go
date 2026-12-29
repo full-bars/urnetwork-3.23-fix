@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const extenderUsage = "usage: urnet-tools extender [status|events|about|on|off|enable|disable|setup]"
+const extenderUsage = "usage: urnet-tools extender [status|events|about|on|off|enable|disable|setup|secrets|private]"
 const extenderSetupUsage = "usage: urnet-tools extender setup [-y|--yes] [-f|--force] [-n|--dry-run] [--route=sysctl|capability|skip] [--udp53] [target]"
 const extenderEventsUsage = "usage: urnet-tools extender events [--since <duration>] [--kind peer,reject,state,dial,cap,publish] [--json] [target]"
 
@@ -131,9 +131,9 @@ func cmdExtenderSetup(args []string) error {
 
 func newExtenderCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:               "extender [status|events|about|on|off|enable|disable|setup]",
+		Use:               "extender [status|events|about|on|off|enable|disable|setup|secrets|private]",
 		Short:             "show, toggle, or set up the extender role",
-		ValidArgsFunction: completeFirstArg("status", "events", "about", "on", "off", "enable", "disable", "setup"),
+		ValidArgsFunction: completeFirstArg("status", "events", "about", "on", "off", "enable", "disable", "setup", "secrets", "private"),
 		Long: "Manage the extender role, which relays censored clients over TCP 443\n" +
 			"(required), UDP 443, and UDP 4053. It is on by default and earns no payout.\n\n" +
 			"Subcommands:\n" +
@@ -146,7 +146,13 @@ func newExtenderCmd() *cobra.Command {
 			"                    commands, and ask for confirmation before changing anything\n" +
 			"                    (accepts -y/--yes, --route=sysctl|capability|skip, --udp53)\n" +
 			"  on | enable       turn the extender on (applies live, persists across restarts)\n" +
-			"  off | disable     turn the extender off (applies live, persists across restarts)\n\n" +
+			"  off | disable     turn the extender off (applies live, persists across restarts)\n" +
+			"  secrets [status|set|clear]\n" +
+			"                    make this extender private with one or more shared secrets\n" +
+			"                    (read from stdin or --from-file, never argv); clears to open\n" +
+			"  private [status|set <address>|clear]\n" +
+			"                    make the provider use a private extender by address and\n" +
+			"                    shared secret (secret read from stdin); clears to discovery\n\n" +
 			"UDP 53 is optional and its firewall rule is user-managed. On Linux, --udp53\n" +
 			"with the sysctl route lets all local users bind ports 53 to 1023. FreeBSD setup\n" +
 			"is untested and prints manual steps only. In Docker this command is unavailable:\n" +
@@ -163,6 +169,12 @@ func newExtenderCmd() *cobra.Command {
 			}
 			if isExtenderEventsArgs(args) {
 				return cmdExtenderEvents(args)
+			}
+			if isExtenderSecretsArgs(args) {
+				return cmdExtenderSecrets(args)
+			}
+			if isExtenderPrivateArgs(args) {
+				return cmdExtenderPrivate(args)
 			}
 			return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 				if force {
