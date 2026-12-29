@@ -528,6 +528,10 @@ func cmdExtenderPrivate(args []string) error {
 
 func printPrivateExtenderStatus(p Provider) error {
 	if reading, err := socketExtenderFn(p); err == nil && reading != nil && reading.Known {
+		if reading.PrivateExtendersError != "" {
+			fmt.Printf("Private extender override: INVALID: %s\n", reading.PrivateExtendersError)
+			return nil
+		}
 		printPrivateExtenderAddrList(reading.PrivateExtenders, reading.PrivateExtendersSource)
 		return nil
 	}

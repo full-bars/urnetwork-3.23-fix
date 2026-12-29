@@ -172,7 +172,9 @@ func TestPrivateExtenderManagerAttachReloadClear(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	strategy := connect.NewClientStrategy(ctx, connect.DefaultClientStrategySettings())
-	m.Attach(ctx, strategy)
+	if err := m.Attach(ctx, strategy); err != nil {
+		t.Fatal(err)
+	}
 
 	want := map[netip.Addr]string{netip.MustParseAddr("203.0.113.5"): testPrivateExtenderSecret}
 	got := strategy.CustomExtenders()
@@ -229,7 +231,9 @@ func TestPrivateExtenderManagerInvalidReloadKeepsPrevious(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	strategy := connect.NewClientStrategy(ctx, connect.DefaultClientStrategySettings())
-	m.Attach(ctx, strategy)
+	if err := m.Attach(ctx, strategy); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := os.WriteFile(stateFile, []byte("bad-entry\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -239,6 +243,39 @@ func TestPrivateExtenderManagerInvalidReloadKeepsPrevious(t *testing.T) {
 	}
 	if strategy.CustomExtenders()[netip.MustParseAddr("203.0.113.5")] != "keep-me" {
 		t.Fatalf("invalid reload dropped the working override: %v", strategy.CustomExtenders())
+	}
+	if m.LastError() == "" {
+		t.Fatal("an invalid reload did not record its error")
+	}
+}
+
+// An invalid configuration at start fails closed: no strategy accepts it, and
+// the error names the problem without the secret.
+func TestPrivateExtenderManagerInvalidConfigFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	statePath := secretStatePath(dir)
+	if err := os.WriteFile(filepath.Join(dir, privateExtenderFileName), []byte("not-an-ip "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newPrivateExtenderManager(func(string) string { return "" }, statePath)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	strategy := connect.NewClientStrategy(ctx, connect.DefaultClientStrategySettings())
+	if err := m.Attach(ctx, strategy); err == nil {
+		t.Fatal("an invalid private extender file was accepted at start")
+	}
+	if len(strategy.CustomExtenders()) != 0 {
+		t.Fatalf("an invalid override was applied: %v", strategy.CustomExtenders())
+	}
+	if m.Active() {
+		t.Fatal("an invalid override reports active")
+	}
+	errText := m.LastError()
+	if errText == "" {
+		t.Fatal("the invalid override has no status error")
+	}
+	if strings.Contains(errText, testPrivateExtenderSecret) {
+		t.Fatalf("the status error leaks the secret: %s", errText)
 	}
 }
 
@@ -261,9 +298,23 @@ func TestPrivateExtenderUsesLegacyTransportAtLaunch(t *testing.T) {
 	if !privateExtenderUsesLegacyTransport() {
 		t.Fatal("a private extender override did not force the legacy transport")
 	}
+	if strategy, err := newProviderClientStrategy(context.Background(), connect.DefaultClientStrategySettings()); err != nil {
+		t.Fatalf("direct slot strategy refused a valid override: %v", err)
+	} else {
+		strategy.Close()
+	}
+	if err := os.WriteFile(path, []byte("not-an-ip "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	if strategy, err := newProviderClientStrategy(context.Background(), connect.DefaultClientStrategySettings()); err == nil {
+		strategy.Close()
+		t.Fatal("direct slot strategy accepted an invalid override")
+	}
 }
 
-// The JWT refresh strategy takes the private extender override.
+// The JWT refresh strategy takes the private extender override, and an invalid
+// override stops it instead of dialing the api directly.
 func TestProviderClientStrategyWithDefaultsUsesPrivateExtender(t *testing.T) {
 	withTempHome(t)
 	prev := globalPrivateExtenders
@@ -274,9 +325,42 @@ func TestProviderClientStrategyWithDefaultsUsesPrivateExtender(t *testing.T) {
 		t.Fatal(err)
 	}
 	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
-	strategy := newProviderClientStrategyWithDefaults(context.Background())
+	strategy, err := newProviderClientStrategyWithDefaults(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer strategy.Close()
 	if got := strategy.CustomExtenders()[netip.MustParseAddr("203.0.113.5")]; got != testPrivateExtenderSecret {
 		t.Fatalf("refresh strategy extenders = %v", strategy.CustomExtenders())
+	}
+
+	if err := os.WriteFile(path, []byte("not-an-ip "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	if _, err := newProviderClientStrategyWithDefaults(context.Background()); err == nil {
+		t.Fatal("an invalid override did not stop the refresh strategy")
+	}
+}
+
+// The status reading carries an invalid private extender configuration error
+// without the secret value.
+func TestExtenderReadingReportsPrivateExtenderConfigError(t *testing.T) {
+	withTempHome(t)
+	prev := globalPrivateExtenders
+	t.Cleanup(func() { globalPrivateExtenders = prev })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, privateExtenderFileName), []byte("not-an-ip "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	m := newExtenderManager()
+	m.environ = func(string) string { return "" }
+	reading := m.Reading()
+	if !strings.Contains(reading.PrivateExtendersError, "invalid private extender") {
+		t.Fatalf("reading private extender error = %q", reading.PrivateExtendersError)
+	}
+	if strings.Contains(reading.PrivateExtendersError, testPrivateExtenderSecret) {
+		t.Fatalf("reading error leaks the secret: %s", reading.PrivateExtendersError)
 	}
 }

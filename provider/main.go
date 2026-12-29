@@ -2861,7 +2861,10 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 // endpoint — every call minted a new throwaway client_id + device row and
 // silently corrupted the on-disk token from network JWT to client JWT.
 func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
-	clientStrategy := newProviderClientStrategyWithDefaults(ctx)
+	clientStrategy, err := newProviderClientStrategyWithDefaults(ctx)
+	if err != nil {
+		return "", err
+	}
 	defer clientStrategy.Close()
 
 	if !jwtContainsClientId(byJwt) {
@@ -3920,7 +3923,14 @@ func provide(opts docopt.Opts) {
 			// The direct slot honours the operator's private extender override
 			// (URNETWORK_PRIVATE_EXTENDER* or `urnet-tools extender private`).
 			// Proxied slots keep their discovered extenders.
-			clientStrategy = newProviderClientStrategy(proxyCtx, clientStrategySettings)
+			var err error
+			clientStrategy, err = newProviderClientStrategy(proxyCtx, clientStrategySettings)
+			if err != nil {
+				if proxyCtx.Err() == nil {
+					tlog("❌ [provider] invalid private extender configuration: %v. Refusing to start the direct slot so traffic does not bypass the private extender; fix it or clear it with `urnet-tools extender private clear`.\n", err)
+				}
+				return
+			}
 		} else {
 			clientStrategy = connect.NewClientStrategy(proxyCtx, clientStrategySettings)
 		}

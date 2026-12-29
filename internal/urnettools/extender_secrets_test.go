@@ -461,3 +461,27 @@ func TestExtenderBlockShowsPrivateModeWithoutSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestExtenderBlockShowsPrivateExtenderConfigError(t *testing.T) {
+	errText := "private extender state file: line 1: invalid private extender IP address"
+	out := renderExtender(t, ExtenderReading{
+		Source: SourceControlSocket, Known: true, Setting: "on",
+		PrivateExtendersError: errText,
+	})
+	if !strings.Contains(out, "Private extender:  INVALID: "+errText) {
+		t.Fatalf("block missing INVALID error:\n%s", out)
+	}
+	prev := socketExtenderFn
+	t.Cleanup(func() { socketExtenderFn = prev })
+	socketExtenderFn = func(Provider) (*ExtenderReading, error) {
+		return &ExtenderReading{Known: true, Source: SourceControlSocket, PrivateExtendersError: errText}, nil
+	}
+	out = captureStdout(t, func() {
+		if err := printPrivateExtenderStatus(Provider{StateDir: t.TempDir()}); err != nil {
+			t.Errorf("private status: %v", err)
+		}
+	})
+	if !strings.Contains(out, "INVALID: "+errText) {
+		t.Fatalf("private status missing INVALID error:\n%s", out)
+	}
+}

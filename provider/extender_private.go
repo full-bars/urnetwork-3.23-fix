@@ -263,16 +263,20 @@ func (m *privateExtenderManager) LastError() string {
 // Attach applies the current private extender override to strategy and keeps
 // it updated on live reloads until ctx ends. Strategies with
 // DisableManualExtenders (such as direct-only activation strategies) ignore
-// SetCustomExtenders safely.
-func (m *privateExtenderManager) Attach(ctx context.Context, strategy *connect.ClientStrategy) {
+// SetCustomExtenders safely. An invalid configuration returns an error so the
+// caller fails closed instead of dialing without the override.
+func (m *privateExtenderManager) Attach(ctx context.Context, strategy *connect.ClientStrategy) error {
 	if strategy == nil {
-		return
+		return nil
 	}
 	m.mu.Lock()
-	m.ensureLoadedLocked()
+	err := m.ensureLoadedLocked()
 	current := maps.Clone(m.entries)
 	m.strategies[strategy] = struct{}{}
 	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	if len(current) > 0 {
 		strategy.SetCustomExtenders(current)
@@ -284,6 +288,7 @@ func (m *privateExtenderManager) Attach(ctx context.Context, strategy *connect.C
 			m.mu.Unlock()
 		})
 	}
+	return nil
 }
 
 // Reload re-reads the private extender configuration from disk/env and pushes
@@ -343,15 +348,19 @@ func (m *privateExtenderManager) Summary() (addrs []string, source string) {
 }
 
 // newProviderClientStrategy constructs a ClientStrategy and attaches it to the
-// process-wide private extender override manager.
-func newProviderClientStrategy(ctx context.Context, settings *connect.ClientStrategySettings) *connect.ClientStrategy {
+// process-wide private extender override manager. An invalid override is
+// returned so the caller fails closed.
+func newProviderClientStrategy(ctx context.Context, settings *connect.ClientStrategySettings) (*connect.ClientStrategy, error) {
 	strategy := connect.NewClientStrategy(ctx, settings)
-	globalPrivateExtenders.Attach(ctx, strategy)
-	return strategy
+	if err := globalPrivateExtenders.Attach(ctx, strategy); err != nil {
+		strategy.Close()
+		return nil, err
+	}
+	return strategy, nil
 }
 
 // newProviderClientStrategyWithDefaults is newProviderClientStrategy with the
 // default settings, for provider api callers such as the JWT refresh.
-func newProviderClientStrategyWithDefaults(ctx context.Context) *connect.ClientStrategy {
+func newProviderClientStrategyWithDefaults(ctx context.Context) (*connect.ClientStrategy, error) {
 	return newProviderClientStrategy(ctx, connect.DefaultClientStrategySettings())
 }

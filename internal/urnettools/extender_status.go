@@ -200,6 +200,7 @@ type ExtenderReading struct {
 	SecretSource           string           `json:"secret_source,omitempty"`
 	PrivateExtenders       []string         `json:"private_extenders,omitempty"`
 	PrivateExtendersSource string           `json:"private_extenders_source,omitempty"`
+	PrivateExtendersError  string           `json:"private_extenders_error,omitempty"`
 	Activating             bool             `json:"activating"`
 	Ports                  []ExtenderPort   `json:"ports,omitempty"`
 	DnsPorts               []int            `json:"dns_ports,omitempty"`
@@ -474,6 +475,9 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 	}
 	if len(r.PrivateExtenders) > 0 {
 		fmt.Fprintf(w, "  Private extender:  %s (from %s)\n", strings.Join(r.PrivateExtenders, ", "), r.PrivateExtendersSource)
+	}
+	if r.PrivateExtendersError != "" {
+		fmt.Fprintf(w, "  Private extender:  INVALID: %s\n", r.PrivateExtendersError)
 	}
 	if r.Discovery != nil {
 		d := r.Discovery

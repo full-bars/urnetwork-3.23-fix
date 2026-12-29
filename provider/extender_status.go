@@ -123,6 +123,7 @@ type extenderControlReading struct {
 	// overrides (addresses only; the secrets stay in memory and on disk).
 	PrivateExtenders       []string `json:"private_extenders,omitempty"`
 	PrivateExtendersSource string   `json:"private_extenders_source,omitempty"`
+	PrivateExtendersError  string   `json:"private_extenders_error,omitempty"`
 	// Activating is whether the direct slot has attached the activation loop
 	Activating bool                  `json:"activating"`
 	Ports      []extenderPortReading `json:"ports,omitempty"`
@@ -173,6 +174,9 @@ func (m *extenderManager) Reading() extenderControlReading {
 	if addrs, source := globalPrivateExtenders.Summary(); len(addrs) > 0 {
 		reading.PrivateExtenders = addrs
 		reading.PrivateExtendersSource = source
+	}
+	if errText := globalPrivateExtenders.LastError(); errText != "" {
+		reading.PrivateExtendersError = errText
 	}
 	role := m.Role()
 	if role == nil {
