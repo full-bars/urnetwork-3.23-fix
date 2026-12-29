@@ -32,7 +32,13 @@
   "clients": 212,
   "sessions": {
     "pqe": 200,
-    "classical": 12
+    "classical": 12,
+    "tls_only": 3,
+    "lifetime": {
+      "pqe": 2081,
+      "classical": 270,
+      "tls_only": 341
+    }
   },
   "proxies": {
     "up": 58,

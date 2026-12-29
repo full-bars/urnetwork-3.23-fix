@@ -15,7 +15,7 @@ import (
 func TestWritePQESessionMetricsStagesAndCurves(t *testing.T) {
 	var b strings.Builder
 	writePQESessionMetrics(&b, connect.PQECounts{
-		ActivePQE: 3, ActiveClas: 0,
+		ActivePQE: 3, ActiveClas: 0, ActiveTLSOnly: 5,
 		PQELifetime: 10, ClasLifetime: 0,
 		Attempts: 12, Established: 11, Verified: 10, IdentityFailed: 1,
 		Curves: []connect.CurveCount{
@@ -26,6 +26,9 @@ func TestWritePQESessionMetricsStagesAndCurves(t *testing.T) {
 	out := b.String()
 
 	for _, want := range []string{
+		`urnet_sessions_pqe 3`,
+		`urnet_sessions_classical 0`,
+		"# TYPE urnet_peers_tls_only gauge\nurnet_peers_tls_only 5\n",
 		`urnet_sessions_handshake_total{stage="attempts"} 12`,
 		`urnet_sessions_handshake_total{stage="tls_ok"} 11`,
 		`urnet_sessions_handshake_total{stage="verified"} 10`,

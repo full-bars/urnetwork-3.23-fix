@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,7 +204,7 @@ func TestSnapshotHandshakeReportsZerosAndBoundsCurves(t *testing.T) {
 	s := snapshotSessionsFromPQE(connect.PQECounts{
 		Attempts: 19, Established: 15, TLSFailed: 3, Verified: 11, PQELifetime: 11,
 		Curves: curves,
-	})
+	}, nil)
 	raw, err := json.Marshal(s)
 	if err != nil {
 		t.Fatal(err)
@@ -219,5 +220,51 @@ func TestSnapshotHandshakeReportsZerosAndBoundsCurves(t *testing.T) {
 	}
 	if len(h.Curves) != 8 || *h.Curves[0].Count != 12 || *h.Curves[7].Count != 5 {
 		t.Fatalf("bounded histogram = %+v", h.Curves)
+	}
+}
+
+// The live TLS only peer count and the persisted all-time breakdown travel
+// with the sessions block. A present zero is reported; an older provider that
+// omits the fields leaves them nil so the reader keeps unknown as unknown.
+func TestSnapshotSessionsReportsLiveTLSOnlyAndLifetime(t *testing.T) {
+	pq := connect.PQECounts{ActivePQE: 5, ActiveClas: 2, ActiveTLSOnly: 3}
+	life := &SnapshotSessionLifetime{PQE: 40, Classical: 9, TLSOnly: 7}
+	s := snapshotSessionsFromPQE(pq, life)
+	if s.PQE != 5 || s.Classical != 2 || s.TLSOnly == nil || *s.TLSOnly != 3 {
+		t.Fatalf("live sessions = %+v tls_only=%v", s, s.TLSOnly)
+	}
+	if s.Lifetime == nil || s.Lifetime.PQE != 40 || s.Lifetime.Classical != 9 || s.Lifetime.TLSOnly != 7 {
+		t.Fatalf("lifetime = %+v", s.Lifetime)
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"tls_only":3`, `"lifetime":{"pqe":40,"classical":9,"tls_only":7}`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("missing %s in %s", want, raw)
+		}
+	}
+
+	// A current provider still reports a real zero live count.
+	zero := snapshotSessionsFromPQE(connect.PQECounts{}, nil)
+	if zero.TLSOnly == nil || *zero.TLSOnly != 0 || zero.Lifetime != nil {
+		t.Fatalf("zero sessions = %+v lifetime=%v", zero, zero.Lifetime)
+	}
+	zeroRaw, err := json.Marshal(zero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(zeroRaw), `"tls_only":0`) || strings.Contains(string(zeroRaw), `"lifetime"`) {
+		t.Fatalf("zero snapshot JSON = %s", zeroRaw)
+	}
+
+	// An older provider's sessions block leaves both optional fields nil.
+	var old SnapshotSessions
+	if err := json.Unmarshal([]byte(`{"pqe":1,"classical":2}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.TLSOnly != nil || old.Lifetime != nil {
+		t.Fatalf("omitted fields must stay nil: %+v", old)
 	}
 }

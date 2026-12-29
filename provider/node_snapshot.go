@@ -350,9 +350,24 @@ type SnapshotRate struct {
 }
 
 type SnapshotSessions struct {
-	PQE       int64              `json:"pqe"`
-	Classical int64              `json:"classical"`
-	Handshake *SnapshotHandshake `json:"handshake,omitempty"`
+	PQE       int64 `json:"pqe"`
+	Classical int64 `json:"classical"`
+	// TLSOnly is the live count of peers being served now with no verified
+	// end to end session: only the transport TLS to the platform protects
+	// their traffic. Omitted from a provider that predates it.
+	TLSOnly *int64 `json:"tls_only,omitempty"`
+	// Lifetime is the persisted all-time encryption total across restarts.
+	// Omitted when the lifetime store is not running.
+	Lifetime  *SnapshotSessionLifetime `json:"lifetime,omitempty"`
+	Handshake *SnapshotHandshake       `json:"handshake,omitempty"`
+}
+
+// SnapshotSessionLifetime is the all-time persisted encryption breakdown.
+// PQE and Classical count sessions; TLSOnly counts peers.
+type SnapshotSessionLifetime struct {
+	PQE       uint64 `json:"pqe"`
+	Classical uint64 `json:"classical"`
+	TLSOnly   uint64 `json:"tls_only"`
 }
 
 type SnapshotHandshake struct {
@@ -371,7 +386,7 @@ type SnapshotHandshakeCurve struct {
 	Count *int64 `json:"count,omitempty"`
 }
 
-func snapshotSessionsFromPQE(pq connect.PQECounts) SnapshotSessions {
+func snapshotSessionsFromPQE(pq connect.PQECounts, lifetime *SnapshotSessionLifetime) SnapshotSessions {
 	handshake := &SnapshotHandshake{
 		Attempts: &pq.Attempts, TLSOK: &pq.Established, TLSFailed: &pq.TLSFailed,
 		Verified: &pq.Verified, IdentityFailed: &pq.IdentityFailed,
@@ -381,7 +396,24 @@ func snapshotSessionsFromPQE(pq connect.PQECounts) SnapshotSessions {
 	for _, curve := range pq.Curves[:min(len(pq.Curves), 8)] {
 		handshake.Curves = append(handshake.Curves, SnapshotHandshakeCurve{Curve: curve.Curve, Count: &curve.Count})
 	}
-	return SnapshotSessions{PQE: pq.ActivePQE, Classical: pq.ActiveClas, Handshake: handshake}
+	tlsOnly := pq.ActiveTLSOnly
+	return SnapshotSessions{
+		PQE:       pq.ActivePQE,
+		Classical: pq.ActiveClas,
+		TLSOnly:   &tlsOnly,
+		Lifetime:  lifetime,
+		Handshake: handshake,
+	}
+}
+
+// sessionLifetimeSnapshot returns the persisted all-time encryption totals,
+// or nil when the lifetime store is not running.
+func sessionLifetimeSnapshot() *SnapshotSessionLifetime {
+	if lifetimeStore == nil {
+		return nil
+	}
+	pqe, clas, tlsOnly := lifetimeStore.SessionTotals()
+	return &SnapshotSessionLifetime{PQE: pqe, Classical: clas, TLSOnly: tlsOnly}
 }
 
 type SnapshotProxies struct {
@@ -1539,7 +1571,9 @@ func productionSnapshotSources() snapshotSources {
 		cumulative: func() (int64, int64) {
 			return totalProxyAuthFailures(), connect.ContractsAcquiredTotal()
 		},
-		sessions: func() SnapshotSessions { return snapshotSessionsFromPQE(pqeTotalCounts()) },
+		sessions: func() SnapshotSessions {
+			return snapshotSessionsFromPQE(pqeTotalCounts(), sessionLifetimeSnapshot())
+		},
 		pressure: currentPressure,
 		version: func() string {
 			// A build without -ldflags has no version; say "dev" as the

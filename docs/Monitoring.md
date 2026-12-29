@@ -412,6 +412,8 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_doh_plain_dns_fallback_total` | counter | | Names resolved by plain DNS because no DoH server responded, persisted across restarts. A rising value means the network blocks secure DNS |
 | `urnet_sessions_pqe` | gauge | | Active post-quantum sessions |
 | `urnet_sessions_classical` | gauge | | Active classical sessions |
+| `urnet_peers_tls_only` | gauge | | Peers being served now without a verified end to end session (TLS only) |
+| `urnet_peers_tls_only_total` | counter | | Peers served without end to end encryption since start, counted when they leave |
 | `urnet_sessions_opened_total` | counter | `encryption` | Sessions opened, lifetime |
 | `urnet_sessions_opened_recent` | gauge | `window`, `encryption` | Sessions opened in the last hour, day, or week |
 | `urnet_lifetime_sessions_total` | counter | `encryption` | Sessions, persisted across restarts |

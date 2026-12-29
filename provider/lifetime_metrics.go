@@ -795,6 +795,15 @@ func (lm *lifetimeMetrics) TLSOnlyTotal() uint64 {
 	return lm.TLSOnlyPeers
 }
 
+// SessionTotals returns the all-time persisted encryption totals in one
+// snapshot: sessions opened with post-quantum and classical end to end
+// sessions, and peers served and gone with no end to end session.
+func (lm *lifetimeMetrics) SessionTotals() (pqe, clas, tlsOnly uint64) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	return lm.PQEOpens, lm.ClasOpens, lm.TLSOnlyPeers
+}
+
 // AddMoved adds reset-guarded traffic deltas to the persistent total.
 func (lm *lifetimeMetrics) AddMoved(delta uint64) {
 	if delta == 0 {

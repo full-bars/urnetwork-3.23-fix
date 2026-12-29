@@ -50,6 +50,13 @@ func TestSnapshotContractFull(t *testing.T) {
 	if s.Clients != 212 || s.Sessions.PQE != 200 || s.Sessions.Classical != 12 {
 		t.Fatalf("clients/sessions = %d %+v", s.Clients, s.Sessions)
 	}
+	if s.Sessions.TLSOnly == nil || *s.Sessions.TLSOnly != 3 {
+		t.Fatalf("sessions.tls_only = %v", s.Sessions.TLSOnly)
+	}
+	if lt := s.Sessions.Lifetime; lt == nil || lt.PQE == nil || *lt.PQE != 2081 ||
+		lt.Classical == nil || *lt.Classical != 270 || lt.TLSOnly == nil || *lt.TLSOnly != 341 {
+		t.Fatalf("sessions.lifetime = %+v", lt)
+	}
 	if s.Proxies.Up != 58 || s.Proxies.Degraded != 2 || s.Proxies.Connecting != 0 || s.Proxies.Dead != 0 {
 		t.Fatalf("proxies = %+v", s.Proxies)
 	}

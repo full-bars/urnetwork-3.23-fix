@@ -307,6 +307,12 @@ func writePQESessionMetrics(b *strings.Builder, pq connect.PQECounts) {
 	fmt.Fprintf(b, "# TYPE urnet_sessions_classical gauge\n")
 	fmt.Fprintf(b, "urnet_sessions_classical %d\n", pq.ActiveClas)
 
+	// Live peers served now with no verified end to end session. A gauge,
+	// and a separate family from the session counts because the unit is peers.
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only Peers being served now without a verified end to end session (TLS only).\n")
+	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only gauge\n")
+	fmt.Fprintf(b, "urnet_peers_tls_only %d\n", pq.ActiveTLSOnly)
+
 	// Hour/day/week are sliding windows and go down as sessions age out, so
 	// they are gauges. Only the lifetime count is a counter; rate() over a
 	// value that decreases reads every drop as a counter reset.

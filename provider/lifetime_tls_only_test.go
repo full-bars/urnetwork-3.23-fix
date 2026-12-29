@@ -40,6 +40,24 @@ func TestLifetimeTLSOnlyPersists(t *testing.T) {
 	}
 }
 
+// The snapshot's all-time block reads the persisted store; a provider without
+// a lifetime store omits the block instead of reporting zeros.
+func TestSnapshotSessionLifetimeReadsStore(t *testing.T) {
+	useLifetimeStore(t, filepath.Join(t.TempDir(), "lifetime.json"))
+	lifetimeStore.Add(5, 2, 0, 0, 0, 0, 0)
+	lifetimeStore.AddTLSOnly(4)
+	got := sessionLifetimeSnapshot()
+	if got == nil || got.PQE != 5 || got.Classical != 2 || got.TLSOnly != 4 {
+		t.Fatalf("lifetime snapshot = %+v", got)
+	}
+	prev := lifetimeStore
+	lifetimeStore = nil
+	if got := sessionLifetimeSnapshot(); got != nil {
+		t.Fatalf("no store must omit the lifetime block, got %+v", got)
+	}
+	lifetimeStore = prev
+}
+
 func TestTLSOnlyInMetricsAndRetirement(t *testing.T) {
 	var b strings.Builder
 	writePQESessionMetrics(&b, connect.PQECounts{TLSOnlyLifetime: 7})
