@@ -1391,6 +1391,35 @@ func fmtBytes(b uint64) string {
 	}
 }
 
+// fleetBillableToday sums every proxy's billable bytes since midnight and
+// returns the per-proxy values keyed like bw. A proxy that moved no bytes this
+// tick still contributes its earlier total, so billable_today does not depend
+// on whether the proxy happened to have I/O in this tick. A proxy seen for the
+// first time is anchored at its current total (a restored counter is not
+// today's traffic), and a backwards counter rebases the checkpoint.
+func fleetBillableToday(bw map[string]*connect.ProxyBandwidth, checkpoint map[string]uint64) (total uint64, today map[string]uint64) {
+	today = make(map[string]uint64, len(bw))
+	for key, b := range bw {
+		billableTotal := b.BillableRx.Load() + b.BillableTx.Load()
+		cp, seen := checkpoint[key]
+		if !seen || billableTotal < cp {
+			cp = billableTotal
+			checkpoint[key] = billableTotal
+		}
+		d := billableTotal - cp
+		today[key] = d
+		total += d
+	}
+	return total, today
+}
+
+// trafficEarning reports whether the [traffic] total line should say
+// earning=yes: billable bytes moved on this tick and at least one client is
+// connected, the same test the [profit] line uses.
+func trafficEarning(billableDelta uint64, clients int64) bool {
+	return billableDelta > 0 && clients > 0
+}
+
 // nextMidnight returns the next local midnight after t.
 func nextMidnight(t time.Time) time.Time {
 	y, m, d := t.Date()
@@ -2320,6 +2349,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	// per-proxy byte counts from the previous tick, used to compute rates.
 	prevTick := map[string]trafficBytes{}
 	prevTickTime := time.Now()
+	// per-proxy billable totals from the previous tick, for earning=.
+	prevBillable := map[string]uint64{}
 
 	// per-proxy billable byte checkpoint at midnight, to show "today" totals.
 	midnightCheckpoint := map[string]uint64{}
@@ -2461,7 +2492,13 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		if elapsed < 1 {
 			elapsed = 1
 		}
-		var totalRxDelta, totalTxDelta, totalBillable uint64
+		totalBillable, billableToday := fleetBillableToday(report.Bandwidth, midnightCheckpoint)
+		curBillable := make(map[string]uint64, len(report.Bandwidth))
+		for key, bw := range report.Bandwidth {
+			curBillable[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
+		}
+		billableDelta := addProxyDeltas(prevBillable, curBillable)
+		var totalRxDelta, totalTxDelta uint64
 		var totalClients int64
 		activeProxies := 0
 		serving := 0
@@ -2480,13 +2517,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 				// previous process's traffic, so treating it as this tick's
 				// delta would print a lifetime-scale rate once per restart.
 				prev = trafficBytes{rx: rx, tx: tx}
-				// Anchor "today" here too, for the same reason: the restored
-				// total is not today's traffic. Anchoring before the zero-delta
-				// continue below means the first active tick still counts its
-				// bytes, which anchoring on that later tick would drop.
-				if _, ok := midnightCheckpoint[key]; !ok {
-					midnightCheckpoint[key] = bw.BillableRx.Load() + bw.BillableTx.Load()
-				}
 			}
 			// Guard against counter resets: a proxy goroutine restart / hot-reload
 			// hands back a fresh zeroed ProxyBandwidth, so the current value can be
@@ -2508,18 +2538,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 				continue
 			}
 			activeProxies++
-			// Same reset guard for the midnight-anchored "today" total: if the live
-			// counter dropped below the checkpoint (proxy restart), rebase the
-			// checkpoint so billable_today starts from the current value instead of
-			// underflowing.
-			billableTotal := bw.BillableRx.Load() + bw.BillableTx.Load()
-			cp := midnightCheckpoint[key]
-			if billableTotal < cp {
-				cp = billableTotal
-				midnightCheckpoint[key] = billableTotal
-			}
-			billableToday := billableTotal - cp
-			totalBillable += billableToday
 
 			// Only emit a per-proxy line when the proxy is actually carrying client
 			// sessions. Connected-but-idle proxies still move a few bytes per tick
@@ -2541,7 +2559,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 				fmtRate(float64(txDelta)/elapsed),
 				clients,
 				ageStr,
-				fmtBytes(billableToday),
+				fmtBytes(billableToday[key]),
 			)
 		}
 		prevTickTime = now
@@ -2609,7 +2627,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		prevTotalTx = totalTx
 
 		earning := "no"
-		if totalBillable > 0 {
+		if trafficEarning(billableDelta, totalClients) {
 			earning = "yes"
 		}
 		tlog("📈 [traffic] total rx=%s tx=%s clients=%d active_proxies=%d billable_today=%s earning=%s peak_rx=%s peak_tx=%s\n",

@@ -1310,7 +1310,7 @@ Fires on every health heartbeat tick (same cadence as `[health]`). Measures **ac
 | `age` | How long the current client session has been continuously present (shown when `clients > 0`). |
 | `billable_today` | Cumulative billable bytes relayed through this proxy since midnight (local time). Resets at midnight. On the `total` line it is the fleet-wide sum. |
 | `active_proxies` | How many proxies moved any bytes since the last tick (summary line only). |
-| `earning` | `yes` if any billable bytes moved this tick, else `no` (summary line only) — a quick grep for "is this node earning at all". |
+| `earning` | `yes` if any billable bytes moved this tick with a client connected, else `no` (summary line only) — a quick grep for "is this node earning at all". |
 
 The per-proxy lines only appear for proxies that moved bytes since the last tick — proxies with zero traffic are omitted. The `total` summary line always appears so you have one line to grep even when nothing is flowing (`rx=0 B/s tx=0 B/s clients=0`).
 
