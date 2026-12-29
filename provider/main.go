@@ -1363,6 +1363,49 @@ type trafficBytes struct {
 	rx, tx uint64
 }
 
+// trafficVelocity tracks the previous tick's aggregate rates so a velocity
+// alert compares like with like and prints the previous tick's real rate.
+type trafficVelocity struct {
+	rxRate, txRate float64
+	lastLog        time.Time
+}
+
+const (
+	velocityLogInterval = 5 * time.Minute
+	// velocityMinDeltaBytes is the minimum change, in bytes over the current
+	// tick, before the ratio justifies a line. This preserves the old floor
+	// while allowing ticks with different elapsed times to be compared as rates.
+	velocityMinDeltaBytes = 100 * 1024
+)
+
+// observe consumes one tick and returns a formatted velocity line, or "" when
+// there is no dramatic rate change or the alert is throttled.
+func (v *trafficVelocity) observe(now time.Time, elapsed float64, rxBytes, txBytes uint64) string {
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	rxRate := float64(rxBytes) / elapsed
+	txRate := float64(txBytes) / elapsed
+	line := ""
+	prevRate := v.rxRate + v.txRate
+	currRate := rxRate + txRate
+	if prevRate > 0 && currRate > 0 && now.Sub(v.lastLog) > velocityLogInterval {
+		switch {
+		case currRate > prevRate*3 && (currRate-prevRate)*elapsed > velocityMinDeltaBytes:
+			line = fmt.Sprintf("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s)\n",
+				currRate/prevRate, fmtRate(rxRate), fmtRate(txRate), fmtRate(v.rxRate), fmtRate(v.txRate))
+		case prevRate > currRate*3 && (prevRate-currRate)*elapsed > velocityMinDeltaBytes:
+			line = fmt.Sprintf("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s) — traffic dropping\n",
+				currRate/prevRate, fmtRate(rxRate), fmtRate(txRate), fmtRate(v.rxRate), fmtRate(v.txRate))
+		}
+		if line != "" {
+			v.lastLog = now
+		}
+	}
+	v.rxRate, v.txRate = rxRate, txRate
+	return line
+}
+
 // fmtRate formats a bytes-per-second rate as a human-readable string.
 func fmtRate(bytesPerSec float64) string {
 	switch {
@@ -2357,10 +2400,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	nextMidnightReset := nextMidnight(time.Now())
 
 	// velocity and peak tracking
-	var prevTotalRx, prevTotalTx uint64
 	var peakRx, peakTx uint64
 	var peakRxElapsed, peakTxElapsed float64 = 1, 1
-	velocityLogged := time.Now()
+	velocity := trafficVelocity{lastLog: time.Now()}
 
 	for {
 		select {
@@ -2567,32 +2609,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// velocity alerts: detect dramatic rate changes
 		totalRx := totalRxDelta
 		totalTx := totalTxDelta
-		if prevTotalRx > 0 || prevTotalTx > 0 {
-			prevTotal := prevTotalRx + prevTotalTx
-			currTotal := totalRx + totalTx
-			if currTotal > 0 && prevTotal > 0 {
-				if currTotal > prevTotal*3 && (currTotal-prevTotal) > 100*1024 {
-					if time.Since(velocityLogged) > 5*time.Minute {
-						tlog("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s)\n",
-							float64(currTotal)/float64(prevTotal),
-							fmtRate(float64(totalRx)/elapsed),
-							fmtRate(float64(totalTx)/elapsed),
-							fmtRate(float64(prevTotalRx)/elapsed),
-							fmtRate(float64(prevTotalTx)/elapsed))
-						velocityLogged = now
-					}
-				} else if prevTotal > currTotal*3 && (prevTotal-currTotal) > 100*1024 {
-					if time.Since(velocityLogged) > 5*time.Minute {
-						tlog("📈 [traffic] velocity: %.1fx → rx=%s tx=%s (was rx=%s tx=%s) — traffic dropping\n",
-							float64(currTotal)/float64(prevTotal),
-							fmtRate(float64(totalRx)/elapsed),
-							fmtRate(float64(totalTx)/elapsed),
-							fmtRate(float64(prevTotalRx)/elapsed),
-							fmtRate(float64(prevTotalTx)/elapsed))
-						velocityLogged = now
-					}
-				}
-			}
+		if line := velocity.observe(now, elapsed, totalRx, totalTx); line != "" {
+			tlog("%s", line)
 		}
 
 		// Prune per-proxy bookkeeping for addresses that left the health
@@ -2622,9 +2640,6 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			peakTx = totalTx
 			peakTxElapsed = elapsed
 		}
-
-		prevTotalRx = totalRx
-		prevTotalTx = totalTx
 
 		earning := "no"
 		if trafficEarning(billableDelta, totalClients) {

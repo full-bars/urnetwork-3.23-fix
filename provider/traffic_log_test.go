@@ -1,7 +1,9 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -86,6 +88,54 @@ func TestTrafficEarning(t *testing.T) {
 		if got := trafficEarning(tc.delta, tc.clients); got != tc.want {
 			t.Errorf("%s: trafficEarning(%d, %d) = %v, want %v", tc.name, tc.delta, tc.clients, got, tc.want)
 		}
+	}
+}
+
+func TestTrafficVelocityComparesAndPrintsRates(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	v := trafficVelocity{lastLog: base.Add(-10 * time.Minute)}
+	if line := v.observe(base, 60, 60_000, 0); line != "" {
+		t.Fatalf("first tick logged %q", line)
+	}
+	// Previous tick: 60s at 1 KB/s. Current tick: 10s at 600 KB/s. The old
+	// code divided the previous tick's bytes by 10s and reported 6 KB/s.
+	line := v.observe(base.Add(60*time.Second), 10, 6_000_000, 0)
+	if line == "" {
+		t.Fatal("no velocity line on a 600x rate rise")
+	}
+	for _, want := range []string{"600.0x", "rx=600.0 KB/s", "was rx=1.0 KB/s"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("velocity line %q lacks %q", line, want)
+		}
+	}
+	if strings.Contains(line, "was rx=6.0 KB/s") {
+		t.Fatalf("velocity line divided the previous tick by the current elapsed: %q", line)
+	}
+
+	// Inside the throttle window the state still advances, without logging.
+	if got := v.observe(base.Add(70*time.Second), 10, 600_000_000, 0); got != "" {
+		t.Fatalf("velocity line inside throttle window: %q", got)
+	}
+	// Once the window has passed, a drop compares and prints the stored rate.
+	drop := v.observe(base.Add(7*time.Minute), 60, 60_000, 0)
+	if !strings.Contains(drop, "traffic dropping") || !strings.Contains(drop, "rx=1.0 KB/s") || !strings.Contains(drop, "was rx=60.0 MB/s") {
+		t.Fatalf("drop line = %q", drop)
+	}
+}
+
+func TestTrafficVelocitySkipsSmallOrGentleChanges(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	v := trafficVelocity{lastLog: base.Add(-10 * time.Minute)}
+	v.observe(base, 60, 6000, 0) // 100 B/s
+	// 4x ratio but the rate change is only 300 B/s, below the 100 KiB floor.
+	if line := v.observe(base.Add(60*time.Second), 10, 4000, 0); line != "" {
+		t.Fatalf("small rate change logged %q", line)
+	}
+	v.rxRate, v.txRate = 1_000_000, 0
+	v.lastLog = base.Add(-10 * time.Minute)
+	// Large bytes but only 2.5x, below the 3x ratio.
+	if line := v.observe(base.Add(2*time.Minute), 10, 25_000_000, 0); line != "" {
+		t.Fatalf("2.5x change logged %q", line)
 	}
 }
 
