@@ -137,6 +137,8 @@ func DefaultClientStrategySettings() *ClientStrategySettings {
 		DnsTldSilenceTimeout:    1500 * time.Millisecond,
 		DnsTldUnansweredTimeout: 10 * time.Minute,
 
+		AltWhodisLateStart: 3 * time.Second,
+
 		ConnectSettings: *DefaultConnectSettings(),
 	}
 }
@@ -237,6 +239,13 @@ type ClientStrategySettings struct {
 	// before being tried again (transport_dns_tld.go).
 	DnsTldUnansweredTimeout time.Duration
 
+	// AltWhodisLateStart is how long an api race waits for one of its other
+	// dialers before launching last-resort dialers (such as alt-whodis), so
+	// healthy networks do not emit DNS-carrier bursts at startup. Once a
+	// last-resort dialer wins on the current network, subsequent rounds on
+	// that network launch it immediately. Non-positive launches immediately.
+	AltWhodisLateStart time.Duration
+
 	ConnectSettings
 }
 
@@ -289,6 +298,9 @@ type ClientStrategy struct {
 	failureCount    int
 	// callers holding the reconnect fast path; guarded by mutex
 	reconnectFastPathCount int
+	// network generation on which a last-resort dialer last won; guarded by mutex
+	lastResortWonGeneration uint64
+	lastResortWonSet        bool
 
 	probes probeWindow
 
@@ -329,8 +341,40 @@ func (self *ClientStrategy) ResetHealth() {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 	self.failureCount = 0
+	self.lastResortWonSet = false
 	for dialer := range self.dialers {
 		dialer.ResetHealth()
+	}
+	if self.settings != nil {
+		self.settings.ConnectSettings.dnsTldOrder.networkChanged()
+	}
+}
+
+func (self *ClientStrategy) currentNetworkGenerationLocked() uint64 {
+	if self.networkGeneration != nil {
+		return self.networkGeneration.Load()
+	}
+	return self.appliedNetworkGeneration
+}
+
+func (self *ClientStrategy) lastResortWonOnCurrentNetwork() bool {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	return self.lastResortWonSet && self.lastResortWonGeneration == self.currentNetworkGenerationLocked()
+}
+
+func (self *ClientStrategy) recordDialerWin(dialer *clientDialer) {
+	if dialer == nil {
+		return
+	}
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	gen := self.currentNetworkGenerationLocked()
+	if dialer.lastResort {
+		self.lastResortWonGeneration = gen
+		self.lastResortWonSet = true
+	} else if self.lastResortWonSet && self.lastResortWonGeneration == gen {
+		self.lastResortWonSet = false
 	}
 }
 
@@ -1059,6 +1103,58 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 
 		dialerWeights := self.dialerWeights()
 
+		// Separate last-resort dialers so healthy networks do not launch them
+		// until AltWhodisLateStart passes or all non-last-resort dialers fail.
+		lastResortDialers := []*clientDialer{}
+		for dialer := range dialerWeights {
+			if dialer.lastResort {
+				lastResortDialers = append(lastResortDialers, dialer)
+				delete(dialerWeights, dialer)
+			}
+		}
+		slices.SortStableFunc(lastResortDialers, func(a *clientDialer, b *clientDialer) int {
+			return a.priority - b.priority
+		})
+		lateStarted := false
+		var lateTimer *time.Timer
+		var lateDue <-chan time.Time
+		stopLateTimer := func() {
+			if lateTimer != nil {
+				lateTimer.Stop()
+				lateTimer = nil
+			}
+			lateDue = nil
+		}
+		startLastResort := func() {
+			if lateStarted || len(lastResortDialers) == 0 {
+				return
+			}
+			lateStarted = true
+			stopLateTimer()
+			for _, dialer := range lastResortDialers {
+				p += 1
+				d := dialer
+				go HandleError(func() {
+					run(d)
+				})
+			}
+		}
+		if 0 < len(lastResortDialers) {
+			if self.settings.AltWhodisLateStart <= 0 || self.lastResortWonOnCurrentNetwork() {
+				startLastResort()
+			} else {
+				lateTimer = time.NewTimer(self.settings.AltWhodisLateStart)
+				lateDue = lateTimer.C
+			}
+		}
+
+		win := func(result *evalResult) (*evalResult, error) {
+			stopLateTimer()
+			self.noteExtenderReached(result.dialer)
+			self.recordDialerWin(result.dialer)
+			return result, nil
+		}
+
 		if 0 < len(dialerWeights) {
 			serialDialers := []*clientDialer{}
 			parallelDialers := []*clientDialer{}
@@ -1082,20 +1178,57 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 			for _, dialer := range serialDialers {
 				select {
 				case <-handleCtx.Done():
+					stopLateTimer()
 					return nil, finish()
 				default:
 				}
 
-				result := eval(handleCtx, dialer)
-				noteFailed(result)
-				if result != nil {
-					if result.err == nil || result.terminal {
-						self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(nil))
-						self.noteExtenderReached(dialer)
-						return result, nil
+				if len(lastResortDialers) == 0 {
+					result := eval(handleCtx, dialer)
+					noteFailed(result)
+					if result != nil {
+						if result.err == nil || result.terminal {
+							result.dialer = dialer
+							self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(nil))
+							return win(result)
+						}
+						self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(result.err))
+						result.Close()
 					}
-					self.log.V(2).Infof("[net][p]select: %s\n", dialer.logLine(result.err))
-					result.Close()
+					continue
+				}
+
+				// Run the serial dialer beside any late-start timer / already-launched
+				// last-resort dialers so a hung serial dialer cannot block AltWhodisLateStart.
+				p += 1
+				d := dialer
+				go HandleError(func() {
+					run(d)
+				})
+				serialDone := false
+				for !serialDone {
+					select {
+					case <-handleCtx.Done():
+						stopLateTimer()
+						return nil, finish()
+					case <-lateDue:
+						startLastResort()
+					case result := <-out:
+						p -= 1
+						if result != nil {
+							if result.err == nil || result.terminal {
+								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
+								return win(result)
+							}
+							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
+							if result.dialer == d {
+								serialDone = true
+							}
+							result.Close()
+						} else {
+							serialDone = true
+						}
+					}
 				}
 			}
 
@@ -1109,23 +1242,32 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 				})
 			}
 			for _, dialer := range parallelDialers[n:] {
-				select {
-				case <-handleCtx.Done():
-					return nil, finish()
-				case result := <-out:
-					if result != nil {
-						if result.err == nil || result.terminal {
-							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
-							self.noteExtenderReached(result.dialer)
-							return result, nil
+				d := dialer
+			waitResultA:
+				for {
+					select {
+					case <-handleCtx.Done():
+						stopLateTimer()
+						return nil, finish()
+					case <-lateDue:
+						startLastResort()
+					case result := <-out:
+						p -= 1
+						if result != nil {
+							if result.err == nil || result.terminal {
+								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
+								return win(result)
+							}
+							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
+							result.Close()
 						}
-						self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
-						result.Close()
+						break waitResultA
 					}
-					go HandleError(func() {
-						run(dialer)
-					})
 				}
+				p += 1
+				go HandleError(func() {
+					run(d)
+				})
 			}
 		}
 
@@ -1138,40 +1280,60 @@ func (self *ClientStrategy) parallelEvalErr(ctx context.Context, eval func(ctx c
 				})
 			}
 			for _, dialer := range expandedDialers[n:] {
-				select {
-				case <-handleCtx.Done():
-					return nil, finish()
-				case result := <-out:
-					if result != nil {
-						if result.err == nil || result.terminal {
-							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
-							self.noteExtenderReached(result.dialer)
-							return result, nil
+				d := dialer
+			waitResultB:
+				for {
+					select {
+					case <-handleCtx.Done():
+						stopLateTimer()
+						return nil, finish()
+					case <-lateDue:
+						startLastResort()
+					case result := <-out:
+						p -= 1
+						if result != nil {
+							if result.err == nil || result.terminal {
+								self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(nil))
+								return win(result)
+							}
+							self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
+							result.Close()
 						}
-						self.log.V(2).Infof("[net][p]select: %s\n", result.dialer.logLine(result.err))
-						result.Close()
+						break waitResultB
 					}
-					go HandleError(func() {
-						run(dialer)
-					})
 				}
+				p += 1
+				go HandleError(func() {
+					run(d)
+				})
 			}
 		}
 
-		for range p {
+		if p == 0 && !lateStarted && 0 < len(lastResortDialers) {
+			startLastResort()
+		}
+
+		for 0 < p {
 			select {
 			case <-handleCtx.Done():
+				stopLateTimer()
 				return nil, finish()
+			case <-lateDue:
+				startLastResort()
 			case result := <-out:
+				p -= 1
 				if result != nil {
 					if result.err == nil || result.terminal {
-						self.noteExtenderReached(result.dialer)
-						return result, nil
+						return win(result)
 					}
 					result.Close()
 				}
+				if p == 0 && !lateStarted && 0 < len(lastResortDialers) {
+					startLastResort()
+				}
 			}
 		}
+		stopLateTimer()
 
 		// a round with every extender tried, or none to try, and no winner
 		self.noteExtenderRoundFailed()
@@ -1339,6 +1501,10 @@ func (self *ClientStrategy) applyNetworkChangeWithLock() {
 			}
 			if self.internalDohResolver != nil {
 				self.internalDohResolver.CloseIdleConnections()
+			}
+			self.lastResortWonSet = false
+			if self.settings != nil {
+				self.settings.ConnectSettings.dnsTldOrder.networkChanged()
 			}
 			self.appliedNetworkGeneration = generation
 		}
@@ -1775,6 +1941,9 @@ type clientDialer struct {
 	minimumWeight float32
 	// 0 is max
 	priority int
+	// lastResort marks a dialer held back by AltWhodisLateStart until faster
+	// dialers fail or time out.
+	lastResort bool
 
 	dialTlsContext DialTlsContextFunction
 	// httpDialTlsContext serves the api client, which can negotiate h2.
