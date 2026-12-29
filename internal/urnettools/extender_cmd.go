@@ -294,6 +294,13 @@ PORTS
             local user to bind ports 53 to 1023 after confirmation. UDP 53
             firewall access is user-managed. If a resolver holds the port,
             the extender keeps using 4053. URNETWORK_EXTENDER_DNS53=off skips it.
+  Each carrier can be switched on or off individually with:
+    urnet-tools set extender-tcp443|extender-udp443|extender-udp4053|extender-udp53 on|off
+  or URNETWORK_EXTENDER_TCP443, URNETWORK_EXTENDER_UDP443,
+  URNETWORK_EXTENDER_UDP4053 and URNETWORK_EXTENDER_UDP53 (all on by default).
+  A disabled carrier is not listened on and not advertised. Disabling tcp 443
+  stops the platform from verifying or listing this host; disabling all four
+  leaves the role idle with no ports open.
   Without tcp 443 the extender opens none of the other ports: the platform
   could not list this host anew, so nothing could use them. (A listing the
   platform made earlier stays valid until it expires.) It retries tcp 443

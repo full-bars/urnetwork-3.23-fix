@@ -311,6 +311,7 @@ func TestControlClient_AllKeysCanonicalizationAndValidation(t *testing.T) {
 		{"identity-self-heal", "identity_self_heal", "off"},
 		{"proxy-dualstack", "proxy_dualstack", "off"},
 		{"extender-discovery", "extender_discovery", "feed-only"},
+		{"extender-tcp443", "extender_tcp443", "on"},
 		{"extender-udp443", "extender_udp443", "on"},
 		{"extender-udp4053", "extender_udp4053", "on"},
 		{"extender-udp53", "extender_udp53", "on"},

@@ -377,14 +377,25 @@ func extenderFamilyName(ipVersion int) string {
 	return "IPv4"
 }
 
-// extenderTcpDown reports whether the tcp carrier is down, with its error.
+// extenderTcpDown reports whether the tcp carrier failed to bind, with its error.
+// A tcp carrier that the operator explicitly disabled is not "down".
 func extenderTcpDown(r ExtenderReading) (bool, string) {
 	for _, port := range r.Ports {
-		if strings.HasPrefix(port.Name, "tcp") && !port.Up {
+		if strings.HasPrefix(port.Name, "tcp") && !port.Up && !port.Disabled {
 			return true, port.Error
 		}
 	}
 	return false, ""
+}
+
+// extenderTcpDisabled reports whether the operator disabled the tcp carrier.
+func extenderTcpDisabled(r ExtenderReading) bool {
+	for _, port := range r.Ports {
+		if strings.HasPrefix(port.Name, "tcp") && port.Disabled {
+			return true
+		}
+	}
+	return false
 }
 
 // extenderFamilyLine is the one-line state of a family.
@@ -402,6 +413,9 @@ func extenderFamilyLine(f ExtenderFamily, now time.Time) string {
 		}
 		return line
 	case "held":
+		if f.Detail != "" && strings.Contains(f.Detail, "disabled") {
+			return "not active: " + f.Detail
+		}
 		return "not active: held until tcp 443 is bound"
 	case "waiting":
 		line := "waiting"
@@ -532,6 +546,8 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 	fmt.Fprintf(w, "  Ports:             %s\n", strings.Join(ports, ", "))
 	if down, _ := extenderTcpDown(r); down {
 		fmt.Fprintf(w, "  Problem:           tcp 443 is down, so this host is NOT listed and gets no clients. Free the port; it is retried every 3 minutes.\n")
+	} else if extenderTcpDisabled(r) {
+		fmt.Fprintf(w, "  Note:              tcp 443 is disabled by setting, so the platform cannot verify or list this host.\n")
 	}
 	for _, f := range r.Families {
 		fmt.Fprintf(w, "  %-18s %s\n", extenderFamilyName(f.IpVersion)+":", extenderFamilyLine(f, now))
