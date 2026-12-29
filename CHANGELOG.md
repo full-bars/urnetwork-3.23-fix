@@ -24,6 +24,7 @@
 
 ### Extender
 
+- **Private extenders.** `urnet-tools extender secrets set` makes this host a private extender that requires a shared secret and skips public activation, discovery and gossip. `urnet-tools extender private set <address>` points the direct slot's platform connection and JWT refresh at a private extender and nothing else. Secrets stay in 0600 files, never in argv, logs or status. An invalid configuration fails closed. Ordinary DNS still answers on UDP 4053 and 53 without a secret. See `docs/Extender.md`.
 - **A carrier that stops is brought back.** One failed accept, a failed UDP socket or a panic in one carrier no longer closes every carrier for the life of the process. Each port is rebuilt on its own, after about 1 second, doubling to 5 minutes.
 - **No client address in the extender's failure output.** Refusal log lines and the failure handler carry only the kind of failure. Request details logged by the HTTP server are dropped, and a panic in a request handler logs where it happened.
 - **A forward under a `*.` allowed host must be a host name.** Other text that only ends in the suffix is refused.

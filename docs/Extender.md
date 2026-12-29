@@ -29,7 +29,7 @@ Discovery serves the platform's extender directory to clients. When the extender
 - `feed-only` serves the directory feed and refuses gossip.
 - `on` serves the feed and joins the gossip mesh.
 
-Change the mode with `urnet-tools set extender-discovery off`, `urnet-tools set extender-discovery feed-only` or `urnet-tools set extender-discovery on`. The setting applies live and survives restarts. Older versions of `urnet-tools set extender-discovery off` cleared the override instead of saving it. That earlier choice cannot be detected, so after an upgrade run the command again if discovery should stay off.
+Change the mode with `urnet-tools set extender-discovery off`, `urnet-tools set extender-discovery feed-only` or `urnet-tools set extender-discovery on`. The setting applies live and survives restarts. Older versions of `urnet-tools set extender-discovery off` cleared the override instead of saving it. That earlier choice cannot be detected, so after an upgrade run the command again if discovery should stay off. A private extender (shared secrets configured) always keeps discovery off and refuses any other mode.
 
 To see the state, run `urnet-tools extender status` or `urnet-tools status`. They show the state, peer ID, peer count, subscribers and startup failures. `urnet-tools top` shows the discovery state and counts in the Extender box and the `v` details panel.
 
@@ -188,6 +188,36 @@ To choose 53 instead, run `urnet-tools extender setup --route=sysctl --udp53`. T
 | `disabled by setting` | `extender-udp53 off` turned it off. |
 
 Providers that predate this show `not reported` in `top` when UDP 53 is not bound.
+
+## Private extenders
+
+A private extender accepts only clients that present a shared secret. Use it to connect a provider to an extender you control without asking the platform to list it.
+
+**Make this host a private extender.** Give it one or more shared secrets, one per line:
+
+```sh
+printf '%s\n' "$SECRET" | urnet-tools extender secrets set
+urnet-tools extender secrets set --from-file /etc/urnetwork/extender-secrets
+urnet-tools extender secrets status
+urnet-tools extender secrets clear
+```
+
+The secrets are stored in `.provider.extender.secrets` in the provider state directory (mode 0600) and never appear in argv, logs, status or metrics. `clear` returns the host to an open extender. Startup variables: `URNETWORK_EXTENDER_SECRETS` (comma or newline separated), `URNETWORK_EXTENDER_SECRETS_FILE`, and the state file from the command above, which wins over both. A configured source that cannot be read or has no secrets stops the extender role from starting instead of falling back to open.
+
+A private extender skips public activation, public discovery and public gossip, so the platform does not list it. A listing the platform made before the switch stays valid until it expires (about 24 hours). The extender still answers ordinary DNS queries on UDP 4053 and UDP 53 without a secret; firewall those ports or turn the carriers off as described above. The shared-secret check limits who can relay traffic through the extender; it is not strong authentication of the client.
+
+**Point the direct slot at a private extender.** Give the provider the extender's address and its secret (from stdin) or a file of `<ip> <secret>` lines:
+
+```sh
+printf '%s\n' "$SECRET" | urnet-tools extender private set 192.0.2.10
+urnet-tools extender private set --from-file /etc/urnetwork/private-extenders
+urnet-tools extender private status
+urnet-tools extender private clear
+```
+
+The override is stored in `.provider.extender.private` (mode 0600). Startup variables, highest precedence first after the state file: `URNETWORK_PRIVATE_EXTENDER_FILE`, `URNETWORK_PRIVATE_EXTENDER_ADDRESS` with `URNETWORK_PRIVATE_EXTENDER_SECRET`, then `URNETWORK_PRIVATE_EXTENDERS` (comma or newline separated `<ip> <secret>` or `<ip>=<secret>` entries).
+
+While the override is set, the direct slot's platform connection and the provider's JWT refresh dial only the configured private extenders. The direct slot runs the single legacy platform transport instead of the family-pinned IPv4 and IPv6 transports, because those cannot carry manual extenders; `ip-version` is stored but does not switch the running group until the override is cleared. Proxy slots are not changed. A configured override that cannot be read stops the direct slot from starting rather than dialing the platform directly; `urnet-tools extender status` shows the error. `urnet-tools extender private clear` returns the direct slot to normal discovery.
 
 ## Camouflage
 

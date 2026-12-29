@@ -88,6 +88,12 @@ Quick jump:
 | `URNETWORK_EXTENDER_UDP4053` | `on` | Startup default for the UDP 4053 DNS carrier (`extender_udp4053`). Set `off` to stop listening on UDP 4053. Saved `urnet-tools set extender-udp4053 on\|off` wins over this variable. |
 | `URNETWORK_EXTENDER_UDP53` | `on` | Startup default for the UDP 53 DNS carrier (`extender_udp53`). Set `off` to stop listening on UDP 53. Saved `urnet-tools set extender-udp53 on\|off` wins over this variable. |
 | `URNETWORK_EXTENDER_DNS53` | `on` | Legacy startup switch for UDP 53 (needs the same privilege as 443; a failed bind only logs a warning). Set `off` to skip port 53 when neither `extender_udp53` nor `URNETWORK_EXTENDER_UDP53` is set. |
+| `URNETWORK_EXTENDER_SECRETS` | - | Shared secrets that make this host a private extender, comma or newline separated. A private extender accepts only signed requests, skips public activation, discovery and gossip, and does not appear in the platform listing. Ordinary DNS still answers on UDP 4053 and 53 without a secret. Prefer `urnet-tools extender secrets set` (state file, mode 0600) or `URNETWORK_EXTENDER_SECRETS_FILE`. See [Extender](Extender.md#private-extenders). |
+| `URNETWORK_EXTENDER_SECRETS_FILE` | - | File of one shared secret per line for private extender mode. The state file from `urnet-tools extender secrets set` wins over this variable. A configured source that cannot be read stops the extender role from starting. See [Extender](Extender.md#private-extenders). |
+| `URNETWORK_PRIVATE_EXTENDER_FILE` | - | File of `<ip> <secret>` or `<ip>=<secret>` lines naming the private extender(s) the direct slot must use. The state file from `urnet-tools extender private set` wins over this variable. See [Extender](Extender.md#private-extenders). |
+| `URNETWORK_PRIVATE_EXTENDER_ADDRESS` | - | Address of one private extender for the direct slot. Must be set with `URNETWORK_PRIVATE_EXTENDER_SECRET`. See [Extender](Extender.md#private-extenders). |
+| `URNETWORK_PRIVATE_EXTENDER_SECRET` | - | Shared secret for `URNETWORK_PRIVATE_EXTENDER_ADDRESS`. Never printed in logs, status or metrics. See [Extender](Extender.md#private-extenders). |
+| `URNETWORK_PRIVATE_EXTENDERS` | - | Comma or newline separated `<ip> <secret>` or `<ip>=<secret>` entries for the direct slot's private extender override. Precedence: state file, `URNETWORK_PRIVATE_EXTENDER_FILE`, address plus secret, then this list. See [Extender](Extender.md#private-extenders). |
 
 ### 🩹 Self-Healing & Resource Pressure
 
