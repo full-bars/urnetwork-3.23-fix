@@ -1083,12 +1083,17 @@ func (self *DohCache) forwardRaw(
 	results := make(chan rawResult, len(orderedServers))
 	stagger := settings.DohServerStagger
 	var launched atomic.Int64
+	// signaled when every launched server has failed, so the next server
+	// launches at once instead of waiting out the full stagger after a refusal
+	nextWave := make(chan struct{}, 1)
 	go HandleError(func() {
 		for i := range orderedServers {
 			if 0 < i && 0 < stagger {
 				timer := time.NewTimer(stagger)
 				select {
 				case <-timer.C:
+				case <-nextWave:
+					timer.Stop()
 				case <-queryCtx.Done():
 					timer.Stop()
 					return
@@ -1114,15 +1119,23 @@ func (self *DohCache) forwardRaw(
 		}
 	})
 
+	completed := 0
 	for range orderedServers {
 		select {
 		case <-ctx.Done():
 			return nil, false, responded, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
 		case result := <-results:
+			completed++
 			if result.ok {
 				return result.data, true, true, false
 			}
 			responded = responded || result.responded
+			if completed >= int(launched.Load()) {
+				select {
+				case nextWave <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}
 	return nil, false, responded, dohExhausted(ctx, int(launched.Load()), len(orderedServers), responded)
