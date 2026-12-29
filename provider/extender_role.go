@@ -597,7 +597,9 @@ func (r *extenderRole) hasConfiguredCarriers() bool {
 			return true
 		}
 	}
-	return false
+	// webrtc binds no port; when it is on the role waits for the direct
+	// slot's client even with every socket carrier turned off
+	return r.config.webRtc
 }
 
 func (r *extenderRole) run() {
@@ -785,6 +787,20 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	if len(ports) == 0 && !webRtcReady {
 		if held != nil {
 			held.Close()
+		}
+		if r.config.webRtc {
+			// a webrtc-only host waits for the direct slot's client: the run
+			// loop wakes on webRtcAttachedC instead of failing through retry
+			r.mu.Lock()
+			r.carriers = map[string]bool{}
+			r.dnsPorts = nil
+			r.udpPortReasons = map[int]string{}
+			if r.state != extenderStateError {
+				r.state = extenderStateUnavailable
+			}
+			r.note = "waiting for the direct slot's client to offer webrtc"
+			r.mu.Unlock()
+			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("no extender carrier is configured")
 	}

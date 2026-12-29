@@ -23,6 +23,7 @@ func TestExtenderCarrierSettingsCombinations(t *testing.T) {
 	t.Setenv(extenderUdp4053Env, "")
 	t.Setenv(extenderUdp53Env, "")
 	t.Setenv(extenderDns53Env, "on")
+	t.Setenv(extenderWebRtcEnv, "off")
 	keys := []string{"extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53"}
 	names := []string{"tcp 443", "udp 443", "dns 4053", "dns 53"}
 	for mask := 0; mask < 16; mask++ {
@@ -182,6 +183,7 @@ func TestExtenderCarrierSettingsDefaultsAndEnv(t *testing.T) {
 
 func TestExtenderCarrierAllOffThenReenable(t *testing.T) {
 	withTempHome(t)
+	t.Setenv(extenderWebRtcEnv, "off")
 	oldState, oldManager := globalControlState, globalExtenderManager
 	state := newControlState()
 	globalControlState = state

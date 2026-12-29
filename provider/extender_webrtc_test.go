@@ -203,6 +203,76 @@ func TestExtenderRoleRunsWithoutTcpOnceWebRtcHasAClient(t *testing.T) {
 	}
 }
 
+// With every socket carrier off and webrtc on by default, the role stays
+// armed and lists the webrtc carrier once the direct slot's client attaches,
+// rather than taking the all-carriers-disabled off path.
+func TestExtenderRoleServesWebRtcWithEverySocketCarrierOff(t *testing.T) {
+	withTempHome(t)
+	previous := globalControlState
+	globalControlState = newControlState()
+	t.Cleanup(func() {
+		globalControlState = previous
+		globalExtenderRole.Store(nil)
+	})
+	t.Setenv(extenderTcp443Env, "")
+	t.Setenv(extenderUdp443Env, "")
+	t.Setenv(extenderUdp4053Env, "")
+	t.Setenv(extenderUdp53Env, "")
+	t.Setenv(extenderDns53Env, "on")
+	t.Setenv(extenderWebRtcEnv, "")
+	for _, key := range []string{"extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53"} {
+		if err := globalControlState.set(key, "off"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := defaultExtenderRoleConfig()
+	if len(config.ports) != 0 || !config.webRtc {
+		t.Fatalf("config with every socket carrier off: ports=%v webRtc=%t", config.ports, config.webRtc)
+	}
+	if !(&extenderRole{config: config}).hasConfiguredCarriers() {
+		t.Fatal("webrtc is on but the role counts no configured carrier")
+	}
+	offConfig := config
+	offConfig.webRtc = false
+	if (&extenderRole{config: offConfig}).hasConfiguredCarriers() {
+		t.Fatal("a host with every carrier off counts a configured carrier")
+	}
+
+	seams := testExtenderRoleConfig(t)
+	config.keyPath = seams.keyPath
+	config.retryInterval = time.Hour
+	config.webRtcSettings = testWebRtcLoopbackSettings()
+	config.listen = func(string, string) (net.Listener, error) {
+		t.Error("a webrtc-only role tried to bind tcp")
+		return nil, errors.New("unexpected bind")
+	}
+	config.listenPacket = func(string, string) (net.PacketConn, error) {
+		t.Error("a webrtc-only role tried to bind udp")
+		return nil, errors.New("unexpected bind")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	role, err := startExtenderRole(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer role.CloseAndWait()
+	waitExtenderRoleReady(t, role)
+	snapshot := role.snapshot()
+	if snapshot.State == extenderStateOff {
+		t.Fatalf("all socket carriers off with webrtc on left the role off: %+v", snapshot)
+	}
+	if len(snapshot.Carriers) != 0 {
+		t.Fatalf("carriers before the client attached: %v", snapshot.Carriers)
+	}
+
+	manager, _ := (&testWebRtcBridge{}).newManager(ctx)
+	role.attachWebRtc(manager)
+	waitWebRtcSnapshot(t, role, "webrtc only attached", func(s extenderRoleSnapshot) bool {
+		return s.State == extenderStateServing && slices.Contains(s.Carriers, connect.ExtenderCarrierWebRtc)
+	})
+}
+
 // The direct slot's client opens the directory's webrtc gate for the direct
 // network client's dials; a proxied slot's never does.
 func TestExtenderProbeManagerDialsWebRtcThroughTheDirectSlotOnly(t *testing.T) {
