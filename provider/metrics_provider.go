@@ -712,11 +712,12 @@ func renderProxyStateMetrics(state *ProxyState) string {
 		fmt.Fprintf(&b, "urnet_proxies_known %d\n", len(state.Proxies))
 
 		gradeDist := map[string]int{"A": 0, "B": 0, "C": 0, "D": 0, "F": 0, "pending": 0, "ungraded": 0}
-		healthDist := map[string]int{}
+		healthDist := map[string]int{"up": 0}
+		live := connect.ProxyHealthByKey()
 		var totalAuthFailures int64
 		var recentlyGraded, staleGraded int
 		cutoff := time.Now().Add(-time.Hour)
-		for _, entry := range state.Proxies {
+		for key, entry := range state.Proxies {
 			if entry.Pending {
 				gradeDist["pending"]++
 			} else if entry.Graded {
@@ -725,7 +726,14 @@ func renderProxyStateMetrics(state *ProxyState) string {
 			} else {
 				gradeDist["ungraded"]++
 			}
-			healthDist[entry.Health]++
+			// proxy.state can predate this process or the latest transition.
+			health := entry.Health
+			if current, ok := live[key]; ok {
+				health = current.Health
+			} else if health == "up" {
+				health = "last_known_up"
+			}
+			healthDist[health]++
 			totalAuthFailures += entry.AuthFailures
 			if entry.Graded && !entry.LastGraded.IsZero() {
 				if entry.LastGraded.After(cutoff) {
@@ -741,7 +749,7 @@ func renderProxyStateMetrics(state *ProxyState) string {
 			fmt.Fprintf(&b, "urnet_proxy_grades{tier=%s} %d\n", connect.PrometheusLabelValue(tier), gradeDist[tier])
 		}
 
-		fmt.Fprintf(&b, "# HELP urnet_proxy_health Count by health status.\n")
+		fmt.Fprintf(&b, "# HELP urnet_proxy_health Known proxies by live health, with saved-only up grades under last_known_up.\n")
 		fmt.Fprintf(&b, "# TYPE urnet_proxy_health gauge\n")
 		for _, health := range slices.Sorted(maps.Keys(healthDist)) {
 			fmt.Fprintf(&b, "urnet_proxy_health{status=%s} %d\n", connect.PrometheusLabelValue(health), healthDist[health])

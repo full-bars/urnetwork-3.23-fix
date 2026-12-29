@@ -606,14 +606,14 @@ func TestTopBlendPopupGoroutinesScroll(t *testing.T) {
 	}
 }
 
-func TestTopBlendOnlineCountIncludesDegraded(t *testing.T) {
+func TestTopBlendUpCountExcludesDegraded(t *testing.T) {
 	m, _ := newBlendTestModel(t, true)
 	m.snap.Proxies = SnapshotProxies{Up: 5, Degraded: 2, Connecting: 1, Dead: 1, Held: 1}
 	b := tui.New(140, 40)
 	m.render(b)
 	out := b.String()
-	if !strings.Contains(out, "Online") || !strings.Contains(out, "7 / 10") {
-		t.Fatalf("online count should include degraded proxies over the full pool:\n%s", out)
+	if !strings.Contains(out, "Up") || !strings.Contains(out, "5 / 10") {
+		t.Fatalf("up count should exclude degraded proxies over the full pool:\n%s", out)
 	}
 }
 

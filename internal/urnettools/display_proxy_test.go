@@ -1,9 +1,10 @@
 package urnettools
 
 import (
-	"github.com/urnetwork/connect/internal/tui"
 	"strings"
 	"testing"
+
+	"github.com/urnetwork/connect/internal/tui"
 )
 
 func TestDisplayDoesNotAddSavedOrDroppedToLive(t *testing.T) {
@@ -17,5 +18,12 @@ func TestDisplayDoesNotAddSavedOrDroppedToLive(t *testing.T) {
 	out := renderLiveBlock(m.snap, liveOpts{Width: 120}, "")
 	if !strings.Contains(out, "2 up") || !strings.Contains(out, "4 at startup still unreached") {
 		t.Fatal(out)
+	}
+}
+
+func TestStatusSummarySeparatesSavedGrades(t *testing.T) {
+	rows := makeStatusRows(Provider{Running: true}, &NodeSnapshot{Proxies: SnapshotProxies{Up: 1, SavedUnreached: 5}}, ExtenderReading{}, nil)
+	if got := rows[2].Text; !strings.Contains(got, "1 up,") || !strings.Contains(got, "5 saved up at startup still unreached") {
+		t.Fatal(got)
 	}
 }
