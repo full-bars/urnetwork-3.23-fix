@@ -123,6 +123,27 @@ func TestTrafficVelocityComparesAndPrintsRates(t *testing.T) {
 	}
 }
 
+func TestTrafficPeakUsesRates(t *testing.T) {
+	var p trafficPeak
+	// Fast short tick: 600 B/s.
+	p.observe(1, 600, 0)
+	// Long slow tick moved more raw bytes (12000) but only 200 B/s.
+	p.observe(60, 12_000, 0)
+	if p.rx != 600 {
+		t.Fatalf("peak rx = %v B/s, want 600 (raw-bytes comparison would lower it to 200)", p.rx)
+	}
+	// A new transmit high updates only tx, and rx keeps its peak.
+	p.observe(10, 6000, 12_000)
+	if p.rx != 600 || p.tx != 1200 {
+		t.Fatalf("peaks = (rx %v, tx %v) B/s, want (600, 1200)", p.rx, p.tx)
+	}
+	// Sub-second elapsed is clamped to 1s, matching the rate display.
+	p.observe(0, 100, 0)
+	if p.rx != 600 || p.tx != 1200 {
+		t.Fatalf("clamped observe changed peaks: rx %v tx %v", p.rx, p.tx)
+	}
+}
+
 func TestTrafficVelocitySkipsSmallOrGentleChanges(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	v := trafficVelocity{lastLog: base.Add(-10 * time.Minute)}

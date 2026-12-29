@@ -1406,6 +1406,24 @@ func (v *trafficVelocity) observe(now time.Time, elapsed float64, rxBytes, txByt
 	return line
 }
 
+// trafficPeak tracks the highest observed per-second rates for this session.
+type trafficPeak struct {
+	rx, tx float64
+}
+
+// observe updates the peak rates from one tick's byte deltas and elapsed time.
+func (p *trafficPeak) observe(elapsed float64, rxBytes, txBytes uint64) {
+	if elapsed < 1 {
+		elapsed = 1
+	}
+	if r := float64(rxBytes) / elapsed; r > p.rx {
+		p.rx = r
+	}
+	if r := float64(txBytes) / elapsed; r > p.tx {
+		p.tx = r
+	}
+}
+
 // fmtRate formats a bytes-per-second rate as a human-readable string.
 func fmtRate(bytesPerSec float64) string {
 	switch {
@@ -2400,8 +2418,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	nextMidnightReset := nextMidnight(time.Now())
 
 	// velocity and peak tracking
-	var peakRx, peakTx uint64
-	var peakRxElapsed, peakTxElapsed float64 = 1, 1
+	var peak trafficPeak
 	velocity := trafficVelocity{lastLog: time.Now()}
 
 	for {
@@ -2631,15 +2648,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			}
 		}
 
-		// peak tracking: update high water marks and freeze elapsed at the time of the peak
-		if totalRx > peakRx {
-			peakRx = totalRx
-			peakRxElapsed = elapsed
-		}
-		if totalTx > peakTx {
-			peakTx = totalTx
-			peakTxElapsed = elapsed
-		}
+		// peak tracking: compare rates, not raw bytes, so a longer slower tick
+		// cannot replace a faster peak.
+		peak.observe(elapsed, totalRx, totalTx)
 
 		earning := "no"
 		if trafficEarning(billableDelta, totalClients) {
@@ -2652,8 +2663,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 			activeProxies,
 			fmtBytes(totalBillable),
 			earning,
-			fmtRate(float64(peakRx)/peakRxElapsed),
-			fmtRate(float64(peakTx)/peakTxElapsed),
+			fmtRate(peak.rx),
+			fmtRate(peak.tx),
 		)
 		// [earn] surfaces utilization: how many up proxies are actually carrying
 		// users (serving) vs sitting idle. Sustained high idle with up>0 means the
