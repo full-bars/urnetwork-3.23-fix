@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"time"
 
 	quic "github.com/quic-go/quic-go"
 )
@@ -111,6 +112,11 @@ type extenderQuicMemoryPolicy struct {
 	unbudgeted           bool
 }
 
+// The handshake bound of one QUIC dial of an extender's carrier.
+func (self *ConnectSettings) extenderQuicHandshakeTimeout() time.Duration {
+	return self.ConnectTimeout + self.TlsTimeout + self.HandshakeTimeout
+}
+
 func newExtenderQuicMemoryPolicy(ctx context.Context, connectSettings *ConnectSettings) extenderQuicMemoryPolicy {
 	settings, owned := ctx.Value(extenderTransportSettingsContextKey{}).(*PlatformTransportSettings)
 	if !owned || settings == nil {
@@ -119,7 +125,7 @@ func newExtenderQuicMemoryPolicy(ctx context.Context, connectSettings *ConnectSe
 	}
 	transport := &PlatformTransport{settings: settings}
 	config := newPlatformQuicConfig(settings, 1)
-	config.HandshakeIdleTimeout = connectSettings.ConnectTimeout + connectSettings.TlsTimeout + connectSettings.HandshakeTimeout
+	config.HandshakeIdleTimeout = connectSettings.extenderQuicHandshakeTimeout()
 	// the offer is the dial's, not the platform transport's that sized the
 	// windows: an extender carrier crosses the filter in the clear (A13)
 	config.Versions = connectSettings.QuicVersionPolicy.Versions()

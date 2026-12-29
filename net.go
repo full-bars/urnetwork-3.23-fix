@@ -318,6 +318,9 @@ func DefaultConnectSettings() *ConnectSettings {
 		// spell out the zero value's meaning: a version 2 Initial first,
 		// version 1 behind it (net_quic_version.go)
 		QuicVersionPolicy: QuicVersionPolicyPreferV2,
+
+		ExtenderDnsRaceStagger:      1 * time.Second,
+		ExtenderDnsRaceStallTimeout: 2 * time.Second,
 	}
 }
 
@@ -329,6 +332,23 @@ type ConnectSettings struct {
 	// The QUIC versions the platform h3 carriers offer (net_quic_version.go).
 	// The zero value offers version 2 first with version 1 behind it.
 	QuicVersionPolicy QuicVersionPolicy
+
+	// ExtenderDnsRaceStagger is the delay between the ports one dial of an
+	// extender's dns carrier races, 53 and 4053 in the order the extender's
+	// record gives (net_extender_dns_ports.go): the next port launches one
+	// stagger after the last launch, beside the attempts out, when the memory
+	// budget admits its claim. One second: a dns carried handshake and the
+	// extender's answer take about 0.2 to 1 s, so a healthy dial on the first
+	// port is done before the next port is tried. Non-positive launches every
+	// port the budget admits at once.
+	ExtenderDnsRaceStagger time.Duration
+	// ExtenderDnsRaceStallTimeout is how long an attempt of that race may hear
+	// nothing from the extender before it gives up its claim to a port the
+	// budget refused. Two seconds: a healthy attempt hears the extender within
+	// a round trip of its ClientHello and then every few paced responses, so
+	// only a blackholed port stays silent that long. Non-positive never ends
+	// an attempt for its silence: a refused port waits for an attempt to fail.
+	ExtenderDnsRaceStallTimeout time.Duration
 
 	RequestTimeout   time.Duration
 	ConnectTimeout   time.Duration

@@ -606,7 +606,7 @@ func dialExtenderQuic(
 		if err != nil {
 			return nil, nil, err
 		}
-		packetConn = translation
+		packetConn = quicDialReceiveClockPacketConn(ctx, translation)
 		closers = append(closers, func() { translation.Close() })
 	}
 
