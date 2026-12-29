@@ -502,6 +502,16 @@ func (r *extenderRole) StartActivation(inputs *extenderActivationInputs) {
 	if inputs.ctx.Err() != nil {
 		return
 	}
+	// A secret-protected extender refuses every request without a valid HMAC
+	// secret signature (extender_handler.go IsAllowedSecret), including the
+	// platform's unauthenticated activation probes. Skip public activation so
+	// the host is never listed in the public directory and does not spam
+	// guaranteed-to-fail activation posts.
+	if r.isPrivate() {
+		importantLogf("🌉 [extender] private mode (%d shared secret(s)): public activation is skipped so this host is not listed in the public directory.\n", r.secretCount())
+		r.publishStatus("private mode")
+		return
+	}
 	r.mu.Lock()
 	if r.activator != nil && r.activatorInputs == inputs {
 		r.mu.Unlock()

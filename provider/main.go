@@ -3771,7 +3771,15 @@ func provide(opts docopt.Opts) {
 		applyIdentityNatConnectSettings(localUserNatSettings, clientStrategySettings.ConnectSettings, slotUdp)
 		remoteUserNatProviderSettings := connect.DefaultRemoteUserNatProviderSettings()
 
-		clientStrategy := connect.NewClientStrategy(proxyCtx, clientStrategySettings)
+		var clientStrategy *connect.ClientStrategy
+		if proxySettings == nil {
+			// The direct slot honours the operator's private extender override
+			// (URNETWORK_PRIVATE_EXTENDER* or `urnet-tools extender private`).
+			// Proxied slots keep their discovered extenders.
+			clientStrategy = newProviderClientStrategy(proxyCtx, clientStrategySettings)
+		} else {
+			clientStrategy = connect.NewClientStrategy(proxyCtx, clientStrategySettings)
+		}
 		probeTag := "proxy"
 		if isNative {
 			probeTag = "direct"

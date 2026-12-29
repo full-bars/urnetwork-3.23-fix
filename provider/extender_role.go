@@ -124,6 +124,12 @@ type extenderRoleConfig struct {
 	// request, which is the server's default and upstream's network-space
 	// behaviour; an open provider names its hosts here.
 	allowedHosts []string
+	// allowedSecrets, when non-empty, puts the extender in private mode:
+	// every incoming request must carry a matching HMAC signature. Cleared
+	// from config on start and kept only in extenderRole.allowedSecrets.
+	allowedSecrets []string
+	secretSource   string
+	secretsErr     error
 	// directory, when supplied by extenderManager, shares one process-wide
 	// ExtenderDirectory with the provider's ExtenderNetworkClient instead of
 	// creating a second directory over the same state file.
@@ -161,6 +167,7 @@ func extenderAllowedHostsFromEnv(getenv func(string) string) []string {
 }
 
 func defaultExtenderRoleConfig() extenderRoleConfig {
+	allowedSecrets, secretSource, secretsErr := loadExtenderAllowedSecrets(os.Getenv, providerStatePath)
 	config := extenderRoleConfig{
 		ports: map[int][]connect.ExtenderConnectMode{
 			connect.ExtenderTcpPort: {
@@ -174,6 +181,9 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 		dnsPrivilegedPort: extenderDnsPrivilegedPortRequested(os.Getenv),
 		portMapping:       portMappingEnabled(os.Getenv),
 		allowedHosts:      extenderAllowedHostsFromEnv(os.Getenv),
+		allowedSecrets:    allowedSecrets,
+		secretSource:      secretSource,
+		secretsErr:        secretsErr,
 		retryInterval:     extenderTcpRetryInterval,
 		listen:            net.Listen,
 		listenPacket:      net.ListenPacket,
@@ -272,6 +282,8 @@ type extenderRole struct {
 	lastStatusNote string
 	readyLogged    bool
 	keySeed        []byte
+	allowedSecrets []string
+	secretSource   string
 	state          string
 	note           string
 	carriers       map[string]bool
@@ -348,6 +360,13 @@ type extenderRole struct {
 // once the role owns its state. Bind failures are reported asynchronously;
 // only an identity or configuration error is returned here.
 func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extenderRole, error) {
+	if config.secretsErr != nil {
+		return nil, config.secretsErr
+	}
+	allowedSecrets := slices.Clone(config.allowedSecrets)
+	secretSource := config.secretSource
+	// Keep secret values out of r.config (same rule as keySeed).
+	config.allowedSecrets = nil
 	keyPath := config.keyPath
 	if keyPath == "" {
 		p, err := providerStatePath(extenderKeyFileName)
@@ -399,6 +418,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		done:                     make(chan struct{}),
 	}
 	r.setKeySeed(seed)
+	r.setAllowedSecrets(allowedSecrets, secretSource)
 	r.discovery = newExtenderDiscovery(roleCtx, func() { r.reconcileDiscovery() })
 	if created {
 		tlog("🌉 [extender] created identity key %s (0600)\n", keyPath)
@@ -414,6 +434,37 @@ func (r *extenderRole) setKeySeed(seed []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.keySeed = seed
+}
+
+func (r *extenderRole) setAllowedSecrets(secrets []string, source string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.allowedSecrets = slices.Clone(secrets)
+	r.secretSource = source
+}
+
+func (r *extenderRole) allowedSecretsCopy() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.allowedSecrets)
+}
+
+func (r *extenderRole) isPrivate() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.allowedSecrets) > 0
+}
+
+func (r *extenderRole) secretCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.allowedSecrets)
+}
+
+func (r *extenderRole) secretSourceName() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.secretSource
 }
 
 // Ready closes once the first bind attempt has finished, whether it succeeded
@@ -764,7 +815,7 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 	}
 	return extender.NewExtenderServer(
 		r.ctx,
-		nil,
+		r.allowedSecretsCopy(),
 		r.config.allowedHosts,
 		ports,
 		r.config.forwardDialer,
@@ -1071,6 +1122,9 @@ func (r *extenderRole) shutdown() {
 // the totals of servers already retired.
 type extenderRoleSnapshot struct {
 	Enabled      bool
+	Private      bool
+	SecretCount  int
+	SecretSource string
 	State        string
 	Note         string
 	Carriers     []string
@@ -1121,6 +1175,9 @@ func (r *extenderRole) snapshot() extenderRoleSnapshot {
 	}
 	snapshot := extenderRoleSnapshot{
 		Enabled:        true,
+		Private:        len(r.allowedSecrets) > 0,
+		SecretCount:    len(r.allowedSecrets),
+		SecretSource:   r.secretSource,
 		State:          r.state,
 		Note:           r.note,
 		ListenErrors:   maps.Clone(r.listenErrors),
@@ -1373,6 +1430,13 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 	fmt.Fprintf(&b, "# HELP urnet_extender_enabled 1 when this provider runs the extender serving role.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_enabled gauge\n")
 	fmt.Fprintf(&b, "urnet_extender_enabled %d\n", enabled)
+	privateVal := 0
+	if snapshot.Private {
+		privateVal = 1
+	}
+	fmt.Fprintf(&b, "# HELP urnet_extender_private 1 when the extender requires a shared secret (private mode).\n")
+	fmt.Fprintf(&b, "# TYPE urnet_extender_private gauge\n")
+	fmt.Fprintf(&b, "urnet_extender_private %d\n", privateVal)
 	fmt.Fprintf(&b, "# HELP urnet_extender_state Extender role state, one series per state.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_state gauge\n")
 	for _, candidate := range extenderRoleStates {
