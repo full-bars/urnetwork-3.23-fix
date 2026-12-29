@@ -35,7 +35,7 @@ func TestTLSOnlyPeerCountedOncePerVisit(t *testing.T) {
 		first := manager.Acquire(peerId, sequenceTlsRoleServer, false)
 		second := manager.Acquire(peerId, sequenceTlsRoleServer, true)
 		if test.served {
-			first.served.Store(true)
+			first.noteServed()
 		}
 		if test.verified {
 			second.stateLock.Lock()
@@ -54,6 +54,160 @@ func TestTLSOnlyPeerCountedOncePerVisit(t *testing.T) {
 			t.Fatal(test.name, counts.TLSOnlyLifetime, counts.PQELifetime, counts.ClasLifetime)
 		}
 	}
+}
+
+// The live count is peers being served right now with no verified end to end
+// session: a peer enters when application frames are delivered from it and
+// leaves when any session of its visit verifies or its last session ends.
+func TestTLSOnlyLiveCountTracksVisits(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := NewClientWithDefaults(ctx, NewId(), NewNoContractClientOob())
+	defer client.Cancel()
+
+	newManager := func() *EncryptionSessionManager {
+		settings := DefaultEncryptionSettings()
+		settings.Mode = EncryptionModeOpportunistic
+		return NewEncryptionSessionManager(ctx, client, nil, settings)
+	}
+	live := func(m *EncryptionSessionManager) int64 {
+		return m.PQECounts().ActiveTLSOnly
+	}
+
+	t.Run("tracker clamps at zero and snapshots", func(t *testing.T) {
+		tr := newPQETracker()
+		tr.NoteTLSOnlyLive(-1)
+		if got := tr.Snapshot().ActiveTLSOnly; got != 0 {
+			t.Fatalf("negative delta moved count to %d", got)
+		}
+		tr.NoteTLSOnlyLive(2)
+		if got := tr.Snapshot().ActiveTLSOnly; got != 2 {
+			t.Fatalf("count = %d, want 2", got)
+		}
+	})
+
+	t.Run("enters on served and leaves on verify", func(t *testing.T) {
+		m := newManager()
+		peerId := NewId()
+		s := m.Acquire(peerId, sequenceTlsRoleServer, false)
+		if got := live(m); got != 0 {
+			t.Fatal("counted before served", got)
+		}
+		s.noteServed()
+		s.noteServed() // a later delivery does not double count
+		if got := live(m); got != 1 {
+			t.Fatal("after served", got)
+		}
+		m.noteSessionVerified(peerId)
+		if got := live(m); got != 0 {
+			t.Fatal("after verify", got)
+		}
+		s.Release()
+		waitForSessionCount(t, m, 0)
+		c := m.PQECounts()
+		if c.ActiveTLSOnly != 0 || c.TLSOnlyLifetime != 0 {
+			t.Fatal("verified peer counted", c.ActiveTLSOnly, c.TLSOnlyLifetime)
+		}
+	})
+
+	t.Run("verify before served stays out", func(t *testing.T) {
+		m := newManager()
+		peerId := NewId()
+		s := m.Acquire(peerId, sequenceTlsRoleServer, false)
+		m.noteSessionVerified(peerId)
+		s.noteServed()
+		if got := live(m); got != 0 {
+			t.Fatal("verified peer entered", got)
+		}
+		s.Release()
+		waitForSessionCount(t, m, 0)
+	})
+
+	t.Run("stays while another session of the visit lives", func(t *testing.T) {
+		m := newManager()
+		peerId := NewId()
+		first := m.Acquire(peerId, sequenceTlsRoleServer, false)
+		second := m.Acquire(peerId, sequenceTlsRoleServer, true)
+		first.noteServed()
+		second.noteServed()
+		if got := live(m); got != 1 {
+			t.Fatal("two sessions of one peer", got)
+		}
+		first.Release()
+		waitForSessionCount(t, m, 1)
+		if got := live(m); got != 1 {
+			t.Fatal("left with a session still live", got)
+		}
+		if got := m.PQECounts().TLSOnlyLifetime; got != 0 {
+			t.Fatal("lifetime counted early", got)
+		}
+		second.Release()
+		waitForSessionCount(t, m, 0)
+		c := m.PQECounts()
+		if c.ActiveTLSOnly != 0 || c.TLSOnlyLifetime != 1 {
+			t.Fatal("after last session", c.ActiveTLSOnly, c.TLSOnlyLifetime)
+		}
+	})
+
+	t.Run("verification seen at close removes the live peer", func(t *testing.T) {
+		m := newManager()
+		peerId := NewId()
+		s := m.Acquire(peerId, sequenceTlsRoleServer, false)
+		s.noteServed()
+		s.stateLock.Lock()
+		s.everVerified = true
+		s.stateLock.Unlock()
+		if got := live(m); got != 1 {
+			t.Fatal("served", got)
+		}
+		s.Release()
+		waitForSessionCount(t, m, 0)
+		c := m.PQECounts()
+		if c.ActiveTLSOnly != 0 || c.TLSOnlyLifetime != 0 {
+			t.Fatal("verified at close", c.ActiveTLSOnly, c.TLSOnlyLifetime)
+		}
+	})
+
+	t.Run("identity proof path removes the live peer", func(t *testing.T) {
+		sess, _, peerId, peerPriv, cleanup := newTestSessionForIdentityProof(t)
+		defer cleanup()
+		manager := sess.manager
+		manager.stateLock.Lock()
+		manager.startVisitWithLock(peerId)
+		manager.stateLock.Unlock()
+		sess.noteServed()
+		if got := live(manager); got != 1 {
+			t.Fatal("served before proof", got)
+		}
+		sess.SetPeerClientPublicKey(peerPriv.Public().(ed25519.PublicKey))
+		sess.receivePeerIdentityProof(ed25519.Sign(peerPriv, sess.epoch.tlsExporter))
+		if got := live(manager); got != 0 {
+			t.Fatal("still live after the identity proof", got)
+		}
+	})
+
+	t.Run("peers counted separately", func(t *testing.T) {
+		m := newManager()
+		a, b := NewId(), NewId()
+		sa := m.Acquire(a, sequenceTlsRoleServer, false)
+		sb := m.Acquire(b, sequenceTlsRoleServer, false)
+		sa.noteServed()
+		sb.noteServed()
+		if got := live(m); got != 2 {
+			t.Fatal("two peers", got)
+		}
+		m.noteSessionVerified(a)
+		if got := live(m); got != 1 {
+			t.Fatal("one verified", got)
+		}
+		sa.Release()
+		sb.Release()
+		waitForSessionCount(t, m, 0)
+		c := m.PQECounts()
+		if c.ActiveTLSOnly != 0 || c.TLSOnlyLifetime != 1 {
+			t.Fatal("after both leave", c.ActiveTLSOnly, c.TLSOnlyLifetime)
+		}
+	})
 }
 
 // A visit whose epoch was verified and promoted stays verified even when a
@@ -205,6 +359,9 @@ func TestTLSOnlyConsumerWithEncryptionOff(t *testing.T) {
 		}
 	}
 	wait("not delivered", func() bool { return atomic.LoadInt64(&got) == 3 })
+	wait("not live counted", func() bool {
+		return provider.EncryptionSessionManager().PQECounts().ActiveTLSOnly == 1
+	})
 	// the provider's receive sequence idles out and releases the session
 	wait("not counted", func() bool {
 		return provider.EncryptionSessionManager().PQECounts().TLSOnlyLifetime == 1
@@ -212,6 +369,9 @@ func TestTLSOnlyConsumerWithEncryptionOff(t *testing.T) {
 	counts := provider.EncryptionSessionManager().PQECounts()
 	if counts.PQELifetime != 0 || counts.ClasLifetime != 0 {
 		t.Fatal("counted as encrypted", counts.PQELifetime, counts.ClasLifetime)
+	}
+	if counts.ActiveTLSOnly != 0 {
+		t.Fatal("still counted live after leaving", counts.ActiveTLSOnly)
 	}
 }
 

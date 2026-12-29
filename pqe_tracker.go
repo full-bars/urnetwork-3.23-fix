@@ -41,6 +41,8 @@ type PQETracker struct {
 	clasLifetime int64
 	// peers served and gone without ever verifying an end to end session
 	tlsOnlyLifetime int64
+	// peers being served right now without a verified end to end session
+	tlsOnlyActive int
 
 	// Handshake stages. Attempts and established are per handshake epoch (a
 	// rekey counts again); verified is per session (first verified epoch
@@ -145,6 +147,19 @@ func (t *PQETracker) NoteTLSOnly() {
 	t.mu.Unlock()
 }
 
+// NoteTLSOnlyLive adjusts the count of peers being served now without a
+// verified end to end session: +1 when a peer starts being served before any
+// session verifies, -1 when it verifies or leaves. It is the live twin of
+// NoteTLSOnly, which counts such a peer once when it leaves.
+func (t *PQETracker) NoteTLSOnlyLive(delta int) {
+	t.mu.Lock()
+	t.tlsOnlyActive += delta
+	if t.tlsOnlyActive < 0 {
+		t.tlsOnlyActive = 0
+	}
+	t.mu.Unlock()
+}
+
 // NoteClose records an e2e session torn down. pqe true = post-quantum.
 func (t *PQETracker) NoteClose(pqe bool) {
 	t.mu.Lock()
@@ -166,16 +181,19 @@ type CurveCount struct {
 
 // PQECounts is a snapshot for the [pqe] log line.
 type PQECounts struct {
-	ActivePQE    int64
-	ActiveClas   int64
-	PQEHour      int64
-	PQEDay       int64
-	PQEWeek      int64
-	PQELifetime  int64
-	ClasHour     int64
-	ClasDay      int64
-	ClasWeek     int64
-	ClasLifetime int64
+	ActivePQE  int64
+	ActiveClas int64
+	// ActiveTLSOnly counts peers being served right now that have no verified
+	// end to end session, the live twin of TLSOnlyLifetime.
+	ActiveTLSOnly int64
+	PQEHour       int64
+	PQEDay        int64
+	PQEWeek       int64
+	PQELifetime   int64
+	ClasHour      int64
+	ClasDay       int64
+	ClasWeek      int64
+	ClasLifetime  int64
 	// TLSOnlyLifetime counts peers, not sessions: peers that were served and
 	// left without ever verifying an end to end session, so only the
 	// transport TLS protected their traffic.
@@ -202,7 +220,8 @@ func (t *PQETracker) Snapshot() PQECounts {
 	weekCut := now.Add(-7 * 24 * time.Hour)
 	c := PQECounts{
 		ActivePQE: int64(t.pqeActive), ActiveClas: int64(t.clasActive),
-		PQELifetime: t.pqeLifetime, ClasLifetime: t.clasLifetime,
+		ActiveTLSOnly: int64(t.tlsOnlyActive),
+		PQELifetime:   t.pqeLifetime, ClasLifetime: t.clasLifetime,
 		TLSOnlyLifetime: t.tlsOnlyLifetime,
 		Attempts:        t.attempts, Established: t.established, TLSFailed: t.tlsFailed,
 		Verified: t.verified, IdentityFailed: t.identityFailed,

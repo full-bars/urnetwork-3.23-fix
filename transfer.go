@@ -6863,7 +6863,7 @@ func (self *ReceiveSequence) receiveHead(item *receiveItem) {
 		}
 	}
 	if self.session != nil && 0 < len(appFrames) {
-		self.session.served.Store(true)
+		self.session.noteServed()
 	}
 	// The delivery point: the item passed the contract check, and its frames
 	// reach the application or the session. A discarded item recorded rejected
