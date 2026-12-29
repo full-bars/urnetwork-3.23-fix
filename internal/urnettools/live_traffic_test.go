@@ -38,7 +38,7 @@ func serveCmdOnce(t *testing.T, cmd, reply string) Provider {
 }
 
 func TestFetchLiveTrafficRoundTrip(t *testing.T) {
-	p := serveCmdOnce(t, "traffic", `{"ok":true,"traffic":{"at_unix_nano":1790000000123456789,"billable_bytes":700,"total_bytes":2100}}`)
+	p := serveCmdOnce(t, "traffic", `{"ok":true,"traffic":{"process_epoch":1,"at_unix_nano":1790000000123456789,"billable_bytes":700,"total_bytes":2100}}`)
 	lt, err := fetchLiveTraffic(p)
 	if err != nil {
 		t.Fatal(err)

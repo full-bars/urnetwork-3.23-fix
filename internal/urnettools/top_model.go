@@ -303,6 +303,8 @@ type topModel struct {
 	live              topLive
 	liveFamilyBytes   topFamilyBytes
 	trafficHistory    topTrafficHistory
+	trafficReceived   time.Time
+	trafficEpoch      int64
 	transportsHistory topTransportHistory
 	trafficOK         bool
 	trafficBusy       bool
@@ -733,8 +735,33 @@ func (m *topModel) wantTraffic(now time.Time) (gen int, p Provider, ok bool) {
 	return m.gen, m.provider(), true
 }
 
-// applyTraffic folds one traffic reading into the live rate. A missed reading
-// only skips a sample: losing the provider is the snapshot path's call, so a
+func (r *topRuntime) clearReading() {
+	r.cur, r.recent, r.gor, r.gorAt = nil, nil, nil, 0
+	r.received = time.Time{}
+}
+
+func (m *topModel) clearTraffic() {
+	m.live.reset()
+	m.liveFamilyBytes = topFamilyBytes{}
+	m.transportsHistory.reset()
+	m.trafficReceived = time.Time{}
+}
+
+// Polling can be suppressed on a slow provider without returning an error.
+func (m *topModel) expireReadings(now time.Time) {
+	limit := max(3*m.interval, topLightTimeout)
+	if !m.trafficReceived.IsZero() && now.Sub(m.trafficReceived) > limit {
+		m.clearTraffic()
+	}
+	if !m.rt.received.IsZero() && now.Sub(m.rt.received) > limit {
+		m.rt.clearReading()
+	}
+	if !m.rt.groupsReceived.IsZero() && now.Sub(m.rt.groupsReceived) > 3*topGroupsEvery {
+		m.rt.groups = nil
+	}
+}
+
+// applyTraffic invalidates a failed feed independently of the snapshot. A
 // slow counter read never flips the screen to DISCONNECTED. A provider that does
 // not know the command is left on the snapshot's own rates.
 func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
@@ -754,11 +781,16 @@ func (m *topModel) applyTraffic(gen int, lt *LiveTraffic, err error) {
 	switch {
 	case errors.Is(err, errTrafficUnsupported):
 		m.trafficOK = false
-		m.live.reset()
-		m.liveFamilyBytes = topFamilyBytes{}
-		m.transportsHistory.reset()
+		m.clearTraffic()
 	case err != nil || lt == nil:
+		m.clearTraffic()
 	default:
+		if lt.ProcessEpoch != m.trafficEpoch {
+			m.clearTraffic()
+			m.peaks.reset()
+			m.trafficEpoch = lt.ProcessEpoch
+		}
+		m.trafficReceived = m.now()
 		m.markAnswered(m.now())
 		m.liveFamilyBytes = familyBytesFromLive(lt)
 		last := int64(0)
@@ -881,6 +913,7 @@ func (m *topModel) apply(gen int, snap *NodeSnapshot, err error) {
 	m.fetching = false
 	now := m.now()
 	m.lastDone = now
+	m.expireReadings(now)
 	if err != nil || snap == nil {
 		if isTimeoutErr(err) && m.snap != nil && m.conn == topConnected && now.Sub(m.lastAnswer) < topLossGrace {
 			m.missed(now, err)

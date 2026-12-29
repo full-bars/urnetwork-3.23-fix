@@ -20,6 +20,9 @@ func TestDisplaySessionExcludesSeedsAndKeepsRetiredBytes(t *testing.T) {
 	d.TotalTx.Store(11)
 	for _, step := range []func(){func() {}, func() { RegisterProxy(1, "b", "b") }, func() { UnregisterProxy(1) }, func() { UnregisterProxy(0) }} {
 		step()
+		if got := ProxyBandwidthTrafficTotals(); got.TotalRx != 7 || got.TotalTx != 11 || got.V6.TotalRx != 2 || got.BillableRx != 3 {
+			t.Fatal(got)
+		}
 		all, direct := ProxySessionUsage()
 		if all != (ProxyUsageCounters{TotalRx: 7, TotalTx: 11, BillableRx: 3}) || direct != (ProxyUsageCounters{TotalTx: 11}) {
 			t.Fatalf("%+v %+v", all, direct)

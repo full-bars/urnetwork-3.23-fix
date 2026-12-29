@@ -377,15 +377,15 @@ func TestTopInternalsUnsupportedProviderDropsThePanel(t *testing.T) {
 	}
 }
 
-func TestTopInternalsTransientErrorKeepsTheLastReading(t *testing.T) {
+func TestTopInternalsTransientErrorClearsTheLastReading(t *testing.T) {
 	m, clock := liveModel(t, time.Second)
 	gen, _, _ := m.wantInternals(clock.Now())
 	m.applyInternals(gen, fakeInternals(1, 100, 1, 1), nil)
 	clock.Advance(2 * time.Second)
 	gen, _, _ = m.wantInternals(clock.Now())
 	m.applyInternals(gen, nil, errors.New("timeout"))
-	if !m.hasInternals() || m.rt.busy {
-		t.Fatal("one missed read must not drop the panel or wedge the poll")
+	if m.hasInternals() || m.rt.busy {
+		t.Fatal("one missed read must not retain the stale reading or wedge the poll")
 	}
 }
 

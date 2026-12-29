@@ -160,6 +160,7 @@ type SnapshotTrafficPackets struct {
 // reader that does not find them at all is talking to a provider that predates
 // them and has no direction split to draw.
 type LiveTraffic struct {
+	ProcessEpoch  int64  `json:"process_epoch,omitempty"`
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
@@ -306,6 +307,8 @@ func carried(framesTx, framesRx, bytesTx, bytesRx uint64, up int64) bool {
 	return framesTx|framesRx|bytesTx|bytesRx != 0 || up != 0
 }
 
+var trafficProcessEpoch = time.Now().UnixNano()
+
 // liveTrafficSample reads the counter sums at now. One call returns every figure
 // in the reply, and each record's base and IPv6 counters are paired under its
 // own lock, so no figure splits a credit. The pool is read record by record:
@@ -313,6 +316,7 @@ func carried(framesTx, framesRx, bytesTx, bytesRx uint64, up int64) bool {
 func liveTrafficSample(now time.Time, totals func() connect.ProxyBandwidthTraffic) *LiveTraffic {
 	t := totals()
 	return &LiveTraffic{
+		ProcessEpoch:      trafficProcessEpoch,
 		AtUnixNano:        now.UnixNano(),
 		BillableBytes:     t.BillableRx + t.BillableTx,
 		TotalBytes:        t.TotalRx + t.TotalTx,

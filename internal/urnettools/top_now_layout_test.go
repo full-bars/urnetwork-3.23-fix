@@ -181,7 +181,7 @@ func TestBytesPageRows(t *testing.T) {
 		"session moved", "90.0 GiB",
 		"lifetime billable", "300.0 GiB",
 		"lifetime moved", "-",
-		"live proxy counter sums by IP family",
+		"this run by IP family (including direct)",
 		"moved counts socket bytes",
 		"billable", "ipv4 80%  ipv6 20%",
 		"moved", "90.0 GiB  ipv4 80%",

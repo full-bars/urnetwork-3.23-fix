@@ -149,6 +149,7 @@ type SnapshotTrafficPackets struct {
 // them sends nil, while a new provider sending zeros yields a non-nil pointer
 // to zero. nil = old provider, non-nil = new provider (zero or non-zero).
 type LiveTraffic struct {
+	ProcessEpoch  int64  `json:"process_epoch,omitempty"`
 	AtUnixNano    int64  `json:"at_unix_nano"`
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
@@ -222,6 +223,10 @@ func fetchLiveTraffic(p Provider) (*LiveTraffic, error) {
 	}
 	if resp.Traffic == nil {
 		return nil, fmt.Errorf("%w: provider returned no traffic", errSnapshotUnavailable)
+	}
+	// Older replies can include restored bytes in just one half of a split.
+	if resp.Traffic.ProcessEpoch == 0 {
+		return nil, errTrafficUnsupported
 	}
 	return resp.Traffic, nil
 }

@@ -60,6 +60,7 @@ const (
 
 // render draws the whole screen into b.
 func (m *topModel) render(b *tui.Buffer) {
+	m.expireReadings(m.now())
 	m.sonarVisible = false
 	m.heatmapVisible = false
 	m.proxyLinkedState = linkedMapsState{}

@@ -40,7 +40,7 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	if label := trafficPeriod(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); tr.LifetimeTotalBytes != nil || tr.LifetimeMovedSince != nil {
 		box.Put(tui.Truncate("lifetime moved "+label, box.Width(), th.ASCII), 0, 4, th.Dim)
 	}
-	box.Put(tui.Truncate("live proxy counter sums by IP family", box.Width(), th.ASCII), 0, 5, th.Dim)
+	box.Put(tui.Truncate("this run by IP family (including direct)", box.Width(), th.ASCII), 0, 5, th.Dim)
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)

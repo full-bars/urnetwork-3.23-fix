@@ -183,18 +183,19 @@ func (h *topTrafficHistory) pushColumn(at int64, stamp time.Time, span time.Dura
 
 // topRuntime is what the Internals panel shows and how it is fed.
 type topRuntime struct {
-	ok      bool // false once the provider says it does not know the command
-	busy    bool
-	last    time.Time
-	cur     *NodeInternals
-	recent  []*NodeInternals // readings of the last topRecentKeep, for rates
-	gor     []float64        // goroutine count per second, oldest first
-	gorAt   int64            // provider clock of the newest gor point
-	groups  *GoroutineGroups
-	showing bool // the goroutine list replaces the runtime rows
-	gOK     bool
-	gBusy   bool
-	gLast   time.Time
+	received, groupsReceived time.Time
+	ok                       bool // false once the provider says it does not know the command
+	busy                     bool
+	last                     time.Time
+	cur                      *NodeInternals
+	recent                   []*NodeInternals // readings of the last topRecentKeep, for rates
+	gor                      []float64        // goroutine count per second, oldest first
+	gorAt                    int64            // provider clock of the newest gor point
+	groups                   *GoroutineGroups
+	showing                  bool // the goroutine list replaces the runtime rows
+	gOK                      bool
+	gBusy                    bool
+	gLast                    time.Time
 }
 
 func (r *topRuntime) reset() { *r = topRuntime{ok: true, gOK: true} }
@@ -232,7 +233,9 @@ func (m *topModel) applyInternals(gen int, in *NodeInternals, err error) {
 		r.ok, r.gOK, r.showing = false, false, false
 		r.cur, r.recent, r.groups, r.gor = nil, nil, nil, nil
 	case err != nil || in == nil:
+		r.clearReading()
 	default:
+		r.received = m.now()
 		r.cur = in
 		r.recent = append(r.recent, in)
 		// Drop readings older than the rate window needs, and never fewer than
@@ -280,7 +283,9 @@ func (m *topModel) applyGroups(gen int, g *GoroutineGroups, err error) {
 	case errors.Is(err, errRuntimeViewUnsupported):
 		r.gOK, r.showing = false, false
 	case err != nil || g == nil:
+		r.groups = nil
 	default:
+		r.groupsReceived = m.now()
 		r.groups = g
 	}
 }

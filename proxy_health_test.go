@@ -12,6 +12,7 @@ func resetProxyHealthForTest() {
 	defer proxyHealthMu.Unlock()
 	proxyHealthByIndex = map[int]*proxyHealth{}
 	proxyRetiredV6 = ProxyBandwidthFamily{}
+	retiredTraffic = ProxyBandwidthTraffic{}
 	proxyLifetimeRecovered = 0
 	proxyLifetimeLost = 0
 	proxyBaselineSet = false
