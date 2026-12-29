@@ -112,7 +112,7 @@ func runDiagCmd(args []string, providers []Provider, out, progress io.Writer) er
 	p, _, err := selectTargetOrSoleAccessible(providers, Target{}, false)
 	if err != nil {
 		if len(providers) > 1 {
-			return fmt.Errorf("%w\n(diag takes no flags: run it as the user the provider you mean runs as, without sudo, and it targets that one)", err)
+			return fmt.Errorf("%w\n(diag takes no target flag: run it as the user the provider you mean runs as, without sudo, and it targets that one)", err)
 		}
 		return err
 	}

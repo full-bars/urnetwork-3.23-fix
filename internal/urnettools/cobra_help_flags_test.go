@@ -114,6 +114,7 @@ func TestHelpFlagsMatchTheParsers(t *testing.T) {
 		unlisted []string
 	}{
 		{"status", newStatusCmd, []parserSource{{"cli.go", "cmdStatus"}}, []string{"--full"}},
+		{"sn-status", newSnStatusCmd, []parserSource{{"sn_status.go", "cmdSnStatus"}}, nil},
 		{"top", newTopCmd, []parserSource{
 			{"top_cmd.go", "cmdTop"}, {"top_cmd.go", "parseTopFlags"},
 			{"top_cmd.go", "hasNoMouseFlag"}, {"top_demo.go", "stripDemoFlag"},

@@ -34,7 +34,7 @@ Core Commands:
   self-update             Update this tool binary
   status                  Show provider service status and live metrics
   top [--interval D]      Open a live full-screen provider view (also: urtop)
-  diag                    Capture heap, goroutine, and CPU profiles
+  diag                    Capture a diagnostic bundle (light by default; --profile, --share)
   logs [target] [N]       Show recent logs and follow (also: urlogs)
   dashboard               Print provider state, settings, proxy sources, and warnings
   history [limit]         Show the provider command audit trail
@@ -81,6 +81,7 @@ Proxy Management:
   proxy traffic           Show live bandwidth and client session load
   proxy ids               Show client IDs for each proxy (from JWT store)
   proxy scan              Refresh UDP and IPv6 capability for online proxies
+  proxy doctor            Say why proxies are missing or earn nothing
   proxy audit [action]    Manage the automated proxy quality audit
   summary                 Show proxy summary (sources, health, counts)
   proxy remove-dead       Prune dead, degraded, or failing proxies interactively
@@ -253,6 +254,35 @@ func newCobraCmd(use, short string, aliases []string, handler func(cmd *cobra.Co
 	}
 }
 
+// completeFirstArg returns a fixed candidate list for the first positional
+// argument of a command that parses its own arguments.
+func completeFirstArg(candidates ...string) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) > 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return candidates, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+// proxySubcommandNames are the actions cmdProxy dispatches, in help order.
+var proxySubcommandNames = []string{
+	"add", "paste", "clear", "remove", "refresh", "add-source", "remove-source",
+	"health", "traffic", "ids", "doctor", "scan", "remove-dead", "trim", "audit",
+}
+
+// setKeyNames returns the key column of setKeyHelps, in help order.
+func setKeyNames() []string {
+	names := make([]string, 0, len(setKeyHelps))
+	for _, line := range setKeyHelps {
+		fields := strings.Fields(line)
+		if len(fields) > 0 {
+			names = append(names, fields[0])
+		}
+	}
+	return names
+}
+
 func parseGlobal(args []string, handler func(force, dryRun bool, rest []string) error) error {
 	force, dryRun, rest, err := parseGlobalFlags(args)
 	if err == errHelpShown {
@@ -328,21 +358,57 @@ Keys:
 }
 
 func newDiagCmd() *cobra.Command {
-	return withHelp(newCobraCmd("diag", "capture memory and CPU profiles from a provider", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelpFlags(newCobraCmd("diag", "capture a diagnostic bundle from the provider", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDiag(args)
 	}),
-		"Capture a diagnostic bundle from the running provider: a heap profile, all\ngoroutine stacks, a 30-second CPU profile, and a plain-language summary.txt\nwith memory, goroutine, and garbage-collector numbers. Use this when memory or\nCPU usage climbs and you want to inspect the live process without restarting\nit. The provider keeps serving traffic throughout.\n\nThis command takes no flags or arguments and opens no network port. The request\ngoes over the owner-only control socket, so run it as the provider user or with\nsudo. It writes files with owner-only permissions under\n<state dir>/diag/<UTC timestamp>/ and keeps the five newest bundles. It refuses\nto start if the filesystem holding <state dir>/diag has less than 512 MiB free,\nand only one capture runs at a time. Do not post bundles publicly because they\ncan contain session tokens.",
-		"  urnet-tools diag")
+		`Capture a diagnostic bundle from the running provider into its state
+directory (diag/<UTC timestamp>/) and print where it is.
+
+The default capture is light: goroutines, the heap profile as of the last
+collection, the verdict and plain text evidence. It forces no garbage
+collection and takes no CPU profile, so it is cheap and finishes in
+seconds.
+
+  --profile   deep capture: also force a garbage collection before the
+              heap profile and take a 30 second CPU profile. Costs real
+              CPU on a large provider; ask for it on purpose.
+  --share     also write one redacted archive next to the bundle
+              (<timestamp>-share.tar.gz) that is safe to send to someone
+              else. Secrets and this server's own addresses are replaced;
+              proxy addresses stay visible.
+
+The report includes a short vitals history for the last 24 hours (memory,
+open files, load, goroutines and connections, with the time each peaked),
+read from the running provider when it answers and from its vitals
+segment files when it does not. The read is size-bounded and forces no
+garbage collection.
+
+If the provider does not answer its control socket, diag still collects
+what it can reach itself (recent logs, host facts, saved settings) into
+diag/<timestamp>-stuck/ and says what is missing. It never restarts
+anything and opens no network port.
+
+The request goes over the owner-only control socket, so run it as the
+provider user or with sudo. It writes files with owner-only permissions
+under <state dir>/diag/<UTC timestamp>/ and keeps the five newest bundles.
+It refuses to start if the filesystem holding <state dir>/diag has less
+than 512 MiB free, and only one capture runs at a time. Do not post
+bundles publicly because they can contain session tokens.`,
+		"  urnet-tools diag\n  urnet-tools diag --profile\n  urnet-tools diag --share",
+		helpFlag{name: "profile", usage: "deep capture: forced GC and a 30 second CPU profile"},
+		helpFlag{name: "share", usage: "also write one redacted archive safe to send"},
+	)
 }
 
 func newSnStatusCmd() *cobra.Command {
-	return withHelp(newCobraCmd("sn-status", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelpFlags(newCobraCmd("sn-status", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
 		return parseGlobal(args, func(force, dryRun bool, rest []string) error {
 			return cmdSnStatus(rest)
 		})
 	}),
 		"Show Subnet 25 metrics for a provider: global rank, billable bandwidth,\nregistered Bittensor coldkey, Top 200 eligibility, contract clock, and payout\nshare. Pass --json (or -j) for machine-readable output. Use target flags\n(--unit, --user, --network, --network-id, or --state-dir) on multi-provider\nboxes.",
-		"  urnet-tools sn-status\n  urnet-tools sn-status --json\n  urnet-tools sn-status --unit urnetwork-native.service")
+		"  urnet-tools sn-status\n  urnet-tools sn-status --json\n  urnet-tools sn-status --unit urnetwork-native.service",
+		helpFlag{name: "json", short: "j", usage: "print the status as JSON"})
 }
 
 func newStartCmd() *cobra.Command {
@@ -588,6 +654,7 @@ func newGetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "get [key]",
 		Short:              "show the current value of a runtime override",
+		ValidArgsFunction:  completeFirstArg(setKeyNames()...),
 		Long:               "Show the current value of one runtime override for the targeted provider. With\nno key, this lists every active override. With the provider stopped it reads the\nqueued commands and the saved settings, and labels the answer (queued) or\n(stored). This command is read-only and accepts at most one key. Use 'set <key> <value>' to change a value. Run 'set help' to\nlist available keys.",
 		Example:            "  urnet-tools get gomemlimit\n  urnet-tools get --unit urnetwork-native.service\n  urnet-tools show gomemlimit",
 		Aliases:            []string{"show"},
@@ -622,6 +689,7 @@ func newSetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "set",
 		Short:              "show or change a runtime tuning override",
+		ValidArgsFunction:  completeFirstArg(append([]string{"help"}, setKeyNames()...)...),
 		Long:               "Read or write a runtime tuning override for a provider. Most keys apply live on\nthe next tick with no restart. The profile, ramlogs, and smart-dialer keys take\neffect on the next restart. Run with no key to list active overrides, one key\nto show its value, a key and value to set it, or a key and \"off\" to clear or\ndisable it. Run 'set help' to list all keys and valid values.",
 		Example:            "  urnet-tools set help\n  urnet-tools set proxy-url-refresh 5m --unit urnetwork-native.service\n  urnet-tools set cleanup-scope off",
 		DisableFlagParsing: true,
@@ -639,8 +707,9 @@ func newSetCmd() *cobra.Command {
 
 func newUnsetCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "unset <key>",
-		Short: "clear a runtime override back to the startup default",
+		Use:               "unset <key>",
+		Short:             "clear a runtime override back to the startup default",
+		ValidArgsFunction: completeFirstArg(setKeyNames()...),
 		Long: "Clear one runtime override so the provider follows its unit and code default again.\n" +
 			"Use this where off is itself a value: `set tls-hello off` means Go's TLS hello,\n" +
 			"`set h3 off` means H1 only, and `set oom-cap off` turns the cap off, so none of\n" +
@@ -719,6 +788,7 @@ func newProxyCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "proxy",
 		Short:              "manage provider proxies",
+		ValidArgsFunction:  completeFirstArg(proxySubcommandNames...),
 		Long:               "Manage proxies for a provider: add from a file, paste from stdin, file, or URL,\nclear, remove, refresh, trim, audit, inspect health, traffic, or ids, or run\n'proxy doctor' to see why proxies are missing or earn nothing. Run 'proxy scan' to refresh UDP and\nIPv6 capability for online proxies.",
 		Example:            "  urnet-tools proxy add ~/proxies.txt\n  urnet-tools proxy paste < proxies.txt\n  urnet-tools proxy paste --file=~/proxies.txt\n  urnet-tools proxy doctor\n  urnet-tools proxy clear",
 		DisableFlagParsing: true,

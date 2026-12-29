@@ -136,7 +136,8 @@ func newExtenderCmd() *cobra.Command {
 		Long: "Manage the extender role, which relays censored clients over TCP 443\n" +
 			"(required), UDP 443, and UDP 4053. It is on by default and earns no payout.\n\n" +
 			"Subcommands:\n" +
-			"  status            show active ports, IPv4/IPv6 state, peers, and issues\n" +
+			"  status            show active ports, router port mapping, IPv4/IPv6 state, peers,\n" +
+			"                    and issues\n" +
 			"  events            read gossip flight recorder (--since, --kind, --json)\n" +
 			"  about             explain ports, firewall, IPv6, Docker, and persistence\n" +
 			"                    (works with the provider stopped)\n" +
@@ -297,6 +298,10 @@ PORTS
   platform made earlier stays valid until it expires.) It retries tcp 443
   every few minutes and opens the rest once it gets it. A hot-swap can race
   the old process releasing the bind; the retry can delay extender recovery.
+  Behind a router the provider also asks it (PCP, NAT-PMP or UPnP IGD) to
+  forward tcp 443, udp 443 and udp 4053 for the bound carriers. On by
+  default; URNETWORK_PORT_MAPPING=0 or provider provide --no-port-mapping
+  turns it off. 'extender status' shows a Port mapping row.
 
 HOW IT BECOMES ACTIVE
   The provider asks the platform to list this host, once for IPv4 and once

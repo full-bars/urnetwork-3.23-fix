@@ -162,6 +162,32 @@ type doctorTargetInfo struct {
 	dryRun bool
 }
 
+// proxyDoctorUsage is the `proxy doctor -h` page. The generic proxy page hid
+// the doctor's own flags and exit codes.
+const proxyDoctorUsage = `urnet-tools proxy doctor: say why proxies are missing or earn nothing
+
+Usage: urnet-tools proxy doctor [--json] [--dry-run] [target]
+
+Say in plain words why proxies are missing or earn nothing, and what to do
+next. The verdict comes first, then warnings, billable traffic, what the
+platform says about idle proxies, and local details. It changes nothing in
+the provider.
+
+  --json, -j   print the full report as JSON. Lists every proxy and shows
+               saved platform answers; asks the platform nothing.
+  -n, --dry-run  ask the platform nothing and save nothing.
+
+Exit codes:
+  0  no warnings
+  2  warnings (the running pool is below its target, an enforced memory
+     cap is standing, proxies are held or shed, a cap file is corrupt, or a
+     local problem was found)
+  1  the state could not be read
+
+Targets one provider with --unit, --user, --network, --network-id,
+--state-dir, or --pid. --all, --include and --exclude do not apply.
+`
+
 func cmdProxyDoctor(t Target, positionals []string) error {
 	return runProxyDoctor(os.Stdout, os.Stderr, t, positionals)
 }

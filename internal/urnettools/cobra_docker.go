@@ -86,6 +86,7 @@ Proxy Management (inside the container):
   proxy add-source <url>          Add a URL proxy source
   proxy remove-source <url>       Remove a URL proxy source
   proxy scan                      Scan proxies in a container
+  proxy doctor                    Say why proxies are missing or earn nothing
   proxy health                    Show dead or degraded proxies
   proxy traffic                   Show live bandwidth and client session load
   proxy summary                   Show proxy summary (sources, health, counts)
@@ -105,7 +106,7 @@ Config & Automation:
   metrics [action]          Manage the Prometheus metrics endpoint
   history [limit]           Show the provider command audit trail
   config [--json]           Show all provider settings with source and age
-  diag                      Capture a diagnostic profile bundle inside a container
+  diag                      Capture a diagnostic bundle inside a container (light by default)
   usage [graph[s] <view>]   Show billable vs control traffic and time-series graphs
   session save|load <file>  Export or import encrypted identity and proxy state
   help <command>            Show help for a command
@@ -229,19 +230,27 @@ func newDockerStatusCmd() *cobra.Command {
 }
 
 func newDockerTopCmd() *cobra.Command {
-	return withHelp(newCobraCmd("top [target]", "open a live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelpFlags(newCobraCmd("top [target]", "open a live full-screen view of a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerTop(args)
 	}),
 		"Open a live full-screen view inside a provider container. Press - for faster\nrefresh, + for slower refresh, w to zoom graphs, g for goroutines, m for the\nsettings menu, ? for help, and q to quit. Requires an interactive terminal and\na current image.",
-		"  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider")
+		"  urnet-docker top\n  urnet-docker top mynetwork-provider\n  urnet-docker top --unit mynetwork-provider",
+		helpFlag{name: "interval", value: true, usage: "refresh every `duration`, default 1s, minimum 100ms"},
+		helpFlag{name: "no-mouse", usage: "turn off mouse support"},
+		helpFlag{name: "copy", usage: "on quit, save the last screen as a text file"},
+		helpFlag{name: "plain", usage: "with --copy, use ASCII instead of box characters"},
+		helpFlag{name: "theme", value: true, usage: "color theme, saved for next time"},
+		helpFlag{name: "style", value: true, usage: "dashboard style: split (default) or blend"},
+	)
 }
 
 func newDockerSnStatusCmd() *cobra.Command {
-	return withHelp(newCobraCmd("sn-status [target]", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelpFlags(newCobraCmd("sn-status [target]", "show Subnet 25 rank, coldkey, and miner status", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerSnStatus(args)
 	}),
 		"Show Subnet 25 metrics inside the targeted container: global rank, billable\nbandwidth, registered Bittensor coldkey, Top 200 eligibility, contract clock,\nand payout share. Pass --json for machine-readable output.",
-		"  urnet-docker sn-status\n  urnet-docker sn-status --json\n  urnet-docker sn-status --unit mynetwork-provider")
+		"  urnet-docker sn-status\n  urnet-docker sn-status --json\n  urnet-docker sn-status --unit mynetwork-provider",
+		helpFlag{name: "json", short: "j", usage: "print the status as JSON"})
 }
 
 func newDockerStartCmd() *cobra.Command {
@@ -415,7 +424,7 @@ func newDockerProxyCmd() *cobra.Command {
 		dockerProxySub("scan", "scan [flags] [target]", "scan proxies", "Scan proxies inside the targeted container.", "  urnet-docker proxy scan --unit mynetwork-provider"),
 		dockerProxySub("health", "health [target]", "show proxy health and live event log", "Show proxy health and stream the live health event log for the targeted\ncontainer.", "  urnet-docker proxy health --unit mynetwork-provider"),
 		dockerProxySub("traffic", "traffic [target]", "show live bandwidth and client load", "Show live bandwidth and client session load for the targeted container.", "  urnet-docker proxy traffic --unit mynetwork-provider"),
-		dockerProxySub("doctor", "doctor [target] [--json]", "say why proxies are missing or earn nothing", "Say in plain words why proxies are missing or earn nothing, and what to do next: the verdict first, then warnings, billable traffic, what the platform says about idle proxies, and local details. Exit code 0 means no warnings, 2 means warnings (the pool is below its target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. --json lists every proxy, shows saved platform answers and asks nothing.", "  urnet-docker proxy doctor --unit mynetwork-provider\n  urnet-docker proxy doctor --json --unit mynetwork-provider"),
+		dockerProxySub("doctor", "doctor [target] [--json] [--dry-run]", "say why proxies are missing or earn nothing", "Say in plain words why proxies are missing or earn nothing, and what to do next: the verdict first, then warnings, billable traffic, what the platform says about idle proxies, and local details. Changes nothing in the provider. Exit code 0 means no warnings, 2 means warnings (the pool is below its target, an enforced memory cap is standing, proxies are held or shed, a cap file is corrupt, or a local problem was found), and 1 means the state could not be read. --json lists every proxy, shows saved platform answers and asks nothing. --dry-run asks the platform nothing and saves nothing.", "  urnet-docker proxy doctor --unit mynetwork-provider\n  urnet-docker proxy doctor --json --unit mynetwork-provider"),
 		dockerProxySub("summary", "summary [target]", "show proxy activity and performance summary", "Show a per-proxy activity and performance summary for the targeted container.", "  urnet-docker proxy summary --unit mynetwork-provider"),
 		dockerProxySub("trim", "trim <N|off> [target]", "hold running proxies at N, shedding worst first", "Hold running proxies at N inside the targeted container, shedding the worst\ngrades (F to A) first. Pass \"off\" to clear the cap.",
 			"  urnet-docker proxy trim 50 --unit mynetwork-provider\n"+
@@ -543,11 +552,14 @@ func newDockerConfigCmd() *cobra.Command {
 }
 
 func newDockerDiagCmd() *cobra.Command {
-	return withHelp(newCobraCmd("diag", "capture a diagnostic profile bundle inside a container", nil, func(cmd *cobra.Command, args []string) error {
+	return withHelpFlags(newCobraCmd("diag", "capture a diagnostic bundle inside a container", nil, func(cmd *cobra.Command, args []string) error {
 		return cmdDockerDelegate("diag", args)
 	}),
 		"Ask the running provider inside the targeted container to write a diagnostic\nbundle (light by default; --profile adds a forced GC and a 30 second CPU\nprofile; --share also writes one redacted archive that is safe to send)\ninto its state\ndirectory. Delegates to 'urnet-tools diag' inside the container.",
-		"  urnet-docker diag --unit mynetwork-provider\n  urnet-docker diag --profile --share --unit mynetwork-provider")
+		"  urnet-docker diag --unit mynetwork-provider\n  urnet-docker diag --profile --share --unit mynetwork-provider",
+		helpFlag{name: "profile", usage: "deep capture: forced GC and a 30 second CPU profile"},
+		helpFlag{name: "share", usage: "also write one redacted archive safe to send"},
+	)
 }
 
 func newDockerUnsupportedCmd(name string, aliases []string, short, message string) *cobra.Command {

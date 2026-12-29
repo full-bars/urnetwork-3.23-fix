@@ -185,7 +185,7 @@ Provider:
                             Prometheus endpoint
   history [limit]           provider command audit trail
   config [--json]           provider settings with source and age
-  diag                      capture a diagnostic profile bundle
+  diag                      capture a diagnostic bundle
   logs [N]                  recent provider logs
   version                   provider version
 

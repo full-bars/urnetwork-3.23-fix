@@ -110,6 +110,7 @@ Proxy Management [target]:
   proxy add-source <url>    add URL proxy source
   proxy remove-source <url> remove URL proxy source
   proxy scan                scan proxies inside the selected container
+  proxy doctor              say why proxies are missing or earn nothing
   proxy health              show dead/degraded proxy health and live event log
   proxy traffic             real-time bandwidth & client session load
   proxy remove-dead         prune dead/degraded proxies
