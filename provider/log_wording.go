@@ -43,6 +43,25 @@ func proxiesConnectedNowLine(proxies int, direct bool) string {
 	return fmt.Sprintf("❤️ [health] Proxies connected now: %d%s", proxies, directNote)
 }
 
+// directDownLine says why the native direct connection is not up, with the same
+// failure counts and last error the proxy lists print. It is empty while direct
+// is up or connecting, or when there is none.
+func directDownLine(report connect.ProxyHealthReport) string {
+	for _, entries := range [][]string{report.Dead, report.Degraded} {
+		for _, entry := range entries {
+			if isDirectAddr(entry) {
+				return "❤️ [health] Direct connection is down: " + entry
+			}
+		}
+	}
+	for _, held := range report.Held {
+		if isDirectAddr(held.Entry) {
+			return "❤️ [health] Direct connection is on a platform client limit hold until " + held.Until.Local().Format("15:04")
+		}
+	}
+	return ""
+}
+
 // proxyEventLines renders the proxy connection and disconnection event counts:
 // the events since the previous heartbeat and the events since process start.
 // A first connection counts as a connection; a never-connected proxy that turns

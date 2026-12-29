@@ -2630,6 +2630,9 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		lifetimeStore.Add(0, 0, 0, 0,
 			uint64(len(report.Recovered)),
 			uint64(len(report.NewlyDegraded))+uint64(len(report.NewlyDead)), 0)
+		if line := directDownLine(report); line != "" {
+			tlog("%s\n", line)
+		}
 		if len(deadList) > 0 {
 			tlog("[health][proxies] unreachable (dead): %s\n", capProxyList(deadList, proxyHealthListCap))
 		}

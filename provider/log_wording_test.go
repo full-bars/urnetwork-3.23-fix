@@ -145,3 +145,18 @@ func TestTrafficTotalLineOmitsActiveProxies(t *testing.T) {
 		t.Fatalf("traffic total still carries active_proxies: %q", line)
 	}
 }
+
+func TestDirectDownLineKeepsTheReason(t *testing.T) {
+	proxy := `proxy[1] (192.0.2.1:1080) [auth:2]`
+	direct := `proxy[0] (direct) [timeout:3, last_err:"dial timeout"]`
+	want := "❤️ [health] Direct connection is down: " + direct
+	if got := directDownLine(connect.ProxyHealthReport{Dead: []string{direct, proxy}}); got != want {
+		t.Fatalf("dead direct = %q, want %q", got, want)
+	}
+	if got := directDownLine(connect.ProxyHealthReport{Degraded: []string{proxy, direct}}); got != want {
+		t.Fatalf("degraded direct = %q, want %q", got, want)
+	}
+	if got := directDownLine(connect.ProxyHealthReport{Up: 1, Dead: []string{proxy}}); got != "" {
+		t.Fatalf("direct up = %q, want no line", got)
+	}
+}
