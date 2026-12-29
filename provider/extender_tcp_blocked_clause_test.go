@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/connect"
 )
 
 func tcpBlockedReading(running bool, since time.Time, holder string) extenderControlReading {
@@ -17,6 +19,8 @@ func tcpBlockedReading(running bool, since time.Time, holder string) extenderCon
 
 func TestExtenderBlockedClause(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	webRtcReading := tcpBlockedReading(true, now.Add(-16*time.Minute), "nginx (pid 12)")
+	webRtcReading.Ports = []extenderPortReading{{Name: connect.ExtenderCarrierWebRtc, Up: true}}
 	for _, tc := range []struct {
 		name    string
 		reading extenderControlReading
@@ -29,6 +33,7 @@ func TestExtenderBlockedClause(t *testing.T) {
 		{"blocked exactly 15m", tcpBlockedReading(true, now.Add(-15*time.Minute), "nginx"), ""},
 		{"blocked 16m with holder", tcpBlockedReading(true, now.Add(-16*time.Minute), `nginx (pid 12)`), "Extender not listed: tcp 443 held by nginx (pid 12) for 16m."},
 		{"blocked 80m no holder", tcpBlockedReading(true, now.Add(-80*time.Minute), ""), "Extender not listed: tcp 443 blocked for 1h20m."},
+		{"blocked 16m with webrtc offering", webRtcReading, "Extender on webrtc: tcp 443 held by nginx (pid 12) for 16m."},
 	} {
 		if got := extenderBlockedClause(tc.reading, now); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)

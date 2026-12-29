@@ -59,6 +59,45 @@ func TestExtenderHealthLineServing(t *testing.T) {
 	}
 }
 
+// Root cause: the health line's tcp verdict ignored an active webrtc carrier,
+// so an operator behind NAT or with tcp 443 disabled was told the host was
+// not listed while the same line showed webrtc serving it.
+func TestExtenderHealthLineShowsWebRtcOffering(t *testing.T) {
+	now := time.Date(2026, 11, 6, 17, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		state string
+		ports []extenderPortReading
+	}{
+		{"tcp down", extenderStateTcpUnavailable, []extenderPortReading{
+			{Name: "tcp 443", Error: "address already in use"},
+			{Name: "webrtc", Up: true},
+		}},
+		{"tcp disabled", extenderStateServing, []extenderPortReading{
+			{Name: "tcp 443", Disabled: true},
+			{Name: "webrtc", Up: true},
+		}},
+	} {
+		line := formatExtenderHealthLine(extenderControlReading{
+			Known: true, Setting: "on", Running: true, RoleState: tc.state,
+			Ports: tc.ports,
+			Families: []extenderFamilyReading{
+				{IpVersion: 4, State: extenderFamilyActivated, Ip: "203.0.113.5"},
+			},
+		}, now)
+		for _, want := range []string{"webrtc active", "webrtc is offering this host", "IPv4 ACTIVE"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: line is missing %q:\n%s", tc.name, want, line)
+			}
+		}
+		for _, bad := range []string{"NOT listed", "webrtc bound"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("%s: line wrongly says %q:\n%s", tc.name, bad, line)
+			}
+		}
+	}
+}
+
 // A blocked tcp 443 keeps the host from being listed. The line must say so in
 // words, and not leave the operator to infer it from a missing "up".
 func TestExtenderHealthLineNamesBlockedTcp(t *testing.T) {

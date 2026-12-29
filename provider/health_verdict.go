@@ -119,6 +119,9 @@ func extenderBlockedClause(reading extenderControlReading, now time.Time) string
 	if minutes >= 60 {
 		span = fmt.Sprintf("%dh%02dm", minutes/60, minutes%60)
 	}
+	if extenderReadingWebRtcOffering(reading) {
+		return fmt.Sprintf("Extender on webrtc: tcp 443 %s for %s.", who, span)
+	}
 	return fmt.Sprintf("Extender not listed: tcp 443 %s for %s.", who, span)
 }
 

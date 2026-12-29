@@ -396,6 +396,18 @@ func extenderFamilyReadingOf(ipVersion int, family *connect.ExtenderFamilyActiva
 	return reading
 }
 
+// extenderReadingWebRtcOffering reports whether the reading shows the webrtc
+// carrier offering this host: it binds no port, but it can list and serve the
+// host without tcp 443.
+func extenderReadingWebRtcOffering(reading extenderControlReading) bool {
+	for _, port := range reading.Ports {
+		if port.Name == connect.ExtenderCarrierWebRtc && port.Up {
+			return true
+		}
+	}
+	return false
+}
+
 // formatExtenderHealthLine is the single line written with the periodic
 // [health] lines.
 func formatExtenderHealthLine(reading extenderControlReading, now time.Time) string {
@@ -421,16 +433,23 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 	var ports []string
 	tcpDown := false
 	tcpDisabled := false
+	webRtcUp := false
 	for _, port := range reading.Ports {
 		switch {
 		case port.Disabled:
 			ports = append(ports, port.Name+" disabled by setting")
+		case port.Name == connect.ExtenderCarrierWebRtc && port.Up:
+			// webrtc binds no port; it offers the host over the direct slot
+			ports = append(ports, port.Name+" active")
 		case port.Up:
 			ports = append(ports, port.Name+" bound")
 		case port.Error != "":
 			ports = append(ports, fmt.Sprintf("%s DOWN (%s)", port.Name, port.Error))
 		default:
 			ports = append(ports, port.Name+" DOWN")
+		}
+		if port.Name == connect.ExtenderCarrierWebRtc && port.Up {
+			webRtcUp = true
 		}
 		if strings.HasPrefix(port.Name, "tcp") && !port.Up {
 			if port.Disabled {
@@ -444,9 +463,17 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 		b.WriteString(" | " + strings.Join(ports, ", "))
 	}
 	if tcpDown {
-		b.WriteString(" | tcp 443 is down, so this host is NOT listed and gets no clients")
+		if webRtcUp {
+			b.WriteString(" | tcp 443 is down, but webrtc is offering this host and gets clients")
+		} else {
+			b.WriteString(" | tcp 443 is down, so this host is NOT listed and gets no clients")
+		}
 	} else if tcpDisabled {
-		b.WriteString(" | tcp 443 is disabled by setting, so this host is NOT listed")
+		if webRtcUp {
+			b.WriteString(" | tcp 443 is disabled by setting, but webrtc is offering this host")
+		} else {
+			b.WriteString(" | tcp 443 is disabled by setting, so this host is NOT listed")
+		}
 	}
 	// the mapping is named only while it is on: an off mapping is the operator's choice
 	if mapping := reading.PortMapping; mapping != nil && mapping.Enabled && mapping.State != "" {
