@@ -79,13 +79,20 @@ func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebR
 			socketBufferByteCount: int(settings.UdpSocketBufferByteCount),
 		}
 	}
-	resolveNet, cancelIceResolve := newPeerConnectionResolveNet(
-		ctx,
-		socketNet,
-		settings.iceResolverForTest,
-		settings.StunGatherTimeout,
-	)
-	s.SetNet(resolveNet)
+	cancelIceResolve := context.CancelFunc(func() {})
+	if settings.Network != nil {
+		// an injected network owns candidate enumeration and socket routing
+		s.SetNet(settings.Network)
+	} else {
+		var resolveNet transport.Net
+		resolveNet, cancelIceResolve = newPeerConnectionResolveNet(
+			ctx,
+			socketNet,
+			settings.iceResolverForTest,
+			settings.StunGatherTimeout,
+		)
+		s.SetNet(resolveNet)
+	}
 
 	if 0 < settings.StunGatherTimeout {
 		s.SetSTUNGatherTimeout(settings.StunGatherTimeout)
@@ -107,6 +114,15 @@ func createWebRtcPeerConnection(ctx context.Context, active bool, settings *WebR
 			ifc, err := net.InterfaceByName(interfaceName)
 			return err == nil && ifc.Flags&net.FlagLoopback != 0
 		})
+	}
+
+	if settings.DtlsClientHelloMimicry {
+		// Shape the DTLS ClientHello to a browser profile on whichever side
+		// becomes the DTLS client (the SDP answerer); pion fires the hook only
+		// on the client flight. One fingerprint per peer connection.
+		if hook := dtlsClientHelloMimicryHook(settings.dtlsClientHelloRandForTest); hook != nil {
+			s.SetDTLSClientHelloMessageHook(hook)
+		}
 	}
 
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(s))

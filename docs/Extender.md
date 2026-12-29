@@ -137,7 +137,7 @@ The role runs from the provider's direct slot, because only that slot's egress i
 | UDP 4053 | DNS carrier | Optional. Control it with `extender-udp4053`. See the note on DNS below. |
 | UDP 53 | Second DNS port | Optional. Control it with `extender-udp53`. Setup can lower the bind threshold with `--udp53`. Manage firewall access separately. `URNETWORK_EXTENDER_DNS53=off` also disables it. |
 
-TCP 443 gates everything. The extender binds it first, and **while it fails no other port is opened**: the platform could not list the host anyway, so nothing could use them. It retries every three minutes and opens the rest once it has the port. It says so plainly, naming what holds the port when the host will tell it:
+TCP 443 gates the ports. The extender binds it first, and **while it fails no other port is opened** unless the webrtc carrier (below) can list the host: without that, the platform could not list the host, so nothing could use them. It retries every three minutes and opens the rest once it has the port. It says so plainly, naming what holds the port when the host will tell it:
 
 ```text
 🌉❌ [extender] CANNOT USE tcp 443: listen tcp :443: bind: address already in use. Port 443 is held by caddy (pid 894). The platform proves an extender by dialing back to it on tcp 443, so while that port is taken this host will NOT be listed and no clients will be sent to it, so every other extender port stays closed until tcp 443 can be bound. Free the port (stop or move whatever holds it). The bind is retried every 3m0s; next attempt at 17:42.
@@ -154,6 +154,18 @@ On Linux, TCP 443 needs one of these: root, an unprivileged-port sysctl threshol
 The sysctl route suits single-purpose hosts. It writes `net.ipv4.ip_unprivileged_port_start=443` to `/etc/sysctl.d/99-urnetwork-extender.conf` and applies it with `sysctl --system`. It avoids a file capability and its process-image read restriction, but any local user can bind ports 443 and above. Other restrictions can still make the process image unreadable.
 
 The file capability route grants `cap_net_bind_service=+ep` to the binary. A replacement binary drops that capability unless it is restored, and the running process can become unreadable to an unprivileged updater. Setup preserves the binary's existing file capabilities when it adds this bind capability.
+
+## WebRTC carrier
+
+The webrtc carrier reaches a host that has no public inbound address. A client sends an offer through the platform to the provider's direct slot, and the two sides open a direct path by ICE hole punching. The same extender request then runs over that path. The client checks the extender's identity with its published key, as on the other carriers.
+
+It opens no fixed listening port. Each connection uses a short-lived UDP port, and both sides ask public STUN servers for their outside address. The DTLS ClientHello of this carrier is varied so that it does not look like a fixed WebRTC library.
+
+It is on by default. The provider serves it and offers it to the platform only while the direct slot is connected. Proxy slots never use it. The provider's own direct dials to other extenders can also use it.
+
+With the carrier on, a host whose TCP 443 is held by another program is still offered, over webrtc, and the UDP ports are then bound as well. Set `URNETWORK_EXTENDER_WEBRTC=off` to turn the carrier off, both serving and dialing. There is no `urnet-tools set` key for it yet.
+
+A strict NAT or a firewall that blocks UDP can stop the hole punching. The `ports` line in status shows `webrtc` while it is offered. The per-carrier traffic table does not count webrtc.
 
 ## Choosing carriers
 
@@ -300,7 +312,7 @@ Most clouds put a second firewall in front of your VM, and it blocks inbound tra
 
 Allow IPv6 separately if the provider's rules are per address family (GCP and AWS rules are; add an IPv6 source range `::/0` alongside IPv4 `0.0.0.0/0`). If activation works for IPv4 but not IPv6, or the log says the UDP ports did not answer, this is the first place to look.
 
-A router in front of a home or office host needs the ports forwarded to it. A host behind carrier-grade NAT cannot receive inbound connections at all and cannot be an extender.
+A router in front of a home or office host needs the ports forwarded to it. A host behind carrier-grade NAT cannot receive inbound connections. It can be an extender only over the [webrtc carrier](#webrtc-carrier), when hole punching works through that NAT.
 
 You can tell what the platform could reach from the activation warning. For example, `the platform left out udp 443 (quic)` means that carrier failed the platform's probe even though the family activated. Check the named port in the host firewall and any cloud security group. The health line and status continue to show it as `bound, probe failed`. The next renewal retries it; a ✅ line says when the platform accepts it.
 

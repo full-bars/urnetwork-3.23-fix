@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,9 @@ type extenderProbeSlotInputs struct {
 	label string
 	// what the platform said of this slot's token, never another slot's
 	tokenRefusal *connect.ExtenderTokenRefusal
+	// the slot's client, which the direct slot's webrtc extender dials
+	// signal through
+	webRtcManager *connect.WebRtcManager
 }
 
 type attachedProviderProbe struct {
@@ -47,6 +51,8 @@ type attachedProviderProbe struct {
 	reporter *connect.ExtenderPingReporter
 	// runner is non-nil only for non-direct (proxied) slots.
 	runner *connect.ExtenderProbeAttestation
+	// set on the direct slot, whose client webrtc dials signal through
+	webRtcManager *connect.WebRtcManager
 
 	detachedOnce sync.Once
 	detached     chan struct{}
@@ -74,7 +80,11 @@ type extenderProbeManager struct {
 	networkClient   *connect.ExtenderNetworkClient
 	networkSettings *connect.ExtenderNetworkClientSettings
 	slots           map[string]*attachedProviderProbe
-	wg              sync.WaitGroup
+	// the dial side of the webrtc extender carrier on the direct network
+	// client, nil when off
+	webRtcDial    *connect.WebRtcExtenderDialSignaling
+	webRtcCarrier *connect.WebRtcExtenderCarrier
+	wg            sync.WaitGroup
 
 	// Test seams; nil in production.
 	configureNetworkClient    func(*connect.ExtenderNetworkClientSettings)
@@ -144,10 +154,20 @@ func (pm *extenderProbeManager) ensureNetworkClientLocked(
 
 	clientCtx, clientCancel := context.WithCancel(processCtx)
 	var strategy *connect.ClientStrategy
+	var webRtcDial *connect.WebRtcExtenderDialSignaling
+	var webRtcCarrier *connect.WebRtcExtenderCarrier
 	if pm.newDirectStrategy != nil {
 		strategy = pm.newDirectStrategy(clientCtx)
 	} else {
-		strategy = connect.NewClientStrategy(clientCtx, providerClientStrategySettings(trimmedApiUrl))
+		strategySettings := providerClientStrategySettings(trimmedApiUrl)
+		// on the settings before the strategy copies them; the direct slot's
+		// client, once attached, is what opens the directory's webrtc gate
+		if extenderWebRtcEnabled(os.Getenv) {
+			webRtcDial = connect.NewWebRtcExtenderDialSignaling(directory)
+			webRtcCarrier = connect.NewWebRtcExtenderCarrier(clientCtx, nil, webRtcDial.Resolve)
+			strategySettings.ConnectSettings.WebRtcExtenderCarrier = webRtcCarrier
+		}
+		strategy = connect.NewClientStrategy(clientCtx, strategySettings)
 	}
 	client := connect.NewExtenderNetworkClient(clientCtx, strategy, directory, settings)
 
@@ -164,6 +184,8 @@ func (pm *extenderProbeManager) ensureNetworkClientLocked(
 	pm.ctx = clientCtx
 	pm.cancel = clientCancel
 	pm.clientStrategy = strategy
+	pm.webRtcDial = webRtcDial
+	pm.webRtcCarrier = webRtcCarrier
 	pm.networkClient = client
 	pm.networkSettings = settings
 	pm.mu.Unlock()
@@ -309,7 +331,13 @@ func (pm *extenderProbeManager) attach(
 		return noop
 	}
 	pm.slots[slotKey] = entry
+	webRtcDial := pm.webRtcDial
 	pm.mu.Unlock()
+
+	if inputs.direct && webRtcDial != nil && inputs.webRtcManager != nil {
+		entry.webRtcManager = inputs.webRtcManager
+		webRtcDial.SetClient(inputs.webRtcManager, inputs.clientId)
+	}
 
 	go func() {
 		select {
@@ -343,6 +371,9 @@ func (pm *extenderProbeManager) detachEntry(slotKey string, entry *attachedProvi
 
 func (pm *extenderProbeManager) teardownEntryLocked(entry *attachedProviderProbe, client *connect.ExtenderNetworkClient) {
 	entry.markDetached()
+	if entry.webRtcManager != nil && pm.webRtcDial != nil {
+		pm.webRtcDial.ClearClient(entry.webRtcManager)
+	}
 	if entry.direct && client != nil {
 		client.RemoveProbeAttestor(entry.attestor)
 	}
@@ -389,10 +420,15 @@ func (pm *extenderProbeManager) Close() {
 	pm.clientStrategy = nil
 	cancel := pm.cancel
 	pm.cancel = nil
+	webRtcCarrier := pm.webRtcCarrier
 	pm.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	// joins any webrtc dial in flight ahead of the client that runs it
+	if webRtcCarrier != nil {
+		webRtcCarrier.Close()
 	}
 	for _, entry := range entries {
 		entry.markDetached()

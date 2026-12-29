@@ -22,11 +22,11 @@ import (
 )
 
 // callerOwnsIceTopology reports whether the candidates come from a topology
-// the caller built: the same-host loopback-only mode,
-// a test configuration no production caller sets. Their remote
-// candidates are loopback addresses and are applied as offered.
+// the caller built: the same-host loopback-only mode or an injected network,
+// both test configurations no production caller sets. Their remote
+// candidates are loopback or virtual addresses and are applied as offered.
 func (self *WebRtcSettings) callerOwnsIceTopology() bool {
-	return self != nil && (self.UseLoopbackOnlyIceInterfaces)
+	return self != nil && (self.UseLoopbackOnlyIceInterfaces || self.Network != nil)
 }
 
 // remoteIceCandidateAllowed reports whether this host may check a remote

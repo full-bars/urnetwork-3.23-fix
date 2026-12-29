@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	mathrand "math/rand"
+	mathrandv2 "math/rand/v2"
 	"net"
 	"os"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/pion/datachannel"
 	"github.com/pion/logging"
+	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/urnetwork/connect/protocol"
@@ -74,6 +76,21 @@ func (self *ClientSignalSender) SendSignal(path TransferPath, signal *protocol.F
 	self.client.Send(signal, path.DestinationMask(), nil)
 }
 
+// Sends one signal of the webrtc extender carrier with send options. The frame
+// is consumed in all cases.
+func (self *ClientSignalSender) sendExtenderSignal(destinationId Id, signal *protocol.Frame, opts ...any) {
+	if !self.client.SendWithTimeout(signal, DestinationId(destinationId), nil, -1, opts...) {
+		MessagePoolReturn(signal.MessageBytes)
+		self.client.log.V(1).Infof("[extender-webrtc]signal send failed\n")
+	}
+}
+
+// Whether the client has a route its signals can leave by, with a channel that
+// closes when that changes. Its first route is a connection to the platform.
+func (self *ClientSignalSender) signalConnection() (bool, <-chan struct{}) {
+	return self.client.RouteManager().ActiveTransportNotify()
+}
+
 type clientSignalReceiver struct {
 	client           *Client
 	receiver         SignalReceiver
@@ -90,6 +107,7 @@ type clientSignalReceiver struct {
 
 type receivedSignalFrame struct {
 	source          TransferPath
+	transferKey     TransferKey
 	frame           *protocol.Frame
 	exchangeSignals *protocol.ExchangeSignals
 	candidateBatch  bool
@@ -139,11 +157,11 @@ func (self *clientSignalReceiver) Receive(source TransferPath, frames []*protoco
 		}
 	}
 	for _, frame := range frames {
-		self.handleControlFrame(source, frame)
+		self.handleControlFrame(source, peer.TransferKey, frame)
 	}
 }
 
-func (self *clientSignalReceiver) handleControlFrame(source TransferPath, frame *protocol.Frame) {
+func (self *clientSignalReceiver) handleControlFrame(source TransferPath, transferKey TransferKey, frame *protocol.Frame) {
 	switch frame.MessageType {
 	case protocol.MessageType_TransferExchangeSignals:
 		select {
@@ -157,6 +175,7 @@ func (self *clientSignalReceiver) handleControlFrame(source TransferPath, frame 
 			self.client.log.Infof("[signal]receive frame err=%s\n", err)
 			return
 		}
+		received.transferKey = transferKey
 		if !self.enqueue(received) {
 			received.Close()
 		}
@@ -193,7 +212,15 @@ func (self *clientSignalReceiver) run() {
 				self.client.log.Infof("[signal]receive frame err=%s\n", err)
 				return
 			}
-			if err := self.receiver.ReceiveSignal(received.source, received.frame); err != nil {
+			var err error
+			if keyed, ok := self.receiver.(interface {
+				receiveSignalWithKey(TransferPath, TransferKey, *protocol.Frame) error
+			}); ok {
+				err = keyed.receiveSignalWithKey(received.source, received.transferKey, received.frame)
+			} else {
+				err = self.receiver.ReceiveSignal(received.source, received.frame)
+			}
+			if err != nil {
 				self.client.log.Infof("[signal]receive err=%s\n", err)
 			}
 		}()
@@ -387,7 +414,9 @@ func cloneExchangeSignals(exchangeSignals *protocol.ExchangeSignals) *protocol.E
 	out := &protocol.ExchangeSignals{
 		StreamId:     append([]byte(nil), exchangeSignals.StreamId...),
 		ResetSignals: exchangeSignals.ResetSignals,
-		Signals:      make([]*protocol.ExchangeSignal, 0, len(exchangeSignals.Signals)),
+		// a dropped flag would hand a carrier offer to the transport peer conns
+		ExtenderCarrier: exchangeSignals.ExtenderCarrier,
+		Signals:         make([]*protocol.ExchangeSignal, 0, len(exchangeSignals.Signals)),
 	}
 	for _, signal := range exchangeSignals.Signals {
 		out.Signals = append(out.Signals, cloneExchangeSignal(signal))
@@ -447,6 +476,9 @@ func DefaultWebRtcSettings() *WebRtcSettings {
 		IceServerPoolUrls:    defaultStunServerUrls,
 		IceServerSampleCount: defaultIceServerSampleCount,
 		StunGatherTimeout:    2 * time.Second,
+
+		ExtenderCarrierAnswerConcurrency: defaultWebRtcExtenderCarrierAnswerConcurrency,
+		ExtenderCarrierOpenTimeout:       defaultWebRtcExtenderCarrierOpenTimeout,
 	}
 }
 
@@ -514,6 +546,27 @@ type WebRtcSettings struct {
 	// context-aware DNS boundary without depending on the host resolver or
 	// packet timing.
 	iceResolverForTest *net.Resolver
+
+	// Network, when set, replaces the socket network ICE gathers and dials
+	// through, and owns candidate enumeration. Nil in production; the carrier
+	// tests inject a virtual network with a simulated NAT.
+	Network transport.Net
+
+	// DtlsClientHelloMimicry shapes the emitted DTLS ClientHello to a rotating
+	// browser profile on the SDP answerer (the DTLS client), so the handshake
+	// does not carry pion's fixed fingerprint. Off for p2p streams; the webrtc
+	// extender carrier turns it on (DefaultWebRtcExtenderSettings). No-op on
+	// js/wasm (browser owns DTLS). See transport_p2p_webrtc_dtls.go.
+	DtlsClientHelloMimicry bool
+	// Nil in production; tests seed the fingerprint choice.
+	dtlsClientHelloRandForTest *mathrandv2.Rand
+
+	// ExtenderCarrierAnswerConcurrency bounds the offers of the peer-to-peer
+	// webrtc extender carrier answered at once; zero takes the default.
+	ExtenderCarrierAnswerConcurrency int
+	// ExtenderCarrierOpenTimeout bounds the wait for the carrier's data
+	// channel to open; zero takes the default.
+	ExtenderCarrierOpenTimeout time.Duration
 }
 
 // pionLoggerFactory routes pion logs through a Logger, so the webrtc stack
@@ -608,16 +661,22 @@ type WebRtcManager struct {
 	peerConns map[peerConnKey]*peerConn
 	// authenticated same-network peers, guarded by stateLock
 	networkPeers map[Id]bool
+
+	// the signaling of the webrtc extender carrier (net_extender_webrtc_signal.go)
+	extenderCarrier *webRtcExtenderSignaling
 }
 
 func NewWebRtcManager(ctx context.Context, signalSender SignalSender, settings *WebRtcSettings) *WebRtcManager {
-	return &WebRtcManager{
+	manager := &WebRtcManager{
 		ctx:          ctx,
 		log:          loggerOrDefault(settings.Log),
 		signalSender: signalSender,
 		settings:     settings,
 		peerConns:    map[peerConnKey]*peerConn{},
 	}
+	manager.extenderCarrier = newWebRtcExtenderSignaling(ctx, manager.log, signalSender, settings)
+	context.AfterFunc(ctx, manager.extenderCarrier.close)
+	return manager
 }
 
 // SignalReceiver
@@ -646,6 +705,12 @@ func (self *WebRtcManager) trustNetworkPeer(peerId Id) {
 }
 
 func (self *WebRtcManager) ReceiveSignal(source TransferPath, frame *protocol.Frame) error {
+	return self.receiveSignalWithKey(source, TransferKey{}, frame)
+}
+
+// transferKey names the session the frame arrived on, which the carrier's
+// answer is sent back on.
+func (self *WebRtcManager) receiveSignalWithKey(source TransferPath, transferKey TransferKey, frame *protocol.Frame) error {
 	message, err := FromFrame(frame)
 	if err != nil {
 		return err
@@ -655,6 +720,10 @@ func (self *WebRtcManager) ReceiveSignal(source TransferPath, frame *protocol.Fr
 		streamId, err := IdFromBytes(v.StreamId)
 		if err != nil {
 			return err
+		}
+		if v.ExtenderCarrier {
+			// never bound to a transport peer connection
+			return self.extenderCarrier.receive(source, transferKey, streamId, v.Signals)
 		}
 		key := peerConnKey{
 			PeerId:   source.SourceId,

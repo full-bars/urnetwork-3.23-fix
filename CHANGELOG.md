@@ -24,6 +24,7 @@
 
 ### Extender
 
+- **WebRTC carrier, on by default.** An extender can now be reached by ICE hole punching, with the offer sent through the platform to the direct slot. It opens short-lived UDP ports and asks public STUN servers for the host's address. It opens no fixed port. A host whose TCP 443 is held by another program is now offered this way, and its UDP ports are then bound too. Direct-slot dials to other extenders can use it. Proxy slots do not. Set `URNETWORK_EXTENDER_WEBRTC=off` to turn it off.
 - **A carrier that stops is brought back.** One failed accept, a failed UDP socket or a panic in one carrier no longer closes every carrier for the life of the process. Each port is rebuilt on its own, after about 1 second, doubling to 5 minutes.
 - **No client address in the extender's failure output.** Refusal log lines and the failure handler carry only the kind of failure. Request details logged by the HTTP server are dropped, and a panic in a request handler logs where it happened.
 - **A forward under a `*.` allowed host must be a host name.** Other text that only ends in the suffix is refused.

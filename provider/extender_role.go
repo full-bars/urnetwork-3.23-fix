@@ -116,10 +116,15 @@ type extenderRoleConfig struct {
 	camouflage bool
 	// disabledCarriers records settings captured for this role's lifetime.
 	disabledCarriers map[string]bool
-	retryInterval    time.Duration
-	listen           func(network string, address string) (net.Listener, error)
-	listenPacket     func(network string, address string) (net.PacketConn, error)
-	forwardDialer    *net.Dialer
+	// webRtc serves the peer-to-peer webrtc carrier (extender_webrtc.go).
+	webRtc bool
+	// webRtcSettings, when set, replaces the carrier's peer connection
+	// settings (tests). Nil takes connect.DefaultWebRtcExtenderSettings.
+	webRtcSettings *connect.WebRtcSettings
+	retryInterval  time.Duration
+	listen         func(network string, address string) (net.Listener, error)
+	listenPacket   func(network string, address string) (net.PacketConn, error)
+	forwardDialer  *net.Dialer
 	// allowedHosts is the forward allow list. Empty refuses every forward
 	// request, which is the server's default and upstream's network-space
 	// behaviour; an open provider names its hosts here.
@@ -173,6 +178,7 @@ func defaultExtenderRoleConfig() extenderRoleConfig {
 		},
 		dnsPrivilegedPort: extenderDnsPrivilegedPortRequested(os.Getenv),
 		portMapping:       portMappingEnabled(os.Getenv),
+		webRtc:            extenderWebRtcEnabled(os.Getenv),
 		allowedHosts:      extenderAllowedHostsFromEnv(os.Getenv),
 		retryInterval:     extenderTcpRetryInterval,
 		listen:            net.Listen,
@@ -264,13 +270,21 @@ func extenderKeyIdString(seed []byte) string {
 type extenderRole struct {
 	// signalled, without blocking, when a server lost or regained a carrier
 	carriersChangedC chan struct{}
+	// signalled, without blocking, when a client that can receive webrtc
+	// offers attached
+	webRtcAttachedC chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	config extenderRoleConfig
 	keyId  string
 
-	mu             sync.Mutex
+	mu sync.Mutex
+	// the webrtc carrier, its answerer and the attached client's manager
+	webRtcCarrier  *connect.WebRtcExtenderCarrier
+	webRtcAnswerer connect.WebRtcExtenderOfferAnswerer
+	webRtcManager  *connect.WebRtcManager
+
 	lastStatusLine string
 	lastStatusNote string
 	readyLogged    bool
@@ -388,6 +402,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		cancel:                   cancel,
 		config:                   config,
 		carriersChangedC:         make(chan struct{}, 1),
+		webRtcAttachedC:          make(chan struct{}, 1),
 		keyId:                    extenderKeyIdString(seed),
 		state:                    extenderStateStarting,
 		carriers:                 map[string]bool{},
@@ -461,8 +476,14 @@ func (r *extenderRole) run() {
 			// No carrier bound. Nothing is left to watch, so wait out the
 			// retry interval and try the whole role again.
 			r.markReady()
-			if !r.waitRetry() {
+			timer := time.NewTimer(r.config.retryInterval)
+			select {
+			case <-r.ctx.Done():
+				timer.Stop()
 				return
+			case <-r.webRtcAttachedC:
+				timer.Stop()
+			case <-timer.C:
 			}
 			continue
 		}
@@ -478,8 +499,8 @@ func (r *extenderRole) run() {
 		r.reconcilePortMapping()
 		r.publishStatus("listening")
 
-		// The primary server only exists once tcp 443 was bound. If that carrier is
-		// lost later while the role runs, retry it on its own server so rebinding it
+		// The primary server exists once tcp 443 was bound, or without it when the
+		// webrtc carrier has a client. If tcp is missing or lost while the role runs, retry it on its own server so rebinding it
 		// never interrupts the udp carriers.
 		tcpTimer := time.NewTimer(r.config.retryInterval)
 		tcpRetryC := tcpTimer.C
@@ -560,14 +581,19 @@ func (r *extenderRole) run() {
 // and hands the open listener to the core through its Listen seam. While that
 // bind fails nothing else is bound: the host cannot be listed, so a udp or dns
 // port would only be exposed for no client. It returns no server then, and the
-// run loop tries again after the retry interval.
+// run loop tries again after the retry interval. A webrtc carrier with a client
+// lists the host without tcp 443, so the other carriers are then served.
 func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, error) {
+	webRtcReady := r.webRtcReady()
 	held, tcpErr := r.config.listen("tcp", fmt.Sprintf(":%d", connect.ExtenderTcpPort))
 	if tcpErr != nil {
 		if held != nil {
 			held.Close()
+			held = nil
 		}
 		r.recordListenError(connect.ExtenderCarrierTcp, tcpErr)
+	}
+	if tcpErr != nil && !webRtcReady {
 		r.mu.Lock()
 		retried := r.tcpTried
 		r.tcpTried = true
@@ -590,7 +616,7 @@ func (r *extenderRole) startPrimary() (*extender.ExtenderServer, chan error, err
 	r.tcpTried = true
 	r.mu.Unlock()
 	ports := r.ports(held != nil)
-	if len(ports) == 0 {
+	if len(ports) == 0 && !webRtcReady {
 		return nil, nil, fmt.Errorf("no extender carrier is configured")
 	}
 	server, camouflage, err := r.newServer(ports, held)
@@ -755,6 +781,9 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 	// Activation attaches the shared directory after the listeners start.
 	settings.ProbePeerVerifier = r.verifyProbePeer
 	settings.DnsPrivilegedPort = r.config.dnsPrivilegedPort
+	// lets the server stay up on webrtc alone; refreshLocked lists the
+	// carrier only while a client is attached
+	settings.WebRtcCarrier = r.config.webRtc
 	var server *extender.ExtenderServer
 	settings.ListenErrorHandler = func(carrier string, err error) {
 		r.carrierListenFailed(server, carrier, err)
@@ -862,6 +891,11 @@ func (r *extenderRole) recordListenError(carrier string, err error) {
 			r.tcpHolder = holder
 		}
 		r.mu.Unlock()
+		if r.webRtcReady() {
+			importantLogf("🌉⚠️ [extender] CANNOT USE tcp 443: %v.%s%s This host is offered over webrtc instead. The bind is retried every %s.\n",
+				err, who, hint, r.config.retryInterval)
+			return
+		}
 		importantLogf("🌉❌ [extender] CANNOT USE tcp 443: %v.%s%s "+
 			"The platform proves an extender by dialing back to it on tcp 443, so while that port is taken this host will NOT be listed "+
 			"and no clients will be sent to it, so every other extender port stays closed until tcp 443 can be bound. "+
@@ -996,6 +1030,9 @@ func (r *extenderRole) refreshLocked() {
 	for carrier := range carriers {
 		delete(listenErrors, carrier)
 	}
+	if r.webRtcManager == nil {
+		delete(carriers, connect.ExtenderCarrierWebRtc)
+	}
 	r.carriers = carriers
 	r.listenErrors = listenErrors
 	if carriers[connect.ExtenderCarrierTcp] {
@@ -1013,7 +1050,7 @@ func (r *extenderRole) refreshLocked() {
 				r.state = extenderStateUnavailable
 			}
 		}
-	case !carriers[connect.ExtenderCarrierTcp]:
+	case !carriers[connect.ExtenderCarrierTcp] && !carriers[connect.ExtenderCarrierWebRtc]:
 		r.state = extenderStateTcpUnavailable
 	default:
 		r.state = extenderStateServing
@@ -1084,6 +1121,8 @@ func (r *extenderRole) shutdown() {
 	if activator != nil {
 		activator.Close()
 	}
+	// ends the carrier's waits, so the servers' drain is not held by them
+	r.closeWebRtc()
 	// removes the router's mappings, which the router would otherwise hold
 	// until their lease ends
 	if portMapper != nil {
@@ -1359,6 +1398,7 @@ func extenderRoleSummary(snapshot extenderRoleSnapshot) string {
 		connect.ExtenderCarrierTcp,
 		connect.ExtenderCarrierQuic,
 		connect.ExtenderCarrierDns,
+		connect.ExtenderCarrierWebRtc,
 	} {
 		if slices.Contains(snapshot.Carriers, carrier) {
 			up = append(up, carrier)
@@ -1447,6 +1487,9 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 			value = 1
 		}
 		fmt.Fprintf(&b, "urnet_extender_carrier_listening{carrier=%s} %d\n", connect.PrometheusLabelValue(carrier), value)
+	}
+	if slices.Contains(snapshot.Carriers, connect.ExtenderCarrierWebRtc) {
+		fmt.Fprintf(&b, "urnet_extender_carrier_listening{carrier=%s} 1\n", connect.PrometheusLabelValue(connect.ExtenderCarrierWebRtc))
 	}
 	fmt.Fprintf(&b, "# HELP urnet_extender_requests_total Extender requests by service, cumulative.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_requests_total counter\n")

@@ -4771,6 +4771,7 @@ func provide(opts docopt.Opts) {
 						byJwt:          extenderJwt.Get,
 						tokenRefusal:   extenderTokenRefusal,
 						clientStrategy: newExtenderActivationStrategy(proxyCtx, apiUrl),
+						webRtcManager:  connectClient.WebRtcManager(),
 					}
 					globalExtenderManager.AttachActivation(activation)
 					defer globalExtenderManager.DetachActivation(activation)
@@ -4797,6 +4798,7 @@ func provide(opts docopt.Opts) {
 						clientStrategy: clientStrategy,
 						label:          label,
 						tokenRefusal:   extenderTokenRefusal,
+						webRtcManager:  connectClient.WebRtcManager(),
 					})
 					defer detachProbe()
 				}
