@@ -176,6 +176,7 @@ func TestStatusBriefProxiesParsesNewText(t *testing.T) {
 		{"58 connected, 5 not connected: 3 connecting, 2 held by the platform, 3 parked", "58/63 proxies"},
 		{"528 connected, 71 not back yet", "528/528 proxies"},
 		{"58 connected, 5 parked", "58/58 proxies"},
+		{"58 connected, plus direct, 2 not connected: 2 dropped, trim 9/9", "58/60 proxies"},
 		{"0 connected", "0/0 proxies"},
 		{"unavailable", "0/0 proxies"},
 	}
@@ -183,5 +184,23 @@ func TestStatusBriefProxiesParsesNewText(t *testing.T) {
 		if got := statusBriefProxies(c.text); got != c.want {
 			t.Errorf("statusBriefProxies(%q) = %q, want %q", c.text, got, c.want)
 		}
+	}
+}
+
+func TestDirectIsNamedAndNeverCounted(t *testing.T) {
+	for state, want := range map[string]string{
+		"": "2 connected", "none": "2 connected", "up": "2 connected, plus direct", "dead": "2 connected, direct dead",
+	} {
+		if got := proxyPoolBreakdown(SnapshotProxies{Up: 2, DirectState: state}).ConnectedLine(); got != want {
+			t.Errorf("state %q: %q, want %q", state, got, want)
+		}
+	}
+	m := &topModel{snap: &NodeSnapshot{Proxies: SnapshotProxies{Up: 2, DirectState: "up"}}}
+	if got := m.probeCoverageTotals().up; got != 2 {
+		t.Errorf("coverage up = %d, want 2", got)
+	}
+	m.snap.Proxies.DirectState = ""
+	if got := m.probeCoverageTotals().up; got != 1 {
+		t.Errorf("older provider coverage up = %d, want 1", got)
 	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -420,18 +421,22 @@ type SnapshotProxies struct {
 	// SavedUnreached overlaps live states and is never part of the denominator.
 	SavedUnreached int `json:"saved_unreached,omitempty"`
 
-	UDP          *SnapshotProxyUDP         `json:"udp,omitempty"`
-	IPv6         *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
-	Scan         *SnapshotProxyScan        `json:"scan,omitempty"`
-	Direct       *SnapshotDirectCapability `json:"direct,omitempty"`
-	Up           int                       `json:"up"`
-	Degraded     int                       `json:"degraded"`
-	Connecting   int                       `json:"connecting"`
-	Dead         int                       `json:"dead"`
-	Parked       int                       `json:"parked,omitempty"`
-	Held         int                       `json:"held,omitempty"`
-	HeldUntilMin int64                     `json:"held_until_min,omitempty"`
-	HeldUntilMax int64                     `json:"held_until_max,omitempty"`
+	UDP    *SnapshotProxyUDP         `json:"udp,omitempty"`
+	IPv6   *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
+	Scan   *SnapshotProxyScan        `json:"scan,omitempty"`
+	Direct *SnapshotDirectCapability `json:"direct,omitempty"`
+	// DirectState is the direct connection's own state (up, connecting,
+	// dropped, dead, held, or none). It is never part of the counts below. A
+	// provider that omits it still counts direct as a proxy.
+	DirectState  string `json:"direct_state,omitempty"`
+	Up           int    `json:"up"`
+	Degraded     int    `json:"degraded"`
+	Connecting   int    `json:"connecting"`
+	Dead         int    `json:"dead"`
+	Parked       int    `json:"parked,omitempty"`
+	Held         int    `json:"held,omitempty"`
+	HeldUntilMin int64  `json:"held_until_min,omitempty"`
+	HeldUntilMax int64  `json:"held_until_max,omitempty"`
 	// Configured is the pool size before the trim cap; TrimCap is the
 	// effective cap on running proxies (0 = none) and TrimCapSource says who
 	// set it (operator, oomcap, thrashcap). Omitted before the first trim
@@ -1026,6 +1031,51 @@ type stateInputs struct {
 	startup string
 }
 
+// withDirect returns the counts with the direct connection added back. The node
+// state and the baseline recorder judge every connection of the node.
+func (p SnapshotProxies) withDirect() SnapshotProxies {
+	switch p.DirectState {
+	case directStateUp:
+		p.Up++
+	case directStateConnecting:
+		p.Connecting++
+	case directStateDropped:
+		p.Degraded++
+	case directStateDead:
+		p.Dead++
+	case directStateHeld:
+		p.Held++
+	}
+	return p
+}
+
+const (
+	directStateUp         = "up"
+	directStateConnecting = "connecting"
+	directStateDropped    = "dropped"
+	directStateDead       = "dead"
+	directStateHeld       = "held"
+	directStateNone       = "none"
+)
+
+// directConnectionState finds the direct slot in the lists of one health
+// snapshot. up says that a connection in none of them is counted as online.
+func directConnectionState(up bool, dead, degraded, connecting []string, held []connect.HeldProxy) string {
+	switch {
+	case slices.ContainsFunc(connecting, isDirectAddr):
+		return directStateConnecting
+	case slices.ContainsFunc(degraded, isDirectAddr):
+		return directStateDropped
+	case slices.ContainsFunc(dead, isDirectAddr):
+		return directStateDead
+	case slices.ContainsFunc(held, func(h connect.HeldProxy) bool { return isDirectAddr(h.Entry) }):
+		return directStateHeld
+	case up:
+		return directStateUp
+	}
+	return directStateNone
+}
+
 func (p SnapshotProxies) total() int {
 	return p.Up + p.Degraded + p.Connecting + p.Dead + p.Held
 }
@@ -1325,7 +1375,7 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	if c.src.h3Mode != nil {
 		snap.H3Mode = c.src.h3Mode().String()
 	}
-	in := stateInputs{uptime: uptime, proxies: proxies, pressure: pressure, avg1m: avg1m}
+	in := stateInputs{uptime: uptime, proxies: proxies.withDirect(), pressure: pressure, avg1m: avg1m}
 	if c.src.startup != nil {
 		in.startup = c.src.startup()
 	}
@@ -1335,9 +1385,16 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 		snap.UniqueClients = c.src.uniqueClients(now)
 	}
 	snap.State = deriveSnapshotState(in)
+	// the sentences name proxies, so they leave direct out unless it is all
+	// this node has
+	named := proxies
+	if named.total() == 0 {
+		named = proxies.withDirect()
+	}
+	in.proxies = named
 	snap.StateReason = deriveStateReason(in)
 	if snap.State == "idle" {
-		snap.IdleHint = deriveIdleHint(proxies, c.hist.copy(), now)
+		snap.IdleHint = deriveIdleHint(named, c.hist.copy(), now)
 	}
 	return snap
 }
@@ -1531,8 +1588,16 @@ func productionSnapshotSources() snapshotSources {
 			for _, p := range bw {
 				clients += p.Clients.Load()
 			}
-			sp := SnapshotProxies{SavedUnreached: connect.SavedProxyUnreached(), Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
-			for _, hold := range platformHolds {
+			// direct is never counted as a proxy. online holds the connected and
+			// dropped proxies without it, all read under one lock.
+			directState := directConnectionState(len(online) < up+len(degraded),
+				dead, degraded, connecting, platformHolds)
+			if directState == directStateUp {
+				up--
+			}
+			dead, degraded, connecting = withoutDirectEntries(dead), withoutDirectEntries(degraded), withoutDirectEntries(connecting)
+			sp := SnapshotProxies{SavedUnreached: connect.SavedProxyUnreached(), DirectState: directState, Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
+			for _, hold := range withoutDirectHeld(platformHolds) {
 				sp.Held++
 				until := hold.Until.Unix()
 				if sp.HeldUntilMin == 0 || until < sp.HeldUntilMin {

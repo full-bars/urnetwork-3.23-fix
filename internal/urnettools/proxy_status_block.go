@@ -8,10 +8,11 @@ import (
 // proxyPool is the proxy row of the status block in the terms the owner
 // approved: how many proxies are connected, how many are not connected split
 // into its parts, and how many proxies that worked before the restart are not
-// back yet. Direct is never a proxy: nothing here reads the direct capability
-// or adds a slot for it.
+// back yet. Direct is never a proxy: it is named beside the connected count and
+// is in none of the numbers.
 type proxyPool struct {
 	Connected    int
+	Direct       string
 	NotConnected int
 	Parts        []string
 }
@@ -20,7 +21,7 @@ type proxyPool struct {
 // (including dead) and NotConnected is the exact sum of the parts listed, so
 // the line can never disagree with itself.
 func proxyPoolBreakdown(p SnapshotProxies) proxyPool {
-	b := proxyPool{Connected: p.Up}
+	b := proxyPool{Connected: p.Up, Direct: p.DirectState}
 	add := func(n int, label string) {
 		if n <= 0 {
 			return
@@ -37,7 +38,15 @@ func proxyPoolBreakdown(p SnapshotProxies) proxyPool {
 
 // ConnectedLine renders the first line of the proxy block: "528 connected".
 func (b proxyPool) ConnectedLine() string {
-	return fmt.Sprintf("%d connected", b.Connected)
+	line := fmt.Sprintf("%d connected", b.Connected)
+	switch b.Direct {
+	case "", "none":
+	case "up":
+		line += ", plus direct"
+	default:
+		line += ", direct " + b.Direct
+	}
+	return line
 }
 
 // NotConnectedLine renders the second line: "205 not connected: 189

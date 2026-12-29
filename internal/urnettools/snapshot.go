@@ -304,14 +304,17 @@ type SnapshotProxies struct {
 	// SavedUnreached overlaps live states and is never part of the denominator.
 	SavedUnreached int `json:"saved_unreached,omitempty"`
 
-	Held         int   `json:"held,omitempty"`
-	HeldUntilMin int64 `json:"held_until_min,omitempty"`
-	HeldUntilMax int64 `json:"held_until_max,omitempty"`
-	Up           int   `json:"up"`
-	Degraded     int   `json:"degraded"`
-	Connecting   int   `json:"connecting"`
-	Dead         int   `json:"dead"`
-	Parked       *int  `json:"parked,omitempty"`
+	// DirectState is the direct connection's own state, outside the counts.
+	// Empty from an older provider, which counts direct as a proxy.
+	DirectState  string `json:"direct_state,omitempty"`
+	Held         int    `json:"held,omitempty"`
+	HeldUntilMin int64  `json:"held_until_min,omitempty"`
+	HeldUntilMax int64  `json:"held_until_max,omitempty"`
+	Up           int    `json:"up"`
+	Degraded     int    `json:"degraded"`
+	Connecting   int    `json:"connecting"`
+	Dead         int    `json:"dead"`
+	Parked       *int   `json:"parked,omitempty"`
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped".
 	TrimReported  bool   `json:"trim_reported,omitempty"`

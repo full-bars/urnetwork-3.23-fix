@@ -73,7 +73,8 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		if v.TrimReported {
 			proxy.Text += fmt.Sprintf(", trim %d/%d", v.TrimCap, v.Configured)
 		}
-		if v.Degraded > 0 || v.Dead > 0 || v.Connecting > 0 || (v.Parked != nil && *v.Parked > 0) {
+		directDown := v.DirectState != "" && v.DirectState != "none" && v.DirectState != "up"
+		if directDown || v.Degraded > 0 || v.Dead > 0 || v.Connecting > 0 || (v.Parked != nil && *v.Parked > 0) {
 			proxy.Level = statusWarn
 		}
 	}
@@ -407,11 +408,11 @@ func statusBriefProxies(text string) string {
 	if _, err := fmt.Sscanf(text, "%d connected", &connected); err != nil {
 		return "0/0 proxies"
 	}
-	if i := strings.Index(text, ", "); i >= 0 {
+	for _, part := range strings.Split(text, ", ") {
 		// Sscanf stores the number even when the words after it differ, as in
 		// "71 not back yet", so only a full match counts.
 		var n int
-		if _, err := fmt.Sscanf(text[i+2:], "%d not connected", &n); err == nil {
+		if _, err := fmt.Sscanf(part, "%d not connected", &n); err == nil {
 			notConnected = n
 		}
 	}

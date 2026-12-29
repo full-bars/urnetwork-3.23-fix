@@ -309,11 +309,13 @@ func buildBaselineSample(in baselineInputs) baselineSample {
 	}
 	s.State = snap.State
 	s.StateReason = snap.StateReason
+	// the recorded series has always included the direct connection
+	all := snap.Proxies.withDirect()
 	s.Proxies = baselineProxies{
-		Up:         snap.Proxies.Up,
-		Degraded:   snap.Proxies.Degraded,
-		Connecting: snap.Proxies.Connecting,
-		Dead:       snap.Proxies.Dead,
+		Up:         all.Up,
+		Degraded:   all.Degraded,
+		Connecting: all.Connecting,
+		Dead:       all.Dead,
 	}
 	s.Clients = snap.Clients
 	s.Sessions = baselineSessions{PQE: snap.Sessions.PQE, Classical: snap.Sessions.Classical}

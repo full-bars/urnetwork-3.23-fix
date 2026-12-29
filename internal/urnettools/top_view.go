@@ -910,6 +910,12 @@ func (m *topModel) drawProxiesCompact(b *tui.Buffer) {
 		// With no proxy cells there is no heatmap, and this line is the only
 		// place the panel can report the scan and the native result.
 		line := "no proxies: direct only"
+		if p.DirectState != "" {
+			line = "no proxies, direct " + p.DirectState
+			if p.DirectState == "none" {
+				line = "no proxies, no direct"
+			}
+		}
 		if summary := proxyScanSummary(p.Scan, p.Direct); summary != "" {
 			line += " · " + summary
 		}

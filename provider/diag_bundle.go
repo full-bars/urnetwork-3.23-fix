@@ -88,6 +88,7 @@ type diagStats struct {
 	GOGC         int64 // negative = off
 	Clients      int64
 	ProxyCount   int
+	DirectState  string
 	ProxiesKnown bool
 	Version      string
 
@@ -253,6 +254,7 @@ func collectDiagStats() diagStats {
 	if snap := nodeSnapshots.Get(); snap != nil {
 		st.Uptime = time.Duration(snap.UptimeSeconds * float64(time.Second))
 		st.Clients = snap.Clients
+		st.DirectState = snap.Proxies.DirectState
 		st.ProxyUp = snap.Proxies.Up
 		st.ProxyDegraded = snap.Proxies.Degraded
 		st.ProxyConnecting = snap.Proxies.Connecting
@@ -947,6 +949,9 @@ func diagTimeText(t time.Time) string {
 func diagVerdictLine(st diagStats, now time.Time) string {
 	if !st.ProxiesKnown {
 		return "unknown: the live proxy snapshot was not available when this capture ran"
+	}
+	if st.ProxyCount == 0 && st.DirectState != "" && st.DirectState != directStateNone {
+		return "no proxies: the direct connection is " + st.DirectState
 	}
 	serving := 0
 	if st.Clients > 0 {

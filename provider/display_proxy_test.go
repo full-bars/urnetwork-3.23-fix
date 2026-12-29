@@ -51,3 +51,32 @@ func TestSavedUpDropsProxiesNoLongerConfigured(t *testing.T) {
 		t.Fatalf("saved unreached = %d, want 1", n)
 	}
 }
+
+// Direct is reported by its own state and is in none of the proxy counts. The
+// node state and the baseline series still see it.
+func TestSnapshotNeverCountsDirectAsAProxy(t *testing.T) {
+	for _, tc := range []struct{ health, state string }{{"up", "up"}, {"offline", "dropped"}, {"dead", "dead"}, {"connecting", "connecting"}, {"", "none"}} {
+		connect.ResetProxyHealthForTesting()
+		t.Cleanup(connect.ResetProxyHealthForTesting)
+		connect.NoteLiveProxyHealth("a", "up", time.Time{})
+		if tc.health == "connecting" {
+			connect.RegisterProxy(0, "direct", "direct")
+		} else if tc.health != "" {
+			connect.NoteLiveProxyHealth("direct", tc.health, time.Now())
+		}
+		p, _ := productionSnapshotSources().pool()
+		if p.Up != 1 || p.total() != 1 || p.DirectState != tc.state {
+			t.Errorf("direct %q: %+v", tc.health, p)
+		}
+		want := 2
+		if tc.health == "" {
+			want = 1
+		}
+		if got := p.withDirect().total(); got != want {
+			t.Errorf("direct %q: with direct %d, want %d", tc.health, got, want)
+		}
+	}
+	if got := diagVerdictLine(diagStats{ProxiesKnown: true, DirectState: "up"}, time.Now()); got != "no proxies: the direct connection is up" {
+		t.Errorf("direct only verdict = %q", got)
+	}
+}
