@@ -1063,9 +1063,37 @@ func retireProxyUsageLocked(key string, bw *ProxyBandwidth) {
 	local := proxyUsageLocalLocked(bw)
 	contribution := proxyUsageSub(local, bw.usageBase)
 	if contribution != (ProxyUsageCounters{}) {
+		retiredSession.add(key, contribution)
 		proxyUsageRetiredByKey[key] = proxyUsageAdd(proxyUsageRetiredByKey[key], contribution)
 	}
 	bw.usageBase = local
+}
+
+// Keep display totals even after usage history prunes a departed identity.
+// The record's usageBase already prevents double counting on a rekey.
+type sessionUsage struct{ all, direct ProxyUsageCounters }
+
+var retiredSession sessionUsage // protected by proxyHealthMu
+
+func (s *sessionUsage) add(key string, c ProxyUsageCounters) {
+	s.all = proxyUsageAdd(s.all, c)
+	if key == "direct" {
+		s.direct = proxyUsageAdd(s.direct, c)
+	}
+}
+
+// ProxySessionUsage reports process-local totals, including bytes before the
+// first rate sample and bytes of proxies no longer registered.
+func ProxySessionUsage() (all, direct ProxyUsageCounters) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	s := retiredSession
+	for _, h := range proxyHealthByIndex {
+		if h.bw != nil {
+			s.add(h.key, proxyUsageSub(proxyUsageLocalLocked(h.bw), h.bw.usageBase))
+		}
+	}
+	return s.all, s.direct
 }
 
 // ProxyUsageByKey returns the process-local byte totals per proxy identity key
@@ -1294,7 +1322,7 @@ type ProxyBandwidthTraffic struct {
 	V6                     ProxyBandwidthFamily
 }
 
-// ProxyBandwidthTrafficTotals sums the byte, packet and IPv6 counters across
+// ProxyBandwidthTrafficTotals sums process-local byte, packet and IPv6 counters across
 // every registered proxy in one pass. Each record's base and IPv6 counters are
 // read together under its trafficMu: an IPv6 credit writes both under that
 // lock, and a reader that took the base before the credit and the IPv6 counter
@@ -1315,10 +1343,11 @@ func ProxyBandwidthTrafficTotals() ProxyBandwidthTraffic {
 			continue
 		}
 		bw.trafficMu.Lock()
-		t.BillableRx += bw.BillableRx.Load()
-		t.BillableTx += bw.BillableTx.Load()
-		t.TotalRx += bw.TotalRx.Load()
-		t.TotalTx += bw.TotalTx.Load()
+		br, bt, tr, tt := bw.LocalBytes()
+		t.BillableRx += br
+		t.BillableTx += bt
+		t.TotalRx += tr
+		t.TotalTx += tt
 		t.BillableRxPackets += bw.BillableRxPackets.Load()
 		t.BillableTxPackets += bw.BillableTxPackets.Load()
 		bw.addLocalV6(&t.V6)
@@ -1579,6 +1608,7 @@ func ResetProxyHealthForTesting() {
 	proxyRetiredBandwidth = nil
 	proxyUsageRetiredByKey = map[string]ProxyUsageCounters{}
 	savedUnreached = nil
+	retiredSession = sessionUsage{}
 	proxyLifetimeRecovered = 0
 	proxyLifetimeLost = 0
 	proxyBaselineSet = false

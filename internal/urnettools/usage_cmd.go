@@ -10,7 +10,7 @@ import (
 )
 
 // newUsageCmd builds the `urnet-tools usage` command (cards) with the
-// `usage graph[s]` subcommand for time-series views. All views read a single
+// `usage graph[s]` subcommand for time-series views. Historical views read a single
 // targeted provider's persistent usage_history.jsonl (written by the provider
 // each hour) — no per-proxy enumeration, so it stays fast at any fleet size.
 func newUsageCmd() *cobra.Command {
@@ -113,10 +113,38 @@ func usageGraphArgs(args []string, i int) (targetArgs []string, view string) {
 // cmdUsageCards renders the summary cards for a targeted provider.
 func cmdUsageCards(targetArgs []string) error { return cmdUsageCardsMode(targetArgs, false) }
 
+// Hourly rows include saved counters, even the first row after a restart.
+// Only a live snapshot with the process-local fields can supply this card.
+func sessionUsageCard(tr *SnapshotTraffic, direct bool) (usageAggregates, bool) {
+	if tr == nil || tr.DirectSession == nil {
+		return usageAggregates{}, false
+	}
+	bill, total := tr.BillableBytes, tr.TotalBytes
+	if direct {
+		bill, total = tr.DirectSession.Billable, tr.DirectSession.Total
+	}
+	// The card needs only the sums across directions.
+	return usageAggregates{BillableRX: bill, TotalRX: total}, true
+}
+
 func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	p, _, err := resolveTargetUsage(targetArgs)
 	if err != nil {
 		return err
+	}
+	var tr *SnapshotTraffic
+	if p.Running {
+		if snap, _, err := fetchSnapshotFn(p); err == nil && snap != nil {
+			tr = snap.Traffic
+		}
+	}
+	session, haveSession := sessionUsageCard(tr, direct)
+	showSession := func() {
+		if haveSession {
+			renderUsageCard("SINCE START", session)
+		} else {
+			fmt.Println("Since start unavailable from this provider.")
+		}
 	}
 	stateDir := p.StateDir
 	snaps, histErr := readUsageHistory(stateDir)
@@ -124,8 +152,9 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 		fmt.Fprintf(os.Stderr, "warning: %v\n", histErr)
 	}
 	if len(snaps) == 0 {
+		showSession()
 		if direct {
-			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			fmt.Println("No direct usage history yet.")
 			return nil
 		}
 		fmt.Printf("No usage history yet for %s (state dir %s).\n", providerLabel(p), stateDir)
@@ -136,19 +165,15 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	directSnaps := directSnapshots(snaps)
 	if direct {
 		if len(directSnaps) == 0 {
-			fmt.Println("No direct usage data yet. Direct tracking starts with this provider version.")
+			showSession()
+			fmt.Println("No direct usage history yet.")
 			return nil
 		}
 		snaps = directSnaps
 		fmt.Printf("Direct usage tracked since %s\n", snaps[0].TS.UTC().Format(time.RFC3339))
 	}
 
-	// The reference (latest) snapshot gives "since start" (cumulative-per-process,
-	// which resets on restart). Lifetime is segment-summed from the history
-	// (see usageLifetime): the totals can drop on ordinary proxy churn, so a
-	// running max would discard post-drop growth.
 	ref := snaps[len(snaps)-1]
-	sinceStart := usageAggregates{BillableRX: ref.BillableRX, BillableTX: ref.BillableTX, TotalRX: ref.RX, TotalTX: ref.TX}
 	lifetime := usageLifetime(snaps)
 	now := time.Now()
 	day := usageWindow(snaps, 24*time.Hour, now)
@@ -170,12 +195,12 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 	renderUsageCard(title("LAST 30D", 30*24*time.Hour), month)
 	renderUsageCard(title("LAST 7D", 7*24*time.Hour), week)
 	renderUsageCard(title("LAST 24H", 24*time.Hour), day)
-	renderUsageCard("SINCE START", sinceStart)
+	showSession()
 	fmt.Println()
 	fmt.Printf("  Lifetime billable share: %.1f%% of %s total\n",
 		pct(lifetime.Billable(), lifetime.Total()), fmtBytes(lifetime.Total()))
 	for title, agg := range map[string]usageAggregates{
-		"LIFETIME": lifetime, "LAST 30D": month, "LAST 7D": week, "LAST 24H": day, "SINCE START": sinceStart,
+		"LIFETIME": lifetime, "LAST 30D": month, "LAST 7D": week, "LAST 24H": day, "SINCE START": session,
 	} {
 		if agg.BillableExceedsTotal() {
 			fmt.Fprintf(os.Stderr, "warning: %s: billable (%s) > total (%s) — independent counters (ip.go vs net.go) disagree; control traffic floored to 0\n",
@@ -189,7 +214,7 @@ func cmdUsageCardsMode(targetArgs []string, direct bool) error {
 		d := usageLifetime(directSnaps)
 		fmt.Printf("  Of which direct since %s: billable %s, total %s\n", directSnaps[0].TS.UTC().Format(time.RFC3339), fmtBytes(d.Billable()), fmtBytes(d.Total()))
 	}
-	fmt.Printf("  Updated with latest hourly snapshot %s\n", ref.TS.UTC().Format(time.RFC3339))
+	fmt.Printf("  Historical cards updated through %s\n", ref.TS.UTC().Format(time.RFC3339))
 	return nil
 }
 

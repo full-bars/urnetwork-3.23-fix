@@ -59,6 +59,7 @@ func topSamples() []float64 {
 func topFlowing(t *testing.T) *NodeSnapshot {
 	t.Helper()
 	s := loadSnapshotFixture(t, "node_snapshot_v1.json")
+	s.Traffic.DirectSession = &SessionBytes{}
 	s.Rate.HistoryBps = topSamples()
 	// Total traffic is billable plus what was not billable: a steady extra 60%.
 	total := make([]float64, len(s.Rate.HistoryBps))

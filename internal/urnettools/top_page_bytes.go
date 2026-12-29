@@ -25,14 +25,22 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 		}
 		return tui.Bytes(float64(*v))
 	}
-	put(0, "session billable", tui.Bytes(float64(tr.BillableBytes)))
-	put(1, "session moved", tui.Bytes(float64(tr.TotalBytes)))
-	put(2, "lifetime billable", value(tr.LifetimeBillableBytes))
+	label := "session"
+	if tr.DirectSession == nil {
+		label = "counter"
+	}
+	put(0, label+" billable", tui.Bytes(float64(tr.BillableBytes)))
+	put(1, label+" moved", tui.Bytes(float64(tr.TotalBytes)))
+	bill := value(tr.LifetimeBillableBytes)
+	if tr.LifetimeBillableBytes != nil {
+		bill += "  " + trafficPeriod(tr.LifetimeTrafficSince, false)
+	}
+	put(2, "lifetime billable", bill)
 	put(3, "lifetime moved", value(tr.LifetimeTotalBytes))
-	if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
+	if label := trafficPeriod(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); tr.LifetimeTotalBytes != nil || tr.LifetimeMovedSince != nil {
 		box.Put(tui.Truncate("lifetime moved "+label, box.Width(), th.ASCII), 0, 4, th.Dim)
 	}
-	box.Put(tui.Truncate("proxy counter sums, restored history included", box.Width(), th.ASCII), 0, 5, th.Dim)
+	box.Put(tui.Truncate("live proxy counter sums by IP family", box.Width(), th.ASCII), 0, 5, th.Dim)
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)
@@ -41,6 +49,6 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	}
 	m.familyBarRow(box, 6, "billable", fb.billableV4, fb.billableV6)
 	m.familyBarRow(box, 7, "moved", fb.totalV4, fb.totalV6)
-	box.Put(tui.Truncate("moved counts every socket byte, so it exceeds billable", box.Width(), th.ASCII), 0, 8, th.Dim)
+	box.Put(tui.Truncate("moved counts socket bytes", box.Width(), th.ASCII), 0, 8, th.Dim)
 	m.drawBytesExtender(box, 10)
 }

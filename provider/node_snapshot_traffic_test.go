@@ -783,3 +783,17 @@ func TestSnapshotLifetimeMovedSince(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionReportIncludesFirstSampleWithoutSeedingRates(t *testing.T) {
+	env := &fakeSnapshotEnv{now: snapT0, billable: map[string]uint64{"proxy": 400}, traffic: map[string]uint64{"proxy": 1600}}
+	src := env.sources()
+	src.sessionUsage = func() (connect.ProxyUsageCounters, connect.ProxyUsageCounters) {
+		return connect.ProxyUsageCounters{BillableRx: 3, TotalTx: 7}, connect.ProxyUsageCounters{BillableRx: 1, TotalTx: 2}
+	}
+	c := newNodeSnapshotCollector(src)
+	c.tick()
+	tr := c.Get().Traffic
+	if tr.BillableBytes != 3 || tr.TotalBytes != 7 || tr.TotalNowBps != 0 || tr.DirectSession == nil || *tr.DirectSession != (SessionBytes{Billable: 1, Total: 2}) {
+		t.Fatalf("%+v", tr)
+	}
+}

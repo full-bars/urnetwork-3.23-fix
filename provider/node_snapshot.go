@@ -68,9 +68,11 @@ type SnapshotUniqueClients struct {
 
 // SnapshotTraffic is billable versus total traffic. Rate stays the billable
 // rate; this adds what was actually moved. Session totals count from provider
-// start and are built from the same deltas as the rates, so a proxy that is
-// removed or respawns never adds or subtracts bytes.
+// start, including traffic before the first rate sample and retired proxies.
 type SnapshotTraffic struct {
+	// DirectSession also identifies providers reporting process-only session totals.
+	DirectSession *SessionBytes `json:"direct_session,omitempty"`
+
 	BillableBytes uint64 `json:"billable_bytes"`
 	TotalBytes    uint64 `json:"total_bytes"`
 	// LifetimeBillableBytes is the persisted lifetime total. Omitted when the
@@ -1133,7 +1135,8 @@ type snapshotSources struct {
 
 	// traffic maps proxy key to cumulative TOTAL bytes (rx+tx), like billable
 	// does for billable bytes. Nil means no total-traffic figures.
-	traffic func() map[string]uint64
+	traffic      func() map[string]uint64
+	sessionUsage func() (connect.ProxyUsageCounters, connect.ProxyUsageCounters)
 	// directions maps proxy key to its four cumulative directional counters. Nil
 	// means no per-direction figures.
 	directions     func() map[string]directionLanes
@@ -1243,6 +1246,11 @@ func (c *nodeSnapshotCollector) build(now time.Time) *NodeSnapshot {
 	histSeq, histBps := c.rate.seq(), c.rate.history()
 	traffic := c.trafficSnapshot()
 	c.sampleMu.Unlock()
+	if c.src.sessionUsage != nil {
+		all, direct := c.src.sessionUsage()
+		traffic.BillableBytes, traffic.TotalBytes = all.BillableRx+all.BillableTx, all.TotalRx+all.TotalTx
+		traffic.DirectSession = &SessionBytes{Billable: direct.BillableRx + direct.BillableTx, Total: direct.TotalRx + direct.TotalTx}
+	}
 	c.withLifetime(traffic)
 
 	proxies, clients := c.src.pool()
@@ -1467,6 +1475,7 @@ func productionSnapshotSources() snapshotSources {
 		return proxyBandwidthRead{billable: b, total: t, directions: d}
 	})
 	return snapshotSources{
+		sessionUsage:   connect.ProxySessionUsage,
 		packetCounters: true,
 		familyCounters: true,
 		now:            time.Now,
@@ -1611,4 +1620,10 @@ func totalProxyAuthFailures() int64 {
 // runNodeSnapshotSampler feeds the global collector until ctx is done.
 func runNodeSnapshotSampler(ctx context.Context) {
 	nodeSnapshots.run(ctx)
+}
+
+// SessionBytes holds both traffic counters for the current provider process.
+type SessionBytes struct {
+	Billable uint64 `json:"billable"`
+	Total    uint64 `json:"total"`
 }

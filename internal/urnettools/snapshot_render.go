@@ -256,20 +256,19 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 	if tr := s.Traffic; tr != nil {
 		emit(rateRow("billable", s.Rate.NowBps, s.Rate.Avg1mBps, s.Rate.Avg5mBps, s.Rate.HistoryBps))
 		emit(rateRow("total", tr.TotalNowBps, tr.TotalAvg1mBps, tr.TotalAvg5mBps, tr.TotalHistoryBps))
+		period := "provider counters"
+		if tr.DirectSession != nil {
+			period = "this run"
+		}
 		moved := []string{
 			formatBytes(float64(tr.BillableBytes)) + " billable",
-			formatBytes(float64(tr.TotalBytes)) + " total (this run)",
+			formatBytes(float64(tr.TotalBytes)) + " total (" + period + ")",
 		}
 		if tr.LifetimeBillableBytes != nil {
-			moved = append(moved, formatBytes(float64(*tr.LifetimeBillableBytes))+" billable lifetime")
+			moved = append(moved, formatBytes(float64(*tr.LifetimeBillableBytes))+" billable lifetime ("+trafficPeriod(tr.LifetimeTrafficSince, false)+")")
 		}
 		if tr.LifetimeTotalBytes != nil {
-			segment := formatBytes(float64(*tr.LifetimeTotalBytes)) + " total lifetime"
-			moved = append(moved, segment)
-			// its own segment, so a narrow screen can wrap before the date
-			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); label != "" {
-				moved = append(moved, label)
-			}
+			moved = append(moved, formatBytes(float64(*tr.LifetimeTotalBytes))+" total lifetime ("+trafficPeriod(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox)+")")
 		}
 		emit(liveRow{label: "moved", sep: ", ", segs: moved})
 	} else {

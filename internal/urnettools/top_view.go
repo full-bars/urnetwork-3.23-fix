@@ -1259,7 +1259,11 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			sessionEnd := 10 + sessionWidth
 			lifetimeEnd := sessionEnd + 1 + lifetimeWidth
 			b.Put("BYTES", 0, y, th.Dim)
-			putRight("session", sessionEnd, th.Dim)
+			heading := "session"
+			if tr.DirectSession == nil {
+				heading = "counter"
+			}
+			putRight(heading, sessionEnd, th.Dim)
 			if m.showLifetimeTraffic {
 				putRight("lifetime", lifetimeEnd, th.Dim)
 			}
@@ -1274,8 +1278,8 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			}
 			byteRow("billable", tr.BillableBytes, tr.LifetimeBillableBytes)
 			byteRow("moved", tr.TotalBytes, tr.LifetimeTotalBytes)
-			if label := lifetimeMovedSinceLabel(tr.LifetimeMovedSince, tr.LifetimeMovedSinceApprox); m.showLifetimeTraffic && tr.LifetimeTotalBytes != nil && label != "" {
-				b.Put(" moved "+label, 0, y, th.Dim)
+			if m.showLifetimeTraffic && tr.LifetimeTotalBytes != nil {
+				b.Put(trafficStartLine(tr), 0, y, th.Dim)
 			}
 			y++
 		}

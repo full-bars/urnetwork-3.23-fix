@@ -69,6 +69,9 @@ type SnapshotUniqueClients struct {
 // SnapshotTraffic mirrors the provider's traffic block: session byte totals
 // and the total-traffic rate that sits beside the billable Rate.
 type SnapshotTraffic struct {
+	// DirectSession also identifies providers reporting process-only session totals.
+	DirectSession *SessionBytes `json:"direct_session,omitempty"`
+
 	BillableBytes         uint64  `json:"billable_bytes"`
 	TotalBytes            uint64  `json:"total_bytes"`
 	LifetimeBillableBytes *uint64 `json:"lifetime_billable_bytes,omitempty"`
@@ -582,4 +585,10 @@ func printProviderSummary(providers []Provider, plain bool) {
 	}
 	fmt.Printf("%d providers found; use a target (--unit / --user / --network / --network-id / --state-dir) for detail:\n\n", len(providers))
 	fmt.Print(renderProviderTable(rows, opts))
+}
+
+// SessionBytes holds both traffic counters for the current provider process.
+type SessionBytes struct {
+	Billable uint64 `json:"billable"`
+	Total    uint64 `json:"total"`
 }

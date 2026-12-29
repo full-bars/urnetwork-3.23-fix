@@ -483,7 +483,11 @@ func (m *topModel) drawBlendSummaryStrip(b *tui.Buffer) {
 	bBox := tui.DrawBox(b.Sub(cols[3]), "BYTES", th.Frame, th.Border, th.Dim, th.ASCII)
 	if m.snap != nil && m.snap.Traffic != nil {
 		tr := m.snap.Traffic
-		kvRight(bBox, 0, "Session", tui.Bytes(float64(tr.TotalBytes)), tui.Style{})
+		label := "Session"
+		if tr.DirectSession == nil {
+			label = "Counter"
+		}
+		kvRight(bBox, 0, label, tui.Bytes(float64(tr.TotalBytes)), tui.Style{})
 		kvRight(bBox, 1, "Billable", tui.Bytes(float64(tr.BillableBytes)), tui.Style{})
 		lt := "-"
 		if tr.LifetimeBillableBytes != nil {

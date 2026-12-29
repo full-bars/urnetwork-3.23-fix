@@ -98,8 +98,8 @@ func TestBytesPageMovedSince(t *testing.T) {
 			if !strings.Contains(got, c.want) {
 				t.Fatalf("missing %q:\n%s", c.want, got)
 			}
-			if strings.Contains(got, traffic.Local().Format("Jan 2")) {
-				t.Fatalf("the traffic start stood in for the moved start:\n%s", got)
+			if !strings.Contains(got, "since "+traffic.Local().Format("Jan 2")) {
+				t.Fatalf("missing billable start:\n%s", got)
 			}
 		})
 	}
@@ -115,8 +115,8 @@ func TestNowPanelMovedSince(t *testing.T) {
 		approx bool
 		want   string
 	}{
-		{name: "exact", since: &exact, want: "moved since " + exact.Local().Format("Jan 2")},
-		{name: "approximate", since: &exact, approx: true, want: "moved since before " + exact.Local().Format("Jan 2")},
+		{name: "exact", since: &exact, want: "moved " + exact.Local().Format("Jan 2")},
+		{name: "approximate", since: &exact, approx: true, want: "moved <" + exact.Local().Format("Jan 2")},
 		{name: "absent"},
 	}
 	for _, c := range cases {
@@ -162,8 +162,8 @@ func TestStatusMovedSince(t *testing.T) {
 		approx bool
 		want   string
 	}{
-		{name: "exact", since: &exact, want: "total lifetime, since " + exact.Local().Format("Jan 2")},
-		{name: "approximate", since: &exact, approx: true, want: "total lifetime, since before " + exact.Local().Format("Jan 2")},
+		{name: "exact", since: &exact, want: "total lifetime (since " + exact.Local().Format("Jan 2")},
+		{name: "approximate", since: &exact, approx: true, want: "total lifetime (since before " + exact.Local().Format("Jan 2")},
 		{name: "absent", want: "total lifetime"},
 	}
 	for _, c := range cases {
