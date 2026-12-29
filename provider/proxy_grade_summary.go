@@ -303,9 +303,12 @@ func collectProxyGradeSummary() (gradeSummary, bool) {
 
 	// state.Proxies is keyed by proxy identity (address, or address+user); the
 	// URL cache is keyed by bare address, so its lookup uses the key's address.
+	// proxy.state keeps the previous process's "up" until a proxy reports
+	// again, so only the live registry says what is running now.
+	live := connect.ProxyHealthByKey()
 	for key, entry := range state.Proxies {
 		s.tracked++
-		if entry.Health != "up" {
+		if live[key].Health != "up" {
 			continue
 		}
 		s.running++

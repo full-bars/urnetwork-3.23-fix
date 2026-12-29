@@ -5,6 +5,7 @@ package main
 // breakdown, delta emission, and grades.log retention.
 
 import (
+	"github.com/urnetwork/connect"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,6 +112,7 @@ func TestCollectProxyGradeSummary_Buckets(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 
 	s, ok := collectProxyGradeSummary()
 	if !ok {
@@ -153,6 +155,7 @@ func TestCollectProxyGradeSummary_Stale(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 	s, ok := collectProxyGradeSummary()
 	if !ok {
 		t.Fatal("collectProxyGradeSummary returned ok=false")
@@ -208,6 +211,7 @@ func TestCollectProxyGradeSummary_StaleBySource(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 	s, ok := collectProxyGradeSummary()
 	if !ok {
 		t.Fatal("collectProxyGradeSummary returned ok=false")
@@ -252,6 +256,7 @@ func TestCollectProxyGradeSummary_FileOwnershipOverridesURLTag(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 	s, ok := collectProxyGradeSummary()
 	if !ok {
 		t.Fatal("collectProxyGradeSummary returned ok=false")
@@ -451,6 +456,7 @@ func TestRunProxyGradeSummaryOnceSkipsOnCollectorFailure(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 
 	orig := collectGradeSummaryFn
 	collectGradeSummaryFn = func() (gradeSummary, bool) {
@@ -496,6 +502,7 @@ func TestRunProxyGradeSummaryOnceSkipsWhenKillSwitchOff(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 
 	gradeSummaryHasPrev = false
 	runProxyGradeSummaryOnce()
@@ -582,6 +589,7 @@ func TestRunProxyGradeSummaryOnce_WritesSummary(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 
 	gradeSummaryPrevMu.Lock()
 	gradeSummaryHasPrev = false
@@ -639,6 +647,7 @@ func TestRunProxyGradeSummaryOnce_SkipsWhenDisabled(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 
 	gradeSummaryPrevMu.Lock()
 	gradeSummaryHasPrev = false
@@ -679,6 +688,7 @@ func TestCollectProxyGradeSummary_PendingWinsOverStaleTier(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 	// Ensure both are treated as paid/file-owned (desired set read succeeds).
 	src := filepath.Join(home, "paid.txt")
 	if err := os.WriteFile(src, []byte("9.9.9.9:1080\n8.8.8.8:1080\n"), 0600); err != nil {
@@ -689,6 +699,7 @@ func TestCollectProxyGradeSummary_PendingWinsOverStaleTier(t *testing.T) {
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), fin); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, fin)
 
 	s, ok := collectProxyGradeSummary()
 	if !ok {
@@ -728,11 +739,44 @@ func TestCollectProxyGradeSummary_CredentialedURLProxyGradeFromAddressKeyedCache
 	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
 		t.Fatal(err)
 	}
+	noteLiveFromState(t, state)
 	s, ok := collectProxyGradeSummary()
 	if !ok {
 		t.Fatal("collectProxyGradeSummary returned ok=false")
 	}
 	if s.tiers["A"] != 1 || s.tiers["ungraded"] != 0 {
 		t.Fatalf("credentialed URL proxy must bucket by its cached grade, got %+v", s.tiers)
+	}
+}
+
+// noteLiveFromState registers every saved health as seen by this process.
+func noteLiveFromState(t *testing.T, state *ProxyState) {
+	t.Helper()
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	for key, entry := range state.Proxies {
+		connect.NoteLiveProxyHealth(key, entry.Health, time.Time{})
+	}
+}
+
+func TestCollectProxyGradeSummarySavedUpIsNotRunning(t *testing.T) {
+	home := withTempHome(t)
+	dir := filepath.Join(home, ".urnetwork")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	state := &ProxyState{Proxies: map[string]ProxyEntry{
+		"reached:1080": {Health: "up", Source: "file"},
+		"saved:1080":   {Health: "up", Source: "file"},
+	}}
+	if err := writeProxyStateTo(filepath.Join(dir, "proxy.state"), state); err != nil {
+		t.Fatal(err)
+	}
+	connect.NoteLiveProxyHealth("reached:1080", "up", time.Time{})
+	s, ok := collectProxyGradeSummary()
+	if !ok || s.running != 1 || s.tracked != 2 {
+		t.Fatalf("running=%d tracked=%d ok=%v, want 1 and 2", s.running, s.tracked, ok)
 	}
 }

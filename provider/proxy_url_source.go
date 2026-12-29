@@ -488,7 +488,7 @@ func removeProxiesAndReload(state *ProxyState, addrsBySource map[string][]string
 	} else {
 		now := time.Now()
 		for _, key := range addrsBySource["url"] {
-			if state.Proxies[key].Health == "up" {
+			if connect.ProxyHealthByKey()[key].Health == "up" {
 				tlog("🧯 [proxy][pressure] shedding HEALTHY proxy %s (last resort, pool over target)\n", proxyKeyDisplay(key))
 			}
 			applyShedBackoff(key, now)
