@@ -307,6 +307,11 @@ func cmdExtenderSecrets(args []string) error {
 	case "status":
 		return printExtenderSecretsStatus(p)
 	case "set":
+		// elevate before reading stdin or the file, so the elevated child
+		// still has the input the operator piped in
+		if elevated, err := maybeElevateForCrossUser("extender", p, args, false, false); elevated {
+			return err
+		}
 		var raw string
 		if fromFile != "" {
 			raw, err = readBoundedExtenderFile(fromFile)
@@ -326,9 +331,6 @@ func cmdExtenderSecrets(args []string) error {
 		secrets := parseExtenderSecretLines(raw)
 		if len(secrets) == 0 {
 			return fmt.Errorf("no secrets supplied (pipe one secret per line on stdin or use --from-file)")
-		}
-		if elevated, err := maybeElevateForCrossUser("extender", p, args, false, false); elevated {
-			return err
 		}
 		live, err := setExtenderSecretFile(p, secrets)
 		if err != nil {
@@ -444,6 +446,11 @@ func cmdExtenderPrivate(args []string) error {
 	case "status":
 		return printPrivateExtenderStatus(p)
 	case "set":
+		// elevate before reading stdin or the file, so the elevated child
+		// still has the input the operator piped in
+		if elevated, err := maybeElevateForCrossUser("extender", p, args, false, false); elevated {
+			return err
+		}
 		var raw string
 		var order []netip.Addr
 		entries := map[netip.Addr]string{}
@@ -477,9 +484,6 @@ func cmdExtenderPrivate(args []string) error {
 			}
 			entries[addr] = lines[0]
 			order = []netip.Addr{addr}
-		}
-		if elevated, err := maybeElevateForCrossUser("extender", p, args, false, false); elevated {
-			return err
 		}
 		live, err := setPrivateExtenderFile(p, entries, order)
 		if err != nil {

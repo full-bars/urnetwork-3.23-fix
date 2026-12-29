@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -194,6 +195,60 @@ func TestExtenderSecretFilesSendReloadCommands(t *testing.T) {
 		})
 	}
 }
+
+// Cross-user elevation re-executes the command under sudo, so it must happen
+// before stdin is read or the elevated child gets an empty stream.
+func TestExtenderSecretsElevatesBeforeReadingStdin(t *testing.T) {
+	dir := t.TempDir()
+	origProc, origStop := discoverProcessesFn, discoverStoppedFn
+	origPriv := isPrivileged
+	origElevate := elevateSelfFunc
+	origInput := extenderSecretsInput
+	t.Cleanup(func() {
+		discoverProcessesFn, discoverStoppedFn = origProc, origStop
+		isPrivileged = origPriv
+		elevateSelfFunc = origElevate
+		extenderSecretsInput = origInput
+	})
+	discoverProcessesFn = func() []Provider {
+		return []Provider{{User: "other-user", Unit: "urnetwork.service", StateDir: dir}}
+	}
+	discoverStoppedFn = func([]Provider) []Provider { return nil }
+	isPrivileged = func() bool { return false }
+	var elevated [][]string
+	elevateSelfFunc = func(args []string) error {
+		elevated = append(elevated, append([]string{}, args...))
+		return nil
+	}
+	read := false
+	extenderSecretsInput = readerFunc(func([]byte) (int, error) {
+		read = true
+		return 0, io.EOF
+	})
+
+	if err := cmdExtenderSecrets([]string{"secrets", "set"}); err != nil {
+		t.Fatalf("secrets set: %v", err)
+	}
+	if err := cmdExtenderPrivate([]string{"private", "set", "203.0.113.5"}); err != nil {
+		t.Fatalf("private set: %v", err)
+	}
+	if read {
+		t.Fatal("stdin was read before cross-user elevation")
+	}
+	if len(elevated) != 2 {
+		t.Fatalf("elevation calls = %v", elevated)
+	}
+	if _, err := os.Stat(filepath.Join(dir, extenderSecretsFileName)); !os.IsNotExist(err) {
+		t.Fatalf("parent wrote a secret file after elevation: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, extenderPrivateExtendersFileName)); !os.IsNotExist(err) {
+		t.Fatalf("parent wrote a private extender file after elevation: %v", err)
+	}
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // The subcommand word is part of the argv the dispatcher receives, so
 // `extender secrets set` and `extender private set` must skip it.
