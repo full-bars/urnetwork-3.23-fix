@@ -411,3 +411,34 @@ func TestTLSOnlyLateReportIgnoredByNextVisit(t *testing.T) {
 		t.Fatal("late verified report hid the next visit", n)
 	}
 }
+
+// A peer counts live again when its verified session closes and an unverified
+// one stays. The count made when it leaves still skips a visit that verified.
+func TestTLSOnlyLiveReturnsWhenVerifiedSessionCloses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := NewClientWithDefaults(ctx, NewId(), NewNoContractClientOob())
+	defer client.Cancel()
+	settings := DefaultEncryptionSettings()
+	settings.Mode = EncryptionModeOpportunistic
+	manager := NewEncryptionSessionManager(ctx, client, nil, settings)
+	peerId := NewId()
+	verified := manager.Acquire(peerId, sequenceTlsRoleServer, false)
+	plain := manager.Acquire(peerId, sequenceTlsRoleServer, true)
+	manager.noteSessionVerified(verified)
+	manager.noteSessionVerified(verified)
+	plain.noteServed()
+	if n := manager.PQECounts().ActiveTLSOnly; n != 0 {
+		t.Fatal("counted beside a verified session", n)
+	}
+	verified.Release()
+	waitForSessionCount(t, manager, 1)
+	if n := manager.PQECounts().ActiveTLSOnly; n != 1 {
+		t.Fatal("hidden after the verified session closed", n)
+	}
+	plain.Release()
+	waitForSessionCount(t, manager, 0)
+	if c := manager.PQECounts(); c.ActiveTLSOnly != 0 || c.TLSOnlyLifetime != 0 {
+		t.Fatal("after the visit", c.ActiveTLSOnly, c.TLSOnlyLifetime)
+	}
+}

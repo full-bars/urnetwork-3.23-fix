@@ -915,6 +915,9 @@ type peerEncryptionSession struct {
 	// visitEnded is set when this session left its peer's visit, so a late
 	// report from it does not touch a newer visit. Guarded by manager.stateLock.
 	visitEnded bool
+	// verifiedCounted says this session is in its visit's verifiedLive count.
+	// Guarded by manager.stateLock.
+	verifiedCounted bool
 	// epoch is the newest handshake epoch — in-flight (handshaking) or, once it
 	// establishes, the established one. A client restart or an inbound
 	// ClientHello on an already-established session installs a fresh in-flight
@@ -2732,8 +2735,11 @@ type EncryptionSessionManager struct {
 type peerVisit struct {
 	sessions         int
 	served, verified bool
+	// verifiedLive counts the visit's current sessions that verified. verified
+	// is sticky for the visit and decides the count made when the peer leaves.
+	verifiedLive int
 	// liveCounted says whether this peer is in the tracker's live TLS-only
-	// count: it has been served and has no verified end to end session.
+	// count: it has been served and none of its current sessions is verified.
 	liveCounted bool
 }
 
@@ -2762,6 +2768,10 @@ func (self *EncryptionSessionManager) endVisitWithLock(session *peerEncryptionSe
 	visit.verified = visit.verified || session.everVerified
 	session.stateLock.Unlock()
 	visit.served = visit.served || session.served.Load()
+	if session.verifiedCounted {
+		session.verifiedCounted = false
+		visit.verifiedLive--
+	}
 	visit.sessions--
 	if 0 < visit.sessions {
 		self.syncVisitTLSOnlyLiveWithLock(visit)
@@ -2780,13 +2790,14 @@ func (self *EncryptionSessionManager) endVisitWithLock(session *peerEncryptionSe
 }
 
 // syncVisitTLSOnlyLiveWithLock keeps the tracker's live TLS-only peer count in
-// step with one visit: a peer counts while it has been served and no session
-// of its visit has verified. Caller holds stateLock.
+// step with one visit: a peer counts while it has been served and none of its
+// current sessions is verified, so it counts again when its verified session
+// closes and another one stays. Caller holds stateLock.
 func (self *EncryptionSessionManager) syncVisitTLSOnlyLiveWithLock(visit *peerVisit) {
 	if self.pqeTracker == nil {
 		return
 	}
-	want := visit.served && !visit.verified
+	want := visit.served && visit.verifiedLive == 0
 	if want == visit.liveCounted {
 		return
 	}
@@ -2822,6 +2833,10 @@ func (self *EncryptionSessionManager) noteSessionVerified(session *peerEncryptio
 		return
 	}
 	visit.verified = true
+	if !session.verifiedCounted {
+		session.verifiedCounted = true
+		visit.verifiedLive++
+	}
 	self.syncVisitTLSOnlyLiveWithLock(visit)
 }
 
