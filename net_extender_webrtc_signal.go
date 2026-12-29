@@ -287,6 +287,27 @@ func (self *webRtcExtenderSignaling) receiveOffer(
 	}()
 }
 
+// webRtcExtenderAnswerErrorClass names a failed answer by one of a closed set
+// of classes. The raw error can quote a candidate address from the client's
+// offer, so it is never logged (the extender scrubs connection errors the
+// same way in extender/extender_error.go).
+func webRtcExtenderAnswerErrorClass(err error) string {
+	switch {
+	case err == nil:
+		return "none"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, errWebRtcExtenderOfferTooLarge):
+		return "offer too large"
+	case errors.Is(err, ErrWebRtcExtenderCarrierUnavailable):
+		return "carrier unavailable"
+	default:
+		return "answer failed"
+	}
+}
+
 // answer runs one offer through the answerer and sends the answer back to
 // the dialer under the same stream id.
 func (self *webRtcExtenderSignaling) answer(
@@ -321,7 +342,7 @@ func (self *webRtcExtenderSignaling) answer(
 		self.failedAnswerCount.Add(1)
 		releaseSession()
 		if self.log.V(1).Enabled() {
-			self.log.Infof("[extender-webrtc]answer err = %s\n", err)
+			self.log.Infof("[extender-webrtc]answer err = %s\n", webRtcExtenderAnswerErrorClass(err))
 		}
 		return
 	}

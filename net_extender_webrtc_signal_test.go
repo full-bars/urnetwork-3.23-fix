@@ -5,6 +5,7 @@ package connect
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -383,6 +384,69 @@ func waitForTestAnsweredSessionCount(t *testing.T, manager *WebRtcManager, want 
 			t.Fatalf("answered sessions = %d, want %d", testAnsweredSessionCount(manager), want)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Root cause: the answer failure log printed the raw answerer error at V(1),
+// which can quote a client's candidate address from its offer SDP. Observable:
+// a failing answer is logged by its closed class and the address text never
+// reaches the log.
+func TestWebRtcExtenderSignalingLogsAnAnswerErrorByClass(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	log := &captureLogger{enabled: true}
+	bridge := newTestSignalBridge()
+	_, dialerId := bridge.newManager(t, ctx, nil)
+	extender, _ := bridge.newManager(t, ctx, func(settings *WebRtcSettings) {
+		settings.Log = log
+	})
+	answerer := newTestOfferAnswerer()
+	answerer.err = errors.New("set extender offer: candidate 198.51.100.7:443 unreachable")
+	extender.SetExtenderCarrierAnswerer(answerer)
+	answered := make(chan struct{}, 1)
+	extender.extenderCarrier.afterAnswerForTest = func() { answered <- struct{}{} }
+
+	frame := webRtcExtenderSignalFrame(NewId(), protocol.SignalType_SdpOffer, []byte(`{"type":"offer","sdp":"v=0"}`))
+	defer MessagePoolReturn(frame.MessageBytes)
+	if err := extender.receiveSignalWithKey(TransferPath{SourceId: dialerId}, TransferKey{}, frame); err != nil {
+		t.Fatal(err)
+	}
+	<-answered
+	log.mu.Lock()
+	lines := append([]string(nil), log.info...)
+	log.mu.Unlock()
+	if len(lines) == 0 {
+		t.Fatal("the failed answer was not logged")
+	}
+	found := false
+	for _, line := range lines {
+		if strings.Contains(line, "198.51.100.7") || strings.Contains(line, "candidate") {
+			t.Fatalf("the answer error leaked its raw text: %q", line)
+		}
+		if strings.Contains(line, "[extender-webrtc]answer err = answer failed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the answer error was not logged by class: %v", lines)
+	}
+}
+
+func TestWebRtcExtenderAnswerErrorClass(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"deadline", fmt.Errorf("set extender answer: %w", context.DeadlineExceeded), "timeout"},
+		{"canceled", context.Canceled, "canceled"},
+		{"too large", fmt.Errorf("answer: %w", errWebRtcExtenderOfferTooLarge), "offer too large"},
+		{"carrier unavailable", ErrWebRtcExtenderCarrierUnavailable, "carrier unavailable"},
+		{"unknown", errors.New("candidate 198.51.100.7:443 unreachable"), "answer failed"},
+	} {
+		if got := webRtcExtenderAnswerErrorClass(tc.err); got != tc.want {
+			t.Errorf("%s: class = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
