@@ -396,6 +396,7 @@ func TestExtenderRoleMetricsOffAndRelayedBytes(t *testing.T) {
 		"urnet_extender_enabled 0",
 		`urnet_extender_state{state="off"} 1`,
 		`urnet_extender_carrier_listening{carrier="tcp"} 0`,
+		`urnet_extender_carrier_listening{carrier="webrtc"} 0`,
 		`urnet_extender_relay_bytes_total{dir="ingress"} 0`,
 	} {
 		if !strings.Contains(off, want) {
@@ -406,7 +407,7 @@ func TestExtenderRoleMetricsOffAndRelayedBytes(t *testing.T) {
 	serving := renderExtenderRoleMetrics(extenderRoleSnapshot{
 		Enabled:     true,
 		State:       extenderStateServing,
-		Carriers:    []string{connect.ExtenderCarrierTcp},
+		Carriers:    []string{connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc},
 		Connections: 2,
 		Stats: extender.ExtenderStats{
 			IngressByteCount: 1234,
@@ -416,6 +417,7 @@ func TestExtenderRoleMetricsOffAndRelayedBytes(t *testing.T) {
 	})
 	for _, want := range []string{
 		"urnet_extender_enabled 1",
+		`urnet_extender_carrier_listening{carrier="webrtc"} 1`,
 		`urnet_extender_connections_active 2`,
 		`urnet_extender_relay_bytes_total{dir="ingress"} 1234`,
 		`urnet_extender_relay_bytes_total{dir="egress"} 5678`,

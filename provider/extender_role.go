@@ -1713,15 +1713,13 @@ func renderExtenderRoleMetrics(snapshot extenderRoleSnapshot) string {
 		connect.ExtenderCarrierTcp,
 		connect.ExtenderCarrierQuic,
 		connect.ExtenderCarrierDns,
+		connect.ExtenderCarrierWebRtc,
 	} {
 		value := 0
 		if slices.Contains(snapshot.Carriers, carrier) {
 			value = 1
 		}
 		fmt.Fprintf(&b, "urnet_extender_carrier_listening{carrier=%s} %d\n", connect.PrometheusLabelValue(carrier), value)
-	}
-	if slices.Contains(snapshot.Carriers, connect.ExtenderCarrierWebRtc) {
-		fmt.Fprintf(&b, "urnet_extender_carrier_listening{carrier=%s} 1\n", connect.PrometheusLabelValue(connect.ExtenderCarrierWebRtc))
 	}
 	fmt.Fprintf(&b, "# HELP urnet_extender_requests_total Extender requests by service, cumulative.\n")
 	fmt.Fprintf(&b, "# TYPE urnet_extender_requests_total counter\n")
