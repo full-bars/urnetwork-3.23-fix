@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"net"
@@ -81,6 +82,34 @@ func decodeProxyCells(b []byte) []proxyCell {
 	return out
 }
 
+// V2 has a little-endian 64-bit index followed by the original state
+// and client bytes. Reject ambiguous legacy grids before any detail join.
+func gridCells(resp controlResponse) []proxyCell {
+	if len(resp.ProxyCellsV2) == 0 {
+		cells := decodeProxyCells(resp.ProxyCells)
+		for _, c := range cells {
+			if c.index == 65535 {
+				return nil
+			}
+		}
+		return cells
+	}
+	b := resp.ProxyCellsV2
+	if len(b)%10 != 0 {
+		return nil
+	}
+	cells := make([]proxyCell, 0, len(b)/10)
+	for len(b) > 0 {
+		id := binary.LittleEndian.Uint64(b)
+		if id > math.MaxInt || (len(cells) > 0 && int(id) <= cells[len(cells)-1].index) {
+			return nil
+		}
+		cells = append(cells, proxyCell{index: int(id), state: b[8] >> 5, bucket: b[8] & 7, clients: b[9]})
+		b = b[10:]
+	}
+	return cells
+}
+
 // fetchProxyCells asks the provider for the compact grid payload. A provider
 // that predates the command (or has no proxies) leaves the field empty; the
 // caller treats that as "no grid" and falls back to the bars.
@@ -99,7 +128,7 @@ func fetchProxyCells(p Provider) ([]proxyCell, error) {
 		}
 		return nil, fmt.Errorf("%w: %s", errSnapshotUnavailable, resp.Error)
 	}
-	return decodeProxyCells(resp.ProxyCells), nil
+	return gridCells(resp), nil
 }
 
 const defaultProxyAfterglowSeconds = 5
@@ -1147,6 +1176,7 @@ func (m *topModel) applyProxyCellDetail(gen int, detail map[int]ProxyCellDetail,
 		return
 	}
 	if err != nil || detail == nil {
+		m.proxyDetail = nil
 		return
 	}
 	m.proxyDetail = detail
@@ -1196,11 +1226,14 @@ func (m *topModel) proxyCellInfo(index int) []string {
 	st := proxyCellStateName(c.state)
 	addr, intervalBytes, age, udp := "?", "?", "?", "?"
 	billable, total := "?", "?"
-	clients := int64(c.clients)
+	clients := fmt.Sprint(c.clients)
+	if c.clients == 255 {
+		clients += "+"
+	}
 	if d, ok := m.proxyDetail[c.index]; ok {
 		addr = proxyDisplayAddress(d.Addr)
 		intervalBytes = fmt.Sprint(d.IntervalBytes)
-		clients = d.Clients
+		clients = fmt.Sprint(d.Clients)
 		age = tui.Duration(time.Duration(d.AgeSeconds) * time.Second)
 		udp = proxyUDPDisplay(d.UDP)
 		if d.LifetimeBillable != nil {
@@ -1217,11 +1250,11 @@ func (m *topModel) proxyCellInfo(index int) []string {
 		fmt.Sprintf("proxy[%d] %s", c.index, addr),
 		fmt.Sprintf("state %s", st),
 		fmt.Sprintf("udp %s", udp),
-		fmt.Sprintf("clients %d", clients),
-		fmt.Sprintf("traffic, last second %s", intervalBytes),
+		"clients " + clients,
+		fmt.Sprintf("traffic, last interval %s", intervalBytes),
 		fmt.Sprintf("lifetime billable %s", billable),
 		fmt.Sprintf("lifetime total %s", total),
-		fmt.Sprintf("age %s", age),
+		fmt.Sprintf("oldest session age %s", age),
 	}
 	if d, ok := m.proxyDetail[c.index]; ok && index != 0 {
 		for _, exit := range []struct{ name, address string }{{"TCP", d.TCPExit}, {"UDP", d.UDPExit}} {

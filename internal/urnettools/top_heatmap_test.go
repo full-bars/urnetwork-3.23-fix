@@ -1,6 +1,7 @@
 package urnettools
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strings"
 	"testing"
@@ -244,7 +245,7 @@ func TestProxyCellInfoFromDetail(t *testing.T) {
 	for _, l := range lines {
 		joined += l + "\n"
 	}
-	for _, want := range []string{"proxy[0] direct (this host)", "state up", "clients 4", "traffic, last second 1048576", "age 1h"} {
+	for _, want := range []string{"proxy[0] direct (this host)", "state up", "clients 4", "traffic, last interval 1048576", "age 1h"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("proxyCellInfo missing %q:\n%s", want, joined)
 		}
@@ -420,6 +421,23 @@ func TestTopCompactShowsPlatformHold(t *testing.T) {
 	for _, want := range []string{"0 dropped", "9 held by the platform"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("top is missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestWideGridJoinsAndLegacySaturation(t *testing.T) {
+	if gridCells(controlResponse{ProxyCells: []byte{255, 255, 0, 0}}) != nil {
+		t.Fatal("ambiguous legacy ID")
+	}
+	var b []byte
+	for _, id := range []uint64{65535, 65536, 108653} {
+		b = binary.LittleEndian.AppendUint64(b, id)
+		b = append(b, 0, 255)
+	}
+	m := topModel{proxyCells: gridCells(controlResponse{ProxyCellsV2: b}), proxyDetail: map[int]ProxyCellDetail{108653: {Clients: 317}}}
+	for id, want := range map[int]string{65535: "255+", 65536: "255+", 108653: "317"} {
+		if got := strings.Join(m.proxyCellInfo(id), " "); !strings.Contains(got, "clients "+want) {
+			t.Fatal(id, got)
 		}
 	}
 }

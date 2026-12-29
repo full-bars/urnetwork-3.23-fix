@@ -116,7 +116,8 @@ type controlResponse struct {
 	Goroutines *GoroutineGroups `json:"goroutines,omitempty"`
 	// ProxyCells is the compact per-proxy grid payload answered by
 	// "proxy_cells". 4 packed bytes per proxy, base64 by JSON.
-	ProxyCells []byte `json:"proxy_cells,omitempty"`
+	ProxyCells   []byte `json:"proxy_cells,omitempty"`
+	ProxyCellsV2 []byte `json:"proxy_cells_v2,omitempty"`
 	// ProxyCellDetail is the full per-proxy record for the grid's popup,
 	// answered by "proxy_cell_detail".
 	ProxyCellDetail []ProxyCellDetail `json:"proxy_cell_detail,omitempty"`

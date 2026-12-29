@@ -120,7 +120,7 @@ func TestProxyPopupLifetimeTrafficAndMissingData(t *testing.T) {
 	frame := tui.New(64, 6)
 	m.drawProxyPopup(frame)
 	got := frame.String()
-	for _, want := range []string{"traffic, last second", "lifetime billable in " + tui.Bytes(1024) + " out " + tui.Bytes(2048), "lifetime total in " + tui.Bytes(3072) + " out " + tui.Bytes(4096)} {
+	for _, want := range []string{"traffic, last interval", "lifetime billable in " + tui.Bytes(1024) + " out " + tui.Bytes(2048), "lifetime total in " + tui.Bytes(3072) + " out " + tui.Bytes(4096)} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in:\n%s", want, got)
 		}

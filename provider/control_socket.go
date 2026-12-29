@@ -120,7 +120,8 @@ type controlResponse struct {
 	ProxyAudit *proxyAuditStatus `json:"proxy_audit,omitempty"`
 	// ProxyCells is the compact per-proxy grid payload for top's heatmap,
 	// answered by "proxy_cells". 4 packed bytes per proxy, base64 by JSON.
-	ProxyCells []byte `json:"proxy_cells,omitempty"`
+	ProxyCells   []byte `json:"proxy_cells,omitempty"`
+	ProxyCellsV2 []byte `json:"proxy_cells_v2,omitempty"`
 	// ProxyCellDetail is the full per-proxy record for the heatmap popup,
 	// answered by "proxy_cell_detail". Not polled; fetched on hover/click.
 	ProxyCellDetail []proxyCellDetail `json:"proxy_cell_detail,omitempty"`
@@ -994,8 +995,7 @@ func handleControlRequest(state *controlState, req controlRequest) (response con
 		// Compact per-proxy grid cells for urnet-tools top's proxy heatmap.
 		// Packed and base64 by the JSON encoder; cached for a second so a
 		// 4400-proxy node does not pay for the registry scan per frame.
-		cells := getProxyCellStore().Cells(time.Now())
-		return controlResponse{OK: true, ProxyCells: cells}
+		return getProxyCellStore().gridReply(time.Now())
 
 	case "proxy_cell_detail":
 		// The full per-proxy record for the heatmap's hover/click popup:

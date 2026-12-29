@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -151,5 +152,23 @@ func TestProxyCellDetailLifetimeAndMissingBandwidth(t *testing.T) {
 	}
 	if details[1].LifetimeTotal != nil || details[1].LifetimeBillable != nil {
 		t.Fatalf("missing: %+v", details[1])
+	}
+}
+
+func TestGridReplyWideIDs(t *testing.T) {
+	connect.ResetProxyHealthForTesting()
+	t.Cleanup(connect.ResetProxyHealthForTesting)
+	ids := []int{65535, 65536, 108653}
+	for _, id := range ids {
+		connect.RegisterProxy(id, "a", "a")
+	}
+	r := new(proxyCellStore).gridReply(time.Unix(1, 0))
+	if len(r.ProxyCells) != 0 || len(r.ProxyCellsV2) != 30 {
+		t.Fatal(r)
+	}
+	for i, id := range ids {
+		if binary.LittleEndian.Uint64(r.ProxyCellsV2[i*10:]) != uint64(id) {
+			t.Fatal(r)
+		}
 	}
 }
