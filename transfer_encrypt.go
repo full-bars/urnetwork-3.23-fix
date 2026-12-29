@@ -904,8 +904,8 @@ type peerEncryptionSession struct {
 	// as an "open" in the manager's tracker. Re-handshakes (restartHandshake)
 	// create new epochs but must NOT re-count the open: long-lived re-keying
 	// peers would otherwise inflate the opens/lifetime numbers. Guarded by
-	// stateLock. pqeWasOpen persists the first epoch's classification so close()
-	// reports the same family it opened with.
+	// stateLock. pqeWasOpen is the family the session is active under, so
+	// close() takes it out of the same count. A rekey can change it.
 	pqeOpenReported bool
 	pqeWasOpen      bool
 	// closed is set by closeFor. Guarded by stateLock.
@@ -1651,6 +1651,14 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 				self.everVerified = true
 				self.pqeWasOpen = self.pqeOfEpoch(e)
 				report = true
+			}
+			// a rekey can negotiate the other family, so the active count
+			// follows the epoch in use; the opened totals keep the first one
+			if pqe := self.pqeOfEpoch(e); !report && pqe != self.pqeWasOpen && !self.closed {
+				self.pqeWasOpen = pqe
+				if manager.pqeTracker != nil {
+					manager.pqeTracker.NoteFamilyChange(pqe)
+				}
 			}
 			// The tracker lock is a leaf. Recording under stateLock keeps the
 			// open ahead of the close, and a session that closed first is

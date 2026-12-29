@@ -160,6 +160,21 @@ func (t *PQETracker) NoteTLSOnlyLive(delta int) {
 	t.mu.Unlock()
 }
 
+// NoteFamilyChange moves one active session to the family its rekey negotiated.
+// The opened totals do not change.
+func (t *PQETracker) NoteFamilyChange(pqe bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	from, to := &t.pqeActive, &t.clasActive
+	if pqe {
+		from, to = to, from
+	}
+	if *from > 0 {
+		*from--
+		*to++
+	}
+}
+
 // NoteClose records an e2e session torn down. pqe true = post-quantum.
 func (t *PQETracker) NoteClose(pqe bool) {
 	t.mu.Lock()

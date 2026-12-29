@@ -456,3 +456,25 @@ func TestCloseDuringPromotionLeavesNoActiveSession(t *testing.T) {
 		t.Fatalf("active %d/%d opened %d/%d, want none active and one opened", c.ActivePQE, c.ActiveClas, c.PQELifetime, c.ClasLifetime)
 	}
 }
+
+// The active count follows the family a rekey negotiated, and the close takes
+// the session out of that family. The test epoch has no curve, so it reads as
+// classical.
+func TestActiveFamilyFollowsRekey(t *testing.T) {
+	sess, _, _, peerPriv, cleanup := newTestSessionForIdentityProof(t)
+	defer cleanup()
+	sess.stateLock.Lock()
+	sess.pqeOpenReported, sess.pqeWasOpen = true, true
+	sess.stateLock.Unlock()
+	sess.manager.notePqeSession(true)
+	sess.SetPeerClientPublicKey(peerPriv.Public().(ed25519.PublicKey))
+	sess.receivePeerIdentityProof(ed25519.Sign(peerPriv, sess.epoch.tlsExporter))
+	c := sess.manager.PQECounts()
+	if c.ActivePQE != 0 || c.ActiveClas != 1 || c.PQELifetime != 1 || c.ClasLifetime != 0 {
+		t.Fatalf("after rekey active %d/%d opened %d/%d, want 0/1 and 1/0", c.ActivePQE, c.ActiveClas, c.PQELifetime, c.ClasLifetime)
+	}
+	sess.close()
+	if c := sess.manager.PQECounts(); c.ActivePQE+c.ActiveClas != 0 {
+		t.Fatalf("after close active %d/%d", c.ActivePQE, c.ActiveClas)
+	}
+}
