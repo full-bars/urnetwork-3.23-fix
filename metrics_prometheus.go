@@ -351,6 +351,8 @@ func renderPrometheusMetrics() string {
 
 	fmt.Fprintf(&b, "# HELP urnet_client_limit_closes_total Platform closes due to the client limit.\n# TYPE urnet_client_limit_closes_total counter\nurnet_client_limit_closes_total %d\n", globalProm.clientLimitCloses.Load())
 
+	// Saved grades overlap pool states, so keep them out of pool_size.
+	fmt.Fprintf(&b, "# HELP urnet_proxy_saved_unreached Startup proxies previously up but not reached this process.\n# TYPE urnet_proxy_saved_unreached gauge\nurnet_proxy_saved_unreached %d\n", SavedProxyUnreached())
 	// --- Proxy pool (from ProxyHealthSnapshot) ---
 	globalProm.trafficMu.Lock()
 	up, dead, degraded, bandwidth, connecting := ProxyHealthSnapshot()

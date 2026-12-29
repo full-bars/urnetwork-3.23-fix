@@ -277,6 +277,9 @@ type SnapshotHandshakeCurve struct {
 }
 
 type SnapshotProxies struct {
+	// SavedUnreached overlaps live states and is never part of the denominator.
+	SavedUnreached int `json:"saved_unreached,omitempty"`
+
 	Held         int   `json:"held,omitempty"`
 	HeldUntilMin int64 `json:"held_until_min,omitempty"`
 	HeldUntilMax int64 `json:"held_until_max,omitempty"`

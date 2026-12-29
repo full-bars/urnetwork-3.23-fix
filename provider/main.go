@@ -4990,6 +4990,13 @@ func provide(opts docopt.Opts) {
 	// further below, right after each is loaded from disk — calling them
 	// here would be a silent no-op against their still-empty zero values.
 	adoptLegacyProxyState(proxyState, allProxySettings)
+	var savedUp []string
+	for key := range proxyDesiredSet {
+		if proxyState.Proxies[key].Health == "up" {
+			savedUp = append(savedUp, key)
+		}
+	}
+	connect.SetSavedProxyUp(savedUp)
 	// The saved client logins (hot-restart reuse) move to identity keys too, and
 	// before the warmth evaluation below reads them.
 	if globalClientJWTStore != nil {

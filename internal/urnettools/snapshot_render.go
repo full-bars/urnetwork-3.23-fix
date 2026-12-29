@@ -293,6 +293,9 @@ func renderLiveBlock(s *NodeSnapshot, o liveOpts, pressureSummary string) string
 		proxyRow = withMeter(proxyRow, o.meter(float64(s.Proxies.Up)/float64(n), true))
 	}
 	emit(proxyRow)
+	if n := s.Proxies.SavedUnreached; n > 0 {
+		emit(liveRow{label: "saved up", segs: []string{fmt.Sprintf("%d at startup still unreached this run", n)}})
+	}
 	if s.Proxies.Held > 0 && s.Proxies.HeldUntilMin > 0 && s.Proxies.HeldUntilMax > 0 {
 		emit(liveRow{label: "held by the platform", segs: []string{fmt.Sprintf("%d, retry between %s and %s", s.Proxies.Held, time.Unix(s.Proxies.HeldUntilMin, 0).Local().Format("15:04"), time.Unix(s.Proxies.HeldUntilMax, 0).Local().Format("15:04"))}})
 	}

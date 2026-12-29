@@ -311,6 +311,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 			proxiesTitle = "Proxies [IPv6]"
 		}
 	}
+	if m.snap != nil && m.snap.Proxies.SavedUnreached > 0 {
+		proxiesTitle += fmt.Sprintf(" · %d saved up, unreached", m.snap.Proxies.SavedUnreached)
+	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}
 	m.drawEvents(box(left[2], "events", "Events"))

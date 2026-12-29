@@ -488,6 +488,31 @@ func RegisteredProxyBandwidth(index int) *ProxyBandwidth {
 	return h.bw
 }
 
+// savedUnreached is display-only. Track identities instead of subtracting two
+// counts: a new proxy reaching the platform says nothing about a saved one.
+// Protected by proxyHealthMu, never used to select or grade a proxy.
+var savedUnreached map[string]struct{}
+
+// SetSavedProxyUp records the configured identities marked up at startup.
+// Called before the first launch.
+func SetSavedProxyUp(keys []string) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	savedUnreached = make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if key != "" && key != "direct" {
+			savedUnreached[key] = struct{}{}
+		}
+	}
+}
+
+// SavedProxyUnreached counts the startup cohort still awaiting a first connection.
+func SavedProxyUnreached() int {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	return len(savedUnreached)
+}
+
 // markProxyUp records that the proxy's platform transport is live.
 func markProxyUp(index int) {
 	proxyHealthMu.Lock()
@@ -495,6 +520,7 @@ func markProxyUp(index int) {
 	if h, ok := proxyHealthByIndex[index]; ok {
 		proxyVitalsTransition(h, nil)
 		defer proxyVitalsTransition(nil, h)
+		delete(savedUnreached, h.key)
 		h.currentlyUp = true
 		h.everUp = true
 		h.connecting = false
@@ -1552,6 +1578,7 @@ func ResetProxyHealthForTesting() {
 	proxyRetiredMoved = 0
 	proxyRetiredBandwidth = nil
 	proxyUsageRetiredByKey = map[string]ProxyUsageCounters{}
+	savedUnreached = nil
 	proxyLifetimeRecovered = 0
 	proxyLifetimeLost = 0
 	proxyBaselineSet = false
@@ -1594,6 +1621,7 @@ func NoteLiveProxyHealth(key, health string, downSince time.Time) {
 	defer proxyVitalsTransition(nil, h)
 	switch health {
 	case "up":
+		delete(savedUnreached, h.key)
 		h.currentlyUp = true
 		h.everUp = true
 		h.downSince = time.Time{}

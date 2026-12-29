@@ -379,6 +379,9 @@ func snapshotSessionsFromPQE(pq connect.PQECounts) SnapshotSessions {
 }
 
 type SnapshotProxies struct {
+	// SavedUnreached overlaps live states and is never part of the denominator.
+	SavedUnreached int `json:"saved_unreached,omitempty"`
+
 	UDP          *SnapshotProxyUDP         `json:"udp,omitempty"`
 	IPv6         *SnapshotProxyIPv6        `json:"ipv6,omitempty"`
 	Scan         *SnapshotProxyScan        `json:"scan,omitempty"`
@@ -1483,7 +1486,7 @@ func productionSnapshotSources() snapshotSources {
 			for _, p := range bw {
 				clients += p.Clients.Load()
 			}
-			sp := SnapshotProxies{Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
+			sp := SnapshotProxies{SavedUnreached: connect.SavedProxyUnreached(), Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
 			for _, hold := range platformHolds {
 				sp.Held++
 				until := hold.Until.Unix()
