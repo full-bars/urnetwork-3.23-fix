@@ -2861,7 +2861,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 // endpoint — every call minted a new throwaway client_id + device row and
 // silently corrupted the on-disk token from network JWT to client JWT.
 func refreshJWT(ctx context.Context, apiUrl, byJwt string) (string, error) {
-	clientStrategy := connect.NewClientStrategyWithDefaults(ctx)
+	clientStrategy := newProviderClientStrategyWithDefaults(ctx)
+	defer clientStrategy.Close()
 
 	if !jwtContainsClientId(byJwt) {
 		tlog("🔑 [jwt] refresh → network-refresh: renewing network JWT at %s/auth/network-refresh...\n", apiUrl)
@@ -4826,6 +4827,12 @@ func provide(opts docopt.Opts) {
 				// family_transport.go); every proxied identity builds exactly the single
 				// transport it always has.
 				useFamily, familyReason := useFamilyTransports(proxySettings, isNative, connectUrl)
+				if useFamily && privateExtenderUsesLegacyTransport() {
+					// The family-pinned transports cannot carry a private
+					// extender override; the single legacy transport uses the
+					// direct slot's strategy, which does.
+					useFamily, familyReason = false, "private-extender"
+				}
 				if isNative {
 					recordFamilyTransportDecision(useFamily, familyReason)
 				}

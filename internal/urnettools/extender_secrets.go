@@ -484,7 +484,7 @@ func cmdExtenderPrivate(args []string) error {
 			addrs = append(addrs, addr.String())
 		}
 		fmt.Printf("Private extender override set: %s saved to %s (mode 0600).\n", strings.Join(addrs, ", "), filepath.Join(p.StateDir, extenderPrivateExtendersFileName))
-		fmt.Println("The direct slot now uses only this private extender for its control and traffic; normal discovery resumes after `urnet-tools extender private clear`.")
+		fmt.Println("The direct slot now uses only this private extender for its platform connection and JWT refresh; normal discovery resumes after `urnet-tools extender private clear`.")
 		printExtenderReloadResult(live)
 		return nil
 	case "clear":

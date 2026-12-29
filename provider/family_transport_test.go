@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -661,5 +662,78 @@ func TestFamilyGroupStackSwitchEndsTheStandbyStretch(t *testing.T) {
 	group.Close()
 	if connect.FamilyTransportStatsNow().Group.PinnedDown {
 		t.Fatal("a closed group left the pinned-down stretch open")
+	}
+}
+
+// A private extender override moves a running direct group onto the legacy
+// transport, ip_version cannot undo that while it lasts, and clearing the
+// override restores the stored ip_version.
+func TestPrivateExtenderSwitchesRunningFamilyGroupToLegacy(t *testing.T) {
+	platform4 := newFamilyTestPlatform(t, "tcp4", "127.0.0.1:0")
+	platform6 := newFamilyTestPlatform(t, "tcp6", "[::1]:0")
+	if platform4 == nil || platform6 == nil || !connect.FamilySupported(6) {
+		t.Skip("needs IPv4 and IPv6 loopback and a usable IPv6 stack")
+	}
+	withTempHome(t)
+	prevState := globalControlState
+	state := newControlState()
+	globalControlState = state
+	t.Cleanup(func() { globalControlState = prevState })
+	if err := globalControlState.set("ip_version", "ipv4"); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	prevPrivate := globalPrivateExtenders
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	t.Cleanup(func() { globalPrivateExtenders = prevPrivate })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clientStrategySettings := connect.DefaultClientStrategySettings()
+	clientStrategy := connect.NewClientStrategy(ctx, clientStrategySettings)
+	defer clientStrategy.Close()
+	settings := connect.DefaultPlatformTransportSettings()
+	settings.EnableH3 = false
+	groupSettings := connect.DefaultFamilyPlatformTransportGroupSettings()
+	groupSettings.StandbyDelay = time.Hour
+	group := newProviderFamilyGroup(
+		ctx, clientStrategySettings, clientStrategy, connect.NewRouteManager(ctx, "test-private-extender"),
+		platform4.url(), platform4.url(), platform6.url(),
+		&connect.ClientAuth{ByJwt: "testing", InstanceId: connect.NewId(), AppVersion: "testing"},
+		settings, groupSettings,
+	)
+	defer group.Close()
+	prevGroup := familyGroupLive.Load()
+	familyGroupLive.Store(group)
+	t.Cleanup(func() { familyGroupLive.Store(prevGroup) })
+	if group.Stack() != connect.FamilyStackDual {
+		t.Fatalf("initial stack = %s", group.Stack())
+	}
+
+	overridePath := filepath.Join(dir, privateExtenderFileName)
+	if err := os.WriteFile(overridePath, []byte("203.0.113.5 "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := globalPrivateExtenders.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if group.Stack() != connect.FamilyStackLegacy {
+		t.Fatalf("stack with a private extender = %s, want legacy", group.Stack())
+	}
+	if err := applyIpVersion("ipv4"); err != nil {
+		t.Fatal(err)
+	}
+	if group.Stack() != connect.FamilyStackLegacy {
+		t.Fatalf("ip_version overrode the private extender: stack = %s", group.Stack())
+	}
+
+	if err := os.Remove(overridePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := globalPrivateExtenders.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if group.Stack() != connect.FamilyStackIpv4 {
+		t.Fatalf("stack after clearing the private extender = %s, want ipv4", group.Stack())
 	}
 }

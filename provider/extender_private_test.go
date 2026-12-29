@@ -241,3 +241,42 @@ func TestPrivateExtenderManagerInvalidReloadKeepsPrevious(t *testing.T) {
 		t.Fatalf("invalid reload dropped the working override: %v", strategy.CustomExtenders())
 	}
 }
+
+// A valid override forces the direct slot off the family group at launch and
+// keeps ip_version from overriding that while it lasts.
+func TestPrivateExtenderUsesLegacyTransportAtLaunch(t *testing.T) {
+	withTempHome(t)
+	prev := globalPrivateExtenders
+	t.Cleanup(func() { globalPrivateExtenders = prev })
+	dir := t.TempDir()
+	path := filepath.Join(dir, privateExtenderFileName)
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	if privateExtenderUsesLegacyTransport() {
+		t.Fatal("no override forced the legacy transport")
+	}
+	if err := os.WriteFile(path, []byte("203.0.113.5 "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	if !privateExtenderUsesLegacyTransport() {
+		t.Fatal("a private extender override did not force the legacy transport")
+	}
+}
+
+// The JWT refresh strategy takes the private extender override.
+func TestProviderClientStrategyWithDefaultsUsesPrivateExtender(t *testing.T) {
+	withTempHome(t)
+	prev := globalPrivateExtenders
+	t.Cleanup(func() { globalPrivateExtenders = prev })
+	dir := t.TempDir()
+	path := filepath.Join(dir, privateExtenderFileName)
+	if err := os.WriteFile(path, []byte("203.0.113.5 "+testPrivateExtenderSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	globalPrivateExtenders = newPrivateExtenderManager(func(string) string { return "" }, secretStatePath(dir))
+	strategy := newProviderClientStrategyWithDefaults(context.Background())
+	defer strategy.Close()
+	if got := strategy.CustomExtenders()[netip.MustParseAddr("203.0.113.5")]; got != testPrivateExtenderSecret {
+		t.Fatalf("refresh strategy extenders = %v", strategy.CustomExtenders())
+	}
+}

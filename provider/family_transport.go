@@ -189,6 +189,13 @@ func familyTransportHostAllowed(connectUrl string) bool {
 	return strings.EqualFold(rest, "connect.bringyour.com")
 }
 
+// privateExtenderUsesLegacyTransport reports whether a valid private extender
+// override is configured. The family-pinned platform transports refuse manual
+// extenders, so the direct slot must run the single legacy transport then.
+func privateExtenderUsesLegacyTransport() bool {
+	return globalPrivateExtenders.Active()
+}
+
 // useFamilyTransports decides, for one identity launch, whether to build the
 // dual-stack group. The checks run in a fixed order so the reason is
 // deterministic. The host v6 probe does not decide: a node that boots before
@@ -525,6 +532,10 @@ func applyIpVersion(value string) error {
 	mode, err := connect.ParseFamilyStackMode(value)
 	if err != nil {
 		return err
+	}
+	if privateExtenderUsesLegacyTransport() {
+		tlog("⚙️ [control] ip_version=%s stored; the private extender override keeps the direct slot on the legacy transport until it is cleared\n", mode)
+		return nil
 	}
 	group := familyGroupLive.Load()
 	if group == nil {

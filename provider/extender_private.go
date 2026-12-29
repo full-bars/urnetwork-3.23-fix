@@ -218,16 +218,19 @@ func newPrivateExtenderManager(
 	}
 }
 
-func (m *privateExtenderManager) ensureLoadedLocked() {
+func (m *privateExtenderManager) ensureLoadedLocked() error {
 	if m.loaded {
-		return
+		if m.lastErr != "" {
+			return errors.New(m.lastErr)
+		}
+		return nil
 	}
 	m.loaded = true
 	entries, source, err := loadPrivateExtenders(m.environ, m.statePath)
 	if err != nil {
 		m.lastErr = err.Error()
-		importantLogf("🌉⚠️ [extender] ignoring invalid private extender configuration: %s\n", err.Error())
-		return
+		importantLogf("🌉⚠️ [extender] invalid private extender configuration: %s\n", err.Error())
+		return err
 	}
 	m.lastErr = ""
 	m.entries = entries
@@ -235,6 +238,26 @@ func (m *privateExtenderManager) ensureLoadedLocked() {
 	if len(entries) > 0 {
 		importantLogf("🌉 [extender] private extender override active (%d address(es) from %s)\n", len(entries), source)
 	}
+	return nil
+}
+
+// Active reports whether a valid private extender override is configured.
+func (m *privateExtenderManager) Active() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ensureLoadedLocked() != nil {
+		return false
+	}
+	return 0 < len(m.entries)
+}
+
+// LastError returns why the private extender configuration could not be read,
+// or empty when it loaded.
+func (m *privateExtenderManager) LastError() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ensureLoadedLocked()
+	return m.lastErr
 }
 
 // Attach applies the current private extender override to strategy and keeps
@@ -287,6 +310,16 @@ func (m *privateExtenderManager) Reload() error {
 	for _, s := range targets {
 		s.SetCustomExtenders(current)
 	}
+	// A family-pinned platform transport cannot carry the override, so a
+	// running group switches to the single legacy transport (the strategy the
+	// override applies to) while the override is active.
+	if group := familyGroupLive.Load(); group != nil {
+		if len(current) > 0 {
+			group.SetStack(connect.FamilyStackLegacy)
+		} else {
+			group.SetStack(initialFamilyStack())
+		}
+	}
 	if len(current) > 0 {
 		importantLogf("🌉 [extender] applied private extender override (%d address(es) from %s)\n", len(current), source)
 	} else {
@@ -315,4 +348,10 @@ func newProviderClientStrategy(ctx context.Context, settings *connect.ClientStra
 	strategy := connect.NewClientStrategy(ctx, settings)
 	globalPrivateExtenders.Attach(ctx, strategy)
 	return strategy
+}
+
+// newProviderClientStrategyWithDefaults is newProviderClientStrategy with the
+// default settings, for provider api callers such as the JWT refresh.
+func newProviderClientStrategyWithDefaults(ctx context.Context) *connect.ClientStrategy {
+	return newProviderClientStrategy(ctx, connect.DefaultClientStrategySettings())
 }
