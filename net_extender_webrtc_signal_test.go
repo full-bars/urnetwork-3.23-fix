@@ -112,7 +112,9 @@ type testOfferAnswerer struct {
 	err     error
 	offers  chan webrtc.SessionDescription
 	release chan struct{}
-	calls   atomic.Int32
+	// when set, each answer holds its session slot until this closes
+	done  chan struct{}
+	calls atomic.Int32
 }
 
 func newTestOfferAnswerer() *testOfferAnswerer {
@@ -125,17 +127,25 @@ func newTestOfferAnswerer() *testOfferAnswerer {
 func (self *testOfferAnswerer) AnswerWebRtcExtenderOffer(
 	ctx context.Context,
 	offer webrtc.SessionDescription,
-) (webrtc.SessionDescription, error) {
+) (webrtc.SessionDescription, <-chan struct{}, error) {
 	self.calls.Add(1)
 	self.offers <- offer
 	if self.release != nil {
 		select {
 		case <-self.release:
 		case <-ctx.Done():
-			return webrtc.SessionDescription{}, ctx.Err()
+			return webrtc.SessionDescription{}, nil, ctx.Err()
 		}
 	}
-	return self.answer, self.err
+	if self.err != nil {
+		return webrtc.SessionDescription{}, nil, self.err
+	}
+	if self.done != nil {
+		return self.answer, self.done, nil
+	}
+	done := make(chan struct{})
+	close(done)
+	return self.answer, done, nil
 }
 
 var testOffer = webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: "v=0\r\ns=offer\r\n"}
@@ -247,6 +257,131 @@ func TestWebRtcExtenderSignalingBoundsTheAnswersInFlight(t *testing.T) {
 	close(answerer.release)
 	if err := <-firstDone; err != nil {
 		t.Fatalf("the admitted offer failed: %v", err)
+	}
+}
+
+// Root cause: the answer concurrency only bounded the CPU spent producing an
+// answer, not live peer connections, so offers past a session bound could
+// pile up hundreds of open peer connections and sockets. Observable: with one
+// answered session allowed, a second offer is dropped while the first
+// session's peer connection is still held, and admitted again once it is
+// released.
+func TestWebRtcExtenderSignalingHoldsAnsweredSessionsUntilReleased(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	bridge := newTestSignalBridge()
+	dialer, _ := bridge.newManager(t, ctx, nil)
+	extender, extenderId := bridge.newManager(t, ctx, func(settings *WebRtcSettings) {
+		settings.ExtenderCarrierMaxAnsweredSessions = 1
+	})
+	answerer := newTestOfferAnswerer()
+	answerer.done = make(chan struct{})
+	extender.SetExtenderCarrierAnswerer(answerer)
+
+	if _, err := dialer.ExtenderCarrierExchanger(extenderId).ExchangeOffer(ctx, testOffer); err != nil {
+		t.Fatalf("first offer: %v", err)
+	}
+	if count := testAnsweredSessionCount(extender); count != 1 {
+		t.Fatalf("answered sessions after the reply = %d, want the held session", count)
+	}
+
+	secondCtx, secondCancel := context.WithCancel(ctx)
+	defer secondCancel()
+	bridge.setAfterDeliver(func(fromId Id, toId Id) {
+		if toId == extenderId {
+			secondCancel()
+		}
+	})
+	if _, err := dialer.ExtenderCarrierExchanger(extenderId).ExchangeOffer(secondCtx, testOffer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second offer err = %v, want the dialer's cancellation", err)
+	}
+	bridge.setAfterDeliver(nil)
+	if stats := extender.ExtenderCarrierSignalingStats(); stats.DroppedOfferCount != 1 {
+		t.Fatalf("extender stats = %+v, want one dropped offer", stats)
+	}
+	if calls := answerer.calls.Load(); calls != 1 {
+		t.Fatalf("answerer calls = %d, want the held session only", calls)
+	}
+
+	close(answerer.done)
+	waitForTestAnsweredSessionCount(t, extender, 0)
+	if _, err := dialer.ExtenderCarrierExchanger(extenderId).ExchangeOffer(ctx, testOffer); err != nil {
+		t.Fatalf("offer after release: %v", err)
+	}
+	if calls := answerer.calls.Load(); calls != 2 {
+		t.Fatalf("answerer calls = %d, want the released offer admitted", calls)
+	}
+}
+
+// Root cause: one source could fill the whole answer bound and starve every
+// other dialer. Observable: with one session per source, a second offer from
+// the same source is dropped while another source's offer is admitted.
+func TestWebRtcExtenderSignalingBoundsAnsweredSessionsPerSource(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	bridge := newTestSignalBridge()
+	dialerA, _ := bridge.newManager(t, ctx, nil)
+	dialerB, _ := bridge.newManager(t, ctx, nil)
+	extender, extenderId := bridge.newManager(t, ctx, func(settings *WebRtcSettings) {
+		settings.ExtenderCarrierMaxAnsweredSessions = 2
+		settings.ExtenderCarrierMaxAnsweredSessionsPerSource = 1
+	})
+	answerer := newTestOfferAnswerer()
+	answerer.done = make(chan struct{})
+	extender.SetExtenderCarrierAnswerer(answerer)
+
+	if _, err := dialerA.ExtenderCarrierExchanger(extenderId).ExchangeOffer(ctx, testOffer); err != nil {
+		t.Fatalf("source A first offer: %v", err)
+	}
+	dropCtx, dropCancel := context.WithCancel(ctx)
+	defer dropCancel()
+	bridge.setAfterDeliver(func(fromId Id, toId Id) {
+		if toId == extenderId {
+			dropCancel()
+		}
+	})
+	if _, err := dialerA.ExtenderCarrierExchanger(extenderId).ExchangeOffer(dropCtx, testOffer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("source A second offer err = %v, want the dialer's cancellation", err)
+	}
+	bridge.setAfterDeliver(nil)
+	if _, err := dialerB.ExtenderCarrierExchanger(extenderId).ExchangeOffer(ctx, testOffer); err != nil {
+		t.Fatalf("source B offer: %v", err)
+	}
+	dropCtxB, dropCancelB := context.WithCancel(ctx)
+	defer dropCancelB()
+	bridge.setAfterDeliver(func(fromId Id, toId Id) {
+		if toId == extenderId {
+			dropCancelB()
+		}
+	})
+	if _, err := dialerB.ExtenderCarrierExchanger(extenderId).ExchangeOffer(dropCtxB, testOffer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("source B second offer err = %v, want the dialer's cancellation", err)
+	}
+	bridge.setAfterDeliver(nil)
+	if stats := extender.ExtenderCarrierSignalingStats(); stats.DroppedOfferCount != 2 {
+		t.Fatalf("extender stats = %+v, want two dropped offers", stats)
+	}
+	if calls := answerer.calls.Load(); calls != 2 {
+		t.Fatalf("answerer calls = %d, want one answered session per source", calls)
+	}
+	close(answerer.done)
+	waitForTestAnsweredSessionCount(t, extender, 0)
+}
+
+func testAnsweredSessionCount(manager *WebRtcManager) int {
+	manager.extenderCarrier.stateLock.Lock()
+	defer manager.extenderCarrier.stateLock.Unlock()
+	return manager.extenderCarrier.answeredSessionCount
+}
+
+func waitForTestAnsweredSessionCount(t *testing.T, manager *WebRtcManager, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for testAnsweredSessionCount(manager) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("answered sessions = %d, want %d", testAnsweredSessionCount(manager), want)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

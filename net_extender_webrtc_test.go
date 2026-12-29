@@ -267,7 +267,8 @@ func (self *testWebRtcExchanger) ExchangeOffer(
 	if self.exchange != nil {
 		return self.exchange(ctx, offer)
 	}
-	return self.answerer.AnswerWebRtcExtenderOffer(self.ctx, offer)
+	answer, _, err := self.answerer.AnswerWebRtcExtenderOffer(self.ctx, offer)
+	return answer, err
 }
 
 // The operator behind the extender: a plain http site answering /hello.
@@ -674,6 +675,79 @@ func TestWebRtcExtenderCarrierAnswerRefusesAnotherDataChannelLabel(t *testing.T)
 	}
 }
 
+// testWebRtcHoldHandler holds one answered stream open until the test ends it.
+type testWebRtcHoldHandler struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (self *testWebRtcHoldHandler) HandleWebRtcExtenderStream(ctx context.Context, conn net.Conn) {
+	select {
+	case self.entered <- struct{}{}:
+	default:
+	}
+	<-self.release
+}
+
+// Root cause: the signaling freed an answer's slot as soon as the SDP answer
+// returned, so live answered peer connections were unbounded. Observable: the
+// answer's done channel stays open while the stream handler runs and closes
+// once the handler returns, which is the slot the signaling holds.
+func TestWebRtcExtenderCarrierAnswerHoldsSessionUntilHandlerReturns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pair := newTestWebRtcCarrierPair(t, ctx)
+
+	peerConnection, cancelResolve, err := pair.dialerCarrier.newPeerConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = peerConnection.Close()
+		cancelResolve()
+	}()
+	if _, err := peerConnection.CreateDataChannel(webRtcExtenderDataChannelLabel, nil); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := peerConnection.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherComplete := webrtc.GatheringCompletePromise(peerConnection)
+	if err := peerConnection.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherComplete
+
+	handler := &testWebRtcHoldHandler{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	answer, done, err := pair.extenderCarrier.Answer(ctx, *peerConnection.LocalDescription(), handler)
+	if err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if err := peerConnection.SetRemoteDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handler.entered:
+	case <-ctx.Done():
+		t.Fatal("the carrier stream handler never started")
+	}
+	select {
+	case <-done:
+		t.Fatal("the answer session was released while the handler still owns the stream")
+	default:
+	}
+	close(handler.release)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("the answer session was not released when the handler returned")
+	}
+}
+
 // Root cause: an answered offer whose dialer never connects would hold a
 // peer connection forever. Observable: the answer side releases it once the
 // open bound passes with no channel.
@@ -736,10 +810,10 @@ func TestWebRtcExtenderCarrierCloseRefusesSessions(t *testing.T) {
 	}, nil); !errors.Is(err, ErrWebRtcExtenderCarrierUnavailable) {
 		t.Fatalf("dial err = %v, want ErrWebRtcExtenderCarrierUnavailable", err)
 	}
-	if _, err := carrier.Answer(ctx, webrtc.SessionDescription{}, newTestWebRtcExtender(t, "")); !errors.Is(err, ErrWebRtcExtenderCarrierUnavailable) {
+	if _, _, err := carrier.Answer(ctx, webrtc.SessionDescription{}, newTestWebRtcExtender(t, "")); !errors.Is(err, ErrWebRtcExtenderCarrierUnavailable) {
 		t.Fatalf("answer err = %v, want ErrWebRtcExtenderCarrierUnavailable", err)
 	}
-	if _, err := carrier.Answer(ctx, webrtc.SessionDescription{}, nil); err == nil {
+	if _, _, err := carrier.Answer(ctx, webrtc.SessionDescription{}, nil); err == nil {
 		t.Fatalf("an answer with no handler must fail")
 	}
 }

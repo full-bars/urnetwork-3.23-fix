@@ -114,7 +114,8 @@ func (self *testWebRtcBridge) ExchangeOffer(
 	ctx context.Context,
 	offer webrtc.SessionDescription,
 ) (webrtc.SessionDescription, error) {
-	return self.answerer.AnswerWebRtcExtenderOffer(self.ctx, offer)
+	answer, _, err := self.answerer.AnswerWebRtcExtenderOffer(self.ctx, offer)
+	return answer, err
 }
 
 // One open extender fixture serving the webrtc carrier, with the dial side's

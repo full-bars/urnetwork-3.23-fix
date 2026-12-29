@@ -58,8 +58,8 @@ func (self *WebRtcExtenderCarrier) Answerer(handler WebRtcExtenderStreamHandler)
 func (self *WebRtcExtenderCarrier) AnswerWebRtcExtenderOffer(
 	ctx context.Context,
 	offer webrtc.SessionDescription,
-) (webrtc.SessionDescription, error) {
-	return webrtc.SessionDescription{}, ErrWebRtcExtenderCarrierUnavailable
+) (webrtc.SessionDescription, <-chan struct{}, error) {
+	return webrtc.SessionDescription{}, nil, ErrWebRtcExtenderCarrierUnavailable
 }
 
 func dialExtenderWebRtc(

@@ -477,8 +477,10 @@ func DefaultWebRtcSettings() *WebRtcSettings {
 		IceServerSampleCount: defaultIceServerSampleCount,
 		StunGatherTimeout:    2 * time.Second,
 
-		ExtenderCarrierAnswerConcurrency: defaultWebRtcExtenderCarrierAnswerConcurrency,
-		ExtenderCarrierOpenTimeout:       defaultWebRtcExtenderCarrierOpenTimeout,
+		ExtenderCarrierAnswerConcurrency:            defaultWebRtcExtenderCarrierAnswerConcurrency,
+		ExtenderCarrierMaxAnsweredSessions:          defaultWebRtcExtenderCarrierMaxAnsweredSessions,
+		ExtenderCarrierMaxAnsweredSessionsPerSource: defaultWebRtcExtenderCarrierMaxAnsweredSessionsPerSource,
+		ExtenderCarrierOpenTimeout:                  defaultWebRtcExtenderCarrierOpenTimeout,
 	}
 }
 
@@ -564,6 +566,12 @@ type WebRtcSettings struct {
 	// ExtenderCarrierAnswerConcurrency bounds the offers of the peer-to-peer
 	// webrtc extender carrier answered at once; zero takes the default.
 	ExtenderCarrierAnswerConcurrency int
+	// ExtenderCarrierMaxAnsweredSessions bounds the answered carrier sessions
+	// (negotiating or serving) on one extender; zero takes the default.
+	ExtenderCarrierMaxAnsweredSessions int
+	// ExtenderCarrierMaxAnsweredSessionsPerSource bounds the answered carrier
+	// sessions one dialer source holds at once; zero takes the default.
+	ExtenderCarrierMaxAnsweredSessionsPerSource int
 	// ExtenderCarrierOpenTimeout bounds the wait for the carrier's data
 	// channel to open; zero takes the default.
 	ExtenderCarrierOpenTimeout time.Duration

@@ -400,7 +400,7 @@ type webRtcExtenderCarrierAnswerer struct {
 func (self *webRtcExtenderCarrierAnswerer) AnswerWebRtcExtenderOffer(
 	ctx context.Context,
 	offer webrtc.SessionDescription,
-) (webrtc.SessionDescription, error) {
+) (webrtc.SessionDescription, <-chan struct{}, error) {
 	return self.carrier.Answer(ctx, offer, self.handler)
 }
 
@@ -409,18 +409,19 @@ func (self *webRtcExtenderCarrierAnswerer) AnswerWebRtcExtenderOffer(
 // extender's gathered candidates, and serves the stream on its own goroutine
 // once the data channel opens, handing it to handler. The peer connection
 // lives until the handler returns, the channel fails to open within the open
-// timeout, or ctx ends.
+// timeout, or ctx ends. The returned done channel closes when that peer
+// connection is released, which is what holds the carrier's session bound.
 func (self *WebRtcExtenderCarrier) Answer(
 	ctx context.Context,
 	offer webrtc.SessionDescription,
 	handler WebRtcExtenderStreamHandler,
-) (webrtc.SessionDescription, error) {
+) (webrtc.SessionDescription, <-chan struct{}, error) {
 	if handler == nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("the webrtc extender carrier has no stream handler")
+		return webrtc.SessionDescription{}, nil, fmt.Errorf("the webrtc extender carrier has no stream handler")
 	}
 	peerConnection, cancelResolve, err := self.newPeerConnection()
 	if err != nil {
-		return webrtc.SessionDescription{}, err
+		return webrtc.SessionDescription{}, nil, err
 	}
 	started := false
 	defer func() {
@@ -452,28 +453,30 @@ func (self *WebRtcExtenderCarrier) Answer(
 	// (transport_p2p_webrtc_candidate.go)
 	offer.SDP = filterRemoteSdpCandidates(offer.SDP, self.settings.callerOwnsIceTopology(), processProviderLocalNetworks)
 	if err := peerConnection.SetRemoteDescription(offer); err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("set extender offer: %w", err)
+		return webrtc.SessionDescription{}, nil, fmt.Errorf("set extender offer: %w", err)
 	}
 	answer, err := peerConnection.CreateAnswer(nil)
 	if err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("create extender answer: %w", err)
+		return webrtc.SessionDescription{}, nil, fmt.Errorf("create extender answer: %w", err)
 	}
 	gatherComplete := webrtc.GatheringCompletePromise(peerConnection)
 	if err := peerConnection.SetLocalDescription(answer); err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("set extender answer: %w", err)
+		return webrtc.SessionDescription{}, nil, fmt.Errorf("set extender answer: %w", err)
 	}
 	select {
 	case <-gatherComplete:
 	case <-ctx.Done():
-		return webrtc.SessionDescription{}, ctx.Err()
+		return webrtc.SessionDescription{}, nil, ctx.Err()
 	case <-self.ctx.Done():
-		return webrtc.SessionDescription{}, ErrWebRtcExtenderCarrierUnavailable
+		return webrtc.SessionDescription{}, nil, ErrWebRtcExtenderCarrierUnavailable
 	}
 
 	started = true
+	done := make(chan struct{})
 	go func() {
 		// the stream owns the peer connection once it exists; until then,
 		// and when the channel never opens, this goroutine releases it
+		defer close(done)
 		released := false
 		defer func() {
 			if !released {
@@ -497,7 +500,7 @@ func (self *WebRtcExtenderCarrier) Answer(
 		case <-self.ctx.Done():
 		}
 	}()
-	return *peerConnection.LocalDescription(), nil
+	return *peerConnection.LocalDescription(), done, nil
 }
 
 // watchWebRtcExtenderPeerConnection reports a peer connection that failed or
