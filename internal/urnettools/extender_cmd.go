@@ -131,8 +131,9 @@ func cmdExtenderSetup(args []string) error {
 
 func newExtenderCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "extender [status|events|about|on|off|enable|disable|setup]",
-		Short: "show, toggle, or set up the extender role",
+		Use:               "extender [status|events|about|on|off|enable|disable|setup]",
+		Short:             "show, toggle, or set up the extender role",
+		ValidArgsFunction: completeFirstArg("status", "events", "about", "on", "off", "enable", "disable", "setup"),
 		Long: "Manage the extender role, which relays censored clients over TCP 443\n" +
 			"(required), UDP 443, and UDP 4053. It is on by default and earns no payout.\n\n" +
 			"Subcommands:\n" +

@@ -78,6 +78,19 @@ func TestProxyDoctorHelpPageHasFlagsAndExitCodes(t *testing.T) {
 	}
 }
 
+func TestExtenderCompletionOffersActions(t *testing.T) {
+	out := captureStderr(t, func() {
+		if err := Run([]string{"__complete", "extender", ""}); err != nil {
+			t.Fatalf("__complete extender = %v, want nil", err)
+		}
+	})
+	for _, want := range []string{"status", "about", "setup", "on", "off"} {
+		if !strings.Contains(out, want+"\n") && !strings.Contains(out, want+"	") {
+			t.Errorf("__complete extender missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestProxyAndSetCompletionOffersCandidates(t *testing.T) {
 	proxyOut := captureStderr(t, func() {
 		if err := Run([]string{"__complete", "proxy", ""}); err != nil {
