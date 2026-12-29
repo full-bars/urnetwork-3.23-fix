@@ -132,10 +132,10 @@ The role runs from the provider's direct slot, because only that slot's egress i
 
 | Port | Role | Notes |
 |---|---|---|
-| TCP 443 | TLS carrier | **Required.** The platform proves the host over this port. |
-| UDP 443 | QUIC carrier | Optional. Control it with `extender-udp443`. |
-| UDP 4053 | DNS carrier | Optional. Control it with `extender-udp4053`. See the note on DNS below. |
-| UDP 53 | Second DNS port | Optional. Control it with `extender-udp53`. Setup can lower the bind threshold with `--udp53`. Manage firewall access separately. `URNETWORK_EXTENDER_DNS53=off` also disables it. |
+| TCP 443 | TLS carrier | **Required for listing.** The platform proves the host over this port. Control it with `extender-tcp443` or `URNETWORK_EXTENDER_TCP443`. |
+| UDP 443 | QUIC carrier | Optional. Control it with `extender-udp443` or `URNETWORK_EXTENDER_UDP443`. |
+| UDP 4053 | DNS carrier | Optional. Control it with `extender-udp4053` or `URNETWORK_EXTENDER_UDP4053`. See the note on DNS below. |
+| UDP 53 | Second DNS port | Optional. Control it with `extender-udp53` or `URNETWORK_EXTENDER_UDP53`. Setup can lower the bind threshold with `--udp53`. Manage firewall access separately. Legacy `URNETWORK_EXTENDER_DNS53=off` also skips it when neither `extender-udp53` nor `URNETWORK_EXTENDER_UDP53` is set. |
 
 TCP 443 gates everything. The extender binds it first, and **while it fails no other port is opened**: the platform could not list the host anyway, so nothing could use them. It retries every three minutes and opens the rest once it has the port. It says so plainly, naming what holds the port when the host will tell it:
 
@@ -157,19 +157,24 @@ The file capability route grants `cap_net_bind_service=+ep` to the binary. A rep
 
 ## Choosing carriers
 
-UDP 443 carries QUIC traffic. UDP 4053 and UDP 53 carry DNS traffic. Each setting defaults to `on` and works independently. Choose which optional carriers the host should offer:
+Each extender carrier can be turned on or off on its own: TCP 443 (TLS), UDP 443 (QUIC), UDP 4053 (DNS) and UDP 53 (DNS). Every carrier defaults to `on`. Choose which carriers the host should serve:
 
 ```sh
+urnet-tools set extender-tcp443 off
 urnet-tools set extender-udp443 off
 urnet-tools set extender-udp4053 off
 urnet-tools set extender-udp53 off
 ```
 
-Use `on` to enable a carrier again. The provider saves each choice and automatically restarts an active extender role when the choice changes. An `off` carrier is not bound or listed. Status shows it as `disabled by setting`. TCP 443 remains required.
+Use `on` to enable a carrier again, or clear the override to follow the startup environment. The same four switches also exist as startup environment variables for containers and service units: `URNETWORK_EXTENDER_TCP443`, `URNETWORK_EXTENDER_UDP443`, `URNETWORK_EXTENDER_UDP4053` and `URNETWORK_EXTENDER_UDP53` (all `on` by default; a saved control setting overrides its variable).
+
+The provider saves each choice and restarts an active extender role when a carrier changes. A disabled carrier is not listened on and not advertised in the signed extender record. Status shows it as `disabled by setting`.
+
+If you turn TCP 443 off, the provider does not open TCP 443 and does not retry it, while any enabled UDP carriers still bind. Because the platform verifies extenders over TCP 443, a host with TCP 443 disabled cannot be verified or listed anew by the platform; status shows each IP family as held with that reason. If you turn all four carriers off, the extender role stays idle cleanly with no ports open, no activation posts and no error retries until you turn a carrier back on.
 
 UDP 53 is tried by default. A port that is already in use cannot bind. On Linux, a non-root provider needs `cap_net_bind_service` or an `ip_unprivileged_port_start` limit of 53 or lower. The default setup sysctl limit of 443 does not permit binding port 53.
 
-To choose 53 instead, run `urnet-tools extender setup --route=sysctl --udp53`. The plan shows the current value, the persistent drop-in and the undo command. Confirm by typing `yes`, or use `--yes` for non-interactive setup. This change lets every local user bind ports 53 to 1023. Use `--dry-run` to inspect the plan without changing the host. Manage the UDP 53 firewall rule separately. FreeBSD and other platforms do not support this flag. `URNETWORK_EXTENDER_DNS53=off` also disables UDP 53 even when its setting is `on`.
+To choose 53 instead, run `urnet-tools extender setup --route=sysctl --udp53`. The plan shows the current value, the persistent drop-in and the undo command. Confirm by typing `yes`, or use `--yes` for non-interactive setup. This change lets every local user bind ports 53 to 1023. Use `--dry-run` to inspect the plan without changing the host. Manage the UDP 53 firewall rule separately. FreeBSD and other platforms do not support this flag. Legacy `URNETWORK_EXTENDER_DNS53=off` still skips UDP 53 when neither `extender-udp53` nor `URNETWORK_EXTENDER_UDP53` is set.
 
 `urnet-tools extender status` and `urnet-tools top` always show a `dns 53` line, so you can tell why UDP 53 is not serving:
 
