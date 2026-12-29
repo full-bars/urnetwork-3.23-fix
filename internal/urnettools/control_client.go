@@ -226,6 +226,8 @@ var controlKeyCanonical = map[string]string{
 	"extender":                    "extender",
 	"extender-discovery":          "extender_discovery",
 	"extender_discovery":          "extender_discovery",
+	"extender-tcp443":             "extender_tcp443",
+	"extender_tcp443":             "extender_tcp443",
 	"extender-udp443":             "extender_udp443",
 	"extender_udp443":             "extender_udp443",
 	"extender-udp4053":            "extender_udp4053",
@@ -350,7 +352,7 @@ func validateControlValue(canonicalKey, value string) error {
 		default:
 			return fmt.Errorf("p2p-source-binding: must be off, count or drop (got %q)", value)
 		}
-	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
+	case "send_window_growth", "send_window_peer_limit", "p2p_forged_source_drop", "fast_auth", "proxy_self_heal", "proxy_audit", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "smart_dialer", "baseline", "h3_datagram", "h3_datagram_send", "h1_plus", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "proxy_ipv6_probe", "dns_backup":
 		switch strings.ToLower(value) {
 		case "on", "off":
 		default:

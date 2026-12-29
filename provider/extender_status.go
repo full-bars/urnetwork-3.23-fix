@@ -250,6 +250,7 @@ func (m *extenderManager) Reading() extenderControlReading {
 		}
 	}
 	tcpUp, _ := portUp(connect.ExtenderCarrierTcp)
+	tcpDisabled := role.config.disabledCarriers[fmt.Sprintf("tcp %d", connect.ExtenderTcpPort)]
 
 	activator := role.currentActivator()
 	reading.Activating = activator != nil
@@ -269,7 +270,7 @@ func (m *extenderManager) Reading() extenderControlReading {
 			// one post covers both rows, so show its outcome on both.
 			family = families[0]
 		}
-		familyReading := extenderFamilyReadingOf(ipVersion, family, activator != nil, tcpUp, time.Now())
+		familyReading := extenderFamilyReadingOf(ipVersion, family, activator != nil, tcpUp, tcpDisabled, time.Now())
 		familyReading.Ports = extenderFamilyPorts(reading.Ports, family, familyReading.State == extenderFamilyActivated)
 		reading.Families = append(reading.Families, familyReading)
 	}
@@ -325,7 +326,7 @@ func extenderFamilyAnswerKnown(family *connect.ExtenderFamilyActivationStatus) b
 		len(family.RefusedCarriers) != 0
 }
 
-func extenderFamilyReadingOf(ipVersion int, family *connect.ExtenderFamilyActivationStatus, attached bool, tcpUp bool, now time.Time) extenderFamilyReading {
+func extenderFamilyReadingOf(ipVersion int, family *connect.ExtenderFamilyActivationStatus, attached bool, tcpUp bool, tcpDisabled bool, now time.Time) extenderFamilyReading {
 	reading := extenderFamilyReading{IpVersion: ipVersion, State: extenderFamilyWaiting}
 	if !attached {
 		reading.Detail = "waiting for the direct slot to sign in"
@@ -348,6 +349,9 @@ func extenderFamilyReadingOf(ipVersion int, family *connect.ExtenderFamilyActiva
 		if family.Ip.IsValid() {
 			reading.Ip = family.Ip.String()
 		}
+	case !tcpUp && tcpDisabled:
+		reading.State = extenderFamilyHeld
+		reading.Detail = "tcp 443 is disabled by setting, so the platform cannot verify this host"
 	case !tcpUp:
 		reading.State = extenderFamilyHeld
 		reading.Detail = "tcp 443 is not bound, so the platform cannot verify this host"
@@ -382,6 +386,7 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 
 	var ports []string
 	tcpDown := false
+	tcpDisabled := false
 	for _, port := range reading.Ports {
 		switch {
 		case port.Disabled:
@@ -394,7 +399,11 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 			ports = append(ports, port.Name+" DOWN")
 		}
 		if strings.HasPrefix(port.Name, "tcp") && !port.Up {
-			tcpDown = true
+			if port.Disabled {
+				tcpDisabled = true
+			} else {
+				tcpDown = true
+			}
 		}
 	}
 	if len(ports) != 0 {
@@ -402,6 +411,8 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 	}
 	if tcpDown {
 		b.WriteString(" | tcp 443 is down, so this host is NOT listed and gets no clients")
+	} else if tcpDisabled {
+		b.WriteString(" | tcp 443 is disabled by setting, so this host is NOT listed")
 	}
 	// the mapping is named only while it is on: an off mapping is the operator's choice
 	if mapping := reading.PortMapping; mapping != nil && mapping.Enabled && mapping.State != "" {
@@ -418,7 +429,11 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 				b.WriteString(" " + family.Ip)
 			}
 		case extenderFamilyHeld:
-			fmt.Fprintf(&b, "%s not active (held until tcp 443 is bound)", name)
+			if tcpDisabled {
+				fmt.Fprintf(&b, "%s not active (held: tcp 443 disabled by setting)", name)
+			} else {
+				fmt.Fprintf(&b, "%s not active (held until tcp 443 is bound)", name)
+			}
 		case extenderFamilyWaiting:
 			fmt.Fprintf(&b, "%s waiting", name)
 			if family.Detail != "" {

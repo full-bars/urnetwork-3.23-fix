@@ -104,11 +104,11 @@ func TestExtenderFamilyReadingNeverShowsAnExpiredListingAsActive(t *testing.T) {
 			IpVersion: 4, Activated: true, Ip: netip.MustParseAddr("203.0.113.5"), ExpireTime: expire,
 		}
 	}
-	fresh := extenderFamilyReadingOf(4, active(now.Add(time.Hour)), true, true, now)
+	fresh := extenderFamilyReadingOf(4, active(now.Add(time.Hour)), true, true, false, now)
 	if fresh.State != extenderFamilyActivated {
 		t.Fatalf("a valid listing must read activated, got %q", fresh.State)
 	}
-	stale := extenderFamilyReadingOf(4, active(now.Add(-time.Minute)), true, true, now)
+	stale := extenderFamilyReadingOf(4, active(now.Add(-time.Minute)), true, true, false, now)
 	if stale.State == extenderFamilyActivated {
 		t.Fatal("an expired listing still reads ACTIVE")
 	}
@@ -116,7 +116,7 @@ func TestExtenderFamilyReadingNeverShowsAnExpiredListingAsActive(t *testing.T) {
 		t.Fatalf("the reason must say the listing expired, got %q", stale.Detail)
 	}
 	// no expiry reported at all (older activator): trust the flag, as before
-	if got := extenderFamilyReadingOf(4, active(time.Time{}), true, true, now); got.State != extenderFamilyActivated {
+	if got := extenderFamilyReadingOf(4, active(time.Time{}), true, true, false, now); got.State != extenderFamilyActivated {
 		t.Fatalf("a listing with no reported expiry must keep reading activated, got %q", got.State)
 	}
 }
@@ -130,11 +130,11 @@ func TestExtenderFamilyReadingUsesTheRecordExpiryWhenTheActivationHasNone(t *tes
 		IpVersion: 4, Activated: true, Ip: netip.MustParseAddr("203.0.113.5"),
 		RecordExpireTime: now.Add(-time.Minute),
 	}
-	if got := extenderFamilyReadingOf(4, family, true, true, now); got.State == extenderFamilyActivated {
+	if got := extenderFamilyReadingOf(4, family, true, true, false, now); got.State == extenderFamilyActivated {
 		t.Fatalf("a record that expired a minute ago still reads ACTIVE: %+v", got)
 	}
 	family.RecordExpireTime = now.Add(time.Hour)
-	if got := extenderFamilyReadingOf(4, family, true, true, now); got.State != extenderFamilyActivated {
+	if got := extenderFamilyReadingOf(4, family, true, true, false, now); got.State != extenderFamilyActivated {
 		t.Fatalf("a record that is still valid must read activated, got %q", got.State)
 	}
 }

@@ -31,3 +31,39 @@ func TestExtenderCarrierPortStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestExtenderCarrierTcpDisabledStatus(t *testing.T) {
+	out := renderExtender(t, ExtenderReading{
+		Source:    SourceControlSocket,
+		Running:   true,
+		RoleState: "serving",
+		Ports: []ExtenderPort{
+			{Name: "tcp 443", Disabled: true},
+			{Name: "udp 443", Up: true},
+		},
+		Families: []ExtenderFamily{
+			{
+				IpVersion: 4,
+				State:     "held",
+				Detail:    "tcp 443 is disabled by setting, so the platform cannot verify this host",
+				Ports: []ExtenderFamilyPort{
+					{Name: "tcp 443", State: "disabled by setting"},
+					{Name: "udp 443", State: "bound, not confirmed"},
+				},
+			},
+		},
+	})
+	if strings.Contains(out, "Problem:") || strings.Contains(out, "tcp 443 is down") {
+		t.Fatalf("disabled tcp 443 must not render as a bind problem:\n%s", out)
+	}
+	for _, want := range []string{
+		"Ports:             tcp 443 disabled by setting, udp 443 bound",
+		"Note:              tcp 443 is disabled by setting, so the platform cannot verify or list this host.",
+		"IPv4:              not active: tcp 443 is disabled by setting, so the platform cannot verify this host",
+		"tcp 443: disabled by setting",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+}

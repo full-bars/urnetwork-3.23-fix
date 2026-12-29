@@ -272,6 +272,7 @@ var setKeyHelps = []string{
 	"  proxy-dualstack     on|off        let IPv6-capable proxies connect to the platform over IPv6 as dual stack (default: on, emergency off switch)",
 	"  extender            on|off        enable or disable the extender role (default: on)",
 	"  extender-discovery  off|on|feed-only  serve directory feed and optionally join gossip (default: on when extender is on)",
+	"  extender-tcp443     on|off        TLS carrier on TCP 443 (default: on; required for platform listing)",
 	"  extender-udp443     on|off        QUIC carrier on UDP 443 (default: on)",
 	"  extender-udp4053    on|off        DNS carrier on UDP 4053 (default: on)",
 	"  extender-udp53      on|off        DNS carrier on UDP 53 (default: on, requires bind permission)",
@@ -308,7 +309,7 @@ var setKeyHelps = []string{
 // asked for.
 func treatsOffAsClear(canonicalKey string) bool {
 	switch canonicalKey {
-	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
+	case "hot_restart", "ramlogs", "proxy_self_heal", "p2p_source_binding", "p2p_forged_source_drop", "send_window_growth", "send_window_peer_limit", "metrics", "oom_cap", "mem_shed", "baseline", "h3", "tls_hello", "extender", "extender_discovery", "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", "extender_camouflage", "pprof", "udp_probe", "identity_self_heal", "proxy_dualstack", "proxy_udp_ipv6", "proxy_ipv6_probe", "dns_backup":
 		return false
 	}
 	return true

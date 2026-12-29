@@ -140,29 +140,36 @@ func (m *extenderManager) Start(ctx context.Context, wg *sync.WaitGroup) {
 // isExtenderCarrierKey identifies settings that replace the running role.
 func isExtenderCarrierKey(key string) bool {
 	switch key {
-	case "extender_udp443", "extender_udp4053", "extender_udp53", extenderCamouflageControlKey:
+	case "extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53", extenderCamouflageControlKey:
 		return true
 	}
 	return false
 }
 
 // carrierChangeOnSet reports whether storing value for key flips whether the
-// extender carriers should be running. A carrier key is on unless it is
-// exactly "off", so an unset key counts as on. The control socket's set and the
-// queued-override merge both decide the restart from this one function.
+// extender carriers should be running. An unset key follows its environment
+// default (on when unset). The control socket's set and the queued-override
+// merge both decide the restart from this one function.
 func carrierChangeOnSet(key, value, oldValue string, hadOld bool) bool {
 	if !isExtenderCarrierKey(key) {
 		return false
 	}
-	oldOn := !hadOld || !strings.EqualFold(oldValue, "off")
+	oldOn := extenderCarrierEnvEnabled(key, os.Getenv)
+	if hadOld {
+		oldOn = !strings.EqualFold(oldValue, "off")
+	}
 	return oldOn != !strings.EqualFold(value, "off")
 }
 
 // carrierChangeOnClear reports whether clearing key flips whether the extender
-// carriers should be running. Clearing a key that was "off" returns it to the
-// on default, so the role has to come back; any other clear changes nothing.
+// carriers should be running. Clearing a key returns it to its environment
+// default (on when unset).
 func carrierChangeOnClear(key, oldValue string, hadOld bool) bool {
-	return isExtenderCarrierKey(key) && hadOld && strings.EqualFold(oldValue, "off")
+	if !isExtenderCarrierKey(key) || !hadOld {
+		return false
+	}
+	defaultOn := extenderCarrierEnvEnabled(key, os.Getenv)
+	return !strings.EqualFold(oldValue, "off") != defaultOn
 }
 
 // RestartCarriers replaces only an active role. It must run after the control
@@ -189,7 +196,7 @@ func (m *extenderManager) restartCarriersLocked(onlyIfChanged bool) error {
 		current := config.disabledCarriers
 		applied := m.role.config.disabledCarriers
 		changed := config.camouflage != m.role.config.camouflage
-		for _, name := range []string{"udp 443", "dns 4053", "dns 53"} {
+		for _, name := range []string{"tcp 443", "udp 443", "dns 4053", "dns 53"} {
 			changed = changed || current[name] != applied[name]
 		}
 		if !changed {

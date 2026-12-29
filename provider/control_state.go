@@ -243,6 +243,7 @@ var controlKeys = map[string]bool{
 	"metrics_listen":              true,
 	"extender":                    true,
 	"extender_discovery":          true,
+	"extender_tcp443":             true,
 	"extender_udp443":             true,
 	"extender_udp4053":            true,
 	"extender_udp53":              true,

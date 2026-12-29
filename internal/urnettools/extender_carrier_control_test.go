@@ -11,9 +11,14 @@ import (
 )
 
 func TestExtenderCarrierControl(t *testing.T) {
-	for _, port := range []string{"443", "4053", "53"} {
-		t.Run(port, func(t *testing.T) {
-			key, canonical := "extender-udp"+port, "extender_udp"+port
+	for _, carrier := range []struct{ key, canonical string }{
+		{"extender-tcp443", "extender_tcp443"},
+		{"extender-udp443", "extender_udp443"},
+		{"extender-udp4053", "extender_udp4053"},
+		{"extender-udp53", "extender_udp53"},
+	} {
+		t.Run(carrier.key, func(t *testing.T) {
+			key, canonical := carrier.key, carrier.canonical
 			for _, alias := range []string{key, canonical} {
 				if got, ok := canonicalControlKey(alias); !ok || got != canonical {
 					t.Fatalf("canonicalControlKey(%q) = %q, %v", alias, got, ok)
@@ -65,8 +70,13 @@ func TestExtenderCarrierControlLiveOff(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix socket test")
 	}
-	for _, port := range []string{"443", "4053", "53"} {
-		t.Run(port, func(t *testing.T) {
+	for _, carrier := range []struct{ key, canonical string }{
+		{"extender-tcp443", "extender_tcp443"},
+		{"extender-udp443", "extender_udp443"},
+		{"extender-udp4053", "extender_udp4053"},
+		{"extender-udp53", "extender_udp53"},
+	} {
+		t.Run(carrier.key, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "carrier-")
 			if err != nil {
 				t.Fatal(err)
@@ -91,10 +101,10 @@ func TestExtenderCarrierControlLiveOff(t *testing.T) {
 				requests <- req
 				_ = json.NewEncoder(conn).Encode(controlResponse{OK: true})
 			}()
-			if err := applySetOverride(Provider{StateDir: dir}, "extender-udp"+port, "off", false); err != nil {
+			if err := applySetOverride(Provider{StateDir: dir}, carrier.key, "off", false); err != nil {
 				t.Fatal(err)
 			}
-			if got := <-requests; got.Cmd != "set" || got.Key != "extender_udp"+port || got.Value != "off" {
+			if got := <-requests; got.Cmd != "set" || got.Key != carrier.canonical || got.Value != "off" {
 				t.Fatalf("request: %+v", got)
 			}
 		})

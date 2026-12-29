@@ -118,7 +118,7 @@ func TestExtenderCarrierRestartEffectiveAndPersistFailure(t *testing.T) {
 	if m.Role() == nil {
 		t.Fatal("role not started")
 	}
-	for _, key := range []string{"extender_udp443", "extender_udp4053", "extender_udp53"} {
+	for _, key := range []string{"extender_tcp443", "extender_udp443", "extender_udp4053", "extender_udp53"} {
 		for _, step := range []struct {
 			cmd, value string
 			restart    bool
