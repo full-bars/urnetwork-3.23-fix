@@ -442,3 +442,17 @@ func TestTLSOnlyLiveReturnsWhenVerifiedSessionCloses(t *testing.T) {
 		t.Fatal("after the visit", c.ActiveTLSOnly, c.TLSOnlyLifetime)
 	}
 }
+
+// A session that closes between promotion and the open report counts as opened
+// and does not stay in the active count.
+func TestCloseDuringPromotionLeavesNoActiveSession(t *testing.T) {
+	sess, _, _, peerPriv, cleanup := newTestSessionForIdentityProof(t)
+	defer cleanup()
+	sess.afterIdentityPromotedForTest = func() { sess.close() }
+	sess.SetPeerClientPublicKey(peerPriv.Public().(ed25519.PublicKey))
+	sess.receivePeerIdentityProof(ed25519.Sign(peerPriv, sess.epoch.tlsExporter))
+	c := sess.manager.PQECounts()
+	if c.ActivePQE+c.ActiveClas != 0 || c.PQELifetime+c.ClasLifetime != 1 {
+		t.Fatalf("active %d/%d opened %d/%d, want none active and one opened", c.ActivePQE, c.ActiveClas, c.PQELifetime, c.ClasLifetime)
+	}
+}

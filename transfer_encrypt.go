@@ -908,6 +908,8 @@ type peerEncryptionSession struct {
 	// reports the same family it opened with.
 	pqeOpenReported bool
 	pqeWasOpen      bool
+	// closed is set by closeFor. Guarded by stateLock.
+	closed bool
 	// everVerified stays set after close, and served is set once application
 	// frames are delivered from the peer. Both feed the manager's peerVisit.
 	everVerified bool
@@ -1650,10 +1652,17 @@ func (self *peerEncryptionSession) maybeVerifyPendingPeerIdentityProof(e *tlsHan
 				self.pqeWasOpen = self.pqeOfEpoch(e)
 				report = true
 			}
-			self.stateLock.Unlock()
+			// The tracker lock is a leaf. Recording under stateLock keeps the
+			// open ahead of the close, and a session that closed first is
+			// opened and closed at once, so it does not stay active.
 			if report {
 				manager.notePqeSession(self.pqeWasOpen)
+				if self.closed {
+					self.pqeOpenReported = false
+					manager.notePqeSessionClose(self.pqeWasOpen)
+				}
 			}
+			self.stateLock.Unlock()
 		}
 		// the established + identity-verified peer set grew (or the
 		// established epoch swapped): the only promote path runs above
@@ -2603,6 +2612,7 @@ func (self *peerEncryptionSession) closeFor(owner *tlsCancellationOwner) {
 	var wasPQE bool
 	var report bool
 	self.stateLock.Lock()
+	self.closed = true
 	if self.pqeOpenReported {
 		self.pqeOpenReported = false
 		wasPQE = self.pqeWasOpen
