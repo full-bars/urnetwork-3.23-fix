@@ -309,7 +309,7 @@ func writePQESessionMetrics(b *strings.Builder, pq connect.PQECounts) {
 
 	// Live peers served now with no verified end to end session. A gauge,
 	// and a separate family from the session counts because the unit is peers.
-	fmt.Fprintf(b, "# HELP urnet_peers_tls_only Peers being served now without a verified end to end session (TLS only).\n")
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only Served peers with no verified end to end session now (TLS only).\n")
 	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only gauge\n")
 	fmt.Fprintf(b, "urnet_peers_tls_only %d\n", pq.ActiveTLSOnly)
 
@@ -322,7 +322,7 @@ func writePQESessionMetrics(b *strings.Builder, pq connect.PQECounts) {
 	fmt.Fprintf(b, "urnet_sessions_opened_total{encryption=\"classical\"} %d\n", pq.ClasLifetime)
 
 	// A separate family because the unit is peers, not sessions.
-	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Peers served without end to end encryption (TLS only), counted when they leave.\n")
+	fmt.Fprintf(b, "# HELP urnet_peers_tls_only_total Finished peer visits without a verified end to end session (TLS only).\n")
 	fmt.Fprintf(b, "# TYPE urnet_peers_tls_only_total counter\n")
 	fmt.Fprintf(b, "urnet_peers_tls_only_total %d\n", pq.TLSOnlyLifetime)
 
@@ -515,7 +515,7 @@ func providerExtraMetrics() string {
 		fmt.Fprintf(&b, "# TYPE urnet_lifetime_sessions_total counter\n")
 		fmt.Fprintf(&b, "urnet_lifetime_sessions_total{encryption=\"pqe\"} %d\n", pqe)
 		fmt.Fprintf(&b, "urnet_lifetime_sessions_total{encryption=\"classical\"} %d\n", clas)
-		fmt.Fprintf(&b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime TLS only peers (persists across restarts).\n")
+		fmt.Fprintf(&b, "# HELP urnet_lifetime_peers_tls_only_total Lifetime finished TLS only peer visits (persists across restarts).\n")
 		fmt.Fprintf(&b, "# TYPE urnet_lifetime_peers_tls_only_total counter\n")
 		fmt.Fprintf(&b, "urnet_lifetime_peers_tls_only_total %d\n", lm.TLSOnlyTotal())
 

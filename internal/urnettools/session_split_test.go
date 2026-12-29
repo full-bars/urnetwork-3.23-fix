@@ -75,7 +75,7 @@ func TestEncryptionPopupAndCompact(t *testing.T) {
 
 	// Wide lines put the parameters on each row and name a recorded group.
 	wide := strings.Join(encryptionPopupLines(s, 200, false), "\n")
-	if !strings.Contains(wide, "TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records") {
+	if !strings.Contains(wide, "TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM session cipher") {
 		t.Fatalf("wide popup missing per-row parameters:\n%s", wide)
 	}
 	s.Sessions.Handshake = &SnapshotHandshake{Curves: []SnapshotHandshakeCurve{{Curve: "SecP256r1MLKEM768", Count: new(int64(4))}}}
@@ -119,5 +119,18 @@ func TestRecordedOtherCurves(t *testing.T) {
 	}
 	if strings.Contains(encryptionDetailLine(standard), "recorded group") {
 		t.Fatal("standard groups must not add a recorded group note")
+	}
+}
+
+// The names must not promise more than the counters show.
+func TestEncryptionWordingSaysWhatIsCounted(t *testing.T) {
+	detail := encryptionDetailLine(&NodeSnapshot{})
+	for _, want := range []string{"plaintext is still accepted", "all time counts finished visits"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail line lacks %q: %s", want, detail)
+		}
+	}
+	if rows := encryptionRows(&NodeSnapshot{}); !strings.Contains(rows[2].Uses, "finished visits") {
+		t.Errorf("TLS only row = %q", rows[2].Uses)
 	}
 }

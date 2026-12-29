@@ -10,7 +10,9 @@ Live (provider v3.23.0-fix.32.1)   FLOWING
               classical sessions      12       270
               TLS only peers           3       341
   detail      post-quantum TLS 1.3 X25519MLKEM768, classical TLS 1.3 X25519,
-              both AES-256-GCM; TLS only no e2e, platform TLS only
+              both with an AES-256-GCM session cipher (plaintext is still
+              accepted from these peers); TLS only no verified e2e now, all time
+              counts finished visits
   proxies     58 connected
               2 not connected: 2 dropped
   uptime      3d 4h

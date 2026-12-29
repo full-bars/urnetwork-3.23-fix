@@ -412,12 +412,12 @@ The snapshot carries `proxies.scan` with running, started, checked, total and re
 | `urnet_doh_plain_dns_fallback_total` | counter | | Names resolved by plain DNS because no DoH server responded, persisted across restarts. A rising value means the network blocks secure DNS |
 | `urnet_sessions_pqe` | gauge | | Active post-quantum sessions |
 | `urnet_sessions_classical` | gauge | | Active classical sessions |
-| `urnet_peers_tls_only` | gauge | | Peers being served now without a verified end to end session (TLS only) |
-| `urnet_peers_tls_only_total` | counter | | Peers served without end to end encryption since start, counted when they leave |
+| `urnet_peers_tls_only` | gauge | | Served peers with no verified end to end session now (TLS only), including idle peers and unfinished handshakes. A peer that sends plaintext beside a verified session is not counted |
+| `urnet_peers_tls_only_total` | counter | | Finished peer visits without a verified end to end session since start. A returning peer counts again |
 | `urnet_sessions_opened_total` | counter | `encryption` | Sessions opened, lifetime |
 | `urnet_sessions_opened_recent` | gauge | `window`, `encryption` | Sessions opened in the last hour, day, or week |
 | `urnet_lifetime_sessions_total` | counter | `encryption` | Sessions, persisted across restarts |
-| `urnet_lifetime_peers_tls_only_total` | counter | | Peers served without end to end encryption, persisted across restarts. `urnet_peers_tls_only_total` counts since start. A peer is counted when it leaves |
+| `urnet_lifetime_peers_tls_only_total` | counter | | Finished peer visits without a verified end to end session, persisted across restarts. `urnet_peers_tls_only_total` counts since start. A peer is counted when it leaves |
 | `urnet_lifetime_contracts_total` | counter | `result` | Contract outcomes, persisted across restarts |
 | `urnet_lifetime_proxies_total` | counter | `event` | Proxy recoveries and losses, persisted across restarts |
 | `urnet_lifetime_billable_bytes_total` | counter | | Billable bytes, persisted across restarts |

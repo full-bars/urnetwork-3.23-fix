@@ -8,13 +8,14 @@ import (
 
 // What each encryption kind uses, verified against the connect session code:
 // transfer_encrypt.go requires TLS 1.3 and offers X25519MLKEM768 then X25519
-// (DefaultSequencePostQuantumCurves), and transfer_encrypt_record.go wraps
-// records with AES-256-GCM from the TLS exporter. A peer with no verified end
+// (DefaultSequencePostQuantumCurves), and derives an
+// AES-256-GCM session cipher from the TLS exporter. The provider runs in
+// opportunistic mode and still accepts plaintext frames from a verified peer. A peer with no verified end
 // to end session only has the transport TLS to the platform.
 const (
-	encryptionPQEUses       = "TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records"
-	encryptionClassicalUses = "TLS 1.3, X25519 key exchange; AES-256-GCM records"
-	encryptionTLSOnlyUses   = "no end to end session; transport TLS to the platform only"
+	encryptionPQEUses       = "TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM session cipher"
+	encryptionClassicalUses = "TLS 1.3, X25519 key exchange; AES-256-GCM session cipher"
+	encryptionTLSOnlyUses   = "no verified end to end session now; all time counts finished visits"
 )
 
 // encryptionUnknown is shown when the provider does not report a figure. It
@@ -34,7 +35,9 @@ type encryptionRow struct {
 // sessions by key-exchange family, live peers with no verified end to end
 // session, and the persisted all-time totals. Classical is the provider's
 // counted value, never inferred from clients minus post-quantum. PQE and
-// classical count sessions; TLS only counts peers.
+// classical count sessions. TLS only counts peers now, and finished visits for
+// all time: a visit is added when the peer leaves, and a peer that comes back is
+// added again, so all time can be lower than now.
 func encryptionRows(s *NodeSnapshot) []encryptionRow {
 	if s == nil {
 		return nil
@@ -83,7 +86,7 @@ func recordedOtherCurves(s *NodeSnapshot) []string {
 
 // encryptionDetailLine is the compact naming line for narrow screens.
 func encryptionDetailLine(s *NodeSnapshot) string {
-	line := "post-quantum TLS 1.3 X25519MLKEM768, classical TLS 1.3 X25519, both AES-256-GCM; TLS only no e2e, platform TLS only"
+	line := "post-quantum TLS 1.3 X25519MLKEM768, classical TLS 1.3 X25519, both with an AES-256-GCM session cipher (plaintext is still accepted from these peers); TLS only no verified e2e now, all time counts finished visits"
 	if extra := recordedOtherCurves(s); len(extra) > 0 {
 		line += "; recorded group " + strings.Join(extra, ", ")
 	}

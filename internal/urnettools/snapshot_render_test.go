@@ -114,9 +114,9 @@ func TestRenderLiveBlockEncryptionTable(t *testing.T) {
 		"encryption", "now", "all time",
 		"post-quantum sessions", "2081", "classical sessions", "270",
 		"TLS only peers", "341",
-		"TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM records",
-		"TLS 1.3, X25519 key exchange; AES-256-GCM records",
-		"no end to end session; transport TLS to the platform only",
+		"TLS 1.3, X25519MLKEM768 key exchange; AES-256-GCM session cipher",
+		"TLS 1.3, X25519 key exchange; AES-256-GCM session cipher",
+		"no verified end to end session now; all time counts finished visits",
 	} {
 		if !strings.Contains(wide, want) {
 			t.Fatalf("wide status missing %q:\n%s", want, wide)
@@ -133,7 +133,7 @@ func TestRenderLiveBlockEncryptionTable(t *testing.T) {
 	if !strings.Contains(narrow, "detail") || !strings.Contains(narrow, "AES-256-GCM") {
 		t.Fatalf("narrow status missing the detail line:\n%s", narrow)
 	}
-	if strings.Contains(narrow, "key exchange; AES-256-GCM records") {
+	if strings.Contains(narrow, "key exchange; AES-256-GCM session cipher") {
 		t.Fatalf("narrow status must keep the parameter names on the detail line:\n%s", narrow)
 	}
 
