@@ -900,8 +900,14 @@ func (r *extenderRole) remindTcpStillHeld(err error) {
 		r.tcpHolder = holder
 		r.mu.Unlock()
 	}
+	next := clockLabel(time.Now().Add(r.config.retryInterval))
+	if r.webRtcReady() {
+		importantLogf("🌉⚠️ [extender] STILL BLOCKED: tcp 443 is unavailable%s after %d retries (%v). This host is offered over webrtc instead until it is freed. Next attempt at %s.\n",
+			who, tries, err, next)
+		return
+	}
 	importantLogf("🌉❌ [extender] STILL BLOCKED: tcp 443 is unavailable%s after %d retries (%v). This host is not listed and gets no clients until it is freed. Next attempt at %s.\n",
-		who, tries, err, clockLabel(time.Now().Add(r.config.retryInterval)))
+		who, tries, err, next)
 }
 
 // notifyActivatorOfCarriers tells the activation loop when the set of bound
@@ -1113,6 +1119,9 @@ func (r *extenderRole) recordListenError(carrier string, err error) {
 		if r.webRtcReady() {
 			importantLogf("🌉⚠️ [extender] CANNOT USE tcp 443: %v.%s%s This host is offered over webrtc instead. The bind is retried every %s.\n",
 				err, who, hint, r.config.retryInterval)
+			r.mu.Lock()
+			r.lastTcpReminder = time.Now()
+			r.mu.Unlock()
 			return
 		}
 		importantLogf("🌉❌ [extender] CANNOT USE tcp 443: %v.%s%s "+

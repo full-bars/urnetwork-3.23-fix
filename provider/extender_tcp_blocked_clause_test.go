@@ -41,6 +41,46 @@ func TestExtenderBlockedClause(t *testing.T) {
 	}
 }
 
+// The tcp-blocked reminder says what is true for the current path: with
+// webrtc offering the host it must not claim the host is not listed, and the
+// 30-minute reminder clock starts at the first failure on that path too.
+func TestExtenderTcpBlockedReminderWithWebRtc(t *testing.T) {
+	var lines []string
+	importantLogHook = func(line string) { lines = append(lines, line) }
+	t.Cleanup(func() { importantLogHook = nil })
+	err := errors.New("listen tcp :443: bind: address already in use")
+	r := &extenderRole{
+		listenErrors:  map[string]string{},
+		carriers:      map[string]bool{},
+		config:        extenderRoleConfig{retryInterval: time.Second},
+		webRtcManager: &connect.WebRtcManager{},
+	}
+	r.recordListenError(connect.ExtenderCarrierTcp, err)
+	if r.lastTcpReminder.IsZero() {
+		t.Fatal("a tcp failure while webrtc is ready did not start the reminder clock")
+	}
+
+	lines = nil
+	withWebRtc := &extenderRole{
+		config:        extenderRoleConfig{retryInterval: time.Second},
+		webRtcManager: &connect.WebRtcManager{},
+	}
+	withWebRtc.remindTcpStillHeld(err)
+	if len(lines) != 1 {
+		t.Fatalf("webrtc reminder lines = %v", lines)
+	}
+	if !strings.Contains(lines[0], "offered over webrtc") || strings.Contains(lines[0], "not listed") {
+		t.Fatalf("webrtc reminder wording = %q", lines[0])
+	}
+
+	lines = nil
+	withoutWebRtc := &extenderRole{config: extenderRoleConfig{retryInterval: time.Second}}
+	withoutWebRtc.remindTcpStillHeld(err)
+	if len(lines) != 1 || !strings.Contains(lines[0], "not listed") {
+		t.Fatalf("plain reminder wording = %v", lines)
+	}
+}
+
 // The role records when tcp 443 first failed, and keeps that time across the
 // repeated failures of the retry loop.
 func TestExtenderRoleRecordsTcpBlockedSince(t *testing.T) {
