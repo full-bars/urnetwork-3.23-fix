@@ -1218,7 +1218,7 @@ Errors, warnings and state changes are never hidden. A failed `[net][s]select` l
 The summary is written at the `quiet` level only. The failing and recovery lines in the next section show at both levels.
 
 ```
-❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GB) closed=1180 acked=310.00 MB denied=4; traffic rx=2.10 GB tx=1.90 GB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
+❤️ [health][backend] last 5m: 1990 of 2007 proxies talk to the backend normally, 3 failing, 12 idle (no requests, not a failure), 2 transport down, 0 starting, 0 held, 0 with few errors; requests ok=5120 errors=14; contracts opened=1200 (1.20 GiB) closed=1180 acked=310.0 MiB denied=4; traffic rx=2.10 GiB tx=1.90 GiB; failing: proxy[5] (203.0.113.10:1080) for 12m: HTTP 401 Unauthorized
 ```
 
 | Field | Meaning |
@@ -1296,9 +1296,9 @@ The selector tracks per-strategy success rates and prefers whichever is most rel
 With `log-level quiet` the per-proxy `[traffic]` lines are hidden. The `total` line stays.
 
 ```
-[traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 active_proxies=2 billable_today=1.5 GB earning=yes
-[traffic] proxy[124] (203.0.113.19:1081) rx=2.3 MB/s tx=0.8 MB/s clients=1 age=5m12s billable_today=1.2 GB
-[traffic] proxy[230] (203.0.113.13:1081) rx=0.4 MB/s tx=0.1 MB/s clients=0 billable_today=340 MB
+[traffic] total rx=2.3 MB/s tx=0.8 MB/s clients=1 active_proxies=2 billable_today=1.50 GiB earning=yes
+[traffic] proxy[124] (203.0.113.19:1081) rx=2.3 MB/s tx=0.8 MB/s clients=1 age=5m12s billable_today=1.20 GiB
+[traffic] proxy[230] (203.0.113.13:1081) rx=0.4 MB/s tx=0.1 MB/s clients=0 billable_today=340.0 MiB
 ```
 
 Fires on every health heartbeat tick (same cadence as `[health]`). Measures **actual end-user relay traffic** — bytes flowing through the provider's IP relay stack (LocalUserNat) on behalf of connected clients. This is what earns you platform credit.
@@ -1401,7 +1401,7 @@ Each line means the last write did not finish. The saved totals are short by wha
 ## ♾️ All-Time Lifetime Metrics (`[lifetime]`)
 
 ```
-♾️ [lifetime] all-time (since 2026-12-01 09:14 PST): post-quantum=50 classical=0 tls-only=12 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.1 GB (since 2026-12-01 09:14 PST)
+♾️ [lifetime] all-time (since 2026-12-01 09:14 PST): post-quantum=50 classical=0 tls-only=12 contracts_acquired=312 denied=41 proxies_recovered=51 lost=39 billable_total=842.10 GiB (since 2026-12-01 09:14 PST)
 ```
 
 Printed at most once a minute, and only when a total changed or the traffic totals were reset. Backed by `~/.urnetwork/lifetime_metrics.json` (atomic writes, 30-second flush throttle, final flush at shutdown). Counters are fed reset-guarded deltas from the live counters: a source counter that restarts contributes zero for that sample. A power loss loses at most one throttle window of deltas.
@@ -1455,7 +1455,7 @@ To keep quiet periods from flooding the log, `earning=no` lines throttle to **on
 ## 📈 Earning Windows & Utilization (3.23-fix)
 
 ```
-[earn] billable_1m=4.2 MB billable_5m=31 MB billable_15m=88 MB billable_60m=402 MB active=yes
+[earn] billable_1m=4.2 MiB billable_5m=31.0 MiB billable_15m=88.0 MiB billable_60m=402.0 MiB active=yes
 [earn] proxies_up=12 serving=3 idle=9 clients=4
 ```
 

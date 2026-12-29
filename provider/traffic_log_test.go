@@ -123,6 +123,29 @@ func TestTrafficVelocityComparesAndPrintsRates(t *testing.T) {
 	}
 }
 
+func TestFmtBytesUsesBinaryUnits(t *testing.T) {
+	for _, tc := range []struct {
+		in   uint64
+		want string
+	}{
+		{0, "0 B"},
+		{1023, "1023 B"},
+		{1024, "1 KiB"},
+		{2048, "2 KiB"},
+		{1 << 20, "1.0 MiB"},
+		{5 << 20, "5.0 MiB"},
+		{1 << 30, "1.00 GiB"},
+		{3 << 30, "3.00 GiB"},
+	} {
+		if got := fmtBytes(tc.in); got != tc.want {
+			t.Errorf("fmtBytes(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	if got := fmtRate(1000); got != "1.0 KB/s" {
+		t.Errorf("fmtRate(1000) = %q, want decimal 1.0 KB/s", got)
+	}
+}
+
 func TestProfitContractFields(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string

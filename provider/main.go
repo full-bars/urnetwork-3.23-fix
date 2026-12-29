@@ -1438,15 +1438,16 @@ func fmtRate(bytesPerSec float64) string {
 	}
 }
 
-// fmtBytes formats a byte count as a human-readable string.
+// fmtBytes formats a byte count as a human-readable string using binary units
+// (KiB/MiB/GiB). fmtRate stays decimal (KB/s).
 func fmtBytes(b uint64) string {
 	switch {
 	case b >= 1<<30:
-		return fmt.Sprintf("%.2f GB", float64(b)/float64(1<<30))
+		return fmt.Sprintf("%.2f GiB", float64(b)/float64(1<<30))
 	case b >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(b)/float64(1<<20))
+		return fmt.Sprintf("%.1f MiB", float64(b)/float64(1<<20))
 	case b >= 1<<10:
-		return fmt.Sprintf("%.0f KB", float64(b)/float64(1<<10))
+		return fmt.Sprintf("%.0f KiB", float64(b)/float64(1<<10))
 	default:
 		return fmt.Sprintf("%d B", b)
 	}
