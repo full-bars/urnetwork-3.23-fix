@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -673,6 +674,108 @@ func TestWebRtcExtenderCarrierAnswerRefusesAnotherDataChannelLabel(t *testing.T)
 	if count := len(pair.extender.seenRemoteAddrs()); count != 0 {
 		t.Fatalf("the extender served %d streams on another label", count)
 	}
+}
+
+// Root cause: Answer parsed an offer of any size and counted any number of
+// candidate lines before handing it to pion. Observable: an offer over the
+// SDP byte cap or the candidate cap is refused with the too-large error and
+// no session is returned, while an offer at each cap is accepted.
+func TestWebRtcExtenderCarrierAnswerRejectsAnOversizedOffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	carrier := NewWebRtcExtenderCarrier(ctx, testWebRtcCarrierSettings(nil), nil)
+	defer carrier.Close()
+	handler := newTestWebRtcExtender(t, "")
+
+	for name, sdp := range map[string]string{
+		"bytes":      strings.Repeat("a", maxWebRtcExtenderOfferSdpByteCount+1),
+		"candidates": "v=0\r\n" + strings.Repeat("a=candidate:host 1 1 udp 1 192.0.2.1 1 typ host\r\n", maxWebRtcExtenderOfferCandidateLineCount+1),
+	} {
+		answer, done, err := carrier.Answer(ctx, webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}, handler)
+		if !errors.Is(err, errWebRtcExtenderOfferTooLarge) {
+			t.Fatalf("%s: err = %v, want errWebRtcExtenderOfferTooLarge", name, err)
+		}
+		if answer.SDP != "" || done != nil {
+			t.Fatalf("%s: answered %+v with a session", name, answer)
+		}
+	}
+
+	atCapCandidates := "v=0\r\n" + strings.Repeat("a=candidate:host 1 1 udp 1 192.0.2.1 1 typ host\r\n", maxWebRtcExtenderOfferCandidateLineCount)
+	if err := validateWebRtcExtenderOffer(atCapCandidates); err != nil {
+		t.Fatalf("candidates at the cap: %v", err)
+	}
+	atCapBytes := strings.Repeat("x", maxWebRtcExtenderOfferSdpByteCount)
+	if err := validateWebRtcExtenderOffer(atCapBytes); err != nil {
+		t.Fatalf("SDP at the byte cap: %v", err)
+	}
+}
+
+// Root cause: Answer's ice gather wait had no deadline of its own, so one
+// parked gather pinned an answer worker forever. Observable: a gather stuck
+// on an unreachable STUN hostname ends at the offer timeout with a deadline
+// error, and its resolver is canceled so the peer connection can close.
+func TestWebRtcExtenderCarrierAnswerTimesOutAParkedGather(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	blockedResolver := newBlockingIceResolver()
+	settings := DefaultWebRtcExtenderSettings()
+	settings.Log = NewNoopLogger()
+	settings.UseLoopbackOnlyIceInterfaces = true
+	settings.IceServerUrls = []string{"stun:stun.blocked.invalid:3478"}
+	settings.IceServerPoolUrls = nil
+	settings.StunGatherTimeout = time.Hour
+	settings.iceResolverForTest = blockedResolver.resolver
+	settings.ExtenderCarrierOpenTimeout = 100 * time.Millisecond
+	carrier := NewWebRtcExtenderCarrier(ctx, settings, nil)
+	defer carrier.Close()
+
+	dialSettings := DefaultWebRtcExtenderSettings()
+	dialSettings.Log = NewNoopLogger()
+	dialSettings.UseLoopbackOnlyIceInterfaces = true
+	dialSettings.IceServerPoolUrls = nil
+	peerConnection, cancelResolve, err := createWebRtcPeerConnection(ctx, false, dialSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancelResolve()
+		_ = peerConnection.Close()
+	}()
+	if _, err := peerConnection.CreateDataChannel(webRtcExtenderDataChannelLabel, nil); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := peerConnection.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherComplete := webrtc.GatheringCompletePromise(peerConnection)
+	if err := peerConnection.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherComplete
+
+	type answerResult struct {
+		done <-chan struct{}
+		err  error
+	}
+	results := make(chan answerResult, 1)
+	go func() {
+		_, done, err := carrier.Answer(ctx, *peerConnection.LocalDescription(), newTestWebRtcExtender(t, ""))
+		results <- answerResult{done: done, err: err}
+	}()
+	waitForIceResolveTestSignal(t, blockedResolver.entered, "extender STUN resolver entry")
+	select {
+	case result := <-results:
+		if !errors.Is(result.err, context.DeadlineExceeded) {
+			t.Fatalf("answer err = %v, want the per-offer timeout", result.err)
+		}
+		if result.done != nil {
+			t.Fatal("a timed-out answer returned a session")
+		}
+	case <-ctx.Done():
+		t.Fatal("the answer gather was not bounded by the offer timeout")
+	}
+	waitForIceResolveTestSignal(t, blockedResolver.exited, "extender STUN resolver exit")
 }
 
 // testWebRtcHoldHandler holds one answered stream open until the test ends it.

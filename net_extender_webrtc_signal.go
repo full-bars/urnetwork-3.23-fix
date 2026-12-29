@@ -50,6 +50,10 @@ const defaultWebRtcExtenderCarrierMaxAnsweredSessions = 64
 // it zero. A legitimate client holds a few streams to one extender.
 const defaultWebRtcExtenderCarrierMaxAnsweredSessionsPerSource = 8
 
+// signal byte cap for an encoded offer, checked before decoding it in the
+// signaling (an SDP with escaped newlines is larger than the SDP itself).
+const maxWebRtcExtenderOfferSignalByteCount = 64 * 1024
+
 // ErrWebRtcExtenderCarrierUnavailable is the dial of a webrtc profile through
 // connect settings that carry no carrier (ConnectSettings.WebRtcExtenderCarrier),
 // or through one that is closed or not built for this platform.
@@ -307,7 +311,7 @@ func (self *webRtcExtenderSignaling) answer(
 		}
 	}
 	var offer webrtc.SessionDescription
-	if err := json.Unmarshal(signal.Sdp, &offer); err != nil {
+	if maxWebRtcExtenderOfferSignalByteCount < len(signal.Sdp) || json.Unmarshal(signal.Sdp, &offer) != nil {
 		self.failedAnswerCount.Add(1)
 		releaseSession()
 		return

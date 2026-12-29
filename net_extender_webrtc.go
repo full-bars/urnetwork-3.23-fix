@@ -38,8 +38,10 @@ package connect
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +54,25 @@ import (
 // The data channel label of the carrier. A peer connection opened for the
 // carrier uses exactly this label; any other data channel on it is refused.
 const webRtcExtenderDataChannelLabel = "ur-extender"
+
+// Bounds on a dialer offer before the carrier hands its SDP to pion: a
+// legitimate offer is a few kilobytes with a handful of ICE candidates. The
+// offer also bounds how much the extender's gatherer and parser can be made
+// to hold per offer.
+const (
+	maxWebRtcExtenderOfferSdpByteCount       = 32 * 1024
+	maxWebRtcExtenderOfferCandidateLineCount = 64
+)
+
+var errWebRtcExtenderOfferTooLarge = errors.New("the webrtc offer is too large")
+
+func validateWebRtcExtenderOffer(sdp string) error {
+	if maxWebRtcExtenderOfferSdpByteCount < len(sdp) ||
+		maxWebRtcExtenderOfferCandidateLineCount < strings.Count(sdp, "a=candidate:") {
+		return errWebRtcExtenderOfferTooLarge
+	}
+	return nil
+}
 
 // WebRtcExtenderCarrier is one owner's carrier: the dial side on a device or
 // the operator, the answer side on an extender, or both.
@@ -280,8 +301,8 @@ func (self *WebRtcExtenderCarrier) DialWithExchanger(
 	owned := false
 	defer func() {
 		if !owned {
-			_ = peerConnection.Close()
 			cancelResolve()
+			_ = peerConnection.Close()
 		}
 	}()
 
@@ -419,6 +440,13 @@ func (self *WebRtcExtenderCarrier) Answer(
 	if handler == nil {
 		return webrtc.SessionDescription{}, nil, fmt.Errorf("the webrtc extender carrier has no stream handler")
 	}
+	if err := validateWebRtcExtenderOffer(offer.SDP); err != nil {
+		return webrtc.SessionDescription{}, nil, err
+	}
+	// One offer's negotiation, including its ice gather, is bounded so a
+	// parked gather cannot pin an answer worker forever.
+	negotiateCtx, cancelNegotiate := context.WithTimeout(ctx, self.openTimeout())
+	defer cancelNegotiate()
 	peerConnection, cancelResolve, err := self.newPeerConnection()
 	if err != nil {
 		return webrtc.SessionDescription{}, nil, err
@@ -426,8 +454,8 @@ func (self *WebRtcExtenderCarrier) Answer(
 	started := false
 	defer func() {
 		if !started {
-			_ = peerConnection.Close()
 			cancelResolve()
+			_ = peerConnection.Close()
 		}
 	}()
 
@@ -465,8 +493,8 @@ func (self *WebRtcExtenderCarrier) Answer(
 	}
 	select {
 	case <-gatherComplete:
-	case <-ctx.Done():
-		return webrtc.SessionDescription{}, nil, ctx.Err()
+	case <-negotiateCtx.Done():
+		return webrtc.SessionDescription{}, nil, negotiateCtx.Err()
 	case <-self.ctx.Done():
 		return webrtc.SessionDescription{}, nil, ErrWebRtcExtenderCarrierUnavailable
 	}
@@ -480,8 +508,8 @@ func (self *WebRtcExtenderCarrier) Answer(
 		released := false
 		defer func() {
 			if !released {
-				_ = peerConnection.Close()
 				cancelResolve()
+				_ = peerConnection.Close()
 				if self.answerReleasedForTest != nil {
 					self.answerReleasedForTest()
 				}

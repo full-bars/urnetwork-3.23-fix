@@ -5,6 +5,7 @@ package connect
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -382,6 +383,37 @@ func waitForTestAnsweredSessionCount(t *testing.T, manager *WebRtcManager, want 
 			t.Fatalf("answered sessions = %d, want %d", testAnsweredSessionCount(manager), want)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Root cause: offers were decoded and handed to SetRemoteDescription with no
+// size bound, letting one client force arbitrary parse and gather work.
+// Observable: an offer whose encoded SDP is over the signal cap is dropped
+// before decoding and counted as a failed answer, and never reaches the
+// answerer.
+func TestWebRtcExtenderSignalingDropsAnOversizedOffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	bridge := newTestSignalBridge()
+	_, dialerId := bridge.newManager(t, ctx, nil)
+	extender, _ := bridge.newManager(t, ctx, nil)
+	answerer := newTestOfferAnswerer()
+	extender.SetExtenderCarrierAnswerer(answerer)
+	answered := make(chan struct{}, 1)
+	extender.extenderCarrier.afterAnswerForTest = func() { answered <- struct{}{} }
+
+	oversized := []byte(`{"type":"offer","sdp":"` + strings.Repeat("a", maxWebRtcExtenderOfferSignalByteCount) + `"}`)
+	frame := webRtcExtenderSignalFrame(NewId(), protocol.SignalType_SdpOffer, oversized)
+	defer MessagePoolReturn(frame.MessageBytes)
+	if err := extender.receiveSignalWithKey(TransferPath{SourceId: dialerId}, TransferKey{}, frame); err != nil {
+		t.Fatal(err)
+	}
+	<-answered
+	if answerer.calls.Load() != 0 {
+		t.Fatal("an oversized offer reached the answerer")
+	}
+	if stats := extender.ExtenderCarrierSignalingStats(); stats.FailedAnswerCount != 1 || stats.DroppedOfferCount != 0 {
+		t.Fatalf("extender stats = %+v, want one failed answer", stats)
 	}
 }
 
