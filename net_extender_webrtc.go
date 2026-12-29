@@ -43,6 +43,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/datachannel"
@@ -460,8 +461,11 @@ func (self *WebRtcExtenderCarrier) Answer(
 	}()
 
 	openCh, failCh := watchWebRtcExtenderPeerConnection(peerConnection)
+	// one stream carries exactly one carrier channel: any channel after the
+	// first with the carrier label is closed when it opens
+	var carrierChannelClaimed atomic.Bool
 	peerConnection.OnDataChannel(func(dataChannel *webrtc.DataChannel) {
-		if dataChannel.Label() != webRtcExtenderDataChannelLabel {
+		if dataChannel.Label() != webRtcExtenderDataChannelLabel || !carrierChannelClaimed.CompareAndSwap(false, true) {
 			// installing a handler replaces pion's default one: close what the
 			// carrier does not consume. The channel has no stream yet when
 			// this runs, and a close before it opens reaches nothing, so the

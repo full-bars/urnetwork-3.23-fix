@@ -784,6 +784,90 @@ type testWebRtcHoldHandler struct {
 	release chan struct{}
 }
 
+// Root cause: a second data channel with the carrier label on the answer
+// side was accepted into the stream channel once the first was consumed and
+// left open and unread. Observable: after a first carrier channel is being
+// served, a second same-label channel from the same dialer is closed.
+func TestWebRtcExtenderCarrierAnswerClosesADuplicateCarrierChannel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pair := newTestWebRtcCarrierPair(t, ctx)
+	handler := &testWebRtcHoldHandler{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	defer close(handler.release)
+	pair.exchanger.answerer = pair.extenderCarrier.Answerer(handler)
+
+	peerConnection, cancelResolve, err := pair.dialerCarrier.newPeerConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancelResolve()
+		_ = peerConnection.Close()
+	}()
+	ordered := true
+	first, err := peerConnection.CreateDataChannel(webRtcExtenderDataChannelLabel, &webrtc.DataChannelInit{Ordered: &ordered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstOpened := make(chan struct{})
+	var firstOpenOnce sync.Once
+	first.OnOpen(func() { firstOpenOnce.Do(func() { close(firstOpened) }) })
+
+	offer, err := peerConnection.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherComplete := webrtc.GatheringCompletePromise(peerConnection)
+	if err := peerConnection.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherComplete
+	answer, err := pair.exchanger.ExchangeOffer(ctx, *peerConnection.LocalDescription())
+	if err != nil {
+		t.Fatalf("exchange: %v", err)
+	}
+	if err := peerConnection.SetRemoteDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstOpened:
+	case <-ctx.Done():
+		t.Fatal("the first carrier channel never opened")
+	}
+	select {
+	case <-handler.entered:
+	case <-ctx.Done():
+		t.Fatal("the carrier stream handler never started")
+	}
+	_ = first
+
+	second, err := peerConnection.CreateDataChannel(webRtcExtenderDataChannelLabel, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRead := make(chan error, 1)
+	second.OnOpen(func() {
+		detached, err := detachWithDeadline(second)
+		if err != nil {
+			secondRead <- err
+			return
+		}
+		_, err = detached.Read(make([]byte, 1024))
+		secondRead <- err
+	})
+	select {
+	case err := <-secondRead:
+		if err == nil {
+			t.Fatal("the extender served bytes on a duplicate carrier channel")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a duplicate carrier data channel stayed open and unread")
+	}
+}
+
 func (self *testWebRtcHoldHandler) HandleWebRtcExtenderStream(ctx context.Context, conn net.Conn) {
 	select {
 	case self.entered <- struct{}{}:
