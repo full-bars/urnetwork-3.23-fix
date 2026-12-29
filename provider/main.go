@@ -2778,15 +2778,15 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// not billable-today, so a box that is quiet after the midnight reset
 		// reads idle rather than unhealthy. A direct-only node has no proxy
 		// pool to judge and gets its verdict from the [profit] line instead.
+		verdict := ""
 		if hasProxies {
-			verdict := proxyHealthVerdict(uptime, deadConfirmDelay, counts.up, counts.dead, counts.degraded,
+			verdict = proxyHealthVerdict(uptime, deadConfirmDelay, counts.up, counts.dead, counts.degraded,
 				counts.held, serving, earliestHold(withoutDirectHeld(report.Held)))
-			// a tcp 443 that stays blocked keeps this host out of the extender list,
-			// which the proxy counts above never show
-			if clause := extenderBlockedClause(globalExtenderManager.Reading(), time.Now()); clause != "" {
-				verdict += " " + clause
-			}
-			tlog("%s\n", verdict)
+		}
+		// a tcp 443 that stays blocked keeps this host out of the extender list,
+		// which the proxy counts above never show
+		if line := withExtenderClause(verdict, extenderBlockedClause(globalExtenderManager.Reading(), time.Now())); line != "" {
+			tlog("%s\n", line)
 		}
 
 		// See desiredAddressesForHistoryPruning for why this isn't just

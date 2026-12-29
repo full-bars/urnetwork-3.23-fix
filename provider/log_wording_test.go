@@ -160,3 +160,17 @@ func TestDirectDownLineKeepsTheReason(t *testing.T) {
 		t.Fatalf("direct up = %q, want no line", got)
 	}
 }
+
+func TestExtenderClauseWithoutProxyVerdict(t *testing.T) {
+	clause := "Extender not listed: tcp 443 blocked for 20m."
+	for _, tc := range []struct{ verdict, clause, want string }{
+		{"", "", ""},
+		{"", clause, "❤️ [health] " + clause},
+		{"v.", clause, "v. " + clause},
+		{"v.", "", "v."},
+	} {
+		if got := withExtenderClause(tc.verdict, tc.clause); got != tc.want {
+			t.Errorf("withExtenderClause(%q, %q) = %q, want %q", tc.verdict, tc.clause, got, tc.want)
+		}
+	}
+}

@@ -122,6 +122,18 @@ func extenderBlockedClause(reading extenderControlReading, now time.Time) string
 	return fmt.Sprintf("Extender not listed: tcp 443 %s for %s.", who, span)
 }
 
+// withExtenderClause appends the blocked-port clause to the verdict. A node with
+// no proxies has no verdict, so the clause gets a line of its own there.
+func withExtenderClause(verdict, clause string) string {
+	switch {
+	case clause == "":
+		return verdict
+	case verdict == "":
+		return "❤️ [health] " + clause
+	}
+	return verdict + " " + clause
+}
+
 func untilSuffix(earliest time.Time) string {
 	if earliest.IsZero() {
 		return ""
