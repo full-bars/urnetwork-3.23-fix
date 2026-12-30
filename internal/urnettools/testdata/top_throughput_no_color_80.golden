@@ -10,7 +10,7 @@
 |            |                                   || moved        90G        -  |
 |   1.7 MiB/s+**************                     ||                            |
 |            |                   ****************||clients   212               |
-|     8 MiB/s+                                   ||sessions  pq200 cl12 tls3   |
+|     8 MiB/s+                                   ||sessions pqe 200 cl 12 tls 3|
 + Cube-root scale  ^ peak 5 MiB/s ---------------+|pressure  ###---------- 0.21|
 + Proxies ---------------------------------------+|                            |
 |connected  #################################- 58||                            |
