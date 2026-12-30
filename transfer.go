@@ -128,11 +128,13 @@ func DefaultClientSettings() *ClientSettings {
 	// but use upstream's `settings :=` form so the EncryptionSettings.IdleTimeout
 	// adjustment below has a named value to mutate before returning.
 	settings := &ClientSettings{
-		SendBufferSize:          DefaultTransferBufferSize,
-		ForwardBufferSize:       DefaultTransferBufferSize,
-		ReadTimeout:             30 * time.Second,
-		BufferTimeout:           15 * time.Second,
-		ControlPingTimeout:      30 * time.Second,
+		SendBufferSize:    DefaultTransferBufferSize,
+		ForwardBufferSize: DefaultTransferBufferSize,
+		ReadTimeout:       30 * time.Second,
+		BufferTimeout:     15 * time.Second,
+		// off: the platform ignores ControlPing and keeps a client by its attached
+		// connection, so it only cost bytes on every idle proxy
+		ControlPingTimeout:      0,
 		SendBufferSettings:      DefaultSendBufferSettings(),
 		ReceiveBufferSettings:   DefaultReceiveBufferSettings(),
 		ForwardBufferSettings:   DefaultForwardBufferSettings(),
