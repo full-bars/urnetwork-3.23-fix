@@ -1172,7 +1172,8 @@ With no held slots the wording is the same as before. When nothing is up and slo
 | Field | Meaning |
 |---|---|
 | Timestamp | RFC3339 UTC. |
-| `RECOVERED` | A proxy that was down came back up. `after=` shows how long it was down (only when a `downSince` was recorded). |
+| `CONNECTED` | A proxy connected for the first time. |
+| `RECOVERED` | A proxy that was down came back up. `after=` shows how long it was down. |
 | `DROPPED` | A proxy that was up went down (worked before, now not). |
 | `NEVER UP` | A proxy that never connected within a full pulse cycle. Emitted **once per proxy** (the `deadLogged` latch) prevents repeat rows for the same proxy. |
 
@@ -1433,7 +1434,7 @@ Printed at most once a minute, and only when a total changed or the traffic tota
 |---|---|
 | `post-quantum` / `classical` | All-time end-to-end tunnel opens by key-exchange family. |
 | `contracts_acquired` / `denied` | All-time bandwidth contracts won and lost. |
-| `proxies_recovered` / `lost` | All-time proxy health transitions. |
+| `proxies_recovered` / `lost` | All-time count of proxy connections that dropped (`lost`) and came back (`proxies_recovered`). A first connection and a platform client limit hold are not counted, and the direct connection is not a proxy. Totals saved by older versions include those cases. |
 | `billable_total` | Billable bytes relayed. The `since` after it dates the traffic total, which a traffic reset can make newer than the first one. |
 | `start approximate, totals include earlier history` | The store was written by an older build, so the real start date is not known. |
 

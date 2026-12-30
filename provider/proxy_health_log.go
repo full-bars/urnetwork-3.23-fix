@@ -280,7 +280,8 @@ func formatEventLines(r connect.ProxyHealthReport, now time.Time) []string {
 		if e.After > 0 {
 			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | after=%-7s |", ts, "RECOVERED", p, e.Address, e.After.Round(time.Second)))
 		} else {
-			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | %-13s |", ts, "RECOVERED", p, e.Address, ""))
+			// it was never down, so it did not recover
+			lines = append(lines, fmt.Sprintf("| %s | %-9s | %-16s | %-21s | %-13s |", ts, "CONNECTED", p, e.Address, ""))
 		}
 	}
 	for _, e := range r.NewlyDegraded {

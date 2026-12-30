@@ -270,6 +270,7 @@ type proxyHealth struct {
 	downSince       time.Time // when currentlyUp last went false (for recovery latency)
 	lastSeenUp      bool      // currentlyUp as of the previous heartbeat (baseline)
 	deadLogged      bool      // a confirmed-dead event has been emitted for this proxy
+	heldDrop        bool      // the last drop was a platform client limit hold
 	bw              *ProxyBandwidth
 	failures        ProxyFailureCounters
 	lastError       string
@@ -380,9 +381,7 @@ var (
 	// total for usage history. Guarded by proxyHealthMu.
 	proxyUsageRetiredByKey = map[string]ProxyUsageCounters{}
 
-	proxyLifetimeRecovered int
-	proxyLifetimeLost      int
-	proxyBaselineSet       bool
+	proxyBaselineSet bool
 )
 
 // retiredProxyIdleTakes allows roughly ten minutes for late writes at the
@@ -536,6 +535,19 @@ func SavedProxyUnreached() int {
 // Protected by proxyHealthMu.
 var proxyConnectEvents, proxyDisconnectEvents int
 
+// proxyRecoverEvents and proxyLossEvents feed the "recovered" and "lost"
+// totals. A first connection is not a recovery, and a client limit hold is
+// neither a loss nor, when it lifts, a recovery. Protected by proxyHealthMu.
+var proxyRecoverEvents, proxyLossEvents int
+
+// ProxyRecoveryEvents returns how often a proxy came back after it was lost, and
+// how often one was lost, since process start. The direct slot is not counted.
+func ProxyRecoveryEvents() (recovered, lost int) {
+	proxyHealthMu.Lock()
+	defer proxyHealthMu.Unlock()
+	return proxyRecoverEvents, proxyLossEvents
+}
+
 // ProxyConnectionEvents returns the proxy connections and disconnections since
 // process start.
 func ProxyConnectionEvents() (connections, disconnections int) {
@@ -554,7 +566,11 @@ func markProxyUp(index int) {
 		delete(savedUnreached, h.key)
 		if !h.currentlyUp && h.key != "direct" {
 			proxyConnectEvents++
+			if !h.downSince.IsZero() && !h.heldDrop {
+				proxyRecoverEvents++
+			}
 		}
+		h.heldDrop = false
 		h.currentlyUp = true
 		h.everUp = true
 		h.connecting = false
@@ -608,6 +624,12 @@ func markProxyDown(index int) {
 		if h.currentlyUp {
 			if h.key != "direct" {
 				proxyDisconnectEvents++
+				// the hold is noted before the transport it closed goes down
+				if h.clientLimitUntil(time.Now()).IsZero() {
+					proxyLossEvents++
+				} else {
+					h.heldDrop = true
+				}
 			}
 			h.downSince = time.Now()
 		}
@@ -1481,10 +1503,8 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 					ev.After = now.Sub(h.downSince)
 				}
 				r.Recovered = append(r.Recovered, ev)
-				proxyLifetimeRecovered++
 			case !h.currentlyUp && h.lastSeenUp && until.IsZero():
 				r.NewlyDegraded = append(r.NewlyDegraded, ProxyEvent{Index: idx, Address: h.address})
-				proxyLifetimeLost++
 			}
 		}
 
@@ -1499,8 +1519,8 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 	}
 
 	proxyBaselineSet = true
-	r.LifetimeRecovered = proxyLifetimeRecovered
-	r.LifetimeLost = proxyLifetimeLost
+	r.LifetimeRecovered = proxyRecoverEvents
+	r.LifetimeLost = proxyLossEvents
 	return r
 }
 
@@ -1649,8 +1669,7 @@ func ResetProxyHealthForTesting() {
 	proxyConnectEvents, proxyDisconnectEvents = 0, 0
 	retiredSession = sessionUsage{}
 	retiredTraffic = ProxyBandwidthTraffic{}
-	proxyLifetimeRecovered = 0
-	proxyLifetimeLost = 0
+	proxyRecoverEvents, proxyLossEvents = 0, 0
 	proxyBaselineSet = false
 	proxyHealthMu.Unlock()
 }

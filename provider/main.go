@@ -2482,6 +2482,8 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 	var peak trafficPeak
 	velocity := trafficVelocity{lastLog: time.Now()}
 	var display proxyHealthDisplay
+	// the recovery totals already given to the all-time store
+	var prevRecovered, prevLost int
 
 	for {
 		select {
@@ -2589,16 +2591,13 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		tlog("%s\n", windowLine)
 		tlog("%s\n", restartLine)
 		tlog("%s\n", governHealthLine(connect.GovernorStatusNow()))
-		// Feed the persistent all-time store: this loop is the exclusive
-		// consumer of the heartbeat report, so transition deltas are
-		// captured exactly once, here. Lost = up->down EVENTS only:
-		// NewlyDegraded (was up, went down) plus NewlyDead (never-up,
-		// newly confirmed dead). report.Dead is the COMPLETE currently-
-		// dead list rebuilt every tick — counting it here would inflate
-		// the persisted counter on every tick a proxy stays dead.
-		lifetimeStore.Add(0, 0, 0, 0,
-			uint64(len(report.Recovered)),
-			uint64(len(report.NewlyDegraded))+uint64(len(report.NewlyDead)), 0)
+		// Feed the persistent all-time store: this loop is its only feeder for
+		// these two counters. They are counted at each connection change, so a
+		// flap between two heartbeats is in them. A proxy that never connected
+		// was not lost.
+		recovered, lost := connect.ProxyRecoveryEvents()
+		lifetimeStore.Add(0, 0, 0, 0, uint64(recovered-prevRecovered), uint64(lost-prevLost), 0)
+		prevRecovered, prevLost = recovered, lost
 		if line := directDownLine(report); line != "" {
 			tlog("%s\n", line)
 		}

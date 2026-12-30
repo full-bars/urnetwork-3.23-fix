@@ -13,8 +13,7 @@ func resetProxyHealthForTest() {
 	proxyHealthByIndex = map[int]*proxyHealth{}
 	proxyRetiredV6 = ProxyBandwidthFamily{}
 	retiredTraffic = ProxyBandwidthTraffic{}
-	proxyLifetimeRecovered = 0
-	proxyLifetimeLost = 0
+	proxyRecoverEvents, proxyLossEvents = 0, 0
 	proxyBaselineSet = false
 }
 
@@ -196,14 +195,14 @@ func TestProxyHealthHeartbeatTransitions(t *testing.T) {
 		t.Fatalf("first call lifetime counters should be 0, got %+v", r)
 	}
 
-	// Proxy 0 comes up -> recovered=1 (first-ever connect, after omitted).
+	// Proxy 0 comes up: a transition, but a first connection is no recovery.
 	markProxyUp(0)
 	r = ProxyHealthHeartbeat(false)
 	if len(r.Recovered) != 1 || r.Recovered[0].Index != 0 {
 		t.Fatalf("Recovered = %+v, want [idx 0]", r.Recovered)
 	}
-	if r.LifetimeRecovered != 1 {
-		t.Fatalf("LifetimeRecovered = %d, want 1", r.LifetimeRecovered)
+	if r.LifetimeRecovered != 0 {
+		t.Fatalf("LifetimeRecovered = %d, want 0", r.LifetimeRecovered)
 	}
 
 	// Proxy 1 comes up then drops -> NewlyDegraded=1, lifetime_lost=1.
@@ -214,8 +213,8 @@ func TestProxyHealthHeartbeatTransitions(t *testing.T) {
 	if len(r.NewlyDegraded) != 1 || r.NewlyDegraded[0].Index != 1 {
 		t.Fatalf("NewlyDegraded = %+v, want [idx 1]", r.NewlyDegraded)
 	}
-	if r.LifetimeLost != 1 || r.LifetimeRecovered != 2 {
-		t.Fatalf("lifetime = (rec %d, lost %d), want (2,1)", r.LifetimeRecovered, r.LifetimeLost)
+	if r.LifetimeLost != 1 || r.LifetimeRecovered != 0 {
+		t.Fatalf("lifetime = (rec %d, lost %d), want (0,1)", r.LifetimeRecovered, r.LifetimeLost)
 	}
 
 	// confirmDead=true: proxy 1 (was up, now down, everUp=true) is degraded, not dead.
@@ -263,8 +262,8 @@ func TestProxyHealthHeartbeatFlappingCountsTwice(t *testing.T) {
 	markProxyUp(0)
 	r := ProxyHealthHeartbeat(false) // recovered #2
 
-	if r.LifetimeRecovered != 2 {
-		t.Fatalf("LifetimeRecovered = %d, want 2 (event semantics)", r.LifetimeRecovered)
+	if r.LifetimeRecovered != 1 || r.LifetimeLost != 1 {
+		t.Fatalf("lifetime = (rec %d, lost %d), want (1,1)", r.LifetimeRecovered, r.LifetimeLost)
 	}
 }
 
