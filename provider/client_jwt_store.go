@@ -237,10 +237,10 @@ func (s *clientJWTStore) loadLocked() {
 		path := s.path + ".corrupt"
 		if prev, err := os.ReadFile(path); err != nil || !bytes.Equal(prev, data) {
 			if err := atomicWriteFileSynced(path, data, 0600); err != nil {
-				tlog("[jwt-store] could not save damaged login file: %v\n", err)
+				tlog("[identity] could not save damaged login file: %v\n", err)
 			}
 		}
-		tlog("⚠️ [jwt-store] corrupt %s, keeping file for recovery\n", s.path)
+		tlog("⚠️ [identity] corrupt %s, keeping file for recovery\n", s.path)
 		return
 	}
 
@@ -258,11 +258,11 @@ func (s *clientJWTStore) loadLocked() {
 	total := len(entries)
 	kept := len(pruned)
 	if total == 0 {
-		tlog("🔥 [hot-restart] no stored client identities found; all proxies will mint fresh on first auth\n")
+		tlog("🔥 [identity] no stored client identities found; all proxies will mint fresh on first auth\n")
 	} else if kept < total {
-		importantLogf("🔥 [hot-restart] loaded %d stored identities (%d pruned: proxy no longer configured and unused for over 90d); carrying forward %d\n", total, total-kept, kept)
+		importantLogf("🔥 [identity] loaded %d stored identities (%d pruned: proxy no longer configured and unused for over 90d); carrying forward %d\n", total, total-kept, kept)
 	} else {
-		tlog("🔥 [hot-restart] loaded %d stored identities; carrying forward all %d\n", total, kept)
+		tlog("🔥 [identity] loaded %d stored identities; carrying forward all %d\n", total, kept)
 	}
 }
 
@@ -305,19 +305,19 @@ func (s *clientJWTStore) snapshotLocked(data []byte, count int) {
 	// against — can't leave a truncated backup behind.
 	tmp := bak + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		tlog("⚠️ [jwt-store] snapshot to %s failed: %v\n", bak, err)
+		tlog("⚠️ [identity] snapshot to %s failed: %v\n", bak, err)
 		return
 	}
 	if err := os.Rename(tmp, bak); err != nil {
 		// Best-effort: drop the tmp half so it doesn't accumulate.
 		_ = os.Remove(tmp)
-		tlog("⚠️ [jwt-store] snapshot to %s failed: %v\n", bak, err)
+		tlog("⚠️ [identity] snapshot to %s failed: %v\n", bak, err)
 		return
 	}
 	if count > 0 {
-		tlog("📸 [jwt-store] snapshot saved to %s (%d entries)\n", bak, count)
+		tlog("📸 [identity] snapshot saved to %s (%d entries)\n", bak, count)
 	} else {
-		tlog("📸 [jwt-store] snapshot saved to %s (empty store)\n", bak)
+		tlog("📸 [identity] snapshot saved to %s (empty store)\n", bak)
 	}
 	pruneOldBackupsLocked(dir, base)
 }
@@ -332,7 +332,7 @@ func pruneOldBackupsLocked(dir, base string) {
 	sort.Strings(entries) // oldest first
 	for _, old := range entries[:len(entries)-clientJWTMaxBackups] {
 		if err := os.Remove(old); err != nil {
-			tlog("⚠️ [jwt-store] failed to prune old backup %s: %v\n", old, err)
+			tlog("⚠️ [identity] failed to prune old backup %s: %v\n", old, err)
 		}
 	}
 }
@@ -634,7 +634,7 @@ func (s *clientJWTStore) flushChecked(site, op string, upserts map[string]client
 	mergedBeforePrune := len(merged)
 	merged = pruneStaleEntries(merged, s.configured, s.pruneTime())
 	if n := mergedBeforePrune - len(merged); n > 0 {
-		importantLogf("[jwt-store] pruned %d stored identities (proxy no longer configured and unused for over 90d)\n", n)
+		importantLogf("[identity] pruned %d stored identities (proxy no longer configured and unused for over 90d)\n", n)
 	}
 
 	for _, key := range deletes {
@@ -807,7 +807,7 @@ func (s *clientJWTStore) AdoptLegacy(desired []*connect.ProxySettings) (adopted,
 	// One flush for the whole adoption, however many logins moved.
 	if len(upserts) > 0 || len(deletes) > 0 {
 		if err := s.flushBatchLocked(upserts, deletes); err != nil {
-			tlog("⚠️ [jwt-store] failed to persist %d adopted logins (%d legacy slots dropped): %v\n", len(upserts), len(deletes), err)
+			tlog("⚠️ [identity] failed to persist %d adopted logins (%d legacy slots dropped): %v\n", len(upserts), len(deletes), err)
 		}
 	}
 	return adopted, split

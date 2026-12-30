@@ -6627,7 +6627,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 				}
 			}
 			if !haveCurrentNetworkId || (entry.NetworkID != "" && entry.NetworkID != currentNetworkId) {
-				tlog("🔥 [hot-restart] %s: network_id mismatch (stored=%q current=%q have_current=%v), minting fresh\n", displayKey, entry.NetworkID, currentNetworkId, haveCurrentNetworkId)
+				tlog("🔥 [identity] %s: network_id mismatch (stored=%q current=%q have_current=%v), minting fresh\n", displayKey, entry.NetworkID, currentNetworkId, haveCurrentNetworkId)
 			} else if network := accountNetworkId(entry.ByClientJWT); network != "" && network != currentNetworkId {
 				return "", connect.Id{}, false, &storedRenewalFailure{errors.New("saved token belongs to a different network")}
 			} else {
@@ -6660,10 +6660,10 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 							if errors.Is(putErr, errIdentityOwnershipChanged) {
 								// Another writer now owns this slot: the renewed
 								// token must not become the slot's credential.
-								tlog("🔥 [hot-restart] %s: renewal of identity %s was refused by the store: %v\n", displayKey, parsedId, putErr)
+								tlog("🔥 [identity] %s: renewal of identity %s was refused by the store: %v\n", displayKey, parsedId, putErr)
 								return "", connect.Id{}, false, &storedRenewalFailure{storedRenewalError(opts, byJwt, fmt.Errorf("renewal of %s refused by the client store: %w", parsedId, putErr))}
 							}
-							tlog("⚠️ [jwt-store] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
+							tlog("⚠️ [identity] failed to persist renewed client JWT for %s: %v\n", displayKey, putErr)
 						}
 						return renewedJwt, parsedId, true, nil
 					}
@@ -6710,7 +6710,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 						NetworkID:   currentNetworkId,
 						MintedAt:    entry.MintedAt,
 					}, func() bool { return ctx == nil || identityCurrent(ctx, identityKey) }); putErr != nil {
-						tlog("⚠️ [jwt-store] failed to self-heal network_id for %s: %v\n", displayKey, putErr)
+						tlog("⚠️ [identity] failed to self-heal network_id for %s: %v\n", displayKey, putErr)
 					}
 				}
 				// Stamp the reuse (in memory, throttled to once a day) so an entry
@@ -6832,7 +6832,7 @@ func provideAuth(ctx context.Context, clientStrategy *connect.ClientStrategy, ap
 		NetworkID:   currentNetworkId,
 		MintedAt:    time.Now(),
 	}); putErr != nil {
-		tlog("⚠️ [jwt-store] failed to persist client JWT for %s: %v\n", displayKey, putErr)
+		tlog("⚠️ [identity] failed to persist client JWT for %s: %v\n", displayKey, putErr)
 	}
 	resetRecoveryRefusals(byJwt, time.Now())
 

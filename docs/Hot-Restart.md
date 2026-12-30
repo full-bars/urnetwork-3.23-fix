@@ -43,7 +43,7 @@ urnet-tools proxy ids
 Startup and per-slot logs state what happened:
 
 ```
-🔥 [hot-restart] loaded 12 stored identities (0 pruned as stale >30d); carrying forward 12
+🔥 [identity] loaded 12 stored identities (0 pruned as stale >30d); carrying forward 12
 ♻️ client_id: 4f2c... (reused)
 ✨ client_id: 91bd... (new)
 ```
@@ -150,13 +150,13 @@ Both routes replace the stored identity for every slot that connects. Turning re
 
 **Ids churn on every restart.** Check `urnet-tools set hot-restart` first, then `URNETWORK_HOT_RESTART` in the unit environment or the container spec. A container recreated without a persistent state volume also churns, because the store is gone each time.
 
-**`🔥 [hot-restart] network_id mismatch` in the log.** The account JWT now carries a different `network_id` than the stored entry, usually after switching accounts or networks. The old entries cannot be reused and are replaced on the next auth.
+**`🔥 [identity] network_id mismatch` in the log.** The account JWT now carries a different `network_id` than the stored entry, usually after switching accounts or networks. The old entries cannot be reused and are replaced on the next auth.
 
 **`client limit exceeded`.** The platform refused a new client because the account is at its concurrent client limit. Churn makes this more likely: every fresh mint adds a row. Reuse reduces it.
 
 **A slot comes back with a new id even though reuse is on.** Either the entry aged past the 30 day prune, the token could not be renewed, or the state dir changed. The log line for the slot says which path was taken.
 
-**Store reported as corrupt.** The provider logs `⚠️ [jwt-store] corrupt ... starting fresh` and mints new identities. The previous bytes are kept in a snapshot beside the store for inspection.
+**Store reported as corrupt.** The provider logs `⚠️ [identity] corrupt ... starting fresh` and mints new identities. The previous bytes are kept in a snapshot beside the store for inspection.
 
 ## Verifying reuse after a restart
 

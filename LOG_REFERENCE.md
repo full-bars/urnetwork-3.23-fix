@@ -1851,20 +1851,20 @@ The thrash watchdog also has a heap rule: a heap at least 1.4 times its soft lim
 
 ---
 
-## 🔥 Hot Restart and the Identity Store (`[hot-restart]`, `[jwt-store]`, `[jwt-renew]`, `[proxy][identity]`)
+## 🔥 Hot Restart and the Identity Store (`[identity]`, `[jwt-renew]`, `[proxy][identity]`)
 
 A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` so a restart reuses the same client id instead of minting a new one and losing that identity's history. These lines say what happened to those logins.
 
 ```text
-🔥 [hot-restart] loaded 812 stored identities; carrying forward all 812
-🔥 [hot-restart] loaded 830 stored identities (18 pruned as stale >30d); carrying forward 812
-🔥 [hot-restart] no stored client identities found; all proxies will mint fresh on first auth
-🔥 [hot-restart] 203.0.113.9:1080: stored client JWT expired, renewed identity 019e2d83-3118-5186-995f-aabe3b2dcf0b
-🔥 [hot-restart] 203.0.113.9:1080: network_id mismatch (stored="..." current="...", have_current=true), minting fresh
-⚠️ [jwt-store] corrupt /home/user/.urnetwork/.client_jwts.json, starting fresh: <error>
-📸 [jwt-store] snapshot saved to <path> (812 entries)
-⚠️ [jwt-store] snapshot to <path> failed: <error>
-⚠️ [jwt-store] failed to prune old backup <path>: <error>
+🔥 [identity] loaded 812 stored identities; carrying forward all 812
+🔥 [identity] loaded 830 stored identities (18 pruned as stale >30d); carrying forward 812
+🔥 [identity] no stored client identities found; all proxies will mint fresh on first auth
+🔥 [identity] 203.0.113.9:1080: stored client JWT expired, renewed identity 019e2d83-3118-5186-995f-aabe3b2dcf0b
+🔥 [identity] 203.0.113.9:1080: network_id mismatch (stored="..." current="...", have_current=true), minting fresh
+⚠️ [identity] corrupt /home/user/.urnetwork/.client_jwts.json, starting fresh: <error>
+📸 [identity] snapshot saved to <path> (812 entries)
+⚠️ [identity] snapshot to <path> failed: <error>
+⚠️ [identity] failed to prune old backup <path>: <error>
 [identity] proxy[7] same-ID renewal reports missing client, checking again before replacement
 [identity] progress: 583 rejected, 40 replaced, 543 waiting
 [identity] proxy[7] replacement deferred (client or rate limit), keeping saved identity
@@ -1874,13 +1874,13 @@ A provider keeps one client login per proxy in `~/.urnetwork/.client_jwts.json` 
 
 | Message | Meaning |
 |---|---|
-| `[hot-restart] loaded N stored identities` | Once at start. `carrying forward` is how many will be reused. Entries for proxies that have not reconnected in 30 days are pruned and counted. |
+| `[identity] loaded N stored identities` | Once at start. `carrying forward` is how many will be reused. Entries for proxies that have not reconnected in 30 days are pruned and counted. |
 | `[jwt-renew] ... the platform refused the renewal` | The platform answered and said no, so the identity can be removed. The provider keeps the identity and tries again. With hot restart on, a restart reuses the saved login until it expires. A restart after that tries to renew it, and makes a new identity only if the platform refuses. |
-| `[hot-restart] no stored client identities found` | An empty store: every proxy mints a fresh identity on its first sign-in. Expected on a first start, a warning after a restart. |
-| `[hot-restart] <key>: stored client JWT expired, renewed identity <id>` | The saved login had aged out and was renewed under the same client id. The identity and its history survive. |
-| `[hot-restart] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |
-| `[jwt-store] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
-| `[jwt-store] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
+| `[identity] no stored client identities found` | An empty store: every proxy mints a fresh identity on its first sign-in. Expected on a first start, a warning after a restart. |
+| `[identity] <key>: stored client JWT expired, renewed identity <id>` | The saved login had aged out and was renewed under the same client id. The identity and its history survive. |
+| `[identity] <key>: network_id mismatch ... minting fresh` | The saved login belongs to a different network (for example after switching accounts), so it is not reused. |
+| `[identity] corrupt ..., starting fresh` | The store file could not be read. A snapshot of the unreadable bytes is taken first (the `snapshot saved` line), then every proxy mints fresh. |
+| `[identity] snapshot saved` / `snapshot ... failed` / `failed to prune old backup` | Pre-restart copies of the store. Failures are warnings only and do not stop the provider. At most 10 snapshots are kept. |
 | `[identity] ... same-ID renewal reports missing client` | The platform cannot find this slot's client on the same network. The provider checks again after a delay. |
 | `[identity] progress: ...` | How many slots have been confirmed missing, how many received a stored replacement, and how many are waiting in line now. |
 | `[identity] ... replacement deferred` | The slot keeps its saved login and waits in line or for a refusal hold. The reason can be a hold, a shared create turn, a changed owner, the attempt budget or a storage error. The provider retries automatically. |

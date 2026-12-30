@@ -28,7 +28,7 @@ func TestJWTStoreFailedWriteNotCompleted(t *testing.T) {
 	if putErr == nil {
 		t.Fatal("expected failure")
 	}
-	if s.attempts != 0 || s.flushes != 0 || strings.Contains(out, "[jwt-store] write") || strings.Contains(out, "client_jwt_store: save") {
+	if s.attempts != 0 || s.flushes != 0 || strings.Contains(out, "[identity] write") || strings.Contains(out, "client_jwt_store: save") {
 		t.Fatalf("refused write counted as attempted: attempts=%d flushes=%d log=%s", s.attempts, s.flushes, out)
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, ".client_jwts-*.tmp"))
