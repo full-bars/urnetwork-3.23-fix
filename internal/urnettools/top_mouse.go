@@ -45,6 +45,12 @@ func (m *topModel) mouseHandle(ev tcellui.Event) topEffect {
 				dir = -1
 			}
 			m.gorScroll = min(max(m.gorScroll+dir, 0), max(0, len(m.rt.groups.Groups)-m.gorHeight))
+		case ev.Action == tcellui.MouseWheel && m.panel == "extender":
+			dir := 1
+			if ev.Button == tcellui.MouseWheelUp {
+				dir = -1
+			}
+			m.scrollPopup(dir)
 		}
 		return topNone
 	}
@@ -59,6 +65,7 @@ func (m *topModel) mouseHandle(ev tcellui.Event) topEffect {
 			m.proxyPopupAt(ev.X, ev.Y)
 		}
 		m.hover = name
+		m.extTipY = max(0, m.extenderTipAt(ev.X, ev.Y))
 		return topNone
 	case tcellui.MousePress:
 		if ev.Button != tcellui.MouseLeft {
@@ -190,6 +197,9 @@ func (m *topModel) mouseWheel(name string, ev tcellui.Event) {
 		dir = -1
 	}
 	switch name {
+	case "box:extender":
+		m.extScroll = min(max(m.extScroll+dir, 0), m.extScrollMax)
+		m.extTipY = 0
 	case "box:events":
 		m.scrollEvents(dir)
 	case "box:internals":
@@ -269,5 +279,5 @@ func (m *topModel) drawHover(b *tui.Buffer) {
 // highlight and the proxy popup. The run loop redraws for a move only when it
 // changed, so a pointer drifting inside one region costs nothing.
 func (m *topModel) hoverSignature() string {
-	return fmt.Sprint(m.hover, "|", m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices, "|", m.proxyHeatmapLinked, m.proxyLinkedCurX, m.proxyLinkedCurY)
+	return fmt.Sprint(m.hover, "|", m.extTipY, "|", m.extScroll, "|", m.panelScroll, "|", m.proxyPopup, m.proxyPopupX, m.proxyPopupY, m.proxyPopupIndices, "|", m.proxyHeatmapLinked, m.proxyLinkedCurX, m.proxyLinkedCurY)
 }

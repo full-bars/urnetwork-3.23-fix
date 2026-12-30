@@ -179,23 +179,36 @@ func (m *topModel) drawExtenderPopup(content *tui.Buffer) string {
 		content.Put("no data", 0, 0, th.Dim)
 		return "X or Esc closes"
 	}
-	maxScroll := max(0, len(rows)-content.Height())
-	m.panelScroll = min(max(m.panelScroll, 0), maxScroll)
-	start := m.panelScroll
-	for i := start; i < len(rows); i++ {
-		y := i - start
-		if y >= content.Height() {
-			break
-		}
-		row := rows[i]
+	// A long value continues on the next line, so nothing is cut.
+	type line struct {
+		col        int
+		key, value string
+		level      topLevel
+	}
+	var lines []line
+	for _, row := range rows {
 		col := 10
 		if len(row.key) >= col {
 			col = len(row.key) + 1
 		}
-		m.kvAt(content, col, y, row.key, row.value, m.style(row.level))
+		for i, part := range wrapFull(row.value, content.Width()-col) {
+			key := ""
+			if i == 0 {
+				key = row.key
+			}
+			lines = append(lines, line{col, key, part, row.level})
+		}
+	}
+	maxScroll := max(0, len(lines)-content.Height())
+	m.panelScroll = min(max(m.panelScroll, 0), maxScroll)
+	start := m.panelScroll
+	for i := start; i < len(lines) && i-start < content.Height(); i++ {
+		l := lines[i]
+		content.Put(l.key, 0, i-start, th.Dim)
+		content.Put(l.value, l.col, i-start, m.style(l.level))
 	}
 	if maxScroll > 0 {
-		return fmt.Sprintf("X or Esc closes   Up/Down scroll (%d-%d/%d)", start+1, min(len(rows), start+content.Height()), len(rows))
+		return fmt.Sprintf("X or Esc closes   Up/Down scroll (%d-%d/%d)", start+1, min(len(lines), start+content.Height()), len(lines))
 	}
 	return "X or Esc closes"
 }

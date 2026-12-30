@@ -237,22 +237,3 @@ func (m *topModel) applyExtender(gen int, reading ExtenderReading) {
 		m.providerExt[m.cur] = reading
 	}
 }
-
-func (m *topModel) drawExtender(b *tui.Buffer) {
-	th := m.theme
-	rows := extenderBoxRowsForHeight(m.extender, m.now(), th.ASCII, b.Height())
-	if len(rows) == 0 {
-		b.Put("no data", 0, 0, th.Dim)
-		return
-	}
-	for y, row := range rows {
-		if y >= b.Height() {
-			return
-		}
-		col := 8
-		if len(row.key) >= col {
-			col = len(row.key) + 1
-		}
-		m.kvAt(b, col, y, row.key, row.value, m.style(row.level))
-	}
-}

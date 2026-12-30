@@ -44,11 +44,11 @@ func (m *topModel) drawBytesPage(b *tui.Buffer, content tui.Rect) {
 	fb := m.liveFamilyBytes
 	if !fb.ok {
 		box.Put("unavailable", 0, 6, th.Dim)
-		m.drawBytesExtender(box, 8)
+		m.drawBytesExtenderStatus(box, m.drawBytesExtender(box, 8)+1)
 		return
 	}
 	m.familyBarRow(box, 6, "billable", fb.billableV4, fb.billableV6)
 	m.familyBarRow(box, 7, "moved", fb.totalV4, fb.totalV6)
 	box.Put(tui.Truncate("moved counts socket bytes", box.Width(), th.ASCII), 0, 8, th.Dim)
-	m.drawBytesExtender(box, 10)
+	m.drawBytesExtenderStatus(box, m.drawBytesExtender(box, 10)+1)
 }

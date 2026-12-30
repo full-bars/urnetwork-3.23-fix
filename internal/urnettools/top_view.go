@@ -112,6 +112,9 @@ func (m *topModel) render(b *tui.Buffer) {
 			m.drawProxyPopup(b)
 		}
 	}
+	if m.extTipY > 0 && m.panel == "" {
+		m.drawExtenderTip(b)
+	}
 	if m.panel != "" {
 		m.drawDetails(b)
 	}
@@ -187,6 +190,7 @@ func (m *topModel) drawFrame(b *tui.Buffer) {
 			m.record(p.hint.name, p.rect)
 		}
 	}
+	m.extRect, m.extCuts = tui.Rect{}, nil
 	m.selectedPage().draw(m, b, content)
 	// An operator hovering a divider sees it is draggable.
 	m.drawHover(b)
@@ -328,6 +332,7 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 	m.drawResources(box(side[1], "resources", "Resources"))
 	internalsAt := 2
 	if showExtender {
+		m.extRect = tui.Rect{X: side[2].X + 1, Y: side[2].Y + 1, W: max(0, side[2].W-2), H: max(0, side[2].H-2)}
 		m.drawExtender(box(side[2], "extender", "Extender"))
 		internalsAt = 3
 	}

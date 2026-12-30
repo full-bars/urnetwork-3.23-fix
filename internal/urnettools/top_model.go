@@ -442,6 +442,14 @@ type topModel struct {
 	// regions is the hit map for the last frame, rebuilt by every render.
 	regions []topRegion
 	// hover is the name of the region under the cursor, for hover highlighting.
+	// The Extender box of the last frame: its inner cells, the rows that did
+	// not fit, the scroll offset and the row of the hover tip (0 for none).
+	extRect      tui.Rect
+	extCuts      []topExtenderCut
+	extScroll    int
+	extScrollMax int
+	extTipY      int
+
 	hover string
 
 	// layout is the operator's arrangement of the screen; zero values are the

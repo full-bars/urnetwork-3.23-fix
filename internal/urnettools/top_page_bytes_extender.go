@@ -115,16 +115,16 @@ func (m *topModel) stackedBar(box *tui.Buffer, x, y, width int, frac, v4, v6 flo
 // drawBytesExtender draws the extender block from row y down: the headline, the
 // bar of all ports and one row per port. Every port gets a row, including the
 // ones that have moved nothing. Nothing is drawn when the extender is off or its
-// reading is missing.
-func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
+// reading is missing. It returns the first row below the block.
+func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) int {
 	r := m.extender
 	if !m.hasExtender() || !r.Running || len(r.CarrierBytes) == 0 {
-		return
+		return y
 	}
 	th := m.theme
 	w, h := box.Width(), box.Height()
 	if y >= h || w < 20 {
-		return
+		return y
 	}
 	lifetime := m.bytesShowsLifetime()
 	flows := make([]carrierFlow, len(r.CarrierBytes))
@@ -221,7 +221,7 @@ func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
 	barW := min(max(w-fixed, 6), 48)
 	for i, c := range r.CarrierBytes {
 		if y >= h {
-			return
+			return y
 		}
 		f := flows[i]
 		box.Put(tui.Truncate(c.Carrier, nameW, th.ASCII), 0, y, tui.Style{})
@@ -261,7 +261,9 @@ func (m *topModel) drawBytesExtender(box *tui.Buffer, y int) {
 	// The in and out split of the period, for the operator who wants it.
 	if y+1 < h {
 		box.Put(tui.Truncate(fmt.Sprintf("all ports: in %s  out %s", tui.Bytes(float64(all.in)), tui.Bytes(float64(all.out))), w, th.ASCII), 0, y+1, th.Dim)
+		y += 2
 	}
+	return y
 }
 
 // familyLegend names the two colors of a stacked bar with their shares. A
