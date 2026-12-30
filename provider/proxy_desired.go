@@ -20,9 +20,9 @@ type desiredProxySet struct {
 	// source is configured. It tells a configured-but-empty source apart from
 	// a deliberate direct-only node.
 	anySourceConfigured bool
-	// authKeys names the auth key behind each internal identity that has one
+	// authKeys names the auth keys behind each internal identity that has any
 	// (resolveInternalProxies).
-	authKeys map[string]string
+	authKeys map[string][]string
 }
 
 // resolveDesiredProxySet reads the primary source and merges the URL cache.
@@ -34,7 +34,7 @@ type desiredProxySet struct {
 // servers whose auth key is null.
 func resolveDesiredProxySet(sourcePath string, kept map[serverAuthRef]*connect.ProxySettings) (*desiredProxySet, error) {
 	var desired []*connect.ProxySettings
-	var authKeys map[string]string
+	var authKeys map[string][]string
 	if sourcePath != "" {
 		settings, err := readProxySettingsFromFile(sourcePath)
 		if err != nil {

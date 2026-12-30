@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -268,7 +270,7 @@ func TestNullAuthKeyDoesNotKeepARemovedAccount(t *testing.T) {
 func TestRecordProxyAuthKeysForgetsAReplacedLogin(t *testing.T) {
 	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
 	bob := proxyWithLogin("192.0.2.7:1080", "bob", "pw")
-	state := &ProxyState{Proxies: map[string]ProxyEntry{alice.Key(): {AuthKey: "lab"}, bob.Key(): {}}}
+	state := &ProxyState{Proxies: map[string]ProxyEntry{alice.Key(): {AuthKeys: []string{"lab"}}, bob.Key(): {}}}
 	servers := map[string]string{"192.0.2.7:1080": "lab"}
 	_, authKeys := resolveInternalProxies(&ProxyConfig{Auths: map[string]*ProxyAuth{"lab": {User: "bob", Password: "pw"}}, Servers: servers}, nil)
 	if !recordProxyAuthKeys(state, authKeys) {
@@ -299,8 +301,140 @@ func TestStartupRecordsAuthKeys(t *testing.T) {
 	})
 	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw").Key()
 	bob := proxyWithLogin("192.0.2.8:1080", "bob", "pw").Key()
-	if len(state.Proxies) != 2 || state.Proxies[alice].AuthKey != "lab" || state.Proxies[bob].AuthKey != "" {
+	if len(state.Proxies) != 2 || !slices.Equal(state.Proxies[alice].AuthKeys, []string{"lab"}) || len(state.Proxies[bob].AuthKeys) != 0 {
 		t.Fatalf("proxies = %+v", state.Proxies)
+	}
+}
+
+// Two auth keys supply the login of one proxy. Either one can be removed while
+// the other becomes null, and the proxy keeps running. Bob, removed from the
+// same address, always stops.
+func TestNullAuthKeyKeepsAProxyWithTwoKeys(t *testing.T) {
+	const labEntry, workEntry = "192.0.2.7:1080", "192.0.2.7:1080:inline:other"
+	for _, c := range []struct{ entry, left string }{{labEntry, "lab"}, {workEntry, "work"}} {
+		t.Run(c.left, func(t *testing.T) {
+			path := seedRawProxyConfig(t, `{"auths":{"lab":{"user":"alice","password":"pw"},"work":{"user":"alice","password":"pw"}},"servers":{"`+labEntry+`":"lab","`+workEntry+`":"work","192.0.2.7:1080:bob:pw":""}}`)
+			alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
+			bob := proxyWithLogin("192.0.2.7:1080", "bob", "pw")
+			reloader, cancelled, spawned := stubSpawnReloader(t, alice, bob)
+			reload := reloader.reload
+			readState := func() *ProxyState {
+				t.Helper()
+				state, err := readProxyState()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			reload()
+			if names := readState().Proxies[alice.Key()].AuthKeys; !slices.Equal(names, []string{"lab", "work"}) {
+				t.Fatalf("recorded keys = %q, want both", names)
+			}
+			if cancelled(alice.Key()) || cancelled(bob.Key()) || len(spawned()) != 0 {
+				t.Fatal("the healthy list changed the pool")
+			}
+
+			replaceRawProxyConfig(t, path, `{"auths":{"`+c.left+`":null},"servers":{"`+c.entry+`":"`+c.left+`"}}`)
+			added, removed, err := planProxyRefreshFromState(readState())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(added) != 0 || len(removed) != 1 || removed[0].key != bob.Key() {
+				t.Fatalf("preview: added=%q removed=%v", added, removed)
+			}
+			if keys, err := currentDesiredProxyIdentities(); err != nil || !keys[alice.Key()] || keys[bob.Key()] {
+				t.Fatalf("desired identities = %v err = %v", keys, err)
+			}
+			for range 2 {
+				reload()
+				if cancelled(alice.Key()) || !cancelled(bob.Key()) || len(spawned()) != 0 {
+					t.Fatalf("alice stopped=%v bob stopped=%v spawned=%q", cancelled(alice.Key()), cancelled(bob.Key()), spawned())
+				}
+				if names := readState().Proxies[alice.Key()].AuthKeys; !slices.Equal(names, []string{c.left}) {
+					t.Fatalf("recorded keys = %q, want only %q", names, c.left)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthKeysNameOnlyTheWinningLogin(t *testing.T) {
+	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw")
+	bob := proxyWithLogin("192.0.2.7:1080", "bob", "pw")
+	servers := map[string]string{"192.0.2.7:1080": "lab", "192.0.2.7:1080:inline:other": "work"}
+	login := func(user, password string) *ProxyAuth { return &ProxyAuth{User: user, Password: password} }
+	kept := map[serverAuthRef]*connect.ProxySettings{{"192.0.2.7:1080", "lab"}: alice}
+	for _, c := range []struct {
+		name       string
+		auths      map[string]*ProxyAuth
+		alice, bob []string
+	}{
+		{"one key is null, the other has the same login", map[string]*ProxyAuth{"lab": nil, "work": login("alice", "pw")}, []string{"lab", "work"}, nil},
+		{"the kept login wins over another password", map[string]*ProxyAuth{"lab": nil, "work": login("alice", "new")}, []string{"lab"}, nil},
+		{"a key moved to another account", map[string]*ProxyAuth{"lab": login("bob", "pw"), "work": login("alice", "pw")}, []string{"work"}, []string{"lab"}},
+		{"a null key that supplied nothing", map[string]*ProxyAuth{"lab": login("alice", "pw"), "work": nil}, []string{"lab"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, authKeys := resolveInternalProxies(&ProxyConfig{Auths: c.auths, Servers: servers}, kept)
+			if !slices.Equal(authKeys[alice.Key()], c.alice) || !slices.Equal(authKeys[bob.Key()], c.bob) {
+				t.Fatalf("keys = %q", authKeys)
+			}
+		})
+	}
+
+	// Two passwords for one account: whichever wins, only its key is named.
+	settings, authKeys := resolveInternalProxies(&ProxyConfig{Auths: map[string]*ProxyAuth{"lab": login("alice", "one"), "work": login("alice", "two")}, Servers: servers}, nil)
+	want := map[string]string{"one": "lab", "two": "work"}[settings[len(settings)-1].Auth.Password]
+	if !slices.Equal(authKeys[alice.Key()], []string{want}) {
+		t.Fatalf("keys = %q, want only %q", authKeys, want)
+	}
+}
+
+// A state file without key names loads, and a binary that does not know the
+// field reads a new file.
+func TestAuthKeysStateCompatibility(t *testing.T) {
+	seedRawProxyConfig(t, `{"servers":{}}`)
+	alice := proxyWithLogin("192.0.2.7:1080", "alice", "pw").Key()
+	type oldEntry struct {
+		ID     int    `json:"id"`
+		Health string `json:"health"`
+		Source string `json:"source,omitempty"`
+	}
+	type oldState struct {
+		Version int                 `json:"version,omitempty"`
+		Proxies map[string]oldEntry `json:"proxies"`
+	}
+	old, err := json.Marshal(oldState{Version: proxyStateVersion, Proxies: map[string]oldEntry{alice: {ID: 7, Health: "up", Source: "internal"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := proxyStatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readProxyState()
+	if err != nil || state.Proxies[alice].ID != 7 || len(keptStateLogins(state.Proxies)) != 0 {
+		t.Fatalf("state = %+v err = %v", state, err)
+	}
+	if !recordProxyAuthKeys(state, map[string][]string{alice: {"lab", "work"}}) || recordProxyAuthKeys(state, map[string][]string{alice: {"lab", "work"}}) {
+		t.Fatal("the names must change the state once")
+	}
+	if err := writeProxyState(state); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reread oldState
+	if err := json.Unmarshal(b, &reread); err != nil || reread.Proxies[alice].ID != 7 {
+		t.Fatalf("older reader: %+v err = %v", reread, err)
+	}
+	if state, err = readProxyState(); err != nil || !slices.Equal(state.Proxies[alice].AuthKeys, []string{"lab", "work"}) {
+		t.Fatalf("state = %+v err = %v", state, err)
 	}
 }
 

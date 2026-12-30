@@ -5095,7 +5095,7 @@ func provide(opts docopt.Opts) {
 		proxyFile = os.Getenv("PROXY_FILE")
 	}
 	var allProxySettings []*connect.ProxySettings
-	var proxyAuthKeys map[string]string
+	var proxyAuthKeys map[string][]string
 	if proxyFile != "" {
 		proxyFile = expandPath(proxyFile)
 		settings, err := readProxySettingsFromFile(proxyFile)
@@ -7551,7 +7551,7 @@ func loadProxySettings() ([]*connect.ProxySettings, error) {
 }
 
 // loadInternalProxies is resolveInternalProxies on the saved config.
-func loadInternalProxies(kept map[serverAuthRef]*connect.ProxySettings) ([]*connect.ProxySettings, map[string]string, error) {
+func loadInternalProxies(kept map[serverAuthRef]*connect.ProxySettings) ([]*connect.ProxySettings, map[string][]string, error) {
 	proxyConfig, err := loadProxyConfig()
 	if err != nil {
 		return nil, nil, err

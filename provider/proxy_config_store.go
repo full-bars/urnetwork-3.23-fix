@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/urnetwork/connect"
@@ -207,13 +208,17 @@ type serverAuthRef struct {
 }
 
 // resolveInternalProxies returns the settings of every server in the internal
-// config, and the auth key name behind each identity that gets its login from
-// one. A server whose key is null keeps the login in kept, which only the
+// config, and for each identity the sorted names of all auth keys that supply
+// its login. A server whose key is null keeps the login in kept, which only the
 // running provider still knows. Without one it falls back to the login in the
-// entry, or none. Kept proxies come last, so they win over an entry with the
-// same identity.
-func resolveInternalProxies(proxyConfig *ProxyConfig, kept map[serverAuthRef]*connect.ProxySettings) (all []*connect.ProxySettings, authKeys map[string]string) {
-	authKeys = map[string]string{}
+// entry, or none. The last settings of an identity win, and kept proxies come
+// last. A key whose password lost to another entry is not named.
+func resolveInternalProxies(proxyConfig *ProxyConfig, kept map[serverAuthRef]*connect.ProxySettings) (all []*connect.ProxySettings, authKeys map[string][]string) {
+	type keyedLogin struct {
+		settings *connect.ProxySettings
+		authKey  string
+	}
+	var keyed []keyedLogin
 	var running []*connect.ProxySettings
 	for proxyAddress, authKey := range proxyConfig.Servers {
 		settings := internalServerSettings(proxyConfig, proxyAddress, authKey)
@@ -225,27 +230,40 @@ func resolveInternalProxies(proxyConfig *ProxyConfig, kept map[serverAuthRef]*co
 			continue
 		}
 		auth, named := proxyConfig.Auths[authKey]
-		if !named {
-			authKey = ""
-		}
 		if named && auth == nil {
 			if live := kept[serverAuthRef{settings.Address, authKey}]; live != nil {
 				running = append(running, live)
-				authKeys[live.Key()] = authKey
+				keyed = append(keyed, keyedLogin{live, authKey})
 				continue
 			}
-			authKey = "" // the fallback login did not come from the key
+			named = false // the fallback login did not come from the key
 		}
 		all = append(all, settings)
-		if _, ok := authKeys[settings.Key()]; !ok || authKey != "" {
-			authKeys[settings.Key()] = authKey
+		if named && authKey != "" {
+			keyed = append(keyed, keyedLogin{settings, authKey})
 		}
 	}
-	return append(all, running...), authKeys
+	all = append(all, running...)
+
+	winners := make(map[string]*connect.ProxySettings, len(all))
+	for _, settings := range all {
+		winners[settings.Key()] = settings
+	}
+	authKeys = map[string][]string{}
+	for _, login := range keyed {
+		if key := login.settings.Key(); sameAuth(login.settings, winners[key]) {
+			authKeys[key] = append(authKeys[key], login.authKey)
+		}
+	}
+	for key, names := range authKeys {
+		slices.Sort(names)
+		authKeys[key] = slices.Compact(names)
+	}
+	return all, authKeys
 }
 
 // keptLogins returns the settings of the proxies whose login came from a named
-// auth key when the list was last applied (ProxyEntry.AuthKey). A proxy with
+// auth key when the list was last applied (ProxyEntry.AuthKeys). A proxy with
 // another origin is never in it, so removing its entry always stops it.
 func keptLogins(entries map[string]ProxyEntry, proxies []*connect.ProxySettings) map[serverAuthRef]*connect.ProxySettings {
 	kept := map[serverAuthRef]*connect.ProxySettings{}
@@ -253,7 +271,7 @@ func keptLogins(entries map[string]ProxyEntry, proxies []*connect.ProxySettings)
 		if settings == nil {
 			continue
 		}
-		if authKey := entries[settings.Key()].AuthKey; authKey != "" {
+		for _, authKey := range entries[settings.Key()].AuthKeys {
 			kept[serverAuthRef{settings.Address, authKey}] = settings
 		}
 	}
@@ -276,11 +294,12 @@ func keptStateLogins(entries map[string]ProxyEntry) map[serverAuthRef]*connect.P
 }
 
 // recordProxyAuthKeys stores the auth key names of the applied list. It clears
-// every other entry, so a proxy that left the list cannot be kept later.
-func recordProxyAuthKeys(state *ProxyState, authKeys map[string]string) (changed bool) {
+// every name that no longer supplies the login, so a proxy that left the list
+// cannot be kept later.
+func recordProxyAuthKeys(state *ProxyState, authKeys map[string][]string) (changed bool) {
 	for key, entry := range state.Proxies {
-		if entry.AuthKey != authKeys[key] {
-			entry.AuthKey = authKeys[key]
+		if !slices.Equal(entry.AuthKeys, authKeys[key]) {
+			entry.AuthKeys = authKeys[key]
 			state.Proxies[key] = entry
 			changed = true
 		}
