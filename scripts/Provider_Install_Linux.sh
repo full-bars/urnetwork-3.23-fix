@@ -5845,6 +5845,12 @@ installer_apply_sysctl_config ()
 installer_apply_immediate_sysctls ()
 {
     for setting in fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512 fs.file-max=2097152; do
+        # never lower: leave a value that is already at least this high
+        current=$(sysctl -n "${setting%%=*}" 2>/dev/null)
+        case "$current" in
+            ''|*[!0-9]*) ;;
+            *) [ "$current" -lt "${setting#*=}" ] 2>/dev/null || continue ;;
+        esac
         if ! sysctl -w "$setting" >/dev/null; then
             pr_warn "Could not apply immediate kernel setting; run: sudo sysctl -w %s" "$setting"
             if command -v record_opt_failure >/dev/null 2>&1; then
@@ -6016,7 +6022,7 @@ do_optimize ()
             case "$ID" in
                 arch)
                     pacman -Sy --noconfirm zram-generator
-                    printf "[zram0]\nzram-size = ram * 0.8\ncompression-algorithm = zstd\n" > /etc/systemd/zram-generator.conf
+                    [ -f /etc/systemd/zram-generator.conf ] || printf "[zram0]\nzram-size = ram * 0.8\ncompression-algorithm = zstd\n" > /etc/systemd/zram-generator.conf
                     systemctl daemon-reload 2>/dev/null || true
                     systemctl start /dev/zram0 2>/dev/null || true
                     ;;
@@ -6024,13 +6030,16 @@ do_optimize ()
                     apt-get update && apt-get install -y zram-tools 2>/dev/null || true
                     ram_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
                     zram_mb=$(( ram_kb * 8 / 10 / 1024 ))
+                    # keep a larger size that is already configured
+                    old_mb=$(sed -n 's/^ZRAM_SIZE=\([0-9][0-9]*\).*/\1/p' /etc/default/zramswap 2>/dev/null | tail -n 1)
+                    [ -n "$old_mb" ] && [ "$old_mb" -gt "$zram_mb" ] && zram_mb=$old_mb
                     echo "ZRAM_SIZE=$zram_mb" > /etc/default/zramswap
                     echo "ZRAM_ALGORITHM=zstd" >> /etc/default/zramswap
                     systemctl restart zramswap 2>/dev/null || true
                     ;;
                 fedora|rhel|centos|rocky|almalinux|amzn)
                     dnf install -y zram-generator
-                    printf "[zram0]\nzram-size = ram * 0.8\ncompression-algorithm = zstd\n" > /etc/systemd/zram-generator.conf
+                    [ -f /etc/systemd/zram-generator.conf ] || printf "[zram0]\nzram-size = ram * 0.8\ncompression-algorithm = zstd\n" > /etc/systemd/zram-generator.conf
                     systemctl daemon-reload 2>/dev/null || true
                     systemctl start /dev/zram0 2>/dev/null || true
                     ;;
@@ -6075,9 +6084,7 @@ do_optimize ()
 
     if [ "$skip_sysctl" -eq 0 ]; then
         pr_info "Writing sysctl config to %s..." "$sysctl_conf"
-        cat > "$sysctl_conf" <<EOF
-# URNetwork Optimized Network Settings
-net.netfilter.nf_conntrack_max = $ct_max
+        sysctl_targets="net.netfilter.nf_conntrack_max = $ct_max
 net.netfilter.nf_conntrack_buckets = $ct_buckets
 net.netfilter.nf_conntrack_tcp_timeout_established = $timeout
 net.ipv4.tcp_fin_timeout = 10
@@ -6087,8 +6094,8 @@ net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 fs.file-max = 2097152
 fs.inotify.max_user_watches = 524288
-fs.inotify.max_user_instances = 512
-EOF
+fs.inotify.max_user_instances = 512"
+        installer_write_sysctl_config "$sysctl_conf" "$sysctl_targets"
         # BusyBox sysctl has no --system (that is a procps/GNU flag), so on
         # Alpine --system failed silently and the settings only took effect at
         # the next boot. Apply the file we just wrote instead: -p FILE is
@@ -6110,12 +6117,7 @@ EOF
     if [ "$has_openrc" -eq 1 ] && [ -f /etc/init.d/urnetwork ]; then
         conf_d="/etc/conf.d/urnetwork"
         mkdir -p /etc/conf.d
-        if [ -f "$conf_d" ] && grep -q '^rc_ulimit=' "$conf_d"; then
-            sed -i "s|^rc_ulimit=.*|rc_ulimit=\"-n $ulimit_val\"|" "$conf_d"
-        else
-            # Preserve anything already there (a user's own settings) and append.
-            printf '\n# Added by urnet-tools optimize: open files limit for the provider\nrc_ulimit="-n %s"\n' "$ulimit_val" >> "$conf_d"
-        fi
+        installer_set_rc_ulimit "$conf_d" "$ulimit_val"
         chmod 0644 "$conf_d"
         pr_info "Ulimit %s written to %s (rc_ulimit)." "$ulimit_val" "$conf_d"
         record_opt_success "File descriptor limit ($ulimit_val in $conf_d)"
@@ -6173,6 +6175,7 @@ EOF
         fi
 
         if [ "$dropin_ok" -eq 1 ]; then
+            ulimit_val=$(installer_highest_nofile "$ulimit_val" "${override_dir%.d}" "$override_dir"/*.conf)
             if ! grep -q "LimitNOFILE=" "$override_file"; then
                 if ! sed -i "/\[Service\]/a LimitNOFILE=$ulimit_val" "$override_file"; then
                     pr_warn "Could not set LimitNOFILE in %s" "$override_file"
@@ -6292,6 +6295,159 @@ EOF
         printf "\nTo retry failed operations, run:%b\n" "$opt_retry_cmds"
     fi
     return 1
+}
+
+# The optimizer never lowers what the operator has. A limit where more is better
+# is written as the larger of our value and the live one, and left out of our
+# file when another sysctl file already sets at least our value. Anything else
+# is left alone when the operator configured it.
+
+# installer_largest FIRST OTHER...: the highest plain number given.
+installer_largest ()
+{
+    best="$1"
+    shift
+    for v in "$@"; do
+        case "$v" in ''|*[!0-9]*) continue ;; esac
+        if [ "$v" -gt "$best" ] 2>/dev/null; then best="$v"; fi
+    done
+    printf '%s\n' "$best"
+}
+
+# installer_sysctl_configured KEY OWN_NAME DIRS: the value the other sysctl
+# files set, in the order systemd applies them. /etc/sysctl.conf is last.
+installer_sysctl_configured ()
+{
+    for d in $3; do
+        for f in "$d"/*.conf; do
+            [ -e "$f" ] && printf '%s %s\n' "${f##*/}" "$f"
+        done
+    done | awk -v own="$2" '$1 != own && !seen[$1]++' | LC_ALL=C sort -k1,1 | {
+        want="$1"
+        set --
+        while read -r _ f; do set -- "$@" "$f"; done
+        etc_conf="${SYSCTL_ETC_CONF:-/etc/sysctl.conf}"
+        [ -f "$etc_conf" ] && set -- "$@" "$etc_conf"
+        [ "$#" -gt 0 ] || exit 0
+        awk -v want="$want" '
+            /^[ \t]*[#;]/ { next }
+            {
+                sub(/#.*/, "")
+                i = index($0, "=")
+                if (!i) next
+                key = substr($0, 1, i - 1)
+                value = substr($0, i + 1)
+                gsub(/^[ \t-]+|[ \t\r]+$/, "", key)
+                gsub(/\//, ".", key)
+                gsub(/^[ \t]+|[ \t\r]+$/, "", value)
+                if (key == want) last = value
+            }
+            END { if (last != "") print last }
+        ' "$@"
+    }
+}
+
+installer_sysctl_live ()
+{
+    sysctl -n "$1" 2>/dev/null | tr '\t' ' '
+}
+
+# installer_write_sysctl_config FILE TARGETS: writes "key = value" lines.
+installer_write_sysctl_config ()
+{
+    conf_file="$1"
+    own_name="${conf_file##*/}"
+    all_dirs="${SYSCTL_DIRS:-/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d /usr/lib/sysctl.d /lib/sysctl.d}"
+    admin_dirs="${SYSCTL_ADMIN_DIRS:-/etc/sysctl.d /run/sysctl.d /usr/local/lib/sysctl.d}"
+    # keys an earlier run wrote that this one does not stay in the file
+    extras=""
+    if [ -f "$conf_file" ]; then
+        extras=$(printf '%s\n' "$2" | awk -F'[ \t]*=[ \t]*' '
+            NR == FNR { target[$1] = 1; next }
+            /^[ \t]*[#;]/ || NF < 2 { next }
+            !($1 in target) { print $1 " = " $2 }
+        ' - "$conf_file")
+    fi
+    body="# URNetwork Optimized Network Settings
+# A higher value set elsewhere on this host is kept and left out of this file."
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key="${line%% = *}"
+        value="${line#* = }"
+        live=$(installer_sysctl_live "$key")
+        case "$key" in
+            net.core.rmem_max|net.core.wmem_max|fs.file-max|fs.inotify.max_user_watches|fs.inotify.max_user_instances|net.netfilter.nf_conntrack_max|net.netfilter.nf_conntrack_buckets)
+                other=$(installer_sysctl_configured "$key" "$own_name" "$all_dirs")
+                if [ -n "$other" ] && [ "$(installer_largest "$value" "$other")" = "$other" ]; then
+                    pr_info "%s is set to %s elsewhere; keeping it." "$key" "$other"
+                    # restore it if an earlier run lowered the live value
+                    if [ -n "$live" ] && [ "$(installer_largest "$live" "$other")" != "$live" ]; then
+                        sysctl -w "$key=$other" >/dev/null 2>&1 || pr_warn "Could not restore %s; run: sudo sysctl -w %s=%s" "$key" "$key" "$other"
+                    fi
+                    continue
+                fi
+                value=$(installer_largest "$value" "$live")
+                ;;
+            *)
+                other=$(installer_sysctl_configured "$key" "$own_name" "$admin_dirs")
+                if [ -n "$other" ]; then
+                    pr_info "%s is set to %s by this host's configuration; leaving it." "$key" "$other"
+                    continue
+                fi
+                if [ "$key" = net.ipv4.ip_local_port_range ]; then
+                    low="${value% *}"
+                    live_low="${live%% *}"
+                    case "$live_low" in
+                        ''|*[!0-9]*) ;;
+                        *) [ "$live_low" -lt "$low" ] && low="$live_low" ;;
+                    esac
+                    value="$low $(installer_largest "${value#* }" "${live##* }")"
+                fi
+                ;;
+        esac
+        body="$body
+$key = $value"
+    done <<EOF
+$2
+$extras
+EOF
+    printf '%s\n' "$body" > "$conf_file"
+}
+
+# installer_highest_nofile VALUE FILE...: VALUE, or a higher LimitNOFILE that a
+# unit file already sets.
+installer_highest_nofile ()
+{
+    best="$1"
+    shift
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        for v in $(sed -n 's/^[[:space:]]*LimitNOFILE=//p' "$f" | tr ':' ' '); do
+            if [ "$v" = infinity ]; then
+                printf 'infinity\n'
+                return 0
+            fi
+            best=$(installer_largest "$best" "$v")
+        done
+    done
+    printf '%s\n' "$best"
+}
+
+# installer_set_rc_ulimit FILE VALUE: raises the open-files limit in rc_ulimit
+# and keeps the other flags.
+installer_set_rc_ulimit ()
+{
+    if [ -f "$1" ] && grep -q '^rc_ulimit=' "$1"; then
+        current=$(sed -n 's/^rc_ulimit=.*-n  *\([0-9a-z]*\).*/\1/p' "$1" | tail -n 1)
+        case "$current" in
+            unlimited) return 0 ;;
+            '') sed -i "s|^rc_ulimit=\"\(.*\)\"|rc_ulimit=\"\1 -n $2\"|" "$1" ;;
+            *) [ "$current" -ge "$2" ] 2>/dev/null || sed -i "s|^\(rc_ulimit=.*-n  *\)[0-9]*|\1$2|" "$1" ;;
+        esac
+    else
+        # Preserve anything already there (a user's own settings) and append.
+        printf '\n# Added by urnet-tools optimize: open files limit for the provider\nrc_ulimit="-n %s"\n' "$2" >> "$1"
+    fi
 }
 
 do_session ()

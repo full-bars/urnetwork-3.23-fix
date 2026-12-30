@@ -1130,18 +1130,6 @@ func sysctlRead(key string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func conntrackConfBlock(max int, timeout string) string {
-	if max <= 0 {
-		return ""
-	}
-	return fmt.Sprintf(`
-# Conntrack: scaled to this host's total RAM (~%d MB for %d entries).
-# Idle connections older than %ss are reaped to keep the table clean.
-net.netfilter.nf_conntrack_max = %d
-net.netfilter.nf_conntrack_tcp_timeout_established = %s
-`, max*300/1024/1024, max, timeout, max, timeout)
-}
-
 // optimizeLinux applies the Linux sysctl set: socket buffers, FD limit,
 // ephemeral port pool, TIME_WAIT recycling, and conntrack tuning (scaled
 // to this host's total RAM). Runs as root (cmdOptimize self-elevates to
@@ -1194,16 +1182,6 @@ func optimizeLinux() error {
 		)
 	}
 
-	// The conf file mirrors these exact keys so persist and rollback agree.
-	conf := fmt.Sprintf(`# URNetwork proxy-provider kernel tuning — applied by urnet-tools optimize
-# Scaled to this host's total RAM at time of optimize.
-net.ipv4.ip_local_port_range = 10240 65535
-net.core.rmem_max = 134217728
-net.core.wmem_max = 134217728
-fs.file-max = 1000000
-net.ipv4.tcp_fin_timeout = 15
-%s`, conntrackConfBlock(conntrackMax, timeoutEstablished))
-
 	prior := make(map[string]string, len(writes))
 	// Snapshot current values so rollback restores exactly what was there.
 	for _, w := range writes {
@@ -1216,6 +1194,30 @@ net.ipv4.tcp_fin_timeout = 15
 			return fmt.Errorf("optimize: read %s: %w", w[0], err)
 		}
 	}
+
+	// Read what the operator configured before changing anything.
+	all, err := configuredSysctls(linuxSysctlDirs)
+	if err != nil {
+		return fmt.Errorf("optimize: %w; aborting", err)
+	}
+	admin, err := configuredSysctls(linuxSysctlAdminDirs)
+	if err != nil {
+		return fmt.Errorf("optimize: %w; aborting", err)
+	}
+	ours, err := ownSysctlLines()
+	if err != nil {
+		return fmt.Errorf("optimize: %w; aborting", err)
+	}
+	plan := planSysctls(writes, prior, all, admin, ours)
+	writes = plan.apply
+
+	var body strings.Builder
+	body.WriteString("# URNetwork proxy-provider kernel tuning, applied by urnet-tools optimize.\n" +
+		"# A higher value set elsewhere on this host is kept and left out of this file.\n")
+	for _, w := range plan.persist {
+		fmt.Fprintf(&body, "%s = %s\n", w[0], w[1])
+	}
+	conf := body.String()
 
 	// 1. Apply live, tracking what we changed so far for rollback.
 	applied := 0
@@ -1230,7 +1232,7 @@ net.ipv4.tcp_fin_timeout = 15
 
 	// 2. Persist. Failure here must roll back the now-live values to their
 	// prior state, not leave a half-success.
-	sysctlConf := "/etc/sysctl.d/99-urnetwork.conf"
+	sysctlConf := linuxSysctlConfPath
 	// Create a temp file in /etc/sysctl.d for the atomic rename.
 	tmpConf := sysctlConf + ".tmp"
 	if err := os.WriteFile(tmpConf, []byte(conf), 0o644); err != nil {
@@ -1314,6 +1316,15 @@ func optimizeDarwin() error {
 		{"-w", "net.inet.ip.portrange.first=1024", "net.inet.ip.portrange.last=65535"},
 		{"-w", "net.inet.tcp.msl=2000"},
 	} {
+		for i, a := range args {
+			key, target, ok := strings.Cut(a, "=")
+			if !ok {
+				continue
+			}
+			if current, err := sysctlRead(key); err == nil {
+				args[i] = key + "=" + darwinValue(key, current, target)
+			}
+		}
 		cmdArgs := append(prefix, append([]string{"sysctl"}, args...)...)
 		cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
 		cmd.Stdin = os.Stdin

@@ -1,9 +1,6 @@
 package urnettools
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestConntrackMaxForRAMKB(t *testing.T) {
 	tests := []struct {
@@ -28,25 +25,6 @@ func TestConntrackMaxForRAMKB(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("conntrackMaxForRAMKB(%dGB) = %d, want %d", ramGB, got, tt.want)
 		}
-	}
-}
-
-func TestConntrackConfBlock(t *testing.T) {
-	// With valid max: should produce conf block
-	block := conntrackConfBlock(524288, "3600")
-	if block == "" {
-		t.Fatal("conntrackConfBlock(524288, 3600) returned empty")
-	}
-	for _, key := range []string{"nf_conntrack_max", "nf_conntrack_tcp_timeout_established"} {
-		if !strings.Contains(block, key) {
-			t.Errorf("conf block missing %q", key)
-		}
-	}
-
-	// With zero max: should return empty
-	block = conntrackConfBlock(0, "3600")
-	if block != "" {
-		t.Errorf("conntrackConfBlock(0, 3600) = %q, want empty", block)
 	}
 }
 
