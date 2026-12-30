@@ -26,6 +26,7 @@
 
 ### Extender
 
+- **The log says when a carrier is lost or recovered.** At most one `[extender]` line per 5 minutes counts the losses and recoveries of tcp 443, udp 443, udp 4053, udp 53 and WebRTC. A window without a change writes nothing, and pending counts are written when the provider stops.
 - **Each extender carrier has its own switch.** `urnet-tools set extender-tcp443`, `extender-udp443`, `extender-udp4053` and `extender-udp53`, or the matching `URNETWORK_EXTENDER_*` variables. All are on by default. With all four off and the WebRTC carrier off, the extender stays idle.
 - **WebRTC sessions are limited.** One extender answers at most 64 sessions at once, and 8 from one source.
 - **A lost DNS port is reported on its own.** The log names the port and the status keeps its error until it serves again.

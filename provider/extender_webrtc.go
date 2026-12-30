@@ -74,6 +74,7 @@ func (r *extenderRole) detachWebRtc(manager *connect.WebRtcManager) {
 
 // The run loop re-reads the carrier set and tells the status and activation.
 func (r *extenderRole) webRtcChanged() {
+	r.observeCarriers()
 	select {
 	case r.carriersChangedC <- struct{}{}:
 	default:

@@ -183,6 +183,10 @@ type extenderRoleConfig struct {
 	listen         func(network string, address string) (net.Listener, error)
 	listenPacket   func(network string, address string) (net.PacketConn, error)
 	forwardDialer  *net.Dialer
+	// summaryAfter and summaryEmit, when set, replace the carrier summary's
+	// timer and output (tests).
+	summaryAfter func(time.Duration, func()) (stop func())
+	summaryEmit  func(line string)
 	// allowedHosts is the forward allow list. Empty refuses every forward
 	// request, which is the server's default and upstream's network-space
 	// behaviour; an open provider names its hosts here.
@@ -440,6 +444,9 @@ type extenderRole struct {
 	carrierSig      string
 	// when the "tcp 443 is still held" reminder was last written
 	lastTcpReminder time.Time
+	// carrier losses and recoveries, logged once per window
+	// (extender_carrier_summary.go)
+	carrierSummary *extenderCarrierSummary
 	// the router port mapping (extender_portmap.go): asked for the bound
 	// carriers, asked again when they change, and closed with the role
 	portMapRequests  []portmap.PortMapRequest
@@ -501,6 +508,7 @@ func startExtenderRole(ctx context.Context, config extenderRoleConfig) (*extende
 		carriersChangedC:         make(chan struct{}, 1),
 		webRtcAttachedC:          make(chan struct{}, 1),
 		keyId:                    extenderKeyIdString(seed),
+		carrierSummary:           newExtenderCarrierSummary(config.summaryAfter, config.summaryEmit),
 		state:                    extenderStateStarting,
 		carriers:                 map[string]bool{},
 		listenErrors:             map[string]string{},
@@ -639,6 +647,7 @@ func (r *extenderRole) run() {
 			// No carrier bound. Nothing is left to watch, so wait out the
 			// retry interval and try the whole role again.
 			r.markReady()
+			r.observeCarriers()
 			timer := time.NewTimer(r.config.retryInterval)
 			select {
 			case <-r.ctx.Done():
@@ -982,6 +991,7 @@ func (r *extenderRole) newServer(ports map[int][]connect.ExtenderConnectMode, he
 	// a carrier that was lost or came back after serving started; the run loop
 	// reads the new set (G2)
 	settings.CarriersChangeHandler = func() {
+		r.observeCarriers()
 		select {
 		case r.carriersChangedC <- struct{}{}:
 		default:
@@ -1323,6 +1333,8 @@ func (r *extenderRole) verifyProbePeer(key []byte) bool {
 }
 
 func (r *extenderRole) shutdown() {
+	// written first: what the teardown closes was not lost
+	r.carrierSummary.close()
 	r.mu.Lock()
 	r.probeClosed = true
 	if r.probeRelease != nil {
@@ -1583,6 +1595,7 @@ func (r *extenderRole) sampleCarrierRates(now time.Time) {
 }
 
 func (r *extenderRole) publishStatus(note string) {
+	r.observeCarriers()
 	snapshot := r.snapshot()
 	r.notifyActivatorOfCarriers(snapshot.Carriers)
 	summary := extenderRoleSummary(snapshot)

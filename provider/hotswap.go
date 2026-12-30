@@ -390,6 +390,7 @@ func handoffDrainParent(ctx context.Context, cancel context.CancelFunc, session 
 		// The parent exits through os.Exit, so let the collector take its
 		// final sample, with the client count, and persist it before terminating.
 		flushLifetimeAndClientsOnExit(5 * time.Second)
+		flushExtenderCarrierSummary()
 		isHotSwapDraining.Store(false)
 		if candidateDied || !mainPIDNotified {
 			// The candidate already holds MainPID/traffic ownership; it died before
@@ -941,6 +942,7 @@ func runHotSwapParentHandoff(ctx context.Context, cancel context.CancelFunc, opt
 		// with the old image's memory.
 		flushClientLimitLogOnExit(5 * time.Second)
 		flushVitalsOnExit(5 * time.Second)
+		flushExtenderCarrierSummary()
 
 		tlog("⚡ [hotswap] Executing in-place syscall.Exec (container stays up)...\n")
 
