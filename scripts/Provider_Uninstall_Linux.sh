@@ -54,6 +54,11 @@ while [ $# -gt 0 ]; do
 	    shift 2
 	    ;;
 
+	# the uninstaller asks nothing; accept the installer's flags
+	-y|--yes|-f|--force)
+	    shift
+	    ;;
+
 	-B|--no-modify-bashrc)
 	    no_modify_bashrc=1
 	    shift
@@ -135,6 +140,21 @@ if command -v systemctl > /dev/null; then
     systemctl --user daemon-reload
 fi
 
+# the installer links its commands into these directories. Remove only the
+# links that point into this installation.
+for link_dir in "$HOME/.local/bin" /usr/local/bin; do
+    for name in urnet-tools urnetwork provider urtop urlogs; do
+	link="$link_dir/$name"
+	[ -L "$link" ] || continue
+	case "$(readlink "$link")" in
+	    "${install_path%/}"/*) ;;
+	    *) continue ;;
+	esac
+	rm -f "$link" 2>/dev/null || sudo -n rm -f "$link" 2>/dev/null ||
+	    echo "$me: warning: could not remove '$link'. Remove it with: sudo rm '$link'" >&2
+    done
+done
+
 echo "$me: Removing '$install_path'"
 rm -r "$install_path"
 
@@ -145,10 +165,16 @@ if [ "$no_modify_bashrc" -eq 0 ]; then
     if ! command -v awk > /dev/null; then
 	echo "$me: warning: awk not found, cannot modify ~/.bashrc" >&2
     else
-	echo "$me: Removing PATH exports from ~/.bashrc"
-	cp "$HOME/.bashrc" "$HOME/.bashrc.backup.old"
-	awk '/# == urnetwork-provider start/ { pr=1 } pr == 0 { print } /# == urnetwork-provider end/ { pr=0 }' "$HOME/.bashrc" > "$HOME/.bashrc.new"
-	mv "$HOME/.bashrc.new" "$HOME/.bashrc"
+	echo "$me: Removing PATH exports from the shell startup files"
+	for rc in "$HOME/.bashrc" "$HOME/.profile" "$HOME/.zshrc"; do
+	    [ -f "$rc" ] && grep -q '# == urnetwork-provider start' "$rc" || continue
+	    # a block without its end line is left alone, so nothing after it is lost
+	    grep -q '# == urnetwork-provider end' "$rc" || continue
+	    cp "$rc" "$rc.backup.old"
+	    awk '/# == urnetwork-provider start/ { pr=1 } pr == 0 { print } /# == urnetwork-provider end/ { pr=0 }' "$rc" > "$rc.new" &&
+		cat "$rc.new" > "$rc"
+	    rm -f "$rc.new"
+	done
     fi
 fi
 
