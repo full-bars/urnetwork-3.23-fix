@@ -62,7 +62,7 @@ func TestProxyDoctorHelpPageHasFlagsAndExitCodes(t *testing.T) {
 		if line := firstUsageLine(out); !strings.Contains(line, "proxy doctor") {
 			t.Errorf("Run(%v) Usage line = %q, want proxy doctor:\n%s", args, line, out)
 		}
-		for _, want := range []string{"--json", "-j", "--dry-run", "Exit codes", "--unit", "--state-dir"} {
+		for _, want := range []string{"--json", "-j", "--dry-run", "--test-all", "Exit codes", "--unit", "--state-dir"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("Run(%v) help missing %q:\n%s", args, want, out)
 			}

@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -41,6 +42,14 @@ func setupDoctorFixtureHome(t *testing.T) (homeDir, stateDir string) {
 	origSock := doctorControlSocketAnswers
 	doctorControlSocketAnswers = func(string) bool { return true }
 	t.Cleanup(func() { doctorControlSocketAnswers = origSock })
+
+	// Held-proxy tests make real connections; fixture tests stay offline and
+	// the tests that cover held testing install their own runner.
+	origHeldTest := doctorHeldTestRunner
+	doctorHeldTestRunner = func(ctx context.Context, targets []doctorHeldTarget, opts doctorHeldTestOptions) *ProxyDoctorHeldTests {
+		return nil
+	}
+	t.Cleanup(func() { doctorHeldTestRunner = origHeldTest })
 
 	stubDiscovery(t, nil, nil)
 	return homeDir, stateDir

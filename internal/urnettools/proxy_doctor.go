@@ -104,25 +104,29 @@ type ProxyDoctorReport struct {
 	// not. RunningCount leaves out those the running provider does not have.
 	SavedCount int `json:"saved_count"`
 	// CountsNote says where the up counts come from when they are not live.
-	CountsNote       string               `json:"counts_note,omitempty"`
-	NotUpCount       int                  `json:"not_up_count"`
-	BlacklistCount   int                  `json:"blacklist_count"`
-	CachedNotRunning int                  `json:"cached_not_running_count"`
-	Caps             ProxyDoctorCaps      `json:"caps"`
-	CachedMissing    []ProxyDoctorItem    `json:"cached_not_running"`
-	RunningNotUp     []ProxyDoctorItem    `json:"running_not_up"`
-	Summary          string               `json:"summary"`
-	SummaryCounts    map[string]int       `json:"summary_counts"`
-	CapExplainsAll   bool                 `json:"cap_explains_all"`
-	CapExplanation   string               `json:"cap_explanation,omitempty"`
-	Warnings         []string             `json:"warnings,omitempty"`
-	Verdict          ProxyDoctorVerdict   `json:"verdict"`
-	Traffic          *ProxyDoctorTraffic  `json:"traffic,omitempty"`
-	Platform         *ProxyDoctorPlatform `json:"platform,omitempty"`
-	HeldClients      []ProxyDoctorHeld    `json:"held_clients,omitempty"`
+	CountsNote       string                `json:"counts_note,omitempty"`
+	NotUpCount       int                   `json:"not_up_count"`
+	BlacklistCount   int                   `json:"blacklist_count"`
+	CachedNotRunning int                   `json:"cached_not_running_count"`
+	Caps             ProxyDoctorCaps       `json:"caps"`
+	CachedMissing    []ProxyDoctorItem     `json:"cached_not_running"`
+	RunningNotUp     []ProxyDoctorItem     `json:"running_not_up"`
+	Summary          string                `json:"summary"`
+	SummaryCounts    map[string]int        `json:"summary_counts"`
+	CapExplainsAll   bool                  `json:"cap_explains_all"`
+	CapExplanation   string                `json:"cap_explanation,omitempty"`
+	Warnings         []string              `json:"warnings,omitempty"`
+	Verdict          ProxyDoctorVerdict    `json:"verdict"`
+	Traffic          *ProxyDoctorTraffic   `json:"traffic,omitempty"`
+	Platform         *ProxyDoctorPlatform  `json:"platform,omitempty"`
+	HeldClients      []ProxyDoctorHeld     `json:"held_clients,omitempty"`
+	HeldTests        *ProxyDoctorHeldTests `json:"held_tests,omitempty"`
 
 	state    *doctorProxyState
 	urlState *doctorProxyURLState
+	// heldTargets are the raw held proxies (cap-held and client-limit held),
+	// kept for the held-proxy tests and never printed raw.
+	heldTargets []doctorHeldTarget
 }
 
 // ProxyDoctorCaps records every pool cap read from disk and which one binds.
@@ -172,16 +176,26 @@ type doctorTargetInfo struct {
 // the doctor's own flags and exit codes.
 const proxyDoctorUsage = `urnet-tools proxy doctor: say why proxies are missing or earn nothing
 
-Usage: urnet-tools proxy doctor [--json] [--dry-run] [target]
+Usage: urnet-tools proxy doctor [--json] [--dry-run] [--test-all] [target]
 
 Say in plain words why proxies are missing or earn nothing, and what to do
 next. The verdict comes first, then warnings, billable traffic, what the
 platform says about idle proxies, and local details. It changes nothing in
 the provider.
 
-  --json, -j   print the full report as JSON. Lists every proxy and shows
-               saved platform answers; asks the platform nothing.
-  -n, --dry-run  ask the platform nothing and save nothing.
+Held proxies (held by a cap, or held by the platform client limit) are
+tested through the proxy itself: TCP connect, SOCKS5 handshake and auth,
+DNS through the proxy, and three small HTTP GETs with timing. The report
+names the step that failed and the data added per tested proxy (about
+3 KB). 20 or fewer held proxies are all tested; more than 20 are sampled
+at random across sources: 10 percent, at least 20 and at most 50. The
+tests run on their own connections and do not touch the running provider.
+
+  --json, -j     print the full report as JSON. Lists every proxy and shows
+                 saved platform answers; asks the platform nothing.
+  -n, --dry-run  ask the platform nothing, test no held proxy and save
+                 nothing.
+  --test-all     test every held proxy instead of the sample.
 
 Exit codes:
   0  no warnings
@@ -219,7 +233,7 @@ func dockerProxyDoctorErr(err error) error {
 }
 
 func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error {
-	jsonMode, dryRun := false, false
+	jsonMode, dryRun, testAll := false, false, false
 	var extra []string
 	for _, a := range positionals {
 		switch a {
@@ -227,6 +241,8 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 			jsonMode = true
 		case "--dry-run":
 			dryRun = true
+		case "--test-all", "--test-all=true":
+			testAll = true
 		default:
 			extra = append(extra, a)
 		}
@@ -257,6 +273,8 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 	if report.ProviderRunning == nil || *report.ProviderRunning {
 		report.HeldClients = readHeldClients(report.StateDir, now)
 	}
+	appendDoctorClientHeldTargets(report, report.HeldClients)
+	report.HeldTests = runProxyDoctorHeldTests(report, dryRun, testAll)
 
 	target.dryRun = dryRun
 	var idle []doctorIdleProxy
@@ -500,6 +518,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	cachedMissing := make([]ProxyDoctorItem, 0)
 	summaryCounts := make(map[string]int)
 	recordedHeldCount := 0
+	var heldTargets []doctorHeldTarget
 
 	for addr, entry := range urlState.Cache {
 		if isCachedProxyRunning(addr, entry, state, runningBareAddrs) {
@@ -509,13 +528,19 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		// it as held with the provider's own reason instead of "no reason
 		// recorded" or a failure bucket.
 		if heldEntry, ok := doctorStateEntryForCache(addr, entry, state); ok && isDoctorHeldPlaceholder(heldEntry) {
+			reason := formatDoctorHeldPlaceholderReason(heldEntry)
 			cachedMissing = append(cachedMissing, ProxyDoctorItem{
 				Address: doctorMaskedAddress(addr),
 				State:   "held",
-				Reason:  formatDoctorHeldPlaceholderReason(heldEntry),
+				Reason:  reason,
 			})
 			summaryCounts[doctorHeldPlaceholderBucket(heldEntry)]++
 			recordedHeldCount++
+			addDoctorHeldTarget(&heldTargets, doctorHeldTarget{
+				Addr:   addr,
+				Source: doctorHeldTargetSource(addr, heldEntry, urlState),
+				Why:    strings.TrimSuffix(reason, "."),
+			}, urlState, state)
 			continue
 		}
 		if blAt, ok := urlState.Blacklist[addr]; ok {
@@ -587,6 +612,12 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 				Reason:  heldReason,
 			})
 			summaryCounts[heldBucketLabel]++
+			srcEntry, _ := doctorStateEntryForCache(c.addr, c.entry, state)
+			addDoctorHeldTarget(&heldTargets, doctorHeldTarget{
+				Addr:   c.addr,
+				Source: doctorHeldTargetSource(c.addr, srcEntry, urlState),
+				Why:    strings.TrimSuffix(heldReason, "."),
+			}, urlState, state)
 		} else {
 			cachedMissing = append(cachedMissing, ProxyDoctorItem{
 				Address: doctorMaskedAddress(c.addr),
@@ -634,6 +665,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		Warnings:           warnings,
 		state:              state,
 		urlState:           urlState,
+		heldTargets:        heldTargets,
 	}, nil
 }
 
@@ -1229,6 +1261,7 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 		fmt.Fprintln(out)
 		writeHeldClients(out, r.HeldClients, doctorTextListMax)
 	}
+	writeProxyDoctorHeldTests(out, r.HeldTests)
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Local details:")
 	fmt.Fprintf(out, "  Time:             %s\n", r.Time)

@@ -57,6 +57,9 @@ func heldWhyCounts(w *SnapshotHeldWhy) string {
 
 // ProxyDoctorHeld is one client the client limit holds.
 type ProxyDoctorHeld struct {
+	// rawProxy is the unmasked host:port from held_why.json, kept for the
+	// held-proxy tests. It is never printed or marshaled.
+	rawProxy      string
 	Proxy         string `json:"proxy"`
 	ProxyID       int    `json:"proxy_id,omitempty"`
 	Cause         string `json:"cause"`
@@ -87,6 +90,7 @@ func readHeldClients(stateDir string, now time.Time) []ProxyDoctorHeld {
 	}
 	for i := range file.Clients {
 		c := &file.Clients[i]
+		c.rawProxy = c.Proxy
 		if c.Proxy != "direct" {
 			c.Proxy = doctorMaskedAddress(c.Proxy)
 		}

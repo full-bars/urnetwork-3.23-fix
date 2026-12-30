@@ -266,7 +266,8 @@ Subcommands:
   traffic                show proxy traffic from state files (single target)
   ids                    show client_id per proxy from JWT store (single target)
   doctor                 say why proxies are missing or earn nothing, and what
-                         to do next (single target; exits 0 no warnings,
+                         to do next; tests held proxies through them
+                         (single target; exits 0 no warnings,
                          2 warnings or a local problem, 1 cannot read state)
   scan                   refresh UDP and IPv6 capability for online proxies
   remove-dead            remove dead or degraded proxies (single target)
@@ -374,6 +375,11 @@ Target and batch flags work as for other commands (--unit, --user, --network,
 			}
 			return fmt.Errorf("%s requires a URL", a)
 		case a == "--json" || a == "-j" || a == "--json=true":
+			if sub != "doctor" {
+				return fmt.Errorf("unknown flag %q for proxy %s", a, sub)
+			}
+			positionals = append(positionals, a)
+		case a == "--test-all" || a == "--test-all=true":
 			if sub != "doctor" {
 				return fmt.Errorf("unknown flag %q for proxy %s", a, sub)
 			}
