@@ -90,6 +90,7 @@
 
 ### Fixed
 
+- **Adding proxies no longer turns H3 off.** A node that gains proxies while running goes back to the `h3` default, `direct` (or `on` with `URNETWORK_H3`). Before, it applied `off` until the next restart. `urnet-tools unset h3` on a direct-only node now gives `on`, the same as a restart.
 - **A large proxy pool no longer looks all dead.** A tile that holds many proxies shows live ones first. It shows `dead` only when all of its proxies are dead. The legend has the exact count of each state.
 - **Held proxies are counted once.** The heat map no longer counts a proxy held by the platform as parked too.
 - **The sessions row reads `sessions pqe 200 cl 12 tls 3`.**

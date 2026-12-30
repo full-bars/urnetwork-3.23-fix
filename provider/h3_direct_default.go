@@ -91,7 +91,8 @@ func applyDirectOnlyH3Defaults() {
 		}
 		value := onOff(datagramDefaultOn(resolution))
 		if key == "h3" {
-			value = onOff(defaultH3Setting(state, resolution))
+			// h3 is a mode, so a node with proxies goes back to "direct"
+			value = h3DefaultModeName()
 		}
 		if err := applyLiveSideEffect(key, value); err != nil {
 			tlog("[t]h3 default: failed to apply %s=%s: %s\n", key, value, err)
