@@ -335,6 +335,10 @@ type ProxyHealthReport struct {
 	Up       int
 	Dead     []string // formatted "proxy[idx] (addr)", index-sorted, complete (uncapped)
 	Degraded []string
+	// Connecting and Parked are neither up nor down. Connecting is still in its
+	// first connect window, Parked waits its turn to reconnect.
+	Connecting []string
+	Parked     []string
 
 	Recovered     []ProxyEvent // down->up since last heartbeat
 	NewlyDegraded []ProxyEvent // up->down since last heartbeat
@@ -1443,11 +1447,14 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 			r.Held = append(r.Held, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
 		case h.currentlyUp:
 			r.Up++
+		case h.parked:
+			r.Parked = append(r.Parked, formatProxyEntry(idx, h.address))
 		case h.connectingActive(now):
 			// still trying to connect — not degraded or dead. Checked before
 			// everUp for the same reason as ProxyHealthSnapshot: a re-registered
 			// instance inherits its predecessor's everUp/downSince and must not
 			// read as degraded while its fresh connection attempt is running.
+			r.Connecting = append(r.Connecting, formatProxyEntry(idx, h.address))
 		case h.everUp:
 			r.Degraded = append(r.Degraded, formatProxyErrorEntry(idx, h.address, &h.failures, h.lastError, h.lastErrorAt))
 		default:

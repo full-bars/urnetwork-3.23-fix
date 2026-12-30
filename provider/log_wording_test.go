@@ -124,7 +124,7 @@ func TestProxyHealthSummaryLineOmitsTransitionCounters(t *testing.T) {
 		up: 9, dead: 1, degraded: 2, held: 3,
 	}
 	line := formatProxyHealthSummaryLine(counts, "2026-12-28 10:00 PST")
-	want := "❤️ [health][proxies] up=9 dead=1 degraded=2 held=3 (since-start 2026-12-28 10:00 PST)"
+	want := "❤️ [health][proxies] up=9 dead=1 degraded=2 held=3 connecting=0 parked=0 (since-start 2026-12-28 10:00 PST)"
 	if line != want {
 		t.Fatalf("proxy health summary = %q, want %q", line, want)
 	}

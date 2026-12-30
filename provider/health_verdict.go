@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -35,62 +36,89 @@ func earliestHold(held []connect.HeldProxy) time.Time {
 }
 
 // proxyHealthVerdict builds the one-line plain-sentence verdict of the health
-// heartbeat, checked in severity order. Held slots count in the total and are
-// named in the line, so a half-held pool never reads as "all proxies up" and a
-// fully held pool never reads as a failure of the proxies. With nothing held
-// the wording is the same as it always was.
+// heartbeat, checked in severity order. Held, connecting and parked slots count
+// in the total and are named in the line, so a pool never reads as "all proxies
+// up" while any are not, and a fully held pool never reads as a failure of the
+// proxies.
 //
 // "earning" means traffic RIGHT NOW (serving > 0), not billable-today, so a
 // box that is quiet after the midnight reset reads idle rather than unhealthy.
-func proxyHealthVerdict(uptime, confirmDelay time.Duration, up, dead, degraded, held, serving int, earliest time.Time) string {
+func proxyHealthVerdict(uptime, confirmDelay time.Duration, counts proxyHealthDisplayCounts, earliest time.Time) string {
+	up, dead, degraded, held := counts.up, counts.dead, counts.degraded, counts.held
 	down := dead + degraded
-	total := up + down + held
+	waiting := counts.connecting + counts.parked
+	total := up + down + held + waiting
 	heldNote := ""
 	if held > 0 {
 		heldNote = heldVerdictClause(held, total, earliest)
 	}
+	var waitingParts []string
+	if counts.connecting > 0 {
+		waitingParts = append(waitingParts, fmt.Sprintf("%d connecting", counts.connecting))
+	}
+	if counts.parked > 0 {
+		waitingParts = append(waitingParts, fmt.Sprintf("%d waiting to reconnect", counts.parked))
+	}
+	waitingNote := strings.Join(waitingParts, ", ")
+	// trailing adds the sentences about slots that are neither up nor down
+	trailing := func(line string) string {
+		if waiting > 0 {
+			line += " " + waitingNote + "."
+		}
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	}
 	const prefix = "❤️ [health] Verdict: "
 	switch {
 	case uptime < confirmDelay:
-		line := fmt.Sprintf("%sstarting up — %d of %d proxies up so far; failures are not judged until the first %s have passed.",
-			prefix, up, total, roundDur(confirmDelay))
-		if held > 0 {
-			line += " " + capitalFirst(heldNote) + "."
-		}
-		return line
-	case up == 0 && held > 0 && down == 0:
+		return trailing(fmt.Sprintf("%sstarting up — %d of %d proxies up so far; failures are not judged until the first %s have passed.",
+			prefix, up, total, roundDur(confirmDelay)))
+	case up == 0 && held > 0 && down == 0 && waiting == 0:
 		return fmt.Sprintf("%sheld — all %d proxies are on a platform client limit hold (not a proxy fault)%s; nothing can earn until it lifts.",
 			prefix, total, untilSuffix(earliest))
-	case up == 0:
-		line := fmt.Sprintf("%sdown — none of the %d proxies is up; nothing can earn.", prefix, total)
+	case up == 0 && down == 0 && waiting > 0:
+		line := fmt.Sprintf("%sreconnecting — none of the %d proxies is up yet, %s; nothing can earn until one is.",
+			prefix, total, waitingNote)
 		if held > 0 {
 			line += " " + capitalFirst(heldNote) + "."
 		}
 		return line
-	case down == 0 && serving > 0:
+	case up == 0:
+		return trailing(fmt.Sprintf("%sdown — none of the %d proxies is up; nothing can earn.", prefix, total))
+	case down == 0 && waiting == 0 && counts.serving > 0:
 		if held > 0 {
 			return fmt.Sprintf("%shealthy — %d of %d proxies up and earning, %s.", prefix, up, total, heldNote)
 		}
 		return fmt.Sprintf("%shealthy — all %d proxies up and earning, nothing needs attention.", prefix, total)
-	case down == 0:
+	case down == 0 && waiting == 0:
 		if held > 0 {
 			return fmt.Sprintf("%shealthy but idle — %d of %d proxies up, no customer traffic right now, %s.", prefix, up, total, heldNote)
 		}
 		return fmt.Sprintf("%shealthy but idle — all %d proxies up, no customer traffic right now.", prefix, total)
+	case waiting*100 >= total*healthVerdictAttentionDownPct && down*100 < total*healthVerdictAttentionDownPct:
+		line := fmt.Sprintf("%sreconnecting — only %d of %d proxies up, %s", prefix, up, total, waitingNote)
+		if down > 0 {
+			line += fmt.Sprintf(", %d down", down)
+		}
+		line += "."
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
+	case down == 0:
+		line := fmt.Sprintf("%smostly healthy — %d of %d proxies up, %s.", prefix, up, total, waitingNote)
+		if held > 0 {
+			line += " " + capitalFirst(heldNote) + "."
+		}
+		return line
 	case down*100 >= total*healthVerdictAttentionDownPct:
-		line := fmt.Sprintf("%sneeds attention — only %d of %d proxies up, %d down (%d dead, %d failing).",
-			prefix, up, total, down, dead, degraded)
-		if held > 0 {
-			line += " " + capitalFirst(heldNote) + "."
-		}
-		return line
+		return trailing(fmt.Sprintf("%sneeds attention — only %d of %d proxies up, %d down (%d dead, %d failing).",
+			prefix, up, total, down, dead, degraded))
 	default:
-		line := fmt.Sprintf("%smostly healthy — %d of %d proxies up, %d down (%d dead, %d failing); see the lists above.",
-			prefix, up, total, down, dead, degraded)
-		if held > 0 {
-			line += " " + capitalFirst(heldNote) + "."
-		}
-		return line
+		return trailing(fmt.Sprintf("%smostly healthy — %d of %d proxies up, %d down (%d dead, %d failing); see the lists above.",
+			prefix, up, total, down, dead, degraded))
 	}
 }
 

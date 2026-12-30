@@ -2213,6 +2213,7 @@ func (d *proxyHealthDisplay) events(connections, disconnections int) (newConnect
 
 type proxyHealthDisplayCounts struct {
 	up, dead, degraded, held int
+	connecting, parked       int
 	serving                  int
 	clients                  int64
 }
@@ -2235,6 +2236,8 @@ func proxyDisplayCounts(report connect.ProxyHealthReport, health map[string]conn
 			c.held++
 		}
 	}
+	c.connecting = len(withoutDirectEntries(report.Connecting))
+	c.parked = len(withoutDirectEntries(report.Parked))
 	return c
 }
 
@@ -2776,8 +2779,7 @@ func runHealthHeartbeat(ctx context.Context, startTime time.Time, profile string
 		// pool to judge and gets its verdict from the [profit] line instead.
 		verdict := ""
 		if hasProxies {
-			verdict = proxyHealthVerdict(uptime, deadConfirmDelay, counts.up, counts.dead, counts.degraded,
-				counts.held, serving, earliestHold(withoutDirectHeld(report.Held)))
+			verdict = proxyHealthVerdict(uptime, deadConfirmDelay, counts, earliestHold(withoutDirectHeld(report.Held)))
 		}
 		// a tcp 443 that stays blocked keeps this host out of the extender list,
 		// which the proxy counts above never show

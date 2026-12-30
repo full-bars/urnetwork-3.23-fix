@@ -957,7 +957,10 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 	if st.Clients > 0 {
 		serving = 1
 	}
-	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, st.ProxyUp, st.ProxyDead, st.ProxyDegraded, st.ProxyHeld, serving, st.HeldEarliest)
+	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, proxyHealthDisplayCounts{
+		up: st.ProxyUp, dead: st.ProxyDead, degraded: st.ProxyDegraded, held: st.ProxyHeld,
+		connecting: st.ProxyConnecting, parked: st.ProxyParked, serving: serving,
+	}, st.HeldEarliest)
 	line = strings.TrimPrefix(line, "❤️ [health] Verdict: ")
 	if line == "" {
 		line = "unknown"

@@ -26,7 +26,7 @@ func TestProxyHealthVerdictUnchangedWithoutHeld(t *testing.T) {
 		{"mostly", long, 95, 1, 0, 0, "❤️ [health] Verdict: mostly healthy — 95 of 96 proxies up, 1 down (1 dead, 0 failing); see the lists above."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := proxyHealthVerdict(tc.uptime, verdictTestConfirm, tc.up, tc.dead, tc.degraded, 0, tc.serving, time.Time{})
+			got := proxyHealthVerdict(tc.uptime, verdictTestConfirm, proxyHealthDisplayCounts{up: tc.up, dead: tc.dead, degraded: tc.degraded, serving: tc.serving}, time.Time{})
 			if tc.name == "starting" {
 				// roundDur is the existing formatter, so compare through it
 				tc.want = strings.Replace(tc.want, "1h5m", roundDur(verdictTestConfirm), 1)
@@ -43,7 +43,7 @@ func TestProxyHealthVerdictCountsHeld(t *testing.T) {
 	until := time.Date(2026, 12, 15, 14, 5, 0, 0, time.Local)
 
 	// half the pool held, the rest up: the total includes the held slots
-	got := proxyHealthVerdict(long, verdictTestConfirm, 1000, 0, 0, 1000, 5, time.Time{})
+	got := proxyHealthVerdict(long, verdictTestConfirm, proxyHealthDisplayCounts{up: 1000, held: 1000, serving: 5}, time.Time{})
 	for _, want := range []string{"1000 of 2000 proxies up and earning", "1000 of 2000 on a platform client limit hold (not a proxy fault)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("verdict %q lacks %q", got, want)
@@ -54,27 +54,27 @@ func TestProxyHealthVerdictCountsHeld(t *testing.T) {
 	}
 
 	// everything held: not a proxy outage
-	got = proxyHealthVerdict(long, verdictTestConfirm, 0, 0, 0, 7, 0, until)
+	got = proxyHealthVerdict(long, verdictTestConfirm, proxyHealthDisplayCounts{held: 7}, until)
 	if !strings.Contains(got, "held — all 7 proxies are on a platform client limit hold (not a proxy fault), the first lifts at 14:05") || strings.Contains(got, "down —") {
 		t.Errorf("all held verdict: %q", got)
 	}
 
 	// nothing up with some dead and some held
-	got = proxyHealthVerdict(long, verdictTestConfirm, 0, 2, 0, 3, 0, time.Time{})
+	got = proxyHealthVerdict(long, verdictTestConfirm, proxyHealthDisplayCounts{dead: 2, held: 3}, time.Time{})
 	if !strings.HasPrefix(got, "❤️ [health] Verdict: down — none of the 5 proxies is up") || !strings.Contains(got, "3 of 5 on a platform client limit hold (not a proxy fault)") {
 		t.Errorf("down with held verdict: %q", got)
 	}
 
 	// idle, attention and mostly healthy keep the held note
 	for _, tc := range []struct{ up, dead, held, serving int }{{4, 0, 2, 0}, {8, 2, 5, 0}, {95, 1, 4, 0}} {
-		got = proxyHealthVerdict(long, verdictTestConfirm, tc.up, tc.dead, 0, tc.held, tc.serving, time.Time{})
+		got = proxyHealthVerdict(long, verdictTestConfirm, proxyHealthDisplayCounts{up: tc.up, dead: tc.dead, held: tc.held, serving: tc.serving}, time.Time{})
 		if !strings.Contains(got, "on a platform client limit hold (not a proxy fault)") {
 			t.Errorf("verdict lost the held note: %q", got)
 		}
 	}
 
 	// starting up
-	got = proxyHealthVerdict(time.Minute, verdictTestConfirm, 1, 0, 0, 2, 0, time.Time{})
+	got = proxyHealthVerdict(time.Minute, verdictTestConfirm, proxyHealthDisplayCounts{up: 1, held: 2}, time.Time{})
 	if !strings.Contains(got, "1 of 3 proxies up so far") || !strings.Contains(got, "2 of 3 on a platform client limit hold") {
 		t.Errorf("starting verdict: %q", got)
 	}
