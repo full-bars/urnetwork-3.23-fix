@@ -209,17 +209,7 @@ ruleset-specific; use the procedures for your existing policy.`)
 	// TCP 443 busy check: stop, name process, change nothing, exit non-zero. Never kill anything.
 	holderHidden := false
 	if ports.TCP443.Held {
-		isTargetHolder := false
-		for _, p := range targets {
-			if !p.Running {
-				continue
-			}
-			if p.PID > 0 && ports.TCP443.PID == p.PID {
-				isTargetHolder = true
-			} else if p.Binary != "" && filepath.Base(p.Binary) == ports.TCP443.Process {
-				isTargetHolder = true
-			}
-		}
+		isTargetHolder := heldByTarget(ports.TCP443, targets)
 		// `ss -p` and `lsof` hide sockets owned by other users from an
 		// unprivileged caller. Defer the verdict to the elevated re-run.
 		holderHidden = !isRootFn() && ports.TCP443.Process == "" && ports.TCP443.PID == 0
@@ -240,8 +230,20 @@ ruleset-specific; use the procedures for your existing policy.`)
 		}
 	}
 
-	// UDP busy: warn and continue
-	for _, w := range ports.UDPWarnings() {
+	// UDP busy: warn and continue. A running target holding its own ports is
+	// the extender itself, and a holder this user cannot see may be it too.
+	others := ports
+	for _, h := range []*PortHolder{&others.UDP443, &others.UDP4053} {
+		switch {
+		case !h.Held:
+		case heldByTarget(*h, targets):
+			h.Held = false
+		case !isRootFn() && h.Process == "" && h.PID == 0:
+			fmt.Fprintf(errOut, "warn: UDP %d is held by a process this user cannot see (it may be this provider)\n", h.Port)
+			h.Held = false
+		}
+	}
+	for _, w := range others.UDPWarnings() {
 		fmt.Fprintf(errOut, "warn: %s\n", w)
 	}
 
@@ -927,4 +929,20 @@ func findProviderBinary(p Provider) string {
 		}
 	}
 	return ""
+}
+
+// heldByTarget reports whether a running target provider holds the port.
+func heldByTarget(h PortHolder, targets []Provider) bool {
+	for _, p := range targets {
+		if !p.Running {
+			continue
+		}
+		if p.PID > 0 && h.PID == p.PID {
+			return true
+		}
+		if p.Binary != "" && filepath.Base(p.Binary) == h.Process {
+			return true
+		}
+	}
+	return false
 }
