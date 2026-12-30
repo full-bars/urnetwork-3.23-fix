@@ -20,6 +20,8 @@ type desiredProxySet struct {
 	// source is configured. It tells a configured-but-empty source apart from
 	// a deliberate direct-only node.
 	anySourceConfigured bool
+	// nullLogins is nullLoginAddresses of the internal config.
+	nullLogins map[string]string
 }
 
 // resolveDesiredProxySet reads the primary source and merges the URL cache.
@@ -30,6 +32,7 @@ type desiredProxySet struct {
 // it is reported through urlCacheLoaded.
 func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 	var desired []*connect.ProxySettings
+	var nullLogins map[string]string
 	if sourcePath != "" {
 		settings, err := readProxySettingsFromFile(sourcePath)
 		if err != nil {
@@ -37,11 +40,12 @@ func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 		}
 		desired = settings
 	} else {
-		settings, err := loadProxySettings()
+		settings, nulls, err := loadProxySettingsAndNullLogins()
 		if err != nil {
 			return nil, err
 		}
 		desired = settings
+		nullLogins = nulls
 	}
 
 	// Keyed by identity, not bare address: two accounts at one gateway address
@@ -51,6 +55,7 @@ func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 		sourceOf:            make(map[string]string, len(desired)),
 		urlCacheLoaded:      true,
 		anySourceConfigured: sourcePath != "",
+		nullLogins:          nullLogins,
 	}
 	primarySource := "internal"
 	if sourcePath != "" {
@@ -100,6 +105,7 @@ func planProxyRefreshFromState(state *ProxyState) (added []string, removed []ref
 	if err != nil {
 		return nil, nil, err
 	}
+	keepNullLoginProxies(d.set, d.sourceOf, d.nullLogins, internalStateProxies(state.Proxies))
 	added, removed = planProxyRefresh(d.values(), state.Proxies)
 	if !d.urlCacheLoaded {
 		kept := removed[:0]

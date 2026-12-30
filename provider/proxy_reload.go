@@ -604,6 +604,20 @@ func (r *ProxyReloader) runningAuthFor(addr string) (*connect.ProxySettings, boo
 	return s, ok
 }
 
+// runningInternalProxies returns the settings of the running proxies that came
+// from the internal config.
+func (r *ProxyReloader) runningInternalProxies() []*connect.ProxySettings {
+	r.cancelMapMu.Lock()
+	defer r.cancelMapMu.Unlock()
+	var running []*connect.ProxySettings
+	for key, settings := range r.runningAuth {
+		if source := r.state.Proxies[key].Source; r.cancelMap[key] != nil && (source == "internal" || source == "") {
+			running = append(running, cloneProxySettings(settings))
+		}
+	}
+	return running
+}
+
 // seedRunningAuth records the settings the startup loop launched each proxy
 // with. It must run before the first reload(): reload() treats a running proxy
 // with no recorded auth as "unknown, rotate", so an unseeded first pass would
@@ -1109,6 +1123,9 @@ func (r *ProxyReloader) reload() {
 		// The running proxies are deliberately left alone.
 		setProxyResolutionStatus(proxyResolutionFailed, fmt.Sprintf("could not read the proxy list: %v", err))
 		return
+	}
+	if 0 < len(resolved.nullLogins) {
+		keepNullLoginProxies(resolved.set, resolved.sourceOf, resolved.nullLogins, r.runningInternalProxies())
 	}
 	desiredSet := resolved.set
 	sourceOf := resolved.sourceOf

@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"math/bits"
 	"math/rand"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -39,24 +36,14 @@ func udpPaidDesiredSet(state *ProxyState) (map[string]*connect.ProxySettings, bo
 		}
 		return out, true
 	}
-	home, err := os.UserHomeDir()
+	cfg, err := loadProxyConfig()
 	if err != nil {
 		return nil, false
 	}
-	b, err := os.ReadFile(filepath.Join(home, ".urnetwork", "proxy"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, false
-	}
-	if err == nil {
-		var cfg ProxyConfig
-		if json.Unmarshal(b, &cfg) != nil {
-			return nil, false
-		}
-		for address, key := range cfg.Servers {
-			ps := internalServerSettings(&cfg, address, key)
-			if _, exists := out[ps.Key()]; !exists {
-				out[ps.Key()] = ps
-			}
+	for address, key := range cfg.Servers {
+		ps := internalServerSettings(cfg, address, key)
+		if _, exists := out[ps.Key()]; !exists {
+			out[ps.Key()] = ps
 		}
 	}
 	return out, true

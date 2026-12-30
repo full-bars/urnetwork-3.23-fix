@@ -6929,55 +6929,54 @@ func userAuthPassword(opts docopt.Opts, readHidden func() ([]byte, error)) (stri
 }
 
 func proxyAuthAdd(opts docopt.Opts) error {
-	proxyConfig, err := loadProxyConfig()
-	if err != nil {
-		return err
-	}
-
 	key, _ := opts.String("<key>")
 	user, _ := opts.String("<proxy_user>")
 	password, _ := opts.String("<proxy_password>")
 
-	if proxyConfig.Auths == nil {
-		proxyConfig.Auths = map[string]*ProxyAuth{}
-	}
-
-	if _, ok := proxyConfig.Auths[key]; ok {
-		if force, _ := opts.Bool("-f"); !force {
-			fmt.Printf("auth key \"%s\" exists. Overwrite? [yN]\n", key)
-
-			reader := bufio.NewReader(os.Stdin)
-			confirm, _ := reader.ReadString('\n')
-			if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
-				return nil
-			}
-		}
-	}
-
-	proxyConfig.Auths[key] = &ProxyAuth{
-		User:     user,
-		Password: password,
-	}
-
-	return saveProxyConfig(proxyConfig)
-}
-
-func proxyAuthRemove(opts docopt.Opts) error {
-	proxyConfig, err := loadProxyConfig()
+	// The prompt runs before the proxy lock is taken, because the operator can
+	// take any time to answer. The change is then made on a fresh read.
+	stored, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}
+	overwrite, _ := opts.Bool("-f")
+	if _, ok := stored.Auths[key]; ok && !overwrite {
+		fmt.Printf("auth key \"%s\" exists. Overwrite? [yN]\n", key)
 
-	if all, _ := opts.Bool("--all"); all {
-		clear(proxyConfig.Auths)
-	} else {
-
-		key, _ := opts.String("<key>")
-
-		delete(proxyConfig.Auths, key)
+		reader := bufio.NewReader(os.Stdin)
+		confirm, _ := reader.ReadString('\n')
+		if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
+			return nil
+		}
+		overwrite = true
 	}
 
-	return saveProxyConfig(proxyConfig)
+	return updateProxyConfig(func(proxyConfig *ProxyConfig) error {
+		if _, ok := proxyConfig.Auths[key]; ok && !overwrite {
+			return fmt.Errorf("another command added this auth key at the same time. Nothing was changed. Run the command again")
+		}
+		if proxyConfig.Auths == nil {
+			proxyConfig.Auths = map[string]*ProxyAuth{}
+		}
+		proxyConfig.Auths[key] = &ProxyAuth{
+			User:     user,
+			Password: password,
+		}
+		return nil
+	})
+}
+
+func proxyAuthRemove(opts docopt.Opts) error {
+	all, _ := opts.Bool("--all")
+	key, _ := opts.String("<key>")
+	return updateProxyConfig(func(proxyConfig *ProxyConfig) error {
+		if all {
+			clear(proxyConfig.Auths)
+		} else {
+			delete(proxyConfig.Auths, key)
+		}
+		return nil
+	})
 }
 
 // expandPath expands leading ~/ or ~\ to the user's home directory.
@@ -7006,60 +7005,95 @@ func proxyAdd(opts docopt.Opts) error {
 		return proxyAddFileBacked(state.Source, opts)
 	}
 
-	proxyConfig, err := loadProxyConfig()
+	stored, err := loadProxyConfigForEdit()
 	if err != nil {
 		return err
 	}
-	if err := checkProxyAuths(proxyConfig); err != nil {
+	if err := checkProxyAuths(stored); err != nil {
 		return err
 	}
-
-	allKeyAddress, err := proxyAddCollectAddresses(opts)
+	collected, urls, err := proxyAddCollectAddresses(opts)
 	if err != nil {
 		return err
 	}
+	var allKeyAddress []string
+	for _, keyAddress := range collected {
+		_, proxyAddress := splitProxyAddKey(keyAddress)
+		if address, _, _ := parseProxyAddress(proxyAddress); !validProxyHostPort(address) {
+			// Never print the entry: it may hold credentials.
+			fmt.Fprintf(os.Stderr, "proxy add: rejected entry: invalid_address (expected host:port[:user:pass])\n")
+			continue
+		}
+		allKeyAddress = append(allKeyAddress, keyAddress)
+	}
 
-	if proxyConfig.Servers == nil {
-		proxyConfig.Servers = map[string]string{}
+	// The prompts run on a throwaway copy before the proxy lock is taken,
+	// because the operator can take any time to answer. The change is then made
+	// on a fresh read, with the answers already given.
+	force, _ := opts.Bool("-f")
+	confirmed := map[string]bool{}
+	if !force {
+		_, declined := applyProxyAdd(stored, allKeyAddress, func(proxyAddress, address, user, password string) bool {
+			fmt.Printf(
+				"server %s (%s/%s) exists with different key. Change key? [yN]\n",
+				address,
+				obfuscateUser(user),
+				obfuscatePassword(password),
+			)
+
+			reader := bufio.NewReader(os.Stdin)
+			confirm, _ := reader.ReadString('\n')
+			confirmed[proxyAddress] = strings.ToLower(strings.TrimSpace(confirm)) == "y"
+			return confirmed[proxyAddress]
+		})
+		if declined {
+			return nil
+		}
 	}
 
 	// Printed after the save, so a failed write never reads as a success.
 	var changes []string
-
-keyAddressLoop:
-	for _, keyAddress := range allKeyAddress {
-		var key string
-		var proxyAddress string
-		key, proxyAddress = splitProxyAddKey(keyAddress)
-
-		address, user, password := parseProxyAddress(proxyAddress)
-		if !validProxyHostPort(address) {
-			// Never print the entry: it may hold credentials.
-			fmt.Fprintf(os.Stderr, "proxy add: rejected entry: invalid_address (expected host:port[:user:pass])\n")
-			continue keyAddressLoop
+	if err := updateProxyConfig(func(proxyConfig *ProxyConfig) error {
+		if err := checkProxyAuths(proxyConfig); err != nil {
+			return err
 		}
-		if proxyConfig.Auths != nil {
-			proxyAuth, ok := proxyConfig.Auths[key]
-			if ok {
-				user = proxyAuth.User
-				password = proxyAuth.Password
-			}
+		var conflict bool
+		changes, conflict = applyProxyAdd(proxyConfig, allKeyAddress, func(proxyAddress, _, _, _ string) bool {
+			return force || confirmed[proxyAddress]
+		})
+		if conflict {
+			return fmt.Errorf("another command changed one of these servers at the same time. Nothing was changed. Run the command again")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, change := range changes {
+		fmt.Println(change)
+	}
+	addProxySources(urls)
+	return nil
+}
+
+// applyProxyAdd adds each entry to proxyConfig and returns the lines that
+// announce the changes, for the caller to print once they are saved.
+// confirmChange is asked before a server moves to a different key. Declining
+// abandons the whole add.
+func applyProxyAdd(proxyConfig *ProxyConfig, allKeyAddress []string, confirmChange func(proxyAddress, address, user, password string) bool) (changes []string, declined bool) {
+	if proxyConfig.Servers == nil {
+		proxyConfig.Servers = map[string]string{}
+	}
+	for _, keyAddress := range allKeyAddress {
+		key, proxyAddress := splitProxyAddKey(keyAddress)
+		address, user, password := parseProxyAddress(proxyAddress)
+		if proxyAuth := proxyConfig.Auths[key]; proxyAuth != nil {
+			user = proxyAuth.User
+			password = proxyAuth.Password
 		}
 
 		if currentKey, ok := proxyConfig.Servers[proxyAddress]; ok && currentKey != key {
-			if force, _ := opts.Bool("-f"); !force {
-				fmt.Printf(
-					"server %s (%s/%s) exists with different key. Change key? [yN]\n",
-					address,
-					obfuscateUser(user),
-					obfuscatePassword(password),
-				)
-
-				reader := bufio.NewReader(os.Stdin)
-				confirm, _ := reader.ReadString('\n')
-				if strings.ToLower(strings.TrimSpace(confirm)) != "y" {
-					return nil
-				}
+			if !confirmChange(proxyAddress, address, user, password) {
+				return nil, true
 			}
 		}
 
@@ -7073,7 +7107,7 @@ keyAddressLoop:
 			}
 		}
 		if keepExisting {
-			continue keyAddressLoop
+			continue
 		}
 
 		changes = append(changes, fmt.Sprintf(
@@ -7085,14 +7119,16 @@ keyAddressLoop:
 
 		proxyConfig.Servers[proxyAddress] = key
 	}
+	return changes, false
+}
 
-	if err := saveProxyConfig(proxyConfig); err != nil {
-		return err
+// addProxySources stores and fetches the URL sources of a `proxy add`. It runs
+// after the addresses are saved and with the proxy lock free, because the
+// source store and the fetch each take that lock.
+func addProxySources(urls []string) {
+	for _, url := range urls {
+		proxyAddSource(docopt.Opts{"<url>": url})
 	}
-	for _, change := range changes {
-		fmt.Println(change)
-	}
-	return nil
 }
 
 // planInternalAdd decides what adding proxyAddress (parsed as address/user/
@@ -7116,7 +7152,7 @@ func planInternalAdd(proxyConfig *ProxyConfig, proxyAddress, address, user, pass
 			continue
 		}
 		if proxyConfig.Auths != nil {
-			if existingAuth, ok := proxyConfig.Auths[existingKey]; ok {
+			if existingAuth := proxyConfig.Auths[existingKey]; existingAuth != nil {
 				existingUser = existingAuth.User
 				existingPassword = existingAuth.Password
 			}
@@ -7134,28 +7170,18 @@ func planInternalAdd(proxyConfig *ProxyConfig, proxyAddress, address, user, pass
 	return keepExisting, stale
 }
 
-// proxyAddCollectAddresses gathers the addresses to add from opts, resolving
-// --url/positional-URL sources through proxyAddSource and expanding file
-// arguments inline (a path positional or --proxy_file/--file whose contents
-// are read line-by-line). Shared by the internal-config add path and the
-// file-backed add path so both accept the same inputs.
-//
-// Every file is read before the first URL source is stored, so an unreadable
-// file fails the command before it changes anything.
-func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
-	allKeyAddress := []string{}
+// proxyAddCollectAddresses gathers what `proxy add` was asked for: the
+// addresses, with file arguments expanded inline (a path positional or
+// --proxy_file/--file whose contents are read line-by-line), and the URL
+// sources (--url or a positional URL). It changes nothing, so an unreadable
+// file or source list fails the command before anything is saved. Shared by the
+// internal-config and the file-backed add paths so both accept the same inputs.
+func proxyAddCollectAddresses(opts docopt.Opts) (allKeyAddress []string, urls []string, err error) {
 	if allKeyAddressAny, ok := opts["<key_address>"]; ok {
 		allKeyAddress = append(allKeyAddress, allKeyAddressAny.([]string)...)
 	}
 
-	url, _ := opts.String("--url")
-	if url == "" {
-		url, _ = opts.String("--URL")
-	}
-	var urls []string
-	if url != "" {
-		urls = append(urls, url)
-	}
+	urls = proxyURLOptions(opts, "--url", "--URL")
 
 	proxyPath, _ := opts.String("--proxy_file")
 	if proxyPath == "" {
@@ -7172,7 +7198,7 @@ func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
 		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
 			b, err := os.ReadFile(candidate)
 			if err != nil {
-				return nil, fmt.Errorf("could not read the proxy file: %w", err)
+				return nil, nil, fmt.Errorf("could not read the proxy file: %w", err)
 			}
 			for _, line := range strings.Split(string(b), "\n") {
 				line = strings.TrimSpace(line)
@@ -7190,7 +7216,7 @@ func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
 		proxyPath = expandPath(proxyPath)
 		b, err := os.ReadFile(proxyPath)
 		if err != nil {
-			return nil, fmt.Errorf("could not read the proxy file: %w", err)
+			return nil, nil, fmt.Errorf("could not read the proxy file: %w", err)
 		}
 		for _, line := range strings.Split(string(b), "\n") {
 			line = strings.TrimSpace(line)
@@ -7200,11 +7226,12 @@ func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
 		}
 	}
 
-	for _, url := range urls {
-		proxyAddSource(docopt.Opts{"<url>": url})
+	if 0 < len(urls) {
+		if _, err := readProxyURLState(); err != nil {
+			return nil, nil, fmt.Errorf("could not read proxy_url.json: %w", err)
+		}
 	}
-
-	return allKeyAddress, nil
+	return allKeyAddress, urls, nil
 }
 
 // proxyAddFileBacked appends new proxy addresses to a Workflow A source file
@@ -7212,20 +7239,26 @@ func proxyAddCollectAddresses(opts docopt.Opts) ([]string, error) {
 // of the internal config, which a file-backed reload discards. Lines already
 // present in the file are skipped (dedup by full line, matching add-time
 // semantics); the file is written atomically and a reload trigger is fired so
-// the additions take effect without a restart. URL sources are still routed
-// to proxyAddSource — URL sources are additive and work alongside a file
-// source.
+// the additions take effect without a restart. URL sources are additive and
+// work alongside a file source, so they are stored after the file is written.
 func proxyAddFileBacked(sourcePath string, opts docopt.Opts) error {
+	allKeyAddress, urls, err := proxyAddCollectAddresses(opts)
+	if err != nil {
+		return err
+	}
+	if err := appendProxySourceFile(sourcePath, allKeyAddress); err != nil {
+		return err
+	}
+	addProxySources(urls)
+	return nil
+}
+
+func appendProxySourceFile(sourcePath string, allKeyAddress []string) error {
 	release, err := acquireProxyLockWithRetry()
 	if err != nil {
 		return fmt.Errorf("could not acquire proxy lock: %w", err)
 	}
 	defer release()
-
-	allKeyAddress, err := proxyAddCollectAddresses(opts)
-	if err != nil {
-		return err
-	}
 
 	// Keep an existing source's permissions when replacing it. New sources
 	// contain credentials and must not be made world-readable.
@@ -7316,89 +7349,29 @@ func proxyRemove(opts docopt.Opts) error {
 		return proxyRemoveMatch(pattern, opts)
 	}
 
-	proxyConfig, err := loadProxyConfig()
-	if err != nil {
-		return err
+	if all, _ := opts.Bool("--all"); all {
+		// after the lock is released, and also after a partial reset: a running
+		// provider must apply what did change
+		defer triggerProxyReload()
+		return clearProxyStores()
 	}
 
-	if all, _ := opts.Bool("--all"); all {
-		defer triggerProxyReload()
-		// Take the cross-process lock so a concurrent daemon health-snapshot
-		// write can't clobber this reset and silently revive the removed
-		// proxies (finding #11). Hold the lock across internal config write,
-		// proxy.state reset, and URL cache reset.
-		stateLockRelease, stateLockErr := acquireProxyLockWithRetry()
-		if stateLockErr != nil {
-			tlog("[proxy] warning: could not acquire proxy lock for state reset: %v\n", stateLockErr)
-			return fmt.Errorf("could not acquire proxy lock: %w", stateLockErr)
-		}
-		defer stateLockRelease()
-
-		clear(proxyConfig.Servers)
-		if err := saveProxyConfig(proxyConfig); err != nil {
-			return err
-		}
-
-		// Reset proxy.state so the next run starts ID assignment from 0.
-		// An unreadable proxy.state does not stop the URL cache reset, and it
-		// is surfaced: the operator must be told proxy.state was not cleared.
-		if state, err := readProxyState(); err != nil {
-			tlog("[proxy] warning: proxy.state not cleared: %v\n", err)
-			fmt.Fprintf(os.Stderr, "warning: proxy.state not cleared: %v\n", err)
-		} else {
-			state.Proxies = map[string]ProxyEntry{}
-			state.NextID = 0
-			if err := writeProxyState(state); err != nil {
-				tlog("[proxy] warning: could not reset proxy.state: %v\n", err)
-				fmt.Fprintf(os.Stderr, "warning: could not reset proxy.state: %v\n", err)
-			}
-		}
-
-		// Also clear the URL cache and source URLs so previously-fetched free
-		// proxies don't reappear after a restart. The user wants only the
-		// proxies they explicitly added; URL sources must be re-added if
-		// desired.
-		if urlState, err := readProxyURLState(); err == nil {
-			urlState.Cache = map[string]ProxyURLEntry{}
-			urlState.Sources = nil
-			if err := writeProxyURLState(urlState); err != nil {
-				tlog("[proxy] warning: could not clear proxy_url.json cache: %v\n", err)
-			}
-		} else if !os.IsNotExist(err) {
-			tlog("[proxy] warning: could not read proxy_url.json: %v\n", err)
-			fmt.Fprintf(os.Stderr, "warning: could not read proxy_url.json: %v\n", err)
-		}
-		return nil
-	} else {
-
-		allKeyAddress := []string{}
-		if allKeyAddressAny, ok := opts["<key_address>"]; ok {
-			allKeyAddress = append(allKeyAddress, allKeyAddressAny.([]string)...)
-		}
-
-		if proxyConfig.Servers == nil {
-			proxyConfig.Servers = map[string]string{}
-		}
-
+	allKeyAddress := []string{}
+	if allKeyAddressAny, ok := opts["<key_address>"]; ok {
+		allKeyAddress = append(allKeyAddress, allKeyAddressAny.([]string)...)
+	}
+	return updateProxyConfig(func(proxyConfig *ProxyConfig) error {
 		for _, keyAddress := range allKeyAddress {
-			var key string
-			var address string
-			i := strings.Index(keyAddress, "@")
-			if 0 <= i {
-				key = keyAddress[:i]
-				address = keyAddress[i+1:]
-			} else {
-				key = ""
-				address = keyAddress
+			key, address, ok := strings.Cut(keyAddress, "@")
+			if !ok {
+				key, address = "", keyAddress
 			}
-
 			if key == "" || proxyConfig.Servers[address] == key {
 				delete(proxyConfig.Servers, address)
 			}
 		}
-	}
-
-	return saveProxyConfig(proxyConfig)
+		return nil
+	})
 }
 
 func proxyRemoveMatch(pattern string, opts docopt.Opts) error {
@@ -7529,6 +7502,9 @@ type ProxyConfig struct {
 	// TODO is there a use case for multiple keys to the same address?
 	// address -> key
 	Servers map[string]string `json:"servers"`
+
+	// unknownField is set when the file holds a field that a save would drop.
+	unknownField bool
 }
 
 type ProxyAuth struct {
@@ -7568,18 +7544,22 @@ func internalServerSettings(proxyConfig *ProxyConfig, proxyAddress, authKey stri
 // list is unknown, never that it is empty: a caller that compares it with the
 // running proxies must skip, or it would stop every one of them.
 func loadProxySettings() ([]*connect.ProxySettings, error) {
+	settings, _, err := loadProxySettingsAndNullLogins()
+	return settings, err
+}
+
+// loadProxySettingsAndNullLogins also returns the servers whose auth key is
+// null (nullLoginAddresses). Their settings are the fallback: the login in the
+// entry itself, or none.
+func loadProxySettingsAndNullLogins() ([]*connect.ProxySettings, map[string]string, error) {
 	proxyConfig, err := loadProxyConfig()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := checkProxyAuths(proxyConfig); err != nil {
 		// One bad entry must not stop the healthy proxies, so this is a
 		// warning here. Only the commands that would change the entry refuse.
 		tlog("[proxy] warning: %v\n", err)
-	}
-
-	if proxyConfig.Servers == nil {
-		return nil, nil
 	}
 
 	var allProxySettings []*connect.ProxySettings
@@ -7595,7 +7575,7 @@ func loadProxySettings() ([]*connect.ProxySettings, error) {
 		allProxySettings = append(allProxySettings, settings)
 	}
 
-	return allProxySettings, nil
+	return allProxySettings, nullLoginAddresses(proxyConfig), nil
 }
 
 // readProxySettingsFromFile reads proxy settings directly from an external file
@@ -7929,24 +7909,29 @@ func resolveString(opts docopt.Opts, flag, envVar, def string) string {
 	return def
 }
 
+// proxyURLOptions collects the values of the given URL options. An option that
+// can be repeated in any command is a list in all of them, which opts.String
+// does not read.
+func proxyURLOptions(opts docopt.Opts, flags ...string) []string {
+	var urls []string
+	for _, flag := range flags {
+		switch value := opts[flag].(type) {
+		case []string:
+			urls = append(urls, value...)
+		case string:
+			if value != "" {
+				urls = append(urls, value)
+			}
+		}
+	}
+	return urls
+}
+
 // resolveProxyURLs collects --proxy_url flag values, PROXY_URL env var
 // values (comma-separated), and persisted sources from proxy_url.json
 // (added via `proxy add-source`), deduplicated, in that priority order.
 func resolveProxyURLs(opts docopt.Opts) []string {
-	var urls []string
-
-	for _, flag := range []string{"--proxy_url", "--url", "--URL"} {
-		if v, ok := opts[flag]; ok && v != nil {
-			switch vv := v.(type) {
-			case []string:
-				urls = append(urls, vv...)
-			case string:
-				if vv != "" {
-					urls = append(urls, vv)
-				}
-			}
-		}
-	}
+	urls := proxyURLOptions(opts, "--proxy_url", "--url", "--URL")
 
 	if envURLs := os.Getenv("PROXY_URL"); envURLs != "" {
 		for _, u := range strings.Split(envURLs, ",") {
@@ -8117,7 +8102,7 @@ func proxyAddSource(opts docopt.Opts) {
 		shmLogFatal(70, "no URL provided")
 	}
 
-	release, err := acquireProxyLock()
+	release, err := acquireProxyLockWithRetry()
 	if err != nil {
 		shmLogFatal(71, "could not acquire proxy lock: %v", err)
 	}
@@ -8130,7 +8115,7 @@ func proxyAddSource(opts docopt.Opts) {
 	for _, existing := range state.Sources {
 		if existing == url {
 			release()
-			fmt.Printf("source already added: %s\n", url)
+			fmt.Printf("source already added: %s\n", sourceURLForDisplay(url))
 			return
 		}
 	}
@@ -8141,7 +8126,7 @@ func proxyAddSource(opts docopt.Opts) {
 	}
 	release()
 
-	fmt.Printf("added source: %s\nfetching now...\n", url)
+	fmt.Printf("added source: %s\nfetching now...\n", sourceURLForDisplay(url))
 	// maxTotal=0 here: the cap configured for the running provide() process
 	// (--proxy_url_max) applies to its own background fetcher, not to this
 	// one-shot CLI fetch. The next scheduled fetch will resume honoring it.
@@ -8179,7 +8164,7 @@ func proxyRemoveSource(opts docopt.Opts) {
 		kept = append(kept, existing)
 	}
 	if !found {
-		fmt.Printf("source not found: %s\n", url)
+		fmt.Printf("source not found: %s\n", sourceURLForDisplay(url))
 		return
 	}
 
@@ -8187,7 +8172,7 @@ func proxyRemoveSource(opts docopt.Opts) {
 	if err := writeProxyURLState(state); err != nil {
 		shmLogFatal(74, "could not write proxy_url.json: %v", err)
 	}
-	fmt.Printf("removed source: %s\n", url)
+	fmt.Printf("removed source: %s\n", sourceURLForDisplay(url))
 	fmt.Println("note: previously fetched proxies from this source remain running; use 'proxy remove-dead' to prune any that go dead.")
 }
 
@@ -8558,7 +8543,7 @@ func proxySummary() {
 	if urlSources > 0 {
 		fmt.Println()
 		for _, s := range urlState.Sources {
-			fmt.Printf("    %s\n", s)
+			fmt.Printf("    %s\n", sourceURLForDisplay(s))
 		}
 	}
 	fmt.Println()
@@ -8937,29 +8922,13 @@ func classifyHealth(e ProxyEntry) string {
 	return "starting"
 }
 
-// loadProxyConfig reads the internal proxy config. Only a missing file is an
-// empty config. Any other failure is returned, because a caller that edits the
-// config would otherwise write an empty one over the operator's list.
+// loadProxyConfig reads this provider's internal proxy config.
 func loadProxyConfig() (*ProxyConfig, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("could not find user home directory: %w", err)
 	}
-	proxyPath := filepath.Join(home, ".urnetwork", "proxy")
-
-	b, err := os.ReadFile(proxyPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return &ProxyConfig{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("could not read the proxy config: %w", err)
-	}
-
-	var proxyConfig ProxyConfig
-	if err := json.Unmarshal(b, &proxyConfig); err != nil {
-		return nil, proxyConfigDecodeError(proxyPath, err)
-	}
-	return &proxyConfig, nil
+	return readProxyConfigAt(filepath.Join(home, ".urnetwork", "proxy"))
 }
 
 // proxyConfigDecodeError names the damaged file and the position. It leaves the
@@ -8973,7 +8942,7 @@ func proxyConfigDecodeError(proxyPath string, err error) error {
 	} else if errors.As(err, &typeErr) {
 		position = fmt.Sprintf(" near byte %d", typeErr.Offset)
 	}
-	return fmt.Errorf("the proxy config %s is damaged%s. It was left unchanged. Repair the file or move it away, then try again", proxyPath, position)
+	return proxyConfigDamagedError(proxyPath, position)
 }
 
 // checkProxyAuths refuses an auth key stored without credentials (a JSON null).

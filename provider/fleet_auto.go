@@ -821,12 +821,8 @@ func (self *providerFleetHome) proxies() (proxies []*connect.ProxySettings, fail
 			failed(state.Source, err)
 		}
 	} else {
-		proxyConfig := &ProxyConfig{}
-		raw, err := os.ReadFile(filepath.Join(self.dir, "proxy"))
-		if err == nil {
-			err = json.Unmarshal(raw, proxyConfig)
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		proxyConfig, err := readProxyConfigAt(filepath.Join(self.dir, "proxy"))
+		if err != nil {
 			failed("the proxy list", err)
 		} else {
 			for address, key := range proxyConfig.Servers {
