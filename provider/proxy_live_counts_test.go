@@ -18,6 +18,7 @@ func TestProxySummaryCounts(t *testing.T) {
 	want := "  Total proxies:      1000\n" +
 		"  Up:                 100\n" +
 		"  Connecting:         0\n" +
+		"  Waiting to retry:   0\n" +
 		"  Failing to log in:  0\n" +
 		"  Dropped:            400\n" +
 		"  Dead:               0\n" +
@@ -46,7 +47,7 @@ func TestLiveProxyCounts(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	if _, err := liveProxyCounts(); !errors.Is(err, errNoProvider) {
+	if _, _, err := liveProxyCounts(); !errors.Is(err, errNoProvider) {
 		t.Fatalf("no socket: err = %v", err)
 	}
 
@@ -69,7 +70,7 @@ func TestLiveProxyCounts(t *testing.T) {
 		asked <- line
 		_ = json.NewEncoder(conn).Encode(controlResponse{OK: true, Snapshot: &NodeSnapshot{Proxies: SnapshotProxies{Up: 7}}})
 	}()
-	px, err := liveProxyCounts()
+	px, _, err := liveProxyCounts()
 	if err != nil || px.Up != 7 {
 		t.Fatalf("counts = %+v, err = %v", px, err)
 	}

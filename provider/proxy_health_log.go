@@ -167,14 +167,20 @@ func parseProxyString(s string) (string, string) {
 // formatStateFile renders the complete current-state snapshot (uncapped).
 func formatStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	var b strings.Builder
-	down := len(r.Dead) + len(r.Degraded)
+	// the counts are of proxies; the table below lists direct too
+	up := r.Up
+	if r.DirectUp {
+		up--
+	}
+	dead, degraded := len(withoutDirectEntries(r.Dead)), len(withoutDirectEntries(r.Degraded))
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, " URNETWORK PROXY HEALTH REPORT\n")
 	fmt.Fprintf(&b, " Updated: %s\n", now.UTC().Format(time.RFC3339))
 	// "Down" is the total of the two down buckets. Name them inline (dropped =
-	// was up, now down; never-up = never connected) so the sum is obvious and
-	// the word "degraded" is not reused for a hard gone state.
-	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, never-up %d) | Held by the platform: %d\n", r.Up, down, len(r.Degraded), len(r.Dead), len(r.Held))
+	// down under a week, dead = never connected or down a week) so the sum is
+	// obvious and the word "degraded" is not reused for a hard gone state.
+	fmt.Fprintf(&b, " Up: %d | Down: %d (dropped %d, dead %d) | Connecting: %d | Waiting to reconnect: %d | Held by the platform: %d\n",
+		up, dead+degraded, degraded, dead, len(withoutDirectEntries(r.Connecting)), len(withoutDirectEntries(r.Parked)), len(withoutDirectHeld(r.Held)))
 	fmt.Fprintf(&b, " Lifetime Recovered: %d | Lifetime Lost: %d\n", r.LifetimeRecovered, r.LifetimeLost)
 	fmt.Fprintf(&b, "=======================================================================\n")
 	fmt.Fprintf(&b, "+----------+------------------+-----------------------------------------+------------+\n")
@@ -186,7 +192,7 @@ func formatStateFile(r connect.ProxyHealthReport, now time.Time) string {
 	}
 	for _, s := range r.Dead {
 		p, ip := parseProxyString(s)
-		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "NEVER UP", p, ip, "")
+		fmt.Fprintf(&b, "| %-8s | %-16s | %-39s | %-10s |\n", "DEAD", p, ip, "")
 	}
 	for _, s := range r.Degraded {
 		p, ip := parseProxyString(s)

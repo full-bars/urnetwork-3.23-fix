@@ -35,13 +35,13 @@ func TestFormatStateFile(t *testing.T) {
 	now := time.Date(2026, 6, 2, 16, 5, 11, 0, time.UTC)
 	out := formatStateFile(r, now)
 
-	if !strings.Contains(out, "Up: 3 | Down: 2 (dropped 1, never-up 1)") {
+	if !strings.Contains(out, "Up: 3 | Down: 2 (dropped 1, dead 1)") {
 		t.Fatalf("missing summary header in:\n%s", out)
 	}
 	if !strings.Contains(out, "Lifetime Recovered: 5 | Lifetime Lost: 4") {
 		t.Fatalf("missing lifetime header in:\n%s", out)
 	}
-	if !strings.Contains(out, "| NEVER UP | proxy[2]         | c:1                                     |") {
+	if !strings.Contains(out, "| DEAD     | proxy[2]         | c:1                                     |") {
 		t.Fatalf("missing never-up line in:\n%s", out)
 	}
 	if !strings.Contains(out, "| DROPPED  | proxy[1]         | b:1                                     |") {
@@ -120,7 +120,7 @@ func TestWriteProxyHealthFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(state), "| NEVER UP | proxy[2]         | c:1                                     |") {
+	if !strings.Contains(string(state), "| DEAD     | proxy[2]         | c:1                                     |") {
 		t.Fatalf("state file missing never-up entry:\n%s", state)
 	}
 

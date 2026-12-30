@@ -2190,7 +2190,13 @@ type proxyHealthDisplayCounts struct {
 }
 
 func proxyDisplayCounts(report connect.ProxyHealthReport, health map[string]connect.ProxyHealthStatus) proxyHealthDisplayCounts {
-	_, clients, serving, up, _ := profitTransportCounts(report.Up, report.Bandwidth, health)
+	// health was read after the report, so only the report says whether its up
+	// count holds direct
+	_, clients, serving, _, _ := profitTransportCounts(report.Up, report.Bandwidth, health)
+	up := report.Up
+	if report.DirectUp {
+		up--
+	}
 	c := proxyHealthDisplayCounts{up: up, serving: serving, clients: clients}
 	for _, entry := range report.Dead {
 		if !isDirectAddr(entry) {
@@ -2287,9 +2293,11 @@ func runProfitHeartbeat(ctx context.Context) {
 			continue
 		}
 
-		proxiesUp, _, _, bw, connecting := connect.ProxyHealthSnapshot()
+		pool := connect.ProxyPoolSnapshotExcluding(nil)
+		proxiesUp, bw, connecting := pool.Up, pool.Bandwidth, pool.Connecting
 
-		_, clients, serving, proxiesOnly, directUp := profitTransportCounts(proxiesUp, bw, connect.ProxyHealthByKey())
+		_, clients, serving, _, _ := profitTransportCounts(proxiesUp, bw, nil)
+		proxiesOnly, directUp := poolProxiesUp(pool)
 
 		curBillableByKey := make(map[string]uint64, len(bw))
 		for key, p := range bw {
@@ -8248,48 +8256,16 @@ func proxyActivity() {
 		case <-ticker.C:
 		}
 
-		counts, countsErr := liveProxyCounts()
+		counts, startedAt, countsErr := liveProxyCounts()
 		healthDir, ok := proxyHealthDir()
 
-		// Parse traffic state for active proxies
-		type activeProxy struct {
-			id      string
-			addr    string
-			rx      string
-			tx      string
-			clients int
-			age     string
-			bill    string
-		}
-		var active []activeProxy
+		var active []trafficRow
+		var written time.Time
+		current := false
 		// without a provider the traffic table is left over from an earlier run
 		if ok && countsErr == nil {
 			if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_traffic.state")); err == nil {
-				lines := strings.Split(string(data), "\n")
-				for _, line := range lines {
-					if !strings.Contains(line, "proxy[") || strings.Contains(line, "PROXY ID") {
-						continue
-					}
-					// Parse: | proxy[42] | 1.2.3.4:1080 | 2 | 5m | 10 MB / 20 MB | 100 MB / 200 MB |
-					parts := strings.Split(line, "|")
-					if len(parts) >= 6 {
-						id := strings.TrimSpace(parts[1])
-						addr := strings.TrimSpace(parts[2])
-						clientsStr := strings.TrimSpace(parts[3])
-						age := strings.TrimSpace(parts[4])
-						bill := strings.TrimSpace(parts[5])
-						total := strings.TrimSpace(parts[6])
-
-						var cl int
-						fmt.Sscanf(clientsStr, "%d", &cl)
-						if cl > 0 {
-							active = append(active, activeProxy{
-								id: id, addr: addr, clients: cl,
-								age: age, bill: bill, rx: total, tx: total,
-							})
-						}
-					}
-				}
+				active, written, current = activeProxiesFromTable(string(data), startedAt)
 			}
 		}
 
@@ -8301,8 +8277,10 @@ func proxyActivity() {
 		now := time.Now()
 		out.WriteString(fmt.Sprintf("Proxy Activity — %s (refreshing every 1s)\n", now.Format(time.RFC3339)))
 		out.WriteString(proxyActivityCounts(counts, countsErr) + "\n")
-		if countsErr == nil {
-			out.WriteString(fmt.Sprintf("Active proxies with clients: %d\n", len(active)))
+		if current {
+			out.WriteString(fmt.Sprintf("Active proxies with clients: %d (as of %s)\n", len(active), written.Local().Format("15:04:05")))
+		} else if countsErr == nil {
+			out.WriteString("Active proxies with clients: n/a (no traffic table from this run yet)\n")
 		}
 		out.WriteString("\n")
 
@@ -8312,9 +8290,9 @@ func proxyActivity() {
 			out.WriteString(strings.Repeat("-", 70) + "\n")
 			for _, p := range active {
 				out.WriteString(fmt.Sprintf("%-18s %-22s %9s %9s %5d  %s\n",
-					p.id, p.addr, p.rx, p.tx, p.clients, p.age))
+					p.id, p.addr, p.total, p.total, p.clients, p.age))
 			}
-		} else if countsErr == nil {
+		} else if current {
 			out.WriteString("No proxies with active clients.\n")
 		}
 
@@ -8400,13 +8378,13 @@ func activitySnapshot(shmLog string) {
 		return
 	}
 
-	counts, countsErr := liveProxyCounts()
+	counts, startedAt, countsErr := liveProxyCounts()
 	fmt.Println(proxyActivityCounts(counts, countsErr))
-	if countsErr != nil {
-		fmt.Println("The table below is the last one the provider wrote. It may be old.")
-	}
 
 	if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_traffic.state")); err == nil {
+		if _, _, current := activeProxiesFromTable(string(data), startedAt); countsErr != nil || !current {
+			fmt.Println("The table below is the last one the provider wrote. It may be old.")
+		}
 		fmt.Println(string(data))
 	}
 }
@@ -8453,7 +8431,8 @@ func proxySummary() {
 	fmt.Printf(" Updated: %s\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("=========================================================================")
 	fmt.Println()
-	fmt.Print(proxySummaryCounts(liveProxyCounts()))
+	pool, _, poolErr := liveProxyCounts()
+	fmt.Print(proxySummaryCounts(pool, poolErr))
 	fmt.Println()
 	fmt.Println(" --- Sources ---")
 	fileSource := "(internal)"

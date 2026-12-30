@@ -50,9 +50,13 @@ func readTrimFile(stateDir string) (int, string, error) {
 // printRunning reports the live pool counts, skipping the row when the
 // provider supplied none.
 func printRunning(px SnapshotProxies) {
-	if total := px.Up + px.Degraded + px.Connecting + px.Dead; total > 0 {
-		fmt.Printf("Running now: %d up, %d connecting, %d dropped, %d dead (%d total)\n",
-			px.Up, px.Connecting, px.Degraded, px.Dead, total)
+	if total := px.Up + px.Degraded + px.Connecting + px.Dead + px.Held; total > 0 {
+		held := ""
+		if px.Held > 0 {
+			held = fmt.Sprintf(", %d held by the platform", px.Held)
+		}
+		fmt.Printf("Running now: %d up, %d connecting, %d dropped, %d dead%s (%d total)\n",
+			px.Up, px.Connecting, px.Degraded, px.Dead, held, total)
 	}
 }
 

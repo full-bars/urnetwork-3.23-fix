@@ -14,6 +14,7 @@ func TestProxyHealthDisplayCountsExcludeDirect(t *testing.T) {
 	p2BW := &connect.ProxyBandwidth{}
 	report := connect.ProxyHealthReport{
 		Up:       2, // direct and p1
+		DirectUp: true,
 		Dead:     []string{"proxy[0] (direct) auth:1", "proxy[9] (p2) timeout:2"},
 		Degraded: []string{"proxy[0] (direct)", "proxy[10] (p3)"},
 		Held: []connect.HeldProxy{

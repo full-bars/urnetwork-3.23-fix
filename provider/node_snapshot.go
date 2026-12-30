@@ -433,12 +433,15 @@ type SnapshotProxies struct {
 	Degraded    int    `json:"degraded"`
 	Connecting  int    `json:"connecting"`
 	// LoginFailing is the part of Connecting whose latest login failed.
-	LoginFailing int   `json:"login_failing,omitempty"`
-	Dead         int   `json:"dead"`
-	Parked       int   `json:"parked,omitempty"`
-	Held         int   `json:"held,omitempty"`
-	HeldUntilMin int64 `json:"held_until_min,omitempty"`
-	HeldUntilMax int64 `json:"held_until_max,omitempty"`
+	LoginFailing int `json:"login_failing,omitempty"`
+	// ReconnectWait is the part of Connecting that waits its turn under the
+	// reconnect budget.
+	ReconnectWait int   `json:"reconnect_wait,omitempty"`
+	Dead          int   `json:"dead"`
+	Parked        int   `json:"parked,omitempty"`
+	Held          int   `json:"held,omitempty"`
+	HeldUntilMin  int64 `json:"held_until_min,omitempty"`
+	HeldUntilMax  int64 `json:"held_until_max,omitempty"`
 	// HeldWhy is the held clients per cause. Omitted while nothing is held or
 	// the platform does not say why.
 	HeldWhy *SnapshotHeldWhy `json:"held_why,omitempty"`
@@ -1588,7 +1591,8 @@ func productionSnapshotSources() snapshotSources {
 		},
 		pool: func() (SnapshotProxies, int64) {
 			held := trimHeldSnapshot()
-			up, dead, degraded, bw, connecting, online, proxied, platformHolds := connect.ProxyHealthSnapshotWithPlatformHolds(held)
+			pool := connect.ProxyPoolSnapshotExcluding(held)
+			up, dead, degraded, bw, connecting, online, proxied, platformHolds := pool.Up, pool.Dead, pool.Degraded, pool.Bandwidth, pool.Connecting, pool.Online, pool.Proxied, pool.PlatformHeld
 			var clients int64
 			for _, p := range bw {
 				clients += p.Clients.Load()
@@ -1602,7 +1606,8 @@ func productionSnapshotSources() snapshotSources {
 			}
 			dead, degraded, connecting = withoutDirectEntries(dead), withoutDirectEntries(degraded), withoutDirectEntries(connecting)
 			sp := SnapshotProxies{SavedUnreached: connect.SavedProxyUnreached(), DirectState: directState, Up: up, Degraded: len(degraded), Connecting: len(connecting), Dead: len(dead), Parked: len(held)}
-			sp.LoginFailing = min(len(withoutDirectEntries(connect.ProxyLoginFailing())), sp.Connecting)
+			sp.LoginFailing = len(withoutDirectEntries(pool.LoginFailing))
+			sp.ReconnectWait = len(withoutDirectEntries(pool.Waiting))
 			for _, hold := range withoutDirectHeld(platformHolds) {
 				sp.Held++
 				until := hold.Until.Unix()

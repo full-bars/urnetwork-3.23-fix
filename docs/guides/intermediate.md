@@ -92,7 +92,7 @@ urnet-tools start
 urnet-tools proxy summary
 ```
 
-The summary displays proxy source breakdown (file/URL/internal), the running provider's counts (Up, Connecting, Failing to log in, Dropped, Dead, Held by platform, Held by trim cap), and URL feed cache status. When the provider is not running it prints `Live counts: n/a`.
+The summary displays proxy source breakdown (file/URL/internal), the running provider's counts (Up, Connecting, Waiting to retry, Failing to log in, Dropped, Dead, Held by platform, Held by trim cap), and URL feed cache status. When the provider is not running it prints `Live counts: n/a`.
 
 ---
 
@@ -298,7 +298,7 @@ These work across all platforms via the Go `urnet-tools` binary (or on Docker vi
 | `urnet-tools proxy summary` | Fleet summary: source breakdown (file/URL/internal), health state, URL feed cache |
 | `urnet-tools proxy traffic` | Live proxy traffic snapshot and max age |
 | `urnet-tools status` | Provider process status and uptime |
-| `urnet-tools proxy health` | Per-proxy up, dropped, and never-up status |
+| `urnet-tools proxy health` | Per-proxy up, dropped, and dead status |
 
 ---
 
@@ -335,7 +335,7 @@ Set these before starting the provider — `export VAR=value` on Linux/macOS, `$
 urnet-tools proxy health
 ```
 
-Shows how many proxies are up, dropped, or never-up, with lifetime recovery/loss counts.
+Shows how many proxies are up, dropped, or dead, with lifetime recovery/loss counts.
 
 ---
 

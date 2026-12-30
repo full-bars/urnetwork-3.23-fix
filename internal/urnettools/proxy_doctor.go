@@ -100,6 +100,9 @@ type ProxyDoctorReport struct {
 	CacheCount         int    `json:"cache_count"`
 	RunningCount       int    `json:"running_count"`
 	UpCount            int    `json:"up_count"`
+	// SavedCount is the proxies in proxy.state that no cap holds, running or
+	// not. RunningCount leaves out those the running provider does not have.
+	SavedCount int `json:"saved_count"`
 	// CountsNote says where the up counts come from when they are not live.
 	CountsNote       string               `json:"counts_note,omitempty"`
 	NotUpCount       int                  `json:"not_up_count"`
@@ -407,7 +410,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		cells, cellsErr := doctorLiveCellsFn(Provider{StateDir: stateDir})
 		if cellsErr == nil {
 			liveCells = cells
-		} else if providerRunning != nil && *providerRunning {
+		} else {
 			// a note, not a warning: it says nothing is wrong with a proxy
 			countsNote = "from the last saved state, because the running provider did not answer"
 		}
@@ -418,6 +421,9 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	runningCount := 0
 	upCount := 0
 	runningURLCount := 0
+	// the caps and the cache are judged on the saved inventory
+	savedCount := 0
+	savedURLCount := 0
 	runningNotUp := make([]ProxyDoctorItem, 0)
 
 	for key, entry := range state.Proxies {
@@ -432,7 +438,14 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		}
 		addr, _ := connect.SplitProxyKey(key)
 		runningBareAddrs[addr] = true
-		runningCount++
+		savedCount++
+		running := !providerStartStale
+		if liveCells != nil {
+			_, running = liveCells[entry.ID]
+		}
+		if running {
+			runningCount++
+		}
 
 		isURL := entry.Source == "url"
 		if !isURL && entry.Source == "" {
@@ -441,10 +454,13 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 			}
 		}
 		if isURL {
-			runningURLCount++
+			savedURLCount++
+			if running {
+				runningURLCount++
+			}
 		}
 
-		if entry.Health == "up" {
+		if running && entry.Health == "up" {
 			upCount++
 			continue
 		}
@@ -541,7 +557,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		return eligible[i].addr < eligible[j].addr
 	})
 
-	heldCount, heldCapVal, heldCapSource := computeHeldByCaps(len(eligible), runningCount, runningURLCount, caps)
+	heldCount, heldCapVal, heldCapSource := computeHeldByCaps(len(eligible), savedCount, savedURLCount, caps)
 	if heldCount > 0 {
 		// Raw cap values are on different scales, so name the cap that
 		// leaves the fewest open slots.
@@ -551,7 +567,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	if recordedHeldCount > 0 {
 		warnings = append(warnings, formatDoctorHeldWarning(recordedHeldCount, "", 0, caps.ThrashExpiresAt))
 	}
-	if caps.SelfHeal && caps.TargetPoolSize > 0 && runningURLCount < caps.TargetPoolSize {
+	if !providerStartStale && caps.SelfHeal && caps.TargetPoolSize > 0 && runningURLCount < caps.TargetPoolSize {
 		warnings = append(warnings, fmt.Sprintf(
 			"Only %d of the %d target URL proxies are running while self-heal is on. Add proxies with 'urnet-tools proxy add' or a source with 'urnet-tools proxy add-source <url>', and check the proxy lines above for load failures.",
 			runningURLCount, caps.TargetPoolSize))
@@ -603,6 +619,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		CacheCount:         len(urlState.Cache),
 		RunningCount:       runningCount,
 		UpCount:            upCount,
+		SavedCount:         savedCount,
 		CountsNote:         countsNote,
 		NotUpCount:         runningCount - upCount,
 		BlacklistCount:     len(urlState.Blacklist),
@@ -1224,6 +1241,9 @@ func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintf(out, "  State dir:        %s\n", r.StateDir)
 	fmt.Fprintf(out, "  Cached URLs:      %d\n", r.CacheCount)
 	fmt.Fprintf(out, "  Running proxies:  %d (%d up, %d not up)\n", r.RunningCount, r.UpCount, r.NotUpCount)
+	if r.SavedCount != r.RunningCount {
+		fmt.Fprintf(out, "  Saved proxies:    %d\n", r.SavedCount)
+	}
 	if r.CountsNote != "" {
 		fmt.Fprintf(out, "    %s\n", r.CountsNote)
 	}

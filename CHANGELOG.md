@@ -11,7 +11,10 @@
 - A proxy whose login or connection attempt failed shows as "failing to log in" instead of "connecting". The `[health][proxies]` line adds `login_failing=`.
 - The health verdict counts connecting and waiting proxies and says how many proxies are serving a client. The diagnostic bundle names proxies held by the trim cap apart.
 - "recovered" and "lost" count dropped connections that came back and connections that dropped. First connections and platform client limit holds are not counted.
-- `proxy doctor` counts a proxy as up only when the running provider says so.
+- `proxy doctor` counts a proxy as up only when the running provider says so. Proxies it only knows from the saved state are listed as "Saved proxies".
+- Proxies waiting under the reconnect budget show as "waiting to reconnect" instead of "connecting".
+- `proxy_health.state` counts proxies without the direct connection and lists `DEAD` where it said `NEVER UP`. A proxy down for a week is dead in every view.
+- `proxy activity` no longer shows the previous run's traffic table as current. The `top` overview counts held and trim capped proxies in its total.
 - The warmup line says "warmup over" and how many proxies are down or held. The top alert no longer counts proxies the trim cap keeps from starting. `status` shows the trim cap only when there is one.
 
 ### Security

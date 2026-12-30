@@ -272,6 +272,7 @@ type proxyHealth struct {
 	deadLogged      bool      // a confirmed-dead event has been emitted for this proxy
 	heldDrop        bool      // the last drop was a platform client limit hold
 	loginFailing    bool      // the latest login or connect attempt failed, and none has worked since
+	recovered       bool      // a recovery happened since the previous heartbeat
 	bw              *ProxyBandwidth
 	failures        ProxyFailureCounters
 	lastError       string
@@ -356,6 +357,8 @@ type ProxyHealthReport struct {
 	BandwidthIdentities map[string]string
 	// LoginFailing is the part of Connecting whose latest attempt failed.
 	LoginFailing []string
+	// DirectUp says that the direct connection is counted in Up.
+	DirectUp bool
 }
 
 var (
@@ -424,6 +427,9 @@ func RegisterProxy(index int, address, key string) {
 		// baseline at the counters already on the slot. Without this the
 		// old identity's bytes would be counted again under the new key.
 		rekeyProxyBandwidthLocked(h.key, key, h.bw)
+		// the new identity was never up, so it cannot drop or recover
+		h.everUp, h.heldDrop, h.recovered = false, false, false
+		h.downSince = time.Time{}
 	}
 	h.address = safeProxyDisplayAddress(address)
 	h.key = key
@@ -572,6 +578,7 @@ func markProxyUp(index int) {
 			proxyConnectEvents++
 			if !h.downSince.IsZero() && !h.heldDrop {
 				proxyRecoverEvents++
+				h.recovered = true
 			}
 		}
 		h.heldDrop = false
@@ -970,57 +977,87 @@ func ProxyHealthSnapshotWithIdentities(held map[string]bool) (up int, dead []str
 	return
 }
 
+// ProxyPoolSnapshot is one consistent reading of the registry. The direct slot
+// is in the lists like any other entry.
+type ProxyPoolSnapshot struct {
+	Up           int
+	Dead         []string
+	Degraded     []string
+	Connecting   []string
+	Bandwidth    map[string]*ProxyBandwidth
+	Online       []string
+	Proxied      bool
+	PlatformHeld []HeldProxy
+	// Waiting and LoginFailing are parts of Connecting. Waiting waits its turn
+	// under the reconnect budget, LoginFailing failed its latest attempt.
+	Waiting      []string
+	LoginFailing []string
+}
+
 // ProxyHealthSnapshotWithPlatformHolds captures hold counts with the health snapshot.
 func ProxyHealthSnapshotWithPlatformHolds(held map[string]bool) (up int, dead []string, degraded []string, bandwidth map[string]*ProxyBandwidth, connecting []string, online []string, proxied bool, platformHeld []HeldProxy) {
+	s := ProxyPoolSnapshotExcluding(held)
+	return s.Up, s.Dead, s.Degraded, s.Bandwidth, s.Connecting, s.Online, s.Proxied, s.PlatformHeld
+}
+
+// ProxyPoolSnapshotExcluding reads the pool under one lock, leaving explicitly
+// held identities out of the health counts.
+func ProxyPoolSnapshotExcluding(held map[string]bool) (s ProxyPoolSnapshot) {
 	proxyHealthMu.Lock()
 	defer proxyHealthMu.Unlock()
 	now := time.Now()
-	bandwidth = make(map[string]*ProxyBandwidth)
+	s.Bandwidth = make(map[string]*ProxyBandwidth)
 	for _, idx := range sortedIndicesLocked() {
 		h := proxyHealthByIndex[idx]
 		isProxy := h.key != "" && h.key != "direct"
-		proxied = proxied || isProxy
+		s.Proxied = s.Proxied || isProxy
 		until := h.clientLimitUntil(now)
 		if held[h.key] || !until.IsZero() {
 			if !held[h.key] && !until.IsZero() {
-				platformHeld = append(platformHeld, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
+				s.PlatformHeld = append(s.PlatformHeld, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
 			}
 			if h.bw != nil {
-				bandwidth[formatProxyEntry(idx, h.address)] = proxyBandwidthSnapshot(h.bw)
+				s.Bandwidth[formatProxyEntry(idx, h.address)] = proxyBandwidthSnapshot(h.bw)
 			}
 			continue
 		}
 		switch {
 		case h.currentlyUp:
-			up++
+			s.Up++
 			if isProxy {
-				online = append(online, h.key)
+				s.Online = append(s.Online, h.key)
 			}
 		case h.connectingActive(now):
 			// a re-registered instance reuses the struct and inherits its
 			// predecessor's everUp/downSince, so a fresh `connecting` must win
 			// over `everUp` or a respawning proxy reads as degraded (or dead,
 			// when the inherited downSince is older than 7d) mid-respawn.
-			connecting = append(connecting, formatProxyEntry(idx, h.address))
+			entry := formatProxyEntry(idx, h.address)
+			s.Connecting = append(s.Connecting, entry)
+			if h.parked {
+				s.Waiting = append(s.Waiting, entry)
+			} else if h.loginFailing {
+				s.LoginFailing = append(s.LoginFailing, entry)
+			}
 		case h.everUp:
 			if !h.downSince.IsZero() && time.Since(h.downSince) >= 7*24*time.Hour {
-				dead = append(dead, formatProxyEntry(idx, h.address))
+				s.Dead = append(s.Dead, formatProxyEntry(idx, h.address))
 			} else {
-				degraded = append(degraded, formatProxyEntry(idx, h.address))
+				s.Degraded = append(s.Degraded, formatProxyEntry(idx, h.address))
 				if isProxy {
-					online = append(online, h.key)
+					s.Online = append(s.Online, h.key)
 				}
 			}
 		default:
-			dead = append(dead, formatProxyEntry(idx, h.address))
+			s.Dead = append(s.Dead, formatProxyEntry(idx, h.address))
 		}
 
 		if h.bw != nil {
 			pb := proxyBandwidthSnapshot(h.bw)
-			bandwidth[formatProxyEntry(idx, h.address)] = pb
+			s.Bandwidth[formatProxyEntry(idx, h.address)] = pb
 		}
 	}
-	return up, dead, degraded, bandwidth, connecting, online, proxied, platformHeld
+	return s
 }
 
 func takeProxyBandwidthDeltaLocked(bw *ProxyBandwidth) (billable, moved uint64) {
@@ -1509,6 +1546,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 			r.Held = append(r.Held, HeldProxy{Entry: formatProxyEntry(idx, h.address), Until: until})
 		case h.currentlyUp:
 			r.Up++
+			r.DirectUp = r.DirectUp || h.key == "direct"
 		case h.parked:
 			r.Parked = append(r.Parked, formatProxyEntry(idx, h.address))
 		case h.connectingActive(now):
@@ -1520,7 +1558,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 			if h.loginFailing {
 				r.LoginFailing = append(r.LoginFailing, formatProxyEntry(idx, h.address))
 			}
-		case h.everUp:
+		case h.everUp && (h.downSince.IsZero() || now.Sub(h.downSince) < 7*24*time.Hour):
 			r.Degraded = append(r.Degraded, formatProxyErrorEntry(idx, h.address, &h.failures, h.lastError, h.lastErrorAt))
 		default:
 			r.Dead = append(r.Dead, formatProxyErrorEntry(idx, h.address, &h.failures, h.lastError, h.lastErrorAt))
@@ -1542,7 +1580,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 			switch {
 			case h.currentlyUp && !h.lastSeenUp:
 				ev := ProxyEvent{Index: idx, Address: h.address}
-				if !h.downSince.IsZero() {
+				if h.recovered && !h.downSince.IsZero() {
 					ev.After = now.Sub(h.downSince)
 				}
 				r.Recovered = append(r.Recovered, ev)
@@ -1559,6 +1597,7 @@ func ProxyHealthHeartbeat(confirmDead bool) ProxyHealthReport {
 		}
 
 		h.lastSeenUp = h.currentlyUp
+		h.recovered = false
 	}
 
 	proxyBaselineSet = true

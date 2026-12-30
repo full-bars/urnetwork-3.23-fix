@@ -101,7 +101,9 @@ type diagStats struct {
 	ProxyTrimHeld   int
 	// ProxyLoginFailing is the part of ProxyConnecting whose latest login failed.
 	ProxyLoginFailing int
-	HeldEarliest      time.Time
+	// ProxyReconnectWait is the part of ProxyConnecting that waits its turn.
+	ProxyReconnectWait int
+	HeldEarliest       time.Time
 
 	// Version and restart history, from the node snapshot.
 	PreviousVersion string
@@ -261,6 +263,7 @@ func collectDiagStats() diagStats {
 		st.ProxyDegraded = snap.Proxies.Degraded
 		st.ProxyConnecting = snap.Proxies.Connecting
 		st.ProxyLoginFailing = snap.Proxies.LoginFailing
+		st.ProxyReconnectWait = snap.Proxies.ReconnectWait
 		st.ProxyDead = snap.Proxies.Dead
 		st.ProxyHeld = snap.Proxies.Held
 		// the snapshot calls the proxies the trim cap holds back "parked"
@@ -963,7 +966,8 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 	}
 	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, proxyHealthDisplayCounts{
 		up: st.ProxyUp, dead: st.ProxyDead, degraded: st.ProxyDegraded, held: st.ProxyHeld,
-		connecting: st.ProxyConnecting - st.ProxyLoginFailing, loginFailing: st.ProxyLoginFailing, serving: serving,
+		connecting: st.ProxyConnecting - st.ProxyLoginFailing - st.ProxyReconnectWait, parked: st.ProxyReconnectWait,
+		loginFailing: st.ProxyLoginFailing, serving: serving,
 	}, st.HeldEarliest)
 	line = strings.TrimPrefix(line, "❤️ [health] Verdict: ")
 	if line == "" {

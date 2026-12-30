@@ -826,11 +826,15 @@ func panelProxyText(p Provider) string {
 		}
 		return "n/a  (the provider did not answer)"
 	}
-	badge := "DOWN"
-	if snap.Proxies.Up > 0 || snap.Proxies.DirectState == "up" {
-		badge = "UP"
+	px := snap.Proxies
+	text := statusProxyText(px)
+	// a direct-only provider is up through direct, but with proxies the badge
+	// is about them
+	proxies := px.Up+px.Degraded+px.Connecting+px.Dead+px.Held > 0 || (px.Parked != nil && *px.Parked > 0)
+	if px.Up > 0 || (!proxies && px.DirectState == "up") {
+		return text + "   [UP]"
 	}
-	return fmt.Sprintf("%s   [%s]", statusProxyText(snap.Proxies), badge)
+	return text + "   [DOWN]"
 }
 
 // readProxyURLSources returns the configured URL proxy sources from

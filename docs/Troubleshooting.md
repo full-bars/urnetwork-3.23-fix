@@ -273,7 +273,7 @@ Check the self-heal state with `urnet-tools self-heal status`.
 
 | What you see | How to confirm | Fix |
 | :--- | :--- | :--- |
-| Proxies are marked `NEVER UP` or `DROPPED` | `urnet-tools proxy health` (read only) | Fix or replace the failing proxies. To drop them, run `urnet-tools proxy remove-dead`. |
+| Proxies are marked `DEAD` or `DROPPED` | `urnet-tools proxy health` (read only) | Fix or replace the failing proxies. To drop them, run `urnet-tools proxy remove-dead`. |
 | No traffic flows | `urnet-tools proxy traffic` (read only) | See the [proxy problems table](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide#-troubleshooting) and the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md) for `[proxy]` lines. |
 | Proxies are missing or earn nothing | `urnet-tools proxy doctor`. It changes no setting and stops no proxy. In a terminal it may ask the platform about idle proxies. Use `--dry-run` or `--json` to skip the platform questions. | Follow the verdict and its next step. Exit code 0 means no warnings, 2 means warnings, 1 means the state could not be read. |
 | `proxy refresh` exits with 52 | The provider has run for less than 8 hours. | Wait, or run `urnet-tools proxy refresh --force`. |

@@ -11,17 +11,26 @@ import (
 const paceForcedAfter = 60 * time.Minute
 
 // paceCounts is the pool as the warmup line counts it: proxies only. Direct is
-// not a proxy and is in none of the numbers.
+// not a proxy and is in none of the numbers. All three come from one registry
+// pass.
 func paceCounts() (up, total, connecting int) {
-	up, _, _, _, connectingEntries := connect.ProxyHealthSnapshot()
-	total = connect.ProxyHealthCount()
-	if direct, ok := connect.ProxyHealthByKey()["direct"]; ok {
-		total--
-		if direct.Health == "up" {
-			up--
-		}
+	pool := connect.ProxyPoolSnapshotExcluding(nil)
+	up, _ = poolProxiesUp(pool)
+	connecting = len(withoutDirectEntries(pool.Connecting))
+	total = up + connecting + len(withoutDirectEntries(pool.Degraded)) +
+		len(withoutDirectEntries(pool.Dead)) + len(withoutDirectHeld(pool.PlatformHeld))
+	return
+}
+
+// poolProxiesUp is the up proxies of one pool reading, and whether direct is up.
+func poolProxiesUp(pool connect.ProxyPoolSnapshot) (up int, directUp bool) {
+	// Online holds the up and dropped proxies without direct
+	state := directConnectionState(len(pool.Online) < pool.Up+len(pool.Degraded),
+		pool.Dead, pool.Degraded, pool.Connecting, pool.PlatformHeld)
+	if state == directStateUp {
+		return pool.Up - 1, true
 	}
-	return up, total, len(withoutDirectEntries(connectingEntries))
+	return pool.Up, false
 }
 
 // paceLine is one warmup progress line, and whether the warmup ends with it.
