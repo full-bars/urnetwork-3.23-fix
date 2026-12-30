@@ -292,10 +292,13 @@ docker exec urfix cat /root/.urnetwork/proxy_traffic.state  # Docker
 ```sh
 urnet-tools proxy doctor              # Binary, in a terminal
 urnet-tools proxy doctor --json       # every proxy, asks the platform nothing
-urnet-tools proxy doctor --dry-run    # no platform questions, saves nothing
+urnet-tools proxy doctor --dry-run    # no platform questions, no proxy tests, saves nothing
+urnet-tools proxy doctor --test-all   # test every held proxy, not the sample
 ```
 
 The doctor changes no setting and stops no proxy. In a terminal it may ask the platform about the idle proxies and save the answers for 6 hours. It asks again no sooner than 5 minutes after a run. `--json` and `--dry-run` ask the platform nothing. Exit code 0 means no warnings. Exit code 2 means warnings. Exit code 1 means the state could not be read.
+
+Held proxies (held by a cap or by the client limit) are tested through the proxy: TCP connect, SOCKS5 handshake and auth, DNS through the proxy and three small HTTP GETs with timing (about 3 KB per tested proxy, stated in the report). 20 or fewer are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50), and `--test-all` tests every held proxy. The report says which step failed.
 
 ## Why a proxy is not running
 

@@ -3,6 +3,7 @@
 ## [Unreleased]
 ### Held clients
 
+- **`urnet-tools proxy doctor` tests held proxies.** It tests held proxies (held by a cap or by the client limit) through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing, about 3 KB per tested proxy. The report says which step failed and how many were tested. 20 or fewer held proxies are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50) and `--test-all` tests every one. `--dry-run` skips the tests; `--json` carries them in `held_tests`.
 - **See why the client limit holds your providers.** `urnet-tools status`, `top` and the health log count the causes (network checks, reliability, unknown). `urnet-tools proxy doctor` and `proxy health` list each held proxy with its check status and next check time.
 
 ### Proxy counts

@@ -122,7 +122,7 @@ The optional payout wallet check guards Top 200 auto-signing. The wallet address
 | `proxy ids [target]` | **(New in 31.0)** Show the `client_id` the platform assigned to each proxy, including the `direct` transport. Read from the provider's local client-JWT store; the bearer tokens themselves are never printed. |
 | Exclusion via `proxy remove --match=<pattern>` | See `proxy remove` above. `--match=<pattern>` removes matching proxies and persists the pattern so future URL refreshes skip them. There is no `proxy exclude` subcommand. |
 | `proxy health [target]` | Display live health state (Up, Down, Dead, Degraded). |
-| `proxy doctor [target] [--json] [--dry-run]` | Says in plain words why proxies are missing or earn nothing, and what to do next. The first line is the verdict. Below it are the warnings, the billable traffic of the up proxies, what the platform says about the idle ones, and the local details (caps, proxies not running, proxies not up). It changes no setting and stops no proxy. In a terminal it may ask the platform about idle proxies and save the answers for 6 hours. It does not ask again for 5 minutes. `--dry-run` asks the platform nothing and saves nothing. Exit code 0 means no warnings, 2 means warnings (the running pool is below the target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` lists every proxy and asks the platform nothing. |
+| `proxy doctor [target] [--json] [--dry-run] [--test-all]` | Says in plain words why proxies are missing or earn nothing, and what to do next. The first line is the verdict. Below it are the warnings, the billable traffic of the up proxies, what the platform says about the idle ones, the held-proxy tests, and the local details (caps, proxies not running, proxies not up). It changes no setting and stops no proxy. It tests held proxies through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing. 20 or fewer held proxies are all tested; more than 20 are sampled at random across sources (10 percent, at least 20 and at most 50), and `--test-all` tests every held proxy. In a terminal it may ask the platform about idle proxies and save the answers for 6 hours. It does not ask again for 5 minutes. `--dry-run` asks the platform nothing, tests no held proxy and saves nothing. Exit code 0 means no warnings, 2 means warnings (the running pool is below the target, an enforced memory cap is standing, proxies are held or shed, or a cap file is corrupt), and 1 means the state could not be read. `--json` lists every proxy, includes the held-proxy test results and asks the platform nothing. |
 | `proxy traffic [target]` | Display bandwidth, billable traffic, and active NAT sessions per proxy. It adds IPv6 billable and total columns. The IPv6 totals are kept over restarts in `proxy_traffic.state`. Traffic recorded before the IPv6 counters existed counts as IPv4. |
 | `proxy remove-dead [target]` | Interactively prune dead, inactive, and degraded proxies. Accepts `--degraded=<duration>` (default `24h` when bare `--degraded` is passed) and honors `--preview` / `--dry-run`. Removed proxies leave `proxy.state` at once, while load-shed proxies keep their entry. |
 | `summary [target]` | Fleet-style summary of proxy counts by source (url, file, internal). Top-level command, not a `proxy` subcommand. |
@@ -613,6 +613,36 @@ urnet-tools proxy doctor --json
 While the client limit holds clients, the report lists each one with its cause,
 check status and next check time (`held_clients` in `--json`). `urnet-tools
 proxy health` prints the same list.
+
+#### Held proxy tests
+
+The doctor tests held proxies (held by a cap, and held by the platform client
+limit) through the proxy itself, so the report says what works and what does
+not instead of only what the platform calls `network_checks`:
+
+- TCP connect to the proxy.
+- SOCKS5 handshake and auth (no auth, or username/password from
+  `proxy_url.json` when the proxy is URL-sourced).
+- DNS through the proxy: a SOCKS5 CONNECT by host name, so the proxy resolves
+  it and reaches it.
+- Three small HTTP GETs with timing: `example.com` (about 1.3 KB),
+  `cp.cloudflare.com/generate_204` (no body) and
+  `www.msftconnecttest.com/connecttest.txt` (22 bytes).
+
+Each tested proxy costs about 3 KB of proxy traffic, including the SOCKS5
+exchanges; the report states the measured data per tested proxy on its
+`Test data:` line (`bytes_per_proxy` in `--json`). Tests run on their own
+connections with at most 8 at once and per-step timeouts (4-10 seconds, 2
+minutes for a whole run), so they do not touch the running provider or its
+state.
+
+Sampling: 20 or fewer held proxies are all tested. More than 20 are sampled at
+random across proxy sources (at least one from each source when the sample is
+large enough): 10 percent, minimum 20 and maximum 50. `--test-all` tests every
+held proxy. The section header says `tested N of M held proxies`. Each line
+names the step that failed (or the site that failed and why) and the timing of
+the steps that worked. `--dry-run` runs no test and says so; `--json` carries
+the same results in `held_tests`.
 
 Exit codes for scripts:
 

@@ -35,6 +35,10 @@ This document tracks all modifications made to the upstream URNetwork v3.23 code
 
 ---
 
+## Proxy doctor held-proxy tests (2026-12-30)
+
+- `urnet-tools proxy doctor` tests held proxies (held by a cap or by the client limit) through the proxy itself: TCP connect, SOCKS5 handshake and auth, DNS through the proxy, and three small HTTP GETs with timing, about 3 KB per tested proxy. 20 or fewer held proxies are all tested; more are sampled at random across sources (10 percent, at least 20 and at most 50), and `--test-all` tests every held proxy. The report says which step failed and how many were tested (new files `internal/urnettools/proxy_doctor_probe.go` and `proxy_doctor_probe_test.go`).
+
 ## `urnet-tools top` fixes and WebRTC traffic counts (2026-12-29)
 
 - A shared heat map tile shows live proxies first. `dropped` wins when it is at least as common as `up`, and `dead` shows only when every member is dead (`proxyTileTally` in `top_heatmap_tile.go`). Keep this rule in a sync.

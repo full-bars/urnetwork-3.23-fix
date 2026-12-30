@@ -12,7 +12,7 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 
 The platform has reached its limit on concurrent clients, and these identities retry at the times shown in status.
 
-`urnet-tools status` and `top` also count why they are held: failed network checks, reliability, or unknown. `urnet-tools proxy doctor` lists each held proxy with its cause, check status and next check time. For failed network checks, confirm that the proxy passes normal web traffic and that no firewall or DNS filter blocks it.
+`urnet-tools status` and `top` also count why they are held: failed network checks, reliability, or unknown. `urnet-tools proxy doctor` lists each held proxy with its cause, check status and next check time, and tests held proxies through the proxy itself (TCP connect, SOCKS5 handshake and auth, DNS through the proxy, three small HTTP GETs with timing) so it says which step failed. For failed network checks, confirm that the proxy passes normal web traffic and that no firewall or DNS filter blocks it.
 
 ## Symptom index
 
@@ -275,7 +275,7 @@ Check the self-heal state with `urnet-tools self-heal status`.
 | :--- | :--- | :--- |
 | Proxies are marked `DEAD` or `DROPPED` | `urnet-tools proxy health` (read only) | Fix or replace the failing proxies. To drop them, run `urnet-tools proxy remove-dead`. |
 | No traffic flows | `urnet-tools proxy traffic` (read only) | See the [proxy problems table](https://github.com/full-bars/urnetwork-3.23-fix/wiki/Advanced-Guide#-troubleshooting) and the [log reference](https://github.com/full-bars/urnetwork-3.23-fix/blob/main/LOG_REFERENCE.md) for `[proxy]` lines. |
-| Proxies are missing or earn nothing | `urnet-tools proxy doctor`. It changes no setting and stops no proxy. In a terminal it may ask the platform about idle proxies. Use `--dry-run` or `--json` to skip the platform questions. | Follow the verdict and its next step. Exit code 0 means no warnings, 2 means warnings, 1 means the state could not be read. |
+| Proxies are missing or earn nothing | `urnet-tools proxy doctor`. It changes no setting and stops no proxy. In a terminal it may ask the platform about idle proxies, and it tests held proxies through them (sampled, about 3 KB each; `--test-all` for every one). Use `--dry-run` to skip both, or `--json` to skip the platform questions. | Follow the verdict and its next step. Exit code 0 means no warnings, 2 means warnings, 1 means the state could not be read. |
 | `proxy refresh` exits with 52 | The provider has run for less than 8 hours. | Wait, or run `urnet-tools proxy refresh --force`. |
 | `[proxy][udp] ... tcp only, no udp` | The line names the cause and when the proxy is checked again. | The proxy still serves TCP. If one proxy repeats the line for hours, ask the proxy seller for SOCKS5 UDP ASSOCIATE support, or replace it. |
 
