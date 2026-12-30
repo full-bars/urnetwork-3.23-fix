@@ -8272,19 +8272,8 @@ func proxyActivity() {
 		case <-ticker.C:
 		}
 
-		// Read health state for up/down counts
-		up, connecting, degraded := 0, 0, 0
+		counts, countsErr := liveProxyCounts()
 		healthDir, ok := proxyHealthDir()
-		if ok {
-			if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_health.state")); err == nil {
-				for _, line := range strings.Split(string(data), "\n") {
-					if strings.HasPrefix(line, " Up:") {
-						var down, dead int
-						fmt.Sscanf(line, " Up: %d | Down: %d | Dead: %d | Degraded: %d", &up, &down, &dead, &degraded)
-					}
-				}
-			}
-		}
 
 		// Parse traffic state for active proxies
 		type activeProxy struct {
@@ -8297,7 +8286,8 @@ func proxyActivity() {
 			bill    string
 		}
 		var active []activeProxy
-		if ok {
+		// without a provider the traffic table is left over from an earlier run
+		if ok && countsErr == nil {
 			if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_traffic.state")); err == nil {
 				lines := strings.Split(string(data), "\n")
 				for _, line := range lines {
@@ -8334,8 +8324,10 @@ func proxyActivity() {
 		out.WriteString("\033[H\033[J") // clear screen
 		now := time.Now()
 		out.WriteString(fmt.Sprintf("Proxy Activity — %s (refreshing every 1s)\n", now.Format(time.RFC3339)))
-		out.WriteString(fmt.Sprintf("Up: %d | Degraded: %d | Connecting: %d\n", up, degraded, connecting))
-		out.WriteString(fmt.Sprintf("Active proxies with clients: %d\n", len(active)))
+		out.WriteString(proxyActivityCounts(counts, countsErr) + "\n")
+		if countsErr == nil {
+			out.WriteString(fmt.Sprintf("Active proxies with clients: %d\n", len(active)))
+		}
 		out.WriteString("\n")
 
 		// Active proxies table
@@ -8346,7 +8338,7 @@ func proxyActivity() {
 				out.WriteString(fmt.Sprintf("%-18s %-22s %9s %9s %5d  %s\n",
 					p.id, p.addr, p.rx, p.tx, p.clients, p.age))
 			}
-		} else {
+		} else if countsErr == nil {
 			out.WriteString("No proxies with active clients.\n")
 		}
 
@@ -8432,16 +8424,11 @@ func activitySnapshot(shmLog string) {
 		return
 	}
 
-	up, degraded := 0, 0
-	if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_health.state")); err == nil {
-		var down, dead int
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, " Up:") {
-				fmt.Sscanf(line, " Up: %d | Down: %d | Dead: %d | Degraded: %d", &up, &down, &dead, &degraded)
-			}
-		}
+	counts, countsErr := liveProxyCounts()
+	fmt.Println(proxyActivityCounts(counts, countsErr))
+	if countsErr != nil {
+		fmt.Println("The table below is the last one the provider wrote. It may be old.")
 	}
-	fmt.Printf("Up: %d | Degraded: %d\n", up, degraded)
 
 	if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_traffic.state")); err == nil {
 		fmt.Println(string(data))
@@ -8451,23 +8438,10 @@ func activitySnapshot(shmLog string) {
 func proxySummary() {
 	state, _ := readProxyState()
 
-	up, dead, degraded, connecting := 0, 0, 0, 0
-	if healthDir, ok := proxyHealthDir(); ok {
-		if data, err := os.ReadFile(filepath.Join(healthDir, "proxy_health.state")); err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
-				if strings.HasPrefix(line, " Up:") {
-					var down int
-					fmt.Sscanf(line, " Up: %d | Down: %d | Dead: %d | Degraded: %d", &up, &down, &dead, &degraded)
-				}
-			}
-		}
-	}
 	fileCount := 0
 	urlCount := 0
 	internalCount := 0
-	total := 0
 	if state != nil {
-		total = len(state.Proxies)
 		for _, e := range state.Proxies {
 			switch e.Source {
 			case "url":
@@ -8483,10 +8457,6 @@ func proxySummary() {
 					internalCount++
 				}
 			}
-		}
-		connecting = total - up - dead - degraded
-		if connecting < 0 {
-			connecting = 0
 		}
 	}
 
@@ -8507,11 +8477,7 @@ func proxySummary() {
 	fmt.Printf(" Updated: %s\n", time.Now().UTC().Format(time.RFC3339))
 	fmt.Println("=========================================================================")
 	fmt.Println()
-	fmt.Printf("  Total proxies:      %d\n", total)
-	fmt.Printf("  Up:                 %d\n", up)
-	fmt.Printf("  Connecting:         %d\n", connecting)
-	fmt.Printf("  Degraded:           %d\n", degraded)
-	fmt.Printf("  Dead:               %d\n", dead)
+	fmt.Print(proxySummaryCounts(liveProxyCounts()))
 	fmt.Println()
 	fmt.Println(" --- Sources ---")
 	fileSource := "(internal)"

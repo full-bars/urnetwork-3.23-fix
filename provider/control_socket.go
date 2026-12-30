@@ -1579,6 +1579,12 @@ var diagRunner = handleDiagRequestMode
 var errNoProvider = errors.New("no provider listening on control socket")
 
 func dialControlSocket(req controlRequest) (controlResponse, error) {
+	return dialControlSocketTimeout(req, 0)
+}
+
+// dialControlSocketTimeout is dialControlSocket with the whole exchange bounded
+// by timeout. Zero means no bound.
+func dialControlSocketTimeout(req controlRequest, timeout time.Duration) (controlResponse, error) {
 	path, err := controlSocketPath()
 	if err != nil {
 		return controlResponse{}, err
@@ -1591,6 +1597,9 @@ func dialControlSocket(req controlRequest) (controlResponse, error) {
 		return controlResponse{}, err
 	}
 	defer conn.Close()
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
 
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return controlResponse{}, err
