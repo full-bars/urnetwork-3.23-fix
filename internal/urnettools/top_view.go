@@ -61,7 +61,10 @@ const (
 // render draws the whole screen into b.
 func (m *topModel) render(b *tui.Buffer) {
 	m.expireReadings(m.now())
-	m.sonarVisible = false
+	m.sonarVisible, m.scanViewShown = false, false
+	if !m.scanRunning() {
+		m.scanHidden = false
+	}
 	m.heatmapVisible = false
 	m.proxyLinkedState = linkedMapsState{}
 	m.regions = m.regions[:0]
@@ -104,16 +107,20 @@ func (m *topModel) render(b *tui.Buffer) {
 		m.drawNotice(b)
 		return
 	}
-	m.drawFrame(b)
-	if m.proxyPopup {
-		if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
-			m.drawLinkedProxyPopup(b)
-		} else {
-			m.drawProxyPopup(b)
+	if m.wantScanView() {
+		m.drawScanView(b)
+	} else {
+		m.drawFrame(b)
+		if m.proxyPopup {
+			if m.proxyHeatmapLinked && len(m.proxyLinkedState.panes) > 0 {
+				m.drawLinkedProxyPopup(b)
+			} else {
+				m.drawProxyPopup(b)
+			}
 		}
-	}
-	if m.extTipY > 0 && m.panel == "" {
-		m.drawExtenderTip(b)
+		if m.extTipY > 0 && m.panel == "" {
+			m.drawExtenderTip(b)
+		}
 	}
 	if m.panel != "" {
 		m.drawDetails(b)

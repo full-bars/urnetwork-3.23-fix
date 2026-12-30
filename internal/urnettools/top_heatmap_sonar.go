@@ -99,13 +99,19 @@ func (m *topModel) drawSonar(b *tui.Buffer, scan *SnapshotProxyScan) {
 		length = .7
 		wedgeStyle = m.theme.Graph
 	}
+	// In the scan view a proxy still to be checked is a dim dot too, so the
+	// rings are drawn fainter to keep the two apart.
+	ringStyle := m.theme.Dim
+	if scan != nil {
+		ringStyle = sonarFade(ringStyle, .5)
+	}
 	for y := 0; y < h-1; y++ {
 		for x := 0; x < w; x++ {
 			dx, dy := (float64(x)-cx)/rx, (float64(y)-cy)/ry
 			d := math.Hypot(dx, dy)
 			for k := 1; k <= 3; k++ {
 				if math.Abs(d-float64(k)/3) < .6/rx {
-					put(x, y, ring, m.theme.Dim)
+					put(x, y, ring, ringStyle)
 				}
 			}
 			if d <= 1 && d >= .02 {
@@ -204,7 +210,12 @@ func (m *topModel) drawSonar(b *tui.Buffer, scan *SnapshotProxyScan) {
 			y := int(math.Round(cy-.5)) + j
 			x := int(math.Round(cx - float64(len(s))/2))
 			for _, r := range s {
-				put(x, y, r, m.theme.Dim)
+				// The count is the progress readout, so it is not dimmed.
+				st := m.theme.Dim
+				if j == 1 {
+					st = tui.Style{}
+				}
+				put(x, y, r, st)
 				x++
 			}
 		}
