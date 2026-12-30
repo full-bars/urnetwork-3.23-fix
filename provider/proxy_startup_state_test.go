@@ -65,7 +65,7 @@ func TestRegisterAndPersistStartupProxiesInlineReload(t *testing.T) {
 		StartedAt: time.Now().UTC(),
 		Proxies:   map[string]ProxyEntry{},
 	}
-	if err := registerAndPersistStartupProxies(state, launchSettings, sourceOf); err != nil {
+	if err := registerAndPersistStartupProxies(state, launchSettings, sourceOf, nil); err != nil {
 		t.Fatalf("registerAndPersistStartupProxies: %v", err)
 	}
 	t.Cleanup(func() {

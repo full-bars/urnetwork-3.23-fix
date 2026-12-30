@@ -198,69 +198,92 @@ func sourceURLForDisplay(raw string) string {
 	return label
 }
 
-// nullLoginAddresses maps the address of every server whose named auth key is
-// null to the identity it falls back to (its inline login, or none). An
-// identity that a healthy entry also uses is mapped to "".
-func nullLoginAddresses(proxyConfig *ProxyConfig) map[string]string {
-	var addresses map[string]string
-	healthy := map[string]bool{}
+// serverAuthRef is a server entry that names an auth key: the proxy address and
+// the key name. All entries with one ref use the login of the key, so a ref
+// belongs to one proxy identity.
+type serverAuthRef struct {
+	address string
+	authKey string
+}
+
+// resolveInternalProxies returns the settings of every server in the internal
+// config, and the auth key name behind each identity that gets its login from
+// one. A server whose key is null keeps the login in kept, which only the
+// running provider still knows. Without one it falls back to the login in the
+// entry, or none. Kept proxies come last, so they win over an entry with the
+// same identity.
+func resolveInternalProxies(proxyConfig *ProxyConfig, kept map[serverAuthRef]*connect.ProxySettings) (all []*connect.ProxySettings, authKeys map[string]string) {
+	authKeys = map[string]string{}
+	var running []*connect.ProxySettings
 	for proxyAddress, authKey := range proxyConfig.Servers {
 		settings := internalServerSettings(proxyConfig, proxyAddress, authKey)
-		if auth, named := proxyConfig.Auths[authKey]; authKey == "" || !named || auth != nil {
-			healthy[settings.Key()] = true
+		if settings.Address == "" {
+			// The entry carries a credential in a shape no form accepts, so the
+			// parser rejected it. Report the rejection without the entry: it is
+			// the entry that holds the credential.
+			tlog("[proxy] config entry rejected: invalid_address (expected host:port, host:port:user:pass or user:pass@host:port)\n")
 			continue
 		}
-		if addresses == nil {
-			addresses = map[string]string{}
+		auth, named := proxyConfig.Auths[authKey]
+		if !named {
+			authKey = ""
 		}
-		addresses[settings.Address] = settings.Key()
-	}
-	for address, key := range addresses {
-		if healthy[key] {
-			addresses[address] = ""
-		}
-	}
-	return addresses
-}
-
-// keepNullLoginProxies keeps the login a running proxy already has when its
-// auth key became null. Without it the fallback has another identity, and the
-// reload would stop the working proxy and start one with the wrong login. With
-// no such proxy running, the fallback stays in the set.
-func keepNullLoginProxies(set map[string]*connect.ProxySettings, sourceOf map[string]string, nullLogins map[string]string, running []*connect.ProxySettings) {
-	if len(nullLogins) == 0 {
-		return
-	}
-	for _, live := range running {
-		if live == nil {
-			continue
-		}
-		fallback, ok := nullLogins[live.Address]
-		if _, desired := set[live.Key()]; !ok || desired {
-			continue
-		}
-		set[live.Key()] = live
-		sourceOf[live.Key()] = "internal"
-		if fallback != "" {
-			delete(set, fallback)
-			delete(sourceOf, fallback)
-		}
-	}
-}
-
-// internalStateProxies are the internal proxies proxy.state tracks, by identity
-// only: the state holds no password.
-func internalStateProxies(proxies map[string]ProxyEntry) []*connect.ProxySettings {
-	var tracked []*connect.ProxySettings
-	for key, entry := range proxies {
-		if entry.Source == "internal" || entry.Source == "" {
-			address, user := connect.SplitProxyKey(key)
-			settings := &connect.ProxySettings{Network: "tcp", Address: address}
-			if user != "" {
-				settings.Auth = &proxy.Auth{User: user}
+		if named && auth == nil {
+			if live := kept[serverAuthRef{settings.Address, authKey}]; live != nil {
+				running = append(running, live)
+				authKeys[live.Key()] = authKey
+				continue
 			}
-			tracked = append(tracked, settings)
+			authKey = "" // the fallback login did not come from the key
+		}
+		all = append(all, settings)
+		if _, ok := authKeys[settings.Key()]; !ok || authKey != "" {
+			authKeys[settings.Key()] = authKey
 		}
 	}
-	return tracked
+	return append(all, running...), authKeys
+}
+
+// keptLogins returns the settings of the proxies whose login came from a named
+// auth key when the list was last applied (ProxyEntry.AuthKey). A proxy with
+// another origin is never in it, so removing its entry always stops it.
+func keptLogins(entries map[string]ProxyEntry, proxies []*connect.ProxySettings) map[serverAuthRef]*connect.ProxySettings {
+	kept := map[serverAuthRef]*connect.ProxySettings{}
+	for _, settings := range proxies {
+		if settings == nil {
+			continue
+		}
+		if authKey := entries[settings.Key()].AuthKey; authKey != "" {
+			kept[serverAuthRef{settings.Address, authKey}] = settings
+		}
+	}
+	return kept
+}
+
+// keptStateLogins is keptLogins for a reader outside the running pool. It has
+// identities only: proxy.state holds no password.
+func keptStateLogins(entries map[string]ProxyEntry) map[serverAuthRef]*connect.ProxySettings {
+	var tracked []*connect.ProxySettings
+	for key := range entries {
+		address, user := connect.SplitProxyKey(key)
+		settings := &connect.ProxySettings{Network: "tcp", Address: address}
+		if user != "" {
+			settings.Auth = &proxy.Auth{User: user}
+		}
+		tracked = append(tracked, settings)
+	}
+	return keptLogins(entries, tracked)
+}
+
+// recordProxyAuthKeys stores the auth key names of the applied list. It clears
+// every other entry, so a proxy that left the list cannot be kept later.
+func recordProxyAuthKeys(state *ProxyState, authKeys map[string]string) (changed bool) {
+	for key, entry := range state.Proxies {
+		if entry.AuthKey != authKeys[key] {
+			entry.AuthKey = authKeys[key]
+			state.Proxies[key] = entry
+			changed = true
+		}
+	}
+	return changed
 }

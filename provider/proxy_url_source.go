@@ -634,14 +634,14 @@ func currentDesiredProxyIdentities() (map[string]bool, error) {
 	}
 
 	var desired []*connect.ProxySettings
-	var nullLogins map[string]string
 	if state.Source != "" {
 		desired, err = readProxySettingsFromFile(state.Source)
 		if err != nil {
 			return nil, fmt.Errorf("could not read proxy file %s: %w", state.Source, err)
 		}
 	} else {
-		desired, nullLogins, err = loadProxySettingsAndNullLogins()
+		// a proxy with a null key may still run with its earlier login
+		desired, _, err = loadInternalProxies(keptStateLogins(state.Proxies))
 		if err != nil {
 			return nil, err
 		}
@@ -650,11 +650,6 @@ func currentDesiredProxyIdentities() (map[string]bool, error) {
 	keys := make(map[string]bool, len(desired))
 	for _, s := range desired {
 		keys[s.Key()] = true
-	}
-	for _, s := range internalStateProxies(state.Proxies) {
-		if _, ok := nullLogins[s.Address]; ok {
-			keys[s.Key()] = true // may still run with its earlier login
-		}
 	}
 
 	urlState, err := readProxyURLState()

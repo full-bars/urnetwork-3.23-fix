@@ -54,6 +54,10 @@ type ProxyEntry struct {
 	DownSince    string `json:"down_since,omitempty"`    // RFC3339, set when not up
 	Source       string `json:"source,omitempty"`        // "file", "internal", or "url" — where this address was first added from
 	AuthFailures int64  `json:"auth_failures,omitempty"` // cumulutive auth errors this run
+	// AuthKey is the name of the internal-config auth key this proxy's login
+	// came from when the list was last applied, or empty. If that key becomes
+	// null, only this proxy keeps running (resolveInternalProxies).
+	AuthKey string `json:"auth_key,omitempty"`
 
 	// Score is the stage-1 table probe result (ok/total) from the last
 	// graded pass, 0 when the entry has never been graded. Mirrors the URL
@@ -380,7 +384,7 @@ func tagProxySourceIfUnset(state *ProxyState, address, source string) {
 // writes proxy.state. Doing this before releasing the startup proxy lock
 // ensures the initial reload and heartbeat see every startup proxy on disk
 // instead of an empty Proxies map.
-func registerAndPersistStartupProxies(state *ProxyState, launchSettings []*connect.ProxySettings, sourceOf map[string]string) error {
+func registerAndPersistStartupProxies(state *ProxyState, launchSettings []*connect.ProxySettings, sourceOf, authKeys map[string]string) error {
 	for _, proxySettings := range launchSettings {
 		key := proxySettings.Key()
 		stableID := resolveProxyID(state, key)
@@ -389,6 +393,7 @@ func registerAndPersistStartupProxies(state *ProxyState, launchSettings []*conne
 		connect.RegisterProxy(stableID, proxySettings.Address, key)
 		tagProxySourceIfUnset(state, key, sourceOf[key])
 	}
+	recordProxyAuthKeys(state, authKeys)
 	state.NextID = currentProxyIDCounter()
 	applyProxyLaunchReasons(state)
 	return writeProxyState(state)

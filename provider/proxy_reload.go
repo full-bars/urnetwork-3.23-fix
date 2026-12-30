@@ -604,18 +604,17 @@ func (r *ProxyReloader) runningAuthFor(addr string) (*connect.ProxySettings, boo
 	return s, ok
 }
 
-// runningInternalProxies returns the settings of the running proxies that came
-// from the internal config.
-func (r *ProxyReloader) runningInternalProxies() []*connect.ProxySettings {
+// runningKeptLogins is keptLogins of the running proxies.
+func (r *ProxyReloader) runningKeptLogins() map[serverAuthRef]*connect.ProxySettings {
 	r.cancelMapMu.Lock()
 	defer r.cancelMapMu.Unlock()
 	var running []*connect.ProxySettings
 	for key, settings := range r.runningAuth {
-		if source := r.state.Proxies[key].Source; r.cancelMap[key] != nil && (source == "internal" || source == "") {
+		if r.cancelMap[key] != nil {
 			running = append(running, cloneProxySettings(settings))
 		}
 	}
-	return running
+	return keptLogins(r.state.Proxies, running)
 }
 
 // seedRunningAuth records the settings the startup loop launched each proxy
@@ -1113,7 +1112,7 @@ func (r *ProxyReloader) reload() {
 	// set derived from desiredSet below (running, cancelMap, runningAuth,
 	// drainingProxies, rotatedSet, removedSet, the launch-generation
 	// tracker) must stay keyed the same way for the same reason.
-	resolved, err := resolveDesiredProxySet(r.sourcePath)
+	resolved, err := resolveDesiredProxySet(r.sourcePath, r.runningKeptLogins())
 	if err != nil {
 		tlog("[proxy] reload skipped: could not read source: %v\n", err)
 		// Record the failure before returning. Without this the resolution
@@ -1123,9 +1122,6 @@ func (r *ProxyReloader) reload() {
 		// The running proxies are deliberately left alone.
 		setProxyResolutionStatus(proxyResolutionFailed, fmt.Sprintf("could not read the proxy list: %v", err))
 		return
-	}
-	if 0 < len(resolved.nullLogins) {
-		keepNullLoginProxies(resolved.set, resolved.sourceOf, resolved.nullLogins, r.runningInternalProxies())
 	}
 	desiredSet := resolved.set
 	sourceOf := resolved.sourceOf
@@ -1369,6 +1365,7 @@ func (r *ProxyReloader) reload() {
 				}
 			}
 		}
+		recordProxyAuthKeys(r.state, resolved.authKeys)
 		r.state.NextID = currentProxyIDCounter()
 		if err := writeProxyState(r.state); err != nil {
 			tlog("[proxy] warning: could not write proxy.state after reload: %v\n", err)
@@ -1880,6 +1877,7 @@ func (r *ProxyReloader) reload() {
 			}
 		}
 	}
+	recordProxyAuthKeys(r.state, resolved.authKeys)
 	r.state.NextID = currentProxyIDCounter()
 	applyProxyLaunchReasons(r.state)
 	if err := writeProxyState(r.state); err != nil {

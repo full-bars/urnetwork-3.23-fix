@@ -118,7 +118,7 @@ func TestMissingProxyConfigIsEmpty(t *testing.T) {
 // be an error there, or the reload stops every running proxy.
 func TestDamagedProxyConfigIsNotAnEmptyDesiredSet(t *testing.T) {
 	seedRawProxyConfig(t, "{")
-	if _, err := resolveDesiredProxySet(""); err == nil {
+	if _, err := resolveDesiredProxySet("", nil); err == nil {
 		t.Fatal("the reload would act on zero proxies")
 	}
 	if _, err := currentDesiredProxyAddresses(); err == nil {

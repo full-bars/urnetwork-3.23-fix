@@ -20,8 +20,9 @@ type desiredProxySet struct {
 	// source is configured. It tells a configured-but-empty source apart from
 	// a deliberate direct-only node.
 	anySourceConfigured bool
-	// nullLogins is nullLoginAddresses of the internal config.
-	nullLogins map[string]string
+	// authKeys names the auth key behind each internal identity that has one
+	// (resolveInternalProxies).
+	authKeys map[string]string
 }
 
 // resolveDesiredProxySet reads the primary source and merges the URL cache.
@@ -29,10 +30,11 @@ type desiredProxySet struct {
 // internal config). The only error is an unreadable primary source: the caller
 // must skip, never diff against zero proxies, or a transient read error would
 // cancel the whole fleet. An unreadable proxy_url.json is not an error here;
-// it is reported through urlCacheLoaded.
-func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
+// it is reported through urlCacheLoaded. kept holds the logins to keep for
+// servers whose auth key is null.
+func resolveDesiredProxySet(sourcePath string, kept map[serverAuthRef]*connect.ProxySettings) (*desiredProxySet, error) {
 	var desired []*connect.ProxySettings
-	var nullLogins map[string]string
+	var authKeys map[string]string
 	if sourcePath != "" {
 		settings, err := readProxySettingsFromFile(sourcePath)
 		if err != nil {
@@ -40,12 +42,12 @@ func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 		}
 		desired = settings
 	} else {
-		settings, nulls, err := loadProxySettingsAndNullLogins()
+		settings, names, err := loadInternalProxies(kept)
 		if err != nil {
 			return nil, err
 		}
 		desired = settings
-		nullLogins = nulls
+		authKeys = names
 	}
 
 	// Keyed by identity, not bare address: two accounts at one gateway address
@@ -55,7 +57,7 @@ func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 		sourceOf:            make(map[string]string, len(desired)),
 		urlCacheLoaded:      true,
 		anySourceConfigured: sourcePath != "",
-		nullLogins:          nullLogins,
+		authKeys:            authKeys,
 	}
 	primarySource := "internal"
 	if sourcePath != "" {
@@ -101,11 +103,10 @@ func urlProxyDesiredUnknown(proxies map[string]ProxyEntry, key string) bool {
 // proxy.state against the desired set reload() would build, with the same
 // guard for an unreadable URL cache. It writes nothing.
 func planProxyRefreshFromState(state *ProxyState) (added []string, removed []refreshRemoval, err error) {
-	d, err := resolveDesiredProxySet(state.Source)
+	d, err := resolveDesiredProxySet(state.Source, keptStateLogins(state.Proxies))
 	if err != nil {
 		return nil, nil, err
 	}
-	keepNullLoginProxies(d.set, d.sourceOf, d.nullLogins, internalStateProxies(state.Proxies))
 	added, removed = planProxyRefresh(d.values(), state.Proxies)
 	if !d.urlCacheLoaded {
 		kept := removed[:0]
