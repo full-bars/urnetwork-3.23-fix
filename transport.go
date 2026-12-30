@@ -569,6 +569,11 @@ type PlatformTransportSettings struct {
 	// next reconnect is treated as a fresh start; a session that dies sooner holds
 	// the reconnect (transport_flap_guard.go). Zero uses the default.
 	FlapStableAfter time.Duration
+	// fork: FlapBackoffMax caps the extra reconnect wait for a proxy that has
+	// never held a stable session and keeps flapping. Proxies that were stable
+	// before, the direct path and a platform-wide failure stay at the 60 second
+	// ceiling. Zero uses the 15 minute default.
+	FlapBackoffMax time.Duration
 
 	// Nonblocking notification. Only a subsequent confirmed API rejection logs out.
 	AuthorizationClosed func(AuthorizationCloseCause)
@@ -2469,7 +2474,7 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 	hadConnection := false
 	// fork: a platform that accepts the connection and then drops it must not make
 	// this transport redial the moment it ends (transport_flap_guard.go)
-	flaps := newFlapGuard(self.settings.FlapStableAfter, self.settings.ReconnectTimeout)
+	flaps := newFlapGuard(self.settings.FlapStableAfter, self.settings.ReconnectTimeout, self.settings.FlapBackoffMax, self.proxySourceLabel() != "direct")
 
 	for {
 		// stand down while a strictly better mode is active
@@ -3390,11 +3395,9 @@ func (self *PlatformTransport) runH1(initialTimeout time.Duration) {
 		if flapWait := sessionEndWait(self.ctx, flaps, lived, self.clientLimitCloseCount.Load() != limitClosesBefore, clientId.String(), self.log, !self.pinned() && self.enabled.Load(), self.proxySourceLabel()); 0 < flapWait {
 			hadConnection = false
 			finishRetry := self.settings.H1ConnectionStats.trackRetry(flapWait)
-			select {
-			case <-self.ctx.Done():
+			if !waitFlapDelay(self.ctx, flapWait) {
 				finishRetry()
 				return
-			case <-time.After(flapWait):
 			}
 			finishRetry()
 			continue
@@ -3445,7 +3448,7 @@ func (self *PlatformTransport) runH3(
 	var auxBackoff time.Duration
 	h3UnavailableLogged := false
 	// fork: the same flap guard the H1 loop has
-	flaps := newFlapGuard(self.settings.FlapStableAfter, self.settings.ReconnectTimeout)
+	flaps := newFlapGuard(self.settings.FlapStableAfter, self.settings.ReconnectTimeout, self.settings.FlapBackoffMax, self.proxySourceLabel() != "direct")
 
 	for {
 		// fork: an eligible identity with the runtime gate off opens no socket and
@@ -4624,11 +4627,9 @@ func (self *PlatformTransport) runH3(
 		if flapWait := sessionEndWait(ctx, flaps, lived, self.clientLimitCloseCount.Load() != limitClosesBefore, clientId.String(), self.log, !self.h3GatedFor(ptMode) && !self.pinned() && self.enabled.Load(), self.proxySourceLabel()); 0 < flapWait {
 			hadConnection = false
 			finishRetry := counters.trackRetry(flapWait)
-			select {
-			case <-ctx.Done():
+			if !waitFlapDelay(ctx, flapWait) {
 				finishRetry()
 				return
-			case <-time.After(flapWait):
 			}
 			finishRetry()
 			continue

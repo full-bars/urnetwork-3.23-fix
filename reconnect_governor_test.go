@@ -638,7 +638,7 @@ func TestGovernor_UnprovenEarlyDeathsAreNotHardEvidence(t *testing.T) {
 }
 
 func TestFlapGuard_ProvenOnceASessionHasLivedLongEnough(t *testing.T) {
-	f := newFlapGuard(time.Minute, time.Second)
+	f := newFlapGuard(time.Minute, time.Second, 0, false)
 	f.jitter = func(d time.Duration) time.Duration { return d }
 	if f.everStable {
 		t.Fatal("a new guard has seen no stable session")

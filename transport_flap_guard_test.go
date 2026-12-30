@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -17,7 +18,7 @@ import (
 func identityJitter(d time.Duration) time.Duration { return d }
 
 func newTestFlapGuard(stableAfter time.Duration, base time.Duration) *flapGuard {
-	g := newFlapGuard(stableAfter, base)
+	g := newFlapGuard(stableAfter, base, 0, false)
 	g.jitter = identityJitter
 	return g
 }
@@ -94,9 +95,9 @@ func TestFlapGuard_NegativeStableAfterDisables(t *testing.T) {
 }
 
 func TestFlapGuard_JitterStaysWithinBand(t *testing.T) {
-	g := newFlapGuard(60*time.Second, 10*time.Second)
+	g := newFlapGuard(60*time.Second, 10*time.Second, 0, false)
 	for i := 0; i < 200; i++ {
-		g2 := newFlapGuard(60*time.Second, 10*time.Second)
+		g2 := newFlapGuard(60*time.Second, 10*time.Second, 0, false)
 		got := g2.sessionEnded(time.Second)
 		if got < 8*time.Second || got > 12*time.Second {
 			t.Fatalf("first wait %s outside the +-20%% band around 10s", got)
@@ -467,7 +468,7 @@ func TestRunH1_DisabledTransportEndIsNotAnEarlyDeath(t *testing.T) {
 // The end-of-session rules are shared by the H1 and H3 loops through one helper,
 // so that the two cannot drift apart.
 func TestSessionEnd_YoungSessionIsHeldAndCountedOnce(t *testing.T) {
-	flaps := newFlapGuard(time.Minute, time.Second)
+	flaps := newFlapGuard(time.Minute, time.Second, 0, false)
 	flaps.jitter = func(d time.Duration) time.Duration { return d }
 	ctx := context.Background()
 	resetGovernorWindow(t)
@@ -482,7 +483,7 @@ func TestSessionEnd_YoungSessionIsHeldAndCountedOnce(t *testing.T) {
 }
 
 func TestSessionEnd_StableSessionHasNoWaitAndNoEarlyDeath(t *testing.T) {
-	flaps := newFlapGuard(time.Minute, time.Second)
+	flaps := newFlapGuard(time.Minute, time.Second, 0, false)
 	resetGovernorWindow(t)
 	before := connectGov.snapshot()
 	if wait := sessionEndWait(context.Background(), flaps, 5*time.Minute, false, "c", loggerOrDefault(nil), true, "url"); wait != 0 {
@@ -494,7 +495,7 @@ func TestSessionEnd_StableSessionHasNoWaitAndNoEarlyDeath(t *testing.T) {
 }
 
 func TestSessionEnd_LocalTeardownAndAuxiliaryAreNotEarlyDeaths(t *testing.T) {
-	flaps := newFlapGuard(time.Minute, time.Second)
+	flaps := newFlapGuard(time.Minute, time.Second, 0, false)
 	flaps.jitter = func(d time.Duration) time.Duration { return d }
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -511,7 +512,7 @@ func TestSessionEnd_LocalTeardownAndAuxiliaryAreNotEarlyDeaths(t *testing.T) {
 }
 
 func TestSessionEnd_ClientLimitCloseIsNotAnEarlyDeath(t *testing.T) {
-	flaps := newFlapGuard(time.Minute, time.Second)
+	flaps := newFlapGuard(time.Minute, time.Second, 0, false)
 	flaps.jitter = func(d time.Duration) time.Duration { return d }
 	resetGovernorWindow(t)
 	before := connectGov.snapshot()
@@ -519,4 +520,211 @@ func TestSessionEnd_ClientLimitCloseIsNotAnEarlyDeath(t *testing.T) {
 	if got := connectGov.snapshot().Early - before.Early; got != 0 {
 		t.Fatalf("a client-limit close counted as an early death (%d)", got)
 	}
+}
+
+// stubFlapPlatformHealth replaces the existing platform health signals with a
+// fixed answer for a test and restores them afterwards.
+func stubFlapPlatformHealth(t *testing.T, unhealthy bool) {
+	t.Helper()
+	prev := backendDegradedNow
+	backendDegradedNow = func() bool { return unhealthy }
+	resetBackendDegraded()
+	t.Cleanup(func() {
+		backendDegradedNow = prev
+		resetBackendDegraded()
+	})
+}
+
+// A proxy that keeps dying young and has never held a stable session is not
+// worth a connect every minute: its wait grows past 60s to the 15 minute cap.
+func TestFlapGuard_NeverStableProxyReachesLongCap(t *testing.T) {
+	stubFlapPlatformHealth(t, false)
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, true)
+	g.jitter = identityJitter
+	want := []time.Duration{
+		5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
+		80 * time.Second, 160 * time.Second, 320 * time.Second, 640 * time.Second,
+		15 * time.Minute, 15 * time.Minute,
+	}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("young session %d: wait %s, want %s", i, got, w)
+		}
+	}
+}
+
+// One stable session proves the proxy; from then on its early deaths keep the
+// old 60s ceiling so a short outage on a mobile or filtered network is not
+// punished with a long wait.
+func TestFlapGuard_StableProxyKeepsCeiling(t *testing.T) {
+	stubFlapPlatformHealth(t, false)
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, true)
+	g.jitter = identityJitter
+	if got := g.sessionEnded(61 * time.Second); got != 0 {
+		t.Fatalf("a stable session must not wait, got %s", got)
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("young session %d after a stable one: wait %s, want %s", i, got, w)
+		}
+	}
+}
+
+// The direct path (no proxy) has no SOCKS or proxy handshake to save and keeps
+// the 60s ceiling.
+func TestFlapGuard_DirectPathKeepsCeiling(t *testing.T) {
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, false)
+	g.jitter = identityJitter
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("direct young session %d: wait %s, want %s", i, got, w)
+		}
+	}
+}
+
+// The shared backend-failure streak (isBackendDegraded) means many proxies are
+// failing at once: the guard must not escalate past 60s, and a cleared streak
+// lets the escalation resume from the clamped wait rather than a stored >60s.
+func TestFlapGuard_BackendFailureStreakCapsAtCeiling(t *testing.T) {
+	prev := backendDegradedNow
+	backendDegradedNow = func() bool { return false }
+	resetBackendDegraded()
+	t.Cleanup(func() {
+		backendDegradedNow = prev
+		resetBackendDegraded()
+	})
+	noteBackendFailure()
+	noteBackendFailure()
+	noteBackendFailure()
+	if !isBackendDegraded() {
+		t.Fatal("setup: three consecutive backend failures must trip the shared streak")
+	}
+
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, true)
+	g.jitter = identityJitter
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("young session %d while the backend streak is active: wait %s, want %s", i, got, w)
+		}
+	}
+	// a success clears the streak: escalation resumes from the clamped base
+	resetBackendDegraded()
+	if got := g.sessionEnded(3 * time.Second); got != 120*time.Second {
+		t.Fatalf("after the backend streak cleared the wait was %s, want 120s", got)
+	}
+}
+
+// The governor's degraded verdict (BackendDegraded) is the platform health
+// signal: while it reads degraded the guard stays at the 60s ceiling, and once
+// healthy again it grows from what it reached, not from the outage's clamp.
+func TestFlapGuard_DegradedPlatformCapsAtCeiling(t *testing.T) {
+	prev := backendDegradedNow
+	degraded := true
+	backendDegradedNow = func() bool { return degraded }
+	resetBackendDegraded()
+	t.Cleanup(func() {
+		backendDegradedNow = prev
+		resetBackendDegraded()
+	})
+
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, true)
+	g.jitter = identityJitter
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("young session %d on a degraded platform: wait %s, want %s", i, got, w)
+		}
+	}
+	degraded = false
+	if got := g.sessionEnded(3 * time.Second); got != 120*time.Second {
+		t.Fatalf("after the platform recovered the wait was %s, want 120s", got)
+	}
+}
+
+// The long cap is a setting: a caller's value is honored, a value below the
+// 60s ceiling is raised to it, and zero selects the 15 minute default.
+func TestFlapGuard_LongCapSettingIsHonoredAndClamped(t *testing.T) {
+	stubFlapPlatformHealth(t, false)
+	g := newFlapGuard(60*time.Second, time.Minute, 10*time.Minute, true)
+	g.jitter = identityJitter
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	for i, w := range want {
+		if got := g.sessionEnded(3 * time.Second); got != w {
+			t.Fatalf("young session %d: wait %s, want %s", i, got, w)
+		}
+	}
+	if low := newFlapGuard(60*time.Second, time.Second, 30*time.Second, true); low.longCap != flapBackoffCeiling {
+		t.Fatalf("a long cap below the 60s ceiling resolved to %s, want %s", low.longCap, flapBackoffCeiling)
+	}
+	if def := newFlapGuard(60*time.Second, time.Second, 0, true); def.longCap != defaultFlapBackoffMax {
+		t.Fatalf("an unset long cap resolved to %s, want %s", def.longCap, defaultFlapBackoffMax)
+	}
+}
+
+// Jitter still spreads the long wait: +-20% around the 15 minute cap.
+func TestFlapGuard_LongWaitJitterStaysWithinBand(t *testing.T) {
+	stubFlapPlatformHealth(t, false)
+	g := newFlapGuard(60*time.Second, 5*time.Second, 0, true)
+	g.jitter = identityJitter
+	for i := 0; i < 9; i++ {
+		g.sessionEnded(time.Second)
+	}
+	if g.streak != 15*time.Minute {
+		t.Fatalf("streak reached %s, want 15m", g.streak)
+	}
+	g.jitter = jitterFlapWait
+	for i := 0; i < 100; i++ {
+		got := g.sessionEnded(time.Second)
+		if got < 12*time.Minute || got > 18*time.Minute {
+			t.Fatalf("capped wait %s outside the +-20%% band around 15m", got)
+		}
+	}
+}
+
+// A held reconnect, long or short, is still a held reconnect the health line
+// reports.
+func TestFlapGuard_LongWaitCountsAsHeldReconnect(t *testing.T) {
+	stubFlapPlatformHealth(t, false)
+	before := TransportFlapBackoffs()
+	g := newFlapGuard(60*time.Second, time.Minute, 0, true)
+	g.jitter = identityJitter
+	var last time.Duration
+	for i := 0; i < 5; i++ {
+		last = g.sessionEnded(time.Second)
+	}
+	if last != 15*time.Minute {
+		t.Fatalf("last wait %s, want 15m", last)
+	}
+	if got := TransportFlapBackoffs() - before; got != 5 {
+		t.Fatalf("held reconnects counted = %d, want 5", got)
+	}
+}
+
+// A held reconnect is cancelled by the transport context ending (shutdown or
+// reload) and otherwise waits out the hold.
+func TestWaitFlapDelay_CancelledAndCompleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if !waitFlapDelay(context.Background(), 15*time.Minute) {
+			t.Fatal("a live context must wait out the hold and return true")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		go func() { done <- waitFlapDelay(ctx, 15*time.Minute) }()
+		time.Sleep(time.Minute)
+		select {
+		case <-done:
+			t.Fatal("a held reconnect returned before its hold ended")
+		default:
+		}
+		cancel()
+		if waitFlapDelay(ctx, time.Hour) {
+			t.Fatal("a cancelled context must stop the hold and return false")
+		}
+		if ok := <-done; ok {
+			t.Fatal("a cancelled context must stop the hold and return false")
+		}
+	})
 }

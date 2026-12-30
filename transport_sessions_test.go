@@ -65,7 +65,7 @@ func TestSessionEnd_CountsByReasonAndLifetime(t *testing.T) {
 // double count one node's churn.
 func TestSessionEnd_AuxiliaryTransportIsNotCounted(t *testing.T) {
 	before := sessionTotals()
-	flaps := newFlapGuard(time.Minute, time.Second)
+	flaps := newFlapGuard(time.Minute, time.Second, 0, false)
 	sessionEndWait(context.Background(), flaps, 5*time.Second, false, "aux", NewNoopLogger(), false, "url")
 	if after := sessionTotals(); after["remote"] != before["remote"] {
 		t.Fatalf("an auxiliary session was counted: %v -> %v", before, after)

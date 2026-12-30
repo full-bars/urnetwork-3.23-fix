@@ -17,7 +17,7 @@ func TestGovernor_FreshProcessIntoAcceptThenDropIsGoverned(t *testing.T) {
 	const proxies = 40
 	guards := make([]*flapGuard, proxies)
 	for i := range guards {
-		guards[i] = newFlapGuard(0, time.Second)
+		guards[i] = newFlapGuard(0, time.Second, 0, false)
 		guards[i].jitter = func(d time.Duration) time.Duration { return d }
 	}
 
