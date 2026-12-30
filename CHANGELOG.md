@@ -5,6 +5,15 @@
 
 - **See why the client limit holds your providers.** `urnet-tools status`, `top` and the health log count the causes (network checks, reliability, unknown). `urnet-tools proxy doctor` and `proxy health` list each held proxy with its check status and next check time.
 
+### Proxy counts
+
+- `proxy summary`, `proxy activity` and the Windows and macOS `status` panel show the running provider's counts. They no longer count lines of `proxy_health.state`. Without a running provider they say so.
+- A proxy whose login or connection attempt failed shows as "failing to log in" instead of "connecting". The `[health][proxies]` line adds `login_failing=`.
+- The health verdict counts connecting and waiting proxies and says how many proxies are serving a client. The diagnostic bundle names proxies held by the trim cap apart.
+- "recovered" and "lost" count dropped connections that came back and connections that dropped. First connections and platform client limit holds are not counted.
+- `proxy doctor` counts a proxy as up only when the running provider says so.
+- The warmup line says "warmup over" and how many proxies are down or held. The top alert no longer counts proxies the trim cap keeps from starting. `status` shows the trim cap only when there is one.
+
 ### Security
 
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.

@@ -92,7 +92,7 @@ urnet-tools start
 urnet-tools proxy summary
 ```
 
-The summary displays proxy source breakdown (file/URL/internal), health state counts (Up/Connecting/Degraded/Dead), and URL feed cache status.
+The summary displays proxy source breakdown (file/URL/internal), the running provider's counts (Up, Connecting, Failing to log in, Dropped, Dead, Held by platform, Held by trim cap), and URL feed cache status. When the provider is not running it prints `Live counts: n/a`.
 
 ---
 
