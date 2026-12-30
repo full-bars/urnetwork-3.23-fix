@@ -1323,7 +1323,20 @@ func (m *topModel) drawNow(b *tui.Buffer) {
 			y++
 		}
 	} else {
-		row("sessions", fmt.Sprintf("pq%d cl%d tls%s", s.Sessions.PQE, s.Sessions.Classical, encryptionShortCount(s)), tui.Style{})
+		// The counts are never cut: a narrow panel first closes the gap after
+		// the label, then drops the label, which the three words make plain.
+		counts := fmt.Sprintf("pqe %d cl %d tls %s", s.Sessions.PQE, s.Sessions.Classical, encryptionShortCount(s))
+		switch {
+		case topKeyColumn+tui.StringWidth(counts) <= b.Width():
+			row("sessions", counts, tui.Style{})
+		case len("sessions ")+tui.StringWidth(counts) <= b.Width():
+			b.Put("sessions", 0, y, th.Dim)
+			b.Put(counts, len("sessions "), y, tui.Style{})
+			y++
+		default:
+			b.Put(tui.Truncate(counts, b.Width(), th.ASCII), 0, y, tui.Style{})
+			y++
+		}
 	}
 	tui.DrawBar(b.Sub(tui.Rect{Y: y, W: b.Width(), H: 1}), tui.Bar{
 		Label: "pressure", LabelWidth: topKeyColumn - 1, Value: fmt.Sprintf("%.2f", s.Pressure), Frac: s.Pressure,

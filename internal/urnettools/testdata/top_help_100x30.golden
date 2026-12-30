@@ -10,7 +10,7 @@
 ││ r                show or hide the mirrored Traffic transfer chart                             │ │
 ╰│ u                switch units between GiB (binary) and GB (decimal)                           │ │
 ╭│ m                menu: theme, graph style, heatmap style, view (health/IPv6/linked/coverage)  │ │
-││ S                start a UDP and IPv6 capability scan on the selected provider                │ │
+││ S                start a UDP and IPv6 capability scan on the selected provider                │3│
 ││ K                mouse mode, or keyboard mode to select text                                  │1│
 ││ c                copy the screen to the clipboard                                             │ │
 ││ t                cycle graph history: 10m, 1h, 24h                                            │ │
