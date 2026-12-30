@@ -334,6 +334,8 @@ func (self *ExtenderProbeAttestation) run() {
 // when nothing will without a change) and whether that is for want of a
 // window, with providers to attest as.
 func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
+	// writes a due summary when no further failure arrives to do it
+	extenderProbeFailures.note(self.log, self.settings.Now(), "")
 	entries, startIndex := func() ([]*extenderProbeAttestationEntry, int) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -425,9 +427,12 @@ func (self *ExtenderProbeAttestation) attestNext() (bool, time.Time, bool) {
 	var limitedErr *ExtenderLimitedError
 	if errors.As(err, &limitedErr) {
 		limitedRetry = limitedErr.RetryAfter
-		self.log.Infof("🌉 [extender]attestation probe: an extender is busy (rate limit) and is tried again later (nothing to do)\n")
-	} else if err != nil {
-		self.log.Infof("🌉 [extender]attestation probe failed, tried again later (nothing to do) (%T)\n", err)
+	}
+	if err != nil {
+		// a runner that is closing cancels its own probe
+		if self.ctx.Err() == nil {
+			extenderProbeFailures.note(self.log, self.settings.Now(), extenderProbeFailureReason(err))
+		}
 	} else {
 		for _, probe := range candidateProbe.probes {
 			pickedReporter.Report(ExtenderPingReportFromProbe(probe))
