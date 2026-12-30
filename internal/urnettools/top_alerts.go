@@ -45,8 +45,14 @@ func topAlerts(s *NodeSnapshot, e ExtenderReading, in *NodeInternals, now time.T
 		if r.SwapUsedBytes != nil && r.SwapTotalBytes != nil && *r.SwapTotalBytes > 0 && float64(*r.SwapUsedBytes)/float64(*r.SwapTotalBytes) > .25 {
 			add("swap", topWarn, "Swap in use above 25%", "urnet-tools status")
 		}
-		if s.Proxies.Configured > 0 && float64(s.Proxies.Up)/float64(s.Proxies.Configured) < .5 {
-			add("proxies", topWarn, "Fewer than half of configured proxies are up", "urnet-tools status")
+		// the trim cap keeps the rest of the pool from starting, so they are
+		// not missing
+		allowed, what := s.Proxies.Configured, "configured proxies"
+		if cap := s.Proxies.TrimCap; cap > 0 && cap < allowed {
+			allowed, what = cap, "the proxies the trim cap allows"
+		}
+		if allowed > 0 && float64(s.Proxies.Up)/float64(allowed) < .5 {
+			add("proxies", topWarn, "Fewer than half of "+what+" are up", "urnet-tools status")
 		}
 	}
 	if e.Source == SourceControlSocket && e.Known {

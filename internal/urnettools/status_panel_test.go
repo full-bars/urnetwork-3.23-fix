@@ -2,6 +2,7 @@ package urnettools
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -65,102 +66,46 @@ func TestClamp(t *testing.T) {
 	}
 }
 
-// TestStatusLineUp covers the token-matching used to classify a proxy
-// health line as "up" or "down".
-func TestStatusLineUp(t *testing.T) {
-	positive := []string{
-		"addr1:up",
-		"10.0.0.1 up",
-		"10.0.0.1 up: latency 5ms",
-		"proxy1 up ok",
-		"proxy2 healthy",
-		"some-proxy ok",
-	}
-	for _, ln := range positive {
-		if !statusLineUp(ln) {
-			t.Errorf("statusLineUp(%q) = false, want true", ln)
+// stubPanelSnapshot makes the panel read snap, or fail with a nil snap.
+func stubPanelSnapshot(t *testing.T, snap *NodeSnapshot) {
+	t.Helper()
+	old := fetchSnapshotFn
+	t.Cleanup(func() { fetchSnapshotFn = old })
+	fetchSnapshotFn = func(Provider) (*NodeSnapshot, json.RawMessage, error) {
+		if snap == nil {
+			return nil, nil, errSnapshotUnavailable
 		}
-	}
-
-	negative := []string{
-		"addr1:down",
-		"proxy1 dead",
-		"proxy2 failed",
-		"proxy3 timeout",
-		"",
-	}
-	for _, ln := range negative {
-		if statusLineUp(ln) {
-			t.Errorf("statusLineUp(%q) = true, want false", ln)
-		}
+		return snap, nil, nil
 	}
 }
 
-// TestStatusLineUpSubstringQuirk documents the fixed behavior: status tokens
-// ("ok"/"up"/"healthy") are matched on word boundaries only, so words that
-// merely contain "ok" (e.g. "broken") are NOT misclassified as up.
-func TestStatusLineUpSubstringQuirk(t *testing.T) {
-	if statusLineUp("proxy1 broken") {
-		t.Errorf("statusLineUp(\"proxy1 broken\") = true, want false")
+// The panel prints the running provider's counts and never counts lines of the
+// state file.
+func TestPanelProxyTextUsesTheLiveSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	// 100 up and 400 never up: the old line counter read this as 401 up
+	writeFile(t, dir, "proxy_health.state", "Up: 100\nNEVER UP a\nNEVER UP b\n")
+	running := Provider{StateDir: dir, Running: true}
+	for _, tc := range []struct {
+		name string
+		p    Provider
+		snap *NodeSnapshot
+		want string
+	}{
+		{"mostly down", running, &NodeSnapshot{Proxies: SnapshotProxies{Up: 100, Dead: 400}},
+			"100 connected, 400 not connected: 400 dead   [UP]"},
+		{"none up", running, &NodeSnapshot{Proxies: SnapshotProxies{Connecting: 3}},
+			"0 connected, 3 not connected: 3 connecting   [DOWN]"},
+		{"direct only", running, &NodeSnapshot{Proxies: SnapshotProxies{DirectState: "up"}},
+			"0 connected, plus direct   [UP]"},
+		{"silent", running, nil, "n/a  (the provider did not answer)"},
+		{"stopped", Provider{StateDir: dir}, nil, "n/a  (provider not running)"},
+	} {
+		stubPanelSnapshot(t, tc.snap)
+		if got := panelProxyText(tc.p); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
-}
-
-// TestReadProxyHealth covers the proxy_health.state parser.
-func TestReadProxyHealth(t *testing.T) {
-	t.Run("missing file", func(t *testing.T) {
-		up, total, ok := readProxyHealth(t.TempDir())
-		if ok {
-			t.Errorf("ok = true for missing file")
-		}
-		if up != 0 || total != 0 {
-			t.Errorf("up=%d total=%d, want 0,0", up, total)
-		}
-	})
-
-	t.Run("blank content only", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "\n\n   \n")
-		_, _, ok := readProxyHealth(dir)
-		if ok {
-			t.Errorf("ok = true for all-blank content, want false (total stays 0)")
-		}
-	})
-
-	t.Run("mixed up and down", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "a:up\nb:down\nc:up\nd:down\ne:up\n")
-		up, total, ok := readProxyHealth(dir)
-		if !ok {
-			t.Fatalf("ok = false, want true")
-		}
-		if up != 3 || total != 5 {
-			t.Errorf("up=%d total=%d, want 3,5", up, total)
-		}
-	})
-
-	t.Run("all down", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "a:down\nb:down\n")
-		up, total, ok := readProxyHealth(dir)
-		if !ok {
-			t.Fatalf("ok = false, want true")
-		}
-		if up != 0 || total != 2 {
-			t.Errorf("up=%d total=%d, want 0,2", up, total)
-		}
-	})
-
-	t.Run("no trailing newline", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "a:up")
-		up, total, ok := readProxyHealth(dir)
-		if !ok {
-			t.Fatalf("ok = false, want true")
-		}
-		if up != 1 || total != 1 {
-			t.Errorf("up=%d total=%d, want 1,1", up, total)
-		}
-	})
 }
 
 // TestReadProxyURLSources covers the proxy_url.json reader.
@@ -304,9 +249,10 @@ func TestReadProxyFileSource(t *testing.T) {
 // combinations.
 func TestPrintProxyStatus(t *testing.T) {
 	t.Run("no state at all", func(t *testing.T) {
+		stubPanelSnapshot(t, nil)
 		p := Provider{StateDir: t.TempDir()}
 		out := captureStdout(t, func() { printProxyStatus(p) })
-		if !strings.Contains(out, "n/a  (no proxy health state)") {
+		if !strings.Contains(out, "n/a  (provider not running)") {
 			t.Errorf("missing proxies n/a line:\n%s", out)
 		}
 		if !strings.Contains(out, "URL sources:") || !strings.Contains(out, "none") {
@@ -314,32 +260,6 @@ func TestPrintProxyStatus(t *testing.T) {
 		}
 		if !strings.Contains(out, "file sources:") {
 			t.Errorf("missing file sources label:\n%s", out)
-		}
-	})
-
-	t.Run("health present, no sources", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "a:up\nb:down\n")
-		p := Provider{StateDir: dir}
-		out := captureStdout(t, func() { printProxyStatus(p) })
-		if !strings.Contains(out, "1 up / 2 total") {
-			t.Errorf("expected '1 up / 2 total':\n%s", out)
-		}
-		if !strings.Contains(out, "[UP]") {
-			t.Errorf("expected [UP] badge when at least one proxy is up:\n%s", out)
-		}
-	})
-
-	t.Run("health present but all down reports DOWN badge", func(t *testing.T) {
-		dir := t.TempDir()
-		writeFile(t, dir, "proxy_health.state", "a:down\nb:down\n")
-		p := Provider{StateDir: dir}
-		out := captureStdout(t, func() { printProxyStatus(p) })
-		if !strings.Contains(out, "0 up / 2 total") {
-			t.Errorf("expected '0 up / 2 total':\n%s", out)
-		}
-		if !strings.Contains(out, "[DOWN]") {
-			t.Errorf("expected [DOWN] badge when no proxies are up:\n%s", out)
 		}
 	})
 

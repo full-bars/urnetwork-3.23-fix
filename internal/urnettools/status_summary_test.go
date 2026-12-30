@@ -22,7 +22,7 @@ func TestStatusSummaryRows(t *testing.T) {
 			t.Errorf("row %s: got %s", rows[i].Name, rows[i].Level)
 		}
 	}
-	for _, want := range []string{"restart pending", "3 parked", "trim 12/20", "SIGPIPE risk"} {
+	for _, want := range []string{"restart pending", "3 parked", "trim cap 12 of 20", "SIGPIPE risk"} {
 		var b bytes.Buffer
 		if err := renderStatusRows(&b, rows, 80, false); err != nil {
 			t.Fatal(err)
@@ -30,6 +30,15 @@ func TestStatusSummaryRows(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in %q", want, b.String())
 		}
+	}
+}
+
+// A provider that reports trim state with no cap says nothing about trim:
+// "trim 0/500" read as 0 of 500.
+func TestStatusProxyTextWithoutACap(t *testing.T) {
+	got := statusProxyText(SnapshotProxies{Up: 500, TrimReported: true, Configured: 500})
+	if got != "500 connected" {
+		t.Fatalf("got %q", got)
 	}
 }
 

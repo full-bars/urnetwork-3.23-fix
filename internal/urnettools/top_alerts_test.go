@@ -55,3 +55,21 @@ func TestTopAlerts(t *testing.T) {
 		t.Fatalf("25%% is not above 25%%: %+v", got)
 	}
 }
+
+// Proxies the trim cap keeps from starting are not down.
+func TestTopAlertProxiesUsesTheTrimCap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		up   int
+		want bool
+	}{
+		{"all the cap allows", 100, false},
+		{"half of the cap", 50, false},
+		{"under half of the cap", 49, true},
+	} {
+		s := &NodeSnapshot{Proxies: SnapshotProxies{Up: tc.up, Configured: 1000, TrimCap: 100}}
+		if got := len(topAlerts(s, ExtenderReading{}, nil, time.Time{})) == 1; got != tc.want {
+			t.Errorf("%s: alert = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

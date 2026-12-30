@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -777,24 +776,14 @@ func renderStatusPanel(p Provider) {
 	printProxyStatus(p)
 }
 
-// printProxyStatus prints the provider's proxy summary: total/up from the
-// proxy_health.state snapshot, and configured URL/file sources. It degrades
-// to "n/a"/"none" if no proxy state or sources exist.
+// printProxyStatus prints the proxy section of the panel: the pool as the
+// running provider reports it, with the same text as the status summary, and
+// the configured URL and file sources.
 func printProxyStatus(p Provider) {
 	fmt.Printf("  %s\n", strings.Repeat("-", 70))
 
 	keyW := len("file sources:")
-	// Proxy health state: proxy_health.state in the state dir.
-	up, total, haveHealth := readProxyHealth(p.StateDir)
-	if haveHealth {
-		b := "DOWN"
-		if up > 0 {
-			b = "UP"
-		}
-		fmt.Printf("  %-*s %d up / %d total   [%s]\n", keyW+1, "PROXIES:", up, total, b)
-	} else {
-		fmt.Printf("  %-*s n/a  (no proxy health state)\n", keyW+1, "PROXIES:")
-	}
+	fmt.Printf("  %-*s %s\n", keyW+1, "PROXIES:", panelProxyText(p))
 
 	// URL sources from proxy_url.json (sources list).
 	urlSrc := readProxyURLSources(p.StateDir)
@@ -826,47 +815,26 @@ func clamp(s string, max int) string {
 	return string(runes[:max-3]) + "..."
 }
 
-// readProxyHealth reads the proxy_health.state snapshot and returns
-// (up, total, ok). A missing/unparseable file yields ok=false.
-func readProxyHealth(stateDir string) (up, total int, ok bool) {
-	b, err := os.ReadFile(filepath.Join(stateDir, "proxy_health.state"))
-	if err != nil {
-		return 0, 0, false
-	}
-	// Best-effort parse: count lines that indicate a healthy vs total proxy.
-	// The exact shape is provider-binary controlled; degrade gracefully.
-	lines := strings.Split(string(b), "\n")
-	for _, ln := range lines {
-		if strings.TrimSpace(ln) == "" {
-			continue // skip trailing/blank lines so total is not inflated
+// panelProxyText asks the running provider for its pool. A stopped or silent
+// provider gives no counts, because its state files only say what was true
+// when it last wrote them.
+func panelProxyText(p Provider) string {
+	snap, _, err := fetchSnapshotFn(p)
+	if err != nil || snap == nil {
+		if !p.Running {
+			return "n/a  (provider not running)"
 		}
-		total++
-		low := strings.ToLower(ln)
-		// A line counts as up if it contains a status token (up/ok/healthy)
-		// on a word boundary, to avoid "upstream"/"oklahoma" false positives.
-		if statusLineUp(low) {
-			up++
-		}
+		return "n/a  (the provider did not answer)"
 	}
-	if total == 0 {
-		return 0, 0, false
+	badge := "DOWN"
+	if snap.Proxies.Up > 0 || snap.Proxies.DirectState == "up" {
+		badge = "UP"
 	}
-	return up, total, true
+	return fmt.Sprintf("%s   [%s]", statusProxyText(snap.Proxies), badge)
 }
 
 // readProxyURLSources returns the configured URL proxy sources from
 // proxy_url.json (the "sources" field).
-// statusLineUp reports whether a lowercased proxy-health line indicates a
-// live proxy, matching status tokens on word boundaries only.
-var statusUpRe = regexp.MustCompile(`\b(?:up|ok|healthy)\b`)
-
-// statusLineUp reports whether a lowercased proxy-health line indicates a
-// live proxy, matching status tokens on whole-word boundaries only (so
-// "upstream" or "oklahoma" are not treated as up/ok).
-func statusLineUp(low string) bool {
-	return statusUpRe.MatchString(low)
-}
-
 func readProxyURLSources(stateDir string) []string {
 	b, err := os.ReadFile(filepath.Join(stateDir, "proxy_url.json"))
 	if err != nil {

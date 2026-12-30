@@ -28,6 +28,31 @@ type statusRow struct {
 	Text  string      `json:"text"`
 }
 
+// statusProxyText is the pool in one line, shared by the status summary and
+// the Windows and macOS panel so the two cannot disagree.
+func statusProxyText(v SnapshotProxies) string {
+	pool := proxyPoolBreakdown(v)
+	text := pool.ConnectedLine()
+	if line := pool.NotConnectedLine(); line != "" {
+		text += ", " + line
+	}
+	// the causes describe the held bucket already counted above, never a total
+	if why := heldWhyCounts(v.HeldWhy); why != "" {
+		text += ", held because: " + why
+	}
+	if suffix := NotBackYetShort(v.SavedUnreached); suffix != "" {
+		text += ", " + suffix
+	}
+	if v.Parked != nil {
+		text += fmt.Sprintf(", %d parked", *v.Parked)
+	}
+	// without a cap there is nothing to say: "trim 0/500" read as 0 of 500
+	if v.TrimReported && v.TrimCap > 0 {
+		text += fmt.Sprintf(", trim cap %d of %d", v.TrimCap, v.Configured)
+	}
+	return text
+}
+
 // makeStatusRows keeps presentation separate from socket and supervisor I/O.
 // A nil snapshot, nil SIGPIPE risk, or unknown extender remains unknown.
 func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk *bool) []statusRow {
@@ -59,23 +84,7 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 	if s != nil {
 		v := s.Proxies
 		proxy.Level = statusOK
-		pool := proxyPoolBreakdown(v)
-		proxy.Text = pool.ConnectedLine()
-		if line := pool.NotConnectedLine(); line != "" {
-			proxy.Text += ", " + line
-		}
-		if why := heldWhyCounts(v.HeldWhy); why != "" {
-			proxy.Text += ", held because: " + why
-		}
-		if suffix := NotBackYetShort(v.SavedUnreached); suffix != "" {
-			proxy.Text += ", " + suffix
-		}
-		if v.Parked != nil {
-			proxy.Text += fmt.Sprintf(", %d parked", *v.Parked)
-		}
-		if v.TrimReported {
-			proxy.Text += fmt.Sprintf(", trim %d/%d", v.TrimCap, v.Configured)
-		}
+		proxy.Text = statusProxyText(v)
 		directDown := v.DirectState != "" && v.DirectState != "none" && v.DirectState != "up"
 		if directDown || v.Degraded > 0 || v.Dead > 0 || v.Connecting > 0 || (v.Parked != nil && *v.Parked > 0) {
 			proxy.Level = statusWarn

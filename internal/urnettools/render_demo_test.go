@@ -28,6 +28,7 @@ func TestStatusPanelRenders(t *testing.T) {
 		NetworkID:  "abcd-1234",
 		JWTExpires: time.Now().Add(24 * time.Hour),
 	}
+	stubPanelSnapshot(t, &NodeSnapshot{Proxies: SnapshotProxies{Up: 3, Connecting: 2}})
 	out := capturePanel(t, p)
 	for _, want := range []string{
 		"PROVIDER STATUS", "example-net", "RUNNING",
@@ -38,9 +39,8 @@ func TestStatusPanelRenders(t *testing.T) {
 			t.Errorf("panel missing %q:\n%s", want, out)
 		}
 	}
-	// Proxy count: fixture has 5 non-blank lines, 3 up.
-	if !strings.Contains(out, "3 up / 5 total") {
-		t.Errorf("expected '3 up / 5 total', got:\n%s", out)
+	if !strings.Contains(out, "3 connected, 2 not connected: 2 connecting") {
+		t.Errorf("expected the live pool, got:\n%s", out)
 	}
 }
 
@@ -63,8 +63,7 @@ func TestStatusPanelStopped(t *testing.T) {
 	if strings.Contains(out, "pid:         0\n") {
 		t.Errorf("pid 0 should render as '-':\n%s", out)
 	}
-	// no state dir -> proxies n/a
-	if !strings.Contains(out, "n/a  (no proxy health state)") {
+	if !strings.Contains(out, "n/a  (provider not running)") {
 		t.Errorf("expected n/a proxies, got:\n%s", out)
 	}
 }
