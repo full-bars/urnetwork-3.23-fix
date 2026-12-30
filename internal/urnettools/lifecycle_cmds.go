@@ -167,6 +167,7 @@ func cmdUninstall(args []string, force, dryRun bool) error {
 		return fmt.Errorf("uninstall %s: partial — some paths could not be removed (see warnings)", providerLabel(p))
 	}
 	if removedAny {
+		removeInstallLeftovers(p)
 		if uninstallStopsProcesses {
 			fmt.Printf("Uninstalled %s (binary and state removed, scheduled tasks deleted)\n", providerLabel(p))
 		} else if runtime.GOOS == "openbsd" {
