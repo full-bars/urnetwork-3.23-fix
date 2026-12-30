@@ -163,49 +163,19 @@ func paceMonitor(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		up, _, _, _, connecting := connect.ProxyHealthSnapshot()
-		total := connect.ProxyHealthCount()
-		if total < 5 {
-			tlog("🔥 [pace] ✓ warmup: %d up, %d total (< 5) — done\n", up, total)
-			proxyWarmupDone.Store(true)
-			if reloadPath, err := proxyReloadPath(); err == nil {
-				if err := writeReloadTrigger(reloadPath); err != nil {
-					tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
-				}
-			}
-			return
+		up, total, connecting := paceCounts()
+		line, over := paceLine(up, total, connecting, time.Since(provideStartTime))
+		tlog("🔥 [pace] %s\n", line)
+		if !over {
+			continue
 		}
-		pct := float64(up) * 100 / float64(total)
-		connectingN := len(connecting)
-		elapsed := time.Since(provideStartTime)
-		if elapsed > 60*time.Minute {
-			tlog("🔥 [pace] warmup: %d/%d up (%.0f%%), %d connecting — forced done after 60m\n",
-				up, total, pct, connectingN)
-			proxyWarmupDone.Store(true)
-			if reloadPath, err := proxyReloadPath(); err == nil {
-				if err := writeReloadTrigger(reloadPath); err != nil {
-					tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
-				}
+		proxyWarmupDone.Store(true)
+		if reloadPath, err := proxyReloadPath(); err == nil {
+			if err := writeReloadTrigger(reloadPath); err != nil {
+				tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
 			}
-			return
 		}
-		if pct < 50 && connectingN > 10 {
-			tlog("🔥 [pace] ⚠ warmup: %d/%d up (%.0f%%), %d connecting, %d done\n",
-				up, total, pct, connectingN, total-up-connectingN)
-		} else if pct > 90 && connectingN < 5 {
-			tlog("🔥 [pace] ✓ warmup: %d/%d up (%.0f%%), %d connecting — done\n",
-				up, total, pct, connectingN)
-			proxyWarmupDone.Store(true)
-			if reloadPath, err := proxyReloadPath(); err == nil {
-				if err := writeReloadTrigger(reloadPath); err != nil {
-					tlog("[proxy] warn: failed to signal proxy reload after warmup (write .reload): %v\n", err)
-				}
-			}
-			return // warmup complete — stop repeating
-		} else {
-			tlog("🔥 [pace] warmup: %d/%d up (%.0f%%), %d connecting\n",
-				up, total, pct, connectingN)
-		}
+		return // the warmup is over, stop repeating
 	}
 }
 

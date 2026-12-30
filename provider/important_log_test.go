@@ -13,7 +13,7 @@ func TestIsImportantLogLine(t *testing.T) {
 		"0625 01:19:19 [earn] billable_1m=0 B billable_60m=119 KB active=no",
 		"0625 01:20:00 [health] uptime=5m ...",
 		"[outage] backend degraded",
-		"[pace] ✓ warmup: 12/12 up — done",
+		"[pace] ✓ warmup over: 12/12 up (100%), 0 connecting, 0 down or held",
 		"proxy[437] client_id=019e... connected",
 		"instance_id=019e...",
 		"[proxy][init] proxy[1] (1.2.3.4:1080) ... Permanently removed after 10 give-ups, will not be retried.",

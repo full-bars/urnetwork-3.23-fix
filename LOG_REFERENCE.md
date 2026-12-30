@@ -1762,21 +1762,22 @@ Rate-limited to 1 per 5 minutes globally. Escalates to 🚨 when failures exceed
 ## 🐌 Proxy Startup Pace Monitor
 
 ```
-[pace] ⚠ warmup: 47/200 up (24%), 150 connecting, 3 done
-[pace] warmup: 142/200 up (71%), 55 connecting
-[pace] ✓ warmup: 196/200 up (98%), 4 connecting — done
+[pace] ⚠ warmup: 47/200 up (23%), 150 connecting, 3 down or held
+[pace] warmup: 142/200 up (71%), 55 connecting, 3 down or held
+[pace] ✓ warmup over: 196/200 up (98%), 4 connecting, 0 down or held
 ```
 
-Fires every **30 seconds** during provider startup when the proxy fleet is warming up. Shows real-time progress of proxy authentication and connection. The pace monitor is a passive observer — it does not influence the stagger rate.
+Fires every **30 seconds** while the proxy fleet starts. The counts are proxies only, so the direct connection is in none of them. The percent is rounded down. The pace monitor is a passive observer and does not change the stagger rate.
 
-Once the `✓ done` line is logged, the `paceMonitor` goroutine exits. No further `[pace]` output is produced — silence after that line is expected and correct.
+The `warmup over` line is the last `[pace]` line. It means the provider stopped waiting. The line says how many proxies are not up at that moment.
 
 | Message | Meaning |
 |---|---|
-| `⚠ warmup: X/Y up (Z%), N connecting` | Fewer than 50% of proxies are up and more than 10 are still connecting — slow warmup. |
-| `warmup: X/Y up (Z%), N connecting` | Normal warmup progress. |
-| `✓ warmup: X/Y up (Z%), N connecting — done` | More than 90% of proxies are up and fewer than 5 are still connecting. Logged once, then the goroutine exits. |
-| `warmup: X/Y up (Z%), N connecting — forced done after 60m` | The bar was still unmet after an hour, usually because a fixed tail of file proxies never auths. Warmup is declared done so the goroutine exits. The URL-sourced hold is not affected: it opens at five minutes regardless (`urlWarmupLaunchGrace`). |
+| `⚠ warmup: X/Y up (Z%), N connecting, M down or held` | Fewer than 50% of proxies are up and more than 10 are still connecting. |
+| `warmup: X/Y up (Z%), N connecting, M down or held` | Normal warmup progress. |
+| `✓ warmup over: ...` | More than 90% of proxies are up and fewer than 5 are still connecting. |
+| `⚠ warmup over at the 60m time limit: ...` | The pool did not reach that level in an hour, usually because some file proxies never log in. The URL-sourced hold is separate and opens at five minutes (`urlWarmupLaunchGrace`). |
+| `✓ warmup over: a pool under 5 proxies is not waited for, X of Y up` | The pool is too small for a ratio. |
 
 ---
 
