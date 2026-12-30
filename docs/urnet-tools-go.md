@@ -610,6 +610,10 @@ urnet-tools proxy doctor
 urnet-tools proxy doctor --json
 ```
 
+While the client limit holds clients, the report lists each one with its cause,
+check status and next check time (`held_clients` in `--json`). `urnet-tools
+proxy health` prints the same list.
+
 Exit codes for scripts:
 
 - `0`: no warnings.

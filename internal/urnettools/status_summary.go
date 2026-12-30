@@ -64,6 +64,9 @@ func makeStatusRows(p Provider, s *NodeSnapshot, e ExtenderReading, sigpipeRisk 
 		if line := pool.NotConnectedLine(); line != "" {
 			proxy.Text += ", " + line
 		}
+		if why := heldWhyCounts(v.HeldWhy); why != "" {
+			proxy.Text += ", held because: " + why
+		}
 		if suffix := NotBackYetShort(v.SavedUnreached); suffix != "" {
 			proxy.Text += ", " + suffix
 		}

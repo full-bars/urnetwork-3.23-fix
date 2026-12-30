@@ -1342,6 +1342,10 @@ func cmdProxyHealthTarget(p Provider) error {
 	} else {
 		fmt.Printf("No snapshot yet at %s (waiting for first heartbeat?)\n", state)
 	}
+	if held := readHeldClients(p.StateDir, time.Now()); len(held) > 0 {
+		writeHeldClients(os.Stdout, held, doctorTextListMax)
+		fmt.Println()
+	}
 	f, err := os.Open(logf)
 	if os.IsNotExist(err) {
 		fmt.Printf("No event log yet at %s.\n", logf)

@@ -327,6 +327,9 @@ func (m *topModel) drawDashboard(b *tui.Buffer, content tui.Rect) {
 		if suffix := NotBackYetShort(m.snap.Proxies.SavedUnreached); suffix != "" {
 			proxiesTitle += " · " + suffix
 		}
+		if why := heldWhyCounts(m.snap.Proxies.HeldWhy); why != "" {
+			proxiesTitle += " · held: " + why
+		}
 	}
 	m.drawProxies(box(left[1], "proxies", proxiesTitle))
 	m.proxyPopupRect = tui.Rect{X: left[1].X + 1, Y: left[1].Y + 1, W: max(0, left[1].W-2), H: max(0, left[1].H-2)}

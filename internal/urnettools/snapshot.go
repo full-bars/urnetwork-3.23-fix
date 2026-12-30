@@ -310,11 +310,14 @@ type SnapshotProxies struct {
 	Held         int    `json:"held,omitempty"`
 	HeldUntilMin int64  `json:"held_until_min,omitempty"`
 	HeldUntilMax int64  `json:"held_until_max,omitempty"`
-	Up           int    `json:"up"`
-	Degraded     int    `json:"degraded"`
-	Connecting   int    `json:"connecting"`
-	Dead         int    `json:"dead"`
-	Parked       *int   `json:"parked,omitempty"`
+	// HeldWhy is the held clients per cause. Nil while nothing is held, or
+	// from a provider or platform that does not say why.
+	HeldWhy    *SnapshotHeldWhy `json:"held_why,omitempty"`
+	Up         int              `json:"up"`
+	Degraded   int              `json:"degraded"`
+	Connecting int              `json:"connecting"`
+	Dead       int              `json:"dead"`
+	Parked     *int             `json:"parked,omitempty"`
 	// A provider that predates trim reporting omits these; zeros then mean
 	// "not reported", never "uncapped".
 	TrimReported  bool   `json:"trim_reported,omitempty"`

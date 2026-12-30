@@ -114,6 +114,7 @@ type ProxyDoctorReport struct {
 	Verdict            ProxyDoctorVerdict   `json:"verdict"`
 	Traffic            *ProxyDoctorTraffic  `json:"traffic,omitempty"`
 	Platform           *ProxyDoctorPlatform `json:"platform,omitempty"`
+	HeldClients        []ProxyDoctorHeld    `json:"held_clients,omitempty"`
 
 	state    *doctorProxyState
 	urlState *doctorProxyURLState
@@ -245,6 +246,11 @@ func runProxyDoctor(out, errOut io.Writer, t Target, positionals []string) error
 	report, err := buildProxyDoctorReport(target, now)
 	if err != nil {
 		return err
+	}
+
+	// the file of a stopped provider says nothing about now
+	if report.ProviderRunning == nil || *report.ProviderRunning {
+		report.HeldClients = readHeldClients(report.StateDir, now)
 	}
 
 	target.dryRun = dryRun
@@ -1186,6 +1192,10 @@ func sortDoctorItems(items []ProxyDoctorItem) {
 func writeProxyDoctorText(out io.Writer, r *ProxyDoctorReport) error {
 	fmt.Fprintln(out, "Proxy Doctor")
 	writeProxyDoctorFindings(out, r)
+	if len(r.HeldClients) > 0 {
+		fmt.Fprintln(out)
+		writeHeldClients(out, r.HeldClients, doctorTextListMax)
+	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "Local details:")
 	fmt.Fprintf(out, "  Time:             %s\n", r.Time)

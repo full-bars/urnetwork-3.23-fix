@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+### Held clients
+
+- **See why the client limit holds your providers.** `urnet-tools status`, `top` and the health log count the causes (network checks, reliability, unknown). `urnet-tools proxy doctor` and `proxy health` list each held proxy with its check status and next check time.
+
 ### Security
 
 - Root uninstall on Unix checks both removal paths before stopping the provider and keeps directory handles open so a changed link cannot redirect cleanup.

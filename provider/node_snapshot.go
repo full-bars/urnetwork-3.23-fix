@@ -437,6 +437,9 @@ type SnapshotProxies struct {
 	Held         int    `json:"held,omitempty"`
 	HeldUntilMin int64  `json:"held_until_min,omitempty"`
 	HeldUntilMax int64  `json:"held_until_max,omitempty"`
+	// HeldWhy is the held clients per cause. Omitted while nothing is held or
+	// the platform does not say why.
+	HeldWhy *SnapshotHeldWhy `json:"held_why,omitempty"`
 	// Configured is the pool size before the trim cap; TrimCap is the
 	// effective cap on running proxies (0 = none) and TrimCapSource says who
 	// set it (operator, oomcap, thrashcap). Omitted before the first trim
@@ -1607,6 +1610,7 @@ func productionSnapshotSources() snapshotSources {
 					sp.HeldUntilMax = until
 				}
 			}
+			sp.HeldWhy = globalHeldWhy.counts()
 			if proxied {
 				sp.UDP = globalProxyUDPCheck.coverage(online, time.Now())
 				sp.IPv6 = globalProxyUDPCheck.ipv6Coverage(online, time.Now())

@@ -12,6 +12,8 @@ Start with the symptom you see. Each entry says how to confirm the problem, how 
 
 The platform has reached its limit on concurrent clients, and these identities retry at the times shown in status.
 
+`urnet-tools status` and `top` also count why they are held: failed network checks, reliability, or unknown. `urnet-tools proxy doctor` lists each held proxy with its cause, check status and next check time. For failed network checks, confirm that the proxy passes normal web traffic and that no firewall or DNS filter blocks it.
+
 ## Symptom index
 
 | What you see | Go to |
