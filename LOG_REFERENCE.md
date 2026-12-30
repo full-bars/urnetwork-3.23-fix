@@ -1147,7 +1147,7 @@ Held identities wait for the platform limit on concurrent clients and appear sep
 The one-line `❤️ [health] Verdict:` that follows counts held, connecting and parked slots in its total and names them. It says "all" only when every proxy is up:
 
 ```
-❤️ [health] Verdict: healthy — 1000 of 2000 proxies up and earning, 1000 of 2000 on a platform client limit hold (not a proxy fault, the first lifts at 14:05).
+❤️ [health] Verdict: healthy — 1000 of 2000 proxies up, 12 serving a client now, 1000 of 2000 on a platform client limit hold (not a proxy fault, the first lifts at 14:05).
 ❤️ [health] Verdict: held — all 7 proxies are on a platform client limit hold (not a proxy fault), the first lifts at 14:05; nothing can earn until it lifts.
 ❤️ [health] Verdict: reconnecting — only 100 of 500 proxies up, 400 waiting to reconnect.
 ❤️ [health] Verdict: down — none of the 5 proxies is up; nothing can earn. 3 of 5 on a platform client limit hold (not a proxy fault).

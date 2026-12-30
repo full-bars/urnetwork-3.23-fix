@@ -955,7 +955,7 @@ func diagVerdictLine(st diagStats, now time.Time) string {
 	}
 	serving := 0
 	if st.Clients > 0 {
-		serving = 1
+		serving = proxiesServingUnknown
 	}
 	line := proxyHealthVerdict(st.Uptime, diagConfirmDelay, proxyHealthDisplayCounts{
 		up: st.ProxyUp, dead: st.ProxyDead, degraded: st.ProxyDegraded, held: st.ProxyHeld,

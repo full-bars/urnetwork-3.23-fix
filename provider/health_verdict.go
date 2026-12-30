@@ -12,6 +12,10 @@ import (
 // the plain-sentence health verdict reads "needs attention" (percent).
 const healthVerdictAttentionDownPct = 10
 
+// proxiesServingUnknown is the serving count of a caller that knows clients are
+// connected but not through how many proxies.
+const proxiesServingUnknown = -1
+
 // heldVerdictClause says that some slots wait on the platform's concurrent
 // client limit. That is a hold the platform set, so it is not a proxy fault,
 // and the operator should not go looking at the proxies.
@@ -41,8 +45,10 @@ func earliestHold(held []connect.HeldProxy) time.Time {
 // up" while any are not, and a fully held pool never reads as a failure of the
 // proxies.
 //
-// "earning" means traffic RIGHT NOW (serving > 0), not billable-today, so a
-// box that is quiet after the midnight reset reads idle rather than unhealthy.
+// Serving means a client session RIGHT NOW (serving != 0), not billable-today,
+// so a box that is quiet after the midnight reset reads idle rather than
+// unhealthy. One serving proxy says nothing about the others, so the line
+// gives the count.
 func proxyHealthVerdict(uptime, confirmDelay time.Duration, counts proxyHealthDisplayCounts, earliest time.Time) string {
 	up, dead, degraded, held := counts.up, counts.dead, counts.degraded, counts.held
 	down := dead + degraded
@@ -87,11 +93,15 @@ func proxyHealthVerdict(uptime, confirmDelay time.Duration, counts proxyHealthDi
 		return line
 	case up == 0:
 		return trailing(fmt.Sprintf("%sdown — none of the %d proxies is up; nothing can earn.", prefix, total))
-	case down == 0 && waiting == 0 && counts.serving > 0:
-		if held > 0 {
-			return fmt.Sprintf("%shealthy — %d of %d proxies up and earning, %s.", prefix, up, total, heldNote)
+	case down == 0 && waiting == 0 && counts.serving != 0:
+		serving := "clients connected now"
+		if counts.serving > 0 {
+			serving = fmt.Sprintf("%d serving a client now", counts.serving)
 		}
-		return fmt.Sprintf("%shealthy — all %d proxies up and earning, nothing needs attention.", prefix, total)
+		if held > 0 {
+			return fmt.Sprintf("%shealthy — %d of %d proxies up, %s, %s.", prefix, up, total, serving, heldNote)
+		}
+		return fmt.Sprintf("%shealthy — all %d proxies up, %s.", prefix, total, serving)
 	case down == 0 && waiting == 0:
 		if held > 0 {
 			return fmt.Sprintf("%shealthy but idle — %d of %d proxies up, no customer traffic right now, %s.", prefix, up, total, heldNote)

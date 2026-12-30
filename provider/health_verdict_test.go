@@ -20,7 +20,7 @@ func TestProxyHealthVerdictUnchangedWithoutHeld(t *testing.T) {
 	}{
 		{"starting", time.Minute, 3, 0, 0, 0, "❤️ [health] Verdict: starting up — 3 of 3 proxies up so far; failures are not judged until the first 1h5m have passed."},
 		{"down", long, 0, 2, 1, 0, "❤️ [health] Verdict: down — none of the 3 proxies is up; nothing can earn."},
-		{"healthy", long, 4, 0, 0, 1, "❤️ [health] Verdict: healthy — all 4 proxies up and earning, nothing needs attention."},
+		{"healthy", long, 4, 0, 0, 1, "❤️ [health] Verdict: healthy — all 4 proxies up, 1 serving a client now."},
 		{"idle", long, 4, 0, 0, 0, "❤️ [health] Verdict: healthy but idle — all 4 proxies up, no customer traffic right now."},
 		{"attention", long, 8, 1, 1, 0, "❤️ [health] Verdict: needs attention — only 8 of 10 proxies up, 2 down (1 dead, 1 failing)."},
 		{"mostly", long, 95, 1, 0, 0, "❤️ [health] Verdict: mostly healthy — 95 of 96 proxies up, 1 down (1 dead, 0 failing); see the lists above."},
@@ -44,7 +44,7 @@ func TestProxyHealthVerdictCountsHeld(t *testing.T) {
 
 	// half the pool held, the rest up: the total includes the held slots
 	got := proxyHealthVerdict(long, verdictTestConfirm, proxyHealthDisplayCounts{up: 1000, held: 1000, serving: 5}, time.Time{})
-	for _, want := range []string{"1000 of 2000 proxies up and earning", "1000 of 2000 on a platform client limit hold (not a proxy fault)"} {
+	for _, want := range []string{"1000 of 2000 proxies up, 5 serving a client now", "1000 of 2000 on a platform client limit hold (not a proxy fault)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("verdict %q lacks %q", got, want)
 		}

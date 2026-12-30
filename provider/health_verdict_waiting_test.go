@@ -67,3 +67,30 @@ func TestDiagVerdictCountsConnectingAndTrimParked(t *testing.T) {
 		t.Fatalf("diag verdict = %q", line)
 	}
 }
+
+// One client proves one proxy is serving. The verdict says how many are, and
+// never that all of them earn.
+func TestProxyHealthVerdictSaysHowManyServe(t *testing.T) {
+	long := 2 * verdictTestConfirm
+	for _, tc := range []struct {
+		counts proxyHealthDisplayCounts
+		want   string
+	}{
+		{proxyHealthDisplayCounts{up: 500, serving: 1}, "❤️ [health] Verdict: healthy — all 500 proxies up, 1 serving a client now."},
+		{proxyHealthDisplayCounts{up: 500, serving: proxiesServingUnknown}, "❤️ [health] Verdict: healthy — all 500 proxies up, clients connected now."},
+		{proxyHealthDisplayCounts{up: 4, held: 2, serving: 3}, "❤️ [health] Verdict: healthy — 4 of 6 proxies up, 3 serving a client now, 2 of 6 on a platform client limit hold (not a proxy fault)."},
+	} {
+		if got := proxyHealthVerdict(long, verdictTestConfirm, tc.counts, time.Time{}); got != tc.want {
+			t.Errorf("got  %q\nwant %q", got, tc.want)
+		}
+	}
+}
+
+func TestDiagVerdictDoesNotInventAServingCount(t *testing.T) {
+	line := diagVerdictLine(diagStats{
+		ProxiesKnown: true, ProxyCount: 5, Uptime: 2 * diagConfirmDelay, ProxyUp: 5, Clients: 9,
+	}, time.Now())
+	if line != "healthy — all 5 proxies up, clients connected now." {
+		t.Fatalf("diag verdict = %q", line)
+	}
+}
