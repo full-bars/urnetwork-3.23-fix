@@ -455,10 +455,11 @@ func TestDoctorHeldTargetsCollectAddsCredentialsAndDedupes(t *testing.T) {
 		"192.0.2.11:1080": {User: "u11", Password: "p11-secret"},
 	}}
 	var targets []doctorHeldTarget
-	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.10:1080", Source: "url", Why: "Held by trim cap 3."}, urlState, state)
-	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.10:1080", Source: "url", Why: "held by client limit"}, urlState, state)
-	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.11:1080", Source: "url", Why: "held by client limit"}, urlState, state)
-	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "direct", Source: "url"}, urlState, state)
+	creds := doctorHeldCreds{urlState: urlState, state: state}
+	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.10:1080", Source: "url", Why: "Held by trim cap 3."}, creds)
+	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.10:1080", Source: "url", Why: "held by client limit"}, creds)
+	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "192.0.2.11:1080", Source: "url", Why: "held by client limit"}, creds)
+	addDoctorHeldTarget(&targets, doctorHeldTarget{Addr: "direct", Source: "url"}, creds)
 	if len(targets) != 2 {
 		t.Fatalf("targets = %+v, want 2 deduped without direct", targets)
 	}

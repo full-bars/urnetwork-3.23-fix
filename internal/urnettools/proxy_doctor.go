@@ -122,8 +122,9 @@ type ProxyDoctorReport struct {
 	HeldClients      []ProxyDoctorHeld     `json:"held_clients,omitempty"`
 	HeldTests        *ProxyDoctorHeldTests `json:"held_tests,omitempty"`
 
-	state    *doctorProxyState
-	urlState *doctorProxyURLState
+	state     *doctorProxyState
+	urlState  *doctorProxyURLState
+	fileCreds *doctorProxyFileCreds
 	// heldTargets are the raw held proxies (cap-held and client-limit held),
 	// kept for the held-proxy tests and never printed raw.
 	heldTargets []doctorHeldTarget
@@ -392,6 +393,8 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 	if err != nil {
 		return nil, err
 	}
+	fileCreds := readDoctorHeldProxyCreds(stateDir, state)
+	heldCreds := doctorHeldCreds{urlState: urlState, state: state, file: fileCreds}
 
 	caps, warnings, err := readDoctorCaps(stateDir, target.procEnv, urlState.TargetPoolSize, now)
 	if err != nil {
@@ -540,7 +543,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 				Addr:   addr,
 				Source: doctorHeldTargetSource(addr, heldEntry, urlState),
 				Why:    strings.TrimSuffix(reason, "."),
-			}, urlState, state)
+			}, heldCreds)
 			continue
 		}
 		if blAt, ok := urlState.Blacklist[addr]; ok {
@@ -617,7 +620,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 				Addr:   c.addr,
 				Source: doctorHeldTargetSource(c.addr, srcEntry, urlState),
 				Why:    strings.TrimSuffix(heldReason, "."),
-			}, urlState, state)
+			}, heldCreds)
 		} else {
 			cachedMissing = append(cachedMissing, ProxyDoctorItem{
 				Address: doctorMaskedAddress(c.addr),
@@ -665,6 +668,7 @@ func buildProxyDoctorReport(target doctorTargetInfo, now time.Time) (*ProxyDocto
 		Warnings:           warnings,
 		state:              state,
 		urlState:           urlState,
+		fileCreds:          fileCreds,
 		heldTargets:        heldTargets,
 	}, nil
 }

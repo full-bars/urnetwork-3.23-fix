@@ -131,8 +131,9 @@ func (c doctorProbeConfig) withDefaults() doctorProbeConfig {
 }
 
 // doctorHeldTarget is one held proxy the doctor may test. User and Password
-// come from proxy_url.json when the proxy is URL-sourced; they are never
-// printed.
+// come from proxy_url.json, the saved proxy files (<state dir>/proxy and the
+// --proxy_file list), or the user part of the proxy.state key; they are never
+// printed or marshaled.
 type doctorHeldTarget struct {
 	Addr     string
 	User     string
@@ -816,45 +817,176 @@ func doctorHeldTargetSource(addr string, stateEntry doctorProxyEntry, urlState *
 	return "unknown"
 }
 
-// doctorHeldTargetCredentials reads the proxy login from proxy_url.json (for
-// URL-sourced proxies) or the user part of the proxy.state key. The values are
-// only ever handed to the SOCKS5 handshake.
-func doctorHeldTargetCredentials(addr string, urlState *doctorProxyURLState, state *doctorProxyState) (user, password string) {
-	if urlState != nil {
-		if e, ok := urlState.Cache[addr]; ok {
-			return e.User, e.Password
-		}
-		for key, e := range urlState.Cache {
-			if a, _ := connect.SplitProxyKey(key); a == addr {
-				return e.User, e.Password
-			}
+// doctorHeldCreds resolves the stored login for a held proxy from every place
+// the provider keeps one: proxy_url.json (for URL-sourced proxies), the saved
+// proxy files (<state dir>/proxy and the --proxy_file list), and the user part
+// of the proxy.state key (no password is stored there). Values are only ever
+// handed to the SOCKS5 handshake.
+type doctorHeldCreds struct {
+	urlState *doctorProxyURLState
+	state    *doctorProxyState
+	file     *doctorProxyFileCreds
+}
+
+func (c doctorHeldCreds) lookup(addr, user string) (string, string) {
+	if u, p, ok := c.urlCacheLookup(addr, user); ok {
+		return u, p
+	}
+	if c.file != nil {
+		if u, p, ok := c.file.lookup(addr, user); ok {
+			return u, p
 		}
 	}
-	if state != nil {
-		if _, ok := state.Proxies[addr]; ok {
-			return "", ""
-		}
-		for key := range state.Proxies {
-			if a, u := connect.SplitProxyKey(key); a == addr {
-				return u, ""
-			}
-		}
+	if u := c.stateUserFor(addr, user); u != "" {
+		return u, ""
 	}
 	return "", ""
 }
 
-func addDoctorHeldTarget(list *[]doctorHeldTarget, t doctorHeldTarget, urlState *doctorProxyURLState, state *doctorProxyState) {
-	if t.Addr == "" || t.Addr == "direct" {
+// urlCacheLookup matches a proxy_url.json cache entry by address and, when
+// known, by user, so an address shared by two accounts never yields the other
+// account's login. An entry with no password falls through to the saved proxy
+// files and proxy.state.
+func (c doctorHeldCreds) urlCacheLookup(addr, user string) (string, string, bool) {
+	if c.urlState == nil || len(c.urlState.Cache) == 0 {
+		return "", "", false
+	}
+	keys := make([]string, 0, len(c.urlState.Cache))
+	for key := range c.urlState.Cache {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	type login struct{ user, password string }
+	var candidates []login
+	for _, key := range keys {
+		keyAddr, keyUser := connect.SplitProxyKey(key)
+		if keyAddr != addr {
+			continue
+		}
+		e := c.urlState.Cache[key]
+		u := e.User
+		if u == "" {
+			u = keyUser
+		}
+		if user != "" && u != user && keyUser != user {
+			continue
+		}
+		if u == "" && e.Password == "" {
+			continue
+		}
+		candidates = append(candidates, login{u, e.Password})
+	}
+	if len(candidates) == 0 {
+		return "", "", false
+	}
+	if user != "" {
+		if candidates[0].password == "" {
+			return "", "", false
+		}
+		return candidates[0].user, candidates[0].password, true
+	}
+	first := candidates[0]
+	for _, cand := range candidates[1:] {
+		if cand.user != first.user || cand.password != first.password {
+			return "", "", false
+		}
+	}
+	if first.password == "" {
+		return "", "", false
+	}
+	return first.user, first.password, true
+}
+
+// stateUserFor returns the single user recorded on proxy.state keys for addr,
+// matching user when known. proxy.state holds no password.
+func (c doctorHeldCreds) stateUserFor(addr, user string) string {
+	if c.state == nil || len(c.state.Proxies) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(c.state.Proxies))
+	for key := range c.state.Proxies {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	seen := map[string]bool{}
+	var users []string
+	for _, key := range keys {
+		keyAddr, keyUser := connect.SplitProxyKey(key)
+		if keyAddr != addr || keyUser == "" {
+			continue
+		}
+		if user != "" && keyUser != user {
+			continue
+		}
+		if !seen[keyUser] {
+			seen[keyUser] = true
+			users = append(users, keyUser)
+		}
+	}
+	if len(users) == 1 {
+		return users[0]
+	}
+	return ""
+}
+
+// deriveUser finds a user hint for a held target when its source did not name
+// one: a URL cache entry's user, the saved file's single login, or the single
+// user in proxy.state.
+func (c doctorHeldCreds) deriveUser(addr string) string {
+	if c.urlState != nil {
+		seen := map[string]bool{}
+		var users []string
+		for key, e := range c.urlState.Cache {
+			keyAddr, keyUser := connect.SplitProxyKey(key)
+			if keyAddr != addr {
+				continue
+			}
+			u := e.User
+			if u == "" {
+				u = keyUser
+			}
+			if u != "" && !seen[u] {
+				seen[u] = true
+				users = append(users, u)
+			}
+		}
+		if len(users) == 1 {
+			return users[0]
+		}
+	}
+	if c.file != nil {
+		if u, _, ok := c.file.lookup(addr, ""); ok && u != "" {
+			return u
+		}
+	}
+	return c.stateUserFor(addr, "")
+}
+
+func addDoctorHeldTarget(list *[]doctorHeldTarget, t doctorHeldTarget, creds doctorHeldCreds) {
+	addr, keyUser := connect.SplitProxyKey(t.Addr)
+	if addr == "" || addr == "direct" {
 		return
 	}
+	userHint := t.User
+	if userHint == "" {
+		userHint = keyUser
+	}
+	if userHint == "" {
+		userHint = creds.deriveUser(addr)
+	}
+	user, password := creds.lookup(addr, userHint)
+	if user == "" {
+		user = userHint
+	}
+	t.Addr = addr
+	t.User, t.Password = user, password
+	t.Why = sanitizeDoctorSentence(t.Why)
+	t.Why = strings.TrimSuffix(t.Why, ".")
 	for _, existing := range *list {
-		if existing.Addr == t.Addr {
+		if existing.Addr == t.Addr && existing.User == t.User {
 			return
 		}
 	}
-	t.User, t.Password = doctorHeldTargetCredentials(t.Addr, urlState, state)
-	t.Why = sanitizeDoctorSentence(t.Why)
-	t.Why = strings.TrimSuffix(t.Why, ".")
 	*list = append(*list, t)
 }
 
@@ -874,29 +1006,33 @@ func appendDoctorClientHeldTargets(report *ProxyDoctorReport, held []ProxyDoctor
 			continue
 		}
 		var entry doctorProxyEntry
+		entryKey := ""
 		found := false
 		if report.state != nil {
 			if c.ProxyID > 0 {
-				for _, e := range report.state.Proxies {
+				for key, e := range report.state.Proxies {
 					if e.ID == c.ProxyID {
-						entry = e
-						found = true
+						entry, entryKey, found = e, key, true
 						break
 					}
 				}
 			}
 			if !found {
 				if e, ok := report.state.Proxies[addr]; ok {
-					entry, found = e, true
+					entry, entryKey, found = e, addr, true
 				} else {
 					for key, e := range report.state.Proxies {
 						if a, _ := connect.SplitProxyKey(key); a == addr {
-							entry, found = e, true
+							entry, entryKey, found = e, key, true
 							break
 						}
 					}
 				}
 			}
+		}
+		entryUser := ""
+		if found {
+			_, entryUser = connect.SplitProxyKey(entryKey)
 		}
 		src := "unknown"
 		if found {
@@ -906,9 +1042,10 @@ func appendDoctorClientHeldTargets(report *ProxyDoctorReport, held []ProxyDoctor
 		}
 		addDoctorHeldTarget(&report.heldTargets, doctorHeldTarget{
 			Addr:   addr,
+			User:   entryUser,
 			Source: src,
 			Why:    "held by client limit",
-		}, report.urlState, report.state)
+		}, doctorHeldCreds{urlState: report.urlState, state: report.state, file: report.fileCreds})
 	}
 }
 
