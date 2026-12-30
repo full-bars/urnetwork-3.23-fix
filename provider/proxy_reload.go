@@ -1107,7 +1107,7 @@ func (r *ProxyReloader) reload() {
 		// proxies" instead of a source failure, and the snapshot's startup
 		// reason later reads as stuck rather than as an unreadable source.
 		// The running proxies are deliberately left alone.
-		setProxyResolutionStatus(proxyResolutionFailed, fmt.Sprintf("could not read %s: %v", r.sourcePath, err))
+		setProxyResolutionStatus(proxyResolutionFailed, fmt.Sprintf("could not read the proxy list: %v", err))
 		return
 	}
 	desiredSet := resolved.set

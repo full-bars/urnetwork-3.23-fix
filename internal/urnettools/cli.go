@@ -370,13 +370,8 @@ func cmdProviders(args []string) error {
 		if all || isPrivileged() {
 			docker := DiscoverDocker()
 			if len(docker) == 0 {
-				if all {
-					fmt.Println("no providers found on this box")
-				} else {
-					// Unprivileged user with no provider: don't imply the box is
-					// empty — other users may have providers we scoped out.
-					fmt.Printf("no providers found for user %s (run 'providers --all' as root to see every user's)\n", currentUserName())
-				}
+				// --all or root: nothing was scoped out, so the box is empty.
+				fmt.Println("no providers found on this box")
 				return nil
 			}
 			fmt.Println("no systemd providers found on this box; running in docker (use urnet-docker):")

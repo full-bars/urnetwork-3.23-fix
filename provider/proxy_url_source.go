@@ -239,6 +239,16 @@ const defaultAPIPort = 443
 // removeProxiesLocked applies removals across file, internal and URL stores.
 // The caller must hold the proxy lock.
 func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) error {
+	// Read first: a damaged internal config must fail before the file source
+	// is edited.
+	var proxyConfig *ProxyConfig
+	if 0 < len(addrsBySource["internal"]) {
+		var err error
+		if proxyConfig, err = loadProxyConfig(); err != nil {
+			return err
+		}
+	}
+
 	if fileAddrs := addrsBySource["file"]; len(fileAddrs) > 0 {
 		if state.Source == "" {
 			tlog("[proxy] warning: %d proxies tagged source=file but no file source is configured; skipping\n", len(fileAddrs))
@@ -248,7 +258,6 @@ func removeProxiesLocked(state *ProxyState, addrsBySource map[string][]string) e
 	}
 
 	if internalAddrs := addrsBySource["internal"]; len(internalAddrs) > 0 {
-		proxyConfig := readProxyConfig()
 		removeSet := map[string]bool{}
 		for _, a := range internalAddrs {
 			removeSet[a] = true
@@ -310,6 +319,10 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 	}
 	defer release()
 
+	proxyConfig, err := loadProxyConfig()
+	if err != nil {
+		return 0, err
+	}
 	urlState, err := readProxyURLState()
 	if err != nil {
 		return 0, fmt.Errorf("could not read the exclude patterns, nothing removed: %w", err)
@@ -325,7 +338,7 @@ func removeMatchingProxiesLocked(pattern string) (int, error) {
 		state = &ProxyState{}
 	}
 	addrsBySource, display := collectMatchingProxies(
-		pattern, readProxyConfig(), state.Proxies, state.Source, urlState.Cache)
+		pattern, proxyConfig, state.Proxies, state.Source, urlState.Cache)
 	if err := removeProxiesLocked(state, addrsBySource); err != nil {
 		return 0, err
 	}
@@ -585,7 +598,10 @@ func currentDesiredProxyAddresses() (map[string]bool, error) {
 			return nil, fmt.Errorf("could not read proxy file %s: %w", state.Source, err)
 		}
 	} else {
-		desired = readProxySettings()
+		desired, err = loadProxySettings()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	addrs := make(map[string]bool, len(desired))
@@ -624,7 +640,10 @@ func currentDesiredProxyIdentities() (map[string]bool, error) {
 			return nil, fmt.Errorf("could not read proxy file %s: %w", state.Source, err)
 		}
 	} else {
-		desired = readProxySettings()
+		desired, err = loadProxySettings()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	keys := make(map[string]bool, len(desired))

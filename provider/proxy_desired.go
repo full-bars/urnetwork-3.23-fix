@@ -24,7 +24,7 @@ type desiredProxySet struct {
 
 // resolveDesiredProxySet reads the primary source and merges the URL cache.
 // sourcePath is the --proxy_file recorded in proxy.state ("" means the
-// internal config). The only error is an unreadable primary file: the caller
+// internal config). The only error is an unreadable primary source: the caller
 // must skip, never diff against zero proxies, or a transient read error would
 // cancel the whole fleet. An unreadable proxy_url.json is not an error here;
 // it is reported through urlCacheLoaded.
@@ -37,7 +37,11 @@ func resolveDesiredProxySet(sourcePath string) (*desiredProxySet, error) {
 		}
 		desired = settings
 	} else {
-		desired = readProxySettings()
+		settings, err := loadProxySettings()
+		if err != nil {
+			return nil, err
+		}
+		desired = settings
 	}
 
 	// Keyed by identity, not bare address: two accounts at one gateway address

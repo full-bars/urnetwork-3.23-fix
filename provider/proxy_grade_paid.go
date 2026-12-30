@@ -198,7 +198,12 @@ func runPaidProxyGradeOnce(ctx context.Context, apiHost string, apiPort uint16) 
 				desired = append(desired, paidCandidate{key: ps.Key(), ps: ps})
 			}
 		} else {
-			for _, ps := range readProxySettings() {
+			internal, ierr := loadProxySettings()
+			if ierr != nil {
+				tlog("[proxy][grade] warning: %v\n", ierr)
+				return
+			}
+			for _, ps := range internal {
 				desired = append(desired, paidCandidate{key: ps.Key(), ps: ps})
 			}
 		}
@@ -498,7 +503,13 @@ func paidDesiredSet(state *ProxyState) (map[string]*connect.ProxySettings, bool)
 			}
 		}
 	}
-	for _, s := range readProxySettings() {
+	internal, err := loadProxySettings()
+	if err != nil {
+		// Unreadable: membership cannot prove non-ownership.
+		fileOK = false
+		tlog("[proxy][grade] warning: %v\n", err)
+	}
+	for _, s := range internal {
 		if _, ok := out[s.Key()]; !ok {
 			out[s.Key()] = s
 		}

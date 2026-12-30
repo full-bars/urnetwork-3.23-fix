@@ -227,6 +227,43 @@ func walletSet(opts docopt.Opts) {
 // a verified claim is signed and submitted via sn/miner/onchain;
 // otherwise the ready-to-submit calldata is printed for snclaim.
 func claim(opts docopt.Opts) {
+	if err := runClaim(opts); err != nil {
+		fmt.Fprintf(os.Stderr, "claim: %s\n", err)
+		os.Exit(1)
+	}
+}
+
+// checkPoolClaim checks the shape of a claim answer before any field is used,
+// so a malformed answer stops the command before a claim is built or signed.
+func checkPoolClaim(poolClaim *connect.SnPoolClaimResult) error {
+	if poolClaim == nil {
+		return errors.New("the platform sent an empty claim")
+	}
+	if len(poolClaim.NoId) == 0 {
+		return errors.New("the platform sent a claim with no no_id")
+	}
+	if 32 < len(poolClaim.NoId) {
+		return fmt.Errorf("the platform sent a bad no_id length %d, expected 32 at most", len(poolClaim.NoId))
+	}
+	if len(poolClaim.Coldkey) != 32 {
+		return fmt.Errorf("the platform sent a bad coldkey length %d, expected 32", len(poolClaim.Coldkey))
+	}
+	if len(poolClaim.PayoutRoot) != 32 {
+		return fmt.Errorf("the platform sent a bad payout root length %d, expected 32", len(poolClaim.PayoutRoot))
+	}
+	if poolClaim.ShareBps < 0 {
+		return fmt.Errorf("the platform sent a bad share_bps %d", poolClaim.ShareBps)
+	}
+	for i, proofElement := range poolClaim.Proof {
+		if len(proofElement) != 32 {
+			return fmt.Errorf("the platform sent a bad proof element %d length %d, expected 32", i, len(proofElement))
+		}
+	}
+	return nil
+}
+
+// runClaim is the body of `provider claim`.
+func runClaim(opts docopt.Opts) error {
 	apiUrl, err := resolveApiUrl(opts)
 	if err != nil {
 		fmt.Printf("network config error: %s\n", err)
@@ -272,18 +309,18 @@ func claim(opts docopt.Opts) {
 	if epochStr, epochErr := opts.String("--epoch"); epochErr == nil && epochStr != "" {
 		epoch, err = strconv.ParseUint(epochStr, 10, 64)
 		if err != nil {
-			panic(fmt.Errorf("bad --epoch %q: %s", epochStr, err))
+			return fmt.Errorf("--epoch=%s is not an epoch number, for example --epoch=12", epochStr)
 		}
 	} else {
 		epochStatus, err = readSnEpochStatus(ctx, clientStrategy, apiUrl, credential.ByJwt)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("could not read the current epoch: %w", err)
 		}
 		if epochStatus == nil || epochStatus.Epoch <= 0 {
 			for _, line := range noFinishedEpochLines() {
 				fmt.Println(line)
 			}
-			panic(fmt.Errorf("current epoch is 0; no finalized epoch to claim yet"))
+			return errors.New("no finished epoch to claim yet")
 		}
 		epoch = uint64(epochStatus.Epoch) - 1
 		epochNote = fmt.Sprintf(" (newest claimable epoch; current epoch is %d. Use --epoch to override)", epochStatus.Epoch)
@@ -294,10 +331,10 @@ func claim(opts docopt.Opts) {
 		LegacyColdkey: credential.LegacyColdkey,
 	})
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("could not read the claim for epoch %d: %w", epoch, err)
 	}
 
-	if poolClaim.Error != nil {
+	if poolClaim != nil && poolClaim.Error != nil {
 		// say when the claim can open, when the epoch is not final yet
 		printClaimWait(ctx, int64(epoch), epochStatus, rpcUrls)
 		// a platform refusal is an answer, not a crash: no goroutine trace
@@ -306,33 +343,18 @@ func claim(opts docopt.Opts) {
 	}
 
 	// decode and sanity-check the claim fields
-	if len(poolClaim.NoId) == 0 {
-		panic(fmt.Errorf("claim has no no_id"))
-	}
-	if 32 < len(poolClaim.NoId) {
-		panic(fmt.Errorf("bad no_id length %d; expected <= 32", len(poolClaim.NoId)))
+	if err := checkPoolClaim(poolClaim); err != nil {
+		return err
 	}
 	noId := new(big.Int).SetBytes(poolClaim.NoId)
-	if len(poolClaim.Coldkey) != 32 {
-		panic(fmt.Errorf("bad coldkey length %d; expected 32", len(poolClaim.Coldkey)))
-	}
 	var coldkey [32]byte
 	copy(coldkey[:], poolClaim.Coldkey)
-	if len(poolClaim.PayoutRoot) != 32 {
-		panic(fmt.Errorf("bad payout root length %d; expected 32", len(poolClaim.PayoutRoot)))
-	}
 	var serverRoot [32]byte
 	copy(serverRoot[:], poolClaim.PayoutRoot)
-	if poolClaim.ShareBps < 0 {
-		panic(fmt.Errorf("bad share_bps %d", poolClaim.ShareBps))
-	}
 	shareBps := uint64(poolClaim.ShareBps)
 	shareBpsBig := new(big.Int).SetUint64(shareBps)
 	proof := make([][32]byte, len(poolClaim.Proof))
 	for i, proofElement := range poolClaim.Proof {
-		if len(proofElement) != 32 {
-			panic(fmt.Errorf("bad proof element %d length %d; expected 32", i, len(proofElement)))
-		}
 		copy(proof[i][:], proofElement)
 	}
 
@@ -438,7 +460,7 @@ func claim(opts docopt.Opts) {
 		Proof:    proof,
 	})
 	if err != nil {
-		panic(fmt.Errorf("pack claimMiner: %s", err))
+		return fmt.Errorf("could not build the claim: %w", err)
 	}
 
 	if 0 < len(mismatches) {
@@ -476,10 +498,10 @@ func claim(opts docopt.Opts) {
 			os.Exit(1)
 		}
 		if receipt == nil {
-			return // dry run; onchain.Submit printed the preflight
+			return nil // dry run; onchain.Submit printed the preflight
 		}
 		printMinerClaimed(receipt, contract)
-		return
+		return nil
 	}
 
 	fmt.Printf("claimMiner calldata:\n0x%x\n", claimCalldata)
@@ -489,6 +511,7 @@ func claim(opts docopt.Opts) {
 	} else {
 		fmt.Printf("status: VERIFIED against the server root only\n")
 	}
+	return nil
 }
 
 // printMinerClaimed decodes and prints the MinerClaimed event(s) that the
