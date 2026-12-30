@@ -62,6 +62,10 @@ const (
 	heldCauseNetworkChecks = "network_checks"
 	heldCauseReliability   = "reliability"
 	heldCauseUnknown       = "unknown"
+
+	// the platform's reason for a client the limit holds. A cause is only
+	// kept with it: a trial can be old and say nothing about this hold.
+	heldReasonClientLimit = "client_limit"
 )
 
 // SnapshotHeldWhy is the held clients per cause, for status and top. The
@@ -86,6 +90,7 @@ type heldWhyClient struct {
 	ProxyId       int    `json:"proxy_id,omitempty"`
 	Cause         string `json:"cause"`
 	CheckStatus   string `json:"check_status,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 	NextTrialTime string `json:"next_trial_time,omitempty"`
 	CheckedAt     string `json:"checked_at,omitempty"`
 }
@@ -111,6 +116,7 @@ type heldWhyRecord struct {
 	answeredAt time.Time
 	cause      string
 	status     string
+	reason     string
 	nextTrial  time.Time
 }
 
@@ -338,6 +344,7 @@ func (t *heldWhyTracker) next() *heldWhySource {
 type heldWhyResponse struct {
 	Providers []struct {
 		ClientId   string `json:"client_id"`
+		Reason     string `json:"reason"`
 		CheckTrial *struct {
 			Status        string     `json:"status"`
 			Cause         string     `json:"cause"`
@@ -384,12 +391,17 @@ func (t *heldWhyTracker) ask(ctx context.Context, apiUrl string, source *heldWhy
 	}
 	record.answeredAt = now
 	record.cause, record.status, record.nextTrial = "", "", time.Time{}
+	record.reason = heldWhyReason(response.Providers[0].Reason)
 	trial := response.Providers[0].CheckTrial
 	if trial == nil {
 		t.withoutTrialLocked(now, record)
 		return
 	}
 	t.supported, t.unsupported = true, 0
+	if record.reason != heldReasonClientLimit {
+		record.askAfter = now.Add(t.spread(heldWhyCycle))
+		return
+	}
 	// only known words are kept: the text reaches the terminal
 	switch trial.Status {
 	case "running", "passed":
@@ -404,6 +416,15 @@ func (t *heldWhyTracker) ask(ctx context.Context, apiUrl string, source *heldWhy
 		}
 	}
 	record.askAfter = now.Add(t.nextWait(record, now))
+}
+
+// heldWhyReason keeps a reason only when it looks like one of the platform's
+// words, because the text reaches the terminal.
+func heldWhyReason(reason string) string {
+	if len(reason) > 40 || strings.Trim(reason, "abcdefghijklmnopqrstuvwxyz_") != "" {
+		return ""
+	}
+	return reason
 }
 
 // nextWait is how long an answer with a trial stays the answer.
@@ -483,6 +504,7 @@ func (t *heldWhyTracker) clientsLocked(now time.Time) []heldWhyClient {
 		}
 		if record := t.answerLocked(clientId, now); record != nil {
 			client.CheckStatus = record.status
+			client.Reason = record.reason
 			client.CheckedAt = record.answeredAt.UTC().Format(time.RFC3339)
 			if !record.nextTrial.IsZero() {
 				client.NextTrialTime = record.nextTrial.UTC().Format(time.RFC3339)

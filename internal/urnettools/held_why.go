@@ -61,6 +61,7 @@ type ProxyDoctorHeld struct {
 	ProxyID       int    `json:"proxy_id,omitempty"`
 	Cause         string `json:"cause"`
 	CheckStatus   string `json:"check_status,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 	NextTrialTime string `json:"next_trial_time,omitempty"`
 	CheckedAt     string `json:"checked_at,omitempty"`
 }
@@ -99,6 +100,9 @@ func readHeldClients(stateDir string, now time.Time) []ProxyDoctorHeld {
 		default:
 			c.CheckStatus = ""
 		}
+		if len(c.Reason) > 40 || strings.Trim(c.Reason, "abcdefghijklmnopqrstuvwxyz_") != "" {
+			c.Reason = ""
+		}
 		c.NextTrialTime = heldWhyTime(c.NextTrialTime)
 		c.CheckedAt = heldWhyTime(c.CheckedAt)
 	}
@@ -115,12 +119,22 @@ func heldWhyTime(s string) string {
 
 // heldWhyLine says in plain words why one client is held.
 func heldWhyLine(c ProxyDoctorHeld) string {
-	why := "the cause is not known yet"
-	switch c.Cause {
-	case "network_checks":
+	if c.CheckedAt == "" {
+		return "no recent answer from the platform"
+	}
+	if c.Reason != "" && c.Reason != "client_limit" {
+		return "the platform does not report a client limit hold (reason: " + c.Reason + ")"
+	}
+	why := "the platform gave no cause"
+	switch {
+	case c.Cause == "network_checks":
 		why = "failed its network checks"
-	case "reliability":
+	case c.Cause == "reliability":
 		why = "its connection was not steady enough (reliability)"
+	case c.CheckStatus == "running":
+		return "network check running"
+	case c.CheckStatus == "passed":
+		return "check passed, waiting for the hold to end"
 	}
 	if c.CheckStatus != "" {
 		why += ", check " + c.CheckStatus

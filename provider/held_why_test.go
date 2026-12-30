@@ -363,6 +363,28 @@ func TestHeldWhyBadProxyBacksOffAlone(t *testing.T) {
 	}
 }
 
+func TestHeldWhyKeepsNoCauseWithoutAClientLimitReason(t *testing.T) {
+	f := newHeldWhyFixture(t)
+	f.body = heldWhyTrialBody("not_connected", "failed", "network_checks", f.now.Add(6*time.Hour))
+	f.hold("a", "proxy-a:1080", 1)
+	f.step()
+	got := f.tracker.counts()
+	if got == nil || *got != (SnapshotHeldWhy{Unknown: 1}) {
+		t.Fatalf("counts = %+v, want 1 unknown", got)
+	}
+	b, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file heldWhyFile
+	if err := json.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	if c := file.Clients[0]; c.Reason != "not_connected" || c.Cause != heldCauseUnknown || c.NextTrialTime != "" || c.CheckStatus != "" {
+		t.Fatalf("client = %+v", c)
+	}
+}
+
 func TestHeldWhyAsksAServerWithoutTheFieldsOnceAnHour(t *testing.T) {
 	without := func(clientId string) string {
 		return fmt.Sprintf(`{"providers":[{"client_id":%q,"reason":"not_connected"}]}`, clientId)

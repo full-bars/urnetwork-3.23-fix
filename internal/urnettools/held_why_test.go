@@ -30,8 +30,8 @@ func TestReadHeldClientsKeepsOnlyCleanFreshText(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
 	file := `{"updated":"2030-01-01T11:59:00Z","clients":[
-	 {"proxy":"user:secretpass@10.0.0.1:1080","proxy_id":3,"cause":"network_checks","check_status":"failed","next_trial_time":"2030-01-01T18:00:00Z"},
-	 {"proxy":"direct","cause":"\u001b[2J","check_status":"evil","next_trial_time":"soon"}]}`
+	 {"proxy":"user:secretpass@10.0.0.1:1080","proxy_id":3,"cause":"network_checks","check_status":"failed","checked_at":"2030-01-01T11:58:00Z","next_trial_time":"2030-01-01T18:00:00Z"},
+	 {"proxy":"direct","cause":"\u001b[2J","reason":"\u001b[2J","checked_at":"2030-01-01T11:58:00Z","check_status":"evil","next_trial_time":"soon"}]}`
 	if err := os.WriteFile(filepath.Join(dir, heldWhyFileName), []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestReadHeldClientsKeepsOnlyCleanFreshText(t *testing.T) {
 	for _, want := range []string{
 		"Held by the client limit (2):",
 		"proxy[3] 10.0.0.1:1080  failed its network checks, check failed, next check from 2030-01-01T18:00:00Z",
-		"direct  the cause is not known yet\n",
+		"direct  the platform gave no cause\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output lacks %q:\n%s", want, text)
@@ -58,6 +58,29 @@ func TestReadHeldClientsKeepsOnlyCleanFreshText(t *testing.T) {
 	}
 	if got := readHeldClients(t.TempDir(), now); got != nil {
 		t.Errorf("no file must be no held clients: %+v", got)
+	}
+}
+
+func TestHeldWhyLineSaysWhatIsKnown(t *testing.T) {
+	at := "2030-01-01T11:00:00Z"
+	next := "2030-01-01T18:00:00Z"
+	for _, tc := range []struct {
+		client ProxyDoctorHeld
+		want   string
+	}{
+		{ProxyDoctorHeld{Cause: "unknown"}, "no recent answer from the platform"},
+		{ProxyDoctorHeld{Cause: "unknown", CheckedAt: at, Reason: "client_limit"}, "the platform gave no cause"},
+		{ProxyDoctorHeld{Cause: "unknown", CheckedAt: at, Reason: "client_limit", CheckStatus: "failed", NextTrialTime: next},
+			"the platform gave no cause, check failed, next check from " + next},
+		{ProxyDoctorHeld{Cause: "unknown", CheckedAt: at, Reason: "client_limit", CheckStatus: "running"}, "network check running"},
+		{ProxyDoctorHeld{Cause: "unknown", CheckedAt: at, Reason: "client_limit", CheckStatus: "passed"}, "check passed, waiting for the hold to end"},
+		{ProxyDoctorHeld{Cause: "unknown", CheckedAt: at, Reason: "not_connected"}, "the platform does not report a client limit hold (reason: not_connected)"},
+		{ProxyDoctorHeld{Cause: "reliability", CheckedAt: at, Reason: "client_limit", CheckStatus: "failed"},
+			"its connection was not steady enough (reliability), check failed"},
+	} {
+		if got := heldWhyLine(tc.client); got != tc.want {
+			t.Errorf("heldWhyLine(%+v) = %q, want %q", tc.client, got, tc.want)
+		}
 	}
 }
 
