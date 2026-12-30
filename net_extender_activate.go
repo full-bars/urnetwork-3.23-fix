@@ -3077,6 +3077,9 @@ func formatDuration(d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}
+	if d < time.Second {
+		return "<1s"
+	}
 	if d < time.Minute {
 		sec := int(d.Round(time.Second).Seconds())
 		return fmt.Sprintf("%ds", sec)

@@ -8808,6 +8808,15 @@ func confirm(prompt string) bool {
 }
 
 func formatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return "<1s"
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	}
 	h := int(d.Hours())
 	m := int(d.Minutes()) % 60
 	if h == 0 {
@@ -8817,9 +8826,9 @@ func formatDuration(d time.Duration) string {
 }
 
 // formatSeconds renders a sub-minute duration with second-level precision.
-// formatDuration truncates to whole minutes, which makes a 12-15 second
-// connect-deadline cutoff read as "0m" in the give-up diagnostic; the whole
-// point of that line is to distinguish a slow dial from a quick failure.
+// A dial attempt can be a few hundred milliseconds, where the whole-second
+// formatDuration would read "0s"; the whole point of that line is to
+// distinguish a slow dial from a quick failure.
 func formatSeconds(d time.Duration) string {
 	if d < time.Minute {
 		return fmt.Sprintf("%.1fs", d.Seconds())
