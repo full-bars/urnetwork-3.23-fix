@@ -588,7 +588,7 @@ func formatExtenderBlock(w io.Writer, r ExtenderReading, now time.Time) {
 			fmt.Fprintf(w, "    %s: %s\n", port.Name, port.State)
 		}
 	}
-	fmt.Fprintf(w, "  Clients now:       %d\n", r.LiveClients)
+	fmt.Fprintf(w, "  Connections now:   %d\n", r.LiveClients)
 	fmt.Fprintf(w, "  Requests served:   24h %s, 7d %s, lifetime %d\n", extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable), extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable), r.Served.Lifetime)
 	formatExtenderCarrierStats(w, r.Carriers)
 	formatExtenderTraffic(w, r)

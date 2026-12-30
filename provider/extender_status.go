@@ -513,7 +513,7 @@ func formatExtenderHealthLine(reading extenderControlReading, now time.Time) str
 		}
 	}
 
-	fmt.Fprintf(&b, " | clients now %d, requests served 24h %d, 7d %d, lifetime %d",
+	fmt.Fprintf(&b, " | connections now %d, requests served 24h %d, 7d %d, lifetime %d",
 		reading.LiveClients, reading.Served.Last24h, reading.Served.Last7d, reading.Served.Lifetime)
 	return b.String()
 }

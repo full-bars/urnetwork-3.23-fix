@@ -500,7 +500,7 @@ func (m *topModel) drawBlendSummaryStrip(b *tui.Buffer) {
 }
 
 // drawBlendExtenderRibbon draws the 2-line Extender ribbon at the bottom of
-// Page 1, showing role state, clients, served counts, DOWN/family warnings,
+// Page 1, showing role state, open connections, served counts, DOWN/family warnings,
 // and a compact per-carrier IPv4/IPv6 split.
 func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 	th := m.theme
@@ -517,7 +517,7 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 		return
 	}
 
-	// Line 1: X EXTENDER <state> <clients> <served> <warnings>
+	// Line 1: X EXTENDER <state> <conns> <served> <warnings>
 	x := 1
 	x = b.Put("X EXTENDER  ", x, 0, th.Accent)
 	if !r.Running {
@@ -538,7 +538,7 @@ func (m *topModel) drawBlendExtenderRibbon(b *tui.Buffer, absRect tui.Rect) {
 		stateLvl = topInfo
 	}
 	x = b.Put(state+" ", x, 0, m.style(stateLvl))
-	x = b.Put(fmt.Sprintf("%d clients  ", r.LiveClients), x, 0, tui.Style{})
+	x = b.Put(fmt.Sprintf("%d conns  ", r.LiveClients), x, 0, tui.Style{})
 	last24h := extenderServedWindowText(r.Served.Last24h, r.Served.WindowsUnavailable)
 	last7d := extenderServedWindowText(r.Served.Last7d, r.Served.WindowsUnavailable)
 	if w >= 100 {

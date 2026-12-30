@@ -427,7 +427,7 @@ func TestTopBlendPopupsContainAllFields(t *testing.T) {
 		"Extender", "serving", "gossip", "9 peers 3 feeds 748 msgs",
 		"tcp 443", "udp 443", "dns 4053", "DOWN: address already in use", "dns 53", "off by setting",
 		"ACTIVE 203.0.113.5", "dns 4053: left out", "not active: no route", "tcp 443: probe failed",
-		"clients", "37 now", "tcp443", "udp443", "udp4053", "udp53", "ipv4", "ipv6",
+		"conns", "37 open", "tcp443", "udp443", "udp4053", "udp53", "ipv4", "ipv6",
 		"912 24h 5820 7d 41032 all",
 	} {
 		if !strings.Contains(extTxt, want) {

@@ -35,7 +35,7 @@ func TestExtenderBlockServing(t *testing.T) {
 		"tcp 443 bound", "udp 443 bound", "dns 4053 bound",
 		"IPv4", "ACTIVE", "203.0.113.5",
 		"IPv6", "not active", "no public IPv6 address", "next try " + now.Add(23*time.Minute).Local().Format("15:04"),
-		"Clients now", "2",
+		"Connections now", "2",
 		"24h 120", "7d 800", "lifetime 5000",
 	} {
 		if !strings.Contains(out, want) {

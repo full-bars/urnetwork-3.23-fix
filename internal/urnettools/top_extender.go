@@ -159,7 +159,7 @@ func extenderBoxRowsForHeight(r ExtenderReading, now time.Time, ascii bool, maxR
 			rows = append(rows, topExtenderRow{key, port.Name + ": " + port.State, level})
 		}
 	}
-	rows = append(rows, topExtenderRow{"clients", fmt.Sprintf("%d now", r.LiveClients), topInfo})
+	rows = append(rows, topExtenderRow{"conns", fmt.Sprintf("%d open", r.LiveClients), topInfo})
 	// The traffic this extender relayed, one row per carrier that has carried any:
 	// the bytes in from clients and out to them since the provider started.
 	down, up := "↓", "↑"

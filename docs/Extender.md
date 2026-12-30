@@ -85,7 +85,7 @@ shows whether the role is on, which ports are up, what each address family is do
 
 A family reads **ACTIVE** when the platform has listed this host on that address family. Until then the status says why: the platform said no (with its reason), the request failed, or the extender is waiting because TCP 443 is not bound.
 
-"Requests served" counts requests the extender handled, once a request has passed its checks and been handed a stream. It includes the platform's own activation check: when the platform lists the host it forwards one real request through it, so an idle host reads a few above zero (about one per activation per address family). Latency probes are not counted. It does not count distinct people; the provider does not record who asked. Use "clients now" for who is connected.
+"Requests served" counts requests the extender handled, once a request has passed its checks and been handed a stream. It includes the platform's own activation check: when the platform lists the host it forwards one real request through it, so an idle host reads a few above zero (about one per activation per address family). Latency probes are not counted. It does not count distinct people; the provider does not record who asked. Use "connections now" for what is connected. One client can hold several connections.
 
 ## How activation works
 
@@ -584,7 +584,7 @@ When it is off, it says why once at startup and how to turn it back on:
 The periodic `[health][extender]` line summarises everything:
 
 ```text
-🌉❤️ [health][extender] serving | tcp 443 bound, udp 443 bound, dns 4053 bound | IPv4 ACTIVE 203.0.113.5; tcp 443 bound, accepted; udp 443 bound, probe failed; dns 4053 bound, probe failed | IPv6 not active (failed): no public IPv6 address, next try 17:23; tcp 443 bound, not confirmed; udp 443 bound, not confirmed; dns 4053 bound, not confirmed | clients now 2, requests served 24h 120, 7d 800, lifetime 5000
+🌉❤️ [health][extender] serving | tcp 443 bound, udp 443 bound, dns 4053 bound | IPv4 ACTIVE 203.0.113.5; tcp 443 bound, accepted; udp 443 bound, probe failed; dns 4053 bound, probe failed | IPv6 not active (failed): no public IPv6 address, next try 17:23; tcp 443 bound, not confirmed; udp 443 bound, not confirmed; dns 4053 bound, not confirmed | connections now 2, requests served 24h 120, 7d 800, lifetime 5000
 ```
 
 The role also exports its state to Prometheus. Turn metrics on with `urnet-tools metrics on` and read the `urnet_extender_*` series: `urnet_extender_enabled`, `urnet_extender_state{state=...}` with one series per state (`off`, `starting`, `serving`, `tcp_unavailable`, `unavailable`, `error`, `closed`), `urnet_extender_carrier_listening{carrier=...}`, `urnet_extender_carrier_listen_error{carrier=...}`, `urnet_extender_dns53_state{state=...}` with one series per state (`bound`, `disabled`, `address_in_use`, `permission_denied`, `unknown`, `not_requested`, `pending`), `urnet_extender_requests_total{service=...}`, `urnet_extender_refused_total{stage=...}`, `urnet_extender_carrier_requests_total{carrier=...,outcome=...}`, `urnet_extender_carrier_refused_total{carrier=...,stage=...}`, `urnet_extender_tcp_retry_total` and `urnet_extender_connections_active`.

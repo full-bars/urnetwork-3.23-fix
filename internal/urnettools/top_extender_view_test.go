@@ -102,7 +102,7 @@ func TestBytesPageListsExtenderStatus(t *testing.T) {
 	b := tui.New(60, 30)
 	m.drawBytesExtenderStatus(b, 0)
 	text := b.String()
-	for _, want := range []string{"Extender status", "listed", "tcp 443", "bound", "192.0.2.10", "not checked since", "7 now", "served"} {
+	for _, want := range []string{"Extender status", "listed", "tcp 443", "bound", "192.0.2.10", "not checked since", "7 open", "served"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q:\n%s", want, text)
 		}

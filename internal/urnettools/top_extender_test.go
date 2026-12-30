@@ -37,8 +37,8 @@ func TestTopExtenderRowsServing(t *testing.T) {
 	if r := rows["ipv6"]; !strings.Contains(r.value, "not active") || r.level != topWarn {
 		t.Errorf("ipv6 row = %+v", r)
 	}
-	if r := rows["clients"]; r.value != "3 now" {
-		t.Errorf("clients row = %+v", r)
+	if r := rows["conns"]; r.value != "3 open" {
+		t.Errorf("conns row = %+v", r)
 	}
 	if r := rows["served"]; !strings.Contains(r.value, "120") || !strings.Contains(r.value, "5000") {
 		t.Errorf("served row = %+v", r)
@@ -196,7 +196,7 @@ func TestTopRendersTheExtenderBox(t *testing.T) {
 		Served:      ExtenderServed{Last24h: 120, Last7d: 800, Lifetime: 5000},
 	}
 	txt, _ := showOnSim(t, m, 120, 50)
-	for _, want := range []string{"Extender", "serving", "ACTIVE 203.0.113.5", "not active", "3 now", "120 24h"} {
+	for _, want := range []string{"Extender", "serving", "ACTIVE 203.0.113.5", "not active", "3 open", "120 24h"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("screen is missing %q:\n%s", want, txt)
 		}

@@ -376,7 +376,7 @@ WHAT IT EXPOSES
   If you do not want that, firewall udp 4053 and 53, or turn the role off.
 
 WHERE TO LOOK
-  urnet-tools extender status    ports, IPv4 and IPv6, clients now, requests served
+  urnet-tools extender status    ports, IPv4 and IPv6, connections now, requests served
   urnet-tools extender setup     prepare host capability and firewall rules
   urnet-tools top                the same, live
   urnet-tools logs               every extender line starts with the bridge emoji

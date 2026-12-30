@@ -30,7 +30,7 @@
 │            │                                                                                                                       ││dns 53  not reported                        │
 │       0 B/s┤                                                                                                                       ││ipv4    ACTIVE 203.0.113.5                  │
 │            │                                                                                                                       ││ipv6    ACTIVE 2602:f7a3:0…34:5678:9abc:def0│
-│            │                                                                                                                       ││clients 3 now                               │
+│            │                                                                                                                       ││conns   3 open                              │
 │            │                                                                                                                       ││served  120 24h 800 7d 5000 all             │
 │   6.3 MiB/s┤                                                                                                                       │╰────────────────────────────────────────────╯
 │            │⠠⣄⣀⡀                                         ⣀⣠⠤⠤⣄⣀                                         ⢀⣀⡤⠤⣄⣀⡀                    │

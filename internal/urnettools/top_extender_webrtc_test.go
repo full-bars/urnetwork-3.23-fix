@@ -32,3 +32,19 @@ func TestWebRtcBytesShowWithUnknownFamily(t *testing.T) {
 		}
 	}
 }
+
+// live_clients is the provider's count of open connections, so every screen
+// calls it that. One client can hold several.
+func TestExtenderOpenConnectionsAreNotCalledClients(t *testing.T) {
+	r := ExtenderReading{Source: SourceControlSocket, Running: true, LiveClients: 5}
+	found := false
+	for _, row := range extenderBoxRows(r, time.Unix(0, 0)) {
+		if row.key == "clients" {
+			t.Errorf("box row is labelled clients: %+v", row)
+		}
+		found = found || (row.key == "conns" && row.value == "5 open")
+	}
+	if !found {
+		t.Error("box has no conns row")
+	}
+}
